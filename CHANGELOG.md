@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Web adapter status and `fetch-stale` doctor check.** `siftd adapters` reports mirror
+  file counts and truthful pull state; doctor locates unrecorded export archives and empty
+  configured mirrors, with an export/import guide covering retention and pull ToS risk.
 - **Configured web-export directories are scanned during ingest.** Unchanged ZIPs are
   skipped by resolved-path and content receipts stored beside the mirror; changed archives
   are recognized by the provider registry and imported. Reserved pull settings validate

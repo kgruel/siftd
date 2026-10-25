@@ -116,10 +116,10 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 208 | 3674 |
+| `tests/` | 208 | 3676 |
 | `tests/adapters/` | 24 | 505 |
 | `tests/architecture/` | 16 | 103 |
-| `tests/cli/` | 31 | 691 |
+| `tests/cli/` | 31 | 692 |
 | `tests/fetch/` | 5 | 53 |
 | `tests/snapshots/` | 1 | 5 |
 
@@ -130,7 +130,7 @@ docstring so its row is meaningful.
 | [test_adapter_deprecation.py](test_adapter_deprecation.py) | 9 | A deprecated adapter's notice reaches users where they meet the adapter. |
 | [test_adapter_health.py](test_adapter_health.py) | 22 | Tests for adapter-health warnings: zero-discovery and drop-in import failures. |
 | [test_api.py](test_api.py) | 114 | Tests for the public API module. |
-| [test_api_adapters_edges.py](test_api_adapters_edges.py) | 3 | — |
+| [test_api_adapters_edges.py](test_api_adapters_edges.py) | 4 | — |
 | [test_api_backfill.py](test_api_backfill.py) | 5 | Tests for siftd.api.backfill. |
 | [test_api_conversations_edges.py](test_api_conversations_edges.py) | 2 | — |
 | [test_api_doctor.py](test_api_doctor.py) | 6 | Tests for siftd.api.doctor — wrapper re-exports from siftd.doctor. |
@@ -174,7 +174,7 @@ docstring so its row is meaningful.
 | [test_derivative.py](test_derivative.py) | 20 | Tests for derivative conversation detection, tagging, and backfill. |
 | [test_derived_tier_write_paths.py](test_derived_tier_write_paths.py) | 4 | The derived tier (usage_by_conv_model / conversation_stats) is an invariant: |
 | [test_dispatch.py](test_dispatch.py) | 6 | Tests for siftd.api.dispatch — Operation IR and execution. |
-| [test_doctor.py](test_doctor.py) | 125 | Tests for the doctor module. |
+| [test_doctor.py](test_doctor.py) | 126 | Tests for the doctor module. |
 | [test_doctor_freelist_edges.py](test_doctor_freelist_edges.py) | 1 | — |
 | [test_doctor_view.py](test_doctor_view.py) | 12 | Tests for the painted doctor progress view (siftd/doctor/view.py). |
 | [test_domain_conversation.py](test_domain_conversation.py) | 3 | ``Conversation`` keeps the positional constructor v1 adapters were written against. |
@@ -405,7 +405,7 @@ docstring so its row is meaningful.
 | [cli/test_ingest_reparse.py](cli/test_ingest_reparse.py) | 38 | ``siftd ingest --reparse`` through the argparse layer. |
 | [cli/test_install.py](cli/test_install.py) | 32 | Tests for 'siftd install plugin' and 'siftd install skill' commands. |
 | [cli/test_lane_grouping.py](cli/test_lane_grouping.py) | 7 | Tests for the lane-grouped top-level help (CLI UX audit, presentation slice). |
-| [cli/test_meta.py](cli/test_meta.py) | 12 | Tests for siftd.cli.meta command handlers. |
+| [cli/test_meta.py](cli/test_meta.py) | 13 | Tests for siftd.cli.meta command handlers. |
 | [cli/test_query_anchor_window.py](cli/test_query_anchor_window.py) | 37 | Tests for anchor + window axes on siftd show <id>. |
 | [cli/test_query_noembed.py](cli/test_query_noembed.py) | 6 | Additional no-embed tests for siftd.cli.query branches. |
 | [cli/test_report.py](cli/test_report.py) | 6 | Tests for `siftd report` — the canonical named-SQL runner. |

@@ -26,6 +26,7 @@ from siftd.doctor.checks import (
     DropInsValidCheck,
     EmbedConfigCheck,
     EmbeddingsStaleCheck,
+    FetchStaleCheck,
     FreelistCheck,
     FtsIntegrityCheck,
     FtsStaleCheck,
@@ -93,6 +94,7 @@ class TestListChecks:
         assert "embeddings-compat" in names
         assert "workspace-identity" in names
         assert "adapter-stale" in names
+        assert "fetch-stale" in names
         # Deep checks
         assert "db-fk-integrity" in names
         assert "db-blob-refcount-drift" in names
@@ -141,6 +143,7 @@ class TestListChecks:
         # Checks that don't need the database
         assert by_name["drop-ins-valid"] is False
         assert by_name["embeddings-available"] is False
+        assert by_name["fetch-stale"] is False
 
     def test_requires_embed_db_attribute(self):
         """requires_embed_db in CheckInfo matches expected values."""
@@ -164,6 +167,7 @@ class TestListChecks:
         # ingest-pending and adapter-stale are slow (run discover())
         assert by_name["ingest-pending"] == "slow"
         assert by_name["adapter-stale"] == "slow"
+        assert by_name["fetch-stale"] == "slow"
         # Everything else is fast
         assert by_name["ingest-errors"] == "fast"
         assert by_name["embeddings-stale"] == "fast"
@@ -587,6 +591,61 @@ class TestAdapterStaleCheck:
         assert stale_findings == []  # adapter-stale stays silent on failures
         assert len(pending_findings) == 1  # ingest-pending reports them
         assert "discover() failed" in pending_findings[0].message
+
+
+class TestFetchStaleCheck:
+    """Tests for location-only web-export and mirror findings."""
+
+    def test_locates_unimported_export_and_empty_configured_mirror(self, tmp_path, monkeypatch):
+        """The check names filesystem locations without judging export or account state."""
+        from types import SimpleNamespace
+        import zipfile
+
+        import siftd.doctor.checks.fetch_stale as fetch_stale
+        from siftd.fetch.mirror import import_source_identity, record_imported_source
+
+        downloads = tmp_path / "downloads"
+        downloads.mkdir()
+        archive = downloads / "synthetic-export.zip"
+        imported = downloads / "already-imported.zip"
+        unrelated = downloads / "unrelated.zip"
+        for path, member in (
+            (archive, "conversations.json"),
+            (imported, "conversations.json"),
+            (unrelated, "notes.txt"),
+        ):
+            with zipfile.ZipFile(path, "w") as handle:
+                handle.writestr(member, "synthetic fixture content")
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+        monkeypatch.setattr(
+            fetch_stale,
+            "get_adapter_settings",
+            lambda: {"chatgpt_web": {"imports": [str(downloads)]}},
+        )
+        mirror = tmp_path / "data" / "siftd" / "mirror" / "chatgpt_web"
+        monkeypatch.setattr(
+            fetch_stale,
+            "load_builtin_adapters",
+            lambda: [
+                SimpleNamespace(
+                    name="chatgpt_web",
+                    module=SimpleNamespace(default_locations=lambda: [str(mirror)]),
+                )
+            ],
+        )
+        source, digest = import_source_identity(imported)
+        record_imported_source(source, digest, {"chatgpt_web"})
+
+        findings = FetchStaleCheck().run(None)
+
+        assert len(findings) == 2
+        assert all(f.severity == "info" for f in findings)
+        messages = [f.message for f in findings]
+        assert any(str(archive) in message and "possible web-export member" in message for message in messages)
+        assert any("mirror/chatgpt_web" in message and "imports is configured" in message for message in messages)
+        assert all(f.check == "fetch-stale" for f in findings)
+        assert next(f for f in findings if str(archive) in f.message).fix_command == "siftd ingest"
+        assert not any(str(imported) in f.message or str(unrelated) in f.message for f in findings)
 
 
 @pytest.mark.embeddings

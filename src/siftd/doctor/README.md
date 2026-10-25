@@ -82,6 +82,7 @@ that only reads a cached count is `fast`; one that walks the filesystem is
 | `embeddings-available` | [checks/embeddings_available.py](checks/embeddings_available.py) | fast | Embedding support installation status |
 | `embeddings-compat` | [checks/embeddings_compat.py](checks/embeddings_compat.py) | fast | Embedding index matches current backend configuration |
 | `embeddings-stale` | [checks/embeddings_stale.py](checks/embeddings_stale.py) | fast | Conversations not indexed in embeddings database |
+| `fetch-stale` | [checks/fetch_stale.py](checks/fetch_stale.py) | slow | Possible web exports without import receipts and empty configured mirrors |
 | `freelist` | [checks/freelist.py](checks/freelist.py) | fast | SQLite freelist pages (reclaimable with VACUUM) |
 | `fts-integrity` | [checks/fts_integrity.py](checks/fts_integrity.py) | fast | FTS5 search index integrity |
 | `fts-stale` | [checks/fts_stale.py](checks/fts_stale.py) | fast | FTS5 search index out of sync with content tables |

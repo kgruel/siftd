@@ -149,6 +149,46 @@ def test_cmd_adapters_json_and_table(monkeypatch, capsys):
     assert table_rows[0][headers.index("TIER")] == "core"
 
 
+def test_cmd_adapters_reports_mirror_snapshot_and_unavailable_pull(monkeypatch, capsys):
+    """Text and JSON status distinguish mirror presence without inventing pull history."""
+    rows = [
+        SimpleNamespace(
+            name="chatgpt_web", origin="builtin", tier="contrib", locations=[],
+            source_path=None, entrypoint=None, mirror_present=True, mirror_files=2,
+            last_pull=None,
+        ),
+        SimpleNamespace(
+            name="claude_web", origin="builtin", tier="contrib", locations=[],
+            source_path=None, entrypoint=None, mirror_present=False, mirror_files=0,
+            last_pull=None,
+        ),
+        SimpleNamespace(
+            name="claude_code", origin="builtin", tier="core", locations=[],
+            source_path=None, entrypoint=None, mirror_present=None, mirror_files=None,
+            last_pull=None,
+        ),
+    ]
+    monkeypatch.setattr("siftd.api.list_adapters", lambda: rows)
+
+    assert cmd_adapters(_args(json=True)) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload[0]["mirror"] == {"present": True, "files": 2}
+    assert payload[0]["last_pull"] is None
+    assert payload[1]["mirror"] == {"present": False, "files": 0}
+    assert payload[2]["mirror"] is None
+
+    printed = []
+    monkeypatch.setattr("siftd.output.print_table", lambda headers, values: printed.append((headers, values)))
+    assert cmd_adapters(_args()) == 0
+    headers, values = printed[0]
+    assert headers[-2:] == ["MIRROR", "LAST PULL"]
+    assert [row[-2:] for row in values] == [
+        ["2 files (present)", "—"],
+        ["0 files (absent)", "—"],
+        ["—", "—"],
+    ]
+
+
 def test_cmd_adapters_json_includes_tier(monkeypatch, capsys):
     rows = [SimpleNamespace(name="my_dropin", origin="dropin", tier="contrib", locations=[], source_path=None, entrypoint=None)]
     monkeypatch.setattr("siftd.api.list_adapters", lambda: rows)
