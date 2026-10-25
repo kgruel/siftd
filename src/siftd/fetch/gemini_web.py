@@ -105,32 +105,39 @@ def _is_gemini_html(name: str, content: bytes) -> bool:
     return "gemini apps" in parts or b"gemini apps" in content.lower()
 
 
-def _has_html(path: Path) -> bool:
+def _html_members(path: Path) -> list[str]:
+    """Return every unsupported Gemini HTML export member with source provenance."""
     if path.is_dir():
+        members: list[str] = []
         for candidate in _directory_files(path, "html"):
             try:
                 if _is_gemini_html(str(candidate), candidate.read_bytes()):
-                    return True
+                    members.append(candidate.relative_to(path).as_posix())
             except OSError:
                 continue
-        return False
+        return members
     if path.suffix.casefold() == ".zip":
         if not zipfile.is_zipfile(path):
-            return False
+            return []
         try:
             with zipfile.ZipFile(path) as archive:
-                return any(
-                    _is_gemini_html(name, archive.read(name))
+                return [
+                    name
                     for name in _zip_names(path, "html")
-                )
+                    if _is_gemini_html(name, archive.read(name))
+                ]
         except (OSError, RuntimeError, zipfile.BadZipFile, KeyError, zlib.error):
-            return False
+            return []
     if not _is_activity_name(path.name, "html"):
-        return False
+        return []
     try:
-        return _is_gemini_html(str(path), path.read_bytes())
+        return [path.name] if _is_gemini_html(str(path), path.read_bytes()) else []
     except OSError:
-        return False
+        return []
+
+
+def _has_html(path: Path) -> bool:
+    return bool(_html_members(path))
 
 
 def sniff(path: Path) -> bool:
@@ -166,17 +173,22 @@ def _thread_id(record: Mapping[str, object]) -> str | None:
     return None
 
 
+_ACTIVITY_PREFIXES = ("asked gemini", "gemini asked", "prompted", "отправлен запрос")
+
+
 def _prompt(title: str) -> str:
-    """Strip the localized Gemini activity verb before its colon, when present."""
-    separator = min((position for delimiter in (":", "：") if (position := title.find(delimiter)) >= 0), default=-1)
-    if separator < 0:
-        return title.strip()
-    prefix = title[:separator]
-    # Gemini remains the product name in localized My Activity labels. Requiring
-    # it in the prefix avoids treating a user's own colon as the activity verb.
-    if "gemini" not in prefix.casefold():
-        return title.strip()
-    return title[separator + 1 :].strip()
+    """Remove only known My Activity verb labels, preserving user punctuation."""
+    for prefix in _ACTIVITY_PREFIXES:
+        if not title.casefold().startswith(prefix):
+            continue
+        boundary = title[len(prefix) : len(prefix) + 1]
+        if not boundary or (not boundary.isspace() and boundary not in {":", "："}):
+            continue
+        remainder = title[len(prefix) :]
+        if remainder.startswith((":", "：")):
+            remainder = remainder[1:]
+        return remainder.strip()
+    return title.strip()
 
 
 class _HtmlText(HTMLParser):
@@ -190,6 +202,21 @@ class _HtmlText(HTMLParser):
             self.parts.append(text)
 
 
+def _response_html_blocks(value: object) -> list[str]:
+    """Extract HTML fragments from Takeout's string and block-array variants."""
+    if isinstance(value, str):
+        return [value]
+    if not isinstance(value, list):
+        return []
+    blocks = []
+    for item in value:
+        if isinstance(item, dict):
+            html = cast(dict[str, object], item).get("html")
+            if isinstance(html, str):
+                blocks.append(html)
+    return blocks
+
+
 def _activity_record(value: object) -> dict[str, object]:
     if not isinstance(value, dict) or not _is_gemini_activity(value):
         raise ValueError("activity record is not a Gemini Apps entry with title and time")
@@ -199,12 +226,13 @@ def _activity_record(value: object) -> dict[str, object]:
     assert isinstance(when, str) and isinstance(title, str)
     normalized_time = to_utc(when).isoformat()
     response_html = raw.get("safeHtmlItem")
-    response_text = ""
-    if isinstance(response_html, str):
+    response_parts = []
+    for html in _response_html_blocks(response_html):
         parser = _HtmlText()
-        parser.feed(response_html)
+        parser.feed(html)
         parser.close()
-        response_text = "\n".join(parser.parts)
+        response_parts.extend(parser.parts)
+    response_text = "\n".join(response_parts)
     record = dict(raw)
     # The log writer's identity is exactly (time, prompt digest). Keep these
     # normalized fields beside the original Takeout values for downstream decode.
@@ -247,17 +275,22 @@ def _decode(payload: object, *, source: str) -> tuple[list[MirrorEntry], list[st
     return entries, failures
 
 
-def _html_error() -> UserInputError:
-    return UserInputError(
-        "Gemini Takeout HTML exports are not supported because their timestamps can be shifted; "
+def _html_error(members: list[str], failures: list[str] | None = None) -> UserInputError:
+    details = ", ".join(repr(member) for member in members)
+    message = (
+        f"Gemini Takeout HTML member(s) {details} are not supported because their timestamps can be shifted; "
         "re-export My Activity → Gemini Apps as JSON."
     )
+    if failures:
+        message += " Other malformed members: " + "; ".join(failures)
+    return UserInputError(message)
 
 
 def explode(path: Path) -> Iterable[MirrorEntry]:
     """Group Takeout activity by Gemini thread URL; retain unlinked rows in one ignored bucket."""
-    if _has_html(path) and not _has_valid_json(path):
-        raise _html_error()
+    html_members = _html_members(path)
+    if html_members and not _has_valid_json(path):
+        raise _html_error(html_members)
 
     entries: list[MirrorEntry] = []
     failures: list[str] = []
@@ -296,5 +329,7 @@ def explode(path: Path) -> Iterable[MirrorEntry]:
         entries, failures = _decode(payload, source=path.name)
 
     yield from entries
+    if html_members:
+        raise _html_error(html_members, failures)
     if failures:
         raise ValueError("Malformed Gemini Takeout activity record(s): " + "; ".join(failures))

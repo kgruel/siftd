@@ -13,6 +13,7 @@ from siftd.fetch import gemini_web as gemini_fetch
 from siftd.fetch.mirror import write_entry
 
 FIXTURE = Path("tests/fixtures/adapters/gemini_web/synthetic_takeout/MyActivity.json")
+ARRAY_FIXTURE = Path("tests/fixtures/adapters/gemini_web/synthetic_takeout_array/MyActivity.json")
 
 
 def _mirror(tmp_path):
@@ -39,6 +40,22 @@ def test_takeout_mirror_decodes_thread_records_and_preserves_html_and_fts_text(t
     assert [(block.block_type, block.content) for block in first_response.content] == [
         ("html", {"html": "<p>Synthetic <b>answer</b> one &amp; only.</p>"}),
         ("text", {"text": "Synthetic\nanswer\none & only."}),
+    ]
+    assert assembly.ledger.count(Disposition.UNKNOWN) == 0
+
+
+def test_takeout_html_block_array_decodes_as_html_and_searchable_text(tmp_path):
+    entries = list(gemini_fetch.explode(ARRAY_FIXTURE))
+    root = tmp_path / "mirror"
+    assert write_entry(entries[0], gemini_fetch.KIND, root)
+    path = root / "gemini_web/synthetic-array-thread.json"
+    assembly = adapt(gemini_web).assemble(Source("file", path))
+
+    response = assembly.conversations[0].prompts[0].responses[0]
+    assert [(block.block_type, block.content) for block in response.content] == [
+        ("html", {"html": "<p>Synthetic first array line.</p>"}),
+        ("html", {"html": "<div>Second array block &amp; words.</div>"}),
+        ("text", {"text": "Synthetic first array line.\nSecond array block & words."}),
     ]
     assert assembly.ledger.count(Disposition.UNKNOWN) == 0
 

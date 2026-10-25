@@ -121,15 +121,30 @@ class GeminiWebDecoder:
         response_html = record.get("safeHtmlItem")
         response_text = record.get("response_text")
         response_content: list[ContentBlock] = []
-        if isinstance(response_html, str):
-            # Keep the provider HTML verbatim, while its parser-derived text is
-            # a separate text block so the existing FTS index can find it.
-            response_content.append(ContentBlock("html", {"html": response_html}))
+        for html in _response_html_blocks(response_html):
+            # Keep provider HTML verbatim, while parser-derived text is a
+            # separate block so the existing FTS index can find it.
+            response_content.append(ContentBlock("html", {"html": html}))
         if isinstance(response_text, str) and response_text:
             response_content.append(ContentBlock("text", {"text": response_text}))
         if response_content:
             records.append(ResponseRec(at=at, content=response_content))
         return records
+
+
+def _response_html_blocks(value: object) -> list[str]:
+    """Read HTML from Takeout's string or array-of-blocks response shape."""
+    if isinstance(value, str):
+        return [value]
+    if not isinstance(value, list):
+        return []
+    blocks = []
+    for item in value:
+        if isinstance(item, dict):
+            html = cast(dict[str, object], item).get("html")
+            if isinstance(html, str):
+                blocks.append(html)
+    return blocks
 
 
 def decoder(source: Source) -> GeminiWebDecoder:

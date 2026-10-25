@@ -117,10 +117,10 @@ docstring so its row is meaningful.
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
 | `tests/` | 208 | 3673 |
-| `tests/adapters/` | 24 | 502 |
+| `tests/adapters/` | 24 | 503 |
 | `tests/architecture/` | 16 | 103 |
 | `tests/cli/` | 31 | 691 |
-| `tests/fetch/` | 4 | 40 |
+| `tests/fetch/` | 4 | 43 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -351,7 +351,7 @@ docstring so its row is meaningful.
 | [adapters/test_codex_cli.py](adapters/test_codex_cli.py) | 62 | Tests for the Codex CLI adapter. |
 | [adapters/test_contract.py](adapters/test_contract.py) | 42 | The adapter contract: versions, optional hooks, derivation, drop-ins, template. |
 | [adapters/test_copilot_cli.py](adapters/test_copilot_cli.py) | 26 | Tests for Copilot CLI adapter. |
-| [adapters/test_gemini_web.py](adapters/test_gemini_web.py) | 3 | Gemini mirror decoding preserves searchable text and counts unlinked activity. |
+| [adapters/test_gemini_web.py](adapters/test_gemini_web.py) | 4 | Gemini mirror decoding preserves searchable text and counts unlinked activity. |
 | [adapters/test_golden.py](adapters/test_golden.py) | 1 | Parametrized golden-fixture tests for adapter parse() contracts. |
 | [adapters/test_infra.py](adapters/test_infra.py) | 13 | Tests for adapter infrastructure: validation, registry, SDK utilities. |
 | [adapters/test_jsonl_edges.py](adapters/test_jsonl_edges.py) | 3 | — |
@@ -427,7 +427,7 @@ docstring so its row is meaningful.
 | File | Tests | Summary |
 |------|-------|---------|
 | [fetch/test_claude_import.py](fetch/test_claude_import.py) | 5 | Claude export recognition, mirror writes, and CLI-to-database replacement. |
-| [fetch/test_gemini_import.py](fetch/test_gemini_import.py) | 5 | Synthetic Gemini Takeout recognition, log union, and API snapshot precedence. |
+| [fetch/test_gemini_import.py](fetch/test_gemini_import.py) | 8 | Synthetic Gemini import, prompt normalization, HTML responses, and log ordering. |
 | [fetch/test_import.py](fetch/test_import.py) | 12 | Explicit export recognition, provider dispatch, and CLI-to-database import. |
 | [fetch/test_mirror.py](fetch/test_mirror.py) | 18 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
 

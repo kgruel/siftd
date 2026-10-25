@@ -1,4 +1,4 @@
-"""Synthetic Gemini Takeout recognition, log union, and API snapshot precedence."""
+"""Synthetic Gemini import, prompt normalization, HTML responses, and log ordering."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from siftd.fetch import gemini_web
 from siftd.fetch.mirror import MirrorEntry, write_entry
 
 FIXTURE = Path("tests/fixtures/adapters/gemini_web/synthetic_takeout/MyActivity.json")
+ARRAY_FIXTURE = Path("tests/fixtures/adapters/gemini_web/synthetic_takeout_array/MyActivity.json")
 
 
 def _payload() -> list[dict]:
@@ -58,6 +59,32 @@ def test_explode_groups_by_gemini_thread_and_keeps_unlinked_activity(tmp_path):
     assert threaded.conversation[0]["safeHtmlItem"] == "<p>Synthetic <b>answer</b> one &amp; only.</p>"
     assert threaded.conversation[0]["response_text"] == "Synthetic\nanswer\none & only."
     assert unlinked.conversation[0]["thread_id"] is None
+
+
+def test_safe_html_block_array_is_retained_and_text_is_extracted():
+    entry = list(gemini_web.explode(ARRAY_FIXTURE))[0]
+    record = entry.conversation[0]
+    assert record["safeHtmlItem"] == [
+        {"html": "<p>Synthetic first array line.</p>"},
+        {"html": "<div>Second array block &amp; words.</div>"},
+    ]
+    assert record["response_text"] == "Synthetic first array line.\nSecond array block & words."
+
+
+def test_prompt_removes_only_recognized_verbs_and_preserves_user_colons(tmp_path):
+    cases = [
+        ("Prompted Compare Gemini: pros and cons", "Compare Gemini: pros and cons"),
+        ("Отправлен запрос Compare Gemini: pros and cons", "Compare Gemini: pros and cons"),
+        ("My note: Compare Gemini: pros and cons", "My note: Compare Gemini: pros and cons"),
+        ("Prompted", "Prompted"),
+    ]
+    for title, prompt in cases:
+        row = _payload()[0]
+        row["title"] = title
+        source = tmp_path / "MyActivity.json"
+        source.write_text(json.dumps([row]), encoding="utf-8")
+        entries = list(gemini_web.explode(source))
+        assert entries[0].conversation[0]["prompt"] == prompt
 
 
 def test_log_union_accepts_exploded_shape_and_never_shrinks(tmp_path):
@@ -106,6 +133,40 @@ def test_html_takeout_is_rejected_with_json_reexport_guidance(tmp_path):
         output.writestr("Takeout/My Activity/Gemini Apps/MyActivity.html", "<html></html>")
     with pytest.raises(UserInputError, match="re-export.*JSON"):
         import_path(archive)
+
+
+@pytest.mark.parametrize("container", ["directory", "zip"])
+def test_valid_json_is_kept_but_every_html_member_is_reported(
+    tmp_path, monkeypatch, container
+):
+    data_home = tmp_path / "data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    root = tmp_path / "Takeout"
+    json_path = root / "older/Gemini Apps/MyActivity.json"
+    json_path.parent.mkdir(parents=True)
+    json_path.write_text(json.dumps(_payload()), encoding="utf-8")
+    html_paths = [
+        root / "old/Gemini Apps/MyActivity.html",
+        root / "new/Gemini Apps/MyActivity.html",
+    ]
+    for html_path in html_paths:
+        html_path.parent.mkdir(parents=True)
+        html_path.write_text("<html>synthetic Gemini Apps activity</html>", encoding="utf-8")
+
+    source = root
+    if container == "zip":
+        source = tmp_path / "Takeout.zip"
+        with zipfile.ZipFile(source, "w") as archive:
+            for member in [json_path, *html_paths]:
+                archive.write(member, member.relative_to(tmp_path).as_posix())
+
+    with pytest.raises(UserInputError, match="re-export.*JSON") as error:
+        import_path(source)
+    assert "old/Gemini Apps/MyActivity.html" in str(error.value)
+    assert "new/Gemini Apps/MyActivity.html" in str(error.value)
+    assert (data_home / "siftd/mirror/gemini_web/synthetic-thread-1.json").is_file()
 
 
 def test_api_origin_snapshot_replaces_takeout_and_later_windows_cannot_overwrite(tmp_path):
