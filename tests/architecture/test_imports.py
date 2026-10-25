@@ -35,12 +35,21 @@ ALLOWED_DEPS: dict[str, list[str]] = {
     "storage": ["domain", "content", "utilities"],
     "embeddings": ["domain", "storage", "utilities"],
     "adapters": ["domain", "content", "utilities"],
+    "fetch": ["domain", "utilities"],
     "ingestion": ["domain", "storage", "adapters", "content", "utilities"],
     "peek": ["domain", "adapters", "utilities"],
     "search": ["domain", "storage", "embeddings", "peek", "utilities"],
     "output": ["domain", "storage", "search", "serialization", "utilities", "content"],
     "doctor": ["domain", "storage", "adapters", "embeddings", "output", "utilities"],
-    "serve": ["domain", "storage", "search", "serialization", "api", "output", "utilities"],  # output: html_routes uses format_registry + html_fmt for fragment rendering
+    "serve": [
+        "domain",
+        "storage",
+        "search",
+        "serialization",
+        "api",
+        "output",
+        "utilities",
+    ],  # output: html_routes uses format_registry + html_fmt for fragment rendering
     "api": [
         "domain",
         "storage",
@@ -53,6 +62,7 @@ ALLOWED_DEPS: dict[str, list[str]] = {
         "content",
         "output",
         "adapters",
+        "fetch",
         "utilities",
     ],
     "cli": ["api", "output", "utilities", "serve", "doctor"],
@@ -72,6 +82,7 @@ MODULE_GROUPS: dict[str, str] = {
     "ingestion": "ingestion",
     "adapters": "adapters",
     "content": "content",
+    "fetch": "fetch",
     "output": "output",
     "serve": "serve",
     "builtin_queries": "content",
@@ -209,21 +220,42 @@ def test_import_rules():
             if (str(rel_path), target_group) in KNOWN_VIOLATIONS:
                 continue
 
-            violations.append(
-                f"{source_group} ({rel_path}) cannot import {target_group} ({imported_module})"
-            )
+            violations.append(f"{source_group} ({rel_path}) cannot import {target_group} ({imported_module})")
 
     if ungrouped_files or ungrouped_imports or violations:
         parts = []
         if ungrouped_files:
             parts.append("Ungrouped modules:\n" + "\n".join(sorted(ungrouped_files)))
         if ungrouped_imports:
-            parts.append(
-                "Ungrouped imports:\n" + "\n".join(sorted(ungrouped_imports))
-            )
+            parts.append("Ungrouped imports:\n" + "\n".join(sorted(ungrouped_imports)))
         if violations:
             parts.append("Import violations:\n" + "\n".join(sorted(violations)))
         pytest.fail("\n\n".join(parts))
+
+
+def test_fetch_and_ingest_boundary_ratchets():
+    """Acquisition cannot reach DB; ingestion and adapters cannot reach acquisition/network."""
+    violations = []
+    for path in source_files():
+        rel = path.relative_to(SRC)
+        group = group_for_module(module_name_from_path(path, SRC))
+        imports = get_siftd_imports(path)
+        if group == "fetch":
+            for imported in imports:
+                target = group_for_module(imported)
+                if target not in {"domain", "utilities", "fetch"}:
+                    violations.append(f"{rel} imports forbidden {imported}")
+        if group in {"adapters", "ingestion"}:
+            for imported in imports:
+                if (
+                    imported == "siftd.fetch"
+                    or imported.startswith("siftd.fetch.")
+                    or imported == "httpx"
+                    or imported.startswith("httpx.")
+                    or imported.endswith(".transport")
+                ):
+                    violations.append(f"{rel} imports acquisition/network {imported}")
+    assert not violations, "\\n".join(violations)
 
 
 def test_known_violations_ratchet():
@@ -299,7 +331,6 @@ def test_no_sqlite3_connect_outside_storage():
     if violations:
         msg = (
             "sqlite3.connect() found outside storage/. "
-            "Use open_database() or open_embeddings_db() instead:\n"
-            + "\n".join(violations)
+            "Use open_database() or open_embeddings_db() instead:\n" + "\n".join(violations)
         )
         pytest.fail(msg)
