@@ -5,6 +5,7 @@ from pathlib import Path
 from siftd.adapters import (
     aider,
     antigravity_cli,
+    chatgpt_web,
     claude_code,
     codex_cli,
     copilot_cli,
@@ -33,6 +34,7 @@ def load_builtin_adapters() -> list[PluginInfo]:
         aider,
         antigravity_cli,
         claude_code,
+        chatgpt_web,
         codex_cli,
         copilot_cli,
             opencode,

@@ -42,6 +42,7 @@ the tag" respectively).
 | [doctor.py](doctor.py) | API for health checks and maintenance. |
 | [events.py](events.py) | Event detail API. |
 | [export.py](export.py) | Export API for siftd. |
+| [fetch.py](fetch.py) | Compose export imports into the raw mirror; no database access. |
 | [file_refs.py](file_refs.py) | File reference queries for search results. |
 | [inbox.py](inbox.py) | Sync inbox — stage received payloads for deferred merge. |
 | [ingest.py](ingest.py) | Ingest API wrappers. |

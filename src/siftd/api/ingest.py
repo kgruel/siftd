@@ -202,6 +202,8 @@ def run_ingest(
     on_notice: Callable[[str], None] | None = None,
     reparse: bool = False,
     force: bool = False,
+    imports: list[str] | None = None,
+    no_fetch: bool = False,
 ) -> IngestRunResult:
     """Run ingestion from discovered adapters.
 
@@ -235,6 +237,13 @@ def run_ingest(
     """
     if force and not reparse:
         raise UserInputError("--force applies only with --reparse")
+    # Acquisition is a best-effort pre-phase outside the database lock.
+    try:
+        from siftd.api.fetch import acquire
+        acquire(imports=imports, no_fetch=no_fetch, on_notice=on_notice)
+    except Exception as exc:
+        if on_notice:
+            on_notice(f"Acquisition failed: {exc}")
     path = Path(db_path)
     started = perf_counter()
 

@@ -467,8 +467,8 @@ examples:
 siftd > ingest
 Ingest logs from all sources
 
-usage: siftd ingest [-h] [-q | -v] [-p DIR] [-a NAME] [--json] [--rebuild-fts]
-                    [--reparse] [--force]
+usage: siftd ingest [-h] [-q | -v] [-p DIR] [-a NAME] [--json] [--import PATH]
+                    [--no-fetch] [--rebuild-fts] [--reparse] [--force]
 
 OPTIONS
   -q, --quiet         Only show totals line
@@ -476,6 +476,8 @@ OPTIONS
   -p, --path DIR      Additional directories to scan (can be repeated)
   -a, --adapter NAME  Only run specific adapter(s) (can be repeated)
   --json              Output newline-delimited JSON events
+  --import PATH       Import an export archive or JSON file (repeatable)
+  --no-fetch          Skip import and acquisition pre-phase
   --rebuild-fts       Rebuild FTS index from existing data (skips ingestion)
   --reparse           Re-parse already-ingested sources even when unchanged, so
                       an adapter fix reaches stored conversations. Tags and

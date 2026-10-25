@@ -117,6 +117,7 @@ docstring so its row is meaningful.
 | `tests/adapters/` | 21 | 473 |
 | `tests/architecture/` | 16 | 96 |
 | `tests/cli/` | 31 | 691 |
+| `tests/fetch/` | 1 | 2 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -414,6 +415,12 @@ docstring so its row is meaningful.
 | [cli/test_tags.py](cli/test_tags.py) | 76 | Tests for siftd tag CLI command (apply, remove, list, rename, delete). |
 | [cli/test_update_check_isolation.py](cli/test_update_check_isolation.py) | 1 | Routine CLI calls must not start background update checks in the test suite. |
 | [cli/test_upgrade.py](cli/test_upgrade.py) | 21 | Tests for siftd upgrade command and version check. |
+
+### `tests/fetch/`
+
+| File | Tests | Summary |
+|------|-------|---------|
+| [fetch/test_mirror.py](fetch/test_mirror.py) | 2 | Snapshot mirror ordering is monotonic and preserves unchanged bytes. |
 
 ### `tests/snapshots/`
 

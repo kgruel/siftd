@@ -15,6 +15,7 @@ See [Adapters](../../../docs/concepts/adapters.md) for the conceptual model and 
 |---------|--------|------|-------------|
 | `aider` | [aider.py](aider.py) | frozen | Aider adapter for siftd. |
 | `antigravity_cli` | [antigravity_cli.py](antigravity_cli.py) | core | Antigravity CLI adapter for siftd. |
+| `chatgpt_web` | [chatgpt_web.py](chatgpt_web.py) | contrib | Decoder for ChatGPT web conversations stored in siftd's acquisition mirror. |
 | `claude_code` | [claude_code.py](claude_code.py) | core | Claude Code adapter for siftd. |
 | `codex_cli` | [codex_cli.py](codex_cli.py) | core | Codex CLI adapter for siftd. |
 | `copilot_cli` | [copilot_cli.py](copilot_cli.py) | contrib | Copilot CLI adapter for siftd. |
