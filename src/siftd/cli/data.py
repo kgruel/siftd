@@ -454,7 +454,7 @@ def cmd_ingest(args) -> int:
 
     # Handle --rebuild-fts flag
     if args.rebuild_fts:
-        if json_mode:
+        if isinstance(renderer, _IngestJsonRenderer):
             renderer._emit({"type": "fts_rebuild", "status": "start"})
             run_rebuild_fts(db_path=db)
             renderer._emit({"type": "fts_rebuild", "status": "done"})
@@ -467,7 +467,7 @@ def cmd_ingest(args) -> int:
         return 0
 
     if args.path:
-        if json_mode:
+        if isinstance(renderer, _IngestJsonRenderer):
             renderer._emit({"type": "scan_paths", "paths": args.path})
         else:
             if not quiet:
@@ -486,13 +486,13 @@ def cmd_ingest(args) -> int:
     from siftd.output.progress_view import ProgressConsumer
 
     consumer = ProgressConsumer(shape="bars", live=LiveRegion(enabled=not quiet and not json_mode))
-    if not json_mode:
-        renderer.attach_consumer(consumer)  # type: ignore[union-attr]
+    if isinstance(renderer, _IngestTextRenderer):
+        renderer.attach_consumer(consumer)
 
     def _on_egress_notice(text: str) -> None:
         # The remote first-egress disclosure surfaces the moment auto-index decides to send,
         # BEFORE the content leaves — never gated by --quiet (it's a privacy notice).
-        if json_mode:
+        if isinstance(renderer, _IngestJsonRenderer):
             renderer._emit({"type": "auto_index_notice", "message": text})
         else:
             status.info(text)
@@ -512,7 +512,7 @@ def cmd_ingest(args) -> int:
             )
     except AdapterSelectionError as exc:
         message = str(exc)
-        if json_mode:
+        if isinstance(renderer, _IngestJsonRenderer):
             renderer._emit({"type": "error", "message": message})
         else:
             status.error(message)
@@ -528,7 +528,7 @@ def cmd_ingest(args) -> int:
         # is every scripted `siftd ingest --path … && siftd search …`) must not
         # swallow that; only an explicit --quiet does.
         scoped = bool(args.path or args.adapter or args.reparse)
-        if json_mode:
+        if isinstance(renderer, _IngestJsonRenderer):
             renderer._emit({"type": "skipped", "reason": "locked", "message": message})
         elif not quiet_explicit and (scoped or not auto_quiet):
             if args.reparse:
@@ -543,7 +543,7 @@ def cmd_ingest(args) -> int:
     stats = result.stats
     if stats is None:
         return 0
-    if json_mode:
+    if isinstance(renderer, _IngestJsonRenderer):
         renderer.handle_summary(stats)
     else:
         renderer.print_summary(stats)
@@ -578,7 +578,7 @@ def cmd_ingest(args) -> int:
         for name in result.disabled_adapters
         if not args.adapter or name in args.adapter
     ]
-    if json_mode:
+    if isinstance(renderer, _IngestJsonRenderer):
         for name in zero_discovery:
             renderer._emit({
                 "type": "adapter_warning",
@@ -665,7 +665,7 @@ def cmd_ingest(args) -> int:
         if (d := adapter_deprecation(name))
     ]
     for name, d in deprecated:
-        if json_mode:
+        if isinstance(renderer, _IngestJsonRenderer):
             renderer._emit({
                 "type": "adapter_warning",
                 "kind": "deprecated",

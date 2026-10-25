@@ -204,11 +204,19 @@ def test_fetch_registry_names_existing_adapter_and_mirror_location():
         assert adapters[name].default_locations()[0].endswith(f"mirror/{name}")
 
 
-def test_import_sniff_accepts_export_shapes_only():
-    from pathlib import Path
+def test_import_sniff_accepts_named_files_with_export_payload_shape(tmp_path):
+    import json
 
     from siftd.fetch.chatgpt_web import sniff
 
-    assert sniff(Path("conversations.json"))
-    assert sniff(Path("conversations-001.json"))
-    assert not sniff(Path("other.json"))
+    payload = [{"id": "fixture", "mapping": {}, "current_node": None}]
+    standard = tmp_path / "conversations.json"
+    split = tmp_path / "conversations-001.json"
+    unrelated = tmp_path / "other.json"
+    for path in (standard, split, unrelated):
+        path.write_text(json.dumps(payload))
+
+    assert sniff(standard)
+    assert sniff(split)
+    assert not sniff(unrelated)
+    assert not sniff(tmp_path / "conversations-002.json")

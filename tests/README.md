@@ -113,11 +113,11 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 208 | 3668 |
+| `tests/` | 208 | 3669 |
 | `tests/adapters/` | 22 | 483 |
 | `tests/architecture/` | 16 | 97 |
 | `tests/cli/` | 31 | 691 |
-| `tests/fetch/` | 1 | 14 |
+| `tests/fetch/` | 2 | 20 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -133,7 +133,7 @@ docstring so its row is meaningful.
 | [test_api_doctor.py](test_api_doctor.py) | 6 | Tests for siftd.api.doctor — wrapper re-exports from siftd.doctor. |
 | [test_api_events.py](test_api_events.py) | 24 | Phase 4: tests for the event detail surface. |
 | [test_api_export_edges.py](test_api_export_edges.py) | 1 | — |
-| [test_api_ingest.py](test_api_ingest.py) | 15 | Tests for siftd.api.ingest. |
+| [test_api_ingest.py](test_api_ingest.py) | 16 | Tests for siftd.api.ingest. |
 | [test_api_init_edges.py](test_api_init_edges.py) | 1 | — |
 | [test_api_merge_edges.py](test_api_merge_edges.py) | 2 | — |
 | [test_api_migrations_edges.py](test_api_migrations_edges.py) | 2 | — |
@@ -421,6 +421,7 @@ docstring so its row is meaningful.
 
 | File | Tests | Summary |
 |------|-------|---------|
+| [fetch/test_import.py](fetch/test_import.py) | 6 | Explicit export recognition, provider dispatch, and CLI-to-database import. |
 | [fetch/test_mirror.py](fetch/test_mirror.py) | 14 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
 
 ### `tests/snapshots/`

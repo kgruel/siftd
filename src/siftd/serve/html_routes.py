@@ -602,6 +602,7 @@ def ui_folio(
 
     owner = _effective_owner(request, None)
     fmt = get_format("html")
+    assert fmt is not None  # The serve UI requires the registered HTML formatter.
     # depth=3 fetches the rollup's canonical cost (+ tags) for the ledger foot.
     # The body mode rides the fidelity's visibility axis: reading needs only
     # text; trace inlines tool I/O + thinking, which get_conversation populates
@@ -765,6 +766,7 @@ def ui_sessions(
     )
 
     fmt = get_format("html")
+    assert fmt is not None  # The serve UI requires the registered HTML formatter.
     return _html_response(fmt.render_sessions(
         live, summaries,
         live_enabled=live_enabled,
@@ -797,6 +799,7 @@ def ui_tags(request: Request, db_path: Path) -> Response:
     owner = _effective_owner(request, None)
     tags = list_tags(db_path=db_path, owner=owner)
     fmt = get_format("html")
+    assert fmt is not None  # The serve UI requires the registered HTML formatter.
     return _html_response(fmt.render_tags(
         tags,
         list_base="/find",
@@ -843,6 +846,7 @@ def ui_workspaces(
     # an owner scope also avoids advertising cross-tenant corpus shape.
     duplicates = workspace_duplicate_count(db_path) if owner is None else (0, 0)
     fmt = get_format("html")
+    assert fmt is not None  # The serve UI requires the registered HTML formatter.
     return _html_response(fmt.render_workspaces(
         rows,
         detail_base="/workspace",
@@ -890,6 +894,7 @@ def ui_workspace_detail(
     if detail is None:
         return _html_response(_stub("workspaces", "Workspaces", f"not found: {ws_id[:12]}"))
     fmt = get_format("html")
+    assert fmt is not None  # The serve UI requires the registered HTML formatter.
     return _html_response(fmt.render_workspace_detail(
         detail, fidelity,
         detail_base="/folio",
@@ -1493,6 +1498,7 @@ def ui_query(
     full_text = bool(full)
 
     fmt = get_format("html")
+    assert fmt is not None  # The serve UI requires the registered HTML formatter.
     ctx = {"detail_base": "/folio", "shell_base": "/"}
 
     # A content query routes through the engine. The find box is untrusted text;
@@ -1580,6 +1586,7 @@ def ui_find_context(
     from siftd.output.html_fmt import SEARCH_CONTEXT_RINGS, SEARCH_PREVIEW_CHARS
 
     fmt = get_format("html")
+    assert fmt is not None  # The serve UI requires the registered HTML formatter.
     # Clamp untrusted inputs: w to the allowed rings (else collapsed), at >= 0.
     w = w if w in SEARCH_CONTEXT_RINGS else 0
     conv_id = (id or "").strip()
@@ -1681,6 +1688,7 @@ def ui_follow(
     from siftd.output.html_fmt import folio_detail_from_session
 
     fmt = get_format("html")
+    assert fmt is not None  # The serve UI requires the registered HTML formatter.
     fidelity = _fidelity(depth=2, chars=0, tools=True, thinking=True)
 
     folio_detail = folio_detail_from_session(detail)
@@ -1848,6 +1856,7 @@ async def ui_tag_pin(request: Request, db_path: Path) -> Response:
 
     tags = list_tags(db_path=db_path, owner=owner)
     fmt = get_format("html")
+    assert fmt is not None  # The serve UI requires the registered HTML formatter.
     return _html_response(fmt.render_tags(
         tags, list_base="/find", shell_base="/", pin_action_url="/tag/pin",
     ))
@@ -1891,6 +1900,7 @@ async def ui_workspace_pin(request: Request, db_path: Path) -> Response:
     rows = list_workspaces(db_path=db_path, owner=owner, n=1000, with_usage=True, sort=sort)
     duplicates = workspace_duplicate_count(db_path) if owner is None else (0, 0)
     fmt = get_format("html")
+    assert fmt is not None  # The serve UI requires the registered HTML formatter.
     return _html_response(fmt.render_workspaces(
         rows,
         detail_base="/workspace",

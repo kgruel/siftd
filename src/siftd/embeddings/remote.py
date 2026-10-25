@@ -58,7 +58,7 @@ class RemoteBackend:
         self.model = model
         # int once known; None only until the first response is learned (ollama/custom
         # with no preset default). Typed int for EmbeddingBackend protocol conformance.
-        self.dimension: int = dimension  # type: ignore[assignment]
+        self.dimension: int = dimension
         self._url = base_url.rstrip("/") + "/embeddings"
         self._intent_style = intent_style
         self._max_batch = max(1, max_batch)

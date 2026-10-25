@@ -1,0 +1,231 @@
+"""Explicit export recognition, provider dispatch, and CLI-to-database import."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from siftd.api.fetch import import_path
+from siftd.errors import UserInputError
+from siftd.fetch import chatgpt_web
+from siftd.fetch.mirror import MirrorEntry
+
+FIXTURE_ROOT = Path("tests/fixtures/adapters/chatgpt_web")
+
+
+def _raw_export() -> dict:
+    envelope = json.loads((FIXTURE_ROOT / "synthetic_export/input.json").read_text())
+    # The fixture stores the provider row inside the mirror envelope; official
+    # exports carry that identity on the row itself.
+    return {**envelope["conversation"], "id": envelope["id"]}
+
+
+def test_chatgpt_sniff_requires_member_name_and_expected_payload(tmp_path):
+    unrelated = tmp_path / "unrelated.zip"
+    with zipfile.ZipFile(unrelated, "w") as archive:
+        archive.writestr("readme.txt", "not a conversation export")
+        archive.writestr("conversations.json", "{\"not\": \"a conversation\"}")
+    assert not chatgpt_web.sniff(unrelated)
+
+    wrong_shape = tmp_path / "conversations-001.json"
+    wrong_shape.write_text(json.dumps([{"id": "fixture", "mapping": []}]))
+    assert not chatgpt_web.sniff(wrong_shape)
+
+    valid_zip = tmp_path / "archive.zip"
+    with zipfile.ZipFile(valid_zip, "w") as archive:
+        archive.writestr("nested/conversations-001.json", json.dumps([_raw_export()]))
+    assert chatgpt_web.sniff(valid_zip)
+    assert len(list(chatgpt_web.explode(valid_zip))) == 1
+
+
+def test_import_rejects_unrecognized_files_with_user_input_error(tmp_path):
+    archive = tmp_path / "unrelated.zip"
+    with zipfile.ZipFile(archive, "w") as output:
+        output.writestr("unrelated.txt", "fixture")
+
+    with pytest.raises(UserInputError, match="Unrecognized import"):
+        import_path(archive)
+
+
+def test_import_checks_every_provider_and_dispatches_by_kind(tmp_path, monkeypatch):
+    archive = tmp_path / "multi-provider.zip"
+    archive.write_bytes(b"test archive")
+    calls = []
+
+    def provider(name):
+        def explode(_path):
+            calls.append(f"explode:{name}")
+            return [MirrorEntry(name, "fixture-id", "2026-10-24T15:00:00Z", "export", {"id": "fixture"})]
+
+        return SimpleNamespace(
+            NAME=name,
+            KIND="snapshot",
+            sniff=lambda _path: calls.append(f"sniff:{name}") or True,
+            explode=explode,
+        )
+
+    monkeypatch.setattr("siftd.api.fetch.REGISTRY", {"first": provider("first"), "second": provider("second")})
+    monkeypatch.setattr("siftd.api.fetch.AdapterLock", lambda _name: _NullLock())
+    writes = []
+    monkeypatch.setattr("siftd.api.fetch.write_entry", lambda entry, kind: writes.append((entry.adapter, kind)) or True)
+
+    assert import_path(archive) == 2
+    assert calls == ["sniff:first", "explode:first", "sniff:second", "explode:second"]
+    assert writes == [("first", "snapshot"), ("second", "snapshot")]
+
+
+class _NullLock:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return None
+
+
+def test_registry_falls_through_when_chatgpt_does_not_claim_unrelated_zip(tmp_path, monkeypatch):
+    archive = tmp_path / "unrelated.zip"
+    with zipfile.ZipFile(archive, "w") as output:
+        output.writestr("other.txt", "fixture")
+    calls = []
+    fallback = SimpleNamespace(
+        NAME="other_web",
+        KIND="snapshot",
+        sniff=lambda _path: calls.append("fallback:sniff") or True,
+        explode=lambda _path: [
+            MirrorEntry("other_web", "fixture", "2026-10-24T15:00:00Z", "export", {})
+        ],
+    )
+    monkeypatch.setattr("siftd.api.fetch.REGISTRY", {"chatgpt_web": chatgpt_web, "other_web": fallback})
+    monkeypatch.setattr("siftd.api.fetch.AdapterLock", lambda _name: _NullLock())
+    monkeypatch.setattr("siftd.api.fetch.write_entry", lambda _entry, _kind: True)
+
+    assert import_path(archive) == 1
+    assert calls == ["fallback:sniff"]
+
+
+def test_unrecognized_cli_import_is_a_notice_not_an_empty_success(tmp_path, monkeypatch, capsys):
+    from siftd.cli import main
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    unknown = tmp_path / "unrelated.zip"
+    with zipfile.ZipFile(unknown, "w") as output:
+        output.writestr("readme.txt", "not an export")
+
+    assert main(["ingest", "--import", str(unknown), "-a", "chatgpt_web", "-v"]) == 0
+    assert "Unrecognized import" in capsys.readouterr().err
+
+
+def test_cli_import_mirror_ingest_and_replacement_are_idempotent(tmp_path, monkeypatch):
+    from siftd.cli import main
+    from siftd.fetch.mirror import MirrorEntry, write_entry
+    from siftd.storage.tags import apply_tag, get_or_create_tag, get_tags_for
+
+    data_home = tmp_path / "data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    export_path = tmp_path / "conversations.json"
+    export_path.write_text(json.dumps([_raw_export()]))
+
+    assert main(["ingest", "--import", str(export_path), "-a", "chatgpt_web", "-v"]) == 0
+    mirror_path = data_home / "siftd/mirror/chatgpt_web/synthetic-chat-1.json"
+    assert mirror_path.is_file()
+    db_path = data_home / "siftd/siftd.db"
+
+    def inspect():
+        conn = sqlite3.connect(db_path)
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT c.id FROM conversations c JOIN harnesses h ON h.id=c.harness_id "
+            "WHERE h.name='chatgpt_web' AND c.external_id='chatgpt_web::synthetic-chat-1'"
+        ).fetchone()
+        assert row is not None
+        conversation_id = row["id"]
+        counts = {
+            kind: conn.execute(
+                "SELECT COUNT(*) FROM events WHERE conversation_id=? AND kind=?",
+                (conversation_id, kind),
+            ).fetchone()[0]
+            for kind in ("prompt", "response", "tool_call")
+        }
+        model_count = conn.execute(
+            "SELECT COUNT(*) FROM event_response er "
+            "JOIN events e ON e.id=er.event_id JOIN models m ON m.id=er.model_id "
+            "WHERE e.conversation_id=? AND m.raw_name='gpt-test-model'",
+            (conversation_id,),
+        ).fetchone()[0]
+        paired_calls = conn.execute(
+            "SELECT COUNT(*) FROM event_tool_call tc JOIN events e ON e.id=tc.event_id "
+            "WHERE e.conversation_id=? AND tc.result_hash IS NOT NULL",
+            (conversation_id,),
+        ).fetchone()[0]
+        conn.close()
+        return conversation_id, counts, model_count, paired_calls
+
+    original_id, counts, model_count, paired_calls = inspect()
+    assert counts["prompt"] == 3
+    assert counts["response"] > 0
+    assert counts["tool_call"] == 5
+    assert model_count == 13  # two provider responses intentionally have no model slug
+    assert paired_calls == 3
+
+    # Identical export input is not a file change or a conversation replacement.
+    mirror_bytes = mirror_path.read_bytes()
+    conn = sqlite3.connect(db_path)
+    prior_file = conn.execute(
+        "SELECT file_hash, ingested_at FROM ingested_files WHERE path=?", (str(mirror_path),)
+    ).fetchone()
+    conn.close()
+    assert main(["ingest", "--import", str(export_path), "-a", "chatgpt_web", "-v"]) == 0
+    assert inspect() == (original_id, counts, model_count, paired_calls)
+    assert mirror_path.read_bytes() == mirror_bytes
+    conn = sqlite3.connect(db_path)
+    assert conn.execute(
+        "SELECT file_hash, ingested_at FROM ingested_files WHERE path=?", (str(mirror_path),)
+    ).fetchone() == prior_file
+    conn.close()
+
+    api = json.loads((FIXTURE_ROOT / "api/input.json").read_text())
+    api_conversation = api["conversation"]
+    api_conversation["update_time"] += 60
+    from datetime import UTC, datetime
+
+    updated_at = datetime.fromtimestamp(api_conversation["update_time"], UTC).isoformat()
+    assert write_entry(
+        MirrorEntry(
+            "chatgpt_web",
+            api["id"],
+            updated_at,
+            "api",
+            api_conversation,
+            acquired_at="fixed",
+        ),
+        "snapshot",
+    )
+
+    # Put a user tag on the export copy, then ingest the newer API-origin copy.
+    conn = sqlite3.connect(db_path)
+    tag_id = get_or_create_tag(conn, "test:web-import-retained")
+    apply_tag(conn, "conversation", original_id, tag_id, commit=True)
+    conn.close()
+    assert main(["ingest", "--no-fetch", "-a", "chatgpt_web", "-v"]) == 0
+    replacement_id, replacement_counts, replacement_models, replacement_calls = inspect()
+    assert (replacement_counts, replacement_models, replacement_calls) == (counts, model_count, paired_calls)
+
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    assert [tag["name"] for tag in get_tags_for(conn, "conversation", replacement_id)] == ["test:web-import-retained"]
+    conn.close()
+
+    # The stale, byte-identical export cannot replace the API snapshot; re-ingest is a no-op.
+    assert main(["ingest", "--import", str(export_path), "-a", "chatgpt_web", "-v"]) == 0
+    assert inspect() == (replacement_id, replacement_counts, replacement_models, replacement_calls)

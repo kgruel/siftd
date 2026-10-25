@@ -219,8 +219,11 @@ def run_ingest(
     ``result.auto_index.notice``) until any surface has shown the notice — interactive
     ingest, or the first explicit ``siftd embed``.
 
-    The *database* phase runs under an exclusive advisory lock on the database: a second
-    concurrent invocation does nothing and returns ``skipped_locked=True`` (stats None).
+    Acquisition is best-effort and runs before the database lock. If ``on_notice`` is absent,
+    acquisition failures are emitted as WARNING log records on ``siftd.api.ingest``; they never
+    turn an otherwise successful ingest into a failure. With a callback, the notice is sent
+    there instead. The *database* phase runs under an exclusive advisory lock on the database:
+    a second concurrent invocation does nothing and returns ``skipped_locked=True`` (stats None).
     This is the single funnel into :func:`~siftd.ingestion.ingest_all` — the CLI ``ingest``
     command and ``doctor fix --ingest`` are its only callers — so the lock belongs here, not
     in either surface.
@@ -237,13 +240,24 @@ def run_ingest(
     """
     if force and not reparse:
         raise UserInputError("--force applies only with --reparse")
-    # Acquisition is a best-effort pre-phase outside the database lock.
+    # Acquisition is a best-effort pre-phase outside the database lock. Direct API
+    # callers often have no notice callback; in that case the logger is the visible
+    # surface rather than silently discarding an import failure.
+    def _acquisition_notice(message: str) -> None:
+        if on_notice is None:
+            logger.warning("%s", message)
+            return
+        try:
+            on_notice(message)
+        except Exception:
+            logger.warning("Acquisition notice callback failed; %s", message, exc_info=True)
+
     try:
         from siftd.api.fetch import acquire
-        acquire(imports=imports, no_fetch=no_fetch, on_notice=on_notice)
+
+        acquire(imports=imports, no_fetch=no_fetch, on_notice=_acquisition_notice)
     except Exception as exc:
-        if on_notice:
-            on_notice(f"Acquisition failed: {exc}")
+        _acquisition_notice(f"Acquisition failed: {exc}")
     path = Path(db_path)
     started = perf_counter()
 
