@@ -11,6 +11,7 @@ from datetime import UTC
 from pathlib import Path
 from typing import cast
 
+from siftd.dateparse import to_utc
 from siftd.fetch.mirror import MirrorEntry, validate_component
 
 NAME = "chatgpt_web"
@@ -125,6 +126,19 @@ def explode(path: Path) -> Iterable[MirrorEntry]:
         raise ValueError("Malformed ChatGPT export entry(s): " + "; ".join(failures))
 
 
+def _normalize_timestamp(value: object) -> str:
+    """Validate and normalize a ChatGPT epoch or ISO timestamp to UTC."""
+    from datetime import datetime
+
+    if isinstance(value, bool):
+        raise ValueError("update_time must be epoch seconds or an ISO 8601 timestamp")
+    if isinstance(value, (int, float)):
+        value = datetime.fromtimestamp(value, UTC).isoformat()
+    if not isinstance(value, str):
+        raise ValueError("update_time must be epoch seconds or an ISO 8601 timestamp")
+    return to_utc(value).isoformat()
+
+
 def _decode(rows: object, *, source: str) -> tuple[list[MirrorEntry], list[str]]:
     if isinstance(rows, dict):
         rows = [rows]
@@ -144,14 +158,12 @@ def _decode(rows: object, *, source: str) -> tuple[list[MirrorEntry], list[str]]
             if not isinstance(cid, str) or not cid:
                 raise ValueError("conversation id must be a non-empty string")
             validate_component(cid, label="conversation id")
-            updated = conversation.get("update_time") or conversation.get("create_time") or 0
-            from datetime import datetime
-
-            when = (
-                datetime.fromtimestamp(float(updated), UTC).isoformat()
-                if isinstance(updated, (int, float))
-                else str(updated)
-            )
+            updated = conversation.get("update_time")
+            if updated is None:
+                updated = conversation.get("create_time")
+            if updated is None:
+                updated = 0
+            when = _normalize_timestamp(updated)
             entries.append(MirrorEntry(NAME, cid, when, "export", conversation))
         except (OSError, OverflowError, TypeError, ValueError) as exc:
             failures.append(f"{source}: conversation {index}: {exc}")

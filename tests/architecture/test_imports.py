@@ -136,6 +136,16 @@ def _relative_module(module_path: str, level: int, module: str | None) -> str | 
     return ".".join(base)
 
 
+def _is_siftd_module(module_path: str) -> bool:
+    """Whether a qualified siftd name denotes a module, not a root export."""
+    if module_path == "siftd":
+        return True
+    if not module_path.startswith("siftd."):
+        return False
+    path = SRC.joinpath(*module_path.split(".")[1:])
+    return path.with_suffix(".py").is_file() or (path / "__init__.py").is_file()
+
+
 def imports_from_source(source: str, module_path: str) -> list[str]:
     """Collect imported module paths, including externals and relative imports.
 
@@ -190,9 +200,14 @@ def imports_from_source(source: str, module_path: str) -> list[str]:
                 if not node.names:
                     self.imports.append(base)
                 else:
-                    self.imports.extend(
-                        f"{base}.{alias.name}" if alias.name != "*" else base for alias in node.names
-                    )
+                    for alias in node.names:
+                        candidate = f"{base}.{alias.name}"
+                        # Root exports such as ``get_stats`` are not modules.
+                        # Treating them as guessed submodules creates an
+                        # ungrouped import and a false boundary violation.
+                        self.imports.append(
+                            candidate if alias.name != "*" and _is_siftd_module(candidate) else base
+                        )
                 return
             self.imports.append(base)
             self.imports.extend(
@@ -367,6 +382,13 @@ def test_fetch_boundary_checker_allows_root_relative_imports():
     assert not fetch_import_violations("from .. import domain", "siftd.fetch.synthetic")
     assert not fetch_import_violations("from ..domain import Conversation", "siftd.fetch.synthetic")
     assert not fetch_import_violations("from . import mirror", "siftd.fetch.synthetic")
+
+
+def test_root_relative_package_exports_are_not_guessed_as_submodules():
+    """A root re-export is grouped as the root package, not a fictitious module."""
+    imports = imports_from_source("from .. import get_stats", "siftd.api.synthetic")
+    assert imports == ["siftd"]
+    assert group_for_module(imports[0]) == "api"
 
 
 def test_network_boundary_checker_rejects_external_and_transport_imports():

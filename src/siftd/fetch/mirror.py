@@ -78,7 +78,13 @@ class MirrorEntry:
 def should_replace(incoming: Mapping[str, Any], stored: Mapping[str, Any]) -> bool:
     """Apply snapshot ordering to timestamps as instants, then rank tied origins."""
     incoming_at = to_utc(str(incoming["updated_at"]))
-    stored_at = to_utc(str(stored["updated_at"]))
+    try:
+        stored_at = to_utc(str(stored["updated_at"]))
+    except (KeyError, TypeError, ValueError):
+        # An earlier release could have persisted an unchecked timestamp.
+        # A valid snapshot repairs that envelope; an invalid incoming value is
+        # still rejected above.
+        return True
     return incoming_at > stored_at or (
         incoming_at == stored_at
         and _ORIGIN_RANK.get(str(incoming.get("origin")), -1) > _ORIGIN_RANK.get(str(stored.get("origin")), -1)
@@ -108,6 +114,9 @@ def write_snapshot(entry: MirrorEntry, root: Path | None = None) -> bool:
     """Write a whole-conversation snapshot only when its ordering wins."""
     path = _destination(entry, root)
     value = entry.envelope()
+    # The initial-write path has no stored timestamp for should_replace() to
+    # validate, so validate every incoming envelope before any write decision.
+    to_utc(str(value["updated_at"]))
     encoded = _encode(value)
 
     if path.exists():
@@ -151,6 +160,7 @@ def write_log(entry: MirrorEntry, root: Path | None = None) -> bool:
     """
     path = _destination(entry, root)
     value = entry.envelope()
+    to_utc(str(value["updated_at"]))
     incoming_records = _log_records(value["conversation"])
 
     if not path.exists():
@@ -183,7 +193,11 @@ def write_log(entry: MirrorEntry, root: Path | None = None) -> bool:
     merged["conversation"] = [*existing_records, *additions]
     # A window may be older than the one already stored; preserve the high-water
     # timestamp spelling that names the later instant.
-    if to_utc(str(stored["updated_at"])) > to_utc(str(value["updated_at"])):
+    try:
+        stored_at = to_utc(str(stored["updated_at"]))
+    except (KeyError, TypeError, ValueError):
+        stored_at = None
+    if stored_at is not None and stored_at > to_utc(str(value["updated_at"])):
         merged["updated_at"] = stored["updated_at"]
     _atomic_replace(path, _encode(merged))
     return True

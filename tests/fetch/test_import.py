@@ -82,6 +82,42 @@ def test_split_archive_keeps_valid_members_and_notices_malformed_member(
     assert row is not None, "the valid split member must still reach the database"
 
 
+def test_invalid_chatgpt_timestamp_is_not_mirrored_and_corrected_import_succeeds(
+    tmp_path, monkeypatch, capsys
+):
+    from siftd.cli import main
+
+    data_home = tmp_path / "data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+    malformed = _raw_export()
+    malformed["id"] = "correctable-conversation"
+    malformed["update_time"] = "invalid-timestamp"
+    sibling = _raw_export()
+    sibling["id"] = "valid-sibling"
+    export_path = tmp_path / "conversations.json"
+    export_path.write_text(json.dumps([malformed, sibling]))
+
+    assert main(["ingest", "--import", str(export_path), "-a", "chatgpt_web", "-v"]) == 0
+    notice = capsys.readouterr().err
+    assert "conversations.json: conversation 0" in notice
+    mirror_root = data_home / "siftd/mirror/chatgpt_web"
+    assert not (mirror_root / "correctable-conversation.json").exists()
+    assert (mirror_root / "valid-sibling.json").is_file()
+
+    corrected = _raw_export()
+    corrected["id"] = "correctable-conversation"
+    corrected["update_time"] = 1_792_824_500
+    export_path.write_text(json.dumps([corrected]))
+    assert main(["ingest", "--import", str(export_path), "-a", "chatgpt_web", "-v"]) == 0
+    capsys.readouterr()
+    envelope = json.loads((mirror_root / "correctable-conversation.json").read_text())
+    assert envelope["updated_at"] == "2026-10-24T06:48:20+00:00"
+
+
 def test_invalid_identifier_does_not_block_later_split_member(tmp_path, monkeypatch, capsys):
     from siftd.cli import main
 
@@ -207,7 +243,7 @@ def test_unrecognized_cli_import_is_a_notice_not_an_empty_success(tmp_path, monk
     assert "Unrecognized import" in capsys.readouterr().err
 
 
-def test_no_fetch_skips_an_explicit_import(tmp_path, monkeypatch):
+def test_no_fetch_skips_acquisition_and_an_explicit_import(tmp_path, monkeypatch):
     from siftd.cli import main
 
     data_home = tmp_path / "data"
@@ -220,6 +256,10 @@ def test_no_fetch_skips_an_explicit_import(tmp_path, monkeypatch):
     conversation["id"] = "no-fetch-conversation"
     export_path = tmp_path / "conversations.json"
     export_path.write_text(json.dumps([conversation]))
+    monkeypatch.setattr(
+        "siftd.api.fetch.import_path",
+        lambda _path: pytest.fail("--no-fetch called the import acquisition path"),
+    )
 
     assert main(
         ["ingest", "--import", str(export_path), "--no-fetch", "-a", "chatgpt_web", "-v"]

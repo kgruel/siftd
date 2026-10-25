@@ -37,6 +37,49 @@ def test_snapshot_ordering_compares_instants(incoming, stored, expected):
     assert should_replace(entry(incoming).envelope(), entry(stored, "api").envelope()) is expected
 
 
+@pytest.mark.parametrize(
+    ("kind", "conversation"),
+    [
+        ("snapshot", {"body": "synthetic"}),
+        ("log", [{"time": "2026-10-24T15:00:00Z", "prompt": "synthetic"}]),
+    ],
+)
+def test_initial_mirror_writes_reject_invalid_update_timestamps(tmp_path, kind, conversation):
+    value = MirrorEntry(
+        "chatgpt_web" if kind == "snapshot" else "gemini_web",
+        "invalid-time",
+        "invalid-timestamp",
+        "api" if kind == "snapshot" else "takeout",
+        conversation,
+        acquired_at="fixed",
+    )
+    with pytest.raises(ValueError, match="invalid timestamp"):
+        write_entry(value, kind, tmp_path)
+    assert not (tmp_path / value.adapter / "invalid-time.json").exists()
+
+
+def test_valid_snapshot_repairs_a_stored_invalid_timestamp(tmp_path):
+    path = tmp_path / "chatgpt_web/fixture.json"
+    path.parent.mkdir()
+    path.write_text(
+        json.dumps(
+            {
+                "siftd_mirror": 1,
+                "adapter": "chatgpt_web",
+                "id": "fixture",
+                "updated_at": "invalid-timestamp",
+                "origin": "export",
+                "conversation": {"body": "old"},
+            }
+        )
+    )
+
+    assert write_snapshot(entry("2026-10-24T15:00:00Z", body="corrected"), tmp_path)
+    stored = json.loads(path.read_text())
+    assert stored["updated_at"] == "2026-10-24T15:00:00Z"
+    assert stored["conversation"] == {"body": "corrected"}
+
+
 def test_snapshot_origin_rank_applies_only_on_equal_instants():
     api = entry("2026-10-24T15:02:11Z", "api").envelope()
     export = entry("2026-10-24T17:02:11+02:00", "export").envelope()
@@ -195,6 +238,64 @@ def test_log_union_identity_uses_time_and_prompt_digest_on_each_write(tmp_path):
         ("2026-10-24T15:00:00Z", "same-time first"),
         ("2026-10-24T14:00:00Z", "same-time third"),
         ("2026-10-24T16:00:00Z", "same-time first"),
+    ]
+
+
+def test_log_union_key_distinguishes_prompts_at_the_same_time(tmp_path):
+    first = MirrorEntry(
+        "gemini_web",
+        "same-time-prompts",
+        "2026-10-24T15:00:00Z",
+        "takeout",
+        [{"time": "2026-10-24T15:00:00Z", "prompt": "synthetic prompt one"}],
+        acquired_at="fixed-1",
+    )
+    second = MirrorEntry(
+        "gemini_web",
+        "same-time-prompts",
+        "2026-10-24T15:00:00Z",
+        "takeout",
+        [{"time": "2026-10-24T15:00:00Z", "prompt": "synthetic prompt two"}],
+        acquired_at="fixed-2",
+    )
+
+    assert write_log(first, tmp_path)
+    assert write_log(second, tmp_path)
+    prompts = [
+        record["prompt"]
+        for record in json.loads(
+            (tmp_path / "gemini_web/same-time-prompts.json").read_text()
+        )["conversation"]
+    ]
+    assert prompts == ["synthetic prompt one", "synthetic prompt two"]
+
+
+def test_log_union_key_distinguishes_times_for_the_same_prompt(tmp_path):
+    first = MirrorEntry(
+        "gemini_web",
+        "same-prompt-times",
+        "2026-10-24T15:00:00Z",
+        "takeout",
+        [{"time": "2026-10-24T14:00:00Z", "prompt": "synthetic repeated prompt"}],
+        acquired_at="fixed-1",
+    )
+    second = MirrorEntry(
+        "gemini_web",
+        "same-prompt-times",
+        "2026-10-24T16:00:00Z",
+        "takeout",
+        [{"time": "2026-10-24T15:00:00Z", "prompt": "synthetic repeated prompt"}],
+        acquired_at="fixed-2",
+    )
+
+    assert write_log(first, tmp_path)
+    assert write_log(second, tmp_path)
+    records = json.loads(
+        (tmp_path / "gemini_web/same-prompt-times.json").read_text()
+    )["conversation"]
+    assert [(record["time"], record["prompt"]) for record in records] == [
+        ("2026-10-24T14:00:00Z", "synthetic repeated prompt"),
+        ("2026-10-24T15:00:00Z", "synthetic repeated prompt"),
     ]
 
 

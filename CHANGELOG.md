@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`siftd ingest --import PATH` imports supported ChatGPT exports** (JSON or ZIP)
   into the mirror before ordinary ingestion; unrecognized imports are reported,
-  and valid split-archive members survive alongside a notice naming malformed ones.
+  malformed timestamps cannot poison mirror ordering, and valid entries survive
+  alongside a notice naming malformed members.
 - **ChatGPT web mirror conversations are decoded** in active ancestry order,
   preserving timestamps, per-message models, thinking, tool pairing, and named
   branch/content omissions.
