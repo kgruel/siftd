@@ -173,6 +173,7 @@ def _thread_id(record: Mapping[str, object]) -> str | None:
     return None
 
 
+# Keep this list aligned with the localized-prefix table in this module's README.
 _ACTIVITY_PREFIXES = ("asked gemini", "gemini asked", "prompted", "отправлен запрос")
 
 
@@ -262,6 +263,9 @@ def _decode(payload: object, *, source: str) -> tuple[list[MirrorEntry], list[st
     entries: list[MirrorEntry] = []
     for conversation_id, records in groups.items():
         validate_component(conversation_id, label="conversation id")
+        # Takeout does not promise chronological array order. Preserve source order
+        # for ties, but make the decoded conversation's event order temporal.
+        records.sort(key=lambda record: to_utc(cast(str, record["time"])))
         latest = max(to_utc(cast(str, record["time"])) for record in records)
         entries.append(
             MirrorEntry(

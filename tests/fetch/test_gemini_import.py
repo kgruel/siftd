@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import zipfile
 from pathlib import Path
 
@@ -59,6 +60,17 @@ def test_explode_groups_by_gemini_thread_and_keeps_unlinked_activity(tmp_path):
     assert threaded.conversation[0]["safeHtmlItem"] == "<p>Synthetic <b>answer</b> one &amp; only.</p>"
     assert threaded.conversation[0]["response_text"] == "Synthetic\nanswer\none & only."
     assert unlinked.conversation[0]["thread_id"] is None
+
+
+def test_takeout_records_are_sorted_by_time_not_export_array_order(tmp_path):
+    source = tmp_path / "MyActivity.json"
+    source.write_text(json.dumps(list(reversed(_payload()))), encoding="utf-8")
+
+    entry = next(entry for entry in gemini_web.explode(source) if entry.id == "synthetic-thread-1")
+    assert [record["time"] for record in entry.conversation] == [
+        "2026-10-24T10:00:00+00:00",
+        "2026-10-24T10:02:00+00:00",
+    ]
 
 
 def test_safe_html_block_array_is_retained_and_text_is_extracted():
@@ -167,6 +179,69 @@ def test_valid_json_is_kept_but_every_html_member_is_reported(
     assert "old/Gemini Apps/MyActivity.html" in str(error.value)
     assert "new/Gemini Apps/MyActivity.html" in str(error.value)
     assert (data_home / "siftd/mirror/gemini_web/synthetic-thread-1.json").is_file()
+
+
+def test_cli_import_keeps_aged_out_records_in_mirror_and_database(tmp_path, monkeypatch):
+    from siftd.cli import main
+
+    data_home = tmp_path / "data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+    initial_path = tmp_path / "initial" / "MyActivity.json"
+    initial_path.parent.mkdir()
+    initial_path.write_text(json.dumps(_payload()), encoding="utf-8")
+    args = ["ingest", "--import", str(initial_path), "-a", "gemini_web", "-v"]
+    assert main(args) == 0
+
+    # A later export window contains only a new activity; the old rows have aged out.
+    later_row = _payload()[1]
+    later_row["time"] = "2026-10-24T10:04:00Z"
+    later_row["title"] = "Prompted Synthetic late arrival"
+    later_row["safeHtmlItem"] = "<p>Synthetic late response.</p>"
+    later_path = tmp_path / "later" / "MyActivity.json"
+    later_path.parent.mkdir()
+    later_path.write_text(json.dumps([later_row]), encoding="utf-8")
+    assert main(["ingest", "--import", str(later_path), "-a", "gemini_web", "-v"]) == 0
+
+    mirror_path = data_home / "siftd/mirror/gemini_web/synthetic-thread-1.json"
+    envelope = json.loads(mirror_path.read_text(encoding="utf-8"))
+    assert [record["prompt"] for record in envelope["conversation"]] == [
+        "Synthetic question one?",
+        "Synthetic question two?",
+        "Synthetic late arrival",
+    ]
+
+    conn = sqlite3.connect(data_home / "siftd/siftd.db")
+    conn.row_factory = sqlite3.Row
+    conversation = conn.execute(
+        "SELECT c.id, h.source, h.display_name FROM conversations c "
+        "JOIN harnesses h ON h.id=c.harness_id WHERE h.name='gemini_web' "
+        "AND c.external_id='gemini_web::synthetic-thread-1'"
+    ).fetchone()
+    assert conversation is not None
+    assert (conversation["source"], conversation["display_name"]) == ("google", "Gemini Web")
+    events = conn.execute(
+        "SELECT e.kind, ec.content FROM events e JOIN event_content ec ON ec.event_id=e.id "
+        "WHERE e.conversation_id=? ORDER BY e.sequence, ec.block_index",
+        (conversation["id"],),
+    ).fetchall()
+    prompts = [json.loads(row["content"])["text"] for row in events if row["kind"] == "prompt"]
+    assert prompts == [
+        "Synthetic question one?",
+        "Synthetic question two?",
+        "Synthetic late arrival",
+    ]
+    response_usage = conn.execute(
+        "SELECT er.model_id, er.input_tokens, er.output_tokens FROM event_response er "
+        "JOIN events e ON e.id=er.event_id WHERE e.conversation_id=?",
+        (conversation["id"],),
+    ).fetchall()
+    assert len(response_usage) == 3
+    assert all(tuple(row) == (None, None, None) for row in response_usage)
+    conn.close()
 
 
 def test_api_origin_snapshot_replaces_takeout_and_later_windows_cannot_overwrite(tmp_path):

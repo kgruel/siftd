@@ -37,11 +37,39 @@ def test_takeout_mirror_decodes_thread_records_and_preserves_html_and_fts_text(t
         "Synthetic question two?",
     ]
     first_response = conversation.prompts[0].responses[0]
+    assert first_response.model is None
+    assert first_response.usage is None
     assert [(block.block_type, block.content) for block in first_response.content] == [
         ("html", {"html": "<p>Synthetic <b>answer</b> one &amp; only.</p>"}),
         ("text", {"text": "Synthetic\nanswer\none & only."}),
     ]
     assert assembly.ledger.count(Disposition.UNKNOWN) == 0
+
+
+def test_decoder_orders_append_unioned_mirror_records_by_time(tmp_path):
+    entry = next(entry for entry in gemini_fetch.explode(FIXTURE) if entry.id == "synthetic-thread-1")
+    path = tmp_path / "mirror" / "not-a-gemini-directory" / "conversation.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {
+                "siftd_mirror": 1,
+                "adapter": "gemini_web",
+                "id": entry.id,
+                "updated_at": entry.updated_at,
+                "origin": "takeout",
+                "conversation": list(reversed(entry.conversation)),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assembly = adapt(gemini_web).assemble(Source("file", path))
+    prompts = assembly.conversations[0].prompts
+    assert [prompt.content[0].content["text"] for prompt in prompts] == [
+        "Synthetic question one?",
+        "Synthetic question two?",
+    ]
 
 
 def test_takeout_html_block_array_decodes_as_html_and_searchable_text(tmp_path):
@@ -87,4 +115,27 @@ def test_api_origin_is_not_misread_as_an_empty_takeout_log(tmp_path):
     )
     assembly = adapt(gemini_web).assemble(Source("file", path))
     assert assembly.conversations == []
-    assert assembly.ledger.reasons[(Disposition.UNKNOWN, "origin:api:decoder:deferred")] == 1
+    assert assembly.ledger.reasons[(Disposition.IGNORED, gemini_web.API_ORIGIN_DECODER_REASON)] == 1
+    assert assembly.ledger.count(Disposition.UNKNOWN) == 0
+
+
+def test_can_handle_uses_mirror_envelope_not_directory_name(tmp_path):
+    path = tmp_path / "arbitrary-directory" / "conversation.json"
+    path.parent.mkdir()
+    path.write_text(
+        json.dumps(
+            {
+                "siftd_mirror": 1,
+                "adapter": "gemini_web",
+                "id": "synthetic-thread",
+                "origin": "takeout",
+                "conversation": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert gemini_web.can_handle(Source("file", path))
+
+    wrong_adapter = tmp_path / "other.json"
+    wrong_adapter.write_text(json.dumps({"siftd_mirror": 1, "adapter": "other"}), encoding="utf-8")
+    assert not gemini_web.can_handle(Source("file", wrong_adapter))

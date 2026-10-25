@@ -20,6 +20,7 @@ DEFAULT_LOCATIONS: list[str] = []
 DEDUP_STRATEGY = "file"
 HARNESS_SOURCE = "google"
 HARNESS_DISPLAY_NAME = "Gemini Web"
+API_ORIGIN_DECODER_REASON = "origin:api:decoder:deferred"
 
 
 def default_locations() -> list[str]:
@@ -58,10 +59,18 @@ def _timestamp(value: object) -> str | None:
         return None
 
 
+def _record_order(record: dict) -> tuple[bool, str]:
+    timestamp = _timestamp(record.get("time"))
+    return timestamp is None, timestamp or ""
+
+
 def _records(value: object) -> list[dict]:
     if not isinstance(value, list):
         return []
-    return [cast(dict, record) for record in value if isinstance(record, dict)]
+    records = [cast(dict, record) for record in value if isinstance(record, dict)]
+    # Older mirrors and append-unioned Takeout windows need not already be sorted.
+    records.sort(key=_record_order)
+    return records
 
 
 def read(source: Source):
@@ -87,7 +96,15 @@ class GeminiWebDecoder:
     def decode(self, unit: dict) -> list[Record]:
         kind = unit.get("kind")
         if kind == "unsupported-origin":
-            return [Unknown(reason=f"origin:{unit.get('origin')}:decoder:deferred")]
+            # The api decoder is deliberately deferred to slice 7. Keep this
+            # named seam visible in the ledger instead of accepting an empty log.
+            origin = unit.get("origin")
+            if origin == "api":
+                reason = API_ORIGIN_DECODER_REASON
+            else:
+                label = origin if isinstance(origin, str) and origin else "missing"
+                reason = f"origin:{label}:unsupported"
+            return [Ignored(reason=reason)]
         if kind == "session":
             envelope = _object(unit.get("envelope"))
             identity = envelope.get("id")
@@ -117,19 +134,33 @@ class GeminiWebDecoder:
         if at is None or not isinstance(prompt, str):
             return [Unknown(reason="activity:record:invalid")]
 
-        records: list[Record] = [PromptRec(at=at, content=[ContentBlock("text", {"text": prompt})])]
+        decoded: list[Record] = [PromptRec(at=at, content=[ContentBlock("text", {"text": prompt})])]
         response_html = record.get("safeHtmlItem")
         response_text = record.get("response_text")
         response_content: list[ContentBlock] = []
-        for html in _response_html_blocks(response_html):
+        omissions: list[Ignored] = []
+        html_blocks = _response_html_blocks(response_html)
+        for html in html_blocks:
             # Keep provider HTML verbatim, while parser-derived text is a
             # separate block so the existing FTS index can find it.
             response_content.append(ContentBlock("html", {"html": html}))
+        if response_html is None:
+            omissions.append(Ignored(reason="activity:response:html:missing"))
+        elif isinstance(response_html, list) and len(html_blocks) != len(response_html):
+            omissions.append(Ignored(reason="activity:response:html:block:unsupported"))
+        elif not isinstance(response_html, (str, list)):
+            omissions.append(Ignored(reason="activity:response:html:unsupported"))
+        elif isinstance(response_html, list) and not response_html:
+            omissions.append(Ignored(reason="activity:response:html:empty"))
+
         if isinstance(response_text, str) and response_text:
             response_content.append(ContentBlock("text", {"text": response_text}))
+        elif not isinstance(response_text, str):
+            omissions.append(Ignored(reason="activity:response:text:missing"))
         if response_content:
-            records.append(ResponseRec(at=at, content=response_content))
-        return records
+            decoded.append(ResponseRec(at=at, content=response_content))
+        decoded.extend(omissions)
+        return decoded
 
 
 def _response_html_blocks(value: object) -> list[str]:
