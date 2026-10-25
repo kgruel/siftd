@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
-from datetime import UTC, datetime
-from pathlib import Path
 
+from siftd.adapters import web_mirror
 from siftd.adapters.records import (
     Ignored,
     PromptRec,
@@ -17,10 +16,9 @@ from siftd.adapters.records import (
     ToolResultRec,
     Unknown,
 )
+from siftd.adapters.web_mirror import object_or_empty as _object
 from siftd.adapters.web_tool_aliases import CHATGPT_WEB_TOOL_ALIASES
-from siftd.dateparse import to_utc
 from siftd.domain import ContentBlock, Source
-from siftd.paths import data_dir
 
 ADAPTER_INTERFACE_VERSION = 2
 SUPPORT_TIER = "contrib"
@@ -36,34 +34,16 @@ TOOL_ALIASES = CHATGPT_WEB_TOOL_ALIASES
 
 def default_locations() -> list[str]:
     """Return the mirror root for the current XDG data directory."""
-    DEFAULT_LOCATIONS[:] = [str(data_dir() / "mirror" / NAME)]
+    DEFAULT_LOCATIONS[:] = web_mirror.default_locations(NAME)
     return DEFAULT_LOCATIONS
 
 
 def discover(locations=None) -> Iterable[Source]:
-    for root in locations or default_locations():
-        for path in Path(root).expanduser().glob("*.json"):
-            yield Source("file", path)
+    return web_mirror.discover(locations or default_locations())
 
 
 def can_handle(source: Source) -> bool:
-    """Claim a file by its mirror envelope, not by its directory name.
-
-    ``[adapters.chatgpt_web].locations`` may point at any directory, so the
-    envelope's own ``adapter`` field is the identity.
-    """
-    if source.kind != "file" or source.as_path.suffix != ".json":
-        return False
-    try:
-        envelope = json.loads(source.as_path.read_text())
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return False
-    return isinstance(envelope, dict) and "siftd_mirror" in envelope and envelope.get("adapter") == NAME
-
-
-def _mapping(conversation: dict) -> dict:
-    mapping = conversation.get("mapping")
-    return mapping if isinstance(mapping, dict) else {}
+    return web_mirror.can_handle(source, NAME)
 
 
 def read(source: Source):
@@ -75,9 +55,8 @@ def read(source: Source):
     decoder can account for them in the disposition ledger.
     """
     envelope = json.loads(source.as_path.read_text())
-    conversation = envelope.get("conversation", {})
-    conversation = conversation if isinstance(conversation, dict) else {}
-    mapping = _mapping(conversation)
+    conversation = _object(envelope.get("conversation"))
+    mapping = _object(conversation.get("mapping"))
 
     active_reversed: list[str] = []
     seen: set[str] = set()
@@ -100,7 +79,7 @@ def read(source: Source):
         }
 
     # Inactive order carries no conversational meaning. Sort it so ledger
-    # output and fixture expectations are deterministic across serializers.
+    # output is deterministic across serializers.
     for current_id in sorted(set(mapping) - seen):
         yield {
             "node_id": current_id,
@@ -112,20 +91,7 @@ def read(source: Source):
 
 
 def _timestamp(value: object) -> str | None:
-    """Normalize ChatGPT's epoch or ISO timestamps through shared dateparse."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        try:
-            value = datetime.fromtimestamp(value, UTC).isoformat()
-        except (OSError, OverflowError, ValueError):
-            return None
-    if not isinstance(value, str):
-        return None
-    try:
-        return to_utc(value).isoformat()
-    except ValueError:
-        return None
+    return web_mirror.timestamp(value, epoch=True)
 
 
 def _text_parts(content: dict) -> tuple[str, list[Ignored]]:
@@ -232,10 +198,8 @@ class ChatGPTDecoder:
 
         author = message.get("author")
         role = author.get("role") if isinstance(author, dict) else None
-        metadata = message.get("metadata")
-        metadata = metadata if isinstance(metadata, dict) else {}
-        content = message.get("content")
-        content = content if isinstance(content, dict) else {}
+        metadata = _object(message.get("metadata"))
+        content = _object(message.get("content"))
         content_type = content.get("content_type")
 
         if role == "system":
@@ -308,9 +272,6 @@ class ChatGPTDecoder:
         if gizmo_id.startswith("g-"):
             return {"web.gpt": gizmo_id}
         return {}
-
-    def finish(self):
-        return []
 
 
 def decoder(source):

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
-from pathlib import Path
 from typing import cast
 
+from siftd.adapters import web_mirror
 from siftd.adapters.records import Ignored, PromptRec, Record, ResponseRec, Session, Unknown
-from siftd.dateparse import to_utc
+from siftd.adapters.web_mirror import object_or_empty as _object
+from siftd.adapters.web_mirror import timestamp as _timestamp
 from siftd.domain import ContentBlock, Source
-from siftd.paths import data_dir
 
 ADAPTER_INTERFACE_VERSION = 2
 SUPPORT_TIER = "contrib"
@@ -25,38 +25,16 @@ API_ORIGIN_DECODER_REASON = "origin:api:decoder:deferred"
 
 def default_locations() -> list[str]:
     """Return the mirror root for the current XDG data directory."""
-    DEFAULT_LOCATIONS[:] = [str(data_dir() / "mirror" / NAME)]
+    DEFAULT_LOCATIONS[:] = web_mirror.default_locations(NAME)
     return DEFAULT_LOCATIONS
 
 
 def discover(locations=None) -> Iterable[Source]:
-    for root in locations or default_locations():
-        for path in Path(root).expanduser().glob("*.json"):
-            yield Source("file", path)
+    return web_mirror.discover(locations or default_locations())
 
 
 def can_handle(source: Source) -> bool:
-    """Claim a mirror by its envelope identity, independent of its directory."""
-    if source.kind != "file" or source.as_path.suffix != ".json":
-        return False
-    try:
-        envelope = json.loads(source.as_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return False
-    return isinstance(envelope, dict) and "siftd_mirror" in envelope and envelope.get("adapter") == NAME
-
-
-def _object(value: object) -> dict:
-    return value if isinstance(value, dict) else {}
-
-
-def _timestamp(value: object) -> str | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return to_utc(value).isoformat()
-    except ValueError:
-        return None
+    return web_mirror.can_handle(source, NAME)
 
 
 def _record_order(record: dict) -> tuple[bool, str]:
@@ -77,8 +55,8 @@ def read(source: Source):
     """Yield one Takeout log session followed by each row for ledger accounting."""
     envelope = _object(json.loads(source.as_path.read_text(encoding="utf-8")))
     if envelope.get("origin") != "takeout":
-        # API positional decoding arrives with slice 7. Do not mistake its object
-        # payload for an empty Takeout log in the interim.
+        # API positional decoding is not implemented. Do not mistake its
+        # object payload for an empty Takeout log.
         yield {"kind": "unsupported-origin", "origin": envelope.get("origin")}
         return
 
@@ -96,8 +74,8 @@ class GeminiWebDecoder:
     def decode(self, unit: dict) -> list[Record]:
         kind = unit.get("kind")
         if kind == "unsupported-origin":
-            # The api decoder is deliberately deferred to slice 7. Keep this
-            # named seam visible in the ledger instead of accepting an empty log.
+            # Keep the unimplemented API decoder visible in the ledger instead
+            # of accepting an empty log.
             origin = unit.get("origin")
             if origin == "api":
                 reason = API_ORIGIN_DECODER_REASON

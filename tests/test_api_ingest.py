@@ -236,7 +236,7 @@ class TestIngestLock:
             raise OSError("fixture import unavailable")
 
         monkeypatch.setattr("siftd.api.fetch.acquire", fail_acquisition)
-        with caplog.at_level(logging.WARNING, logger="siftd.api.ingest"):
+        with caplog.at_level(logging.WARNING, logger="siftd.api.fetch"):
             result = ingest_api.run_ingest(db_path=db)
 
         assert result.stats is stats

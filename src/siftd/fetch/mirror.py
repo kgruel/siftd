@@ -10,7 +10,7 @@ import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any, TextIO
 
 from siftd.dateparse import to_utc
@@ -28,9 +28,6 @@ def validate_component(value: str, *, label: str) -> str:
         or "\x00" in value
         or "/" in value
         or "\\" in value
-        or Path(value).is_absolute()
-        or PureWindowsPath(value).is_absolute()
-        or PureWindowsPath(value).drive
     ):
         raise ValueError(f"unsafe {label}: expected a non-empty path component")
     return value

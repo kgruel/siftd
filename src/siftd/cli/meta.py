@@ -472,7 +472,7 @@ def cmd_adapters(args) -> int:
                 "locations": a.locations,
                 "mirror": (
                     {"present": a.mirror_present, "files": a.mirror_files}
-                    if getattr(a, "mirror_present", None) is not None
+                    if a.mirror_present is not None
                     else None
                 ),
                 "source_path": a.source_path,
@@ -497,9 +497,9 @@ def cmd_adapters(args) -> int:
             a.tier,
             ", ".join(a.locations) if a.locations else "-",
             (
-                f"{getattr(a, 'mirror_files', None) if getattr(a, 'mirror_files', None) is not None else '?'} files "
-                f"({'present' if getattr(a, 'mirror_present', None) else 'absent'})"
-                if getattr(a, "mirror_present", None) is not None
+                f"{a.mirror_files if a.mirror_files is not None else '?'} files "
+                f"({'present' if a.mirror_present else 'absent'})"
+                if a.mirror_present is not None
                 else "—"
             ),
         ]

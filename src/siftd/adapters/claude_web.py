@@ -5,14 +5,15 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import cast
 
+from siftd.adapters import web_mirror
 from siftd.adapters.records import Ignored, PromptRec, Record, ResponseRec, Session, ToolCallRec, ToolResultRec, Unknown
+from siftd.adapters.web_mirror import object_or_empty as _object
+from siftd.adapters.web_mirror import timestamp as _timestamp
 from siftd.adapters.web_tool_aliases import CLAUDE_WEB_TOOL_ALIASES
 from siftd.dateparse import to_utc
 from siftd.domain import ContentBlock, Source
-from siftd.paths import data_dir
 
 ADAPTER_INTERFACE_VERSION = 2
 SUPPORT_TIER = "contrib"
@@ -32,29 +33,16 @@ _ROOT_PARENT_PREFIX = "00000000"
 
 def default_locations() -> list[str]:
     """Return the mirror root for the current XDG data directory."""
-    DEFAULT_LOCATIONS[:] = [str(data_dir() / "mirror" / NAME)]
+    DEFAULT_LOCATIONS[:] = web_mirror.default_locations(NAME)
     return DEFAULT_LOCATIONS
 
 
 def discover(locations=None) -> Iterable[Source]:
-    for root in locations or default_locations():
-        for path in Path(root).expanduser().glob("*.json"):
-            yield Source("file", path)
+    return web_mirror.discover(locations or default_locations())
 
 
 def can_handle(source: Source) -> bool:
-    """Claim a mirror by its envelope identity, not the directory it lives in."""
-    if source.kind != "file" or source.as_path.suffix != ".json":
-        return False
-    try:
-        envelope = json.loads(source.as_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return False
-    return isinstance(envelope, dict) and "siftd_mirror" in envelope and envelope.get("adapter") == NAME
-
-
-def _object(value: object) -> dict:
-    return value if isinstance(value, dict) else {}
+    return web_mirror.can_handle(source, NAME)
 
 
 def _messages(conversation: dict) -> list:
@@ -175,15 +163,6 @@ def read(source: Source):
             "conversation": conversation,
             "envelope": envelope,
         }
-
-
-def _timestamp(value: object) -> str | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return to_utc(value).isoformat()
-    except (TypeError, ValueError):
-        return None
 
 
 def _first_block_time(message: dict) -> str | None:
@@ -397,9 +376,6 @@ class ClaudeWebDecoder:
             content=response_content,
         )
         return [response, *decoded_blocks, *ignored]
-
-    def finish(self) -> list[Record]:
-        return []
 
 
 def decoder(source: Source) -> ClaudeWebDecoder:

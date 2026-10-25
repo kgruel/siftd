@@ -406,8 +406,7 @@ def _chunk_render_dict(c: dict[str, Any]) -> dict[str, Any]:
     """
     from siftd.domain.search_types import ScoreBreakdown
 
-    raw_conversation = c.get("conversation")
-    conv: dict[str, Any] = raw_conversation if isinstance(raw_conversation, dict) else {}
+    conv = c.get("conversation") if isinstance(c.get("conversation"), dict) else {}
     rd: dict[str, Any] = {
         "conversation_id": c.get("conversation_id"),
         "score": c.get("score", 0.0),

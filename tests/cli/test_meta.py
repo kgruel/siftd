@@ -3,6 +3,7 @@
 import json
 from types import SimpleNamespace
 
+from siftd.api.adapters import AdapterInfo
 from siftd.cli.meta import cmd_adapters, cmd_config, cmd_path, cmd_status, cmd_workspaces
 
 
@@ -136,7 +137,7 @@ def test_cmd_adapters_json_and_table(monkeypatch, capsys):
     monkeypatch.setattr("siftd.api.list_adapters", lambda: [])
     assert cmd_adapters(_args(json=True)) == 0
 
-    rows = [SimpleNamespace(name="claude", origin="builtin", tier="core", locations=["~/.claude"], source_path="x", entrypoint="y")]
+    rows = [AdapterInfo(name="claude", origin="builtin", tier="core", locations=["~/.claude"], source_path="x", entrypoint="y")]
     monkeypatch.setattr("siftd.api.list_adapters", lambda: rows)
     assert cmd_adapters(_args(json=True)) == 0
 
@@ -152,15 +153,15 @@ def test_cmd_adapters_json_and_table(monkeypatch, capsys):
 def test_cmd_adapters_reports_mirror_inventory(monkeypatch, capsys):
     """Text and JSON status distinguish mirror presence."""
     rows = [
-        SimpleNamespace(
+        AdapterInfo(
             name="chatgpt_web", origin="builtin", tier="contrib", locations=[],
             source_path=None, entrypoint=None, mirror_present=True, mirror_files=2,
         ),
-        SimpleNamespace(
+        AdapterInfo(
             name="claude_web", origin="builtin", tier="contrib", locations=[],
             source_path=None, entrypoint=None, mirror_present=False, mirror_files=0,
         ),
-        SimpleNamespace(
+        AdapterInfo(
             name="claude_code", origin="builtin", tier="core", locations=[],
             source_path=None, entrypoint=None, mirror_present=None, mirror_files=None,
         ),
@@ -184,7 +185,7 @@ def test_cmd_adapters_reports_mirror_inventory(monkeypatch, capsys):
 
 
 def test_cmd_adapters_json_includes_tier(monkeypatch, capsys):
-    rows = [SimpleNamespace(name="my_dropin", origin="dropin", tier="contrib", locations=[], source_path=None, entrypoint=None)]
+    rows = [AdapterInfo(name="my_dropin", origin="dropin", tier="contrib", locations=[], source_path=None, entrypoint=None)]
     monkeypatch.setattr("siftd.api.list_adapters", lambda: rows)
     assert cmd_adapters(_args(json=True)) == 0
     payload = json.loads(capsys.readouterr().out)
@@ -193,7 +194,7 @@ def test_cmd_adapters_json_includes_tier(monkeypatch, capsys):
 
 def test_adapters_argparse_parse_through(monkeypatch, capsys):
     """Exercise the full argparse path for `siftd adapters --json`."""
-    rows = [SimpleNamespace(name="claude", origin="builtin", tier="core", locations=[], source_path=None, entrypoint=None)]
+    rows = [AdapterInfo(name="claude", origin="builtin", tier="core", locations=[], source_path=None, entrypoint=None)]
     monkeypatch.setattr("siftd.api.list_adapters", lambda: rows)
 
     from siftd.cli import main

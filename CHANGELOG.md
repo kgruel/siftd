@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `siftd ingest --import PATH` imports Claude, ChatGPT and Gemini Apps JSON/ZIP exports from files or folders into a durable local mirror.
 - Web adapters decode conversation history; `siftd adapters` reports mirror presence and file counts.
 
+### Changed
+
+- Web export imports share ZIP/JSON handling and mirror discovery across providers.
+
 ## [0.13.0] - 2026-10-23
 
 ### Added

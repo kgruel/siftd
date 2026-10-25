@@ -220,7 +220,7 @@ def run_ingest(
     ingest, or the first explicit ``siftd embed``.
 
     Acquisition is best-effort and runs before the database lock. If ``on_notice`` is absent,
-    acquisition failures are emitted as WARNING log records on ``siftd.api.ingest``; they never
+    acquisition failures are emitted as WARNING log records on ``siftd.api.fetch``; they never
     turn an otherwise successful ingest into a failure. With a callback, the notice is sent
     there instead. The *database* phase runs under an exclusive advisory lock on the database:
     a second concurrent invocation does nothing and returns ``skipped_locked=True`` (stats None).
@@ -240,24 +240,13 @@ def run_ingest(
     """
     if force and not reparse:
         raise UserInputError("--force applies only with --reparse")
-    # Acquisition is a best-effort pre-phase outside the database lock. Direct API
-    # callers often have no notice callback; in that case the logger is the visible
-    # surface rather than silently discarding an import failure.
-    def _acquisition_notice(message: str) -> None:
-        if on_notice is None:
-            logger.warning("%s", message)
-            return
-        try:
-            on_notice(message)
-        except Exception:
-            logger.warning("Acquisition notice callback failed; %s", message, exc_info=True)
+    # Acquisition is best-effort and stays outside the database lock.
+    from siftd.api.fetch import _notify, acquire
 
     try:
-        from siftd.api.fetch import acquire
-
-        acquire(imports=imports, no_fetch=no_fetch, on_notice=_acquisition_notice)
+        acquire(imports=imports, no_fetch=no_fetch, on_notice=on_notice)
     except Exception as exc:
-        _acquisition_notice(f"Acquisition failed: {exc}")
+        _notify(on_notice, f"Acquisition failed: {exc}")
     path = Path(db_path)
     started = perf_counter()
 

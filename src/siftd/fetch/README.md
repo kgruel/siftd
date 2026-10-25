@@ -20,6 +20,7 @@ An unknown prefix is never guessed away. `safeHtmlItem` may be one HTML string o
 |--------|---------|
 | [chatgpt_web.py](chatgpt_web.py) | Import channel for official ChatGPT conversation exports; pull is out of scope. |
 | [claude_web.py](claude_web.py) | Import channel for official Claude conversation exports; pull is out of scope. |
+| [export_files.py](export_files.py) | Iterate JSON payloads in conversation export files and ZIP members. |
 | [gemini_web.py](gemini_web.py) | Import Gemini Apps My Activity JSON as append-only conversation logs; pull is out of scope. |
 | [mirror.py](mirror.py) | Local mirror envelopes and deterministic write rules for acquired conversations. |
 <!-- gen:end -->

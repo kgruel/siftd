@@ -500,6 +500,7 @@ def _native_claude_web(path: Path) -> Tally:
     has_parent_pointers = bool(messages) and all(
         isinstance(message, dict) and "parent_message_uuid" in message for message in messages
     )
+    position: int | None = None
     if not has_parent_pointers:
         active = list(range(len(messages)))
     elif envelope.get("origin") == "export":
@@ -536,31 +537,20 @@ def _native_claude_web(path: Path) -> Tally:
             )
 
         position = max(leaves, key=export_leaf_key, default=len(messages) - 1)
-        seen: set[int] = set()
-        while position not in seen:
-            seen.add(position)
-            active.append(position)
-            parent = _obj(messages[position]).get("parent_message_uuid")
-            if not isinstance(parent, str) or parent.startswith("00000000"):
-                break
-            next_position = message_indexes.get(parent)
-            if next_position is None:
-                break
-            position = next_position
-        active.reverse()
     else:
         leaf = conversation.get("current_leaf_message_uuid")
         position = message_indexes.get(leaf) if isinstance(leaf, str) else None
         if not isinstance(leaf, str) or not leaf:
             active = list(range(len(messages)))
-        seen = set()
-        while position is not None and position not in seen:
-            seen.add(position)
-            active.append(position)
-            parent = _obj(messages[position]).get("parent_message_uuid")
-            if not isinstance(parent, str) or parent.startswith("00000000"):
-                break
-            position = message_indexes.get(parent)
+    seen: set[int] = set()
+    while position is not None and position not in seen:
+        seen.add(position)
+        active.append(position)
+        parent = _obj(messages[position]).get("parent_message_uuid")
+        if not isinstance(parent, str) or parent.startswith("00000000"):
+            break
+        position = message_indexes.get(parent)
+    if seen:
         active.reverse()
 
     tally = Tally()

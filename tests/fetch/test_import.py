@@ -12,7 +12,7 @@ import pytest
 
 from siftd.api.fetch import import_path
 from siftd.errors import UserInputError
-from siftd.fetch import chatgpt_web
+from siftd.fetch import chatgpt_web, claude_web
 from siftd.fetch.mirror import MirrorEntry
 
 FIXTURE_ROOT = Path("tests/fixtures/adapters/chatgpt_web")
@@ -80,31 +80,35 @@ def test_directory_import_walks_all_providers_and_reports_one_summary(tmp_path, 
     assert main(["ingest", "--import", str(root), "--import", str(root / "conversations.json")]) == 0
 
 
+@pytest.mark.parametrize("provider", [chatgpt_web, claude_web], ids=lambda provider: provider.NAME)
 def test_split_archive_keeps_valid_members_and_notices_malformed_member(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, provider
 ):
     from siftd.cli import main
 
     data_home = tmp_path / "data"
     monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    envelope = json.loads(
+        Path(f"tests/fixtures/adapters/{provider.NAME}/synthetic_export/input.json").read_text()
+    )
+    row = _raw_export() if provider is chatgpt_web else envelope["conversation"]
+    identity = row["id"] if provider is chatgpt_web else row["uuid"]
     archive_path = tmp_path / "split-export.zip"
     with zipfile.ZipFile(archive_path, "w") as archive:
-        archive.writestr("conversations-000.json", json.dumps([_raw_export()]))
-        archive.writestr("conversations-001.json", '[{"id":"truncated"')
+        archive.writestr("conversations-000.json", '[{"truncated"')
+        archive.writestr("nested/conversations-001.json", json.dumps([row]))
 
-    assert chatgpt_web.sniff(archive_path)
-    assert main(["ingest", "--import", str(archive_path), "-a", "chatgpt_web", "-v"]) == 0
-    assert "conversations-001.json" in capsys.readouterr().err
+    assert provider.sniff(archive_path), "a damaged member must not hide a later valid one"
+    assert main(["ingest", "--import", str(archive_path), "-a", provider.NAME, "-v"]) == 0
+    assert "conversations-000.json" in capsys.readouterr().err
 
-    mirror_path = data_home / "siftd/mirror/chatgpt_web/synthetic-chat-1.json"
+    mirror_path = data_home / f"siftd/mirror/{provider.NAME}/{identity}.json"
     assert mirror_path.is_file(), "a malformed split member must not discard valid entries"
     conn = sqlite3.connect(data_home / "siftd/siftd.db")
     row = conn.execute(
         "SELECT c.id FROM conversations c JOIN harnesses h ON h.id=c.harness_id "
-        "WHERE h.name='chatgpt_web' AND c.external_id='chatgpt_web::synthetic-chat-1'"
+        "WHERE h.name=? AND c.external_id=?",
+        (provider.NAME, f"{provider.NAME}::{identity}"),
     ).fetchone()
     conn.close()
     assert row is not None, "the valid split member must still reach the database"

@@ -123,14 +123,9 @@ def read_aider(source: Source) -> Iterator[_Unit]:
     if before:
         yield _Unit("outside", text=before, line=1)
     for number, first in enumerate(headers):
-        match = _SESSION_RE.match(lines[first])
-        assert match is not None  # The index came from the same regex above.
-        stamp = match.group(1)
+        stamp = _SESSION_RE.match(lines[first]).group(1)
         following = headers[number + 1] if number + 1 < len(headers) else None
-        next_match = _SESSION_RE.match(lines[following]) if following is not None else None
-        if following is not None:
-            assert next_match is not None  # Every following index came from the regex above.
-        next_stamp = next_match.group(1) if next_match is not None else None
+        next_stamp = _SESSION_RE.match(lines[following]).group(1) if following is not None else None
         yield _Unit("session", line=first + 1, stamp=stamp, next_stamp=next_stamp)
         end = following if following is not None else len(lines)
         yield from _body_units(lines[first + 1 : end], first + 2)
