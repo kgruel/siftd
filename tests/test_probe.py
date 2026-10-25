@@ -68,6 +68,35 @@ def test_native_counters_cover_every_builtin_adapter():
     assert builtin == set(probe.NATIVE_COUNTERS)
 
 
+def test_chatgpt_web_native_counter_reads_active_mirror_nodes(tmp_path):
+    path = tmp_path / "conversation.json"
+    path.write_text(
+        json.dumps(
+            {
+                "conversation": {
+                    "current_node": "tool-result",
+                    "mapping": {
+                        "root": {"parent": None, "message": None},
+                        "prompt": {"parent": "root", "message": {"author": {"role": "user"}}},
+                        "answer": {"parent": "prompt", "message": {"author": {"role": "assistant"}}},
+                        "tool-call": {
+                            "parent": "answer",
+                            "message": {"author": {"role": "assistant"}, "recipient": "python"},
+                        },
+                        "tool-result": {"parent": "tool-call", "message": {"author": {"role": "tool"}}},
+                        "inactive": {"parent": "root", "message": {"author": {"role": "user"}}},
+                    },
+                }
+            }
+        )
+    )
+
+    tally = probe._native_chatgpt_web(path)
+
+    assert (tally.user, tally.assistant, tally.tool_calls, tally.tool_results) == (1, 1, 1, 1)
+    assert dict(tally.records) == {"mapping_node": 6}
+
+
 # ---------------------------------------------------------------------------
 # Native counters against golden inputs (expected values read from the fixtures)
 # ---------------------------------------------------------------------------

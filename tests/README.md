@@ -113,11 +113,11 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 208 | 3666 |
+| `tests/` | 208 | 3667 |
 | `tests/adapters/` | 21 | 473 |
 | `tests/architecture/` | 16 | 97 |
 | `tests/cli/` | 31 | 691 |
-| `tests/fetch/` | 1 | 5 |
+| `tests/fetch/` | 1 | 14 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -250,7 +250,7 @@ docstring so its row is meaningful.
 | [test_preflight.py](test_preflight.py) | 12 | Unit tests for siftd.api.database preflight functions. |
 | [test_pricing.py](test_pricing.py) | 11 | v11 pricing-as-reference: the pricing table is a projection of the version-controlled |
 | [test_pricing_sync.py](test_pricing_sync.py) | 26 | Pricing sync (scripts/pricing_sync.py): models.dev -> src/siftd/data/pricing.toml. |
-| [test_probe.py](test_probe.py) | 30 | Conservation probe (scripts/probe.py): native raw-file counts vs parse() output. |
+| [test_probe.py](test_probe.py) | 31 | Conservation probe (scripts/probe.py): native raw-file counts vs parse() output. |
 | [test_progress.py](test_progress.py) | 5 | Tests for the ProgressEvent contract (domain/progress.py). |
 | [test_progress_view.py](test_progress_view.py) | 20 | Tests for the generic ProgressEvent consumer (output/progress_view.py). |
 | [test_push_error_mapping.py](test_push_error_mapping.py) | 5 | I1 — push failures surface a structured, actionable error (client side). |
@@ -420,7 +420,7 @@ docstring so its row is meaningful.
 
 | File | Tests | Summary |
 |------|-------|---------|
-| [fetch/test_mirror.py](fetch/test_mirror.py) | 5 | Snapshot mirror ordering is monotonic and preserves unchanged bytes. |
+| [fetch/test_mirror.py](fetch/test_mirror.py) | 14 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
 
 ### `tests/snapshots/`
 

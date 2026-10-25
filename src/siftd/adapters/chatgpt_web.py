@@ -25,8 +25,14 @@ TOOL_ALIASES = {
 }
 
 
+def default_locations() -> list[str]:
+    """Refresh the interface list from the current XDG data directory."""
+    DEFAULT_LOCATIONS[:] = [str(data_dir() / "mirror" / NAME)]
+    return DEFAULT_LOCATIONS
+
+
 def discover(locations=None) -> Iterable[Source]:
-    for root in locations or DEFAULT_LOCATIONS:
+    for root in locations or default_locations():
         for path in Path(root).expanduser().glob("*.json"):
             yield Source("file", path)
 

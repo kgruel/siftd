@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from siftd.fetch import REGISTRY
-from siftd.fetch.mirror import AdapterLock, write_snapshot
+from siftd.fetch.mirror import AdapterLock, write_entry
 
 
 def import_path(path: Path) -> int:
@@ -11,7 +11,7 @@ def import_path(path: Path) -> int:
     for module in REGISTRY.values():
         if module.sniff(path):
             with AdapterLock(module.NAME):
-                count += sum(write_snapshot(entry) for entry in module.explode(path))
+                count += sum(write_entry(entry, module.KIND) for entry in module.explode(path))
             return count
     raise ValueError(f"No import adapter recognized {path}")
 

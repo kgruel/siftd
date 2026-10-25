@@ -45,7 +45,8 @@ def plugin_to_adapter_info(plugin: PluginInfo) -> AdapterInfo:
     Returns:
         AdapterInfo with locations extracted from the adapter module.
     """
-    locations = getattr(plugin.module, "DEFAULT_LOCATIONS", [])
+    default_locations = getattr(plugin.module, "default_locations", None)
+    locations = default_locations() if callable(default_locations) else getattr(plugin.module, "DEFAULT_LOCATIONS", [])
     return AdapterInfo(
         name=plugin.name,
         origin=plugin.origin,

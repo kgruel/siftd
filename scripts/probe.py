@@ -483,6 +483,39 @@ def _native_aider(path: Path) -> Tally:
     return t
 
 
+def _native_chatgpt_web(path: Path) -> Tally:
+    """Count active ChatGPT nodes directly from a mirror envelope."""
+    envelope = _load_json_object(path)
+    conversation = _obj(envelope.get("conversation"))
+    mapping = _obj(conversation.get("mapping"))
+    active: set[str] = set()
+    node_id = conversation.get("current_node")
+    while isinstance(node_id, str) and node_id in mapping and node_id not in active:
+        active.add(node_id)
+        node_id = _obj(mapping[node_id]).get("parent")
+
+    tally = Tally()
+    tally.records["mapping_node"] = len(mapping)
+    for node_id in active:
+        message = _obj(_obj(mapping[node_id]).get("message"))
+        if not message:
+            continue
+        role = _obj(message.get("author")).get("role")
+        kind = _obj(message.get("content")).get("content_type")
+        if role == "system" or kind in {"reasoning_recap", "user_editable_context", "model_editable_context"}:
+            continue
+        if role == "user":
+            tally.user += 1
+        elif role == "assistant":
+            if (message.get("recipient") or "all") == "all":
+                tally.assistant += 1
+            else:
+                tally.tool_calls += 1
+        elif role == "tool":
+            tally.tool_results += 1
+    return tally
+
+
 class NativeCounter(NamedTuple):
     count: Callable[[Path], Tally]
     records_usage: bool  # does the format record token usage at all?
@@ -497,6 +530,7 @@ NATIVE_COUNTERS: dict[str, NativeCounter] = {
     "copilot_cli": NativeCounter(_native_copilot_cli, False),
     "opencode": NativeCounter(_native_opencode, True),
     "aider": NativeCounter(_native_aider, True),
+    "chatgpt_web": NativeCounter(_native_chatgpt_web, False),
 }
 
 
