@@ -52,31 +52,62 @@ def test_import_rejects_unrecognized_files_with_user_input_error(tmp_path):
         import_path(archive)
 
 
+def test_split_archive_keeps_valid_members_and_notices_malformed_member(
+    tmp_path, monkeypatch, capsys
+):
+    from siftd.cli import main
+
+    data_home = tmp_path / "data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    archive_path = tmp_path / "split-export.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("conversations-000.json", json.dumps([_raw_export()]))
+        archive.writestr("conversations-001.json", '[{"id":"truncated"')
+
+    assert chatgpt_web.sniff(archive_path)
+    assert main(["ingest", "--import", str(archive_path), "-a", "chatgpt_web", "-v"]) == 0
+    assert "conversations-001.json" in capsys.readouterr().err
+
+    mirror_path = data_home / "siftd/mirror/chatgpt_web/synthetic-chat-1.json"
+    assert mirror_path.is_file(), "a malformed split member must not discard valid entries"
+    conn = sqlite3.connect(data_home / "siftd/siftd.db")
+    row = conn.execute(
+        "SELECT c.id FROM conversations c JOIN harnesses h ON h.id=c.harness_id "
+        "WHERE h.name='chatgpt_web' AND c.external_id='chatgpt_web::synthetic-chat-1'"
+    ).fetchone()
+    conn.close()
+    assert row is not None, "the valid split member must still reach the database"
+
+
 def test_import_checks_every_provider_and_dispatches_by_kind(tmp_path, monkeypatch):
     archive = tmp_path / "multi-provider.zip"
     archive.write_bytes(b"test archive")
     calls = []
 
-    def provider(name):
+    def provider(name, kind):
         def explode(_path):
             calls.append(f"explode:{name}")
             return [MirrorEntry(name, "fixture-id", "2026-10-24T15:00:00Z", "export", {"id": "fixture"})]
 
         return SimpleNamespace(
             NAME=name,
-            KIND="snapshot",
+            KIND=kind,
             sniff=lambda _path: calls.append(f"sniff:{name}") or True,
             explode=explode,
         )
 
-    monkeypatch.setattr("siftd.api.fetch.REGISTRY", {"first": provider("first"), "second": provider("second")})
+    providers = {"first": provider("first", "snapshot"), "second": provider("second", "log")}
+    monkeypatch.setattr("siftd.api.fetch.REGISTRY", providers)
     monkeypatch.setattr("siftd.api.fetch.AdapterLock", lambda _name: _NullLock())
     writes = []
     monkeypatch.setattr("siftd.api.fetch.write_entry", lambda entry, kind: writes.append((entry.adapter, kind)) or True)
 
     assert import_path(archive) == 2
     assert calls == ["sniff:first", "explode:first", "sniff:second", "explode:second"]
-    assert writes == [("first", "snapshot"), ("second", "snapshot")]
+    assert writes == [("first", "snapshot"), ("second", "log")]
 
 
 class _NullLock:

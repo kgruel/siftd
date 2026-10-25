@@ -8,22 +8,29 @@ from siftd.fetch.mirror import AdapterLock, write_entry
 
 
 def import_path(path: Path) -> int:
-    """Import every provider payload recognized in an explicit file/archive."""
+    """Import recognized providers; valid entries survive malformed siblings."""
     matches = []
     failures = []
     for module in REGISTRY.values():
         try:
-            if module.sniff(path):
-                # Materialize before writing so a malformed payload cannot leave a
-                # partially imported archive behind.
-                matches.append((module, list(module.explode(path))))
+            if not module.sniff(path):
+                continue
+            entries = []
+            try:
+                # Consume explicitly so entries yielded before a malformed member
+                # remain eligible for the best-effort write below.
+                for entry in module.explode(path):
+                    entries.append(entry)
+            except Exception as exc:
+                failures.append(f"{module.NAME}: {exc}")
+            matches.append((module, entries))
         except Exception as exc:
             failures.append(f"{module.NAME}: {exc}")
 
-    if failures:
-        detail = "; ".join(failures)
-        raise UserInputError(f"Could not read import {path}: {detail}")
     if not matches:
+        if failures:
+            detail = "; ".join(failures)
+            raise UserInputError(f"Could not read import {path}: {detail}")
         raise UserInputError(
             f"Unrecognized import {path}; expected a supported conversation export (for example conversations.json or a ZIP containing one)."
         )
@@ -32,6 +39,9 @@ def import_path(path: Path) -> int:
     for module, entries in matches:
         with AdapterLock(module.NAME):
             count += sum(write_entry(entry, module.KIND) for entry in entries)
+    if failures:
+        detail = "; ".join(failures)
+        raise UserInputError(f"Partially imported {path}; valid entries were kept. {detail}")
     return count
 
 

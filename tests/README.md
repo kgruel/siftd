@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 | `tests/adapters/` | 22 | 483 |
 | `tests/architecture/` | 16 | 97 |
 | `tests/cli/` | 31 | 691 |
-| `tests/fetch/` | 2 | 20 |
+| `tests/fetch/` | 2 | 21 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -421,7 +421,7 @@ docstring so its row is meaningful.
 
 | File | Tests | Summary |
 |------|-------|---------|
-| [fetch/test_import.py](fetch/test_import.py) | 6 | Explicit export recognition, provider dispatch, and CLI-to-database import. |
+| [fetch/test_import.py](fetch/test_import.py) | 7 | Explicit export recognition, provider dispatch, and CLI-to-database import. |
 | [fetch/test_mirror.py](fetch/test_mirror.py) | 14 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
 
 ### `tests/snapshots/`

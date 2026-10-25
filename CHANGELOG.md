@@ -10,8 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **`siftd ingest --import PATH` imports supported ChatGPT exports** (JSON or ZIP)
-  into the mirror before ordinary ingestion; unrecognized imports are reported
-  instead of silently accepted.
+  into the mirror before ordinary ingestion; unrecognized imports are reported,
+  and valid split-archive members survive alongside a notice naming malformed ones.
 
 ## [0.13.0] - 2026-10-23
 

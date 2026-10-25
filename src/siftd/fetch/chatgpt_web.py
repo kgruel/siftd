@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import zipfile
+import zlib
 from collections.abc import Iterable
 from datetime import UTC
 from pathlib import Path
@@ -22,10 +23,10 @@ def _supported_member(name: str) -> bool:
 
 
 def _valid_payload(payload: object) -> bool:
-    """Recognize the export's collection shape, not merely its filename."""
+    """Recognize a non-empty export collection, not merely its filename."""
     if isinstance(payload, dict):
         rows: list[object] = [payload]
-    elif isinstance(payload, list):
+    elif isinstance(payload, list) and payload:
         rows = payload
     else:
         return False
@@ -56,14 +57,18 @@ def sniff(path: Path) -> bool:
             return False
         try:
             with zipfile.ZipFile(path) as archive:
-                return any(
-                    _supported_member(name)
-                    and _read_payload(archive.read(name)) is not None
-                    for name in archive.namelist()
-                    if not name.endswith("/")
-                )
-        except (OSError, zipfile.BadZipFile, KeyError):
+                for name in archive.namelist():
+                    if name.endswith("/") or not _supported_member(name):
+                        continue
+                    try:
+                        if _read_payload(archive.read(name)) is not None:
+                            return True
+                    except (OSError, RuntimeError, zipfile.BadZipFile, KeyError, zlib.error):
+                        # One damaged member must not hide a later valid split part.
+                        continue
+        except (OSError, zipfile.BadZipFile):
             return False
+        return False
 
     if not _supported_member(path.name) or not path.is_file():
         return False
@@ -74,18 +79,43 @@ def sniff(path: Path) -> bool:
 
 
 def explode(path: Path) -> Iterable[MirrorEntry]:
+    """Decode valid parts and report malformed supported members by archive name."""
     if path.suffix.lower() == ".zip":
+        entries: list[MirrorEntry] = []
+        malformed: list[str] = []
         with zipfile.ZipFile(path) as archive:
             for name in archive.namelist():
-                if not name.endswith("/") and _supported_member(name):
+                if name.endswith("/") or not _supported_member(name):
+                    continue
+                try:
                     payload = _read_payload(archive.read(name))
-                    if payload is not None:
-                        yield from _decode(payload)
-    else:
+                    if payload is None:
+                        malformed.append(f"{name}: invalid ChatGPT conversation payload")
+                        continue
+                    entries.extend(_decode(payload))
+                except (
+                    OSError,
+                    RuntimeError,
+                    TypeError,
+                    ValueError,
+                    OverflowError,
+                    zipfile.BadZipFile,
+                    KeyError,
+                    zlib.error,
+                ) as exc:
+                    malformed.append(f"{name}: {exc}")
+        yield from entries
+        if malformed:
+            raise ValueError("Malformed supported ChatGPT export member(s): " + "; ".join(malformed))
+        return
+
+    try:
         payload = _read_payload(path.read_text())
-        if payload is None:
-            raise ValueError("ChatGPT export must contain conversation objects with ids and mappings")
-        yield from _decode(payload)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Could not read ChatGPT export {path.name}: {exc}") from exc
+    if payload is None:
+        raise ValueError("ChatGPT export must contain conversation objects with ids and mappings")
+    yield from _decode(payload)
 
 
 def _decode(rows):
