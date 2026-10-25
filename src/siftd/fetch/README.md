@@ -10,6 +10,7 @@ The mirror owns the shared persistence rules: snapshots compare `updated_at` as 
 | Module | Summary |
 |--------|---------|
 | [chatgpt_web.py](chatgpt_web.py) | Import channel for official ChatGPT conversation exports; pull is out of scope. |
+| [claude_web.py](claude_web.py) | Import channel for official Claude conversation exports; pull is out of scope. |
 | [mirror.py](mirror.py) | Local mirror envelopes and deterministic write rules for acquired conversations. |
 <!-- gen:end -->
 

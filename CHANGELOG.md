@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`siftd ingest --import PATH` imports Claude exports** (`conversations.json` or
+  `conversations-000.zip`), validating provider shape before claiming archives so Claude
+  and ChatGPT exports stay distinct in the shared registry.
 - **`siftd ingest --import PATH` imports supported ChatGPT exports** (JSON or ZIP)
   into the mirror before ordinary ingestion; unrecognized imports are reported,
   malformed timestamps cannot poison mirror ordering, and valid entries survive
