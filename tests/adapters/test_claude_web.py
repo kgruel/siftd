@@ -147,6 +147,28 @@ def test_export_infers_newest_leaf_and_records_the_selection(tmp_path):
     assert assembly.ledger.reasons[(Disposition.IGNORED, "branch:inactive")] == 1
 
 
+def test_export_selects_newest_leaf_by_timestamp_when_indexes_are_absent(tmp_path):
+    root = _message("root", "human", ROOT_PARENT, blocks=[_block("text", text="prompt")])
+    newest = _message("newest", "assistant", "root", blocks=[_block("text", text="new")])
+    older = _message("older", "assistant", "root", blocks=[_block("text", text="old")])
+    for message in (root, newest, older):
+        message.pop("index")
+    newest["created_at"] = "2026-10-24T02:00:00Z"
+    older["created_at"] = "2026-10-24T01:00:00Z"
+
+    path = _write(tmp_path / "mirror.json", _envelope([root, newest, older], origin="export", model=None))
+    units = list(claude_web.read(_source(path)))
+    active_messages = [unit["message"]["uuid"] for unit in units[1:] if unit["active"]]
+    assert active_messages == ["root", "newest"]
+
+    assembly = adapt(claude_web).assemble(_source(path))
+    (conversation,) = assembly.conversations
+    assert [response.external_id for prompt in conversation.prompts for response in prompt.responses] == [
+        "newest"
+    ]
+    assert assembly.ledger.reasons[(Disposition.IGNORED, "branch:inactive")] == 1
+
+
 def test_pre_2026_export_without_parent_pointers_uses_list_order(tmp_path):
     messages = [
         {"uuid": "old-prompt", "sender": "human", "content": [_block("text", text="one")]},

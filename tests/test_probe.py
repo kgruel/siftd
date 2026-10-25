@@ -112,6 +112,48 @@ def test_claude_web_probe_counts_the_sanitized_api_golden():
     assert dict(native.records) == {"chat_message": 14}
 
 
+def test_claude_web_native_probe_selects_newest_timestamp_without_indexes(tmp_path):
+    path = tmp_path / "export.json"
+    path.write_text(
+        json.dumps(
+            {
+                "origin": "export",
+                "conversation": {
+                    "chat_messages": [
+                        {
+                            "uuid": "root",
+                            "sender": "human",
+                            "parent_message_uuid": "00000000-root",
+                            "created_at": "2026-10-24T00:00:00Z",
+                            "content": [],
+                        },
+                        {
+                            "uuid": "newest",
+                            "sender": "assistant",
+                            "parent_message_uuid": "root",
+                            "created_at": "2026-10-24T02:00:00Z",
+                            "content": [{"type": "text", "text": "new"}],
+                        },
+                        {
+                            "uuid": "older",
+                            "sender": "assistant",
+                            "parent_message_uuid": "root",
+                            "created_at": "2026-10-24T01:00:00Z",
+                            "content": [
+                                {"type": "tool_use", "id": "old-call", "name": "synthetic", "input": {}}
+                            ],
+                        },
+                    ]
+                },
+            }
+        )
+    )
+
+    tally = probe._native_claude_web(path)
+
+    assert (tally.user, tally.assistant, tally.tool_calls, tally.tool_results) == (1, 1, 0, 0)
+
+
 def test_chatgpt_web_probe_counts_the_sanitized_api_golden():
     """The native counter reads the raw tree while the probe parses the same fixture."""
     from siftd.adapters import chatgpt_web

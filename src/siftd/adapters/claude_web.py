@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
@@ -75,6 +76,22 @@ def _order_key(message: dict, position: int) -> tuple[int, int]:
     return (index, position) if isinstance(index, int) and not isinstance(index, bool) else (position, position)
 
 
+def _export_leaf_key(message: dict, position: int) -> tuple[bool, datetime, int, int]:
+    """Rank export leaves by normalized creation time, with stable fallbacks."""
+    created_at = message.get("created_at")
+    try:
+        timestamp = to_utc(created_at) if isinstance(created_at, str) else None
+    except ValueError:
+        timestamp = None
+    fallback_index, fallback_position = _order_key(message, position)
+    return (
+        timestamp is not None,
+        timestamp if timestamp is not None else datetime.min.replace(tzinfo=UTC),
+        fallback_index,
+        fallback_position,
+    )
+
+
 def _active_order(envelope: dict, conversation: dict, messages: list) -> tuple[list[int], str | None]:
     """Return the selected ancestry in provider order and its selection note."""
     if not messages:
@@ -107,7 +124,7 @@ def _active_order(envelope: dict, conversation: dict, messages: list) -> tuple[l
             for position, raw in enumerate(messages)
             if (message_id := _message_id(_object(raw))) and message_id not in parents
         ]
-        leaf_position = max(leaves, key=lambda i: _order_key(_object(messages[i]), i), default=len(messages) - 1)
+        leaf_position = max(leaves, key=lambda i: _export_leaf_key(_object(messages[i]), i), default=len(messages) - 1)
         leaf_id = _message_id(_object(messages[leaf_position]))
     else:
         leaf_id = conversation.get("current_leaf_message_uuid")

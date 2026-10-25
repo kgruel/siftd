@@ -41,6 +41,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from siftd.dateparse import to_utc
+
 if TYPE_CHECKING:
     from siftd.domain import Conversation, Response
 
@@ -513,17 +515,27 @@ def _native_claude_web(path: Path) -> Tally:
             for index, raw in enumerate(messages)
             if (message_id := _obj(raw).get("uuid")) and message_id not in parents
         ]
-        position = max(
-            leaves,
-            key=lambda i: (
-                _obj(messages[i]).get("index")
-                if isinstance(_obj(messages[i]).get("index"), int)
-                and not isinstance(_obj(messages[i]).get("index"), bool)
-                else i,
-                i,
-            ),
-            default=len(messages) - 1,
-        )
+        def export_leaf_key(index: int) -> tuple[bool, datetime, int, int]:
+            message = _obj(messages[index])
+            created_at = message.get("created_at")
+            try:
+                timestamp = to_utc(created_at) if isinstance(created_at, str) else None
+            except ValueError:
+                timestamp = None
+            message_index = message.get("index")
+            fallback_index = (
+                message_index
+                if isinstance(message_index, int) and not isinstance(message_index, bool)
+                else index
+            )
+            return (
+                timestamp is not None,
+                timestamp if timestamp is not None else datetime.min.replace(tzinfo=UTC),
+                fallback_index,
+                index,
+            )
+
+        position = max(leaves, key=export_leaf_key, default=len(messages) - 1)
         seen: set[int] = set()
         while position not in seen:
             seen.add(position)
