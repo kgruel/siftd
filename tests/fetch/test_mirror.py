@@ -193,16 +193,6 @@ def test_adapter_lock_resolves_state_directory_when_entered(tmp_path, monkeypatc
         assert lock.path == state_home / "siftd/fetch/chatgpt_web.lock"
 
 
-def test_fetch_registry_names_existing_adapter_and_mirror_location():
-    from siftd.adapters.registry import load_builtin_adapters
-    from siftd.fetch import REGISTRY
-
-    adapters = {plugin.name: plugin.module for plugin in load_builtin_adapters()}
-    for name, module in REGISTRY.items():
-        assert module.NAME == name
-        assert name in adapters
-        assert adapters[name].default_locations()[0].endswith(f"mirror/{name}")
-
 
 def test_import_sniff_accepts_named_files_with_export_payload_shape(tmp_path):
     import json

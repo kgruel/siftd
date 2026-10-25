@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`siftd ingest --import PATH` imports supported ChatGPT exports** (JSON or ZIP)
   into the mirror before ordinary ingestion; unrecognized imports are reported,
   and valid split-archive members survive alongside a notice naming malformed ones.
+- **ChatGPT web mirror conversations are decoded** in active ancestry order,
+  preserving timestamps, per-message models, thinking, tool pairing, and named
+  branch/content omissions.
+- Architecture ratchets enforce the fetch/ingestion boundary and require each
+  fetch module's adapter to resolve to its exact mirror directory.
 
 ## [0.13.0] - 2026-10-23
 
@@ -2140,11 +2145,3 @@ Initial public release.
 [0.2.0]: https://github.com/kgruel/siftd/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/kgruel/siftd/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kgruel/siftd/releases/tag/v0.1.0
-
-## [Unreleased]
-
-### Added
-
-- Add ChatGPT web export mirroring and `siftd ingest --import` entrypoint.
-- Decode ChatGPT web mirror trees in active ancestry order, preserving timestamps,
-  per-message models, thinking, tool pairing, and named branch/content omissions.

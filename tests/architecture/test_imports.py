@@ -112,12 +112,38 @@ KNOWN_VIOLATIONS = {
 }
 
 
-def get_siftd_imports(file_path: Path) -> list[str]:
-    """Extract siftd.* imports from a Python file.
+def module_name_from_path(file_path: Path, src_dir: Path) -> str:
+    """Return full module path (siftd.*) for a source file."""
+    rel = file_path.relative_to(src_dir)
+    parts = rel.with_suffix("").parts
+    return "siftd." + ".".join(parts)
 
-    Returns list of module paths.
+
+def _package_for_module(module_path: str) -> list[str]:
+    """Return the package parts containing ``module_path``."""
+    return module_path.split(".")[:-1]
+
+
+def _relative_module(module_path: str, level: int, module: str | None) -> str | None:
+    """Resolve an ImportFrom relative to its containing package."""
+    package = _package_for_module(module_path)
+    ascend = level - 1
+    if ascend >= len(package):
+        return None
+    base = package[: len(package) - ascend]
+    if module:
+        base.extend(module.split("."))
+    return ".".join(base)
+
+
+def imports_from_source(source: str, module_path: str) -> list[str]:
+    """Collect imported module paths, including externals and relative imports.
+
+    ``from siftd import x`` is treated as ``siftd.x``. For an ordinary
+    ``from package import name``, both the package and possible submodule are
+    retained: that catches package-level imports and imported sibling modules
+    without requiring runtime imports of the package under analysis.
     """
-    source = file_path.read_text()
     try:
         tree = ast.parse(source)
     except SyntaxError:
@@ -126,11 +152,9 @@ def get_siftd_imports(file_path: Path) -> list[str]:
     def is_type_checking_test(node: ast.AST) -> bool:
         if isinstance(node, ast.Name) and node.id == "TYPE_CHECKING":
             return True
-        if isinstance(node, ast.Attribute) and node.attr == "TYPE_CHECKING":
-            return True
-        return False
+        return isinstance(node, ast.Attribute) and node.attr == "TYPE_CHECKING"
 
-    class SiftdImportCollector(ast.NodeVisitor):
+    class ImportCollector(ast.NodeVisitor):
         def __init__(self) -> None:
             self.imports: list[str] = []
             self._type_checking_depth = 0
@@ -147,28 +171,104 @@ def get_siftd_imports(file_path: Path) -> list[str]:
             self.generic_visit(node)
 
         def visit_Import(self, node: ast.Import) -> None:
-            if self._type_checking_depth:
-                return
-            for alias in node.names:
-                if alias.name.startswith("siftd."):
-                    self.imports.append(alias.name)
+            if not self._type_checking_depth:
+                self.imports.extend(alias.name for alias in node.names)
 
         def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
             if self._type_checking_depth:
                 return
-            if node.module and node.module.startswith("siftd."):
-                self.imports.append(node.module)
+            base = (
+                _relative_module(module_path, node.level, node.module)
+                if node.level
+                else node.module
+            )
+            if base is None:
+                return
+            if node.module == "siftd" and not node.level:
+                if node.names == []:
+                    self.imports.append(base)
+                else:
+                    self.imports.extend(
+                        f"{base}.{alias.name}" if alias.name != "*" else base for alias in node.names
+                    )
+                return
+            self.imports.append(base)
+            self.imports.extend(
+                f"{base}.{alias.name}" for alias in node.names if alias.name != "*"
+            )
 
-    collector = SiftdImportCollector()
+    collector = ImportCollector()
     collector.visit(tree)
     return collector.imports
 
 
-def module_name_from_path(file_path: Path, src_dir: Path) -> str:
-    """Return full module path (siftd.*) for a source file."""
-    rel = file_path.relative_to(src_dir)
-    parts = rel.with_suffix("").parts
-    return "siftd." + ".".join(parts)
+def get_siftd_imports(file_path: Path) -> list[str]:
+    """Extract resolved siftd.* imports from a Python file."""
+    module_path = module_name_from_path(file_path, SRC)
+    return [
+        imported
+        for imported in imports_from_source(file_path.read_text(), module_path)
+        if imported == "siftd" or imported.startswith("siftd.")
+    ]
+
+
+def fetch_import_violations(source: str, module_path: str) -> list[str]:
+    """Find fetch imports outside its package, domain and utility layers."""
+    violations = []
+    allowed = {"domain", "utilities", "fetch"}
+    for imported in imports_from_source(source, module_path):
+        if imported != "siftd" and not imported.startswith("siftd."):
+            continue
+        target = group_for_module(imported)
+        if target not in allowed:
+            violations.append(imported)
+    return violations
+
+
+def network_import_violations(source: str, module_path: str) -> list[str]:
+    """Find acquisition, httpx or transport-module imports in ingest layers."""
+    forbidden = []
+    for imported in imports_from_source(source, module_path):
+        parts = imported.split(".")
+        if (
+            imported == "siftd.fetch"
+            or imported.startswith("siftd.fetch.")
+            or parts[0] == "httpx"
+            or "transport" in parts
+        ):
+            forbidden.append(imported)
+    return forbidden
+
+
+def fetch_registry_violations(fetch_registry, adapters, mirror_root: Path) -> list[str]:
+    """Check fetch names resolve to adapters with the exact lazy mirror location."""
+    adapters_by_name = {getattr(adapter, "NAME", None): adapter for adapter in adapters}
+    violations = []
+    for registry_name, fetch_module in fetch_registry.items():
+        name = getattr(fetch_module, "NAME", None)
+        if not isinstance(name, str) or not name:
+            violations.append(f"{registry_name}: fetch module has no NAME")
+            continue
+        if registry_name != name:
+            violations.append(f"{registry_name}: registry key differs from NAME {name}")
+        adapter = adapters_by_name.get(name)
+        if adapter is None:
+            violations.append(f"{name}: no adapter")
+            continue
+        resolver = getattr(adapter, "default_locations", None)
+        if not callable(resolver):
+            violations.append(f"{name}: no lazy default_locations resolver")
+            continue
+        try:
+            resolved = resolver()
+        except Exception as exc:
+            violations.append(f"{name}: default_locations failed: {exc}")
+            continue
+        expected = [str(mirror_root / name)]
+        actual = getattr(adapter, "DEFAULT_LOCATIONS", None)
+        if resolved != expected or actual != expected:
+            violations.append(f"{name}: DEFAULT_LOCATIONS {actual!r} != {expected!r}")
+    return violations
 
 
 def group_for_module(module_path: str) -> str | None:
@@ -238,24 +338,64 @@ def test_fetch_and_ingest_boundary_ratchets():
     violations = []
     for path in source_files():
         rel = path.relative_to(SRC)
-        group = group_for_module(module_name_from_path(path, SRC))
-        imports = get_siftd_imports(path)
+        module_path = module_name_from_path(path, SRC)
+        group = group_for_module(module_path)
+        source = path.read_text()
         if group == "fetch":
-            for imported in imports:
-                target = group_for_module(imported)
-                if target not in {"domain", "utilities", "fetch"}:
-                    violations.append(f"{rel} imports forbidden {imported}")
+            violations.extend(
+                f"{rel} imports forbidden {imported}"
+                for imported in fetch_import_violations(source, module_path)
+            )
         if group in {"adapters", "ingestion"}:
-            for imported in imports:
-                if (
-                    imported == "siftd.fetch"
-                    or imported.startswith("siftd.fetch.")
-                    or imported == "httpx"
-                    or imported.startswith("httpx.")
-                    or imported.endswith(".transport")
-                ):
-                    violations.append(f"{rel} imports acquisition/network {imported}")
+            violations.extend(
+                f"{rel} imports acquisition/network {imported}"
+                for imported in network_import_violations(source, module_path)
+            )
     assert not violations, "\\n".join(violations)
+
+
+def test_fetch_boundary_checker_rejects_root_and_relative_imports():
+    """Mutation witnesses: root-package and relative imports cannot reach storage."""
+    assert fetch_import_violations("from siftd import storage", "siftd.fetch.synthetic")
+    assert fetch_import_violations("from ..storage import sqlite", "siftd.fetch.synthetic")
+
+
+def test_network_boundary_checker_rejects_external_and_transport_imports():
+    """Mutation witnesses: external HTTP clients and relative transports are caught."""
+    assert network_import_violations("import httpx", "siftd.adapters.synthetic")
+    assert network_import_violations("from ..fetch import transport", "siftd.ingestion.synthetic")
+
+
+def test_fetch_registry_adapters_share_exact_mirror_locations(tmp_path, monkeypatch):
+    """Each fetch NAME has a built-in adapter reading exactly its mirror directory."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    from siftd.adapters.registry import load_builtin_adapters
+    from siftd.fetch import REGISTRY
+    from siftd.paths import data_dir
+
+    adapters = [plugin.module for plugin in load_builtin_adapters()]
+    for adapter in adapters:
+        module = getattr(adapter, "_module", adapter)
+        if getattr(module, "NAME", None) in REGISTRY:
+            monkeypatch.setattr(module, "DEFAULT_LOCATIONS", list(module.DEFAULT_LOCATIONS))
+    mirror_root = data_dir() / "mirror"
+    assert not fetch_registry_violations(REGISTRY, adapters, mirror_root)
+
+
+def test_fetch_registry_checker_rejects_a_non_exact_mirror_location():
+    """Mutation witness: a matching suffix is not an adapter mirror root."""
+    from types import SimpleNamespace
+
+    mirror_root = Path("/tmp/mirror")
+    adapter = SimpleNamespace(
+        NAME="chatgpt_web",
+        DEFAULT_LOCATIONS=[str(mirror_root / "nested" / "chatgpt_web")],
+        default_locations=lambda: [str(mirror_root / "nested" / "chatgpt_web")],
+    )
+    fetch_module = SimpleNamespace(NAME="chatgpt_web")
+    assert fetch_registry_violations(
+        {"chatgpt_web": fetch_module}, [adapter], mirror_root
+    )
 
 
 def test_known_violations_ratchet():

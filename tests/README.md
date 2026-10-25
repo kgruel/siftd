@@ -91,7 +91,10 @@ subprocess go in `tests/acceptance/` (prysk `.t` transcripts) or an
 - **Architecture ratchets are self-contained in their *invariant*, not in their
   mechanics.** Each module in `tests/architecture/` keeps its own property, its
   shrink-only allowlist or stated permanent carve-outs, and the docstring
-  arguing for both — that is what makes it reviewable alone. The neutral parts (`SRC`, `REPO_ROOT`, `source_files`,
+  arguing for both — that is what makes it reviewable alone. Import ratchets also
+  pin acquisition away from adapters/ingestion and verify each fetch module's
+  adapter mirror root; synthetic mutation witnesses prove those detectors fire.
+  The neutral parts (`SRC`, `REPO_ROOT`, `source_files`,
   `literal_text`) live in `architecture/support.py` and are imported.
   `test_shared_mechanics.py` holds the line so this bullet does not have to —
   its docstring carries the measurement that settled it
@@ -115,9 +118,9 @@ docstring so its row is meaningful.
 |-----------|------------|----------------|
 | `tests/` | 208 | 3669 |
 | `tests/adapters/` | 22 | 483 |
-| `tests/architecture/` | 16 | 97 |
+| `tests/architecture/` | 16 | 101 |
 | `tests/cli/` | 31 | 691 |
-| `tests/fetch/` | 2 | 21 |
+| `tests/fetch/` | 2 | 20 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -371,7 +374,7 @@ docstring so its row is meaningful.
 | [architecture/test_event_order.py](architecture/test_event_order.py) | 3 | One definition of event order; every reader that orders events asks it. |
 | [architecture/test_exceptions.py](architecture/test_exceptions.py) | 4 | Every custom exception joins the taxonomy or is explicitly allowlisted. |
 | [architecture/test_hard_rules.py](architecture/test_hard_rules.py) | 34 | Static code analysis tests for architectural invariants. |
-| [architecture/test_imports.py](architecture/test_imports.py) | 4 | Test import dependency rules to enforce layered architecture. |
+| [architecture/test_imports.py](architecture/test_imports.py) | 8 | Test import dependency rules to enforce layered architecture. |
 | [architecture/test_prefix_resolution.py](architecture/test_prefix_resolution.py) | 2 | One function spells the id-prefix predicate; every resolver asks it. |
 | [architecture/test_price_resolution.py](architecture/test_price_resolution.py) | 5 | Which price a response gets is decided in one place; the sites that read `pricing` are enumerated. |
 | [architecture/test_readonly_opens.py](architecture/test_readonly_opens.py) | 2 | A read-only open derives immutability from the medium. It does not assert it. |
@@ -422,7 +425,7 @@ docstring so its row is meaningful.
 | File | Tests | Summary |
 |------|-------|---------|
 | [fetch/test_import.py](fetch/test_import.py) | 7 | Explicit export recognition, provider dispatch, and CLI-to-database import. |
-| [fetch/test_mirror.py](fetch/test_mirror.py) | 14 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
+| [fetch/test_mirror.py](fetch/test_mirror.py) | 13 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
 
 ### `tests/snapshots/`
 
