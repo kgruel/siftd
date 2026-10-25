@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Claude web imports retain legacy top-level message text when content blocks are
   absent, and normalize `ToolSearch` calls to the registered `tool.search` tool.
+- Gemini Takeout reports malformed provider rows without losing valid siblings,
+  and the conservation probe counts supported HTML-block-array responses.
 
 ## [0.13.0] - 2026-10-23
 

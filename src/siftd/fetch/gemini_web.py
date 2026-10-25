@@ -34,22 +34,22 @@ def _rows(payload: object) -> list[object]:
     return []
 
 
-def _is_gemini_activity(value: object) -> bool:
+def _identifies_gemini_activity(value: object) -> bool:
+    """Recognize provider identity without requiring a decodable activity row."""
     if not isinstance(value, dict):
         return False
     record = cast(dict[str, object], value)
     products = record.get("products")
     controls = record.get("activityControls")
-    is_gemini = (
+    return (
         record.get("header") == "Gemini Apps"
         or isinstance(products, list) and "Gemini Apps" in products
         or isinstance(controls, list) and "Gemini Apps" in controls
     )
-    return is_gemini and isinstance(record.get("title"), str) and isinstance(record.get("time"), str)
 
 
-def _valid_payload(payload: object) -> bool:
-    return any(_is_gemini_activity(row) for row in _rows(payload))
+def _recognized_payload(payload: object) -> bool:
+    return any(_identifies_gemini_activity(row) for row in _rows(payload))
 
 
 def _read_json(raw: bytes | str) -> object | None:
@@ -57,7 +57,7 @@ def _read_json(raw: bytes | str) -> object | None:
         payload = json.loads(raw)
     except (UnicodeDecodeError, json.JSONDecodeError, TypeError):
         return None
-    return payload if _valid_payload(payload) else None
+    return payload if _recognized_payload(payload) else None
 
 
 def _directory_files(path: Path, suffix: str) -> list[Path]:
@@ -81,7 +81,7 @@ def _json_candidates(path: Path) -> list[Path | str]:
     return [path] if _is_activity_name(path.name, "json") else []
 
 
-def _has_valid_json(path: Path) -> bool:
+def _has_recognized_json(path: Path) -> bool:
     try:
         candidates = _json_candidates(path)
     except (OSError, RuntimeError, zipfile.BadZipFile):
@@ -146,7 +146,7 @@ def sniff(path: Path) -> bool:
         return True
     if path.suffix.casefold() == ".zip" and not zipfile.is_zipfile(path):
         return False
-    return _has_valid_json(path)
+    return _has_recognized_json(path)
 
 
 def _thread_id(record: Mapping[str, object]) -> str | None:
@@ -219,12 +219,15 @@ def _response_html_blocks(value: object) -> list[str]:
 
 
 def _activity_record(value: object) -> dict[str, object]:
-    if not isinstance(value, dict) or not _is_gemini_activity(value):
-        raise ValueError("activity record is not a Gemini Apps entry with title and time")
+    if not isinstance(value, dict) or not _identifies_gemini_activity(value):
+        raise ValueError("activity record is not a Gemini Apps entry")
     raw = cast(dict[str, object], value)
     when = raw.get("time")
     title = raw.get("title")
-    assert isinstance(when, str) and isinstance(title, str)
+    if not isinstance(when, str):
+        raise ValueError("activity time must be a string")
+    if not isinstance(title, str):
+        raise ValueError("activity title must be a string")
     normalized_time = to_utc(when).isoformat()
     response_html = raw.get("safeHtmlItem")
     response_parts = []
@@ -249,7 +252,7 @@ def _decode(payload: object, *, source: str) -> tuple[list[MirrorEntry], list[st
     groups: dict[str, list[dict[str, object]]] = {}
     failures: list[str] = []
     for index, row in enumerate(rows):
-        if not _is_gemini_activity(row):
+        if not _identifies_gemini_activity(row):
             continue
         try:
             record = _activity_record(row)
@@ -293,7 +296,7 @@ def _html_error(members: list[str], failures: list[str] | None = None) -> UserIn
 def explode(path: Path) -> Iterable[MirrorEntry]:
     """Group Takeout activity by Gemini thread URL; retain unlinked rows in one ignored bucket."""
     html_members = _html_members(path)
-    if html_members and not _has_valid_json(path):
+    if html_members and not _has_recognized_json(path):
         raise _html_error(html_members)
 
     entries: list[MirrorEntry] = []

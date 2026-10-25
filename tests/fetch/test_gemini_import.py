@@ -181,6 +181,61 @@ def test_valid_json_is_kept_but_every_html_member_is_reported(
     assert (data_home / "siftd/mirror/gemini_web/synthetic-thread-1.json").is_file()
 
 
+def test_sniff_identifies_gemini_rows_before_field_validation(tmp_path):
+    rows = _payload()
+    malformed = [{**rows[0], "title": None}, {**rows[1], "time": 123}]
+    source = tmp_path / "MyActivity.json"
+    source.write_text(json.dumps(malformed), encoding="utf-8")
+
+    assert gemini_web.sniff(source)
+    with pytest.raises(ValueError) as error:
+        list(gemini_web.explode(source))
+    assert "MyActivity.json: activity 0: activity title must be a string" in str(error.value)
+    assert "MyActivity.json: activity 1: activity time must be a string" in str(error.value)
+
+
+@pytest.mark.parametrize("container", ["file", "zip"])
+def test_cli_reports_malformed_activity_rows_and_keeps_valid_sibling(
+    tmp_path, monkeypatch, capsys, container
+):
+    """Provider recognition reaches validation and reports each bad row by source index."""
+    from siftd.cli import main
+
+    data_home = tmp_path / "data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+    rows = _payload()
+    rows = [rows[0], {**rows[1], "title": None}, {**rows[2], "time": 123}]
+    if container == "zip":
+        source = tmp_path / "Takeout.zip"
+        member = "Takeout/My Activity/Gemini Apps/MyActivity.json"
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr(member, json.dumps(rows))
+    else:
+        source = tmp_path / "MyActivity.json"
+        member = source.name
+        source.write_text(json.dumps(rows), encoding="utf-8")
+
+    assert main(["ingest", "--import", str(source), "-a", "gemini_web", "-v"]) == 0
+    notice = capsys.readouterr().err
+    assert f"{member}: activity 1: activity title must be a string" in notice
+    assert f"{member}: activity 2: activity time must be a string" in notice
+
+    mirror_path = data_home / "siftd/mirror/gemini_web/synthetic-thread-1.json"
+    envelope = json.loads(mirror_path.read_text(encoding="utf-8"))
+    assert len(envelope["conversation"]) == 1
+    conn = sqlite3.connect(data_home / "siftd/siftd.db")
+    prompt_count = conn.execute(
+        "SELECT COUNT(*) FROM events e JOIN conversations c ON c.id=e.conversation_id "
+        "JOIN harnesses h ON h.id=c.harness_id WHERE h.name='gemini_web' AND e.kind='prompt'"
+    ).fetchone()[0]
+    conn.close()
+    assert prompt_count == 1
+
+
 def test_cli_import_keeps_aged_out_records_in_mirror_and_database(tmp_path, monkeypatch):
     from siftd.cli import main
 

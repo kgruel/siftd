@@ -68,13 +68,22 @@ def test_native_counters_cover_every_builtin_adapter():
     assert builtin == set(probe.NATIVE_COUNTERS)
 
 
-def test_gemini_web_native_counter_matches_synthetic_takeout_rows(tmp_path):
-    """The independent probe counts linked Gemini log rows and excludes unlinked activity."""
+@pytest.mark.parametrize(
+    ("case", "expected_users", "expected_assistants", "expected_records"),
+    [
+        ("synthetic_takeout", 2, 2, 3),
+        ("synthetic_takeout_array", 1, 1, 1),
+    ],
+)
+def test_gemini_web_native_counter_matches_synthetic_takeout_rows(
+    tmp_path, case, expected_users, expected_assistants, expected_records
+):
+    """The independent probe matches linked Gemini string and HTML-array responses."""
     from siftd.adapters import gemini_web
     from siftd.fetch import gemini_web as gemini_fetch
     from siftd.fetch.mirror import write_entry
 
-    fixture = _GOLDEN / "gemini_web" / "synthetic_takeout" / "MyActivity.json"
+    fixture = _GOLDEN / "gemini_web" / case / "MyActivity.json"
     root = tmp_path / "mirror"
     native = probe.Tally()
     parsed = probe.Tally()
@@ -84,9 +93,9 @@ def test_gemini_web_native_counter_matches_synthetic_takeout_rows(tmp_path):
         native.add(probe._native_gemini_web(path))
         parsed.add(probe.parsed_tally(adapt(gemini_web).parse(Source(kind="file", location=path))))
 
-    assert (native.user, native.assistant) == (2, 2)
-    assert (parsed.user, parsed.assistant) == (2, 2)
-    assert native.records == {"activity": 3}
+    assert (native.user, native.assistant) == (expected_users, expected_assistants)
+    assert (parsed.user, parsed.assistant) == (expected_users, expected_assistants)
+    assert native.records == {"activity": expected_records}
 
 
 def test_chatgpt_web_native_counter_reads_active_mirror_nodes(tmp_path):

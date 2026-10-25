@@ -625,7 +625,14 @@ def _native_gemini_web(path: Path) -> Tally:
         if not isinstance(record.get("thread_id"), str) or not isinstance(record.get("prompt"), str):
             continue  # The adapter deliberately records these as activity:no-thread.
         tally.user += 1
-        if isinstance(record.get("safeHtmlItem"), str):
+        response = record.get("safeHtmlItem")
+        if isinstance(response, str) or (
+            isinstance(response, list)
+            and any(
+                isinstance(block, dict) and isinstance(block.get("html"), str)
+                for block in response
+            )
+        ):
             tally.assistant += 1
     return tally
 
