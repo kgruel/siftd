@@ -1,0 +1,395 @@
+[
+  {
+    "ended_at": "2026-10-24T06:46:40+00:00",
+    "external_id": "chatgpt_web::synthetic-chat-1",
+    "harness": {
+      "display_name": "Chatgpt Web",
+      "name": "chatgpt_web",
+      "source": "openai"
+    },
+    "prompts": [
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Synthetic conversation content."
+            }
+          }
+        ],
+        "external_id": "node-027",
+        "responses": [
+          {
+            "content": [
+              {
+                "block_type": "thinking",
+                "content": {
+                  "finished": true,
+                  "summary": "Synthetic thought summary.",
+                  "text": "Synthetic conversation content."
+                }
+              },
+              {
+                "block_type": "thinking",
+                "content": {
+                  "finished": true,
+                  "summary": "Synthetic thought summary.",
+                  "text": "Synthetic conversation content."
+                }
+              }
+            ],
+            "external_id": "node-026",
+            "model": "gpt-test-model",
+            "sequence": 1,
+            "timestamp": "2026-10-24T04:02:35+00:00"
+          },
+          {
+            "content": [
+              {
+                "block_type": "text",
+                "content": {
+                  "text": "Synthetic conversation content."
+                }
+              }
+            ],
+            "external_id": "node-024",
+            "model": "gpt-test-model",
+            "sequence": 2,
+            "timestamp": "2026-10-24T04:03:37+00:00"
+          }
+        ],
+        "sequence": 0,
+        "timestamp": "2026-10-24T04:01:33+00:00"
+      },
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Synthetic conversation content."
+            }
+          }
+        ],
+        "external_id": "node-023",
+        "responses": [
+          {
+            "sequence": 4,
+            "timestamp": "2026-10-24T04:05:41+00:00",
+            "tool_calls": [
+              {
+                "external_id": "node-022",
+                "input": {
+                  "text": "Synthetic conversation content."
+                },
+                "sequence": 5,
+                "timestamp": "2026-10-24T04:05:41+00:00",
+                "tool_name": "web.run"
+              }
+            ]
+          },
+          {
+            "content": [
+              {
+                "block_type": "thinking",
+                "content": {
+                  "finished": true,
+                  "summary": "Synthetic thought summary.",
+                  "text": "Synthetic conversation content."
+                }
+              },
+              {
+                "block_type": "thinking",
+                "content": {
+                  "finished": true,
+                  "summary": "Synthetic thought summary.",
+                  "text": "Synthetic conversation content."
+                }
+              }
+            ],
+            "external_id": "node-021",
+            "model": "gpt-test-model",
+            "sequence": 6,
+            "timestamp": "2026-10-24T04:06:12+00:00"
+          },
+          {
+            "content": [
+              {
+                "block_type": "thinking",
+                "content": {
+                  "finished": true,
+                  "summary": "Synthetic thought summary.",
+                  "text": "Synthetic conversation content."
+                }
+              }
+            ],
+            "external_id": "node-020",
+            "model": "gpt-test-model",
+            "sequence": 7,
+            "timestamp": "2026-10-24T04:06:43+00:00"
+          },
+          {
+            "content": [
+              {
+                "block_type": "text",
+                "content": {
+                  "text": "Synthetic conversation content."
+                }
+              }
+            ],
+            "external_id": "node-019",
+            "model": "gpt-test-model",
+            "sequence": 8,
+            "timestamp": "2026-10-24T04:07:14+00:00",
+            "tool_calls": [
+              {
+                "attributes": {
+                  "completed_at": "2026-10-24T04:08:16+00:00"
+                },
+                "external_id": "node-018",
+                "input": {
+                  "text": "Synthetic conversation content."
+                },
+                "result": {
+                  "text": "Synthetic conversation content."
+                },
+                "sequence": 9,
+                "status": "success",
+                "timestamp": "2026-10-24T04:07:45+00:00",
+                "tool_name": "web.run"
+              }
+            ]
+          },
+          {
+            "content": [
+              {
+                "block_type": "thinking",
+                "content": {
+                  "finished": true,
+                  "summary": "Synthetic thought summary.",
+                  "text": "Synthetic conversation content."
+                }
+              }
+            ],
+            "external_id": "node-016",
+            "model": "gpt-test-model",
+            "sequence": 10,
+            "timestamp": "2026-10-24T04:08:47+00:00"
+          },
+          {
+            "content": [
+              {
+                "block_type": "text",
+                "content": {
+                  "text": "Synthetic conversation content."
+                }
+              }
+            ],
+            "external_id": "node-014",
+            "model": "gpt-test-model",
+            "sequence": 11,
+            "timestamp": "2026-10-24T04:09:49+00:00"
+          }
+        ],
+        "sequence": 3,
+        "timestamp": "2026-10-24T04:04:39+00:00"
+      },
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Synthetic conversation content."
+            }
+          }
+        ],
+        "external_id": "node-013",
+        "responses": [
+          {
+            "sequence": 13,
+            "timestamp": "2026-10-24T04:11:53+00:00",
+            "tool_calls": [
+              {
+                "external_id": "node-012",
+                "input": {
+                  "text": "Synthetic conversation content."
+                },
+                "sequence": 14,
+                "timestamp": "2026-10-24T04:11:53+00:00",
+                "tool_name": "web.run"
+              },
+              {
+                "attributes": {
+                  "completed_at": "2026-10-24T04:12:55+00:00"
+                },
+                "external_id": "node-011",
+                "input": {
+                  "text": "Synthetic conversation content."
+                },
+                "result": {
+                  "text": "Synthetic conversation content."
+                },
+                "sequence": 15,
+                "status": "success",
+                "timestamp": "2026-10-24T04:12:24+00:00",
+                "tool_name": "web.run"
+              }
+            ]
+          },
+          {
+            "content": [
+              {
+                "block_type": "thinking",
+                "content": {
+                  "finished": true,
+                  "summary": "Synthetic thought summary.",
+                  "text": "Synthetic conversation content."
+                }
+              },
+              {
+                "block_type": "thinking",
+                "content": {
+                  "finished": true,
+                  "summary": "Synthetic thought summary.",
+                  "text": "Synthetic conversation content."
+                }
+              },
+              {
+                "block_type": "thinking",
+                "content": {
+                  "finished": true,
+                  "summary": "Synthetic thought summary.",
+                  "text": "Synthetic conversation content."
+                }
+              }
+            ],
+            "external_id": "node-009",
+            "model": "gpt-test-model",
+            "sequence": 16,
+            "timestamp": "2026-10-24T04:13:26+00:00"
+          },
+          {
+            "content": [
+              {
+                "block_type": "thinking",
+                "content": {
+                  "finished": true,
+                  "summary": "Synthetic thought summary.",
+                  "text": "Synthetic conversation content."
+                }
+              }
+            ],
+            "external_id": "node-008",
+            "model": "gpt-test-model",
+            "sequence": 17,
+            "timestamp": "2026-10-24T04:13:57+00:00"
+          },
+          {
+            "content": [
+              {
+                "block_type": "text",
+                "content": {
+                  "text": "Synthetic conversation content."
+                }
+              }
+            ],
+            "external_id": "node-007",
+            "model": "gpt-test-model",
+            "sequence": 18,
+            "timestamp": "2026-10-24T04:14:28+00:00",
+            "tool_calls": [
+              {
+                "attributes": {
+                  "completed_at": "2026-10-24T04:15:30+00:00"
+                },
+                "external_id": "node-006",
+                "input": {
+                  "text": "Synthetic conversation content."
+                },
+                "result": {
+                  "text": "Synthetic conversation content."
+                },
+                "sequence": 19,
+                "status": "success",
+                "timestamp": "2026-10-24T04:14:59+00:00",
+                "tool_name": "web.run"
+              }
+            ]
+          },
+          {
+            "content": [
+              {
+                "block_type": "thinking",
+                "content": {
+                  "finished": true,
+                  "summary": "Synthetic thought summary.",
+                  "text": "Synthetic conversation content."
+                }
+              },
+              {
+                "block_type": "thinking",
+                "content": {
+                  "finished": true,
+                  "summary": "Synthetic thought summary.",
+                  "text": "Synthetic conversation content."
+                }
+              },
+              {
+                "block_type": "thinking",
+                "content": {
+                  "finished": true,
+                  "summary": "Synthetic thought summary.",
+                  "text": "Synthetic conversation content."
+                }
+              },
+              {
+                "block_type": "thinking",
+                "content": {
+                  "finished": true,
+                  "summary": "Synthetic thought summary.",
+                  "text": "Synthetic conversation content."
+                }
+              }
+            ],
+            "external_id": "node-004",
+            "model": "gpt-test-model",
+            "sequence": 20,
+            "timestamp": "2026-10-24T04:16:01+00:00"
+          },
+          {
+            "content": [
+              {
+                "block_type": "thinking",
+                "content": {
+                  "finished": true,
+                  "summary": "Synthetic thought summary.",
+                  "text": "Synthetic conversation content."
+                }
+              }
+            ],
+            "external_id": "node-003",
+            "model": "gpt-test-model",
+            "sequence": 21,
+            "timestamp": "2026-10-24T04:16:32+00:00"
+          },
+          {
+            "content": [
+              {
+                "block_type": "text",
+                "content": {
+                  "text": "Synthetic conversation content."
+                }
+              }
+            ],
+            "external_id": "node-001",
+            "model": "gpt-test-model",
+            "sequence": 22,
+            "timestamp": "2026-10-24T04:17:34+00:00"
+          }
+        ],
+        "sequence": 12,
+        "timestamp": "2026-10-24T04:10:51+00:00"
+      }
+    ],
+    "started_at": "2026-10-24T04:00:00+00:00"
+  }
+]

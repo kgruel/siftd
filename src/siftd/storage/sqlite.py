@@ -2952,6 +2952,8 @@ CANONICAL_TOOLS: list[dict[str, str]] = [
     {"name": "file.write", "category": "file", "description": "Write/create a file"},
     {"name": "file.edit", "category": "file", "description": "Edit/modify existing file"},
     {"name": "file.glob", "category": "file", "description": "Find files by pattern"},
+    {"name": "code.execute", "category": "code", "description": "Execute code"},
+    {"name": "document.write", "category": "document", "description": "Write a document"},
     {"name": "shell.execute", "category": "shell", "description": "Execute shell commands"},
     {"name": "shell.stdin", "category": "shell", "description": "Send input to running shell"},
     {"name": "search.grep", "category": "search", "description": "Search file contents"},

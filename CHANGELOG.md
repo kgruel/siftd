@@ -2138,3 +2138,5 @@ Initial public release.
 ### Added
 
 - Add ChatGPT web export mirroring and `siftd ingest --import` entrypoint.
+- Decode ChatGPT web mirror trees in active ancestry order, preserving timestamps,
+  per-message models, thinking, tool pairing, and named branch/content omissions.

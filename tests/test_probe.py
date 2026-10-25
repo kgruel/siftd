@@ -97,6 +97,21 @@ def test_chatgpt_web_native_counter_reads_active_mirror_nodes(tmp_path):
     assert dict(tally.records) == {"mapping_node": 6}
 
 
+def test_chatgpt_web_probe_counts_the_sanitized_api_golden():
+    """The native counter reads the raw tree while the probe parses the same fixture."""
+    from siftd.adapters import chatgpt_web
+    from siftd.adapters.contract import adapt
+    from siftd.domain import Source
+
+    path = _golden_input("chatgpt_web", "api")
+    native = probe._native_chatgpt_web(path)
+    parsed = probe.parsed_tally(adapt(chatgpt_web).parse(Source(kind="file", location=path)))
+
+    assert (native.user, native.assistant, native.tool_calls, native.tool_results) == (3, 13, 5, 3)
+    assert parsed.conversations == 1 and parsed.user == 3
+    assert parsed.tool_calls == 5 and parsed.tool_calls_no_result == 2
+
+
 # ---------------------------------------------------------------------------
 # Native counters against golden inputs (expected values read from the fixtures)
 # ---------------------------------------------------------------------------
