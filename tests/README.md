@@ -116,11 +116,11 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 208 | 3669 |
+| `tests/` | 208 | 3670 |
 | `tests/adapters/` | 22 | 483 |
-| `tests/architecture/` | 16 | 101 |
+| `tests/architecture/` | 16 | 102 |
 | `tests/cli/` | 31 | 691 |
-| `tests/fetch/` | 2 | 20 |
+| `tests/fetch/` | 2 | 24 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -130,7 +130,7 @@ docstring so its row is meaningful.
 | [test_adapter_deprecation.py](test_adapter_deprecation.py) | 9 | A deprecated adapter's notice reaches users where they meet the adapter. |
 | [test_adapter_health.py](test_adapter_health.py) | 22 | Tests for adapter-health warnings: zero-discovery and drop-in import failures. |
 | [test_api.py](test_api.py) | 114 | Tests for the public API module. |
-| [test_api_adapters_edges.py](test_api_adapters_edges.py) | 2 | — |
+| [test_api_adapters_edges.py](test_api_adapters_edges.py) | 3 | — |
 | [test_api_backfill.py](test_api_backfill.py) | 5 | Tests for siftd.api.backfill. |
 | [test_api_conversations_edges.py](test_api_conversations_edges.py) | 2 | — |
 | [test_api_doctor.py](test_api_doctor.py) | 6 | Tests for siftd.api.doctor — wrapper re-exports from siftd.doctor. |
@@ -374,7 +374,7 @@ docstring so its row is meaningful.
 | [architecture/test_event_order.py](architecture/test_event_order.py) | 3 | One definition of event order; every reader that orders events asks it. |
 | [architecture/test_exceptions.py](architecture/test_exceptions.py) | 4 | Every custom exception joins the taxonomy or is explicitly allowlisted. |
 | [architecture/test_hard_rules.py](architecture/test_hard_rules.py) | 34 | Static code analysis tests for architectural invariants. |
-| [architecture/test_imports.py](architecture/test_imports.py) | 8 | Test import dependency rules to enforce layered architecture. |
+| [architecture/test_imports.py](architecture/test_imports.py) | 9 | Test import dependency rules to enforce layered architecture. |
 | [architecture/test_prefix_resolution.py](architecture/test_prefix_resolution.py) | 2 | One function spells the id-prefix predicate; every resolver asks it. |
 | [architecture/test_price_resolution.py](architecture/test_price_resolution.py) | 5 | Which price a response gets is decided in one place; the sites that read `pricing` are enumerated. |
 | [architecture/test_readonly_opens.py](architecture/test_readonly_opens.py) | 2 | A read-only open derives immutability from the medium. It does not assert it. |
@@ -424,8 +424,8 @@ docstring so its row is meaningful.
 
 | File | Tests | Summary |
 |------|-------|---------|
-| [fetch/test_import.py](fetch/test_import.py) | 7 | Explicit export recognition, provider dispatch, and CLI-to-database import. |
-| [fetch/test_mirror.py](fetch/test_mirror.py) | 13 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
+| [fetch/test_import.py](fetch/test_import.py) | 10 | Explicit export recognition, provider dispatch, and CLI-to-database import. |
+| [fetch/test_mirror.py](fetch/test_mirror.py) | 14 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
 
 ### `tests/snapshots/`
 

@@ -102,6 +102,10 @@ class _AdapterPathOverride:
                 continue
         return False
 
+    def default_locations(self):
+        """Return configured roots instead of forwarding lazy defaults."""
+        return self._paths
+
     def can_handle(self, source):
         """Constrain can_handle() to configured override roots."""
         if not self._is_under_override(source):

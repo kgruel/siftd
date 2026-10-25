@@ -11,7 +11,7 @@ from datetime import UTC
 from pathlib import Path
 from typing import cast
 
-from siftd.fetch.mirror import MirrorEntry
+from siftd.fetch.mirror import MirrorEntry, validate_component
 
 NAME = "chatgpt_web"
 KIND = "snapshot"
@@ -33,14 +33,16 @@ def _valid_payload(payload: object) -> bool:
 
     for row in rows:
         if not isinstance(row, dict):
-            return False
+            continue
         conversation = cast(dict[str, object], row)
         conversation_id = conversation.get("id")
-        if not isinstance(conversation_id, str) or not conversation_id:
-            return False
-        if not isinstance(conversation.get("mapping"), dict):
-            return False
-    return True
+        if (
+            isinstance(conversation_id, str)
+            and conversation_id
+            and isinstance(conversation.get("mapping"), dict)
+        ):
+            return True
+    return False
 
 
 def _read_payload(raw: bytes | str) -> object | None:
@@ -92,7 +94,9 @@ def explode(path: Path) -> Iterable[MirrorEntry]:
                     if payload is None:
                         malformed.append(f"{name}: invalid ChatGPT conversation payload")
                         continue
-                    entries.extend(_decode(payload))
+                    decoded, entry_failures = _decode(payload, source=name)
+                    entries.extend(decoded)
+                    malformed.extend(entry_failures)
                 except (
                     OSError,
                     RuntimeError,
@@ -115,26 +119,40 @@ def explode(path: Path) -> Iterable[MirrorEntry]:
         raise ValueError(f"Could not read ChatGPT export {path.name}: {exc}") from exc
     if payload is None:
         raise ValueError("ChatGPT export must contain conversation objects with ids and mappings")
-    yield from _decode(payload)
+    entries, failures = _decode(payload, source=path.name)
+    yield from entries
+    if failures:
+        raise ValueError("Malformed ChatGPT export entry(s): " + "; ".join(failures))
 
 
-def _decode(rows):
+def _decode(rows: object, *, source: str) -> tuple[list[MirrorEntry], list[str]]:
     if isinstance(rows, dict):
         rows = [rows]
     if not isinstance(rows, list):
         raise ValueError("ChatGPT export must contain a conversation list")
-    for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("mapping"), dict):
-            raise ValueError("ChatGPT export conversation must contain an id and mapping")
-        cid = row.get("id")
-        if not isinstance(cid, str) or not cid:
-            raise ValueError("ChatGPT export conversation id must be a non-empty string")
-        updated = row.get("update_time") or row.get("create_time") or 0
-        from datetime import datetime
 
-        when = (
-            datetime.fromtimestamp(float(updated), UTC).isoformat()
-            if isinstance(updated, (int, float))
-            else str(updated)
-        )
-        yield MirrorEntry(NAME, cid, when, "export", row)
+    entries: list[MirrorEntry] = []
+    failures: list[str] = []
+    for index, row in enumerate(rows):
+        try:
+            if not isinstance(row, dict):
+                raise ValueError("conversation must contain an id and mapping")
+            conversation = cast(dict[str, object], row)
+            if not isinstance(conversation.get("mapping"), dict):
+                raise ValueError("conversation must contain an id and mapping")
+            cid = conversation.get("id")
+            if not isinstance(cid, str) or not cid:
+                raise ValueError("conversation id must be a non-empty string")
+            validate_component(cid, label="conversation id")
+            updated = conversation.get("update_time") or conversation.get("create_time") or 0
+            from datetime import datetime
+
+            when = (
+                datetime.fromtimestamp(float(updated), UTC).isoformat()
+                if isinstance(updated, (int, float))
+                else str(updated)
+            )
+            entries.append(MirrorEntry(NAME, cid, when, "export", conversation))
+        except (OSError, OverflowError, TypeError, ValueError) as exc:
+            failures.append(f"{source}: conversation {index}: {exc}")
+    return entries, failures

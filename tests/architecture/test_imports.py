@@ -184,8 +184,10 @@ def imports_from_source(source: str, module_path: str) -> list[str]:
             )
             if base is None:
                 return
-            if node.module == "siftd" and not node.level:
-                if node.names == []:
+            if (base == "siftd" and node.module is None) or (
+                not node.level and node.module == "siftd"
+            ):
+                if not node.names:
                     self.imports.append(base)
                 else:
                     self.imports.extend(
@@ -358,6 +360,13 @@ def test_fetch_boundary_checker_rejects_root_and_relative_imports():
     """Mutation witnesses: root-package and relative imports cannot reach storage."""
     assert fetch_import_violations("from siftd import storage", "siftd.fetch.synthetic")
     assert fetch_import_violations("from ..storage import sqlite", "siftd.fetch.synthetic")
+
+
+def test_fetch_boundary_checker_allows_root_relative_imports():
+    """Allowed root-relative imports resolve like their absolute equivalents."""
+    assert not fetch_import_violations("from .. import domain", "siftd.fetch.synthetic")
+    assert not fetch_import_violations("from ..domain import Conversation", "siftd.fetch.synthetic")
+    assert not fetch_import_violations("from . import mirror", "siftd.fetch.synthetic")
 
 
 def test_network_boundary_checker_rejects_external_and_transport_imports():

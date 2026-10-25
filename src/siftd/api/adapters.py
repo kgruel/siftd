@@ -8,8 +8,10 @@ from siftd.adapters.registry import (
     load_builtin_adapters,
     load_dropin_adapters,
     load_entrypoint_adapters,
+    wrap_adapter_paths,
 )
 from siftd.adapters.validation import DEFAULT_SUPPORT_TIER, support_tier
+from siftd.config import adapter_locations, get_adapter_settings
 from siftd.paths import adapters_dir
 from siftd.plugin_discovery import PluginInfo
 
@@ -75,18 +77,19 @@ def list_adapters(*, dropin_path: Path | None = None) -> list[AdapterInfo]:
         dropin_path = adapters_dir()
 
     result: list[AdapterInfo] = []
+    settings = get_adapter_settings()
 
-    # Built-in adapters
-    for plugin in load_builtin_adapters():
-        result.append(plugin_to_adapter_info(plugin))
+    def append_plugins(plugins: list[PluginInfo]) -> None:
+        for plugin in plugins:
+            locations = adapter_locations(settings.get(plugin.name, {}))
+            if locations:
+                plugin.module = wrap_adapter_paths(plugin.module, locations)
+            result.append(plugin_to_adapter_info(plugin))
 
-    # Drop-in adapters
-    for plugin in load_dropin_adapters(dropin_path):
-        result.append(plugin_to_adapter_info(plugin))
-
-    # Entry point adapters
-    for plugin in load_entrypoint_adapters():
-        result.append(plugin_to_adapter_info(plugin))
+    # Keep the source groups separate: adapter reporting includes duplicate names.
+    append_plugins(load_builtin_adapters())
+    append_plugins(load_dropin_adapters(dropin_path))
+    append_plugins(load_entrypoint_adapters())
 
     return result
 

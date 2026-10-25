@@ -82,6 +82,59 @@ def test_split_archive_keeps_valid_members_and_notices_malformed_member(
     assert row is not None, "the valid split member must still reach the database"
 
 
+def test_invalid_identifier_does_not_block_later_split_member(tmp_path, monkeypatch, capsys):
+    from siftd.cli import main
+
+    data_home = tmp_path / "data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+    invalid = _raw_export()
+    invalid["id"] = "../unsafe"
+    valid = _raw_export()
+    archive_path = tmp_path / "malformed-first.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("conversations-000.json", json.dumps([invalid]))
+        archive.writestr("conversations-001.json", json.dumps([valid]))
+
+    assert main(["ingest", "--import", str(archive_path), "-a", "chatgpt_web", "-v"]) == 0
+    assert "conversations-000.json" in capsys.readouterr().err
+    assert (data_home / "siftd/mirror/chatgpt_web/synthetic-chat-1.json").is_file()
+    conn = sqlite3.connect(data_home / "siftd/siftd.db")
+    row = conn.execute(
+        "SELECT c.id FROM conversations c JOIN harnesses h ON h.id=c.harness_id "
+        "WHERE h.name='chatgpt_web' AND c.external_id='chatgpt_web::synthetic-chat-1'"
+    ).fetchone()
+    conn.close()
+    assert row is not None
+
+
+def test_import_continues_writes_after_an_entry_failure(tmp_path, monkeypatch):
+    entries = [
+        MirrorEntry("provider", "bad", "2026-10-24T15:00:00Z", "export", {}),
+        MirrorEntry("provider", "good", "2026-10-24T15:00:00Z", "export", {}),
+    ]
+    provider = SimpleNamespace(
+        NAME="provider", KIND="snapshot", sniff=lambda _path: True, explode=lambda _path: entries
+    )
+    monkeypatch.setattr("siftd.api.fetch.REGISTRY", {"provider": provider})
+    monkeypatch.setattr("siftd.api.fetch.AdapterLock", lambda _name: _NullLock())
+    attempted = []
+
+    def write(entry, _kind):
+        attempted.append(entry.id)
+        if entry.id == "bad":
+            raise ValueError("invalid fixture entry")
+        return True
+
+    monkeypatch.setattr("siftd.api.fetch.write_entry", write)
+    with pytest.raises(UserInputError, match="entry 'bad'"):
+        import_path(tmp_path / "fixture.zip")
+    assert attempted == ["bad", "good"]
+
+
 def test_import_checks_every_provider_and_dispatches_by_kind(tmp_path, monkeypatch):
     archive = tmp_path / "multi-provider.zip"
     archive.write_bytes(b"test archive")
@@ -152,6 +205,33 @@ def test_unrecognized_cli_import_is_a_notice_not_an_empty_success(tmp_path, monk
 
     assert main(["ingest", "--import", str(unknown), "-a", "chatgpt_web", "-v"]) == 0
     assert "Unrecognized import" in capsys.readouterr().err
+
+
+def test_no_fetch_skips_an_explicit_import(tmp_path, monkeypatch):
+    from siftd.cli import main
+
+    data_home = tmp_path / "data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+    conversation = _raw_export()
+    conversation["id"] = "no-fetch-conversation"
+    export_path = tmp_path / "conversations.json"
+    export_path.write_text(json.dumps([conversation]))
+
+    assert main(
+        ["ingest", "--import", str(export_path), "--no-fetch", "-a", "chatgpt_web", "-v"]
+    ) == 0
+    assert not (data_home / "siftd/mirror/chatgpt_web/no-fetch-conversation.json").exists()
+    conn = sqlite3.connect(data_home / "siftd/siftd.db")
+    row = conn.execute(
+        "SELECT COUNT(*) FROM conversations WHERE external_id=?",
+        ("chatgpt_web::no-fetch-conversation",),
+    ).fetchone()
+    conn.close()
+    assert row == (0,)
 
 
 def test_cli_import_mirror_ingest_and_replacement_are_idempotent(tmp_path, monkeypatch):

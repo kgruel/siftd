@@ -1075,6 +1075,11 @@ MANIFEST: list[ManagedReadme] = [
         [Section("modules", "modules", "src/siftd/embeddings")],
     ),
     ManagedReadme(
+        "src/siftd/fetch/README.md",
+        "Export acquisition and local mirror persistence.",
+        [Section("modules", "modules", "src/siftd/fetch")],
+    ),
+    ManagedReadme(
         "src/siftd/ingestion/README.md",
         "Ingest orchestration over adapters.",
         [Section("modules", "modules", "src/siftd/ingestion")],

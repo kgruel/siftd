@@ -38,7 +38,11 @@ def import_path(path: Path) -> int:
     count = 0
     for module, entries in matches:
         with AdapterLock(module.NAME):
-            count += sum(write_entry(entry, module.KIND) for entry in entries)
+            for entry in entries:
+                try:
+                    count += write_entry(entry, module.KIND)
+                except Exception as exc:
+                    failures.append(f"{module.NAME} entry {entry.id!r}: {exc}")
     if failures:
         detail = "; ".join(failures)
         raise UserInputError(f"Partially imported {path}; valid entries were kept. {detail}")

@@ -151,6 +151,53 @@ def test_log_union_is_idempotent_and_later_windows_never_shrink(tmp_path):
     assert path.read_bytes() == kept
 
 
+def test_log_union_identity_uses_time_and_prompt_digest_on_each_write(tmp_path):
+    path = tmp_path / "gemini_web/thread.json"
+    initial = MirrorEntry(
+        "gemini_web",
+        "thread",
+        "2026-10-24T15:00:00Z",
+        "takeout",
+        [
+            {"time": "2026-10-24T14:00:00Z", "prompt": "same-time first"},
+            {"time": "2026-10-24T14:00:00Z", "prompt": "same-time second"},
+            {"time": "2026-10-24T15:00:00Z", "prompt": "same-time first"},
+        ],
+        acquired_at="fixed-1",
+    )
+    assert write_log(initial, tmp_path)
+    assert [
+        (record["time"], record["prompt"])
+        for record in json.loads(path.read_bytes())["conversation"]
+    ] == [
+        ("2026-10-24T14:00:00Z", "same-time first"),
+        ("2026-10-24T14:00:00Z", "same-time second"),
+        ("2026-10-24T15:00:00Z", "same-time first"),
+    ]
+
+    later = MirrorEntry(
+        "gemini_web",
+        "thread",
+        "2026-10-24T16:00:00Z",
+        "takeout",
+        [
+            {"time": "2026-10-24T14:00:00Z", "prompt": "same-time first"},
+            {"time": "2026-10-24T14:00:00Z", "prompt": "same-time third"},
+            {"time": "2026-10-24T16:00:00Z", "prompt": "same-time first"},
+        ],
+        acquired_at="fixed-2",
+    )
+    assert write_log(later, tmp_path)
+    stored = json.loads(path.read_bytes())["conversation"]
+    assert [(record["time"], record["prompt"]) for record in stored] == [
+        ("2026-10-24T14:00:00Z", "same-time first"),
+        ("2026-10-24T14:00:00Z", "same-time second"),
+        ("2026-10-24T15:00:00Z", "same-time first"),
+        ("2026-10-24T14:00:00Z", "same-time third"),
+        ("2026-10-24T16:00:00Z", "same-time first"),
+    ]
+
+
 def test_log_initial_write_unions_duplicate_keys_and_dispatches_by_kind(tmp_path):
     value = MirrorEntry(
         "gemini_web",

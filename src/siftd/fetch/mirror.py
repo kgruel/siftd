@@ -19,7 +19,7 @@ from siftd.paths import data_dir, state_dir
 _ORIGIN_RANK = {"export": 0, "takeout": 0, "api": 1}
 
 
-def _validate_component(value: str, *, label: str) -> str:
+def validate_component(value: str, *, label: str) -> str:
     """Reject path-like identifiers before they can reach a filesystem API."""
     if (
         not isinstance(value, str)
@@ -43,8 +43,8 @@ def _mirror_root(root: Path | None) -> Path:
 
 def _destination(entry: MirrorEntry, root: Path | None) -> Path:
     # Keep validation ahead of root resolution and every filesystem operation.
-    adapter = _validate_component(entry.adapter, label="adapter")
-    conversation_id = _validate_component(entry.id, label="conversation id")
+    adapter = validate_component(entry.adapter, label="adapter")
+    conversation_id = validate_component(entry.id, label="conversation id")
     return _mirror_root(root) / adapter / f"{conversation_id}.json"
 
 
@@ -202,7 +202,7 @@ class AdapterLock:
     """Exclusive per-adapter acquisition lock in siftd's state directory."""
 
     def __init__(self, adapter: str):
-        self.adapter = _validate_component(adapter, label="adapter")
+        self.adapter = validate_component(adapter, label="adapter")
         self.path: Path | None = None
         self.file: TextIO | None = None
 
