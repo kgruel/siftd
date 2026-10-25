@@ -177,16 +177,14 @@ def test_cmd_adapters_reports_mirror_snapshot_and_unavailable_pull(monkeypatch, 
     assert payload[1]["mirror"] == {"present": False, "files": 0}
     assert payload[2]["mirror"] is None
 
-    printed = []
-    monkeypatch.setattr("siftd.output.print_table", lambda headers, values: printed.append((headers, values)))
     assert cmd_adapters(_args()) == 0
-    headers, values = printed[0]
-    assert headers[-2:] == ["MIRROR", "LAST PULL"]
-    assert [row[-2:] for row in values] == [
-        ["2 files (present)", "—"],
-        ["0 files (absent)", "—"],
-        ["—", "—"],
-    ]
+    assert capsys.readouterr().out == (
+        "NAME         ORIGIN   TIER     LOCATIONS  MIRROR             LAST PULL\n"
+        "-----------  -------  -------  ---------  -----------------  ---------\n"
+        "chatgpt_web  builtin  contrib  -          2 files (present)  —\n"
+        "claude_web   builtin  contrib  -          0 files (absent)   —\n"
+        "claude_code  builtin  core     -          —                  —\n"
+    )
 
 
 def test_cmd_adapters_json_includes_tier(monkeypatch, capsys):

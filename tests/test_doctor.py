@@ -596,8 +596,19 @@ class TestAdapterStaleCheck:
 class TestFetchStaleCheck:
     """Tests for location-only web-export and mirror findings."""
 
-    def test_locates_unimported_export_and_empty_configured_mirror(self, tmp_path, monkeypatch):
-        """The check names filesystem locations without judging export or account state."""
+    @pytest.mark.parametrize(
+        "export_member",
+        [
+            "conversations.json",
+            "conversations-000.json",
+            "Takeout/My Activity/Gemini Apps/MyActivity.json",
+            "Takeout/My Activity/Gemini Apps/MYACTIVITY.JSON",
+        ],
+    )
+    def test_locates_unimported_export_and_empty_configured_mirror(
+        self, tmp_path, monkeypatch, export_member
+    ):
+        """The check names supported export locations without judging payload or account state."""
         from types import SimpleNamespace
         import zipfile
 
@@ -610,7 +621,7 @@ class TestFetchStaleCheck:
         imported = downloads / "already-imported.zip"
         unrelated = downloads / "unrelated.zip"
         for path, member in (
-            (archive, "conversations.json"),
+            (archive, export_member),
             (imported, "conversations.json"),
             (unrelated, "notes.txt"),
         ):

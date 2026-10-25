@@ -35,7 +35,10 @@ def _has_export_member(path: Path) -> bool:
         with zipfile.ZipFile(path) as archive:
             for member in archive.namelist():
                 basename = PurePosixPath(member).name
-                if _EXPORT_MEMBER.fullmatch(basename) or basename.casefold() == "my activity.json":
+                if _EXPORT_MEMBER.fullmatch(basename) or basename.casefold() in {
+                    "myactivity.json",
+                    "my activity.json",
+                }:
                     return True
     except (OSError, RuntimeError, zipfile.BadZipFile):
         return False
