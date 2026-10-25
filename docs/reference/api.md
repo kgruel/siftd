@@ -29,7 +29,6 @@ Extended adapter information for display/reporting.
 | `tier` | `str` |  |
 | `mirror_present` | `bool \| None` |  |
 | `mirror_files` | `int \| None` |  |
-| `last_pull` | `str \| None` |  |
 
 ### Functions
 

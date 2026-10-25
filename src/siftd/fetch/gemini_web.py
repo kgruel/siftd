@@ -60,11 +60,6 @@ def _read_json(raw: bytes | str) -> object | None:
     return payload if _recognized_payload(payload) else None
 
 
-def _directory_files(path: Path, suffix: str) -> list[Path]:
-    expected = f"myactivity.{suffix}"
-    return sorted(candidate for candidate in path.rglob("*") if candidate.is_file() and candidate.name.casefold() == expected)
-
-
 def _zip_names(path: Path, suffix: str) -> list[str]:
     expected = f"myactivity.{suffix}"
     with zipfile.ZipFile(path) as archive:
@@ -72,8 +67,6 @@ def _zip_names(path: Path, suffix: str) -> list[str]:
 
 
 def _json_candidates(path: Path) -> list[Path | str]:
-    if path.is_dir():
-        return cast(list[Path | str], _directory_files(path, "json"))
     if path.suffix.casefold() == ".zip":
         if not zipfile.is_zipfile(path):
             return []
@@ -107,15 +100,6 @@ def _is_gemini_html(name: str, content: bytes) -> bool:
 
 def _html_members(path: Path) -> list[str]:
     """Return every unsupported Gemini HTML export member with source provenance."""
-    if path.is_dir():
-        members: list[str] = []
-        for candidate in _directory_files(path, "html"):
-            try:
-                if _is_gemini_html(str(candidate), candidate.read_bytes()):
-                    members.append(candidate.relative_to(path).as_posix())
-            except OSError:
-                continue
-        return members
     if path.suffix.casefold() == ".zip":
         if not zipfile.is_zipfile(path):
             return []
@@ -142,6 +126,8 @@ def _has_html(path: Path) -> bool:
 
 def sniff(path: Path) -> bool:
     """Claim Gemini Apps MyActivity JSON, or its HTML form so it gets actionable rejection."""
+    if not path.is_file():
+        return False
     if _has_html(path):
         return True
     if path.suffix.casefold() == ".zip" and not zipfile.is_zipfile(path):
@@ -301,19 +287,7 @@ def explode(path: Path) -> Iterable[MirrorEntry]:
 
     entries: list[MirrorEntry] = []
     failures: list[str] = []
-    if path.is_dir():
-        for candidate in _directory_files(path, "json"):
-            try:
-                payload = _read_json(candidate.read_bytes())
-                if payload is None:
-                    failures.append(f"{candidate.name}: invalid Gemini Apps MyActivity JSON")
-                    continue
-                decoded, row_failures = _decode(payload, source=candidate.name)
-                entries.extend(decoded)
-                failures.extend(row_failures)
-            except (OSError, RuntimeError, TypeError, ValueError) as exc:
-                failures.append(f"{candidate.name}: {exc}")
-    elif path.suffix.casefold() == ".zip":
+    if path.suffix.casefold() == ".zip":
         with zipfile.ZipFile(path) as archive:
             for name in _zip_names(path, "json"):
                 try:

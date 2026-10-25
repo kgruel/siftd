@@ -149,23 +149,20 @@ def test_cmd_adapters_json_and_table(monkeypatch, capsys):
     assert table_rows[0][headers.index("TIER")] == "core"
 
 
-def test_cmd_adapters_reports_mirror_snapshot_and_unavailable_pull(monkeypatch, capsys):
-    """Text and JSON status distinguish mirror presence without inventing pull history."""
+def test_cmd_adapters_reports_mirror_inventory(monkeypatch, capsys):
+    """Text and JSON status distinguish mirror presence."""
     rows = [
         SimpleNamespace(
             name="chatgpt_web", origin="builtin", tier="contrib", locations=[],
             source_path=None, entrypoint=None, mirror_present=True, mirror_files=2,
-            last_pull=None,
         ),
         SimpleNamespace(
             name="claude_web", origin="builtin", tier="contrib", locations=[],
             source_path=None, entrypoint=None, mirror_present=False, mirror_files=0,
-            last_pull=None,
         ),
         SimpleNamespace(
             name="claude_code", origin="builtin", tier="core", locations=[],
             source_path=None, entrypoint=None, mirror_present=None, mirror_files=None,
-            last_pull=None,
         ),
     ]
     monkeypatch.setattr("siftd.api.list_adapters", lambda: rows)
@@ -173,17 +170,16 @@ def test_cmd_adapters_reports_mirror_snapshot_and_unavailable_pull(monkeypatch, 
     assert cmd_adapters(_args(json=True)) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload[0]["mirror"] == {"present": True, "files": 2}
-    assert payload[0]["last_pull"] is None
     assert payload[1]["mirror"] == {"present": False, "files": 0}
     assert payload[2]["mirror"] is None
 
     assert cmd_adapters(_args()) == 0
     assert capsys.readouterr().out == (
-        "NAME         ORIGIN   TIER     LOCATIONS  MIRROR             LAST PULL\n"
-        "-----------  -------  -------  ---------  -----------------  ---------\n"
-        "chatgpt_web  builtin  contrib  -          2 files (present)  —\n"
-        "claude_web   builtin  contrib  -          0 files (absent)   —\n"
-        "claude_code  builtin  core     -          —                  —\n"
+        "NAME         ORIGIN   TIER     LOCATIONS  MIRROR\n"
+        "-----------  -------  -------  ---------  -----------------\n"
+        "chatgpt_web  builtin  contrib  -          2 files (present)\n"
+        "claude_web   builtin  contrib  -          0 files (absent)\n"
+        "claude_code  builtin  core     -          —\n"
     )
 
 

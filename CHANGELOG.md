@@ -9,38 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Web adapter status and `fetch-stale` doctor check.** `siftd adapters` reports mirror
-  file counts and truthful pull state; doctor locates unrecorded export archives and empty
-  configured mirrors, with an export/import guide covering retention and pull ToS risk.
-- **Configured web-export directories are scanned during ingest.** Unchanged ZIPs are
-  skipped by resolved-path and content receipts stored beside the mirror; changed archives
-  are recognized by the provider registry and imported. Reserved pull settings validate
-  but remain inert, with a notice and no network requests.
-- **`siftd ingest --import PATH` imports Claude exports** (`conversations.json` or
-  `conversations-000.zip`), validating provider shape before claiming archives so Claude
-  and ChatGPT exports stay distinct in the shared registry.
-- **`siftd ingest --import PATH` imports supported ChatGPT exports** (JSON or ZIP)
-  into the mirror before ordinary ingestion; unrecognized imports are reported,
-  malformed timestamps cannot poison mirror ordering, and valid entries survive
-  alongside a notice naming malformed members.
-- **ChatGPT web mirror conversations are decoded** in active ancestry order,
-  preserving timestamps, per-message models, thinking, tool pairing, and named
-  branch/content omissions.
-- **Claude web mirror conversations are decoded** by active message ancestry,
-  preserving block times, tool exchanges, attachment references, project metadata,
-  and the export's explicitly inferred latest branch.
-- **Gemini Apps Takeout JSON imports into the mirror** as append-only thread logs;
-  unlinked activity remains ledger-countable, HTML exports ask for JSON re-export,
-  and API-origin snapshots take precedence over Takeout windows.
-- Architecture ratchets enforce the fetch/ingestion boundary and require each
-  fetch module's adapter to resolve to its exact mirror directory.
-
-### Fixed
-
-- Claude web imports retain legacy top-level message text when content blocks are
-  absent, and normalize `ToolSearch` calls to the registered `tool.search` tool.
-- Gemini Takeout reports malformed provider rows without losing valid siblings,
-  and the conservation probe counts supported HTML-block-array responses.
+- `siftd ingest --import PATH` imports Claude, ChatGPT and Gemini Apps JSON/ZIP exports from files or folders into a durable local mirror.
+- Web adapters decode conversation history; `siftd adapters` reports mirror presence and file counts.
 
 ## [0.13.0] - 2026-10-23
 

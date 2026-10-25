@@ -42,4 +42,4 @@ For complete specifications, see:
 - [API Reference](../reference/api.md) — library usage
 - [Schema Reference](../reference/schema.md) — database tables and columns
 - [Writing Adapters](../guides/writing-adapters.md) — full adapter implementation guide
-- [Web Chat Imports](../guides/web-ingest.md) — request official exports, configure watches, and understand mirror retention and pull risk
+- [Web Chat Imports](../guides/web-ingest.md) — import official export files or folders and understand mirror retention

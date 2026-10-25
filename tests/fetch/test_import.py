@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from siftd.api.fetch import acquire, import_path
+from siftd.api.fetch import import_path
 from siftd.errors import UserInputError
 from siftd.fetch import chatgpt_web
 from siftd.fetch.mirror import MirrorEntry
@@ -50,6 +50,34 @@ def test_import_rejects_unrecognized_files_with_user_input_error(tmp_path):
 
     with pytest.raises(UserInputError, match="Unrecognized import"):
         import_path(archive)
+
+
+def test_directory_import_walks_all_providers_and_reports_one_summary(tmp_path, monkeypatch):
+    from siftd.cli import main
+
+    root = tmp_path / "exports"
+    nested = root / "Takeout/My Activity/Gemini Apps"
+    nested.mkdir(parents=True)
+    (root / "conversations.json").write_text(json.dumps([_raw_export()]))
+    takeout = Path("tests/fixtures/adapters/gemini_web/synthetic_takeout/MyActivity.json")
+    (nested / "MyActivity.json").write_bytes(takeout.read_bytes())
+    claude = json.loads(Path("tests/fixtures/adapters/claude_web/synthetic_export/input.json").read_text())
+    with zipfile.ZipFile(root / "claude.ZIP", "w") as archive:
+        archive.writestr("conversations.json", json.dumps(claude["conversation"]))
+    (nested / "unrelated.JSON").write_text("{}")
+    (root / "unrelated.zip").write_bytes(b"not an archive")
+    (root / "ignored.txt").write_text("not a candidate")
+    (root / "directory.json").mkdir()
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+
+    notices = []
+    assert import_path(root, on_notice=notices.append) == 4
+    assert notices == [f"Import {root}: imported 3, skipped 2 unrecognised files"]
+    mirror = tmp_path / "data/siftd/mirror"
+    assert {p.name for p in mirror.iterdir()} == {"chatgpt_web", "claude_web", "gemini_web"}
+
+    # Repeated flags accept both the folder and a file through argparse.
+    assert main(["ingest", "--import", str(root), "--import", str(root / "conversations.json")]) == 0
 
 
 def test_split_archive_keeps_valid_members_and_notices_malformed_member(
@@ -195,7 +223,7 @@ def test_import_checks_every_provider_and_dispatches_by_kind(tmp_path, monkeypat
     monkeypatch.setattr("siftd.api.fetch.write_entry", lambda entry, kind: writes.append((entry.adapter, kind)) or True)
 
     assert import_path(archive) == 2
-    assert calls == ["sniff:first", "explode:first", "sniff:second", "explode:second"]
+    assert calls == ["sniff:first", "sniff:second", "explode:first", "explode:second"]
     assert writes == [("first", "snapshot"), ("second", "log")]
 
 
@@ -228,53 +256,6 @@ def test_registry_falls_through_when_chatgpt_does_not_claim_unrelated_zip(tmp_pa
     assert calls == ["fallback:sniff"]
 
 
-@pytest.mark.parametrize(
-    "provider,fixture,member",
-    [
-        (
-            "chatgpt_web",
-            "tests/fixtures/adapters/chatgpt_web/synthetic_export/input.json",
-            "conversations.json",
-        ),
-        (
-            "claude_web",
-            "tests/fixtures/adapters/claude_web/synthetic_export/input.json",
-            "conversations.json",
-        ),
-        (
-            "gemini_web",
-            "tests/fixtures/adapters/gemini_web/synthetic_takeout/MyActivity.json",
-            "Takeout/My Activity/Gemini Apps/MyActivity.json",
-        ),
-    ],
-)
-def test_repeating_explicit_import_is_recognized_for_each_real_provider(
-    tmp_path, monkeypatch, provider, fixture, member
-):
-    """A successful provider receipt remains recognition evidence on repeat imports."""
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-
-    fixture_path = Path(fixture)
-    payload = json.loads(fixture_path.read_text(encoding="utf-8"))
-    if provider in {"chatgpt_web", "claude_web"}:
-        envelope = payload
-        payload = dict(envelope["conversation"])
-        payload["id" if provider == "chatgpt_web" else "uuid"] = envelope["id"]
-
-    archive = tmp_path / f"{provider}.zip"
-    with zipfile.ZipFile(archive, "w") as output:
-        output.writestr(member, json.dumps(payload))
-
-    notices = []
-    acquire(imports=[str(archive)], on_notice=notices.append)
-    acquire(imports=[str(archive)], on_notice=notices.append)
-
-    assert notices == []
-
-
 def test_unrecognized_cli_import_is_a_notice_not_an_empty_success(tmp_path, monkeypatch, capsys):
     from siftd.cli import main
 
@@ -305,7 +286,7 @@ def test_no_fetch_skips_acquisition_and_an_explicit_import(tmp_path, monkeypatch
     export_path.write_text(json.dumps([conversation]))
     monkeypatch.setattr(
         "siftd.api.fetch.import_path",
-        lambda _path: pytest.fail("--no-fetch called the import acquisition path"),
+        lambda *_args, **_kwargs: pytest.fail("--no-fetch called the import acquisition path"),
     )
 
     assert main(

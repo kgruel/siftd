@@ -475,7 +475,6 @@ def cmd_adapters(args) -> int:
                     if getattr(a, "mirror_present", None) is not None
                     else None
                 ),
-                "last_pull": getattr(a, "last_pull", None),
                 "source_path": a.source_path,
                 "entrypoint": a.entrypoint,
                 "deprecated": (
@@ -503,11 +502,10 @@ def cmd_adapters(args) -> int:
                 if getattr(a, "mirror_present", None) is not None
                 else "—"
             ),
-            getattr(a, "last_pull", None) or "—",
         ]
         for a in adapters
     ]
-    print_table(["NAME", "ORIGIN", "TIER", "LOCATIONS", "MIRROR", "LAST PULL"], str_rows)
+    print_table(["NAME", "ORIGIN", "TIER", "LOCATIONS", "MIRROR"], str_rows)
 
     # Deprecations are named under the listing, where the adapter is shown.
     for a in adapters:

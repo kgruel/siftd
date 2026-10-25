@@ -116,11 +116,11 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 208 | 3676 |
+| `tests/` | 208 | 3674 |
 | `tests/adapters/` | 24 | 505 |
 | `tests/architecture/` | 16 | 103 |
 | `tests/cli/` | 31 | 692 |
-| `tests/fetch/` | 5 | 53 |
+| `tests/fetch/` | 4 | 48 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -165,7 +165,7 @@ docstring so its row is meaningful.
 | [test_ci_lanes.py](test_ci_lanes.py) | 3 | CI runs every local pytest lane, unconditionally, with the same marker. |
 | [test_cli_query.py](test_cli_query.py) | 6 | Tests for siftd query CLI error handling. |
 | [test_compat_ledger.py](test_compat_ledger.py) | 3 | The compat ledger's removal versions are enforced by the release that reaches them. |
-| [test_config.py](test_config.py) | 67 | Tests for config module. |
+| [test_config.py](test_config.py) | 66 | Tests for config module. |
 | [test_content_filters.py](test_content_filters.py) | 38 | Tests for binary content filtering. |
 | [test_conversation_links.py](test_conversation_links.py) | 35 | conversation_links: lineage as a first-class edge, resolved at read time. |
 | [test_credentials.py](test_credentials.py) | 31 | Tests for client-side token acquisition (src/siftd/credentials.py). |
@@ -174,7 +174,7 @@ docstring so its row is meaningful.
 | [test_derivative.py](test_derivative.py) | 20 | Tests for derivative conversation detection, tagging, and backfill. |
 | [test_derived_tier_write_paths.py](test_derived_tier_write_paths.py) | 4 | The derived tier (usage_by_conv_model / conversation_stats) is an invariant: |
 | [test_dispatch.py](test_dispatch.py) | 6 | Tests for siftd.api.dispatch — Operation IR and execution. |
-| [test_doctor.py](test_doctor.py) | 126 | Tests for the doctor module. |
+| [test_doctor.py](test_doctor.py) | 125 | Tests for the doctor module. |
 | [test_doctor_freelist_edges.py](test_doctor_freelist_edges.py) | 1 | — |
 | [test_doctor_view.py](test_doctor_view.py) | 12 | Tests for the painted doctor progress view (siftd/doctor/view.py). |
 | [test_domain_conversation.py](test_domain_conversation.py) | 3 | ``Conversation`` keeps the positional constructor v1 adapters were written against. |
@@ -430,7 +430,6 @@ docstring so its row is meaningful.
 | [fetch/test_gemini_import.py](fetch/test_gemini_import.py) | 12 | Synthetic Gemini import, prompt normalization, HTML responses, and log ordering. |
 | [fetch/test_import.py](fetch/test_import.py) | 13 | Explicit export recognition, provider dispatch, and CLI-to-database import. |
 | [fetch/test_mirror.py](fetch/test_mirror.py) | 18 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
-| [fetch/test_watch.py](fetch/test_watch.py) | 5 | Configured import watches identify archives by path and content, not repeated decoding. |
 
 ### `tests/snapshots/`
 

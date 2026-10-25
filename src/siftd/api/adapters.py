@@ -39,7 +39,6 @@ class AdapterInfo:
     tier: str = DEFAULT_SUPPORT_TIER  # SUPPORT_TIER: "core", "contrib", or "frozen"
     mirror_present: bool | None = None
     mirror_files: int | None = None
-    last_pull: str | None = None
 
 
 def plugin_to_adapter_info(plugin: PluginInfo) -> AdapterInfo:
@@ -114,9 +113,6 @@ def list_adapters(*, dropin_path: Path | None = None) -> list[AdapterInfo]:
                 plugin.module = wrap_adapter_paths(plugin.module, locations)
             info = plugin_to_adapter_info(plugin)
             info.mirror_present, info.mirror_files = _mirror_status(plugin.name)
-            # Pull is not implemented yet; None is deliberate, not a fabricated
-            # timestamp. A later acquisition slice can populate it from real state.
-            info.last_pull = None
             result.append(info)
 
     # Keep the source groups separate: adapter reporting includes duplicate names.

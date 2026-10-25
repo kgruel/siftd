@@ -427,8 +427,8 @@
     -p, --path DIR      Additional directories to scan (can be repeated)
     -a, --adapter NAME  Only run specific adapter(s) (can be repeated)
     --json              Output newline-delimited JSON events
-    --import PATH       Import an export archive or JSON file (repeatable)
-    --no-fetch          Skip import and acquisition pre-phase
+    --import PATH       Import an export file or folder (repeatable)
+    --no-fetch          Skip explicit imports
     --rebuild-fts       Rebuild FTS index from existing data (skips ingestion)
     --reparse           Re-parse already-ingested sources even when unchanged, so
                         an adapter fix reaches stored conversations. Tags and

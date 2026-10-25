@@ -31,8 +31,8 @@ def test_list_adapters_reports_configured_locations(tmp_path, monkeypatch):
     assert chatgpt.locations == [str(alternate)]
 
 
-def test_list_adapters_includes_mirror_inventory_and_unknown_pull_state(tmp_path, monkeypatch):
-    """Web status counts local mirror files and leaves an unrun pull unknown."""
+def test_list_adapters_includes_mirror_inventory(tmp_path, monkeypatch):
+    """Web status counts local mirror files."""
     from types import SimpleNamespace
 
     from siftd.plugin_discovery import PluginInfo
@@ -65,7 +65,6 @@ def test_list_adapters_includes_mirror_inventory_and_unknown_pull_state(tmp_path
     assert (adapters["web_present"].mirror_present, adapters["web_present"].mirror_files) == (True, 2)
     assert (adapters["web_absent"].mirror_present, adapters["web_absent"].mirror_files) == (False, 0)
     assert adapters["local_adapter"].mirror_present is None
-    assert all(adapter.last_pull is None for adapter in adapters.values())
 
 
 def test_plugin_to_adapter_info_tier_default_and_explicit():

@@ -208,7 +208,6 @@ from siftd.doctor.checks.embed_config import EmbedConfigCheck  # noqa: E402
 from siftd.doctor.checks.embeddings_available import EmbeddingsAvailableCheck  # noqa: E402
 from siftd.doctor.checks.embeddings_compat import EmbeddingsCompatCheck  # noqa: E402
 from siftd.doctor.checks.embeddings_stale import EmbeddingsStaleCheck  # noqa: E402
-from siftd.doctor.checks.fetch_stale import FetchStaleCheck  # noqa: E402
 from siftd.doctor.checks.freelist import FreelistCheck  # noqa: E402
 from siftd.doctor.checks.fts_integrity import FtsIntegrityCheck  # noqa: E402
 from siftd.doctor.checks.fts_stale import FtsStaleCheck  # noqa: E402
@@ -225,7 +224,6 @@ BUILTIN_CHECKS: list[Check] = [
     IngestPendingCheck(),
     IngestErrorsCheck(),
     AdapterStaleCheck(),
-    FetchStaleCheck(),
     EmbedConfigCheck(),
     EmbeddingsAvailableCheck(),
     EmbeddingsCompatCheck(),

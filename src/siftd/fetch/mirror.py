@@ -110,45 +110,6 @@ def _atomic_replace(path: Path, encoded: bytes) -> None:
             os.unlink(temporary)
 
 
-def import_source_identity(path: Path) -> tuple[Path, str]:
-    """Return the resolved file path and SHA-256 content identity for a watched import."""
-    source = path.resolve(strict=True)
-    if not source.is_file():
-        raise ValueError(f"import source is not a file: {path}")
-    digest = hashlib.sha256()
-    with source.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return source, digest.hexdigest()
-
-
-def _import_receipt_path(source: Path) -> Path:
-    source_key = hashlib.sha256(os.fsencode(str(source))).hexdigest()
-    return _mirror_root(None) / ".imports" / f"{source_key}.json"
-
-
-def imported_adapters(source: Path, digest: str) -> set[str]:
-    """Adapters already imported from this exact file identity and content."""
-    try:
-        receipt = json.loads(_import_receipt_path(source).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return set()
-    if not isinstance(receipt, dict) or receipt.get("sha256") != digest:
-        return set()
-    adapters = receipt.get("adapters")
-    if not isinstance(adapters, list):
-        return set()
-    return {name for name in adapters if isinstance(name, str)}
-
-
-def record_imported_source(source: Path, digest: str, adapters: set[str]) -> None:
-    """Atomically record successful provider imports beside the mirror they populated."""
-    receipt_path = _import_receipt_path(source)
-    existing = imported_adapters(source, digest)
-    value = {"sha256": digest, "adapters": sorted(existing | adapters)}
-    _atomic_replace(receipt_path, (json.dumps(value, sort_keys=True) + "\n").encode("utf-8"))
-
-
 def write_snapshot(entry: MirrorEntry, root: Path | None = None) -> bool:
     """Write a whole-conversation snapshot only when its ordering wins."""
     path = _destination(entry, root)

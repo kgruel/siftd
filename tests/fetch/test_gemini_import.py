@@ -22,12 +22,12 @@ def _payload() -> list[dict]:
     return json.loads(FIXTURE.read_text(encoding="utf-8"))
 
 
-def test_sniff_takeout_json_in_directory_and_zip(tmp_path):
+def test_sniff_takeout_json_file_and_zip(tmp_path):
     directory = tmp_path / "Takeout" / "My Activity" / "Gemini Apps"
     directory.mkdir(parents=True)
     source = directory / "MyActivity.json"
     source.write_text(json.dumps(_payload()), encoding="utf-8")
-    assert gemini_web.sniff(tmp_path / "Takeout")
+    assert gemini_web.sniff(source)
 
     archive = tmp_path / "takeout.zip"
     with zipfile.ZipFile(archive, "w") as output:
@@ -147,9 +147,8 @@ def test_html_takeout_is_rejected_with_json_reexport_guidance(tmp_path):
         import_path(archive)
 
 
-@pytest.mark.parametrize("container", ["directory", "zip"])
 def test_valid_json_is_kept_but_every_html_member_is_reported(
-    tmp_path, monkeypatch, container
+    tmp_path, monkeypatch
 ):
     data_home = tmp_path / "data"
     monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
@@ -167,12 +166,10 @@ def test_valid_json_is_kept_but_every_html_member_is_reported(
         html_path.parent.mkdir(parents=True)
         html_path.write_text("<html>synthetic Gemini Apps activity</html>", encoding="utf-8")
 
-    source = root
-    if container == "zip":
-        source = tmp_path / "Takeout.zip"
-        with zipfile.ZipFile(source, "w") as archive:
-            for member in [json_path, *html_paths]:
-                archive.write(member, member.relative_to(tmp_path).as_posix())
+    source = tmp_path / "Takeout.zip"
+    with zipfile.ZipFile(source, "w") as archive:
+        for member in [json_path, *html_paths]:
+            archive.write(member, member.relative_to(tmp_path).as_posix())
 
     with pytest.raises(UserInputError, match="re-export.*JSON") as error:
         import_path(source)

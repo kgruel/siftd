@@ -98,10 +98,6 @@ All keys can be managed via `siftd config set <key> <value>`.
 |-----|------|---------|-------------|
 | `locations` | list[string] | — | Override discovery paths for a specific adapter |
 | `enabled` | bool | `true` | Enable/disable an adapter (ingest, peek, doctor) |
-| `imports` | list[string] | — | Directories scanned for new supported export archives during ingest |
-| `pull` | string | — | Reserved credential reference for web pull; currently inert |
-| `pull_budget` | positive int | — | Reserved per-run web pull budget; currently inert |
-| `pull_interval` | positive int (seconds) | — | Reserved web pull interval in seconds; currently inert |
 
 ## [sync]
 
