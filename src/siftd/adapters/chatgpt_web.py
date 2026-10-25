@@ -126,9 +126,11 @@ def _timestamp(value: object) -> str | None:
 
 def _text_parts(content: dict) -> tuple[str, list[Ignored]]:
     """Decode string parts and name any text-content part we cannot decode."""
-    parts = content.get("parts")
+    if "parts" not in content:
+        return "", [Ignored(reason="content:parts:missing")]
+    parts = content["parts"]
     if parts is None:
-        return "", []
+        return "", [Ignored(reason="content:parts:null")]
     if not isinstance(parts, list):
         return "", [Ignored(reason="content:parts:invalid")]
 
@@ -150,9 +152,11 @@ def _text_parts(content: dict) -> tuple[str, list[Ignored]]:
 
 def _thought_blocks(content: dict) -> tuple[list[ContentBlock], list[Ignored]]:
     """Preserve observed ``thoughts[].content`` and ``summary`` as thinking."""
-    thoughts = content.get("thoughts")
+    if "thoughts" not in content:
+        return [], [Ignored(reason="content:thoughts:missing")]
+    thoughts = content["thoughts"]
     if thoughts is None:
-        return [], []
+        return [], [Ignored(reason="content:thoughts:null")]
     if not isinstance(thoughts, list):
         return [], [Ignored(reason="content:thoughts:invalid")]
 

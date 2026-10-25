@@ -114,7 +114,7 @@ docstring so its row is meaningful.
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
 | `tests/` | 208 | 3668 |
-| `tests/adapters/` | 22 | 482 |
+| `tests/adapters/` | 22 | 483 |
 | `tests/architecture/` | 16 | 97 |
 | `tests/cli/` | 31 | 691 |
 | `tests/fetch/` | 1 | 14 |
@@ -341,7 +341,7 @@ docstring so its row is meaningful.
 | [adapters/test_aider_edges.py](adapters/test_aider_edges.py) | 1 | — |
 | [adapters/test_antigravity_cli.py](adapters/test_antigravity_cli.py) | 54 | Tests for Antigravity CLI adapter. |
 | [adapters/test_assembly.py](adapters/test_assembly.py) | 60 | The shared assembler places every record and accounts for every one. |
-| [adapters/test_chatgpt_web.py](adapters/test_chatgpt_web.py) | 9 | ChatGPT web tree order, loss accounting, and mirror-to-database decoding. |
+| [adapters/test_chatgpt_web.py](adapters/test_chatgpt_web.py) | 10 | ChatGPT web tree order, loss accounting, and mirror-to-database decoding. |
 | [adapters/test_claude_code.py](adapters/test_claude_code.py) | 45 | Tests for Claude Code adapter. |
 | [adapters/test_claude_code_edges.py](adapters/test_claude_code_edges.py) | 1 | — |
 | [adapters/test_codex_cli.py](adapters/test_codex_cli.py) | 62 | Tests for the Codex CLI adapter. |

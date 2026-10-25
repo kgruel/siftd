@@ -206,6 +206,32 @@ def test_unsupported_content_types_are_named_ignored_not_unknown(content_type):
     assert not any(isinstance(record, Unknown) for record in records)
 
 
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        ({"content_type": "text"}, "content:parts:missing"),
+        ({"content_type": "text", "parts": None}, "content:parts:null"),
+        ({"content_type": "thoughts"}, "content:thoughts:missing"),
+        ({"content_type": "thoughts", "thoughts": None}, "content:thoughts:null"),
+    ],
+)
+def test_missing_known_content_shapes_have_named_ignored_reasons(content, reason):
+    decoder = chatgpt_web.decoder(_source(Path("synthetic.json")))
+    message = _message("assistant")
+    message["content"] = content
+    records = decoder.decode(
+        {
+            "node_id": "answer",
+            "node": {"parent": "prompt", "message": message},
+            "active": True,
+            "conversation": {"create_time": 1_792_814_400, "update_time": 1_792_814_500},
+            "envelope": {"id": "synthetic-chat"},
+        }
+    )
+    assert any(isinstance(record, ResponseRec) for record in records)
+    assert next(record for record in records if isinstance(record, Ignored)).reason == reason
+
+
 def test_unsupported_text_parts_have_a_named_ignored_disposition():
     decoder = chatgpt_web.decoder(_source(Path("synthetic.json")))
     message = _message("assistant")
