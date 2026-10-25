@@ -612,6 +612,24 @@ def _native_chatgpt_web(path: Path) -> Tally:
     return tally
 
 
+def _native_gemini_web(path: Path) -> Tally:
+    """Count linked prompt/response rows directly from a Gemini Takeout mirror log."""
+    envelope = _load_json_object(path)
+    tally = Tally()
+    if envelope.get("origin") != "takeout":
+        return tally  # API positional decoding is added with the pull channel.
+    records = _list(envelope.get("conversation"))
+    tally.records["activity"] = len(records)
+    for raw_record in records:
+        record = _obj(raw_record)
+        if not isinstance(record.get("thread_id"), str) or not isinstance(record.get("prompt"), str):
+            continue  # The adapter deliberately records these as activity:no-thread.
+        tally.user += 1
+        if isinstance(record.get("safeHtmlItem"), str):
+            tally.assistant += 1
+    return tally
+
+
 class NativeCounter(NamedTuple):
     count: Callable[[Path], Tally]
     records_usage: bool  # does the format record token usage at all?
@@ -628,6 +646,7 @@ NATIVE_COUNTERS: dict[str, NativeCounter] = {
     "aider": NativeCounter(_native_aider, True),
     "chatgpt_web": NativeCounter(_native_chatgpt_web, False),
     "claude_web": NativeCounter(_native_claude_web, False),
+    "gemini_web": NativeCounter(_native_gemini_web, False),
 }
 
 

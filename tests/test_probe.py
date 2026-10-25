@@ -68,6 +68,27 @@ def test_native_counters_cover_every_builtin_adapter():
     assert builtin == set(probe.NATIVE_COUNTERS)
 
 
+def test_gemini_web_native_counter_matches_synthetic_takeout_rows(tmp_path):
+    """The independent probe counts linked Gemini log rows and excludes unlinked activity."""
+    from siftd.adapters import gemini_web
+    from siftd.fetch import gemini_web as gemini_fetch
+    from siftd.fetch.mirror import write_entry
+
+    fixture = _GOLDEN / "gemini_web" / "synthetic_takeout" / "MyActivity.json"
+    root = tmp_path / "mirror"
+    native = probe.Tally()
+    parsed = probe.Tally()
+    for entry in gemini_fetch.explode(fixture):
+        assert write_entry(entry, gemini_fetch.KIND, root)
+        path = root / "gemini_web" / f"{entry.id}.json"
+        native.add(probe._native_gemini_web(path))
+        parsed.add(probe.parsed_tally(adapt(gemini_web).parse(Source(kind="file", location=path))))
+
+    assert (native.user, native.assistant) == (2, 2)
+    assert (parsed.user, parsed.assistant) == (2, 2)
+    assert native.records == {"activity": 3}
+
+
 def test_chatgpt_web_native_counter_reads_active_mirror_nodes(tmp_path):
     path = tmp_path / "conversation.json"
     path.write_text(

@@ -20,6 +20,7 @@ See [Adapters](../../../docs/concepts/adapters.md) for the conceptual model and 
 | `claude_web` | [claude_web.py](claude_web.py) | contrib | Decoder for Claude web conversations stored in siftd's acquisition mirror. |
 | `codex_cli` | [codex_cli.py](codex_cli.py) | core | Codex CLI adapter for siftd. |
 | `copilot_cli` | [copilot_cli.py](copilot_cli.py) | contrib | Copilot CLI adapter for siftd. |
+| `gemini_web` | [gemini_web.py](gemini_web.py) | contrib | Decoder for Gemini Apps Takeout logs stored in siftd's acquisition mirror. |
 | `opencode` | [opencode.py](opencode.py) | contrib | OpenCode adapter for siftd. |
 | `pi_agent` | [pi_agent.py](pi_agent.py) | contrib | Pi Coding Agent adapter for siftd. |
 | `vscode` | [vscode.py](vscode.py) | contrib | VSCode chat adapter for siftd. |

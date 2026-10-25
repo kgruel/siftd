@@ -1,0 +1,78 @@
+[
+  {
+    "ended_at": "2026-10-24T10:02:00+00:00",
+    "external_id": "gemini_web::synthetic-thread-1",
+    "harness": {
+      "display_name": "Gemini Web",
+      "name": "gemini_web",
+      "source": "google"
+    },
+    "prompts": [
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Synthetic question one?"
+            }
+          }
+        ],
+        "responses": [
+          {
+            "content": [
+              {
+                "block_type": "html",
+                "content": {
+                  "html": "<p>Synthetic <b>answer</b> one &amp; only.</p>"
+                }
+              },
+              {
+                "block_type": "text",
+                "content": {
+                  "text": "Synthetic\nanswer\none & only."
+                }
+              }
+            ],
+            "sequence": 1,
+            "timestamp": "2026-10-24T10:00:00+00:00"
+          }
+        ],
+        "sequence": 0,
+        "timestamp": "2026-10-24T10:00:00+00:00"
+      },
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Synthetic question two?"
+            }
+          }
+        ],
+        "responses": [
+          {
+            "content": [
+              {
+                "block_type": "html",
+                "content": {
+                  "html": "<div>Second synthetic answer.</div>"
+                }
+              },
+              {
+                "block_type": "text",
+                "content": {
+                  "text": "Second synthetic answer."
+                }
+              }
+            ],
+            "sequence": 3,
+            "timestamp": "2026-10-24T10:02:00+00:00"
+          }
+        ],
+        "sequence": 2,
+        "timestamp": "2026-10-24T10:02:00+00:00"
+      }
+    ],
+    "started_at": "2026-10-24T10:00:00+00:00"
+  }
+]

@@ -2,7 +2,9 @@
 
 Acquisition writes provider payloads into the local raw mirror; it never opens the database. Provider modules declare a registry NAME and KIND and implement sniff/explode for explicit user imports. A provider only claims a file when both its name and payload shape match; the registry checks every provider, and an unrecognized explicit import is a user-facing notice rather than an empty success. Supported archives validate each conversation while its member name is available: malformed entries are noticed with provenance, while valid entries in that member or later split members are kept. Keep pull/network and credential handling out of this initial import-only slice. The mirror is the durable source read by ordinary interface-v2 adapters.
 
-The mirror owns the shared persistence rules: snapshots compare `updated_at` as instants and rank `api` above `export`/`takeout` on ties; log entries append unseen `(time, prompt digest)` records and never remove stored records. `write_entry()` dispatches by the provider's `KIND`. IDs must be safe single path components before any mirror or lock path is accessed. Provider conversation mappings retain their insertion order in serialized JSON, since some payloads encode meaningful sequence that way. XDG mirror and state paths are resolved when used, not when modules are imported.
+The mirror owns the shared persistence rules: snapshots compare `updated_at` as instants and rank `api` above `export`/`takeout` on ties; log entries append unseen `(time, prompt digest)` records and never remove stored records. `write_entry()` dispatches by the provider's `KIND`, except that an `api`-origin copy is always a whole-conversation snapshot—even for Gemini's log provider—so it wins a tied Takeout window and cannot later be overwritten by one. IDs must be safe single path components before any mirror or lock path is accessed. Provider conversation mappings retain their insertion order in serialized JSON, since some payloads encode meaningful sequence that way. XDG mirror and state paths are resolved when used, not when modules are imported.
+
+Gemini Takeout's unlinked activity has no provider conversation identity. It is appended to the stable `activity-no-thread` mirror log; the adapter emits one `Ignored("activity:no-thread")` disposition per row, keeping it countable without inventing a thread. The log records carry normalized `time` and `prompt` fields because those are the append-union identity inputs, alongside the original Takeout fields and HTML-parser text.
 
 <!-- gen:begin modules -->
 <sub>generated from module docstrings — run <code>./dev docs</code></sub>
@@ -11,6 +13,7 @@ The mirror owns the shared persistence rules: snapshots compare `updated_at` as 
 |--------|---------|
 | [chatgpt_web.py](chatgpt_web.py) | Import channel for official ChatGPT conversation exports; pull is out of scope. |
 | [claude_web.py](claude_web.py) | Import channel for official Claude conversation exports; pull is out of scope. |
+| [gemini_web.py](gemini_web.py) | Import Gemini Apps My Activity JSON as append-only conversation logs; pull is out of scope. |
 | [mirror.py](mirror.py) | Local mirror envelopes and deterministic write rules for acquired conversations. |
 <!-- gen:end -->
 

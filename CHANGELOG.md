@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Claude web mirror conversations are decoded** by active message ancestry,
   preserving block times, tool exchanges, attachment references, project metadata,
   and the export's explicitly inferred latest branch.
+- **Gemini Apps Takeout JSON imports into the mirror** as append-only thread logs;
+  unlinked activity remains ledger-countable, HTML exports ask for JSON re-export,
+  and API-origin snapshots take precedence over Takeout windows.
 - Architecture ratchets enforce the fetch/ingestion boundary and require each
   fetch module's adapter to resolve to its exact mirror directory.
 

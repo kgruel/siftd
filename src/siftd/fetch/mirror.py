@@ -178,6 +178,11 @@ def write_log(entry: MirrorEntry, root: Path | None = None) -> bool:
 
     existing_bytes = path.read_bytes()
     stored = json.loads(existing_bytes)
+    # An API-origin Gemini snapshot is a complete conversation and outranks a
+    # rolling Takeout window for the same id. The log writer must never turn it
+    # back into a Takeout envelope or append to that snapshot.
+    if stored.get("origin") == "api":
+        return False
     existing_records = _log_records(stored["conversation"])
     identities = {_log_record_key(record) for record in existing_records}
     additions = []
@@ -204,8 +209,8 @@ def write_log(entry: MirrorEntry, root: Path | None = None) -> bool:
 
 
 def write_entry(entry: MirrorEntry, kind: str, root: Path | None = None) -> bool:
-    """Dispatch a provider entry using its declared snapshot or log write rule."""
-    if kind == "snapshot":
+    """Dispatch by provider kind, except API-origin copies are always snapshots."""
+    if kind == "snapshot" or (kind == "log" and entry.origin == "api"):
         return write_snapshot(entry, root)
     if kind == "log":
         return write_log(entry, root)

@@ -116,11 +116,11 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 208 | 3672 |
-| `tests/adapters/` | 23 | 499 |
+| `tests/` | 208 | 3673 |
+| `tests/adapters/` | 24 | 502 |
 | `tests/architecture/` | 16 | 103 |
 | `tests/cli/` | 31 | 691 |
-| `tests/fetch/` | 3 | 35 |
+| `tests/fetch/` | 4 | 40 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -253,7 +253,7 @@ docstring so its row is meaningful.
 | [test_preflight.py](test_preflight.py) | 12 | Unit tests for siftd.api.database preflight functions. |
 | [test_pricing.py](test_pricing.py) | 11 | v11 pricing-as-reference: the pricing table is a projection of the version-controlled |
 | [test_pricing_sync.py](test_pricing_sync.py) | 26 | Pricing sync (scripts/pricing_sync.py): models.dev -> src/siftd/data/pricing.toml. |
-| [test_probe.py](test_probe.py) | 34 | Conservation probe (scripts/probe.py): native raw-file counts vs parse() output. |
+| [test_probe.py](test_probe.py) | 35 | Conservation probe (scripts/probe.py): native raw-file counts vs parse() output. |
 | [test_progress.py](test_progress.py) | 5 | Tests for the ProgressEvent contract (domain/progress.py). |
 | [test_progress_view.py](test_progress_view.py) | 20 | Tests for the generic ProgressEvent consumer (output/progress_view.py). |
 | [test_push_error_mapping.py](test_push_error_mapping.py) | 5 | I1 — push failures surface a structured, actionable error (client side). |
@@ -351,6 +351,7 @@ docstring so its row is meaningful.
 | [adapters/test_codex_cli.py](adapters/test_codex_cli.py) | 62 | Tests for the Codex CLI adapter. |
 | [adapters/test_contract.py](adapters/test_contract.py) | 42 | The adapter contract: versions, optional hooks, derivation, drop-ins, template. |
 | [adapters/test_copilot_cli.py](adapters/test_copilot_cli.py) | 26 | Tests for Copilot CLI adapter. |
+| [adapters/test_gemini_web.py](adapters/test_gemini_web.py) | 3 | Gemini mirror decoding preserves searchable text and counts unlinked activity. |
 | [adapters/test_golden.py](adapters/test_golden.py) | 1 | Parametrized golden-fixture tests for adapter parse() contracts. |
 | [adapters/test_infra.py](adapters/test_infra.py) | 13 | Tests for adapter infrastructure: validation, registry, SDK utilities. |
 | [adapters/test_jsonl_edges.py](adapters/test_jsonl_edges.py) | 3 | — |
@@ -426,6 +427,7 @@ docstring so its row is meaningful.
 | File | Tests | Summary |
 |------|-------|---------|
 | [fetch/test_claude_import.py](fetch/test_claude_import.py) | 5 | Claude export recognition, mirror writes, and CLI-to-database replacement. |
+| [fetch/test_gemini_import.py](fetch/test_gemini_import.py) | 5 | Synthetic Gemini Takeout recognition, log union, and API snapshot precedence. |
 | [fetch/test_import.py](fetch/test_import.py) | 12 | Explicit export recognition, provider dispatch, and CLI-to-database import. |
 | [fetch/test_mirror.py](fetch/test_mirror.py) | 18 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
 
