@@ -6,7 +6,7 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 
-from siftd.config import get_adapter_settings
+from siftd.config import adapter_enabled, get_adapter_settings
 from siftd.errors import UserInputError
 from siftd.fetch import REGISTRY
 from siftd.fetch.mirror import (
@@ -114,7 +114,8 @@ def _import_once(path: Path, provider_names: set[str], *, require_match: bool) -
         return 0
 
     matches, failures = _sniff(source, pending)
-    if not matches and not failures and not require_match:
+    previously_recognized = bool(already_imported & {module.NAME for module in modules})
+    if not matches and not failures and (not require_match or previously_recognized):
         return 0
     count, imported = _import_matches(source, matches, failures)
     _same_source, after_digest = import_source_identity(source)
@@ -141,7 +142,7 @@ def _configured_imports(
     roots: dict[Path, set[str]] = {}
     for name in REGISTRY:
         table = settings.get(name, {})
-        if not isinstance(table, dict):
+        if not isinstance(table, dict) or not adapter_enabled(table):
             continue
         configured = table.get("imports")
         if configured is None:

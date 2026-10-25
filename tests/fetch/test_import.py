@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from siftd.api.fetch import import_path
+from siftd.api.fetch import acquire, import_path
 from siftd.errors import UserInputError
 from siftd.fetch import chatgpt_web
 from siftd.fetch.mirror import MirrorEntry
@@ -226,6 +226,53 @@ def test_registry_falls_through_when_chatgpt_does_not_claim_unrelated_zip(tmp_pa
 
     assert import_path(archive) == 1
     assert calls == ["fallback:sniff"]
+
+
+@pytest.mark.parametrize(
+    "provider,fixture,member",
+    [
+        (
+            "chatgpt_web",
+            "tests/fixtures/adapters/chatgpt_web/synthetic_export/input.json",
+            "conversations.json",
+        ),
+        (
+            "claude_web",
+            "tests/fixtures/adapters/claude_web/synthetic_export/input.json",
+            "conversations.json",
+        ),
+        (
+            "gemini_web",
+            "tests/fixtures/adapters/gemini_web/synthetic_takeout/MyActivity.json",
+            "Takeout/My Activity/Gemini Apps/MyActivity.json",
+        ),
+    ],
+)
+def test_repeating_explicit_import_is_recognized_for_each_real_provider(
+    tmp_path, monkeypatch, provider, fixture, member
+):
+    """A successful provider receipt remains recognition evidence on repeat imports."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+    fixture_path = Path(fixture)
+    payload = json.loads(fixture_path.read_text(encoding="utf-8"))
+    if provider in {"chatgpt_web", "claude_web"}:
+        envelope = payload
+        payload = dict(envelope["conversation"])
+        payload["id" if provider == "chatgpt_web" else "uuid"] = envelope["id"]
+
+    archive = tmp_path / f"{provider}.zip"
+    with zipfile.ZipFile(archive, "w") as output:
+        output.writestr(member, json.dumps(payload))
+
+    notices = []
+    acquire(imports=[str(archive)], on_notice=notices.append)
+    acquire(imports=[str(archive)], on_notice=notices.append)
+
+    assert notices == []
 
 
 def test_unrecognized_cli_import_is_a_notice_not_an_empty_success(tmp_path, monkeypatch, capsys):

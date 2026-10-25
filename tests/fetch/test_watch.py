@@ -88,6 +88,36 @@ def test_watch_import_failures_are_notices_and_do_not_mark_archive_done(tmp_path
     assert all("synthetic malformed export" in message for message in notices)
 
 
+def test_disabled_adapter_watch_does_not_acquire_exports(tmp_path, monkeypatch):
+    imports_dir = tmp_path / "downloads"
+    imports_dir.mkdir()
+    (imports_dir / "export.zip").write_bytes(b"synthetic archive")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+
+    attempts = []
+    provider = _provider(
+        "fixture",
+        explode=lambda _path: attempts.append("explode") or [
+            MirrorEntry("fixture", "conversation", "2026-10-24T15:00:00Z", "export", {})
+        ],
+    )
+    monkeypatch.setattr(fetch, "REGISTRY", {"fixture": provider})
+    monkeypatch.setattr(
+        fetch,
+        "get_adapter_settings",
+        lambda: {"fixture": {"enabled": False, "imports": [str(imports_dir)]}},
+    )
+    monkeypatch.setattr(fetch, "AdapterLock", lambda _name: _NullLock())
+    monkeypatch.setattr(fetch, "write_entry", lambda *_args: True)
+
+    notices = []
+    fetch.acquire(on_notice=notices.append)
+
+    assert attempts == []
+    assert notices == []
+    assert not (tmp_path / "data/siftd/mirror").exists()
+
+
 def test_pull_settings_are_inert_and_notices_do_not_expose_credentials(monkeypatch):
     monkeypatch.setattr(fetch, "REGISTRY", {"fixture": _provider("fixture", explode=lambda _path: [])})
     monkeypatch.setattr(
