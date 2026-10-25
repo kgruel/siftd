@@ -118,6 +118,62 @@ def test_import_registry_routes_both_provider_shapes_without_cross_claims(tmp_pa
     assert not (mirror / "claude_web/synthetic-chatgpt-import.json").exists()
 
 
+def test_cli_import_stores_and_indexes_legacy_top_level_message_text(tmp_path, monkeypatch):
+    from siftd.cli import main
+    from siftd.storage.fts import search_content
+
+    data_home = tmp_path / "data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+    # Synthetic pre-2026 export shape: top-level text, no content blocks or parent pointers.
+    legacy = {
+        "uuid": "synthetic-legacy-claude-import",
+        "created_at": "2025-12-01T00:00:00Z",
+        "updated_at": "2025-12-01T00:01:00Z",
+        "chat_messages": [
+            {
+                "uuid": "synthetic-legacy-prompt",
+                "sender": "human",
+                "text": "Synthetic legacy prompt prompttoken.",
+            },
+            {
+                "uuid": "synthetic-legacy-response",
+                "sender": "assistant",
+                "text": "Synthetic legacy response uniqueterm.",
+            },
+        ],
+    }
+    export_path = tmp_path / "legacy" / "conversations.json"
+    export_path.parent.mkdir()
+    export_path.write_text(json.dumps([legacy]))
+    assert main(["ingest", "--import", str(export_path), "-a", "claude_web", "-v"]) == 0
+
+    conn = sqlite3.connect(data_home / "siftd/siftd.db")
+    conn.row_factory = sqlite3.Row
+    conversation = conn.execute(
+        "SELECT c.id FROM conversations c JOIN harnesses h ON h.id=c.harness_id "
+        "WHERE h.name='claude_web' AND c.external_id=?",
+        ("claude_web::synthetic-legacy-claude-import",),
+    ).fetchone()
+    assert conversation is not None
+    stored = conn.execute(
+        "SELECT e.kind, ec.content FROM events e "
+        "JOIN event_content ec ON ec.event_id=e.id "
+        "WHERE e.conversation_id=? ORDER BY e.sequence, ec.block_index",
+        (conversation["id"],),
+    ).fetchall()
+    assert [(row["kind"], json.loads(row["content"])) for row in stored] == [
+        ("prompt", {"text": "Synthetic legacy prompt prompttoken."}),
+        ("response", {"text": "Synthetic legacy response uniqueterm."}),
+    ]
+    hits = search_content(conn, "response uniqueterm")
+    assert any(hit["conversation_id"] == conversation["id"] and hit["kind"] == "response" for hit in hits)
+    conn.close()
+
+
 def test_cli_import_is_idempotent_and_api_replacement_keeps_tags_and_true_leaf(
     tmp_path, monkeypatch
 ):

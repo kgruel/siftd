@@ -14,4 +14,7 @@ CHATGPT_WEB_TOOL_ALIASES = {
     "browser": "search.web",
 }
 
-CLAUDE_WEB_TOOL_ALIASES = dict(COMMON_WEB_TOOL_ALIASES)
+CLAUDE_WEB_TOOL_ALIASES = {
+    **COMMON_WEB_TOOL_ALIASES,
+    "ToolSearch": "tool.search",
+}

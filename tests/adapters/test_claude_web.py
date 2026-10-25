@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from siftd.adapters import chatgpt_web, claude_web
 from siftd.adapters.contract import adapt
 from siftd.adapters.records import Disposition, Ignored, PromptRec, ResponseRec, Session, ToolCallRec, ToolResultRec
@@ -73,6 +75,14 @@ def test_sanitized_api_and_synthetic_export_fixtures_are_the_same_conversation()
     api_messages = api["conversation"]["chat_messages"]
     export_messages = export["conversation"]["chat_messages"]
     assert [m["uuid"] for m in api_messages] == [m["uuid"] for m in export_messages]
+    for messages in (api_messages, export_messages):
+        tool_names = [
+            block.get("name")
+            for message in messages
+            for block in message["content"]
+            if block.get("type") == "tool_use"
+        ]
+        assert tool_names.count("ToolSearch") == 2
     assert [[b["type"] for b in m["content"]] for m in api_messages] == [
         [b["type"] for b in m["content"]] for m in export_messages
     ]
@@ -183,6 +193,36 @@ def test_pre_2026_export_without_parent_pointers_uses_list_order(tmp_path):
     assert conversation.attributes["web.branch_selection"] == "inferred-latest-leaf"
 
 
+@pytest.mark.parametrize(
+    ("sender", "blocks", "expected_text"),
+    [
+        ("human", None, "legacy text"),
+        ("human", [], "legacy text"),
+        ("human", [_block("text", text="modern block")], "modern block"),
+        ("assistant", None, "legacy text"),
+        ("assistant", [], "legacy text"),
+        ("assistant", [_block("text", text="modern block")], "modern block"),
+    ],
+    ids=["human-absent", "human-empty", "human-modern", "assistant-absent", "assistant-empty", "assistant-modern"],
+)
+def test_legacy_top_level_text_is_used_only_without_content_blocks(sender, blocks, expected_text):
+    message = _message("message", sender, ROOT_PARENT, blocks=blocks)
+    message["text"] = "legacy text"
+    if blocks is None:
+        message.pop("content")
+    records = claude_web.decoder(_source(Path("synthetic.json"))).decode(
+        {
+            "kind": "message",
+            "message": message,
+            "active": True,
+            "last_response": True,
+            "conversation": {},
+        }
+    )
+    event = next(record for record in records if isinstance(record, PromptRec | ResponseRec))
+    assert [block.content["text"] for block in event.content] == [expected_text]
+
+
 def test_api_fixture_decodes_blocks_tools_project_and_last_response_model():
     assembly = adapt(claude_web).assemble(_fixture())
     (conversation,) = assembly.conversations
@@ -194,6 +234,7 @@ def test_api_fixture_decodes_blocks_tools_project_and_last_response_model():
     assert sum(block.block_type == "thinking" for response in responses for block in response.content) > 0
     calls = [call for prompt in conversation.prompts for response in prompt.responses for call in response.tool_calls]
     assert len(calls) == 6
+    assert sum(call.tool_name == "ToolSearch" for call in calls) == 2
     assert all(call.result is not None for call in calls)
     assert any(call.tool_name.startswith("mcp__") for call in calls)
     assert all(call.timestamp == "2026-10-24T00:00:00+00:00" for call in calls)
@@ -297,6 +338,13 @@ def test_api_snapshot_replaces_export_ingest_and_keeps_user_tags(tmp_path, monke
     conn = create_database(tmp_path / "ingest.db")
     first = ingest_all(conn, [claude_web])
     assert first.files_ingested == 1 and first.conversations == 1
+    tool_search_alias = conn.execute(
+        "SELECT t.name FROM tool_aliases a "
+        "JOIN tools t ON t.id=a.tool_id JOIN harnesses h ON h.id=a.harness_id "
+        "WHERE h.name=? AND a.raw_name=?",
+        ("claude_web", "ToolSearch"),
+    ).fetchone()
+    assert tool_search_alias is not None and tool_search_alias["name"] == "tool.search"
     row = conn.execute(
         "SELECT c.id FROM conversations c JOIN harnesses h ON h.id=c.harness_id "
         "WHERE h.name=? AND c.external_id=?",

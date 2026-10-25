@@ -284,7 +284,7 @@
             "stop_timestamp": "2026-10-24T00:00:00.000Z",
             "type": "tool_use",
             "id": "toolu_synthetic_148",
-            "name": "Synthetic Web Conversation",
+            "name": "ToolSearch",
             "input": {
               "query": "Synthetic sanitized content.",
               "max_results": 1
@@ -296,7 +296,7 @@
             "stop_timestamp": "2026-10-24T00:00:00.000Z",
             "type": "tool_result",
             "tool_use_id": "toolu_synthetic_148",
-            "name": "Synthetic Web Conversation",
+            "name": "ToolSearch",
             "content": [
               {
                 "type": "text",
@@ -2195,7 +2195,7 @@
             "stop_timestamp": "2026-10-24T00:00:00.000Z",
             "type": "tool_use",
             "id": "toolu_synthetic_143",
-            "name": "Synthetic Web Conversation",
+            "name": "ToolSearch",
             "input": {
               "query": "Synthetic sanitized content.",
               "max_results": 1
@@ -2207,7 +2207,7 @@
             "stop_timestamp": "2026-10-24T00:00:00.000Z",
             "type": "tool_result",
             "tool_use_id": "toolu_synthetic_143",
-            "name": "Synthetic Web Conversation",
+            "name": "ToolSearch",
             "content": [
               {
                 "type": "text",

@@ -2958,6 +2958,7 @@ CANONICAL_TOOLS: list[dict[str, str]] = [
     {"name": "shell.stdin", "category": "shell", "description": "Send input to running shell"},
     {"name": "search.grep", "category": "search", "description": "Search file contents"},
     {"name": "search.web", "category": "search", "description": "Web search"},
+    {"name": "tool.search", "category": "tool", "description": "Search available tools"},
     {"name": "web.fetch", "category": "web", "description": "Fetch URL content"},
     {"name": "task.spawn", "category": "task", "description": "Launch subtask/agent"},
     {"name": "task.output", "category": "task", "description": "Get task output"},

@@ -208,6 +208,13 @@ def _response_content(block: dict) -> ContentBlock:
     return ContentBlock(block_type=block["type"], content=fields)
 
 
+def _legacy_text_block(message: dict) -> ContentBlock | None:
+    text = message.get("text")
+    if isinstance(text, str) and text:
+        return ContentBlock("text", {"text": text})
+    return None
+
+
 def _session_attrs(unit: dict) -> dict[str, str]:
     attrs: dict[str, str] = {}
     listing = _object(unit["envelope"].get("listing"))
@@ -245,7 +252,10 @@ def _prompt_content(message: dict) -> tuple[list[ContentBlock], list[Ignored]]:
     content: list[ContentBlock] = []
     ignored: list[Ignored] = []
     blocks = message.get("content")
-    if isinstance(blocks, list):
+    if blocks is None or (isinstance(blocks, list) and not blocks):
+        if legacy_text := _legacy_text_block(message):
+            content.append(legacy_text)
+    elif isinstance(blocks, list):
         for block in blocks:
             if not isinstance(block, dict):
                 ignored.append(Ignored(reason="content:block:invalid"))
@@ -262,7 +272,7 @@ def _prompt_content(message: dict) -> tuple[list[ContentBlock], list[Ignored]]:
                 ignored.append(Ignored(reason=f"injected:{source if isinstance(source, str) else 'unknown'}"))
             else:
                 ignored.append(Ignored(reason=f"content:{kind if isinstance(kind, str) else 'unknown'}:sender:human"))
-    elif blocks is not None:
+    else:
         ignored.append(Ignored(reason="content:blocks:invalid"))
 
     attachments = message.get("attachments")
@@ -331,6 +341,8 @@ class ClaudeWebDecoder:
             return [Unknown(reason="content:blocks:invalid")]
 
         response_content: list[ContentBlock] = []
+        if not blocks and (legacy_text := _legacy_text_block(message)):
+            response_content.append(legacy_text)
         decoded_blocks: list[Record] = []
         ignored: list[Ignored] = []
         for block in blocks:

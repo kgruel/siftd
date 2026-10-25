@@ -117,10 +117,10 @@ docstring so its row is meaningful.
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
 | `tests/` | 208 | 3672 |
-| `tests/adapters/` | 23 | 498 |
+| `tests/adapters/` | 23 | 499 |
 | `tests/architecture/` | 16 | 103 |
 | `tests/cli/` | 31 | 691 |
-| `tests/fetch/` | 3 | 34 |
+| `tests/fetch/` | 3 | 35 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -347,7 +347,7 @@ docstring so its row is meaningful.
 | [adapters/test_chatgpt_web.py](adapters/test_chatgpt_web.py) | 10 | ChatGPT web tree order, loss accounting, and mirror-to-database decoding. |
 | [adapters/test_claude_code.py](adapters/test_claude_code.py) | 45 | Tests for Claude Code adapter. |
 | [adapters/test_claude_code_edges.py](adapters/test_claude_code_edges.py) | 1 | — |
-| [adapters/test_claude_web.py](adapters/test_claude_web.py) | 15 | Claude web mirror decoding, branch selection, and loss accounting. |
+| [adapters/test_claude_web.py](adapters/test_claude_web.py) | 16 | Claude web mirror decoding, branch selection, and loss accounting. |
 | [adapters/test_codex_cli.py](adapters/test_codex_cli.py) | 62 | Tests for the Codex CLI adapter. |
 | [adapters/test_contract.py](adapters/test_contract.py) | 42 | The adapter contract: versions, optional hooks, derivation, drop-ins, template. |
 | [adapters/test_copilot_cli.py](adapters/test_copilot_cli.py) | 26 | Tests for Copilot CLI adapter. |
@@ -425,7 +425,7 @@ docstring so its row is meaningful.
 
 | File | Tests | Summary |
 |------|-------|---------|
-| [fetch/test_claude_import.py](fetch/test_claude_import.py) | 4 | Claude export recognition, mirror writes, and CLI-to-database replacement. |
+| [fetch/test_claude_import.py](fetch/test_claude_import.py) | 5 | Claude export recognition, mirror writes, and CLI-to-database replacement. |
 | [fetch/test_import.py](fetch/test_import.py) | 12 | Explicit export recognition, provider dispatch, and CLI-to-database import. |
 | [fetch/test_mirror.py](fetch/test_mirror.py) | 18 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
 

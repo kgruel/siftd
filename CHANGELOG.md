@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Architecture ratchets enforce the fetch/ingestion boundary and require each
   fetch module's adapter to resolve to its exact mirror directory.
 
+### Fixed
+
+- Claude web imports retain legacy top-level message text when content blocks are
+  absent, and normalize `ToolSearch` calls to the registered `tool.search` tool.
+
 ## [0.13.0] - 2026-10-23
 
 ### Added
