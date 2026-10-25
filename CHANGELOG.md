@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Configured web-export directories are scanned during ingest.** Unchanged ZIPs are
+  skipped by resolved-path and content receipts stored beside the mirror; changed archives
+  are recognized by the provider registry and imported. Reserved pull settings validate
+  but remain inert, with a notice and no network requests.
 - **`siftd ingest --import PATH` imports Claude exports** (`conversations.json` or
   `conversations-000.zip`), validating provider shape before claiming archives so Claude
   and ChatGPT exports stay distinct in the shared registry.

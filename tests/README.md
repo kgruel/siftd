@@ -116,11 +116,11 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 208 | 3673 |
+| `tests/` | 208 | 3674 |
 | `tests/adapters/` | 24 | 505 |
 | `tests/architecture/` | 16 | 103 |
 | `tests/cli/` | 31 | 691 |
-| `tests/fetch/` | 4 | 47 |
+| `tests/fetch/` | 5 | 51 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -165,7 +165,7 @@ docstring so its row is meaningful.
 | [test_ci_lanes.py](test_ci_lanes.py) | 3 | CI runs every local pytest lane, unconditionally, with the same marker. |
 | [test_cli_query.py](test_cli_query.py) | 6 | Tests for siftd query CLI error handling. |
 | [test_compat_ledger.py](test_compat_ledger.py) | 3 | The compat ledger's removal versions are enforced by the release that reaches them. |
-| [test_config.py](test_config.py) | 66 | Tests for config module. |
+| [test_config.py](test_config.py) | 67 | Tests for config module. |
 | [test_content_filters.py](test_content_filters.py) | 38 | Tests for binary content filtering. |
 | [test_conversation_links.py](test_conversation_links.py) | 35 | conversation_links: lineage as a first-class edge, resolved at read time. |
 | [test_credentials.py](test_credentials.py) | 31 | Tests for client-side token acquisition (src/siftd/credentials.py). |
@@ -430,6 +430,7 @@ docstring so its row is meaningful.
 | [fetch/test_gemini_import.py](fetch/test_gemini_import.py) | 12 | Synthetic Gemini import, prompt normalization, HTML responses, and log ordering. |
 | [fetch/test_import.py](fetch/test_import.py) | 12 | Explicit export recognition, provider dispatch, and CLI-to-database import. |
 | [fetch/test_mirror.py](fetch/test_mirror.py) | 18 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
+| [fetch/test_watch.py](fetch/test_watch.py) | 4 | Configured import watches identify archives by path and content, not repeated decoding. |
 
 ### `tests/snapshots/`
 

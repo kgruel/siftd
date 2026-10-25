@@ -330,6 +330,21 @@ class TestDefaultsAndLookups:
         assert entry.expected == "bool"
         assert entry.default == "true"
 
+    @pytest.mark.parametrize(
+        "key,expected,valid,invalid",
+        [
+            ("imports", "list[string]", ["~/Downloads"], "~/Downloads"),
+            ("pull", "string", "browser:chrome", 4),
+            ("pull_budget", "positive int", 40, 0),
+            ("pull_interval", "positive int (seconds)", 3600, -1),
+        ],
+    )
+    def test_web_acquisition_config_schema(self, key, expected, valid, invalid):
+        entry = _match_schema(f"adapters.chatgpt_web.{key}")
+        assert entry is not None and entry.expected == expected
+        assert entry.validator(valid)
+        assert not entry.validator(invalid)
+
     @pytest.mark.parametrize("toml,expected", [
         (None, True),  # default: enabled
         ("[adapters.claude_code]\nenabled = false\n", False),

@@ -52,6 +52,19 @@ def _is_int_like(value: object) -> bool:
     return False
 
 
+def _is_positive_int_like(value: object) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return value > 0
+    if isinstance(value, str):
+        try:
+            return int(value) > 0
+        except ValueError:
+            return False
+    return False
+
+
 def _is_bool_like(value: object) -> bool:
     if isinstance(value, bool):
         return True
@@ -217,6 +230,14 @@ _CONFIG_SCHEMA: list[_SchemaEntry] = [
                  "Override discovery paths for a specific adapter", ""),
     _SchemaEntry("adapters.*.enabled", "bool", _is_bool_like,
                  "Enable/disable an adapter (ingest, peek, doctor)", "true"),
+    _SchemaEntry("adapters.*.imports", "list[string]", _is_str_list,
+                 "Directories scanned for new supported export archives during ingest", ""),
+    _SchemaEntry("adapters.*.pull", "string", _is_str,
+                 "Reserved credential reference for web pull; currently inert", ""),
+    _SchemaEntry("adapters.*.pull_budget", "positive int", _is_positive_int_like,
+                 "Reserved per-run web pull budget; currently inert", ""),
+    _SchemaEntry("adapters.*.pull_interval", "positive int (seconds)", _is_positive_int_like,
+                 "Reserved web pull interval in seconds; currently inert", ""),
     # Sync — global defaults
     _SchemaEntry("sync.connect_timeout_s", "int", _is_int_like,
                  "TCP/SSH handshake timeout in seconds", "30"),
