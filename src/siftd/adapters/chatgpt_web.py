@@ -54,7 +54,18 @@ def discover(locations=None) -> Iterable[Source]:
 
 
 def can_handle(source: Source) -> bool:
-    return source.kind == "file" and source.as_path.suffix == ".json" and source.as_path.parent.name == NAME
+    """Claim a file by its mirror envelope, not by its directory name.
+
+    ``[adapters.chatgpt_web].locations`` may point at any directory, so the
+    envelope's own ``adapter`` field is the identity.
+    """
+    if source.kind != "file" or source.as_path.suffix != ".json":
+        return False
+    try:
+        envelope = json.loads(source.as_path.read_text())
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    return isinstance(envelope, dict) and "siftd_mirror" in envelope and envelope.get("adapter") == NAME
 
 
 def _mapping(conversation: dict) -> dict:

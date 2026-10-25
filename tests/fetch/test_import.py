@@ -380,3 +380,40 @@ def test_cli_import_mirror_ingest_and_replacement_are_idempotent(tmp_path, monke
     # The stale, byte-identical export cannot replace the API snapshot; re-ingest is a no-op.
     assert main(["ingest", "--import", str(export_path), "-a", "chatgpt_web", "-v"]) == 0
     assert inspect() == (replacement_id, replacement_counts, replacement_models, replacement_calls)
+
+
+def test_configured_location_with_arbitrary_basename_ingests(tmp_path, monkeypatch):
+    """A mirror is claimed by its envelope, not by the directory being named chatgpt_web."""
+    from siftd.cli import main
+
+    data_home = tmp_path / "data"
+    config_home = tmp_path / "config"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    export_path = tmp_path / "conversations.json"
+    export_path.write_text(json.dumps([_raw_export()]))
+
+    # Acquire into the default mirror, then move the envelope to an arbitrarily named dir.
+    assert main(["ingest", "--import", str(export_path), "-a", "chatgpt_web"]) == 0
+    default_mirror = data_home / "siftd/mirror/chatgpt_web"
+    custom = tmp_path / "my-mirror"
+    custom.mkdir()
+    moved = list(default_mirror.glob("*.json"))
+    assert moved
+    for path in moved:
+        path.rename(custom / path.name)
+    (data_home / "siftd/siftd.db").unlink()
+    (config_home / "siftd").mkdir(parents=True, exist_ok=True)
+    (config_home / "siftd/config.toml").write_text(
+        f'[adapters.chatgpt_web]\nlocations = ["{custom}"]\n'
+    )
+
+    assert main(["ingest", "-a", "chatgpt_web", "--no-fetch"]) == 0
+    conn = sqlite3.connect(data_home / "siftd/siftd.db")
+    found = conn.execute(
+        "SELECT COUNT(*) FROM conversations WHERE external_id='chatgpt_web::synthetic-chat-1'"
+    ).fetchone()[0]
+    conn.close()
+    assert found == 1
