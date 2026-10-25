@@ -1,0 +1,2303 @@
+[
+  {
+    "attributes": {
+      "web.project": "Synthetic Web Project"
+    },
+    "ended_at": "2026-10-24T00:00:00+00:00",
+    "external_id": "claude_web::synthetic-claude-chat-1",
+    "harness": {
+      "display_name": "Claude Web",
+      "name": "claude_web",
+      "source": "anthropic"
+    },
+    "prompts": [
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Synthetic sanitized content."
+            }
+          },
+          {
+            "block_type": "image",
+            "content": {
+              "file_name": "synthetic-attachment.bin",
+              "file_uuid": "synthetic-id-142",
+              "reference_only": true,
+              "uuid": "synthetic-id-142"
+            }
+          }
+        ],
+        "external_id": "10000000-0000-4000-8000-000000000001",
+        "responses": [
+          {
+            "content": [
+              {
+                "block_type": "thinking",
+                "content": {
+                  "cut_off": false,
+                  "hidden": false,
+                  "summaries": [
+                    {
+                      "summary": "Synthetic sanitized content."
+                    },
+                    {
+                      "summary": "Synthetic sanitized content."
+                    }
+                  ],
+                  "thinking": "Synthetic sanitized content.",
+                  "thinking_hidden": true,
+                  "truncated": false
+                }
+              },
+              {
+                "block_type": "text",
+                "content": {
+                  "citations": [],
+                  "text": "Synthetic sanitized content."
+                }
+              }
+            ],
+            "external_id": "10000000-0000-4000-8000-000000000002",
+            "sequence": 1,
+            "timestamp": "2026-10-24T00:00:00+00:00"
+          }
+        ],
+        "sequence": 0,
+        "timestamp": "2026-10-24T00:00:00+00:00"
+      },
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Synthetic sanitized content."
+            }
+          }
+        ],
+        "external_id": "10000000-0000-4000-8000-000000000003",
+        "responses": [
+          {
+            "content": [
+              {
+                "block_type": "text",
+                "content": {
+                  "citations": [],
+                  "text": "Synthetic sanitized content."
+                }
+              },
+              {
+                "block_type": "text",
+                "content": {
+                  "citations": [],
+                  "text": "Synthetic sanitized content."
+                }
+              },
+              {
+                "block_type": "thinking",
+                "content": {
+                  "cut_off": false,
+                  "hidden": false,
+                  "summaries": [
+                    {
+                      "summary": "Synthetic sanitized content."
+                    }
+                  ],
+                  "thinking": "Synthetic sanitized content.",
+                  "thinking_hidden": true,
+                  "truncated": false
+                }
+              },
+              {
+                "block_type": "text",
+                "content": {
+                  "citations": [],
+                  "text": "Synthetic sanitized content."
+                }
+              }
+            ],
+            "external_id": "10000000-0000-4000-8000-000000000004",
+            "sequence": 3,
+            "timestamp": "2026-10-24T00:00:00+00:00",
+            "tool_calls": [
+              {
+                "attributes": {
+                  "completed_at": "2026-10-24T00:00:00+00:00"
+                },
+                "external_id": "toolu_synthetic_148",
+                "input": {
+                  "max_results": 1,
+                  "query": "Synthetic sanitized content."
+                },
+                "result": {
+                  "content": [
+                    {
+                      "text": "Synthetic sanitized content.",
+                      "type": "text"
+                    }
+                  ],
+                  "meta": {
+                    "tool_references": [
+                      "Synthetic sanitized content.",
+                      "Synthetic sanitized content.",
+                      "Synthetic sanitized content."
+                    ]
+                  }
+                },
+                "sequence": 4,
+                "status": "success",
+                "timestamp": "2026-10-24T00:00:00+00:00",
+                "tool_name": "Synthetic Web Conversation"
+              },
+              {
+                "attributes": {
+                  "completed_at": "2026-10-24T00:00:00+00:00"
+                },
+                "external_id": "toolu_synthetic_147",
+                "input": {
+                  "pageSize": 1,
+                  "query": "Synthetic sanitized content."
+                },
+                "result": {
+                  "content": [
+                    {
+                      "text": "Synthetic sanitized content.",
+                      "type": "text"
+                    },
+                    {
+                      "text": "Synthetic sanitized content.",
+                      "type": "text"
+                    }
+                  ],
+                  "structured_content": {
+                    "nextPageToken": "Synthetic sanitized content.",
+                    "resultCountEstimate": "Synthetic sanitized content.",
+                    "threads": [
+                      {
+                        "id": "synthetic-id-046",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-046",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-045",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "ccRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-045",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-041",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-041",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          },
+                          {
+                            "ccRecipients": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-042",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          },
+                          {
+                            "ccRecipients": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-043",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          },
+                          {
+                            "ccRecipients": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-044",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-040",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-040",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-039",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-039",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-038",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-038",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-035",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-035",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-033",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-033",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-027",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-031",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          },
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-032",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          },
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-034",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          },
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-036",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          },
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-037",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-026",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-026",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-025",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-025",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-024",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-024",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-023",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-023",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-022",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-022",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-021",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-021",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-020",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-020",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-019",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-019",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-018",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-018",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-017",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-017",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-016",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-016",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-015",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-015",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-014",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-014",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-013",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-013",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-012",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-012",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "id": "synthetic-id-011",
+                        "messageCount": 1,
+                        "messages": [
+                          {
+                            "date": "Synthetic sanitized content.",
+                            "historyId": "Synthetic sanitized content.",
+                            "id": "synthetic-id-011",
+                            "internalDate": "Synthetic sanitized content.",
+                            "labelIds": [
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content.",
+                              "Synthetic sanitized content."
+                            ],
+                            "sender": "Synthetic sanitized content.",
+                            "sizeEstimate": 1,
+                            "snippet": "Synthetic sanitized content.",
+                            "subject": "Synthetic sanitized content.",
+                            "threadId": "Synthetic sanitized content.",
+                            "toRecipients": [
+                              "Synthetic sanitized content."
+                            ],
+                            "viewUrl": "Synthetic sanitized content."
+                          }
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      }
+                    ]
+                  }
+                },
+                "sequence": 5,
+                "status": "success",
+                "timestamp": "2026-10-24T00:00:00+00:00",
+                "tool_name": "mcp__Synthetic__tool"
+              },
+              {
+                "attributes": {
+                  "completed_at": "2026-10-24T00:00:00+00:00"
+                },
+                "external_id": "toolu_synthetic_145",
+                "input": {
+                  "messageFormat": "Synthetic sanitized content.",
+                  "threadId": "Synthetic sanitized content."
+                },
+                "result": {
+                  "content": [
+                    {
+                      "text": "Synthetic sanitized content.",
+                      "type": "text"
+                    }
+                  ],
+                  "structured_content": {
+                    "id": "synthetic-id-045",
+                    "messageCount": 1,
+                    "messages": [
+                      {
+                        "attachmentIds": [
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content."
+                        ],
+                        "attachments": [
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-100",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-079",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-080",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-124",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-093",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-082",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-095",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-085",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-123",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          }
+                        ],
+                        "ccRecipients": [
+                          "Synthetic sanitized content."
+                        ],
+                        "date": "Synthetic sanitized content.",
+                        "historyId": "Synthetic sanitized content.",
+                        "id": "synthetic-id-045",
+                        "internalDate": "Synthetic sanitized content.",
+                        "labelIds": [
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content."
+                        ],
+                        "plaintextBody": "Synthetic sanitized content.",
+                        "sender": "Synthetic sanitized content.",
+                        "sizeEstimate": 1,
+                        "snippet": "Synthetic sanitized content.",
+                        "subject": "Synthetic sanitized content.",
+                        "threadId": "Synthetic sanitized content.",
+                        "toRecipients": [
+                          "Synthetic sanitized content."
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      }
+                    ],
+                    "viewUrl": "Synthetic sanitized content."
+                  }
+                },
+                "sequence": 6,
+                "status": "success",
+                "timestamp": "2026-10-24T00:00:00+00:00",
+                "tool_name": "mcp__Synthetic__tool"
+              },
+              {
+                "attributes": {
+                  "completed_at": "2026-10-24T00:00:00+00:00"
+                },
+                "external_id": "toolu_synthetic_146",
+                "input": {
+                  "messageFormat": "Synthetic sanitized content.",
+                  "threadId": "Synthetic sanitized content."
+                },
+                "result": {
+                  "content": [
+                    {
+                      "text": "Synthetic sanitized content.",
+                      "type": "text"
+                    },
+                    {
+                      "text": "Synthetic sanitized content.",
+                      "type": "text"
+                    }
+                  ],
+                  "structured_content": {
+                    "id": "synthetic-id-027",
+                    "messageCount": 1,
+                    "messages": [
+                      {
+                        "ccRecipients": [
+                          "Synthetic sanitized content."
+                        ],
+                        "date": "Synthetic sanitized content.",
+                        "historyId": "Synthetic sanitized content.",
+                        "id": "synthetic-id-027",
+                        "internalDate": "Synthetic sanitized content.",
+                        "labelIds": [
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content."
+                        ],
+                        "plaintextBody": "Synthetic sanitized content.",
+                        "sender": "Synthetic sanitized content.",
+                        "sizeEstimate": 1,
+                        "snippet": "Synthetic sanitized content.",
+                        "subject": "Synthetic sanitized content.",
+                        "threadId": "Synthetic sanitized content.",
+                        "toRecipients": [
+                          "Synthetic sanitized content."
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "attachmentIds": [
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content."
+                        ],
+                        "attachments": [
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-110",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-120",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-096",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-097",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-073",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-122",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-056",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          }
+                        ],
+                        "ccRecipients": [
+                          "Synthetic sanitized content."
+                        ],
+                        "date": "Synthetic sanitized content.",
+                        "historyId": "Synthetic sanitized content.",
+                        "id": "synthetic-id-028",
+                        "internalDate": "Synthetic sanitized content.",
+                        "labelIds": [
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content."
+                        ],
+                        "plaintextBody": "Synthetic sanitized content.",
+                        "sender": "Synthetic sanitized content.",
+                        "sizeEstimate": 1,
+                        "snippet": "Synthetic sanitized content.",
+                        "subject": "Synthetic sanitized content.",
+                        "threadId": "Synthetic sanitized content.",
+                        "toRecipients": [
+                          "Synthetic sanitized content."
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "ccRecipients": [
+                          "Synthetic sanitized content."
+                        ],
+                        "date": "Synthetic sanitized content.",
+                        "historyId": "Synthetic sanitized content.",
+                        "id": "synthetic-id-029",
+                        "internalDate": "Synthetic sanitized content.",
+                        "labelIds": [
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content."
+                        ],
+                        "plaintextBody": "Synthetic sanitized content.",
+                        "sender": "Synthetic sanitized content.",
+                        "sizeEstimate": 1,
+                        "snippet": "Synthetic sanitized content.",
+                        "subject": "Synthetic sanitized content.",
+                        "threadId": "Synthetic sanitized content.",
+                        "toRecipients": [
+                          "Synthetic sanitized content."
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "attachmentIds": [
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content."
+                        ],
+                        "attachments": [
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-083",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-066",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-072",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-053",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-107",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          }
+                        ],
+                        "ccRecipients": [
+                          "Synthetic sanitized content."
+                        ],
+                        "date": "Synthetic sanitized content.",
+                        "historyId": "Synthetic sanitized content.",
+                        "id": "synthetic-id-030",
+                        "internalDate": "Synthetic sanitized content.",
+                        "labelIds": [
+                          "Synthetic sanitized content."
+                        ],
+                        "plaintextBody": "Synthetic sanitized content.",
+                        "sender": "Synthetic sanitized content.",
+                        "sizeEstimate": 1,
+                        "snippet": "Synthetic sanitized content.",
+                        "subject": "Synthetic sanitized content.",
+                        "threadId": "Synthetic sanitized content.",
+                        "toRecipients": [
+                          "Synthetic sanitized content."
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "attachmentIds": [
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content."
+                        ],
+                        "attachments": [
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-126",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-062",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-051",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-074",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-102",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-115",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-099",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          }
+                        ],
+                        "date": "Synthetic sanitized content.",
+                        "historyId": "Synthetic sanitized content.",
+                        "id": "synthetic-id-031",
+                        "internalDate": "Synthetic sanitized content.",
+                        "labelIds": [
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content."
+                        ],
+                        "plaintextBody": "Synthetic sanitized content.",
+                        "sender": "Synthetic sanitized content.",
+                        "sizeEstimate": 1,
+                        "snippet": "Synthetic sanitized content.",
+                        "subject": "Synthetic sanitized content.",
+                        "threadId": "Synthetic sanitized content.",
+                        "toRecipients": [
+                          "Synthetic sanitized content."
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "attachmentIds": [
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content."
+                        ],
+                        "attachments": [
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-055",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-112",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-135",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-081",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-086",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-101",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-092",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-119",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-103",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-129",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-084",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-064",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-067",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-134",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-065",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          }
+                        ],
+                        "date": "Synthetic sanitized content.",
+                        "historyId": "Synthetic sanitized content.",
+                        "id": "synthetic-id-032",
+                        "internalDate": "Synthetic sanitized content.",
+                        "labelIds": [
+                          "Synthetic sanitized content."
+                        ],
+                        "plaintextBody": "Synthetic sanitized content.",
+                        "sender": "Synthetic sanitized content.",
+                        "sizeEstimate": 1,
+                        "snippet": "Synthetic sanitized content.",
+                        "subject": "Synthetic sanitized content.",
+                        "threadId": "Synthetic sanitized content.",
+                        "toRecipients": [
+                          "Synthetic sanitized content."
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "attachmentIds": [
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content."
+                        ],
+                        "attachments": [
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-075",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-091",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-138",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-105",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-127",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-104",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-121",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-109",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-131",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-136",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-050",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-069",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-116",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-094",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-077",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          }
+                        ],
+                        "date": "Synthetic sanitized content.",
+                        "historyId": "Synthetic sanitized content.",
+                        "id": "synthetic-id-034",
+                        "internalDate": "Synthetic sanitized content.",
+                        "labelIds": [
+                          "Synthetic sanitized content."
+                        ],
+                        "plaintextBody": "Synthetic sanitized content.",
+                        "sender": "Synthetic sanitized content.",
+                        "sizeEstimate": 1,
+                        "snippet": "Synthetic sanitized content.",
+                        "subject": "Synthetic sanitized content.",
+                        "threadId": "Synthetic sanitized content.",
+                        "toRecipients": [
+                          "Synthetic sanitized content."
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "attachmentIds": [
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content."
+                        ],
+                        "attachments": [
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-125",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-087",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-078",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-063",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-130",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-068",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-128",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-089",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          }
+                        ],
+                        "date": "Synthetic sanitized content.",
+                        "historyId": "Synthetic sanitized content.",
+                        "id": "synthetic-id-036",
+                        "internalDate": "Synthetic sanitized content.",
+                        "labelIds": [
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content."
+                        ],
+                        "plaintextBody": "Synthetic sanitized content.",
+                        "sender": "Synthetic sanitized content.",
+                        "sizeEstimate": 1,
+                        "snippet": "Synthetic sanitized content.",
+                        "subject": "Synthetic sanitized content.",
+                        "threadId": "Synthetic sanitized content.",
+                        "toRecipients": [
+                          "Synthetic sanitized content."
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      },
+                      {
+                        "attachmentIds": [
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content.",
+                          "Synthetic sanitized content."
+                        ],
+                        "attachments": [
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-111",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-070",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-054",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-114",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-106",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-057",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-076",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-088",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-071",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-061",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-137",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-117",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-098",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-090",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-059",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-132",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-133",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-118",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-052",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-058",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-060",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-108",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          },
+                          {
+                            "filename": "Synthetic sanitized content.",
+                            "id": "synthetic-id-113",
+                            "mimeType": "Synthetic sanitized content.",
+                            "partId": "Synthetic sanitized content."
+                          }
+                        ],
+                        "date": "Synthetic sanitized content.",
+                        "historyId": "Synthetic sanitized content.",
+                        "id": "synthetic-id-037",
+                        "internalDate": "Synthetic sanitized content.",
+                        "labelIds": [
+                          "Synthetic sanitized content."
+                        ],
+                        "plaintextBody": "Synthetic sanitized content.",
+                        "sender": "Synthetic sanitized content.",
+                        "sizeEstimate": 1,
+                        "snippet": "Synthetic sanitized content.",
+                        "subject": "Synthetic sanitized content.",
+                        "threadId": "Synthetic sanitized content.",
+                        "toRecipients": [
+                          "Synthetic sanitized content."
+                        ],
+                        "viewUrl": "Synthetic sanitized content."
+                      }
+                    ],
+                    "viewUrl": "Synthetic sanitized content."
+                  }
+                },
+                "sequence": 7,
+                "status": "success",
+                "timestamp": "2026-10-24T00:00:00+00:00",
+                "tool_name": "mcp__Synthetic__tool"
+              },
+              {
+                "attributes": {
+                  "completed_at": "2026-10-24T00:00:00+00:00"
+                },
+                "external_id": "toolu_synthetic_143",
+                "input": {
+                  "max_results": 1,
+                  "query": "Synthetic sanitized content."
+                },
+                "result": {
+                  "content": [
+                    {
+                      "text": "Synthetic sanitized content.",
+                      "type": "text"
+                    }
+                  ],
+                  "meta": {
+                    "tool_references": [
+                      "Synthetic sanitized content.",
+                      "Synthetic sanitized content.",
+                      "Synthetic sanitized content.",
+                      "Synthetic sanitized content.",
+                      "Synthetic sanitized content."
+                    ]
+                  }
+                },
+                "sequence": 8,
+                "status": "success",
+                "timestamp": "2026-10-24T00:00:00+00:00",
+                "tool_name": "Synthetic Web Conversation"
+              }
+            ]
+          }
+        ],
+        "sequence": 2,
+        "timestamp": "2026-10-24T00:00:00+00:00"
+      },
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Synthetic sanitized content."
+            }
+          },
+          {
+            "block_type": "image",
+            "content": {
+              "file_name": "synthetic-attachment.bin",
+              "file_uuid": "synthetic-id-049",
+              "reference_only": true,
+              "uuid": "synthetic-id-049"
+            }
+          }
+        ],
+        "external_id": "10000000-0000-4000-8000-000000000005",
+        "responses": [
+          {
+            "content": [
+              {
+                "block_type": "thinking",
+                "content": {
+                  "cut_off": false,
+                  "hidden": false,
+                  "summaries": [
+                    {
+                      "summary": "Synthetic sanitized content."
+                    },
+                    {
+                      "summary": "Synthetic sanitized content."
+                    }
+                  ],
+                  "thinking": "Synthetic sanitized content.",
+                  "thinking_hidden": true,
+                  "truncated": false
+                }
+              },
+              {
+                "block_type": "text",
+                "content": {
+                  "citations": [],
+                  "text": "Synthetic sanitized content."
+                }
+              }
+            ],
+            "external_id": "10000000-0000-4000-8000-000000000006",
+            "sequence": 10,
+            "timestamp": "2026-10-24T00:00:00+00:00"
+          }
+        ],
+        "sequence": 9,
+        "timestamp": "2026-10-24T00:00:00+00:00"
+      },
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Synthetic sanitized content."
+            }
+          }
+        ],
+        "external_id": "10000000-0000-4000-8000-000000000007",
+        "responses": [
+          {
+            "content": [
+              {
+                "block_type": "thinking",
+                "content": {
+                  "cut_off": false,
+                  "hidden": false,
+                  "summaries": [
+                    {
+                      "summary": "Synthetic sanitized content."
+                    }
+                  ],
+                  "thinking": "Synthetic sanitized content.",
+                  "thinking_hidden": true,
+                  "truncated": false
+                }
+              },
+              {
+                "block_type": "text",
+                "content": {
+                  "citations": [],
+                  "text": "Synthetic sanitized content."
+                }
+              }
+            ],
+            "external_id": "10000000-0000-4000-8000-000000000008",
+            "sequence": 12,
+            "timestamp": "2026-10-24T00:00:00+00:00"
+          }
+        ],
+        "sequence": 11,
+        "timestamp": "2026-10-24T00:00:00+00:00"
+      },
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Synthetic sanitized content."
+            }
+          }
+        ],
+        "external_id": "10000000-0000-4000-8000-000000000009",
+        "responses": [
+          {
+            "content": [
+              {
+                "block_type": "thinking",
+                "content": {
+                  "cut_off": false,
+                  "hidden": false,
+                  "summaries": [
+                    {
+                      "summary": "Synthetic sanitized content."
+                    }
+                  ],
+                  "thinking": "Synthetic sanitized content.",
+                  "thinking_hidden": true,
+                  "truncated": false
+                }
+              },
+              {
+                "block_type": "text",
+                "content": {
+                  "citations": [],
+                  "text": "Synthetic sanitized content."
+                }
+              }
+            ],
+            "external_id": "10000000-0000-4000-8000-000000000010",
+            "sequence": 14,
+            "timestamp": "2026-10-24T00:00:00+00:00",
+            "tool_calls": [
+              {
+                "attributes": {
+                  "completed_at": "2026-10-24T00:00:00+00:00"
+                },
+                "external_id": "toolu_synthetic_144",
+                "input": {
+                  "kind": "Synthetic sanitized content.",
+                  "summary_title": "Synthetic sanitized content.",
+                  "variants": [
+                    {
+                      "body": "Synthetic sanitized content.",
+                      "label": "Synthetic sanitized content.",
+                      "subject": "Synthetic sanitized content."
+                    }
+                  ]
+                },
+                "result": {
+                  "content": [
+                    {
+                      "text": "Synthetic sanitized content.",
+                      "type": "text"
+                    }
+                  ]
+                },
+                "sequence": 15,
+                "status": "success",
+                "timestamp": "2026-10-24T00:00:00+00:00",
+                "tool_name": "mcp__Synthetic__tool"
+              }
+            ]
+          }
+        ],
+        "sequence": 13,
+        "timestamp": "2026-10-24T00:00:00+00:00"
+      },
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Synthetic sanitized content."
+            }
+          }
+        ],
+        "external_id": "10000000-0000-4000-8000-000000000011",
+        "responses": [
+          {
+            "content": [
+              {
+                "block_type": "thinking",
+                "content": {
+                  "cut_off": false,
+                  "hidden": false,
+                  "summaries": [
+                    {
+                      "summary": "Synthetic sanitized content."
+                    }
+                  ],
+                  "thinking": "Synthetic sanitized content.",
+                  "thinking_hidden": true,
+                  "truncated": false
+                }
+              },
+              {
+                "block_type": "text",
+                "content": {
+                  "citations": [],
+                  "text": "Synthetic sanitized content."
+                }
+              }
+            ],
+            "external_id": "10000000-0000-4000-8000-000000000013",
+            "sequence": 17,
+            "timestamp": "2026-10-24T00:00:00+00:00"
+          }
+        ],
+        "sequence": 16,
+        "timestamp": "2026-10-24T00:00:00+00:00"
+      },
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Synthetic sanitized content."
+            }
+          }
+        ],
+        "external_id": "10000000-0000-4000-8000-000000000014",
+        "responses": [
+          {
+            "content": [
+              {
+                "block_type": "thinking",
+                "content": {
+                  "cut_off": false,
+                  "hidden": false,
+                  "summaries": [
+                    {
+                      "summary": "Synthetic sanitized content."
+                    }
+                  ],
+                  "thinking": "Synthetic sanitized content.",
+                  "thinking_hidden": true,
+                  "truncated": false
+                }
+              },
+              {
+                "block_type": "text",
+                "content": {
+                  "citations": [],
+                  "text": "Synthetic sanitized content."
+                }
+              }
+            ],
+            "external_id": "10000000-0000-4000-8000-000000000012",
+            "model": "synthetic-model",
+            "sequence": 19,
+            "timestamp": "2026-10-24T00:00:00+00:00"
+          }
+        ],
+        "sequence": 18,
+        "timestamp": "2026-10-24T00:00:00+00:00"
+      }
+    ],
+    "started_at": "2026-10-24T00:00:00+00:00"
+  }
+]

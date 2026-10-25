@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **ChatGPT web mirror conversations are decoded** in active ancestry order,
   preserving timestamps, per-message models, thinking, tool pairing, and named
   branch/content omissions.
+- **Claude web mirror conversations are decoded** by active message ancestry,
+  preserving block times, tool exchanges, attachment references, project metadata,
+  and the export's explicitly inferred latest branch.
 - Architecture ratchets enforce the fetch/ingestion boundary and require each
   fetch module's adapter to resolve to its exact mirror directory.
 

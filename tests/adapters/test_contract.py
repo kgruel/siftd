@@ -249,7 +249,7 @@ class TestDerivation:
     def test_every_builtin_decodes(self):
         decoding = {p.name for p in load_builtin_adapters() if decodes(p.module)}
         assert decoding == {
-            "aider", "antigravity_cli", "chatgpt_web", "claude_code", "codex_cli", "copilot_cli", "opencode",
+            "aider", "antigravity_cli", "chatgpt_web", "claude_code", "claude_web", "codex_cli", "copilot_cli", "opencode",
             "pi_agent", "vscode",
         }
 

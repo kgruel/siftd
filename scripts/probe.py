@@ -483,6 +483,90 @@ def _native_aider(path: Path) -> Tally:
     return t
 
 
+def _native_claude_web(path: Path) -> Tally:
+    """Count active Claude web messages and embedded tool blocks from the mirror."""
+    envelope = _load_json_object(path)
+    conversation = _obj(envelope.get("conversation"))
+    messages = _list(conversation.get("chat_messages"))
+    message_indexes: dict[str, int] = {}
+    for index, raw in enumerate(messages):
+        message_id = _obj(raw).get("uuid")
+        if isinstance(message_id, str) and message_id:
+            message_indexes[message_id] = index
+
+    active: list[int] = []
+    has_parent_pointers = bool(messages) and all(
+        isinstance(message, dict) and "parent_message_uuid" in message for message in messages
+    )
+    if not has_parent_pointers:
+        active = list(range(len(messages)))
+    elif envelope.get("origin") == "export":
+        parents = {
+            message.get("parent_message_uuid")
+            for message in messages
+            if isinstance(message, dict)
+            and isinstance(message.get("parent_message_uuid"), str)
+            and not message.get("parent_message_uuid", "").startswith("00000000")
+        }
+        leaves = [
+            index
+            for index, raw in enumerate(messages)
+            if (message_id := _obj(raw).get("uuid")) and message_id not in parents
+        ]
+        position = max(
+            leaves,
+            key=lambda i: (
+                _obj(messages[i]).get("index")
+                if isinstance(_obj(messages[i]).get("index"), int)
+                and not isinstance(_obj(messages[i]).get("index"), bool)
+                else i,
+                i,
+            ),
+            default=len(messages) - 1,
+        )
+        seen: set[int] = set()
+        while position not in seen:
+            seen.add(position)
+            active.append(position)
+            parent = _obj(messages[position]).get("parent_message_uuid")
+            if not isinstance(parent, str) or parent.startswith("00000000"):
+                break
+            next_position = message_indexes.get(parent)
+            if next_position is None:
+                break
+            position = next_position
+        active.reverse()
+    else:
+        leaf = conversation.get("current_leaf_message_uuid")
+        position = message_indexes.get(leaf) if isinstance(leaf, str) else None
+        if not isinstance(leaf, str) or not leaf:
+            active = list(range(len(messages)))
+        seen = set()
+        while position is not None and position not in seen:
+            seen.add(position)
+            active.append(position)
+            parent = _obj(messages[position]).get("parent_message_uuid")
+            if not isinstance(parent, str) or parent.startswith("00000000"):
+                break
+            position = message_indexes.get(parent)
+        active.reverse()
+
+    tally = Tally()
+    tally.records["chat_message"] = len(messages)
+    for index in active:
+        message = _obj(messages[index])
+        if message.get("sender") == "human":
+            tally.user += 1
+        elif message.get("sender") == "assistant":
+            tally.assistant += 1
+            for block in _blocks(message.get("content")):
+                if block.get("type") == "tool_use":
+                    tally.tool_calls += 1
+                elif block.get("type") == "tool_result":
+                    tally.tool_results += 1
+    return tally
+
+
 def _native_chatgpt_web(path: Path) -> Tally:
     """Count active ChatGPT nodes directly from a mirror envelope."""
     envelope = _load_json_object(path)
@@ -531,6 +615,7 @@ NATIVE_COUNTERS: dict[str, NativeCounter] = {
     "opencode": NativeCounter(_native_opencode, True),
     "aider": NativeCounter(_native_aider, True),
     "chatgpt_web": NativeCounter(_native_chatgpt_web, False),
+    "claude_web": NativeCounter(_native_claude_web, False),
 }
 
 

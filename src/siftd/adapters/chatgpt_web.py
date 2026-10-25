@@ -17,6 +17,7 @@ from siftd.adapters.records import (
     ToolResultRec,
     Unknown,
 )
+from siftd.adapters.web_tool_aliases import CHATGPT_WEB_TOOL_ALIASES
 from siftd.dateparse import to_utc
 from siftd.domain import ContentBlock, Source
 from siftd.paths import data_dir
@@ -30,15 +31,7 @@ NAME = "chatgpt_web"
 DEFAULT_LOCATIONS: list[str] = []
 DEDUP_STRATEGY = "file"
 HARNESS_SOURCE = "openai"
-TOOL_ALIASES = {
-    "web.run": "search.web",
-    "browser": "search.web",
-    "python": "code.execute",
-    "canmore.create_textdoc": "document.write",
-    "canmore.update_textdoc": "document.write",
-    "canmore.comment_textdoc": "document.write",
-    "canmore.delete_textdoc": "document.write",
-}
+TOOL_ALIASES = CHATGPT_WEB_TOOL_ALIASES
 
 
 def default_locations() -> list[str]:

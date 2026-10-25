@@ -116,8 +116,8 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 208 | 3670 |
-| `tests/adapters/` | 22 | 483 |
+| `tests/` | 208 | 3671 |
+| `tests/adapters/` | 23 | 497 |
 | `tests/architecture/` | 16 | 103 |
 | `tests/cli/` | 31 | 691 |
 | `tests/fetch/` | 2 | 30 |
@@ -253,7 +253,7 @@ docstring so its row is meaningful.
 | [test_preflight.py](test_preflight.py) | 12 | Unit tests for siftd.api.database preflight functions. |
 | [test_pricing.py](test_pricing.py) | 11 | v11 pricing-as-reference: the pricing table is a projection of the version-controlled |
 | [test_pricing_sync.py](test_pricing_sync.py) | 26 | Pricing sync (scripts/pricing_sync.py): models.dev -> src/siftd/data/pricing.toml. |
-| [test_probe.py](test_probe.py) | 32 | Conservation probe (scripts/probe.py): native raw-file counts vs parse() output. |
+| [test_probe.py](test_probe.py) | 33 | Conservation probe (scripts/probe.py): native raw-file counts vs parse() output. |
 | [test_progress.py](test_progress.py) | 5 | Tests for the ProgressEvent contract (domain/progress.py). |
 | [test_progress_view.py](test_progress_view.py) | 20 | Tests for the generic ProgressEvent consumer (output/progress_view.py). |
 | [test_push_error_mapping.py](test_push_error_mapping.py) | 5 | I1 — push failures surface a structured, actionable error (client side). |
@@ -347,6 +347,7 @@ docstring so its row is meaningful.
 | [adapters/test_chatgpt_web.py](adapters/test_chatgpt_web.py) | 10 | ChatGPT web tree order, loss accounting, and mirror-to-database decoding. |
 | [adapters/test_claude_code.py](adapters/test_claude_code.py) | 45 | Tests for Claude Code adapter. |
 | [adapters/test_claude_code_edges.py](adapters/test_claude_code_edges.py) | 1 | — |
+| [adapters/test_claude_web.py](adapters/test_claude_web.py) | 14 | Claude web mirror decoding, branch selection, and loss accounting. |
 | [adapters/test_codex_cli.py](adapters/test_codex_cli.py) | 62 | Tests for the Codex CLI adapter. |
 | [adapters/test_contract.py](adapters/test_contract.py) | 42 | The adapter contract: versions, optional hooks, derivation, drop-ins, template. |
 | [adapters/test_copilot_cli.py](adapters/test_copilot_cli.py) | 26 | Tests for Copilot CLI adapter. |
