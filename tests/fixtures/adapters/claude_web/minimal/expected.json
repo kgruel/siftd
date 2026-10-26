@@ -1,0 +1,79 @@
+[
+  {
+    "attributes": {
+      "web.project": "Synthetic project"
+    },
+    "ended_at": "2026-10-24T00:01:00+00:00",
+    "external_id": "claude_web::synthetic-claude-chat-1",
+    "harness": {
+      "display_name": "Claude Web",
+      "name": "claude_web",
+      "source": "anthropic"
+    },
+    "prompts": [
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Question."
+            }
+          },
+          {
+            "block_type": "meta_text",
+            "content": {
+              "meta_text": "Context."
+            }
+          },
+          {
+            "block_type": "image",
+            "content": {
+              "file_name": "image.png",
+              "file_uuid": "image",
+              "reference_only": true
+            }
+          }
+        ],
+        "external_id": "prompt",
+        "responses": [
+          {
+            "content": [
+              {
+                "block_type": "thinking",
+                "content": {
+                  "thinking": "Plan."
+                }
+              },
+              {
+                "block_type": "text",
+                "content": {
+                  "text": "First answer."
+                }
+              }
+            ],
+            "external_id": "first",
+            "sequence": 1,
+            "timestamp": "2026-10-24T00:00:00+00:00"
+          },
+          {
+            "content": [
+              {
+                "block_type": "text",
+                "content": {
+                  "text": "Final answer."
+                }
+              }
+            ],
+            "external_id": "last",
+            "model": "synthetic-model",
+            "sequence": 2,
+            "timestamp": "2026-10-24T00:00:00+00:00"
+          }
+        ],
+        "sequence": 0,
+        "timestamp": "2026-10-24T00:00:00+00:00"
+      }
+    ],
+    "started_at": "2026-10-24T00:00:00+00:00"
+  }
+]

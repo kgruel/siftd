@@ -19,7 +19,7 @@ FIXTURE_ROOT = Path("tests/fixtures/adapters/chatgpt_web")
 
 
 def _raw_export() -> dict:
-    envelope = json.loads((FIXTURE_ROOT / "synthetic_export/input.json").read_text())
+    envelope = json.loads((FIXTURE_ROOT / "api/input.json").read_text())
     # The fixture stores the provider row inside the mirror envelope; official
     # exports carry that identity on the row itself.
     return {**envelope["conversation"], "id": envelope["id"]}
@@ -61,7 +61,7 @@ def test_directory_import_walks_all_providers_and_reports_one_summary(tmp_path, 
     (root / "conversations.json").write_text(json.dumps([_raw_export()]))
     takeout = Path("tests/fixtures/adapters/gemini_web/synthetic_takeout/MyActivity.json")
     (nested / "MyActivity.json").write_bytes(takeout.read_bytes())
-    claude = json.loads(Path("tests/fixtures/adapters/claude_web/synthetic_export/input.json").read_text())
+    claude = json.loads(Path("tests/fixtures/adapters/claude_web/api/input.json").read_text())
     with zipfile.ZipFile(root / "claude.ZIP", "w") as archive:
         archive.writestr("conversations.json", json.dumps(claude["conversation"]))
     (nested / "unrelated.JSON").write_text("{}")
@@ -81,102 +81,54 @@ def test_directory_import_walks_all_providers_and_reports_one_summary(tmp_path, 
 
 
 @pytest.mark.parametrize("provider", [chatgpt_web, claude_web], ids=lambda provider: provider.NAME)
-def test_split_archive_keeps_valid_members_and_notices_malformed_member(
-    tmp_path, monkeypatch, capsys, provider
-):
-    from siftd.cli import main
-
-    data_home = tmp_path / "data"
-    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
-    envelope = json.loads(
-        Path(f"tests/fixtures/adapters/{provider.NAME}/synthetic_export/input.json").read_text()
-    )
-    row = _raw_export() if provider is chatgpt_web else envelope["conversation"]
-    identity = row["id"] if provider is chatgpt_web else row["uuid"]
-    archive_path = tmp_path / "split-export.zip"
+@pytest.mark.parametrize("damage", ["json", "timestamp", "id"])
+def test_explode_reports_bad_split_member_and_yields_valid_sibling(tmp_path, provider, damage):
+    envelope = json.loads(Path(f"tests/fixtures/adapters/{provider.NAME}/minimal/input.json").read_text())
+    row = {**envelope["conversation"], "id": envelope["id"]} if provider is chatgpt_web else envelope["conversation"]
+    id_key, time_key = ("id", "update_time") if provider is chatgpt_web else ("uuid", "updated_at")
+    broken = dict(row)
+    if damage == "timestamp":
+        broken[time_key] = "invalid-timestamp"
+    else:
+        broken[id_key] = "../unsafe"
+    archive_path = tmp_path / "split.zip"
     with zipfile.ZipFile(archive_path, "w") as archive:
-        archive.writestr("conversations-000.json", '[{"truncated"')
-        archive.writestr("nested/conversations-001.json", json.dumps([row]))
-
-    assert provider.sniff(archive_path), "a damaged member must not hide a later valid one"
-    assert main(["ingest", "--import", str(archive_path), "-a", provider.NAME, "-v"]) == 0
-    assert "conversations-000.json" in capsys.readouterr().err
-
-    mirror_path = data_home / f"siftd/mirror/{provider.NAME}/{identity}.json"
-    assert mirror_path.is_file(), "a malformed split member must not discard valid entries"
-    conn = sqlite3.connect(data_home / "siftd/siftd.db")
-    row = conn.execute(
-        "SELECT c.id FROM conversations c JOIN harnesses h ON h.id=c.harness_id "
-        "WHERE h.name=? AND c.external_id=?",
-        (provider.NAME, f"{provider.NAME}::{identity}"),
-    ).fetchone()
-    conn.close()
-    assert row is not None, "the valid split member must still reach the database"
+        archive.writestr("conversations-000.json", '[{"truncated"' if damage == "json" else json.dumps([broken]))
+        archive.writestr("conversations-001.json", json.dumps([row]))
+    assert provider.sniff(archive_path)
+    entries = []
+    with pytest.raises(ValueError, match="conversations-000.json"):
+        for entry in provider.explode(archive_path):
+            entries.append(entry)
+    assert [entry.id for entry in entries] == [row[id_key]]
 
 
-def test_invalid_chatgpt_timestamp_is_not_mirrored_and_corrected_import_succeeds(
-    tmp_path, monkeypatch, capsys
-):
+def test_cli_partial_archive_imports_valid_sibling_and_accepts_corrected_member(tmp_path, monkeypatch, capsys):
     from siftd.cli import main
 
-    data_home = tmp_path / "data"
-    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    row = _raw_export()
+    broken = {**row, "id": "correctable", "update_time": "invalid-timestamp"}
+    archive_path = tmp_path / "split.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("conversations-000.json", json.dumps([broken]))
+        archive.writestr("conversations-001.json", json.dumps([row]))
+    args = ["ingest", "--import", str(archive_path), "-a", "chatgpt_web", "-v"]
+    assert main(args) == 0
+    assert "conversations-000.json: conversation 0" in capsys.readouterr().err
+    mirror = tmp_path / "data/siftd/mirror/chatgpt_web"
+    assert not (mirror / "correctable.json").exists()
+    assert (mirror / f"{row['id']}.json").is_file()
+    with sqlite3.connect(tmp_path / "data/siftd/siftd.db") as conn:
+        assert conn.execute("SELECT COUNT(*) FROM conversations").fetchone() == (1,)
 
-    malformed = _raw_export()
-    malformed["id"] = "correctable-conversation"
-    malformed["update_time"] = "invalid-timestamp"
-    sibling = _raw_export()
-    sibling["id"] = "valid-sibling"
-    export_path = tmp_path / "conversations.json"
-    export_path.write_text(json.dumps([malformed, sibling]))
-
-    assert main(["ingest", "--import", str(export_path), "-a", "chatgpt_web", "-v"]) == 0
-    notice = capsys.readouterr().err
-    assert "conversations.json: conversation 0" in notice
-    mirror_root = data_home / "siftd/mirror/chatgpt_web"
-    assert not (mirror_root / "correctable-conversation.json").exists()
-    assert (mirror_root / "valid-sibling.json").is_file()
-
-    corrected = _raw_export()
-    corrected["id"] = "correctable-conversation"
-    corrected["update_time"] = 1_792_824_500
-    export_path.write_text(json.dumps([corrected]))
-    assert main(["ingest", "--import", str(export_path), "-a", "chatgpt_web", "-v"]) == 0
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("conversations-000.json", json.dumps([{**row, "id": "correctable"}]))
+    assert main(args) == 0
     capsys.readouterr()
-    envelope = json.loads((mirror_root / "correctable-conversation.json").read_text())
-    assert envelope["updated_at"] == "2026-10-24T06:48:20+00:00"
-
-
-def test_invalid_identifier_does_not_block_later_split_member(tmp_path, monkeypatch, capsys):
-    from siftd.cli import main
-
-    data_home = tmp_path / "data"
-    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-
-    invalid = _raw_export()
-    invalid["id"] = "../unsafe"
-    valid = _raw_export()
-    archive_path = tmp_path / "malformed-first.zip"
-    with zipfile.ZipFile(archive_path, "w") as archive:
-        archive.writestr("conversations-000.json", json.dumps([invalid]))
-        archive.writestr("conversations-001.json", json.dumps([valid]))
-
-    assert main(["ingest", "--import", str(archive_path), "-a", "chatgpt_web", "-v"]) == 0
-    assert "conversations-000.json" in capsys.readouterr().err
-    assert (data_home / "siftd/mirror/chatgpt_web/synthetic-chat-1.json").is_file()
-    conn = sqlite3.connect(data_home / "siftd/siftd.db")
-    row = conn.execute(
-        "SELECT c.id FROM conversations c JOIN harnesses h ON h.id=c.harness_id "
-        "WHERE h.name='chatgpt_web' AND c.external_id='chatgpt_web::synthetic-chat-1'"
-    ).fetchone()
-    conn.close()
-    assert row is not None
+    assert (mirror / "correctable.json").is_file()
+    with sqlite3.connect(tmp_path / "data/siftd/siftd.db") as conn:
+        assert conn.execute("SELECT COUNT(*) FROM conversations").fetchone() == (2,)
 
 
 def test_import_continues_writes_after_an_entry_failure(tmp_path, monkeypatch):

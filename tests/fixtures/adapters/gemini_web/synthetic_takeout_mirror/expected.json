@@ -55,13 +55,19 @@
               {
                 "block_type": "html",
                 "content": {
-                  "html": "<div>Second synthetic answer.</div>"
+                  "html": "<p>Synthetic first array line.</p>"
+                }
+              },
+              {
+                "block_type": "html",
+                "content": {
+                  "html": "<div>Second array block &amp; words.</div>"
                 }
               },
               {
                 "block_type": "text",
                 "content": {
-                  "text": "Second synthetic answer."
+                  "text": "Synthetic first array line.\nSecond array block & words."
                 }
               }
             ],

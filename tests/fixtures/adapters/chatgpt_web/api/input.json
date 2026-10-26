@@ -19,13 +19,6 @@
     "gizmo_type": null,
     "is_archived": false,
     "is_starred": null,
-    "safe_urls": [
-      "https://example.invalid/",
-      "https://example.invalid/",
-      "https://example.invalid/",
-      "https://example.invalid/",
-      "https://example.invalid/"
-    ],
     "blocked_urls": [],
     "default_model_slug": "gpt-test-model",
     "atlas_mode_enabled": null,
@@ -68,255 +61,7 @@
           "end_turn": true,
           "weight": 0,
           "metadata": {
-            "finish_details": {
-              "type": "synthetic",
-              "stop_tokens": [
-                0
-              ]
-            },
-            "is_complete": true,
-            "content_references": [
-              {
-                "matched_text": "synthetic",
-                "prefix": null,
-                "start_idx": 0,
-                "end_idx": 0,
-                "safe_urls": [
-                  "https://example.invalid/"
-                ],
-                "refs": [],
-                "alt": "synthetic",
-                "prompt_text": null,
-                "type": "synthetic",
-                "items": [
-                  {
-                    "title": "Synthetic ChatGPT conversation",
-                    "url": "https://example.invalid/",
-                    "attribution": "synthetic",
-                    "pub_date": null,
-                    "snippet": null,
-                    "attribution_segments": null,
-                    "supporting_websites": [],
-                    "refs": [
-                      {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      }
-                    ],
-                    "hue": null,
-                    "attributions": null
-                  }
-                ],
-                "fallback_items": null,
-                "status": "synthetic",
-                "error": null,
-                "style": null
-              },
-              {
-                "matched_text": "synthetic",
-                "prefix": null,
-                "start_idx": 0,
-                "end_idx": 0,
-                "safe_urls": [
-                  "https://example.invalid/"
-                ],
-                "refs": [],
-                "alt": "synthetic",
-                "prompt_text": null,
-                "type": "synthetic",
-                "items": [
-                  {
-                    "title": "Synthetic ChatGPT conversation",
-                    "url": "https://example.invalid/",
-                    "attribution": "synthetic",
-                    "pub_date": null,
-                    "snippet": null,
-                    "attribution_segments": null,
-                    "supporting_websites": [],
-                    "refs": [
-                      {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      }
-                    ],
-                    "hue": null,
-                    "attributions": null
-                  }
-                ],
-                "fallback_items": null,
-                "status": "synthetic",
-                "error": null,
-                "style": null
-              },
-              {
-                "matched_text": "synthetic",
-                "prefix": null,
-                "start_idx": 0,
-                "end_idx": 0,
-                "safe_urls": [
-                  "https://example.invalid/"
-                ],
-                "refs": [],
-                "alt": "synthetic",
-                "prompt_text": null,
-                "type": "synthetic",
-                "items": [
-                  {
-                    "title": "Synthetic ChatGPT conversation",
-                    "url": "https://example.invalid/",
-                    "attribution": "synthetic",
-                    "pub_date": null,
-                    "snippet": null,
-                    "attribution_segments": null,
-                    "supporting_websites": [],
-                    "refs": [
-                      {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      }
-                    ],
-                    "hue": null,
-                    "attributions": null
-                  }
-                ],
-                "fallback_items": null,
-                "status": "synthetic",
-                "error": null,
-                "style": null
-              },
-              {
-                "matched_text": "synthetic",
-                "prefix": null,
-                "start_idx": 0,
-                "end_idx": 0,
-                "safe_urls": [
-                  "https://example.invalid/"
-                ],
-                "refs": [],
-                "alt": "synthetic",
-                "prompt_text": null,
-                "type": "synthetic",
-                "items": [
-                  {
-                    "title": "Synthetic ChatGPT conversation",
-                    "url": "https://example.invalid/",
-                    "attribution": "synthetic",
-                    "pub_date": null,
-                    "snippet": null,
-                    "attribution_segments": null,
-                    "supporting_websites": [
-                      {
-                        "title": "Synthetic ChatGPT conversation",
-                        "url": "https://example.invalid/",
-                        "pub_date": null,
-                        "snippet": null,
-                        "attribution": "synthetic"
-                      }
-                    ],
-                    "refs": [
-                      {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      }
-                    ],
-                    "hue": null,
-                    "attributions": null
-                  }
-                ],
-                "fallback_items": null,
-                "status": "synthetic",
-                "error": null,
-                "style": null
-              },
-              {
-                "matched_text": "synthetic",
-                "prefix": null,
-                "start_idx": 0,
-                "end_idx": 0,
-                "safe_urls": [],
-                "refs": [],
-                "alt": "synthetic",
-                "prompt_text": null,
-                "type": "synthetic",
-                "sources": [
-                  {
-                    "title": "Synthetic ChatGPT conversation",
-                    "url": "https://example.invalid/",
-                    "attribution": "synthetic"
-                  }
-                ],
-                "has_images": false
-              }
-            ],
-            "safe_urls": [
-              "https://example.invalid/"
-            ],
-            "citations": [],
-            "resolved_model_slug": "synthetic",
-            "code_blocks": {
-              "0": {
-                "id": "message-001",
-                "edited": false,
-                "previewable": false,
-                "preview_language": null
-              },
-              "1": {
-                "id": "message-002",
-                "edited": false,
-                "previewable": false,
-                "preview_language": null
-              },
-              "2": {
-                "id": "message-003",
-                "edited": false,
-                "previewable": false,
-                "preview_language": null
-              },
-              "3": {
-                "id": "message-004",
-                "edited": false,
-                "previewable": false,
-                "preview_language": null
-              },
-              "4": {
-                "id": "message-005",
-                "edited": false,
-                "previewable": false,
-                "preview_language": null
-              },
-              "5": {
-                "id": "message-006",
-                "edited": false,
-                "previewable": false,
-                "preview_language": null
-              },
-              "6": {
-                "id": "message-007",
-                "edited": false,
-                "previewable": false,
-                "preview_language": null
-              }
-            },
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "can_save": true,
-            "parent_id": "synthetic",
-            "model_switcher_deny": []
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": "final"
@@ -343,23 +88,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "reasoning_status": "synthetic",
-            "finished_duration_sec": 0,
-            "reasoning_start_time": 0,
-            "reasoning_end_time": 0,
-            "reasoning_recap_type": "synthetic",
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "resolved_model_slug": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "can_save": false,
-            "parent_id": "synthetic",
-            "model_switcher_deny": []
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": null
@@ -396,66 +125,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "inline_cot_expandable_content": {
-              "search_result_groups": [
-                {
-                  "type": "synthetic",
-                  "domain": "synthetic",
-                  "entries": [
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    },
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    }
-                  ]
-                }
-              ],
-              "source_message_ids": [
-                "synthetic",
-                "synthetic"
-              ]
-            },
-            "reasoning_status": "synthetic",
-            "tool_summary_type": "synthetic",
-            "tool_icons": [
-              "synthetic"
-            ],
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "cot_version": "synthetic",
-            "skip_reasoning_title": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "resolved_model_slug": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "can_save": false,
-            "parent_id": "synthetic",
-            "model_switcher_deny": []
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": null
@@ -510,29 +180,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "reasoning_status": "synthetic",
-            "tool_icons": [],
-            "citations": [],
-            "content_references": [],
-            "resolved_model_slug": "synthetic",
-            "hide_inline_actions": true,
-            "disable_turn_actions": true,
-            "chime_version": 0,
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "parent_id": "synthetic",
-            "summary_type": "synthetic",
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "skip_reasoning_title": "synthetic",
-            "can_save": false,
-            "model_switcher_deny": []
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": null
@@ -565,101 +213,7 @@
           "end_turn": null,
           "weight": 0,
           "metadata": {
-            "search_result_groups": [
-              {
-                "type": "synthetic",
-                "domain": "synthetic",
-                "entries": [
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  },
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  }
-                ]
-              }
-            ],
-            "debug_sonic_thread_id": "synthetic",
-            "hide_inline_actions": true,
-            "disable_turn_actions": true,
-            "chime_version": 0,
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "parent_id": "synthetic",
-            "reasoning_title_content_transition": "synthetic",
-            "reasoning_titles": [
-              "synthetic"
-            ],
-            "reasoning_title": "synthetic",
-            "reasoning_status": "synthetic",
-            "tool_icons": [
-              "synthetic"
-            ],
-            "inline_cot_expandable_content": {
-              "search_result_groups": [
-                {
-                  "type": "synthetic",
-                  "domain": "synthetic",
-                  "entries": [
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    },
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    }
-                  ]
-                }
-              ]
-            },
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "can_save": false
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": null
@@ -690,40 +244,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "finish_details": {
-              "type": "synthetic",
-              "stop_tokens": [
-                0
-              ]
-            },
-            "is_complete": true,
-            "citations": [],
-            "content_references": [],
-            "resolved_model_slug": "synthetic",
-            "hide_inline_actions": true,
-            "disable_turn_actions": true,
-            "chime_version": 0,
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "parent_id": "synthetic",
-            "reasoning_titles": [
-              "synthetic"
-            ],
-            "reasoning_title": "synthetic",
-            "reasoning_status": "synthetic",
-            "tool_icons": [
-              "synthetic"
-            ],
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "model_switcher_deny": [],
-            "can_save": false
+            "model_slug": "gpt-test-model"
           },
           "recipient": "web.run",
           "channel": null
@@ -754,28 +275,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "safe_urls": [
-              "https://example.invalid/"
-            ],
-            "citations": [],
-            "resolved_model_slug": "synthetic",
-            "is_thinking_preamble_message": true,
-            "hide_inline_actions": true,
-            "disable_turn_actions": true,
-            "chime_version": 0,
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "can_save": true,
-            "parent_id": "synthetic",
-            "model_switcher_deny": []
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": "commentary"
@@ -812,32 +312,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "inline_cot_expandable_content": {
-              "source_message_ids": [
-                "synthetic",
-                "synthetic"
-              ]
-            },
-            "reasoning_status": "synthetic",
-            "tool_summary_type": "synthetic",
-            "tool_icons": [
-              "synthetic"
-            ],
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "cot_version": "synthetic",
-            "skip_reasoning_title": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "resolved_model_slug": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "can_save": false,
-            "parent_id": "synthetic",
-            "model_switcher_deny": []
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": null
@@ -886,29 +361,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "reasoning_status": "synthetic",
-            "tool_icons": [],
-            "citations": [],
-            "content_references": [],
-            "resolved_model_slug": "synthetic",
-            "hide_inline_actions": true,
-            "disable_turn_actions": true,
-            "chime_version": 0,
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "parent_id": "synthetic",
-            "summary_type": "synthetic",
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "skip_reasoning_title": "synthetic",
-            "can_save": false,
-            "model_switcher_deny": []
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": null
@@ -941,48 +394,7 @@
           "end_turn": null,
           "weight": 0,
           "metadata": {
-            "search_result_groups": [
-              {
-                "type": "synthetic",
-                "domain": "synthetic",
-                "entries": [
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  }
-                ]
-              }
-            ],
-            "debug_sonic_thread_id": "synthetic",
-            "hide_inline_actions": true,
-            "disable_turn_actions": true,
-            "chime_version": 0,
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "parent_id": "synthetic",
-            "reasoning_title_content_transition": "synthetic",
-            "reasoning_status": "synthetic",
-            "tool_icons": [
-              "synthetic"
-            ],
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "can_save": false
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": null
@@ -1013,36 +425,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "finish_details": {
-              "type": "synthetic",
-              "stop_tokens": [
-                0
-              ]
-            },
-            "is_complete": true,
-            "citations": [],
-            "content_references": [],
-            "resolved_model_slug": "synthetic",
-            "hide_inline_actions": true,
-            "disable_turn_actions": true,
-            "chime_version": 0,
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "parent_id": "synthetic",
-            "reasoning_status": "synthetic",
-            "tool_icons": [
-              "synthetic"
-            ],
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "model_switcher_deny": [],
-            "can_save": false
+            "model_slug": "gpt-test-model"
           },
           "recipient": "web.run",
           "channel": null
@@ -1073,40 +456,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "finish_details": {
-              "type": "synthetic",
-              "stop_tokens": [
-                0
-              ]
-            },
-            "is_complete": true,
-            "citations": [],
-            "content_references": [],
-            "resolved_model_slug": "synthetic",
-            "hide_inline_actions": true,
-            "disable_turn_actions": true,
-            "chime_version": 0,
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "parent_id": "synthetic",
-            "reasoning_titles": [
-              "synthetic"
-            ],
-            "reasoning_title": "synthetic",
-            "reasoning_status": "synthetic",
-            "tool_icons": [
-              "synthetic"
-            ],
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "model_switcher_deny": [],
-            "can_save": false
+            "model_slug": "gpt-test-model"
           },
           "recipient": "web.run",
           "channel": null
@@ -1136,17 +486,7 @@
           "status": "synthetic",
           "end_turn": null,
           "weight": 0,
-          "metadata": {
-            "selected_sources": [],
-            "serialization_metadata": {
-              "custom_symbol_offsets": []
-            },
-            "request_id": "synthetic",
-            "message_source": null,
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "can_save": false
-          },
+          "metadata": {},
           "recipient": "all",
           "channel": null
         },
@@ -1178,309 +518,7 @@
           "end_turn": true,
           "weight": 0,
           "metadata": {
-            "finish_details": {
-              "type": "synthetic",
-              "stop_tokens": [
-                0
-              ]
-            },
-            "is_complete": true,
-            "content_references": [
-              {
-                "matched_text": "synthetic",
-                "prefix": null,
-                "start_idx": 0,
-                "end_idx": 0,
-                "safe_urls": [
-                  "https://example.invalid/",
-                  "https://example.invalid/"
-                ],
-                "refs": [],
-                "alt": "synthetic",
-                "prompt_text": null,
-                "type": "synthetic",
-                "items": [
-                  {
-                    "title": "Synthetic ChatGPT conversation",
-                    "url": "https://example.invalid/",
-                    "attribution": "synthetic",
-                    "pub_date": null,
-                    "snippet": "synthetic",
-                    "attribution_segments": null,
-                    "supporting_websites": [],
-                    "refs": [
-                      {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      }
-                    ],
-                    "hue": null,
-                    "attributions": null
-                  }
-                ],
-                "fallback_items": null,
-                "status": "synthetic",
-                "error": null,
-                "style": null
-              },
-              {
-                "matched_text": "synthetic",
-                "prefix": null,
-                "start_idx": 0,
-                "end_idx": 0,
-                "safe_urls": [],
-                "refs": [],
-                "alt": "synthetic",
-                "prompt_text": null,
-                "type": "synthetic",
-                "sources": [
-                  {
-                    "title": "Synthetic ChatGPT conversation",
-                    "url": "https://example.invalid/",
-                    "attribution": "synthetic"
-                  }
-                ],
-                "has_images": false
-              }
-            ],
-            "search_result_groups": [
-              {
-                "type": "synthetic",
-                "domain": "synthetic",
-                "entries": [
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": 0,
-                    "attribution": "synthetic"
-                  }
-                ]
-              },
-              {
-                "type": "synthetic",
-                "domain": "synthetic",
-                "entries": [
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  },
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  },
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  },
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  },
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  },
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": 0,
-                    "attribution": "synthetic"
-                  }
-                ]
-              },
-              {
-                "type": "synthetic",
-                "domain": "synthetic",
-                "entries": [
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  },
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  },
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  },
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  }
-                ]
-              },
-              {
-                "type": "synthetic",
-                "domain": "synthetic",
-                "entries": [
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  }
-                ]
-              },
-              {
-                "type": "synthetic",
-                "domain": "synthetic",
-                "entries": [
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  }
-                ]
-              },
-              {
-                "type": "synthetic",
-                "domain": "synthetic",
-                "entries": [
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  }
-                ]
-              }
-            ],
-            "safe_urls": [
-              "https://example.invalid/",
-              "https://example.invalid/"
-            ],
-            "citations": [],
-            "resolved_model_slug": "synthetic",
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "can_save": true,
-            "parent_id": "synthetic",
-            "model_switcher_deny": []
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": "final"
@@ -1509,23 +547,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "reasoning_status": "synthetic",
-            "finished_duration_sec": 0,
-            "reasoning_start_time": 0,
-            "reasoning_end_time": 0,
-            "reasoning_recap_type": "synthetic",
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "resolved_model_slug": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "can_save": false,
-            "parent_id": "synthetic",
-            "model_switcher_deny": []
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": null
@@ -1562,212 +584,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "inline_cot_expandable_content": {
-              "search_result_groups": [
-                {
-                  "type": "synthetic",
-                  "domain": "synthetic",
-                  "entries": [
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    },
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    },
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    },
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    }
-                  ]
-                },
-                {
-                  "type": "synthetic",
-                  "domain": "synthetic",
-                  "entries": [
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": 0,
-                      "attribution": "synthetic"
-                    }
-                  ]
-                },
-                {
-                  "type": "synthetic",
-                  "domain": "synthetic",
-                  "entries": [
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    },
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    },
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    },
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    }
-                  ]
-                },
-                {
-                  "type": "synthetic",
-                  "domain": "synthetic",
-                  "entries": [
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    }
-                  ]
-                },
-                {
-                  "type": "synthetic",
-                  "domain": "synthetic",
-                  "entries": [
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    }
-                  ]
-                }
-              ],
-              "source_message_ids": [
-                "synthetic",
-                "synthetic",
-                "synthetic"
-              ]
-            },
-            "reasoning_status": "synthetic",
-            "tool_summary_type": "synthetic",
-            "tool_icons": [
-              "synthetic",
-              "synthetic",
-              "synthetic",
-              "synthetic",
-              "synthetic"
-            ],
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "cot_version": "synthetic",
-            "skip_reasoning_title": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "resolved_model_slug": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "can_save": false,
-            "parent_id": "synthetic",
-            "model_switcher_deny": []
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": null
@@ -1800,387 +617,7 @@
           "end_turn": null,
           "weight": 0,
           "metadata": {
-            "search_result_groups": [
-              {
-                "type": "synthetic",
-                "domain": "synthetic",
-                "entries": [
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  },
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  },
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  },
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  }
-                ]
-              },
-              {
-                "type": "synthetic",
-                "domain": "synthetic",
-                "entries": [
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": 0,
-                    "attribution": "synthetic"
-                  }
-                ]
-              },
-              {
-                "type": "synthetic",
-                "domain": "synthetic",
-                "entries": [
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  },
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  },
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  },
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  }
-                ]
-              },
-              {
-                "type": "synthetic",
-                "domain": "synthetic",
-                "entries": [
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  }
-                ]
-              },
-              {
-                "type": "synthetic",
-                "domain": "synthetic",
-                "entries": [
-                  {
-                    "type": "synthetic",
-                    "url": "https://example.invalid/",
-                    "title": "Synthetic ChatGPT conversation",
-                    "snippet": "synthetic",
-                    "ref_id": {
-                      "turn_index": 0,
-                      "ref_type": "synthetic",
-                      "ref_index": 0
-                    },
-                    "pub_date": null,
-                    "attribution": "synthetic"
-                  }
-                ]
-              }
-            ],
-            "debug_sonic_thread_id": "synthetic",
-            "hide_inline_actions": true,
-            "disable_turn_actions": true,
-            "chime_version": 0,
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "parent_id": "synthetic",
-            "reasoning_title_content_transition": "synthetic",
-            "reasoning_titles": [
-              "synthetic"
-            ],
-            "reasoning_title": "synthetic",
-            "reasoning_status": "synthetic",
-            "tool_icons": [
-              "synthetic",
-              "synthetic",
-              "synthetic",
-              "synthetic",
-              "synthetic"
-            ],
-            "inline_cot_expandable_content": {
-              "search_result_groups": [
-                {
-                  "type": "synthetic",
-                  "domain": "synthetic",
-                  "entries": [
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    },
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    },
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    },
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    }
-                  ]
-                },
-                {
-                  "type": "synthetic",
-                  "domain": "synthetic",
-                  "entries": [
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": 0,
-                      "attribution": "synthetic"
-                    }
-                  ]
-                },
-                {
-                  "type": "synthetic",
-                  "domain": "synthetic",
-                  "entries": [
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    },
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    },
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    },
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    }
-                  ]
-                },
-                {
-                  "type": "synthetic",
-                  "domain": "synthetic",
-                  "entries": [
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    }
-                  ]
-                },
-                {
-                  "type": "synthetic",
-                  "domain": "synthetic",
-                  "entries": [
-                    {
-                      "type": "synthetic",
-                      "url": "https://example.invalid/",
-                      "title": "Synthetic ChatGPT conversation",
-                      "snippet": "synthetic",
-                      "ref_id": {
-                        "turn_index": 0,
-                        "ref_type": "synthetic",
-                        "ref_index": 0
-                      },
-                      "pub_date": null,
-                      "attribution": "synthetic"
-                    }
-                  ]
-                }
-              ]
-            },
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "can_save": false
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": null
@@ -2211,40 +648,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "finish_details": {
-              "type": "synthetic",
-              "stop_tokens": [
-                0
-              ]
-            },
-            "is_complete": true,
-            "citations": [],
-            "content_references": [],
-            "resolved_model_slug": "synthetic",
-            "hide_inline_actions": true,
-            "disable_turn_actions": true,
-            "chime_version": 0,
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "parent_id": "synthetic",
-            "reasoning_titles": [
-              "synthetic"
-            ],
-            "reasoning_title": "synthetic",
-            "reasoning_status": "synthetic",
-            "tool_icons": [
-              "synthetic"
-            ],
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "model_switcher_deny": [],
-            "can_save": false
+            "model_slug": "gpt-test-model"
           },
           "recipient": "web.run",
           "channel": null
@@ -2275,25 +679,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "citations": [],
-            "resolved_model_slug": "synthetic",
-            "is_thinking_preamble_message": true,
-            "hide_inline_actions": true,
-            "disable_turn_actions": true,
-            "chime_version": 0,
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "can_save": true,
-            "parent_id": "synthetic",
-            "model_switcher_deny": []
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": "commentary"
@@ -2330,32 +716,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "inline_cot_expandable_content": {
-              "source_message_ids": [
-                "synthetic",
-                "synthetic"
-              ]
-            },
-            "reasoning_status": "synthetic",
-            "tool_summary_type": "synthetic",
-            "tool_icons": [
-              "synthetic"
-            ],
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "cot_version": "synthetic",
-            "skip_reasoning_title": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "resolved_model_slug": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "can_save": false,
-            "parent_id": "synthetic",
-            "model_switcher_deny": []
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": null
@@ -2398,29 +759,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "reasoning_status": "synthetic",
-            "tool_icons": [],
-            "citations": [],
-            "content_references": [],
-            "resolved_model_slug": "synthetic",
-            "hide_inline_actions": true,
-            "disable_turn_actions": true,
-            "chime_version": 0,
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "parent_id": "synthetic",
-            "summary_type": "synthetic",
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "skip_reasoning_title": "synthetic",
-            "can_save": false,
-            "model_switcher_deny": []
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": null
@@ -2451,40 +790,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "finish_details": {
-              "type": "synthetic",
-              "stop_tokens": [
-                0
-              ]
-            },
-            "is_complete": true,
-            "citations": [],
-            "content_references": [],
-            "resolved_model_slug": "synthetic",
-            "hide_inline_actions": true,
-            "disable_turn_actions": true,
-            "chime_version": 0,
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "parent_id": "synthetic",
-            "reasoning_titles": [
-              "synthetic"
-            ],
-            "reasoning_title": "synthetic",
-            "reasoning_status": "synthetic",
-            "tool_icons": [
-              "synthetic"
-            ],
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "model_switcher_deny": [],
-            "can_save": false
+            "model_slug": "gpt-test-model"
           },
           "recipient": "web.run",
           "channel": null
@@ -2514,17 +820,7 @@
           "status": "synthetic",
           "end_turn": null,
           "weight": 0,
-          "metadata": {
-            "selected_sources": [],
-            "serialization_metadata": {
-              "custom_symbol_offsets": []
-            },
-            "request_id": "synthetic",
-            "message_source": null,
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "can_save": false
-          },
+          "metadata": {},
           "recipient": "all",
           "channel": null
         },
@@ -2554,28 +850,7 @@
           "end_turn": true,
           "weight": 0,
           "metadata": {
-            "finish_details": {
-              "type": "synthetic",
-              "stop_tokens": [
-                0
-              ]
-            },
-            "is_complete": true,
-            "citations": [],
-            "content_references": [],
-            "resolved_model_slug": "synthetic",
-            "search_result_groups": [],
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "can_save": true,
-            "parent_id": "synthetic",
-            "model_switcher_deny": []
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": "final"
@@ -2604,23 +879,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "reasoning_status": "synthetic",
-            "finished_duration_sec": 0,
-            "reasoning_start_time": 0,
-            "reasoning_end_time": 0,
-            "reasoning_recap_type": "synthetic",
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "resolved_model_slug": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "can_save": false,
-            "parent_id": "synthetic",
-            "model_switcher_deny": []
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": null
@@ -2663,29 +922,7 @@
           "end_turn": false,
           "weight": 0,
           "metadata": {
-            "reasoning_status": "synthetic",
-            "tool_icons": [],
-            "citations": [],
-            "content_references": [],
-            "resolved_model_slug": "synthetic",
-            "hide_inline_actions": true,
-            "disable_turn_actions": true,
-            "chime_version": 0,
-            "cot_version": "synthetic",
-            "request_id": "synthetic",
-            "message_type": "synthetic",
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "model_slug": "gpt-test-model",
-            "default_model_slug": "gpt-test-model",
-            "thinking_effort": "synthetic",
-            "parent_id": "synthetic",
-            "summary_type": "synthetic",
-            "classifier_response": "synthetic",
-            "reasoning_start_time": 0,
-            "skip_reasoning_title": "synthetic",
-            "can_save": false,
-            "model_switcher_deny": []
+            "model_slug": "gpt-test-model"
           },
           "recipient": "all",
           "channel": null
@@ -2715,17 +952,7 @@
           "status": "synthetic",
           "end_turn": null,
           "weight": 0,
-          "metadata": {
-            "selected_sources": [],
-            "serialization_metadata": {
-              "custom_symbol_offsets": []
-            },
-            "request_id": "synthetic",
-            "message_source": null,
-            "turn_exchange_id": "synthetic",
-            "working_turn_id": "synthetic",
-            "can_save": false
-          },
+          "metadata": {},
           "recipient": "all",
           "channel": null
         },

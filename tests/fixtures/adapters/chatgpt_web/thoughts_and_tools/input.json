@@ -1,0 +1,160 @@
+{
+  "siftd_mirror": 1,
+  "adapter": "chatgpt_web",
+  "id": "synthetic-chat-1",
+  "origin": "api",
+  "fixture_metadata": {
+    "synthetic": true
+  },
+  "conversation": {
+    "create_time": 1792814400.5,
+    "update_time": 1792814500.75,
+    "current_node": "answer",
+    "mapping": {
+      "root": {
+        "parent": null,
+        "message": null
+      },
+      "prompt": {
+        "parent": "root",
+        "message": {
+          "author": {
+            "role": "user"
+          },
+          "recipient": "all",
+          "metadata": {
+            "model_slug": "model-a"
+          },
+          "create_time": 1792814401.25,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Find it."
+            ]
+          }
+        }
+      },
+      "thought": {
+        "parent": "prompt",
+        "message": {
+          "author": {
+            "role": "assistant"
+          },
+          "recipient": "all",
+          "metadata": {
+            "model_slug": "model-a"
+          },
+          "create_time": 1792814401.25,
+          "content": {
+            "content_type": "thoughts",
+            "thoughts": [
+              {
+                "summary": "Plan.",
+                "content": "Thinking.",
+                "chunks": [
+                  "step"
+                ],
+                "finished": true
+              }
+            ]
+          }
+        }
+      },
+      "call": {
+        "parent": "thought",
+        "message": {
+          "author": {
+            "role": "assistant"
+          },
+          "recipient": "web.run",
+          "metadata": {
+            "model_slug": "model-a"
+          },
+          "create_time": 1792814401.25,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "query"
+            ]
+          }
+        }
+      },
+      "result": {
+        "parent": "call",
+        "message": {
+          "author": {
+            "role": "tool"
+          },
+          "recipient": "all",
+          "metadata": {
+            "model_slug": "model-a"
+          },
+          "create_time": 1792814401.25,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Found."
+            ]
+          }
+        }
+      },
+      "open-call": {
+        "parent": "result",
+        "message": {
+          "author": {
+            "role": "assistant"
+          },
+          "recipient": "python",
+          "metadata": {
+            "model_slug": "model-a"
+          },
+          "create_time": 1792814401.25,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "print(1)"
+            ]
+          }
+        }
+      },
+      "recap": {
+        "parent": "open-call",
+        "message": {
+          "author": {
+            "role": "assistant"
+          },
+          "recipient": "all",
+          "metadata": {
+            "model_slug": "model-a"
+          },
+          "create_time": 1792814401.25,
+          "content": {
+            "content_type": "reasoning_recap",
+            "parts": [
+              "Recap."
+            ]
+          }
+        }
+      },
+      "answer": {
+        "parent": "recap",
+        "message": {
+          "author": {
+            "role": "assistant"
+          },
+          "recipient": "all",
+          "metadata": {
+            "model_slug": "model-b"
+          },
+          "create_time": 1792814402.5,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Done."
+            ]
+          }
+        }
+      }
+    }
+  }
+}

@@ -116,11 +116,11 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 208 | 3674 |
-| `tests/adapters/` | 24 | 505 |
-| `tests/architecture/` | 16 | 103 |
+| `tests/` | 208 | 3672 |
+| `tests/adapters/` | 24 | 488 |
+| `tests/architecture/` | 16 | 98 |
 | `tests/cli/` | 31 | 692 |
-| `tests/fetch/` | 4 | 48 |
+| `tests/fetch/` | 4 | 38 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -253,7 +253,7 @@ docstring so its row is meaningful.
 | [test_preflight.py](test_preflight.py) | 12 | Unit tests for siftd.api.database preflight functions. |
 | [test_pricing.py](test_pricing.py) | 11 | v11 pricing-as-reference: the pricing table is a projection of the version-controlled |
 | [test_pricing_sync.py](test_pricing_sync.py) | 26 | Pricing sync (scripts/pricing_sync.py): models.dev -> src/siftd/data/pricing.toml. |
-| [test_probe.py](test_probe.py) | 35 | Conservation probe (scripts/probe.py): native raw-file counts vs parse() output. |
+| [test_probe.py](test_probe.py) | 33 | Conservation probe (scripts/probe.py): native raw-file counts vs parse() output. |
 | [test_progress.py](test_progress.py) | 5 | Tests for the ProgressEvent contract (domain/progress.py). |
 | [test_progress_view.py](test_progress_view.py) | 20 | Tests for the generic ProgressEvent consumer (output/progress_view.py). |
 | [test_push_error_mapping.py](test_push_error_mapping.py) | 5 | I1 — push failures surface a structured, actionable error (client side). |
@@ -344,14 +344,14 @@ docstring so its row is meaningful.
 | [adapters/test_aider_edges.py](adapters/test_aider_edges.py) | 1 | — |
 | [adapters/test_antigravity_cli.py](adapters/test_antigravity_cli.py) | 54 | Tests for Antigravity CLI adapter. |
 | [adapters/test_assembly.py](adapters/test_assembly.py) | 60 | The shared assembler places every record and accounts for every one. |
-| [adapters/test_chatgpt_web.py](adapters/test_chatgpt_web.py) | 10 | ChatGPT web tree order, loss accounting, and mirror-to-database decoding. |
+| [adapters/test_chatgpt_web.py](adapters/test_chatgpt_web.py) | 4 | Web adapter contracts, ChatGPT tree order, and named loss accounting. |
 | [adapters/test_claude_code.py](adapters/test_claude_code.py) | 45 | Tests for Claude Code adapter. |
 | [adapters/test_claude_code_edges.py](adapters/test_claude_code_edges.py) | 1 | — |
-| [adapters/test_claude_web.py](adapters/test_claude_web.py) | 16 | Claude web mirror decoding, branch selection, and loss accounting. |
+| [adapters/test_claude_web.py](adapters/test_claude_web.py) | 7 | Claude web mirror decoding, branch selection, and loss accounting. |
 | [adapters/test_codex_cli.py](adapters/test_codex_cli.py) | 62 | Tests for the Codex CLI adapter. |
 | [adapters/test_contract.py](adapters/test_contract.py) | 42 | The adapter contract: versions, optional hooks, derivation, drop-ins, template. |
 | [adapters/test_copilot_cli.py](adapters/test_copilot_cli.py) | 26 | Tests for Copilot CLI adapter. |
-| [adapters/test_gemini_web.py](adapters/test_gemini_web.py) | 6 | Gemini mirror decoding preserves searchable text and counts unlinked activity. |
+| [adapters/test_gemini_web.py](adapters/test_gemini_web.py) | 4 | Gemini mirror decoding preserves searchable text and counts unlinked activity. |
 | [adapters/test_golden.py](adapters/test_golden.py) | 1 | Parametrized golden-fixture tests for adapter parse() contracts. |
 | [adapters/test_infra.py](adapters/test_infra.py) | 13 | Tests for adapter infrastructure: validation, registry, SDK utilities. |
 | [adapters/test_jsonl_edges.py](adapters/test_jsonl_edges.py) | 3 | — |
@@ -376,7 +376,7 @@ docstring so its row is meaningful.
 | [architecture/test_event_order.py](architecture/test_event_order.py) | 3 | One definition of event order; every reader that orders events asks it. |
 | [architecture/test_exceptions.py](architecture/test_exceptions.py) | 4 | Every custom exception joins the taxonomy or is explicitly allowlisted. |
 | [architecture/test_hard_rules.py](architecture/test_hard_rules.py) | 34 | Static code analysis tests for architectural invariants. |
-| [architecture/test_imports.py](architecture/test_imports.py) | 10 | Test import dependency rules to enforce layered architecture. |
+| [architecture/test_imports.py](architecture/test_imports.py) | 5 | Test import dependency rules to enforce layered architecture. |
 | [architecture/test_prefix_resolution.py](architecture/test_prefix_resolution.py) | 2 | One function spells the id-prefix predicate; every resolver asks it. |
 | [architecture/test_price_resolution.py](architecture/test_price_resolution.py) | 5 | Which price a response gets is decided in one place; the sites that read `pricing` are enumerated. |
 | [architecture/test_readonly_opens.py](architecture/test_readonly_opens.py) | 2 | A read-only open derives immutability from the medium. It does not assert it. |
@@ -426,10 +426,10 @@ docstring so its row is meaningful.
 
 | File | Tests | Summary |
 |------|-------|---------|
-| [fetch/test_claude_import.py](fetch/test_claude_import.py) | 5 | Claude export recognition, mirror writes, and CLI-to-database replacement. |
-| [fetch/test_gemini_import.py](fetch/test_gemini_import.py) | 12 | Synthetic Gemini import, prompt normalization, HTML responses, and log ordering. |
-| [fetch/test_import.py](fetch/test_import.py) | 13 | Explicit export recognition, provider dispatch, and CLI-to-database import. |
-| [fetch/test_mirror.py](fetch/test_mirror.py) | 18 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
+| [fetch/test_claude_import.py](fetch/test_claude_import.py) | 4 | Claude export recognition, mirror writes, and CLI-to-database replacement. |
+| [fetch/test_gemini_import.py](fetch/test_gemini_import.py) | 9 | Synthetic Gemini import, prompt normalization, HTML responses, and log ordering. |
+| [fetch/test_import.py](fetch/test_import.py) | 12 | Explicit export recognition, provider dispatch, and CLI-to-database import. |
+| [fetch/test_mirror.py](fetch/test_mirror.py) | 13 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
 
 ### `tests/snapshots/`
 

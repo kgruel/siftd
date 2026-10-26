@@ -1,0 +1,86 @@
+[
+  {
+    "ended_at": "2026-10-24T00:01:00+00:00",
+    "external_id": "claude_web::synthetic-claude-chat-1",
+    "harness": {
+      "display_name": "Claude Web",
+      "name": "claude_web",
+      "source": "anthropic"
+    },
+    "prompts": [
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Find it."
+            }
+          }
+        ],
+        "external_id": "prompt",
+        "responses": [
+          {
+            "content": [
+              {
+                "block_type": "text",
+                "content": {
+                  "text": "Searching."
+                }
+              }
+            ],
+            "external_id": "answer",
+            "sequence": 1,
+            "timestamp": "2026-10-24T00:00:01+00:00",
+            "tool_calls": [
+              {
+                "attributes": {
+                  "completed_at": "2026-10-24T00:00:03+00:00"
+                },
+                "external_id": "search",
+                "input": {
+                  "q": "mail"
+                },
+                "result": {
+                  "meta": {
+                    "source": "synthetic"
+                  },
+                  "structured_content": {
+                    "tools": [
+                      "mcp__Synthetic__tool"
+                    ]
+                  }
+                },
+                "sequence": 2,
+                "status": "success",
+                "timestamp": "2026-10-24T00:00:02+00:00",
+                "tool_name": "ToolSearch"
+              },
+              {
+                "attributes": {
+                  "completed_at": "2026-10-24T00:00:05+00:00"
+                },
+                "external_id": "mcp",
+                "input": {},
+                "result": {
+                  "content": [
+                    {
+                      "text": "Failed.",
+                      "type": "text"
+                    }
+                  ]
+                },
+                "sequence": 3,
+                "status": "error",
+                "timestamp": "2026-10-24T00:00:04+00:00",
+                "tool_name": "mcp__Synthetic__tool"
+              }
+            ]
+          }
+        ],
+        "sequence": 0,
+        "timestamp": "2026-10-24T00:00:00+00:00"
+      }
+    ],
+    "started_at": "2026-10-24T00:00:00+00:00"
+  }
+]

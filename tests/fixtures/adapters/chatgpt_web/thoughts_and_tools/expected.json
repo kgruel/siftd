@@ -1,0 +1,89 @@
+[
+  {
+    "ended_at": "2026-10-24T04:01:40.750000+00:00",
+    "external_id": "chatgpt_web::synthetic-chat-1",
+    "harness": {
+      "display_name": "Chatgpt Web",
+      "name": "chatgpt_web",
+      "source": "openai"
+    },
+    "prompts": [
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Find it."
+            }
+          }
+        ],
+        "external_id": "prompt",
+        "responses": [
+          {
+            "content": [
+              {
+                "block_type": "thinking",
+                "content": {
+                  "chunks": [
+                    "step"
+                  ],
+                  "finished": true,
+                  "summary": "Plan.",
+                  "text": "Thinking."
+                }
+              }
+            ],
+            "external_id": "thought",
+            "model": "model-a",
+            "sequence": 1,
+            "timestamp": "2026-10-24T04:00:01.250000+00:00",
+            "tool_calls": [
+              {
+                "attributes": {
+                  "completed_at": "2026-10-24T04:00:01.250000+00:00"
+                },
+                "external_id": "call",
+                "input": {
+                  "text": "query"
+                },
+                "result": {
+                  "text": "Found."
+                },
+                "sequence": 2,
+                "status": "success",
+                "timestamp": "2026-10-24T04:00:01.250000+00:00",
+                "tool_name": "web.run"
+              },
+              {
+                "external_id": "open-call",
+                "input": {
+                  "text": "print(1)"
+                },
+                "sequence": 3,
+                "timestamp": "2026-10-24T04:00:01.250000+00:00",
+                "tool_name": "python"
+              }
+            ]
+          },
+          {
+            "content": [
+              {
+                "block_type": "text",
+                "content": {
+                  "text": "Done."
+                }
+              }
+            ],
+            "external_id": "answer",
+            "model": "model-b",
+            "sequence": 4,
+            "timestamp": "2026-10-24T04:00:02.500000+00:00"
+          }
+        ],
+        "sequence": 0,
+        "timestamp": "2026-10-24T04:00:01.250000+00:00"
+      }
+    ],
+    "started_at": "2026-10-24T04:00:00.500000+00:00"
+  }
+]

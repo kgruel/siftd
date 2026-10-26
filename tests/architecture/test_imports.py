@@ -229,65 +229,6 @@ def get_siftd_imports(file_path: Path) -> list[str]:
     ]
 
 
-def fetch_import_violations(source: str, module_path: str) -> list[str]:
-    """Find fetch imports outside its package, domain and utility layers."""
-    violations = []
-    allowed = {"domain", "utilities", "fetch"}
-    for imported in imports_from_source(source, module_path):
-        if imported != "siftd" and not imported.startswith("siftd."):
-            continue
-        target = group_for_module(imported)
-        if target not in allowed:
-            violations.append(imported)
-    return violations
-
-
-def network_import_violations(source: str, module_path: str) -> list[str]:
-    """Find acquisition, httpx or transport-module imports in ingest layers."""
-    forbidden = []
-    for imported in imports_from_source(source, module_path):
-        parts = imported.split(".")
-        if (
-            imported == "siftd.fetch"
-            or imported.startswith("siftd.fetch.")
-            or parts[0] == "httpx"
-            or "transport" in parts
-        ):
-            forbidden.append(imported)
-    return forbidden
-
-
-def fetch_registry_violations(fetch_registry, adapters, mirror_root: Path) -> list[str]:
-    """Check fetch names resolve to adapters with the exact lazy mirror location."""
-    adapters_by_name = {getattr(adapter, "NAME", None): adapter for adapter in adapters}
-    violations = []
-    for registry_name, fetch_module in fetch_registry.items():
-        name = getattr(fetch_module, "NAME", None)
-        if not isinstance(name, str) or not name:
-            violations.append(f"{registry_name}: fetch module has no NAME")
-            continue
-        if registry_name != name:
-            violations.append(f"{registry_name}: registry key differs from NAME {name}")
-        adapter = adapters_by_name.get(name)
-        if adapter is None:
-            violations.append(f"{name}: no adapter")
-            continue
-        resolver = getattr(adapter, "default_locations", None)
-        if not callable(resolver):
-            violations.append(f"{name}: no lazy default_locations resolver")
-            continue
-        try:
-            resolved = resolver()
-        except Exception as exc:
-            violations.append(f"{name}: default_locations failed: {exc}")
-            continue
-        expected = [str(mirror_root / name)]
-        actual = getattr(adapter, "DEFAULT_LOCATIONS", None)
-        if resolved != expected or actual != expected:
-            violations.append(f"{name}: DEFAULT_LOCATIONS {actual!r} != {expected!r}")
-    return violations
-
-
 def group_for_module(module_path: str) -> str | None:
     """Return the architecture group for a siftd module path."""
     if not module_path.startswith("siftd"):
@@ -350,83 +291,36 @@ def test_import_rules():
         pytest.fail("\n\n".join(parts))
 
 
-def test_fetch_and_ingest_boundary_ratchets():
-    """Acquisition cannot reach DB; ingestion and adapters cannot reach acquisition/network."""
+def test_adapters_and_ingestion_do_not_import_httpx():
+    """Internal fetch imports are already forbidden by ALLOWED_DEPS."""
     violations = []
     for path in source_files():
-        rel = path.relative_to(SRC)
         module_path = module_name_from_path(path, SRC)
-        group = group_for_module(module_path)
-        source = path.read_text()
-        if group == "fetch":
+        if group_for_module(module_path) in {"adapters", "ingestion"}:
             violations.extend(
-                f"{rel} imports forbidden {imported}"
-                for imported in fetch_import_violations(source, module_path)
+                f"{path.relative_to(SRC)} imports {imported}"
+                for imported in imports_from_source(path.read_text(), module_path)
+                if imported.split(".")[0] == "httpx"
             )
-        if group in {"adapters", "ingestion"}:
-            violations.extend(
-                f"{rel} imports acquisition/network {imported}"
-                for imported in network_import_violations(source, module_path)
-            )
-    assert not violations, "\\n".join(violations)
-
-
-def test_fetch_boundary_checker_rejects_root_and_relative_imports():
-    """Mutation witnesses: root-package and relative imports cannot reach storage."""
-    assert fetch_import_violations("from siftd import storage", "siftd.fetch.synthetic")
-    assert fetch_import_violations("from ..storage import sqlite", "siftd.fetch.synthetic")
-
-
-def test_fetch_boundary_checker_allows_root_relative_imports():
-    """Allowed root-relative imports resolve like their absolute equivalents."""
-    assert not fetch_import_violations("from .. import domain", "siftd.fetch.synthetic")
-    assert not fetch_import_violations("from ..domain import Conversation", "siftd.fetch.synthetic")
-    assert not fetch_import_violations("from . import mirror", "siftd.fetch.synthetic")
-
-
-def test_root_relative_package_exports_are_not_guessed_as_submodules():
-    """A root re-export is grouped as the root package, not a fictitious module."""
-    imports = imports_from_source("from .. import get_stats", "siftd.api.synthetic")
-    assert imports == ["siftd"]
-    assert group_for_module(imports[0]) == "api"
-
-
-def test_network_boundary_checker_rejects_external_and_transport_imports():
-    """Mutation witnesses: external HTTP clients and relative transports are caught."""
-    assert network_import_violations("import httpx", "siftd.adapters.synthetic")
-    assert network_import_violations("from ..fetch import transport", "siftd.ingestion.synthetic")
+    assert not violations, "\n".join(violations)
 
 
 def test_fetch_registry_adapters_share_exact_mirror_locations(tmp_path, monkeypatch):
-    """Each fetch NAME has a built-in adapter reading exactly its mirror directory."""
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    """Each fetch NAME has a built-in adapter reading exactly its lazy mirror directory."""
     from siftd.adapters.registry import load_builtin_adapters
     from siftd.fetch import REGISTRY
     from siftd.paths import data_dir
 
-    adapters = [plugin.module for plugin in load_builtin_adapters()]
-    for adapter in adapters:
-        module = getattr(adapter, "_module", adapter)
-        if getattr(module, "NAME", None) in REGISTRY:
-            monkeypatch.setattr(module, "DEFAULT_LOCATIONS", list(module.DEFAULT_LOCATIONS))
-    mirror_root = data_dir() / "mirror"
-    assert not fetch_registry_violations(REGISTRY, adapters, mirror_root)
-
-
-def test_fetch_registry_checker_rejects_a_non_exact_mirror_location():
-    """Mutation witness: a matching suffix is not an adapter mirror root."""
-    from types import SimpleNamespace
-
-    mirror_root = Path("/tmp/mirror")
-    adapter = SimpleNamespace(
-        NAME="chatgpt_web",
-        DEFAULT_LOCATIONS=[str(mirror_root / "nested" / "chatgpt_web")],
-        default_locations=lambda: [str(mirror_root / "nested" / "chatgpt_web")],
-    )
-    fetch_module = SimpleNamespace(NAME="chatgpt_web")
-    assert fetch_registry_violations(
-        {"chatgpt_web": fetch_module}, [adapter], mirror_root
-    )
+    adapters = {plugin.name: plugin.module for plugin in load_builtin_adapters()}
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    for name, provider in REGISTRY.items():
+        assert provider.NAME == name
+        adapter = adapters[name]
+        module = adapter._module
+        monkeypatch.setattr(module, "DEFAULT_LOCATIONS", list(module.DEFAULT_LOCATIONS))
+        expected = [str(data_dir() / "mirror" / name)]
+        assert adapter.default_locations() == expected
+        assert adapter.DEFAULT_LOCATIONS == expected
 
 
 def test_known_violations_ratchet():

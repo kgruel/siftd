@@ -1,0 +1,86 @@
+{
+  "siftd_mirror": 1,
+  "adapter": "claude_web",
+  "id": "synthetic-claude-chat-1",
+  "origin": "api",
+  "fixture_metadata": {
+    "synthetic": true
+  },
+  "conversation": {
+    "uuid": "synthetic-claude-chat-1",
+    "created_at": "2026-10-24T00:00:00Z",
+    "updated_at": "2026-10-24T00:01:00Z",
+    "chat_messages": [
+      {
+        "uuid": "prompt",
+        "sender": "human",
+        "parent_message_uuid": "00000000-root",
+        "created_at": "2026-10-24T00:00:00Z",
+        "content": [
+          {
+            "type": "text",
+            "text": "Question."
+          }
+        ],
+        "attachments": [
+          {
+            "extracted_content": "Context."
+          }
+        ],
+        "files": [
+          {
+            "file_uuid": "image",
+            "file_name": "image.png"
+          }
+        ]
+      },
+      {
+        "uuid": "first",
+        "sender": "assistant",
+        "parent_message_uuid": "prompt",
+        "created_at": "2026-10-24T00:00:00Z",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "Plan."
+          },
+          {
+            "type": "text",
+            "text": "First answer."
+          }
+        ]
+      },
+      {
+        "uuid": "last",
+        "sender": "assistant",
+        "parent_message_uuid": "first",
+        "created_at": "2026-10-24T00:00:00Z",
+        "content": [
+          {
+            "type": "text",
+            "text": "Final answer."
+          }
+        ]
+      },
+      {
+        "uuid": "inactive",
+        "sender": "assistant",
+        "parent_message_uuid": "prompt",
+        "created_at": "2026-10-24T00:00:00Z",
+        "content": [
+          {
+            "type": "text",
+            "text": "Inactive."
+          }
+        ]
+      }
+    ],
+    "model": "synthetic-model",
+    "current_leaf_message_uuid": "last"
+  },
+  "listing": {
+    "project": {
+      "name": "Synthetic project"
+    }
+  }
+}

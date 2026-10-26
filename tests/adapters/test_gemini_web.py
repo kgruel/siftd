@@ -13,7 +13,6 @@ from siftd.fetch import gemini_web as gemini_fetch
 from siftd.fetch.mirror import write_entry
 
 FIXTURE = Path("tests/fixtures/adapters/gemini_web/synthetic_takeout/MyActivity.json")
-ARRAY_FIXTURE = Path("tests/fixtures/adapters/gemini_web/synthetic_takeout_array/MyActivity.json")
 
 
 def _mirror(tmp_path):
@@ -22,28 +21,6 @@ def _mirror(tmp_path):
     for entry in entries:
         assert write_entry(entry, gemini_fetch.KIND, root)
     return root, entries
-
-
-def test_takeout_mirror_decodes_thread_records_and_preserves_html_and_fts_text(tmp_path):
-    root, _ = _mirror(tmp_path)
-    path = root / "gemini_web/synthetic-thread-1.json"
-    assembly = adapt(gemini_web).assemble(Source("file", path))
-
-    assert len(assembly.conversations) == 1
-    conversation = assembly.conversations[0]
-    assert conversation.external_id == "gemini_web::synthetic-thread-1"
-    assert [prompt.content[0].content["text"] for prompt in conversation.prompts] == [
-        "Synthetic question one?",
-        "Synthetic question two?",
-    ]
-    first_response = conversation.prompts[0].responses[0]
-    assert first_response.model is None
-    assert first_response.usage is None
-    assert [(block.block_type, block.content) for block in first_response.content] == [
-        ("html", {"html": "<p>Synthetic <b>answer</b> one &amp; only.</p>"}),
-        ("text", {"text": "Synthetic\nanswer\none & only."}),
-    ]
-    assert assembly.ledger.count(Disposition.UNKNOWN) == 0
 
 
 def test_decoder_orders_append_unioned_mirror_records_by_time(tmp_path):
@@ -70,22 +47,6 @@ def test_decoder_orders_append_unioned_mirror_records_by_time(tmp_path):
         "Synthetic question one?",
         "Synthetic question two?",
     ]
-
-
-def test_takeout_html_block_array_decodes_as_html_and_searchable_text(tmp_path):
-    entries = list(gemini_fetch.explode(ARRAY_FIXTURE))
-    root = tmp_path / "mirror"
-    assert write_entry(entries[0], gemini_fetch.KIND, root)
-    path = root / "gemini_web/synthetic-array-thread.json"
-    assembly = adapt(gemini_web).assemble(Source("file", path))
-
-    response = assembly.conversations[0].prompts[0].responses[0]
-    assert [(block.block_type, block.content) for block in response.content] == [
-        ("html", {"html": "<p>Synthetic first array line.</p>"}),
-        ("html", {"html": "<div>Second array block &amp; words.</div>"}),
-        ("text", {"text": "Synthetic first array line.\nSecond array block & words."}),
-    ]
-    assert assembly.ledger.count(Disposition.UNKNOWN) == 0
 
 
 def test_unlinked_activity_enters_the_ledger_as_a_named_ignore(tmp_path):

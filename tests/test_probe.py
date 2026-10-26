@@ -22,8 +22,9 @@ from pathlib import Path
 
 import pytest
 
-from siftd.adapters import copilot_cli, pi_agent, vscode
+from siftd.adapters import chatgpt_web, claude_web, copilot_cli, pi_agent, vscode
 from siftd.adapters.contract import adapt
+from siftd.adapters.records import Disposition
 from siftd.domain import Source
 from siftd.domain.models import Conversation, Harness, Prompt, Response, ToolCall, Usage
 
@@ -68,22 +69,13 @@ def test_native_counters_cover_every_builtin_adapter():
     assert builtin == set(probe.NATIVE_COUNTERS)
 
 
-@pytest.mark.parametrize(
-    ("case", "expected_users", "expected_assistants", "expected_records"),
-    [
-        ("synthetic_takeout", 2, 2, 3),
-        ("synthetic_takeout_array", 1, 1, 1),
-    ],
-)
-def test_gemini_web_native_counter_matches_synthetic_takeout_rows(
-    tmp_path, case, expected_users, expected_assistants, expected_records
-):
+def test_gemini_web_native_counter_matches_synthetic_takeout_rows(tmp_path):
     """The independent probe matches linked Gemini string and HTML-array responses."""
     from siftd.adapters import gemini_web
     from siftd.fetch import gemini_web as gemini_fetch
     from siftd.fetch.mirror import write_entry
 
-    fixture = _GOLDEN / "gemini_web" / case / "MyActivity.json"
+    fixture = _GOLDEN / "gemini_web/synthetic_takeout/MyActivity.json"
     root = tmp_path / "mirror"
     native = probe.Tally()
     parsed = probe.Tally()
@@ -93,53 +85,35 @@ def test_gemini_web_native_counter_matches_synthetic_takeout_rows(
         native.add(probe._native_gemini_web(path))
         parsed.add(probe.parsed_tally(adapt(gemini_web).parse(Source(kind="file", location=path))))
 
-    assert (native.user, native.assistant) == (expected_users, expected_assistants)
-    assert (parsed.user, parsed.assistant) == (expected_users, expected_assistants)
-    assert native.records == {"activity": expected_records}
+    assert (native.user, native.assistant) == (2, 2)
+    assert (parsed.user, parsed.assistant) == (2, 2)
+    assert native.records == {"activity": 3}
 
 
-def test_chatgpt_web_native_counter_reads_active_mirror_nodes(tmp_path):
-    path = tmp_path / "conversation.json"
-    path.write_text(
-        json.dumps(
-            {
-                "conversation": {
-                    "current_node": "tool-result",
-                    "mapping": {
-                        "root": {"parent": None, "message": None},
-                        "prompt": {"parent": "root", "message": {"author": {"role": "user"}}},
-                        "answer": {"parent": "prompt", "message": {"author": {"role": "assistant"}}},
-                        "tool-call": {
-                            "parent": "answer",
-                            "message": {"author": {"role": "assistant"}, "recipient": "python"},
-                        },
-                        "tool-result": {"parent": "tool-call", "message": {"author": {"role": "tool"}}},
-                        "inactive": {"parent": "root", "message": {"author": {"role": "user"}}},
-                    },
-                }
-            }
-        )
-    )
-
-    tally = probe._native_chatgpt_web(path)
-
-    assert (tally.user, tally.assistant, tally.tool_calls, tally.tool_results) == (1, 1, 1, 1)
-    assert dict(tally.records) == {"mapping_node": 6}
-
-
-def test_claude_web_probe_counts_the_sanitized_api_golden():
-    """The independent native read and adapter parse agree on active web messages."""
-    from siftd.adapters import claude_web
-
-    path = _golden_input("claude_web", "api")
-    native = probe._native_claude_web(path)
-    parsed = probe.parsed_tally(adapt(claude_web).parse(Source(kind="file", location=path)))
-
-    assert (native.user, native.assistant, native.tool_calls, native.tool_results) == (7, 7, 6, 6)
-    assert parsed.conversations == 1 and parsed.user == native.user
-    assert parsed.assistant == native.assistant
-    assert parsed.tool_calls == native.tool_calls and parsed.tool_results == native.tool_results
-    assert dict(native.records) == {"chat_message": 14}
+@pytest.mark.parametrize(
+    ("adapter", "case", "expected", "record_kind", "record_count"),
+    [
+        (claude_web, "api", (7, 7, 6, 6), "chat_message", 14),
+        (chatgpt_web, "api", (3, 13, 5, 3), "mapping_node", 28),
+        (chatgpt_web, "minimal", (1, 1, 0, 0), "mapping_node", 5),
+    ],
+    ids=["claude-api", "chatgpt-api", "chatgpt-inactive-branch"],
+)
+def test_web_decode_conserves_counts_without_unknown_or_orphan(adapter, case, expected, record_kind, record_count):
+    """Trimmed real-shaped API samples are decode checks, not output goldens."""
+    path = _golden_input(adapter.NAME, case)
+    native = probe.NATIVE_COUNTERS[adapter.NAME].count(path)
+    assembly = adapt(adapter).assemble(Source(kind="file", location=path))
+    parsed = probe.parsed_tally(assembly.conversations)
+    assert (native.user, native.assistant, native.tool_calls, native.tool_results) == expected
+    assert (parsed.user, parsed.tool_calls, parsed.tool_results) == (native.user, native.tool_calls, native.tool_results)
+    # Tool calls before a response need empty response containers, counted by the ledger.
+    assert parsed.assistant == native.assistant + assembly.ledger.synthesized
+    assert parsed.conversations == 1
+    assert dict(native.records) == {record_kind: record_count}
+    assert assembly.ledger.count(Disposition.UNKNOWN) == 0
+    assert assembly.ledger.count(Disposition.ORPHAN) == 0
+    assert assembly.ledger.disposed == assembly.ledger.records
 
 
 def test_claude_web_native_probe_selects_newest_timestamp_without_indexes(tmp_path):
@@ -182,21 +156,6 @@ def test_claude_web_native_probe_selects_newest_timestamp_without_indexes(tmp_pa
     tally = probe._native_claude_web(path)
 
     assert (tally.user, tally.assistant, tally.tool_calls, tally.tool_results) == (1, 1, 0, 0)
-
-
-def test_chatgpt_web_probe_counts_the_sanitized_api_golden():
-    """The native counter reads the raw tree while the probe parses the same fixture."""
-    from siftd.adapters import chatgpt_web
-    from siftd.adapters.contract import adapt
-    from siftd.domain import Source
-
-    path = _golden_input("chatgpt_web", "api")
-    native = probe._native_chatgpt_web(path)
-    parsed = probe.parsed_tally(adapt(chatgpt_web).parse(Source(kind="file", location=path)))
-
-    assert (native.user, native.assistant, native.tool_calls, native.tool_results) == (3, 13, 5, 3)
-    assert parsed.conversations == 1 and parsed.user == 3
-    assert parsed.tool_calls == 5 and parsed.tool_calls_no_result == 2
 
 
 # ---------------------------------------------------------------------------

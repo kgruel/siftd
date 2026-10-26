@@ -1,0 +1,45 @@
+[
+  {
+    "attributes": {
+      "web.branch_selection": "inferred-latest-leaf"
+    },
+    "ended_at": "2026-10-24T00:01:00+00:00",
+    "external_id": "claude_web::synthetic-claude-chat-1",
+    "harness": {
+      "display_name": "Claude Web",
+      "name": "claude_web",
+      "source": "anthropic"
+    },
+    "prompts": [
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Question."
+            }
+          }
+        ],
+        "external_id": "prompt",
+        "responses": [
+          {
+            "content": [
+              {
+                "block_type": "text",
+                "content": {
+                  "text": "New."
+                }
+              }
+            ],
+            "external_id": "newer",
+            "sequence": 1,
+            "timestamp": "2026-10-24T00:00:02+00:00"
+          }
+        ],
+        "sequence": 0,
+        "timestamp": "2026-10-24T00:00:00+00:00"
+      }
+    ],
+    "started_at": "2026-10-24T00:00:00+00:00"
+  }
+]

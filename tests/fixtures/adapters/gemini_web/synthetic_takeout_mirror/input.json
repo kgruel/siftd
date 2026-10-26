@@ -5,7 +5,9 @@
   "updated_at": "2026-10-24T10:02:00+00:00",
   "origin": "takeout",
   "acquired_at": "synthetic-fixed-time",
-  "fixture_metadata": {"synthetic": true},
+  "fixture_metadata": {
+    "synthetic": true
+  },
   "conversation": [
     {
       "header": "Gemini Apps",
@@ -22,8 +24,15 @@
       "time": "2026-10-24T10:02:00+00:00",
       "prompt": "Synthetic question two?",
       "thread_id": "synthetic-thread-1",
-      "safeHtmlItem": "<div>Second synthetic answer.</div>",
-      "response_text": "Second synthetic answer."
+      "safeHtmlItem": [
+        {
+          "html": "<p>Synthetic first array line.</p>"
+        },
+        {
+          "html": "<div>Second array block &amp; words.</div>"
+        }
+      ],
+      "response_text": "Synthetic first array line.\nSecond array block & words."
     }
   ]
 }

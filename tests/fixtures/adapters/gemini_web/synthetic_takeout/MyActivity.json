@@ -4,7 +4,10 @@
     "title": "Asked Gemini: Synthetic question one?",
     "time": "2026-10-24T10:00:00.000Z",
     "details": [
-      {"name": "Gemini conversation", "url": "https://gemini.google.com/app/synthetic-thread-1"}
+      {
+        "name": "Gemini conversation",
+        "url": "https://gemini.google.com/app/synthetic-thread-1"
+      }
     ],
     "safeHtmlItem": "<p>Synthetic <b>answer</b> one &amp; only.</p>"
   },
@@ -13,9 +16,19 @@
     "title": "Gemini asked: Synthetic question two?",
     "time": "2026-10-24T10:02:00.000Z",
     "details": [
-      {"name": "Gemini conversation", "url": "https://gemini.google.com/app/synthetic-thread-1?hl=en"}
+      {
+        "name": "Gemini conversation",
+        "url": "https://gemini.google.com/app/synthetic-thread-1?hl=en"
+      }
     ],
-    "safeHtmlItem": "<div>Second synthetic answer.</div>"
+    "safeHtmlItem": [
+      {
+        "html": "<p>Synthetic first array line.</p>"
+      },
+      {
+        "html": "<div>Second array block &amp; words.</div>"
+      }
+    ]
   },
   {
     "header": "Gemini Apps",
