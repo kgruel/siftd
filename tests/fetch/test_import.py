@@ -36,6 +36,10 @@ def test_chatgpt_sniff_requires_member_name_and_expected_payload(tmp_path):
     wrong_shape.write_text(json.dumps([{"id": "fixture", "mapping": []}]))
     assert not chatgpt_web.sniff(wrong_shape)
 
+    wrong_name = tmp_path / "other.json"
+    wrong_name.write_text(json.dumps([_raw_export()]))
+    assert not chatgpt_web.sniff(wrong_name)
+
     valid_zip = tmp_path / "archive.zip"
     with zipfile.ZipFile(valid_zip, "w") as archive:
         archive.writestr("nested/conversations-001.json", json.dumps([_raw_export()]))

@@ -91,9 +91,10 @@ subprocess go in `tests/acceptance/` (prysk `.t` transcripts) or an
 - **Architecture ratchets are self-contained in their *invariant*, not in their
   mechanics.** Each module in `tests/architecture/` keeps its own property, its
   shrink-only allowlist or stated permanent carve-outs, and the docstring
-  arguing for both — that is what makes it reviewable alone. Import ratchets also
-  pin acquisition away from adapters/ingestion and verify each fetch module's
-  adapter mirror root; synthetic mutation witnesses prove those detectors fire.
+  arguing for both — that is what makes it reviewable alone. `ALLOWED_DEPS`
+  limits fetch to its own layer plus domain/utilities and forbids adapters/ingestion
+  from importing fetch. Separate checks forbid `httpx` imports in adapters/ingestion
+  and pair every fetch registry entry with an adapter reading its exact mirror root.
   The neutral parts (`SRC`, `REPO_ROOT`, `source_files`,
   `literal_text`) live in `architecture/support.py` and are imported.
   `test_shared_mechanics.py` holds the line so this bullet does not have to —

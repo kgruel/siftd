@@ -25,4 +25,4 @@ An unknown prefix is never guessed away. `safeHtmlItem` may be one HTML string o
 | [mirror.py](mirror.py) | Local mirror envelopes and deterministic write rules for acquired conversations. |
 <!-- gen:end -->
 
-`tests/architecture/test_imports.py` ratchets the layer boundary: fetch depends only on its own modules plus domain/utilities; adapters and ingestion cannot import fetch, `httpx`, or a transport module. It also pairs every fetch `NAME` with an adapter whose lazily resolved default location is exactly that provider's mirror directory. Each boundary has a synthetic mutation witness.
+`tests/architecture/test_imports.py` ratchets the layer boundary through `ALLOWED_DEPS`: fetch depends only on its own modules plus domain/utilities, and adapters and ingestion cannot import fetch. A separate check forbids `httpx` imports in adapters and ingestion. The registry/location check pairs every fetch registry entry and its `NAME` with an adapter whose lazily resolved default location is exactly that provider's mirror directory.
