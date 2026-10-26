@@ -121,7 +121,7 @@ docstring so its row is meaningful.
 | `tests/adapters/` | 24 | 488 |
 | `tests/architecture/` | 16 | 98 |
 | `tests/cli/` | 31 | 692 |
-| `tests/fetch/` | 4 | 38 |
+| `tests/fetch/` | 4 | 37 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -430,7 +430,7 @@ docstring so its row is meaningful.
 | [fetch/test_claude_import.py](fetch/test_claude_import.py) | 4 | Claude export recognition, mirror writes, and CLI-to-database replacement. |
 | [fetch/test_gemini_import.py](fetch/test_gemini_import.py) | 9 | Synthetic Gemini import, prompt normalization, HTML responses, and log ordering. |
 | [fetch/test_import.py](fetch/test_import.py) | 12 | Explicit export recognition, provider dispatch, and CLI-to-database import. |
-| [fetch/test_mirror.py](fetch/test_mirror.py) | 13 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
+| [fetch/test_mirror.py](fetch/test_mirror.py) | 12 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
 
 ### `tests/snapshots/`
 

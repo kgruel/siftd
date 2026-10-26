@@ -99,6 +99,9 @@ def test_gizmo_identity_is_stored_under_the_matching_attribute(gizmo_id, expecte
         for kind in ("image", "reasoning_recap", "user_editable_context", "model_editable_context")
     ] + [
         ({}, "content:missing"),
+        ({"content_type": "code"}, "content:code:text:invalid"),
+        ({"content_type": "multimodal_text", "parts": [{"content_type": "image_asset_pointer"}]},
+         "content:part:image_asset_pointer"),
         ({"content_type": "text"}, "content:parts:missing"),
         ({"content_type": "text", "parts": None}, "content:parts:null"),
         ({"content_type": "thoughts"}, "content:thoughts:missing"),

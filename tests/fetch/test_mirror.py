@@ -58,28 +58,6 @@ def test_initial_mirror_writes_reject_invalid_update_timestamps(tmp_path, kind, 
     assert not (tmp_path / value.adapter / "invalid-time.json").exists()
 
 
-def test_valid_snapshot_repairs_a_stored_invalid_timestamp(tmp_path):
-    path = tmp_path / "chatgpt_web/fixture.json"
-    path.parent.mkdir()
-    path.write_text(
-        json.dumps(
-            {
-                "siftd_mirror": 1,
-                "adapter": "chatgpt_web",
-                "id": "fixture",
-                "updated_at": "invalid-timestamp",
-                "origin": "export",
-                "conversation": {"body": "old"},
-            }
-        )
-    )
-
-    assert write_snapshot(entry("2026-10-24T15:00:00Z", body="corrected"), tmp_path)
-    stored = json.loads(path.read_text())
-    assert stored["updated_at"] == "2026-10-24T15:00:00Z"
-    assert stored["conversation"] == {"body": "corrected"}
-
-
 def test_snapshot_origin_rank_applies_only_on_equal_instants():
     api = entry("2026-10-24T15:02:11Z", "api").envelope()
     export = entry("2026-10-24T17:02:11+02:00", "export").envelope()

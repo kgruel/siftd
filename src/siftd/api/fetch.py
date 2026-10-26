@@ -25,8 +25,8 @@ def _sniff(path: Path) -> tuple[list, list[str]]:
     return matches, failures
 
 
-def _write_entries(path: Path, entries_by_module: list, failures: list[str]) -> int:
-    if not entries_by_module:
+def _import_matches(path: Path, matches: list, failures: list[str]) -> int:
+    if not matches:
         if failures:
             raise UserInputError(f"Could not read import {path}: {'; '.join(failures)}")
         raise UserInputError(
@@ -35,31 +35,20 @@ def _write_entries(path: Path, entries_by_module: list, failures: list[str]) -> 
         )
 
     count = 0
-    for module, entries in entries_by_module:
-        with AdapterLock(module.NAME):
-            for entry in entries:
-                try:
-                    count += write_entry(entry, module.KIND)
-                except Exception as exc:
-                    failures.append(f"{module.NAME} entry {entry.id!r}: {exc}")
+    for module in matches:
+        try:
+            with AdapterLock(module.NAME):
+                for entry in module.explode(path):
+                    try:
+                        count += write_entry(entry, module.KIND)
+                    except Exception as exc:
+                        failures.append(f"{module.NAME} entry {entry.id!r}: {exc}")
+        except Exception as exc:
+            failures.append(f"{module.NAME}: {exc}")
     if failures:
         detail = "; ".join(failures)
         raise UserInputError(f"Partially imported {path}; valid entries were kept. {detail}")
     return count
-
-
-def _import_matches(path: Path, matches: list, failures: list[str]) -> int:
-    entries_by_module = []
-    for module in matches:
-        entries = []
-        try:
-            # Consume explicitly so entries yielded before a malformed member
-            # remain eligible for the best-effort write below.
-            entries.extend(module.explode(path))
-        except Exception as exc:
-            failures.append(f"{module.NAME}: {exc}")
-        entries_by_module.append((module, entries))
-    return _write_entries(path, entries_by_module, failures)
 
 
 def import_path(path: Path, *, on_notice: Callable[[str], None] | None = None) -> int:

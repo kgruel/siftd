@@ -1,0 +1,60 @@
+[
+  {
+    "ended_at": "2026-10-24T04:01:40+00:00",
+    "external_id": "chatgpt_web::synthetic-chat",
+    "harness": {
+      "display_name": "Chatgpt Web",
+      "name": "chatgpt_web",
+      "source": "openai"
+    },
+    "prompts": [
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Compute one plus one."
+            }
+          }
+        ],
+        "external_id": "prompt",
+        "responses": [
+          {
+            "sequence": 1,
+            "timestamp": "2026-10-24T04:00:00+00:00",
+            "tool_calls": [
+              {
+                "external_id": "call",
+                "input": {
+                  "text": "print(1 + 1)"
+                },
+                "result": {
+                  "text": "2"
+                },
+                "sequence": 2,
+                "status": "success",
+                "tool_name": "python"
+              }
+            ]
+          },
+          {
+            "content": [
+              {
+                "block_type": "text",
+                "content": {
+                  "text": "Two."
+                }
+              }
+            ],
+            "external_id": "answer",
+            "sequence": 3,
+            "timestamp": "2026-10-24T04:00:00+00:00"
+          }
+        ],
+        "sequence": 0,
+        "timestamp": "2026-10-24T04:00:00+00:00"
+      }
+    ],
+    "started_at": "2026-10-24T04:00:00+00:00"
+  }
+]

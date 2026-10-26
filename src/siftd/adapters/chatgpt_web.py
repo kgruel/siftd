@@ -212,10 +212,6 @@ class ChatGPTDecoder:
             return [*opening, Ignored(reason=f"content:{content_type}")]
         if role not in {"user", "assistant", "tool"}:
             return [*opening, Unknown(reason=f"message:role:{role}")]
-        if content_type not in {"text", "thoughts"}:
-            reason = content_type if isinstance(content_type, str) and content_type else "missing"
-            return [*opening, Ignored(reason=f"content:{reason}")]
-
         timestamp = _timestamp(message.get("create_time"))
         if content_type == "thoughts":
             if role != "assistant" or (message.get("recipient") or "all") != "all":
@@ -232,7 +228,19 @@ class ChatGPTDecoder:
                 *ignored,
             ]
 
-        text, ignored = _text_parts(content)
+        if content_type in {"text", "multimodal_text"}:
+            text, ignored = _text_parts(content)
+        elif content_type == "code":
+            text = content.get("text")
+            ignored = []
+            if not isinstance(text, str):
+                text = ""
+                ignored.append(Ignored(reason="content:code:text:invalid"))
+        else:
+            # Unsupported payloads still carry a role: keep their turn boundary.
+            text = ""
+            reason = content_type if isinstance(content_type, str) and content_type else "missing"
+            ignored = [Ignored(reason=f"content:{reason}")]
         recipient = message.get("recipient") or "all"
         if role == "user":
             record: Record = PromptRec(
