@@ -1,6 +1,7 @@
 import sqlite3
 
 from siftd.doctor.contract import CheckContext, CheckCost, Finding
+from siftd.storage.sql_helpers import table_exists
 
 
 class FtsIntegrityCheck:
@@ -17,10 +18,7 @@ class FtsIntegrityCheck:
         from siftd.storage.sqlite import SCHEMA_VERSION, open_database, schema_version
 
         conn = ctx.get_db_conn()
-        cur = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='content_fts'"
-        )
-        if not cur.fetchone():
+        if not table_exists(conn, "content_fts"):
             return []
 
         # The FTS5 'integrity-check' command needs a writable connection, but a

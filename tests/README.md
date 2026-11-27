@@ -113,9 +113,9 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 211 | 3684 |
+| `tests/` | 211 | 3683 |
 | `tests/adapters/` | 21 | 473 |
-| `tests/architecture/` | 18 | 100 |
+| `tests/architecture/` | 18 | 101 |
 | `tests/cli/` | 31 | 692 |
 | `tests/snapshots/` | 1 | 5 |
 
@@ -154,7 +154,7 @@ docstring so its row is meaningful.
 | [test_browser_smoke_remote.py](test_browser_smoke_remote.py) | 13 | Unit coverage for the opt-in Browserless T3 transport and containment. |
 | [test_browser_smoke_waits.py](test_browser_smoke_waits.py) | 15 | Unit coverage for the T3 smoke's condition waits, driven by a scripted CDP wire. |
 | [test_builtin_harness_stats.py](test_builtin_harness_stats.py) | 1 | Correctness guard for the harness-stats builtin query (I20). |
-| [test_caveats.py](test_caveats.py) | 120 | Tests for the caveats producer registry and dispatch threading. |
+| [test_caveats.py](test_caveats.py) | 118 | Tests for the caveats producer registry and dispatch threading. |
 | [test_caveats_wire.py](test_caveats_wire.py) | 6 | I5 — caveat round-trip across the delegation wire. |
 | [test_changelog.py](test_changelog.py) | 3 | CHANGELOG.md's link references stay in step with its version headings. |
 | [test_chunker.py](test_chunker.py) | 16 | Tests for token-aware chunking (schema-v2: estimator-decoupled, widened source_ids). |
@@ -300,7 +300,7 @@ docstring so its row is meaningful.
 | [test_sessions.py](test_sessions.py) | 28 | Tests for live session tracking and pending tag storage. |
 | [test_shell_categorization.py](test_shell_categorization.py) | 7 | Tests for categorize_shell_command — pure function with 15 categories. |
 | [test_slice.py](test_slice.py) | 16 | Tests for siftd db slice — filtered database export. |
-| [test_sql_helper_hygiene.py](test_sql_helper_hygiene.py) | 15 | H4: SQL helper hygiene — table and column allowlist tests. |
+| [test_sql_helper_hygiene.py](test_sql_helper_hygiene.py) | 16 | H4: SQL helper hygiene — table and column allowlist tests. |
 | [test_stats_cache.py](test_stats_cache.py) | 14 | Tests for stats cache (write at ingest, read in db stats). |
 | [test_stats_usage_owner_scope.py](test_stats_usage_owner_scope.py) | 5 | Owner-scoping regression tests for the /stats usage breakdowns. |
 | [test_status.py](test_status.py) | 11 | Contract tests for the status vocabulary (output/status.py). |
@@ -372,7 +372,7 @@ docstring so its row is meaningful.
 | [architecture/test_doctor_imports.py](architecture/test_doctor_imports.py) | 2 | Doctor checks reach what siftd.embeddings re-exports through the package. |
 | [architecture/test_event_order.py](architecture/test_event_order.py) | 3 | One definition of event order; every reader that orders events asks it. |
 | [architecture/test_exceptions.py](architecture/test_exceptions.py) | 4 | Every custom exception joins the taxonomy or is explicitly allowlisted. |
-| [architecture/test_hard_rules.py](architecture/test_hard_rules.py) | 31 | Static code analysis tests for architectural invariants. |
+| [architecture/test_hard_rules.py](architecture/test_hard_rules.py) | 32 | Static code analysis tests for architectural invariants. |
 | [architecture/test_imports.py](architecture/test_imports.py) | 4 | Test import dependency rules to enforce layered architecture. |
 | [architecture/test_prefix_resolution.py](architecture/test_prefix_resolution.py) | 2 | One function spells the id-prefix predicate; every resolver asks it. |
 | [architecture/test_price_resolution.py](architecture/test_price_resolution.py) | 5 | Which price a response gets is decided in one place; the sites that read `pricing` are enumerated. |

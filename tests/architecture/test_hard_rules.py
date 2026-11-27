@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from architecture.support import REPO_ROOT, SRC, docstring_ids, literal_text, source_files
+from architecture.support import REPO_ROOT, SRC, docstring_ids, literal_text, parsed_sources, source_files
 
 
 # =============================================================================
@@ -751,6 +751,23 @@ def test_presentation_layers_do_not_execute_sql_literals():
         for line, sql in find_sql_execute_calls(path)
     ]
     assert not offenders, "Route database operations through the API:\n" + "\n".join(offenders)
+
+
+def test_named_sqlite_table_probes_have_one_owner():
+    """Collection, DDL, trigger and index inspections have separate semantics."""
+    probe = re.compile(
+        r'SELECT\s+(?:1|name|count\(\*\))\s+FROM\s+[\w."]*(?:sqlite_master|sqlite_schema)'
+        r"\s+WHERE\s+type\s*=\s*'table'\s+AND\s+name\s*=",
+        re.IGNORECASE,
+    )
+    sites = [
+        path
+        for path, tree, _ in parsed_sources()
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "execute" and node.args and probe.search(literal_text(node.args[0]) or "")
+    ]
+    assert sites == ["storage/sql_helpers.py"], f"Route named table probes through table_exists: {sites}"
 
 
 # Any read of the pragma: `PRAGMA [schema.]user_version` in whatever spelling,

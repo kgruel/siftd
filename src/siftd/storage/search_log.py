@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from siftd.ids import ulid as _ulid
+from siftd.storage.sql_helpers import table_exists
 
 # Cap on how many result IDs are persisted per search (OJ-1). The full result
 # count is stored separately in result_count even when the list is truncated.
@@ -101,10 +102,7 @@ def ensure_search_log_tables(conn: sqlite3.Connection, *, commit: bool = False) 
 
 def has_search_log_table(conn: sqlite3.Connection) -> bool:
     """Whether search_events exists — guards reads on a table-less DB."""
-    cur = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'search_events'"
-    )
-    return cur.fetchone() is not None
+    return table_exists(conn, "search_events")
 
 
 def record_search(

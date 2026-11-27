@@ -589,17 +589,11 @@ def _migrate_labels_to_tags(conn: sqlite3.Connection) -> None:
     workspace_labels -> workspace_tags, and updates column names.
     """
     # Check if old 'labels' table exists
-    cur = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='labels'"
-    )
-    if not cur.fetchone():
+    if not table_exists(conn, "labels"):
         return  # No migration needed
 
     # Check if new 'tags' table already exists (migration already done)
-    cur = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='tags'"
-    )
-    if cur.fetchone():
+    if table_exists(conn, "tags"):
         return  # Already migrated
 
     # Perform migration
@@ -838,11 +832,7 @@ def _migrate_add_cascade_deletes(conn: sqlite3.Connection) -> None:
 
     for table_name, new_ddl, columns in tables_to_migrate:
         # Check if table exists
-        cur = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-            (table_name,)
-        )
-        if not cur.fetchone():
+        if not table_exists(conn, table_name):
             continue  # Table doesn't exist, skip
 
         # Create new table
@@ -1354,10 +1344,7 @@ def _migrate_cascade_v2(conn: sqlite3.Connection) -> None:
     # Identify tables that exist and need their FK spec repaired.
     tables_to_fix = []
     for table_name, new_ddl, columns, indexes in _TABLE_SPECS:
-        exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table_name,)
-        ).fetchone()
-        if not exists:
+        if not table_exists(conn, table_name):
             continue
         contract = _CASCADE_CONTRACT.get(table_name, [])
         if contract and _table_needs_cascade(conn, table_name, contract):
@@ -1479,10 +1466,7 @@ def _migrate_blob_integrity_v3(conn: sqlite3.Connection) -> None:
     # - pre-v3 delete trigger using `ref_count = 0` instead of `ref_count <= 0`
     # - pre-fix update trigger using unclamped `ref_count - 1` instead of MAX(...)
     # On v6+ DBs where tool_calls has been dropped, this block is skipped entirely.
-    _tc_exists = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tool_calls'"
-    ).fetchone()
-    if _tc_exists:
+    if table_exists(conn, "tool_calls"):
         conn.execute("DROP TRIGGER IF EXISTS tr_tool_calls_delete_release_blob")
         conn.execute("DROP TRIGGER IF EXISTS tr_tool_calls_update_release_blob")
         conn.execute("""
@@ -1751,9 +1735,7 @@ def _migrate_v4_polymorphic_schema(conn: sqlite3.Connection) -> None:
 
     # prompt_tags is half-wired: present on any DB opened with current code, but
     # the API never writes to it.  Guard against DBs that predate ensure_prompt_tags_table().
-    has_prompt_tags = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='prompt_tags'"
-    ).fetchone() is not None
+    has_prompt_tags = table_exists(conn, "prompt_tags")
     if has_prompt_tags:
         conn.execute("""
             INSERT OR IGNORE INTO tag_assignments (id, target_kind, target_id, tag_id, applied_at)
@@ -1876,10 +1858,7 @@ def _migrate_v6_drop_legacy_tables(conn: sqlite3.Connection) -> None:
     # Step 0: Inline blob migration for any tool_calls rows whose result TEXT was never
     # migrated to content_blobs (migrate_blobs.py was a separate optional step pre-slice-8).
     # Must run BEFORE the ref_count heal so the heal sees the newly-created blob rows.
-    has_tool_calls = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='tool_calls'"
-    ).fetchone()
-    if has_tool_calls:
+    if table_exists(conn, "tool_calls"):
         unmigrated = conn.execute(
             "SELECT id, result FROM tool_calls WHERE result IS NOT NULL AND result_hash IS NULL"
         ).fetchall()
@@ -2018,10 +1997,7 @@ def _migrate_v8_drop_tool_search(conn: sqlite3.Connection) -> None:
     Rollback: restore from the auto-generated pre-migration backup file
     (<db>.bak.YYYYMMDD.db next to the database).
     """
-    has_table = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tool_search'"
-    ).fetchone()
-    if has_table:
+    if table_exists(conn, "tool_search"):
         row_count = conn.execute("SELECT COUNT(*) FROM tool_search").fetchone()[0]
         _logger.info("Migration v8: dropping tool_search projection (~%d rows reclaimable)", row_count)
     else:
@@ -2057,9 +2033,7 @@ def _migrate_v9_usage_rollup(conn: sqlite3.Connection) -> None:
     # Canonical pre-migration cost total from the existing (v8, raw-derived)
     # conversation_stats — used to assert the rollup reproduces it.
     pre_cost = None
-    if conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_stats'"
-    ).fetchone():
+    if table_exists(conn, "conversation_stats"):
         pre_cost = conn.execute("SELECT SUM(cost) FROM conversation_stats").fetchone()[0]
 
     ensure_usage_by_conv_model_table(conn)
@@ -2148,8 +2122,7 @@ def _migrate_v10_cache_tokens(conn: sqlite3.Connection) -> None:
 
     # Additive ALTERs (idempotent — a fresh v10 DB already has them via the DDL).
     for col in ("cache_read_per_mtok", "cache_creation_per_mtok"):
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pricing'").fetchone() \
-                and not _has_col("pricing", col):
+        if table_exists(conn, "pricing") and not _has_col("pricing", col):
             conn.execute(f"ALTER TABLE pricing ADD COLUMN {col} REAL")
     for col in ("cache_read_tokens", "cache_creation_tokens"):
         if not _has_col("usage_by_conv_model", col):
@@ -3779,10 +3752,7 @@ def get_models_without_pricing(conn: sqlite3.Connection) -> list[dict]:
     Returns list of dicts with keys: model_name, provider_name.
     Returns empty list if the pricing table doesn't exist yet.
     """
-    cur = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='pricing'"
-    )
-    if not cur.fetchone():
+    if not table_exists(conn, "pricing"):
         return []
 
     # Price depends only on (model, provider, harness source): resolve once per
@@ -3817,10 +3787,7 @@ def get_priced_models_without_provenance(conn: sqlite3.Connection) -> list[dict]
     reference. Only models WITH usage are reported. Empty list if no pricing table or
     no ``source`` column (pre-v11).
     """
-    cur = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='pricing'"
-    )
-    if not cur.fetchone():
+    if not table_exists(conn, "pricing"):
         return []
     if not any(r[1] == "source" for r in conn.execute("PRAGMA table_info(pricing)")):
         return []
@@ -3864,24 +3831,15 @@ def get_pending_schema_migrations(conn: sqlite3.Connection) -> list[str]:
         pending.append("add error column to ingested_files")
 
     # pricing table (from ensure_pricing_table)
-    cur = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='pricing'"
-    )
-    if not cur.fetchone():
+    if not table_exists(conn, "pricing"):
         pending.append("create pricing table")
 
     # content_blobs table (from ensure_content_blobs_table)
-    cur = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='content_blobs'"
-    )
-    if not cur.fetchone():
+    if not table_exists(conn, "content_blobs"):
         pending.append("create content_blobs table")
 
     # FTS5 content_fts table (from ensure_fts_table)
-    cur = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='content_fts'"
-    )
-    if not cur.fetchone():
+    if not table_exists(conn, "content_fts"):
         pending.append("create FTS5 search index")
 
     # file_mtime/file_size columns on ingested_files (from _migrate_add_file_stat_columns)
@@ -3897,10 +3855,7 @@ def get_pending_schema_migrations(conn: sqlite3.Connection) -> list[str]:
         pending.append("add branch column to conversations")
 
     # active_sessions table (from ensure_session_tables)
-    cur = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='active_sessions'"
-    )
-    if not cur.fetchone():
+    if not table_exists(conn, "active_sessions"):
         pending.append("create session tables")
 
     # git_remote index (from _ensure_git_remote_index)
@@ -3911,24 +3866,15 @@ def get_pending_schema_migrations(conn: sqlite3.Connection) -> list[str]:
         pending.append("create git_remote index on workspaces")
 
     # conversation_stats table (from _ensure_conversation_stats_table)
-    cur = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='conversation_stats'"
-    )
-    if not cur.fetchone():
+    if not table_exists(conn, "conversation_stats"):
         pending.append("create conversation_stats table")
 
     # conversation_owners table (from ensure_conversation_owners_table)
-    cur = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='conversation_owners'"
-    )
-    if not cur.fetchone():
+    if not table_exists(conn, "conversation_owners"):
         pending.append("create conversation_owners table")
 
     # sync_inbox table (from ensure_sync_inbox_table)
-    cur = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='sync_inbox'"
-    )
-    if not cur.fetchone():
+    if not table_exists(conn, "sync_inbox"):
         pending.append("create sync_inbox table")
 
     return pending

@@ -22,7 +22,7 @@ class _SeqConn:
 
 
 def test_open_close_and_cache_cleanup_paths(monkeypatch, tmp_path):
-    c = _SeqConn([[0]])
+    c = _SeqConn([None])
     monkeypatch.setattr("siftd.storage.sqlite.open_database", lambda *a, **k: c)
     assert get_cost_coverage(db_path=tmp_path / "db.sqlite") is None and c.closed
 

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from siftd.doctor.contract import Finding
+from siftd.storage.sql_helpers import table_exists
 
 _log = logging.getLogger(__name__)
 
@@ -498,10 +499,7 @@ def _pending_tags_caveats(op, result, ctx: ProducerContext) -> list[Finding]:
     if not Path(ctx.db_path).exists():
         return []
 
-    row = ctx.db().execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_tags'"
-    ).fetchone()
-    if row is None:
+    if not table_exists(ctx.db(), "pending_tags"):
         return []
 
     count = ctx.db().execute("SELECT COUNT(*) FROM pending_tags").fetchone()[0]

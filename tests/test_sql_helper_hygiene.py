@@ -1,8 +1,12 @@
 """H4: SQL helper hygiene — table and column allowlist tests."""
 
+import sqlite3
+from contextlib import closing
+
 import pytest
 
 from siftd.storage.queries import _COUNTABLE_TABLES, fetch_table_count
+from siftd.storage.sql_helpers import table_exists
 from siftd.storage.sqlite import (
     create_database,
     get_or_create_harness,
@@ -10,6 +14,23 @@ from siftd.storage.sqlite import (
     get_or_create_provider,
     get_or_create_tool,
 )
+
+
+def test_table_exists_distinguishes_attached_schema_tables_and_views():
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.executescript("""
+            ATTACH ':memory:' AS src;
+            ATTACH ':memory:' AS "select";
+            CREATE TABLE "select".tools (id);
+            CREATE TABLE src.events (id);
+            CREATE VIEW main.events AS SELECT 1;
+        """)
+        assert table_exists(conn, "tools", schema="select")
+        assert table_exists(conn, "events", schema="src")
+        assert not table_exists(conn, "events")
+        assert not table_exists(conn, "events' OR 1=1 --", schema="src")
+        with pytest.raises(ValueError):
+            table_exists(conn, "events", schema="src;other")
 
 
 # ---------------------------------------------------------------------------

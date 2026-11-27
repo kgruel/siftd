@@ -1,4 +1,5 @@
 from siftd.doctor.contract import CheckContext, CheckCost, Finding
+from siftd.storage.sql_helpers import table_exists
 
 _DRIFT_SQL = """
 SELECT cb.hash, cb.ref_count, COALESCE(actual.cnt, 0) AS actual
@@ -25,10 +26,7 @@ class DbBlobRefcountDriftCheck:
         conn = ctx.get_db_conn()
 
         # Check table exists before querying
-        exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='content_blobs'"
-        ).fetchone()
-        if not exists:
+        if not table_exists(conn, "content_blobs"):
             return []
 
         rows = conn.execute(_DRIFT_SQL).fetchmany(21)

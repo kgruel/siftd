@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from siftd.domain.search_types import MATCH_CLOSE, MATCH_ELLIPSIS, MATCH_OPEN
+from siftd.storage.sql_helpers import table_exists
 
 log = logging.getLogger(__name__)
 
@@ -217,9 +218,7 @@ def rebuild_fts_index(
     drives it from ``idx_events_conversation_kind`` either way.
     """
     # event_content may not exist yet when called from ensure_fts_table before migration 4 runs
-    if not conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='event_content'"
-    ).fetchone():
+    if not table_exists(conn, "event_content"):
         return
 
     if conversation_ids is None:
@@ -240,10 +239,7 @@ def get_fts_sync_status(conn: sqlite3.Connection) -> dict:
     Returns dict with keys: orphaned_count, missing_count.
     All zeros if FTS table doesn't exist.
     """
-    row = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='content_fts'"
-    ).fetchone()
-    if not row:
+    if not table_exists(conn, "content_fts"):
         return {"orphaned_count": 0, "missing_count": 0}
 
     orphaned_count = conn.execute("""

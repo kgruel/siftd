@@ -1520,87 +1520,33 @@ class TestPendingTagsProducer:
         ctx = ProducerContext(db_path=Path("/nonexistent/path/db.sqlite"))
         assert _pending_tags_caveats(op, [], ctx) == []
 
-    def test_no_pending_tags_no_finding(self, monkeypatch):
-        """mock COUNT returns 0 → no finding."""
+    @pytest.mark.parametrize("count", [0, 1, 3])
+    def test_pending_tag_counts(self, test_db, count):
+        from contextlib import closing
+
         from siftd.api.caveats import _pending_tags_caveats
         from siftd.api.conversations import list_conversations
+        from siftd.api.database import open_database
+        from siftd.api.sessions import queue_tag
 
-        class FakeConn:
-            def execute(self, sql):
-                return self
+        with closing(open_database(test_db)) as conn:
+            for n in range(count):
+                queue_tag(conn, "session", f"tag-{n}")
+            conn.commit()
 
-            def fetchone(self):
-                return [0]
-
-            def close(self):
-                pass
-
-        monkeypatch.setattr(
-            "siftd.api.database.open_database", lambda *a, **kw: FakeConn(),
-        )
-
-        op = _make_op(fn=list_conversations)
-        ctx = ProducerContext(db_path=Path("/exists.db"))
-        assert _pending_tags_caveats(op, [], ctx) == []
-
-    def test_pending_tags_produces_finding(self, monkeypatch, tmp_path):
-        """mock COUNT returns 3 → info finding, count=3, fix_command="siftd ingest"."""
-        from siftd.api.caveats import _pending_tags_caveats
-        from siftd.api.conversations import list_conversations
-
-        class FakeConn:
-            def execute(self, sql):
-                return self
-
-            def fetchone(self):
-                return [3]
-
-            def close(self):
-                pass
-
-        monkeypatch.setattr(
-            "siftd.api.database.open_database", lambda *a, **kw: FakeConn(),
-        )
-
-        op = _make_op(fn=list_conversations)
-        db_file = tmp_path / "db.sqlite"
-        db_file.touch()
-        ctx = ProducerContext(db_path=db_file)
-        findings = _pending_tags_caveats(op, [], ctx)
-        assert len(findings) == 1
-        assert findings[0].check == "pending-tags"
-        assert findings[0].severity == "info"
-        assert findings[0].message == "3 pending tag intents — run 'siftd ingest' to apply"
-        assert findings[0].fix_available is True
-        assert findings[0].fix_command == "siftd ingest"
-        assert findings[0].context == {"count": 3}
-
-    def test_singular_message(self, monkeypatch, tmp_path):
-        """count=1 → message uses singular "intent" not "intents"."""
-        from siftd.api.caveats import _pending_tags_caveats
-        from siftd.api.conversations import list_conversations
-
-        class FakeConn:
-            def execute(self, sql):
-                return self
-
-            def fetchone(self):
-                return [1]
-
-            def close(self):
-                pass
-
-        monkeypatch.setattr(
-            "siftd.api.database.open_database", lambda *a, **kw: FakeConn(),
-        )
-
-        op = _make_op(fn=list_conversations)
-        db_file = tmp_path / "db.sqlite"
-        db_file.touch()
-        ctx = ProducerContext(db_path=db_file)
-        findings = _pending_tags_caveats(op, [], ctx)
-        assert len(findings) == 1
-        assert findings[0].message == "1 pending tag intent — run 'siftd ingest' to apply"
+        with closing(ProducerContext(db_path=test_db)) as ctx:
+            findings = _pending_tags_caveats(_make_op(fn=list_conversations), [], ctx)
+        if count == 0:
+            assert findings == []
+            return
+        finding, = findings
+        assert finding.check == "pending-tags"
+        assert finding.severity == "info"
+        noun = "intent" if count == 1 else "intents"
+        assert finding.message == f"{count} pending tag {noun} — run 'siftd ingest' to apply"
+        assert finding.fix_available is True
+        assert finding.fix_command == "siftd ingest"
+        assert finding.context == {"count": count}
 
     def test_missing_pending_tags_table(self, tmp_path):
         """DB exists but pending_tags table missing → no finding."""

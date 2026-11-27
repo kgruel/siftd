@@ -1,4 +1,5 @@
 from siftd.doctor.contract import CheckContext, CheckCost, Finding
+from siftd.storage.sql_helpers import table_exists
 
 
 class PendingTagsCheck:
@@ -32,10 +33,7 @@ class PendingTagsCheck:
         findings = []
         conn = ctx.get_db_conn()
 
-        cur = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='pending_tags'"
-        )
-        if not cur.fetchone():
+        if not table_exists(conn, "pending_tags"):
             return []
 
         # Three buckets, one per reason a row is stuck; only the first is

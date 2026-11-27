@@ -23,6 +23,7 @@ from siftd.dateparse import DATE_VOCABULARY
 from siftd.errors import SiftdError
 from siftd.output import fmt_count, status
 
+
 def cmd_db_info(args) -> int:
     """Show database file metadata and schema information."""
     db = resolve_db(args)

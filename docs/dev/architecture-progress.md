@@ -150,3 +150,14 @@ including VACUUM. Database, receive and planner tests passed before (78).
 The expanded suite passed 114 tests. Independent review checked all shipped
 schema fixtures against raw counts and unchanged file bytes. A regression
 covers a partial historical database with only one of the preview tables.
+
+### 11. SQLite schema inspection
+
+Main and attached-database table-presence checks now use one parameterized
+query. Named compatibility functions still expose each feature's predicate.
+DDL, trigger and index readers inspect different information. The architecture
+test checks recognized table-presence SQL at its owner. Migration, merge,
+statistics, doctor, caveats and rollup tests passed (443), as did 48 focused
+architecture and SQL-helper tests. Independent review checked historical
+fixtures and merge errors. Tests also cover a view shadowing an attached table
+and a quoted schema name.

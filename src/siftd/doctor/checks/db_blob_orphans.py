@@ -1,4 +1,5 @@
 from siftd.doctor.contract import CheckContext, CheckCost, Finding
+from siftd.storage.sql_helpers import table_exists
 
 
 class DbBlobOrphansCheck:
@@ -14,10 +15,7 @@ class DbBlobOrphansCheck:
     def run(self, ctx: CheckContext) -> list[Finding]:
         conn = ctx.get_db_conn()
 
-        exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='content_blobs'"
-        ).fetchone()
-        if not exists:
+        if not table_exists(conn, "content_blobs"):
             return []
 
         rows = conn.execute(

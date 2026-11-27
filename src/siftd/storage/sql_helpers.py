@@ -10,11 +10,13 @@ SQLITE_MAX_VARIABLES = 999
 DEFAULT_BATCH_SIZE = 500
 
 
-def table_exists(conn: sqlite3.Connection, name: str) -> bool:
-    """Check the main schema for a named table, including virtual tables."""
+def table_exists(conn: sqlite3.Connection, name: str, *, schema: str = "main") -> bool:
+    """Check a connected schema for a named table, including virtual tables."""
+    if not schema.isidentifier():
+        raise ValueError(f"not a schema name: {schema!r}")
     return (
         conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+            f"""SELECT 1 FROM "{schema}".sqlite_master WHERE type='table' AND name=?""", (name,)
         ).fetchone()
         is not None
     )
@@ -25,12 +27,7 @@ def has_conversation_owners_table(conn: sqlite3.Connection) -> bool:
 
     This is used to keep owner scoping safe on pre-migration databases.
     """
-    return (
-        conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_owners'"
-        ).fetchone()
-        is not None
-    )
+    return table_exists(conn, "conversation_owners")
 
 
 def owner_predicate(conversation_id_expr: str) -> str:

@@ -36,7 +36,7 @@ from siftd.storage.queries import (
     fetch_top_tools,
     fetch_top_workspaces,
 )
-from siftd.storage.sql_helpers import has_conversation_owners_table
+from siftd.storage.sql_helpers import has_conversation_owners_table, table_exists
 from siftd.storage.sqlite import open_database
 
 
@@ -643,9 +643,7 @@ def get_usage_summary(*, db_path: Path | None = None, owner: str | None = None) 
         ).fetchone()
         # Cost is per-conversation in conversation_stats (the rollup's conv-grain
         # cache, already rounded once per conversation), summed separately.
-        has_stats = conn.execute(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='conversation_stats'"
-        ).fetchone()[0]
+        has_stats = table_exists(conn, "conversation_stats")
         total_cost = 0.0
         if has_stats:
             cost_where = (

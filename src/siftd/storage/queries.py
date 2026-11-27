@@ -20,6 +20,7 @@ from siftd.storage.sql_helpers import (
     has_conversation_owners_table,
     owner_predicate,
     response_usage_sql,
+    table_exists,
     true_input_sql,
 )
 from siftd.storage.turns import PREAMBLE_RESPONSE_SQL, TurnSpan, fold_turns, load_turns
@@ -358,10 +359,7 @@ def fetch_conversation_fingerprints(conn: sqlite3.Connection) -> dict[str, str]:
 
 def has_pricing_table(conn: sqlite3.Connection) -> bool:
     """Check if pricing table exists in database."""
-    row = conn.execute(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='pricing'"
-    ).fetchone()
-    return row[0] > 0
+    return table_exists(conn, "pricing")
 
 
 def fetch_conversation_by_id_or_prefix(
@@ -760,12 +758,7 @@ def ensure_workspace_pins_table(conn: sqlite3.Connection) -> None:
 
 def has_workspace_pins_table(conn: sqlite3.Connection) -> bool:
     """Return True if the workspace_pins table exists (created lazily on write-open)."""
-    return (
-        conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_pins'"
-        ).fetchone()
-        is not None
-    )
+    return table_exists(conn, "workspace_pins")
 
 
 def workspace_exists(conn: sqlite3.Connection, workspace_id: str) -> bool:
@@ -1035,10 +1028,7 @@ def fetch_last_ingest_time(conn: sqlite3.Connection, *, owner: str | None = None
     """Fetch the most recent ingest timestamp, optionally scoped to an owner."""
     if owner and not has_conversation_owners_table(conn):
         return None
-    row = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ingested_files'"
-    ).fetchone()
-    if row is None:
+    if not table_exists(conn, "ingested_files"):
         return None
     sql = "SELECT MAX(ingested_at) AS last_ingest FROM ingested_files f"
     params: tuple[object, ...] = ()

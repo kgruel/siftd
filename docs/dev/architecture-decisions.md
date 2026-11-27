@@ -88,3 +88,11 @@ the on-disk schema version and counts the known tables present. Tenant-aware
 business statistics count different things, including logical model names.
 File metadata and vacuum likewise have database operations. The API exports
 them directly. The command handlers retain presentation and confirmation.
+
+## 11. Ask for table presence in a named SQLite schema
+
+Migrations, merge preflight, statistics and health checks all need a boolean
+answer from SQLite's catalog. Storage owns the catalog query and binds the
+table name. Merge explicitly selects the attached source schema. A cached
+catalog would outlive DDL on the connection. Named public feature predicates
+continue to express their caller's intent through the same underlying query.

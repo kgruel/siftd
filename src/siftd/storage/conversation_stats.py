@@ -9,6 +9,8 @@ conversation instead of joining/aggregating the responses table.
 import sqlite3
 from dataclasses import dataclass
 
+from siftd.storage.sql_helpers import table_exists
+
 _TABLE = "conversation_stats"
 _ROLLUP = "usage_by_conv_model"
 
@@ -33,11 +35,7 @@ def ensure_conversation_stats_table(conn: sqlite3.Connection, *, commit: bool = 
 
 def has_conversation_stats_table(conn: sqlite3.Connection) -> bool:
     """Check if the conversation_stats table exists."""
-    row = conn.execute(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
-        (_TABLE,),
-    ).fetchone()
-    return row[0] > 0
+    return table_exists(conn, _TABLE)
 
 
 def get_conversation_cost(conn: sqlite3.Connection, conversation_id: str) -> float | None:

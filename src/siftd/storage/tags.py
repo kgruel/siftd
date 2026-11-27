@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 from siftd.ids import ulid as _ulid
 from siftd.storage.filters import ALL_TAG_KINDS, EVENT_TAG_KINDS
-from siftd.storage.sql_helpers import has_conversation_owners_table, owner_predicate
+from siftd.storage.sql_helpers import has_conversation_owners_table, owner_predicate, table_exists
 
 _VALID_TARGET_KINDS = ALL_TAG_KINDS
 
@@ -278,12 +278,7 @@ def ensure_tag_pins_table(conn: sqlite3.Connection) -> None:
 
 def has_tag_pins_table(conn: sqlite3.Connection) -> bool:
     """Return True if the tag_pins table exists (created lazily on write-open)."""
-    return (
-        conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tag_pins'"
-        ).fetchone()
-        is not None
-    )
+    return table_exists(conn, "tag_pins")
 
 
 def pin_tag(

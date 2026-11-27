@@ -23,7 +23,7 @@ price rule.
 
 import sqlite3
 
-from siftd.storage.sql_helpers import cost_expr_sql, price_join_sql, true_input_sql
+from siftd.storage.sql_helpers import cost_expr_sql, price_join_sql, table_exists, true_input_sql
 
 _TABLE = "usage_by_conv_model"
 
@@ -65,11 +65,7 @@ def ensure_usage_by_conv_model_table(conn: sqlite3.Connection, *, commit: bool =
 
 def has_usage_by_conv_model_table(conn: sqlite3.Connection) -> bool:
     """Check whether the usage_by_conv_model table exists."""
-    row = conn.execute(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
-        (_TABLE,),
-    ).fetchone()
-    return row[0] > 0
+    return table_exists(conn, _TABLE)
 
 
 def rebuild_usage_by_conv_model(conn: sqlite3.Connection, *, commit: bool = False) -> int:
@@ -99,12 +95,7 @@ def rebuild_usage_by_conv_model(conn: sqlite3.Connection, *, commit: bool = Fals
     ensure_usage_by_conv_model_table(conn)
     conn.execute(f"DELETE FROM {_TABLE}")
 
-    has_pricing = (
-        conn.execute(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='pricing'"
-        ).fetchone()[0]
-        > 0
-    )
+    has_pricing = table_exists(conn, "pricing")
     # Cache-awareness is gated on the v10 schema. The discriminator is the PRICING
     # cache-rate columns: only the v10 migration adds them, whereas the rollup table
     # gets cache columns from the fresh DDL the moment v9 CREATEs it (so the rollup's

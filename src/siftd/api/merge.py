@@ -19,7 +19,7 @@ from siftd.storage.replacement import (
     restore_and_report,
     snapshot_conversation,
 )
-from siftd.storage.sql_helpers import has_conversation_owners_table
+from siftd.storage.sql_helpers import has_conversation_owners_table, table_exists
 from siftd.storage.sqlite import delete_conversations, open_database, schema_version
 
 logger = logging.getLogger(__name__)
@@ -351,9 +351,7 @@ def _merge_attached(conn, *, replace: bool = True, user_id: str | None = None) -
 
     # --- Step 2b: Polymorphic event tables (v4 schema, present in all DBs opened since slice 1) ---
 
-    if conn.execute(
-        "SELECT 1 FROM src.sqlite_master WHERE type='table' AND name='events'"
-    ).fetchone():
+    if table_exists(conn, "events", schema="src"):
         # events — explicit columns; filter by conversations already in target
         conn.execute("""
             INSERT OR IGNORE INTO events
@@ -412,9 +410,7 @@ def _merge_attached(conn, *, replace: bool = True, user_id: str | None = None) -
 
     # --- Step 3: Content + Attribute tables ---
 
-    if conn.execute(
-        "SELECT 1 FROM src.sqlite_master WHERE type='table' AND name='event_content'"
-    ).fetchone():
+    if table_exists(conn, "event_content", schema="src"):
         conn.execute("""
             INSERT OR IGNORE INTO event_content
                 (id, event_id, block_index, block_type, content)
@@ -447,9 +443,7 @@ def _merge_attached(conn, *, replace: bool = True, user_id: str | None = None) -
 
     # --- tag_assignments (polymorphic, added slice 5) ---
     # Workspace target_ids are remapped via _id_map; conversation/event IDs are preserved.
-    if conn.execute(
-        "SELECT 1 FROM src.sqlite_master WHERE type='table' AND name='tag_assignments'"
-    ).fetchone():
+    if table_exists(conn, "tag_assignments", schema="src"):
         conn.execute("""
             INSERT OR IGNORE INTO tag_assignments (id, target_kind, target_id, tag_id, applied_at)
             SELECT
@@ -737,24 +731,8 @@ def _map_workspaces(conn) -> int:
 
 def _missing_merge_runtime_schema(conn, schema_name: str) -> list[str]:
     """Return runtime schema objects merge depends on but the DB does not have."""
-    missing = []
-
-    content_blobs = conn.execute(
-        f"SELECT 1 FROM {schema_name}.sqlite_master "
-        "WHERE type='table' AND name='content_blobs'"
-    ).fetchone()
-    if not content_blobs:
-        missing.append("content_blobs table")
-
-    for table in ("events", "event_response", "event_tool_call", "event_content", "conversation_links"):
-        exists = conn.execute(
-            f"SELECT 1 FROM {schema_name}.sqlite_master "
-            f"WHERE type='table' AND name='{table}'"
-        ).fetchone()
-        if not exists:
-            missing.append(f"{table} table")
-
-    return missing
+    required = ("content_blobs", "events", "event_response", "event_tool_call", "event_content", "conversation_links")
+    return [f"{table} table" for table in required if not table_exists(conn, table, schema=schema_name)]
 
 
 def _map_tool_aliases(conn) -> None:
