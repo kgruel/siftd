@@ -346,7 +346,7 @@ the fix the backfill made detail show 1,702 input while the listing still gave
 12 total. The backfill now rebuilds both projections before committing the
 attributes. The listing gives 1,712 immediately.
 
-### Product decisions
+### Product decisions identified in the initial verification
 
 - A Codex response can have no usage observation. Reducing the selected file
   to its header, model, one user prompt and one call without a token count
@@ -367,3 +367,38 @@ all 66 focused tests.
 
 `./dev check --all` passed on Python 3.12.16, including lint, architecture,
 base, serve, embeddings, slow tests and generated documentation.
+
+
+### Contract extensions
+
+Conversation listing and detail expose whole-conversation `token_coverage`.
+It counts responses and how many supplied native input, output or either field.
+Stored NULLs and measured zeroes remain distinguishable in each direction. The
+selected Claude conversation gives 1 of 1 in both directions. The selected
+Codex conversation gives 7 of 13 in both directions because six reasoning
+responses carry no usage observations. Its cumulative source counter still
+accounts for all 102,011 input tokens. Counts come from response events at
+read time, including in historical databases and before a rollup rebuild.
+
+Detail JSON carries full input and output totals through a windowed CLI or
+HTTP read. An HTTP regression checks that a three-turn window into six turns
+retains the full 60 input and 30 output. An older server can omit coverage,
+in which case a current client leaves coverage unknown.
+
+`peek <session> --json` now includes `cache_inclusive_input_tokens` for each
+exchange. The Claude fixture gives 2 native and 44,518 inclusive input tokens.
+Codex gives 102,011 in both fields. A prompt-only exchange has null inclusive
+input. The terminal token total and the HTML live folio use inclusive input.
+Legacy adapters can continue supplying native counts alone.
+
+Independent review reproduced one further loss at the Claude follow handoff.
+Appending the five remaining fixture records between the initial context read
+and tail attachment lost both calls and all measured usage. At `744a01f0`
+both phases use the same byte boundary. The reviewer verified append, a
+partial record and file replacement through the CLI. Each emitted 44,518
+inclusive input, 176 output and two `search.web` calls. All 110 focused
+follow tests passed. Incremental follow consumes Claude message records.
+For Codex the contract extension applies to live exchange detail.
+
+The final `./dev check --all` passed on Python 3.12.16, including architecture,
+base, serve, embeddings, slow tests and the generated documentation check.
