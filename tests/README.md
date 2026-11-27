@@ -113,7 +113,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 211 | 3683 |
+| `tests/` | 212 | 3685 |
 | `tests/adapters/` | 21 | 474 |
 | `tests/architecture/` | 18 | 101 |
 | `tests/cli/` | 31 | 692 |
@@ -169,7 +169,7 @@ docstring so its row is meaningful.
 | [test_debug_ids.py](test_debug_ids.py) | 8 | Chunk IDs are always on in JSON. |
 | [test_derivative.py](test_derivative.py) | 20 | Tests for derivative conversation detection, tagging, and backfill. |
 | [test_derived_tier_write_paths.py](test_derived_tier_write_paths.py) | 4 | The derived tier (usage_by_conv_model / conversation_stats) is an invariant: |
-| [test_detail_tokens.py](test_detail_tokens.py) | 3 | The conversation detail reports tokens the way the listing (the usage rollup) does. |
+| [test_detail_tokens.py](test_detail_tokens.py) | 4 | The conversation detail reports tokens the way the listing (the usage rollup) does. |
 | [test_dispatch.py](test_dispatch.py) | 6 | Tests for siftd.api.dispatch — Operation IR and execution. |
 | [test_doctor.py](test_doctor.py) | 125 | Tests for the doctor module. |
 | [test_doctor_freelist_edges.py](test_doctor_freelist_edges.py) | 1 | — |
@@ -327,6 +327,7 @@ docstring so its row is meaningful.
 | [test_usage_read_sites.py](test_usage_read_sites.py) | 7 | Read-site regressions for the S2 rollup re-point (api.stats). |
 | [test_usage_rollup.py](test_usage_rollup.py) | 10 | Tests for the usage_by_conv_model rollup — the keystone derived tier. |
 | [test_usage_rollup_cache.py](test_usage_rollup_cache.py) | 6 | v10 cache-coherence: the rollup folds Anthropic cache tokens into the usage |
+| [test_usage_tool_lifecycle.py](test_usage_tool_lifecycle.py) | 1 | Raw Claude and Codex fixture answers through the installed CLI's storage lifecycle. |
 | [test_wire_form_roundtrip.py](test_wire_form_roundtrip.py) | 32 | Round-trip tests for the wire-form deserializers. |
 | [test_workspace_detail.py](test_workspace_detail.py) | 7 | Behavioral tests for the workspace-detail Operation (api.stats.workspace_detail). |
 | [test_workspace_detail_idor.py](test_workspace_detail_idor.py) | 4 | COMMIT-A correctness/security tests for workspace_detail. |

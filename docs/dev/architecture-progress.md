@@ -288,3 +288,41 @@ The final map review checked all 15 layer records against the executable
 manifest, resolved the new typed references and evidence links, and regenerated
 the full DOT graph. `sl store verify .loops/project-map.vertex --deep`
 verified the canonical store line by line and re-derived its signed history.
+
+## Conversation accounting verification
+
+The base-lane test in `tests/test_usage_tool_lifecycle.py` uses two existing
+golden inputs. The expected values come from the raw JSONL and the aggregate
+conventions documented in the 0.9 changelog and `storage/sql_helpers.py`.
+
+| Raw fixture | Input calculation | Output | Canonical calls |
+|---|---|---:|---|
+| Claude Code `streamed_message` | One message ID, final snapshot. 2 uncached + 41,215 read + 3,301 creation = 44,518. The 5-minute write count describes those same 3,301 tokens. | 176 | Two distinct `WebSearch` IDs → `search.web` ×2 |
+| Codex CLI `multi_call_usage` | Last cumulative input is 102,011, including 82,304 cached. Each of seven increasing counters is repeated after the corresponding tool result. | 1,797 | Seven `exec_command` IDs → `shell.execute` ×7 |
+
+The decoders in `adapters/claude_code.py` and `codex_cli.py` own source fields
+and alias declarations. Assembly keeps the final Claude snapshot and attaches
+Codex usage increments after the decoder discards repeated cumulative counts.
+The goldens and the two adapter test modules already exercise these steps.
+Storage's `sqlite._store_response` writes native usage, provider attributes
+and resolved tool IDs. The six Codex reasoning responses have NULL usage.
+The other seven carry the measured counts. `test_usage_rollup.py` separately
+checks that a measured zero counts toward coverage.
+
+The storage queries for detail and the usage rollup use `true_input_sql`.
+`usage_by_conv_model` feeds `conversation_stats` for the listing. Existing
+`test_detail_tokens.py` covers rolled and live reads, including the fallback
+for a missing stats table. Tool detail joins the stored calls to the vocabulary.
+`storage/filters.py` uses the canonical name to select a conversation.
+`test_tool_alias_upgrade.py` covers an earlier stored self-alias.
+
+Fresh ingest, the unchanged skip, explicit replacement and a pricing backfill
+after clearing both derived tables returned 44,694 and 103,808 total tokens in
+both `show` and `query`. Expanded tool detail and the two canonical filters
+returned the expected calls and exactly their respective conversation.
+
+The packaged `report model-usage --var limit=2` was the first incorrect step
+for the Claude fixture. With one conversation per model its Claude input
+rounded to 0.00 Mtok because the report summed the native 2. Reading the
+rollup gives 0.04 Mtok. The report still uses the nullable source fields to
+distinguish unreported input or output from a measured zero at model grain.

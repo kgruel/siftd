@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The built-in `model-usage` report includes cache reads and writes in input and total Mtok.
+
 - Vocabulary lookups use the active database transaction. Interleaved writers
   and failed ingests can no longer reuse another database's or a rolled-back
   row ID for a tag, harness, provider, model or tool alias. Workspace IDs are

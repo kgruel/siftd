@@ -104,3 +104,14 @@ def test_live_tokens_are_each_conversations_own(tmp_path):
     rows = list_conversations(fidelity=Fidelity(), db_path=db, n=0)
 
     assert {r.id: r.total_tokens for r in rows} == expected
+
+
+@pytest.mark.parametrize(("inp", "out"), [(None, 0), (0, None), (None, None)])
+def test_model_usage_report_preserves_missing_directions(tmp_path, inp, out):
+    from siftd.api.conversations import run_query_file
+
+    db = tmp_path / "report.db"
+    _conv(db, "openai", inp, 0, 0, out=out)
+    report = run_query_file("model-usage", {"limit": "1"}, db_path=db)
+    assert report.columns == ["model", "responses", "input_mtok", "output_mtok", "total_mtok"]
+    assert report.rows == [["the-model", 2, inp, out, 0.0]]
