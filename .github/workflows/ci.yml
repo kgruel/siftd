@@ -117,9 +117,6 @@ jobs:
   # `github.event_name == 'workflow_call'`, which is never true: a called
   # workflow sees the *caller's* event (`push` for a tag, or
   # `workflow_dispatch`), so the job was skipped on every run, publish included.
-  # The lane is "slow" locally only because its ingest test reads the
-  # developer's real $HOME; on a runner with an empty HOME it takes seconds and
-  # finishes inside the base `test` jobs, so PR latency does not grow.
   test-slow:
     runs-on: ubuntu-latest
     steps:

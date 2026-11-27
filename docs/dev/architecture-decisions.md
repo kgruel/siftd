@@ -138,3 +138,10 @@ client, and the resolver retains its cache. This avoids loading a local model
 or contacting a provider to answer an availability query. Existing public
 protocol and exception imports are direct exports of the same objects. Removing
 the last reverse edge lets CI check the entire explicit import graph.
+
+## 17. Bound the no-op ingest test's source corpus
+
+The test verifies that an ordinary ingest with zero new records writes statistics.
+Its source corpus can therefore be an empty temporary directory. Using the normal
+CLI path and its built-in Codex adapter keeps discovery and ingestion real, makes
+the expected count exact and removes the reason for a separate slow lane here.

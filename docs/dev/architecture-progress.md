@@ -205,3 +205,12 @@ reflection use embeddings.contract. Persisted embedding data uses SQLite.
 
 Every explicit runtime module dependency, including function-local imports,
 now participates in a topological sort in CI. There are no cycle exceptions.
+
+### 17. Hermetic post-ingest cache test
+
+The no-op ingest integration test previously searched the user's installed
+harness logs and accepted any conversation count above zero. It now scans an
+explicit empty fixture with one real adapter, runs the full CLI and reads back
+exactly the seeded conversation. The base lane covers this contract on every
+run. All 14 cache tests passed. Independent review checked the selected adapter,
+path override and actual file read, and ran the base marker selection.

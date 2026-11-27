@@ -4,7 +4,6 @@ import json
 from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
-import pytest
 from conftest import make_db
 
 from siftd.api.stats import (
@@ -274,7 +273,6 @@ class TestCacheOwnerAndFreshness:
 class TestIngestWritesCache:
     """Integration: cmd_ingest writes the stats cache."""
 
-    @pytest.mark.slow
     def test_ingest_creates_cache(self, tmp_path, monkeypatch):
         from siftd.cli import main
 
@@ -284,16 +282,17 @@ class TestIngestWritesCache:
         # Create a DB with a conversation so ingest has something to count
         make_db(db, conversations=[{"external_id": "c1"}])
 
-        # Run ingest (nothing new to ingest, but cache should still be written)
-        monkeypatch.setattr("siftd.paths.db_path", lambda: db)
-        main(["--db", str(db), "ingest", "--quiet"])
+        # Exercise a no-op ingest without discovering the developer's personal logs.
+        sources = tmp_path / "sessions"
+        sources.mkdir()
+        assert main(["--db", str(db), "ingest", "--adapter", "codex_cli", "--path", str(sources), "--quiet"]) == 0
 
         cache = tmp_path / "cache" / "stats.json"
         assert cache.exists()
 
         restored = read_stats_cache(db_path=db)
         assert restored is not None
-        assert restored.counts.conversations >= 1
+        assert restored.counts.conversations == 1
 
 
 def test_refresh_uses_pre_sweep_stamp_and_owner(tmp_path, monkeypatch):
