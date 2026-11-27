@@ -38,11 +38,11 @@ def cmd_peek(args) -> int:
         read_session_detail,
         tail_session,
     )
+    from siftd.api.peek import AmbiguousSessionError
     from siftd.cli._common import fidelity_from_args, tool_chars_from_args
     from siftd.output import status
     from siftd.output.painted_bridge import emit_output, render_follow_event_block, render_peek_detail_block
     from siftd.output.painted_bridge import print_block as print_painted_block
-    from siftd.peek import AmbiguousSessionError
 
     # Extract flags
     last_response = getattr(args, "last_response", False)
@@ -145,8 +145,7 @@ def cmd_peek(args) -> int:
 
     # Follow mode
     if follow:
-        from siftd.peek import follow_session, read_session_detail
-        from siftd.peek.follow import FollowEvent, event_to_json
+        from siftd.api.peek import FollowEvent, event_to_json, follow_session
 
         timeout = getattr(args, "timeout", None)
 
@@ -173,12 +172,9 @@ def cmd_peek(args) -> int:
 
         initial_n = exchanges_n if exchanges_n is not None else 3
 
+        detail = read_session_detail(path, last_n=initial_n, include_thinking=include_thinking)
+
         if not args.json:
-            detail = read_session_detail(
-                path,
-                last_n=initial_n,
-                include_thinking=include_thinking,
-            )
             if detail is not None:
                 initial_block = render_peek_detail_block(
                     detail,
@@ -210,11 +206,6 @@ def cmd_peek(args) -> int:
             )
         else:
             # JSON mode: initial context as NDJSON
-            detail = read_session_detail(
-                path,
-                last_n=initial_n,
-                include_thinking=include_thinking,
-            )
             if detail is not None:
                 for ex in detail.exchanges:
                     if ex.prompt_text:

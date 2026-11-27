@@ -227,8 +227,8 @@ class TestPeekDetailMode:
 
 class TestPeekFollowMode:
     @patch("siftd.api.find_session_file")
-    @patch("siftd.peek.read_session_detail")
-    @patch("siftd.peek.follow_session")
+    @patch("siftd.api.read_session_detail")
+    @patch("siftd.api.peek.follow_session")
     def test_follow_default_does_not_truncate_text(self, mock_follow, mock_read_detail, mock_find, capsys):
         long_initial = "Doing it. " * 30
         long_live = "Still working. " * 30
@@ -250,8 +250,8 @@ class TestPeekFollowMode:
         assert "..." not in out
 
     @patch("siftd.api.find_session_file")
-    @patch("siftd.peek.read_session_detail")
-    @patch("siftd.peek.follow_session")
+    @patch("siftd.api.read_session_detail")
+    @patch("siftd.api.peek.follow_session")
     def test_follow_renders_painted_initial_context_and_live_events(self, mock_follow, mock_read_detail, mock_find, capsys):
         mock_find.return_value = Path("/tmp/fake-session.jsonl")
         mock_read_detail.return_value = _detail()
@@ -290,8 +290,8 @@ class TestPeekFollowMode:
         mock_read_detail.assert_called_once_with(Path("/tmp/fake-session.jsonl"), last_n=3, include_thinking=False)
 
     @patch("siftd.api.find_session_file")
-    @patch("siftd.peek.read_session_detail")
-    @patch("siftd.peek.follow_session")
+    @patch("siftd.api.read_session_detail")
+    @patch("siftd.api.peek.follow_session")
     def test_follow_tools_reveals_tool_payloads(self, mock_follow, mock_read_detail, mock_find, capsys):
         mock_find.return_value = Path("/tmp/fake-session.jsonl")
         mock_read_detail.return_value = _detail()
@@ -311,8 +311,8 @@ class TestPeekFollowMode:
         assert "src/config.py" in out
 
     @patch("siftd.api.find_session_file")
-    @patch("siftd.peek.read_session_detail")
-    @patch("siftd.peek.follow_session")
+    @patch("siftd.api.read_session_detail")
+    @patch("siftd.api.peek.follow_session")
     def test_follow_thinking_renders_inline_when_requested(self, mock_follow, mock_read_detail, mock_find, capsys):
         mock_find.return_value = Path("/tmp/fake-session.jsonl")
         mock_read_detail.side_effect = lambda path, last_n, include_thinking: _detail(include_thinking=include_thinking)
@@ -493,8 +493,8 @@ class TestPeekEdgeBranches:
         assert "Session not found" in capsys.readouterr().err
 
     @patch("siftd.api.list_active_sessions")
-    @patch("siftd.peek.read_session_detail")
-    @patch("siftd.peek.follow_session")
+    @patch("siftd.api.read_session_detail")
+    @patch("siftd.api.peek.follow_session")
     def test_follow_default_uses_most_recent_session(self, mock_follow, mock_read, mock_list):
         mock_list.return_value = [_session("abc", file_path=Path("/tmp/default.jsonl"))]
         mock_read.return_value = None
@@ -503,8 +503,8 @@ class TestPeekEdgeBranches:
         assert mock_follow.call_args.args[0] == Path("/tmp/default.jsonl")
 
     @patch("siftd.api.find_session_file")
-    @patch("siftd.peek.read_session_detail")
-    @patch("siftd.peek.follow_session")
+    @patch("siftd.api.read_session_detail")
+    @patch("siftd.api.peek.follow_session")
     def test_follow_json_mode_ndjson(self, mock_follow, mock_read, mock_find, capsys):
         mock_find.return_value = Path("/tmp/fake-session.jsonl")
         mock_read.return_value = _detail()

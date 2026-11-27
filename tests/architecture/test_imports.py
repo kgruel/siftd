@@ -94,13 +94,6 @@ MODULE_GROUPS: dict[str, str] = {
     "__init__": "api",
 }
 
-# Known violations pending refactor.
-# Format: (relative_path_from_src_siftd, imported_group)
-KNOWN_VIOLATIONS = {
-    ("cli/peek.py", "peek"),  # CLI entrypoint needs peek error type
-}
-
-
 def get_siftd_imports(file_path: Path) -> list[str]:
     """Extract siftd.* imports from a Python file.
 
@@ -206,9 +199,6 @@ def test_import_rules():
                 continue
 
             rel_path = file_path.relative_to(SRC)
-            if (str(rel_path), target_group) in KNOWN_VIOLATIONS:
-                continue
-
             violations.append(
                 f"{source_group} ({rel_path}) cannot import {target_group} ({imported_module})"
             )
@@ -224,16 +214,6 @@ def test_import_rules():
         if violations:
             parts.append("Import violations:\n" + "\n".join(sorted(violations)))
         pytest.fail("\n\n".join(parts))
-
-
-def test_known_violations_ratchet():
-    """Known violations must not increase. Ratchet down, never up."""
-    max_allowed = 1
-    actual = len(KNOWN_VIOLATIONS)
-    assert actual <= max_allowed, (
-        f"KNOWN_VIOLATIONS grew from {max_allowed} to {actual}. "
-        f"Fix the new violation instead of adding it to the allowlist."
-    )
 
 
 def find_sqlite3_connect_calls(file_path: Path) -> list[tuple[int, str]]:

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The stats cache, CLI and HTTP statistics now use one JSON encoder.
+- Live session follow uses the same peek API as session detail.
 
 ### Fixed
 

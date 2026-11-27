@@ -50,3 +50,9 @@ The base harness passed on Python 3.14. The targeted Python 3.12 baseline
 passed 535 tests with 15 skips. CI generates reference docs on 3.12, so the
 subsequent batches use that interpreter. The migrated cache tests passed (12).
 The compatibility assertion for the explicitly supported decoder alias stays.
+
+### 2. Peek
+
+All peek modes now enter through the API. The file-wide exception that allowed
+any peek import by this command is gone. CLI, streaming handoff, follow and
+import-boundary tests passed (85).

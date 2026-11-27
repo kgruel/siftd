@@ -6,8 +6,7 @@ to status codes in serve. An exception outside it that escapes a per-command
 catch tuple surfaces as a Python traceback — which is how the IndexCompatError
 bug happened (raised as plain Exception, matched by no net).
 
-This test is a ratchet, same shape as test_known_violations_ratchet in
-test_imports.py: new exceptions must either subclass a taxonomy base or be
+New exceptions must either subclass a taxonomy base or be
 added to an allowlist below — a diff a reviewer sees and questions.
 
 It is a tripwire, not a proof: static analysis can't see dynamically created
