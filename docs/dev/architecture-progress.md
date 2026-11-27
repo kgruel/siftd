@@ -323,15 +323,15 @@ returned the expected calls and exactly their respective conversation.
 
 The packaged `report model-usage --var limit=2` was the first incorrect step
 for the Claude fixture. With one conversation per model its Claude input
-rounded to 0.00 Mtok because the report summed the native 2. The live report now gives 0.04 Mtok while preserving nullable input and
-output at model grain. Independent review also interrupted ingest after its
+rounded to 0.00 Mtok because the report summed the native 2. The live report
+now gives 0.04 Mtok while preserving nullable input and output at model grain. Independent review also interrupted ingest after its
 first source commit. A first revision reading the rollup lost that model
 until the batch rebuild. The shipped SQL reads committed events and groups
 cache attributes once per response, applying the documented input convention.
 The lifecycle test queries the report with both derived tables emptied.
 
-The event-level inspection exposed a second difference. `show <response-id>
---json` preserves provider-native values, including null. Its plain-text
+The event-level inspection exposed a second difference.
+`show <response-id> --json` preserves provider-native values, including null. Its plain-text
 renderer converted null to zero, printing `0 in / 5 out` for (null, 5)
 and hiding the line for (0, 0). The renderer now prints only reported
 directions, including measured zeroes. The CLI regression exercises four
@@ -345,3 +345,25 @@ one final usage of 2 input, 500 writes, 1,200 reads and 10 output. Before
 the fix the backfill made detail show 1,702 input while the listing still gave
 12 total. The backfill now rebuilds both projections before committing the
 attributes. The listing gives 1,712 immediately.
+
+### Product decisions
+
+- A Codex response can have no usage observation. Reducing the selected file
+  to its header, model, one user prompt and one call without a token count
+  gives null input and output in event JSON. Conversation JSON and the
+  listing each give a numeric total of zero. The rollup records zero covered
+  responses out of one. Exposing that coverage alongside conversation totals
+  would let callers distinguish an unknown total from a measured zero while
+  retaining the integer fields.
+- Live `peek --json` exposes provider-native exchange usage. For the same
+  Claude message it gives 2 input and 176 output. The stored conversation
+  gives 44,518 input and 176 output. The native field already has explicit
+  coverage in `test_peek_counts_streamed_message_once`. Exposing an additional
+  cache-inclusive live field would be a product choice.
+
+Independent review at `a1c8e067` verified the raw arithmetic and canonical
+filters, reran both historical and interrupted-ingest reproductions and passed
+all 66 focused tests.
+
+`./dev check --all` passed on Python 3.12.16, including lint, architecture,
+base, serve, embeddings, slow tests and generated documentation.
