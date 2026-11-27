@@ -15,6 +15,7 @@ from siftd.api import (
 )
 from siftd.api.sessions import is_session_registered
 from siftd.api.sessions import queue_tag as queue_pending_tag
+from siftd.api.target_ref import LAST_MARKER_KINDS
 from siftd.cli._common import print_ambiguous_error, resolve_db
 from siftd.output import fmt_count, status
 from siftd.output._id_format import short_id
@@ -153,23 +154,13 @@ def _tag_session(args, db: Path, session_id: str) -> int:
     return 0
 
 
-# entity_type mirrors the kind being targeted; the resolver uses last_marker
-# to pick the actual event at ingest time.
-_LAST_FLAG_TO_KIND: dict[str, str] = {
-    "last_prompt": "prompt",
-    "last_response": "response",
-    "last_exchange": "exchange",
-    "last_tool_call": "tool_call",
-}
-
-
 def _session_targeting(args) -> tuple[str, int | None, str | None]:
     """Map argparse flags to (entity_type, exchange_index, last_marker).
 
     Mutual exclusion is enforced by argparse's mutually-exclusive group;
     this is a pure dispatch.
     """
-    for flag, kind in _LAST_FLAG_TO_KIND.items():
+    for flag, kind in LAST_MARKER_KINDS.items():
         if getattr(args, flag, False):
             return (kind, None, flag)
     exchange_index = getattr(args, "exchange", None)
@@ -647,7 +638,7 @@ def cmd_tag(args) -> int:
     if args.last is not None and session_id:
         status.info("--last ignored with --session")
     last_marker_flags = [
-        flag for flag in ("last_prompt", "last_response", "last_exchange", "last_tool_call")
+        flag for flag in LAST_MARKER_KINDS
         if getattr(args, flag, False)
     ]
     if last_marker_flags and not session_id:
@@ -986,22 +977,11 @@ live session tagging:
         "--exchange", type=int, metavar="INDEX",
         help="Tag specific exchange (1-based, requires --session)",
     )
-    target_group.add_argument(
-        "--last-prompt", action="store_true", dest="last_prompt",
-        help="Tag the last prompt of the session (requires --session/--current)",
-    )
-    target_group.add_argument(
-        "--last-response", action="store_true", dest="last_response",
-        help="Tag the last response of the session (requires --session/--current)",
-    )
-    target_group.add_argument(
-        "--last-exchange", action="store_true", dest="last_exchange",
-        help="Tag the last exchange of the session (requires --session/--current)",
-    )
-    target_group.add_argument(
-        "--last-tool-call", action="store_true", dest="last_tool_call",
-        help="Tag the last tool_call of the session (requires --session/--current)",
-    )
+    for marker, kind in LAST_MARKER_KINDS.items():
+        target_group.add_argument(
+            "--" + marker.replace("_", "-"), action="store_true", dest=marker,
+            help=f"Tag the last {kind} of the session (requires --session/--current)",
+        )
 
     # Flags for subcommands (list, delete)
     p_tag.add_argument("--prefix", metavar="PREFIX", help="Filter tag list by prefix (use with 'tag list')")

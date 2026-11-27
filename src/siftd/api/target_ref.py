@@ -16,10 +16,12 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from siftd.api.conversations import AmbiguousPrefix, prefix_candidates, resolve_entity_id
 from siftd.storage.events import get_event_position
 from siftd.storage.filters import ALL_TAG_KINDS, EVENT_TAG_KINDS
+from siftd.storage.sessions import LAST_MARKER_DISPATCH
 from siftd.storage.sql_helpers import event_order
 from siftd.storage.turns import exchange_number, turn_at_exchange
 
@@ -28,7 +30,8 @@ from siftd.storage.turns import exchange_number, turn_at_exchange
 # segment descending into the anchored event) but never an anchor itself.
 GRANULAR_KINDS = EVENT_TAG_KINDS
 _ADDRESSABLE_KINDS = ALL_TAG_KINDS
-LAST_MARKERS = frozenset({"last_prompt", "last_response", "last_exchange", "last_tool_call"})
+LAST_MARKER_KINDS = MappingProxyType({marker: kind for marker, (kind, _) in LAST_MARKER_DISPATCH.items()})
+LAST_MARKERS = frozenset(LAST_MARKER_KINDS)
 
 # Maps an event-kind target to the events.kind value it counts. 'exchange' is
 # absent on purpose: it is numbered as a turn, not counted by kind.

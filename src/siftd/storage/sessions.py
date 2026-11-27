@@ -22,17 +22,8 @@ _VALID_PENDING_ENTITY_TYPES: frozenset[str] = frozenset({
     "conversation", "exchange", "prompt", "response", "tool_call",
 })
 
-# Symbolic markers for "tag the most recent <kind> at ingest time."
-# Resolved against the events table when the session is ingested.
-_VALID_LAST_MARKERS: frozenset[str] = frozenset({
-    "last_prompt", "last_response", "last_exchange", "last_tool_call",
-})
-
-# How each late-bound marker resolves: marker → (target_kind, kind-to-fetch).
-# last_exchange is anchored on the prompt event, so its target_kind differs
-# from the kind queried. Lives here beside _VALID_LAST_MARKERS (the marker
-# vocabulary's home); both the ingest drain and the doctor recovery path
-# resolve markers through it.
+# Symbolic session marker → (target kind, event kind to fetch).
+# A whole exchange is anchored on its prompt event.
 LAST_MARKER_DISPATCH: dict[str, tuple[str, str]] = {
     "last_prompt": ("prompt", "prompt"),
     "last_response": ("response", "response"),
@@ -204,10 +195,10 @@ def queue_tag(
             f"Unknown entity_type {entity_type!r}. "
             f"Valid: {sorted(_VALID_PENDING_ENTITY_TYPES)}",
         )
-    if last_marker is not None and last_marker not in _VALID_LAST_MARKERS:
+    if last_marker is not None and last_marker not in LAST_MARKER_DISPATCH:
         raise ValueError(
             f"Unknown last_marker {last_marker!r}. "
-            f"Valid: {sorted(_VALID_LAST_MARKERS)}",
+            f"Valid: {sorted(LAST_MARKER_DISPATCH)}",
         )
     if last_marker is not None and exchange_index is not None:
         raise ValueError(

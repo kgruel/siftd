@@ -561,6 +561,7 @@ def inspect_pi_identity(*, db_path: Path, source_paths: tuple[Path, ...], orphan
     pending: dict = {"unique_selected": 0, "ambiguous_touching_scope": 0, "unmatched_pi_attributed": 0,
                "unattributed_or_out_of_scope": 0, "groups": []}
     groups = Counter()
+    # Report v1 exposes only these fixed buckets for arbitrary stored strings.
     for state, kind, marker in snapshot["pending"]:
         pending[state] += 1
         groups[(state, kind if kind in (*_TARGETS, "conversation") else "other",

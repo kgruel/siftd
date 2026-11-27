@@ -161,3 +161,9 @@ statistics, doctor, caveats and rollup tests passed (443), as did 48 focused
 architecture and SQL-helper tests. Independent review checked historical
 fixtures and merge errors. Tests also cover a view shadowing an attached table
 and a quoted schema name.
+
+### 12. Session tag targets
+
+The CLI options, target parser and storage validator now derive their marker
+names from the pending-tag resolver. All 507 targeted tests passed. Tag help
+was byte-identical before and after, including the tool_call spelling.

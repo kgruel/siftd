@@ -96,3 +96,11 @@ answer from SQLite's catalog. Storage owns the catalog query and binds the
 table name. Merge explicitly selects the attached source schema. A cached
 catalog would outlive DDL on the connection. Named public feature predicates
 continue to express their caller's intent through the same underlying query.
+
+## 12. Derive session tag markers from their resolution rules
+
+The stored marker names determine which event to find at ingest. The target
+kind for an exchange is distinct from its anchor prompt. Deriving the API's
+ordered marker-to-kind view and argparse flags from this table preserves that
+distinction in every path. The private Pi v1 exposure report has fixed output
+buckets that intentionally collapse unrecognized persisted strings to "other".
