@@ -3,82 +3,16 @@
 Shared by peek, query, search, and export commands.
 """
 
-import os
 import re
-import shutil
-import sys
 from datetime import tzinfo
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from siftd.dateparse import to_utc
 from siftd.domain.search_types import MATCH_CLOSE, MATCH_OPEN
-
-if TYPE_CHECKING:
-    from typing import TextIO
-
-
-def supports_unicode() -> bool:
-    """Whether stdout can encode the Unicode glyphs the painted UI draws.
-
-    A terminal under a non-UTF-8 locale (e.g. ``LANG=C``) is a TTY but can't
-    render box-drawing/check glyphs; callers route it to a plain ASCII path
-    instead of crashing or garbling. Evaluated against the live ``sys.stdout``
-    (not cached) so redirected/captured streams are respected.
-    """
-    enc = getattr(sys.stdout, "encoding", None) or "ascii"
-    try:
-        # The full glyph surface the painted UI draws: severity marks, the
-        # progress bar fill, rounded box corners, separators, the search rank
-        # rail (◆ top / │ mid / · tail) and context caret (▸), and the ``…``
-        # truncation marker.
-        "✓⚠ℹ✗─│█░╭╮╰╯↳·◆▸…".encode(enc)
-    except (UnicodeEncodeError, LookupError):
-        return False
-    return True
-
-
-def prefers_ascii(stream: "TextIO | None" = None) -> bool:
-    """Whether ``stream`` should get the plain ASCII glyph/rule forms.
-
-    The single capability gate behind ASCII degradation: a non-TTY (a pipe) or a
-    non-UTF-8 TTY (``LANG=C``) can't render — or shouldn't be sent — the painted
-    Unicode set (severity marks, the ``─`` rules, box corners), so it gets the
-    ``-``/``x``/``!`` forms instead. This is the ``not (isatty and
-    supports_unicode())`` couplet the status, doctor, and table surfaces each
-    used to compute by hand, named once. ``stream`` defaults to ``sys.stdout``.
-    """
-    out = stream if stream is not None else sys.stdout
-    return not (out.isatty() and supports_unicode())
-
-
-def should_use_ansi(stream: "TextIO | None" = None) -> bool:
-    """Whether ``stream`` should receive ANSI colour/style escapes.
-
-    painted's ``print_block`` defaults ``use_ansi`` to ``stream.isatty()`` and
-    never consults ``NO_COLOR``; this honours the convention so every CLI surface
-    strips colour when the user asks (https://no-color.org), not only when
-    piped. A non-empty ``NO_COLOR`` (the widely-adopted reading) disables
-    colour even on a TTY; otherwise an interactive TTY gets colour and a pipe
-    does not. Callers pass the result as ``print_block(..., use_ansi=...)``.
-    ``stream`` defaults to ``sys.stdout``.
-    """
-    out = stream if stream is not None else sys.stdout
-    isatty = hasattr(out, "isatty") and out.isatty()
-    return isatty and not os.environ.get("NO_COLOR")
-
-
-def term_width(fallback: int = 80) -> int:
-    """Current terminal width in columns.
-
-    The single terminal-width helper for the whole output layer (tables,
-    search snippets, doctor progress). Uses ``shutil.get_terminal_size`` so the
-    ``COLUMNS`` env var is honored — which lets callers and tests pin a width
-    (e.g. eyeballing at ``COLUMNS=80``) and degenerate ptys fall back cleanly
-    instead of reporting 0.
-    """
-    return shutil.get_terminal_size((fallback, 24)).columns
-
+from siftd.output.terminal import prefers_ascii as prefers_ascii
+from siftd.output.terminal import should_use_ansi as should_use_ansi
+from siftd.output.terminal import supports_unicode as supports_unicode
+from siftd.output.terminal import term_width as term_width
 
 _MATCH_RE = re.compile(re.escape(MATCH_OPEN) + r"(.*?)" + re.escape(MATCH_CLOSE), re.DOTALL)
 

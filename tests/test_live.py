@@ -51,7 +51,7 @@ class _FakeRenderer:
 def spy(monkeypatch):
     """Force the region active and swap in a recording renderer."""
     made: list[_FakeRenderer] = []
-    monkeypatch.setattr("siftd.output.live.supports_unicode", lambda: True)
+    monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
     monkeypatch.setattr(
         "painted.InPlaceRenderer", lambda stream: made.append(_FakeRenderer(stream)) or made[-1]
     )
@@ -67,13 +67,13 @@ def test_inactive_when_not_a_tty():
 
 
 def test_inactive_when_disabled(monkeypatch):
-    monkeypatch.setattr("siftd.output.live.supports_unicode", lambda: True)
+    monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
     region = LiveRegion(stream=_FakeTTY(), enabled=False)
     assert region.active is False
 
 
 def test_inactive_without_unicode(monkeypatch):
-    monkeypatch.setattr("siftd.output.live.supports_unicode", lambda: False)
+    monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: False)
     region = LiveRegion(stream=_FakeTTY())
     assert region.active is False
 

@@ -121,8 +121,8 @@ def cmd_serve(args) -> int:
     # stdout is uvicorn's domain). The address rides the accent identifier role.
     from painted import print_block
 
-    from siftd.output.common import should_use_ansi
     from siftd.output.listing import definitions
+    from siftd.output.terminal import should_use_ansi
     from siftd.output.theme import domain_styles
 
     status.info(f"siftd serve — listening on {host}:{port}")

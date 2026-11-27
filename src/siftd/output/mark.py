@@ -54,7 +54,7 @@ def wordmark_segments(*, as_ascii: bool | None = None) -> list[tuple[str, Style 
     stdout capability (``prefers_ascii``); pass it to force the form (tests, or a
     known stream).
     """
-    from siftd.output.common import prefers_ascii
+    from siftd.output.terminal import prefers_ascii
     from siftd.output.theme import domain_styles, structure_style
 
     ascii_form = prefers_ascii() if as_ascii is None else as_ascii
@@ -88,7 +88,7 @@ def breadcrumb_segments(
     ``>`` on a non-Unicode / piped stream (``prefers_ascii``), in step with the
     grain; ``as_ascii`` defaults to the live stdout capability.
     """
-    from siftd.output.common import prefers_ascii
+    from siftd.output.terminal import prefers_ascii
     from siftd.output.theme import domain_styles, structure_style
 
     ascii_form = prefers_ascii() if as_ascii is None else as_ascii

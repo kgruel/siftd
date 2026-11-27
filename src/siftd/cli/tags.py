@@ -307,8 +307,8 @@ def _cmd_tag_list(args, db: Path) -> int:
     # from the former raw print() so a piped/NO_COLOR listing reads identically.
     from painted import current_palette, join_vertical, print_block
 
-    from siftd.output.common import should_use_ansi
     from siftd.output.row import row_line
+    from siftd.output.terminal import should_use_ansi
     from siftd.output.theme import domain_styles
 
     ds = domain_styles()

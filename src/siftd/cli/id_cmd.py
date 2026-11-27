@@ -55,8 +55,8 @@ def cmd_id(args) -> int:
         # so a piped stdout / --json payload stays clean. Mirrors _common.print_ambiguous_error.
         from painted import print_block
 
-        from siftd.output.common import should_use_ansi
         from siftd.output.listing import lines
+        from siftd.output.terminal import should_use_ansi
         from siftd.output.theme import domain_styles
 
         ds = domain_styles()

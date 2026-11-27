@@ -184,3 +184,11 @@ All ten old config names now export the canonical sync functions with identical
 signatures. Their introspection points to config_sync. Independent review
 checked signatures and documentation consumers. All 486 focused tests passed,
 including config file permissions and sync operations.
+
+### 15. Terminal capability policy
+
+Moved the four stream and terminal capability functions to output/terminal.py.
+Callers import them there and their existing public names remain available.
+Doctor and live progress now share the same TTY and glyph check. The targeted
+suite passed 577 tests with 15 skips. Independent review verified the four
+function bodies and import identities, and 26 existing help snapshots.

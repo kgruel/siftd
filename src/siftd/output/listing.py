@@ -105,7 +105,7 @@ def print_heading(text: str) -> None:
     """Render and print an underlined accent section title to stdout."""
     from painted import print_block
 
-    from siftd.output.common import should_use_ansi
+    from siftd.output.terminal import should_use_ansi
 
     print_block(heading(text), use_ansi=should_use_ansi())
 
@@ -210,7 +210,7 @@ def print_definitions(
     """
     from painted import print_block
 
-    from siftd.output.common import should_use_ansi
+    from siftd.output.terminal import should_use_ansi
 
     print_block(
         definitions(
@@ -296,7 +296,7 @@ class StatusReport:
         """Print the report to stdout — ANSI on a capable stream, else plain text."""
         from painted import print_block
 
-        from siftd.output.common import should_use_ansi
+        from siftd.output.terminal import should_use_ansi
 
         block = self.to_block()
         if block.height > 0:

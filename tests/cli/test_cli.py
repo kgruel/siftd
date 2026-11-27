@@ -33,7 +33,7 @@ def test_main_installs_ascii_icons_on_nonunicode_stream(test_db, monkeypatch):
     consumer degrades from one control point."""
     from painted import ASCII_ICONS, current_icons
 
-    monkeypatch.setattr("siftd.output.common.prefers_ascii", lambda *a, **k: True)
+    monkeypatch.setattr("siftd.output.terminal.prefers_ascii", lambda *a, **k: True)
     main(["--db", str(test_db), "query"])
     assert current_icons() is ASCII_ICONS
 
@@ -43,7 +43,7 @@ def test_main_keeps_unicode_icons_on_capable_tty(test_db, monkeypatch):
     the default Unicode IconSet that use_theme installed (the rail keeps ◆/│/·)."""
     from painted import IconSet, current_icons
 
-    monkeypatch.setattr("siftd.output.common.prefers_ascii", lambda *a, **k: False)
+    monkeypatch.setattr("siftd.output.terminal.prefers_ascii", lambda *a, **k: False)
     main(["--db", str(test_db), "query"])
     assert current_icons() == IconSet()
 

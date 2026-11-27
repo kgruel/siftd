@@ -15,12 +15,11 @@ from siftd.output.common import (
     fmt_workspace,
     format_refs_annotation,
     preamble_heading,
-    prefers_ascii,
     role_label,
     split_match_segments,
-    term_width,
     truncate_text,
 )
+from siftd.output.terminal import prefers_ascii, term_width
 
 if TYPE_CHECKING:
     from painted import Block, Fidelity, Line, Style
@@ -74,7 +73,7 @@ def _lines_to_block(lines: list[Line]) -> Block:
 
 def print_block(block: Block) -> None:
     """Print a painted block, honouring TTY + NO_COLOR for ANSI/plain behavior."""
-    from siftd.output.common import should_use_ansi
+    from siftd.output.terminal import should_use_ansi
 
     _, _, _, _, _, _, painted_print_block = _painted()
     painted_print_block(block, use_ansi=should_use_ansi())

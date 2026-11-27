@@ -59,8 +59,8 @@ def run_report(name: str | None, var: list[str] | None, db: Path | None) -> int:
 
             from painted import print_block
 
-            from siftd.output.common import should_use_ansi
             from siftd.output.listing import lines
+            from siftd.output.terminal import should_use_ansi
 
             status.error(f"Report not found: {name}", hint="Available reports:")
             names = [qf.name for qf in list_query_files()]

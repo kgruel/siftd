@@ -119,3 +119,11 @@ write. The shared document functions accept a path and each consumer retains
 its path selection. Strict editing and syntax diagnostics continue to parse
 directly where the error itself is part of the contract. Config can therefore
 re-export the ten sync accessors without wrappers or a reverse dependency.
+
+## 15. Give renderers a terminal capability module
+
+Status messages and file content rendering previously depended on each other
+through output/common.py. Terminal width, glyph encoding, stream interactivity
+and color policy describe the terminal itself. Keeping those checks together
+lets status renderers depend directly on them. File-content output can still
+emit a status notice. The compatibility exports use the same function objects.

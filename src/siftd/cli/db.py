@@ -242,10 +242,10 @@ def cmd_db_restore(args) -> int:
 
         tgt_schema_ver, tgt_counts = database_preview(db) if db.exists() else (None, {})
         src_schema_ver, src_counts = database_preview(source)
-        from siftd.output.common import prefers_ascii
         from siftd.output.listing import print_definitions, print_heading
         from siftd.output.status import severity_mark
         from siftd.output.table import print_table
+        from siftd.output.terminal import prefers_ascii
 
         downgrade = False
         if tgt_schema_ver is None:
@@ -469,10 +469,10 @@ def cmd_db_receive(args) -> int:
             _, src_counts = database_preview(tmp_path)
             tgt_counts = database_preview(db)[1] if db.exists() else {}
 
-            from siftd.output.common import prefers_ascii
             from siftd.output.listing import print_definitions, print_heading
             from siftd.output.status import severity_mark
             from siftd.output.table import print_table
+            from siftd.output.terminal import prefers_ascii
 
             as_ascii = prefers_ascii()
             ok_glyph, ok_style = severity_mark(None, as_ascii=as_ascii)  # all-clear ✓

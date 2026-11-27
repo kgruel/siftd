@@ -12,7 +12,7 @@ alone for the duration and the final summary belongs in scrollback.
 This module owns the siftd POLICY painted has no concept of:
 
   - **the degrade gate** — drive the renderer only on a Unicode-capable TTY
-    (``isatty() and supports_unicode()``, the same gate doctor and status use).
+    (``not prefers_ascii(stream)``, the same gate doctor and status use).
     A pipe / ``--json`` / non-UTF-8 locale leaves ``active`` False and the
     caller renders its existing plain path; the live region never fires.
   - **throttling** — a fast event source (``ingest`` emits far faster than the
@@ -40,7 +40,7 @@ import sys
 from time import perf_counter
 from typing import TYPE_CHECKING
 
-from siftd.output.common import supports_unicode
+from siftd.output.terminal import prefers_ascii
 
 if TYPE_CHECKING:
     from typing import TextIO
@@ -127,7 +127,7 @@ class LiveRegion:
         # binding would capture a stale (possibly closed/redirected) handle.
         self._stream = stream if stream is not None else sys.stdout
         self._min_interval = min_interval
-        self._active = bool(enabled) and self._stream.isatty() and supports_unicode()
+        self._active = bool(enabled) and not prefers_ascii(self._stream)
         self._renderer: object | None = None
         self._quiesce: _LogQuiesce | None = None
         self._last_paint: float | None = None  # None → the first update always paints

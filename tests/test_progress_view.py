@@ -58,7 +58,7 @@ class _FakeRenderer:
 def spy(monkeypatch):
     """Force live regions active and swap in a recording renderer."""
     made: list[_FakeRenderer] = []
-    monkeypatch.setattr("siftd.output.live.supports_unicode", lambda: True)
+    monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
     monkeypatch.setattr(
         "painted.InPlaceRenderer",
         lambda stream: made.append(_FakeRenderer(stream)) or made[-1],

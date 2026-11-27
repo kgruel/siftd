@@ -84,8 +84,8 @@ def cmd_search(args) -> int:
         # to stderr so a piped stdout stays clean.
         from painted import print_block
 
-        from siftd.output.common import should_use_ansi
         from siftd.output.listing import lines
+        from siftd.output.terminal import should_use_ansi
 
         status.error("A search query or tag filter is required.")
         print_block(
@@ -532,8 +532,8 @@ def _search_history(args, db: Path) -> int:
 
     from painted import print_block
 
-    from siftd.output.common import should_use_ansi
     from siftd.output.listing import lines
+    from siftd.output.terminal import should_use_ansi
 
     def _fmt(row: dict) -> str:
         ts = row["issued_at"][:16].replace("T", " ")

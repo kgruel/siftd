@@ -27,13 +27,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from siftd.output.common import term_width
 from siftd.output.row import row_line
 
 # The severity vocabulary lives in the output layer (output.status, beside the
 # callout severity map) so every surface that lays out its own marks reaches it
 # without a ``cli -> doctor`` import; doctor is just another consumer.
 from siftd.output.status import severity_glyph, severity_mark, severity_rank
+from siftd.output.terminal import term_width
 
 if TYPE_CHECKING:
     from painted import Block, Style

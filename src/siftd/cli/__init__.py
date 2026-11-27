@@ -205,9 +205,9 @@ def _render_version() -> None:
     from painted import current_palette, join_vertical, print_block
 
     from siftd.api import embeddings_available
-    from siftd.output.common import prefers_ascii, should_use_ansi
     from siftd.output.mark import wordmark
     from siftd.output.row import row_line
+    from siftd.output.terminal import prefers_ascii, should_use_ansi
     from siftd.output.theme import domain_styles
 
     as_ascii = prefers_ascii()
@@ -307,7 +307,7 @@ def main(argv=None) -> int:
     # name falls back to siftd's default (the doctor `config-valid` check is what
     # flags a bad name, not this lookup). Setter semantics: persists for the rest of
     # the process. The print_block sites honour TTY + NO_COLOR
-    # (output/common.should_use_ansi) — painted itself only checks isatty — so the
+    # (output.terminal.should_use_ansi) — painted itself only checks isatty — so the
     # palette is inert when piped or colour is disabled. Imported lazily to keep
     # painted off the module-import path.
     from painted import use_theme
@@ -324,7 +324,7 @@ def main(argv=None) -> int:
     # here rather than threading an ascii flag through each call. prefers_ascii
     # keys off the live sys.stdout; a per-stream exception (a stderr surface)
     # scope-overrides with its own use_icons.
-    from siftd.output.common import prefers_ascii
+    from siftd.output.terminal import prefers_ascii
 
     if prefers_ascii():
         from painted import ASCII_ICONS, use_icons

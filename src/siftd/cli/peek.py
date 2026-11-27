@@ -15,8 +15,8 @@ def _print_ambiguous_session_error(e) -> None:
     from painted import print_block
 
     from siftd.output import status
-    from siftd.output.common import should_use_ansi
     from siftd.output.listing import lines
+    from siftd.output.terminal import should_use_ansi
 
     status.error(
         f"Ambiguous session ID prefix {e.prefix!r} matches {len(e.matches)} files:",

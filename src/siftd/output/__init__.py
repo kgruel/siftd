@@ -9,7 +9,6 @@ from siftd.output.common import (
     fmt_workspace,
     format_refs_annotation,
     print_refs_content,
-    term_width,
     truncate_text,
 )
 from siftd.output.table import (
@@ -18,6 +17,7 @@ from siftd.output.table import (
     render_string_table,
     render_table,
 )
+from siftd.output.terminal import term_width
 
 __all__ = [
     "fmt_count",

@@ -213,7 +213,7 @@ class _IngestTextRenderer:
             detail = self._skip_reasons_detail()
             if detail:
                 parts.append(text_row([("  skipped: " + detail, pal.muted)]))
-        from siftd.output.common import should_use_ansi
+        from siftd.output.terminal import should_use_ansi
 
         print_block(join_vertical(*parts), use_ansi=should_use_ansi())
 
@@ -1322,8 +1322,8 @@ def _run_fix_steps(steps: list, conn, db) -> tuple[int, int]:
     """
     from painted import ASCII_ICONS, current_icons
 
-    from siftd.output.common import supports_unicode
     from siftd.output.progress_view import ProgressConsumer, ProgressEvent
+    from siftd.output.terminal import supports_unicode
 
     plain_icons = current_icons() if supports_unicode() else ASCII_ICONS
     errors = 0
@@ -1532,9 +1532,9 @@ def _doctor_run(args, check_names: list[str] | None = None, show_fixes: bool = F
         return _doctor_run_json(args, check_names, show_fixes, db, deep, fast)
 
     # TTY with Unicode support — painted progress + themed findings
-    from siftd.output.common import supports_unicode
+    from siftd.output.terminal import prefers_ascii
 
-    if sys.stdout.isatty() and supports_unicode():
+    if not prefers_ascii(sys.stdout):
         return _doctor_run_painted(args, check_names, show_fixes, db, deep, fast)
 
     # Piped, or a terminal that can't render the Unicode glyphs — plain ASCII.

@@ -27,7 +27,7 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING
 
-from siftd.output.common import prefers_ascii, should_use_ansi
+from siftd.output.terminal import prefers_ascii, should_use_ansi
 
 if TYPE_CHECKING:
     from collections.abc import Iterable

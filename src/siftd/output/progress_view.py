@@ -160,7 +160,7 @@ class ProgressConsumer:
     def _bars_block(self, items: list[_GroupState]) -> Block:
         from painted import current_icons, current_palette, join_vertical
 
-        from siftd.output.common import term_width
+        from siftd.output.terminal import term_width
         from siftd.output.theme import domain_styles
 
         pal = current_palette()

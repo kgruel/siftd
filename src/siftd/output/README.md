@@ -39,6 +39,7 @@ The CLI and REST JSON formatters share the result projections in
 | [row.py](row.py) | The row atom — a styled line of text segments. |
 | [status.py](status.py) | Status vocabulary — themed CLI status / notice output. |
 | [table.py](table.py) | Canonical CLI table rendering — one width-budgeted painted table. |
+| [terminal.py](terminal.py) | Terminal capabilities used by renderers and CLI stream policy. |
 | [terminal_fmt.py](terminal_fmt.py) | Terminal output format — renders via painted Block/Line/Span primitives. |
 | [theme.py](theme.py) | Visual language — domain styles composed from painted primitives. |
 | [tool_presenters.py](tool_presenters.py) | Format-neutral tool content extraction. |

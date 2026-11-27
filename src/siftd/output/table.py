@@ -30,7 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from siftd.output.common import prefers_ascii, term_width
+from siftd.output.terminal import prefers_ascii, term_width
 
 if TYPE_CHECKING:
     from painted import Align, Block, Style
@@ -194,7 +194,7 @@ def print_table(columns: list[str], rows: list[list[str]]) -> None:
     """
     from painted import print_block
 
-    from siftd.output.common import should_use_ansi
+    from siftd.output.terminal import should_use_ansi
 
     width, ascii_mode = table_budget()
     block = render_string_table(columns, rows, width=width, as_ascii=ascii_mode)

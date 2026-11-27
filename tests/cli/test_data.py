@@ -258,7 +258,7 @@ class TestIngestTextRenderer:
         # The active live path: handle_event feeds the ProgressConsumer, which
         # drives the REAL InPlaceRenderer (against a fake-TTY sink); `with
         # consumer` deposits the final bar frame on a clean exit.
-        monkeypatch.setattr("siftd.output.live.supports_unicode", lambda: True)
+        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
         stream = _FakeTTY()
         consumer = ProgressConsumer(shape="bars", live=LiveRegion(stream=stream))
         assert consumer.active
@@ -285,7 +285,7 @@ class TestIngestTextRenderer:
 
         # Active but zero adapters fed → the deposited final block is empty; the
         # clean-exit finalize on an empty Block must not raise.
-        monkeypatch.setattr("siftd.output.live.supports_unicode", lambda: True)
+        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
         active = ProgressConsumer(shape="bars", live=LiveRegion(stream=_FakeTTY()))
         renderer.attach_consumer(active)
         with active:
@@ -1304,7 +1304,7 @@ class TestDataDirectBranches:
     def test_run_fix_steps_active_paints_spinner_log(self, monkeypatch, capsys):
         # Active TTY: the dissolved spinner paints through the real InPlaceRenderer
         # (pending → resolved in place) rather than the plain per-step print.
-        monkeypatch.setattr("siftd.output.live.supports_unicode", lambda: True)
+        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
         monkeypatch.setattr("sys.stdout.isatty", lambda: True)
 
         def boom(conn, db):
@@ -1504,7 +1504,7 @@ class TestDataDirectBranches:
         settled findings report (the check name + tally land in the stream)."""
         from siftd.doctor.checks import Finding
 
-        monkeypatch.setattr("siftd.output.live.supports_unicode", lambda: True)
+        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
         stream = _FakeTTY()
         monkeypatch.setattr("sys.stdout", stream)
 

@@ -19,8 +19,8 @@ def _require_issuer() -> str | None:
     if not issuer:
         from painted import print_block
 
-        from siftd.output.common import should_use_ansi
         from siftd.output.listing import lines
+        from siftd.output.terminal import should_use_ansi
 
         # An enumerated-remedy error: the two `config set` commands ride a
         # lines() block — a callout's hint flattens newlines and can't carry a

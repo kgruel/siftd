@@ -20,8 +20,8 @@ def print_ambiguous_error(exc) -> None:
     from painted import print_block
 
     from siftd.output import status
-    from siftd.output.common import should_use_ansi
     from siftd.output.listing import lines
+    from siftd.output.terminal import should_use_ansi
 
     noun = getattr(exc, "noun", "conversations")
     status.error(

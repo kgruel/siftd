@@ -269,7 +269,7 @@ def render_help(page: HelpPage, *, stream: TextIO | None = None) -> str:
     """
     from painted import print_block
 
-    from siftd.output.common import prefers_ascii, should_use_ansi, term_width
+    from siftd.output.terminal import prefers_ascii, should_use_ansi, term_width
 
     out = stream if stream is not None else sys.stdout
     use_ansi = should_use_ansi(out)
