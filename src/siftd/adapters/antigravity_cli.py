@@ -387,13 +387,16 @@ def _planner_usage(unit: dict) -> tuple[Usage | None, dict[str, int]]:
     the native value would make the cost path subtract the cached part a second time
     and under-count uncached input.
     """
-    if "input_tokens" not in unit:
-        return None, {}
-    native_input = unit.get("input_tokens") or 0
-    cache_read = unit.get("cache_read_tokens") or 0
-    usage = Usage(input_tokens=native_input + cache_read, output_tokens=unit.get("output_tokens") or 0)
-    # Zero is stored too: a turn that read nothing from cache says so.
-    return usage, {"cache_read_input_tokens": int(cache_read)}
+    native_input = unit.get("input_tokens")
+    output = unit.get("output_tokens")
+    cache_read = unit.get("cache_read_tokens")
+    details = {"cache_read_input_tokens": int(cache_read)} if cache_read is not None else {}
+    if native_input is None and output is None:
+        return None, details
+    # Cache-only observations contribute via the attribute. Leave unreported
+    # native input NULL so response coverage can distinguish it from zero.
+    inputs = native_input + (cache_read or 0) if native_input is not None else None
+    return Usage(input_tokens=inputs, output_tokens=output), details
 
 
 def _task_log(log_path: str) -> str | None:

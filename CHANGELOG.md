@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Antigravity CLI preserves partial planner token counts, including cache-only reads and measured zeroes. Reparse the source transcript to recover these distinctions in existing conversations.
+
 - Claude follow retains tool calls and usage appended while the initial context is being displayed.
 
 - Backfilling Claude cache usage refreshes the usage rollup and listing totals in the same transaction.

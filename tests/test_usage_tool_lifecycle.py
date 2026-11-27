@@ -1,26 +1,20 @@
-"""Raw Claude and Codex fixture answers through the installed CLI's storage lifecycle."""
+"""Raw harness fixture answers through the CLI's storage lifecycle."""
 
 import json
 import sqlite3
 from contextlib import closing
 
+import pytest
 from conftest import fixture_source
 
 from siftd.cli import main
 
+AGY_LOGS = ".gemini/antigravity-cli/brain/agy-demo/.system_generated/logs"
 
-def test_usage_and_canonical_calls_survive_ingest_reparse_and_rebuild(tmp_path, monkeypatch, capsys):
+
+@pytest.fixture
+def cli(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HOME", str(tmp_path))
-    fixture_source(tmp_path, "adapters/claude_code/streamed_message/input.jsonl", ".claude/projects/demo", "702f7990.jsonl")
-    fixture_source(tmp_path, "adapters/codex_cli/multi_call_usage/input.jsonl", ".codex/sessions", "019c1c5c.jsonl")
-
-    # Claude repeats one message's usage on three chunks. Take its last snapshot.
-    # Codex repeats cumulative counters. The final input already includes 82,304 cached.
-    expected = {
-        "claude-sonnet-5": (2 + 41_215 + 3_301, 176, "search.web", 2),
-        "gpt-5.2-codex": (102_011, 1_797, "shell.execute", 7),
-    }
-
     db = tmp_path / "usage.db"
 
     def cli(*args):
@@ -29,17 +23,35 @@ def test_usage_and_canonical_calls_survive_ingest_reparse_and_rebuild(tmp_path, 
         assert rc == 0, captured.err
         return captured.out
 
+    return cli
+
+
+def test_usage_and_canonical_calls_survive_ingest_reparse_and_rebuild(tmp_path, cli):
+    db = tmp_path / "usage.db"
+    fixture_source(tmp_path, "adapters/claude_code/streamed_message/input.jsonl", ".claude/projects/demo", "702f7990.jsonl")
+    fixture_source(tmp_path, "adapters/codex_cli/multi_call_usage/input.jsonl", ".codex/sessions", "019c1c5c.jsonl")
+    fixture_source(tmp_path, "adapters/antigravity_cli/tokens/input.jsonl", AGY_LOGS, "transcript_full.jsonl")
+
+    # Claude repeats one message's snapshot. Codex's final cumulative input includes cached reads.
+    # Antigravity excludes reads from native input and the transcript names no model.
+    agy_input = 15_814 + (2_110 + 16_282) + (22_630 + 20_381) + (2_486 + 20_312)
+    expected = {
+        None: (agy_input, 122 + 122 + 222 + 107, 4, 4, ["file.read", "file.read", "shell.execute"]),
+        "claude-sonnet-5": (2 + 41_215 + 3_301, 176, 1, 1, ["search.web"] * 2),
+        "gpt-5.2-codex": (102_011, 1_797, 13, 7, ["shell.execute"] * 7),
+    }
+
     def listing(*filters):
         return json.loads(cli("query", "--json", *filters))["result"]
 
     def check_answers():
         rows = listing()
-        assert sorted(row["model"] for row in rows) == sorted(expected)
+        assert len(rows) == len(expected)
+        assert {row["model"] for row in rows} == expected.keys()
         for row in rows:
-            inputs, outputs, canonical_tool, calls = expected[row["model"]]
+            inputs, outputs, responses, measured, calls = expected[row["model"]]
             assert row["tokens"] == inputs + outputs
             detail = json.loads(cli("show", row["id"], "--tools", "all", "--json"))
-            responses, measured = (1, 1) if canonical_tool == "search.web" else (13, 7)
             assert row["token_coverage"] == detail["token_coverage"] == {
                 "responses": responses, "with_input": measured, "with_output": measured, "with_tokens": measured,
             }
@@ -51,17 +63,21 @@ def test_usage_and_canonical_calls_survive_ingest_reparse_and_rebuild(tmp_path, 
                 block for turn in detail["turns"] for block in turn["narrative"]
                 if block["type"] == "tool_call"
             ]
-            assert [(block["name"], block["count"]) for block in displayed] == [(canonical_tool, 1)] * calls
-            assert len({block["tool_call_id"] for block in displayed}) == calls
-            assert [match["id"] for match in listing("--tool", canonical_tool)] == [row["id"]]
+            assert [(block["name"], block["count"]) for block in displayed] == [(name, 1) for name in calls]
+            assert len({block["tool_call_id"] for block in displayed}) == len(calls)
+        for name in ("search.web", "shell.execute", "file.read"):
+            assert {match["id"] for match in listing("--tool", name)} == {
+                row["id"] for row in rows if name in expected[row["model"]][-1]
+            }
 
         with closing(sqlite3.connect(db)) as conn:
             rolled = conn.execute(
                 "SELECT m.raw_name, u.input_tokens, u.cache_read_tokens, u.cache_creation_tokens, "
                 "u.response_count, u.responses_with_tokens FROM usage_by_conv_model u "
-                "JOIN models m ON m.id = u.model_id ORDER BY m.raw_name"
+                "LEFT JOIN models m ON m.id = u.model_id ORDER BY m.raw_name"
             ).fetchall()
         assert rolled == [
+            (None, 100_015, 56_975, 0, 4, 4),
             ("claude-sonnet-5", 44_518, 41_215, 3_301, 1, 1),
             ("gpt-5.2-codex", 102_011, 82_304, 0, 13, 7),
         ]
@@ -85,11 +101,15 @@ def test_usage_and_canonical_calls_survive_ingest_reparse_and_rebuild(tmp_path, 
         (0, None), (0, None), (102_011, 102_011),
     ]
 
-    ingest = ["ingest", "-a", "claude_code", "-a", "codex_cli", "--json"]
+    agy, = json.loads(cli("peek", "agy-demo", "--json"))["exchanges"]
+    assert (agy["cache_inclusive_input_tokens"], agy["output_tokens"]) == (100_015, 573)
+    assert agy["tool_calls"] == [{"name": "file.read", "count": 2}, {"name": "shell.execute", "count": 1}]
+
+    ingest = ["ingest", "-a", "claude_code", "-a", "codex_cli", "-a", "antigravity_cli", "--json"]
     for flags, counter in [((), "ingested"), ((), "skipped"), (("--reparse",), "replaced")]:
         events = [json.loads(line) for line in cli(*ingest, *flags).splitlines()]
         summary = next(event for event in events if event["type"] == "summary")
-        assert summary["files"][counter] == 2
+        assert summary["files"][counter] == 3
         check_answers()
 
     with closing(sqlite3.connect(db)) as conn:
@@ -99,3 +119,41 @@ def test_usage_and_canonical_calls_survive_ingest_reparse_and_rebuild(tmp_path, 
     check_report()  # Committed source facts are readable before the batch rebuild.
     cli("backfill", "--pricing")
     check_answers()
+
+
+def test_antigravity_partial_planner_usage(tmp_path, cli):
+    path = fixture_source(tmp_path, "adapters/antigravity_cli/tokens/input.jsonl", AGY_LOGS, "transcript_full.jsonl").as_path
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    # Keep the real planner declarations and change only their reported counters.
+    fields = iter([
+        {"input_tokens": None, "cache_read_tokens": 0, "output_tokens": 7},
+        {"input_tokens": 0},
+        {"cache_read_tokens": 11},
+        {"output_tokens": 0, "cache_read_tokens": None},
+    ])
+    for record in records:
+        if record["type"] == "PLANNER_RESPONSE":
+            for key in ("input_tokens", "output_tokens", "cache_read_tokens"):
+                record.pop(key)
+            record.update(next(fields))
+    path.write_text("".join(json.dumps(record) + "\n" for record in records))
+
+    agy, = json.loads(cli("peek", "agy-demo", "--json"))["exchanges"]
+    assert (agy["cache_inclusive_input_tokens"], agy["output_tokens"]) == (11, 7)
+    ingest = ("ingest", "-a", "antigravity_cli")
+    for args in [ingest, ingest, (*ingest, "--reparse"), ("backfill", "--pricing")]:
+        cli(*args)
+        row, = json.loads(cli("query", "--json"))["result"]
+        detail = json.loads(cli("show", row["id"], "--json"))
+        assert row["token_coverage"] == detail["token_coverage"] == {
+            "responses": 4, "with_input": 1, "with_output": 2, "with_tokens": 3,
+        }
+        assert (detail["total_input_tokens"], detail["total_output_tokens"], row["tokens"]) == (11, 7, 18)
+        with closing(sqlite3.connect(tmp_path / "usage.db")) as conn:
+            counters = conn.execute(
+                "SELECT r.input_tokens, r.output_tokens, a.value FROM events e "
+                "JOIN event_response r ON r.event_id = e.id LEFT JOIN attributes a "
+                "ON a.target_kind = 'response' AND a.target_id = e.id AND a.key = 'cache_read_input_tokens' "
+                "ORDER BY e.sequence"
+            ).fetchall()
+        assert counters == [(None, 7, "0"), (0, None, None), (None, None, "11"), (None, 0, None)]
