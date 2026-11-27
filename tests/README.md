@@ -115,8 +115,8 @@ docstring so its row is meaningful.
 |-----------|------------|----------------|
 | `tests/` | 211 | 3684 |
 | `tests/adapters/` | 21 | 473 |
-| `tests/architecture/` | 18 | 102 |
-| `tests/cli/` | 31 | 691 |
+| `tests/architecture/` | 18 | 100 |
+| `tests/cli/` | 31 | 692 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -372,7 +372,7 @@ docstring so its row is meaningful.
 | [architecture/test_doctor_imports.py](architecture/test_doctor_imports.py) | 2 | Doctor checks reach what siftd.embeddings re-exports through the package. |
 | [architecture/test_event_order.py](architecture/test_event_order.py) | 3 | One definition of event order; every reader that orders events asks it. |
 | [architecture/test_exceptions.py](architecture/test_exceptions.py) | 4 | Every custom exception joins the taxonomy or is explicitly allowlisted. |
-| [architecture/test_hard_rules.py](architecture/test_hard_rules.py) | 33 | Static code analysis tests for architectural invariants. |
+| [architecture/test_hard_rules.py](architecture/test_hard_rules.py) | 31 | Static code analysis tests for architectural invariants. |
 | [architecture/test_imports.py](architecture/test_imports.py) | 4 | Test import dependency rules to enforce layered architecture. |
 | [architecture/test_prefix_resolution.py](architecture/test_prefix_resolution.py) | 2 | One function spells the id-prefix predicate; every resolver asks it. |
 | [architecture/test_price_resolution.py](architecture/test_price_resolution.py) | 5 | Which price a response gets is decided in one place; the sites that read `pricing` are enumerated. |
@@ -394,7 +394,7 @@ docstring so its row is meaningful.
 | [cli/test_cmd_peek.py](cli/test_cmd_peek.py) | 38 | Tests for siftd peek command (cmd_peek). |
 | [cli/test_cmd_search.py](cli/test_cmd_search.py) | 30 | Integration tests for 'siftd search' semantic search CLI. |
 | [cli/test_data.py](cli/test_data.py) | 108 | Tests for siftd data CLI commands (ingest, backfill, migrate, doctor, copy). |
-| [cli/test_db.py](cli/test_db.py) | 53 | Tests for siftd db namespace commands. |
+| [cli/test_db.py](cli/test_db.py) | 54 | Tests for siftd db namespace commands. |
 | [cli/test_embed_status_render.py](cli/test_embed_status_render.py) | 4 | Rendering tests for 'siftd embed --status' states (base lane — synthetic status). |
 | [cli/test_export_cli.py](cli/test_export_cli.py) | 15 | Tests for siftd cli export — cmd_export and build_export_parser. |
 | [cli/test_filter_args.py](cli/test_filter_args.py) | 4 | Tests for the shared CLI filter argument group. |

@@ -141,3 +141,12 @@ nested function. All three URI tests passed.
 The trace and HTML formatter no longer depend on each other. The targeted HTML,
 CSP, narrative and rendering tests passed (244). Local Chromium passed all
 56 browser smoke checks, including both CSP observers.
+
+### 10. Database diagnostics
+
+Removed the last SQL execution sites in CLI and the two historical function
+exceptions. The architecture gate now checks CLI and serve for SQL literals,
+including VACUUM. Database, receive and planner tests passed before (78).
+The expanded suite passed 114 tests. Independent review checked all shipped
+schema fixtures against raw counts and unchanged file bytes. A regression
+covers a partial historical database with only one of the preview tables.

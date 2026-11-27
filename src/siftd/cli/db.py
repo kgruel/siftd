@@ -23,22 +23,6 @@ from siftd.dateparse import DATE_VOCABULARY
 from siftd.errors import SiftdError
 from siftd.output import fmt_count, status
 
-_SUMMARY_TABLES = ("conversations", "events", "tags", "content_blobs")
-
-
-def _table_row_counts(conn) -> dict[str, int]:
-    existing = {
-        r[0] for r in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        )
-    }
-    return {
-        t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
-        for t in _SUMMARY_TABLES
-        if t in existing
-    }
-
-
 def cmd_db_info(args) -> int:
     """Show database file metadata and schema information."""
     db = resolve_db(args)
@@ -47,27 +31,11 @@ def cmd_db_info(args) -> int:
         status.db_missing(db)
         return 1
 
-    from siftd.api import open_database, schema_version
-
-    # Diagnostic command — report what's on disk; don't auto-upgrade as a side effect.
-    conn = open_database(db, read_only=True, auto_upgrade=False)
-    try:
-        size_bytes = db.stat().st_size
-        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
-        page_count = conn.execute("PRAGMA page_count").fetchone()[0]
-        journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
-        user_version = schema_version(conn)
-
-        # Check for FTS5 table
-        fts_exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='content_fts'"
-        ).fetchone() is not None
-    finally:
-        conn.close()
-
+    from siftd.api.database import inspect_database
     from siftd.output.listing import StatusReport
     from siftd.output.theme import domain_styles
 
+    info = inspect_database(db)
     ds = domain_styles()
     report = StatusReport()
     # Counts ride the amber metric thread (the page/byte tallies); the KB size
@@ -77,15 +45,15 @@ def cmd_db_info(args) -> int:
         {
             "Path": str(db),
             "Size": [
-                (f"{size_bytes / 1024:.1f} KB (", None),
-                (fmt_count(size_bytes), ds.metric),
+                (f"{info.size_bytes / 1024:.1f} KB (", None),
+                (fmt_count(info.size_bytes), ds.metric),
                 (" bytes)", None),
             ],
-            "Page size": [(fmt_count(page_size), ds.metric), (" bytes", None)],
-            "Page count": [(fmt_count(page_count), ds.metric)],
-            "Journal mode": journal_mode,
-            "Schema version": str(user_version),
-            "FTS5 index": "yes" if fts_exists else "no",
+            "Page size": [(fmt_count(info.page_size), ds.metric), (" bytes", None)],
+            "Page count": [(fmt_count(info.page_count), ds.metric)],
+            "Journal mode": info.journal_mode,
+            "Schema version": str(info.schema_version),
+            "FTS5 index": "yes" if info.has_fts else "no",
         }
     )
     report.render()
@@ -203,18 +171,10 @@ def cmd_db_vacuum(args) -> int:
         status.db_missing(db)
         return 1
 
+    from siftd.api.database import vacuum_database
+
     size_before = db.stat().st_size
-
-    from siftd.api import open_database
-    from siftd.api.database import refresh_planner_stats
-
-    conn = open_database(db)
-    try:
-        conn.execute("VACUUM")
-        refresh_planner_stats(conn, full=True, commit=True)
-    finally:
-        conn.close()
-
+    vacuum_database(db)
     size_after = db.stat().st_size
     saved = size_before - size_after
 
@@ -277,23 +237,10 @@ def cmd_db_restore(args) -> int:
     db = resolve_db(args)
 
     if getattr(args, "dry_run", False):
-        from siftd.api import open_database, schema_version
+        from siftd.api.database import database_preview
 
-        tgt_schema_ver = None
-        tgt_counts: dict[str, int] = {}
-        if db.exists():
-            conn2 = open_database(db, read_only=True, auto_upgrade=False)
-            try:
-                tgt_schema_ver = schema_version(conn2)
-                tgt_counts = _table_row_counts(conn2)
-            finally:
-                conn2.close()
-        conn = open_database(source, read_only=True, auto_upgrade=False)
-        try:
-            src_schema_ver = schema_version(conn)
-            src_counts = _table_row_counts(conn)
-        finally:
-            conn.close()
+        tgt_schema_ver, tgt_counts = database_preview(db) if db.exists() else (None, {})
+        src_schema_ver, src_counts = database_preview(source)
         from siftd.output.common import prefers_ascii
         from siftd.output.listing import print_definitions, print_heading
         from siftd.output.status import severity_mark
@@ -510,8 +457,7 @@ def cmd_db_receive(args) -> int:
             return 1
 
         if getattr(args, "dry_run", False):
-            from siftd.api import open_database
-            from siftd.api.database import PreflightError, run_preflight
+            from siftd.api.database import PreflightError, database_preview, run_preflight
 
             try:
                 run_preflight(tmp_path)
@@ -519,19 +465,8 @@ def cmd_db_receive(args) -> int:
                 print(json.dumps({"error": str(exc)}), file=sys.stderr)
                 return 1
 
-            conn = open_database(tmp_path, read_only=True, auto_upgrade=False)
-            try:
-                src_counts = _table_row_counts(conn)
-            finally:
-                conn.close()
-
-            tgt_counts: dict[str, int] = {}
-            if db.exists():
-                target_conn = open_database(db, read_only=True, auto_upgrade=False)
-                try:
-                    tgt_counts = _table_row_counts(target_conn)
-                finally:
-                    target_conn.close()
+            _, src_counts = database_preview(tmp_path)
+            tgt_counts = database_preview(db)[1] if db.exists() else {}
 
             from siftd.output.common import prefers_ascii
             from siftd.output.listing import print_definitions, print_heading

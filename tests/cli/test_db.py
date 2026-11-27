@@ -81,6 +81,25 @@ def test_db_path(capsys):
     assert "Data directory" in out
 
 
+def test_db_diagnostics_accept_partial_historical_schema(tmp_path, capsys):
+    db = tmp_path / "historical.db"
+    conn = sqlite3.connect(db)
+    conn.executescript("PRAGMA user_version = 1; CREATE TABLE tags (id); INSERT INTO tags VALUES (1);")
+    conn.close()
+    original = db.read_bytes()
+
+    assert main(["--db", str(db), "db", "info"]) == 0
+    out = capsys.readouterr().out
+    assert re.search(r"Schema version\s+1", out) and re.search(r"FTS5 index\s+no", out)
+    target = tmp_path / "absent.db"
+    assert main(["--db", str(target), "db", "restore", str(db), "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert re.search(r"tags\s+1\s+0", out)
+    assert "content_blobs" not in out
+    assert db.read_bytes() == original
+    assert not target.exists()
+
+
 def test_db_vacuum(test_db, capsys):
     """siftd db vacuum compacts without error."""
     rc = main(["--db", str(test_db), "db", "vacuum"])
@@ -603,7 +622,7 @@ class TestDbErrorPaths:
                 return None
 
         monkeypatch.setattr("siftd.cli.db.resolve_db", lambda args: _FakePath())
-        monkeypatch.setattr("siftd.api.open_database", lambda db: _Conn())
+        monkeypatch.setattr("siftd.storage.sqlite.open_database", lambda db: _Conn())
 
         rc = main(["db", "vacuum"])
         assert rc == 0

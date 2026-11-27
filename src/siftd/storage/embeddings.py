@@ -14,7 +14,7 @@ import numpy as np
 
 from siftd.errors import DriftError
 from siftd.ids import ulid as _ulid
-from siftd.storage.sql_helpers import batched_execute
+from siftd.storage.sql_helpers import batched_execute, table_exists
 from siftd.storage.sqlite import connect_read_only
 
 
@@ -130,22 +130,13 @@ def get_indexed_conversation_ids(conn: sqlite3.Connection) -> set[str]:
     return {row["conversation_id"] for row in cur.fetchall()}
 
 
-def _has_table(conn: sqlite3.Connection, name: str) -> bool:
-    return (
-        conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
-        ).fetchone()
-        is not None
-    )
-
-
 def get_indexed_state(conn: sqlite3.Connection) -> dict[str, tuple[str | None, int]]:
     """Return ``{conversation_id: (fingerprint, chunk_count)}`` from indexed_state.
 
     Empty when the table is absent (a v1 index that predates schema v2), so a
     consumer treats every conversation as un-indexed and forces a rebuild.
     """
-    if not _has_table(conn, "indexed_state"):
+    if not table_exists(conn, "indexed_state"):
         return {}
     return {
         row["conversation_id"]: (row["fingerprint"], row["chunk_count"] or 0)
@@ -163,7 +154,7 @@ def get_indexed_state_ids(conn: sqlite3.Connection) -> set[str]:
     the marker the fingerprint lifecycle sets after a conversation is fully stored.
     Empty when the table is absent (v1 index).
     """
-    if not _has_table(conn, "indexed_state"):
+    if not table_exists(conn, "indexed_state"):
         return set()
     return {
         row["conversation_id"]
@@ -209,7 +200,7 @@ def delete_indexed_conversations(
     deleted = batched_execute(
         conn, "DELETE FROM chunks WHERE conversation_id IN ({placeholders})", conversation_ids
     )
-    if _has_table(conn, "indexed_state"):
+    if table_exists(conn, "indexed_state"):
         batched_execute(
             conn,
             "DELETE FROM indexed_state WHERE conversation_id IN ({placeholders})",

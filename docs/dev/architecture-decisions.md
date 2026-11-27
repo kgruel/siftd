@@ -79,3 +79,12 @@ swap target IDs, form fields and entity kinds in output/html_tags.py. Detail
 and trace callers choose interactivity explicitly. The existing public
 html_fmt.render_tag_section entry still defaults to interactive rendering.
 The CSP source check now scans the full output package as well as serve.
+
+## 10. Put physical database diagnostics and maintenance with SQLite
+
+The CLI consumed four connections to count physical rows for restore and
+receive previews. One operation now opens a diagnostic connection, preserves
+the on-disk schema version and counts the known tables present. Tenant-aware
+business statistics count different things, including logical model names.
+File metadata and vacuum likewise have database operations. The API exports
+them directly. The command handlers retain presentation and confirmation.

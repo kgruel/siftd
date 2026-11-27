@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Push, pull and sent cursors use a shared configuration writer.
 - Ingest and HTTP operations use the same owner-aware statistics cache refresh.
 - Conversation and trace views use the same HTML tag controls.
+- Database inspection, restore and receive previews, and vacuum run through the database API.
 
 ### Fixed
 

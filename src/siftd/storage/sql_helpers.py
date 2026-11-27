@@ -10,6 +10,16 @@ SQLITE_MAX_VARIABLES = 999
 DEFAULT_BATCH_SIZE = 500
 
 
+def table_exists(conn: sqlite3.Connection, name: str) -> bool:
+    """Check the main schema for a named table, including virtual tables."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone()
+        is not None
+    )
+
+
 def has_conversation_owners_table(conn: sqlite3.Connection) -> bool:
     """Return True if the conversation_owners table exists.
 

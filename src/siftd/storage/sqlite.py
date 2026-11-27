@@ -15,6 +15,8 @@ import logging
 import os
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 
 from siftd.domain import Conversation, Prompt, Response, ToolCall
@@ -36,7 +38,7 @@ from siftd.storage.links import insert_conversation_link
 from siftd.storage.queries import ensure_workspace_pins_table
 from siftd.storage.search_log import ensure_search_log_tables
 from siftd.storage.sessions import ensure_session_tables
-from siftd.storage.sql_helpers import placeholders, price_is_complete_sql, price_join_sql
+from siftd.storage.sql_helpers import placeholders, price_is_complete_sql, price_join_sql, table_exists
 from siftd.storage.tags import (
     ensure_tag_pins_table,
     tag_derivative_conversation,
@@ -499,6 +501,49 @@ def create_empty_database(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+@dataclass(frozen=True)
+class DatabaseFileInfo:
+    size_bytes: int
+    page_size: int
+    page_count: int
+    journal_mode: str
+    schema_version: int
+    has_fts: bool
+
+
+def inspect_database(path: Path) -> DatabaseFileInfo:
+    """Read on-disk file metadata without upgrading an older schema."""
+    with closing(open_database(path, read_only=True, auto_upgrade=False)) as conn:
+        pages = get_freelist_info(conn)
+        return DatabaseFileInfo(
+            size_bytes=path.stat().st_size,
+            page_size=pages["page_size"],
+            page_count=pages["page_count"],
+            journal_mode=conn.execute("PRAGMA journal_mode").fetchone()[0],
+            schema_version=schema_version(conn),
+            has_fts=table_exists(conn, "content_fts"),
+        )
+
+
+def database_preview(path: Path) -> tuple[int, dict[str, int]]:
+    """Read the schema version and raw table counts for restore and receive previews."""
+    with closing(open_database(path, read_only=True, auto_upgrade=False)) as conn:
+        version = schema_version(conn)
+        counts = {
+            table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("conversations", "events", "tags", "content_blobs")
+            if table_exists(conn, table)
+        }
+        return version, counts
+
+
+def vacuum_database(path: Path) -> None:
+    """Compact the file and fully refresh its planner statistics."""
+    with closing(open_database(path)) as conn:
+        conn.execute("VACUUM")
+        refresh_planner_stats(conn, full=True, commit=True)
 
 
 def backup_database(source_path: Path, target_path: Path) -> None:
