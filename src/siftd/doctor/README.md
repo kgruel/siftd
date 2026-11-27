@@ -3,7 +3,7 @@
 The doctor runs a set of independent health checks over the database, config,
 and adapter sources and reports `Finding`s (`siftd doctor`, or the
 `siftd.api.doctor` wrapper). Each check is one module under `checks/`, exposing a
-class that satisfies the `Check` protocol defined in `checks/__init__.py`. A
+class that satisfies the `Check` protocol defined in [contract.py](contract.py). A
 check declares its identity and lane as class attributes — `name`,
 `description`, `cost` (`"fast" | "slow" | "deep"`), plus `has_fix`,
 `requires_db`, and `requires_embed_db` — and implements

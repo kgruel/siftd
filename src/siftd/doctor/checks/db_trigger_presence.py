@@ -1,4 +1,4 @@
-from siftd.doctor.checks import CheckContext, CheckCost, Finding
+from siftd.doctor.contract import CheckContext, CheckCost, Finding
 
 _REQUIRED_TRIGGERS = (
     "tr_event_tool_call_delete_release_blob",

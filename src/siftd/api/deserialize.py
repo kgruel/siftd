@@ -547,7 +547,7 @@ def deserialize_caveats(body: Any) -> list:
         return []
     import dataclasses
 
-    from siftd.doctor.checks import Finding
+    from siftd.doctor.contract import Finding
 
     known = {f.name for f in dataclasses.fields(Finding)}
     required = {"check", "severity", "message", "fix_available"}

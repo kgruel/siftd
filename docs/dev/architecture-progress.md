@@ -56,3 +56,30 @@ The compatibility assertion for the explicitly supported decoder alias stays.
 All peek modes now enter through the API. The file-wide exception that allowed
 any peek import by this command is gone. CLI, streaming handoff, follow and
 import-boundary tests passed (85).
+
+### 3. Doctor registration and dependency graph
+
+The scan found 23 import-order suppressions in one registry. All 23 built-ins
+now consume the contract. Doctor, embeddings-availability and caveat cases
+passed (288). The layer and cycle checks passed. Run the following from the
+worktree to emit the complete graph of explicit runtime imports, including
+function-local edges. Add `--eager` to examine the acyclic import-time subset.
+
+```sh
+PYTHONPATH=tests .venv/bin/python -m architecture.import_graph > /tmp/siftd.dot
+```
+
+The remaining function-local cycles involve config sync compatibility, storage
+pending-tag recovery, terminal warnings, HTML tag controls and embedding backend
+selection. Each needs a caller-level decision. Type-only and dynamically loaded
+plugins are outside the static graph.
+
+The full architecture gate caught a forbidden API-to-serialization dependency
+that the older manifest allowed. The stats batch was corrected to place the
+encoder with the shared values in domain/stats.py. Existing API imports and
+old pickle globals resolve. New pickles and reflection use the domain module
+name. The supported cache and wire formats are JSON. The layer manifest now
+agrees with the stricter rule, including the existing type-only check.
+
+Verification after the stats correction and doctor migration passed all four
+steps of `./dev check` on Python 3.12, including the generated documentation.

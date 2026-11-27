@@ -1042,34 +1042,6 @@ class TestDependencyDirection:
     or coupling between layers that should be independent.
     """
 
-    def test_api_does_not_import_serialization(self, src_dir):
-        """API layer must not import from serialization.
-
-        Rationale: Serialization imports API types (correct direction).
-        API importing serialization creates a cycle. If API needs to
-        serialize, the caller should do it.
-
-        Suppress with ``# arch: allow-serialization`` on the import line.
-        """
-        api_dir = src_dir / "api"
-        violations = []
-
-        for py_file in source_files(api_dir):
-            source_lines = py_file.read_text().splitlines()
-            for line_num, module in _extract_siftd_imports(py_file):
-                if module.startswith("siftd.serialization"):
-                    if 0 < line_num <= len(source_lines) and "arch: allow-serialization" in source_lines[line_num - 1]:
-                        continue
-                    rel = py_file.relative_to(REPO_ROOT)
-                    violations.append(f"{rel}:{line_num}: imports {module}")
-
-        if violations:
-            pytest.fail(
-                "API modules must not import from siftd.serialization "
-                "(serialization imports API, not the reverse):\n"
-                + "\n".join(violations)
-            )
-
     def test_storage_does_not_import_api(self, src_dir):
         """Storage layer must not import from API.
 
@@ -1118,13 +1090,8 @@ class TestDependencyDirection:
                 + "\n".join(violations)
             )
 
-    def test_no_api_serialization_cycle(self, src_dir):
-        """No import cycles between api/ and serialization/.
-
-        This is a stricter version of test_api_does_not_import_serialization
-        without the suppress comment escape hatch. It will pass once the
-        cycle is broken.
-        """
+    def test_api_does_not_import_serialization(self, src_dir):
+        """Also cover type-only references, outside the runtime import manifest."""
         api_dir = src_dir / "api"
         violations = []
 

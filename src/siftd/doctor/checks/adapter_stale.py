@@ -1,4 +1,4 @@
-from siftd.doctor.checks import CheckContext, CheckCost, Finding
+from siftd.doctor.contract import CheckContext, CheckCost, Finding
 
 # Ignore sub-second mtime jitter between filesystems and recorded values.
 _MTIME_TOLERANCE_SECONDS = 1.0

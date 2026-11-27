@@ -8,7 +8,7 @@ Ingest now repairs it per harness; a DB that only receives merges (a server)
 needs the fix run against it.
 """
 
-from siftd.doctor.checks import CheckContext, CheckCost, Finding
+from siftd.doctor.contract import CheckContext, CheckCost, Finding
 
 FIX = "siftd doctor fix --tool-aliases"
 

@@ -1,6 +1,6 @@
 """Doctor module: health checks and maintenance for siftd."""
 
-from siftd.doctor.checks import (
+from siftd.doctor.contract import (
     Check,
     CheckContext,
     CheckCost,

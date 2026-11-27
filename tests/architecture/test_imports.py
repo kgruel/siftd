@@ -5,10 +5,12 @@ and in sync with the codebase.
 """
 
 import ast
+from graphlib import TopologicalSorter
 from pathlib import Path
 
 import pytest
 
+from architecture.import_graph import dependency_graph, imported_modules
 from architecture.support import REPO_ROOT, SRC, source_files
 
 # Architecture groups (layered, lowest → highest):
@@ -38,14 +40,13 @@ ALLOWED_DEPS: dict[str, list[str]] = {
     "ingestion": ["domain", "storage", "adapters", "content", "utilities"],
     "peek": ["domain", "adapters", "utilities"],
     "search": ["domain", "storage", "embeddings", "peek", "utilities"],
-    "output": ["domain", "storage", "search", "serialization", "utilities", "content"],
+    "output": ["domain", "serialization", "utilities", "content"],
     "doctor": ["domain", "storage", "adapters", "embeddings", "output", "utilities"],
-    "serve": ["domain", "storage", "search", "serialization", "api", "output", "utilities"],  # output: html_routes uses format_registry + html_fmt for fragment rendering
+    "serve": ["domain", "serialization", "api", "output", "utilities"],  # output: html_routes uses format_registry + html_fmt for fragment rendering
     "api": [
         "domain",
         "storage",
         "search",
-        "serialization",
         "peek",
         "doctor",
         "ingestion",
@@ -91,67 +92,7 @@ MODULE_GROUPS: dict[str, str] = {
     "dateparse": "utilities",
     "errors": "utilities",
     "safecall": "utilities",
-    "__init__": "api",
 }
-
-def get_siftd_imports(file_path: Path) -> list[str]:
-    """Extract siftd.* imports from a Python file.
-
-    Returns list of module paths.
-    """
-    source = file_path.read_text()
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return []
-
-    def is_type_checking_test(node: ast.AST) -> bool:
-        if isinstance(node, ast.Name) and node.id == "TYPE_CHECKING":
-            return True
-        if isinstance(node, ast.Attribute) and node.attr == "TYPE_CHECKING":
-            return True
-        return False
-
-    class SiftdImportCollector(ast.NodeVisitor):
-        def __init__(self) -> None:
-            self.imports: list[str] = []
-            self._type_checking_depth = 0
-
-        def visit_If(self, node: ast.If) -> None:
-            if is_type_checking_test(node.test):
-                self._type_checking_depth += 1
-                for child in node.body:
-                    self.visit(child)
-                self._type_checking_depth -= 1
-                for child in node.orelse:
-                    self.visit(child)
-                return
-            self.generic_visit(node)
-
-        def visit_Import(self, node: ast.Import) -> None:
-            if self._type_checking_depth:
-                return
-            for alias in node.names:
-                if alias.name.startswith("siftd."):
-                    self.imports.append(alias.name)
-
-        def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-            if self._type_checking_depth:
-                return
-            if node.module and node.module.startswith("siftd."):
-                self.imports.append(node.module)
-
-    collector = SiftdImportCollector()
-    collector.visit(tree)
-    return collector.imports
-
-
-def module_name_from_path(file_path: Path, src_dir: Path) -> str:
-    """Return full module path (siftd.*) for a source file."""
-    rel = file_path.relative_to(src_dir)
-    parts = rel.with_suffix("").parts
-    return "siftd." + ".".join(parts)
-
 
 def group_for_module(module_path: str) -> str | None:
     """Return the architecture group for a siftd module path."""
@@ -178,29 +119,25 @@ def test_import_rules():
     ungrouped_imports: list[str] = []
     violations: list[str] = []
 
-    for file_path in source_files():
-        module_path = module_name_from_path(file_path, SRC)
+    for module_path, targets in dependency_graph().items():
         source_group = group_for_module(module_path)
         if source_group is None:
-            rel_path = file_path.relative_to(SRC)
-            ungrouped_files.append(f"{rel_path} ({module_path})")
+            ungrouped_files.append(module_path)
             continue
 
         allowed_targets = set(ALLOWED_DEPS.get(source_group, [])) | {source_group}
 
-        for imported_module in get_siftd_imports(file_path):
+        for imported_module in targets:
             target_group = group_for_module(imported_module)
             if target_group is None:
-                rel_path = file_path.relative_to(SRC)
-                ungrouped_imports.append(f"{rel_path} imports {imported_module}")
+                ungrouped_imports.append(f"{module_path} imports {imported_module}")
                 continue
 
             if target_group in allowed_targets:
                 continue
 
-            rel_path = file_path.relative_to(SRC)
             violations.append(
-                f"{source_group} ({rel_path}) cannot import {target_group} ({imported_module})"
+                f"{source_group} ({module_path}) cannot import {target_group} ({imported_module})"
             )
 
     if ungrouped_files or ungrouped_imports or violations:
@@ -214,6 +151,28 @@ def test_import_rules():
         if violations:
             parts.append("Import violations:\n" + "\n".join(sorted(violations)))
         pytest.fail("\n\n".join(parts))
+
+
+def test_eager_modules_and_allowed_layers_are_acyclic():
+    """A new import-time cycle fails with its module path from CycleError."""
+    for graph in (dependency_graph(eager=True), ALLOWED_DEPS):
+        tuple(TopologicalSorter(graph).static_order())
+
+
+def test_import_resolution_includes_relative_and_root_imports():
+    tree = ast.parse(
+        "from .. import storage as db\n"
+        "from siftd import peek, __version__\n"
+        "if TYPE_CHECKING:\n    import siftd.search\n"
+        "else:\n    from . import query\n"
+        "def local():\n    from ..peek import follow_session"
+    )
+    modules = {"siftd.storage", "siftd.peek", "siftd.cli.query"}
+    expected = modules | {"siftd"}
+    assert set(imported_modules(tree, package="siftd.cli", modules=modules, eager=True)) == expected
+    lazy = ast.parse("async def local():\n    import siftd.search")
+    assert set(imported_modules(lazy, package="siftd.cli", modules=modules, eager=False)) == {"siftd.search"}
+    assert not set(imported_modules(lazy, package="siftd.cli", modules=modules, eager=True))
 
 
 def find_sqlite3_connect_calls(file_path: Path) -> list[tuple[int, str]]:

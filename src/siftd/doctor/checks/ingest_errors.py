@@ -1,6 +1,6 @@
 import os
 
-from siftd.doctor.checks import CheckContext, CheckCost, Finding
+from siftd.doctor.contract import CheckContext, CheckCost, Finding
 
 
 class IngestErrorsCheck:

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The stats cache, CLI and HTTP statistics now use one JSON encoder.
 - Live session follow uses the same peek API as session detail.
+- Doctor checks share a registry-independent contract. Architecture tests now check import-time cycles.
 
 ### Fixed
 

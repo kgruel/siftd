@@ -1,4 +1,4 @@
-from siftd.doctor.checks import CheckContext, CheckCost, Finding
+from siftd.doctor.contract import CheckContext, CheckCost, Finding
 
 _DRIFT_SQL = """
 SELECT cb.hash, cb.ref_count, COALESCE(actual.cnt, 0) AS actual

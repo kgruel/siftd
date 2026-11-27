@@ -38,7 +38,7 @@ from siftd.output.status import severity_glyph, severity_mark, severity_rank
 if TYPE_CHECKING:
     from painted import Block, Style
 
-    from siftd.doctor.checks import Finding
+    from siftd.doctor.contract import Finding
 
 __all__ = ["render_findings_block", "render_progress_block", "severity_glyph"]
 

@@ -16,3 +16,14 @@ same read in follow mode. The API now exports the backend's event, encoder and
 follow function directly. It already exports the error type. Keeping their
 identity preserves exception handling and event callbacks. A second streaming
 interface would give callers another event representation to translate.
+
+## 3. Invert the doctor registry dependency
+
+Every built-in check previously imported its runtime context and result types
+from the registry that imported the check. Moving those types and their
+connection lifecycle to doctor/contract.py removes the only cycle of explicit
+eager module imports. Lazy-loading the registry instead would preserve the
+dependency and make import order harder to exercise. The existing module paths
+still export identical class objects, and the registry still defines order and
+membership. The import manifest now resolves relative and package-root imports.
+A topological sort checks eager modules and permitted layer directions.

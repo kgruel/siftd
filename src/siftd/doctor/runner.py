@@ -4,8 +4,8 @@ import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from siftd.doctor.checks import (
-    BUILTIN_CHECKS,
+from siftd.doctor.checks import BUILTIN_CHECKS
+from siftd.doctor.contract import (
     CheckContext,
     CheckInfo,
     Finding,

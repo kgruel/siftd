@@ -1,4 +1,4 @@
-from siftd.doctor.checks import CheckContext, CheckCost, Finding
+from siftd.doctor.contract import CheckContext, CheckCost, Finding
 
 # Presets that speak to a self-hosted/local endpoint by design — no bearer key is
 # expected for these, unlike the cloud providers (voyage/openai/gemini/jina/mistral).

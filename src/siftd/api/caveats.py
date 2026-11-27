@@ -21,7 +21,7 @@ from datetime import UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from siftd.doctor.checks import Finding
+from siftd.doctor.contract import Finding
 
 _log = logging.getLogger(__name__)
 
