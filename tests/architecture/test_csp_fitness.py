@@ -28,7 +28,7 @@ from architecture.support import REPO_ROOT, SRC, source_files
 # Every source that emits HTML the serve layer can return.
 _HTML_EMITTING_SOURCES = [
     *source_files(SRC / "serve"),
-    SRC / "output" / "html_fmt.py",
+    *source_files(SRC / "output"),
 ]
 
 # First-party JS served under the CSP (vendored libraries excluded: T3 covers

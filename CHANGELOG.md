@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CLI and REST search share result projections for chunks, conversations and threads.
 - Push, pull and sent cursors use a shared configuration writer.
 - Ingest and HTTP operations use the same owner-aware statistics cache refresh.
+- Conversation and trace views use the same HTML tag controls.
 
 ### Fixed
 

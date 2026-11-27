@@ -26,6 +26,7 @@ The CLI and REST JSON formatters share the result projections in
 | [gutter.py](gutter.py) | The grain gutter — a per-line left-margin mark encoding a narrative line's kind. |
 | [help.py](help.py) | One help grammar for every CLI surface — root, branch, and leaf. |
 | [html_fmt.py](html_fmt.py) | HTML fragment output format — renders conversations as htmx-swappable fragments. |
+| [html_tags.py](html_tags.py) | HTML tag chips, editing form and fragment swap targets. |
 | [json_fmt.py](json_fmt.py) | JSON output format — renders conversations as structured JSON. |
 | [listing.py](listing.py) | Report-structure atoms — an underlined section heading and a key:value listing. |
 | [live.py](live.py) | Live-render policy over painted's ``InPlaceRenderer``. |

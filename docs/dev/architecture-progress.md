@@ -135,3 +135,9 @@ The read-only URI guard now uses the shared source traversal. Old and new
 counts matched on every production file and on synthetic nested f-strings and
 docstrings. A regression covers both URI markers together inside an async
 nested function. All three URI tests passed.
+
+### 9. HTML tag controls
+
+The trace and HTML formatter no longer depend on each other. The targeted HTML,
+CSP, narrative and rendering tests passed (244). Local Chromium passed all
+56 browser smoke checks, including both CSP observers.

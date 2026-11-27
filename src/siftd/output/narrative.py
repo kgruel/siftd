@@ -9,6 +9,7 @@ This module owns the presentation-specific emitters — ``MarkdownEmitter`` and
 from __future__ import annotations
 
 from siftd.output.common import truncate_text
+from siftd.output.html_tags import render_tag_section
 
 __all__ = ["HtmlEmitter", "MarkdownEmitter"]
 
@@ -221,14 +222,13 @@ class HtmlEmitter:
         """
         if not self._interactive_tags or not target_id:
             return ""
-        from siftd.output.html_fmt import _render_tag_section
 
         # Pick the map by entity kind: block targets are event_content ULIDs,
         # everything else is an events ULID. Never fall through across maps.
         tag_map = self._block_tags if entity_type == "block" else self._event_tags
         pairs = (tag_map or {}).get(target_id, [])
-        section = _render_tag_section(
-            target_id, pairs, True,
+        section = render_tag_section(
+            target_id, pairs,
             tag_action_url=self._tag_action_url,
             tag_suggest_url=self._tag_suggest_url,
             entity_type=entity_type,

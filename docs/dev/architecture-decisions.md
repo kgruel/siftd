@@ -70,3 +70,12 @@ The URI guard had copied the walker's nested-function attribution and
 outermost-match rule. The guard now supplies the matching URI as the label
 and counts each marker in that URI independently. This keeps the specific
 rule local and avoids changing the callback contract of the other guards.
+
+## 9. Give HTML tag controls one renderer independent of the surrounding view
+
+Rendering a trace block imported the top-level HTML formatter, which in turn
+imported the narrative emitter. The shared fragment now owns its escaping,
+swap target IDs, form fields and entity kinds in output/html_tags.py. Detail
+and trace callers choose interactivity explicitly. The existing public
+html_fmt.render_tag_section entry still defaults to interactive rendering.
+The CSP source check now scans the full output package as well as serve.
