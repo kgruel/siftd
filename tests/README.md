@@ -113,7 +113,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 211 | 3682 |
+| `tests/` | 211 | 3681 |
 | `tests/adapters/` | 21 | 473 |
 | `tests/architecture/` | 18 | 101 |
 | `tests/cli/` | 31 | 691 |
@@ -301,7 +301,7 @@ docstring so its row is meaningful.
 | [test_shell_categorization.py](test_shell_categorization.py) | 7 | Tests for categorize_shell_command — pure function with 15 categories. |
 | [test_slice.py](test_slice.py) | 16 | Tests for siftd db slice — filtered database export. |
 | [test_sql_helper_hygiene.py](test_sql_helper_hygiene.py) | 15 | H4: SQL helper hygiene — table and column allowlist tests. |
-| [test_stats_cache.py](test_stats_cache.py) | 14 | Tests for stats cache (write at ingest, read in db stats). |
+| [test_stats_cache.py](test_stats_cache.py) | 13 | Tests for stats cache (write at ingest, read in db stats). |
 | [test_stats_usage_owner_scope.py](test_stats_usage_owner_scope.py) | 5 | Owner-scoping regression tests for the /stats usage breakdowns. |
 | [test_status.py](test_status.py) | 11 | Contract tests for the status vocabulary (output/status.py). |
 | [test_storage.py](test_storage.py) | 96 | Tests for siftd storage layer coverage. |

@@ -43,3 +43,10 @@ package guides, schema and adapter compatibility contracts, test lanes,
 dependency declarations, existing project-map records and recent changes.
 Static scans do not resolve arbitrary runtime plugin loading or prove semantic
 equivalence. Audit decisions and verification results are appended per batch.
+
+### 1. Statistics payload
+
+The base harness passed on Python 3.14. The targeted Python 3.12 baseline
+passed 535 tests with 15 skips. CI generates reference docs on 3.12, so the
+subsequent batches use that interpreter. The migrated cache tests passed (12).
+The compatibility assertion for the explicitly supported decoder alias stays.

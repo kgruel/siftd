@@ -17,5 +17,6 @@ See [Data Model](../../../docs/concepts/data-model.md) for how this hierarchy ma
 | [search_types.py](search_types.py) | Shared search-domain types used across API/search/storage/output layers. |
 | [shell_categories.py](shell_categories.py) | Shell command categorization logic. |
 | [source.py](source.py) | Source abstraction for adapter inputs. |
+| [stats.py](stats.py) | Statistics values and their portable JSON representation. |
 | [sync.py](sync.py) | Domain models for sync operations. |
 <!-- gen:end -->

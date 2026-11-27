@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The stats cache, CLI and HTTP statistics now use one JSON encoder.
+
 ### Fixed
 
 - **Declared tool aliases take effect on a database that already holds the

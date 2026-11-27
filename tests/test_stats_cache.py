@@ -18,7 +18,6 @@ from siftd.api.stats import (
     ToolStats,
     WorkspaceStats,
     _dict_to_stats,
-    _stats_to_dict,
     dict_to_stats,
     effective_db_mtime_ns,
     read_stats_cache,
@@ -85,7 +84,7 @@ class TestStatsRoundTrip:
         db_file.write_bytes(b"x" * 1024)
         stats = _make_stats(db_file)
 
-        d = _stats_to_dict(stats)
+        d = serialize_stats(stats)
         restored = dict_to_stats(d)
 
         assert restored.counts == stats.counts
@@ -107,7 +106,7 @@ class TestStatsRoundTrip:
         db_file.write_bytes(b"x" * 1024)
         stats = _make_stats(db_file)
 
-        d = _stats_to_dict(stats)
+        d = serialize_stats(stats)
         assert _dict_to_stats(d) == dict_to_stats(d)
 
     def test_serialize_stats_contract_matches_dataclasses(self, tmp_path):
@@ -123,13 +122,6 @@ class TestStatsRoundTrip:
             f.name for f in dataclass_fields(TokenCoverageByHarness)
         }
 
-    def test_api_and_serialization_serializers_match(self, tmp_path):
-        db_file = tmp_path / "siftd.db"
-        db_file.write_bytes(b"x" * 1024)
-        stats = _make_stats(db_file)
-
-        assert _stats_to_dict(stats) == serialize_stats(stats)
-
     def test_write_read_roundtrip(self, tmp_path, monkeypatch):
         db_file = tmp_path / "siftd.db"
         db_file.write_bytes(b"x" * 1024)
@@ -141,7 +133,9 @@ class TestStatsRoundTrip:
         write_stats_cache(stats)
 
         cache = stats_cache_path()
-        assert cache.exists()
+        payload = json.loads(cache.read_text())
+        del payload["_meta"]
+        assert payload == serialize_stats(stats)
 
         restored = read_stats_cache(db_path=db_file)
         assert restored is not None

@@ -1204,7 +1204,7 @@ def write_stats_cache(stats: DatabaseStats, *, owner: str | None = ..., db_mtime
 Read cached stats if the cache exists and matches.
 
 ```python
-def read_stats_cache(*, db_path: pathlib.Path | None = ..., owner: str | None = ..., require_fresh: bool = ...) -> siftd.api.stats.DatabaseStats | None
+def read_stats_cache(*, db_path: pathlib.Path | None = ..., owner: str | None = ..., require_fresh: bool = ...) -> siftd.domain.stats.DatabaseStats | None
 ```
 
 ## Export
