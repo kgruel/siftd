@@ -326,3 +326,10 @@ for the Claude fixture. With one conversation per model its Claude input
 rounded to 0.00 Mtok because the report summed the native 2. Reading the
 rollup gives 0.04 Mtok. The report still uses the nullable source fields to
 distinguish unreported input or output from a measured zero at model grain.
+
+The event-level inspection exposed a second difference. `show <response-id>
+--json` preserves provider-native values, including null. Its plain-text
+renderer converted null to zero, printing `0 in / 5 out` for (null, 5)
+and hiding the line for (0, 0). The renderer now prints only reported
+directions, including measured zeroes. The CLI regression exercises four
+nullable pairs against stored response events.

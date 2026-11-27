@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Response event detail displays measured zero token counts and omits directions the provider did not report.
+
 - The built-in `model-usage` report includes cache reads and writes in input and total Mtok.
 
 - Vocabulary lookups use the active database transaction. Interleaved writers

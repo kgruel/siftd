@@ -103,3 +103,25 @@ class TestSmartRouting:
         # Single response in fixture: prev/next both None
         assert d["neighbors"]["prev_event_id"] is None
         assert d["neighbors"]["next_event_id"] is None
+
+
+@pytest.mark.parametrize(("inputs", "outputs", "expected"), [
+    (None, 5, "5 out"),
+    (0, None, "0 in"),
+    (0, 0, "0 in / 0 out"),
+    (None, None, None),
+])
+def test_show_response_renders_only_reported_token_counts(event_db, capsys, inputs, outputs, expected):
+    import sqlite3
+    from contextlib import closing
+
+    db, _c, _p, response, _tc = event_db
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("UPDATE event_response SET input_tokens=?, output_tokens=?", (inputs, outputs))
+        conn.commit()
+
+    assert main(["--db", str(db), "show", response]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split(maxsplit=1)[1] for line in lines if line.startswith("Tokens ")] == (
+        [expected] if expected is not None else []
+    )

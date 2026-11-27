@@ -116,7 +116,7 @@ docstring so its row is meaningful.
 | `tests/` | 212 | 3685 |
 | `tests/adapters/` | 21 | 474 |
 | `tests/architecture/` | 18 | 101 |
-| `tests/cli/` | 31 | 692 |
+| `tests/cli/` | 31 | 693 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -415,7 +415,7 @@ docstring so its row is meaningful.
 | [cli/test_sessions_cli.py](cli/test_sessions_cli.py) | 4 | Tests for siftd.cli.sessions handlers. |
 | [cli/test_show.py](cli/test_show.py) | 6 | Tests for `siftd show` — the canonical conversation reader. |
 | [cli/test_show_argparse.py](cli/test_show_argparse.py) | 21 | CLI-layer argparse tests for anchor + window flags on siftd show <id>. |
-| [cli/test_show_smart_routing.py](cli/test_show_smart_routing.py) | 6 | Phase 4: smart-routing of `siftd show <id>` between conversations and events. |
+| [cli/test_show_smart_routing.py](cli/test_show_smart_routing.py) | 7 | Phase 4: smart-routing of `siftd show <id>` between conversations and events. |
 | [cli/test_show_tools.py](cli/test_show_tools.py) | 6 | — |
 | [cli/test_tags.py](cli/test_tags.py) | 76 | Tests for siftd tag CLI command (apply, remove, list, rename, delete). |
 | [cli/test_update_check_isolation.py](cli/test_update_check_isolation.py) | 1 | Routine CLI calls must not start background update checks in the test suite. |

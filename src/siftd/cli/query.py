@@ -130,13 +130,13 @@ def _query_event_detail(args, *, conn=None) -> int:
         ks = detail.kind_specific
         if ks.get("model"):
             pairs.append(("Model", [(ks["model"], ds.model)]))
-        in_toks = ks.get("input_tokens") or 0
-        out_toks = ks.get("output_tokens") or 0
-        if in_toks or out_toks:
-            pairs.append((
-                "Tokens",
-                [(f"{fmt_tokens(in_toks)} in / {fmt_tokens(out_toks)} out", ds.metric)],
-            ))
+        counts = [
+            f"{fmt_tokens(count)} {direction}"
+            for count, direction in ((ks.get("input_tokens"), "in"), (ks.get("output_tokens"), "out"))
+            if count is not None
+        ]
+        if counts:
+            pairs.append(("Tokens", [(" / ".join(counts), ds.metric)]))
         children = ks.get("tool_calls") or []
         if children:
             pairs.append(("Tool calls", [(fmt_count(len(children)), ds.metric)]))
