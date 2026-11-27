@@ -131,13 +131,80 @@ def get_tag_assignments(
     ]
 
 
+def rename_pending_tag(
+    conn: sqlite3.Connection,
+    old_name: str,
+    new_name: str,
+    *,
+    commit: bool = False,
+) -> int:
+    """Rename queued pending tags, collapsing duplicates onto the new name."""
+    if old_name == new_name:
+        return 0
+
+    removed_duplicates = conn.execute(
+        """
+        DELETE FROM pending_tags
+        WHERE tag_name = ?
+          AND EXISTS (
+              SELECT 1
+              FROM pending_tags existing
+              WHERE existing.harness_session_id = pending_tags.harness_session_id
+                AND existing.tag_name = ?
+                AND existing.entity_type = pending_tags.entity_type
+                AND (
+                    existing.exchange_index = pending_tags.exchange_index
+                    OR (
+                        existing.exchange_index IS NULL
+                        AND pending_tags.exchange_index IS NULL
+                    )
+                )
+                AND (
+                    existing.last_marker = pending_tags.last_marker
+                    OR (
+                        existing.last_marker IS NULL
+                        AND pending_tags.last_marker IS NULL
+                    )
+                )
+          )
+        """,
+        (old_name, new_name),
+    ).rowcount
+
+    renamed = conn.execute(
+        "UPDATE pending_tags SET tag_name = ? WHERE tag_name = ?",
+        (new_name, old_name),
+    ).rowcount
+
+    if commit:
+        conn.commit()
+
+    return removed_duplicates + renamed
+
+
+def delete_pending_tag(
+    conn: sqlite3.Connection,
+    tag_name: str,
+    *,
+    commit: bool = False,
+) -> int:
+    """Delete queued pending tags for a removed tag name."""
+    removed = conn.execute(
+        "DELETE FROM pending_tags WHERE tag_name = ?",
+        (tag_name,),
+    ).rowcount
+
+    if commit:
+        conn.commit()
+
+    return removed
+
+
 def rename_tag(conn: sqlite3.Connection, old_name: str, new_name: str, *, commit: bool = False) -> bool:
     """Rename a tag. Returns True if renamed, False if old_name not found.
 
     Raises ValueError if new_name already exists.
     """
-    from siftd.storage.sessions import rename_pending_tag
-
     if get_tag_id(conn, new_name) is not None:
         raise ValueError(f"Tag '{new_name}' already exists")
 
@@ -153,8 +220,6 @@ def rename_tag(conn: sqlite3.Connection, old_name: str, new_name: str, *, commit
 
 def delete_tag(conn: sqlite3.Connection, name: str, *, commit: bool = False) -> int:
     """Delete a tag and all its associations. Returns count of entity associations removed."""
-    from siftd.storage.sessions import delete_pending_tag
-
     cur = conn.execute("SELECT id FROM tags WHERE name = ?", (name,))
     row = cur.fetchone()
     if not row:

@@ -167,3 +167,10 @@ and a quoted schema name.
 The CLI options, target parser and storage validator now derive their marker
 names from the pending-tag resolver. All 507 targeted tests passed. Tag help
 was byte-identical before and after, including the tool_call spelling.
+
+### 13. Tag rename and deletion
+
+Tag mutations own changes to both stored assignments and queued names. The
+sessions module continues to expose the two pending-name operations and
+depends on tags in one direction. Session, storage, target, CLI, doctor and
+import tests passed (396).

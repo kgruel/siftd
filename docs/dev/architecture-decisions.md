@@ -104,3 +104,10 @@ kind for an exchange is distinct from its anchor prompt. Deriving the API's
 ordered marker-to-kind view and argparse flags from this table preserves that
 distinction in every path. The private Pi v1 exposure report has fixed output
 buckets that intentionally collapse unrecognized persisted strings to "other".
+
+## 13. Keep queued tag renames with their transaction
+
+Renaming or deleting a tag updates queued names on the same connection.
+Grouping the two existing queued-name operations with the tag CRUD operation
+removes a circular dependency without splitting the transaction or changing
+deduplication. Queue recovery still owns deciding which event gets a tag.

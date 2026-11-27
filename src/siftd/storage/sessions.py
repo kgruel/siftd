@@ -14,6 +14,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from siftd.ids import ulid as _ulid
+from siftd.storage.tags import apply_tag, get_or_create_tag
+from siftd.storage.tags import delete_pending_tag as delete_pending_tag
+from siftd.storage.tags import rename_pending_tag as rename_pending_tag
 
 _logger = logging.getLogger(__name__)
 
@@ -249,75 +252,6 @@ def queue_tag(
         conn.commit()
 
     return ulid
-
-
-def rename_pending_tag(
-    conn: sqlite3.Connection,
-    old_name: str,
-    new_name: str,
-    *,
-    commit: bool = False,
-) -> int:
-    """Rename queued pending tags, collapsing duplicates onto the new name."""
-    if old_name == new_name:
-        return 0
-
-    removed_duplicates = conn.execute(
-        """
-        DELETE FROM pending_tags
-        WHERE tag_name = ?
-          AND EXISTS (
-              SELECT 1
-              FROM pending_tags existing
-              WHERE existing.harness_session_id = pending_tags.harness_session_id
-                AND existing.tag_name = ?
-                AND existing.entity_type = pending_tags.entity_type
-                AND (
-                    existing.exchange_index = pending_tags.exchange_index
-                    OR (
-                        existing.exchange_index IS NULL
-                        AND pending_tags.exchange_index IS NULL
-                    )
-                )
-                AND (
-                    existing.last_marker = pending_tags.last_marker
-                    OR (
-                        existing.last_marker IS NULL
-                        AND pending_tags.last_marker IS NULL
-                    )
-                )
-          )
-        """,
-        (old_name, new_name),
-    ).rowcount
-
-    renamed = conn.execute(
-        "UPDATE pending_tags SET tag_name = ? WHERE tag_name = ?",
-        (new_name, old_name),
-    ).rowcount
-
-    if commit:
-        conn.commit()
-
-    return removed_duplicates + renamed
-
-
-def delete_pending_tag(
-    conn: sqlite3.Connection,
-    tag_name: str,
-    *,
-    commit: bool = False,
-) -> int:
-    """Delete queued pending tags for a removed tag name."""
-    removed = conn.execute(
-        "DELETE FROM pending_tags WHERE tag_name = ?",
-        (tag_name,),
-    ).rowcount
-
-    if commit:
-        conn.commit()
-
-    return removed
 
 
 def rekey_pending_tags(
@@ -673,8 +607,6 @@ def _apply_pending_rows(
     deletes some of them can partition by the classification already made here
     instead of re-deriving which rows those were.
     """
-    from siftd.storage.tags import apply_tag, get_or_create_tag
-
     applied: list[AppliedPendingTag] = []
     unresolved: list[tuple[str, UnresolvedPendingTag]] = []
     consumed_ids: set[str] = set()
