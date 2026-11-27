@@ -1,11 +1,12 @@
 # Architecture governance
 
 Audit base `03d1daa0` (0.13.1 plus the unreleased alias repair and dev deploy).
+Implementation head `470e70a5` on `architecture/governance`.
 Use the [tracked project map](../../.loops/data/project-map.jsonl) for capabilities,
 components and their dependencies, interfaces, data owners and flow stages. Its
 [schema](../../.loops/project-map.vertex) defines how to fold the JSONL by key.
 This log records findings against that map. Release scope belongs in the project
-roadmap. Historical entries here are observations at the audit base.
+roadmap. Each numbered entry below describes the tree at that round.
 
 ## Ownership and constraints verified in the audit
 
@@ -20,20 +21,70 @@ roadmap. Historical entries here are observations at the audit base.
 | Operations | errors.py maps failures to process and HTTP outcomes. safecall.py handles exceptions. doctor runs checks against thread-local connections and shared discovery. | Progress events, log records, stderr notices and JSON results have distinct consumers. Sync retry and DB transaction boundaries belong to their operations. |
 | Delivery | pyproject.toml and uv.lock define Python dependencies and optional extras. scripts/ drives lint, architecture tests, base/serve/embed/slow lanes and generated docs. | CI tests multiple Python versions. Browser smoke is a separate manual UI check. |
 
-## Audit pool
+## Architecture and state inventory
 
-| Finding | Disposition and verification target |
+The project map folds to 17 product capabilities, 17 components, 17 interfaces,
+11 architectural patterns, 30 state and data entries, nine flows with 49 stages,
+and 18 invariants. Use the map's `owned_by` and `derived_from` fields to trace
+durable and derived data. Each entry has a repository evidence path.
+The generated [schema reference](../reference/schema.md) inventories physical
+tables and columns. The [architecture decisions](architecture-decisions.md)
+record alternatives and compatibility constraints for the changes below.
+
+| Surface | Ownership and dependency direction |
 |---|---|
-| Stats cache encoder duplicates the full CLI/REST encoder | Migrate the writer and compare persisted payload and restored stats. |
-| Peek follow calls the backend through an import exception | Route through the API. Remove the whole exception. Preserve ambiguous-session diagnostics and NDJSON. |
-| Doctor registry and 23 checks eagerly import each other | Separate check contract and context from ordered registry. Keep old import paths and test import direction. |
-| Search chunk, conversation, and tier projections copied between formatters | Share projection in serialization and exercise local and wire entry points. Preserve wire-only reconstruction data. |
-| Layer manifest ignores relative and root imports | Resolve package imports and check actual eager cycles. Publish a reproducible module graph. |
-| Read-only URI guard has a private copy of the source walker | Compare nested-scope and combined-marker counts before consolidating. |
-| Config sync forwarding API | Preserve named functions while their callers and compatibility commitments remain. |
-| Similar adapter integer coercions and table-existence predicates | Same syntax can encode different source-field and table contracts. Inspect underlying owners before changing them. |
-| Delegated file reference lengths and tag reconstruction | Investigate separately with transport fixtures before changing observable output. |
-| Runtime package split | Historical proposal in package-split-plan-2026-06-22.md. Packaging and install boundaries require a product decision. |
+| CLI and HTTP | Commands and routes consume API operations. CLI JSON and HTTP wire projections use serialization. HTTP authentication and owner scoping are enforced on requests. Client token storage and refresh live in credentials.py. |
+| Persisted state | Storage owns schema migrations, vocabulary identity, content blobs, the event ledger, FTS and usage rollups. The write transaction owns new IDs. Session hooks register active sessions. Ingest resolves queued targets. |
+| Cached state | Statistics use owner-scoped JSON files. SQLite owns the data they summarize. The embedding index and its in-memory vectors are derived from conversation data. Backend instances are cached per settings snapshot. |
+| Display and extension code | Painted and the output theme own terminal rendering. HTML fragments and CSS own the browser presentation. Serve loads its vendored htmx and syntax-highlighting assets. The adapter and formatter registries own discovery. Plugin hooks use the installed CLI. |
+| Diagnostics and failure handling | The exception taxonomy maps CLI and HTTP results. Doctor owns a check context per run and connections per worker. Sync, credential refresh and remote inference have different retry conditions and user-visible outcomes. |
+| Tooling and deployment | The dev dispatcher delegates to scripts. GitHub runs the Python matrix and optional lanes, and its publish workflow handles releases. GitLab builds the container and updates the dev deployment. The homelab smoke setup and bench corpora are separate consumers. |
+
+### Dependency graph
+
+The executable [layer manifest](../../tests/architecture/test_imports.py)
+covers 15 runtime layers. Using the same resolver on each revision gave the
+following counts. A cycle group is a maximal set of mutually reachable
+modules. Dynamic plugin imports and type-checking-only edges are outside
+this static graph.
+
+| Measurement | Audit base | Implementation head |
+|---|---:|---:|
+| Production Python modules | 203 | 210 |
+| Explicit runtime import edges | 887 | 914 |
+| Import-time edges | 476 | 505 |
+| Runtime cycle groups | 6 (35 modules) | 0 |
+| Import-time cycle groups | 1 (24 modules) | 0 |
+
+Generate the complete graph in Graphviz DOT from the worktree. The command
+derives the artifact from the same resolver used by the tests.
+
+```sh
+PYTHONPATH=tests .venv/bin/python -m architecture.import_graph > docs/dev/architecture-dependencies.dot
+```
+
+### Optimization task pool
+
+| Disposition | Finding and evidence |
+|---|---|
+| Closed | Statistics value types, JSON projection and cache refresh, rounds 1 and 7. |
+| Closed | Peek API access, doctor import direction, and module graph enforcement, rounds 2, 3 and 16. |
+| Closed | Search row and tier projections, round 4. |
+| Closed | Remote cursor persistence, config file I/O and ten named compatibility exports, rounds 5 and 14. |
+| Closed | Process-wide vocabulary IDs and workspace rollback, round 6. |
+| Closed | Read-only architecture walker and SQL boundary exceptions, rounds 8 and 10. |
+| Closed | Shared HTML tag controls and terminal policy, rounds 9 and 15. |
+| Closed | SQLite table presence across migrations, reports and merge, round 11. |
+| Closed | Session marker vocabulary and queued-name transactions, rounds 12 and 13. |
+| Closed | Ambient source discovery in the no-op ingest cache test, round 17. |
+| Closed | Pi, VSCode and OpenCode JSON integer checks, round 18. Field-specific units, ranges and failure handling remain with the decoders. |
+| Retain | The two package-level lazy search exports populate different module globals. A shared dispatcher would still require both Python module hooks and their public export sets. |
+| Retain | Adapter v1 and the legacy agent-parent lookup have removal versions in api/compat.py. Historical SQLite fixtures exercise migrations. |
+| Pending product decision | Strict dashboard cache freshness during an uncheckpointed write. Round 7 records the observed stale read and the cost of a full recomputation. |
+| Pending product decision | Delegated file-reference lengths and tags. A wire reference with length 27 becomes a content-free FileRef and renders length 0. The chunk deserializer omits wire tags. Decide what a remote CLI client should expose before altering its output. |
+| Pending product decision | The historical package-split proposal changes installation and distribution contracts. The existing optional extras already have separate CI lanes. |
+| Pending contract clarification | Ingest help describes `--path` as additional directories. A location override supplies replacement roots, and nested per-adapter overrides have their own precedence. Pin the intended precedence before changing discovery. |
+| Pending map signature | The canonical map includes this audit. The existing signing key was unavailable. Deep store verification matched all 176 facts and re-derived the previous signed tick. The latest 17 facts await a new seal. |
 
 ## Verification history
 
@@ -224,3 +275,16 @@ behavior remain with their respective decoders. The three-adapter baseline
 passed 124 tests. The expanded suite passed 702 with 15 skips. Independent
 comparison matched 64 old/new results across booleans, floats, negative
 values and signed integer boundaries.
+
+## Integration verification
+
+The final implementation passed `./dev check --all -v` on Python 3.12. The
+architecture lane passed 191 tests with 15 skips, the base lane passed 5,243
+with one skip, serve passed 358 with four skips, embeddings passed 111 and the
+slow lane passed one. Type checking, lint and generated documentation passed.
+The HTML migration also passed all 56 Chromium browser smoke checks.
+
+The final map review checked all 15 layer records against the executable
+manifest, resolved the new typed references and evidence links, and regenerated
+the full DOT graph. `sl store verify .loops/project-map.vertex --deep`
+verified the canonical store line by line and re-derived its signed history.
