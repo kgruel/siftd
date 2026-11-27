@@ -1,16 +1,15 @@
 """Sync-specific configuration accessors.
 
 This module holds sync domain accessors/mutators extracted from ``siftd.config``.
-Config infrastructure (schema, load/save primitives) remains in ``siftd.config``.
+The schema lives in ``siftd.config``. TOML file I/O lives in ``siftd.config_document``.
 """
 
 from typing import cast
 
 import tomlkit
-import tomlkit.exceptions
 from tomlkit.container import Container
 
-from siftd.config import _write_config, load_config
+from siftd.config_document import read_config_document, write_config_document
 from siftd.paths import config_file
 
 
@@ -39,7 +38,7 @@ def get_sync_remotes() -> list[dict]:
 
     Returns list of dicts with keys: name, host, path, last_push.
     """
-    doc = load_config()
+    doc = read_config_document(config_file(), warn_on_invalid=True)
     sync_config = doc.get("sync", {})
     if not isinstance(sync_config, dict):
         return []
@@ -94,13 +93,7 @@ def set_sync_remote(name: str, host: str | None, path: str) -> None:
     """
     cfg_path = config_file()
 
-    if cfg_path.exists():
-        try:
-            doc = tomlkit.parse(cfg_path.read_text())
-        except tomlkit.exceptions.TOMLKitError:
-            doc = tomlkit.document()
-    else:
-        doc = tomlkit.document()
+    doc = read_config_document(cfg_path)
 
     # Navigate/create sync.remotes.<name>
     if "sync" not in doc:
@@ -119,7 +112,7 @@ def set_sync_remote(name: str, host: str | None, path: str) -> None:
         del remote_tbl["host"]
     remote_tbl["path"] = path
 
-    _write_config(cfg_path, tomlkit.dumps(doc))
+    write_config_document(cfg_path, doc)
 
 
 def set_remote_auth(name: str, auth: dict) -> None:
@@ -130,7 +123,7 @@ def set_remote_auth(name: str, auth: dict) -> None:
     remotes_tbl = cast(Container, sync_tbl["remotes"])
     remote_tbl = cast(Container, remotes_tbl[name])
     remote_tbl["auth"] = auth
-    _write_config(cfg_path, tomlkit.dumps(doc))
+    write_config_document(cfg_path, doc)
 
 
 def remove_sync_remote(name: str) -> bool:
@@ -139,13 +132,7 @@ def remove_sync_remote(name: str) -> bool:
     Returns True if the remote existed and was removed.
     """
     cfg_path = config_file()
-    if not cfg_path.exists():
-        return False
-
-    try:
-        doc = tomlkit.parse(cfg_path.read_text())
-    except tomlkit.exceptions.TOMLKitError:
-        return False
+    doc = read_config_document(cfg_path)
 
     sync_config = doc.get("sync")
     if not isinstance(sync_config, dict):
@@ -157,19 +144,14 @@ def remove_sync_remote(name: str) -> bool:
         return False
 
     del remotes_config[name]
-    _write_config(cfg_path, tomlkit.dumps(doc))
+    write_config_document(cfg_path, doc)
     return True
 
 
 def _update_cursor(name: str, key: str, timestamp: str, filter_signature: str) -> None:
     """Persist a remote's cursor with the filters that produced it."""
     cfg_path = config_file()
-    if not cfg_path.exists():
-        return
-    try:
-        doc = tomlkit.parse(cfg_path.read_text())
-    except tomlkit.exceptions.TOMLKitError:
-        return
+    doc = read_config_document(cfg_path)
 
     sync_config = doc.get("sync")
     if not isinstance(sync_config, dict):
@@ -183,7 +165,7 @@ def _update_cursor(name: str, key: str, timestamp: str, filter_signature: str) -
     remote = cast(Container, remotes_config[name])
     remote[key] = timestamp
     remote[f"{key}_filters"] = filter_signature
-    _write_config(cfg_path, tomlkit.dumps(doc))
+    write_config_document(cfg_path, doc)
 
 
 def update_last_push(
@@ -219,7 +201,7 @@ def get_ssh_connect_kwargs(remote_name: str | None = None) -> dict:
         known_hosts    -> known_hosts=path | None (if "none")
         connect_timeout_s -> connect_timeout=N
     """
-    doc = load_config()
+    doc = read_config_document(config_file(), warn_on_invalid=True)
     sync_config = doc.get("sync", {})
     if not isinstance(sync_config, dict):
         return {}
@@ -299,7 +281,7 @@ def get_sync_timeouts(
       4. sync.connect_timeout_s / sync.command_timeout_s
       5. Hardcoded defaults (30, 600)
     """
-    doc = load_config()
+    doc = read_config_document(config_file(), warn_on_invalid=True)
     sync_config = doc.get("sync", {})
     if not isinstance(sync_config, dict):
         return _DEFAULT_CONNECT_TIMEOUT, _DEFAULT_COMMAND_TIMEOUT

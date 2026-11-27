@@ -111,3 +111,11 @@ Renaming or deleting a tag updates queued names on the same connection.
 Grouping the two existing queued-name operations with the tag CRUD operation
 removes a circular dependency without splitting the transaction or changing
 deduplication. Queue recovery still owns deciding which event gets a tag.
+
+## 14. Separate configuration file I/O from sync settings
+
+Both settings APIs need the same tolerant read and atomic comment-preserving
+write. The shared document functions accept a path and each consumer retains
+its path selection. Strict editing and syntax diagnostics continue to parse
+directly where the error itself is part of the contract. Config can therefore
+re-export the ten sync accessors without wrappers or a reverse dependency.

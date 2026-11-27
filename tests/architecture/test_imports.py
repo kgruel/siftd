@@ -78,6 +78,7 @@ MODULE_GROUPS: dict[str, str] = {
     "builtin_queries": "content",
     "backfill": "ingestion",
     "config": "utilities",
+    "config_document": "utilities",
     "config_sync": "utilities",
     "pricing": "utilities",
     "credentials": "utilities",

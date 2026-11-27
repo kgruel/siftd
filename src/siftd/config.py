@@ -10,20 +10,24 @@ Example config:
 import re
 import sys
 from collections.abc import Callable, Iterable
-from pathlib import Path
 from typing import NamedTuple, cast
 
 import tomlkit
-import tomlkit.exceptions
 from tomlkit import TOMLDocument
 from tomlkit.container import Container
 
-from siftd.paths import atomic_write_secure, config_file
-
-
-def _write_config(path: Path, content: str) -> None:
-    """Write config atomically with restrictive permissions (dir 0o700, file 0o600)."""
-    atomic_write_secure(path, content)
+from siftd.config_document import read_config_document, write_config_document
+from siftd.config_sync import get_ssh_connect_kwargs as get_ssh_connect_kwargs
+from siftd.config_sync import get_sync_remote as get_sync_remote
+from siftd.config_sync import get_sync_remotes as get_sync_remotes
+from siftd.config_sync import get_sync_timeouts as get_sync_timeouts
+from siftd.config_sync import remove_sync_remote as remove_sync_remote
+from siftd.config_sync import set_remote_auth as set_remote_auth
+from siftd.config_sync import set_sync_remote as set_sync_remote
+from siftd.config_sync import update_last_pull as update_last_pull
+from siftd.config_sync import update_last_push as update_last_push
+from siftd.config_sync import update_last_sent as update_last_sent
+from siftd.paths import config_file
 
 
 class _SchemaEntry(NamedTuple):
@@ -331,16 +335,7 @@ def _ensure_known_key(key: str) -> None:
 
 def load_config() -> TOMLDocument:
     """Load config from file, returning empty document if missing or invalid."""
-    path = config_file()
-    if not path.exists():
-        return tomlkit.document()
-
-    try:
-        doc = tomlkit.parse(path.read_text())
-    except tomlkit.exceptions.TOMLKitError as e:
-        print(f"Warning: Invalid config file {path}: {e}", file=sys.stderr)
-        return tomlkit.document()
-    return doc
+    return read_config_document(config_file(), warn_on_invalid=True)
 
 
 def get_config(key: str) -> str | None:
@@ -403,13 +398,7 @@ def set_config(key: str, value: str) -> None:
     path = config_file()
 
     # Load existing or create new
-    if path.exists():
-        try:
-            doc = tomlkit.parse(path.read_text())
-        except tomlkit.exceptions.TOMLKitError:
-            doc = tomlkit.document()
-    else:
-        doc = tomlkit.document()
+    doc = read_config_document(path)
 
     parts = key.split(".")
     current = doc
@@ -423,7 +412,7 @@ def set_config(key: str, value: str) -> None:
     # Set the final value (with type coercion)
     cast(Container, current)[parts[-1]] = _coerce_value(value)
 
-    _write_config(path, tomlkit.dumps(doc))
+    write_config_document(path, doc)
 
 
 def _ensure_parent_table(doc: TOMLDocument, parts: list[str]) -> Container:
@@ -458,13 +447,7 @@ def append_config_list(key: str, value: str) -> bool:
     """
     path = config_file()
 
-    if path.exists():
-        try:
-            doc = tomlkit.parse(path.read_text())
-        except tomlkit.exceptions.TOMLKitError:
-            doc = tomlkit.document()
-    else:
-        doc = tomlkit.document()
+    doc = read_config_document(path)
 
     parts = key.split(".")
     parent = _ensure_parent_table(doc, parts)
@@ -475,7 +458,7 @@ def append_config_list(key: str, value: str) -> bool:
         arr = tomlkit.array()
         arr.append(value)
         parent[leaf] = arr
-        _write_config(path, tomlkit.dumps(doc))
+        write_config_document(path, doc)
         return True
 
     if not isinstance(existing, list):
@@ -485,7 +468,7 @@ def append_config_list(key: str, value: str) -> bool:
         return False
 
     existing.append(value)
-    _write_config(path, tomlkit.dumps(doc))
+    write_config_document(path, doc)
     return True
 
 
@@ -496,13 +479,7 @@ def remove_config_list(key: str, value: str) -> bool:
     Raises ValueError if the key exists and is not a list.
     """
     path = config_file()
-    if not path.exists():
-        return False
-
-    try:
-        doc = tomlkit.parse(path.read_text())
-    except tomlkit.exceptions.TOMLKitError:
-        return False
+    doc = read_config_document(path)
 
     parts = key.split(".")
     parent = _get_parent_table(doc, parts)
@@ -524,7 +501,7 @@ def remove_config_list(key: str, value: str) -> bool:
     if not changed:
         return False
 
-    _write_config(path, tomlkit.dumps(doc))
+    write_config_document(path, doc)
     return True
 
 
@@ -639,85 +616,6 @@ def get_adapter_locations(name: str) -> list[str] | None:
 def get_adapter_enabled(name: str) -> bool:
     """Whether a single adapter participates in discovery (ingest, peek, doctor)."""
     return adapter_enabled(get_adapter_settings().get(name, {}))
-
-
-def get_sync_remotes() -> list[dict]:
-    """Backward-compatible sync accessor re-export."""
-    from siftd.config_sync import get_sync_remotes as _get_sync_remotes
-
-    return _get_sync_remotes()
-
-
-def get_sync_remote(name: str) -> dict | None:
-    """Backward-compatible sync accessor re-export."""
-    from siftd.config_sync import get_sync_remote as _get_sync_remote
-
-    return _get_sync_remote(name)
-
-
-def set_sync_remote(name: str, host: str | None, path: str) -> None:
-    """Backward-compatible sync accessor re-export."""
-    from siftd.config_sync import set_sync_remote as _set_sync_remote
-
-    _set_sync_remote(name, host, path)
-
-
-def set_remote_auth(name: str, auth: dict) -> None:
-    """Backward-compatible sync accessor re-export."""
-    from siftd.config_sync import set_remote_auth as _set_remote_auth
-
-    _set_remote_auth(name, auth)
-
-
-def remove_sync_remote(name: str) -> bool:
-    """Backward-compatible sync accessor re-export."""
-    from siftd.config_sync import remove_sync_remote as _remove_sync_remote
-
-    return _remove_sync_remote(name)
-
-
-def update_last_push(
-    name: str, timestamp: str, *, filter_signature: str = "",
-) -> None:
-    """Backward-compatible sync accessor re-export."""
-    from siftd.config_sync import update_last_push as _update_last_push
-
-    _update_last_push(name, timestamp, filter_signature=filter_signature)
-
-
-def update_last_pull(
-    name: str, timestamp: str, *, filter_signature: str = "",
-) -> None:
-    """Backward-compatible sync accessor re-export."""
-    from siftd.config_sync import update_last_pull as _update_last_pull
-
-    _update_last_pull(name, timestamp, filter_signature=filter_signature)
-
-
-def update_last_sent(
-    name: str, timestamp: str, *, filter_signature: str = "",
-) -> None:
-    """Backward-compatible sync accessor re-export."""
-    from siftd.config_sync import update_last_sent as _update_last_sent
-
-    _update_last_sent(name, timestamp, filter_signature=filter_signature)
-
-
-def get_ssh_connect_kwargs(remote_name: str | None = None) -> dict:
-    """Backward-compatible sync accessor re-export."""
-    from siftd.config_sync import get_ssh_connect_kwargs as _get_ssh_connect_kwargs
-
-    return _get_ssh_connect_kwargs(remote_name)
-
-
-def get_sync_timeouts(
-    remote_name: str | None = None,
-    transport: str = "ssh",
-) -> tuple[int, int]:
-    """Backward-compatible sync accessor re-export."""
-    from siftd.config_sync import get_sync_timeouts as _get_sync_timeouts
-
-    return _get_sync_timeouts(remote_name, transport)
 
 
 def get_ingestion_filter_binary() -> bool:

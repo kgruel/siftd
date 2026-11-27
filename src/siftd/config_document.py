@@ -1,0 +1,26 @@
+"""Read and atomically persist the user's comment-preserving TOML document."""
+
+import sys
+from pathlib import Path
+
+import tomlkit
+from tomlkit import TOMLDocument
+from tomlkit.exceptions import TOMLKitError
+
+from siftd.paths import atomic_write_secure
+
+
+def read_config_document(path: Path, *, warn_on_invalid: bool = False) -> TOMLDocument:
+    """Return an empty document when configuration is missing or malformed."""
+    if path.exists():
+        try:
+            return tomlkit.parse(path.read_text())
+        except TOMLKitError as exc:
+            if warn_on_invalid:
+                print(f"Warning: Invalid config file {path}: {exc}", file=sys.stderr)
+    return tomlkit.document()
+
+
+def write_config_document(path: Path, document: TOMLDocument) -> None:
+    """Serialize TOML once and write with the configuration's private permissions."""
+    atomic_write_secure(path, tomlkit.dumps(document))

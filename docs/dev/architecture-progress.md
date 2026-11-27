@@ -174,3 +174,13 @@ Tag mutations own changes to both stored assignments and queued names. The
 sessions module continues to expose the two pending-name operations and
 depends on tags in one direction. Session, storage, target, CLI, doctor and
 import tests passed (396).
+
+### 14. Configuration file ownership
+
+One TOML reader handles missing and malformed documents. Interactive reads
+retain their stderr warning and tolerant writes retain their quiet fallback.
+The strict remote-auth edit still propagates missing or malformed input.
+All ten old config names now export the canonical sync functions with identical
+signatures. Their introspection points to config_sync. Independent review
+checked signatures and documentation consumers. All 486 focused tests passed,
+including config file permissions and sync operations.

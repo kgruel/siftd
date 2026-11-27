@@ -32,6 +32,7 @@ accumulate. After adding a module, run `./dev docs` to refresh the table below.
 |--------|---------|
 | [backfill.py](backfill.py) | Backfill operations for siftd. |
 | [config.py](config.py) | User configuration management for siftd. |
+| [config_document.py](config_document.py) | Read and atomically persist the user's comment-preserving TOML document. |
 | [config_sync.py](config_sync.py) | Sync-specific configuration accessors. |
 | [credentials.py](credentials.py) | Client-side OAuth token acquisition and storage for siftd. |
 | [dateparse.py](dateparse.py) | Shared date and timestamp handling. |
