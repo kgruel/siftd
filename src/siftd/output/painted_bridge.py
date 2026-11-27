@@ -14,6 +14,7 @@ from siftd.output.common import (
     fmt_tokens,
     fmt_workspace,
     format_refs_annotation,
+    live_input_tokens,
     preamble_heading,
     role_label,
     split_match_segments,
@@ -757,13 +758,14 @@ def render_peek_detail_block(
             exchange.narrative
             or exchange.response_text
             or exchange.tool_calls
+            or getattr(exchange, "cache_inclusive_input_tokens", None) is not None
             or exchange.input_tokens
             or exchange.output_tokens
         )
         if not has_response:
             continue
 
-        total_tokens = exchange.input_tokens + exchange.output_tokens
+        total_tokens = live_input_tokens(exchange) + exchange.output_tokens
         parts.append(
             gut(
                 _line_block(
@@ -821,7 +823,7 @@ def render_follow_event_block(
             parts.extend(gut(p, "user") for p in _body_parts(text, ds, width=body_width, ascii_mode=ascii_mode, limit=fidelity.chars))
         return parts[0] if len(parts) == 1 else join_vertical(*parts)
 
-    total_tokens = getattr(event, "input_tokens", 0) + getattr(event, "output_tokens", 0)
+    total_tokens = live_input_tokens(event) + getattr(event, "output_tokens", 0)
     header_parts: list[tuple[str, Style]] = [
         *_role_prefix(ROLE_ASSISTANT, ds, abbrev=False),
         (ts, ds.temporal),

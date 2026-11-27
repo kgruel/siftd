@@ -17,6 +17,16 @@ the enriched, deduplicated view the database holds.
 
 Token counts in follow mode are per-message deltas, not per-record values. A streamed message repeats its growing usage on every record that shares its `message.id`, so [`follow.py`](follow.py) charges each record only the change from what its message already charged (`charge_usage`). Summing a followed stream therefore gives the same totals `peek_exchanges` reports (#97). A record that carries usage but no visible text still emits an event with `shows_output` false, so its charge reaches JSON consumers and is hidden from the text view.
 
+In `peek <session> --json`, each decoded exchange carries both native `input_tokens` and
+`cache_inclusive_input_tokens`. The latter sums observed input contributions
+across its responses. It is null without an input observation or a positive
+cache contribution. Claude input adds cache reads and writes, and Codex's
+native input already includes cache reads. The terminal exchange header and
+live folio use the inclusive total when available. In Claude `--follow --json`,
+the initial exchanges carry their totals and subsequent records carry the
+change since the preceding usage snapshot. Incremental follow parses Claude
+message records. Codex's exchange totals are available through peek detail.
+
 Follow attaches at end of file. The records already there are the initial context that peek shows first, so they seed the per-message charges without being emitted (`_seed_charges`). A message whose final record arrives after attach is then charged only what the initial context did not show. Without the seed, its totals would count the shown part twice.
 
 <!-- gen:begin modules -->

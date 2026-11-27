@@ -69,6 +69,12 @@ def preamble_heading(turn: object) -> str | None:
     return f"Continued from {parent}" if parent else "Before the first prompt"
 
 
+def live_input_tokens(exchange) -> int:
+    """Input for a live token total, falling back to native counts on legacy exchanges."""
+    inclusive = getattr(exchange, "cache_inclusive_input_tokens", None)
+    return inclusive if inclusive is not None else getattr(exchange, "input_tokens", 0) or 0
+
+
 def fmt_tokens(n: int) -> str:
     """Format token count: 1234 -> '1.2k', 1_500_000 -> '1.5M', 46_590_000_000 -> '46.6B'.
 

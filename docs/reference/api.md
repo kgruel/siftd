@@ -136,6 +136,7 @@ A single user→assistant exchange for detail view.
 | `tool_use_ids` | `list[str]` |  |
 | `preamble` | `bool` |  |
 | `continued_from` | `str \| None` |  |
+| `cache_inclusive_input_tokens` | `int \| None` |  |
 
 ### SessionDetail
 

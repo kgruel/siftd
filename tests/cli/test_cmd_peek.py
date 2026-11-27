@@ -508,11 +508,12 @@ class TestPeekEdgeBranches:
     def test_follow_json_mode_ndjson(self, mock_follow, mock_read, mock_find, capsys):
         mock_find.return_value = Path("/tmp/fake-session.jsonl")
         mock_read.return_value = _detail()
+        mock_read.return_value.exchanges[0].cache_inclusive_input_tokens = 150
         assert main(["peek", "abc", "--follow", "--json"]) == 0
         out_lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
         assert len(out_lines) >= 2
         parsed = [json.loads(line) for line in out_lines]
-        assert all(isinstance(p, dict) for p in parsed)
+        assert next(p for p in parsed if p["role"] == "assistant")["cache_inclusive_input_tokens"] == 150
         mock_follow.assert_called_once()
         assert mock_follow.call_args.kwargs["json_mode"] is True
 

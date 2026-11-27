@@ -15,6 +15,7 @@ from html import escape
 from typing import TYPE_CHECKING, Any
 
 from siftd.output._id_format import short_id
+from siftd.output.common import live_input_tokens
 from siftd.output.html_tags import render_tag_section
 
 if TYPE_CHECKING:
@@ -1172,7 +1173,7 @@ def folio_detail_from_session(detail: Any) -> Any:
                 for name, count in (ex.tool_calls or [])
             ],
         ))
-        input_tokens += ex.input_tokens or 0
+        input_tokens += live_input_tokens(ex)
         output_tokens += ex.output_tokens or 0
     return SimpleNamespace(
         id=detail.info.session_id,

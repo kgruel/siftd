@@ -62,7 +62,13 @@ from siftd.adapters.sdk import (
 )
 from siftd.domain import ContentBlock, Conversation, Harness, Prompt, Response, ToolCall
 from siftd.domain.models import continued_link
-from siftd.domain.peek import PeekExchange, PeekNarrativeBlock, PeekScanResult, PeekToolCall
+from siftd.domain.peek import (
+    PeekExchange,
+    PeekNarrativeBlock,
+    PeekScanResult,
+    PeekToolCall,
+    cache_inclusive_input_tokens,
+)
 from siftd.domain.source import Source
 
 
@@ -112,7 +118,10 @@ def peek_exchanges_from_assembly(
             preamble=True,
             continued_from=f"{link.parent} ({link.kind})" if link is not None else None,
         )
-        _fill_exchange(preamble, conversation.preamble, include_thinking=include_thinking, tool_aliases=tool_aliases)
+        _fill_exchange(
+            preamble, conversation.preamble, source=conversation.harness.source,
+            include_thinking=include_thinking, tool_aliases=tool_aliases,
+        )
         exchanges.append(preamble)
     for prompt in conversation.prompts:
         exchange = PeekExchange(
@@ -120,7 +129,10 @@ def peek_exchanges_from_assembly(
             prompt_text=_prompt_text(prompt),
             prompt_external_id=prompt.external_id,
         )
-        _fill_exchange(exchange, prompt.responses, include_thinking=include_thinking, tool_aliases=tool_aliases)
+        _fill_exchange(
+            exchange, prompt.responses, source=conversation.harness.source,
+            include_thinking=include_thinking, tool_aliases=tool_aliases,
+        )
         exchanges.append(exchange)
     return exchanges[-last_n:]
 
@@ -269,6 +281,7 @@ def _fill_exchange(
     exchange: PeekExchange,
     responses: Iterable[Response],
     *,
+    source: str | None,
     include_thinking: bool,
     tool_aliases: Mapping[str, str] | None,
 ) -> None:
@@ -281,6 +294,12 @@ def _fill_exchange(
         if response.usage is not None:
             exchange.input_tokens += response.usage.input_tokens or 0
             exchange.output_tokens += response.usage.output_tokens or 0
+
+        inclusive = cache_inclusive_input_tokens(
+            source, response.usage.input_tokens if response.usage else None, response.attributes,
+        )
+        if inclusive is not None:
+            exchange.cache_inclusive_input_tokens = (exchange.cache_inclusive_input_tokens or 0) + inclusive
 
         parts = _ordered_parts(response)
         # First response with real text wins; a response of only tool placeholders does not count.

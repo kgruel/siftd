@@ -530,9 +530,7 @@ class TestFullDelegationLoop:
         assert isinstance(detail, ConversationDetail)
         assert detail.id == conv_id
         assert len(detail.turns) == 4
-        # Token splits reconstructed from per-turn data:
-        assert detail.total_input_tokens > 0
-        assert detail.total_output_tokens > 0
+        assert (detail.total_input_tokens, detail.total_output_tokens) == (40, 20)
         # The renderer below would consume detail.turns directly.
         assert all(t.prompt_text is not None for t in detail.turns)
 
@@ -554,6 +552,10 @@ class TestFullDelegationLoop:
             )
         detail = deserialize_conversation_detail(resp.json())
         assert detail is not None
+        assert (detail.total_input_tokens, detail.total_output_tokens) == (60, 30)
+        assert resp.json()["conversation"]["token_coverage"] == {
+            "responses": 6, "with_input": 6, "with_output": 6, "with_tokens": 6,
+        }
         # at_turn=3 with window -1..+1 → turns 2..4 (three turns).
         assert len(detail.turns) == 3
         assert "turn-2-" in detail.turns[0].prompt_text
@@ -588,6 +590,9 @@ class TestFullDelegationLoop:
         assert len(summaries) == 1
         assert isinstance(summaries[0], ConversationSummary)
         assert summaries[0].prompt_count == 2
+        assert resp.json()["conversations"][0]["token_coverage"] == {
+            "responses": 2, "with_input": 2, "with_output": 2, "with_tokens": 2,
+        }
 
 
 def _stamp_owner(db: Path, user_id: str) -> None:

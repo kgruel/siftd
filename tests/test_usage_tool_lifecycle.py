@@ -11,8 +11,8 @@ from siftd.cli import main
 
 def test_usage_and_canonical_calls_survive_ingest_reparse_and_rebuild(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HOME", str(tmp_path))
-    fixture_source(tmp_path, "adapters/claude_code/streamed_message/input.jsonl", ".claude/projects/demo")
-    fixture_source(tmp_path, "adapters/codex_cli/multi_call_usage/input.jsonl", ".codex/sessions")
+    fixture_source(tmp_path, "adapters/claude_code/streamed_message/input.jsonl", ".claude/projects/demo", "702f7990.jsonl")
+    fixture_source(tmp_path, "adapters/codex_cli/multi_call_usage/input.jsonl", ".codex/sessions", "019c1c5c.jsonl")
 
     # Claude repeats one message's usage on three chunks. Take its last snapshot.
     # Codex repeats cumulative counters. The final input already includes 82,304 cached.
@@ -75,6 +75,15 @@ def test_usage_and_canonical_calls_survive_ingest_reparse_and_rebuild(tmp_path, 
             ["gpt-5.2-codex", "13", "0.1", "0.0", "0.1"],
             ["claude-sonnet-5", "1", "0.04", "0.0", "0.04"],
         ]
+
+    # Peek reads these files before a database exists. Empty Codex prompts have
+    # no input observation. The measured exchange already includes cached input.
+    claude = json.loads(cli("peek", "702f7990", "--json"))["exchanges"]
+    assert [(e["input_tokens"], e["cache_inclusive_input_tokens"]) for e in claude] == [(2, 44_518)]
+    codex = json.loads(cli("peek", "019c1c5c", "--json"))["exchanges"]
+    assert [(e["input_tokens"], e["cache_inclusive_input_tokens"]) for e in codex] == [
+        (0, None), (0, None), (102_011, 102_011),
+    ]
 
     ingest = ["ingest", "-a", "claude_code", "-a", "codex_cli", "--json"]
     for flags, counter in [((), "ingested"), ((), "skipped"), (("--reparse",), "replaced")]:

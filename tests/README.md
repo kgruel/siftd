@@ -113,7 +113,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 212 | 3686 |
+| `tests/` | 212 | 3688 |
 | `tests/adapters/` | 21 | 474 |
 | `tests/architecture/` | 18 | 101 |
 | `tests/cli/` | 31 | 693 |
@@ -243,7 +243,7 @@ docstring so its row is meaningful.
 | [test_output_terminal_fmt.py](test_output_terminal_fmt.py) | 1 | — |
 | [test_painted_bridge.py](test_painted_bridge.py) | 1 | — |
 | [test_peek.py](test_peek.py) | 46 | Tests for the peek module. |
-| [test_peek_follow.py](test_peek_follow.py) | 44 | Tests for peek follow mode: parsing, rendering, and hint extraction. |
+| [test_peek_follow.py](test_peek_follow.py) | 46 | Tests for peek follow mode: parsing, rendering, and hint extraction. |
 | [test_pi_identity_preflight.py](test_pi_identity_preflight.py) | 57 | Disposable P1–P4 fixtures for the private Pi identity diagnostic. |
 | [test_planner_stats.py](test_planner_stats.py) | 7 | Planner statistics are a maintained state, not something a user has to ask for (#80). |
 | [test_plugin_discovery.py](test_plugin_discovery.py) | 30 | Tests for siftd.plugin_discovery module. |

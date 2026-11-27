@@ -1,7 +1,28 @@
 """Shared peek types used by adapters and the peek module."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+
+
+def cache_inclusive_input_tokens(
+    source: str | None, native: int | None, attributes: Mapping[str, str | int],
+) -> int | None:
+    """Known input for a live response, using storage.sql_helpers.true_input_sql's convention."""
+    def cache_count(key: str) -> int:
+        try:
+            return int(attributes.get(key) or 0)
+        except (ValueError, TypeError):
+            return 0
+
+    reads = cache_count("cache_read_input_tokens")
+    writes = cache_count("cache_creation_input_tokens")
+    if native is None and not (reads or writes):
+        return None
+    inputs = native or 0
+    if source == "anthropic" or inputs < reads:
+        inputs += reads
+    return inputs + writes
 
 
 @dataclass
@@ -76,6 +97,7 @@ class PeekExchange:
     # unresolved parent is the only spelling it has).
     preamble: bool = False
     continued_from: str | None = None
+    cache_inclusive_input_tokens: int | None = None
 
 
 @dataclass

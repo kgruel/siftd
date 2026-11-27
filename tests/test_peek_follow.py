@@ -568,7 +568,7 @@ def _streamed_records() -> list[dict]:
 
 def _charged_totals(records: list[dict], *, include_thinking: bool = False) -> tuple[int, int]:
     """Replay records through the follow accounting, as follow_session does."""
-    charged: dict[str, tuple[int, int]] = {}
+    charged: dict[str, tuple[int, int, int]] = {}
     input_total = output_total = 0
     for record in records:
         event = account_record(record, charged=charged, include_thinking=include_thinking)
@@ -589,6 +589,27 @@ class TestChargeUsage:
         peek_totals = (sum(x.input_tokens for x in exchanges), sum(x.output_tokens for x in exchanges))
         assert _charged_totals(records, include_thinking=include_thinking) == peek_totals == (2, 176)
 
+    def test_inclusive_input_charges_only_new_usage(self):
+        charged = {}
+        deltas = []
+        for record in _streamed_records():
+            event = account_record(record, charged=charged)
+            if event is not None and not event.is_user:
+                deltas.append(event_to_json(event)["cache_inclusive_input_tokens"])
+        assert deltas == [44_518, 0, 0]
+
+    def test_missing_snapshot_keeps_previous_charge_and_zero_is_reported(self):
+        def message(usage):
+            return {"type": "assistant", "message": {"id": "m", "content": "ok", "usage": usage}}
+
+        charged = {}
+        deltas = [
+            account_record(message(usage), charged=charged).cache_inclusive_input_tokens
+            for usage in ({"input_tokens": 0}, {"input_tokens": 1, "cache_read_input_tokens": 5},
+                          None, {"input_tokens": 1, "cache_read_input_tokens": 7})
+        ]
+        assert deltas == [0, 6, None, 2]
+
     def test_stream_starting_mid_message_charges_final_counts(self):
         """follow starts at end-of-file, so a message's first records can be unseen. The
         final record still carries the message's counts and is charged them in full."""
@@ -597,7 +618,7 @@ class TestChargeUsage:
         assert _charged_totals(records[1:])[1] == 176
 
     def test_unkeyed_records_are_charged_as_is(self):
-        charged: dict[str, tuple[int, int]] = {}
+        charged: dict[str, tuple[int, int, int]] = {}
         for _ in range(2):
             event = charge_usage(FollowEvent(input_tokens=1, output_tokens=5), charged)
             assert (event.input_tokens, event.output_tokens) == (1, 5)
@@ -619,7 +640,7 @@ class TestChargeUsage:
     def test_final_record_without_visible_output_is_still_charged(self):
         """A message whose final record shows nothing (thinking only) keeps that record's
         usage: it is charged as a usage-only event, so the message totals stay whole."""
-        charged: dict[str, tuple[int, int]] = {}
+        charged: dict[str, tuple[int, int, int]] = {}
         first = {"type": "assistant", "timestamp": "T", "message": {
             "role": "assistant", "id": "msg_t", "content": [
                 {"type": "tool_use", "id": "tu1", "name": "Bash", "input": {"command": "ls"}}],
@@ -632,7 +653,7 @@ class TestChargeUsage:
         assert first_event is not None and first_event.shows_output
         assert final_event is not None and not final_event.shows_output
         assert (final_event.input_tokens, final_event.output_tokens) == (0, 18)
-        assert charged == {"msg_t": (1, 20)}
+        assert charged == {"msg_t": (1, 20, 1)}
         assert _charged_totals([first, final]) == (1, 20)
 
 
@@ -657,6 +678,7 @@ class TestAttachSeedsCharges:
         # Records 0-2 were charged on attach (2 input, 2 output), so the final record
         # adds only the difference to 2/176.
         assert len(events) == 1
+        assert events[0].cache_inclusive_input_tokens == 0
         assert (events[0].message_id, events[0].input_tokens, events[0].output_tokens) == (
             "msg_011Cea2TnjxEfrXbjGNnGHD1", 0, 174)
 

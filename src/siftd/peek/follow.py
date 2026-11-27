@@ -18,7 +18,7 @@ from typing import TextIO
 
 from siftd.adapters.claude_code import effective_role, message_id_of
 from siftd.adapters.sdk import canonicalize_tool_name, extract_tool_hint
-from siftd.domain.peek import PeekNarrativeBlock, PeekToolCall
+from siftd.domain.peek import PeekNarrativeBlock, PeekToolCall, cache_inclusive_input_tokens
 
 
 @dataclass
@@ -43,6 +43,7 @@ class FollowEvent:
     is_user: bool = False
     message_id: str | None = None
     """API message.id; records sharing one id are one streamed message."""
+    cache_inclusive_input_tokens: int | None = None
 
     @property
     def shows_output(self) -> bool:
@@ -100,9 +101,6 @@ def parse_record(
         )
 
     # Assistant record
-    usage = msg.get("usage") or {}
-    input_tokens = usage.get("input_tokens", 0)
-    output_tokens = usage.get("output_tokens", 0)
 
     # Extract text (without [tool: X] placeholders — redundant with hint lines)
     text_parts = []
@@ -158,22 +156,19 @@ def parse_record(
     if not text and not narrative and not tool_calls:
         return None
 
-    return FollowEvent(
+    return replace(
+        _assistant_usage(record),
         timestamp=timestamp,
         text=text,
         tool_calls=tool_calls,
         narrative=narrative,
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        is_user=False,
-        message_id=message_id_of(record),
     )
 
 
 def account_record(
     record: dict,
     *,
-    charged: dict[str, tuple[int, int]],
+    charged: dict[str, tuple[int, int, int]],
     tool_aliases: dict[str, str] | None = None,
     hint_keys: dict[str, list[str]] | None = None,
     include_thinking: bool = False,
@@ -191,28 +186,23 @@ def account_record(
         hint_keys=hint_keys,
         include_thinking=include_thinking,
     )
-    if event is None:
-        event = _usage_only_event(record)
-        if event is None:
-            return None
-    return charge_usage(event, charged)
+    if effective_role(record) != "assistant" or not (record.get("message") or {}).get("usage"):
+        return event  # Content without a snapshot does not supersede the prior charge.
+    return charge_usage(event or _assistant_usage(record), charged)
 
 
-def _usage_only_event(record: dict) -> FollowEvent | None:
-    """The usage of an assistant record that carries usage, for a record with no output."""
-    if effective_role(record) != "assistant":
-        return None
-    usage = (record.get("message") or {}).get("usage")
-    if not usage:
-        return None
+def _assistant_usage(record: dict) -> FollowEvent:
+    """Read a Claude usage snapshot, including one on a record with no visible output."""
+    usage = (record.get("message") or {}).get("usage") or {}
     return FollowEvent(
-        input_tokens=usage.get("input_tokens", 0),
-        output_tokens=usage.get("output_tokens", 0),
+        input_tokens=usage.get("input_tokens") or 0,
+        output_tokens=usage.get("output_tokens") or 0,
+        cache_inclusive_input_tokens=cache_inclusive_input_tokens("anthropic", usage.get("input_tokens"), usage),
         message_id=message_id_of(record),
     )
 
 
-def charge_usage(event: FollowEvent, charged: dict[str, tuple[int, int]]) -> FollowEvent:
+def charge_usage(event: FollowEvent, charged: dict[str, tuple[int, int, int]]) -> FollowEvent:
     """Return the event with its usage as the change from its message's prior charge.
 
     Claude Code repeats a streamed message's growing usage on every record sharing its
@@ -224,12 +214,17 @@ def charge_usage(event: FollowEvent, charged: dict[str, tuple[int, int]]) -> Fol
     """
     if event.is_user or event.message_id is None:
         return event
-    prior_input, prior_output = charged.get(event.message_id, (0, 0))
-    charged[event.message_id] = (event.input_tokens, event.output_tokens)
+    prior_input, prior_output, prior_inclusive = charged.get(event.message_id, (0, 0, 0))
+    inclusive = event.cache_inclusive_input_tokens
+    charged[event.message_id] = (event.input_tokens, event.output_tokens, inclusive or 0)
+    inclusive_delta = None
+    if inclusive is not None or prior_inclusive:
+        inclusive_delta = (inclusive or 0) - prior_inclusive
     return replace(
         event,
         input_tokens=event.input_tokens - prior_input,
         output_tokens=event.output_tokens - prior_output,
+        cache_inclusive_input_tokens=inclusive_delta,
     )
 
 
@@ -272,6 +267,7 @@ def event_to_json(event: FollowEvent) -> dict:
     if not event.is_user:
         d["input_tokens"] = event.input_tokens
         d["output_tokens"] = event.output_tokens
+        d["cache_inclusive_input_tokens"] = event.cache_inclusive_input_tokens
         if event.message_id is not None:
             d["message_id"] = event.message_id
         d["tool_calls"] = [
@@ -320,7 +316,7 @@ def follow_session(
     # Resolve adapter for tool_aliases and hint_keys
     tool_aliases, hint_keys = _resolve_adapter_config(path)
     # message_id -> usage already charged in this stream (see charge_usage)
-    charged: dict[str, tuple[int, int]] = {}
+    charged: dict[str, tuple[int, int, int]] = {}
 
     f = None
     start_time = time.time() if timeout is not None else None
@@ -429,7 +425,7 @@ def follow_session(
 def _account_line(
     line: str,
     *,
-    charged: dict[str, tuple[int, int]],
+    charged: dict[str, tuple[int, int, int]],
     tool_aliases: dict[str, str] | None,
     hint_keys: dict[str, list[str]] | None,
     include_thinking: bool,
@@ -454,7 +450,7 @@ def _account_line(
 def _seed_charges(
     f: TextIO,
     *,
-    charged: dict[str, tuple[int, int]],
+    charged: dict[str, tuple[int, int, int]],
     tool_aliases: dict[str, str] | None,
     hint_keys: dict[str, list[str]] | None,
     include_thinking: bool,

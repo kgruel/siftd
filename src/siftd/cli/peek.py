@@ -211,12 +211,13 @@ def cmd_peek(args) -> int:
                     if ex.prompt_text:
                         user_ev = FollowEvent(timestamp=ex.timestamp, text=ex.prompt_text, is_user=True)
                         print(_json.dumps(event_to_json(user_ev), separators=(",", ":")))
-                    if ex.response_text or ex.tool_calls or ex.narrative:
+                    inclusive_input = getattr(ex, "cache_inclusive_input_tokens", None)
+                    if ex.response_text or ex.tool_calls or ex.narrative or inclusive_input is not None or ex.output_tokens:
                         tc = [(n, c, []) for n, c in ex.tool_calls]
                         asst_ev = FollowEvent(
                             timestamp=ex.timestamp, text=ex.response_text,
                             tool_calls=tc, narrative=ex.narrative, input_tokens=ex.input_tokens,
-                            output_tokens=ex.output_tokens,
+                            output_tokens=ex.output_tokens, cache_inclusive_input_tokens=inclusive_input,
                         )
                         print(_json.dumps(event_to_json(asst_ev), separators=(",", ":")))
 
@@ -287,6 +288,7 @@ def cmd_peek(args) -> int:
                         "response_text": ex.response_text,
                         "tool_calls": [{"name": n, "count": c} for n, c in ex.tool_calls],
                         "input_tokens": ex.input_tokens,
+                        "cache_inclusive_input_tokens": getattr(ex, "cache_inclusive_input_tokens", None),
                         "output_tokens": ex.output_tokens,
                     }
                     for ex in detail.exchanges
