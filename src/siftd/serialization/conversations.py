@@ -6,6 +6,7 @@ to JSON-safe dicts. Field names here are the API contract.
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -27,6 +28,8 @@ def serialize_conversation_summary(conv: ConversationSummary) -> dict[str, Any]:
         "cost": conv.cost,
         "tags": conv.tags,
     }
+    if (coverage := getattr(conv, "token_coverage", None)) is not None:
+        d["token_coverage"] = asdict(coverage)
     owner = getattr(conv, "owner", None)
     if owner is not None:
         d["owner"] = owner
@@ -101,7 +104,7 @@ def serialize_conversation_detail(
                 turn_dict["continued_from"] = continued_from
         turns_data.append(turn_dict)
 
-    return {
+    result = {
         "id": detail.id,
         "workspace": detail.workspace_path,
         "model": detail.model,
@@ -111,3 +114,9 @@ def serialize_conversation_detail(
         "cost": getattr(detail, "cost", None),
         "turns": turns_data,
     }
+    if (coverage := getattr(detail, "token_coverage", None)) is not None:
+        result["token_coverage"] = asdict(coverage)
+    if hasattr(detail, "total_input_tokens") and hasattr(detail, "total_output_tokens"):
+        result["total_input_tokens"] = detail.total_input_tokens
+        result["total_output_tokens"] = detail.total_output_tokens
+    return result

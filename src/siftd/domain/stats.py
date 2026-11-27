@@ -62,6 +62,15 @@ class TagStats:
     count: int
 
 
+@dataclass(frozen=True)
+class ConversationTokenCoverage:
+    """Response counts for provider-reported input, output, and either direction."""
+    responses: int = 0
+    with_input: int = 0
+    with_output: int = 0
+    with_tokens: int = 0
+
+
 @dataclass
 class TokenCoverageByHarness:
     """Token coverage summary for a harness."""

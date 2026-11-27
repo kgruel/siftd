@@ -23,11 +23,9 @@ Round-trip property: for any value ``v`` produced by the local API fn,
     deserialize(serialize(v)) ≈ v
 
 where ``≈`` means "rendered output is byte-identical for the same fidelity."
-Strict structural equality is not always possible because some serializers
-collapse split fields (e.g. ``total_input_tokens + total_output_tokens`` →
-``total_tokens``); the deserializer reconstructs the splits by summing
-per-turn data where available, falling back to ``(total_tokens, 0)`` when
-no turns are present.
+Current detail payloads carry full-conversation input and output totals even
+when only a window of turns is visible. For older payloads we recover the
+split from visible turns, or use (total_tokens, 0) when none are available.
 """
 
 from __future__ import annotations
@@ -42,6 +40,7 @@ from siftd.api.conversations import (
     Turn,
 )
 from siftd.api.export import ExportArtifact
+from siftd.domain.stats import ConversationTokenCoverage
 
 # ---------------------------------------------------------------------------
 # Conversation list / detail
@@ -90,6 +89,15 @@ def _coerce_list(value: Any) -> list:
     return []
 
 
+def _token_coverage(value: Any) -> ConversationTokenCoverage | None:
+    if not isinstance(value, dict):
+        return None
+    fields = ("responses", "with_input", "with_output", "with_tokens")
+    if any(type(value.get(key)) is not int or value[key] < 0 for key in fields):
+        return None
+    return ConversationTokenCoverage(**{key: value[key] for key in fields})
+
+
 def deserialize_conversation_summary(d: dict[str, Any]) -> ConversationSummary | None:
     """Inverse of ``serialize_conversation_summary``.
 
@@ -103,6 +111,7 @@ def deserialize_conversation_summary(d: dict[str, Any]) -> ConversationSummary |
     try:
         return ConversationSummary(
             id=d["id"],
+            token_coverage=_token_coverage(d.get("token_coverage")),
             workspace_path=d.get("workspace"),
             model=d.get("model"),
             started_at=d.get("started_at"),
@@ -296,11 +305,8 @@ def deserialize_conversation_detail(body: dict[str, Any]) -> ConversationDetail 
     - the ``id`` field is missing (we can't construct a valid
       ``ConversationDetail`` without an id).
 
-    The serialized form carries a combined ``total_tokens`` rather than
-    split input/output sums; we reconstruct the splits by summing per-turn
-    tokens. When no turns are present, the split defaults to
-    ``(total_tokens, 0)`` — a known small loss documented at the top of
-    this module.
+    Current servers send both full-conversation totals. For older servers,
+    the visible turns supply the split when available.
     """
     if not isinstance(body, dict):
         return None
@@ -329,11 +335,12 @@ def deserialize_conversation_detail(body: dict[str, Any]) -> ConversationDetail 
 
         return ConversationDetail(
             id=d["id"],
+            token_coverage=_token_coverage(d.get("token_coverage")),
             workspace_path=d.get("workspace"),
             model=d.get("model"),
             started_at=d.get("started_at"),
-            total_input_tokens=total_in,
-            total_output_tokens=total_out,
+            total_input_tokens=_coerce_int(d.get("total_input_tokens"), total_in),
+            total_output_tokens=_coerce_int(d.get("total_output_tokens"), total_out),
             turns=turns,
             tags=_coerce_list(d.get("tags")),
             cost=_coerce_cost(d.get("cost")),

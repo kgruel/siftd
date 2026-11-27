@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Conversation list and detail JSON include token reporting coverage by direction. Detail also carries whole-conversation input and output totals for windowed reads.
+
 ### Changed
 
 - The stats cache, CLI and HTTP statistics now use one JSON encoder.

@@ -455,8 +455,8 @@ class TestGetConversationConnectionSafety:
         )
         monkeypatch.setattr("siftd.api.conversations.fetch_conversation_model", lambda *a, **k: None)
         monkeypatch.setattr(
-            "siftd.api.conversations.fetch_conversation_token_totals",
-            lambda *a, **k: (0, 0),
+            "siftd.api.conversations.fetch_conversation_usage",
+            lambda *a, **k: (0, 0, None),
         )
         monkeypatch.setattr("siftd.api.conversations.fetch_prompts_for_conversation", lambda *a, **k: [])
         monkeypatch.setattr("siftd.api.conversations.fetch_prompt_text_contents", lambda *a, **k: {})

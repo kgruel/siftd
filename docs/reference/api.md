@@ -255,6 +255,7 @@ Summary row for conversation listing.
 | `parent_external_id` | `str \| None` |  |
 | `parent_id` | `str \| None` |  |
 | `agent_type` | `str \| None` |  |
+| `token_coverage` | `siftd.domain.stats.ConversationTokenCoverage \| None` |  |
 
 ### ConversationDetail
 
@@ -273,6 +274,7 @@ Full conversation with timeline.
 | `cost` | `float \| None` |  |
 | `event_tags` | `dict[str, list[tuple[str, str]]]` |  |
 | `block_tags` | `dict[str, list[tuple[str, str]]]` |  |
+| `token_coverage` | `siftd.domain.stats.ConversationTokenCoverage \| None` |  |
 
 ### Exchange
 

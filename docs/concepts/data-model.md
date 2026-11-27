@@ -73,6 +73,17 @@ A response is the model's reply to your prompt. One prompt usually has one respo
 | `input_tokens` | Tokens consumed from your prompt |
 | `output_tokens` | Tokens generated in the response |
 
+Conversation listing and detail JSON include `token_coverage`. Its `responses`
+counts all stored responses. `with_input` and `with_output` count responses
+that supplied each native token field, including an explicit zero. `with_tokens`
+counts responses that supplied either field. Coverage describes reported fields,
+so a response carrying only a cache count can contribute to the input sum even
+when it has no native input field. Detail's `total_input_tokens` (cache included),
+`total_output_tokens` and coverage always cover the whole conversation. A turn
+window limits only the transcript. For example, zero input with `with_input: 0`
+means there was no native input measurement. A positive `with_input` means at
+least one response reported its input.
+
 ### Tool calls
 
 A tool call is an action the model took: reading a file, running a shell command, searching code, editing a file.

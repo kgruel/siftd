@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from siftd.domain.stats import ConversationTokenCoverage
 from siftd.storage.sql_helpers import (
     batched_in_query,
     event_order,
@@ -400,6 +401,33 @@ def fetch_conversation_model(
     return row["name"] if row else None
 
 
+# COUNT(column) includes measured zeroes and skips NULLs. Use the native
+# response columns before true_input_sql normalizes missing components.
+_COVERAGE_COLUMNS = """
+    COUNT(*) AS responses,
+    COUNT(r.input_tokens) AS with_input,
+    COUNT(r.output_tokens) AS with_output,
+    COUNT(COALESCE(r.input_tokens, r.output_tokens)) AS with_tokens
+"""
+
+
+def _token_coverage(row: sqlite3.Row) -> ConversationTokenCoverage:
+    return ConversationTokenCoverage(row["responses"], row["with_input"], row["with_output"], row["with_tokens"])
+
+
+def fetch_conversation_token_coverage(
+    conn: sqlite3.Connection, conversation_ids: Sequence[str],
+) -> dict[str, ConversationTokenCoverage]:
+    """Read coverage for a listing page, including responses committed before rollup."""
+    rows = batched_in_query(
+        conn, f"SELECT e.conversation_id, {_COVERAGE_COLUMNS} FROM events e "
+        "JOIN event_response r ON r.event_id = e.id "
+        "WHERE e.kind = 'response' AND e.conversation_id IN ({placeholders}) GROUP BY e.conversation_id",
+        conversation_ids,
+    )
+    return {row["conversation_id"]: _token_coverage(row) for row in rows}
+
+
 def fetch_conversation_token_totals(
     conn: sqlite3.Connection,
     conversation_id: str,
@@ -409,13 +437,21 @@ def fetch_conversation_token_totals(
     Returns (input_tokens, output_tokens). Input is the true total, cache included
     (:func:`~siftd.storage.sql_helpers.true_input_sql`), as on every aggregate.
     """
+    inputs, outputs, _ = fetch_conversation_usage(conn, conversation_id)
+    return inputs, outputs
+
+
+def fetch_conversation_usage(
+    conn: sqlite3.Connection, conversation_id: str,
+) -> tuple[int, int, ConversationTokenCoverage]:
+    """Whole-conversation totals and reporting coverage in the same aggregate."""
     row = conn.execute(
         f"SELECT COALESCE(SUM({true_input_sql('r')}), 0) AS input_tok, "
-        "COALESCE(SUM(r.output_tokens), 0) AS output_tok "
+        f"COALESCE(SUM(r.output_tokens), 0) AS output_tok, {_COVERAGE_COLUMNS} "
         f"FROM ({response_usage_sql('e.conversation_id = ?')}) r",
         (conversation_id,),
     ).fetchone()
-    return row["input_tok"], row["output_tok"]
+    return row["input_tok"], row["output_tok"], _token_coverage(row)
 
 
 def fetch_prompts_for_conversation(

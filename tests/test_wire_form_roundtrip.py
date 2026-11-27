@@ -216,8 +216,9 @@ class TestConversationDetailRoundTrip:
             cost=2.5,
         )
 
-    def test_minimal_detail_roundtrips_with_token_splits_reconstructed(self):
+    def test_windowed_detail_roundtrips_whole_conversation_token_splits(self):
         original = self._make_detail(n_turns=3)
+        original.turns = original.turns[:1]
         wire = {"conversation": serialize_conversation_detail(original)}
         recovered = deserialize_conversation_detail(wire)
         assert recovered is not None
@@ -228,8 +229,7 @@ class TestConversationDetailRoundTrip:
         assert recovered.tags == original.tags
         assert recovered.cost == original.cost  # cost survives the wire boundary
         assert len(recovered.turns) == len(original.turns)
-        # Token splits are reconstructed by summing per-turn (the wire form
-        # only carries the combined sum at conversation level).
+        # Conversation totals cover all three turns, including the two outside the window.
         assert recovered.total_input_tokens == original.total_input_tokens
         assert recovered.total_output_tokens == original.total_output_tokens
 

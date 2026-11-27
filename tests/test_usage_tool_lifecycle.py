@@ -39,6 +39,11 @@ def test_usage_and_canonical_calls_survive_ingest_reparse_and_rebuild(tmp_path, 
             inputs, outputs, canonical_tool, calls = expected[row["model"]]
             assert row["tokens"] == inputs + outputs
             detail = json.loads(cli("show", row["id"], "--tools", "all", "--json"))
+            responses, measured = (1, 1) if canonical_tool == "search.web" else (13, 7)
+            assert row["token_coverage"] == detail["token_coverage"] == {
+                "responses": responses, "with_input": measured, "with_output": measured, "with_tokens": measured,
+            }
+            assert (detail["total_input_tokens"], detail["total_output_tokens"]) == (inputs, outputs)
             assert detail["total_tokens"] == inputs + outputs
             assert sum(turn["tokens"]["input"] for turn in detail["turns"]) == inputs
             assert sum(turn["tokens"]["output"] for turn in detail["turns"]) == outputs

@@ -14,6 +14,7 @@ from painted import Fidelity
 
 from siftd.domain.models import continued_link
 from siftd.domain.search_types import ROLE_ASSISTANT, ROLE_USER
+from siftd.domain.stats import ConversationTokenCoverage
 from siftd.errors import UserInputError
 from siftd.paths import db_path as default_db_path
 from siftd.safecall import parse_json
@@ -30,7 +31,8 @@ from siftd.storage.queries import (
     fetch_conversation_by_id_or_prefix,
     fetch_conversation_model,
     fetch_conversation_tags,
-    fetch_conversation_token_totals,
+    fetch_conversation_token_coverage,
+    fetch_conversation_usage,
     fetch_prompt_text_contents,
     fetch_prompts_for_conversation,
     fetch_response_content_blocks,
@@ -253,6 +255,7 @@ class ConversationSummary:
     # 'subagent_type' attribute). None for top-level sessions and for historical
     # sub-agents whose sidecar had rotated off disk before ingest.
     agent_type: str | None = None
+    token_coverage: ConversationTokenCoverage | None = None
 
     @property
     def turn_count(self) -> int:
@@ -290,6 +293,7 @@ class ConversationDetail:
     # like event_tags; kind is always 'block' today but the pair shape keeps
     # chip-remove semantics uniform across maps.
     block_tags: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    token_coverage: ConversationTokenCoverage | None = None
 
     @property
     def exchanges(self) -> list[Exchange]:
@@ -553,6 +557,7 @@ def _list_conversations_impl(
             conv_ids,
         ).fetchall()
 
+    coverage_by_conv = fetch_conversation_token_coverage(conn, conv_ids)
     # Bulk-fetch tags, owners, and sub-agent types
     tags_by_conv = fetch_tags_for_conversations(conn, conv_ids)
     owner_by_conv = _fetch_owners_for_conversations(conn, conv_ids)
@@ -574,6 +579,7 @@ def _list_conversations_impl(
                 has_preamble=bool(row["has_preamble"]),
                 total_tokens=row["tokens"],
                 cost=row["cost"],
+                token_coverage=coverage_by_conv.get(row["conversation_id"], ConversationTokenCoverage()),
                 tags=tags_by_conv.get(row["conversation_id"], []),
                 owner=owner_by_conv.get(row["conversation_id"]),
                 external_id=ext,
@@ -806,7 +812,7 @@ def get_conversation(
 
         # Model (most frequent) and token totals
         model_name = fetch_conversation_model(conn, conv_id)
-        total_input, total_output = fetch_conversation_token_totals(conn, conv_id)
+        total_input, total_output, coverage = fetch_conversation_usage(conn, conv_id)
 
         # Fetch prompts and their text content (bulk)
         prompts = fetch_prompts_for_conversation(conn, conv_id)
@@ -939,6 +945,7 @@ def get_conversation(
             workspace_path=conv["workspace"],
             model=model_name,
             started_at=conv["started_at"],
+            token_coverage=coverage,
             total_input_tokens=total_input,
             total_output_tokens=total_output,
             turns=turns,

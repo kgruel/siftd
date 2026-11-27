@@ -115,3 +115,27 @@ def test_model_usage_report_preserves_missing_directions(tmp_path, inp, out):
     report = run_query_file("model-usage", {"limit": "1"}, db_path=db)
     assert report.columns == ["model", "responses", "input_mtok", "output_mtok", "total_mtok"]
     assert report.rows == [["the-model", 2, inp, out, 0.0]]
+
+
+@pytest.mark.parametrize(("inp", "out"), [(None, None), (None, 0), (0, None), (0, 0)])
+def test_conversation_coverage_counts_reported_zero_in_each_direction(tmp_path, inp, out):
+    from siftd.api.deserialize import deserialize_conversation_detail, deserialize_conversation_summary
+    from siftd.serialization.conversations import serialize_conversation_detail, serialize_conversation_summary
+
+    db = tmp_path / "coverage.db"
+    cid = _conv(db, "openai", inp, 0, 0, out=out)
+    coverage = {
+        "responses": 2, "with_input": 2 if inp is not None else 0,
+        "with_output": 2 if out is not None else 0, "with_tokens": 0 if inp is None and out is None else 2,
+    }
+    [row] = list_conversations(fidelity=Fidelity(), db_path=db)
+    detail = get_conversation(cid, fidelity=Fidelity(), db_path=db)
+    summary_json = serialize_conversation_summary(row)
+    detail_json = serialize_conversation_detail(detail)
+    assert summary_json["token_coverage"] == detail_json["token_coverage"] == coverage
+    assert deserialize_conversation_summary(summary_json).token_coverage == row.token_coverage
+    assert deserialize_conversation_detail({"conversation": detail_json}).token_coverage == detail.token_coverage
+    del summary_json["token_coverage"]
+    del detail_json["token_coverage"]
+    assert deserialize_conversation_summary(summary_json).token_coverage is None
+    assert deserialize_conversation_detail({"conversation": detail_json}).token_coverage is None

@@ -107,7 +107,7 @@ Deserializers live under `api/`, not `serialization/`, because they construct ap
 
 Strict structural equality across a `local → serialize → deserialize → render` cycle is not always possible. Document any lossy fields at the top of the deserializer module. As of this writing:
 
-- **`ConversationDetail.total_input_tokens` + `total_output_tokens`**: the serialized form carries a single `total_tokens` sum at the conversation level. The deserializer reconstructs the splits by summing per-turn data (which IS preserved). When no turns are present, the split defaults to `(total_tokens, 0)`.
+- Older detail payloads carry only the combined `total_tokens`. Clients recover their input and output splits from the visible turns, or use `(total_tokens, 0)` for an empty window. Current servers send `total_input_tokens` and `total_output_tokens` for the whole conversation, including turns outside a requested window. Older servers also omit `token_coverage`, which clients treat as unknown.
 
 - **`Turn.narrative` with expanded tool calls**: when `include_tool_content=True`, the server emits one `{"type": "tool_call", ...}` block per call; the local fetch produces one `tool_calls` `NarrativeBlock` per response with all calls inside. The deserializer's `_coalesce_adjacent_tool_calls` merges adjacent same-event_id blocks on receive to restore the local-form shape.
 
