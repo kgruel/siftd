@@ -6,7 +6,7 @@ compat endpoint) and every local server (Ollama, llama.cpp, vLLM, LM Studio) spe
 ``httpx`` (already a base dependency) covers the whole matrix. Provider differences are
 data (``embed_presets.toml``); the only code branch is ``intent_style``.
 
-Constructed only by ``siftd.embeddings.base`` from resolved config — never active unless
+Constructed from a resolved provider preset — never active unless
 ``[embed].backend`` names a remote preset (configuring it is the data-egress opt-in).
 """
 
@@ -15,7 +15,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-from siftd.embeddings.base import EmbeddingConfigError, EmbeddingTransientError
+from siftd.embeddings.contract import BackendSettings, EmbeddingConfigError, EmbeddingTransientError
 
 if TYPE_CHECKING:
     import httpx
@@ -210,3 +210,54 @@ def _retry_after(resp: httpx.Response) -> float | None:
         return max(0.0, float(raw))
     except ValueError:
         return None
+
+
+def build_remote_backend(settings: BackendSettings) -> RemoteBackend:
+    """Validate a remote preset and construct its client without making a request."""
+    from siftd.credentials import TokenRefError, resolve_token_ref
+    from siftd.embeddings.presets import get_preset, preset_names
+
+    name = settings.backend
+    preset = get_preset(name)
+    if preset is None:
+        valid = ", ".join([*preset_names(), "fastembed", "off"])
+        raise EmbeddingConfigError(
+            f"embed.backend = {name!r} is not a known backend (valid: {valid})"
+        )
+
+    base_url = settings.base_url or preset.base_url
+    if not base_url:
+        raise EmbeddingConfigError(
+            f"embed.backend = {name!r} requires embed.base_url"
+        )
+    model = settings.model or preset.default_model
+    if not model:
+        raise EmbeddingConfigError(
+            f"embed.backend = {name!r} requires embed.model (no preset default)"
+        )
+
+    api_key = ""
+    if settings.api_key:
+        try:
+            api_key = resolve_token_ref(settings.api_key)
+        except TokenRefError as e:
+            raise EmbeddingConfigError(f"embed.api_key is unresolvable: {e}") from e
+
+    # A preset's default dimension belongs to its default model; an overridden model's
+    # dimension is learned from the first response unless embed.dimensions sets it explicitly.
+    reported_dim = settings.dimensions if settings.dimensions is not None else (
+        preset.default_dimensions if model == preset.default_model else None
+    )
+    return RemoteBackend(
+        preset_name=name,
+        base_url=base_url,
+        model=model,
+        intent_style=preset.intent_style,
+        max_batch=preset.max_batch,
+        api_key=api_key,
+        dimension=reported_dim,
+        dimensions_param=settings.dimensions,
+        dimensions_param_name=preset.dimensions_param,
+        query_prefix=settings.query_prefix,
+        document_prefix=settings.document_prefix,
+    )

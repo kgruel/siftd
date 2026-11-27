@@ -154,9 +154,9 @@ def test_import_rules():
         pytest.fail("\n\n".join(parts))
 
 
-def test_eager_modules_and_allowed_layers_are_acyclic():
-    """A new import-time cycle fails with its module path from CycleError."""
-    for graph in (dependency_graph(eager=True), ALLOWED_DEPS):
+def test_runtime_modules_and_allowed_layers_are_acyclic():
+    """Check eager and function-local runtime imports together. CycleError reports the path."""
+    for graph in (dependency_graph(), ALLOWED_DEPS):
         tuple(TopologicalSorter(graph).static_order())
 
 

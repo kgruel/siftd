@@ -192,3 +192,16 @@ Callers import them there and their existing public names remain available.
 Doctor and live progress now share the same TTY and glyph check. The targeted
 suite passed 577 tests with 15 skips. Independent review verified the four
 function bodies and import identities, and 26 existing help snapshots.
+
+### 16. Embedding selection contracts and cycle gate
+
+Remote construction now lives with the provider client. Cheap availability
+checks and actual backend selection consume the same validated settings and
+errors. The pre-change baseline passed 102 tests. The expanded selection and
+architecture suite passed 293 with 15 skips. Independent fresh-process probes
+matched eight configurations, with networking forbidden and no ONNX load.
+Existing exception imports and old pickles resolve. New pickles and class
+reflection use embeddings.contract. Persisted embedding data uses SQLite.
+
+Every explicit runtime module dependency, including function-local imports,
+now participates in a topological sort in CI. There are no cycle exceptions.

@@ -41,12 +41,12 @@ def embedding_status() -> EmbedStatus:
     Cheap by construction: the fastembed case checks import only (no ONNX model load) and
     the remote case validates config without any network call.
     """
-    from siftd.embeddings.base import EmbeddingConfigError, _read_embed_config
+    from siftd.embeddings.contract import EmbeddingConfigError, read_backend_settings
 
     # Config-shape failures (e.g. malformed embed.dimensions) surface as unusable-with-
     # reason, not an exception — status/doctor must never crash on a bad config value.
     try:
-        settings = _read_embed_config()
+        settings = read_backend_settings()
     except EmbeddingConfigError as e:
         return EmbedStatus(None, False, str(e))
     name = settings.backend
@@ -78,10 +78,10 @@ def embedding_status() -> EmbedStatus:
         )
 
     # Remote preset / custom — validate config (no network) by attempting construction.
-    from siftd.embeddings.base import _build_remote
+    from siftd.embeddings.remote import build_remote_backend
 
     try:
-        backend = _build_remote(name, settings)
+        backend = build_remote_backend(settings)
     except EmbeddingConfigError as e:
         return EmbedStatus(None, False, str(e))
     return EmbedStatus(backend.name, True, f"remote backend ({backend.model})", model=backend.model)

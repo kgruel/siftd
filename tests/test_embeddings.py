@@ -395,7 +395,7 @@ class TestEmbeddingBackend:
         from siftd.embeddings.base import EmbeddingConfigError
 
         base.invalidate_backend_cache()
-        # _read_embed_config reads via siftd.config.get_config (local import each call).
+        # read_backend_settings reads via siftd.config.get_config (local import each call).
         monkeypatch.setattr(
             siftd.config, "get_config",
             lambda key: "nonexistent_backend" if key == "embed.backend" else None,

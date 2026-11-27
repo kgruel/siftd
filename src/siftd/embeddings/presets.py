@@ -61,7 +61,7 @@ _WEAK_DEFAULTS = HybridDefaults(strategy="narrow", recall=NARROW_RECALL_DEFAULT)
 def hybrid_defaults_for_backend(backend_name: str) -> HybridDefaults:
     """Map a resolved backend to its shipped hybrid defaults (strategy + narrow recall).
 
-    ``backend_name`` is the :class:`~siftd.embeddings.base.EmbeddingBackend` ``name``:
+    ``backend_name`` is the :class:`~siftd.embeddings.contract.EmbeddingBackend` ``name``:
     ``"fastembed"`` (the local model — always weak) or ``"remote:<preset>"``. A remote
     preset's ``strength`` field selects the strategy; anything unknown or local falls to
     the weak defaults (narrow-then-rank), the conservative incumbent."""

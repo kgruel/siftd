@@ -54,8 +54,8 @@ PERMANENT_CARVEOUTS = {
     ("storage/sqlite.py", "MigrationAssertionError"): "invariant violation (migration assertion)",
     # Control-flow signals: handled (degrade / fall back / surface structurally),
     # never presented as terminal errors.
-    ("embeddings/base.py", "EmbeddingTransientError"): "degradable blip; search falls back to FTS",
-    ("embeddings/base.py", "EmbeddingError"): "domain grouping base, not a taxonomy member — "
+    ("embeddings/contract.py", "EmbeddingTransientError"): "degradable blip; search falls back to FTS",
+    ("embeddings/contract.py", "EmbeddingError"): "domain grouping base, not a taxonomy member — "
     "EmbeddingTransientError subclasses it and must not transitively reach SiftdError "
     "(would break degrade-to-fts); EmbeddingConfigError joins DriftError directly instead",
     ("api/op_spec.py", "MissingOpSpec"): "invariant violation (op registered without wire spec); "

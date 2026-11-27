@@ -82,7 +82,7 @@ class EmbedConfigCheck:
 
     def _check_missing_api_key(self, configured: str) -> list[Finding]:
         """A cloud remote preset with no api_key set will fail at request time (401),
-        not at config-validation time — ``get_preset``/``_build_remote`` allow an empty
+        not at config-validation time — ``get_preset``/``build_remote_backend`` allow an empty
         key so self-hosted presets (ollama/custom) keep working unauthenticated."""
         if not configured or configured in ("", "fastembed", "off", *_NO_AUTH_PRESETS):
             return []

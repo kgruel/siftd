@@ -47,7 +47,7 @@ class EmbeddingsCompatCheck:
                 )
             )
 
-        from siftd.embeddings.base import EmbeddingError
+        from siftd.embeddings.contract import EmbeddingError
 
         try:
             backend = get_backend(verbose=False)

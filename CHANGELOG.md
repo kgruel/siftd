@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The stats cache, CLI and HTTP statistics now use one JSON encoder.
 - Live session follow uses the same peek API as session detail.
-- Doctor checks share a registry-independent contract. Architecture tests now check import-time cycles.
+- Doctor checks and embedding backends have independent contracts. Architecture tests reject cycles in both eager and function-local imports.
 - CLI and REST search share result projections for chunks, conversations and threads.
 - Push, pull and sent cursors use a shared configuration writer.
 - Ingest and HTTP operations use the same owner-aware statistics cache refresh.

@@ -127,3 +127,14 @@ through output/common.py. Terminal width, glyph encoding, stream interactivity
 and color policy describe the terminal itself. Keeping those checks together
 lets status renderers depend directly on them. File-content output can still
 emit a status notice. The compatibility exports use the same function objects.
+
+## 16. Decouple backend contracts from availability and client construction
+
+The availability probe needs normalized settings and remote client validation.
+Building a backend also needs these capabilities, plus the cache and local
+inference loader. The protocol, settings and shared exceptions now have a
+common module with no provider imports. Remote construction sits with the
+client, and the resolver retains its cache. This avoids loading a local model
+or contacting a provider to answer an availability query. Existing public
+protocol and exception imports are direct exports of the same objects. Removing
+the last reverse edge lets CI check the entire explicit import graph.

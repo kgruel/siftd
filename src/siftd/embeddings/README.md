@@ -7,6 +7,10 @@ remote OpenAI-compatible provider, which needs only an API key, or the local
 `fastembed` ONNX backend, which needs the optional `[embed]` extra
 (`fastembed`, `onnxruntime`, `tokenizers`, `huggingface-hub`).
 
+The backend protocol, settings and shared exceptions live in [contract.py](contract.py).
+The resolver and cheap status check construct remote clients through the same
+preset factory in [remote.py](remote.py).
+
 Mind the dependency boundary. `numpy` — the vector math for cosine scoring and
 MMR — is a *base* dependency, so hybrid search against a remote backend works
 without the `[embed]` extra; only the local ONNX inference chain is extra-gated.
@@ -36,6 +40,7 @@ flow is the `siftd embed` command.
 | [availability.py](availability.py) | Embedding availability — is a backend *configured/installed*? |
 | [base.py](base.py) | Embedding backend protocol, exception taxonomy, and deterministic resolution. |
 | [chunker.py](chunker.py) | Token-aware text chunking for embeddings. |
+| [contract.py](contract.py) | Backend protocol, validated selection settings and shared embedding failures. |
 | [egress.py](egress.py) | Remote first-egress disclosure — text + shown-once persistence. |
 | [fastembed_backend.py](fastembed_backend.py) | FastEmbed backend — local ONNX embeddings, no network required. |
 | [indexer.py](indexer.py) | Embeddings index builder — schema-v2 fingerprint lifecycle. |

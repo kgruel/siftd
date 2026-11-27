@@ -27,7 +27,7 @@ SiftdError (exit 1, HTTP 500) — errors.py
 │   └── AmbiguousSessionError — peek/reader.py
 ├── DriftError (exit 1, HTTP 503) — errors.py
 │   ├── EmbeddingsNotAvailable  (HTTP 501) — embeddings/availability.py
-│   ├── EmbeddingConfigError — embeddings/base.py
+│   ├── EmbeddingConfigError — embeddings/contract.py
 │   ├── IncrementalCompatError — embeddings/indexer.py
 │   ├── IndexCompatError — storage/embeddings.py
 │   └── SchemaUpgradeRequiredError — storage/sqlite.py
@@ -55,7 +55,7 @@ SiftdError (exit 1, HTTP 500) — errors.py
 | `EmbeddingsRequiredError` | `api/search.py` | UserInputError | Raised when an explicit ``semantic``/``hybrid`` mode is requested but embeddings are unavailable |
 | `AmbiguousSessionError` | `peek/reader.py` | UserInputError | Raised when a session ID prefix matches multiple files |
 | `EmbeddingsNotAvailable` | `embeddings/availability.py` | DriftError | Raised when embedding functionality is requested but no backend is available |
-| `EmbeddingConfigError` | `embeddings/base.py` | DriftError | [embed] config is present but unusable — bad backend name, unresolvable key ref, or a preset missing a required model/base_url |
+| `EmbeddingConfigError` | `embeddings/contract.py` | DriftError | [embed] config is present but unusable — bad backend name, unresolvable key ref, or a preset missing a required model/base_url |
 | `IncrementalCompatError` | `embeddings/indexer.py` | DriftError | Raised when an incremental build cannot proceed against the existing index |
 | `IndexCompatError` | `storage/embeddings.py` | DriftError | Raised when index metadata is incompatible with current backend configuration |
 | `SchemaUpgradeRequiredError` | `storage/sqlite.py` | DriftError | Raised on read-only open of a stale-schema DB that cannot be auto-upgraded |
@@ -77,8 +77,8 @@ structural handling path is the *correct* behavior for them, not a bug:
 |-------|--------|------------------|
 | `MissingOpSpec` | `api/op_spec.py` | invariant violation (op registered without wire spec); also caught as delegation control flow |
 | `_FixNotApplied` | `cli/data.py` | control flow inside doctor fix's step runner: a step that declined to run is neither a failure nor a fix, and is reported as 'not applied' rather than raised at the user |
-| `EmbeddingError` | `embeddings/base.py` | domain grouping base, not a taxonomy member — EmbeddingTransientError subclasses it and must not transitively reach SiftdError (would break degrade-to-fts); EmbeddingConfigError joins DriftError directly instead |
-| `EmbeddingTransientError` | `embeddings/base.py` | degradable blip; search falls back to FTS |
+| `EmbeddingError` | `embeddings/contract.py` | domain grouping base, not a taxonomy member — EmbeddingTransientError subclasses it and must not transitively reach SiftdError (would break degrade-to-fts); EmbeddingConfigError joins DriftError directly instead |
+| `EmbeddingTransientError` | `embeddings/contract.py` | degradable blip; search falls back to FTS |
 | `ServeRequest4xx` | `serve/client.py` | delegation control flow (structured 4xx surface) |
 | `ServeUnavailable` | `serve/client.py` | delegation control flow (fall back to local) |
 | `BlobCollisionError` | `storage/blobs.py` | invariant violation (SHA256 collision) |

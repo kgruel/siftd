@@ -37,7 +37,7 @@ from siftd.storage.sql_helpers import event_order
 from siftd.storage.turns import TurnSpan, load_turns, ordinals_by_event
 
 if TYPE_CHECKING:
-    from siftd.embeddings.base import EmbeddingBackend, EmbeddingConfigError
+    from siftd.embeddings.contract import EmbeddingBackend, EmbeddingConfigError
     from siftd.embeddings.indexer import EmbedIndexStatus, IncrementalCompatError
     from siftd.search import apply_temporal_weight
     from siftd.storage.embeddings import IndexCompatError
@@ -2066,7 +2066,7 @@ def search_view(
     # caught here — they raise. This is the single seam all surfaces inherit (CLI
     # local, REST route, HTML pane), so ``executed_mode`` on the SearchView is the
     # owner-safe channel that reports what actually ran.
-    from siftd.embeddings.base import EmbeddingTransientError
+    from siftd.embeddings.contract import EmbeddingTransientError
 
     executed_mode = mode
     try:
