@@ -402,3 +402,64 @@ For Codex the contract extension applies to live exchange detail.
 
 The final `./dev check --all` passed on Python 3.12.16, including architecture,
 base, serve, embeddings, slow tests and the generated documentation check.
+
+### Antigravity CLI token and tool verification
+
+The existing `antigravity_cli/tokens/input.jsonl` fixture has four planner
+steps. The adapter documents Antigravity input as exclusive of cache reads.
+Each planner declaration counts as one call even when its execution fails.
+
+| Step | Native input | Cache reads | Known input | Output | Declared tool |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1 | 15,814 | 0 | 15,814 | 122 | `view_file` → `file.read` |
+| 3 | 2,110 | 16,282 | 18,392 | 122 | `view_file` → `file.read` |
+| 5 | 22,630 | 20,381 | 43,011 | 222 | `run_command` → `shell.execute` |
+| 7 | 2,486 | 20,312 | 22,798 | 107 | |
+| **Total** | **43,040** | **56,975** | **100,015** | **573** | **3 calls** |
+
+The adapter's existing tests cover step ordering, call/result pairing, and the
+inclusive storage convention used to price Google-source rows. The extended
+`tests/test_usage_tool_lifecycle.py` drives the public CLI on this transcript
+alongside Claude and Codex. The detail and listing give 100,588 combined
+tokens after fresh ingest, unchanged ingest, explicit reparse, and a rebuild
+from empty projection tables. All four responses have input and output.
+The rollup retains the 56,975 reads even without a model sidecar.
+The `file.read` filter finds Antigravity alone. The `shell.execute` filter
+finds Antigravity and Codex.
+
+A variant changes only the four planners' usage fields. One reports null
+input, zero reads and 7 output. One reports exactly zero input. One reports
+11 reads alone. The last reports exactly zero output. Before `e41eb16f`,
+`peek` gave 0 known input. The decoder defaulted missing directions to zero
+and dropped counts on steps without an input key. It now stores absent
+directions as NULL and retains each reported cache attribute. The CLI gives
+11 known input and 7 output. Native coverage is 1 of 4 for input, 2 of 4
+for output, and 3 of 4 for either. The test checks the stored columns and
+attributes as well as both CLI read paths through the four operations.
+
+A separate upgrade probe created a database with `49cc69b8` from a planner
+with null input, zero reads and 122 output. The older database reported one
+input observation. Rebuilding projections preserved that stored observation.
+Reparsing the original transcript with `siftd ingest -a antigravity_cli --reparse`
+corrected it to zero observations. The combined count remained 122 throughout.
+
+Previously `peek --follow` showed the initial Antigravity exchanges and
+missed appended turns. At `d728eeee` follow takes a fixed prefix, sorts it
+by the adapter's step-order rule, and resumes at the same byte boundary.
+The tail decodes each prompt or planner declaration through the adapter.
+A tool result contributes no additional call. The CLI regression splits
+a planner line across attachment and appends an output-only planner with
+no visible text. Independent review also replayed file replacement and a
+result arriving before its declaration.
+
+Review found the text view labeled the shell call successful both at
+declaration and after its recorded error. At `8e79f16a` the shared peek
+projection carries the decoded status into the narrative. The text CLI
+regression verifies two successful reads, the pending shell declaration
+and its error in the subsequent snapshot. Independent review confirmed all
+three outcomes. The existing follow output announces declarations once.
+No product decision is outstanding for these token and tool-count questions.
+
+All 180 focused adapter, lifecycle and follow tests passed. The final
+`./dev check --all` passed lint, architecture, base, serve, embeddings, slow
+tests and the generated documentation check on Python 3.12.16.
