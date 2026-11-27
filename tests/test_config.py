@@ -38,6 +38,7 @@ from siftd.config import (
     set_sync_remote,
     update_last_pull,
     update_last_push,
+    update_last_sent,
 )
 from siftd.paths import db_path
 
@@ -427,15 +428,18 @@ class TestSyncRemotes:
         _w(config_dir, toml)
         assert get_sync_remotes() == []
 
-    def test_push_and_pull(self, config_dir):
+    def test_each_cursor_retains_its_filter_signature(self, config_dir):
         set_sync_remote("box", "box.local", "/data/db")
-        update_last_push("box", "2026-01-01T00:00:00Z")
-        update_last_pull("box", "2026-03-21T12:00:00Z")
+        update_last_push("box", "2026-01-01T00:00:00Z", filter_signature="p")
+        update_last_pull("box", "2026-03-21T12:00:00Z", filter_signature="q")
+        update_last_sent("box", "2026-03-22T15:00:00Z", filter_signature="s")
         remote = get_sync_remote("box")
+        assert remote["last_sent"] == "2026-03-22T15:00:00Z"
+        assert (remote["last_push_filters"], remote["last_pull_filters"], remote["last_sent_filters"]) == ("p", "q", "s")
         assert remote["last_push"] == "2026-01-01T00:00:00Z"
         assert remote["last_pull"] == "2026-03-21T12:00:00Z"
 
-    @pytest.mark.parametrize("fn_name", ["update_last_push", "update_last_pull"])
+    @pytest.mark.parametrize("fn_name", ["update_last_push", "update_last_pull", "update_last_sent"])
     @pytest.mark.parametrize("setup", [
         '[serve]\nhost = "localhost"\n', "[sync]\n", "invalid [ toml",
     ])
@@ -444,7 +448,7 @@ class TestSyncRemotes:
         getattr(cfg, fn_name)("ghost", "ts")
         assert cfg.get_sync_remote("ghost") is None
 
-    @pytest.mark.parametrize("fn_name", ["update_last_push", "update_last_pull"])
+    @pytest.mark.parametrize("fn_name", ["update_last_push", "update_last_pull", "update_last_sent"])
     def test_timestamp_unknown_remote(self, config_dir, fn_name):
         cfg.set_sync_remote("known", "h", "/p")
         getattr(cfg, fn_name)("unknown", "ts")

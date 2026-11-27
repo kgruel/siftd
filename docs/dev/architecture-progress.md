@@ -91,3 +91,9 @@ Independent comparison matched the JSON values of 64 old/new payloads after
 excluding generated timestamps. REST object member order changed for display
 labels and tags. The targeted suite passed all 208 tests with serve and embed
 extras installed, including the real HTTP search-mode tests.
+
+### 5. Sync cursor configuration
+
+Three copies of the TOML cursor write collapsed into one operation. Configuration
+tests passed before (168) and after (172), including distinct signatures on the
+same remote and error-path coverage for the sent cursor.

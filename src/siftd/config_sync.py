@@ -161,19 +161,15 @@ def remove_sync_remote(name: str) -> bool:
     return True
 
 
-def update_last_push(
-    name: str, timestamp: str, *, filter_signature: str = "",
-) -> None:
-    """Write last_push timestamp and filter signature for a sync remote."""
+def _update_cursor(name: str, key: str, timestamp: str, filter_signature: str) -> None:
+    """Persist a remote's cursor with the filters that produced it."""
     cfg_path = config_file()
-
-    if cfg_path.exists():
-        try:
-            doc = tomlkit.parse(cfg_path.read_text())
-        except tomlkit.exceptions.TOMLKitError:
-            doc = tomlkit.document()
-    else:
-        doc = tomlkit.document()
+    if not cfg_path.exists():
+        return
+    try:
+        doc = tomlkit.parse(cfg_path.read_text())
+    except tomlkit.exceptions.TOMLKitError:
+        return
 
     sync_config = doc.get("sync")
     if not isinstance(sync_config, dict):
@@ -185,67 +181,30 @@ def update_last_push(
         return
 
     remote = cast(Container, remotes_config[name])
-    remote["last_push"] = timestamp
-    remote["last_push_filters"] = filter_signature
+    remote[key] = timestamp
+    remote[f"{key}_filters"] = filter_signature
     _write_config(cfg_path, tomlkit.dumps(doc))
+
+
+def update_last_push(
+    name: str, timestamp: str, *, filter_signature: str = "",
+) -> None:
+    """Write last_push timestamp and filter signature for a sync remote."""
+    _update_cursor(name, "last_push", timestamp, filter_signature)
 
 
 def update_last_pull(
     name: str, timestamp: str, *, filter_signature: str = "",
 ) -> None:
     """Write last_pull timestamp and filter signature for a sync remote."""
-    cfg_path = config_file()
-
-    if cfg_path.exists():
-        try:
-            doc = tomlkit.parse(cfg_path.read_text())
-        except tomlkit.exceptions.TOMLKitError:
-            doc = tomlkit.document()
-    else:
-        doc = tomlkit.document()
-
-    sync_config = doc.get("sync")
-    if not isinstance(sync_config, dict):
-        return
-    remotes_config = sync_config.get("remotes")
-    if not isinstance(remotes_config, dict):
-        return
-    if name not in remotes_config:
-        return
-
-    remote = cast(Container, remotes_config[name])
-    remote["last_pull"] = timestamp
-    remote["last_pull_filters"] = filter_signature
-    _write_config(cfg_path, tomlkit.dumps(doc))
+    _update_cursor(name, "last_pull", timestamp, filter_signature)
 
 
 def update_last_sent(
     name: str, timestamp: str, *, filter_signature: str = "",
 ) -> None:
     """Write last_sent timestamp and filter signature for a sync remote."""
-    cfg_path = config_file()
-
-    if cfg_path.exists():
-        try:
-            doc = tomlkit.parse(cfg_path.read_text())
-        except tomlkit.exceptions.TOMLKitError:
-            doc = tomlkit.document()
-    else:
-        doc = tomlkit.document()
-
-    sync_config = doc.get("sync")
-    if not isinstance(sync_config, dict):
-        return
-    remotes_config = sync_config.get("remotes")
-    if not isinstance(remotes_config, dict):
-        return
-    if name not in remotes_config:
-        return
-
-    remote = cast(Container, remotes_config[name])
-    remote["last_sent"] = timestamp
-    remote["last_sent_filters"] = filter_signature
-    _write_config(cfg_path, tomlkit.dumps(doc))
+    _update_cursor(name, "last_sent", timestamp, filter_signature)
 
 
 def get_ssh_connect_kwargs(remote_name: str | None = None) -> dict:

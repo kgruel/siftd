@@ -35,3 +35,11 @@ thread tiers alike. The REST response additionally carries reconstruction data,
 while CLI JSON adds the query, execution time and caveats. A single row
 projection with a delegation option keeps field selection in one place.
 Making CLI JSON reuse the entire HTTP response would change its public shape.
+
+## 5. Persist a sync cursor together with its filter signature
+
+Push, pull and sent cursors have independent values. All three use the same
+read, edit and write protocol for a named remote. The public functions retain
+their names and signatures, and a private writer takes the field name and
+updates both fields in the existing TOML document. Replacing all callers with
+a string-key API would make transposed directions easier to introduce.
