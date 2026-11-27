@@ -396,6 +396,30 @@ def read_stats_cache(
     return dict_to_stats(data)
 
 
+def refresh_stats_cache(db_path: Path, *, owner: str | None = None) -> DatabaseStats:
+    """Compute stats and cache them with the freshness stamp from before the sweep.
+
+    A caller requesting statistics still gets its result if the cache directory
+    is unwritable. Errors computing the statistics propagate to the caller.
+    """
+    stamp = effective_db_mtime_ns(db_path)
+    stats = get_stats(db_path=db_path, owner=owner)
+    try:
+        write_stats_cache(stats, owner=owner, db_mtime_ns=stamp)
+    except OSError:
+        pass
+    return stats
+
+
+def warm_stats_cache(db_path: Path) -> None:
+    """Best-effort unscoped refresh after a successful write."""
+    try:
+        refresh_stats_cache(db_path)
+    except Exception:
+        # The database write already succeeded. A later reader can recompute.
+        pass
+
+
 def get_stats(*, db_path: Path | None = None, owner: str | None = None) -> DatabaseStats:
     """Get comprehensive database statistics.
 

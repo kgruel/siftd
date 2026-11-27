@@ -48,7 +48,7 @@ def test_run_ingest_returns_result_and_writes_stats_cache(tmp_path, monkeypatch)
     )
 
     cache_calls = []
-    monkeypatch.setattr("siftd.api.stats.get_stats", lambda db_path: {"db": str(db_path)})
+    monkeypatch.setattr("siftd.api.stats.get_stats", lambda db_path, **_kw: {"db": str(db_path)})
     # write_stats_cache now takes a db_mtime_ns kwarg (captured before the sweep);
     # the mock must absorb it or the call raises and the cache refresh is swallowed.
     monkeypatch.setattr(
@@ -94,8 +94,8 @@ def test_run_ingest_with_scan_paths_wraps_adapters(tmp_path, monkeypatch):
         return stats
 
     monkeypatch.setattr(ingest_api, "ingest_all", _fake_ingest)
-    monkeypatch.setattr("siftd.api.stats.get_stats", lambda db_path: {})
-    monkeypatch.setattr("siftd.api.stats.write_stats_cache", lambda payload: None)
+    monkeypatch.setattr("siftd.api.stats.get_stats", lambda db_path, **_kw: {})
+    monkeypatch.setattr("siftd.api.stats.write_stats_cache", lambda payload, **_kw: None)
 
     result = ingest_api.run_ingest(db_path=db, scan_paths=["/logs"])
 
@@ -149,7 +149,7 @@ def test_run_ingest_skips_disabled_adapter_and_reports_it(tmp_path, monkeypatch)
         return stats
 
     monkeypatch.setattr(ingest_api, "ingest_all", _fake_ingest)
-    monkeypatch.setattr("siftd.api.stats.get_stats", lambda db_path: {})
+    monkeypatch.setattr("siftd.api.stats.get_stats", lambda db_path, **_kw: {})
     monkeypatch.setattr("siftd.api.stats.write_stats_cache", lambda payload, **_kw: None)
 
     result = ingest_api.run_ingest(db_path=db)

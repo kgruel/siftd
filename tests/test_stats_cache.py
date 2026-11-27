@@ -294,3 +294,28 @@ class TestIngestWritesCache:
         restored = read_stats_cache(db_path=db)
         assert restored is not None
         assert restored.counts.conversations >= 1
+
+
+def test_refresh_uses_pre_sweep_stamp_and_owner(tmp_path, monkeypatch):
+    db = tmp_path / "test.db"
+    db.write_bytes(b"db")
+    stats = _make_stats(db)
+    stamps = iter([100, 200])
+    written = []
+    monkeypatch.setattr("siftd.api.stats.effective_db_mtime_ns", lambda path: next(stamps))
+
+    def sweep(*, db_path, owner):
+        assert (db_path, owner) == (db, "alice")
+        assert next(stamps) == 200
+        return stats
+
+    def cache(result, *, owner, db_mtime_ns):
+        written.append((result, owner, db_mtime_ns))
+        raise OSError("cache unavailable")
+
+    from siftd.api.stats import refresh_stats_cache
+
+    monkeypatch.setattr("siftd.api.stats.get_stats", sweep)
+    monkeypatch.setattr("siftd.api.stats.write_stats_cache", cache)
+    assert refresh_stats_cache(db, owner="alice") is stats
+    assert written == [(stats, "alice", 100)]

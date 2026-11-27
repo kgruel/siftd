@@ -54,3 +54,12 @@ alias lookup returns both ID and canonical name. Repeated tool calls share that
 answer during a single conversation write, while the caller has the write lock.
 The per-run workspace cache retains only filesystem identity. The blob batch
 timestamp keeps its separate lifecycle, including its earlier reset entry point.
+
+## 7. Own the statistics sweep and its pre-read stamp in the API
+
+Ingest, HTTP tag edits, HTTP receive and the dashboard each implemented
+capture/sweep/write. The API now owns the sequence. A dashboard refresh returns
+the requested owner's result if writing the file fails. A successful database
+mutation uses a best-effort warmup and retains its success result even if the
+statistics query fails. Moving all failure handling into one broad catch would
+hide a dashboard query failure.

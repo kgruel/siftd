@@ -667,16 +667,14 @@ def ui_dashboard(
         return red
 
     from siftd.api.stats import (
-        effective_db_mtime_ns,
         get_cost_coverage,
         get_input_economy,
-        get_stats,
         get_usage_by_model,
         get_usage_by_workspace,
         get_usage_distributions,
         get_usage_summary,
         read_stats_cache,
-        write_stats_cache,
+        refresh_stats_cache,
     )
     from siftd.output.html_fmt import render_dashboard
 
@@ -688,15 +686,7 @@ def ui_dashboard(
     # miss pays the sweep once, then writes back. Ingest pre-warms owner=None.
     stats = read_stats_cache(db_path=db_path, owner=owner, require_fresh=True)
     if stats is None:
-        # Capture mtime BEFORE the sweep: a push landing mid-recompute then leaves
-        # the stamp stale, so the next read recomputes rather than certifying
-        # pre-push totals (the per-owner entry a push's own refresh never fixes).
-        db_mtime = effective_db_mtime_ns(db_path)
-        stats = get_stats(db_path=db_path, owner=owner)
-        try:
-            write_stats_cache(stats, owner=owner, db_mtime_ns=db_mtime)
-        except OSError:
-            pass
+        stats = refresh_stats_cache(db_path, owner=owner)
 
     by_model = get_usage_by_model(db_path=db_path, owner=owner)
     # Chart-brushing: a ?model= is honoured only when it names a real (canonical)

@@ -112,3 +112,19 @@ alternating three-run samples. The initial unscoped lookup implementation took
 0.604 seconds in its first sample. These measurements motivate keeping the
 conversation-local tool cache and quantify the remaining 4–7% cost in this
 microbenchmark. Actual end-to-end ingest includes parsing and I/O.
+
+### 7. Stats refresh
+
+All four producers now use the API refresh protocol. Ingest, serve dashboard,
+cache and HTTP mutation tests passed (141). A new focused test pins pre-sweep
+stamp capture, tenant identity, and returning computed stats on cache-write
+failure. The file-mtime freshness policy has a separate open decision below.
+
+**Pending confirmation — cache freshness with a live WAL.** A real uncheckpointed
+commit left the main database mtime unchanged. The existing strict read returned
+zero harnesses where a live query returned one. Refusing cache hits whenever a
+nonempty WAL exists would preserve freshness but could make every dashboard
+request pay a full statistics sweep (documented at roughly 10s cold). A persisted
+revision needs all mutation paths, including external SQLite writers, considered.
+Decide the required freshness and latency under a long-lived writer before
+changing that contract. Relaxed CLI reads intentionally allow stale results.

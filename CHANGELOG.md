@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Doctor checks share a registry-independent contract. Architecture tests now check import-time cycles.
 - CLI and REST search share result projections for chunks, conversations and threads.
 - Push, pull and sent cursors use a shared configuration writer.
+- Ingest and HTTP operations use the same owner-aware statistics cache refresh.
 
 ### Fixed
 
