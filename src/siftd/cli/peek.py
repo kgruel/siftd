@@ -214,12 +214,7 @@ def cmd_peek(args) -> int:
                         print(_json.dumps(event_to_json(user_ev), separators=(",", ":")))
                     inclusive_input = getattr(ex, "cache_inclusive_input_tokens", None)
                     if ex.response_text or ex.tool_calls or ex.narrative or inclusive_input is not None or ex.output_tokens:
-                        tc = [(n, c, []) for n, c in ex.tool_calls]
-                        asst_ev = FollowEvent(
-                            timestamp=ex.timestamp, text=ex.response_text,
-                            tool_calls=tc, narrative=ex.narrative, input_tokens=ex.input_tokens,
-                            output_tokens=ex.output_tokens, cache_inclusive_input_tokens=inclusive_input,
-                        )
+                        asst_ev = FollowEvent.assistant_exchange(ex)
                         print(_json.dumps(event_to_json(asst_ev), separators=(",", ":")))
 
             follow_session(path, json_mode=True, cursor=cursor, include_thinking=include_thinking, timeout=timeout)

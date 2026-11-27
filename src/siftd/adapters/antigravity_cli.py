@@ -233,10 +233,8 @@ class AntigravityDecoder:
             return _timed(at, Unknown(reason="no type"))
         if kind not in _KNOWN_STEPS:
             return _timed(at, Unknown(reason=f"type:{kind}"))
-        if kind == "USER_INPUT":
-            return self._user(unit, at)
-        if kind == "PLANNER_RESPONSE":
-            return self._planner(unit, at)
+        if turn := self.decode_turn(unit):
+            return turn
         if kind == "SYSTEM_MESSAGE":
             return self._system(unit, at)
         if kind == "ERROR_MESSAGE":
@@ -246,6 +244,15 @@ class AntigravityDecoder:
         return _skipped(at, _IGNORED_STEPS[kind])
 
     # -- user and model turns --
+
+    def decode_turn(self, unit: dict) -> list[Record]:
+        """The prompt or planner declaration in a step, also consumed by live follow."""
+        at = unit.get("created_at") or None
+        if unit.get("type") == "USER_INPUT":
+            return self._user(unit, at)
+        if unit.get("type") == "PLANNER_RESPONSE":
+            return self._planner(unit, at)
+        return []
 
     def _user(self, unit: dict, at: str | None) -> list[Record]:
         # A declaration still unresolved at a user turn will never get a result.
@@ -342,7 +349,12 @@ class AntigravityDecoder:
 
 
 def read(source: Source) -> list:
-    """The transcript's units in step order, not file order.
+    """Read the transcript's units in step order."""
+    return in_step_order(read_jsonl(source))
+
+
+def in_step_order(units: Iterable[dict | Malformed]) -> list:
+    """Order a transcript (or a fixed prefix captured by follow) by step index.
 
     A transcript is appended as steps complete, so when a model turn calls several
     tools at once their results can be written before the turn itself (29 corpus
@@ -352,7 +364,7 @@ def read(source: Source) -> list:
     """
     keyed = []
     key = -1
-    for pos, unit in enumerate(read_jsonl(source)):
+    for pos, unit in enumerate(units):
         if not isinstance(unit, Malformed):
             step = unit.get("step_index")
             if isinstance(step, int):

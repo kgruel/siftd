@@ -663,3 +663,41 @@ def test_follow_keeps_calls_and_usage_appended_after_initial_context(tmp_path, m
     assert sum(e["input_tokens"] for e in assistant) == 2
     assert sum(e["output_tokens"] for e in assistant) == 176
     assert [tool["name"] for e in assistant for tool in e["tool_calls"]] == ["search.web", "search.web"]
+
+
+def test_follow_antigravity_planner_steps_across_attach(tmp_path, monkeypatch, capsys):
+    from conftest import fixture_source
+
+    from siftd.api.peek import read_follow_context
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = fixture_source(
+        tmp_path, "adapters/antigravity_cli/tokens/input.jsonl",
+        ".gemini/antigravity-cli/brain/agy-demo/.system_generated/logs", "transcript_full.jsonl",
+    ).as_path
+    lines = path.read_bytes().splitlines(keepends=True)
+    # Step 3 reaches disk before step 0. Step 5 is incomplete at attachment.
+    path.write_bytes(lines[3] + b"".join(lines[:3]) + lines[4] + lines[5][:20])
+    suffix = lines[5][20:] + b"".join(lines[6:])
+    # A new prompt, followed by an output-only planner step with no visible text.
+    prompt = dict(json.loads(lines[0]), step_index=8, content="Continue.")
+    planner = {"type": "PLANNER_RESPONSE", "step_index": 9, "output_tokens": 5}
+    suffix += "".join(json.dumps(r) + "\n" for r in (prompt, planner)).encode()
+
+    def append_after_context(session_path, **kwargs):
+        detail, cursor = read_follow_context(session_path, **kwargs)
+        with session_path.open("ab") as stream:
+            stream.write(suffix)
+        return detail, cursor
+
+    monkeypatch.setattr("siftd.api.peek.read_follow_context", append_after_context)
+    assert main(["peek", "agy-demo", "--follow", "--json", "--timeout", "1"]) == 0
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [e["text"] for e in events if e["role"] == "user"] == ["Classify the attached images.", "Continue."]
+    assistant = [e for e in events if e["role"] == "assistant"]
+    assert [(e["cache_inclusive_input_tokens"], e["output_tokens"]) for e in assistant] == [
+        (15_814 + 2_110 + 16_282, 244), (22_630 + 20_381, 222), (2_486 + 20_312, 107), (None, 5),
+    ]
+    assert [[(t["name"], t["count"]) for t in e["tool_calls"]] for e in assistant] == [
+        [("file.read", 2)], [("shell.execute", 1)], [], [],
+    ]

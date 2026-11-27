@@ -24,10 +24,15 @@ cache contribution. Claude input adds cache reads and writes, and Codex's
 native input already includes cache reads. The terminal exchange header and
 live folio use the inclusive total when available. In Claude `--follow --json`,
 the initial exchanges carry their totals and subsequent records carry the
-change since the preceding usage snapshot. Incremental follow parses Claude
-message records. Codex's exchange totals are available through peek detail.
+change since the preceding usage snapshot. Antigravity's adapter adds cache
+reads to reported native input. Its follow stream emits one usage observation
+per planner step, including a step with only token counts. Tool counts come
+from the planner's declarations. Codex's exchange totals are available through
+peek detail.
 
-Claude follow takes the initial context from a fixed prefix of the open log.
+Claude and Antigravity follow take the initial context from a fixed prefix of the open log.
+Antigravity orders that prefix by step index, as it does for ingest. Appended
+declarations appear as they reach disk, even when tool results arrive first.
 The cursor records its device, inode and byte offset. Seeding reads only that
 prefix. A message that continues during rendering or attachment then emits
 its new usage and tool calls. An incomplete trailing line stays buffered

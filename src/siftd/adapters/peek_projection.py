@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from siftd.adapters.assembly import Assembly, AssemblyError, Decoder, assemble
-from siftd.adapters.records import Session
+from siftd.adapters.records import PromptRec, ResponseRec, Session, ToolCallRec
 from siftd.adapters.sdk import (
     _is_tool_placeholder_only,
     canonicalize_tool_name,
@@ -135,6 +135,24 @@ def peek_exchanges_from_assembly(
         )
         exchanges.append(exchange)
     return exchanges[-last_n:]
+
+
+def peek_exchange_from_turn(
+    turn: PromptRec | ResponseRec, calls: Iterable[ToolCallRec], *, source: str,
+    include_thinking: bool, tool_aliases: Mapping[str, str],
+) -> PeekExchange:
+    """Project an append-only turn whose usage and declarations are complete in one unit."""
+    exchange = PeekExchange(timestamp=turn.at)
+    if isinstance(turn, PromptRec):
+        exchange.prompt_text = extract_text_with_placeholders([_block_dict(b) for b in turn.content])
+    else:
+        response = Response(
+            timestamp=turn.at or "", content=turn.content, usage=turn.usage,
+            attributes={**turn.attributes, **{k: str(v) for k, v in turn.usage_details.items()}},
+            tool_calls=[ToolCall(tool_name=c.name, input=c.input, external_id=c.call_id) for c in calls],
+        )
+        _fill_exchange(exchange, [response], source=source, include_thinking=include_thinking, tool_aliases=tool_aliases)
+    return exchange
 
 
 def make_peek_hooks_from_decoder(

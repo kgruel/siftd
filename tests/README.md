@@ -116,7 +116,7 @@ docstring so its row is meaningful.
 | `tests/` | 212 | 3688 |
 | `tests/adapters/` | 21 | 474 |
 | `tests/architecture/` | 18 | 101 |
-| `tests/cli/` | 31 | 694 |
+| `tests/cli/` | 31 | 695 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -192,7 +192,7 @@ docstring so its row is meaningful.
 | [test_file_refs.py](test_file_refs.py) | 4 | — |
 | [test_findability_review.py](test_findability_review.py) | 6 | — |
 | [test_fixture_redaction.py](test_fixture_redaction.py) | 2 | Adapter fixtures carry no personal data, so captured transcripts can be committed. |
-| [test_follow.py](test_follow.py) | 24 | Tests for siftd.peek.follow — live session following utilities. |
+| [test_follow.py](test_follow.py) | 23 | Tests for siftd.peek.follow — live session following utilities. |
 | [test_formatters.py](test_formatters.py) | 43 | Tests for output formatters and format registry. |
 | [test_fts_h1.py](test_fts_h1.py) | 37 | Tests for H1: R9 (FTS5 sanitization), H11 (short tokens), H28 (exception narrowing). |
 | [test_fts_rebuild_on_push.py](test_fts_rebuild_on_push.py) | 9 | Merged content is searchable, on every path and at every setting. |
@@ -327,7 +327,7 @@ docstring so its row is meaningful.
 | [test_usage_read_sites.py](test_usage_read_sites.py) | 7 | Read-site regressions for the S2 rollup re-point (api.stats). |
 | [test_usage_rollup.py](test_usage_rollup.py) | 10 | Tests for the usage_by_conv_model rollup — the keystone derived tier. |
 | [test_usage_rollup_cache.py](test_usage_rollup_cache.py) | 6 | v10 cache-coherence: the rollup folds Anthropic cache tokens into the usage |
-| [test_usage_tool_lifecycle.py](test_usage_tool_lifecycle.py) | 1 | Raw Claude and Codex fixture answers through the installed CLI's storage lifecycle. |
+| [test_usage_tool_lifecycle.py](test_usage_tool_lifecycle.py) | 2 | Raw harness fixture answers through the CLI's storage lifecycle. |
 | [test_wire_form_roundtrip.py](test_wire_form_roundtrip.py) | 32 | Round-trip tests for the wire-form deserializers. |
 | [test_workspace_detail.py](test_workspace_detail.py) | 7 | Behavioral tests for the workspace-detail Operation (api.stats.workspace_detail). |
 | [test_workspace_detail_idor.py](test_workspace_detail_idor.py) | 4 | COMMIT-A correctness/security tests for workspace_detail. |
@@ -392,7 +392,7 @@ docstring so its row is meaningful.
 | [cli/test_cli.py](cli/test_cli.py) | 30 | CLI smoke tests — verify commands parse and run without import errors. |
 | [cli/test_cli_errors.py](cli/test_cli_errors.py) | 8 | The main() taxonomy backstop: SiftdError renders clean, never a traceback. |
 | [cli/test_cmd_embed.py](cli/test_cmd_embed.py) | 11 | CLI tests for 'siftd embed' — build / rebuild / status / error surfaces. |
-| [cli/test_cmd_peek.py](cli/test_cmd_peek.py) | 39 | Tests for siftd peek command (cmd_peek). |
+| [cli/test_cmd_peek.py](cli/test_cmd_peek.py) | 40 | Tests for siftd peek command (cmd_peek). |
 | [cli/test_cmd_search.py](cli/test_cmd_search.py) | 30 | Integration tests for 'siftd search' semantic search CLI. |
 | [cli/test_data.py](cli/test_data.py) | 108 | Tests for siftd data CLI commands (ingest, backfill, migrate, doctor, copy). |
 | [cli/test_db.py](cli/test_db.py) | 54 | Tests for siftd db namespace commands. |

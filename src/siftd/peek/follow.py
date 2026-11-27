@@ -14,12 +14,13 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO
 
 from siftd.adapters.claude_code import effective_role, message_id_of
 from siftd.adapters.sdk import canonicalize_tool_name, extract_tool_hint
-from siftd.domain.peek import PeekNarrativeBlock, PeekToolCall, cache_inclusive_input_tokens
+from siftd.domain.peek import PeekExchange, PeekNarrativeBlock, PeekToolCall, cache_inclusive_input_tokens
 
 if TYPE_CHECKING:
     from siftd.peek.types import SessionDetail
@@ -53,6 +54,16 @@ class FollowEvent:
     def shows_output(self) -> bool:
         """True when a text rendering has something to show; False for usage-only events."""
         return bool(self.is_user or self.text or self.narrative or self.tool_calls)
+
+    @classmethod
+    def assistant_exchange(cls, exchange: PeekExchange) -> FollowEvent:
+        """Project a snapshot or a newly decoded planner turn into the follow wire format."""
+        return cls(
+            timestamp=exchange.timestamp, text=exchange.response_text,
+            tool_calls=[(name, count, []) for name, count in exchange.tool_calls],
+            narrative=exchange.narrative, input_tokens=exchange.input_tokens,
+            output_tokens=exchange.output_tokens, cache_inclusive_input_tokens=getattr(exchange, "cache_inclusive_input_tokens", None),
+        )
 
 
 def parse_record(
@@ -314,8 +325,8 @@ def _prefix_lines(stream: BinaryIO, length: int) -> Iterator[bytes]:
 def read_follow_context(
     path: Path, *, last_n: int, include_thinking: bool,
 ) -> tuple[SessionDetail | None, FollowCursor | None]:
-    """Assemble the initial Claude context and capture its exact tail position."""
-    from siftd.adapters import claude_code
+    """Assemble the initial JSONL context and capture its exact tail position."""
+    from siftd.adapters import antigravity_cli, claude_code
     from siftd.adapters.assembly import AssemblyError, jsonl_units
     from siftd.adapters.peek_projection import peek_exchanges_from_assembly, peek_scan_from_assembly
     from siftd.domain import Source
@@ -325,13 +336,16 @@ def read_follow_context(
 
     adapter = _find_adapter_for_file(path)
     assemble = getattr(adapter, "assemble", None)
-    if assemble is None or getattr(adapter, "decoder", None) is not claude_code.ClaudeDecoder:
+    decoder = getattr(adapter, "decoder", None)
+    if assemble is None or decoder not in (claude_code.ClaudeDecoder, antigravity_cli.AntigravityDecoder):
         return read_session_detail(path, last_n=last_n, include_thinking=include_thinking), None
 
     try:
         with path.open("rb") as stream:
             stat = os.fstat(stream.fileno())
             units = jsonl_units(_prefix_lines(stream, stat.st_size))
+            if decoder is antigravity_cli.AntigravityDecoder:
+                units = antigravity_cli.in_step_order(units)
             assembly = assemble(Source(kind="file", location=path), units=units)
             cursor = FollowCursor(stat.st_dev, stat.st_ino, stream.tell())
     except (OSError, AssemblyError):
@@ -340,10 +354,11 @@ def read_follow_context(
     scan = peek_scan_from_assembly(assembly)
     if scan is None:
         return None, cursor
-    file_info = DiscoveredFile(path, stat.st_mtime, adapter, claude_code.NAME)
-    info = session_info_from_scan(file_info, claude_code.peek_enrich(path, scan))
+    file_info = DiscoveredFile(path, stat.st_mtime, adapter, getattr(adapter, "NAME"))
+    enrich = getattr(adapter, "peek_enrich", None)
+    info = session_info_from_scan(file_info, enrich(path, scan) if enrich else scan)
     exchanges = peek_exchanges_from_assembly(
-        assembly, last_n, include_thinking=include_thinking, tool_aliases=claude_code.TOOL_ALIASES,
+        assembly, last_n, include_thinking=include_thinking, tool_aliases=getattr(adapter, "TOOL_ALIASES", None),
     )
     return SessionDetail(info, exchanges[0].timestamp if exchanges else None, exchanges), cursor
 
@@ -372,11 +387,10 @@ def follow_session(
         include_thinking: If True, include thinking blocks in output.
         timeout: If set, exit after this many seconds of wall-clock time.
     """
-    # Resolve adapter for tool_aliases and hint_keys
-    tool_aliases, hint_keys = _resolve_adapter_config(path)
-    # message_id -> usage already charged in this stream (see charge_usage)
-    charged: dict[str, tuple[int, int, int]] = {}
+    from siftd.peek.reader import _find_adapter_for_file
 
+    adapter = _find_adapter_for_file(path)
+    account = _record_accountant(path, adapter, include_thinking)
     f = None
     start_time = time.time() if timeout is not None else None
     try:
@@ -388,13 +402,7 @@ def follow_session(
             last_size = stat.st_size if cursor is None else cursor.offset
             if cursor and ((cursor.device, cursor.inode) != (last_dev, last_inode) or last_size > stat.st_size):
                 last_size = 0  # New incarnation since the initial context.
-            buf = _seed_charges(
-                f, last_size,
-                charged=charged,
-                tool_aliases=tool_aliases,
-                hint_keys=hint_keys,
-                include_thinking=include_thinking,
-            )
+            buf = _seed_charges(f, last_size, account)
         except OSError:
             return
         finally:
@@ -429,7 +437,7 @@ def follow_session(
                 last_dev = stat.st_dev
                 last_size = 0
                 buf = b""
-                charged.clear()
+                account = _record_accountant(path, adapter, include_thinking)
                 f.seek(0)
 
             # Handle file truncation
@@ -437,7 +445,7 @@ def follow_session(
                 f.seek(0)
                 last_size = 0
                 buf = b""
-                charged.clear()
+                account = _record_accountant(path, adapter, include_thinking)
 
             if current_size == last_size:
                 continue
@@ -450,13 +458,7 @@ def follow_session(
             buf += chunk
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
-                event = _account_line(
-                    line,
-                    charged=charged,
-                    tool_aliases=tool_aliases,
-                    hint_keys=hint_keys,
-                    include_thinking=include_thinking,
-                )
+                event = _account_line(line, account)
                 if event is None:
                     continue
 
@@ -479,14 +481,7 @@ def follow_session(
         print("\n(follow stopped)", file=sys.stderr)
 
 
-def _account_line(
-    line: bytes,
-    *,
-    charged: dict[str, tuple[int, int, int]],
-    tool_aliases: dict[str, str] | None,
-    hint_keys: dict[str, list[str]] | None,
-    include_thinking: bool,
-) -> FollowEvent | None:
+def _account_line(line: bytes, account: Callable[[dict], FollowEvent | None]) -> FollowEvent | None:
     """The charged event for one JSONL line, or None for a blank, invalid or non-turn line."""
     line = line.strip()
     if not line:
@@ -497,24 +492,10 @@ def _account_line(
         return None
     if not isinstance(record, dict):
         return None
-    return account_record(
-        record,
-        charged=charged,
-        tool_aliases=tool_aliases,
-        hint_keys=hint_keys,
-        include_thinking=include_thinking,
-    )
+    return account(record)
 
 
-def _seed_charges(
-    f: BinaryIO,
-    length: int,
-    *,
-    charged: dict[str, tuple[int, int, int]],
-    tool_aliases: dict[str, str] | None,
-    hint_keys: dict[str, list[str]] | None,
-    include_thinking: bool,
-) -> bytes:
+def _seed_charges(f: BinaryIO, length: int, account: Callable[[dict], FollowEvent | None]) -> bytes:
     """Charge complete records in the rendered prefix without emitting them.
 
     Runs the live accounting over the file's existing lines, so a message's charge
@@ -533,26 +514,42 @@ def _seed_charges(
                 json.loads(raw)
             except ValueError:
                 return raw
-        _account_line(
-            raw,
-            charged=charged,
-            tool_aliases=tool_aliases,
-            hint_keys=hint_keys,
-            include_thinking=include_thinking,
-        )
+        _account_line(raw, account)
     return b""
 
 
-def _resolve_adapter_config(
-    path: Path,
-) -> tuple[dict[str, str] | None, dict[str, list[str]] | None]:
-    """Resolve tool_aliases and hint_keys from the adapter for this file."""
-    from siftd.peek.reader import _find_adapter_for_file
+def _record_accountant(path: Path, adapter: object | None, include_thinking: bool) -> Callable[[dict], FollowEvent | None]:
+    """Start fresh per-stream accounting when attaching or switching files."""
+    from siftd.adapters import antigravity_cli
 
-    adapter = _find_adapter_for_file(path)
-    if adapter is None:
-        return None, None
+    if getattr(adapter, "decoder", None) is antigravity_cli.AntigravityDecoder:
+        return _antigravity_turn_reader(path, include_thinking)
+    return partial(
+        account_record, charged={}, tool_aliases=getattr(adapter, "TOOL_ALIASES", None),
+        hint_keys=getattr(adapter, "TOOL_HINT_KEYS", None), include_thinking=include_thinking,
+    )
 
-    tool_aliases = getattr(adapter, "TOOL_ALIASES", None)
-    hint_keys = getattr(adapter, "TOOL_HINT_KEYS", None)
-    return tool_aliases, hint_keys
+
+def _antigravity_turn_reader(path: Path, include_thinking: bool) -> Callable[[dict], FollowEvent | None]:
+    """Each Antigravity planner step declares a whole response and all its calls."""
+    from siftd.adapters import antigravity_cli
+    from siftd.adapters.peek_projection import peek_exchange_from_turn
+    from siftd.adapters.records import PromptRec, ResponseRec, ToolCallRec
+    from siftd.domain import Source
+
+    decoder = antigravity_cli.decoder(Source(kind="file", location=path))
+
+    def read_turn(unit: dict) -> FollowEvent | None:
+        records = decoder.decode_turn(unit)
+        if not records or not isinstance(turn := records[0], (PromptRec, ResponseRec)):
+            return None
+        # Results can arrive out of order. Only the planner declaration charges a call.
+        exchange = peek_exchange_from_turn(
+            turn, (r for r in records[1:] if isinstance(r, ToolCallRec)), source=antigravity_cli.HARNESS_SOURCE,
+            include_thinking=include_thinking, tool_aliases=antigravity_cli.TOOL_ALIASES,
+        )
+        if isinstance(turn, PromptRec):
+            return FollowEvent(timestamp=exchange.timestamp, text=exchange.prompt_text, is_user=True)
+        return FollowEvent.assistant_exchange(exchange)
+
+    return read_turn

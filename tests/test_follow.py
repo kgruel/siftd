@@ -11,7 +11,6 @@ from conftest import FIXTURES_DIR
 
 from siftd.peek.follow import (
     FollowEvent,
-    _resolve_adapter_config,
     event_to_json,
     follow_session,
     parse_record,
@@ -197,15 +196,11 @@ class TestFollowSession:
         assert len(rendered) >= 1
 
 
-class TestResolveAdapterConfig:
-    def test_no_adapter(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("siftd.peek.reader.load_all_adapters", lambda: [])
-        assert _resolve_adapter_config(tmp_path / "x.jsonl") == (None, None)
-
-    def test_with_config(self, tmp_path, monkeypatch):
+    def test_discovered_aliases_and_hints(self, tmp_path, monkeypatch):
         loc = tmp_path / "sessions"
         loc.mkdir()
-        (loc / "t.jsonl").write_text("{}")
+        path = loc / "t.jsonl"
+        path.touch()
         aliases, hints = {"R": "f.r"}, {"f.r": ["path"]}
         m = _mod("c", peek_scan=lambda p: None, DEFAULT_LOCATIONS=[str(loc)],
                  TOOL_ALIASES=aliases, TOOL_HINT_KEYS=hints)
@@ -213,4 +208,7 @@ class TestResolveAdapterConfig:
             "siftd.peek.reader.load_all_adapters",
             lambda: [PluginInfo(name="c", origin="builtin", module=m)],
         )
-        assert _resolve_adapter_config(loc / "t.jsonl") == (aliases, hints)
+        events = []
+        call = {"type": "tool_use", "name": "R", "input": {"path": "example.py"}}
+        _follow_with_writer(path, [json.dumps(_asst([call]))], on_turn=events.append)
+        assert events[0].tool_calls == [("f.r", 1, ["example.py"])]

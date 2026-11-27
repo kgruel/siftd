@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `peek --follow` streams Antigravity CLI prompts, canonical tool calls, and cache-inclusive planner usage.
+
 - Live `peek --json` exchanges expose `cache_inclusive_input_tokens` alongside native input. Claude follow events carry the corresponding delta.
 
 - Conversation list and detail JSON include token reporting coverage by direction. Detail also carries whole-conversation input and output totals for windowed reads.
