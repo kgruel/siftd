@@ -128,9 +128,7 @@ def sites_by_function(
     function is attributed to exactly one scope. And a matched node **stops the
     descent**: an f-string's constant segments would otherwise each match again
     under the `JoinedStr` that already did, scoring one statement twice.
-    `test_readonly_opens.py::_sites` carries the same two rules for the same
-    reasons — a third copy of this walker is what #79's review found, and
-    consolidating all of them is filed rather than done here.
+    The read-only URI guard uses this to count a combined URI once per marker.
 
     `match` returns the label to count under, or None. Taking a callable rather
     than writing the walker twice is not only shorter: the first cut had a call

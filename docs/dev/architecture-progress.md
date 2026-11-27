@@ -128,3 +128,10 @@ request pay a full statistics sweep (documented at roughly 10s cold). A persiste
 revision needs all mutation paths, including external SQLite writers, considered.
 Decide the required freshness and latency under a long-lived writer before
 changing that contract. Relaxed CLI reads intentionally allow stale results.
+
+### 8. Architecture test mechanics
+
+The read-only URI guard now uses the shared source traversal. Old and new
+counts matched on every production file and on synthetic nested f-strings and
+docstrings. A regression covers both URI markers together inside an async
+nested function. All three URI tests passed.

@@ -71,7 +71,7 @@ pass-through-adapter limit:
 import ast
 from collections import Counter
 
-from architecture.support import SRC, docstring_ids, literal_text, source_files
+from architecture.support import literal_text, sites_by_function
 
 MARKERS = ("mode=ro", "immutable=1")
 
@@ -104,29 +104,16 @@ def _sites() -> Counter[tuple[str, str, str]]:
     A literal carrying both markers counts once for each: it asserts both
     properties, and a site listed for one must not silently gain the other.
     """
+    def matching_uri(node: ast.AST, prose: frozenset[int]) -> str | None:
+        uri = literal_text(node) if id(node) not in prose else None
+        return uri if uri and any(marker in uri for marker in MARKERS) else None
+
     found: Counter[tuple[str, str, str]] = Counter()
-    for path in source_files():
-        tree = ast.parse(path.read_text())
-        skip = docstring_ids(tree)
-        rel = path.relative_to(SRC).as_posix()
-
-        def visit(node: ast.AST, scope: str) -> None:
-            for child in ast.iter_child_nodes(node):
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    visit(child, child.name)
-                    continue
-                text = literal_text(child) if id(child) not in skip else None
-                matched = [m for m in MARKERS if text and m in text]
-                if matched:
-                    # Count the outermost matching literal and stop descending:
-                    # an f-string's constant segments would each match again,
-                    # scoring one copied URI twice.
-                    for marker in matched:
-                        found[(rel, scope, marker)] += 1
-                    continue
-                visit(child, scope)
-
-        visit(tree, "<module>")
+    for (path, scope), literals in sites_by_function(matching_uri).items():
+        for uri, count in literals.items():
+            for marker in MARKERS:
+                if marker in uri:
+                    found[path, scope, marker] += count
     return found
 
 
@@ -170,3 +157,21 @@ def test_listed_sites_have_no_stale_entries():
             for (path, func, marker), (found, listed) in sorted(stale.items())
         )
     )
+
+
+def test_combined_uri_counts_each_marker_once_in_its_own_scope(monkeypatch):
+    from architecture import support
+
+    tree = ast.parse(
+        "def outer():\n"
+        "    'mode=ro'\n"
+        "    async def inner(path):\n"
+        "        return f'{path}?mode=ro&immutable=1'\n"
+    )
+    monkeypatch.setattr(support, "parsed_sources", lambda: [
+        ("example.py", tree, frozenset(support.docstring_ids(tree))),
+    ])
+    assert _sites() == {
+        ("example.py", "inner", "mode=ro"): 1,
+        ("example.py", "inner", "immutable=1"): 1,
+    }

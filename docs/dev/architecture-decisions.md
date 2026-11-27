@@ -63,3 +63,10 @@ the requested owner's result if writing the file fails. A successful database
 mutation uses a best-effort warmup and retains its success result even if the
 statistics query fails. Moving all failure handling into one broad catch would
 hide a dashboard query failure.
+
+## 8. Use the shared scoped AST traversal for read-only URI enforcement
+
+The URI guard had copied the walker's nested-function attribution and
+outermost-match rule. The guard now supplies the matching URI as the label
+and counts each marker in that URI independently. This keeps the specific
+rule local and avoids changing the callback contract of the other guards.

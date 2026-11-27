@@ -115,7 +115,7 @@ docstring so its row is meaningful.
 |-----------|------------|----------------|
 | `tests/` | 211 | 3684 |
 | `tests/adapters/` | 21 | 473 |
-| `tests/architecture/` | 18 | 101 |
+| `tests/architecture/` | 18 | 102 |
 | `tests/cli/` | 31 | 691 |
 | `tests/snapshots/` | 1 | 5 |
 
@@ -376,7 +376,7 @@ docstring so its row is meaningful.
 | [architecture/test_imports.py](architecture/test_imports.py) | 4 | Test import dependency rules to enforce layered architecture. |
 | [architecture/test_prefix_resolution.py](architecture/test_prefix_resolution.py) | 2 | One function spells the id-prefix predicate; every resolver asks it. |
 | [architecture/test_price_resolution.py](architecture/test_price_resolution.py) | 5 | Which price a response gets is decided in one place; the sites that read `pricing` are enumerated. |
-| [architecture/test_readonly_opens.py](architecture/test_readonly_opens.py) | 2 | A read-only open derives immutability from the medium. It does not assert it. |
+| [architecture/test_readonly_opens.py](architecture/test_readonly_opens.py) | 3 | A read-only open derives immutability from the medium. It does not assert it. |
 | [architecture/test_replacement_carry.py](architecture/test_replacement_carry.py) | 10 | A conversation replacement is answerable to one list of what it must carry. |
 | [architecture/test_shared_mechanics.py](architecture/test_shared_mechanics.py) | 2 | One module in `tests/architecture/` locates the source tree; the rest import it. |
 | [architecture/test_timestamp_converters.py](architecture/test_timestamp_converters.py) | 2 | `dateparse` is the only module that turns a timestamp string into a datetime. |
