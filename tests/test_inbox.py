@@ -343,7 +343,6 @@ class TestStagedMergeOwnerScope:
     @staticmethod
     def _seed_alice(db):
         from siftd.storage.sqlite import (
-            clear_vocabulary_caches,
             get_or_create_harness,
             open_database,
         )
@@ -366,7 +365,6 @@ class TestStagedMergeOwnerScope:
         )
         conn.commit()
         conn.close()
-        clear_vocabulary_caches()
 
     @staticmethod
     def _malicious_slice(tmp_path):

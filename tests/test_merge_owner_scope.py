@@ -17,7 +17,6 @@ import pytest
 
 from siftd.api.receive import receive_database
 from siftd.storage.sqlite import (
-    clear_vocabulary_caches,
     create_database,
     get_or_create_harness,
 )
@@ -47,7 +46,6 @@ def _target_with_alice(tmp_path):
     )
     tc.commit()
     tc.close()
-    clear_vocabulary_caches()
     return target
 
 
@@ -162,7 +160,6 @@ def test_single_tenant_merge_is_unrestricted(tmp_path):
     )
     tc.commit()
     tc.close()
-    clear_vocabulary_caches()
 
     source = tmp_path / "source.db"
     sc = create_database(source)

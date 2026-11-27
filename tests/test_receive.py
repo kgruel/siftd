@@ -209,7 +209,6 @@ class TestReceiveOwnership:
 
         from siftd.storage.sqlite import (
             create_database,
-            clear_vocabulary_caches,
             get_or_create_harness,
             get_or_create_workspace,
         )
@@ -225,7 +224,6 @@ class TestReceiveOwnership:
 
         th = get_or_create_harness(tc, "h", source="t", log_format="jsonl")
         tw = get_or_create_workspace(tc, "/proj", started)
-        clear_vocabulary_caches()
         sh = get_or_create_harness(sc, "h", source="t", log_format="jsonl")
         sw = get_or_create_workspace(sc, "/proj", started)
 

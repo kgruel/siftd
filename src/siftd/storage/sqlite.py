@@ -22,6 +22,7 @@ from siftd.errors import DriftError
 from siftd.ids import ulid as _ulid
 from siftd.model_names import parse_model_name
 from siftd.storage.attributes import set_attribute
+from siftd.storage.blobs import reset_blob_batch
 from siftd.storage.events import (
     ensure_event_tool_call_triggers,
     ensure_polymorphic_cleanup_triggers,
@@ -35,7 +36,7 @@ from siftd.storage.links import insert_conversation_link
 from siftd.storage.queries import ensure_workspace_pins_table
 from siftd.storage.search_log import ensure_search_log_tables
 from siftd.storage.sessions import ensure_session_tables
-from siftd.storage.sql_helpers import price_is_complete_sql, price_join_sql
+from siftd.storage.sql_helpers import placeholders, price_is_complete_sql, price_join_sql
 from siftd.storage.tags import (
     ensure_tag_pins_table,
     tag_derivative_conversation,
@@ -353,25 +354,8 @@ def open_database(
         conn.execute("PRAGMA mmap_size = 268435456")  # 256MB mmap
         conn.execute("PRAGMA temp_store = MEMORY")
 
-    # Reset the in-process vocabulary caches on a new *write* connection, so ids
-    # cached against one database are never served for another.
-    #
-    # Not on the read-only path (#47): clearing there discarded every other
-    # subsystem's warm entries on behalf of an operation that wrote nothing.
-    # What makes skipping it safe is *not* that a read cannot create an id —
-    # `tags.get_or_create_tag` populates its cache from a plain SELECT, before
-    # any insert. It is that **no read-only path consults these caches at all**:
-    # every consumer is a `get_or_create_*`, and every call site of those is a
-    # write path. That premise is load-bearing and nothing enforces it; the
-    # durable fix is to key the caches by database the way `_EmbeddingCache`
-    # already does (see #66), after which there is nothing to clear here and the
-    # premise stops mattering. Until then this branch is a way station.
-    #
-    # Note the call also resets `blobs._batch_timestamp`, which is neither a
-    # cache nor an id: one write session's blob batch is no longer split in two
-    # by an unrelated read open.
     if not read_only:
-        clear_vocabulary_caches()
+        reset_blob_batch()
 
     try:
         if is_new:
@@ -2691,37 +2675,8 @@ create_database = open_database
 # =============================================================================
 
 
-# In-process caches for vocabulary lookups (valid within single connection lifetime)
-_harness_cache: dict[str, str] = {}
-_provider_cache: dict[str, str] = {}
-_model_cache: dict[str, str] = {}
-
-
-def clear_vocabulary_caches() -> None:
-    """Clear all in-process vocabulary caches.
-
-    Called when opening a new database connection to prevent stale IDs.
-    """
-    _harness_cache.clear()
-    _provider_cache.clear()
-    _model_cache.clear()
-    # These are defined later in the module but accessible as globals
-    if "_tool_alias_cache" in globals():
-        _tool_alias_cache.clear()
-    if "_tool_name_cache" in globals():
-        _tool_name_cache.clear()
-    # Clear tag cache from tags module
-    try:
-        from siftd.storage import tags
-        tags._tag_cache.clear()
-    except (ImportError, AttributeError):  # pragma: no cover
-        pass
-    # Reset blob batch timestamp so new connections get fresh timestamps
-    try:
-        from siftd.storage import blobs
-        blobs._batch_timestamp = None
-    except (ImportError, AttributeError):  # pragma: no cover
-        pass
+# Older callers use this reset at batch boundaries. SQLite owns vocabulary IDs.
+clear_vocabulary_caches = reset_blob_batch
 
 
 _HARNESS_COLS = frozenset({"version", "display_name", "source", "log_format"})
@@ -2730,30 +2685,34 @@ _TOOL_COLS = frozenset({"category", "description"})
 _MODEL_COLS = frozenset({"name", "creator", "family", "version", "variant", "released"})
 
 
-def get_or_create_harness(conn: sqlite3.Connection, name: str, **kwargs) -> str:
-    """Get or create harness, return id (ULID)."""
-    unknown = set(kwargs) - _HARNESS_COLS
+def _get_or_create_named(
+    conn: sqlite3.Connection, table: str, name: str, attributes: dict, allowed: frozenset[str],
+) -> str:
+    """Resolve a unique name, using validated attributes only when inserting."""
+    unknown = attributes.keys() - allowed
     if unknown:
-        raise ValueError(
-            f"unknown column(s) for harnesses: {sorted(unknown)}; allowed: {sorted(_HARNESS_COLS)}"
-        )
-    if name in _harness_cache:
-        return _harness_cache[name]
+        raise ValueError(f"unknown column(s) for {table}: {sorted(unknown)}; allowed: {sorted(allowed)}")
 
-    cur = conn.execute("SELECT id FROM harnesses WHERE name = ?", (name,))
-    row = cur.fetchone()
+    lookup = f"SELECT id FROM {table} WHERE name = ?"
+    row = conn.execute(lookup, (name,)).fetchone()
     if row:
-        _harness_cache[name] = row["id"]
         return row["id"]
 
-    ulid = _ulid()
-    cols = ["id", "name"] + list(kwargs.keys())
-    vals = [ulid, name] + list(kwargs.values())
-    placeholders = ", ".join("?" * len(vals))
-    col_names = ", ".join(cols)
-    conn.execute(f"INSERT INTO harnesses ({col_names}) VALUES ({placeholders})", vals)
-    _harness_cache[name] = ulid
-    return ulid
+    row_id = _ulid()
+    columns = ", ".join(["id", "name", *attributes])
+    values = [row_id, name, *attributes.values()]
+    inserted = conn.execute(
+        f"INSERT INTO {table} ({columns}) VALUES ({placeholders(len(values))}) "
+        "ON CONFLICT(name) DO NOTHING", values,
+    )
+    if inserted.rowcount:
+        return row_id
+    return conn.execute(lookup, (name,)).fetchone()["id"]
+
+
+def get_or_create_harness(conn: sqlite3.Connection, name: str, **kwargs) -> str:
+    """Get or create harness, return id (ULID)."""
+    return _get_or_create_named(conn, "harnesses", name, kwargs, _HARNESS_COLS)
 
 
 def harness_id_for_conversation(conn: sqlite3.Connection, conversation) -> str:
@@ -2773,7 +2732,10 @@ def harness_id_for_conversation(conn: sqlite3.Connection, conversation) -> str:
     return get_or_create_harness(conn, conversation.harness.name, **harness_kwargs)
 
 
-def get_or_create_workspace(conn: sqlite3.Connection, path: str, discovered_at: str) -> str:
+def get_or_create_workspace(
+    conn: sqlite3.Connection, path: str, discovered_at: str, *,
+    _identity_cache: dict[str, tuple[str | None, str]] | None = None,
+) -> str:
     """Get or create workspace, return id (ULID).
 
     Uses git remote URL as the primary identity when available, falling back
@@ -2785,7 +2747,12 @@ def get_or_create_workspace(conn: sqlite3.Connection, path: str, discovered_at: 
     """
     from siftd.git import get_canonical_workspace_identity
 
-    git_remote, normalized_path = get_canonical_workspace_identity(path)
+    identity = _identity_cache.get(path) if _identity_cache is not None else None
+    if identity is None:
+        identity = get_canonical_workspace_identity(path)
+        if _identity_cache is not None:
+            _identity_cache[path] = identity
+    git_remote, normalized_path = identity
 
     # If git remote exists, check if we already have this repo by remote
     if git_remote:
@@ -2811,11 +2778,13 @@ def get_or_create_workspace(conn: sqlite3.Connection, path: str, discovered_at: 
 
     # Create new workspace with normalized path
     ulid = _ulid()
-    conn.execute(
-        "INSERT INTO workspaces (id, path, git_remote, discovered_at) VALUES (?, ?, ?, ?)",
-        (ulid, normalized_path, git_remote, discovered_at)
-    )
-    return ulid
+    row = conn.execute(
+        "INSERT INTO workspaces (id, path, git_remote, discovered_at) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(path) DO UPDATE SET git_remote = COALESCE(workspaces.git_remote, excluded.git_remote) "
+        "RETURNING id",
+        (ulid, normalized_path, git_remote, discovered_at),
+    ).fetchone()
+    return row["id"]
 
 
 def get_or_create_model(conn: sqlite3.Connection, raw_name: str, **kwargs) -> str:
@@ -2830,13 +2799,9 @@ def get_or_create_model(conn: sqlite3.Connection, raw_name: str, **kwargs) -> st
         raise ValueError(
             f"unknown column(s) for models: {sorted(unknown)}; allowed: {sorted(_MODEL_COLS)}"
         )
-    if raw_name in _model_cache:
-        return _model_cache[raw_name]
-
     cur = conn.execute("SELECT id FROM models WHERE raw_name = ?", (raw_name,))
     row = cur.fetchone()
     if row:
-        _model_cache[raw_name] = row["id"]
         return row["id"]
 
     parsed = parse_model_name(raw_name)
@@ -2849,98 +2814,50 @@ def get_or_create_model(conn: sqlite3.Connection, raw_name: str, **kwargs) -> st
             parsed["version"], parsed["variant"], parsed["released"]]
     placeholders = ", ".join("?" * len(vals))
     col_names = ", ".join(cols)
-    conn.execute(f"INSERT INTO models ({col_names}) VALUES ({placeholders})", vals)
-    _model_cache[raw_name] = ulid
-    return ulid
+    inserted = conn.execute(
+        f"INSERT INTO models ({col_names}) VALUES ({placeholders}) ON CONFLICT(raw_name) DO NOTHING", vals
+    )
+    if inserted.rowcount:
+        return ulid
+    return conn.execute("SELECT id FROM models WHERE raw_name = ?", (raw_name,)).fetchone()["id"]
 
 
 def get_or_create_provider(conn: sqlite3.Connection, name: str, **kwargs) -> str:
     """Get or create provider, return id (ULID)."""
-    unknown = set(kwargs) - _PROVIDER_COLS
-    if unknown:
-        raise ValueError(
-            f"unknown column(s) for providers: {sorted(unknown)}; allowed: {sorted(_PROVIDER_COLS)}"
-        )
-    if name in _provider_cache:
-        return _provider_cache[name]
-
-    cur = conn.execute("SELECT id FROM providers WHERE name = ?", (name,))
-    row = cur.fetchone()
-    if row:
-        _provider_cache[name] = row["id"]
-        return row["id"]
-
-    ulid = _ulid()
-    cols = ["id", "name"] + list(kwargs.keys())
-    vals = [ulid, name] + list(kwargs.values())
-    placeholders = ", ".join("?" * len(vals))
-    col_names = ", ".join(cols)
-    conn.execute(f"INSERT INTO providers ({col_names}) VALUES ({placeholders})", vals)
-    _provider_cache[name] = ulid
-    return ulid
+    return _get_or_create_named(conn, "providers", name, kwargs, _PROVIDER_COLS)
 
 
 def get_or_create_tool(conn: sqlite3.Connection, name: str, **kwargs) -> str:
     """Get or create tool, return id (ULID)."""
-    unknown = set(kwargs) - _TOOL_COLS
-    if unknown:
-        raise ValueError(
-            f"unknown column(s) for tools: {sorted(unknown)}; allowed: {sorted(_TOOL_COLS)}"
-        )
-    cur = conn.execute("SELECT id FROM tools WHERE name = ?", (name,))
-    row = cur.fetchone()
-    if row:
-        return row["id"]
-
-    ulid = _ulid()
-    cols = ["id", "name"] + list(kwargs.keys())
-    vals = [ulid, name] + list(kwargs.values())
-    placeholders = ", ".join("?" * len(vals))
-    col_names = ", ".join(cols)
-    conn.execute(f"INSERT INTO tools ({col_names}) VALUES ({placeholders})", vals)
-    return ulid
-
-
-# Cache: (raw_name, harness_id) -> tool_id
-_tool_alias_cache: dict[tuple[str, str], str] = {}
-# Cache: tool_id -> canonical_name
-_tool_name_cache: dict[str, str] = {}
+    return _get_or_create_named(conn, "tools", name, kwargs, _TOOL_COLS)
 
 
 def get_or_create_tool_by_alias(conn: sqlite3.Connection, raw_name: str, harness_id: str) -> str:
     """Look up tool by alias for this harness, or create with raw name as canonical."""
-    cache_key = (raw_name, harness_id)
-    if cache_key in _tool_alias_cache:
-        return _tool_alias_cache[cache_key]
-
-    # Check alias first (harness-specific)
-    cur = conn.execute(
-        "SELECT tool_id FROM tool_aliases WHERE raw_name = ? AND harness_id = ?",
-        (raw_name, harness_id)
-    )
-    row = cur.fetchone()
-    if row:
-        _tool_alias_cache[cache_key] = row["tool_id"]
-        return row["tool_id"]
-
-    # Check if tool exists with this name
-    cur = conn.execute("SELECT id FROM tools WHERE name = ?", (raw_name,))
-    row = cur.fetchone()
-    if row:
-        tool_id = row["id"]
-    else:
-        # Create new tool with raw name as canonical (for now)
-        tool_id = _ulid()
-        conn.execute("INSERT INTO tools (id, name) VALUES (?, ?)", (tool_id, raw_name))
-
-    # Create alias for this harness
-    alias_id = _ulid()
-    conn.execute(
-        "INSERT OR IGNORE INTO tool_aliases (id, raw_name, harness_id, tool_id) VALUES (?, ?, ?, ?)",
-        (alias_id, raw_name, harness_id, tool_id)
-    )
-    _tool_alias_cache[cache_key] = tool_id
+    tool_id, _ = _resolve_tool_alias(conn, raw_name, harness_id)
     return tool_id
+
+
+def _resolve_tool_alias(conn: sqlite3.Connection, raw_name: str, harness_id: str) -> tuple[str, str]:
+    """Resolve the ID and canonical name in the same transaction as the tool call."""
+    lookup = (
+        "SELECT t.id, t.name FROM tool_aliases a JOIN tools t ON t.id = a.tool_id "
+        "WHERE a.raw_name = ? AND a.harness_id = ?"
+    )
+    row = conn.execute(lookup, (raw_name, harness_id)).fetchone()
+    if row:
+        return row["id"], row["name"]
+
+    tool_id = get_or_create_tool(conn, raw_name)
+    inserted = conn.execute(
+        "INSERT INTO tool_aliases (id, raw_name, harness_id, tool_id) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(raw_name, harness_id) DO NOTHING",
+        (_ulid(), raw_name, harness_id, tool_id),
+    )
+    if inserted.rowcount:
+        return tool_id, raw_name
+    row = conn.execute(lookup, (raw_name, harness_id)).fetchone()
+    return row["id"], row["name"]
 
 
 # =============================================================================
@@ -3029,7 +2946,6 @@ def ensure_tool_aliases(conn: sqlite3.Connection, harness_id: str, aliases: dict
             " WHERE e.kind = 'tool_call' AND c.harness_id = ?)",
             (tool_id, old_tool_id, harness_id),
         )
-        _tool_alias_cache.pop((raw_name, harness_id), None)
 
 
 def stale_tool_aliases(conn: sqlite3.Connection, declared: dict[str, dict[str, str]]) -> list[dict]:
@@ -3182,7 +3098,7 @@ def store_conversation(
     *,
     commit: bool = False,
     filter_binary: bool = True,
-    _workspace_cache: dict | None = None,
+    _workspace_cache: dict[str, tuple[str | None, str]] | None = None,
 ) -> str:
     """Store a complete Conversation domain object.
 
@@ -3215,15 +3131,9 @@ def store_conversation(
         branch = get_worktree_branch(conversation.workspace_path)
 
     if conversation.workspace_path:
-        ws_path = conversation.workspace_path
-        if _workspace_cache is not None and ws_path in _workspace_cache:
-            workspace_id = _workspace_cache[ws_path]
-        else:
-            workspace_id = get_or_create_workspace(
-                conn, ws_path, conversation.started_at
-            )
-            if _workspace_cache is not None:
-                _workspace_cache[ws_path] = workspace_id
+        workspace_id = get_or_create_workspace(
+            conn, conversation.workspace_path, conversation.started_at, _identity_cache=_workspace_cache
+        )
 
     # Create conversation
     conversation_id = insert_conversation(
@@ -3251,10 +3161,13 @@ def store_conversation(
     # The assembler numbers events in arrival order. A conversation that
     # arrives without numbers (a version-1 adapter) takes tree-walk order.
     position = itertools.count()
+    # A conversation holds the writer lock and has one harness. Repeated calls
+    # share an alias lookup only for the duration of this store operation.
+    tool_aliases: dict[str, tuple[str, str]] = {}
 
     # Responses that precede every prompt (written first, as they came first): stored with no parent event.
     for response in conversation.preamble:
-        _store_response(conn, conversation_id, None, response, harness_id, provider_id, filter_binary, position)
+        _store_response(conn, conversation_id, None, response, harness_id, provider_id, filter_binary, position, tool_aliases)
 
     # Process prompts
     for prompt in conversation.prompts:
@@ -3269,7 +3182,7 @@ def store_conversation(
         # Process responses for this prompt
         for response in prompt.responses:
             _store_response(
-                conn, conversation_id, prompt_id, response, harness_id, provider_id, filter_binary, position
+                conn, conversation_id, prompt_id, response, harness_id, provider_id, filter_binary, position, tool_aliases
             )
 
     # One index write for the whole conversation, after every event_content row
@@ -3295,6 +3208,7 @@ def _store_response(
     provider_id: str | None,
     filter_binary: bool,
     position: Iterator[int],
+    tool_aliases: dict[str, tuple[str, str]],
 ) -> None:
     """Store one response, its content and its tool calls. ``prompt_id`` is None for a preamble response.
 
@@ -3339,14 +3253,10 @@ def _store_response(
 
     # Insert tool calls
     for tool_call in response.tool_calls:
-        tool_id = get_or_create_tool_by_alias(
-            conn, tool_call.tool_name, harness_id
-        )
-        if tool_id not in _tool_name_cache:
-            _tool_name_cache[tool_id] = conn.execute(
-                "SELECT name FROM tools WHERE id = ?", (tool_id,)
-            ).fetchone()["name"]
-        canonical_name = _tool_name_cache[tool_id]
+        raw_name = tool_call.tool_name
+        if raw_name not in tool_aliases:
+            tool_aliases[raw_name] = _resolve_tool_alias(conn, raw_name, harness_id)
+        tool_id, canonical_name = tool_aliases[raw_name]
 
         tool_call_id = insert_tool_call(
             conn,

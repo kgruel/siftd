@@ -16,13 +16,9 @@ import siftd.storage.sqlite as sq
 
 @pytest.fixture
 def conn(tmp_path):
-    sq._tool_alias_cache.clear()
-    sq._tool_name_cache.clear()
     c = sq.create_database(tmp_path / "t.db")
     yield c
     c.close()
-    sq._tool_alias_cache.clear()
-    sq._tool_name_cache.clear()
 
 
 def _call(conn, harness, raw, n):
@@ -81,7 +77,6 @@ def test_doctor_finds_the_stale_alias_and_the_fix_repairs_it(tmp_path):
     from siftd.api.database import find_stale_tool_aliases, repair_tool_aliases
     from siftd.adapters.registry import load_builtin_adapters
 
-    sq._tool_alias_cache.clear()
     conn = sq.create_database(tmp_path / "s.db")
     pi = sq.get_or_create_harness(conn, "pi_agent")
     call = _call(conn, pi, "bash", 0)
@@ -96,4 +91,3 @@ def test_doctor_finds_the_stale_alias_and_the_fix_repairs_it(tmp_path):
     assert _tool_of(conn, call) == "shell.execute"
     assert find_stale_tool_aliases(conn, load_builtin_adapters()) == []
     conn.close()
-    sq._tool_alias_cache.clear()

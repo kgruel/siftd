@@ -160,35 +160,17 @@ class TestReadOnlyMode:
         finally:
             conn.close()
 
-    def test_read_only_open_leaves_vocabulary_caches_alone(self, tmp_path):
-        """Only a write open resets the process-global vocabulary caches (#47).
-
-        Clearing on a read discarded every other subsystem's warm entries on
-        behalf of an operation that wrote nothing. See the comment at the call
-        site in open_database for what makes skipping it safe — it is not that
-        reads cannot create ids.
-        """
+    def test_read_only_open_leaves_blob_batch_alone(self, tmp_path, monkeypatch):
         from siftd.storage import sqlite as sq
 
         db_path = tmp_path / "test.db"
-        write_conn = open_database(db_path)
-        try:
-            model_id = sq.get_or_create_model(write_conn, "claude-opus-5")
-            write_conn.commit()
-        finally:
-            write_conn.close()
-        assert sq._model_cache, "precondition: the write populated the cache"
-
-        ro = open_database(db_path, read_only=True)
-        try:
-            assert sq._model_cache.get("claude-opus-5") == model_id
-        finally:
-            ro.close()
-
-        # ...and the write path still clears, which is what makes skipping it
-        # safe: a second database opened in-process cannot inherit these ids.
-        open_database(tmp_path / "other.db").close()
-        assert not sq._model_cache
+        open_database(db_path).close()
+        resets = []
+        monkeypatch.setattr(sq, "reset_blob_batch", lambda: resets.append(True))
+        open_database(db_path, read_only=True).close()
+        assert not resets
+        open_database(db_path).close()
+        assert resets == [True]
 
     def test_read_only_open_of_current_schema_opens_one_connection(self, tmp_path, monkeypatch):
         """The common read path does not open a connection it throws away.

@@ -14,7 +14,6 @@ import sqlite3
 
 from siftd.api.merge import merge_database
 from siftd.storage.sqlite import (
-    clear_vocabulary_caches,
     create_database,
     get_or_create_harness,
 )
@@ -56,7 +55,6 @@ def test_orphan_blob_from_skipped_conversation_is_gced(tmp_path):
     )
     tc.commit()
     tc.close()
-    clear_vocabulary_caches()
 
     sc = create_database(source)
     sh = get_or_create_harness(sc, "h", source="t", log_format="jsonl")

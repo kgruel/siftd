@@ -97,3 +97,18 @@ extras installed, including the real HTTP search-mode tests.
 Three copies of the TOML cursor write collapsed into one operation. Configuration
 tests passed before (168) and after (172), including distinct signatures on the
 same remote and error-path coverage for the sent cursor.
+
+### 6. Vocabulary and workspace state
+
+Five new transaction regressions failed before migration. Interleaved databases,
+rollback and synchronized two-writer creation now pass. The targeted storage,
+ingestion, merge, receive, inbox, readonly and architecture suites passed 434
+tests (15 skipped). Independent review identified model and tag insertion races
+and the workspace cache rollback path. The migration covers all three.
+
+A synthetic write of 500 conversations with 40 identical shell calls each
+had median times of 0.523/0.525 seconds before and 0.546/0.560 after in two
+alternating three-run samples. The initial unscoped lookup implementation took
+0.604 seconds in its first sample. These measurements motivate keeping the
+conversation-local tool cache and quantify the remaining 4–7% cost in this
+microbenchmark. Actual end-to-end ingest includes parsing and I/O.

@@ -24,6 +24,12 @@ def compute_content_hash(content: str) -> str:
 _batch_timestamp: str | None = None
 
 
+def reset_blob_batch() -> None:
+    """Start a fresh timestamp batch on a writer open or rollback."""
+    global _batch_timestamp
+    _batch_timestamp = None
+
+
 def store_content(
     conn: sqlite3.Connection,
     content: str,

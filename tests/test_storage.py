@@ -309,9 +309,7 @@ class TestVocabulary:
         assert db.execute("SELECT tool_id FROM tool_aliases WHERE raw_name='NonExistent' AND harness_id=?", (h,)).fetchone() is None
         # get_or_create_tool with kwargs
         tool_id = sq.get_or_create_tool(db, "custom.tool", category="custom", description="A custom tool")
-        assert tool_id == sq.get_or_create_tool(db, "custom.tool")  # cache hit
-        # Clear caches and re-lookup: hits the "found in DB, not in cache" paths
-        sq.clear_vocabulary_caches()
+        assert tool_id == sq.get_or_create_tool(db, "custom.tool")
         assert sq.get_or_create_harness(db, "t") == sq.get_or_create_harness(db, "t")
         assert sq.get_or_create_provider(db, "a") == sq.get_or_create_provider(db, "a")
         assert sq.get_or_create_model(db, "claude-3-opus-20240229") == mid
@@ -319,9 +317,7 @@ class TestVocabulary:
         (file_read,) = db.execute("SELECT id FROM tools WHERE name = 'file.read'").fetchone()
         assert tid != file_read
         assert sq.get_or_create_tool_by_alias(db, "Read", h) == file_read
-        # Tag cache: create, clear, re-lookup
         tag_id = tags.get_or_create_tag(db, "vocab_test")
-        sq.clear_vocabulary_caches()
         assert tags.get_or_create_tag(db, "vocab_test") == tag_id
 
 
@@ -1520,3 +1516,66 @@ class TestSchemaVersion:
         with pytest.raises(ValueError):
             schema_version(conn, "main; DROP TABLE events")
         conn.close()
+
+
+@pytest.mark.parametrize("lookup", [
+    tags.get_or_create_tag, sq.get_or_create_harness, sq.get_or_create_model,
+    sq.get_or_create_provider,
+])
+def test_vocabulary_ids_belong_to_the_callers_transaction(db, tmp_path, lookup):
+    other = open_database(tmp_path / "other.db")
+    try:
+        name = "transaction-local"
+        first = lookup(db, name)
+        second = lookup(other, name)
+        assert second != first
+        other.rollback()
+        assert lookup(other, name) not in {first, second}
+        assert lookup(db, name) == first
+    finally:
+        other.close()
+
+
+def test_tool_alias_follows_the_callers_transaction(db):
+    harness = sq.get_or_create_harness(db, "isolated-harness")
+    db.commit()
+    original = sq.get_or_create_tool_by_alias(db, "isolated-tool", harness)
+    db.rollback()
+    current = sq.get_or_create_tool_by_alias(db, "isolated-tool", harness)
+    assert current != original
+    assert db.execute("SELECT name FROM tools WHERE id = ?", (current,)).fetchone()[0] == "isolated-tool"
+
+
+@pytest.mark.parametrize("lookup", [
+    tags.get_or_create_tag, sq.get_or_create_harness, sq.get_or_create_model,
+    sq.get_or_create_provider, sq.get_or_create_tool,
+    pytest.param(lambda conn, name: sq.get_or_create_workspace(conn, name, "2026-01-01"), id="workspace"),
+])
+def test_concurrent_vocabulary_creation_returns_the_committed_id(tmp_path, lookup):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    path = tmp_path / "vocabulary.db"
+    open_database(path).close()
+    inserting = Barrier(2)
+
+    def create():
+        conn = sqlite3.connect(path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        try:
+            # Both name lookups see the miss before either writer inserts.
+            def before_insert(sql):
+                if sql.startswith("INSERT INTO"):
+                    inserting.wait(timeout=5)
+
+            conn.set_trace_callback(before_insert)
+            row_id = lookup(conn, "created-by-two-writers")
+            conn.commit()
+            return row_id
+        finally:
+            conn.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = [pool.submit(create) for _ in range(2)]
+        assert first.result() == second.result()
+        assert not inserting.broken

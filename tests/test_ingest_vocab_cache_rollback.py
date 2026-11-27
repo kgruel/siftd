@@ -1,14 +1,6 @@
-"""Regression test for C02 (comprehensive-review 2026-05-28).
+"""A failed source can roll back newly created vocabulary and workspace rows.
 
-The vocabulary caches (`_model_cache`/`_provider_cache`) are populated with the
-ULID of an uncommitted INSERT. The ingest loop holds one connection and calls
-`conn.rollback()` on every IntegrityError/Exception. Rollback erases the new
-vocab row from the DB but NOT from the cache, so a later file in the same run
-would reuse the cached, now-dangling ULID as a foreign key and fail spuriously.
-
-The fix clears the vocab caches in the rollback handlers. This test reproduces
-the cross-file poisoning: source 1 seeds a brand-new model then fails its write
-(forcing a rollback); source 2 reuses that model and must still ingest cleanly.
+The next source in the run must resolve each ID in its own transaction.
 """
 
 from __future__ import annotations
@@ -17,7 +9,7 @@ from conftest import make_conversation
 
 import siftd.ingestion.orchestration as orch
 from siftd.domain.source import Source
-from siftd.storage.sqlite import create_database, get_or_create_model
+from siftd.storage.sqlite import create_database
 
 SHARED_MODEL = "shared-model-c02-rollback"
 
@@ -68,9 +60,7 @@ def test_rollback_does_not_strand_vocab_cache_for_next_file(tmp_path, monkeypatc
     def flaky_store(conn_, conversation, **kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
-            # Seed the model cache with an uncommitted ULID, then die before
-            # commit — exactly the window the cache-poisoning bug lives in.
-            get_or_create_model(conn_, SHARED_MODEL)
+            real_store(conn_, conversation, **kwargs)
             raise RuntimeError("simulated mid-write failure")
         return real_store(conn_, conversation, **kwargs)
 

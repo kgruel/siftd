@@ -10,35 +10,24 @@ from siftd.storage.sql_helpers import has_conversation_owners_table, owner_predi
 
 _VALID_TARGET_KINDS = ALL_TAG_KINDS
 
-# In-process cache for tag name -> id lookups.
-# Only valid within a single connection lifetime. Cleared on module reload.
-_tag_cache: dict[str, str] = {}
-
-
-def _invalidate_tag_cache(*names: str) -> None:
-    """Drop cached tag-name lookups that are no longer valid."""
-    for name in names:
-        _tag_cache.pop(name, None)
-
 
 def get_or_create_tag(conn: sqlite3.Connection, name: str, description: str | None = None) -> str:
     """Get or create a tag by name, return id (ULID)."""
-    if name in _tag_cache:
-        return _tag_cache[name]
-
-    cur = conn.execute("SELECT id FROM tags WHERE name = ?", (name,))
-    row = cur.fetchone()
-    if row:
-        _tag_cache[name] = row["id"]
-        return row["id"]
+    existing = get_tag_id(conn, name)
+    if existing is not None:
+        return existing
 
     ulid = _ulid()
-    conn.execute(
-        "INSERT INTO tags (id, name, description, created_at) VALUES (?, ?, ?, ?)",
+    inserted = conn.execute(
+        "INSERT INTO tags (id, name, description, created_at) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(name) DO NOTHING",
         (ulid, name, description, datetime.now(UTC).isoformat())
     )
-    _tag_cache[name] = ulid
-    return ulid
+    if inserted.rowcount:
+        return ulid
+    existing = get_tag_id(conn, name)
+    assert existing is not None
+    return existing
 
 
 def get_tag_id(conn: sqlite3.Connection, name: str) -> str | None:
@@ -149,21 +138,14 @@ def rename_tag(conn: sqlite3.Connection, old_name: str, new_name: str, *, commit
     """
     from siftd.storage.sessions import rename_pending_tag
 
-    # Check new_name doesn't already exist
-    cur = conn.execute("SELECT id FROM tags WHERE name = ?", (new_name,))
-    if cur.fetchone():
+    if get_tag_id(conn, new_name) is not None:
         raise ValueError(f"Tag '{new_name}' already exists")
 
-    cur = conn.execute("SELECT id FROM tags WHERE name = ?", (old_name,))
-    row = cur.fetchone()
-    if not row:
+    if get_tag_id(conn, old_name) is None:
         return False
 
-    tag_id = row["id"]
     cur = conn.execute("UPDATE tags SET name = ? WHERE name = ?", (new_name, old_name))
     rename_pending_tag(conn, old_name, new_name)
-    _invalidate_tag_cache(old_name, new_name)
-    _tag_cache[new_name] = tag_id
     if commit:
         conn.commit()
     return cur.rowcount > 0
@@ -187,7 +169,6 @@ def delete_tag(conn: sqlite3.Connection, name: str, *, commit: bool = False) -> 
     # Delete the tag itself
     conn.execute("DELETE FROM tags WHERE id = ?", (tag_id,))
     delete_pending_tag(conn, name)
-    _invalidate_tag_cache(name)
 
     if commit:
         conn.commit()

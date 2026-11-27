@@ -12,6 +12,12 @@ A sixth governs turns: a turn is an optional prompt plus the responses (and thei
 
 A seventh governs cost: siftd's cost is the model maker's list price for the tokens, and which price a response gets is decided once, by `price_provider_id_sql` in [sql_helpers.py](sql_helpers.py) — the price filed for the provider that served it (its `provider_id`, else the harness source), else the one filed for the model's maker (`models.creator`), else none. A price row prices a response only when both base rates are set (`price_is_complete_sql`; cost multiplies both, so a row missing one yields NULL), so an incomplete serving row does not shadow the maker's and an incomplete row nothing falls back to is reported unpriced. Ingest re-projects the pricing reference before it rebuilds the rollup, so a model a run creates is priced by that run. None means cost is NULL and rendered as an em dash, never $0; a local model has no maker and stays unpriced. The rollup rebuild joins through it ([usage_rollup.py](usage_rollup.py)), `get_models_without_pricing` joins through the same fragment so "unpriced" cannot disagree with `cost IS NULL`, and `builtin_queries/cost.sql` reads the rollup instead of copying the rule. A new reader of "what does this response cost" reads `usage_by_conv_model.cost` or goes through the helper; it does not write a second join on `pricing`. A copy of the data (the slice in `api/slice.py`) carries every input of the rule: the serving, harness-source and maker providers and their price rows.
 
+Vocabulary IDs belong to the caller's transaction. Named lookups use the
+database's unique indexes. A single conversation write can reuse a resolved
+tool alias while it holds the write lock. Across source files, only filesystem
+workspace identity (remote and normalized path) is cached. A rolled-back
+workspace or model is resolved again on the next write.
+
 See [Storage](../../../docs/concepts/storage.md) for where data lives, deduplication, and backup/restore, and [Data Model](../../../docs/concepts/data-model.md) for the conversation hierarchy these tables persist.
 
 <!-- gen:begin modules -->

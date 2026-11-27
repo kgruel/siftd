@@ -42,6 +42,7 @@ from siftd.adapters.sdk import AdapterParseError, spells
 from siftd.dateparse import to_utc
 from siftd.domain import Conversation, Source
 from siftd.storage.attributes import get_attribute
+from siftd.storage.blobs import reset_blob_batch
 from siftd.storage.replacement import (
     ConversationCarryover,
     merged_external_ids,
@@ -58,7 +59,6 @@ from siftd.storage.sessions import (
 )
 from siftd.storage.sqlite import (
     clear_ingested_file_error,
-    clear_vocabulary_caches,
     compute_file_hash,
     conversation_exists,
     delete_conversation,
@@ -943,11 +943,7 @@ def ingest_all(
                 emit_event(outcome, conversation=conversation)
         except sqlite3.IntegrityError as e:
             conn.rollback()
-            # The rollback erases any uncommitted vocab rows (models/providers
-            # created lazily this file) from the DB but NOT from the module
-            # caches; a later file would then reuse a now-dangling ULID as an FK
-            # and fail spuriously. Clear the caches so they re-resolve from disk.
-            clear_vocabulary_caches()
+            reset_blob_batch()
             error_msg = str(e)
             # Check specifically for duplicate conversation (harness_id, external_id)
             # SQLite format: "UNIQUE constraint failed: conversations.harness_id, conversations.external_id"
@@ -1039,9 +1035,7 @@ def ingest_all(
 
         except Exception as e:
             conn.rollback()
-            # See the IntegrityError handler above: clear vocab caches so a
-            # rolled-back model/provider ULID is not reused as a dangling FK.
-            clear_vocabulary_caches()
+            reset_blob_batch()
             _record_file_error(
                 conn, source, adapter, file_path, str(e), stats, on_file, emit_event,
                 known_hash=current_hash, known_stat=st,
@@ -1218,7 +1212,7 @@ class _Run:
     filter_binary: bool
     reparse: bool
     force: bool
-    workspace_cache: dict[str, str] = field(default_factory=dict)
+    workspace_cache: dict[str, tuple[str | None, str]] = field(default_factory=dict)
     # harness -> resolved path -> the recorded absolute paths that resolve to it
     spellings: dict[str, dict[str, list[str]]] = field(default_factory=dict)
 
@@ -1514,7 +1508,7 @@ def _ingest_file(
         # Nothing was written: release the write lock the lookup took, so a tag on
         # another connection is not held out until the next source commits.
         conn.rollback()
-        clear_vocabulary_caches()  # a harness row created by the lookup was rolled back
+        reset_blob_batch()
         return "skipped (tags)", None
     if plan.action is _Action.SETTLE:
         assert plan.target is not None

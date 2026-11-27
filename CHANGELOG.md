@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Vocabulary lookups use the active database transaction. Interleaved writers
+  and failed ingests can no longer reuse another database's or a rolled-back
+  row ID for a tag, harness, provider, model or tool alias. Workspace IDs are
+  resolved again after a failed source.
+
 - **Declared tool aliases take effect on a database that already holds the
   harness's calls.** Before an adapter declared `bash -> shell.execute`,
   ingesting its `bash` calls stored a self-alias (`bash -> bash`), and

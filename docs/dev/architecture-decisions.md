@@ -43,3 +43,14 @@ read, edit and write protocol for a named remote. The public functions retain
 their names and signatures, and a private writer takes the field name and
 updates both fields in the existing TOML document. Replacing all callers with
 a string-key API would make transposed directions easier to introduce.
+
+## 6. Resolve vocabulary IDs within the caller's transaction
+
+A process-global name map could return a ULID inserted on another database or
+discarded by rollback. Keying it by file path still mixes transactions on that
+file. Six process-wide maps were removed. Name constraints and indexes already
+exist in SQLite. Simultaneous creators can return the winning row. One tool
+alias lookup returns both ID and canonical name. Repeated tool calls share that
+answer during a single conversation write, while the caller has the write lock.
+The per-run workspace cache retains only filesystem identity. The blob batch
+timestamp keeps its separate lifecycle, including its earlier reset entry point.
