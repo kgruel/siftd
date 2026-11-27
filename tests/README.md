@@ -114,7 +114,7 @@ docstring so its row is meaningful.
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
 | `tests/` | 211 | 3683 |
-| `tests/adapters/` | 21 | 473 |
+| `tests/adapters/` | 21 | 474 |
 | `tests/architecture/` | 18 | 101 |
 | `tests/cli/` | 31 | 692 |
 | `tests/snapshots/` | 1 | 5 |
@@ -357,7 +357,7 @@ docstring so its row is meaningful.
 | [adapters/test_pi_agent_decoding.py](adapters/test_pi_agent_decoding.py) | 34 | Pi Agent decoding: each test names the placement or conversion it pins, and the defect it replaces. |
 | [adapters/test_pi_agent_edges.py](adapters/test_pi_agent_edges.py) | 2 | — |
 | [adapters/test_registry_edges.py](adapters/test_registry_edges.py) | 5 | — |
-| [adapters/test_sdk_edges.py](adapters/test_sdk_edges.py) | 7 | — |
+| [adapters/test_sdk_edges.py](adapters/test_sdk_edges.py) | 8 | — |
 | [adapters/test_validation.py](adapters/test_validation.py) | 15 | Tests for adapter signature validation (H16). |
 | [adapters/test_vscode.py](adapters/test_vscode.py) | 30 | Tests for VSCode adapter. |
 

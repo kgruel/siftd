@@ -28,7 +28,7 @@ from siftd.adapters.records import (
     ToolResultRec,
     Unknown,
 )
-from siftd.adapters.sdk import AdapterParseError, open_external_db
+from siftd.adapters.sdk import AdapterParseError, json_integer, open_external_db
 from siftd.domain import ContentBlock, Source, Usage
 from siftd.safecall import epoch_ms_to_iso
 
@@ -385,7 +385,7 @@ def _tokens(raw) -> tuple[Usage | None, dict[str, int], list[str]]:
     def count(value, name: str) -> int | None:
         if value is None:
             return None
-        if _ms(value) is None or value not in _SQLITE_INT_RANGE:
+        if json_integer(value) is None or value not in _SQLITE_INT_RANGE:
             bad.append(name)
             return None
         return value
@@ -477,13 +477,8 @@ def _title_block(data: dict) -> list[ContentBlock]:
     return []
 
 
-def _ms(value) -> int | None:
-    """An epoch-milliseconds value, or None when it is not an integer."""
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
 def _iso(value) -> str | None:
-    ms = _ms(value)
+    ms = json_integer(value)
     return None if ms is None else epoch_ms_to_iso(ms)
 
 

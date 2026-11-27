@@ -4,6 +4,13 @@ from siftd.adapters import sdk
 from siftd.adapters.sdk import NormalizedRecord
 
 
+def test_json_integer_preserves_integer_values_and_rejects_other_json_types():
+    for value in (0, -1, 2**64):
+        assert sdk.json_integer(value) == value
+    for other in (True, False, None, "3", 3.0, [], {}):
+        assert sdk.json_integer(other) is None
+
+
 class TestDiscoverFilesContainment:
     """discover_files must not yield files whose resolved path escapes the scan base."""
 

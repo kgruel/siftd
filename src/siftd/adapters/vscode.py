@@ -31,7 +31,7 @@ from siftd.adapters.records import (
     ToolResultRec,
     Unknown,
 )
-from siftd.adapters.sdk import AdapterParseError, discover_files
+from siftd.adapters.sdk import AdapterParseError, discover_files, json_integer
 from siftd.domain import ContentBlock, Source, Usage
 from siftd.safecall import epoch_ms_to_iso
 
@@ -610,11 +610,7 @@ def _usage(result: Any) -> Usage | None:
     completion = usage.get("completionTokens")
     if prompt is None and completion is None:
         return None
-    return Usage(input_tokens=_count(prompt), output_tokens=_count(completion))
-
-
-def _count(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
+    return Usage(input_tokens=json_integer(prompt), output_tokens=json_integer(completion))
 
 
 def _resolve_workspace(session_path: Path) -> str | None:

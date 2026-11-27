@@ -145,3 +145,9 @@ The test verifies that an ordinary ingest with zero new records writes statistic
 Its source corpus can therefore be an empty temporary directory. Using the normal
 CLI path and its built-in Codex adapter keeps discovery and ingestion real, makes
 the expected count exact and removes the reason for a separate slow lane here.
+
+## 18. Share the JSON integer check at the adapter boundary
+
+Each affected decoder accepts actual integer fields and rejects JSON booleans.
+The SDK owns this rule. Token units, source fields, overflow handling and
+conversion from epoch milliseconds still belong to their source adapters.

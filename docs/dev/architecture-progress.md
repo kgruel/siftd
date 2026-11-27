@@ -214,3 +214,13 @@ explicit empty fixture with one real adapter, runs the full CLI and reads back
 exactly the seeded conversation. The base lane covers this contract on every
 run. All 14 cache tests passed. Independent review checked the selected adapter,
 path override and actual file read, and ran the base marker selection.
+
+### 18. Adapter numeric fields
+
+Three identical integer checks now use the SDK's JSON integer reader.
+OpenCode previously used its timestamp-named helper for token counts too.
+Its SQLite bounds, epoch conversion, Pi accounting and VSCode missing-field
+behavior remain with their respective decoders. The three-adapter baseline
+passed 124 tests. The expanded suite passed 702 with 15 skips. Independent
+comparison matched 64 old/new results across booleans, floats, negative
+values and signed integer boundaries.

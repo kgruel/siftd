@@ -24,7 +24,7 @@ from siftd.adapters.records import (
     Unknown,
     UsageRec,
 )
-from siftd.adapters.sdk import discover_files
+from siftd.adapters.sdk import discover_files, json_integer
 from siftd.content.filters import filter_binary_block
 from siftd.domain import ContentBlock, Conversation, Source, Usage
 from siftd.safecall import parse_json_args
@@ -264,20 +264,16 @@ def _usage(data) -> tuple[Usage | None, dict[str, int]]:
     """
     if not isinstance(data, dict) or not data:
         return None, {}
-    raw_input = _count(data.get("input"))
-    cache_read = _count(data.get("cacheRead"))
-    cache_write = _count(data.get("cacheWrite"))
+    raw_input = json_integer(data.get("input"))
+    cache_read = json_integer(data.get("cacheRead"))
+    cache_write = json_integer(data.get("cacheWrite"))
     input_tokens = None if raw_input is None else raw_input + (cache_read or 0)
     details: dict[str, int] = {}
     if cache_read is not None:
         details["cache_read_input_tokens"] = cache_read
     if cache_write is not None:
         details["cache_creation_input_tokens"] = cache_write
-    return Usage(input_tokens=input_tokens, output_tokens=_count(data.get("output"))), details
-
-
-def _count(value) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
+    return Usage(input_tokens=input_tokens, output_tokens=json_integer(data.get("output"))), details
 
 
 def _provider(raw) -> str | None:

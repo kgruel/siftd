@@ -25,6 +25,11 @@ class AdapterParseError(SiftdError):
     """Raised when a source matches an adapter but cannot be parsed safely."""
 
 
+def json_integer(value: object) -> int | None:
+    """Return an integer from a decoded JSON field. Booleans have their own JSON type."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def open_external_db(path: Path) -> sqlite3.Connection:
     """Open an external SQLite database in read-only mode.
 
