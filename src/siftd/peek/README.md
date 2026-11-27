@@ -27,7 +27,12 @@ the initial exchanges carry their totals and subsequent records carry the
 change since the preceding usage snapshot. Incremental follow parses Claude
 message records. Codex's exchange totals are available through peek detail.
 
-Follow attaches at end of file. The records already there are the initial context that peek shows first, so they seed the per-message charges without being emitted (`_seed_charges`). A message whose final record arrives after attach is then charged only what the initial context did not show. Without the seed, its totals would count the shown part twice.
+Claude follow takes the initial context from a fixed prefix of the open log.
+The cursor records its device, inode and byte offset. Seeding reads only that
+prefix. A message that continues during rendering or attachment then emits
+its new usage and tool calls. An incomplete trailing line stays buffered
+until the rest arrives. File replacement or observed truncation starts a new
+stream with fresh charges.
 
 <!-- gen:begin modules -->
 <sub>generated from module docstrings — run <code>./dev docs</code></sub>

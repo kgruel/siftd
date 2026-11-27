@@ -12,7 +12,7 @@ from siftd.peek import (
     read_session_detail,
     tail_session,
 )
-from siftd.peek.follow import FollowEvent, event_to_json
+from siftd.peek.follow import FollowEvent, event_to_json, read_follow_context
 
 __all__ = [
     "AmbiguousSessionError",
@@ -25,6 +25,7 @@ __all__ = [
     "find_session_file",
     "follow_session",
     "list_active_sessions",
+    "read_follow_context",
     "read_session_detail",
     "tail_session",
 ]

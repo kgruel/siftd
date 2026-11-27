@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Claude follow retains tool calls and usage appended while the initial context is being displayed.
+
 - Backfilling Claude cache usage refreshes the usage rollup and listing totals in the same transaction.
 
 - Response event detail displays measured zero token counts and omits directions the provider did not report.

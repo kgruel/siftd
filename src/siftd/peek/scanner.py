@@ -183,6 +183,11 @@ def _scan_session_file(file_info: DiscoveredFile) -> SessionInfo | None:
     if result is None:
         return None
 
+    return session_info_from_scan(file_info, result)
+
+
+def session_info_from_scan(file_info: DiscoveredFile, result: PeekScanResult) -> SessionInfo:
+    """Build session metadata from a scan of this file or its captured prefix."""
     # Determine last_activity: prefer in-file timestamp over mtime
     last_activity = file_info.mtime
     if result.last_activity_at:

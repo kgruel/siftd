@@ -754,23 +754,28 @@ def read_jsonl(source: Source) -> Iterator[dict | Malformed]:
     # Bytes, decoded per line: a write truncated mid-character spoils only
     # its own line, not the rest of the file.
     with source.as_path.open("rb") as f:
-        for line_no, raw in enumerate(f, start=1):
-            try:
-                stripped = raw.decode("utf-8").strip()
-            except UnicodeDecodeError as e:
-                yield Malformed(line=line_no, error=str(e))
-                continue
-            if not stripped:
-                continue
-            try:
-                obj = json.loads(stripped)
-            except json.JSONDecodeError as e:
-                yield Malformed(line=line_no, error=str(e))
-                continue
-            if isinstance(obj, dict):
-                yield obj
-            else:
-                yield Malformed(line=line_no, error=f"not an object: {type(obj).__name__}")
+        yield from jsonl_units(f)
+
+
+def jsonl_units(lines: Iterable[bytes]) -> Iterator[dict | Malformed]:
+    """Decode lines from an open stream or a fixed prefix of a growing file."""
+    for line_no, raw in enumerate(lines, start=1):
+        try:
+            stripped = raw.decode("utf-8").strip()
+        except UnicodeDecodeError as e:
+            yield Malformed(line=line_no, error=str(e))
+            continue
+        if not stripped:
+            continue
+        try:
+            obj = json.loads(stripped)
+        except json.JSONDecodeError as e:
+            yield Malformed(line=line_no, error=str(e))
+            continue
+        if isinstance(obj, dict):
+            yield obj
+        else:
+            yield Malformed(line=line_no, error=f"not an object: {type(obj).__name__}")
 
 
 def decode(units: Iterable[Any], decoder: Decoder) -> Iterator[tuple[int, Record]]:

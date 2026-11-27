@@ -227,13 +227,13 @@ class TestPeekDetailMode:
 
 class TestPeekFollowMode:
     @patch("siftd.api.find_session_file")
-    @patch("siftd.api.read_session_detail")
+    @patch("siftd.api.peek.read_follow_context")
     @patch("siftd.api.peek.follow_session")
     def test_follow_default_does_not_truncate_text(self, mock_follow, mock_read_detail, mock_find, capsys):
         long_initial = "Doing it. " * 30
         long_live = "Still working. " * 30
         mock_find.return_value = Path("/tmp/fake-session.jsonl")
-        mock_read_detail.return_value = _detail(response_text=long_initial)
+        mock_read_detail.return_value = _detail(response_text=long_initial), None
 
         def _emit(path, *, json_mode, render, include_thinking, **kwargs):
             assert not json_mode
@@ -250,11 +250,11 @@ class TestPeekFollowMode:
         assert "..." not in out
 
     @patch("siftd.api.find_session_file")
-    @patch("siftd.api.read_session_detail")
+    @patch("siftd.api.peek.read_follow_context")
     @patch("siftd.api.peek.follow_session")
     def test_follow_renders_painted_initial_context_and_live_events(self, mock_follow, mock_read_detail, mock_find, capsys):
         mock_find.return_value = Path("/tmp/fake-session.jsonl")
-        mock_read_detail.return_value = _detail()
+        mock_read_detail.return_value = _detail(), None
 
         def _emit(path, *, json_mode, render, include_thinking, **kwargs):
             assert path == Path("/tmp/fake-session.jsonl")
@@ -290,11 +290,11 @@ class TestPeekFollowMode:
         mock_read_detail.assert_called_once_with(Path("/tmp/fake-session.jsonl"), last_n=3, include_thinking=False)
 
     @patch("siftd.api.find_session_file")
-    @patch("siftd.api.read_session_detail")
+    @patch("siftd.api.peek.read_follow_context")
     @patch("siftd.api.peek.follow_session")
     def test_follow_tools_reveals_tool_payloads(self, mock_follow, mock_read_detail, mock_find, capsys):
         mock_find.return_value = Path("/tmp/fake-session.jsonl")
-        mock_read_detail.return_value = _detail()
+        mock_read_detail.return_value = _detail(), None
 
         def _emit(path, *, json_mode, render, include_thinking, **kwargs):
             assert not json_mode
@@ -311,11 +311,11 @@ class TestPeekFollowMode:
         assert "src/config.py" in out
 
     @patch("siftd.api.find_session_file")
-    @patch("siftd.api.read_session_detail")
+    @patch("siftd.api.peek.read_follow_context")
     @patch("siftd.api.peek.follow_session")
     def test_follow_thinking_renders_inline_when_requested(self, mock_follow, mock_read_detail, mock_find, capsys):
         mock_find.return_value = Path("/tmp/fake-session.jsonl")
-        mock_read_detail.side_effect = lambda path, last_n, include_thinking: _detail(include_thinking=include_thinking)
+        mock_read_detail.side_effect = lambda path, last_n, include_thinking: (_detail(include_thinking=include_thinking), None)
 
         def _emit(path, *, json_mode, render, include_thinking, **kwargs):
             assert not json_mode
@@ -493,22 +493,22 @@ class TestPeekEdgeBranches:
         assert "Session not found" in capsys.readouterr().err
 
     @patch("siftd.api.list_active_sessions")
-    @patch("siftd.api.read_session_detail")
+    @patch("siftd.api.peek.read_follow_context")
     @patch("siftd.api.peek.follow_session")
     def test_follow_default_uses_most_recent_session(self, mock_follow, mock_read, mock_list):
         mock_list.return_value = [_session("abc", file_path=Path("/tmp/default.jsonl"))]
-        mock_read.return_value = None
+        mock_read.return_value = None, None
         assert main(["peek", "--follow"]) == 0
         mock_follow.assert_called_once()
         assert mock_follow.call_args.args[0] == Path("/tmp/default.jsonl")
 
     @patch("siftd.api.find_session_file")
-    @patch("siftd.api.read_session_detail")
+    @patch("siftd.api.peek.read_follow_context")
     @patch("siftd.api.peek.follow_session")
     def test_follow_json_mode_ndjson(self, mock_follow, mock_read, mock_find, capsys):
         mock_find.return_value = Path("/tmp/fake-session.jsonl")
-        mock_read.return_value = _detail()
-        mock_read.return_value.exchanges[0].cache_inclusive_input_tokens = 150
+        mock_read.return_value = _detail(), None
+        mock_read.return_value[0].exchanges[0].cache_inclusive_input_tokens = 150
         assert main(["peek", "abc", "--follow", "--json"]) == 0
         out_lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
         assert len(out_lines) >= 2
@@ -630,3 +630,36 @@ class TestPeekFollowJsonUsageHandoff:
         # Streamed-message totals for the whole session: 2 input, 176 output (peek_exchanges).
         assert sum(e["input_tokens"] for e in assistant) == 2
         assert sum(e["output_tokens"] for e in assistant) == 176
+
+
+def test_follow_keeps_calls_and_usage_appended_after_initial_context(tmp_path, monkeypatch, capsys):
+    from conftest import fixture_source
+
+    from siftd.api.peek import read_follow_context
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = fixture_source(
+        tmp_path, "adapters/claude_code/streamed_message/input.jsonl",
+        ".claude/projects/example", "702f7990.jsonl",
+    ).as_path
+    lines = path.read_bytes().splitlines(keepends=True)
+    # The initial context ends inside the first assistant record.
+    prefix = lines[0] + lines[1][:20]
+    remainder = lines[1][20:] + b"".join(lines[2:])
+    path.write_bytes(prefix)
+
+    def append_after_context(session_path, **kwargs):
+        context = read_follow_context(session_path, **kwargs)
+        with session_path.open("ab") as stream:
+            stream.write(remainder)
+        return context
+
+    monkeypatch.setattr("siftd.api.peek.read_follow_context", append_after_context)
+    assert main(["peek", "702f7990", "--follow", "--json", "--timeout", "1"]) == 0
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [e["text"] for e in events if e["role"] == "user"] == ["Check the claim."]
+    assistant = [e for e in events if e["role"] == "assistant"]
+    assert sum(e["cache_inclusive_input_tokens"] for e in assistant) == 44_518
+    assert sum(e["input_tokens"] for e in assistant) == 2
+    assert sum(e["output_tokens"] for e in assistant) == 176
+    assert [tool["name"] for e in assistant for tool in e["tool_calls"]] == ["search.web", "search.web"]

@@ -7,18 +7,22 @@ callbacks provided by the CLI layer (which can import ``output``).
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TextIO
+from typing import TYPE_CHECKING, BinaryIO
 
 from siftd.adapters.claude_code import effective_role, message_id_of
 from siftd.adapters.sdk import canonicalize_tool_name, extract_tool_hint
 from siftd.domain.peek import PeekNarrativeBlock, PeekToolCall, cache_inclusive_input_tokens
+
+if TYPE_CHECKING:
+    from siftd.peek.types import SessionDetail
 
 
 @dataclass
@@ -290,6 +294,60 @@ def event_to_json(event: FollowEvent) -> dict:
     return d
 
 
+@dataclass(frozen=True)
+class FollowCursor:
+    """Byte boundary and file identity used for the initial context."""
+    device: int
+    inode: int
+    offset: int
+
+
+def _prefix_lines(stream: BinaryIO, length: int) -> Iterator[bytes]:
+    while length > 0:
+        line = stream.readline(length)
+        if not line:
+            break
+        length -= len(line)
+        yield line
+
+
+def read_follow_context(
+    path: Path, *, last_n: int, include_thinking: bool,
+) -> tuple[SessionDetail | None, FollowCursor | None]:
+    """Assemble the initial Claude context and capture its exact tail position."""
+    from siftd.adapters import claude_code
+    from siftd.adapters.assembly import AssemblyError, jsonl_units
+    from siftd.adapters.peek_projection import peek_exchanges_from_assembly, peek_scan_from_assembly
+    from siftd.domain import Source
+    from siftd.peek.reader import _find_adapter_for_file, read_session_detail
+    from siftd.peek.scanner import DiscoveredFile, session_info_from_scan
+    from siftd.peek.types import SessionDetail
+
+    adapter = _find_adapter_for_file(path)
+    assemble = getattr(adapter, "assemble", None)
+    if assemble is None or getattr(adapter, "decoder", None) is not claude_code.ClaudeDecoder:
+        return read_session_detail(path, last_n=last_n, include_thinking=include_thinking), None
+
+    try:
+        with path.open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            units = jsonl_units(_prefix_lines(stream, stat.st_size))
+            assembly = assemble(Source(kind="file", location=path), units=units)
+            cursor = FollowCursor(stat.st_dev, stat.st_ino, stream.tell())
+    except (OSError, AssemblyError):
+        return None, None
+
+    scan = peek_scan_from_assembly(assembly)
+    if scan is None:
+        return None, cursor
+    file_info = DiscoveredFile(path, stat.st_mtime, adapter, claude_code.NAME)
+    info = session_info_from_scan(file_info, claude_code.peek_enrich(path, scan))
+    exchanges = peek_exchanges_from_assembly(
+        assembly, last_n, include_thinking=include_thinking, tool_aliases=claude_code.TOOL_ALIASES,
+    )
+    return SessionDetail(info, exchanges[0].timestamp if exchanges else None, exchanges), cursor
+
+
 def follow_session(
     path: Path,
     *,
@@ -300,6 +358,7 @@ def follow_session(
     include_thinking: bool = False,
     timeout: float | None = None,
     ready_event: threading.Event | None = None,
+    cursor: FollowCursor | None = None,
 ) -> None:
     """Follow a live session file, emitting events as they arrive.
 
@@ -322,22 +381,20 @@ def follow_session(
     start_time = time.time() if timeout is not None else None
     try:
         try:
-            f = path.open("r", encoding="utf-8")
-            stat = path.stat()
+            f = path.open("rb")
+            stat = os.fstat(f.fileno())
             last_inode = stat.st_ino
             last_dev = stat.st_dev
-            # Attach at end of file. The complete records already there are the initial
-            # context the caller shows, so they seed the usage charges without being
-            # emitted. Otherwise a message's final record would be charged in full on
-            # top of the part the context already showed (#97).
+            last_size = stat.st_size if cursor is None else cursor.offset
+            if cursor and ((cursor.device, cursor.inode) != (last_dev, last_inode) or last_size > stat.st_size):
+                last_size = 0  # New incarnation since the initial context.
             buf = _seed_charges(
-                f,
+                f, last_size,
                 charged=charged,
                 tool_aliases=tool_aliases,
                 hint_keys=hint_keys,
                 include_thinking=include_thinking,
             )
-            last_size = stat.st_size
         except OSError:
             return
         finally:
@@ -365,13 +422,13 @@ def follow_session(
                 if f:
                     f.close()
                 try:
-                    f = path.open("r", encoding="utf-8")
+                    f = path.open("rb")
                 except OSError:
                     break
                 last_inode = stat.st_ino
                 last_dev = stat.st_dev
                 last_size = 0
-                buf = ""
+                buf = b""
                 charged.clear()
                 f.seek(0)
 
@@ -379,7 +436,7 @@ def follow_session(
             if current_size < last_size:
                 f.seek(0)
                 last_size = 0
-                buf = ""
+                buf = b""
                 charged.clear()
 
             if current_size == last_size:
@@ -391,8 +448,8 @@ def follow_session(
                 continue
 
             buf += chunk
-            while "\n" in buf:
-                line, buf = buf.split("\n", 1)
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
                 event = _account_line(
                     line,
                     charged=charged,
@@ -423,7 +480,7 @@ def follow_session(
 
 
 def _account_line(
-    line: str,
+    line: bytes,
     *,
     charged: dict[str, tuple[int, int, int]],
     tool_aliases: dict[str, str] | None,
@@ -436,7 +493,9 @@ def _account_line(
         return None
     try:
         record = json.loads(line)
-    except (json.JSONDecodeError, ValueError):
+    except ValueError:
+        return None
+    if not isinstance(record, dict):
         return None
     return account_record(
         record,
@@ -448,18 +507,19 @@ def _account_line(
 
 
 def _seed_charges(
-    f: TextIO,
+    f: BinaryIO,
+    length: int,
     *,
     charged: dict[str, tuple[int, int, int]],
     tool_aliases: dict[str, str] | None,
     hint_keys: dict[str, list[str]] | None,
     include_thinking: bool,
-) -> str:
-    """Charge every complete record already in ``f`` without emitting it.
+) -> bytes:
+    """Charge complete records in the rendered prefix without emitting them.
 
     Runs the live accounting over the file's existing lines, so a message's charge
-    after attach equals what the initial context showed for it. Leaves ``f`` at end of
-    file and returns the trailing partial line (empty when the file ends in a newline),
+    after attach equals what the initial context showed for it. Leaves ``f`` at the end of
+    that prefix and returns the trailing partial line (empty after a newline),
     which the live tail completes.
 
     A last line that is already a complete record, merely unterminated, is the
@@ -467,11 +527,11 @@ def _seed_charges(
     newline that later terminates it then arrives as a blank line the tail skips.
     """
     f.seek(0)
-    for raw in f:
-        if not raw.endswith("\n"):
+    for raw in _prefix_lines(f, length):
+        if not raw.endswith(b"\n"):
             try:
                 json.loads(raw)
-            except (json.JSONDecodeError, ValueError):
+            except ValueError:
                 return raw
         _account_line(
             raw,
@@ -480,7 +540,7 @@ def _seed_charges(
             hint_keys=hint_keys,
             include_thinking=include_thinking,
         )
-    return ""
+    return b""
 
 
 def _resolve_adapter_config(

@@ -145,7 +145,7 @@ def cmd_peek(args) -> int:
 
     # Follow mode
     if follow:
-        from siftd.api.peek import FollowEvent, event_to_json, follow_session
+        from siftd.api.peek import FollowEvent, event_to_json, follow_session, read_follow_context
 
         timeout = getattr(args, "timeout", None)
 
@@ -172,7 +172,7 @@ def cmd_peek(args) -> int:
 
         initial_n = exchanges_n if exchanges_n is not None else 3
 
-        detail = read_session_detail(path, last_n=initial_n, include_thinking=include_thinking)
+        detail, cursor = read_follow_context(path, last_n=initial_n, include_thinking=include_thinking)
 
         if not args.json:
             if detail is not None:
@@ -200,6 +200,7 @@ def cmd_peek(args) -> int:
             follow_session(
                 path,
                 json_mode=False,
+                cursor=cursor,
                 render=_render_follow_event,
                 include_thinking=include_thinking,
                 timeout=timeout,
@@ -221,7 +222,7 @@ def cmd_peek(args) -> int:
                         )
                         print(_json.dumps(event_to_json(asst_ev), separators=(",", ":")))
 
-            follow_session(path, json_mode=True, include_thinking=include_thinking, timeout=timeout)
+            follow_session(path, json_mode=True, cursor=cursor, include_thinking=include_thinking, timeout=timeout)
 
         return 0
 
