@@ -234,6 +234,11 @@ def backfill_response_attributes(conn: sqlite3.Connection) -> int:
                               str(cache_read), scope="provider")
                 inserted += 1
 
+    if inserted:
+        # Persist recovered usage and both projections in the same transaction.
+        from siftd.storage.usage_rollup import rebuild_rollups
+
+        rebuild_rollups(conn)
     conn.commit()
     return inserted
 

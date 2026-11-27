@@ -333,3 +333,12 @@ renderer converted null to zero, printing `0 in / 5 out` for (null, 5)
 and hiding the line for (0, 0). The renderer now prints only reported
 directions, including measured zeroes. The CLI regression exercises four
 nullable pairs against stored response events.
+
+Historical Claude databases can store one response per streamed chunk.
+Independent review reproduced a stale listing when `siftd backfill` recovered
+cache attributes on the final chunk. The existing legacy-carrier test in
+`tests/test_backfill.py` now also drives the CLI. Two streamed chunks carry
+one final usage of 2 input, 500 writes, 1,200 reads and 10 output. Before
+the fix the backfill made detail show 1,702 input while the listing still gave
+12 total. The backfill now rebuilds both projections before committing the
+attributes. The listing gives 1,712 immediately.

@@ -59,10 +59,10 @@ def _jsonl(tmp_path, records, name="session.jsonl"):
     return p
 
 
-def _ingest(c, path, fid="f1"):
+def _ingest(c, path, fid="f1", cid="c1"):
     c.execute(
         "INSERT INTO ingested_files (id, path, file_hash, harness_id, conversation_id, ingested_at) "
-        "VALUES (?, ?, 'h', 'h1', 'c1', '2024-01-01')", (fid, str(path)))
+        "VALUES (?, ?, 'h', 'h1', ?, '2024-01-01')", (fid, str(path), cid))
 
 
 class TestBackfillModels:
@@ -163,19 +163,34 @@ class TestBackfillResponseAttributes:
         keys = {r["key"] for r in db.execute("SELECT key FROM attributes WHERE target_kind='response' AND target_id='r1'").fetchall()}
         assert keys == {"cache_creation_input_tokens", "cache_read_input_tokens"}
 
-    def test_streamed_message_attributes_land_on_final_record_only(self, db, tmp_path):
+    def test_streamed_message_attributes_land_on_final_record_only(self, db, tmp_path, capsys):
         """Issue #97, on a database ingested before streamed chunks merged: every chunk is its own
         Response and repeats its message's usage; only the final chunk's Response gets the attributes."""
-        usage = {"cache_creation_input_tokens": 500, "cache_read_input_tokens": 1200}
-        _chain(db, rid="r1", ext_id="claude_code::u1")
-        _chain(db, rid="r2", ext_id="claude_code::u2")
+        from siftd.cli import main
+        from siftd.ids import ulid
+        from siftd.storage.usage_rollup import rebuild_rollups
+
+        cid = ulid()
+        usage = {"input_tokens": 2, "output_tokens": 10, "cache_creation_input_tokens": 500,
+                 "cache_read_input_tokens": 1200}
+        _chain(db, cid=cid, rid="r1", ext_id="claude_code::u1")
+        _chain(db, cid=cid, rid="r2", ext_id="claude_code::u2")
+        db.execute("UPDATE event_response SET input_tokens=2, output_tokens=10 WHERE event_id='r2'")
         p = _jsonl(tmp_path, [
             {"type": "assistant", "uuid": "u1", "message": {"id": "msg_1", "usage": usage}},
             {"type": "assistant", "uuid": "u2", "message": {"id": "msg_1", "usage": usage}},
         ])
-        _ingest(db, p)
-        db.commit()
-        assert backfill_response_attributes(db) == 2
+        _ingest(db, p, cid=cid)
+        rebuild_rollups(db, commit=True)
+        args = ["--db", str(tmp_path / "test.db")]
+        assert main([*args, "backfill"]) == 0
+        capsys.readouterr()
+        assert main([*args, "show", cid, "--json"]) == 0
+        detail = json.loads(capsys.readouterr().out)
+        assert detail["turns"][0]["tokens"]["input"] == 2 + 500 + 1200
+        assert main([*args, "query", "--json"]) == 0
+        [row] = json.loads(capsys.readouterr().out)["result"]
+        assert row["tokens"] == 2 + 500 + 1200 + 10
         keys = lambda rid: {r["key"] for r in db.execute(  # noqa: E731
             "SELECT key FROM attributes WHERE target_kind='response' AND target_id=?", (rid,)).fetchall()}
         assert keys("r1") == set()
