@@ -323,9 +323,12 @@ returned the expected calls and exactly their respective conversation.
 
 The packaged `report model-usage --var limit=2` was the first incorrect step
 for the Claude fixture. With one conversation per model its Claude input
-rounded to 0.00 Mtok because the report summed the native 2. Reading the
-rollup gives 0.04 Mtok. The report still uses the nullable source fields to
-distinguish unreported input or output from a measured zero at model grain.
+rounded to 0.00 Mtok because the report summed the native 2. The live report now gives 0.04 Mtok while preserving nullable input and
+output at model grain. Independent review also interrupted ingest after its
+first source commit. A first revision reading the rollup lost that model
+until the batch rebuild. The shipped SQL reads committed events and groups
+cache attributes once per response, applying the documented input convention.
+The lifecycle test queries the report with both derived tables emptied.
 
 The event-level inspection exposed a second difference. `show <response-id>
 --json` preserves provider-native values, including null. Its plain-text

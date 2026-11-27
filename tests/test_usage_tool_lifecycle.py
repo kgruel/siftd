@@ -61,10 +61,14 @@ def test_usage_and_canonical_calls_survive_ingest_reparse_and_rebuild(tmp_path, 
             ("gpt-5.2-codex", 102_011, 82_304, 0, 13, 7),
         ]
 
+        check_report()
+
+    def check_report():
         # Each model occurs in exactly one fixture. The report rounds to 0.01 Mtok.
         report = cli("report", "model-usage", "--var", "limit=2")
-        assert [line.split() for line in report.splitlines() if line.startswith("claude-sonnet-5")] == [
-            ["claude-sonnet-5", "1", "0.04", "0.0", "0.04"]
+        assert [line.split() for line in report.splitlines() if line.split() and line.split()[0] in expected] == [
+            ["gpt-5.2-codex", "13", "0.1", "0.0", "0.1"],
+            ["claude-sonnet-5", "1", "0.04", "0.0", "0.04"],
         ]
 
     ingest = ["ingest", "-a", "claude_code", "-a", "codex_cli", "--json"]
@@ -78,5 +82,6 @@ def test_usage_and_canonical_calls_survive_ingest_reparse_and_rebuild(tmp_path, 
         conn.execute("DELETE FROM usage_by_conv_model")
         conn.execute("DELETE FROM conversation_stats")
         conn.commit()
+    check_report()  # Committed source facts are readable before the batch rebuild.
     cli("backfill", "--pricing")
     check_answers()
