@@ -343,6 +343,7 @@ def _fill_exchange(
                     PeekToolCall(
                         tool_name=tool_name,
                         input=peek_tool_hint(part.input),
+                        status=part.status,
                         external_id=part.external_id,
                     )
                 )

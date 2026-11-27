@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Live peek tool summaries retain the recorded call status. Antigravity follow shows a newly declared call as pending, and a later snapshot shows its recorded outcome.
+
 - Antigravity CLI preserves partial planner token counts, including cache-only reads and measured zeroes. Reparse the source transcript to recover these distinctions in existing conversations.
 
 - Claude follow retains tool calls and usage appended while the initial context is being displayed.

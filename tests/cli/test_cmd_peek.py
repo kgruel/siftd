@@ -701,3 +701,31 @@ def test_follow_antigravity_planner_steps_across_attach(tmp_path, monkeypatch, c
     assert [[(t["name"], t["count"]) for t in e["tool_calls"]] for e in assistant] == [
         [("file.read", 2)], [("shell.execute", 1)], [], [],
     ]
+
+
+def test_antigravity_tool_status_at_declaration_and_after_result(tmp_path, monkeypatch, capsys):
+    from conftest import fixture_source
+
+    from siftd.api.peek import read_follow_context
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = fixture_source(
+        tmp_path, "adapters/antigravity_cli/tokens/input.jsonl",
+        ".gemini/antigravity-cli/brain/agy-demo/.system_generated/logs", "transcript_full.jsonl",
+    ).as_path
+    lines = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(b"".join(lines[:5]))
+
+    def append_after_context(session_path, **kwargs):
+        context = read_follow_context(session_path, **kwargs)
+        with session_path.open("ab") as stream:
+            stream.writelines(lines[5:])
+        return context
+
+    monkeypatch.setattr("siftd.api.peek.read_follow_context", append_after_context)
+    assert main(["peek", "agy-demo", "--follow", "--timeout", "1"]) == 0
+    rendered = capsys.readouterr().out
+    assert "file.read ×2 (success)" in rendered
+    assert "shell.execute (pending)" in rendered
+    assert main(["peek", "agy-demo"]) == 0
+    assert "shell.execute (error)" in capsys.readouterr().out
