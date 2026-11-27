@@ -138,3 +138,34 @@ def test_conversation_summary_render_mapping_is_explicit():
     }
     expected_keys = {f.name for f in fields(ConversationSearchSummary)}
     assert set(mapped.keys()) == expected_keys
+
+
+@pytest.mark.parametrize(("view", "key"), [("chunks", "results"), ("thread", "tier2")])
+def test_local_and_delegated_chunk_projections(view, key):
+    from siftd.domain.search_types import SearchView
+    from siftd.output.json_fmt import render_search as render_local
+
+    row = {
+        "conversation_id": "session",
+        "score": 0.123456,
+        "event_id": "event",
+        "display_label": "PROMPT",
+        "tags": ["work"],
+        "_exchanges": [("event", "prompt", "response")],
+        "_context": [("event", "prompt", "response", True)],
+        "file_refs": [NS(basename="f", path="/f", op="r", content="abc")],
+    }
+    sv = SearchView(results=[row] if view == "chunks" else [], view=view, tier2=[row])
+    local = render_local(sv, NS(depth=1))
+    wire = render_search(sv, NS(depth=1))
+    assert local["result_count"] == wire["result_count"] == 1
+    common = local[key][0]
+    assert common["score"] == 0.1235 and common["event_id"] == "event"
+    assert common["file_refs"] == [{"basename": "f", "path": "/f", "op": "r", "content_length": 3}]
+    extras = {
+        "display_label": "PROMPT", "tags": ["work"],
+        "exchanges": [["event", "prompt", "response"]],
+        "context": [["event", "prompt", "response", True]],
+    }
+    assert common.keys().isdisjoint(extras)
+    assert wire[key][0] == common | extras

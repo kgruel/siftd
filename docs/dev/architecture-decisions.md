@@ -27,3 +27,11 @@ dependency and make import order harder to exercise. The existing module paths
 still export identical class objects, and the registry still defines order and
 membership. The import manifest now resolves relative and package-root imports.
 A topological sort checks eager modules and permitted layer directions.
+
+## 4. Share search rows while keeping each envelope with its consumer
+
+Both JSON surfaces format scores, identifiers, file metadata, conversations and
+thread tiers alike. The REST response additionally carries reconstruction data,
+while CLI JSON adds the query, execution time and caveats. A single row
+projection with a delegation option keeps field selection in one place.
+Making CLI JSON reuse the entire HTTP response would change its public shape.

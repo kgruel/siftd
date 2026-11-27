@@ -1,8 +1,7 @@
 """Serve format — JSON serialization for serve route dispatch.
 
 This module is the serve-side equivalent of output/json_fmt.py.
-It lives in serialization/ so serve can import it without violating
-the architecture boundary (serve cannot import output).
+REST routes can serialize results independently of the presentation formatters.
 
 Render methods match the format protocol interface: render_{name}(result, fidelity).
 """
@@ -83,87 +82,6 @@ def render_tags(tags: list, fidelity: Fidelity) -> dict:
     }
 
 
-def _wire_ref(ref: Any) -> dict:
-    """Serialize one file reference to wire shape (metadata, no content).
-
-    Mirrors ``output/json_fmt._json_chunk_list``: ``content`` is deliberately
-    omitted (the CLI's ``--refs`` content dump runs against the local DB, so
-    file content never rides the wire to a REST consumer). A dict passes through
-    unchanged (already wire-shaped).
-    """
-    if isinstance(ref, dict):
-        return ref
-    return {
-        "basename": ref.basename,
-        "path": ref.path,
-        "op": ref.op,
-        "content_length": len(ref.content) if ref.content else 0,
-    }
-
-
-def _wire_chunk(r: dict) -> dict:
-    """Serialize one chunk render-dict to the wire chunk shape.
-
-    The public shape mirrors ``output/json_fmt`` (``conversation`` sub-object,
-    rounded score), and additionally carries the fields the deserializer needs
-    to reconstruct a render-identical chunk: ``display_label`` (recomputable but
-    cheaper to carry), and ``exchanges``/``context`` for the thread and
-    ``--full``/``--around`` views (json_fmt drops them since ``--json`` never
-    shows them; the wire keeps them so the delegated CLI renders identically).
-    """
-    from siftd.domain.search_types import ScoreBreakdown
-
-    chunk: dict[str, Any] = {
-        "conversation_id": r.get("conversation_id"),
-        "score": round(r.get("score", 0.0), 4),
-        "chunk_type": r.get("chunk_type", ""),
-        "display_label": r.get("display_label", ""),
-        "text": r.get("text", ""),
-        "conversation": {
-            "started_at": r.get("_started_at"),
-            "workspace": r.get("_workspace"),
-        },
-        "chunk_id": r.get("chunk_id"),
-        "source_ids": r.get("source_ids", []),
-        "turn_index": r.get("turn_index"),
-    }
-    if r.get("event_id") is not None:
-        chunk["event_id"] = r.get("event_id")
-    if r.get("tags"):
-        chunk["tags"] = r.get("tags")
-
-    breakdown = r.get("breakdown")
-    if isinstance(breakdown, ScoreBreakdown):
-        chunk["breakdown"] = breakdown.to_dict()
-
-    file_refs = r.get("file_refs")
-    if file_refs:
-        chunk["file_refs"] = [_wire_ref(ref) for ref in file_refs]
-
-    exchanges = r.get("_exchanges")
-    if exchanges:
-        chunk["exchanges"] = [list(ex) for ex in exchanges]
-
-    context_window = r.get("_context")
-    if context_window:
-        chunk["context"] = [list(c) for c in context_window]
-
-    return chunk
-
-
-def _wire_conv(r: dict) -> dict:
-    """Serialize one conversations-view aggregate render-dict to wire shape."""
-    return {
-        "conversation_id": r.get("conversation_id"),
-        "max_score": round(r.get("max_score", 0.0), 4),
-        "mean_score": round(r.get("mean_score", 0.0), 4),
-        "chunk_count": r.get("chunk_count", 0),
-        "started_at": r.get("_started_at"),
-        "workspace": r.get("_workspace"),
-        "best_excerpt": r.get("best_excerpt", ""),
-    }
-
-
 def render_search(result: Any, fidelity: Fidelity, **context: Any) -> dict:
     """Serialize a :class:`SearchView` to the serve/REST envelope.
 
@@ -179,34 +97,21 @@ def render_search(result: Any, fidelity: Fidelity, **context: Any) -> dict:
             own ``view`` is authoritative).
     """
     from siftd.domain.search_types import as_search_view
+    from siftd.serialization.search import search_result_rows
 
     sv = as_search_view(result, view=context.get("view", "chunks"))
     # ``executed_mode`` (set when the engine degraded hybrid/semantic → fts at
     # runtime) is authoritative for the wire ``mode`` — the pre-resolved
     # render_context mode is fixed before execution and would misreport a degrade.
-    out: dict[str, Any] = {
+    count, rows = search_result_rows(sv, for_delegation=True)
+    return {
         "mode": getattr(sv, "executed_mode", None) or context.get("mode"),
         "view": sv.view,
         "n_skipped": sv.n_skipped,
         "empty_reason": sv.empty_reason,
+        "result_count": count,
+        **rows,
     }
-
-    if sv.view == "conversations":
-        out["result_count"] = len(sv.results)
-        out["results"] = [_wire_conv(r) for r in sv.results]
-        return out
-
-    if sv.view == "thread":
-        tier1 = sv.tier1 or []
-        tier2 = sv.tier2 or []
-        out["result_count"] = len(tier1) + len(tier2)
-        out["tier1"] = [_wire_chunk(r) for r in tier1]
-        out["tier2"] = [_wire_chunk(r) for r in tier2]
-        return out
-
-    out["result_count"] = len(sv.results)
-    out["results"] = [_wire_chunk(r) for r in sv.results]
-    return out
 
 
 def render_export(conversations: list, fidelity: Fidelity) -> dict:

@@ -398,7 +398,7 @@ def _ref_from_wire(d: Any) -> Any:
 
 
 def _chunk_render_dict(c: dict[str, Any]) -> dict[str, Any]:
-    """Inverse of ``serve_fmt._wire_chunk`` — rebuild a renderer render-dict.
+    """Rebuild a chunk render-dict from the delegated search projection.
 
     Restores the ``_workspace``/``_started_at``/``_exchanges``/``_context``
     keys (and a typed breakdown / file-ref list) the output formatters consume,
@@ -437,7 +437,7 @@ def _chunk_render_dict(c: dict[str, Any]) -> dict[str, Any]:
 
 
 def _conv_render_dict(c: dict[str, Any]) -> dict[str, Any]:
-    """Inverse of ``serve_fmt._wire_conv`` — rebuild a conversations render-dict."""
+    """Rebuild a conversations render-dict from the delegated search projection."""
     return {
         "conversation_id": c.get("conversation_id"),
         "max_score": c.get("max_score", 0.0),

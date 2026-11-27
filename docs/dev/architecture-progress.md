@@ -83,3 +83,11 @@ agrees with the stricter rule, including the existing type-only check.
 
 Verification after the stats correction and doctor migration passed all four
 steps of `./dev check` on Python 3.12, including the generated documentation.
+
+### 4. Search JSON
+
+The two public formatters now share their row projection and tier counts.
+Independent comparison matched the JSON values of 64 old/new payloads after
+excluding generated timestamps. REST object member order changed for display
+labels and tags. The targeted suite passed all 208 tests with serve and embed
+extras installed, including the real HTTP search-mode tests.

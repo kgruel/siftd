@@ -7,8 +7,8 @@ htmx handlers. Like the CLI, routes reach the database only through the
 [`api/`](../api/) layer — importing `siftd.storage` directly is rejected by
 `test_serve_no_direct_storage_import`
 ([`tests/architecture/test_hard_rules.py`](../../../tests/architecture/test_hard_rules.py))
-— and they serialize responses via [`serialization/`](../serialization/), not
-[`output/`](../output/), which the server must never import.
+— and JSON responses use [`serialization/`](../serialization/). HTML routes
+use [`output/`](../output/) to render fragments.
 
 Authentication is split across two namespaces, and the distinction matters when
 you touch either side: [`auth.py`](auth.py) here is the *validate* side —

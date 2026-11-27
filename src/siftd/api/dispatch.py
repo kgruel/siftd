@@ -102,7 +102,7 @@ def from_wire(op: Operation, body: dict[str, Any]) -> Any:
     input.
 
     Returns the body unchanged for render methods that don't have a typed
-    deserializer registered (search, stats, tags, raw) — the caller works
+    deserializer registered (stats, tags, raw) — the caller works
     with the raw dict in those cases. See
     :mod:`siftd.api.deserialize` for the per-render-method
     deserializers.

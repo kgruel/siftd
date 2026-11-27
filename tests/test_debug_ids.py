@@ -5,7 +5,6 @@ default, and the flag's trail was removed in 0.13.0 (#94).
 
 Covers:
 - SearchChunk.to_render_dict
-- json_fmt._json_chunk_list
 - json_fmt.render_search
 - serve_fmt.render_search
 - conversation_id preserved in conversation serializers (regression guard)
@@ -47,22 +46,6 @@ class TestToRenderDict:
         assert d["score"] == 0.85
         assert d["chunk_type"] == "exchange"
         assert d["text"] == "hello world"
-
-
-# ── json_fmt._json_chunk_list ───────────────────────────────────────────────
-
-class TestJsonChunkList:
-    def _rows(self, **kwargs):
-        return [_chunk(**kwargs).to_render_dict()]
-
-    def test_default_includes_internal_ids(self):
-        out = json_fmt._json_chunk_list(self._rows())
-        assert out[0]["chunk_id"] == "chunk-xyz"
-        assert out[0]["source_ids"] == ["src-001", "src-002"]
-
-    def test_default_preserves_conversation_id(self):
-        out = json_fmt._json_chunk_list(self._rows())
-        assert out[0]["conversation_id"] == "conv-abc"
 
 
 # ── json_fmt.render_search ──────────────────────────────────────────────────

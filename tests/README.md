@@ -113,7 +113,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 211 | 3681 |
+| `tests/` | 211 | 3680 |
 | `tests/adapters/` | 21 | 473 |
 | `tests/architecture/` | 18 | 101 |
 | `tests/cli/` | 31 | 691 |
@@ -166,7 +166,7 @@ docstring so its row is meaningful.
 | [test_conversation_links.py](test_conversation_links.py) | 35 | conversation_links: lineage as a first-class edge, resolved at read time. |
 | [test_credentials.py](test_credentials.py) | 31 | Tests for client-side token acquisition (src/siftd/credentials.py). |
 | [test_date_parsing.py](test_date_parsing.py) | 27 | Tests for date and timestamp parsing in CLI filters. |
-| [test_debug_ids.py](test_debug_ids.py) | 10 | Chunk IDs are always on in JSON. |
+| [test_debug_ids.py](test_debug_ids.py) | 8 | Chunk IDs are always on in JSON. |
 | [test_derivative.py](test_derivative.py) | 20 | Tests for derivative conversation detection, tagging, and backfill. |
 | [test_derived_tier_write_paths.py](test_derived_tier_write_paths.py) | 4 | The derived tier (usage_by_conv_model / conversation_stats) is an invariant: |
 | [test_detail_tokens.py](test_detail_tokens.py) | 3 | The conversation detail reports tokens the way the listing (the usage rollup) does. |
@@ -273,7 +273,7 @@ docstring so its row is meaningful.
 | [test_search_log.py](test_search_log.py) | 14 | Tests for search-log storage: search_events + search_opens side tables. |
 | [test_search_render.py](test_search_render.py) | 12 | Tests for the painted search renderer (painted_bridge.render_search_block). |
 | [test_search_rrf.py](test_search_rrf.py) | 26 | Slice-4 RRF hybrid engine: fusion, threshold rewire, fts normalization, degrade. |
-| [test_search_serializer_drift.py](test_search_serializer_drift.py) | 4 | Anti-drift tests for search dataclass serialization. |
+| [test_search_serializer_drift.py](test_search_serializer_drift.py) | 5 | Anti-drift tests for search dataclass serialization. |
 | [test_serialization_ingest_backfill.py](test_serialization_ingest_backfill.py) | 3 | Anti-drift tests for ingest/backfill result serialization. |
 | [test_serialization_tags.py](test_serialization_tags.py) | 3 | — |
 | [test_serve.py](test_serve.py) | 48 | Tests for siftd serve — HTTP team sync server. |

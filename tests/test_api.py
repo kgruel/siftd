@@ -874,7 +874,7 @@ class TestSerializeConversationDetailEventIds:
 
 class TestSearchJsonChunkIds:
     def test_chunk_id_and_source_ids_default_on(self):
-        from siftd.output.json_fmt import _json_chunk_list
+        from siftd.output.json_fmt import render_search
 
         rows = [{
             "conversation_id": "C123",
@@ -886,7 +886,7 @@ class TestSearchJsonChunkIds:
             "chunk_id": "chunk-1",
             "source_ids": ["e1", "e2"],
         }]
-        out = _json_chunk_list(rows)
+        out = render_search(rows, Fidelity())["results"]
         assert out[0]["chunk_id"] == "chunk-1"
         assert out[0]["source_ids"] == ["e1", "e2"]
 

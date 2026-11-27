@@ -34,9 +34,10 @@ The per-render-method deserializers are in `siftd.api.deserialize`:
 | `list` | `deserialize_conversation_list` | `list[ConversationSummary]` |
 | `detail` | `deserialize_conversation_detail` | `ConversationDetail` |
 | `export-artifact` | `deserialize_export_artifact` | `ExportArtifact` |
+| `search` | `deserialize_search_view` | `SearchView` |
 | anything else | (passthrough) | the raw dict |
 
-For passthrough cases (`search`, `stats`, `tags`, `raw`), the CLI consumes the dict directly — no typed reconstruction is needed because the renderer for those modes was already dict-shaped.
+For passthrough cases (`stats`, `tags`, `raw`), the CLI consumes the dict directly — no typed reconstruction is needed because the renderer for those modes was already dict-shaped.
 
 ## How the two forms connect at the CLI
 

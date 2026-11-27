@@ -100,6 +100,7 @@ def render_search(result: Any, fidelity: Fidelity, **context: Any) -> dict:
     from datetime import UTC, datetime
 
     from siftd.domain.search_types import as_search_view
+    from siftd.serialization.search import search_result_rows
 
     sv = as_search_view(result, view=context.get("view", "chunks"))
     query = context.get("query", "")
@@ -107,41 +108,16 @@ def render_search(result: Any, fidelity: Fidelity, **context: Any) -> dict:
     mode = context.get("mode")  # resolved engine; None only for legacy callers
     caveats = context.get("caveats") or []
 
-    output: dict[str, Any] = {
+    count, rows = search_result_rows(sv)
+    return {
         "query": query,
         "timestamp": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         "mode": mode,
         "view": view,
-        "result_count": len(sv.results),
+        "result_count": count,
         "caveats": [asdict(c) for c in caveats],
+        **rows,
     }
-
-    if view == "conversations":
-        output["results"] = [
-            {
-                "conversation_id": r.get("conversation_id"),
-                "max_score": round(r.get("max_score", 0.0), 4),
-                "mean_score": round(r.get("mean_score", 0.0), 4),
-                "chunk_count": r.get("chunk_count", 0),
-                "started_at": r.get("_started_at"),
-                "workspace": r.get("_workspace"),
-                "best_excerpt": r.get("best_excerpt", ""),
-            }
-            for r in sv.results
-        ]
-        return output
-
-    if view == "thread":
-        tier1 = sv.tier1 or []
-        tier2 = sv.tier2 or []
-        output["result_count"] = len(tier1) + len(tier2)
-        output["tier1"] = _json_chunk_list(tier1)
-        output["tier2"] = _json_chunk_list(tier2)
-        return output
-
-    # Chunks view
-    output["results"] = _json_chunk_list(sv.results)
-    return output
 
 
 def render_stats(stats: Any, fidelity: Fidelity, **context: Any) -> dict:
@@ -163,45 +139,3 @@ def render_tags(tags: list, fidelity: Fidelity, **context: Any) -> dict:
     from siftd.serialization.serve_fmt import render_tags as _impl
 
     return _impl(tags, fidelity)
-
-
-def _json_chunk_list(results: list) -> list[dict]:
-    """Build JSON-safe list of chunk dicts. Emits chunk_id and source_ids."""
-    from siftd.domain.search_types import ScoreBreakdown
-
-    out = []
-    for r in results:
-        chunk: dict[str, Any] = {
-            "conversation_id": r.get("conversation_id"),
-            "score": round(r.get("score", 0.0), 4),
-            "chunk_type": r.get("chunk_type", ""),
-            "text": r.get("text", ""),
-            "conversation": {
-                "started_at": r.get("_started_at"),
-                "workspace": r.get("_workspace"),
-            },
-            "chunk_id": r.get("chunk_id"),
-            "source_ids": r.get("source_ids", []),
-            "turn_index": r.get("turn_index"),
-        }
-        if r.get("event_id") is not None:
-            chunk["event_id"] = r.get("event_id")
-
-        breakdown = r.get("breakdown")
-        if breakdown and isinstance(breakdown, ScoreBreakdown):
-            chunk["breakdown"] = breakdown.to_dict()
-
-        file_refs = r.get("file_refs")
-        if file_refs:
-            chunk["file_refs"] = [
-                {
-                    "basename": ref.basename,
-                    "path": ref.path,
-                    "op": ref.op,
-                    "content_length": len(ref.content) if ref.content else 0,
-                }
-                for ref in file_refs
-            ]
-
-        out.append(chunk)
-    return out
