@@ -1,0 +1,45 @@
+# Architecture governance
+
+Audit base `03d1daa0` (0.13.1 plus the unreleased alias repair and dev deploy).
+Use the [tracked project map](../../.loops/data/project-map.jsonl) for capabilities,
+components and their dependencies, interfaces, data owners and flow stages. Its
+[schema](../../.loops/project-map.vertex) defines how to fold the JSONL by key.
+This log records findings against that map. Release scope belongs in the project
+roadmap. Historical entries here are observations at the audit base.
+
+## Ownership and constraints verified in the audit
+
+| Area | Authoritative source and consumer | Important distinction |
+|---|---|---|
+| Ingestion and domain | Adapter validation and assembly construct domain conversations from external log sources. Orchestration persists them through storage. | Live peek reads the sources directly. Third-party v1 adapters still have a published removal version in api/compat.py. |
+| Storage | SQLite schema, migrations, events, content-addressed blobs and tag assignments live under storage. The caller owns commit. | FTS, usage rollups, stats caches and embedding indexes are derived. Historical schema fixtures cover upgrades. |
+| Search | search.py and embeddings provide retrieval. API search constructs the SearchView for consumers. | Local and remote embedding backends implement different transport requirements. Lexical search also works offline. |
+| API and transport | api/op_spec.py and dispatch.py describe and execute operations. serve/delegation.py encodes the remote call and api/deserialize.py rebuilds the result. | CLI output and REST share row projections. Transport reconstruction needs extra fields. |
+| Presentation | output format registry, painted terminal renderers, HTML fragments and serve assets implement the views. serialization owns reusable JSON shapes. | Serve HTML imports output. The separate REST serializer can run without importing a renderer. |
+| Configuration | config.py validates TOML and paths.py resolves XDG locations. config_sync.py edits sync settings. data/ holds packaged reference values. | Credential acquisition and token storage on the client have a different lifecycle from server-side authentication and owner scoping. |
+| Operations | errors.py maps failures to process and HTTP outcomes. safecall.py handles exceptions. doctor runs checks against thread-local connections and shared discovery. | Progress events, log records, stderr notices and JSON results have distinct consumers. Sync retry and DB transaction boundaries belong to their operations. |
+| Delivery | pyproject.toml and uv.lock define Python dependencies and optional extras. scripts/ drives lint, architecture tests, base/serve/embed/slow lanes and generated docs. | CI tests multiple Python versions. Browser smoke is a separate manual UI check. |
+
+## Audit pool
+
+| Finding | Disposition and verification target |
+|---|---|
+| Stats cache encoder duplicates the full CLI/REST encoder | Migrate the writer and compare persisted payload and restored stats. |
+| Peek follow calls the backend through an import exception | Route through the API. Remove the whole exception. Preserve ambiguous-session diagnostics and NDJSON. |
+| Doctor registry and 23 checks eagerly import each other | Separate check contract and context from ordered registry. Keep old import paths and test import direction. |
+| Search chunk, conversation, and tier projections copied between formatters | Share projection in serialization and exercise local and wire entry points. Preserve wire-only reconstruction data. |
+| Layer manifest ignores relative and root imports | Resolve package imports and check actual eager cycles. Publish a reproducible module graph. |
+| Read-only URI guard has a private copy of the source walker | Compare nested-scope and combined-marker counts before consolidating. |
+| Config sync forwarding API | Preserve named functions while their callers and compatibility commitments remain. |
+| Similar adapter integer coercions and table-existence predicates | Same syntax can encode different source-field and table contracts. Inspect underlying owners before changing them. |
+| Delegated file reference lengths and tag reconstruction | Investigate separately with transport fixtures before changing observable output. |
+| Runtime package split | Historical proposal in package-split-plan-2026-06-22.md. Packaging and install boundaries require a product decision. |
+
+## Verification history
+
+The baseline scan covered all 203 Python modules under src/siftd. It compared
+nontrivial function bodies with Python ASTs and reviewed the layer manifest,
+package guides, schema and adapter compatibility contracts, test lanes,
+dependency declarations, existing project-map records and recent changes.
+Static scans do not resolve arbitrary runtime plugin loading or prove semantic
+equivalence. Audit decisions and verification results are appended per batch.
