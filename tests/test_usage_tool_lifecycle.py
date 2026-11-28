@@ -31,6 +31,7 @@ def test_usage_and_canonical_calls_survive_ingest_reparse_and_rebuild(tmp_path, 
     fixture_source(tmp_path, "adapters/claude_code/streamed_message/input.jsonl", ".claude/projects/demo", "702f7990.jsonl")
     fixture_source(tmp_path, "adapters/codex_cli/multi_call_usage/input.jsonl", ".codex/sessions", "019c1c5c.jsonl")
     fixture_source(tmp_path, "adapters/antigravity_cli/tokens/input.jsonl", AGY_LOGS, "transcript_full.jsonl")
+    fixture_source(tmp_path, "adapters/pi_agent/empty_result/input.jsonl", ".pi/agent/sessions/--demo--", "a2502109.jsonl")
 
     # Claude repeats one message's snapshot. Codex's final cumulative input includes cached reads.
     # Antigravity excludes reads from native input and the transcript names no model.
@@ -38,6 +39,7 @@ def test_usage_and_canonical_calls_survive_ingest_reparse_and_rebuild(tmp_path, 
     expected = {
         None: (agy_input, 122 + 122 + 222 + 107, 4, 4, ["file.read", "file.read", "shell.execute"]),
         "claude-sonnet-5": (2 + 41_215 + 3_301, 176, 1, 1, ["search.web"] * 2),
+        "gpt-5.4": (191 + 30_336 + 173 + 30_464, 95 + 60, 2, 2, ["file.read", "shell.execute"]),
         "gpt-5.2-codex": (102_011, 1_797, 13, 7, ["shell.execute"] * 7),
     }
 
@@ -80,15 +82,17 @@ def test_usage_and_canonical_calls_survive_ingest_reparse_and_rebuild(tmp_path, 
             (None, 100_015, 56_975, 0, 4, 4),
             ("claude-sonnet-5", 44_518, 41_215, 3_301, 1, 1),
             ("gpt-5.2-codex", 102_011, 82_304, 0, 13, 7),
+            ("gpt-5.4", 61_164, 60_800, 0, 2, 2),
         ]
 
         check_report()
 
     def check_report():
         # Each model occurs in exactly one fixture. The report rounds to 0.01 Mtok.
-        report = cli("report", "model-usage", "--var", "limit=2")
+        report = cli("report", "model-usage", "--var", "limit=3")
         assert [line.split() for line in report.splitlines() if line.split() and line.split()[0] in expected] == [
             ["gpt-5.2-codex", "13", "0.1", "0.0", "0.1"],
+            ["gpt-5.4", "2", "0.06", "0.0", "0.06"],
             ["claude-sonnet-5", "1", "0.04", "0.0", "0.04"],
         ]
 
@@ -105,11 +109,15 @@ def test_usage_and_canonical_calls_survive_ingest_reparse_and_rebuild(tmp_path, 
     assert (agy["cache_inclusive_input_tokens"], agy["output_tokens"]) == (100_015, 573)
     assert agy["tool_calls"] == [{"name": "file.read", "count": 2}, {"name": "shell.execute", "count": 1}]
 
-    ingest = ["ingest", "-a", "claude_code", "-a", "codex_cli", "-a", "antigravity_cli", "--json"]
+    pi, = json.loads(cli("peek", "a2502109", "--json"))["exchanges"]
+    assert (pi["cache_inclusive_input_tokens"], pi["output_tokens"]) == (61_164, 155)
+    assert pi["tool_calls"] == [{"name": "file.read", "count": 1}, {"name": "shell.execute", "count": 1}]
+
+    ingest = ["ingest", "-a", "claude_code", "-a", "codex_cli", "-a", "antigravity_cli", "-a", "pi_agent", "--json"]
     for flags, counter in [((), "ingested"), ((), "skipped"), (("--reparse",), "replaced")]:
         events = [json.loads(line) for line in cli(*ingest, *flags).splitlines()]
         summary = next(event for event in events if event["type"] == "summary")
-        assert summary["files"][counter] == 3
+        assert summary["files"][counter] == 4
         check_answers()
 
     with closing(sqlite3.connect(db)) as conn:

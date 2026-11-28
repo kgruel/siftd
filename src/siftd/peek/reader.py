@@ -252,16 +252,9 @@ def _resolve_peek_scan(module: object):
 
 def _find_adapter_for_file(path: Path) -> object | None:
     """Find the adapter module that can handle a file."""
-    plugins = load_all_adapters()
-
-    for plugin in plugins:
-        module = plugin.module
-
-        # Check if adapter has peek hooks (its own, or derived by contract.adapt)
-        if not hasattr(module, "peek_scan"):
-            continue
-
-        # Check if file is in adapter's locations
+    modules = [plugin.module for plugin in load_all_adapters() if hasattr(plugin.module, "peek_scan")]
+    # A declared location is stronger evidence than another adapter's filename heuristic.
+    for module in modules:
         locations = getattr(module, "DEFAULT_LOCATIONS", [])
         for location in locations:
             try:
@@ -272,7 +265,7 @@ def _find_adapter_for_file(path: Path) -> object | None:
             except (OSError, ValueError):
                 continue
 
-        # Also try can_handle if available
+    for module in modules:
         can_handle = getattr(module, "can_handle", None)
         if can_handle:
             from siftd.domain import Source
