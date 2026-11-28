@@ -48,13 +48,22 @@ HARNESS_SOURCE = "multi"
 HARNESS_LOG_FORMAT = "jsonl"
 HARNESS_DISPLAY_NAME = "Copilot CLI"
 
-# Raw tool name → canonical tool name. Names as Copilot CLI writes them in
-# tests/fixtures/adapters/copilot_cli; a tool not seen there yet (or, like
-# `task` and `report_intent`, with no clear canonical form) stays raw.
+# Built-in tool names and operations from the CLI's model tool definitions.
+# Unrecognized names, including extension tools, keep their original spelling.
 TOOL_ALIASES: dict[str, str] = {
     "bash": "shell.execute",
-    "grep": "search.grep",
+    "read_bash": "shell.output",
+    "stop_bash": "task.kill",
     "view": "file.read",
+    "create": "file.write",
+    "edit": "file.edit",
+    "grep": "search.grep",
+    "glob": "file.glob",
+    "task": "task.spawn",
+    "read_agent": "task.output",
+    "write_agent": "task.message",
+    "skill": "skill.invoke",
+    "run_dynamic_workflow": "workflow.run",
     "ask_user": "ui.ask",
 }
 

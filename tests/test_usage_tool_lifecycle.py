@@ -388,3 +388,35 @@ def test_vscode_selected_model_survives_unallocated_billing(tmp_path, cli, monke
                 "JOIN models m ON m.id = u.model_id"
             ).fetchall() == [("gpt-4o-mini", 1_000_000, 100_000, 0.195)]
             assert conn.execute("SELECT model_name FROM conversation_stats").fetchone() == ("gpt-4o",)
+
+
+def test_copilot_builtin_tool_filters(tmp_path, cli):
+    path = fixture_source(tmp_path, "copilot_cli_delegated_receipts.jsonl",
+                          ".copilot/session-state/tools", "events.jsonl").as_path
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    # The baseline is the actual tool list sent by Copilot CLI v1.0.117. Its
+    # provider tool descriptions define the operations; exercise one of each.
+    names = {
+        "create": "file.write", "edit": "file.edit", "glob": "file.glob",
+        "read_bash": "shell.output", "stop_bash": "task.kill", "skill": "skill.invoke",
+        "task": "task.spawn", "read_agent": "task.output", "write_agent": "task.message",
+        "run_dynamic_workflow": "workflow.run",
+    }
+    baseline = next(r for r in rows if r["type"] == "session.tool_baseline")
+    assert names.keys() <= {t["name"] for t in baseline["data"]["tools"]}
+    names["extension_glob"] = "extension_glob"
+    message = next(r for r in rows if r["type"] == "assistant.message")
+    message["data"]["toolRequests"] = [
+        {"name": name, "toolCallId": f"call-{name}", "arguments": {}} for name in names
+    ]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows if r["type"] in {
+        "session.start", "user.message", "assistant.message",
+    }))
+    cli("ingest", "-a", "copilot_cli")
+    row, = json.loads(cli("query", "--json"))["result"]
+    detail = json.loads(cli("show", row["id"], "--tools", "all", "--json"))
+    shown = [b["name"] for t in detail["turns"] for b in t["narrative"] if b["type"] == "tool_call"]
+    assert shown == list(names.values())
+    for canonical in names.values():
+        matches = json.loads(cli("query", "--tool", canonical, "--json"))["result"]
+        assert [m["id"] for m in matches] == [row["id"]]

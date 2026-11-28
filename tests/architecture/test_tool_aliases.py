@@ -49,7 +49,6 @@ RAW_BY_DECISION: dict[str, dict[str, str]] = {
     },
     "copilot_cli": {
         "report_intent": "status narration, no canonical form",
-        "task": "ambiguous between task.spawn and ui.todo in Copilot's logs",
     },
     "pi_agent": {
         "Read": "a capitalised name from a proxied Claude tool; not pi's own read",
