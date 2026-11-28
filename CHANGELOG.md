@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `siftd serve --ui DIR` (or `serve.ui_dir`) serves a prebuilt web UI at `/` in place of the built-in one. The UI in `ui/` is an experimental front end built around a sieve: each filter is a mesh that shows what it holds, and what passes them all lands in a list. Build it with `./dev ui`. It does not sign in yet, so it needs a server without authentication. Without `--ui`, `siftd serve` is unchanged.
+
+- `GET /api/v1/conversations?visible=opening` adds each conversation's first prompt, cut to one line, as `opening`. The default response is unchanged.
+
 ## [0.14.0] - 2026-11-28
 
 ### Added

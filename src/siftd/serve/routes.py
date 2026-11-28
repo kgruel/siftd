@@ -1008,6 +1008,9 @@ def conversation_list(
     # docs/guides/delegation-contract.md + tests/test_op_route_parity.py).
     include_thinking: bool = Parameter(query="include_thinking", default=False),
     include_tool_content: bool = Parameter(query="include_tool_content", default=False),
+    # Opt-in row enrichments, comma-separated (see _fidelity_from_visible):
+    # ``opening`` adds each conversation's first prompt, cut to a line.
+    visible: str | None = Parameter(query="visible", default=None),
 ) -> dict | Response:
     """List conversations with filtering."""
     since, before = _date_bounds(since, before)
@@ -1016,7 +1019,10 @@ def conversation_list(
     from siftd.api.conversations import list_conversations
 
     del include_thinking, include_tool_content  # accepted-but-unused; see signature comment
-    fidelity = Fidelity(depth=3)
+    # No ``visible`` keeps the Fidelity this route has always built. (A direct
+    # call that omits it passes Litestar's Parameter default, not a string.)
+    asked = visible if isinstance(visible, str) and visible else None
+    fidelity = _fidelity_from_visible(asked, depth=3) if asked else Fidelity(depth=3)
 
     owner = _effective_owner(request, owner)
     return _dispatch(

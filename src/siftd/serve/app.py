@@ -74,7 +74,7 @@ def _origin(url: str) -> str | None:
     return f"{p.scheme}://{p.netloc}"
 
 
-def _build_csp(auth_config: dict | None) -> str:
+def _build_csp(auth_config: dict | None, *, allow_wasm: bool = False) -> str:
     """Build the Content-Security-Policy header value (finding F3).
 
     All JS (htmx, prism) is vendored under ``/static`` so there is no external
@@ -93,6 +93,13 @@ def _build_csp(auth_config: dict | None) -> str:
     origin; otherwise client-side login would silently fail. The authorize
     *redirect* is navigation, not connect-src, so it needs no allowance.
     HSTS is left to the TLS-terminating reverse proxy (Caddy).
+
+    ``allow_wasm`` adds ``'wasm-unsafe-eval'`` to ``script-src``: the prebuilt
+    web UI (``ui_dir``) renders Markdown with a same-origin WebAssembly module,
+    which the browser refuses to compile without it. The keyword admits
+    WebAssembly compilation only; JavaScript ``eval``/``new Function`` stay
+    blocked, and the module itself must still come from ``'self'``. It is off
+    unless that UI is served, so the built-in UI's policy is unchanged.
     """
     connect = "'self'"
     issuer = (auth_config or {}).get("issuer") if auth_config else None
@@ -100,9 +107,10 @@ def _build_csp(auth_config: dict | None) -> str:
         origin = _origin(str(issuer))
         if origin:
             connect = f"'self' {origin}"
+    wasm = " 'wasm-unsafe-eval'" if allow_wasm else ""
     return (
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline'; "
+        f"script-src 'self' 'unsafe-inline'{wasm}; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com; "
         "img-src 'self' data:; "
@@ -156,6 +164,7 @@ def create_app(
     request_max_body_size: int = 500_000_000,  # 500 MB in SI bytes (matches Caddy default)
     rate_limit_per_minute: int | None = 600,
     allow_live_endpoints: bool = True,
+    ui_dir: Path | None = None,
 ) -> Litestar:
     """Create the Litestar application.
 
@@ -175,6 +184,10 @@ def create_app(
             only (finding F7). Live session data is read from the *server
             host's* filesystem, bypassing DB owner scoping, so it must be off
             on a shared/public deployment.
+        ui_dir: A prebuilt web UI (the Exact app under ``ui/``) to serve at
+            ``/`` in place of the htmx shell. The htmx fragment routes stay
+            registered; only the shell at ``/`` gives way. ``None`` (the
+            default) leaves the built-in UI exactly as it was.
     """
 
     async def provide_db_path() -> Path:
@@ -189,7 +202,9 @@ def create_app(
     async def provide_live_enabled() -> bool:
         return allow_live_endpoints
 
-    middleware: list[Any] = [_SecurityHeadersMiddleware(csp=_build_csp(auth_config))]
+    middleware: list[Any] = [
+        _SecurityHeadersMiddleware(csp=_build_csp(auth_config, allow_wasm=ui_dir is not None))
+    ]
     if auth_config:
         from siftd.serve.auth import create_auth_middleware, validate_auth_config
 
@@ -230,6 +245,12 @@ def create_app(
     ]
     if allow_live_endpoints:
         route_handlers.append(ui_follow)
+    if ui_dir is not None:
+        from siftd.serve.ui_static import create_ui_handlers
+
+        # One owner for "/": the prebuilt UI's shell replaces the htmx one.
+        route_handlers = [h for h in route_handlers if h is not ui_shell]
+        route_handlers.extend(create_ui_handlers(ui_dir))
 
     def _database_error(request, exc) -> Response:
         if _database_busy(exc):

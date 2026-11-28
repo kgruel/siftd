@@ -531,6 +531,49 @@ def fetch_prompt_text_contents(
     return result
 
 
+def fetch_opening_prompt_texts(
+    conn: sqlite3.Connection,
+    conversation_ids: list[str],
+    *,
+    max_chars: int = 240,
+) -> dict[str, str]:
+    """Each conversation's opening: the text of its first prompt that has any.
+
+    A listing's human handle. Whitespace is collapsed and the text cut to
+    ``max_chars`` so a row carries a line, not a document. A conversation with
+    no prompt text (a forked sub-agent, a prompt that is only injected
+    instructions or an image) is absent.
+    """
+    if not conversation_ids:
+        return {}
+
+    # One pick per conversation: its earliest text block, by the canonical
+    # event order. The pick reads no JSON (block_type alone decides it), so the
+    # only content parsed is the one block each conversation keeps. Asking the
+    # question per prompt instead costs ~30x on a real archive.
+    rows = batched_in_query(
+        conn,
+        "SELECT c.id AS conversation_id,"
+        " (SELECT substr(json_extract(x.content, '$.text'), 1, ?) FROM event_content x"
+        "   WHERE x.id = (SELECT ec.id FROM events f"
+        "     JOIN event_content ec ON ec.event_id = f.id"
+        "     WHERE f.conversation_id = c.id AND f.kind = 'prompt' AND ec.block_type = 'text'"
+        f"     ORDER BY {event_order('f')}, ec.block_index LIMIT 1)) AS text"
+        " FROM conversations c WHERE c.id IN ({placeholders})",
+        conversation_ids,
+        # Read past the cut: leading whitespace collapses away below.
+        prefix_params=(max_chars * 4,),
+    )
+    openings: dict[str, str] = {}
+    for row in rows:
+        text = " ".join(str(row["text"] or "").split())
+        if text:
+            openings[row["conversation_id"]] = (
+                text if len(text) <= max_chars else text[: max_chars - 1].rstrip() + "…"
+            )
+    return openings
+
+
 def fetch_responses_for_conversation(
     conn: sqlite3.Connection,
     conversation_id: str,

@@ -1,0 +1,32 @@
+{
+  "$schema": "../../exact/scripts/app.schema.json",
+  "name": "siftd",
+  "short_name": "siftd",
+  "id": "network.gruel.siftd",
+  "start_url": "/",
+  "display": "standalone",
+  "app": {
+    "id": "network.gruel.siftd",
+    "name": "siftd"
+  },
+  "host": {
+    "web": {}
+  },
+  "deploy": {
+    "store": {
+      "web": "0"
+    }
+  },
+  "env": [
+    "SIFTD_API"
+  ],
+  "commands": {
+    "server": [
+      "bun",
+      "server.ts"
+    ]
+  },
+  "server": {
+    "database": false
+  }
+}

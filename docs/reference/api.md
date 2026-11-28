@@ -260,6 +260,7 @@ Summary row for conversation listing.
 | `parent_id` | `str \| None` |  |
 | `agent_type` | `str \| None` |  |
 | `token_coverage` | `siftd.domain.stats.ConversationTokenCoverage \| None` |  |
+| `opening` | `str \| None` |  |
 
 ### ConversationDetail
 

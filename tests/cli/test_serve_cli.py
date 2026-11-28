@@ -103,6 +103,21 @@ class TestCmdServe:
         assert rc == 0
         assert captured["auth_config"] == {"issuer": "https://idp"}
 
+    def test_ui_flag_is_forwarded_as_a_path(self, monkeypatch, tmp_path):
+        """--ui DIR reaches create_app as ui_dir; without it the kwarg is absent."""
+        from pathlib import Path
+
+        captured = {}
+        self._setup_serve_mocks(monkeypatch, tmp_path, captured)
+        args = SimpleNamespace(no_auth=True, host=None, port=None, db=None, ui=str(tmp_path / "dist"))
+        assert cmd_serve(args) == 0
+        assert captured["ui_dir"] == Path(tmp_path / "dist")
+
+        captured.clear()
+        args = SimpleNamespace(no_auth=True, host=None, port=None, db=None, ui=None)
+        assert cmd_serve(args) == 0
+        assert "ui_dir" not in captured
+
     def test_removed_fts_rebuild_config_is_tolerated(self, monkeypatch, tmp_path):
         """A leftover `[serve] fts_rebuild` key starts serve and is not forwarded.
 

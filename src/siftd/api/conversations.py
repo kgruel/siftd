@@ -33,6 +33,7 @@ from siftd.storage.queries import (
     fetch_conversation_tags,
     fetch_conversation_token_coverage,
     fetch_conversation_usage,
+    fetch_opening_prompt_texts,
     fetch_prompt_text_contents,
     fetch_prompts_for_conversation,
     fetch_response_content_blocks,
@@ -260,6 +261,11 @@ class ConversationSummary:
     # sub-agents whose sidecar had rotated off disk before ingest.
     agent_type: str | None = None
     token_coverage: ConversationTokenCoverage | None = None
+    # The first prompt's text, collapsed and cut to a line: the listing's human
+    # handle. Filled only when the caller asks (``"opening"`` in
+    # ``Fidelity.visible``); None otherwise, and for a conversation with no
+    # prompt text.
+    opening: str | None = None
 
     @property
     def turn_count(self) -> int:
@@ -569,6 +575,10 @@ def _list_conversations_impl(
     owner_by_conv = _fetch_owners_for_conversations(conn, conv_ids)
     agent_type_by_conv = _fetch_agent_types_for_conversations(conn, conv_ids)
     parents_by_conv = _fetch_subagent_parents(conn, conv_ids, owner=owner)
+    # Opt-in enrichment: a text read per conversation, so only on request.
+    opening_by_conv = (
+        fetch_opening_prompt_texts(conn, conv_ids) if "opening" in fidelity.visible else {}
+    )
 
     summaries: list[ConversationSummary] = []
     for row in rows:
@@ -592,6 +602,7 @@ def _list_conversations_impl(
                 parent_external_id=parent_ext,
                 parent_id=parent_id,
                 agent_type=agent_type_by_conv.get(row["conversation_id"]),
+                opening=opening_by_conv.get(row["conversation_id"]),
             )
         )
     return summaries

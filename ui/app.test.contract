@@ -1,0 +1,73 @@
+// Journeys through the sieve, against server.ts's five conversations:
+//   bun exact.mjs test web     (./dev ui --test sets SIFTD_API and a browser)
+// Counts are of that corpus; nothing here reads the clock.
+test "everything is in the pan until a mesh is added"
+  clock data
+  expect text "kept" == "5"
+  expect text "total" == "of 5"
+  expect text "stack-size" == "everything"
+  expect text "listing" == "in the pan"
+  expect text "title-0" == "Review the sqlite migration before we merge it."
+
+test "a word is a mesh: what mentions it falls through, the rest is held"
+  type "field" "sqlite"
+  clock +200
+  clock data
+  expect text "kept" == "2"
+  expect text "mesh-1-held" == "3"
+  type "field" key "Enter"
+  clock data
+  expect text "stack-size" == "1 mesh"
+  expect state draft == ""
+  expect text "kept" == "2"
+
+test "a mesh can be looked at, turned over and lifted"
+  at "/?m=ws%3Asiftd"
+  clock data
+  // The pan's rim and each mesh ease into place; a tap waits for them to land.
+  clock settle
+  expect text "kept" == "2"
+  tap "mesh-1-look"
+  clock data
+  expect text "listing" == "held by ws:siftd"
+  expect text "title-0" == "Draw the reading room for the portal."
+  tap "mesh-1-flip"
+  clock data
+  clock settle
+  expect text "kept" == "3"
+  tap "mesh-1-lift"
+  clock data
+  expect text "kept" == "5"
+  expect text "stack-size" == "everything"
+
+test "a sift that keeps nothing says so"
+  at "/?m=ws%3Asiftd%7Cmodel%3Agemini"
+  clock data
+  expect text "kept" == "0"
+  expect tree has "nothing"
+
+test "a row opens the conversation, and back returns to the same sift"
+  at "/?m=ws%3Aportal"
+  clock data
+  tap "row-01C"
+  clock data
+  expect text "reader-title" == "portal"
+  expect tree has "turn-0"
+  tap "back"
+  clock data
+  expect text "kept" == "2"
+
+test "a conversation that is not in the archive says so"
+  at "/c/nope"
+  clock data
+  expect tree has "missing"
+
+// Armed before the first load on purpose: this is the page opened while siftd is down.
+test "an archive that does not answer is said in words, and can be tried again"
+  fail fetch "http://127.0.0.1"
+  clock data
+  expect tree has "unreachable"
+  pass fetch "http://127.0.0.1"
+  tap "retry"
+  clock data
+  expect text "kept" == "5"

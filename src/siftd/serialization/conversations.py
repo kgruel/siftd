@@ -37,6 +37,10 @@ def serialize_conversation_summary(conv: ConversationSummary) -> dict[str, Any]:
     # payload it always had; "prompts" still counts prompt events.
     if getattr(conv, "has_preamble", False):
         d["preamble"] = True
+    # Present only when the caller asked for it (?visible=opening) and the
+    # conversation has prompt text; the default payload is unchanged.
+    if (opening := getattr(conv, "opening", None)) is not None:
+        d["opening"] = opening
     return d
 
 

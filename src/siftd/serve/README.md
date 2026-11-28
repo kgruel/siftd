@@ -10,6 +10,12 @@ htmx handlers. Like the CLI, routes reach the database only through the
 — and JSON responses use [`serialization/`](../serialization/). HTML routes
 use [`output/`](../output/) to render fragments.
 
+[`ui_static.py`](ui_static.py) is a third, opt-in surface: `siftd serve --ui DIR`
+serves a prebuilt web UI (the Exact app in [`ui/`](../../../ui/)) at `/` in place
+of the htmx shell. It only hosts files; the UI reads data through the same JSON
+routes as any other client. Serving it also adds `'wasm-unsafe-eval'` to the
+CSP's `script-src`, because that UI renders Markdown with a WebAssembly module.
+
 Authentication is split across two namespaces, and the distinction matters when
 you touch either side: [`auth.py`](auth.py) here is the *validate* side —
 middleware that checks incoming tokens (static token, OIDC/JWKS, or RFC 7662
@@ -34,4 +40,5 @@ the wire shape.
 | [delegation.py](delegation.py) | Serve delegation policy — transparently delegate CLI commands to siftd-serve. |
 | [html_routes.py](html_routes.py) | HTML route handlers for htmx-driven web UI. |
 | [routes.py](routes.py) | Route handlers for siftd serve. |
+| [ui_static.py](ui_static.py) | Static host for a prebuilt web UI (``siftd serve --ui DIR``). |
 <!-- gen:end -->
