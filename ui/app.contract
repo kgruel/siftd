@@ -513,6 +513,19 @@ component App
   action toggleFloor(name: string)
     let open = floorsOpen == "" ? [] : floorsOpen.split("|")
     floorsOpen = (open.includes(name) ? open.filter(n => n != name) : open.concat([name])).join("|")
+  // Escape on the assay: the floor opened last closes, and the focus goes back to its own button.
+  action shutFloor
+    let open = floorsOpen == "" ? [] : floorsOpen.split("|")
+    match open.at(-1)
+      case some(name)
+        floorsOpen = open.slice(0, open.length - 1).join("|")
+        match assay.floors.filter(f => f.name == name).at(0)
+          case some(f)
+            focus(`floor-open-${f.n}`)
+          case none
+            focus("floors-head")
+      case none
+        floorsOpen = ""
 
   // The conversation's own sieve.
   action layer(key: string)
@@ -656,23 +669,27 @@ component App
         if help
           help = false
         else
-          if hintAt >= 0
-            hintAt = -1
+          // On the assay an open floor closes first, the last opened first.
+          if weighing and floorsOpen != ""
+            shutFloor()
           else
-            if draft != ""
-              draft = ""
-              live = ""
+            if hintAt >= 0
+              hintAt = -1
             else
-              if tray != ""
-                shut()
+              if draft != ""
+                draft = ""
+                live = ""
               else
-                if sel >= 0
-                  sel = -1
-                  focus("field")
+                if tray != ""
+                  shut()
                 else
-                  if weighing
-                    toPan()
+                  if sel >= 0
+                    sel = -1
                     focus("field")
+                  else
+                    if weighing
+                      toPan()
+                      focus("field")
     if k == "Backspace" and typing and draft == "" and stack != ""
       liftLast()
 
@@ -764,10 +781,11 @@ component App
                       // The list as a rail beside the conversation.
                       column flex="none" width=(geo.railW + geo.pad) min-height=0 padding=`0 0 0 ${geo.pad}px` border-right="1px solid var(--line)"
                         scroll id="list" flex=1 min-height=0 padding="0 0 48px" background-color="page" role="region" aria-label="Kept conversations" testId="list"
-                          for r, i in sieve.rows key=r.id
-                            RowLine(r=r, i=i, level=sieve.level, selected=(sel == i and not reading), hot=(hot == r.id or lens.id == r.id), current=(openId == r.id), href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), quoted=sieve.quoted, wide=true, room=room, over=peek(r.id, ""), aim=aimAt(i))
-                              if swarmed
-                                Caret(r=r, level=sieve.level, toggle=setFold(r.id, r.fold == "closed"))
+                          column role="list"
+                            for r, i in sieve.rows key=r.id
+                              RowLine(r=r, i=i, level=sieve.level, selected=(sel == i and not reading), hot=(hot == r.id or lens.id == r.id), current=(openId == r.id), href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), quoted=sieve.quoted, wide=true, room=room, over=peek(r.id, ""), aim=aimAt(i))
+                                if swarmed
+                                  Caret(r=r, level=sieve.level, toggle=setFold(r.id, r.fold == "closed"))
                           if sieve.more > 0
                             button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Plate cursor="pointer" testId="more"
                               text `${sieve.more} more`
@@ -881,8 +899,8 @@ component App
                   // What the pan is made of, by service and by lab, side by side. Press a part to sift by it.
                   row position="absolute" top=geo.assayY left=(geo.panX + geo.pad) right=geo.pad height=geo.assayH align-items="center" gap=28 overflow="hidden" testId="assay-strip"
                     if sieve.kept > 0
-                      ShareLine(label="via", shares=sieve.via, still=still, pick=toggle)
-                      ShareLine(label="by", shares=sieve.by, still=still, pick=toggle)
+                      ShareLine(label="via", shares=sieve.via, shown=sieve.viaShown, more=sieve.viaMore, bar=sieve.shareBar, still=still, pick=toggle)
+                      ShareLine(label="by", shares=sieve.by, shown=sieve.byShown, more=sieve.byMore, bar=sieve.shareBar, still=still, pick=toggle)
                   // The field: the grains lie over this. Under it, the strata's names.
                   view position="absolute" top=geo.fieldY left=(geo.panX + geo.pad) right=geo.pad height=geo.fieldH border-bottom="1px solid var(--line)" pointer-events="none" testId="field-band"
                   view position="absolute" top=(geo.fieldY + geo.fieldH) left=0 right=0 height=geo.axisH overflow="hidden" pointer-events="none"
@@ -900,10 +918,11 @@ component App
 
                   // The list, under the stage at full width; a tray pushes it aside.
                   scroll id="list" position="absolute" top=geo.listY bottom=0 left=0 right=0 padding=`0 ${geo.pad}px 64px ${geo.pad + (trayW > 0 ? trayW + 18 : 0)}px` background-color="page" role="region" aria-label="Kept conversations" testId="list"
-                      for r, i in sieve.rows key=r.id
-                        RowLine(r=r, i=i, level=sieve.level, selected=(sel == i and not reading), hot=(hot == r.id or lens.id == r.id), current=(openId == r.id), href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), quoted=sieve.quoted, wide=true, room=room, over=peek(r.id, ""), aim=aimAt(i))
-                          if swarmed
-                            Caret(r=r, level=sieve.level, toggle=setFold(r.id, r.fold == "closed"))
+                      column role="list"
+                        for r, i in sieve.rows key=r.id
+                          RowLine(r=r, i=i, level=sieve.level, selected=(sel == i and not reading), hot=(hot == r.id or lens.id == r.id), current=(openId == r.id), href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), quoted=sieve.quoted, wide=true, room=room, over=peek(r.id, ""), aim=aimAt(i))
+                            if swarmed
+                              Caret(r=r, level=sieve.level, toggle=setFold(r.id, r.fold == "closed"))
                       if sieve.more > 0
                         button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Plate cursor="pointer" testId="more"
                           text `${sieve.more} more`
@@ -950,10 +969,15 @@ component App
                         if l.branch != ""
                           text `⑂ ${l.branch}` color="ink.mute" overflow="hidden" text-overflow="ellipsis" min-width=0
 
-                  // A brush being dragged: the span it has written, and how many it holds.
+                  // A brush being dragged: the span it has written, and how many it holds. It hangs
+                  // inside the field's top edge from the brush's first dam, clear of the shares above
+                  // and the ruler below; the spacer gives way first, so near the field's right end it
+                  // stops at the field's edge, and it only clips if it is wider than the whole field.
                   if down and dragged and brush.token != ""
-                    text `${brush.label} · ${plural(brush.count, "conversation", "conversations")}` class=Plate color="kept" position="absolute" left=0 top=0
-                      translate=`${min(brush.x0, geo.width - geo.pad - 260)}px ${geo.fieldY - 17}px` z-index=5 pointer-events="none" background-color="page" padding="0 4px" white-space="nowrap" testId="brush-span"
+                    row position="absolute" top=geo.fieldY left=(geo.panX + geo.pad) right=geo.pad z-index=5 pointer-events="none"
+                      view flex-grow=0 flex-shrink=1 flex-basis=max(0, brush.x0 - geo.panX - geo.pad) min-width=0
+                      text `${brush.label} · ${plural(brush.count, "conversation", "conversations")}` class=Plate color="kept" flex="none" max-width="100%" overflow="hidden" text-overflow="ellipsis"
+                        background-color="page" padding="1px 4px 2px" white-space="nowrap" testId="brush-span"
 
                   // The pan's edge, riding with its ground.
                   view position="absolute" top=0 height=geo.stageH left=0 width=2 background-color="kept" translate=`${geo.panX}px 0px` pointer-events="none" aria-hidden=true z-index=4 testId="pan-edge"
@@ -976,8 +1000,9 @@ component App
                       button press=shut appearance="none" aria-label="Push the tray back" cursor="pointer" width=28 height=28 display="flex" align-items="center" justify-content="center" color="ink.mute" testId="tray-shut"
                         image "symbol:close"
                     scroll flex=1 min-height=0 padding="0 16px 48px 26px"
-                      for r, i in sieve.tray key=r.id
-                        RowLine(r=r, i=(1000 + i), level="rail", selected=false, hot=(hot == r.id), current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, ""), quoted=false, wide=true, room=0, over=peek(r.id, ""), aim=idle(false))
+                      column role="list"
+                        for r, i in sieve.tray key=r.id
+                          RowLine(r=r, i=(1000 + i), level="rail", selected=false, hot=(hot == r.id), current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, ""), quoted=false, wide=true, room=0, over=peek(r.id, ""), aim=idle(false))
                       if sieve.trayMore > 0
                         text `and ${sieve.trayMore} more` class=Plate padding="14px 0"
                       if sieve.tray.length == 0
@@ -1036,18 +1061,20 @@ component App
                               image "symbol:close"
                           button press=keepThese buttonStyle="bordered" align-self="flex-start" margin="0 0 12px" testId="tray-flip"
                             text "Keep these instead"
-                          for r, i in sieve.tray key=r.id
-                            RowLine(r=r, i=(1000 + i), level="rail", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, ""), quoted=false, wide=false, room=0, over=peek(r.id, ""), aim=idle(false))
+                          column role="list"
+                            for r, i in sieve.tray key=r.id
+                              RowLine(r=r, i=(1000 + i), level="rail", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, ""), quoted=false, wide=false, room=0, over=peek(r.id, ""), aim=idle(false))
                           if sieve.trayMore > 0
                             text `and ${sieve.trayMore} more` class=Plate padding="14px 0"
                           if sieve.tray.length == 0
                             text "This mesh holds nothing: everything that reached it passed." class=Fact color="ink.mute" padding="24px 0"
                       else
                         PanHead(sieve=sieve, wide=false, room=2, reading=false, weighing=false, arrange="", panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byPlate=setArrange("plate"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
-                        for r, i in sieve.rows key=r.id
-                          RowLine(r=r, i=i, level=(sieve.level == "rows" ? "tall" : sieve.level), selected=(sel == i), hot=false, current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), quoted=sieve.quoted, wide=false, room=0, over=peek(r.id, ""), aim=aimAt(i))
-                            if swarmed
-                              Caret(r=r, level=(sieve.level == "rows" ? "tall" : sieve.level), toggle=setFold(r.id, r.fold == "closed"))
+                        column role="list"
+                          for r, i in sieve.rows key=r.id
+                            RowLine(r=r, i=i, level=(sieve.level == "rows" ? "tall" : sieve.level), selected=(sel == i), hot=false, current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), quoted=sieve.quoted, wide=false, room=0, over=peek(r.id, ""), aim=aimAt(i))
+                              if swarmed
+                                Caret(r=r, level=(sieve.level == "rows" ? "tall" : sieve.level), toggle=setFold(r.id, r.fold == "closed"))
                         if sieve.more > 0
                           button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Plate cursor="pointer" testId="more"
                             text `${sieve.more} more`
@@ -1158,16 +1185,21 @@ component ShareLine
   props
     label: string
     shares: Share[]
+    // How many shares fit whole as buttons (lib/sift.ts fitShares); the rest are one `+N`.
+    shown: number
+    more: number
+    bar: number
     still: bool
     pick: action
   view
-    row align-items="center" gap=12 height=24 min-width=0 testId=`share-${label}` role="group" aria-label=(label == "via" ? "By service" : "By lab")
+    row align-items="center" gap=12 height=24 min-width=0 flex="none" testId=`share-${label}` role="group" aria-label=(label == "via" ? "By service" : "By lab")
       text label class=Plate flex="none" width=16 aria-hidden=true
-      row flex="none" width=168 height=7 gap=1 aria-hidden=true
+      // The bar keeps every share, shown as a button or not.
+      row flex="none" width=bar height=7 gap=1 aria-hidden=true
         for s in shares key=s.token
           view height=7 min-width=2 flex-grow=s.count flex-shrink=1 flex-basis=0 background-color=s.ore
-      row align-items="center" gap=16 min-width=0 flex=1 overflow="hidden"
-        for s in shares key=s.token
+      row align-items="center" gap=16 flex="none"
+        for s in shares.slice(0, shown) key=s.token
           if s.token != ""
             button press=pick(s.token) appearance="none" display="flex" align-items="center" gap=6 cursor="pointer" flex="none" min-height=24
               aria-pressed=s.on aria-label=`${s.name}: ${s.count}, ${s.pct}. ${s.on ? "Lift this mesh." : "Sift by it."}` testId=`share-${s.token}`
@@ -1179,6 +1211,11 @@ component ShareLine
             row align-items="center" gap=6 flex="none"
               text "other" font-size=12 color="ink.mute"
               text `${s.count}` class=Fact font-size=11 color="ink.mute"
+        // What did not fit whole: one `+N`, named in full for the pointer and the screen reader.
+        if more > 0
+          text `+${more}` font-size=12 color="ink.mute" flex="none" white-space="nowrap" aria-hidden=true
+            title=`Also ${shares.slice(shown).map(s => `${s.name} ${s.count}`).join(", ")}` testId=`share-${label}-more`
+          text `Also ${shares.slice(shown).map(s => `${s.name} ${s.count}`).join(", ")}.` position="absolute" width="0.0625rem" height="0.0625rem" overflow="hidden" clip-path="path('M0 0 Z')" white-space="nowrap"
 
 // What a half-typed mesh could mean, and how much each would keep. Tab picks
 // through them; Return takes the picked one.

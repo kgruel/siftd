@@ -3,7 +3,7 @@
 // lab; empty days are seeds; the dial's `kept` hands are the almanac's sunrise and
 // sunset, with the wash of the working day between them.
 import type { Frame } from '../../app.contract.d.ts';
-import { mixDays, type Days, type Dot } from '../days';
+import { mixDays, NUMERAL, type Days, type Dot } from '../days';
 import { HOUR_ANGLE, hitDial, mixDial, type Dial, type DialGeometry } from '../dial';
 import { Morph } from './ease';
 import { mono, type C2 } from './ink';
@@ -34,21 +34,23 @@ export function drawDays(c: C2, p: Palette, d: DaysDraw, f: Frame): void {
   const run = d.from !== '' && d.to !== '';
   const [lo, hi] = d.from <= d.to ? [d.from, d.to] : [d.to, d.from];
   const page = days.form === 'page';
+  // A cell's top left: its dot is nudged right and down inside it, away from the numeral.
+  const cell = days.pitch / 2 + days.nudge;
   // The run's wash first, under its dots.
   if (run) {
     c.fillStyle = p.keptWash;
     for (const dot of days.dots) {
       if (!dot.inSpan || dot.key < lo || dot.key > hi) continue;
       const s = days.pitch;
-      c.fillRect(dot.x - s / 2 + (page ? 2 : 0.5), dot.y - s / 2 + (page ? 2 : 0.5), s - (page ? 4 : 1), s - (page ? 4 : 1));
+      c.fillRect(dot.x - cell + (page ? 2 : 0.5), dot.y - cell + (page ? 2 : 0.5), s - (page ? 4 : 1), s - (page ? 4 : 1));
     }
   }
   if (page) {
-    c.font = mono(8.5);
+    c.font = mono(NUMERAL.size);
     c.textAlign = 'left';
     c.textBaseline = 'alphabetic';
     c.fillStyle = p.inkFaint;
-    for (const dot of days.dots) c.fillText(String(dot.dom), dot.x - days.pitch / 2 + 3, dot.y - days.pitch / 2 + 10);
+    for (const dot of days.dots) c.fillText(String(dot.dom), dot.x - cell + NUMERAL.x, dot.y - cell + NUMERAL.baseline);
   }
   for (const dot of days.dots) drawDot(c, p, dot, d, days);
 }
