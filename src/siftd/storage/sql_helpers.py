@@ -133,19 +133,19 @@ def batched_in_query(
     return results
 
 
-def uncached_input_sql(response_alias: str = "r") -> str:
+def uncached_input_sql(response_alias: str = "r", *, harness_name: str | None = None) -> str:
     """SQL fragment: per-response UNCACHED input tokens, normalized across the
     provider input-token conventions.
 
     Anthropic reports ``input_tokens`` EXCLUSIVE of cache — ``cache_read`` /
     ``cache_creation`` are separate, additive fields. OpenAI reports it INCLUSIVE
     — ``cache_read`` is a subset already counted in ``input_tokens``. Verified on
-    the live corpus (claude: input ≪ cache_read; codex: input ≥ cache_read). Since
-    that convention is a hard API-contract property of the provider, it's keyed on
-    the harness ``source``; an ambiguous source (e.g. ``multi`` — a multiplexer that
-    serves Claude, OpenAI and Google models) falls back to the per-row signature,
-    which is unambiguous exactly where it matters: a ``cache_read`` exceeding
-    ``input_tokens`` can only be the exclusive convention.
+    the live corpus (claude: input ≪ cache_read; codex: input ≥ cache_read).
+    For other harnesses, cache reads exceeding input imply exclusive input.
+
+    OpenCode stores uncached input for every provider it serves. Pass the
+    harness name column when available to distinguish it from other multiplexers,
+    including on response rows stored by older versions of siftd.
 
     The default branch is the inclusive form, so every row that reaches it must
     store ``input_tokens`` INCLUSIVE. An adapter whose native input is exclusive
@@ -158,9 +158,12 @@ def uncached_input_sql(response_alias: str = "r") -> str:
     r = response_alias
     it = f"COALESCE({r}.input_tokens, 0)"
     cr = f"COALESCE({r}.cache_read, 0)"
+    exclusive = f"{r}.source = 'anthropic'"
+    if harness_name:
+        exclusive += f" OR {harness_name} = 'opencode'"
     return (
         f"CASE"
-        f" WHEN {r}.source = 'anthropic' THEN {it}"  # exclusive: input is already uncached
+        f" WHEN {exclusive} THEN {it}"  # exclusive: input is already uncached
         f" WHEN {it} < {cr} THEN {it}"               # exclusive signature (claude-backed 'multi')
         f" ELSE {it} - {cr}"                          # inclusive (openai + default): strip the subset
         f" END"
@@ -174,11 +177,12 @@ def true_input_sql(response_alias: str = "r") -> str:
     (``usage_by_conv_model.input_tokens``, hence the listing's ``tokens``) and the
     conversation detail's per-turn and per-conversation sums. Provider conventions
     are normalized by :func:`uncached_input_sql`. The caller's flatten MUST expose
-    ``{r}.input_tokens``, ``{r}.cache_read``, ``{r}.cache_creation`` and ``{r}.source``;
+    ``{r}.input_tokens``, ``{r}.cache_read``, ``{r}.cache_creation``, ``{r}.source`` and ``{r}.harness_name``;
     :func:`response_usage_sql` is one.
     """
     r = response_alias
-    return f"(({uncached_input_sql(r)}) + {r}.cache_read + {r}.cache_creation)"
+    uncached = uncached_input_sql(r, harness_name=f"{r}.harness_name")
+    return f"(({uncached}) + {r}.cache_read + {r}.cache_creation)"
 
 
 def response_usage_sql(where: str) -> str:
@@ -189,7 +193,7 @@ def response_usage_sql(where: str) -> str:
     to one conversation reads only its responses' attributes (the whole-corpus
     rollup keeps its grouped joins). Exposes ``id``, ``conversation_id``,
     ``parent_id``, ``timestamp``, ``sequence``, ``input_tokens``, ``output_tokens``,
-    ``source``, ``cache_read`` and ``cache_creation``.
+    ``source``, ``harness_name``, ``cache_read`` and ``cache_creation``.
 
     ``where`` sees the response as ``e`` (and ``er``). The joined tables use
     ``usage_``-prefixed aliases so a correlated caller's ``c`` (``e.conversation_id
@@ -205,7 +209,7 @@ def response_usage_sql(where: str) -> str:
 
     return (
         "SELECT e.id, e.conversation_id, e.parent_id, e.timestamp, e.sequence,"
-        " er.input_tokens, er.output_tokens, usage_h.source AS source,"
+        " er.input_tokens, er.output_tokens, usage_h.source AS source, usage_h.name AS harness_name,"
         f" {cache('cache_read_input_tokens')} AS cache_read,"
         f" {cache('cache_creation_input_tokens')} AS cache_creation"
         " FROM events e JOIN event_response er ON er.event_id = e.id"
@@ -289,6 +293,7 @@ def cost_expr_sql(
     pricing_alias: str = "pr",
     *,
     coalesce_pricing: bool = False,
+    harness_name: str | None = None,
 ) -> str:
     """SQL fragment: per-response cost — cache-aware, four billed components.
 
@@ -330,7 +335,7 @@ def cost_expr_sql(
     cache_read_rate = f"COALESCE({p}.cache_read_per_mtok, {input_rate} * 0.1)"
     cache_creation_rate = f"COALESCE({p}.cache_creation_per_mtok, {input_rate} * 1.25)"
 
-    uncached = uncached_input_sql(r)
+    uncached = uncached_input_sql(r, harness_name=harness_name)
     cr = f"COALESCE({r}.cache_read, 0)"
     cc = f"COALESCE({r}.cache_creation, 0)"
     out = f"COALESCE({r}.output_tokens, 0)"

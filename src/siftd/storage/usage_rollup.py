@@ -129,7 +129,7 @@ def rebuild_usage_by_conv_model(conn: sqlite3.Connection, *, commit: bool = Fals
             "            COALESCE(SUM(r.cache_read), 0),\n"
             "            COALESCE(SUM(r.cache_creation), 0)"
         )
-        per_response_cost = cost_expr_sql("r", "pr")
+        per_response_cost = cost_expr_sql("r", "pr", harness_name="r.harness_name")
     else:
         insert_cols = (
             "(conversation_id, model_id, provider_id, input_tokens, output_tokens, "
@@ -186,7 +186,7 @@ def rebuild_usage_by_conv_model(conn: sqlite3.Connection, *, commit: bool = Fals
         FROM (
             SELECT e.id, e.conversation_id, er.input_tokens, er.output_tokens,
                    er.model_id, er.provider_id,
-                   h.source AS source,
+                   h.source AS source, h.name AS harness_name,
                    COALESCE(cr.v, 0) AS cache_read,
                    COALESCE(cc.v, 0) AS cache_creation
             FROM events e

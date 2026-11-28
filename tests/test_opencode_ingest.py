@@ -11,10 +11,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
+
+from conftest import load_golden_input
 
 from siftd.adapters import opencode
 from siftd.adapters.contract import adapt
 from siftd.adapters.records import CONTENT_REVISION_ATTRIBUTE, CONTENT_SOURCE_ATTRIBUTE
+from siftd.cli import main
 from siftd.domain.source import Source
 from siftd.ingestion import ingest_all
 from siftd.safecall import epoch_ms_to_iso
@@ -392,3 +396,39 @@ def test_a_commit_that_lands_after_the_first_parse_is_seen_by_the_next_ingest(tm
     assert _events(conn, "opencode::ses_a") == {"prompt": 1, "response": 1}
     writer.close()
     conn.close()
+
+
+def test_first_query_repairs_v14_opencode_totals_without_the_source(tmp_path, capsys):
+    source = load_golden_input("opencode", "tool_use", tmp_path).as_path().rename(tmp_path / "opencode.db")
+    # Scale the fixture so the model-usage report's two-decimal MTok values
+    # distinguish 0.51 (v14) from 0.56 (500k uncached + 50k read + 10k write).
+    with closing(sqlite3.connect(source)) as raw:
+        raw.execute(
+            "UPDATE message SET data = json_set(data, '$.tokens.input', 500000, "
+            "'$.tokens.output', 120000, '$.tokens.cache.read', 50000, '$.tokens.cache.write', 10000, "
+            "'$.tokens.reasoning', 60000, '$.tokens.total', 680000) WHERE id = 'm2'"
+        )
+        raw.commit()
+    path = tmp_path / "siftd.db"
+    with closing(create_database(path)) as conn:
+        assert ingest_all(conn, [_adapter_at(source)]).files_errored == 0
+        # These are the v14 aggregates produced by classifying OpenCode as inclusive.
+        conn.execute("UPDATE usage_by_conv_model SET input_tokens = 510000")
+        conn.execute("UPDATE conversation_stats SET total_tokens = 630000")
+        conn.execute("PRAGMA user_version = 14")
+        conn.commit()
+    source.unlink()
+
+    assert main(["--db", str(path), "query", "--json"]) == 0
+    [row] = json.loads(capsys.readouterr().out)["result"]
+    assert row["tokens"] == 680000
+    assert main(["--db", str(path), "show", row["id"], "--json"]) == 0
+    detail = json.loads(capsys.readouterr().out)
+    assert detail["total_input_tokens"] == 560000
+    assert main(["--db", str(path), "report", "model-usage", "--var", "limit=1"]) == 0
+    assert ["claude-3-opus-20240229", "1", "0.56", "0.12", "0.68"] in [
+        line.split() for line in capsys.readouterr().out.splitlines()
+    ]
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT input_tokens FROM event_response").fetchone() == (500000,)
+        assert conn.execute("SELECT input_tokens FROM usage_by_conv_model").fetchone() == (560000,)

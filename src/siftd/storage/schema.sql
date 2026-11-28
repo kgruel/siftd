@@ -1,4 +1,5 @@
 -- siftd Schema
+-- v15 refreshes derived OpenCode usage from the existing response and cache fields.
 -- Minimal Core + Vocabulary Entities + Schemaless Attributes
 -- Based on "a simple datastore" principles
 -- All primary keys are ULIDs (TEXT, 26 chars, sortable by creation time)

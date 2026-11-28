@@ -46,7 +46,7 @@ from siftd.storage.tags import (
 )
 
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 
 def schema_version(conn: sqlite3.Connection, schema: str = "main") -> int:
@@ -2480,6 +2480,20 @@ def _migrate_v14_maker_pricing(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS[14] = _migrate_v14_maker_pricing
+
+
+def _migrate_v15_opencode_input(conn: sqlite3.Connection) -> None:
+    """Refresh pre-v15 token and cost totals from unchanged OpenCode response facts."""
+    from siftd.storage.usage_rollup import rebuild_rollups
+
+    if conn.execute(
+        "SELECT 1 FROM harnesses h JOIN conversations c ON c.harness_id = h.id "
+        "WHERE h.name = 'opencode' LIMIT 1"
+    ).fetchone():
+        rebuild_rollups(conn)
+
+
+MIGRATIONS[15] = _migrate_v15_opencode_input
 
 
 def ensure_content_blobs_table(conn: sqlite3.Connection) -> None:

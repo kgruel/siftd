@@ -15,7 +15,8 @@ WITH cache AS (
     SELECT er.model_id, er.output_tokens,
            CASE WHEN cache.reads > 0 OR cache.writes > 0 THEN
                COALESCE(er.input_tokens, 0) + COALESCE(cache.writes, 0)
-               + CASE WHEN h.source = 'anthropic' OR COALESCE(er.input_tokens, 0) < cache.reads
+               + CASE WHEN h.source = 'anthropic' OR h.name = 'opencode'
+                           OR COALESCE(er.input_tokens, 0) < cache.reads
                       THEN COALESCE(cache.reads, 0) ELSE 0 END
            ELSE er.input_tokens END AS input_tokens
     FROM events e
