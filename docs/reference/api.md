@@ -262,6 +262,9 @@ Summary row for conversation listing.
 | `token_coverage` | `siftd.domain.stats.ConversationTokenCoverage \| None` |  |
 | `opening` | `str \| None` |  |
 | `harness` | `str \| None` |  |
+| `lineage` | `siftd.api.conversations.ConversationLineage \| None` |  |
+| `timing` | `siftd.api.conversations.ConversationTiming \| None` |  |
+| `economy` | `siftd.api.conversations.ConversationEconomy \| None` |  |
 
 ### ConversationDetail
 
@@ -282,6 +285,7 @@ Full conversation with timeline.
 | `block_tags` | `dict[str, list[tuple[str, str]]]` |  |
 | `token_coverage` | `siftd.domain.stats.ConversationTokenCoverage \| None` |  |
 | `session_usage` | `list[SessionModelUsage]` |  |
+| `lineage` | `siftd.api.conversations.ConversationLineage \| None` |  |
 
 ### Exchange
 
@@ -1087,7 +1091,7 @@ Per-workspace detail, keyed by the workspace ULID.
 Get cost coverage statistics from conversation_stats.
 
 ```python
-def get_cost_coverage(conn: sqlite3.Connection | None = ..., *, db_path: pathlib.Path | None = ..., owner: str | None = ...) -> siftd.storage.conversation_stats.CostCoverage | None
+def get_cost_coverage(conn: sqlite3.Connection | None = ..., *, db_path: pathlib.Path | None = ..., owner: str | None = ..., workspace_id: str | None = ..., model_name: str | None = ...) -> siftd.storage.conversation_stats.CostCoverage | None
 ```
 
 ### get_stats
@@ -1133,7 +1137,7 @@ def get_usage_distributions(*, db_path: pathlib.Path | None = ..., owner: str | 
 Input-token economy over the rollup (the reckoning's cache lever).
 
 ```python
-def get_input_economy(*, db_path: pathlib.Path | None = ..., owner: str | None = ..., model_name: str | None = ...) -> InputEconomy
+def get_input_economy(*, db_path: pathlib.Path | None = ..., owner: str | None = ..., model_name: str | None = ..., workspace_id: str | None = ...) -> InputEconomy
 ```
 
 ### get_usage_summary
@@ -1141,7 +1145,7 @@ def get_input_economy(*, db_path: pathlib.Path | None = ..., owner: str | None =
 Get aggregate token/cost totals across all conversations.
 
 ```python
-def get_usage_summary(*, db_path: pathlib.Path | None = ..., owner: str | None = ...) -> UsageSummary
+def get_usage_summary(*, db_path: pathlib.Path | None = ..., owner: str | None = ..., workspace_id: str | None = ..., model_name: str | None = ...) -> UsageSummary
 ```
 
 ### dict_to_stats

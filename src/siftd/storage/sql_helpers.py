@@ -365,6 +365,29 @@ def price_join_sql(response_alias: str = "r", pricing_alias: str = "pr") -> str:
     )
 
 
+def cost_rates_sql(
+    pricing_alias: str = "pr", *, coalesce_pricing: bool = False,
+) -> tuple[str, str, str, str]:
+    """SQL scalars: the four $/Mtok rates a price row bills at, in the order
+    ``(input, cache_read, cache_creation, output)``.
+
+    The one definition of the rates :func:`cost_expr_sql` multiplies, so a reader
+    that splits a cost by token class (the economy's per-class dollars, the cache
+    dividend) bills each class exactly as the cost column does. Cache rates are
+    OVERRIDE-ONLY columns: NULL defaults to the standard Anthropic multiple of the
+    input rate (read ×0.1, creation ×1.25). There is a single cache-creation rate:
+    a 1-hour cache write is billed as a 5-minute one. With ``coalesce_pricing``
+    False a NULL base rate stays NULL (unpriced, never $0).
+    """
+    p = pricing_alias
+    input_rate = f"COALESCE({p}.input_per_mtok, 0)" if coalesce_pricing else f"{p}.input_per_mtok"
+    output_rate = f"COALESCE({p}.output_per_mtok, 0)" if coalesce_pricing else f"{p}.output_per_mtok"
+    # When input_rate is NULL (unpriced) the cache defaults resolve to NULL too.
+    cache_read_rate = f"COALESCE({p}.cache_read_per_mtok, {input_rate} * 0.1)"
+    cache_creation_rate = f"COALESCE({p}.cache_creation_per_mtok, {input_rate} * 1.25)"
+    return input_rate, cache_read_rate, cache_creation_rate, output_rate
+
+
 def cost_expr_sql(
     response_alias: str = "r",
     pricing_alias: str = "pr",
@@ -405,13 +428,9 @@ def cost_expr_sql(
     ``ROUND(SUM(...) / 1000000.0, 4)``.
     """
     r = response_alias
-    p = pricing_alias
-    input_rate = f"COALESCE({p}.input_per_mtok, 0)" if coalesce_pricing else f"{p}.input_per_mtok"
-    output_rate = f"COALESCE({p}.output_per_mtok, 0)" if coalesce_pricing else f"{p}.output_per_mtok"
-    # Override-only cache rates; default to the standard multiple of the input rate.
-    # When input_rate is NULL (unpriced) these resolve to NULL too, so cost stays NULL.
-    cache_read_rate = f"COALESCE({p}.cache_read_per_mtok, {input_rate} * 0.1)"
-    cache_creation_rate = f"COALESCE({p}.cache_creation_per_mtok, {input_rate} * 1.25)"
+    input_rate, cache_read_rate, cache_creation_rate, output_rate = cost_rates_sql(
+        pricing_alias, coalesce_pricing=coalesce_pricing,
+    )
 
     uncached = uncached_input_sql(r, harness_name=harness_name)
     cr = f"COALESCE({r}.cache_read, 0)"

@@ -21,6 +21,7 @@ SiftdError (exit 1, HTTP 500) — errors.py
 │   │   ├── AnchorNotFound — api/conversations.py
 │   │   ├── AnchorOutOfRange — api/conversations.py
 │   │   └── AnchorPhraseInvalid — api/conversations.py
+│   ├── InvalidSearchQuery — api/conversations.py
 │   ├── QueryError — api/conversations.py
 │   ├── AdapterSelectionError — api/ingest.py
 │   ├── EmbeddingsRequiredError — api/search.py
@@ -51,6 +52,7 @@ SiftdError (exit 1, HTTP 500) — errors.py
 | `AnchorNotFound` | `api/conversations.py` | UserInputError | --around PHRASE matched nothing in this conversation |
 | `AnchorOutOfRange` | `api/conversations.py` | UserInputError | --at-turn N is out of range for this conversation |
 | `AnchorPhraseInvalid` | `api/conversations.py` | UserInputError | --around PHRASE could not be parsed by FTS5 |
+| `InvalidSearchQuery` | `api/conversations.py` | UserInputError | A listing's ``search`` is not an FTS5 expression the index accepts (a 400, not a crash) |
 | `QueryError` | `api/conversations.py` | UserInputError | Error running a SQL query file |
 | `AdapterSelectionError` | `api/ingest.py` | UserInputError | Raised when requested adapter names match no discovered adapters |
 | `EmbeddingsRequiredError` | `api/search.py` | UserInputError | Raised when an explicit ``semantic``/``hybrid`` mode is requested but embeddings are unavailable |

@@ -11,9 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `siftd serve --ui DIR` (or `serve.ui_dir`) serves a prebuilt web UI at `/` in place of the built-in one. The UI in `ui/` is an experimental front end built around a sieve: each filter is a mesh that shows what it holds, and what passes them all lands in a list. Build it with `./dev ui`. It does not sign in yet, so it needs a server without authentication. Without `--ui`, `siftd serve` is unchanged.
 
-- `GET /api/v1/conversations?visible=opening` adds each conversation's first prompt, cut to one line, as `opening`. The default response is unchanged.
+- `GET /api/v1/conversations?visible=opening` adds each conversation's first prompt, cut to one line, as `opening`. The harness's wrapping (slash-command tags, system reminders, local command output, the workflow harness's relay preamble) is taken off before the cut, so the line starts with what the person asked. The default response is unchanged.
 
 - `GET /api/v1/conversations?visible=harness` adds the name of the tool that produced each conversation (`claude_code`, `codex_cli`, ..., the names `/api/v1/stats` lists) as `harness`. Ask for both with `visible=opening,harness`. The default response is unchanged.
+
+- `GET /api/v1/conversations?visible=lineage` adds where each conversation came from: `parent_id` (the conversation a sub-agent ran in), `links` (every parent edge, `subagent`, `fork`, `resume` or `branch`, with the parent's id or null when it is not stored), and a Claude Code sub-agent's `agent_type` and `agent_description`. `GET /api/v1/conversations/{id}?visible=lineage` adds the same. The default responses are unchanged.
+
+- `GET /api/v1/conversations?visible=timing` adds `ended_at`, the git `branch` where the harness recorded one, and the tool calls: `tool_calls` and `tool_errors` per tool, `error_count`, and `tool_tags` (calls per tag, such as `shell:vcs`). The default response is unchanged.
+
+- `GET /api/v1/conversations?visible=economy` adds each conversation's tokens by class (true input, cache reads, cache writes and their 5-minute/1-hour split where recorded, output, reasoning where recorded), its cost by class (`cost_uncached_input`, `cost_cache_read`, `cost_cache_write`, `cost_output`, which add up to `cost`), and its `cache_dividend`: what caching saved at the same prices. Dollars are null when nothing was priced. The fields sum across any set of rows. The default response is unchanged.
+
+- `GET /api/v1/stats/economy` reports the archive's token and cost economy: tokens and cost by class, the cache hit rate, the cache dividend per model and in total with the priced share stated, cost coverage, reasoning and cache-write tier tokens, failed tool calls by tool, tool-call tag counts, and the daily, hourly and weekday distributions. `model` and `workspace_id` scope it.
+
+### Fixed
+
+- `GET /api/v1/conversations?search=` answers 400 with an error body, instead of 500, when the search is not a valid FTS5 expression (an unbalanced parenthesis or quote, a bare `AND`).
 
 ## [0.14.0] - 2026-11-28
 

@@ -292,6 +292,7 @@ def index() -> dict:
             {"method": "GET", "path": "/api/v1/conversations/{id}", "description": "Get conversation detail"},
             {"method": "GET", "path": "/api/v1/search", "description": "Semantic + FTS search"},
             {"method": "GET", "path": "/api/v1/stats", "description": "Database statistics"},
+            {"method": "GET", "path": "/api/v1/stats/economy", "description": "Token and cost economy, cache dividend, tool errors"},
             {"method": "GET", "path": "/api/v1/workspaces", "description": "List workspaces"},
             {"method": "GET", "path": "/api/v1/workspaces/{id}", "description": "Workspace detail by ULID"},
             {"method": "GET", "path": "/api/v1/tags", "description": "List tags with counts"},
@@ -319,6 +320,31 @@ def stats_route(request: Request, db_path: Path) -> dict | Response:
 
     owner = _effective_owner(request, None)
     return _dispatch("/api/v1/stats", "GET", get_stats, {"db_path": db_path, "owner": owner}, "stats", db_path)
+
+
+@get("/api/v1/stats/economy", sync_to_thread=True)
+def stats_economy_route(
+    request: Request,
+    db_path: Path,
+    model: str | None = Parameter(query="model", default=None),
+    workspace_id: str | None = Parameter(query="workspace_id", default=None),
+) -> dict | Response:
+    """The usage economy: tokens and cost by class, cache dividend, tool errors, rhythm.
+
+    ``model`` scopes to one canonical model name (as ``/api/v1/stats`` lists
+    them) and ``workspace_id`` to one workspace's ULID; both optional. Owner-scoped
+    like every other read.
+    """
+    from siftd.api.stats import get_economy
+
+    owner = _effective_owner(request, None)
+    return _dispatch(
+        "/api/v1/stats/economy", "GET", get_economy,
+        {"db_path": db_path, "owner": owner,
+         "model_name": model if isinstance(model, str) and model else None,
+         "workspace_id": workspace_id if isinstance(workspace_id, str) and workspace_id else None},
+        "economy", db_path,
+    )
 
 
 @get("/api/v1/workspaces", sync_to_thread=True)
@@ -939,6 +965,9 @@ def conversation_detail(
     anchor_value: str | None = Parameter(query="anchor_value", default=None),
     window_start: int | None = Parameter(query="window_start", default=None),
     window_end: int | None = Parameter(query="window_end", default=None),
+    # Opt-in enrichment, comma-separated: ``lineage`` adds the parent edges and
+    # the sub-agent's type and description, as on the listing row.
+    visible: str | None = Parameter(query="visible", default=None),
 ) -> dict | Response:
     """Get a single conversation by ID (supports prefix match).
 
@@ -951,12 +980,15 @@ def conversation_detail(
 
     from siftd.api.conversations import get_conversation
 
-    visible: set[str] = {"text"}
+    visible_tags: set[str] = {"text"}
     if include_thinking:
-        visible.add("thinking")
+        visible_tags.add("thinking")
     if include_tool_content:
-        visible.add("tools")
-    fidelity = Fidelity(depth=3, visible=frozenset(visible))
+        visible_tags.add("tools")
+    # Only ``lineage`` is honored here; the content axes keep their own params.
+    if isinstance(visible, str) and "lineage" in {t.strip() for t in visible.split(",")}:
+        visible_tags.add("lineage")
+    fidelity = Fidelity(depth=3, visible=frozenset(visible_tags))
 
     # Coerce anchor_value: int for at_turn, str for around, None otherwise.
     coerced_value: int | str | None = anchor_value
@@ -1009,9 +1041,11 @@ def conversation_list(
     include_thinking: bool = Parameter(query="include_thinking", default=False),
     include_tool_content: bool = Parameter(query="include_tool_content", default=False),
     # Opt-in row enrichments, comma-separated (see _fidelity_from_visible):
-    # ``opening`` adds each conversation's first prompt, cut to a line;
-    # ``harness`` adds the name of the tool that produced it. Both:
-    # ``visible=opening,harness``.
+    # ``opening`` adds the person's first words, cut to a line; ``harness`` the
+    # name of the tool that produced it; ``lineage`` its parent edges and agent
+    # type/description; ``timing`` its end, branch and tool-call counts;
+    # ``economy`` its tokens and cost by class and its cache dividend. Any mix:
+    # ``visible=opening,harness,lineage,timing,economy``.
     visible: str | None = Parameter(query="visible", default=None),
 ) -> dict | Response:
     """List conversations with filtering."""

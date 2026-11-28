@@ -67,6 +67,28 @@ def sanitize_fts5_query(
     return SanitizedFts5Query(fts_query=fts_query, tokens=tokens, raw=False)
 
 
+def fts5_query_error(conn: sqlite3.Connection, query: str) -> str | None:
+    """Why ``query`` is not an FTS5 expression the index accepts, or None when it is.
+
+    Probes the index with the expression alone, so a failure can only be the
+    expression (``fts5: syntax error near "("``, ``unterminated string``, an
+    unknown column filter). A locked database is not a bad query and re-raises,
+    as does any other failure when the index itself is missing.
+    """
+    if not table_exists(conn, "content_fts"):
+        return None
+    try:
+        conn.execute("SELECT 1 FROM content_fts WHERE content_fts MATCH ? LIMIT 1", (query,)).fetchone()
+    except sqlite3.OperationalError as e:
+        code = getattr(e, "sqlite_errorcode", None)
+        if code is not None and code & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+        if code is None and "locked" in str(e).lower():
+            raise
+        return str(e)
+    return None
+
+
 def ensure_fts_table(conn: sqlite3.Connection) -> None:
     """Ensure the main content FTS5 table exists with the expected tokenizer.
 

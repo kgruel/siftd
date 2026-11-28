@@ -535,7 +535,8 @@ def fetch_opening_prompt_texts(
     conn: sqlite3.Connection,
     conversation_ids: list[str],
     *,
-    max_chars: int = 240,
+    max_chars: int | None = 240,
+    read_chars: int | None = None,
 ) -> dict[str, str]:
     """Each conversation's opening: the text of its first prompt that has any.
 
@@ -543,9 +544,16 @@ def fetch_opening_prompt_texts(
     ``max_chars`` so a row carries a line, not a document. A conversation with
     no prompt text (a forked sub-agent, a prompt that is only injected
     instructions or an image) is absent.
+
+    ``read_chars`` bounds how much of the block is read (default four times the
+    cut). ``max_chars=None`` returns the whole read window, collapsed and uncut,
+    for a caller that takes a harness's wrapping off before it cuts
+    (``siftd.api.opening``): a long preamble would otherwise fill the cut.
     """
     if not conversation_ids:
         return {}
+    if read_chars is None:
+        read_chars = (max_chars or 240) * 4
 
     # One pick per conversation: its earliest text block, by the canonical
     # event order. The pick reads no JSON (block_type alone decides it), so the
@@ -562,14 +570,15 @@ def fetch_opening_prompt_texts(
         " FROM conversations c WHERE c.id IN ({placeholders})",
         conversation_ids,
         # Read past the cut: leading whitespace collapses away below.
-        prefix_params=(max_chars * 4,),
+        prefix_params=(read_chars,),
     )
     openings: dict[str, str] = {}
     for row in rows:
         text = " ".join(str(row["text"] or "").split())
         if text:
             openings[row["conversation_id"]] = (
-                text if len(text) <= max_chars else text[: max_chars - 1].rstrip() + "…"
+                text if max_chars is None or len(text) <= max_chars
+                else text[: max_chars - 1].rstrip() + "…"
             )
     return openings
 
@@ -595,6 +604,129 @@ def fetch_harness_names(
         conversation_ids,
     )
     return {row["conversation_id"]: row["name"] for row in rows if row["name"]}
+
+
+def fetch_agent_attributes(
+    conn: sqlite3.Connection,
+    conversation_ids: list[str],
+    *,
+    description_chars: int = 200,
+) -> dict[str, tuple[str | None, str | None]]:
+    """Each sub-agent's ``(type, description)``, from its conversation attributes.
+
+    ``subagent_type`` and ``agent_description`` are written at ingest from the
+    Claude Code ``agent-<id>.meta.json`` sidecar (scope 'analyzer'). A
+    conversation with neither is absent: top-level sessions, sub-agents of other
+    harnesses (no adapter records a type for them), and historical sub-agents
+    whose sidecar rotated off disk before ingest. The description is cut to
+    ``description_chars`` with an ellipsis. Degrades to ``{}`` on a pre-v4
+    database with no attributes table.
+    """
+    if not conversation_ids:
+        return {}
+    try:
+        rows = batched_in_query(
+            conn,
+            "SELECT target_id, key,"
+            " CASE WHEN key = 'agent_description' THEN substr(value, 1, ?) ELSE value END AS value"
+            " FROM attributes"
+            " WHERE target_kind = 'conversation' AND key IN ('subagent_type', 'agent_description')"
+            " AND target_id IN ({placeholders})",
+            conversation_ids,
+            # One past the cut, so an overlong description is known to be cut.
+            prefix_params=(description_chars + 1,),
+        )
+    except sqlite3.OperationalError:
+        return {}
+    found: dict[str, dict[str, str]] = {}
+    for row in rows:
+        found.setdefault(row["target_id"], {})[row["key"]] = row["value"]
+    out: dict[str, tuple[str | None, str | None]] = {}
+    for cid, attrs in found.items():
+        description = attrs.get("agent_description")
+        if description is not None:
+            description = " ".join(description.split())
+            if len(description) > description_chars:
+                description = description[: description_chars - 1].rstrip() + "…"
+        out[cid] = (attrs.get("subagent_type"), description or None)
+    return out
+
+
+def fetch_conversation_ends(
+    conn: sqlite3.Connection,
+    conversation_ids: list[str],
+) -> dict[str, tuple[str | None, str | None]]:
+    """Each conversation's ``(ended_at, branch)`` as stored.
+
+    ``ended_at`` is the adapter's last timestamp for the session (NULL when the
+    source states none); ``branch`` is the git branch the harness recorded, NULL
+    when it records none.
+    """
+    if not conversation_ids:
+        return {}
+    rows = batched_in_query(
+        conn,
+        "SELECT id, ended_at, branch FROM conversations WHERE id IN ({placeholders})",
+        conversation_ids,
+    )
+    return {row["id"]: (row["ended_at"], row["branch"] or None) for row in rows}
+
+
+def fetch_tool_call_counts(
+    conn: sqlite3.Connection,
+    conversation_ids: list[str],
+) -> dict[str, dict[str, tuple[int, int]]]:
+    """Per conversation, ``{canonical tool name: (calls, failed calls)}``.
+
+    The tool is ``tools.name`` (``shell.execute``, ``file.read``, ...), the
+    canonical name every harness's raw tool name maps to; a call with no tool is
+    ``unknown``. A failed call is one stored with status ``error``. A
+    conversation with no tool calls is absent.
+    """
+    if not conversation_ids:
+        return {}
+    rows = batched_in_query(
+        conn,
+        "SELECT e.conversation_id, COALESCE(t.name, 'unknown') AS tool,"
+        " COUNT(*) AS calls, SUM(etc.status = 'error') AS errors"
+        " FROM events e JOIN event_tool_call etc ON etc.event_id = e.id"
+        " LEFT JOIN tools t ON t.id = etc.tool_id"
+        " WHERE e.kind = 'tool_call' AND e.conversation_id IN ({placeholders})"
+        " GROUP BY e.conversation_id, tool",
+        conversation_ids,
+    )
+    out: dict[str, dict[str, tuple[int, int]]] = {}
+    for row in rows:
+        out.setdefault(row["conversation_id"], {})[row["tool"]] = (row["calls"], row["errors"] or 0)
+    return out
+
+
+def fetch_tool_call_tag_counts(
+    conn: sqlite3.Connection,
+    conversation_ids: list[str],
+) -> dict[str, dict[str, int]]:
+    """Per conversation, ``{tag name: tool calls carrying it}``.
+
+    Every tag assigned to a tool call of the conversation: the ``shell:*``
+    categories ingest applies to shell commands, and any tag a person put on a
+    call. A conversation with no tagged tool call is absent.
+    """
+    if not conversation_ids:
+        return {}
+    rows = batched_in_query(
+        conn,
+        "SELECT e.conversation_id, tg.name, COUNT(*) AS n"
+        " FROM events e"
+        " JOIN tag_assignments ta ON ta.target_kind = 'tool_call' AND ta.target_id = e.id"
+        " JOIN tags tg ON tg.id = ta.tag_id"
+        " WHERE e.kind = 'tool_call' AND e.conversation_id IN ({placeholders})"
+        " GROUP BY e.conversation_id, tg.name",
+        conversation_ids,
+    )
+    out: dict[str, dict[str, int]] = {}
+    for row in rows:
+        out.setdefault(row["conversation_id"], {})[row["name"]] = row["n"]
+    return out
 
 
 def fetch_responses_for_conversation(

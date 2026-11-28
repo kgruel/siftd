@@ -52,6 +52,7 @@ from siftd.serve.routes import (
     push,
     search_route,
     session_queue_tag_route,
+    stats_economy_route,
     stats_route,
     sync_status_route,
     tag_write_route,
@@ -232,7 +233,7 @@ def create_app(
     static_router = create_static_files_router(path="/static", directories=[static_dir])
 
     route_handlers: list[Any] = [
-        index, health, stats_route, workspaces_route, workspace_detail_route,
+        index, health, stats_route, stats_economy_route, workspaces_route, workspace_detail_route,
         tag_write_route, session_queue_tag_route, tags_route,
         export_route,
         push, pull, sync_status_route, conversation_detail, conversation_list,

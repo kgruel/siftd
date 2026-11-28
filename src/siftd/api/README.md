@@ -49,6 +49,7 @@ the tag" respectively).
 | [merge.py](merge.py) | Merge an external SQLite database (slice) into the main siftd database. |
 | [migrations.py](migrations.py) | Migration API wrappers for workspace identity maintenance. |
 | [op_spec.py](op_spec.py) | Per-operation wire/local serialization rules. |
+| [opening.py](opening.py) | A conversation's opening as a person would title it: the harness's wrapping taken off. |
 | [peek.py](peek.py) | API for live session inspection. |
 | [receive.py](receive.py) | Receive a database file and create-or-merge into the target. |
 | [resources.py](resources.py) | Resource copy API for adapters, queries, and formatters. |

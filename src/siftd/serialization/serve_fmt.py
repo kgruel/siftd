@@ -32,6 +32,13 @@ def render_stats(stats: Any, fidelity: Fidelity) -> dict:
     return serialize_stats(stats)
 
 
+def render_economy(report: Any, fidelity: Fidelity) -> dict:
+    """Serialize an EconomyReport (``GET /api/v1/stats/economy``) to JSON-safe dict."""
+    from siftd.serialization.stats import serialize_economy_report
+
+    return serialize_economy_report(report)
+
+
 def render_workspaces(rows: list, fidelity: Fidelity) -> dict:
     """Serialize workspace rows to JSON-safe dict."""
     return {

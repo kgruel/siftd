@@ -44,7 +44,67 @@ def serialize_conversation_summary(conv: ConversationSummary) -> dict[str, Any]:
     # Likewise only on request (?visible=harness) and when the harness is known.
     if (harness := getattr(conv, "harness", None)) is not None:
         d["harness"] = harness
+    if (lineage := getattr(conv, "lineage", None)) is not None:
+        d.update(serialize_lineage(lineage))
+    if (timing := getattr(conv, "timing", None)) is not None:
+        d.update(serialize_timing(timing))
+    if (economy := getattr(conv, "economy", None)) is not None:
+        d.update(serialize_economy(economy))
     return d
+
+
+def serialize_lineage(lineage: Any) -> dict[str, Any]:
+    """``?visible=lineage``: sparse, a key only when known.
+
+    ``parent_id`` (the sub-agent parent), ``agent_type``, ``agent_description``,
+    and ``links`` (every parent edge as ``{"kind", "parent_id"}``, containment
+    first, ``parent_id`` null for a parent that is not stored). A top-level
+    conversation with no edge carries none of them.
+    """
+    d: dict[str, Any] = {}
+    for key in ("parent_id", "agent_type", "agent_description"):
+        if (value := getattr(lineage, key, None)) is not None:
+            d[key] = value
+    if links := getattr(lineage, "links", None):
+        d["links"] = [{"kind": link.kind, "parent_id": link.parent_id} for link in links]
+    return d
+
+
+def serialize_timing(timing: Any) -> dict[str, Any]:
+    """``?visible=timing``: ``ended_at`` and ``branch`` when known; the counts always."""
+    d: dict[str, Any] = {}
+    if (ended_at := getattr(timing, "ended_at", None)) is not None:
+        d["ended_at"] = ended_at
+    if (branch := getattr(timing, "branch", None)) is not None:
+        d["branch"] = branch
+    d["error_count"] = timing.error_count
+    d["tool_calls"] = dict(timing.tool_calls)
+    d["tool_errors"] = dict(timing.tool_errors)
+    d["tool_tags"] = dict(timing.tool_tags)
+    return d
+
+
+# Every key always present under ?visible=economy, null when unknown, so a client
+# can sum any subset without a missing-key branch.
+_ECONOMY_KEYS = (
+    "input_tokens",
+    "cache_read_tokens",
+    "cache_creation_tokens",
+    "cache_creation_5m_tokens",
+    "cache_creation_1h_tokens",
+    "output_tokens",
+    "reasoning_tokens",
+    "cost_uncached_input",
+    "cost_cache_read",
+    "cost_cache_write",
+    "cost_output",
+    "cache_dividend",
+)
+
+
+def serialize_economy(economy: Any) -> dict[str, Any]:
+    """``?visible=economy``: every key, null when unknown (see ConversationEconomy)."""
+    return {key: getattr(economy, key, None) for key in _ECONOMY_KEYS}
 
 
 def serialize_conversation_list(conversations: list[ConversationSummary]) -> list[dict[str, Any]]:
@@ -128,4 +188,7 @@ def serialize_conversation_detail(
     if hasattr(detail, "total_input_tokens") and hasattr(detail, "total_output_tokens"):
         result["total_input_tokens"] = detail.total_input_tokens
         result["total_output_tokens"] = detail.total_output_tokens
+    # Only on request (?visible=lineage), sparse as on the listing row.
+    if (lineage := getattr(detail, "lineage", None)) is not None:
+        result.update(serialize_lineage(lineage))
     return result
