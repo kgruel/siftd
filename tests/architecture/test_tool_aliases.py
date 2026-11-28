@@ -44,6 +44,9 @@ RAW_BY_DECISION: dict[str, dict[str, str]] = {
         "schedule": "no canonical scheduling tool yet",
         "send_message": "agent messaging; task.message fits Claude's SendMessage, unconfirmed here",
     },
+    "claude_web": {
+        "mcp__Synthetic__tool": "server-qualified MCP name from the fixture; the server and tool identify the operation",
+    },
     "codex_cli": {
         "send_message": "agent messaging; task.message fits Claude's SendMessage, unconfirmed here",
     },
