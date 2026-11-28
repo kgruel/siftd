@@ -261,6 +261,7 @@ Summary row for conversation listing.
 | `agent_type` | `str \| None` |  |
 | `token_coverage` | `siftd.domain.stats.ConversationTokenCoverage \| None` |  |
 | `opening` | `str \| None` |  |
+| `harness` | `str \| None` |  |
 
 ### ConversationDetail
 

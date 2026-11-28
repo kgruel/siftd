@@ -41,6 +41,9 @@ def serialize_conversation_summary(conv: ConversationSummary) -> dict[str, Any]:
     # conversation has prompt text; the default payload is unchanged.
     if (opening := getattr(conv, "opening", None)) is not None:
         d["opening"] = opening
+    # Likewise only on request (?visible=harness) and when the harness is known.
+    if (harness := getattr(conv, "harness", None)) is not None:
+        d["harness"] = harness
     return d
 
 

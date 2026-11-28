@@ -1009,7 +1009,9 @@ def conversation_list(
     include_thinking: bool = Parameter(query="include_thinking", default=False),
     include_tool_content: bool = Parameter(query="include_tool_content", default=False),
     # Opt-in row enrichments, comma-separated (see _fidelity_from_visible):
-    # ``opening`` adds each conversation's first prompt, cut to a line.
+    # ``opening`` adds each conversation's first prompt, cut to a line;
+    # ``harness`` adds the name of the tool that produced it. Both:
+    # ``visible=opening,harness``.
     visible: str | None = Parameter(query="visible", default=None),
 ) -> dict | Response:
     """List conversations with filtering."""

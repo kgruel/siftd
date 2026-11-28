@@ -574,6 +574,29 @@ def fetch_opening_prompt_texts(
     return openings
 
 
+def fetch_harness_names(
+    conn: sqlite3.Connection,
+    conversation_ids: list[str],
+) -> dict[str, str]:
+    """Each conversation's harness: the name of the tool that produced it.
+
+    The same ``harnesses.name`` the stats harness counts report
+    (``claude_code``, ``codex_cli``, ...). A conversation whose harness row is
+    missing is absent.
+    """
+    if not conversation_ids:
+        return {}
+
+    rows = batched_in_query(
+        conn,
+        "SELECT c.id AS conversation_id, h.name FROM conversations c"
+        " JOIN harnesses h ON h.id = c.harness_id"
+        " WHERE c.id IN ({placeholders})",
+        conversation_ids,
+    )
+    return {row["conversation_id"]: row["name"] for row in rows if row["name"]}
+
+
 def fetch_responses_for_conversation(
     conn: sqlite3.Connection,
     conversation_id: str,

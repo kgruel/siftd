@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 212 | 3718 |
+| `tests/` | 212 | 3722 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 18 | 103 |
 | `tests/cli/` | 31 | 700 |
@@ -299,7 +299,7 @@ docstring so its row is meaningful.
 | [test_serve_routes_stepup.py](test_serve_routes_stepup.py) | 8 | — |
 | [test_serve_swiss_shell.py](test_serve_swiss_shell.py) | 84 | Serve-lane tests for the Swiss shell + folio/stub routes (Phase B slice 1). |
 | [test_serve_tags_visible.py](test_serve_tags_visible.py) | 2 | Route test: GET /api/v1/tags?visible=activity enriches with the activity spark. |
-| [test_serve_ui.py](test_serve_ui.py) | 14 | Tests for the prebuilt web UI: its static host and the row data it asks for. |
+| [test_serve_ui.py](test_serve_ui.py) | 18 | Tests for the prebuilt web UI: its static host and the row data it asks for. |
 | [test_serve_workspace_detail_route.py](test_serve_workspace_detail_route.py) | 3 | Route test for GET /api/v1/workspaces/{id} (workspace-detail Operation). |
 | [test_serve_workspaces_view.py](test_serve_workspaces_view.py) | 7 | Serve-lane smoke for the Swiss Workspaces view (master ledger + detail). |
 | [test_sessions.py](test_sessions.py) | 28 | Tests for live session tracking and pending tag storage. |

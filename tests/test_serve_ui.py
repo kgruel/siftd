@@ -1,9 +1,9 @@
 """Tests for the prebuilt web UI: its static host and the row data it asks for.
 
 ``siftd serve --ui DIR`` serves an Exact build at ``/`` (``serve/ui_static.py``);
-the UI's list of conversations asks for ``?visible=opening`` so each row has a
-human handle. Both are opt-in: the default server and the default list payload
-must stay exactly as they were.
+the UI's list of conversations asks for ``?visible=opening,harness`` so each row
+has a human handle and the tool that produced it. Both are opt-in: the default
+server and the default list payload must stay exactly as they were.
 """
 
 import json
@@ -17,7 +17,7 @@ pytestmark = pytest.mark.serve
 from litestar.testing import TestClient
 
 from siftd.serve.app import create_app
-from siftd.storage.queries import fetch_opening_prompt_texts
+from siftd.storage.queries import fetch_harness_names, fetch_opening_prompt_texts
 from siftd.storage.sqlite import (
     create_database,
     get_or_create_harness,
@@ -151,9 +151,9 @@ class TestContentSecurityPolicy:
             assert "htmx" in c.get("/").text
 
 
-def _conversation(conn, external_id, started, prompts):
+def _conversation(conn, external_id, started, prompts, harness="h"):
     """One conversation whose prompts are lists of (block_type, text) blocks."""
-    h = get_or_create_harness(conn, "h", source="t", log_format="jsonl")
+    h = get_or_create_harness(conn, harness, source="t", log_format="jsonl")
     w = get_or_create_workspace(conn, "/proj", "2024-01-01T00:00:00Z")
     m = get_or_create_model(conn, "gpt-4")
     p = get_or_create_provider(conn, "openai")
@@ -223,3 +223,96 @@ class TestOpening:
             for conv in asked:
                 conv.pop("opening", None)
             assert asked == plain
+
+
+@pytest.fixture
+def harnesses_db(tmp_path):
+    path = tmp_path / "harnesses.db"
+    conn = create_database(path)
+    ids = {
+        "claude": _conversation(conn, "claude", "2024-01-15T10:00:00Z", [[("text", "Fix it.")]], harness="claude_code"),
+        "codex": _conversation(conn, "codex", "2024-01-16T10:00:00Z", [[("text", "Why?")]], harness="codex_cli"),
+        # No prompt text: has a harness but no opening.
+        "quiet": _conversation(conn, "quiet", "2024-01-17T10:00:00Z", [[("meta_text", "<ctx>")]], harness="pi_agent"),
+        # Its harness row is gone (the FK is off for the edit below): no harness.
+        "orphan": _conversation(conn, "orphan", "2024-01-18T10:00:00Z", [[("text", "Hello.")]], harness="gone"),
+    }
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("UPDATE conversations SET harness_id = 'missing' WHERE id = ?", (ids["orphan"],))
+    conn.commit()
+    conn.close()
+    return path, ids
+
+
+def _rows(response):
+    """The listing's rows as ordered (key, value) pairs: key order is payload."""
+    return [list(row.items()) for row in json.loads(response.content)["conversations"]]
+
+
+def _without(rows, *keys):
+    return [[(k, v) for k, v in row if k not in keys] for row in rows]
+
+
+class TestHarness:
+    def test_the_harness_is_the_stats_harness_name(self, harnesses_db):
+        import sqlite3
+
+        path, ids = harnesses_db
+        conn = sqlite3.connect(path)
+        conn.row_factory = sqlite3.Row
+        try:
+            names = fetch_harness_names(conn, list(ids.values()))
+            stats_names = {row["name"] for row in conn.execute("SELECT name FROM harnesses")}
+        finally:
+            conn.close()
+        assert names == {ids["claude"]: "claude_code", ids["codex"]: "codex_cli", ids["quiet"]: "pi_agent"}
+        assert set(names.values()) <= stats_names
+        assert fetch_harness_names(conn, []) == {}
+
+    def test_the_list_carries_it_only_when_asked(self, harnesses_db):
+        path, ids = harnesses_db
+        with TestClient(create_app(db_path=path, auth_config=None)) as c:
+            plain = c.get("/api/v1/conversations", params={"n": 50}).json()["conversations"]
+            assert plain and all("harness" not in conv for conv in plain)
+
+            asked = c.get("/api/v1/conversations", params={"n": 50, "visible": "harness"}).json()["conversations"]
+            by_id = {conv["id"]: conv for conv in asked}
+            assert by_id[ids["claude"]]["harness"] == "claude_code"
+            assert by_id[ids["codex"]]["harness"] == "codex_cli"
+            # Unknown harness: the field is absent, as ``opening`` is without prompt text.
+            assert "harness" not in by_id[ids["orphan"]]
+
+    def test_opening_and_harness_combine_comma_separated(self, harnesses_db):
+        path, ids = harnesses_db
+        with TestClient(create_app(db_path=path, auth_config=None)) as c:
+            both = c.get("/api/v1/conversations", params={"n": 50, "visible": "opening,harness"}).json()
+        by_id = {conv["id"]: conv for conv in both["conversations"]}
+        assert by_id[ids["claude"]]["opening"] == "Fix it."
+        assert by_id[ids["claude"]]["harness"] == "claude_code"
+        assert by_id[ids["quiet"]]["harness"] == "pi_agent" and "opening" not in by_id[ids["quiet"]]
+        assert by_id[ids["orphan"]]["opening"] == "Hello." and "harness" not in by_id[ids["orphan"]]
+
+    def test_the_default_and_opening_payloads_are_unchanged(self, harnesses_db):
+        """No ``visible`` and ``visible=opening`` alone stay byte-for-byte what they were.
+
+        The default row's keys, in order, are pinned; ``"harness"`` never appears
+        in either payload's bytes; and every enrichment, removed, leaves exactly
+        the payload without it, key order included.
+        """
+        path, _ = harnesses_db
+        with TestClient(create_app(db_path=path, auth_config=None)) as c:
+            plain, opening, harness, both = (
+                c.get("/api/v1/conversations", params={"n": 50, **extra})
+                for extra in ({}, {"visible": "opening"}, {"visible": "harness"}, {"visible": "opening,harness"})
+            )
+
+        assert b'"harness"' not in plain.content
+        assert b'"harness"' not in opening.content
+        assert {tuple(k for k, _ in row) for row in _rows(plain)} == {
+            ("id", "workspace", "model", "started_at", "prompts", "responses", "tokens", "cost", "tags", "token_coverage"),
+        }
+        assert _without(_rows(opening), "opening") == _rows(plain)
+        assert _without(_rows(harness), "harness") == _rows(plain)
+        assert _without(_rows(both), "harness") == _rows(opening)
+        assert _without(_rows(both), "opening", "harness") == _rows(plain)

@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `GET /api/v1/conversations?visible=opening` adds each conversation's first prompt, cut to one line, as `opening`. The default response is unchanged.
 
+- `GET /api/v1/conversations?visible=harness` adds the name of the tool that produced each conversation (`claude_code`, `codex_cli`, ..., the names `/api/v1/stats` lists) as `harness`. Ask for both with `visible=opening,harness`. The default response is unchanged.
+
 ## [0.14.0] - 2026-11-28
 
 ### Added

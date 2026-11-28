@@ -33,6 +33,7 @@ from siftd.storage.queries import (
     fetch_conversation_tags,
     fetch_conversation_token_coverage,
     fetch_conversation_usage,
+    fetch_harness_names,
     fetch_opening_prompt_texts,
     fetch_prompt_text_contents,
     fetch_prompts_for_conversation,
@@ -266,6 +267,11 @@ class ConversationSummary:
     # ``Fidelity.visible``); None otherwise, and for a conversation with no
     # prompt text.
     opening: str | None = None
+    # The harness that produced it (``harnesses.name``: "claude_code",
+    # "codex_cli", ...). Filled only when the caller asks (``"harness"`` in
+    # ``Fidelity.visible``); None otherwise, and for a conversation whose harness
+    # row is missing.
+    harness: str | None = None
 
     @property
     def turn_count(self) -> int:
@@ -579,6 +585,9 @@ def _list_conversations_impl(
     opening_by_conv = (
         fetch_opening_prompt_texts(conn, conv_ids) if "opening" in fidelity.visible else {}
     )
+    harness_by_conv = (
+        fetch_harness_names(conn, conv_ids) if "harness" in fidelity.visible else {}
+    )
 
     summaries: list[ConversationSummary] = []
     for row in rows:
@@ -603,6 +612,7 @@ def _list_conversations_impl(
                 parent_id=parent_id,
                 agent_type=agent_type_by_conv.get(row["conversation_id"]),
                 opening=opening_by_conv.get(row["conversation_id"]),
+                harness=harness_by_conv.get(row["conversation_id"]),
             )
         )
     return summaries
