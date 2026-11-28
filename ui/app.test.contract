@@ -533,3 +533,20 @@ test "Escape closes the floor opened last, then the next, then steps back to the
   type "floor-open-siftd" key "Escape"
   clock data
   expect tree missing "assay-page"
+
+// The strip shows only whole shares: on a wide pan every one of them...
+test "the strip shows every share that fits whole"
+  clock data
+  expect tree has "share-via:claude_code"
+  expect tree has "share-by:google"
+  expect tree missing "share-via-more"
+
+// ...and on the narrowest pan (900 px, six meshes) a +N for what does not fit.
+test "the strip's shares that do not fit whole are one +N"
+  size 900x900
+  at "/?m=-in%3Aqq%7C-tag%3Aqq%7C-via%3Aqq%7C-by%3Aqq%7C-model%3Aqq%7C-branch%3Aqq"
+  clock data
+  expect text "kept" == "5"
+  expect tree missing "share-via:claude_code"
+  expect text "share-via-more" == "+3"
+  expect text "share-by-more" == "+3"

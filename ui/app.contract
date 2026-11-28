@@ -891,8 +891,8 @@ component App
                   // What the pan is made of, by service and by lab, side by side. Press a part to sift by it.
                   row position="absolute" top=geo.assayY left=(geo.panX + geo.pad) right=geo.pad height=geo.assayH align-items="center" gap=28 overflow="hidden" testId="assay-strip"
                     if sieve.kept > 0
-                      ShareLine(label="via", shares=sieve.via, still=still, pick=toggle)
-                      ShareLine(label="by", shares=sieve.by, still=still, pick=toggle)
+                      ShareLine(label="via", shares=sieve.via, shown=sieve.viaShown, more=sieve.viaMore, bar=sieve.shareBar, still=still, pick=toggle)
+                      ShareLine(label="by", shares=sieve.by, shown=sieve.byShown, more=sieve.byMore, bar=sieve.shareBar, still=still, pick=toggle)
                   // The field: the grains lie over this. Under it, the strata's names.
                   view position="absolute" top=geo.fieldY left=(geo.panX + geo.pad) right=geo.pad height=geo.fieldH border-bottom="1px solid var(--line)" pointer-events="none" testId="field-band"
                   view position="absolute" top=(geo.fieldY + geo.fieldH) left=0 right=0 height=geo.axisH overflow="hidden" pointer-events="none"
@@ -1177,16 +1177,21 @@ component ShareLine
   props
     label: string
     shares: Share[]
+    // How many shares fit whole as buttons (lib/sift.ts fitShares); the rest are one `+N`.
+    shown: number
+    more: number
+    bar: number
     still: bool
     pick: action
   view
-    row align-items="center" gap=12 height=24 min-width=0 testId=`share-${label}` role="group" aria-label=(label == "via" ? "By service" : "By lab")
+    row align-items="center" gap=12 height=24 min-width=0 flex="none" testId=`share-${label}` role="group" aria-label=(label == "via" ? "By service" : "By lab")
       text label class=Plate flex="none" width=16 aria-hidden=true
-      row flex="none" width=168 height=7 gap=1 aria-hidden=true
+      // The bar keeps every share, shown as a button or not.
+      row flex="none" width=bar height=7 gap=1 aria-hidden=true
         for s in shares key=s.token
           view height=7 min-width=2 flex-grow=s.count flex-shrink=1 flex-basis=0 background-color=s.ore
-      row align-items="center" gap=16 min-width=0 flex=1 overflow="hidden"
-        for s in shares key=s.token
+      row align-items="center" gap=16 flex="none"
+        for s in shares.slice(0, shown) key=s.token
           if s.token != ""
             button press=pick(s.token) appearance="none" display="flex" align-items="center" gap=6 cursor="pointer" flex="none" min-height=24
               aria-pressed=s.on aria-label=`${s.name}: ${s.count}, ${s.pct}. ${s.on ? "Lift this mesh." : "Sift by it."}` testId=`share-${s.token}`
@@ -1198,6 +1203,11 @@ component ShareLine
             row align-items="center" gap=6 flex="none"
               text "other" font-size=12 color="ink.mute"
               text `${s.count}` class=Fact font-size=11 color="ink.mute"
+        // What did not fit whole: one `+N`, named in full for the pointer and the screen reader.
+        if more > 0
+          text `+${more}` font-size=12 color="ink.mute" flex="none" white-space="nowrap" aria-hidden=true
+            title=`Also ${shares.slice(shown).map(s => `${s.name} ${s.count}`).join(", ")}` testId=`share-${label}-more`
+          text `Also ${shares.slice(shown).map(s => `${s.name} ${s.count}`).join(", ")}.` position="absolute" width="0.0625rem" height="0.0625rem" overflow="hidden" clip-path="path('M0 0 Z')" white-space="nowrap"
 
 // What a half-typed mesh could mean, and how much each would keep. Tab picks
 // through them; Return takes the picked one.

@@ -194,6 +194,72 @@ export function sharesOf(kept: readonly Conversation[], facet: 'via' | 'by', sta
   return shares;
 }
 
+// ---- The assay strip's room: whole shares only, then one `+N` ------------------------------
+// The strip (ShareLine in app.contract) is two lines side by side across the pan, each a label,
+// a stacked bar and its shares as buttons. A share that does not fit whole is not drawn: the
+// rest are one `+N`, N the names not shown (those in `other` too). The bar keeps every share.
+
+/** The strip's lengths, as ShareLine sets them, in a mono that advances 0.6022 em. */
+export const STRIP = {
+  /** A share's name at 12 px; its count at 11 px. */
+  char: 0.6022 * 12, digit: 0.6022 * 11,
+  /** A line: its label, then its bar, with a gap after each. */
+  label: 16, bar: 168, barMin: 56, gap: 12,
+  /** Between the two lines; between buttons; a button's mark and the gaps inside it. */
+  lineGap: 28, buttonGap: 16, mark: 13, inner: 6,
+  /** Room kept back on each line for rounding. */
+  slack: 6,
+} as const;
+
+export interface StripFit { viaShown: number; viaMore: number; byShown: number; byMore: number; shareBar: number }
+
+/** One share's width on the strip: a button (mark, name, count), or the unpressable `other` and its count. */
+export const shareWidth = (s: Share) => {
+  const count = String(s.count).length * STRIP.digit;
+  return s.token === '' ? 5 * STRIP.char + STRIP.inner + count : STRIP.mark + STRIP.inner + s.name.length * STRIP.char + STRIP.inner + count;
+};
+const moreWidth = (n: number) => (1 + String(n).length) * STRIP.char;
+
+/**
+ * How many of each line's shares fit whole on a strip `width` px wide, and the `+N` for the
+ * rest (`names` is how many each facet has). The lines take turns, so each keeps its largest;
+ * the bars keep their 168 px unless two bars and two `+N` alone do not fit.
+ */
+export function fitShares(via: readonly Share[], by: readonly Share[], width: number, names: { via: number; by: number }): StripFit {
+  const named = (shares: readonly Share[], k: number) => shares.slice(0, k).filter((s) => s.token !== '').length;
+  const more = (shares: readonly Share[], k: number, n: number) => (k >= shares.length ? 0 : Math.max(1, n - named(shares, k)));
+  const line = (shares: readonly Share[], k: number, n: number, bar: number) => {
+    if (shares.length === 0) return 0;
+    let w = STRIP.label + STRIP.gap + bar + STRIP.gap + STRIP.slack;
+    for (let i = 0; i < k; i++) w += shareWidth(shares[i]!) + (i > 0 ? STRIP.buttonGap : 0);
+    const m = more(shares, k, n);
+    return m > 0 ? w + (k > 0 ? STRIP.buttonGap : 0) + moreWidth(m) : w;
+  };
+  const total = (kv: number, kb: number, bar: number) => line(via, kv, names.via, bar) + STRIP.lineGap + line(by, kb, names.by, bar);
+  let bar: number = STRIP.bar;
+  const bare = total(0, 0, bar);
+  if (bare > width) bar = Math.max(STRIP.barMin, Math.floor(bar - (bare - width) / 2));
+  let kv = 0, kb = 0, doneV = via.length === 0, doneB = by.length === 0;
+  while (!doneV || !doneB) {
+    if (!doneV && (doneB || kv <= kb)) {
+      if (total(kv + 1, kb, bar) <= width) kv++;
+      else doneV = true;
+      if (kv >= via.length) doneV = true;
+    } else {
+      if (total(kv, kb + 1, bar) <= width) kb++;
+      else doneB = true;
+      if (kb >= by.length) doneB = true;
+    }
+  }
+  return { viaShown: kv, viaMore: more(via, kv, names.via), byShown: kb, byMore: more(by, kb, names.by), shareBar: bar };
+}
+
+/** The strip's fit for the kept, across the pan's room less its two pads. */
+function stripFit(kept: readonly Conversation[], stack: ReadonlySet<string>, geo: Sieve['geo']): StripFit {
+  const names = { via: new Set(kept.map((c) => c.harness)).size, by: new Set(kept.map((c) => c.vendor)).size };
+  return fitShares(sharesOf(kept, 'via', stack), sharesOf(kept, 'by', stack), geo.panW - 2 * geo.pad, names);
+}
+
 /** What a facet reads of the corpus besides the conversation: who spawned agents, and the viewer's offset. */
 interface Reading { parents: ReadonlySet<string>; offset: number }
 
@@ -524,6 +590,8 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
     openAt,
     prevId: openAt > 0 ? ordered[openAt - 1]!.id : '',
     nextId: openAt >= 0 ? (ordered[openAt + 1]?.id ?? '') : (ordered[0]?.id ?? ''),
+    // The assay strip: the shares that fit whole, then one `+N` (fitShares, beside sharesOf).
+    ...stripFit(kept, inStack, table.geo),
   };
 };
 

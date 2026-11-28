@@ -226,6 +226,13 @@ shape Sieve
   openAt: number
   prevId: string
   nextId: string
+  // The assay strip: how many of via's and by's shares fit whole as buttons, how many
+  // names the `+N` after them stands for, and the bars' width (lib/sift.ts fitShares).
+  viaShown: number
+  viaMore: number
+  byShown: number
+  byMore: number
+  shareBar: number
 
 // Why a conversation matched the last text mesh: the passage around the hit.
 shape Quote
