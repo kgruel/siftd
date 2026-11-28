@@ -470,8 +470,9 @@ def test_legacy_unmarked_model_snapshot_and_newer_or_replayed_events(tmp_path):
     repeated_tool = _event("tool.execution_complete", later, {"toolCallId": "tool", "toolUsage": {
         "model": "m", "inputTokens": 7, "requestId": "old-tool",
     }})
-    rows = [_start(), marked, close(second, 22), replay, repeated_tool, fresh]
-    assert _only(_write(tmp_path, rows)).session_usage == [SessionModelUsage("m", 31)]
+    for rows in ([_start(), marked, close(second, 22), replay, repeated_tool, fresh],
+                 [_start(), close(second, 22), marked, fresh]):
+        assert _only(_write(tmp_path, rows)).session_usage == [SessionModelUsage("m", 31)]
 
 
 @pytest.mark.parametrize("selected", ["billed", "selected-alias", None])

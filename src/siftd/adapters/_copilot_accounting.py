@@ -140,10 +140,12 @@ class CopilotAccounting:
         stamp = _time(at)
         prior = self._snapshot
         if prior:
-            if marks is not None and marks != prior.watermarks:
-                if any(marks.get(k, 0) < n for k, n in prior.watermarks.items()):
-                    return
-            elif stamp is not None and prior.time is not None and stamp < prior.time:
+            if marks is not None and any(marks.get(k, 0) < n for k, n in prior.watermarks.items()):
+                return
+            # Only two complete watermark vectors establish an advance on their
+            # own. A later unmarked snapshot may already include larger sequences.
+            advances = marks is not None and prior.complete_watermarks and marks != prior.watermarks
+            if not advances and stamp is not None and prior.time is not None and stamp < prior.time:
                 return
         ids = data.get("toolUsageRequestIds")
         tool_ids = {key for key in ids if isinstance(key, str)} if isinstance(ids, list) else set()
