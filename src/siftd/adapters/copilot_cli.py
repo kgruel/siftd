@@ -6,7 +6,9 @@ each event line into canonical records, and the shared assembler
 (:mod:`siftd.adapters.assembly`) decides where they attach.
 """
 
+import os
 import sys
+from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -21,9 +23,10 @@ from siftd.adapters.records import (
     ToolCallRec,
     ToolResultRec,
     Unknown,
+    UsageRec,
 )
-from siftd.adapters.sdk import discover_files
-from siftd.domain import ContentBlock, Source
+from siftd.adapters.sdk import discover_files, json_integer
+from siftd.domain import ContentBlock, Source, Usage
 from siftd.safecall import parse_json_args
 
 # Adapter self-description
@@ -32,11 +35,13 @@ SUPPORT_TIER = "contrib"
 NAME = "copilot_cli"
 DEDUP_STRATEGY = "file"  # one conversation per events.jsonl
 
-# Platform-specific locations
-if sys.platform == "win32":
-    DEFAULT_LOCATIONS = ["~/AppData/Local/.copilot/session-state"]
+# Current CLI installs migrate the old platform-specific session directory.
+if copilot_home := os.environ.get("COPILOT_HOME"):
+    DEFAULT_LOCATIONS = [str(Path(copilot_home) / "session-state")]
 else:
-    DEFAULT_LOCATIONS = ["~/.local/state/.copilot/session-state"]
+    legacy = "~/AppData/Local/.copilot" if sys.platform == "win32" else "~/.local/state/.copilot"
+    DEFAULT_LOCATIONS = ["~/.copilot/session-state", f"{legacy}/session-state"]
+PEEK_GLOB_PATTERNS = ["**/events.jsonl"]
 
 # Harness metadata
 HARNESS_SOURCE = "multi"
@@ -48,6 +53,7 @@ HARNESS_DISPLAY_NAME = "Copilot CLI"
 # `task` and `report_intent`, with no clear canonical form) stays raw.
 TOOL_ALIASES: dict[str, str] = {
     "bash": "shell.execute",
+    "grep": "search.grep",
     "view": "file.read",
     "ask_user": "ui.ask",
 }
@@ -92,9 +98,7 @@ class CopilotDecoder:
     """Turns each Copilot CLI event line into canonical records.
 
     Every event `type` in the corpus is classified here; a type this table does
-    not name is ``Unknown``. A decoder holds only decoding state: the last
-    ``sessionId``, working directory and branch that a ``session.start`` stated,
-    which name the conversation (the file's last header wins, as it always did).
+    not name is ``Unknown``. The last session header names the conversation.
 
     | Record | Becomes | Why |
     |---|---|---|
@@ -103,8 +107,9 @@ class CopilotDecoder:
     | `user.message` | PromptRec | A human turn. Its `content` is the text; `transformedContent` (harness-injected datetime and reminders) and `attachments` are not stored. |
     | `assistant.message` | ResponseRec, then one ToolCallRec per `toolRequests` entry | One model message, keyed by `messageId`. `reasoningText` is a thinking block. A message with `parentToolCallId` is a sub-agent's turn: its response carries `parent_tool_call_id` naming the spawning call. |
     | `tool.execution_complete` | ToolResultRec | Pairs to its call by `toolCallId`. `success` gives the status; `result` is kept whole; `toolTelemetry` is not stored. |
+    | `session.usage_record` | UsageRec joined by API call ID at end of stream | One billed model call, which may occur before its assistant message. |
     | `session.info` | Ignored | Notices: MCP connection, sign-in, model change. Not conversation content. |
-    | `assistant.turn_start` | Ignored | Turn boundary. The messages inside the turn carry the content. |
+    | `assistant.turn_start` | Ignored | Starts a new call-correlation window for this agent. |
     | `assistant.turn_end` | Ignored | Turn boundary. |
     | `tool.execution_start` | Ignored | Announces a call that its `assistant.message` already requested; the request is the call. |
     | `subagent.started` | Ignored | Sub-agent lifecycle. Its `agentName` and description are not stored today; its turns are the messages with `parentToolCallId`. |
@@ -119,13 +124,21 @@ class CopilotDecoder:
     notice, a turn marker) is stated as a Meta at its time, so the span runs
     from the earliest event to the latest, as it did before the port.
 
-    Usage. The format records no token counts (no event type carries one), so
-    responses carry no usage.
+    Usage. Recent CLIs persist one billed receipt per API call, independently
+    of the assistant chunks it produced. Join by call ID in either order. Old
+    transcripts can have no receipts. A shutdown summary overlaps the receipts.
+    The context-sized outputTokens field on a message is not a billing event.
     """
 
     def __init__(self, source: Source):
         self._path = source.as_path
         self._session_id: str | None = None
+        # A resumed run can reuse a provider ID. Agent-specific turn boundaries
+        # distinguish those calls, even when the CLI restarts its own turnId at 0.
+        self._turns: Counter[str | None] = Counter()
+        self._message_for_call: dict[tuple[str | None, int, str], str] = {}
+        self._receipts: list[tuple[tuple[str | None, int, str], Usage, dict[str, int]]] = []
+        self._seen_receipts: set[tuple[str, int]] = set()
         self._cwd: str | None = None
         self._branch: str | None = None
 
@@ -143,10 +156,16 @@ class CopilotDecoder:
         data = unit.get("data")
         if not isinstance(data, dict):
             data = {}
+        agent = unit.get("agentId")
+        agent = agent if isinstance(agent, str) else None
+        if kind == "assistant.turn_start":
+            self._turns[agent] += 1
         if kind == "user.message":
             return [self._user(data, at)]
         if kind == "assistant.message":
-            return self._assistant(data, at)
+            return self._assistant(data, at, agent)
+        if kind == "session.usage_record":
+            return [self._usage_receipt(data, at, agent)]
         if kind == "tool.execution_complete":
             return [self._tool_result(data, at)]
         if kind == "session.start":
@@ -160,7 +179,14 @@ class CopilotDecoder:
 
     def finish(self) -> list[Record]:
         """The conversation's name and workspace: the file's last header, stated once."""
-        return [Session(external_id=self._external_id(), workspace_path=self._cwd or None, branch=self._branch or None)]
+        records: list[Record] = []
+        for call_id, usage, details in self._receipts:
+            if key := self._message_for_call.get(call_id):
+                records.append(UsageRec(at=None, usage=usage, usage_details=details, target_key=key))
+            else:
+                records.append(Unknown(reason="usage_record:no-matching-message"))
+        records.append(Session(external_id=self._external_id(), workspace_path=self._cwd or None, branch=self._branch or None))
+        return records
 
     # -- events --
 
@@ -179,8 +205,44 @@ class CopilotDecoder:
         blocks = [ContentBlock(block_type="text", content={"text": content})] if content else []
         return PromptRec(at=at, content=blocks)
 
-    def _assistant(self, data: dict, at: str | None) -> list[Record]:
+    def _usage_receipt(self, data: dict, at: str | None, agent: str | None) -> Record:
+        raw = data.get("usage")
+        if not isinstance(raw, dict):
+            return Unknown(reason="usage_record:no-usage")
+        call_id = raw.get("apiCallId") or data.get("apiCallId")
+        accounting = raw.get("accounting")
+        if not call_id and data.get("apiCallIdFromUsageId") is True and isinstance(accounting, dict):
+            call_id = accounting.get("usageId")
+        if not isinstance(call_id, str) or not call_id:
+            return Unknown(reason="usage_record:no-api-call-id")
+        if isinstance(accounting, dict):
+            source = accounting.get("sourceSessionId")
+            sequence = json_integer(accounting.get("sequence"))
+            if isinstance(source, str) and source and sequence is not None:
+                if (source, sequence) in self._seen_receipts:
+                    return Ignored(reason="usage_record:replayed")
+                self._seen_receipts.add((source, sequence))
+        inputs = json_integer(raw.get("inputTokens"))
+        output = json_integer(raw.get("outputTokens"))
+        reads = json_integer(raw.get("cacheReadTokens"))
+        writes = json_integer(raw.get("cacheWriteTokens"))
+        details = {}
+        if reads is not None:
+            details["cache_read_input_tokens"] = reads
+        if writes is not None:
+            details["cache_creation_input_tokens"] = writes
+        # Copilot includes both reads and writes in input. Storage's multi-source
+        # convention includes reads in the column and adds writes from attributes.
+        stored_input = inputs - (writes or 0) if inputs is not None else None
+        key = (agent, self._turns[agent], call_id)
+        self._receipts.append((key, Usage(input_tokens=stored_input, output_tokens=output), details))
+        return Meta(at=at)
+
+    def _assistant(self, data: dict, at: str | None, agent: str | None) -> list[Record]:
         message_id = data.get("messageId") or None
+        call_id = data.get("apiCallId")
+        if isinstance(call_id, str) and call_id and isinstance(message_id, str) and message_id:
+            self._message_for_call.setdefault((agent, self._turns[agent], call_id), message_id)
         requests = data.get("toolRequests") or []
         extras: list[Record] = []
         if not isinstance(requests, list):
@@ -210,7 +272,7 @@ class CopilotDecoder:
         attributes: dict[str, str] = {}
         if parent := data.get("parentToolCallId"):
             attributes["parent_tool_call_id"] = str(parent)
-        response = ResponseRec(at=at, content=blocks, key=message_id, attributes=attributes)
+        response = ResponseRec(at=at, content=blocks, key=message_id, attributes=attributes, model=data.get("model") or None)
         return [response, *calls, *extras]
 
     def _tool_result(self, data: dict, at: str | None) -> Record:

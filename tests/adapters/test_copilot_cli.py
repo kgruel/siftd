@@ -116,7 +116,7 @@ class TestDecoding:
             cells = [c.strip() for c in line.strip().strip("|").split("|")]
             if line.strip().startswith("| `") and len(cells) == 3:
                 rows.append((re.match(r"`([^`]+)`", cells[0]).group(1), cells[1]))
-        assert len(rows) == 11
+        assert len(rows) == 12
         ignored = {name for name, becomes in rows if becomes.startswith("Ignored")}
         assert ignored == copilot_cli._IGNORED_TYPES
         decoder = copilot_cli.CopilotDecoder(Source(kind="file", location=Path("/x/s/events.jsonl")))
@@ -124,6 +124,7 @@ class TestDecoding:
             "tool.execution_complete": {"toolCallId": "c1", "success": True, "result": {"content": "x"}},
             "assistant.message": {"messageId": "m1", "content": "x"},
             "user.message": {"content": "x"},
+            "session.usage_record": {"usage": {"apiCallId": "c", "inputTokens": 1}},
             "session.model_change": {"newModel": "m"},
         }
         for name, _ in rows:
@@ -292,7 +293,7 @@ class TestAssembledShape:
         # Every timed no-content event is stated the same way, whatever its type.
         assert [type(r) for r in decoder.decode(_event("assistant.turn_end", "T8", {}))] == [Meta, Ignored]
 
-    def test_responses_carry_no_usage_because_the_format_records_none(self):
+    def test_legacy_responses_without_receipts_have_unknown_usage(self):
         responses = _only(GOLDEN / "subagent" / "input.jsonl").prompts[0].responses
         assert all(r.usage is None for r in responses)
         assert all(not any(k.endswith("_tokens") for k in r.attributes) for r in responses)
@@ -311,3 +312,29 @@ class TestPeek:
         path = _write(tmp_path, [_start(), _event("user.message", "T1", {"content": "hi"}),
                                  _event("assistant.message", "T2", {"messageId": "m", "content": "ok"})])
         assert adapt(copilot_cli).peek_scan(path).exchange_count == len(_only(path).prompts) == 1
+
+
+def test_billed_calls_across_chunks_agents_and_resumes(tmp_path):
+    def receipt(source, seq, inputs, output, *, agent=None, writes=0):
+        return _event("session.usage_record", "T", {"apiCallIdFromUsageId": True, "usage": {
+            "inputTokens": inputs, "outputTokens": output, "cacheWriteTokens": writes,
+            "accounting": {"usageId": "provider-id", "sourceSessionId": source, "sequence": seq},
+        }}, agentId=agent)
+
+    def message(key, agent=None):
+        return _event("assistant.message", "T", {"messageId": key, "apiCallId": "provider-id",
+                                                "content": key}, agentId=agent)
+
+    first = receipt("parent", 1, 16, 2, writes=3)
+    events = [
+        _start(), _event("user.message", "T", {"content": "hello"}),
+        _event("assistant.turn_start", "T"), first, message("p1"), message("p1-continuation"),
+        _event("assistant.turn_start", "T", agentId="child"), message("c1", "child"),
+        receipt("child", 1, None, 0, agent="child"), first,
+        _event("assistant.turn_start", "T"), receipt("parent", 2, 0, None), message("p2"),
+    ]
+    responses = _only(_write(tmp_path, events)).prompts[0].responses
+    assert [(r.usage.input_tokens, r.usage.output_tokens) if r.usage else None for r in responses] == [
+        (13, 2), None, (None, 0), (0, None),
+    ]
+    assert responses[0].attributes["cache_creation_input_tokens"] == "3"
