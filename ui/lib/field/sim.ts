@@ -1,10 +1,17 @@
 // The field's physics: every grain a body on two springs to its rest point,
 // mass-weighted (sieve-A §4, §5; the timing sheet in MOTION.md).
 //
-//   across:   K 680, ζ 0.9      vertical: K 340, ζ 0.7      c = 2ζ√(K·m)
+//   across:   K 1020, ζ 0.9     vertical: K 510, ζ 0.7      c = 2ζ√(K·m)
 //   mass:     1 + log10(1 + cost / $0.10)  (1 free or unpriced, 2 at $1, 3.3 at $20, 5 at $1,000)
-//   toss:     upward J/m on departure, J = 4,800 px/s × the trigger's factor; none within 350 ms
-//   contact:  the list, a tray and the reader are walls: restitution 0.2, friction 0.85
+//   toss:     upward J/m on departure, J = 5,880 px/s × the trigger's factor; none within 350 ms
+//   contact:  the stage's floor is the wall: restitution 0.2, friction 0.85
+//
+// K is the direction's 680 / 340 × 1.5 (sieve-A's remedy: at 680 / 340 a full-toss 900 px
+// trip landed in 400 to 758 ms, later than the direction's 300 to 660). A toss's apex goes as
+// J/√(K·m), so J is 4,800 × √1.5 and the apexes stay the direction's: about 119 px free,
+// 84 at $1, 66 at $20, 53 at $1,000. The whole flight is the old one, 1/√1.5 as long: within
+// 2 px of a 900 px trip at 333 / 450 / 542 / 633 ms, asleep at 425 / 567 / 683 / 800 ms
+// (free / $1 / $20 / $1,000, this model stepped at 120 Hz; tests/field.test.ts steps it).
 //
 // Stepped in fixed 1/120 s steps, so a long frame takes more steps and never
 // explodes; each step is the damped spring's exact transition over 1/120 s,
@@ -19,8 +26,8 @@
 // clock of its own: `now` is the draw's `frame.time`.
 import { DRAFT, FIELD, HELD, type Screen, type Targets } from './store';
 
-export const KX = 680, ZX = 0.9, KY = 340, ZY = 0.7;
-export const J = 4800;
+export const KX = 1020, ZX = 0.9, KY = 510, ZY = 0.7;
+export const J = 5880;
 export const RETOSS_MS = 350;
 export const RESTITUTION = 0.2, FRICTION = 0.85;
 export const H = 1 / 120;

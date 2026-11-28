@@ -8,9 +8,20 @@
 // Time zero is the last trusted input (stamped in the page).
 //   bun ui/tools/sample.mjs --url http://127.0.0.1:8821/ --canvas --do 'type:field:sqlite' --do 'key:Enter'
 //   bun ui/tools/sample.mjs --url … --pointer-cost [--scale 2]
-// See ui/tools/README.md. Exit 0 unless the page failed to load or a selector never matched (2).
-import { chromium } from '/home/kaygee/code/exact/node_modules/playwright-core/index.mjs';
-import { writeFileSync } from 'node:fs';
+// See ui/tools/README.md. Exit 0 unless the page failed to load or a selector never matched (2);
+// with --pointer-cost --max-ms <n>, exit 1 when one move costs more than n ms.
+import { existsSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// playwright-core comes from the Exact checkout: EXACT, else the sibling checkout beside the repository.
+const exactDir = process.env.EXACT ?? resolve(fileURLToPath(new URL('.', import.meta.url)), '../../../exact');
+const playwright = resolve(exactDir, 'node_modules/playwright-core/index.mjs');
+if (!existsSync(playwright)) {
+  console.error(`sample: no playwright-core at ${playwright}\n  set EXACT to an Exact checkout (with its node_modules installed), or put one at ${resolve(exactDir)}`);
+  process.exit(2);
+}
+const { chromium } = await import(playwright);
 
 const argv = process.argv.slice(2);
 const opts = { do: [], count: [], watchMax: 12, ms: 1500, width: 1440, height: 900, scale: 1, list: '[data-testid="list"]' };
@@ -36,10 +47,12 @@ for (let i = 0; i < argv.length; i++) {
     case '--settle': opts.settle = Number(val()); break;
     case '--pointer-cost': opts.pointer = true; break;
     case '--frames': opts.frames = Number(val()); break;
+    case '--max-ms': opts.maxMs = Number(val()); break;
     default: console.error(`unknown argument ${a}`); process.exit(2);
   }
 }
 if (!opts.url) { console.error('sample: --url is required'); process.exit(2); }
+if (opts.maxMs !== undefined && !(opts.maxMs > 0)) { console.error('sample: --max-ms takes a number of milliseconds'); process.exit(2); }
 const fail = (msg) => { console.error(`sample: ${msg}`); process.exit(2); };
 const sel = (id) => `[data-testid="${id}"]`;
 const TIMEOUT = 15000;
@@ -69,7 +82,11 @@ try {
   await page.waitForTimeout(opts.settle ?? 1500);
 
   if (opts.pointer) {
-    await pointerCost(page, browser, opts);
+    const cost = await pointerCost(page, browser, opts);
+    if (opts.maxMs !== undefined && cost > opts.maxMs) {
+      console.log(`  over budget: one move costs ${cost.toFixed(2)} ms, more than --max-ms ${opts.maxMs}`);
+      exit = 1;
+    }
   } else {
     await sample(page, opts, errors);
   }
@@ -326,4 +343,5 @@ async function pointerCost(page, browser, opts) {
   const shown = await page.evaluate(() => !!document.querySelector('[data-testid="loupe-card"]'));
   console.log(`pointer over the field, x${opts.scale}: per frame idle ${f2(idle.perFrame)} ms, the driver's own events ${f2(control.perFrame)} ms, moving ${f2(moving.perFrame)} ms`);
   console.log(`  one move costs ${f2(moving.perFrame - control.perFrame)} ms of main thread (script ${f2(moving.script - control.script)}, style ${f2(moving.style - control.style)}, layout ${f2(moving.layout - control.layout)}, paint ${f2(moving.paint - control.paint)}); longest task ${f2(moving.longest)} ms; card shown at the end: ${shown}`);
+  return moving.perFrame - control.perFrame;
 }

@@ -656,7 +656,7 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
 
 // ---- The fly layer --------------------------------------------------------------------------
 
-const flyLast = { drew: false, key: '', loupe: 0, loupeV: 0, loupeAt: -1, time: -1, motion: false };
+const flyLast = { drew: false, key: '', loupe: 0, loupeV: 0, loupeAt: -1, time: -1, motion: false, easing: false };
 let ids: { of: readonly string[]; map: Map<string, number> } | null = null;
 const indexOf = (t: Targets, id: string): number => {
   if (id === '') return -1;
@@ -685,8 +685,10 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   if (!t) return false;
   const shaping = morphing(frame.time);
   const moving = S.awakeN > 0 || wiresAwake() || shaping;
-  // Paint once a frame: while grains move, a pointer's args draw waits for the frame's.
-  if (moving && argsOnly(frame)) return true;
+  // Paint once a frame: while grains move, the strata morph or the loupe eases, a pointer's args
+  // draw waits for the frame's (which reads the newest arguments): the frame draw comes first in
+  // a frame, so painting both drew the loupe twice and showed one.
+  if ((moving || flyLast.easing) && argsOnly(frame)) return true;
 
   // The loupe's strength eases on a critically damped spring (none under reduced motion).
   const lensOn = !moving && !down && px >= 0 && inBand(t, px, py);
@@ -706,6 +708,7 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   const hot = moving || down ? -1 : pick(t, px, py);
   seen.hot = hot;
   const key = `${t.seq}|${px}|${py}|${down}|${bx}|${selId}|${hotId}|${ghost}|${openId}|${hot}|${flyLast.loupe.toFixed(3)}`;
+  flyLast.easing = easing;
   // Once more after motion ends, so nothing that flew (or morphed) is left on the layer.
   if (!moving && !easing && !flyLast.motion && key === flyLast.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) { seen.flyIdle++; return false; }
   flyLast.key = key;
@@ -1025,6 +1028,6 @@ export function drawStrip(c: C, args: any[], frame: Frame): boolean {
 export function resetDraw() {
   followedSeq = -1; shed = 0; strikes = 0; lastFrame = -1;
   morph.active = false; morph.from = []; morph.to = []; morph.shown = []; morph.dirty = false; seen.ghosts = '';
-  stillLast.seq = -1; flyLast.key = ''; flyLast.motion = false; flyLast.loupe = 0; flyLast.loupeV = 0; flyLast.loupeAt = -1; flyLast.time = -1; stripLast.key = '';
+  stillLast.seq = -1; flyLast.key = ''; flyLast.motion = false; flyLast.easing = false; flyLast.loupe = 0; flyLast.loupeV = 0; flyLast.loupeAt = -1; flyLast.time = -1; stripLast.key = '';
   void landAll;
 }

@@ -94,6 +94,8 @@ shape Lens
   kin: string
   // The pointer is on the grain itself (a press opens it), not only nearest to it.
   near: bool
+  // Counts the grains picked: the card fades in again when it changes (it is not remounted).
+  fresh: number
 
 // A drag on the field or its ruler: the snapped span as the draft it writes.
 shape Brush
