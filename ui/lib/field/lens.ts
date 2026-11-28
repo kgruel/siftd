@@ -3,7 +3,7 @@
 // column part while every height stays exact. And the nearest-grain rule the
 // draw and the hover card share: Euclidean, in the loupe's distorted space,
 // held while the pointer stays within HOLD px of it.
-import type { Targets } from './store';
+import { FIELD, HELD, JEWEL, MERGED, type Targets } from './store';
 import { eachIn, nearest } from './grid';
 
 export const LOUPE_R = 90;
@@ -37,6 +37,121 @@ export function inBand(t: Targets, x: number, y: number): boolean {
   return x >= c.x0 - 6 && x <= c.x1 + 6 && y >= t.fieldY - 8 && y <= t.fieldY + t.fieldH + 6;
 }
 
+// ---- The dense pan's loupe: every real grain of its span, as a bead (Note 4) ----------------
+// Over the horizon the loupe magnifies its span uniformly and restacks every kept
+// grain there from the floor in its own time column (the heap's columns, anchored
+// to absolute time, so nothing reshuffles as the pointer moves), at the largest
+// bead the window's tallest column allows. The draw and the pick both read this
+// one layout, so they cannot disagree.
+
+/** Bead pitches the loupe tries, largest first. */
+export const REVEAL_PITCHES = [12, 10, 9, 8, 7, 6, 5, 4.5, 4, 3.5, 3, 2.5, 2, 1.5] as const;
+/** Bead size within its pitch by token class. */
+const REVEAL_SIZE = [0.62, 0.76, 0.88, 1] as const;
+
+export interface Reveal {
+  seq: number;
+  fx: number;
+  m: number;
+  /** The window, in table px. */
+  x0: number;
+  x1: number;
+  /** The bead pitch it chose. */
+  pitch: number;
+  n: number;
+  i: Int32Array;
+  x: Float32Array;
+  y: Float32Array;
+  r: Float32Array;
+}
+
+/** Whether the loupe reveals beads here: the dense pan arranged by time. */
+export const revealing = (t: Targets) => t.horizon && t.mode === 'when' && t.clock !== null;
+
+let cols: { seq: number; start: Int32Array; items: Int32Array; p: number; count: number } | null = null;
+
+/** The kept by the heap's column, each column in its strata's order (the commonest lab lowest), then start. */
+function columnsOf(t: Targets) {
+  if (cols && cols.seq === t.seq) return cols;
+  const k = t.clock!, p = Math.max(0.5, t.pitch), count = Math.max(1, Math.ceil((k.x1 - k.x0) / p) + 1);
+  const pan = t.strata.find((s) => s.key === 'pan');
+  const rank = new Int32Array(8).fill(7);
+  if (pan) for (let l = 0; l < pan.layers; l++) rank[pan.ore[l]!] = l;
+  const colOf = new Int32Array(t.n).fill(-1), start = new Int32Array(count + 1);
+  const span = k.t1 - k.t0 || 1;
+  for (let i = 0; i < t.n; i++) {
+    const f = t.f[i]!;
+    if (!(f & FIELD) || f & HELD || !(f & (MERGED | JEWEL))) continue;
+    // A jewel is moved off its column to float: it goes back to its time's column here.
+    const x = f & JEWEL ? k.x0 + ((t.at[i]! - k.t0) / span) * (k.x1 - k.x0) : t.x[i]!;
+    const c = Math.max(0, Math.min(count - 1, Math.floor((x - k.x0) / p)));
+    colOf[i] = c; start[c + 1]!++;
+  }
+  for (let c = 0; c < count; c++) start[c + 1]! += start[c]!;
+  const fill = start.slice(0, count), items = new Int32Array(start[count]!);
+  for (let i = 0; i < t.n; i++) if (colOf[i]! >= 0) items[fill[colOf[i]!]!++] = i;
+  for (let c = 0; c < count; c++) {
+    const seg = Array.from(items.subarray(start[c]!, start[c + 1]!));
+    if (seg.length < 2) continue;
+    seg.sort((a, b) => rank[t.c[a]!]! - rank[t.c[b]!]! || t.at[a]! - t.at[b]! || b - a);
+    items.set(seg, start[c]!);
+  }
+  cols = { seq: t.seq, start, items, p, count };
+  return cols;
+}
+
+let revealMemo: Reveal | null = null;
+
+/** The loupe's beads at focus `fx`, magnification `m` (one layout for the draw and the pick). */
+export function reveal(t: Targets, fx: number, m: number): Reveal {
+  if (revealMemo && revealMemo.seq === t.seq && revealMemo.fx === fx && revealMemo.m === m) return revealMemo;
+  const k = t.clock!, C = columnsOf(t), p = C.p;
+  const half = LOUPE_R / m, cw = p * m;
+  const c0 = Math.max(0, Math.floor((fx - half - k.x0) / p)), c1 = Math.min(C.count - 1, Math.floor((fx + half - k.x0) / p));
+  // The tallest column near the window (a little beyond it, so the size holds as the pointer moves).
+  let tallest = 1;
+  for (let c = Math.max(0, c0 - 2); c <= Math.min(C.count - 1, c1 + 2); c++) tallest = Math.max(tallest, C.start[c + 1]! - C.start[c]!);
+  const room = t.fieldH - 3;
+  let bp: number = REVEAL_PITCHES[REVEAL_PITCHES.length - 1]!, per = 1;
+  for (const q of REVEAL_PITCHES) {
+    const pr = Math.max(1, Math.floor(cw / q));
+    if (Math.ceil(tallest / pr) * q <= room) { bp = q; per = pr; break; }
+    if (q === REVEAL_PITCHES[REVEAL_PITCHES.length - 1]) { bp = q; per = pr; }
+  }
+  const floorY = t.fieldY + t.fieldH, gap = bp >= 4 ? 1.2 : 0.5, x0 = fx - LOUPE_R, x1 = fx + LOUPE_R;
+  let n = 0;
+  for (let c = c0; c <= c1; c++) n += C.start[c + 1]! - C.start[c]!;
+  const out: Reveal = { seq: t.seq, fx, m, x0, x1, pitch: bp, n: 0, i: new Int32Array(n), x: new Float32Array(n), y: new Float32Array(n), r: new Float32Array(n) };
+  const rows = Math.max(1, Math.floor(room / bp));
+  for (let c = c0; c <= c1; c++) {
+    const left = fx + (k.x0 + c * p - fx) * m, slot = cw / per;
+    for (let q = C.start[c]!, j = 0; q < C.start[c + 1]!; q++, j++) {
+      const i = C.items[q]!, row = Math.min(rows - 1, Math.floor(j / per));
+      const x = left + ((j % per) + 0.5) * slot;
+      if (x < x0 || x > x1) continue;
+      out.i[out.n] = i;
+      out.x[out.n] = x;
+      out.y[out.n] = floorY - (row + 0.5) * bp;
+      out.r[out.n] = Math.max(0.5, ((bp - gap) / 2) * REVEAL_SIZE[t.size[i]! & 3]!);
+      out.n++;
+    }
+  }
+  revealMemo = out;
+  return out;
+}
+
+/** Where the field shows grain i to a pointer at (px, py): through the loupe's reveal, its fisheye, or at rest. */
+export function shownAt(t: Targets, i: number, px: number, py: number): [number, number, number] {
+  if (px >= 0 && inBand(t, px, py)) {
+    if (revealing(t)) {
+      const r = reveal(t, px, magnification(t));
+      for (let q = 0; q < r.n; q++) if (r.i[q] === i) return [r.x[q]!, r.y[q]!, r.r[q]!];
+    }
+    return [distort(t.x[i]!, px, magnification(t)), t.y[i]!, t.r[i]!];
+  }
+  return [t.x[i]!, t.y[i]!, t.r[i]!];
+}
+
 const underSolid = (t: Targets, x: number, y: number) => t.solids.some((s) => x > s.x0 && x < s.x1 && y > s.y0 && y < s.y1);
 
 let memo = { seq: -1, x: NaN, y: NaN, hot: -1 };
@@ -54,6 +169,16 @@ export function pick(t: Targets, x: number, y: number): number {
 function find(t: Targets, x: number, y: number): number {
   const g = t.grid;
   if (!g || x < 0 || y < 0 || underSolid(t, x, y)) return -1;
+  if (inBand(t, x, y) && revealing(t)) {
+    const r = reveal(t, x, magnification(t));
+    let best = -1, bestD = LOUPE_R * LOUPE_R;
+    for (let q = 0; q < r.n; q++) {
+      const dx = r.x[q]! - x, dy = r.y[q]! - y, d = dx * dx + dy * dy;
+      if (held.seq === t.seq && r.i[q] === held.i && d <= HOLD * HOLD) return held.i;
+      if (d < bestD || (d === bestD && r.i[q]! < best)) { bestD = d; best = r.i[q]!; }
+    }
+    return best;
+  }
   if (inBand(t, x, y)) {
     const m = magnification(t);
     // The last grain stays while the pointer is within HOLD px of where the loupe shows it.
@@ -73,6 +198,7 @@ function find(t: Targets, x: number, y: number): number {
 
 /** For tests. */
 export function resetLens() {
+  cols = null; revealMemo = null;
   memo = { seq: -1, x: NaN, y: NaN, hot: -1 };
   held = { seq: -1, i: -1 };
 }

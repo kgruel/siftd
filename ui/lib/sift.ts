@@ -4,7 +4,7 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { agentParents, kinOf, quoting, sifted, splitStack, oreOf, type Conversation, type Near } from './corpus';
 import { describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, type MeshSpec } from './mesh';
-import { harnessKey, harnessName, layoutTable, sizer } from './table';
+import { SCREEN, harnessKey, harnessName, layoutTable, sizer } from './table';
 import { compact, dollars, shortWhen } from './format';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
 
@@ -21,6 +21,46 @@ export const READ_AHEAD = 20;
 /** The pan's make-up names this many, then `other`. */
 export const SHARES = 5;
 const VIA_INK = ['ink', 'ink.soft', 'ink.mute', 'ink.faint'];
+/** A bay's readout: a Plate letter as it is set there (10 px, tracked 0.5), a mark and its gap, the room left of the wire. */
+export const READ_CHAR = 6.9, READ_MARK = 13, READ_PAD = 8;
+
+/** Money as a readout says it: $0.42, $8.10, $214, $2.4k, $31k, $1.2M. */
+export function money(n: number): string {
+  if (n < 10) return `$${n.toFixed(2)}`;
+  if (n < 1000) return `$${Math.round(n)}`;
+  if (n < 1e6) { const k = n / 1000; return `$${k < 10 ? k.toFixed(1) : Math.round(k)}k`; }
+  const m = n / 1e6;
+  return `$${m < 10 ? m.toFixed(1) : Math.round(m)}M`;
+}
+
+/**
+ * What a bay's readout says of its catch (Note 7): what the priced part of it cost
+ * and its commonest labs, fitted to the bay's width (the marks first, then the word
+ * "held"); a sentence of the same for its nameplate; and, for its lift button, where
+ * the catch would go (Note 8). Nothing priced, no readout.
+ */
+export function readoutOf(held: readonly Conversation[], unit: number, routes: { pan: number; to: [string, number][] }): { readout: string; readLabs: string[]; heldSaid: string; liftNote: string } {
+  let cost = 0, priced = 0;
+  const labs = new Map<string, number>();
+  for (const c of held) {
+    if (c.cost !== null) { cost += c.cost; priced++; }
+    labs.set(c.vendor, (labs.get(c.vendor) ?? 0) + 1);
+  }
+  const top = [...labs].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 3).map(([k]) => k);
+  const parts = [routes.pan > 0 ? `${routes.pan} to the pan` : '', ...routes.to.map(([k, n]) => `${n} to ${k}`)].filter((x) => x !== '');
+  const liftNote = parts.length === 0 ? 'Lift it out' : `Lift it out: ${parts.join(', ')}`;
+  if (priced === 0) return { readout: '', readLabs: [], heldSaid: '', liftNote };
+  const figure = money(cost), room = unit - SCREEN - 2 * READ_PAD;
+  const textW = figure.length * READ_CHAR;
+  const marks = Math.max(0, Math.min(top.length, Math.floor((room - textW - 4) / READ_MARK)));
+  const word = textW + 4 + marks * READ_MARK + 5 * READ_CHAR <= room;
+  return {
+    readout: word ? `${figure} held` : figure,
+    readLabs: top.slice(0, marks),
+    heldSaid: `, ${figure} of it priced, most by ${top.map((k) => vendorMark(k).name).join(', ')}`,
+    liftNote,
+  };
+}
 
 // Per corpus (the same array until it is loaded again): sizes and how common each harness and vendor is.
 const perCorpus = new WeakMap<Conversation[], { sizeOf: (n: number) => 0 | 1 | 2; harnesses: Map<string, number>; vendors: Map<string, number>; byId: Map<string, Conversation>; parents: Set<string> }>();
@@ -369,14 +409,28 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
   const trayOut = tray.trim() !== '' && tokens.indexOf(tray.trim()) >= 0 && !reading;
   const table = layoutTable({
     width, height, committed, drafting, items: all, band, openId, arrange, offset, epoch, sizeOf: facts.sizeOf,
-    specs, stack: splitStack(stack).join('|'), draft: drafting ? tokens[committed]! : '', tray: trayOut,
+    specs, stack: splitStack(stack).join('|'), draft: drafting ? tokens[committed]! : '', tray: trayOut, route: s.next,
   });
+  // Each bay's catch, for its readout and its lift's note: what it holds, and where each would go.
+  const heldBy: Conversation[][] = specs.map(() => []);
+  const routes = specs.map(() => ({ pan: 0, to: new Map<number, number>() }));
+  for (let i = 0; i < all.length; i++) {
+    const b = band[i]!;
+    if (b >= specs.length) continue;
+    heldBy[b]!.push(all[i]!);
+    const to = s.next[i]!;
+    if (to >= specs.length) routes[b]!.pan++; else routes[b]!.to.set(to, (routes[b]!.to.get(to) ?? 0) + 1);
+  }
 
   // One mesh per committed token, then the slot (holding the draft when there is one).
   let arriving = all.length;
   const meshes: Mesh[] = specs.map((spec, m) => {
     const pass = arriving - held[m]!;
     const plate = plateOf(spec, { draft: m >= committed, words: near[m]?.words });
+    const read = readoutOf(heldBy[m]!, table.geo.unit, {
+      pan: routes[m]!.pan,
+      to: [...routes[m]!.to].sort((a, b) => a[0] - b[0]).map(([k, n]) => [k >= committed ? 'the draft' : tokens[k]!, n]),
+    });
     const mesh: Mesh = {
       key: tokens[m]!,
       n: m + 1,
@@ -390,6 +444,11 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
       // A failed search passes everything; an odd one still searches its words but looks like a filter that did not parse.
       state: failed[m] ? 'error' : spec.kind === 'text' && spec.odd ? 'odd' : 'ok',
       x: table.meshX[m]!,
+      readout: m < committed ? read.readout : '',
+      readLabs: m < committed ? read.readLabs : [],
+      readY: table.readY[m] ?? 0,
+      heldSaid: read.heldSaid,
+      liftNote: read.liftNote,
     };
     arriving = pass;
     return mesh;
@@ -398,6 +457,7 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
     meshes.push({
       key: '', n: committed + 1, kind: '', value: '', mark: '', held: 0, pass: kept.length,
       grade: grade(kept.length, kept.length), slot: true, state: 'ok', x: table.meshX[committed]!,
+      readout: '', readLabs: [], readY: 0, heldSaid: '', liftNote: 'Lift it out',
     });
   }
 

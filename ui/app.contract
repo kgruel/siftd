@@ -820,7 +820,7 @@ component App
                       if not m.slot
                         column padding="12px 16px 0 8px" gap=4 align-items="flex-start"
                           button press=pull(m.key, m.n) id=`mesh-${m.n}-look` appearance="none" max-width="100%" display="flex" flex-direction="column" gap=3 align-items="flex-start" cursor="pointer" text-align="left"
-                            aria-label=`${m.kind} ${m.value}: holding ${m.held}. Show them.` aria-expanded=(tray == m.key) testId=`mesh-${m.n}-look`
+                            aria-label=`${m.kind} ${m.value}: holding ${m.held}${m.heldSaid}. Show them.` aria-expanded=(tray == m.key) testId=`mesh-${m.n}-look`
                             row align-items="center" gap=4 max-width="100%"
                               if m.mark != ""
                                 row color="ink.soft" flex="none"
@@ -837,8 +837,16 @@ component App
                           row gap=0 margin="0 0 0 -6px" color="ink.mute"
                             button press=turnOver(m.key) appearance="none" aria-label=`Turn mesh ${m.n} over: keep what it holds` title="Turn it over" cursor="pointer" width=24 height=24 display="flex" align-items="center" justify-content="center" font-size=10 testId=`mesh-${m.n}-flip`
                               image "symbol:repeat"
-                            button press=lift(m.key) focus=ghostOn(m.n - 1) blur=ghostOff appearance="none" aria-label=`Lift mesh ${m.n} out` title="Lift it out" cursor="pointer" width=24 height=24 display="flex" align-items="center" justify-content="center" font-size=10 testId=`mesh-${m.n}-lift`
+                            button press=lift(m.key) focus=ghostOn(m.n - 1) blur=ghostOff appearance="none" aria-label=`Lift mesh ${m.n} out` title=m.liftNote cursor="pointer" width=24 height=24 display="flex" align-items="center" justify-content="center" font-size=10 testId=`mesh-${m.n}-lift`
                               image "symbol:close"
+                        // What its catch cost and its commonest labs, just above the low side of its pile
+                        // (lib/table.ts places it clear of the crest and its jewels). The nameplate says it too.
+                        if m.readout != ""
+                          row position="absolute" left=8 top=m.readY height=14 align-items="center" gap=4 pointer-events="none" aria-hidden=true testId=`mesh-${m.n}-readout`
+                            text m.readout font-family="Ioskeley Mono, ui-monospace, monospace" font-size=10 letter-spacing=0.5 text-transform="uppercase" color=(tray == m.key ? "kept" : "ink.soft") white-space="nowrap" font-variant-numeric="tabular-nums"
+                            for lab in m.readLabs key=lab
+                              row color="ink.mute" flex="none"
+                                Mark(name=lab, size=10)
 
                   // The pan's ground on the stage, under the grains. It rides to where the pan now stands.
                   view position="absolute" top=0 height=geo.stageH left=0 right=0 translate=`${geo.panX}px 0px` background-color="page" aria-hidden=true testId="pan-ground"

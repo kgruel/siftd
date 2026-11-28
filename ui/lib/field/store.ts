@@ -11,26 +11,64 @@ import type { Grid } from './grid';
 
 /** Grain flags. */
 export const DIAMOND = 1, HOLLOW = 2, ERRORED = 4, HELD = 8, DRAFT = 16, FIELD = 32;
-/** Dense: a jewel floats above the horizon as a bead; an aggregated grain is drawn only while it flies. */
+/**
+ * A grain drawn as a bead whatever the pan's mode: a jewel above the dense horizon,
+ * a crest jewel on a bay's sediment, a bead in a small catch. MERGED: part of a
+ * body of strata at rest (it has a real rest point inside its lab's layer, is not
+ * drawn there and is not in the resting hit grid); it is drawn only while it flies.
+ */
 export const JEWEL = 64, MERGED = 128;
 
-/** The dense heap at rest: a horizon of stacked lab strata over clock bins. */
-export interface Horizon {
-  /** Bin centres (table px), the floor, the bin width. */
-  xs: Float32Array;
-  floorY: number;
-  binW: number;
-  /** Ore index of each stratum, lowest first. */
-  order: Uint8Array;
-  /** Per stratum k and bin b, the top of the cumulative stack above the floor (px): tops[k * n + b]. */
+/**
+ * A body of strata ("mineral strata"): smooth stacked areas by lab with a crisp
+ * crest, the one grammar of the dense pan's horizon, a bay's sediment and the
+ * plate's drift. Side 0 grows up from a floor at y = `base`, sampled along x;
+ * side 1 grows leftwards from a wire at x = `base`, sampled along y.
+ */
+export interface Strata {
+  /** What it is across answers, for the morph: `pan`, or `bay:<the mesh's token>`. */
+  key: string;
+  side: number;
+  base: number;
+  /** Sample k is at `s0 + k * ds` along the axis. */
+  s0: number;
+  ds: number;
+  n: number;
+  /** Layers, lowest (commonest lab) first, and each one's ore. */
+  layers: number;
+  ore: Uint8Array;
+  /** Cumulative extent from the base (px) per layer and sample, `tops[l * n + k]`; the last layer's is the crest. */
   tops: Float32Array;
-  /** Per bin: raw counts by ore (count[o * n + b]) and cost. */
-  count: Int32Array;
-  cost: Float64Array;
+  /** 1, or a draft's lighter alpha. */
+  alpha: number;
+  /** -1 the pan, else the bay (mesh index). */
+  bay: number;
+  /** The page under it, for its colours: 0 the pan's page, 1 a bay's sunk ground. */
+  ground: number;
 }
 
-/** A bay's held grains as a bar per lab: x0, y0, x1, y1, ore, alpha (six numbers each). */
-export type Bars = Float32Array;
+/** A surface a ghost lands on: the top y at each whole px from `x0`. */
+export interface Sky { x0: number; top: Float32Array }
+
+/** A bay as the field shows it. */
+export interface Bay {
+  /** `beads` (35 or fewer held), `strata` (more), or `none`. */
+  mode: string;
+  held: number;
+  /** Crest jewels (strata) or beads (beads). */
+  jewels: number;
+  x0: number;
+  x1: number;
+  floor: number;
+  sky: Sky;
+  /** Its readout's top (table px), above the low side of the pile. */
+  readY: number;
+  /** The plate's drift: the wire x and, per held grain's height, how far the drift reaches (sampled like its Strata). */
+  drift: Strata | null;
+}
+
+/** The plate's cost scale, for a ghost's landing height. */
+export interface PlateScale { top: number; bottom: number; lo: number; hi: number; gutter: number }
 
 /** The weave a screen's strip shows, by what its mesh tests (sieve-A §6). */
 export const WEAVE = { words: 0, near: 1, facet: 2, time: 3, plate: 4, twist: 5, bar: 6, comb: 7 } as const;
@@ -119,9 +157,24 @@ export interface Targets {
   kept: number;
   /** A normal count (NORMAL or fewer pass the committed meshes): the field's grains are beads. */
   beads: boolean;
-  /** Dense and arranged by time: the horizon drawn at rest instead of every grain. */
-  horizon: Horizon | null;
-  bars: Bars;
+  /** Dense and arranged by time: the horizon is drawn at rest instead of every grain. */
+  horizon: boolean;
+  /** Every body of strata at rest: the pan's horizon, the bays' sediment, the plate's drifts. */
+  strata: Strata[];
+  /** Per bay (mesh index), how it shows its catch. */
+  bays: Bay[];
+  /** The pan's surface by time, for a ghost's landing (WHEN and the compartments). */
+  sky: Sky | null;
+  /** Per grain held by a bay: the next bay that would hold it were its own lifted, or -1 for the pan. */
+  route: Int16Array;
+  /** Per grain: its cost (NaN when unpriced) and token size class (0..3), by corpus index (shared per corpus). */
+  cost: Float32Array;
+  size: Uint8Array;
+  /** The compartments (x, w pairs) and, per grain, the one it belongs to (-1 none: the new-strata zone at `freshX`). */
+  boxes: Float32Array;
+  facet: Int16Array;
+  freshX: number;
+  plate: PlateScale | null;
   /** The stage's height: the screens' wires run its height. */
   stageH: number;
 }
@@ -140,7 +193,8 @@ export function blankTargets(n: number): Targets {
     screens: [], solids: [], clock: null, mode: 'when',
     stack: '', draft: '', arrange: 'when', openId: '', width: 0, height: 0, wide: true,
     hopperX: 0, hopperY: 0, fieldY: 0, fieldH: 0, pitch: 12,
-    bay: new Int16Array(n).fill(-1), ids: [], at: new Float64Array(n), mass: new Float32Array(n), parentOf: new Int32Array(n).fill(-1), grid: null, kept: 0, beads: false, horizon: null, bars: new Float32Array(0), stageH: 0,
+    bay: new Int16Array(n).fill(-1), ids: [], at: new Float64Array(n), mass: new Float32Array(n), parentOf: new Int32Array(n).fill(-1), grid: null, kept: 0, beads: false, horizon: false, strata: [], bays: [], sky: null,
+    route: new Int16Array(n).fill(-1), cost: new Float32Array(n), size: new Uint8Array(n), boxes: new Float32Array(0), facet: new Int16Array(n).fill(-1), freshX: 0, plate: null, stageH: 0,
   };
 }
 

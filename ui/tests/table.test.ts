@@ -3,7 +3,9 @@ import {
   BAR, FIELD_H, FOLD, HEAD, HOPPER, LABEL_CHAR, PAD, PILE_GAP, FLOOR_GAP, SCREEN, STRIP_H, WIDE, WS_NAMED, GUTTER, HELD_ALPHA, DRAFT_ALPHA,
   ASSAY_H, ASSAY_GAP, AXIS_H, LIST_GAP, RIBBON_H, SLOT_W, STAGE_FOOT, BEADS, BEAD_GAP, NORMAL, RESUMED_MS, TAIL, clipLabel, fitLabels, layoutTable, rowsToFit, unitWidth, type Item, type Table, type TableInput,
 } from '../lib/table';
-import { DIAMOND, DRAFT, FIELD, HELD, HOLLOW, WEAVE, targetsFor } from '../lib/field/store';
+import { DIAMOND, DRAFT, FIELD, HELD, HOLLOW, JEWEL, MERGED, WEAVE, targetsFor } from '../lib/field/store';
+import { BEAD_HELD_ALPHA, BAY_TOP, HORIZON_FILL } from '../lib/table';
+import { crestAt, extentAt } from '../lib/field/strata';
 import { parseMesh } from '../lib/mesh';
 
 const DAY = 86_400_000;
@@ -109,17 +111,19 @@ group('every grain', () => {
     expect(new Set(Array.from(g.r).map((r) => r * 2))).toEqual(new Set(BEADS));
     const dense = targetsFor(layoutTable(input(corpus(NORMAL + 100, DAY / 12))).seq)!;
     expect(dense.beads).toBe(false);
-    expect(new Set(Array.from(dense.r).map((r) => r * 2))).toEqual(new Set([2, 3, 4, 6]));
+    // Dense: the jewels are beads; every other grain keeps its square's size for its flight.
+    expect(new Set(Array.from(dense.r).filter((_, i) => !(dense.f[i]! & JEWEL)).map((r) => r * 2))).toEqual(new Set([2, 3, 4, 6]));
     items.forEach((c, i) => {
       expect(Boolean(g.f[i]! & DIAMOND)).toBe(c.kin === 'subagent');
       expect(Boolean(g.f[i]! & HOLLOW)).toBe(c.cost === null);
     });
     // Past two thousand kept, a size smaller.
     const many = layoutTable(input(corpus(2500, DAY / 20)));
-    expect(Math.max(...Array.from(targetsFor(many.seq)!.r)) * 2).toBe(4);
+    const m = targetsFor(many.seq)!;
+    expect(Math.max(...Array.from(m.r).filter((_, i) => !(m.f[i]! & JEWEL))) * 2).toBe(4);
   });
 
-  test('held grains are dust in their bay: inside its x-range, under the head, on the floor, banded by lab', () => {
+  test('held grains rest in their bay: inside its x-range, under its nameplate, on the floor, layered by lab', () => {
     const items = corpus(600);
     for (const [committed, drafting] of [[1, false], [3, false], [3, true], [6, false]] as const) {
       const meshes = committed + (drafting ? 1 : 0);
@@ -127,30 +131,31 @@ group('every grain', () => {
       const t = layoutTable(input(items, { committed, drafting, band }));
       const g = targetsFor(t.seq)!;
       const { unit } = t.geo;
-      const tableH = 900 - BAR;
+      const floor = t.geo.fieldY + t.geo.fieldH;
       const h = held(t, band, meshes);
       expect(h.length).toBeGreaterThan(0);
       for (const i of h) {
         const left = HOPPER + band[i]! * unit;
         expect(g.x[i]! - g.r[i]!).toBeGreaterThanOrEqual(left);
         expect(g.x[i]! + g.r[i]!).toBeLessThanOrEqual(left + unit - SCREEN);
-        expect(g.y[i]!).toBeGreaterThanOrEqual(HEAD + PILE_GAP);
-        expect(g.y[i]!).toBeLessThanOrEqual(tableH - FLOOR_GAP);
+        expect(g.y[i]! - g.r[i]!).toBeGreaterThanOrEqual(BAY_TOP);
+        expect(g.y[i]!).toBeLessThanOrEqual(floor);
         expect(g.f[i]! & HELD).toBeTruthy();
         const byDraft = drafting && band[i] === committed;
-        expect(g.a[i]).toBeCloseTo(byDraft ? DRAFT_ALPHA : HELD_ALPHA, 5);
+        // Merged grains are dust in flight; a bead or a crest jewel is crisp.
+        expect(g.a[i]).toBeCloseTo(byDraft ? DRAFT_ALPHA : g.f[i]! & MERGED ? HELD_ALPHA : BEAD_HELD_ALPHA, 5);
         expect(Boolean(g.f[i]! & DRAFT)).toBe(byDraft);
+        expect(Boolean(g.f[i]! & MERGED) !== Boolean(g.f[i]! & JEWEL)).toBe(true);
       }
-      // Banded by lab: within a bay, a higher row never holds a commoner lab.
+      // Layered by lab: a merged grain rests inside its own lab's layer of its bay's sediment.
       for (let b = 0; b < meshes; b++) {
-        const inBay = h.filter((i) => band[i] === b);
+        const body = g.strata.find((s) => s.bay === b)!;
+        expect(body).toBeDefined();
         const rank = (i: number) => ({ 'ore.clay': 0, 'ore.jade': 1, 'ore.lapis': 2 } as Record<string, number>)[items[i]!.ore]!;
-        const rows = [...new Set(inBay.map((i) => g.y[i]!))].sort((a, z) => z - a);
-        let last = -1;
-        for (const y of rows) {
-          const ranks = inBay.filter((i) => g.y[i] === y).map(rank);
-          expect(Math.min(...ranks)).toBeGreaterThanOrEqual(last);
-          last = Math.max(...ranks);
+        for (const i of h.filter((i) => band[i] === b && g.f[i]! & MERGED)) {
+          const up = body.base - g.y[i]!;
+          expect(up).toBeGreaterThanOrEqual(extentAt(body, rank(i) - 1, g.x[i]!) - 1e-3);
+          expect(up).toBeLessThanOrEqual(extentAt(body, rank(i), g.x[i]!) + 1e-3);
         }
       }
     }
@@ -158,36 +163,37 @@ group('every grain', () => {
 });
 
 group('the heap', () => {
-  test('dense: a true clock across; columns follow start time; stacks rise from the floor with no gaps', () => {
+  test('dense: a true clock across; each grain in its time column, inside its lab\'s layer of the horizon', () => {
     const items = corpus(NORMAL + 300, DAY / 7);
     const t = layoutTable(input(items));
     const g = targetsFor(t.seq)!;
     const floor = t.geo.fieldY + t.geo.fieldH;
+    expect(g.horizon).toBe(true);
+    const body = g.strata.find((s) => s.key === 'pan')!;
+    const merged = items.map((_, i) => i).filter((i) => g.f[i]! & MERGED);
     // Older is never to the right of newer.
-    for (let i = 1; i < items.length; i++) expect(g.x[i]!).toBeLessThanOrEqual(g.x[i - 1]! + 1e-3);
-    const cols = new Map<number, number[]>();
-    for (let i = 0; i < items.length; i++) cols.set(g.x[i]!, [...(cols.get(g.x[i]!) ?? []), g.y[i]!]);
-    for (const ys of cols.values()) {
-      const slots = ys.map((y) => Math.round((floor - y) / t.pitch - 0.5)).sort((a, b) => a - b);
-      expect(slots).toEqual(slots.map((_, k) => k));
-    }
-    // The largest pitch that fits the tallest column into the band.
-    const tallest = Math.max(...[...cols.values()].map((ys) => ys.length));
-    expect(tallest * t.pitch).toBeLessThanOrEqual(FIELD_H);
-    for (let i = 0; i < items.length; i++) {
-      expect(g.y[i]!).toBeGreaterThan(t.geo.fieldY);
-      expect(g.y[i]!).toBeLessThan(floor);
+    for (let k = 1; k < merged.length; k++) expect(g.x[merged[k]!]!).toBeLessThanOrEqual(g.x[merged[k - 1]!]! + 1e-3);
+    const rank = (i: number) => ({ 'ore.clay': 0, 'ore.jade': 1, 'ore.lapis': 2 } as Record<string, number>)[items[i]!.ore]!;
+    for (const i of merged) {
+      const up = floor - g.y[i]!;
+      expect(up).toBeGreaterThanOrEqual(extentAt(body, rank(i) - 1, g.x[i]!) - 0.05);
+      expect(up).toBeLessThanOrEqual(extentAt(body, rank(i), g.x[i]!) + 0.05);
       expect(g.f[i]! & FIELD).toBeTruthy();
     }
+    // The horizon leaves the top 30% of the band to its jewels.
+    let crest = 0;
+    for (let x = t.geo.panX; x < 1440; x++) crest = Math.max(crest, crestAt(body, x));
+    expect(crest).toBeLessThanOrEqual(t.geo.fieldH * HORIZON_FILL + 1e-3);
+    expect(crest).toBeGreaterThan(0);
   });
 
-  test('dense: a swarm is a strand, the parent lowest, its children above in spawn order, folded at eight', () => {
-    const items = corpus(NORMAL + 60, DAY / 20);
+  test('a narrow strip\'s swarm is a strand, the parent lowest, its children above in spawn order, folded at eight', () => {
+    const items = corpus(NORMAL - 100, DAY / 20);
     // c00010 spawned twelve children, started just after it.
     const parent = items[10]!;
     const swarm = Array.from({ length: 12 }, (_, k): Item => ({ ...parent, id: `kid${k}`, at: parent.at + (k + 1) * 60_000, parent: parent.id, kin: 'subagent' }));
     const all = [...items.slice(0, 10), ...swarm.reverse(), ...items.slice(10)];
-    const t = layoutTable(input(all));
+    const t = layoutTable(input(all, { width: 700 }));
     const g = targetsFor(t.seq)!;
     const at = (id: string) => all.findIndex((c) => c.id === id);
     const p = at(parent.id);

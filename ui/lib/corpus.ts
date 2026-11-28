@@ -390,6 +390,11 @@ export interface Sifted {
   specs: MeshSpec[];
   /** Per conversation of `all`: the first mesh that holds it, or `specs.length` when it passes them all. */
   band: number[];
+  /**
+   * Per conversation: were the mesh that holds it lifted, the next mesh that would
+   * hold it too (`specs.length`: none, it would reach the pan). For a kept one, `specs.length`.
+   */
+  next: number[];
   /** Per mesh: how many it holds. */
   held: number[];
   /** Per mesh: its text search failed (it then passes everything). */
@@ -423,6 +428,7 @@ export async function sifted(stack: string, draft: string, epoch: number, offset
   const near = asked.map((a) => a.near);
 
   const band: number[] = new Array(all.length);
+  const next: number[] = new Array(all.length);
   const held: number[] = specs.map(() => 0);
   const kept: Conversation[] = [];
   for (let i = 0; i < all.length; i++) {
@@ -432,7 +438,13 @@ export async function sifted(stack: string, draft: string, epoch: number, offset
       if (!passes(specs[m]!, c, epoch, offset, found[m]!)) { stop = m; break; }
     }
     band[i] = stop;
+    // Where it would go were its mesh lifted (Note 8): on through the rest until one holds it.
+    let then = specs.length;
+    for (let m = stop + 1; m < specs.length; m++) {
+      if (!passes(specs[m]!, c, epoch, offset, found[m]!)) { then = m; break; }
+    }
+    next[i] = then;
     if (stop === specs.length) kept.push(c); else held[stop]!++;
   }
-  return { all, tokens, committed: committed.length, specs, band, held, failed, near, kept };
+  return { all, tokens, committed: committed.length, specs, band, next, held, failed, near, kept };
 }

@@ -56,6 +56,14 @@ shape Mesh
   slot: bool
   state: string
   x: number
+  // Its bay's readout (Note 7): what the priced part of its catch cost ("$2.4k held", or ""
+  // when none is priced), its commonest labs' marks, and the row's top in table px.
+  readout: string
+  readLabs: string[]
+  readY: number
+  // The same fact for the nameplate's label, and where a lift would send the catch (Note 8).
+  heldSaid: string
+  liftNote: string
 
 // The plate's cost scale: a decade's height in the field and the mesh it stands ($>10).
 shape Decade
@@ -108,6 +116,14 @@ shape FieldProbe
   shed: number
   hot: number
   loupe: number
+  // The strata (pass two): the dense horizon is drawn; how many jewels float over it; each
+  // bay as "index:mode:held" ("0:strata:379,1:beads:22"); the last ghost set drawn
+  // ("pan:142,bay1:237,edge:120"); how many strata morphs have run.
+  horizon: bool
+  jewels: number
+  bays: string
+  ghosts: string
+  morphs: number
 
 // A landing the flight model predicts: when (ms after the answer), how loud, how high, where.
 shape Landing

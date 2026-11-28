@@ -19,7 +19,8 @@ import type { Result } from '../app.contract.d.ts';
 import { HARNESS_MARKS, vendorMark } from './marks';
 import { PERIODS, spanAt, type MeshSpec, type Period, type Span } from './mesh';
 import { buildGrid } from './field/grid';
-import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, WEAVE, blankTargets, keepTargets, type Clock, type Screen, type Solid, type Targets } from './field/store';
+import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Screen, type Sky, type Solid, type Strata, type Targets } from './field/store';
+import { crestAt, extentAt, skyOf, smooth } from './field/strata';
 import { minorFor, ticksOf } from './field/clock';
 import { oreIndex } from './field/palette';
 import { massOf } from './field/sim';
@@ -91,6 +92,20 @@ export const BEADS = [5, 7, 9, 12] as const;
 export const BEAD_GAP = 1.5, BEAD_MIN_SCALE = 0.5;
 /** A session that ran longer than this was resumed: its trail is a short fading tail, not a line across the plate. */
 export const RESUMED_MS = 12 * 3_600_000, TAIL = 24;
+/** The dense horizon fills this share of the band; the rest is headroom for its jewels. */
+export const HORIZON_FILL = 0.7;
+/** The dense pan's jewels: this share of the kept, within these bounds; its kernel (px). */
+export const JEWEL_SHARE = 0.006, JEWELS_MIN = 60, JEWELS_MAX = 120, HORIZON_SIGMA = 5;
+/** The dense pan's jewels against a normal count's beads; a smoothed horizon is raised to its line by at most this. */
+export const JEWEL_SCALE = 0.82, HORIZON_LIFT = 3;
+/** A bay holding more than this is sediment; this many or fewer are beads. */
+export const BAY_BEADS = 35;
+/** A sediment bay's crest jewels: this share of its catch, within these bounds. */
+export const BAY_JEWEL_SHARE = 0.03, BAY_JEWELS_MIN = 8, BAY_JEWELS_MAX = 12;
+/** A mound's least height; its readout's height; the room a mound leaves above it for the readout and its jewels. */
+export const MOUND_MIN = 10, READ_H = 14, MOUND_ROOM = 34;
+/** A bay's beads and jewels against the pan's (smaller: the bay is narrow); a held bead's alpha. */
+export const BAY_BEAD_SCALE = 0.78, BAY_JEWEL_SCALE = 0.72, BEAD_HELD_ALPHA = 0.85;
 /** The strip below 900 px. */
 export const STRIP_H = 96, STRIP_BAY = 14, STRIP_GUTTER = 16, STRIP_AXIS = 14;
 export const STRIP_PITCHES = [4, 3, 2.5, 2, 1.5] as const;
@@ -156,6 +171,8 @@ export interface TableInput {
   /** A tray is out beside the list (a solid wall to the grains), on the assay page (the pan is covered). */
   tray?: boolean;
   weighing?: boolean;
+  /** Per item held by a mesh: the next mesh that would hold it were that one lifted (the mesh count: none, the pan). */
+  route?: readonly number[];
 }
 
 export interface Table {
@@ -173,6 +190,8 @@ export interface Table {
   /** The field's answer, by sequence number (lib/field/store.ts). */
   seq: number;
   targets: Targets;
+  /** Per mesh (committed, then the draft): its readout's top, in table px. */
+  readY: number[];
 }
 
 // ---- Horizontal -----------------------------------------------------------------
@@ -198,8 +217,13 @@ interface Facts {
   children: Map<number, number[]>;
   /** Lab rank (commonest 0): the order the heap settles in, fixed per corpus. */
   labRank: Uint8Array;
+  /** The ore of each lab rank (rank 0 the commonest). */
+  rankOre: Uint8Array;
   costRank: Float32Array;
   at: Float64Array;
+  tokens: Float64Array;
+  /** Cost, NaN when unpriced. */
+  cost: Float32Array;
 }
 const perCorpus = new WeakMap<readonly Item[], Facts>();
 
@@ -234,7 +258,12 @@ function factsOf(items: readonly Item[]): Facts {
   const rankOf = new Map([...labs].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([c], r) => [c, r]));
   const labRank = new Uint8Array(n);
   for (let i = 0; i < n; i++) labRank[i] = rankOf.get(colour[i]!) ?? 0;
-  f = { ids, mass, colour, size, flags, parentOf, children, labRank, costRank, at: Float64Array.from(items, (c) => c.at) };
+  const rankOre = new Uint8Array(Math.max(1, rankOf.size));
+  for (const [c, r] of rankOf) rankOre[r] = c;
+  f = {
+    ids, mass, colour, size, flags, parentOf, children, labRank, rankOre, costRank, at: Float64Array.from(items, (c) => c.at),
+    tokens: Float64Array.from(items, (c) => c.tokens), cost: Float32Array.from(items, (c) => (c.cost === null ? NaN : c.cost)),
+  };
   perCorpus.set(items, f);
   return f;
 }
@@ -646,7 +675,8 @@ export function layoutTable(input: TableInput): Table {
   const beads = wide && baseN <= NORMAL;
 
   const t = blankTargets(N);
-  t.ids = f.ids; t.at = f.at; t.mass = f.mass; t.parentOf = f.parentOf;
+  t.ids = f.ids; t.at = f.at; t.mass = f.mass; t.parentOf = f.parentOf; t.cost = f.cost; t.size = f.size;
+  if (input.route) for (let i = 0; i < N; i++) { const r = input.route[i] ?? meshCount; t.route[i] = r >= meshCount || band[i]! >= meshCount ? -1 : r; }
   t.mode = !wide ? 'strip' : reading ? 'spine' : arrange;
   t.stack = input.stack ?? ''; t.draft = input.draft ?? ''; t.arrange = arrange; t.openId = input.openId;
   t.width = W; t.height = input.height; t.wide = wide; t.kept = keptN; t.beads = beads;
@@ -666,7 +696,10 @@ export function layoutTable(input: TableInput): Table {
     const clock = clockOf(items, base, 2, sw - 2, 4, floorY, input.offset);
     const ruler = rulerOf(items, base, isKept, clock);
     const bins = ruler.bins.map((b, i): Bin => ({ token: b.token, x: 0, w: 0, label: b.label, mark: '', kept: ruler.kept[i]!, total: b.count, title: `${b.name} · ${ruler.kept[i]} of ${b.count} kept` }));
-    placeHeap(t, items, f, base, isKept, clock, floorY - 4, STRIP_PITCHES, keptN > MANY ? SIDES_MANY : SIDES, 1);
+    // Dense, the strip is the same horizon as the stage's, its jewels a little smaller.
+    const dense = baseN > NORMAL;
+    const heap = placeHeap(t, items, f, base, isKept, clock, dense ? Math.floor((floorY - 4) * HORIZON_FILL) : floorY - 4, STRIP_PITCHES, keptN > MANY ? SIDES_MANY : SIDES, 1, floorY);
+    if (dense) horizonOf(t, f, isKept, clock, heap, floorY, 4, JEWEL_SCALE * 0.75);
     for (let i = 0; i < N; i++) {
       if (isKept(i)) continue;
       t.x[i] = Math.min(sw - 8, STRIP_CHIP_X + band[i]! * STRIP_CHIP_W);
@@ -676,9 +709,9 @@ export function layoutTable(input: TableInput): Table {
     }
     t.clock = clock; t.fieldY = 4; t.fieldH = floorY - 4; t.hopperX = 0; t.hopperY = sh / 2;
     t.screens = [];
-    t.grid = buildGrid(t.x, t.y, t.r, N, sw, sh, (i) => t.a[i]! > 0);
+    t.grid = buildGrid(t.x, t.y, t.r, N, sw, sh, (i) => t.a[i]! > 0 && !(t.f[i]! & MERGED));
     const seq = keepTargets(t);
-    return { geo, meshX, bins, decades: [], arrange, rows: 0, pitch: t.pitch, drawn: N, seq, targets: t };
+    return { geo, meshX, bins, decades: [], arrange, rows: 0, pitch: t.pitch, drawn: N, seq, targets: t, readY: [] };
   }
 
   // ---- The field band ----------------------------------------------------------------
@@ -700,14 +733,17 @@ export function layoutTable(input: TableInput): Table {
     if (arrange === 'when' && beads) {
       if (!reading) { const m = placeMounds(t, items, f, isKept, clock, bandH); pitch = m.pitch; rows = m.rows; }
     } else if (arrange === 'when') {
-      const heap = placeHeap(t, items, f, base, isKept, clock, bandH, PITCHES, sides, reading ? 0 : 1);
+      // Dense (Note 4): the heap fills 70% of the band and is drawn as a horizon; its jewels float in the rest.
+      const heap = placeHeap(t, items, f, base, isKept, clock, Math.floor(bandH * HORIZON_FILL), PITCHES, sides, reading ? 0 : 1, floorY);
       pitch = heap.pitch; rows = Math.round(bandH / heap.py);
+      if (!reading) horizonOf(t, f, isKept, clock, heap, floorY, fieldY, JEWEL_SCALE);
     } else {
       const scale = scaleMemo.get(items) ?? scaleOf(items);
       scaleMemo.set(items, scale);
       const top = fieldY + 6, bottom = floorY - GUTTER - 4;
       const yOf = (cost: number) => bottom - ((Math.log10(Math.max(0.01, cost)) - scale.lo) / (scale.hi - scale.lo)) * (bottom - top);
       plateY = yOf;
+      t.plate = { top, bottom, lo: scale.lo, hi: scale.hi, gutter: floorY - GUTTER / 2 };
       decades = [];
       for (let e = scale.lo; e <= scale.hi; e++) decades.push({ token: decadeToken(e), y: Math.round(yOf(10 ** e)), label: decadeLabel(e) });
       if (!reading) placePlate(t, items, f, isKept, clock, yOf, floorY - GUTTER / 2, sides, keptN, beads);
@@ -733,6 +769,23 @@ export function layoutTable(input: TableInput): Table {
       col += cols + 1;
       return { token: b.token, x, w, label: b.name, mark: b.mark, kept: kept[index]!, total: b.count, title: `${b.name} · ${kept[index]!} of ${b.count} kept` };
     });
+    // Where a held grain would land were its mesh lifted: its own compartment, the `other`
+    // that took its value, or a new-strata zone right of the last one (Note 8).
+    t.boxes = Float32Array.from(bins.flatMap((b) => [b.x, b.w]));
+    const last = bins[bins.length - 1];
+    t.freshX = Math.min(fieldX1 - 24, last ? last.x + last.w + 2 * pitch + 4 : fieldX);
+    const keyOf = arrange === 'ws' ? (c: Item) => c.name : arrange === 'via' ? (c: Item) => c.harness : (c: Item) => c.vendor;
+    const prefix = `${arrange}:`;
+    const named = new Map<string, number>();
+    grouping.bins.forEach((b, k) => { if (b.token.startsWith(prefix)) named.set(b.token.slice(prefix.length), k); });
+    const otherAt = grouping.bins.findIndex((b) => b.token === '');
+    const present = new Set<string>();
+    for (let i = 0; i < N; i++) if (base[i]) present.add(keyOf(items[i]!));
+    for (let i = 0; i < N; i++) {
+      if (grouping.of[i]! >= 0) { t.facet[i] = grouping.of[i]!; continue; }
+      const key = keyOf(items[i]!), at = named.get(key);
+      t.facet[i] = at !== undefined ? at : otherAt >= 0 && present.has(key) ? otherAt : -1;
+    }
     if (!reading) {
       const placed = new Int32Array(grouping.bins.length);
       for (let i = N - 1; i >= 0; i--) {
@@ -769,24 +822,16 @@ export function layoutTable(input: TableInput): Table {
     t.strand = new Int32Array(0);
   }
 
-  // ---- The bays: held grains pile against their screen, banded by lab ----------------------
+  // ---- The bays: each catch piled against its screen, beads or sediment (Note 7) ----------------
   // On the stage's floor, the same line as the heap's: each bay's pile under its nameplate, against its wire.
-  pileBays(t, f, band, meshCount, input.drafting, input.committed,
-    (b) => ({ x0: HOPPER + b * unit + 6, x1: HOPPER + b * unit + unit - SCREEN - 2, y0: BAY_TOP, y1: floorY - 1 }), BAY_PITCHES);
-  if (arrange === 'plate' && plateY) {
-    // On the plate a held grain keeps its cost's height in its bay, packed from its wire leftwards.
-    const used = new Map<string, number>();
-    for (let i = 0; i < N; i++) {
-      if (isKept(i)) continue;
-      const b = band[i]!, x1 = HOPPER + b * unit + unit - SCREEN - 2, x0 = HOPPER + b * unit + 6;
-      const c = items[i]!, y = c.cost === null ? floorY - GUTTER / 2 : plateY(c.cost);
-      const key = `${b}:${Math.round(y / 3)}`, k = used.get(key) ?? 0;
-      used.set(key, k + 1);
-      const per = Math.max(1, Math.floor((x1 - x0) / 3));
-      t.x[i] = x1 - (k % per) * 3 - 1.5;
-      t.y[i] = y;
-    }
-  }
+  const written0 = (input.stack ?? '') === '' ? [] : input.stack!.split('|');
+  const unsign = (k: string) => (k.startsWith('-') ? k.slice(1) : k);
+  const bayKey = (b: number) => `bay:${unsign(b < input.committed ? (written0[b] ?? `${b}`) : (input.draft ?? ''))}`;
+  const readY = pileBays(t, f, band, meshCount, input.drafting, input.committed,
+    (b) => ({ x0: HOPPER + b * unit + 6, x1: HOPPER + b * unit + unit - SCREEN - 2, y0: BAY_TOP, y1: floorY - 1, key: bayKey(b) }),
+    arrange === 'plate' && plateY ? { yOf: (i) => (Number.isNaN(f.cost[i]!) ? floorY - GUTTER / 2 : plateY!(f.cost[i]!)), top: fieldY + 6, gutterY: floorY - GUTTER / 2 } : null);
+  // The pan's surface, where a lifted bay's grains would land.
+  if (!t.sky && !reading) t.sky = skyFromGrains(t, fieldX - PAD, fieldX1 + PAD, floorY, (i) => isKept(i) && (t.f[i]! & FIELD) !== 0);
 
   // ---- Screens, solids, glow, the hit grid ---------------------------------------------
   t.screens = [];
@@ -814,30 +859,33 @@ export function layoutTable(input: TableInput): Table {
   t.solids = solids;
   t.hopperX = HOPPER / 2; t.hopperY = fieldY + bandH / 2;
 
-  // The heaviest of the kept glow in dark mode.
-  const priced: number[] = [];
-  for (let i = 0; i < N; i++) if (isKept(i) && f.costRank[i]! > 0 && !reading) priced.push(i);
-  priced.sort((a, b) => f.costRank[b]! - f.costRank[a]!);
-  t.glow = Int32Array.from(priced.slice(0, Math.min(GLOW_MAX, Math.ceil(keptN * GLOW_SHARE))));
+  // The heaviest of the kept glow in dark mode (dense, the jewels: horizonOf chose them).
+  if (!t.horizon) {
+    const priced: number[] = [];
+    for (let i = 0; i < N; i++) if (isKept(i) && f.costRank[i]! > 0 && !reading) priced.push(i);
+    priced.sort((a, b) => f.costRank[b]! - f.costRank[a]!);
+    t.glow = Int32Array.from(priced.slice(0, Math.min(GLOW_MAX, Math.ceil(keptN * GLOW_SHARE))));
+  }
 
   // Hit-testing: every grain not under the list, a tray or the reader.
   const under = (i: number) => solids.some((s) => t.x[i]! > s.x0 && t.x[i]! < s.x1 && t.y[i]! > s.y0 && t.y[i]! < s.y1);
-  t.grid = buildGrid(t.x, t.y, t.r, N, W, tableH, (i) => t.a[i]! > 0 && !under(i));
+  // A merged grain is part of a body of strata at rest: never picked there.
+  t.grid = buildGrid(t.x, t.y, t.r, N, W, tableH, (i) => t.a[i]! > 0 && !(t.f[i]! & MERGED) && !under(i));
   const seq = keepTargets(t);
-  return { geo, meshX, bins, decades, arrange, rows, pitch, drawn: N, seq, targets: t };
+  return { geo, meshX, bins, decades, arrange, rows, pitch, drawn: N, seq, targets: t, readY };
 }
 
 /** The heap: each unit in its column from the floor, a strand folding at FOLD. Writes kept grains and strands. */
 function placeHeap(
   t: Targets, items: readonly Item[], f: Facts, base: Uint8Array, isKept: (i: number) => boolean, clock: Clock, band: number,
-  pitches: readonly number[], sides: readonly number[], live: number,
+  pitches: readonly number[], sides: readonly number[], live: number, floorAt?: number,
 ): Heap {
   const heap = heapFor(items, f, base, clock, band, pitches);
   t.pitch = heap.pitch;
   if (!live) return heap;
   const { pitch: p, py, cols, unitStart, members, unitCol } = heap;
   const h = new Int32Array(cols + 64);
-  const floorY = clock.y0 + band;
+  const floorY = floorAt ?? clock.y0 + band;
   const strandStart: number[] = [0], strand: number[] = [];
   const kept: number[] = [];
   for (let u = 0; u + 1 < unitStart.length; u++) {
@@ -994,40 +1042,368 @@ function placePlate(
   t.tethers = Int32Array.from(tethers);
 }
 
-/** Held grains: each bay's pile, from the floor up and from its screen leftwards, banded by lab. */
+// ---- Strata: the dense horizon, a bay's sediment, the plate's drift ----------------------------
+
+const fract = (v: number) => v - Math.floor(v);
+/** A deterministic number in [0, 1) per grain and salt: no clock, no Math.random. */
+export const hash01 = (i: number, salt: number) => fract(Math.sin((i + 1) * 12.9898 + salt * 78.233) * 43758.5453);
+const hashKey = (k: string) => { let h = 7; for (let q = 0; q < k.length; q++) h = (h * 31 + k.charCodeAt(q)) | 0; return (h >>> 0) / 4294967296; };
+
+/** The `k` costliest of `list`: the priced by cost, then the unpriced by tokens; the dearest first. */
+export function costliest(list: readonly number[], cost: Float32Array, tokens: Float64Array, k: number): number[] {
+  if (k <= 0) return [];
+  return [...list].sort((a, b) => {
+    const pa = Number.isNaN(cost[a]!) ? 0 : 1, pb = Number.isNaN(cost[b]!) ? 0 : 1;
+    if (pa !== pb) return pb - pa;
+    if (pa === 1 && cost[a] !== cost[b]) return cost[b]! - cost[a]!;
+    return tokens[b]! - tokens[a]! || a - b;
+  }).slice(0, k);
+}
+
+/** How many jewels a dense pan of `kept` carries. */
+export const jewelCount = (kept: number) => Math.min(kept, clamp(JEWELS_MIN, Math.round(kept * JEWEL_SHARE), JEWELS_MAX));
+/** How many crest jewels a sediment bay of `held` carries (at most). */
+export const bayJewelCount = (held: number) => Math.min(held, clamp(BAY_JEWELS_MIN, Math.round(held * BAY_JEWEL_SHARE), BAY_JEWELS_MAX));
+
+/** Candidate offsets for settling a bead where another already is, the nearest first. */
+const OFFSETS: readonly (readonly [number, number])[] = (() => {
+  const o: [number, number][] = [];
+  for (let dy = -44; dy <= 44; dy++) for (let dx = -12; dx <= 12; dx++) o.push([dx, dy]);
+  return o.sort((a, b) => Math.abs(a[1]) + 1.6 * Math.abs(a[0]) - (Math.abs(b[1]) + 1.6 * Math.abs(b[0])) || a[1] - b[1] || a[0] - b[0]);
+})();
+
+interface Placed { x: number; y: number; r: number }
+const clear = (placed: readonly Placed[], x: number, y: number, r: number, gap: number) => {
+  for (const p of placed) {
+    const dx = p.x - x, d = p.r + r + gap;
+    if (dx > d || dx < -d) continue;
+    const dy = p.y - y;
+    if (dx * dx + dy * dy < d * d) return false;
+  }
+  return true;
+};
+
+/**
+ * The dense pan at rest (Note 4): a horizon of stacked lab strata over the heap's
+ * own columns, so it and the real grains agree, with the costliest of the kept
+ * floating above it as jewels. Every other kept grain is MERGED: it keeps a rest
+ * point in its time column inside its lab's layer, and is drawn only in flight.
+ */
+function horizonOf(t: Targets, f: Facts, isKept: (i: number) => boolean, clock: Clock, heap: Heap, floorY: number, topY: number, beadScale: number): void {
+  const N = t.n, p = heap.pitch, py = heap.py, cols = heap.cols, L = f.rankOre.length;
+  const kept: number[] = [];
+  for (let i = 0; i < N; i++) if (isKept(i) && t.f[i]! & FIELD) kept.push(i);
+  const jewels = costliest(kept, f.cost, f.tokens, jewelCount(kept.length));
+  const isJewel = new Uint8Array(N);
+  for (const i of jewels) isJewel[i] = 1;
+  const pad = Math.ceil((3 * HORIZON_SIGMA) / p) + 1, n = cols + 2 * pad;
+  const count = new Float32Array(L * n), col = new Int32Array(N);
+  for (const i of kept) {
+    if (isJewel[i]) continue;
+    const c = clamp(0, Math.floor((t.x[i]! - clock.x0) / p), cols - 1) + pad;
+    col[i] = c;
+    count[f.labRank[i]! * n + c]!++;
+  }
+  // Cumulative by layer, then smoothed: a kernel over the columns, so it reads as terrain and keeps its valleys.
+  const tops = new Float32Array(L * n), run = new Float32Array(n);
+  for (let l = 0; l < L; l++) {
+    for (let k = 0; k < n; k++) run[k]! += count[l * n + k]! * py;
+    tops.set(smooth(run, HORIZON_SIGMA / p), l * n);
+  }
+  // Smoothing lowers the peaks: the horizon is raised (never more than HORIZON_LIFT times) until its
+  // highest crest meets the line the heap was fitted to, so it fills its 70% and the jewels keep the rest.
+  let peak = 0;
+  for (let k = 0; k < n; k++) peak = Math.max(peak, tops[(L - 1) * n + k]!);
+  const lift = peak > 0 ? Math.min(HORIZON_LIFT, (floorY - topY) * HORIZON_FILL / peak) : 1;
+  if (lift > 1) for (let q = 0; q < tops.length; q++) tops[q]! *= lift;
+  const body: Strata = { key: 'pan', side: 0, base: floorY, s0: clock.x0 + p / 2 - pad * p, ds: p, n, layers: L, ore: f.rankOre.slice(), tops, alpha: 1, bay: -1, ground: 0 };
+  // Each merged grain rests inside its own layer in its column, spread through the layer's thickness there.
+  const seen = new Int32Array(L * n);
+  for (const i of kept) {
+    if (isJewel[i]) continue;
+    const l = f.labRank[i]!, k = col[i]!, cnt = count[l * n + k]!, j = seen[l * n + k]!++;
+    const lo = l > 0 ? tops[(l - 1) * n + k]! : 0, hi = tops[l * n + k]!;
+    t.y[i] = floorY - (lo + ((j + 0.5) / Math.max(1, cnt)) * Math.max(0, hi - lo));
+    t.f[i]! |= MERGED;
+  }
+  // The jewels: at their true time x, above the crest, the dearer the higher, settled so none overlap.
+  let crestMax = 0;
+  for (let k = 0; k < n; k++) crestMax = Math.max(crestMax, tops[(L - 1) * n + k]!);
+  const headTop = topY + 2, headBottom = floorY - crestMax - 3;
+  let lmin = Infinity, lmax = -Infinity;
+  for (const i of jewels) if (!Number.isNaN(f.cost[i]!) && f.cost[i]! > 0) { const v = Math.log10(f.cost[i]!); lmin = Math.min(lmin, v); lmax = Math.max(lmax, v); }
+  const span = clock.t1 - clock.t0 || 1;
+  const placed: Placed[] = [];
+  for (const i of jewels) {
+    const r = (BEADS[f.size[i]!]! * beadScale) / 2;
+    const at = f.at[i]! > 0 ? f.at[i]! : clock.t0;
+    const x = clock.x0 + ((at - clock.t0) / span) * (clock.x1 - clock.x0);
+    const c = f.cost[i]!;
+    const u = Number.isNaN(c) || !(c > 0) || lmax <= lmin ? (Number.isNaN(c) ? 0 : 1) : (Math.log10(c) - lmin) / (lmax - lmin);
+    const y = headBottom - r - u * Math.max(0, headBottom - headTop - 2 * r);
+    let best: [number, number] = [x, y];
+    for (const [dx, dy] of OFFSETS) {
+      const X = x + dx, Y = y + dy;
+      if (Y - r < headTop || Y + r > floorY - crestAt(body, X) - 1.5 || X < clock.x0 - 4 || X > clock.x1 + 4) continue;
+      if (clear(placed, X, Y, r, 1)) { best = [X, Y]; break; }
+    }
+    placed.push({ x: best[0], y: best[1], r });
+    t.x[i] = best[0]; t.y[i] = best[1]; t.r[i] = r; t.a[i] = 1;
+    t.f[i] = (t.f[i]! & ~MERGED) | JEWEL | FIELD;
+  }
+  // Threads would run through grains that are not drawn: the dense pan has none at rest.
+  t.strandStart = new Int32Array(1); t.strand = new Int32Array(0); t.strandOf.fill(-1);
+  t.strata.push(body);
+  t.horizon = true;
+  t.sky = skyOf(body, clock.x0 - PAD, clock.x1 + PAD);
+  t.glow = Int32Array.from(jewels.slice(0, GLOW_MAX));
+}
+
+/** A sky from the tops of resting grains (the beads' mounds, the compartments). */
+function skyFromGrains(t: Targets, x0: number, x1: number, floorY: number, admit: (i: number) => boolean): Sky {
+  const top = new Float32Array(Math.max(1, Math.ceil(x1 - x0) + 1)).fill(floorY);
+  for (let i = 0; i < t.n; i++) {
+    if (!admit(i)) continue;
+    const r = t.r[i]!, a = Math.max(0, Math.floor(t.x[i]! - r - x0)), b = Math.min(top.length - 1, Math.ceil(t.x[i]! + r - x0));
+    for (let k = a; k <= b; k++) top[k] = Math.min(top[k]!, t.y[i]! - r);
+  }
+  return { x0, top };
+}
+
+/** The readout's top above a pile: over its first `span` px from the bay's left, clear of the crest and its jewels. */
+function readAbove(sky: Sky, x0: number, span: number, y0: number, y1: number): number {
+  let top = y1;
+  for (let x = x0; x <= x0 + span; x++) { const k = Math.round(x - sky.x0); if (k >= 0 && k < sky.top.length) top = Math.min(top, sky.top[k]!); }
+  return Math.round(clamp(y0 + 2, top - 5 - READ_H, y1 - READ_H - 2));
+}
+
+interface BayArea { x0: number; x1: number; y0: number; y1: number; key: string }
+interface BayGrains { alpha: number; beadAlpha: number; heldAlpha: number }
+
+/** A small catch: full-size beads piled against the wire at an angle of repose, with air between. */
+function beadPile(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: BayGrains): Sky {
+  const w = a.x1 - a.x0, room = a.y1 - a.y0 - MOUND_ROOM + 8;
+  let scale = BAY_BEAD_SCALE, p = 0, cols = 1;
+  const h = new Int32Array(64);
+  for (; ; scale *= 0.9) {
+    p = BEADS[3] * scale + 2.5;
+    cols = Math.max(1, Math.min(64, Math.floor(w / p)));
+    h.fill(0);
+    let tallest = 0;
+    for (let q = 0; q < list.length; q++) { let c = 0; while (c + 1 < cols && h[c]! > h[c + 1]!) c++; tallest = Math.max(tallest, ++h[c]!); }
+    if (tallest * p <= room || scale < 0.3) break;
+  }
+  h.fill(0);
+  for (const i of list) {
+    let c = 0;
+    while (c + 1 < cols && h[c]! > h[c + 1]!) c++;
+    const row = h[c]!++;
+    t.x[i] = a.x1 - (c + 0.5) * p;
+    t.y[i] = a.y1 - (row + 0.5) * p;
+    t.r[i] = (BEADS[f.size[i]!]! * scale) / 2;
+    t.a[i] = g.beadAlpha;
+    t.f[i]! |= JEWEL;
+  }
+  const mine = new Set(list);
+  return skyFromGrains(t, a.x0, a.x1, a.y1, (i) => mine.has(i));
+}
+
+/** Per layer and sample, each layer's thickness wavers a little, like sediment; normalised so the layers fill the crest. */
+function drape(cnt: Float32Array, held: number, v: number, seed: number, out: Float32Array): void {
+  let sum = 0;
+  for (let l = 0; l < cnt.length; l++) {
+    const ph = seed * 6.283 + l * 1.7;
+    const noise = 0.6 * Math.sin(6.283 * (1.3 * v) + ph) + 0.4 * Math.sin(6.283 * (2.9 * v) + ph * 2.3);
+    out[l] = cnt[l]! === 0 ? 0 : (cnt[l]! / held) * (1 + 0.24 * noise);
+    sum += out[l]!;
+  }
+  for (let l = 0; l < cnt.length; l++) out[l] = sum > 0 ? out[l]! / sum : 0;
+}
+
+/**
+ * A large catch (Note 7): a silky sediment mound against the wire, highest there,
+ * falling away upstream on a smooth dune profile; its height is the bay's share of
+ * the corpus. Stacked by lab, the commonest lowest, the layers draping with the
+ * dune and thinning toward its toe. Its costliest rest along the crest as jewels;
+ * the rest are MERGED inside their own layer.
+ */
+function mound(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: BayGrains, share: number, b: number): { body: Strata; sky: Sky; jewels: number } {
+  const L = f.rankOre.length, w = a.x1 - a.x0, held = list.length;
+  const hmax = Math.max(MOUND_MIN, a.y1 - a.y0 - MOUND_ROOM);
+  const H = clamp(MOUND_MIN, share * hmax, hmax);
+  const len = clamp(w * 0.5, H / 0.42, w);
+  const n = Math.max(3, Math.round(len) + 1), ds = len / (n - 1), s0 = a.x1 - len;
+  const cnt = new Float32Array(L);
+  for (const i of list) cnt[f.labRank[i]!]!++;
+  const seed = hashKey(a.key), th = new Float32Array(L), tops = new Float32Array(L * n);
+  for (let k = 0; k < n; k++) {
+    const pos = s0 + k * ds, v = (a.x1 - pos) / len;
+    const prof = 0.5 * (1 + Math.cos(Math.PI * Math.pow(Math.min(1, v), 0.85)));
+    // The crest's character: a long swell and a fine ripple, fading toward the toe.
+    const ripple = Math.min(1, H / 28) * Math.sqrt(prof) * (0.9 * Math.sin(pos * 0.21 + seed * 9) + 0.45 * Math.sin(pos * 0.73 + seed * 17));
+    const crest = Math.max(0, H * prof + ripple);
+    drape(cnt, held, v, seed, th);
+    let cum = 0;
+    for (let l = 0; l < L; l++) { cum += th[l]!; tops[l * n + k] = l === L - 1 ? crest : crest * Math.min(1, cum); }
+  }
+  const body: Strata = { key: a.key, side: 0, base: a.y1, s0, ds, n, layers: L, ore: f.rankOre.slice(), tops, alpha: g.alpha, bay: b, ground: 1 };
+  const sky = skyOf(body, a.x0, a.x1);
+  // The costliest along the crest, the dearest at the wire.
+  const want = costliest(list, f.cost, f.tokens, bayJewelCount(held));
+  const isJewel = new Set<number>();
+  let x = a.x1 - 1.5;
+  for (const i of want) {
+    const r = (BEADS[f.size[i]!]! * BAY_JEWEL_SCALE) / 2;
+    const cx = x - r;
+    if (cx - r < s0 + len * 0.1) break;
+    const y = a.y1 - crestAt(body, cx) - r + 0.8;
+    t.x[i] = cx; t.y[i] = y; t.r[i] = r; t.a[i] = g.beadAlpha;
+    t.f[i]! |= JEWEL;
+    isJewel.add(i);
+    x = cx - r - 1.5;
+    for (let q = Math.floor(cx - r - a.x0); q <= Math.ceil(cx + r - a.x0); q++) if (q >= 0 && q < sky.top.length) sky.top[q] = Math.min(sky.top[q]!, y - r);
+  }
+  for (const i of list) {
+    if (isJewel.has(i)) continue;
+    const l = f.labRank[i]!;
+    let pos = a.x1 - (0.03 + 0.85 * Math.pow(hash01(i, 1), 1.5)) * len;
+    if (extentAt(body, l, pos) - extentAt(body, l - 1, pos) < 0.6) pos = a.x1 - (0.02 + 0.2 * hash01(i, 3)) * len;
+    const lo = extentAt(body, l - 1, pos), hi = extentAt(body, l, pos);
+    t.x[i] = pos;
+    t.y[i] = a.y1 - (lo + (0.2 + 0.6 * hash01(i, 2)) * Math.max(0, hi - lo));
+    t.r[i] = Math.max(0.5, ((t.kept > MANY ? SIDES_MANY : SIDES)[f.size[i]!]! * HELD_SIZE) / 2);
+    t.a[i] = g.heldAlpha;
+    t.f[i]! |= MERGED;
+  }
+  return { body, sky, jewels: isJewel.size };
+}
+
+/** The plate's small catch: beads at their cost's height, packed from the wire. */
+function plateBeads(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: BayGrains, yOf: (i: number) => number): void {
+  const used = new Map<number, number>(), p = 8;
+  for (const i of list) {
+    const y = yOf(i), key = Math.round(y / p), k = used.get(key) ?? 0;
+    used.set(key, k + 1);
+    const per = Math.max(1, Math.floor((a.x1 - a.x0) / p));
+    t.x[i] = a.x1 - (k % per + 0.5) * p;
+    t.y[i] = y;
+    t.r[i] = Math.min(3.5, (BEADS[f.size[i]!]! * BAY_BEAD_SCALE) / 2);
+    t.a[i] = g.beadAlpha;
+    t.f[i]! |= JEWEL;
+  }
+}
+
+/**
+ * The plate's large catch: the same grammar on its side. A smooth drift against
+ * the wire whose reach at each height is the count there, stacked by lab from the
+ * wire; the costliest as beads at their true cost height, just outside it.
+ */
+function plateDrift(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: BayGrains, yOf: (i: number) => number, top: number, gutterY: number, b: number): { body: Strata; jewels: number; readY: number } {
+  const L = f.rankOre.length, w = a.x1 - a.x0, ds = 1.5;
+  const s0 = top - 6, n = Math.max(3, Math.ceil((gutterY + 6 - s0) / ds) + 1);
+  const count = new Float32Array(L * n), kOf = new Map<number, number>();
+  for (const i of list) {
+    const k = clamp(0, Math.round((yOf(i) - s0) / ds), n - 1);
+    kOf.set(i, k);
+    count[f.labRank[i]! * n + k]!++;
+  }
+  const tops = new Float32Array(L * n), run = new Float32Array(n);
+  for (let l = 0; l < L; l++) {
+    for (let k = 0; k < n; k++) run[k]! += count[l * n + k]!;
+    tops.set(smooth(run, 3 / ds), l * n);
+  }
+  let most = 0;
+  for (let k = 0; k < n; k++) most = Math.max(most, tops[(L - 1) * n + k]!);
+  const kx = Math.min(2.2, (w - 10) / Math.max(1e-6, most));
+  for (let q = 0; q < tops.length; q++) tops[q]! *= kx;
+  const body: Strata = { key: a.key, side: 1, base: a.x1, s0, ds, n, layers: L, ore: f.rankOre.slice(), tops, alpha: g.alpha, bay: b, ground: 1 };
+  const want = costliest(list, f.cost, f.tokens, bayJewelCount(list.length));
+  const placed: Placed[] = [], isJewel = new Set<number>();
+  for (const i of want) {
+    const r = (BEADS[f.size[i]!]! * BAY_JEWEL_SCALE) / 2, y = yOf(i);
+    let x = a.x1 - crestAt(body, y) - r - 1.5;
+    while (x - r >= a.x0 && !clear(placed, x, y, r, 1)) x -= 1;
+    if (x - r < a.x0) continue;
+    placed.push({ x, y, r });
+    t.x[i] = x; t.y[i] = y; t.r[i] = r; t.a[i] = g.beadAlpha;
+    t.f[i]! |= JEWEL;
+    isJewel.add(i);
+  }
+  for (const i of list) {
+    if (isJewel.has(i)) continue;
+    const l = f.labRank[i]!, y = s0 + kOf.get(i)! * ds + (hash01(i, 2) - 0.5) * ds;
+    const lo = extentAt(body, l - 1, y), hi = extentAt(body, l, y);
+    t.x[i] = a.x1 - (lo + (0.2 + 0.6 * hash01(i, 1)) * Math.max(0, hi - lo));
+    t.y[i] = y;
+    t.r[i] = Math.max(0.5, ((t.kept > MANY ? SIDES_MANY : SIDES)[f.size[i]!]! * HELD_SIZE) / 2);
+    t.a[i] = g.heldAlpha;
+    t.f[i]! |= MERGED;
+  }
+  // The readout where the drift and its jewels leave the bay's left side clear, as high as it can be.
+  const span = Math.min(w, 78), reach = (y: number) => {
+    let m = crestAt(body, y);
+    for (const p of placed) if (Math.abs(p.y - y) <= p.r + 1) m = Math.max(m, a.x1 - (p.x - p.r));
+    return m;
+  };
+  let readY = a.y0 + 2, best = Infinity;
+  for (let y = a.y0 + 2; y <= a.y1 - READ_H - 2; y += 2) {
+    let m = 0;
+    for (let yy = y - 2; yy <= y + READ_H + 2; yy += 1.5) m = Math.max(m, reach(yy));
+    if (m <= w - span) { readY = y; best = -1; break; }
+    if (m < best) { best = m; readY = y; }
+  }
+  return { body, jewels: isJewel.size, readY };
+}
+
+/**
+ * Held grains, each bay's catch (Note 7): 35 or fewer are beads piled against the
+ * wire; more are a sediment mound (or on the plate, a drift) with crest jewels.
+ * Returns each bay's readout top.
+ */
 function pileBays(
   t: Targets, f: Facts, band: readonly number[], meshCount: number, drafting: boolean, committed: number,
-  area: (bay: number) => { x0: number; x1: number; y0: number; y1: number }, pitches: readonly number[],
-): void {
+  area: (bay: number) => BayArea, plate: { yOf: (i: number) => number; top: number; gutterY: number } | null,
+): number[] {
   const N = band.length;
-  const count = new Int32Array(meshCount + 1);
-  for (let i = 0; i < N; i++) if (band[i]! < meshCount) count[band[i]!]!++;
+  const LABS = Math.max(4, f.rankOre.length);
   // Counting sort by bay, then lab (commonest lowest), corpus order within.
-  const LABS = 4;
   const startOf = new Int32Array((meshCount + 1) * LABS + 1);
   for (let i = 0; i < N; i++) if (band[i]! < meshCount) startOf[band[i]! * LABS + f.labRank[i]! + 1]!++;
   for (let k = 0; k < startOf.length - 1; k++) startOf[k + 1]! += startOf[k]!;
   const fill = startOf.slice(), order = new Int32Array(startOf[startOf.length - 1]!);
   for (let i = 0; i < N; i++) if (band[i]! < meshCount) order[fill[band[i]! * LABS + f.labRank[i]!]!++] = i;
+  const readY: number[] = [];
+  t.bays = [];
   for (let b = 0; b < meshCount; b++) {
-    const total = count[b]!;
-    if (total === 0) continue;
-    const a = area(b), w = a.x1 - a.x0, h = a.y1 - a.y0;
-    let p = pitches[pitches.length - 1]!, py = p, perRow = Math.max(1, Math.floor(w / p));
-    for (const q of pitches) {
-      const cols = Math.max(1, Math.floor(w / q));
-      if (Math.ceil(total / cols) * q <= h) { p = q; py = q; perRow = cols; break; }
-      if (q === pitches[pitches.length - 1]) { p = q; perRow = cols; py = h / Math.ceil(total / cols); }
-    }
+    const list = Array.from(order.subarray(startOf[b * LABS]!, startOf[(b + 1) * LABS]!));
+    const a = area(b);
     const draftBay = drafting && b === committed;
-    let k = 0;
-    for (let j = startOf[b * LABS]!; j < startOf[(b + 1) * LABS]!; j++, k++) {
-      const i = order[j]!;
-      const row = Math.floor(k / perRow), col = k % perRow;
-      t.x[i] = a.x1 - col * p - p / 2;
-      t.y[i] = Math.max(a.y0, a.y1 - row * py - py / 2);
-      t.r[i] = Math.max(0.5, Math.min(p / 2, ((t.kept > MANY ? SIDES_MANY : SIDES)[f.size[i]!]! * HELD_SIZE) / 2));
-      t.a[i] = draftBay ? DRAFT_ALPHA : HELD_ALPHA;
+    const g: BayGrains = { alpha: draftBay ? DRAFT_ALPHA : 1, beadAlpha: draftBay ? DRAFT_ALPHA : BEAD_HELD_ALPHA, heldAlpha: draftBay ? DRAFT_ALPHA : HELD_ALPHA };
+    const flat: Sky = { x0: a.x0, top: new Float32Array(Math.max(1, Math.ceil(a.x1 - a.x0) + 1)).fill(a.y1) };
+    const bay: Bay = { mode: 'none', held: list.length, jewels: 0, x0: a.x0, x1: a.x1, floor: a.y1, sky: flat, readY: a.y1 - READ_H - 4, drift: null };
+    if (list.length > 0 && plate) {
+      if (list.length <= BAY_BEADS) {
+        plateBeads(t, f, list, a, g, plate.yOf);
+        bay.mode = 'beads'; bay.jewels = list.length;
+        bay.sky = skyFromGrains(t, a.x0, a.x1, a.y1, (i) => band[i] === b);
+        bay.readY = readAbove(bay.sky, a.x0, Math.min(a.x1 - a.x0, 78), a.y0, a.y1);
+      } else {
+        const d = plateDrift(t, f, list, a, g, plate.yOf, plate.top, plate.gutterY, b);
+        t.strata.push(d.body);
+        bay.mode = 'strata'; bay.jewels = d.jewels; bay.drift = d.body; bay.readY = d.readY;
+      }
+    } else if (list.length > 0 && list.length <= BAY_BEADS) {
+      bay.sky = beadPile(t, f, list, a, g);
+      bay.mode = 'beads'; bay.jewels = list.length;
+      bay.readY = readAbove(bay.sky, a.x0, (a.x1 - a.x0) * 0.72, a.y0, a.y1);
+    } else if (list.length > 0) {
+      const m = mound(t, f, list, a, g, list.length / Math.max(1, N), b);
+      t.strata.push(m.body);
+      bay.mode = 'strata'; bay.jewels = m.jewels; bay.sky = m.sky;
+      bay.readY = readAbove(m.sky, a.x0, (a.x1 - a.x0) * 0.72, a.y0, a.y1);
     }
+    t.bays.push(bay);
+    readY.push(bay.readY);
   }
+  return readY;
 }

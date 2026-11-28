@@ -17,17 +17,20 @@
 // capped glow, dark mode's trails and the streaks, at modest alpha.
 // A draw returns true while anything moves; at rest nothing runs.
 import type { Ctx2D, Frame } from '../../app.contract.d.ts';
-import { ALPHAS, COLOURS, darkFromInk, paint, type Paint } from './palette';
-import { DIAMOND, ERRORED, FIELD, HELD, HOLLOW, WEAVE, targetsFor, type Targets } from './store';
+import { ALPHAS, COLOURS, DARK_P3, darkFromInk, paint, type Paint } from './palette';
+import { DIAMOND, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MERGED, WEAVE, targetsFor, type Strata, type Targets } from './store';
 import { NODES, S, followed, landAll, retarget, step, wires, wiresAwake } from './sim';
-import { LOUPE_OMEGA, LOUPE_R, distort, inBand, magnification, pick } from './lens';
-import { snapSpan, xOf } from './clock';
+import { LOUPE_OMEGA, LOUPE_R, distort, inBand, magnification, pick, reveal, revealing, shownAt } from './lens';
+import { snapSpan } from './clock';
 import { eachIn } from './grid';
+import { crestAt, drawStrata, lerpStrata } from './strata';
+import { ghostSummary, ghostsOf } from './ghosts';
+import { BAY_JEWEL_SCALE, BEADS } from '../table';
 
 type C = Ctx2D;
 
 /** What the draws did, for the probe. */
-export const seen = { draws: 0, stillWhole: 0, stillAdds: 0, flyRenders: 0, flyIdle: 0, shed: 0, hot: -1, loupe: 0, error: '' };
+export const seen = { draws: 0, stillWhole: 0, stillAdds: 0, flyRenders: 0, flyIdle: 0, shed: 0, hot: -1, loupe: 0, error: '', ghosts: '', morphs: 0 };
 
 // ---- Following the committed answer -------------------------------------------------
 
@@ -37,12 +40,67 @@ function follow(seq: number, still: boolean, now: number): Targets | undefined {
   if (seq !== followedSeq) {
     const t = targetsFor(seq);
     // Over budget at the last flight, the toss is the last thing given up.
-    if (t) retarget(t, still, now, shed >= 4);
+    if (t) { retarget(t, still, now, shed >= 4); startMorph(t, now, still || S.trigger === 'size'); }
     followedSeq = seq;
   }
   const f = followed();
   setBeads(!!f?.beads, f?.mode === 'plate');
   return f;
+}
+
+// ---- The strata's morph -------------------------------------------------------------------
+// A new answer's horizon and mounds grow from the last answer's shapes as the
+// grains land: 460 ms on the `out` curve, drawn on the fly layer meanwhile, then
+// laid into the still bitmap once. Reduced motion and a resize jump.
+
+export const MORPH_MS = 460;
+const morph = { active: false, t0: 0, from: [] as Strata[], to: [] as Strata[], shown: [] as Strata[], dirty: false };
+
+/** `out`: cubic-bezier(0.23, 1, 0.32, 1), solved for x. */
+export function outCurve(x: number): number {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const ax = 0.23, bx = 0.32, ay = 1, by = 1;
+  const X = (u: number) => 3 * ax * u * (1 - u) ** 2 + 3 * bx * u * u * (1 - u) + u ** 3;
+  const Y = (u: number) => 3 * ay * u * (1 - u) ** 2 + 3 * by * u * u * (1 - u) + u ** 3;
+  let lo = 0, hi = 1;
+  for (let k = 0; k < 24; k++) { const mid = (lo + hi) / 2; if (X(mid) < x) lo = mid; else hi = mid; }
+  return Y((lo + hi) / 2);
+}
+
+const sameBodies = (a: readonly Strata[], b: readonly Strata[]) => a.length === b.length && a.every((s, k) => {
+  const o = b[k]!;
+  if (s.key !== o.key || s.n !== o.n || s.base !== o.base || s.s0 !== o.s0 || s.ds !== o.ds || s.alpha !== o.alpha || s.tops.length !== o.tops.length) return false;
+  for (let q = 0; q < s.tops.length; q++) if (Math.abs(s.tops[q]! - o.tops[q]!) > 0.05) return false;
+  return true;
+});
+
+function startMorph(t: Targets, now: number, snap: boolean) {
+  const from = morph.active ? bodiesAt(now) : morph.shown;
+  morph.to = t.strata;
+  if (snap || sameBodies(from, t.strata)) {
+    if (morph.active) morph.dirty = true;
+    morph.active = false; morph.shown = t.strata;
+    return;
+  }
+  seen.morphs++;
+  morph.from = from; morph.t0 = now; morph.active = true;
+}
+
+/** Whether the morph still runs at `now`; the first canvas to see it end marks the still layer to take the shapes. */
+function morphing(now: number): boolean {
+  if (morph.active && now - morph.t0 >= MORPH_MS) { morph.active = false; morph.shown = morph.to; morph.dirty = true; }
+  return morph.active;
+}
+
+function bodiesAt(now: number): Strata[] {
+  const p = outCurve((now - morph.t0) / MORPH_MS);
+  const byKey = new Map(morph.from.map((s) => [s.key, s]));
+  const keys = new Set(morph.to.map((s) => s.key));
+  const out: Strata[] = [];
+  for (const b of morph.to) { const s = lerpStrata(byKey.get(b.key) ?? null, b, p); if (s) out.push(s); }
+  for (const a of morph.from) if (!keys.has(a.key)) { const s = lerpStrata(a, null, p); if (s) out.push(s); }
+  return out;
 }
 
 // ---- Shedding: two long frames in a row give up the decoration, in order -------------
@@ -83,14 +141,17 @@ function room(n: number) {
  * Draw the grains in `pick` (count of them), bucketed. `fx`/`m`: a loupe at fx
  * of magnification m (m 1: none). `snap`: pixel-snap squares (at rest).
  */
-function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: number, fx = 0, m = 1, snap = false): number {
+function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: number, fx = 0, m = 1, snap = false, fade: Float32Array | null = null): number {
   room(count);
   counts.fill(0);
   const { x, y, r, a, f } = S;
   for (let k = 0; k < count; k++) {
-    const i = pick[k]!, step = Math.round(a[i]! * ALPHAS) - 1;
+    const i = pick[k]!, fl = f[i]!;
+    // A merged grain is part of its strata at rest: drawn only in flight, dissolving as it lands.
+    if (fl & MERGED && !fade) { keyOf[k] = -1; continue; }
+    const step = Math.round(a[i]! * (fade ? fade[i]! : 1) * ALPHAS) - 1;
     if (step < 0) { keyOf[k] = -1; continue; }
-    const fl = f[i]!, shape = (beadMode && fl & FIELD ? 4 : 0) + (fl & HOLLOW ? 2 : 0) + (fl & DIAMOND ? 1 : 0);
+    const shape = ((beadMode && fl & FIELD) || fl & JEWEL ? 4 : 0) + (fl & HOLLOW ? 2 : 0) + (fl & DIAMOND ? 1 : 0);
     const key = (shape * COLOURS + S.c[i]!) * ALPHAS + Math.min(ALPHAS - 1, step);
     keyOf[k] = key; counts[key + 1]!++;
   }
@@ -142,7 +203,7 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
   let ticked = false;
   for (let k = 0; k < count; k++) {
     const i = pick[k]!;
-    if (!(f[i]! & ERRORED) || a[i]! < 0.3 || f[i]! & HELD) continue;
+    if (!(f[i]! & ERRORED) || a[i]! < 0.3 || f[i]! & (HELD | MERGED)) continue;
     if (!ticked) { c.fillStyle = P.tick; ticked = true; }
     const gx = m > 1 ? distort(x[i]!, fx, m) : x[i]!;
     c.fillRect(px(gx) - 0.5, px(y[i]! - r[i]!) - 3.5, 1, 3);
@@ -181,27 +242,42 @@ function drawGlints(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
   const { x, y, r, f, a } = S;
   for (let k = 0; k < count; k++) {
     const i = pick[k]!;
-    if (r[i]! < 1.5 || a[i]! < 0.9 || f[i]! & (HOLLOW | HELD | DIAMOND)) continue;
+    if (r[i]! < 1.5 || a[i]! < 0.8 || f[i]! & (HOLLOW | DIAMOND | MERGED) || (f[i]! & HELD && !(f[i]! & JEWEL))) continue;
     // On a round bead the glint sits inside its upper left, not at its box's corner.
-    const off = beadMode && f[i]! & FIELD ? r[i]! * 0.45 : r[i]!;
+    const off = (beadMode && f[i]! & FIELD) || f[i]! & JEWEL ? r[i]! * 0.45 : r[i]!;
     c.fillRect(Math.round((x[i]! - off) * scale) / scale, Math.round((y[i]! - off) * scale) / scale, 1, 1);
   }
 }
 
 /** The heaviest few glow (dark only): shadowBlur on a capped batch. Shed first. */
-function drawGlow(c: C, P: Paint, t: Targets, only: Uint8Array | null) {
-  if (shed >= 1 || t.glow.length === 0) return;
+function drawGlow(c: C, P: Paint, t: Targets, only: Uint8Array | null, scale = 1) {
+  // Shed first in a heavy flight; at rest it is a handful of fills, so it is always laid down.
+  if (shed >= 1 && S.awakeN > 0) return;
+  // The heaviest kept, and every crest jewel of a bay: lit from within under ultraviolet.
+  const lit: number[] = [];
+  for (let k = 0; k < t.glow.length; k++) lit.push(t.glow[k]!);
+  for (let i = 0; i < t.n; i++) if (t.f[i]! & JEWEL && t.f[i]! & HELD && t.a[i]! > 0.5) lit.push(i);
+  if (lit.length === 0) return;
   c.save();
   c.globalCompositeOperation = 'lighter';
-  c.globalAlpha = 0.3;
-  c.shadowBlur = 12;
-  for (let k = 0; k < t.glow.length; k++) {
-    const i = t.glow[k]!;
-    if (S.isAwake[i] || (only && !only[i])) continue;
-    c.shadowColor = P.ore[S.c[i]!]!;
-    c.fillStyle = P.ore[S.c[i]!]!;
-    const s = S.r[i]!;
-    c.fillRect(S.x[i]! - s, S.y[i]! - s, 2 * s, 2 * s);
+  c.globalAlpha = 0.35;
+  // The replay scales a blur by the device scale itself.
+  c.shadowBlur = 9;
+  void scale;
+  // One fill a colour: the halo is the shadow of a P3 core, so each colour casts it once.
+  for (let col = 0; col < COLOURS; col++) {
+    c.shadowColor = P.ore[col]!;
+    c.fillStyle = DARK_P3[col]!;
+    c.beginPath();
+    let any = false;
+    for (const i of lit) {
+      if (S.c[i] !== col || S.isAwake[i] || (only && !only[i]) || S.f[i]! & MERGED) continue;
+      const s = S.r[i]!;
+      if ((beadMode && S.f[i]! & FIELD) || S.f[i]! & JEWEL) { c.moveTo(S.x[i]! + s * 0.92, S.y[i]!); c.arc(S.x[i]!, S.y[i]!, s * 0.92, 0, TAU); }
+      else { c.moveTo(S.x[i]! - s, S.y[i]! - s); c.lineTo(S.x[i]! + s, S.y[i]! - s); c.lineTo(S.x[i]! + s, S.y[i]! + s); c.lineTo(S.x[i]! - s, S.y[i]! + s); }
+      any = true;
+    }
+    if (any) c.fill();
   }
   c.restore();
 }
@@ -455,15 +531,19 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
   step(frame.time);
   if (!t) { c.clearRect(0, 0, frame.width, frame.height); return false; }
   const P = paint(dark);
-  const whole = frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style') || t.seq !== stillLast.seq || dark !== stillLast.dark;
+  const shaping = morphing(frame.time);
+  const whole = frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style') || t.seq !== stillLast.seq || dark !== stillLast.dark || (morph.dirty && !shaping);
   c.globalCompositeOperation = 'source-over';
   if (whole) {
     seen.stillWhole++;
+    if (!shaping) morph.dirty = false;
     if (rest.length < t.n) rest = new Int32Array(t.n);
     let m = 0;
-    for (let i = 0; i < t.n; i++) if (!S.isAwake[i]) rest[m++] = i;
+    for (let i = 0; i < t.n; i++) if (!S.isAwake[i] && !(S.f[i]! & MERGED)) rest[m++] = i;
     c.clearRect(0, 0, frame.width, frame.height);
     drawRuler(c, P, t);
+    // The strata under everything; while they morph they are drawn on the fly layer instead.
+    if (!shaping) for (const body of t.strata) drawStrata(c, P, body, frame.scale);
     // Threads and combs are laid down first, as ink; the stones go over them.
     drawStrands(c, P, t, (k) => strandAsleep(t, k), P.thread);
     if (t.mode === 'plate') {
@@ -475,7 +555,7 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
     drawGrains(c, P, rest, m, frame.scale, 0, 1, true);
     if (dark) {
       drawGlints(c, P, rest, m, frame.scale);
-      drawGlow(c, P, t, null);
+      drawGlow(c, P, t, null, frame.scale);
     }
     S.landedN = 0;
     stillLast.seq = t.seq; stillLast.dark = dark; stillLast.mode = t.mode;
@@ -497,18 +577,18 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
       drawGlints(c, P, S.landed, n, frame.scale);
       if (landedMark.length < t.n) landedMark = new Uint8Array(t.n); else landedMark.fill(0);
       for (let k = 0; k < n; k++) landedMark[S.landed[k]!] = 1;
-      drawGlow(c, P, t, landedMark);
+      drawGlow(c, P, t, landedMark, frame.scale);
     }
     if (t.mode === 'plate' && S.awakeN === 0) drawTethers(c, P.comb, t, 0.5);
     S.landedN = 0;
   }
   c.globalCompositeOperation = 'source-over';
-  return S.awakeN > 0;
+  return S.awakeN > 0 || shaping;
 }
 
 // ---- The fly layer --------------------------------------------------------------------------
 
-const flyLast = { drew: false, key: '', loupe: 0, loupeV: 0, loupeAt: -1, time: -1 };
+const flyLast = { drew: false, key: '', loupe: 0, loupeV: 0, loupeAt: -1, time: -1, motion: false };
 let ids: { of: readonly string[]; map: Map<string, number> } | null = null;
 const indexOf = (t: Targets, id: string): number => {
   if (id === '') return -1;
@@ -517,8 +597,8 @@ const indexOf = (t: Targets, id: string): number => {
 };
 let near = new Int32Array(0);
 
-function ring(c: C, i: number, x: number, style: string, grow = 2, y = S.y[i]!) {
-  const s = Math.max(2, S.r[i]!) + grow;
+function ring(c: C, i: number, x: number, style: string, grow = 2, y = S.y[i]!, r = S.r[i]!) {
+  const s = Math.max(2, r) + grow;
   c.strokeStyle = style;
   c.lineWidth = 1;
   if (S.f[i]! & DIAMOND) {
@@ -535,7 +615,8 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   step(frame.time);
   budget(frame);
   if (!t) return false;
-  const moving = S.awakeN > 0 || wiresAwake();
+  const shaping = morphing(frame.time);
+  const moving = S.awakeN > 0 || wiresAwake() || shaping;
   // Paint once a frame: while grains move, a pointer's args draw waits for the frame's.
   if (moving && argsOnly(frame)) return true;
 
@@ -557,14 +638,18 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   const hot = moving || down ? -1 : pick(t, px, py);
   seen.hot = hot;
   const key = `${t.seq}|${px}|${py}|${down}|${bx}|${selId}|${hotId}|${ghost}|${openId}|${hot}|${flyLast.loupe.toFixed(3)}`;
-  if (!moving && !easing && key === flyLast.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) { seen.flyIdle++; return false; }
+  // Once more after motion ends, so nothing that flew (or morphed) is left on the layer.
+  if (!moving && !easing && !flyLast.motion && key === flyLast.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) { seen.flyIdle++; return false; }
   flyLast.key = key;
+  flyLast.motion = moving;
   seen.flyRenders++;
 
   const dark = schemeOf(c);
   const P = paint(dark);
   c.globalCompositeOperation = 'source-over';
   c.clearRect(0, 0, frame.width, frame.height);
+  // The strata while they morph (at rest they are in the still bitmap).
+  if (shaping) for (const body of bodiesAt(frame.time)) drawStrata(c, P, body, frame.scale, false);
   // The wires run the stage's height (the answer's, not the bitmap's: Exact can report a stale box).
   drawScreens(c, P, t.stageH || frame.height);
 
@@ -593,7 +678,7 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
     if (t.mode === 'plate' && shed < 3) drawTrails(c, P, t, awake, awakeN);
     c.globalCompositeOperation = 'source-over';
     if (t.strandStart.length > 1) drawStrands(c, P, t, (k) => !strandAsleep(t, k), P.thread);
-    drawGrains(c, P, awake, awakeN, frame.scale);
+    drawGrains(c, P, awake, awakeN, frame.scale, 0, 1, false, fades(t));
     c.globalCompositeOperation = 'source-over';
   } else shed = 0;
 
@@ -603,7 +688,8 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
     const fx = flyLast.loupeAt, m = 1 + (magnification(t) - 1) * flyLast.loupe * (still ? 0 : 1);
     const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH + 2;
     const x0 = Math.max(t.clock.x0 - 6, fx - LOUPE_R), x1 = Math.min(t.clock.x1 + 6, fx + LOUPE_R);
-    if (m > 1.02 && t.grid) {
+    if (revealing(t)) drawReveal(c, P, t, fx, still ? 1 : flyLast.loupe, frame.scale);
+    else if (m > 1.02 && t.grid) {
       c.globalAlpha = Math.min(1, flyLast.loupe * 1.4);
       c.fillStyle = P.t.raised;
       c.fillRect(x0, y0, x1 - x0, y1 - y0);
@@ -630,23 +716,31 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   const fxNow = flyLast.loupeAt;
   const xAt = (i: number) => (lensing && S.f[i]! & FIELD ? distort(S.x[i]!, fxNow, mNow) : S.x[i]!);
 
-  // The hovered grain: its strand or comb lights, an ink ring.
+  // The hovered grain: its strand or comb lights, an ink ring (in the dense loupe, around its revealed bead).
   if (hot >= 0) {
     if (t.mode === 'plate') drawTethers(c, P.combLit, t, 1, hot, fxNow, mNow);
     const s = t.strandOf[hot]!;
     if (s >= 0) drawStrands(c, P, t, (k) => k === s, P.combLit, lensing ? fxNow : 0, lensing ? mNow : 1);
-    ring(c, hot, xAt(hot), P.t.ink);
+    if (revealing(t) && lensing) { const [hx, hy, hr] = shownAt(t, hot, px, py); ring(c, hot, hx, P.t.ink, 2, hy, hr); }
+    else ring(c, hot, xAt(hot), P.t.ink);
   }
+  // A grain merged into its strata surfaces as a bead just above the crest to carry its ring.
+  const marked = (i: number, style: string, grow: number, rest: boolean) => {
+    const up = surfaced(t, i);
+    if (up) { drawBead(c, P, i, up[0], up[1], up[2]); ring(c, i, up[0], style, grow, up[1], up[2]); }
+    else if (rest) ring(c, i, S.tx[i]!, style, grow, S.ty[i]!);
+    else ring(c, i, xAt(i), style, grow);
+  };
   // A row under the pointer rings its grain; the selected row's grain carries a kept ring, at once.
   const rowHot = indexOf(t, hotId);
-  if (rowHot >= 0 && rowHot !== hot && !S.isAwake[rowHot]) ring(c, rowHot, xAt(rowHot), P.t.ink);
+  if (rowHot >= 0 && rowHot !== hot && !S.isAwake[rowHot]) marked(rowHot, P.t.ink, 2, false);
   const sel = indexOf(t, selId);
   // At a normal count the plate's combs are drawn only for the hovered swarm, and the selected one.
   if (sel >= 0 && t.mode === 'plate' && t.beads && hot < 0) drawTethers(c, P.combLit, t, 1, sel);
   // The keys' ring sits on the selected grain's rest point, undistorted, at once.
-  if (sel >= 0 && sel < t.n) ring(c, sel, S.tx[sel]!, P.t.kept, 3, S.ty[sel]!);
+  if (sel >= 0 && sel < t.n) marked(sel, P.t.kept, 3, true);
   const open = indexOf(t, openId);
-  if (open >= 0 && open < t.n) ring(c, open, S.tx[open]!, P.t.kept, 3, S.ty[open]!);
+  if (open >= 0 && open < t.n) marked(open, P.t.kept, 3, true);
 
   // The brush: two dams, the kept wash between, snapped to the ruler's minor unit.
   if (down && bx >= 0 && px >= 0 && t.clock) {
@@ -666,31 +760,144 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   return moving || easing;
 }
 
+/** A ghost arc's ink along its length: faint where it leaves the bay, strongest where it lands. */
+const GHOST_RAMP = [0.16, 0.28, 0.44, 0.66] as const;
+const GHOST_LEVELS = 8;
+
+/**
+ * Ghost arcs (Note 8): hovering a bay (or focusing its lift) shows where its 200
+ * heaviest would truly go were it lifted: a downstream bay that would hold them
+ * too, or the pan as it is arranged now. Gossamer: 0.75 px in each grain's ore,
+ * graded along the arc, the dearer lower; a tiny mark where each lands. Strokes
+ * are bucketed by ore and ink step, so the whole fan is a few dozen calls.
+ */
 function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
-  const picked: number[] = [];
-  for (let i = 0; i < t.n; i++) if (t.bay[i] === bay) picked.push(i);
-  picked.sort((a, b) => t.mass[b]! - t.mass[a]!);
-  const k = t.clock!;
-  const floorY = t.fieldY + t.fieldH - 2;
+  const g = ghostsOf(t, bay);
+  seen.ghosts = ghostSummary(g);
+  if (g.n === 0) return;
+  const ax = new Float32Array(g.n), ay = new Float32Array(g.n), boost = new Float32Array(g.n);
+  for (let q = 0; q < g.n; q++) {
+    const i = g.i[q]!, x0 = S.x[i]!, y0 = S.y[i]!, x1 = g.x[q]!, y1 = g.y[q]!, m = t.mass[i]!;
+    // The apex a toss of J/m would reach: lower for the dear.
+    ax[q] = (x0 + x1) / 2; ay[q] = Math.min(y0, y1) - 120 / Math.sqrt(m);
+    boost[q] = (0.78 + 0.22 * Math.min(1, (m - 1) / 3)) * g.a[q]!;
+  }
   c.save();
-  c.setLineDash([1, 3]);
-  c.lineWidth = 1;
+  c.lineWidth = 0.75;
+  c.lineCap = 'round';
   for (let col = 0; col < COLOURS; col++) {
-    c.strokeStyle = P.streak[col]!;
-    c.beginPath();
-    let any = false;
-    for (const i of picked.slice(0, 200)) {
-      if (S.c[i] !== col) continue;
-      const x0 = S.x[i]!, y0 = S.y[i]!;
-      const x1 = Math.max(k.x0, Math.min(k.x1, xOf(k, t.at[i]! || k.t0))), y1 = floorY;
-      // The apex a toss of J/m would reach: lower for the dear.
-      const apex = Math.min(y0, y1) - 120 / Math.sqrt(t.mass[i]!);
-      c.moveTo(x0, y0); c.quadraticCurveTo((x0 + x1) / 2, apex, x1, y1);
-      any = true;
+    for (let lv = 1; lv <= GHOST_LEVELS; lv++) {
+      c.strokeStyle = rgbaOf(P.ore[col]!, (lv / GHOST_LEVELS) * (P.dark ? 0.85 : 0.75));
+      c.beginPath();
+      let any = false;
+      for (let q = 0; q < g.n; q++) {
+        const i = g.i[q]!;
+        if (S.c[i] !== col) continue;
+        const x0 = S.x[i]!, y0 = S.y[i]!, x1 = g.x[q]!, y1 = g.y[q]!, cx = ax[q]!, cy = ay[q]!;
+        for (let k = 0; k < GHOST_RAMP.length; k++) {
+          if (Math.max(1, Math.round(GHOST_RAMP[k]! * boost[q]! * GHOST_LEVELS / 0.66)) !== lv) continue;
+          // The k-th quarter of the quadratic, as its own quadratic (its blossom).
+          const a = k / GHOST_RAMP.length, b = (k + 1) / GHOST_RAMP.length;
+          const bx = (u: number) => (1 - u) * (1 - u) * x0 + 2 * u * (1 - u) * cx + u * u * x1;
+          const by = (u: number) => (1 - u) * (1 - u) * y0 + 2 * u * (1 - u) * cy + u * u * y1;
+          const qx = (1 - a) * (1 - b) * x0 + ((1 - a) * b + a * (1 - b)) * cx + a * b * x1;
+          const qy = (1 - a) * (1 - b) * y0 + ((1 - a) * b + a * (1 - b)) * cy + a * b * y1;
+          c.moveTo(bx(a), by(a)); c.quadraticCurveTo(qx, qy, bx(b), by(b));
+          any = true;
+        }
+      }
+      if (any) c.stroke();
     }
-    if (any) c.stroke();
+    // Where each lands: a tiny mark on the surface it would rest on.
+    c.fillStyle = rgbaOf(P.ore[col]!, P.dark ? 0.95 : 0.85);
+    for (let q = 0; q < g.n; q++) {
+      const i = g.i[q]!;
+      if (S.c[i] !== col) continue;
+      c.fillRect(g.x[q]! - 1.25, g.y[q]! - 0.5, 2.5, 1);
+    }
   }
   c.restore();
+}
+
+/** A merged grain surfaced: where it shows as a bead, just above its strata's crest, to carry a ring. */
+function surfaced(t: Targets, i: number): [number, number, number] | null {
+  if (!(t.f[i]! & MERGED)) return null;
+  const held = (t.f[i]! & HELD) !== 0;
+  const body = held ? t.strata.find((s) => s.bay === t.bay[i]) : t.strata.find((s) => s.key === 'pan');
+  if (!body) return null;
+  const r = (BEADS[t.size[i]! & 3]! * (held ? BAY_JEWEL_SCALE : 1)) / 2;
+  if (body.side === 1) return [body.base - crestAt(body, t.y[i]!) - r - 2, t.y[i]!, r];
+  return [t.x[i]!, body.base - crestAt(body, t.x[i]!) - r - 2, r];
+}
+
+/** One bead, as the field draws a jewel: its ore, a hairline rim (hollow when unpriced, a diamond for a sub-agent). */
+function drawBead(c: C, P: Paint, i: number, x: number, y: number, r: number) {
+  const col = S.c[i]!, f = S.f[i]!;
+  c.beginPath();
+  if (f & DIAMOND) { const d = r * 1.2; c.moveTo(x, y - d); c.lineTo(x + d, y); c.lineTo(x, y + d); c.lineTo(x - d, y); c.lineTo(x, y - d); }
+  else { c.moveTo(x + r, y); c.arc(x, y, r, 0, TAU); }
+  if (!(f & HOLLOW)) { c.fillStyle = P.fills[col * ALPHAS + ALPHAS - 1]!; c.fill(); }
+  c.lineWidth = f & HOLLOW ? 1 : 0.75;
+  c.strokeStyle = f & HOLLOW ? P.ore[col]! : P.dark ? P.fills[col * ALPHAS + ALPHAS - 1]! : P.rim;
+  c.stroke();
+}
+
+/** The dense pan's loupe: the horizon gives way under a page-coloured slab with soft ends, and every real grain shows as a bead. */
+function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, scale: number) {
+  const r = reveal(t, fx, magnification(t));
+  const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH, soft = 18, w = r.x1 - r.x0 + 2 * soft;
+  c.save();
+  c.globalAlpha = Math.min(1, strength * 1.3);
+  const page = P.t.page;
+  const g = typeof c.createLinearGradient === 'function' ? c.createLinearGradient(r.x0 - soft, 0, r.x1 + soft, 0) : null;
+  if (g && typeof (g as CanvasGradient).addColorStop === 'function') {
+    g.addColorStop(0, rgbaOf(page, 0)); g.addColorStop(soft / w, rgbaOf(page, 1)); g.addColorStop(1 - soft / w, rgbaOf(page, 1)); g.addColorStop(1, rgbaOf(page, 0));
+    c.fillStyle = g;
+  } else c.fillStyle = page;
+  c.fillRect(r.x0 - soft, y0, w, y1 - y0);
+  const round = r.pitch >= 3;
+  for (let col = 0; col < COLOURS; col++) {
+    for (let shape = 0; shape < 4; shape++) {
+      const diamond = (shape & 1) === 1, hollow = (shape & 2) === 2;
+      c.beginPath();
+      let any = false;
+      for (let q = 0; q < r.n; q++) {
+        const i = r.i[q]!, f = S.f[i]!;
+        if (S.c[i] !== col || Boolean(f & DIAMOND) !== diamond || Boolean(f & HOLLOW) !== hollow) continue;
+        const x = r.x[q]!, y = r.y[q]!, s = r.r[q]!;
+        if (diamond) { const d = s * 1.2; c.moveTo(x, y - d); c.lineTo(x + d, y); c.lineTo(x, y + d); c.lineTo(x - d, y); c.lineTo(x, y - d); }
+        else if (round) { c.moveTo(x + s, y); c.arc(x, y, s, 0, TAU); }
+        else { c.moveTo(x - s, y - s); c.lineTo(x + s, y - s); c.lineTo(x + s, y + s); c.lineTo(x - s, y + s); c.lineTo(x - s, y - s); }
+        any = true;
+      }
+      if (!any) continue;
+      if (!hollow) { c.fillStyle = P.fills[col * ALPHAS + ALPHAS - 1]!; c.fill(); }
+      if (hollow || round) {
+        c.lineWidth = hollow ? 1 : 0.6;
+        c.strokeStyle = hollow ? P.ore[col]! : P.dark ? P.fills[col * ALPHAS + ALPHAS - 1]! : P.rim;
+        c.stroke();
+      }
+    }
+  }
+  void scale;
+  c.restore();
+}
+
+/** Per flying grain, its ink: a merged grain dissolves into its strata over its last 24 px and emerges from them over its first. */
+export const DISSOLVE = 24;
+let fade = new Float32Array(0);
+function fades(t: Targets, all = false): Float32Array {
+  if (fade.length < t.n) fade = new Float32Array(t.n);
+  const prev = targetsFor(S.prevSeq);
+  const one = (i: number) => {
+    let v = 1;
+    if (S.f[i]! & MERGED) v = Math.min(1, Math.hypot(S.x[i]! - S.tx[i]!, S.y[i]! - S.ty[i]!) / DISSOLVE);
+    if (prev && prev !== t && i < prev.n && prev.f[i]! & MERGED) v *= Math.min(1, Math.hypot(S.x[i]! - prev.x[i]!, S.y[i]! - prev.y[i]!) / DISSOLVE);
+    fade[i] = v;
+  };
+  if (all) for (let i = 0; i < t.n; i++) { if (S.isAwake[i]) one(i); else fade[i] = S.f[i]! & MERGED ? 0 : 1; }
+  else for (let k = 0; k < S.awakeN; k++) one(S.awake[k]!);
+  return fade;
 }
 
 // ---- The narrow strip: one layer ---------------------------------------------------------
@@ -705,7 +912,8 @@ export function drawStrip(c: C, args: any[], frame: Frame): boolean {
   if (fresh && argsOnly(frame)) { stripLast.key = ''; return true; }
   step(frame.time);
   if (!t) return false;
-  const moving = S.awakeN > 0 || wiresAwake();
+  const shaping = morphing(frame.time);
+  const moving = S.awakeN > 0 || wiresAwake() || shaping;
   if (moving && argsOnly(frame)) return true;
   const key = `${t.seq}|${px}|${down}|${bx}|${selId}`;
   if (!moving && key === stripLast.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) return false;
@@ -715,14 +923,19 @@ export function drawStrip(c: C, args: any[], frame: Frame): boolean {
   c.globalCompositeOperation = 'source-over';
   c.clearRect(0, 0, frame.width, frame.height);
   drawRuler(c, P, t);
+  for (const body of shaping ? bodiesAt(frame.time) : t.strata) drawStrata(c, P, body, frame.scale, !shaping);
   drawScreens(c, P, Math.min(frame.height, t.fieldY + t.fieldH + 4));
   if (all.length < t.n) all = new Int32Array(t.n);
   for (let i = 0; i < t.n; i++) all[i] = i;
   drawStrands(c, P, t, () => true, P.thread);
-  drawGrains(c, P, all, t.n, frame.scale, 0, 1, !moving);
+  drawGrains(c, P, all, t.n, frame.scale, 0, 1, !moving, t.horizon || S.awakeN > 0 ? fades(t, true) : null);
   c.globalCompositeOperation = 'source-over';
   const sel = indexOf(t, selId);
-  if (sel >= 0 && sel < t.n) ring(c, sel, S.tx[sel]!, P.t.kept, 2, S.ty[sel]!);
+  if (sel >= 0 && sel < t.n) {
+    const up = surfaced(t, sel);
+    if (up) { drawBead(c, P, sel, up[0], up[1], up[2]); ring(c, sel, up[0], P.t.kept, 2, up[1], up[2]); }
+    else ring(c, sel, S.tx[sel]!, P.t.kept, 2, S.ty[sel]!);
+  }
   if (down && bx >= 0 && px >= 0 && t.clock) {
     const span = snapSpan(t.clock, bx, px);
     c.fillStyle = P.wash;
@@ -736,6 +949,7 @@ export function drawStrip(c: C, args: any[], frame: Frame): boolean {
 
 export function resetDraw() {
   followedSeq = -1; shed = 0; strikes = 0; lastFrame = -1;
-  stillLast.seq = -1; flyLast.key = ''; flyLast.loupe = 0; flyLast.loupeV = 0; flyLast.loupeAt = -1; flyLast.time = -1; stripLast.key = '';
+  morph.active = false; morph.from = []; morph.to = []; morph.shown = []; morph.dirty = false; seen.ghosts = '';
+  stillLast.seq = -1; flyLast.key = ''; flyLast.motion = false; flyLast.loupe = 0; flyLast.loupeV = 0; flyLast.loupeAt = -1; flyLast.time = -1; stripLast.key = '';
   void landAll;
 }

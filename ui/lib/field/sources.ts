@@ -11,9 +11,9 @@ import { kinOf, loadCorpus } from '../corpus';
 import { compact, dollars, longWhen } from '../format';
 import { parseRange } from '../mesh';
 import { harnessKey, harnessName } from '../table';
-import { DRAFT, HELD, targetsFor, type Targets } from './store';
+import { DRAFT, FIELD, HELD, JEWEL, targetsFor, type Targets } from './store';
 import { H, J, KX, KY, S, TOSS, ZX, ZY, followed, transition, triggerOf } from './sim';
-import { distort, inBand, magnification, pick } from './lens';
+import { pick, shownAt } from './lens';
 import { snapSpan, spanToken } from './clock';
 import { seen } from './draw';
 
@@ -43,11 +43,11 @@ export const fieldLens: Sources['fieldLens'] = async ([px, py, seq, offset]) => 
   const c = all[i];
   if (!c || c.id !== t.ids[i]) return NONE;
   const kids = kinOf(all).get(c.id)?.length ?? 0;
-  const x = inBand(t, px, py) ? distort(t.x[i]!, px, magnification(t)) : t.x[i]!;
+  const [x, y, r] = shownAt(t, i, px, py);
   return {
     id: c.id,
     x: Math.round(x),
-    y: Math.round(t.y[i]!),
+    y: Math.round(y),
     title: c.opening !== '' ? c.opening.slice(0, 120) : c.agent !== '' ? `${c.agent} · ${c.name}` : c.name,
     workspace: c.name,
     via: harnessKey(c.harness),
@@ -63,7 +63,7 @@ export const fieldLens: Sources['fieldLens'] = async ([px, py, seq, offset]) => 
     errors: c.errors > 0 ? `${c.errors}† failed call${c.errors === 1 ? '' : 's'}` : '',
     branch: c.branch,
     kin: c.kin,
-    near: Math.hypot(x - px, t.y[i]! - py) <= Math.max(ON_GRAIN, t.r[i]! + 3),
+    near: Math.hypot(x - px, y - py) <= Math.max(ON_GRAIN, r + 3),
   };
 };
 
@@ -140,7 +140,18 @@ export const fieldLandings: Sources['fieldLandings'] = ([seq]) => {
   return { seq, hits };
 };
 
+/** The pan's jewels and each bay's mode, for a journey to assert without reading pixels. */
+function strataOf(t: Targets | undefined): { horizon: boolean; jewels: number; bays: string } {
+  if (!t) return { horizon: false, jewels: 0, bays: '' };
+  let jewels = 0;
+  if (t.horizon) for (let i = 0; i < t.n; i++) if ((t.f[i]! & (JEWEL | FIELD | HELD)) === (JEWEL | FIELD)) jewels++;
+  return { horizon: t.horizon, jewels, bays: t.bays.map((b, k) => `${k}:${b.mode}:${b.held}`).join(',') };
+}
+
 export const fieldProbe: Sources['fieldProbe'] = ([_tick]) => ({
+  ...strataOf(followed()),
+  ghosts: seen.ghosts,
+  morphs: seen.morphs,
   n: S.n,
   awake: S.awakeN,
   animating: S.awakeN > 0,
