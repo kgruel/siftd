@@ -1,0 +1,272 @@
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { flowOf, type FlowRecord } from '../lib/alluvial';
+import { weigh, type Usage } from '../lib/economy';
+import { HARNESS_MARKS, VENDOR_MARKS } from '../lib/marks';
+import { cubicBezier, MORPH_MS, Morph, OUT } from '../lib/plates/ease';
+import { drawFlow, flowMorph } from '../lib/plates/flow';
+import { harnessGlyph, parsePath, vendorGlyph } from '../lib/plates/glyphs';
+import { fillKind } from '../lib/plates/ink';
+import { drawOne, mixOne, oneGeo } from '../lib/plates/one';
+import { alpha, darkFromInk, palette, TOKENS } from '../lib/plates/palette';
+import { Ring, morphs } from '../lib/plates/store';
+import { drawCard, CARD_H, CARD_W } from '../lib/plates/card';
+import { drawPlate, plateSurfaces, plates } from '../lib/plates';
+
+// ---- A context that records what is drawn ------------------------------------------
+
+interface Call { op: string; args: unknown[] }
+function fakeCtx(fill = '#1c1a16') {
+  const calls: Call[] = [];
+  const state: Record<string, unknown> = { fillStyle: fill, strokeStyle: '#000', globalAlpha: 1, font: '10px x' };
+  const ctx = new Proxy({} as Record<string, unknown>, {
+    get(_, key: string) {
+      if (key === 'calls') return calls;
+      if (key === 'measureText') return (t: string) => ({ width: String(t).length * 6 });
+      if (key in state) return state[key];
+      return (...args: unknown[]) => { calls.push({ op: key, args }); };
+    },
+    set(_, key: string, value) {
+      // `currentColor` reads back as the canvas's ink, as the recorder resolves it.
+      state[key] = value === 'currentColor' ? fill : value;
+      calls.push({ op: `=${key}`, args: [value] });
+      return true;
+    },
+  });
+  return { ctx: ctx as any, calls };
+}
+const frame = (w: number, h: number, time = 0, cause = 'args') => ({ time, mounted: 0, cause, causes: [cause], width: w, height: h, pixelWidth: w, pixelHeight: h, scale: 1 }) as any;
+
+// ---- The palette is app.tamber's ---------------------------------------------------
+
+test('the plates draw app.tamber’s colours, light and dark', () => {
+  const tamber = readFileSync(join(import.meta.dir, '..', 'app.tamber'), 'utf8');
+  for (const [token, [light, dark]] of Object.entries(TOKENS)) {
+    const line = tamber.split('\n').find((l) => l.trim().startsWith(`${token} =`));
+    expect(line, token).toBeDefined();
+    expect(line!).toContain(`light-dark(${light}, ${dark})`);
+  }
+  expect(palette(false).ink).toBe('#1c1a16');
+  expect(palette(true).ores['ore.jade']).toBe('#6fc3a0');
+  // P3 only on obsidian, where the ores glow; paper keeps its sRGB inks.
+  expect(palette(true, true).ores['ore.clay']).toStartWith('color(display-p3');
+  expect(palette(false, true).ores['ore.clay']).toBe('#b25a3e');
+  expect(alpha('#102030', 0.5)).toBe('rgba(16, 32, 48, 0.500)');
+  expect(alpha('color(display-p3 1 0 0)', 0.25)).toBe('color(display-p3 1 0 0 / 0.250)');
+  expect(darkFromInk('#e9e4d8')).toBe(true);
+  expect(darkFromInk('#1c1a16')).toBe(false);
+  expect(darkFromInk('rgb(233, 228, 216)')).toBe(true);
+});
+
+// ---- Time ----------------------------------------------------------------------------
+
+test('the out curve: ends fixed, quick then slow, never past 1', () => {
+  expect(OUT(0)).toBe(0);
+  expect(OUT(1)).toBe(1);
+  let last = 0;
+  for (let t = 0.02; t < 1; t += 0.02) {
+    const v = OUT(t);
+    expect(v).toBeGreaterThanOrEqual(last);
+    expect(v).toBeLessThanOrEqual(1);
+    last = v;
+  }
+  expect(OUT(0.25)).toBeGreaterThan(0.6);
+  // A linear bezier is the identity.
+  const lin = cubicBezier(0.25, 0.25, 0.75, 0.75);
+  expect(lin(0.37)).toBeCloseTo(0.37, 4);
+});
+
+test('a morph runs 460 ms from what is shown, and a second change starts from mid-flight', () => {
+  const m = new Morph<number>((a, b, t) => a + (b - a) * t);
+  m.snap(0);
+  expect(m.at(0)).toEqual({ geo: 0, moving: false, t: 1 });
+  m.begin(100, 1000);
+  const mid = m.at(1000 + MORPH_MS / 2)!;
+  expect(mid.moving).toBe(true);
+  expect(mid.geo).toBeGreaterThan(50);
+  expect(mid.geo).toBeLessThan(100);
+  // Interrupted: back to 0 from where it is, not from 100.
+  m.begin(0, 1000 + MORPH_MS / 2);
+  expect(m.at(1000 + MORPH_MS / 2)!.geo).toBeCloseTo(mid.geo, 6);
+  const end = m.at(1000 + MORPH_MS / 2 + MORPH_MS)!;
+  expect(end).toEqual({ geo: 0, moving: false, t: 1 });
+});
+
+test('the ring keeps recent answers, and only the same sift on another basis morphs', () => {
+  const r = new Ring<string>();
+  const a = r.put('ws:siftd', 'tokens', 'A');
+  const b = r.put('ws:siftd', 'cost', 'B');
+  const c = r.put('ws:siftd|7d', 'cost', 'C');
+  expect(r.get(a)!.data).toBe('A');
+  expect(morphs(r.get(a), r.get(b)!)).toBe(true);
+  expect(morphs(r.get(b), r.get(c)!)).toBe(false);
+  expect(morphs(undefined, r.get(c)!)).toBe(false);
+  expect(morphs(r.get(c), r.get(c)!)).toBe(false);
+  for (let i = 0; i < 20; i++) r.put('x', 'count', String(i));
+  expect(r.get(a)).toBeUndefined();
+});
+
+// ---- Marks ---------------------------------------------------------------------------
+
+test('every mark reads into moves, lines and curves, with finite numbers', () => {
+  for (const table of [HARNESS_MARKS, VENDOR_MARKS]) {
+    for (const [key, mark] of Object.entries(table)) {
+      const ops = parsePath(mark.d);
+      expect(ops.length, key).toBeGreaterThan(2);
+      expect(ops[0]![0], key).toBe('M');
+      for (const op of ops) for (const n of op.slice(1) as number[]) expect(Number.isFinite(n), key).toBe(true);
+    }
+  }
+  // An arc becomes cubics that end where it ends.
+  const arc = parsePath('M0 0A10 10 0 0 1 20 0');
+  expect(arc.every((o) => o[0] === 'M' || o[0] === 'C')).toBe(true);
+  const last = arc[arc.length - 1]!;
+  expect(last.slice(-2)).toEqual([20, 0]);
+  // H, V and relative commands.
+  expect(parsePath('M1 1H5V4h-2v-1z')).toEqual([['M', 1, 1], ['L', 5, 1], ['L', 5, 4], ['L', 3, 4], ['L', 3, 3], ['Z']]);
+  expect(harnessGlyph('codex_cli').evenodd).toBe(true);
+  expect(vendorGlyph('nobody').ops.length).toBeGreaterThan(0);
+});
+
+// ---- Plate I --------------------------------------------------------------------------
+
+const usage = (over: Partial<Usage>): Usage => ({
+  input: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheWriteOther: 0, output: 0, reasoning: 0,
+  cost: null, costUncached: null, costCacheRead: null, costCacheWrite: null, costOutput: null, dividend: null, ...over,
+});
+const E = weigh([
+  usage({ input: 1_000_000, cacheRead: 950_000, cacheWrite5m: 20_000, cacheWrite1h: 10_000, output: 40_000, reasoning: 5_000, cost: 2, costUncached: 0.2, costCacheRead: 0.5, costCacheWrite: 0.3, costOutput: 1, dividend: 8 }),
+  usage({ input: 200_000, cacheRead: 0, output: 10_000 }),
+]);
+
+test('Plate I stands on the basis: tokens above for tokens and count, dollars above for cost', () => {
+  const t = oneGeo(E, 800, 'tokens');
+  const c = oneGeo(E, 800, 'cost');
+  const n = oneGeo(E, 800, 'count');
+  expect(t.up).toBe(0);
+  expect(c.up).toBe(1);
+  expect(n.top).toEqual(t.top);
+  // The cache-read field collapses from tokens to dollars.
+  const read = (g: typeof t) => g.top.find((s) => s.key === 'cacheRead')!.w;
+  expect(read(t)).toBeGreaterThan(read(c) * 2);
+  // Output swells.
+  const out = (g: typeof t) => g.top.find((s) => s.key === 'output')!.w;
+  expect(out(c)).toBeGreaterThan(out(t) * 5);
+  // The unpriced stub is on the tokens bar, wherever that is; dollars cannot reach it.
+  expect(t.topStub.w).toBeGreaterThan(0);
+  expect(t.bottomStub.w).toBe(0);
+  expect(c.bottomStub.w).toBe(t.topStub.w);
+  expect(c.topStub.w).toBe(0);
+  // The rule does not depend on the basis.
+  expect(c.rule).toEqual(t.rule);
+});
+
+test('Plate I morphs segment by segment, and its figures switch at the half', () => {
+  const t = oneGeo(E, 800, 'tokens');
+  const c = oneGeo(E, 800, 'cost');
+  expect(mixOne(t, c, 0)).toBe(t);
+  expect(mixOne(t, c, 1)).toBe(c);
+  const m = mixOne(t, c, 0.5);
+  expect(m.up).toBeCloseTo(0.5, 6);
+  const at = (g: typeof t) => g.top.find((s) => s.key === 'cacheRead')!.w;
+  expect(at(m)).toBeCloseTo((at(t) + at(c)) / 2, 6);
+  expect(mixOne(t, c, 0.4).top[0]!.share).toBe(t.top[0]!.share);
+  expect(mixOne(t, c, 0.6).top[0]!.share).toBe(c.top[0]!.share);
+});
+
+test('Plate I draws without a long closed path, and says "–" for what has no price', () => {
+  const { ctx, calls } = fakeCtx();
+  drawOne(ctx, palette(false), oneGeo(E, 800, 'tokens'), frame(800, 200), 1);
+  const texts = calls.filter((c) => c.op === 'fillText').map((c) => String(c.args[0]));
+  expect(texts).toContain('–');
+  expect(texts.some((t) => t.startsWith('paid $'))).toBe(true);
+  expect(texts.some((t) => t.includes('at full price'))).toBe(true);
+  // Every path is short: no closePath after hundreds of subpaths.
+  let since = 0, worst = 0;
+  for (const c of calls) {
+    if (c.op === 'beginPath') since = 0;
+    if (c.op === 'moveTo') since++;
+    if (c.op === 'closePath') worst = Math.max(worst, since);
+  }
+  expect(worst).toBeLessThan(4);
+  // Nothing priced: the rule says so instead of drawing a zero.
+  const none = weigh([usage({ input: 1000, output: 10 })]);
+  const { ctx: c2, calls: k2 } = fakeCtx();
+  drawOne(c2, palette(false), oneGeo(none, 800, 'tokens'), frame(800, 200), 1);
+  expect(k2.some((c) => c.op === 'fillText' && String(c.args[0]).includes('no known price'))).toBe(true);
+});
+
+test('hatches keep their lines anchored to the canvas', () => {
+  const lines = (x: number) => {
+    const { ctx, calls } = fakeCtx();
+    fillKind(ctx, palette(false), 'vertical', x, 0, 40, 10);
+    return calls.filter((c) => c.op === 'moveTo').map((c) => c.args[0]);
+  };
+  // Shifted by a pixel, the same lines are drawn (clipped elsewhere), not re-phased.
+  const a = new Set(lines(10)), b = new Set(lines(11));
+  const shared = [...a].filter((x) => b.has(x));
+  expect(shared.length).toBeGreaterThan(a.size - 2);
+});
+
+// ---- Plate II -------------------------------------------------------------------------
+
+const records: FlowRecord[] = [
+  { harness: 'claude_code', lab: 'anthropic', model: 'claude-opus-5-5', workspace: 'siftd', weight: 10, bill: [{ key: 'cacheRead', weight: 8 }, { key: 'output', weight: 2 }] },
+  { harness: 'codex_cli', lab: 'openai', model: 'gpt-6.2-astra', workspace: 'portal', weight: 4, bill: [{ key: 'unpriced', weight: 4 }] },
+];
+const look = { name: (_: string, v: string) => v, mesh: (s: string, v: string) => `${s}:${v}`, ore: (s: string, v: string) => (s === 'lab' ? (v === 'anthropic' ? 'ore.clay' : 'ore.jade') : null) };
+
+test('the flow draws ribbons in their lab’s ore, and lights a lineage then rests', () => {
+  const flow = flowOf(records, { width: 600, height: 300 }, look);
+  flowMorph.snap({ flow, vertical: false });
+  const { ctx, calls } = fakeCtx();
+  const p = palette(false);
+  const resting = drawFlow(ctx, p, { geo: { flow, vertical: false }, moving: false, lit: '', still: false, labOf: () => 'anthropic' }, frame(750, 330, 0), 1);
+  expect(resting).toBe(false);
+  const fills = calls.filter((c) => c.op === '=fillStyle').map((c) => String(c.args[0]));
+  expect(fills.some((f) => f.startsWith('rgba(178, 90, 62'))).toBe(true);
+  expect(calls.some((c) => c.op === '=globalCompositeOperation' && c.args[0] === 'multiply')).toBe(true);
+  // Lit: the fade asks for frames for 120 ms, then stops.
+  const lit = { geo: { flow, vertical: false }, moving: false, lit: 'harness:codex_cli', still: false, labOf: () => 'openai' };
+  expect(drawFlow(fakeCtx().ctx, p, lit, frame(750, 330, 1000), 1)).toBe(true);
+  expect(drawFlow(fakeCtx().ctx, p, lit, frame(750, 330, 1200), 1)).toBe(false);
+  // Obsidian screens its ribbons.
+  const { ctx: d, calls: dc } = fakeCtx('#e9e4d8');
+  drawFlow(d, palette(true, true), { ...lit, lit: '' }, frame(750, 330, 2000), 1);
+  expect(dc.some((c) => c.op === '=globalCompositeOperation' && c.args[0] === 'screen')).toBe(true);
+});
+
+// ---- The roster ------------------------------------------------------------------------
+
+test('every surface has a draw, and an unknown sequence clears and rests', () => {
+  for (const [name, n] of Object.entries(plateSurfaces)) {
+    const { ctx, calls } = fakeCtx();
+    const args = name === 'card' ? [99999, '', false, true] : name === 'swarm' ? [99999, false] : name === 'plateDays' ? [99999, false, true, -1, -1, -1, -1, false] : [99999, false, true, -1, -1, ''].slice(0, n);
+    expect(drawPlate(name, args, ctx, frame(200, 100))).toBe(false);
+    expect(calls.some((c) => c.op === 'clearRect')).toBe(true);
+  }
+  plates.clear();
+});
+
+test('the card is 1200 × 675 at any size: drawn once, scaled, and never asks for a frame', async () => {
+  const { assayOf } = await import('../lib/assay');
+  const { conv } = await import('./fixtures');
+  const a = assayOf([conv({}), conv({ harness: 'codex_cli', model: 'gpt-6.2-astra', vendor: 'openai' })], [], { stack: '', weigh: 'tokens', epoch: Date.UTC(2026, 10, 28), offset: 0, width: 1440, stats: null });
+  const kept = plates.get(a.seq)!;
+  const { ctx, calls } = fakeCtx();
+  drawCard(ctx, palette(false), kept.data.card, { names: false, frame: frame(600, 338) });
+  const scale = calls.find((c) => c.op === 'scale')!;
+  expect(scale.args[0]).toBeCloseTo(600 / CARD_W, 6);
+  expect(scale.args[1]).toBeCloseTo(338 / CARD_H, 2);
+  const texts = calls.filter((c) => c.op === 'fillText').map((c) => String(c.args[0]));
+  // The dividend, never a conversation's words, and no workspace names unless asked.
+  expect(texts.some((t) => t.startsWith('$'))).toBe(true);
+  expect(texts.join(' ')).not.toContain('open 1');
+  expect(texts.join(' ')).not.toContain('siftd ');
+  expect(drawPlate('card', [a.seq, 'paper', false, true], fakeCtx().ctx, frame(1200, 675))).toBe(false);
+  // Out of view, the card draws nothing at all.
+  const off = fakeCtx();
+  drawPlate('card', [a.seq, 'paper', false, false], off.ctx, frame(1200, 675));
+  expect(off.calls.length).toBe(0);
+});

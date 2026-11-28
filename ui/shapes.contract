@@ -10,6 +10,7 @@ shape Viewport
   width: number
   height: number
   prefersReducedMotion: bool
+  prefersColorScheme: string
 
 // Where things are, in pixels from the table's top-left corner (the table is
 // everything under the bar). lib/table.ts is the only place these are decided:
@@ -33,6 +34,8 @@ shape Geo
   listY: number
   railW: number
   spineX: number
+  // The narrow window's field: a strip this tall between the chips and the list.
+  stripH: number
 
 // One mesh and its bay. The last one is always the slot the next mesh will
 // stand in: empty (key "") or holding what is being typed.
@@ -49,19 +52,80 @@ shape Mesh
   state: string
   x: number
 
-// A conversation as a 10px square: moved with translate, sized with scale.
-shape Grain
+// The plate's cost scale: a decade's height in the field and the mesh it stands ($>10).
+shape Decade
+  token: string
+  y: number
+  label: string
+
+// The grain under the pointer, for the card above the field (lib/field/sources.ts).
+// x and y are where the loupe shows it, in table px; "" for none.
+shape Lens
   id: string
   x: number
   y: number
-  s: number
-  o: number
+  title: string
+  workspace: string
+  via: string
+  viaName: string
+  by: string
   ore: string
-  lane: number
-  d: number
-  label: string
+  model: string
+  when: string
+  took: string
+  tokens: string
+  cost: string
+  agents: string
+  errors: string
+  branch: string
+  kin: string
+  // The pointer is on the grain itself (a press opens it), not only nearest to it.
+  near: bool
 
-// A part of what the pan is made of. token is the mesh a press adds.
+// A drag on the field or its ruler: the snapped span as the draft it writes.
+shape Brush
+  token: string
+  x0: number
+  x1: number
+  label: string
+  count: number
+
+// What the field's draw knows, for the journeys (a canvas has no text to read).
+shape FieldProbe
+  n: number
+  awake: number
+  animating: bool
+  retargets: number
+  seq: number
+  trigger: string
+  wholes: number
+  renders: number
+  shed: number
+  hot: number
+  loupe: number
+
+// A landing the flight model predicts: when (ms after the answer), how loud, how high, where.
+shape Landing
+  src: string
+  dt: number
+  gain: number
+  group: string
+  rate: number
+  pan: number
+
+shape Landings
+  seq: number
+  hits: Landing[]
+
+// One voice for playSounds, its fields in the order it reads them.
+shape SoundHit
+  src: string
+  at: number
+  gain: number
+  group: string
+  playbackRate: number
+  pan: number
+
 shape Share
   token: string
   mark: string
@@ -96,8 +160,24 @@ shape Row
   tokens: string
   cost: string
   tags: string[]
-  // In a tray: why its mesh holds this one (its cost, its day, "no mention"). '' in the list.
+  // In a tray: why its mesh holds this one (its cost, its day, "no mention"). In the list,
+  // a standing `~` mesh's score ("near, 0.71"); otherwise ''.
   why: string
+  // A swarm: a parent whose kept sub-agents fold under it is fold "open" or "closed"
+  // ("" for any other row, and for a held parent's header). swarm counts its kept
+  // sub-agents and swarmOf all it has. A folded row's tokens and cost are the swarm's
+  // sums (sum). A child row says so, with its agent type; ghost is a held parent's
+  // dim header, not counted. parentAt is the row index of a child's parent, said
+  // is what a screen reader is told of the row beyond its title ("14 sub-agents, folded").
+  fold: string
+  swarm: number
+  swarmOf: number
+  sum: bool
+  child: bool
+  ghost: bool
+  agent: string
+  parentAt: number
+  said: string
 
 shape Hint
   token: string
@@ -113,16 +193,20 @@ shape Sieve
   drawn: number
   geo: Geo
   meshes: Mesh[]
-  grains: Grain[]
+  // The field's answer: every grain's rest, kept in the data module under this number.
+  fieldSeq: number
   via: Share[]
   by: Share[]
   arrange: string
   bins: Bin[]
+  decades: Decade[]
   level: string
   // A word mesh stands: rows keep a line for the passage that matched, before it arrives.
   quoted: bool
   rows: Row[]
   more: number
+  // Threads among the kept: roots, and a parent's kept children counted once.
+  threads: number
   tallyTokens: string
   tallyCost: string
   tallyWorkspaces: number
@@ -213,7 +297,12 @@ shape Reply
   ok: bool
   error: string
 
-// A line of the assay: a name, how much of the pan it is, and the mesh a press adds.
+// ---- The assay ----------------------------------------------------------------
+// The page weighs the pan. Its plates are canvases that read their geometry from
+// module state by `seq`; what the view itself shows (sentences, set tables, the
+// twins of every pressable mark, the label positions) is here.
+
+// A name and how much of the pan it is, with the mesh a press adds.
 shape Line
   token: string
   mark: string
@@ -225,49 +314,186 @@ shape Line
   ore: string
   on: bool
 
-shape Part
-  ore: string
-  h: number
-
-shape Week
-  key: string
-  token: string
-  label: string
-  parts: Part[]
-  title: string
-
-shape Cell
-  key: string
-  level: number
-  title: string
-
 shape Fact
   label: string
   value: string
 
-shape Bar
-  key: string
-  h: number
+// A checked figure: token is the mesh it stands, '' when it is not one.
+shape Figure
   label: string
+  value: string
+  token: string
+  mark: string
+  // The number of the note that qualifies it, '' for none.
+  note: string
+
+// Plate I's set table: one kind of token, its tokens and its dollars ("–" unpriced).
+shape KindRow
+  key: string
+  label: string
+  hatch: string
+  tokens: string
+  share: string
+  dollars: string
+  dollarShare: string
+
+// Plate II's keyboard twin: each stage's nodes, heaviest first.
+shape FlowItem
+  key: string
+  label: string
+  token: string
+  mark: string
+  ore: string
+  value: string
+  share: string
+  said: string
+  pooled: bool
+
+shape FlowStage
+  stage: string
   title: string
+  items: FlowItem[]
+
+// What the pointer, or a focused twin, is on: its mesh and the running caption.
+shape Aim
+  key: string
+  token: string
+  pooled: bool
+  caption: string
+
+// A pressable name placed over a plate, in its canvas's pixels.
+shape Spot
+  key: string
+  kind: string
+  text: string
+  token: string
+  x: number
+  y: number
+  said: string
+
+// Plate III's set table: a week and the days in it that were worked.
+shape WeekRow
+  key: string
+  label: string
+  token: string
+  value: string
+  days: Spot[]
+
+// Table V: a tool or a shell family, its calls and where it failed.
+shape ToolRow
+  name: string
+  token: string
+  failToken: string
+  calls: string
+  failed: string
+  rate: string
+  conv: string
+  share: number
+  failShare: number
+  loud: bool
+
+// A margin note: a tool that failed more than twice as often as the pan does.
+shape ToolNote
+  tool: string
+  token: string
+  failed: string
+  conv: string
+  model: string
+  modelToken: string
+  rate: string
+
+// Section VI: a workspace of the pan, as a line of the gazetteer.
+shape FloorRow
+  n: string
+  name: string
+  path: string
+  token: string
+  marks: string[]
+  ore: string
+  count: string
+  cost: string
+  cache: string
+  fail: string
+  dots: number[]
+
+// A floor opened in place: its own figures, and what the server says of it.
+shape FloorSheet
+  ready: bool
+  name: string
+  path: string
+  sentence: string
+  remote: string
+  days: number[]
+  models: Figure[]
+  tools: Figure[]
+  labels: Figure[]
+  swarm: number
+  swarmH: number
+  swarmNote: string
+
+// A label of the archive, and its last twelve weeks (each 0 to 1).
+shape LabelRow
+  name: string
+  token: string
+  count: string
+  weeks: number[]
 
 shape Assay
   ready: bool
-  facts: Fact[]
+  seq: number
   weigh: string
-  period: string
-  // The tallest bar, in words: "most: 71 on 11 Nov".
-  peak: string
-  weeks: Week[]
-  via: Line[]
-  by: Line[]
-  models: Line[]
-  workspaces: Line[]
-  rhythm: Cell[]
-  // The rhythm in a sentence, for a screen reader: "Busiest: Tuesday 14:00, 12 conversations; …".
-  rhythmNote: string
-  sizes: Bar[]
-  heaviest: Row[]
-  labels: Line[]
-  tools: Line[]
+  // The masthead.
+  title: string
+  number: string
+  weighed: string
+  span: string
+  issued: string
+  // The hero, as the card sets it: "Caching kept", the dividend, one line of figures;
+  // and the sentence it stands for, read and not shown.
+  heroLabel: string
+  heroFigure: string
+  heroLine: string
+  heroSaid: string
+  // The page's measures, in px: a body column and a margin beside it (twoCols), or one column.
+  bodyW: number
+  marginW: number
+  fullW: number
+  twoCols: bool
+  // Plate I, the token ledger.
+  oneCaption: string
+  kinds: KindRow[]
+  certificate: Figure[]
+  // Plate II, the course of the weight.
+  flowW: number
+  flowH: number
+  vertical: bool
+  flowCaption: string
+  flowNote: string
+  stages: FlowStage[]
+  // Plate III, the days.
+  daysForm: string
+  daysW: number
+  daysH: number
+  daysSentence: string
+  daySpots: Spot[]
+  weeks: WeekRow[]
+  // Plate IV, the hours.
+  dialSize: number
+  dialSentence: string
+  dialFacts: Figure[]
+  hours: Spot[]
+  weekdays: Spot[]
+  // Table V, the tools and where they failed.
+  callsTotal: string
+  failedTotal: string
+  failRate: string
+  tools: ToolRow[]
+  shells: ToolRow[]
+  toolNotes: ToolNote[]
+  // Section VI, the floors.
+  floors: FloorRow[]
+  // The colophon.
   archive: Fact[]
+  labels: LabelRow[]
+  heaviest: Row[]
+  footnotes: string[]

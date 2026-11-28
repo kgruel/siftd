@@ -2,8 +2,8 @@
 // corpus.ts decides what each mesh holds, table.ts where everything sits; this
 // puts the answer together field by field (an extra field fails the resource).
 import type { Result, Sources } from '../app.contract.d.ts';
-import { quoting, sifted, splitStack, oreOf, type Conversation } from './corpus';
-import { describe, markOf, parseMesh, passes, spanAt, type MeshSpec } from './mesh';
+import { agentParents, kinOf, quoting, sifted, splitStack, oreOf, type Conversation, type Near } from './corpus';
+import { describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, type MeshSpec } from './mesh';
 import { harnessKey, harnessName, layoutTable, sizer } from './table';
 import { compact, dollars, shortWhen } from './format';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
@@ -23,7 +23,7 @@ export const SHARES = 5;
 const VIA_INK = ['ink', 'ink.soft', 'ink.mute', 'ink.faint'];
 
 // Per corpus (the same array until it is loaded again): sizes and how common each harness and vendor is.
-const perCorpus = new WeakMap<Conversation[], { sizeOf: (n: number) => 0 | 1 | 2; harnesses: Map<string, number>; vendors: Map<string, number> }>();
+const perCorpus = new WeakMap<Conversation[], { sizeOf: (n: number) => 0 | 1 | 2; harnesses: Map<string, number>; vendors: Map<string, number>; byId: Map<string, Conversation>; parents: Set<string> }>();
 function corpusFacts(all: Conversation[]) {
   let facts = perCorpus.get(all);
   if (!facts) {
@@ -32,7 +32,7 @@ function corpusFacts(all: Conversation[]) {
       harnesses.set(c.harness, (harnesses.get(c.harness) ?? 0) + 1);
       vendors.set(c.vendor, (vendors.get(c.vendor) ?? 0) + 1);
     }
-    facts = { sizeOf: sizer(all.map((c) => c.tokens)), harnesses, vendors };
+    facts = { sizeOf: sizer(all.map((c) => c.tokens)), harnesses, vendors, byId: new Map(all.map((c) => [c.id, c])), parents: agentParents(all) };
     perCorpus.set(all, facts);
   }
   return facts;
@@ -43,9 +43,21 @@ export const grade = (pass: number, arriving: number) => {
   return share > 0.5 ? 'coarse' : share > 0.12 ? 'medium' : 'fine';
 };
 
-/** A mesh's nameplate. A service or lab named by its exact key goes by its name: `codex_cli` reads Codex CLI. */
-export function plateOf(spec: MeshSpec): { kind: string; value: string } {
+/** What a `~` mesh's plate says before and after the server has been asked. */
+export const NEAR_DRAFT = 'Return to search by meaning';
+export const NEAR_WORDS = 'by words: no meaning index here';
+
+/**
+ * A mesh's nameplate. A service or lab named by its exact key goes by its name:
+ * `codex_cli` reads Codex CLI. A `~` draft says it waits for Return; one the
+ * server answered by words says so.
+ */
+export function plateOf(spec: MeshSpec, note: { draft?: boolean; words?: boolean } = {}): { kind: string; value: string } {
   const plate = describe(spec);
+  if (spec.kind === 'near') {
+    if (note.draft) return { kind: plate.kind, value: NEAR_DRAFT };
+    if (note.words) return { kind: plate.kind, value: `${spec.value} (${NEAR_WORDS})` };
+  }
   if (spec.kind === 'via' && Object.hasOwn(HARNESS_MARKS, spec.value)) return { kind: plate.kind, value: HARNESS_MARKS[spec.value]!.name };
   if (spec.kind === 'by' && Object.hasOwn(VENDOR_MARKS, spec.value)) return { kind: plate.kind, value: VENDOR_MARKS[spec.value]!.name };
   return plate;
@@ -65,8 +77,8 @@ export function pct(count: number, total: number): string {
   return p < 1 ? '<1%' : `${Math.round(p)}%`;
 }
 
-/** A conversation as a row. `why` is said only in a tray: why its mesh holds this one. */
-export function toRow(c: Conversation, epoch: number, offset: number, why = ''): Row {
+/** A conversation as a row. `why` is a tray's reason its mesh holds this one, or a `~` mesh's score in the list. `over` makes it a swarm's row. */
+export function toRow(c: Conversation, epoch: number, offset: number, why = '', over: Partial<Row> = {}): Row {
   return {
     id: c.id,
     workspace: c.name,
@@ -82,6 +94,16 @@ export function toRow(c: Conversation, epoch: number, offset: number, why = ''):
     cost: c.cost === null ? '' : dollars(c.cost),
     tags: [...c.tags],
     why,
+    fold: '',
+    swarm: 0,
+    swarmOf: 0,
+    sum: false,
+    child: false,
+    ghost: false,
+    agent: '',
+    parentAt: -1,
+    said: '',
+    ...over,
   };
 }
 
@@ -93,7 +115,15 @@ const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
  * `-in:bench` holds is in bench), except a word mesh, which then holds what
  * mentions it.
  */
-export function whyHeld(spec: MeshSpec, c: Conversation, offset: number): string {
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const hhmm = (ms: number, offset: number) => {
+  const d = new Date(ms + offset * 60_000);
+  return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+};
+const named = (counts: Record<string, number>, test: (key: string) => boolean, suffix = '') =>
+  Object.keys(counts).filter(test).slice(0, 2).map((k) => `${k} ×${counts[k]}${suffix}`).join(', ');
+
+export function whyHeld(spec: MeshSpec, c: Conversation, offset: number, scores?: ReadonlyMap<string, number>): string {
   switch (spec.kind) {
     case 'text': return spec.negate ? 'mentions it' : 'no mention';
     case 'ws': return spec.value.includes('/') ? c.workspace : c.name;
@@ -101,11 +131,25 @@ export function whyHeld(spec: MeshSpec, c: Conversation, offset: number): string
     case 'by': return vendorMark(c.vendor).name;
     case 'model': return c.model;
     case 'tag': return c.tags.length === 0 ? 'no label' : c.tags.join(', ');
-    case 'when':
-    case 'on': return c.at === 0 ? 'no date' : spanAt('day', c.at, offset).name;
+    case 'when': return c.at === 0 ? 'no date' : spanAt('day', c.at, offset).name;
+    case 'on': return c.at === 0 ? 'no date' : spec.key.includes('T') ? `${spanAt('day', c.at, offset).name} ${hhmm(c.at, offset)}` : spanAt('day', c.at, offset).name;
     case 'cost': return c.cost === null ? 'no cost' : dollars(c.cost);
     case 'tokens': return `${compact(c.tokens)} tokens`;
     case 'turns': return plural(c.turns, 'turn');
+    // What a conversation is, whichever way the mesh stands: the same fact explains holding it or keeping it.
+    case 'is': return c.kin === 'subagent' ? (c.agent === '' ? 'sub-agent' : `sub-agent, ${c.agent}`) : c.parent === '' ? 'no parent' : 'has a parent';
+    case 'has': return spec.value === 'error' ? (c.errors > 0 ? `${c.errors} failed` : 'no failure') : spec.negate ? 'spawned sub-agents' : 'no sub-agents';
+    case 'tool': return named(c.tools, (k) => k.toLowerCase().includes(spec.value)) || 'no such tool';
+    case 'failed': return spec.value === '*' ? `${c.errors} failed` : named(c.toolErrors, (k) => k.toLowerCase().includes(spec.value), ' failed') || 'no failure';
+    case 'shell': return named(c.toolTags, (k) => k.startsWith('shell:') && (spec.value === '*' || k.slice(6) === spec.value)) || 'no shell tag';
+    case 'branch': return c.branch === '' ? 'no branch' : c.branch;
+    case 'agent': return c.agent === '' ? 'no agent type' : c.agent;
+    case 'at': return c.at === 0 ? 'no date' : hhmm(c.at, offset);
+    case 'dow': return c.at === 0 ? 'no date' : DAYS[dowOf(c.at, offset)]!;
+    case 'near': {
+      const score = scores?.get(c.id);
+      return score === undefined ? 'not near' : `near, ${score.toFixed(2)}`;
+    }
   }
 }
 
@@ -150,23 +194,36 @@ export function sharesOf(kept: readonly Conversation[], facet: 'via' | 'by', sta
   return shares;
 }
 
+/** What a facet reads of the corpus besides the conversation: who spawned agents, and the viewer's offset. */
+interface Reading { parents: ReadonlySet<string>; offset: number }
+
 /** A facet a hint can offer: its canonical prefix, the values a conversation has, and how a value reads. */
 interface Facet {
-  prefix: 'ws' | 'via' | 'by' | 'model' | 'tag';
-  valuesOf: (c: Conversation) => readonly string[];
+  prefix: 'ws' | 'via' | 'by' | 'model' | 'tag' | 'is' | 'has' | 'tool' | 'failed' | 'shell' | 'branch' | 'agent' | 'dow';
+  valuesOf: (c: Conversation, reading: Reading) => readonly string[];
   nameOf: (value: string) => string;
   markOf: (value: string) => string;
 }
+const keysOf = (counts: Record<string, number>) => Object.keys(counts);
 const FACETS: readonly Facet[] = [
   { prefix: 'ws', valuesOf: (c) => [c.name], nameOf: (v) => v, markOf: () => '' },
   { prefix: 'via', valuesOf: (c) => [c.harness], nameOf: harnessName, markOf: harnessKey },
   { prefix: 'by', valuesOf: (c) => [c.vendor], nameOf: (v) => vendorMark(v).name, markOf: (v) => v },
   { prefix: 'model', valuesOf: (c) => [c.model], nameOf: (v) => v, markOf: () => '' },
   { prefix: 'tag', valuesOf: (c) => c.tags, nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'is', valuesOf: (c) => [...(c.kin === 'subagent' ? ['subagent'] : []), ...(c.parent === '' ? ['root'] : [])], nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'has', valuesOf: (c, r) => [...(c.errors > 0 ? ['error'] : []), ...(r.parents.has(c.id) ? ['agents'] : [])], nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'tool', valuesOf: (c) => keysOf(c.tools), nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'failed', valuesOf: (c) => keysOf(c.toolErrors), nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'shell', valuesOf: (c) => keysOf(c.toolTags).filter((k) => k.startsWith('shell:')).map((k) => k.slice(6)), nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'branch', valuesOf: (c) => (c.branch === '' ? [] : [c.branch]), nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'agent', valuesOf: (c) => (c.kin === 'subagent' && c.agent !== '' ? [c.agent] : []), nameOf: (v) => v, markOf: () => '' },
+  { prefix: 'dow', valuesOf: (c, r) => (c.at === 0 ? [] : [DAYS[dowOf(c.at, r.offset)]!.slice(0, 3).toLowerCase()]), nameOf: (v) => parseDays(v)?.name ?? v, markOf: () => '' },
 ];
 /** The prefixes a draft may start with, by the facet each names. */
 const PREFIXES = new Map<string, Facet['prefix']>([
   ['in', 'ws'], ['ws', 'ws'], ['workspace', 'ws'], ['via', 'via'], ['harness', 'via'], ['by', 'by'], ['model', 'model'], ['tag', 'tag'], ['#', 'tag'],
+  ['is', 'is'], ['has', 'has'], ['tool', 'tool'], ['failed', 'failed'], ['shell', 'shell'], ['branch', 'branch'], ['agent', 'agent'], ['dow', 'dow'],
 ]);
 
 /** A hint offers this many of one facet among all of them, and this many of the one a prefix names. */
@@ -188,16 +245,19 @@ export function readDraft(draft: string): { negate: boolean; facet: Facet['prefi
 
 /**
  * Facets worth offering while a draft is typed: what it could mean, and how many
- * each would keep. A prefix (`via:`, `in:`, `#` …) narrows them to its facet, and
- * with nothing after it lists that facet's values. A leading `-` is carried onto
- * each token. A hint's count is what its mesh keeps when pressed: each is counted
- * by the mesh's own test (`in:sift` keeps every name holding it), not by its value.
+ * each would keep. A prefix (`via:`, `in:`, `tool:`, `#` …) narrows them to its
+ * facet, and with nothing after it lists that facet's values. A leading `-` is
+ * carried onto each token. A hint's count is what its mesh keeps when pressed:
+ * each is counted by the mesh's own test (`in:sift` keeps every name holding
+ * it), not by its value. `parents` are the conversations that spawned
+ * sub-agents (`has:agents`); `offset` places the viewer's weekdays.
  */
-export function hintsFor(draft: string, reaching: readonly Conversation[]): Hint[] {
+export function hintsFor(draft: string, reaching: readonly Conversation[], parents: ReadonlySet<string> = new Set(), offset = 0): Hint[] {
   const { negate, facet, needle } = readDraft(draft);
   if (facet === null && needle === '') return [];
   const each = facet === null ? HINTS_EACH : HINTS;
   const sign = negate ? '-' : '';
+  const reading: Reading = { parents, offset };
 
   const offer = (f: Facet): Hint[] => {
     // How often each value occurs, and the conversations grouped by their values in this facet:
@@ -205,7 +265,7 @@ export function hintsFor(draft: string, reaching: readonly Conversation[]): Hint
     const seen = new Map<string, number>();
     const groups = new Map<string, { one: Conversation; n: number }>();
     for (const c of reaching) {
-      const values = f.valuesOf(c);
+      const values = f.valuesOf(c, reading);
       for (const v of values) seen.set(v, (seen.get(v) ?? 0) + 1);
       const key = values.join('\u0000');
       const group = groups.get(key);
@@ -219,8 +279,9 @@ export function hintsFor(draft: string, reaching: readonly Conversation[]): Hint
       .map(([value]) => {
         const token = `${f.prefix}:${value}`;
         const spec = parseMesh(token);
+        const found = spec.kind === 'has' ? parents as Set<string> : null;
         let matched = 0;
-        for (const { one, n } of groups.values()) if (passes(spec, one, 0, 0, null)) matched += n;
+        for (const { one, n } of groups.values()) if (passes(spec, one, 0, offset, found)) matched += n;
         return { value, token: `${sign}${token}`, matched };
       })
       .sort((a, b) => b.matched - a.matched || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0))
@@ -238,23 +299,84 @@ export function hintsFor(draft: string, reaching: readonly Conversation[]): Hint
   return FACETS.filter((f) => facet === null || f.prefix === facet).flatMap(offer).slice(0, HINTS);
 }
 
-export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange, openId, width, height, offset, epoch]): Promise<Sieve> => {
+// ---- Swarms ---------------------------------------------------------------------------
+// A parent and its kept sub-agents are one thread. The list folds a thread to
+// one row (the parent's, with its sub-agents' sums) or unfolds it to the parent
+// and each kept child. A parent that a mesh holds back but whose children are
+// kept stays as a dim, uncounted header over them.
+
+/** A swarm opens by itself when this few conversations are kept. */
+export const OPEN_BELOW = 12;
+
+export interface Thread {
+  head: Conversation;
+  /** The head is held by a mesh: it only introduces its kept children. */
+  ghost: boolean;
+  /** Kept sub-agents, in the order they started. */
+  kids: Conversation[];
+}
+
+/** `+id` unfolded, `-id` folded: what a person set, over the default. */
+export function foldChoices(written: string): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  for (const part of String(written ?? '').split(',')) {
+    if (part.length > 1 && (part[0] === '+' || part[0] === '-')) out.set(part.slice(1), part[0] === '+');
+  }
+  return out;
+}
+
+/**
+ * The kept conversations as threads, in the order the list reads them: by their
+ * head's start, newest first, or by the best rank of any of its members when a
+ * `~` mesh stands. A child whose parent is not in the archive stands alone.
+ */
+export function threadsOf(kept: readonly Conversation[], byId: ReadonlyMap<string, Conversation>, rank?: ReadonlyMap<string, number>): Thread[] {
+  const keptIds = new Set(kept.map((c) => c.id));
+  const index = new Map<string, Thread>();
+  const list: Thread[] = [];
+  let swarmed = false;
+  for (const c of kept) {
+    const parent = c.kin === 'subagent' && c.parent !== '' ? byId.get(c.parent) : undefined;
+    const headId = parent ? parent.id : c.id;
+    let t = index.get(headId);
+    if (!t) {
+      t = { head: parent ?? c, ghost: parent !== undefined && !keptIds.has(parent.id), kids: [] };
+      index.set(headId, t);
+      list.push(t);
+    }
+    if (parent) { t.kids.push(c); swarmed = true; }
+  }
+  for (const t of list) if (t.kids.length > 1) t.kids.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+  if (rank) {
+    const best = (t: Thread) => Math.min(t.ghost ? Infinity : (rank.get(t.head.id) ?? Infinity), ...t.kids.map((k) => rank.get(k.id) ?? Infinity));
+    const keyed = new Map(list.map((t) => [t, best(t)]));
+    list.sort((a, b) => keyed.get(a)! - keyed.get(b)! || b.head.at - a.head.at);
+  } else if (swarmed) {
+    list.sort((a, b) => b.head.at - a.head.at);
+  }
+  return list;
+}
+
+export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange, openId, width, height, offset, folds, epoch]): Promise<Sieve> => {
   const s = await sifted(stack, draft, epoch, offset);
-  const { all, tokens, specs, band, held, failed, kept } = s;
+  const { all, tokens, specs, band, held, failed, near, kept } = s;
   const committed = s.committed;
   const drafting = tokens.length > committed;
   const facts = corpusFacts(all);
   const reading = openId !== '';
 
+  // The field: where every grain rests, written into the data module under one number (lib/field).
+  const trayOut = tray.trim() !== '' && tokens.indexOf(tray.trim()) >= 0 && !reading;
   const table = layoutTable({
     width, height, committed, drafting, items: all, band, openId, arrange, offset, epoch, sizeOf: facts.sizeOf,
+    specs, stack: splitStack(stack).join('|'), draft: drafting ? tokens[committed]! : '', tray: trayOut,
   });
 
   // One mesh per committed token, then the slot (holding the draft when there is one).
   let arriving = all.length;
   const meshes: Mesh[] = specs.map((spec, m) => {
     const pass = arriving - held[m]!;
-    const plate = plateOf(spec);
+    const plate = plateOf(spec, { draft: m >= committed, words: near[m]?.words });
     const mesh: Mesh = {
       key: tokens[m]!,
       n: m + 1,
@@ -281,10 +403,78 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
 
   const inStack = new Set(splitStack(stack));
 
-  // The list: the first `limit` kept, and while reading at least through the open one and some way past it.
-  const openAt = reading ? kept.findIndex((c) => c.id === openId) : -1;
-  const shown = Math.max(0, Math.floor(Number.isFinite(limit) ? limit : 0), openAt >= 0 ? openAt + 1 + READ_AHEAD : 0);
-  const rows = kept.slice(0, shown).map((c) => toRow(c, epoch, offset));
+  // The list: threads of kept conversations (a parent and its kept sub-agents), the first `limit` visible
+  // rows of them, and while reading at least through the open one and some way past it.
+  // A `~` mesh that stands orders the threads by the server's rank and says each one's score.
+  const answered = specs.map((spec, m) => (m < committed && !spec.negate && near[m] ? near[m]! : null));
+  const lastNear: Near | null = answered.filter((n): n is Near => n !== null).pop() ?? null;
+  const threads = threadsOf(kept, facts.byId, lastNear?.rank);
+  const choices = foldChoices(folds);
+  const kin = kinOf(all);
+  const subagentsOf = (id: string) => (kin.get(id) ?? []).filter((k) => facts.byId.get(k)?.kin === 'subagent').length;
+  const isOpen = (t: Thread) =>
+    t.kids.length > 0 && (t.ghost || (reading && t.kids.some((k) => k.id === openId)) || (choices.get(t.head.id) ?? kept.length <= OPEN_BELOW));
+
+  // What the list holds in its own order, and where the open conversation stands in it and among the rows.
+  const ordered: Conversation[] = [];
+  let visible = 0, openRow = -1;
+  for (const t of threads) {
+    const open = isOpen(t);
+    if (!t.ghost) ordered.push(t.head);
+    ordered.push(...t.kids);
+    if (reading && openRow < 0) {
+      if (t.head.id === openId) openRow = visible;
+      else {
+        const k = t.kids.findIndex((c) => c.id === openId);
+        if (k >= 0 && open) openRow = visible + 1 + k;
+      }
+    }
+    visible += 1 + (open ? t.kids.length : 0);
+  }
+  const openAt = reading ? ordered.findIndex((c) => c.id === openId) : -1;
+  const shown = Math.max(0, Math.floor(Number.isFinite(limit) ? limit : 0), openRow >= 0 ? openRow + 1 + READ_AHEAD : 0);
+
+  const scoreOf = (c: Conversation) => {
+    const score = lastNear?.scores.get(c.id);
+    return score === undefined ? '' : `${lastNear!.words ? 'word match' : 'near'}, ${score.toFixed(2)}`;
+  };
+  const rows: Row[] = [];
+  for (let n = 0; n < threads.length && rows.length < shown; n++) {
+    const t = threads[n]!;
+    const open = isOpen(t);
+    const swarm = t.kids.length;
+    const headAt = rows.length;
+    const title = t.head.opening === '' ? t.head.name : t.head.opening;
+    if (swarm === 0) { rows.push(toRow(t.head, epoch, offset, scoreOf(t.head))); continue; }
+    const of = subagentsOf(t.head.id);
+    const count = of === swarm ? plural(swarm, 'sub-agent') : `${swarm} of ${of} sub-agents`;
+    const head = toRow(t.head, epoch, offset, t.ghost ? '' : scoreOf(t.head), {
+      fold: t.ghost ? '' : open ? 'open' : 'closed',
+      swarm,
+      swarmOf: of,
+      ghost: t.ghost,
+      said: t.ghost ? `Held back by a mesh; ${count} kept` : `${count}, ${open ? 'unfolded' : 'folded'}`,
+    });
+    if (!t.ghost && !open) {
+      // Folded: what the thread cost, the parent's own and its kept children's.
+      const group = [t.head, ...t.kids];
+      const priced = group.filter((c) => c.cost !== null);
+      head.sum = true;
+      head.tokens = compact(group.reduce((sum, c) => sum + c.tokens, 0));
+      head.cost = priced.length === 0 ? '' : dollars(priced.reduce((sum, c) => sum + c.cost!, 0));
+    }
+    rows.push(head);
+    if (!open) continue;
+    for (const k of t.kids) {
+      if (rows.length >= shown) break;
+      rows.push(toRow({ ...k, opening: k.opening || k.agentNote || k.agent }, epoch, offset, scoreOf(k), {
+        child: true,
+        agent: k.agent,
+        parentAt: headAt,
+        said: `Sub-agent of ${title.slice(0, 60)}`,
+      }));
+    }
+  }
 
   // The tray: what one mesh of the stack (or the draft) is holding.
   const t = tray.trim();
@@ -293,7 +483,7 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
   if (trayAt >= 0) {
     const holding = specs[trayAt]!;
     for (let i = 0; i < all.length && trayRows.length < TRAY; i++) {
-      if (band[i] === trayAt) trayRows.push(toRow(all[i]!, epoch, offset, whyHeld(holding, all[i]!, offset)));
+      if (band[i] === trayAt) trayRows.push(toRow(all[i]!, epoch, offset, whyHeld(holding, all[i]!, offset, near[trayAt]?.scores)));
     }
   }
   const trayPlate = trayAt >= 0 ? plateOf(specs[trayAt]!) : { kind: '', value: '' };
@@ -304,25 +494,27 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
     ready: true,
     total: all.length,
     kept: kept.length,
-    drawn: table.grains.length,
+    drawn: table.drawn,
     geo: table.geo,
     meshes,
-    grains: table.grains,
+    fieldSeq: table.seq,
     via: sharesOf(kept, 'via', inStack),
     by: sharesOf(kept, 'by', inStack),
     arrange: table.arrange,
     bins: table.bins,
+    decades: table.decades,
     level: level(reading, kept.length),
     // The rows keep a line for the passage before `quotes` answers, so the list is drawn once.
     quoted: quotedMesh(tokens) !== undefined,
     rows,
-    more: kept.length - rows.length,
+    more: visible - rows.length,
+    threads: threads.length,
     tallyTokens: compact(kept.reduce((sum, c) => sum + c.tokens, 0)),
     tallyCost: dollars(cost),
     tallyWorkspaces: new Set(kept.map((c) => c.workspace)).size,
     span: kept.length === 0 ? '' : `${shortWhen(kept[kept.length - 1]!.at, epoch, offset)} – ${shortWhen(kept[0]!.at, epoch, offset)}`,
     // Offer facets of what reaches the draft, not of what it leaves: a half-typed word keeps nothing.
-    hints: drafting ? hintsFor(draft, all.filter((_, i) => band[i]! >= committed)) : [],
+    hints: drafting ? hintsFor(draft, all.filter((_, i) => band[i]! >= committed), facts.parents, offset) : [],
     trayOf: trayAt >= 0 ? tokens[trayAt]! : '',
     trayKind: trayPlate.kind,
     trayValue: trayPlate.value,
@@ -330,8 +522,8 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
     tray: trayRows,
     trayMore: trayHeld - trayRows.length,
     openAt,
-    prevId: openAt > 0 ? kept[openAt - 1]!.id : '',
-    nextId: openAt >= 0 ? (kept[openAt + 1]?.id ?? '') : (kept[0]?.id ?? ''),
+    prevId: openAt > 0 ? ordered[openAt - 1]!.id : '',
+    nextId: openAt >= 0 ? (ordered[openAt + 1]?.id ?? '') : (ordered[0]?.id ?? ''),
   };
 };
 

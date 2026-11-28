@@ -5,12 +5,16 @@
 // hand. Nothing here ships: a real build has no SIFTD_API.
 const PORT = Number(process.env.PORT ?? new URL(process.env.SIFTD_API ?? 'http://127.0.0.1:8793').port);
 
-interface Fixture { id: string; harness: string; workspace: string; model: string; started_at: string; prompts: number; tokens: number; cost: number | null; tags: string[]; opening: string; reply: string }
+interface Fixture {
+  id: string; harness: string; workspace: string; model: string; started_at: string; prompts: number; tokens: number; cost: number | null; tags: string[]; opening: string; reply: string;
+  // Lineage and timing, when the conversation has them: 01B ran inside 01A (same workspace).
+  parent?: string; agent_type?: string; agent_description?: string; branch?: string;
+}
 
 const CORPUS: Fixture[] = [
-  { id: '01A', harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-fable-5-2', started_at: '2026-11-20T10:00:00Z', prompts: 3, tokens: 12_000_000, cost: 9.5, tags: ['review'], opening: 'Review the sqlite migration before we merge it.', reply: 'The **sqlite** migration is safe to merge. I checked `schema.sql` and the backup path.' },
-  { id: '01B', harness: 'codex_cli', workspace: '/home/ada/code/siftd', model: 'gpt-6.2-astra', started_at: '2026-11-19T09:00:00Z', prompts: 1, tokens: 800_000, cost: 0.4, tags: [], opening: 'Rename the adapter interface.', reply: 'Renamed across four adapters.' },
-  { id: '01C', harness: 'claude_code', workspace: '/home/ada/code/portal', model: 'claude-opus-5-5', started_at: '2026-11-18T09:00:00Z', prompts: 5, tokens: 30_000_000, cost: 22, tags: [], opening: 'Draw the reading room for the portal.', reply: 'Here is the reading room, with a lamp.' },
+  { id: '01A', harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-fable-5-2', started_at: '2026-11-20T10:00:00Z', prompts: 3, tokens: 12_000_000, cost: 9.5, tags: ['review'], branch: 'main', opening: 'Review the sqlite migration before we merge it.', reply: 'The **sqlite** migration is safe to merge. I checked `schema.sql` and the backup path.' },
+  { id: '01B', harness: 'codex_cli', workspace: '/home/ada/code/siftd', model: 'gpt-6.2-astra', started_at: '2026-11-19T09:00:00Z', prompts: 1, tokens: 800_000, cost: 0.4, tags: [], parent: '01A', agent_type: 'Explore', agent_description: 'Survey the adapters', opening: 'Rename the adapter interface.', reply: 'Renamed across four adapters.' },
+  { id: '01C', harness: 'claude_code', workspace: '/home/ada/code/portal', model: 'claude-opus-5-5', started_at: '2026-11-18T09:00:00Z', prompts: 5, tokens: 30_000_000, cost: 22, tags: [], branch: 'feat/reading-room', opening: 'Draw the reading room for the portal.', reply: 'Here is the reading room, with a lamp.' },
   { id: '01D', harness: 'antigravity_cli', workspace: '/home/ada/code/portal', model: 'gemini-4-neon', started_at: '2026-11-17T09:00:00Z', prompts: 2, tokens: 400_000, cost: null, tags: [], opening: 'Does the sqlite cache survive a restart?', reply: 'Yes: the sqlite cache is on disk.' },
   { id: '01E', harness: 'codex_cli', workspace: '/home/ada/code/archive', model: 'gpt-6.2-astra', started_at: '2026-11-16T09:00:00Z', prompts: 0, tokens: 90_000, cost: 0.1, tags: [], opening: '', reply: 'Indexed nothing new.' },
 ];
@@ -100,12 +104,54 @@ const mentions = (c: Fixture, terms: string[]) =>
   terms.every((term) => `${c.opening} ${c.reply}`.toLowerCase().split(/[^a-z0-9]+/).some((word) => word.startsWith(term)));
 const find = (id: string) => CORPUS.find((x) => x.id === id) ?? (id.length >= 2 ? CORPUS.find((x) => x.id.startsWith(id)) : undefined);
 
-const summary = (c: Fixture, visible: string[]) => ({
-  id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, prompts: c.prompts, responses: 1,
-  tokens: c.tokens, cost: c.cost, tags: c.tags,
-  ...(visible.includes('opening') ? (c.opening ? { opening: c.opening } : { preamble: true }) : {}),
-  ...(visible.includes('harness') ? { harness: c.harness } : {}),
-});
+// What each shell command is tagged as, the way ingest tags them.
+const shellTag = (command: string) => (/^(git)\b/.test(command) ? 'shell:vcs' : /^pytest|^bun test/.test(command) ? 'shell:test' : /^sqlite3/.test(command) ? 'shell:db' : /^ls|^cat/.test(command) ? 'shell:file' : 'shell:shell');
+
+// Tool calls, failures and tags, counted from the conversation's own turns (most calls first).
+function toolFacts(c: Fixture) {
+  const calls: Record<string, number> = {}, errors: Record<string, number> = {}, tags: Record<string, number> = {};
+  for (const k of turnsOf(c).flatMap((t) => t.calls)) {
+    calls[k.name] = (calls[k.name] ?? 0) + 1;
+    if (k.status === 'error') errors[k.name] = (errors[k.name] ?? 0) + 1;
+    if (k.name === 'shell.execute') { const tag = shellTag(String((k.input as any).command ?? '')); tags[tag] = (tags[tag] ?? 0) + 1; }
+  }
+  const ranked = (m: Record<string, number>) => Object.fromEntries(Object.entries(m).sort((a, b) => b[1] - a[1]));
+  return { calls: ranked(calls), errors: ranked(errors), tags: ranked(tags) };
+}
+
+// Token and dollar parts that add up: a conversation priced null has no dollar part (api.md 2d).
+function economyOf(c: Fixture) {
+  const input = Math.round(c.tokens * 0.9), read = Math.round(input * 0.9), written = Math.round(input * 0.05);
+  const tiered = c.harness === 'claude_code';
+  const part = (share: number) => (c.cost === null ? null : Math.round(c.cost * share * 1e6) / 1e6);
+  return {
+    input_tokens: input, cache_read_tokens: read, cache_creation_tokens: written,
+    cache_creation_5m_tokens: tiered ? Math.round(written * 0.6) : null, cache_creation_1h_tokens: tiered ? written - Math.round(written * 0.6) : null,
+    output_tokens: c.tokens - input, reasoning_tokens: c.harness === 'codex_cli' ? Math.round((c.tokens - input) * 0.25) : null,
+    cost_uncached_input: part(0.1), cost_cache_read: part(0.2), cost_cache_write: part(0.2), cost_output: part(0.5), cache_dividend: part(3),
+  };
+}
+
+const endedAt = (c: Fixture) => new Date(Date.parse(c.started_at) + (Math.max(1, c.prompts) * 40 + 7) * 60_000).toISOString().replace('.000Z', 'Z');
+
+const summary = (c: Fixture, visible: string[]) => {
+  const tools = visible.includes('timing') ? toolFacts(c) : null;
+  return {
+    id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, prompts: c.prompts, responses: 1,
+    tokens: c.tokens, cost: c.cost, tags: c.tags,
+    ...(visible.includes('opening') ? (c.opening ? { opening: c.opening } : { preamble: true }) : {}),
+    ...(visible.includes('harness') ? { harness: c.harness } : {}),
+    ...(visible.includes('lineage') && c.parent ? {
+      parent_id: c.parent, links: [{ kind: 'subagent', parent_id: c.parent }],
+      ...(c.agent_type ? { agent_type: c.agent_type } : {}), ...(c.agent_description ? { agent_description: c.agent_description } : {}),
+    } : {}),
+    ...(tools ? {
+      ended_at: endedAt(c), ...(c.branch ? { branch: c.branch } : {}),
+      error_count: Object.values(tools.errors).reduce((n, k) => n + k, 0), tool_calls: tools.calls, tool_errors: tools.errors, tool_tags: tools.tags,
+    } : {}),
+    ...(visible.includes('economy') ? economyOf(c) : {}),
+  };
+};
 
 function detail(c: Fixture, q: URLSearchParams) {
   const thinking = q.get('include_thinking') === 'true';
@@ -201,6 +247,42 @@ function stats() {
   });
 }
 
+// The assay's routes (ui/assay.contract; api.md §4, §6): the whole archive's economy, the workspaces and one by id.
+function archiveEconomy() {
+  const es = CORPUS.map((c) => ({ c, e: economyOf(c) }));
+  const sumOf = (f: (x: { c: Fixture; e: ReturnType<typeof economyOf> }) => number) => es.reduce((n, x) => n + f(x), 0);
+  const input = sumOf((x) => x.e.input_tokens), read = sumOf((x) => x.e.cache_read_tokens), written = sumOf((x) => x.e.cache_creation_tokens), output = sumOf((x) => x.e.output_tokens);
+  const priced = es.filter((x) => x.c.cost !== null);
+  const total = priced.reduce((n, x) => n + x.c.cost!, 0);
+  const pricedTokens = priced.reduce((n, x) => n + x.e.input_tokens + x.e.output_tokens, 0);
+  return {
+    scope: { model: null, workspace_id: null }, conversations: CORPUS.length,
+    tokens: { input, uncached_input: input - read - written, cache_read: read, cache_creation: written, output },
+    cache: { hit_pct: Math.round((read / input) * 10000) / 100, has_cache: true },
+    detail_tokens: { reasoning: null, cache_creation_5m: null, cache_creation_1h: null },
+    cost: { total: Math.round(total * 1e4) / 1e4, uncached_input: null, cache_read: null, cache_write: null, output: null, cache_dividend: Math.round(priced.reduce((n, x) => n + (x.e.cache_dividend ?? 0), 0) * 1e6) / 1e6, priced_input_tokens: 0, priced_output_tokens: 0, priced_token_pct: Math.round((pricedTokens / (input + output)) * 10000) / 100 },
+    cost_coverage: { total_with_tokens: CORPUS.length, with_positive_cost: priced.length, with_null_cost: CORPUS.length - priced.length, pct_covered: Math.round((priced.length / CORPUS.length) * 10000) / 100 },
+    by_model: [], tool_calls: { calls: 0, errors: 0, error_pct: 0, by_tool: [] }, tool_tags: [], distributions: { by_day: [], by_hour: [], by_dow: [] },
+  };
+}
+const WORKSPACE_IDS = new Map([...new Set(CORPUS.map((c) => c.workspace))].sort().map((path, i) => [path, `01WS${String(i).padStart(22, '0')}`]));
+function workspaceDetail(id: string) {
+  const path = [...WORKSPACE_IDS].find(([, x]) => x === id)?.[0];
+  if (!path) return send({ error: 'workspace not found' }, 404);
+  const here = CORPUS.filter((c) => c.workspace === path);
+  const models = [...new Set(here.map((c) => c.model))].map((name) => {
+    const of = here.filter((c) => c.model === name), priced = of.filter((c) => c.cost !== null);
+    return { name, conversations: of.length, input_tokens: of.reduce((n, c) => n + economyOf(c).input_tokens, 0), output_tokens: of.reduce((n, c) => n + economyOf(c).output_tokens, 0), cost: priced.length ? priced.reduce((n, c) => n + c.cost!, 0) : null };
+  });
+  return send({
+    id, path, git_remote: null, sessions: here.length,
+    input_tokens: models.reduce((n, m) => n + m.input_tokens, 0), output_tokens: models.reduce((n, m) => n + m.output_tokens, 0),
+    cost: here.some((c) => c.cost !== null) ? here.reduce((n, c) => n + (c.cost ?? 0), 0) : null,
+    model_mix: models, recent: here.map((c) => summary(c, [])), cadence: [],
+    tags: [...new Set(here.flatMap((c) => c.tags))].sort().map((name) => ({ name, count: here.filter((c) => c.tags.includes(name)).length })),
+  });
+}
+
 Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
   '/api/v1/health': () => send({ status: 'ok' }),
   '/api/v1/conversations': (req) => {
@@ -216,12 +298,31 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
   '/api/v1/tags': (req) => tags((new URL(req.url).searchParams.get('visible') ?? '').split(',')),
   '/api/v1/tag': (req) => (req.method === 'OPTIONS' ? new Response(null, { status: 204, headers: CORS }) : req.method === 'POST' ? applyTag(req) : send({ error: 'method not allowed' }, 405)),
   '/api/v1/stats': () => stats(),
+  '/api/v1/stats/economy': () => send(archiveEconomy()),
+  '/api/v1/workspaces': () => send({ workspaces: [...WORKSPACE_IDS].map(([path, id]) => ({ id, path, git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) }),
+  '/api/v1/workspaces/:id': (req) => workspaceDetail(req.params.id),
+  // mode=auto answers as a server with an embeddings index does ("hybrid", every conversation sharing a word,
+  // scored by how many); mode=fts as one without. Scores are fake and deterministic.
   '/api/v1/search': (req) => {
-    const q = (new URL(req.url).searchParams.get('q') ?? '').toLowerCase();
-    const terms = q.split(/\s+/).filter(Boolean);
-    return send({ results: CORPUS.filter((c) => mentions(c, terms)).map((c) => ({
-      conversation_id: c.id,
-      best_excerpt: c.reply.replace(new RegExp(`\\b(${terms[0] ?? ''}\\w*)`, 'i'), '>>>$1<<<'),
+    const q = new URL(req.url).searchParams;
+    const terms = (q.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+    const mode = q.get('mode') === 'fts' ? 'fts' : 'hybrid';
+    const words = (c: Fixture) => `${c.opening} ${c.reply}`.toLowerCase().split(/[^a-z0-9]+/);
+    const overlap = (c: Fixture) => terms.filter((t) => words(c).some((w) => w.startsWith(t))).length;
+    const hits = CORPUS.map((c) => ({ c, n: mode === 'fts' ? (mentions(c, terms) ? terms.length : 0) : overlap(c) }))
+      .filter((h) => h.n > 0)
+      .map((h) => ({ ...h, score: Math.round((0.2 + 0.1 * h.n + (h.c.id.charCodeAt(2) % 7) / 100) * 100) / 100 }))
+      .sort((a, b) => b.score - a.score || a.c.id.localeCompare(b.c.id));
+    const excerpt = (c: Fixture) => c.reply.replace(new RegExp(`\\b(${(terms[0] ?? '').replace(/[^a-z0-9]/g, '')}\\w*)`, 'i'), '>>>$1<<<');
+    if (q.get('view') === 'conversations') {
+      return send({ mode, view: 'conversations', result_count: hits.length, results: hits.map(({ c, score }) => ({
+        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop(), best_excerpt: excerpt(c),
+      })) });
+    }
+    return send({ mode, view: 'chunks', result_count: hits.length, results: hits.map(({ c, score }) => ({
+      conversation_id: c.id, score, chunk_type: 'exchange', display_label: 'EXCHANGE', text: excerpt(c),
+      conversation: { started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop() },
+      ...(mode === 'hybrid' ? { breakdown: { embedding_sim: score, recency_boost: 1, pre_mmr_score: score, mmr_penalty: 0, mmr_rank: 1, final_score: score, fts5_matched: true, fts5_mode: 'and', vector_rank: 1, keyword_rank: null, fused_score: null } } : {}),
     })) });
   },
 } });

@@ -36,23 +36,126 @@ signature easing, a three-value palette).
 |---|---|---|---|
 | quick | 120 ms | hover, press, a chip appearing, an exit | Emil 100 to 160 press; LottieFiles 120 to 180 |
 | standard | 200 ms | a panel, a bay, a bar re-proportioning | Emil dropdowns 150 to 250 |
-| travel | 280 / 360 / 460 ms by lane | a grain crossing the table | LottieFiles distance scaling: 200 px is 1.3x, a full crossing 1.8 to 2x of a 240 ms base |
+| flight | springs, not durations: see "The field" | a grain crossing the table | sieve-A §4–5; amended in Wave 1 |
 | out | `cubic-bezier(0.23, 1, 0.32, 1)` | everything that enters, lands or travels | Emil's strong ease-out |
 | drawer | `cubic-bezier(0.32, 0.72, 0, 1)` | the pan's edge, the rail, the tray | Emil (Ionic's drawer curve) |
 | exit | 0.7 of the entrance, same path back | every exit | LottieFiles 65 to 75%; the reel's toast measured about 300 in, 170 out |
 
-Travel uses `out`, not an ease-in-out, because a grain is retargeted on every
-keystroke and a CSS transition restarts its curve from rest: a curve that starts
-at full speed hides the restart (motion.dev's ai-kit: a sampled curve cannot
-carry velocity through an interruption). No overshoot anywhere: this is a tool
-for reading counts (ai-kit: "serious UI, no overshoot"; LottieFiles budget for
-error and data is 0%). The first version's 1.25 overshoot is gone.
+(Amended in Wave 1: the grains' CSS travel, its three lanes and its `out` curve
+are gone with the DOM grains. Grains are drawn on a canvas and fly on springs;
+"The field" below is their sheet. The tokens above still time the DOM: the
+pan's edge, the tray, the reader, the units.)
 
-Lanes are fixed per conversation (index mod 3), so a pile lands as a scatter and
-not as a slab. They change only the duration, never the curve (LottieFiles:
-vary start time or length, not the curve). Everything a sift moves starts in
-the same frame (LottieFiles: one trigger, starts within 50 ms; arrivals may
-differ).
+## The field (Wave 1: every grain on a canvas)
+
+Every conversation is drawn, to 20,000, on two Canvas 2D layers under the list
+(`lib/field/`): `fieldStill` keeps what rests and redraws whole once per
+answer; `fieldFly` draws what moves, the screens' wire, the loupe, the rings
+and the brush. A resting field draws nothing and asks for no frame (measured:
+0 draws and 0 frame callbacks in the second after every event below).
+
+**Flight** (direction, "Flight"; sieve-A §4–5). Every grain is a body on two
+springs to its rest point, across K 680, ζ 0.9 and vertical K 340, ζ 0.7,
+`c = 2ζ√(K·m)`, mass `1 + log10(1 + cost/$0.10)` (unpriced: 1). A departure is
+tossed upward `J/m`, J = 4,800 px/s × the trigger's factor. Stepped in fixed
+1/120 s steps, each the damped spring's exact transition for that grain's mass
+(amended: semi-implicit Euler at 1/120 s lofted a free grain 96 px, not 120;
+its damping step is too coarse). Contact is resolved between steps: the list,
+a tray and the reader are walls (restitution 0.2, friction 0.85), entered only
+from outside, so grains bound for a bay skid along the list's top and pan-bound
+ones climb its left face.
+
+| | free | $1 | $20 | $1,000 |
+|---|---|---|---|---|
+| apex of a full toss (lift, turn-over, first pour) | 119 px | 84 | 66 | 53 |
+| within 2 px of a 900 px trip, full toss | 400 ms | 533 | 650 | 758 |
+| asleep (0.3 px, 6 px/s) | 500 ms | 667 | 817 | 983 |
+
+The apexes are the direction's to the pixel. Arrivals are later than its
+"300 / 540 / 660 ms": those were for a trip without a toss; with one, the
+vertical spring (ζ 0.7) rings out the loft. Kept, not retuned: the constants
+are the direction's and mass still sets every difference. If it feels slow,
+sieve-A's own remedy is K × 1.5.
+
+| Trigger | Toss | Measured with 20,000 (stand-in) |
+|---|---|---|
+| draft keystroke, brush | 0.5 | |
+| commit | 0.25 | all 20,000 move (the field refits); arrivals 400 to 1,700 ms |
+| lift, turn-over | 1 | |
+| arrange (heap ⇄ plate is the showpiece) | 0.35 | |
+| open, close (to the spine and back) | 0 | |
+| first pour, once a visit | 1, oldest first over 500 ms from the hopper | |
+
+No stagger anywhere but the pour: mass spreads the arrivals. A new answer
+moves rest points only; velocity carries (no re-toss within 350 ms). A frame
+longer than 100 ms advances the flight by 50 ms, so a stall does not swallow
+the motion; a clock jump of a second or more (the test driver, a hidden tab)
+lands everything at once, as reduced motion does. A streak trails each flying
+grain (its velocity over the last 80 ms, 1 px, its ore at 35%). A swarm is
+threaded: in flight the thread stretches between its beads.
+
+**Painting.** A new answer's paint waits for the next animation frame: the
+args draw in the input's own task only retargets, so the list's task carries
+no canvas work (measured: the field adds about 5 ms to a commit's 86 to 99 ms
+task, against 81 to 93 ms with the draw stubbed out; the DOM field's stall was
+330 to 450 ms). Grains are drawn `source-over` in both schemes (amended from
+the direction's `multiply` and `lighter`: at 20,000 multiply charred a dense
+heap's base to black and `lighter` burnt dark mode's peaks to white, erasing
+the ores); added light is kept for dark mode's trails and the capped glow
+(`lighter` at 0.3). Over budget (two frames in a row over 20 ms; the draw has
+no clock to time itself) the field sheds, in order: the glow, streaks, trails
+and tethers in flight, then the toss. Never a grain.
+
+**The screens' wire.** Each screen is 16 nodes (K 900, ζ 0.25) that bow up to
+3 px where grains pass or strike, and ring out in about 550 ms; the screen
+rides with its unit on a critically damped spring of the drawer's 240 ms. It
+replaces the commit shake (gone, with its two keyframes).
+
+**The loupe.** Over the band in WHEN or PLATE: a 180 px slab, a 1D fisheye on x
+(Sarkar–Brown), its magnification 12 / pitch up to ×6 in the heap and up to ×6
+by how many are kept on the plate (amended: a fixed ×6 over five grains at a
+12 px pitch only threw them apart). It eases in on a critically damped spring
+(ω 30, K 900); with reduced motion it does not distort. The nearest grain
+(Euclidean in the loupe's space, held within 4 px) is ringed, its strand or comb
+lit, its row washed, and the card above the field fades in fresh (120 ms) and
+never slides. A row hovered rings its grain; the selected row's grain carries a
+kept ring at its rest point at once, undistorted.
+
+**The brush.** A press on empty field or the ruler (not within 6 px of a
+grain: that press opens the grain) and a drag: two 1.5 px dams with the kept
+wash between, snapped outward to the axis's minor unit (15 min to a month, the
+first at least 6 px wide), writing the draft `on:A..B` as typing would. The
+list follows at most every 100 ms while it is dragged. Return stands it up;
+Escape clears it.
+
+**Measured** (`tools/sample.mjs --canvas`, headless Chromium, software raster,
+1440 × 900, 20,000 conversations, from the trusted input; intervals over the
+motion window, "callback" is Exact's frame callback: step, draw, record, replay):
+
+| Event | scale | interval median / p95 / max | > 20 / > 34 ms | callback median / p95 | list redrawn |
+|---|---|---|---|---|---|
+| commit (`sqlite`, Return) | 1 | 16.7 / 33.3 / 133 | 8% / 1% | 1.7 / 12.4 | first change 24 ms, rows by 112 |
+| | 2 | 16.7 / 33.4 / 167 | 13% / 5% | 1.0 / 10.5 | 22 ms, rows by 136 |
+| lift (all 20,000 move) | 1 | 16.7 / 33.4 / 50, after a 233 ms first frame | 19% / 4% | 3.0 / 15.8 | 43 ms, rows by 143 |
+| | 2 | 16.7 / 117 / 383, after a 567 ms first frame | 28% / 19% | 1.8 / 13.0 | 44 ms, rows by 149 |
+| heap → plate (all move) | 1 | 16.7 / 33.4 / 133 | 25% / 5% | 4.4 / 17.4 | no list change |
+| | 2 | 16.7 / 200 / 417 | 39% / 21% | 2.8 / 20.7 | |
+| plate → heap | 1 | 16.7 / 33.4 / 67 | 23% / 2% | 7.4 / 12.2 | |
+| | 2 | 33.3 / 433 / 517 | 52% / 38% | 4.4 / 16.4 | |
+| brush (a 500 px drag over 0.9 s) | 1 | 16.7 / 117 / 200 | 11% / 7% | 4.2 / 10.5 | first at 289 ms, then every ≥ 100 ms |
+| | 2 | 16.7 / 167 / 217 | 36% / 13% | 4.4 / 12.2 | 366 ms |
+
+The target was no frame over 34 ms and a callback median under 8 ms. The
+callback median holds everywhere (1 to 7 ms) and the field's own frame
+callbacks stay under 38 ms. The target is missed by the long frames, which are
+not the field's callback: in a commit and a lift they are the list's and the
+router's task (style 33 to 47 ms, `replaceState` 12 to 15 ms); at device scale 2
+on an arrangement they are outside every callback (most likely the software
+raster of a 2880 × 1696 bitmap on the main thread, which a GPU takes off it;
+not proven). One pointer move over the field costs 20 ms of main thread at
+scale 1 and 26 ms at scale 2 (`--pointer-cost`), far over the prototype's
+1.8 to 3.6 ms: the card's remount, the rows' wash bindings and the cursor
+binding are the suspects; not yet profiled.
 
 ## The events
 
@@ -86,7 +189,7 @@ matched, so the list does not move again when the passages arrive.
 | Element | Role | Starts | Duration | Motion | Relationship |
 |---|---|---|---|---|---|
 | The slot becomes a screen | Lead | 0 | 0 | dashed to solid, redrawn | |
-| The screen's shake | Decoration | 0 | 200 | translate x: 0, -3, 2, -1, 0 px | lands with the commit |
+| The screen's wire | Decoration | 0 | about 550 ms of ringing | bows up to 3 px where grains strike or pass (Wave 1; it replaced the shake) | lands with the grains |
 | The pan's edge and its ground, the next slot | Support | 0 | 240 `drawer` | ride right one unit | together |
 | Kept grains | Support | 0 | travel | follow the pan; on a commit the field also refits to what is kept | carried |
 | Rows, the pan's nameplate, the assay strip | Static | 0 | 0 | redrawn where the pan now stands | |
@@ -159,17 +262,33 @@ Stepping to the next kept conversation while reading (up, down) is a keyboard
 action repeated quickly: the reader's content is replaced with no transition at
 all. The spine's marked grain changes scale over 120 ms, because it is one node.
 
-### 7. The assay page and back
+### 7. The assay page and back, and its one performance
 
 | Element | Role | Starts | Duration | Motion | Relationship |
 |---|---|---|---|---|---|
 | The incoming face | Lead | 0 | 180 `out` | opacity only | |
 | The outgoing face | Static | 0 | 0 | gone at once | |
-| Its bars and tracks, on a later sift | Static | 0 | 0 | redrawn | |
+| **Basis switched (count, tokens, cost)**: every plate on screen | Lead | 0 | 460 `out` | geometry: Plate I's segments, bands and stub; the flow's nodes and ribbons; the days' radii; the dial's rim and shades | together, from the frame the answer lands |
+| Numbers, sentences, captions, set tables, the certificate | Static | 0 | 0 | redrawn in that same frame | the answer |
+| Plate I's bar names and kind labels | Support | 0 | 460 | the old fade out over the first half, the new in over the second; never overprinted | with the morph |
+| A plate scrolled out of view | Static | | | draws nothing; cut to the answer when it comes back | |
+| A sift, a draft, a resize | Static | 0 | 0 | every plate cut to the new answer | |
+| A flow lineage lit (pointer or a focused twin) | Decoration | 0 | 120 `out` | the rest fades to 10%; on obsidian the lit paths glow (8 px, their ore) | opacity only |
+| A floor opening | Support | 0 | 200 `out` | opacity from 0, 6 px down; closing is a cut | |
+| The card | Static | | | drawn once per answer; never moves | |
 
-Bars do not grow from nothing when the page opens, and they do not ease on a
-sift: the assay is redrawn like the list. (Amended: the bars eased while the
-tracks beside them jumped.)
+The basis morph is the page's one performance: switching tokens and cost
+re-proportions Plate I (the bar above trades measures with the bar below: cache
+reads collapse from nearly all the tokens to about half the dollars while output
+swells) and the flow, the days and the dial with it. The canvas keeps the
+geometry it shows, tweens from it to the new answer, asks for frames only
+meanwhile, and a second switch mid-flight starts from where it is. Measured at
+1440 x 900 on the stand-in (472 conversations, headless Chromium, software
+raster): 28 frames in the 520 ms after the press, median 16.7 ms, the frame the
+answer lands in 50 ms, three frames over 20 ms. Reduced motion: every plate cuts.
+
+Bars do not grow from nothing when the page opens, nothing draws itself on, and
+a sift is not a performance: the assay is redrawn like the list.
 
 ### 8. Feedback
 
@@ -186,7 +305,7 @@ tracks beside them jumped.)
 | Element | Role | Starts | Duration | Motion | Relationship |
 |---|---|---|---|---|---|
 | Rows, counts | Static | 0 | 0 | there as soon as the archive answers | |
-| Every grain | Decoration | 0 to 158 by lane and column | 420 `out` | from the hopper, at the field's height, to its place; opacity from 0 | a wave, under 600 ms in all |
+| Every grain | Decoration | oldest first over 500 ms | its flight, tossed at full force | from the hopper, at the field's height, to its place; faded in from 0 | Wave 1: the canvas pour; the only stagger in the field |
 
 The only delight on the sheet, spent where Emil's table allows it (rare, first
 time). It runs on the compositor and nothing waits for it. The stream runs
@@ -228,7 +347,9 @@ and then measures (see the README's sanity checks).
 ## Reduced motion
 
 Every transition and keyframe is `none`: the same states, reached at once. The
-pour and the shake are not played. Colour changes on hover and selection stay,
+pour, the toss, the streaks and the wire's ring are not played; the field's
+springs are solved to rest in one step; the loupe does not distort, its ring
+and readout stay; sound plays only a commit, a lift and a turn-over. Colour changes on hover and selection stay,
 because they are state, not motion. The list, the keyboard and the screen
 reader's view are the same as without it.
 
@@ -245,6 +366,8 @@ move lands inside its budget, and with `--reduced-motion` everything jumps.
 
 - Whether three lanes read as sand settling or as three slabs. Scrub the
   first 300 ms of a sift at quarter speed.
-- Whether the commit shake reads as "the sieve shook" or as an error.
+- Whether the wire's ring reads as "the sieve shook" (it replaced the shake).
+- Whether the heap at 20,000 reads as strand spikes (swarms fold at 8, so a busy
+  day of swarms is a tall column) or as a contour.
 - Whether the reader arriving and the list folding read as one object. Scrub
   the first 240 ms of an open.

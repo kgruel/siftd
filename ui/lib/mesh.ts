@@ -9,6 +9,11 @@
 //   on:2026  on:2026-Q4  on:2026-11  on:2026-W47  on:2026-11-20
 //   2026-11  2026-W47  2026-11-20     the same, the three unambiguous ones bare
 //   $>5  $<1  tokens:>1m  turns:>10
+//   is:subagent  is:root  has:error  has:agents
+//   tool:edit  failed:edit  shell:vcs  branch:main  agent:explore
+//   on:2026-11-10..2026-11-17  on:2026-11-27T13:45..18:15   a span of days or minutes
+//   at:22  at:21-02  dow:mon  dow:weekend                  the hour of the day, the day of the week
+//   ~migration plan                                       near that meaning (asks the server, once)
 // A leading "-" turns any of them over: it keeps what it would have held.
 import { dayKey } from './format';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
@@ -121,6 +126,86 @@ export function parseSpan(text: string, bare = false): Span | null {
   return null;
 }
 
+
+// ---- Spans of days and of minutes ------------------------------------------------
+//   on:2026-11-10..2026-11-17            whole days, both ends inclusive
+//   on:2026-11-27T13:45..2026-11-27T18:15  minutes, both ends inclusive
+//   on:2026-11-27T13:45..18:15           the short form: the same day as the start
+
+interface Stamp { y: number; m: number; d: number; minute: number | null }
+
+const validDay = (y: number, m: number, d: number) => m >= 0 && m <= 11 && d >= 1 && d <= new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+
+function parseStamp(text: string): Stamp | null {
+  const m = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2}))?$/);
+  if (!m) return null;
+  const y = Number(m[1]), mo = Number(m[2]) - 1, d = Number(m[3]);
+  if (!validDay(y, mo, d)) return null;
+  if (m[4] === undefined) return { y, m: mo, d, minute: null };
+  const h = Number(m[4]), mi = Number(m[5]);
+  return h > 23 || mi > 59 ? null : { y, m: mo, d, minute: h * 60 + mi };
+}
+
+const stampDay = (s: Stamp) => `${s.y}-${two(s.m + 1)}-${two(s.d)}`;
+const stampKey = (s: Stamp) => (s.minute === null ? stampDay(s) : `${stampDay(s)}T${two(Math.floor(s.minute / 60))}:${two(s.minute % 60)}`);
+const clock = (minute: number) => `${two(Math.floor(minute / 60))}:${two(minute % 60)}`;
+const stampName = (s: Stamp, withYear: boolean) => `${s.d} ${MONTHS[s.m]}${withYear ? ` ${s.y}` : ''}${s.minute === null ? '' : ` ${clock(s.minute)}`}`;
+
+/** A written range of days or minutes, or null. Reversed ends are put in order. */
+export function parseRange(text: string): Span | null {
+  const m = text.match(/^(.+?)\.\.(.+)$/);
+  if (!m) return null;
+  const a = parseStamp(m[1]!.trim());
+  if (!a) return null;
+  let b = parseStamp(m[2]!.trim());
+  if (!b) {
+    const short = a.minute !== null ? m[2]!.trim().match(/^(\d{1,2}):(\d{2})$/) : null;
+    if (!short || Number(short[1]) > 23 || Number(short[2]) > 59) return null;
+    b = { y: a.y, m: a.m, d: a.d, minute: Number(short[1]) * 60 + Number(short[2]) };
+  }
+  const edges = (s: Stamp) => {
+    const day = Date.UTC(s.y, s.m, s.d);
+    return s.minute === null ? { start: day, end: day + DAY } : { start: day + s.minute * 60_000, end: day + s.minute * 60_000 + 60_000 };
+  };
+  const ea = edges(a), eb = edges(b);
+  const reversed = ea.start > eb.start;
+  const [from, to] = reversed ? [b, a] : [a, b];
+  const timed = from.minute !== null || to.minute !== null;
+  const sameDay = stampDay(from) === stampDay(to);
+  const name = !timed
+    ? (sameDay ? stampName(from, true) : from.y === to.y ? `${stampName(from, false)} – ${stampName(to, true)}` : `${stampName(from, true)} – ${stampName(to, true)}`)
+    : sameDay ? `${stampName(from, false)} – ${clock(to.minute ?? 0)}` : `${stampName(from, false)} – ${stampName(to, false)}`;
+  return {
+    unit: 'day',
+    key: `${stampKey(from)}..${stampKey(to)}`,
+    start: Math.min(ea.start, eb.start),
+    end: Math.max(ea.end, eb.end),
+    name,
+  };
+}
+
+// ---- Hours and weekdays ------------------------------------------------------------
+
+const DOW_NAMES = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+const DOW_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+/** `mon`, `monday`, `weekday`, `weekend` → the days (Monday 0) and how they read. */
+export function parseDays(word: string): { days: number[]; name: string } | null {
+  const w = word.toLowerCase();
+  if (w === 'weekday' || w === 'weekdays') return { days: [0, 1, 2, 3, 4], name: 'weekdays' };
+  if (w === 'weekend' || w === 'weekends') return { days: [5, 6], name: 'weekends' };
+  const i = DOW_NAMES.findIndex((d, k) => w === d || w === DOW_LONG[k]!.toLowerCase());
+  return i < 0 ? null : { days: [i], name: DOW_LONG[i]! };
+}
+
+/** Whether the instant `ms` falls in the hours `from`..`to` (inclusive, wrapping midnight when from > to), in the viewer's day. */
+export function inHours(ms: number, offset: number, from: number, to: number): boolean {
+  const h = shifted(ms, offset).getUTCHours();
+  return from <= to ? h >= from && h <= to : h >= from || h <= to;
+}
+
+export const dowOf = (ms: number, offset: number) => weekday(ms + offset * 60_000);
+
 // ---- The grammar --------------------------------------------------------------
 
 export type MeshSpec = { negate: boolean } & (
@@ -130,6 +215,17 @@ export type MeshSpec = { negate: boolean } & (
   | { kind: 'when'; value: string; amount: number }
   | { kind: 'on'; value: string; unit: Period; key: string; start: number; end: number }
   | { kind: 'cost' | 'tokens' | 'turns'; value: string; op: '<' | '>'; amount: number }
+  /** `is:subagent` / `is:root`; `has:error` / `has:agents`. */
+  | { kind: 'is'; value: 'subagent' | 'root' }
+  | { kind: 'has'; value: 'error' | 'agents' }
+  /** A text a tool name, a failed tool's name, a shell tag (`vcs`, or `*`), a branch or an agent type contains. */
+  | { kind: 'tool' | 'failed' | 'shell' | 'branch' | 'agent'; value: string }
+  /** The hours of the day, local, both ends inclusive; `from > to` wraps midnight. */
+  | { kind: 'at'; value: string; from: number; to: number }
+  /** Days of the week, local, Monday 0. */
+  | { kind: 'dow'; value: string; days: number[] }
+  /** Near a meaning: the server decides which conversations (a draft decides nothing). */
+  | { kind: 'near'; value: string }
 );
 
 // ---- What looks like a filter ----------------------------------------------------
@@ -146,7 +242,7 @@ export type MeshSpec = { negate: boolean } & (
 // followed by `/` or another `:`, so `http://…`, `foo::bar`, `key: value` (key is
 // no filter word), `a:b`, `$5`, `$HOME`, `<div>`, `->` and `#123` are content.
 
-const OURS = new Set(['ws', 'workspace', 'in', 'via', 'harness', 'by', 'model', 'tag', 'on', 'when', 'since', 'last', 'cost', 'tokens', 'turns']);
+const OURS = new Set(['ws', 'workspace', 'in', 'via', 'harness', 'by', 'model', 'tag', 'on', 'when', 'since', 'last', 'cost', 'tokens', 'turns', 'is', 'has', 'tool', 'failed', 'shell', 'branch', 'agent', 'at', 'dow']);
 /** Words a person may reach for meaning one of ours. */
 export const LOOKALIKE: ReadonlySet<string> = new Set([
   // where
@@ -167,7 +263,7 @@ export const LOOKALIKE: ReadonlySet<string> = new Set([
 
 function oddWord(word: string): boolean {
   const w = /^-[a-z0-9$]/i.test(word) ? word.slice(1) : word;
-  if (/^\$(?:[<>].*)?$/.test(w) || /^[<>]=?[$\d]/.test(w)) return true;
+  if (/^\$(?:[<>].*)?$/.test(w) || /^[<>]=?[$\d]/.test(w) || w === '~') return true;
   const prefix = w.match(/^([a-z]+):(?![/:])/i);
   if (prefix) {
     const p = prefix[1]!.toLowerCase();
@@ -190,6 +286,32 @@ export function parseMesh(token: string): MeshSpec {
   let m: RegExpMatchArray | null;
 
   // A prefix takes a value that is not blank: `via:` alone is still being typed.
+  if ((m = t.match(/^~\s*(\S.*)$/))) return { negate, kind: 'near', value: m[1]!.trim() };
+  if ((m = t.match(/^is:\s*(\S.*)$/i))) {
+    const v = m[1]!.trim().toLowerCase();
+    if (v === 'subagent' || v === 'agent' || v === 'sub-agent') return { negate, kind: 'is', value: 'subagent' };
+    if (v === 'root') return { negate, kind: 'is', value: 'root' };
+  } else if ((m = t.match(/^has:\s*(\S.*)$/i))) {
+    const v = m[1]!.trim().toLowerCase();
+    if (v === 'error' || v === 'errors') return { negate, kind: 'has', value: 'error' };
+    if (v === 'agents' || v === 'agent' || v === 'subagents') return { negate, kind: 'has', value: 'agents' };
+  } else if ((m = t.match(/^(tool|failed|branch|agent):\s*(\S.*)$/i))) {
+    return { negate, kind: m[1]!.toLowerCase() as 'tool' | 'failed' | 'branch' | 'agent', value: m[2]!.trim().toLowerCase() };
+  } else if ((m = t.match(/^shell:\s*(\S.*)$/i))) {
+    const v = m[1]!.trim().toLowerCase().replace(/^shell:/, '');
+    return { negate, kind: 'shell', value: v === 'git' ? 'vcs' : v };
+  } else if ((m = t.match(/^at:\s*(\d{1,2})h?(?:\s*[-–]\s*(\d{1,2})h?)?$/i))) {
+    const from = Number(m[1]), to = m[2] === undefined ? from : Number(m[2]);
+    if (from <= 23 && to <= 23) {
+      return { negate, kind: 'at', from, to, value: from === to ? `${two(from)}:00` : `${two(from)}:00 – ${two(to)}:59` };
+    }
+  } else if ((m = t.match(/^dow:\s*([a-z]+)$/i))) {
+    const days = parseDays(m[1]!);
+    if (days) return { negate, kind: 'dow', value: days.name, days: days.days };
+  } else if ((m = t.match(/^on:(.+)$/i)) && m[1]!.includes('..')) {
+    const range = parseRange(m[1]!.trim());
+    if (range) return { negate, kind: 'on', value: range.name, unit: range.unit, key: range.key, start: range.start, end: range.end };
+  }
   if ((m = t.match(/^(?:ws|workspace|in):\s*(\S.*)$/i))) return { negate, kind: 'ws', value: m[1]!.trim().toLowerCase() };
   if ((m = t.match(/^(?:via|harness):\s*(\S.*)$/i))) return { negate, kind: 'via', value: m[1]!.trim().toLowerCase() };
   if ((m = t.match(/^by:\s*(\S.*)$/i))) return { negate, kind: 'by', value: m[1]!.trim().toLowerCase() };
@@ -216,6 +338,8 @@ export function parseMesh(token: string): MeshSpec {
 const NOUN: Record<MeshSpec['kind'], string> = {
   text: 'mentions', ws: 'in', via: 'via', by: 'by', model: 'model', tag: 'label',
   when: 'within', on: 'during', cost: 'cost', tokens: 'tokens', turns: 'turns',
+  is: 'is', has: 'has', tool: 'used tool', failed: 'failed', shell: 'shell', branch: 'branch', agent: 'agent',
+  at: 'at', dow: 'on', near: 'near',
 };
 
 /** How a mesh reads on its nameplate. */
@@ -238,6 +362,15 @@ export interface Sample {
   cost: number | null;
   tokens: number;
   turns: number;
+  // What lineage, timing and tool calls add. Absent from a sample that has none of it.
+  parent?: string;
+  kin?: '' | 'subagent' | 'fork';
+  agent?: string;
+  branch?: string;
+  errors?: number;
+  tools?: Record<string, number>;
+  toolErrors?: Record<string, number>;
+  toolTags?: Record<string, number>;
 }
 
 /** A vendor's lowercased name, by key: `by:` matches the start of it. */
@@ -263,14 +396,20 @@ export function inWorkspace(value: string, name: string, workspace: string): boo
 /** Strictly more or strictly less. */
 const compare = (op: '<' | '>', n: number, amount: number) => (op === '<' ? n < amount : n > amount);
 
+const anyKey = (counts: Record<string, number> | undefined, test: (key: string) => boolean) =>
+  counts !== undefined && Object.keys(counts).some(test);
+
 /**
  * Whether a conversation passes a mesh. `now` and `offset` (minutes) place the
- * time meshes; `found` is a text mesh's matches (null passes everything: no
- * search, or a failed one). An unknown cost passes no cost test, either way, so
- * a cost mesh turned over keeps it.
+ * time meshes; `found` is a text or `~` mesh's matches, or for `has:agents` the
+ * ids that spawned sub-agents (null passes everything for a text or `~` mesh:
+ * no search, a draft, or a failed one). An unknown cost passes no cost test,
+ * either way, so a cost mesh turned over keeps it.
  */
 export function passes(spec: MeshSpec, c: Sample, now: number, offset: number, found: Set<string> | null): boolean {
   let ok: boolean;
+  // A meaning that has not been asked for (a draft, a failed search) holds nothing, turned over or not.
+  if (spec.kind === 'near' && found === null) return true;
   switch (spec.kind) {
     case 'text': ok = found === null || found.has(c.id); break;
     case 'ws': ok = inWorkspace(spec.value, c.name, c.workspace); break;
@@ -283,6 +422,16 @@ export function passes(spec: MeshSpec, c: Sample, now: number, offset: number, f
     case 'cost': ok = c.cost !== null && compare(spec.op, c.cost, spec.amount); break;
     case 'tokens': ok = compare(spec.op, c.tokens, spec.amount); break;
     case 'turns': ok = compare(spec.op, c.turns, spec.amount); break;
+    case 'is': ok = spec.value === 'subagent' ? c.kin === 'subagent' : (c.parent ?? '') === ''; break;
+    case 'has': ok = spec.value === 'error' ? (c.errors ?? 0) > 0 : found?.has(c.id) === true; break;
+    case 'tool': ok = anyKey(c.tools, (k) => k.toLowerCase().includes(spec.value)); break;
+    case 'failed': ok = spec.value === '*' ? (c.errors ?? 0) > 0 : anyKey(c.toolErrors, (k) => k.toLowerCase().includes(spec.value)); break;
+    case 'shell': ok = anyKey(c.toolTags, (k) => k.startsWith('shell:') && (spec.value === '*' || k.slice(6) === spec.value)); break;
+    case 'branch': ok = (c.branch ?? '').toLowerCase().includes(spec.value); break;
+    case 'agent': ok = c.kin === 'subagent' && (c.agent ?? '').toLowerCase().includes(spec.value); break;
+    case 'at': ok = c.at !== 0 && inHours(c.at, offset, spec.from, spec.to); break;
+    case 'dow': ok = c.at !== 0 && spec.days.includes(dowOf(c.at, offset)); break;
+    case 'near': ok = found!.has(c.id); break;
   }
   return spec.negate ? !ok : ok;
 }

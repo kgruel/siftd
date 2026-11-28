@@ -1,0 +1,155 @@
+// The field's sources. The draw cannot tell the view anything (no channel
+// back), so what the view shows of the field comes through these, answered
+// synchronously from the same module state the draw reads:
+//
+//   fieldLens      the hovered grain's card (the same pick the draw rings)
+//   fieldBrush     a drag's snapped span as the draft it writes, `on:A..B`
+//   fieldLandings  when and where the heaviest grains of a flight will land, for the sound
+//   fieldProbe     what the draw knows, as numbers a journey can `expect state`
+import type { Result, Sources } from '../../app.contract.d.ts';
+import { kinOf, loadCorpus } from '../corpus';
+import { compact, dollars, longWhen } from '../format';
+import { parseRange } from '../mesh';
+import { harnessKey, harnessName } from '../table';
+import { DRAFT, HELD, targetsFor, type Targets } from './store';
+import { H, J, KX, KY, S, TOSS, ZX, ZY, followed, transition, triggerOf } from './sim';
+import { distort, inBand, magnification, pick } from './lens';
+import { snapSpan, spanToken } from './clock';
+import { seen } from './draw';
+
+type Lens = Result<'fieldLens'>;
+const NONE: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', agents: '', errors: '', branch: '', kin: '', near: false };
+/** A press this close to a grain (in the loupe's space) opens it; farther, it brushes. */
+export const ON_GRAIN = 6;
+
+/** A duration in words: "40 s", "12 min", "2 h 5 min", "3 d". */
+export function took(ms: number): string {
+  if (!(ms > 0)) return '';
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return m % 60 === 0 ? `${h} h` : `${h} h ${m % 60} min`;
+  return `${Math.round(h / 24)} d`;
+}
+
+export const fieldLens: Sources['fieldLens'] = async ([px, py, seq, offset]) => {
+  const t = targetsFor(seq);
+  if (!t || px < 0 || S.awakeN > 0) return NONE;
+  const i = pick(t, px, py);
+  if (i < 0) return NONE;
+  const all = await loadCorpus();
+  const c = all[i];
+  if (!c || c.id !== t.ids[i]) return NONE;
+  const kids = kinOf(all).get(c.id)?.length ?? 0;
+  const x = inBand(t, px, py) ? distort(t.x[i]!, px, magnification(t)) : t.x[i]!;
+  return {
+    id: c.id,
+    x: Math.round(x),
+    y: Math.round(t.y[i]!),
+    title: c.opening !== '' ? c.opening.slice(0, 120) : c.agent !== '' ? `${c.agent} · ${c.name}` : c.name,
+    workspace: c.name,
+    via: harnessKey(c.harness),
+    viaName: harnessName(c.harness),
+    by: c.vendor,
+    ore: c.ore,
+    model: c.model === 'unknown' ? '' : c.model,
+    when: longWhen(c.at, offset),
+    took: took(c.ended - c.at),
+    tokens: `${compact(c.tokens)} tokens`,
+    cost: c.cost === null ? '–' : dollars(c.cost),
+    agents: kids > 0 ? `◆${kids} sub-agent${kids === 1 ? '' : 's'}` : c.kin === 'subagent' ? `sub-agent${c.agent !== '' ? `: ${c.agent}` : ''}` : '',
+    errors: c.errors > 0 ? `${c.errors}† failed call${c.errors === 1 ? '' : 's'}` : '',
+    branch: c.branch,
+    kin: c.kin,
+    near: Math.hypot(x - px, t.y[i]! - py) <= Math.max(ON_GRAIN, t.r[i]! + 3),
+  };
+};
+
+export const fieldBrush: Sources['fieldBrush'] = ([bx, px, seq]) => {
+  const t = targetsFor(seq);
+  if (!t || !t.clock || bx < 0 || px < 0) return { token: '', x0: 0, x1: 0, label: '', count: 0 };
+  const span = snapSpan(t.clock, bx, px);
+  const token = spanToken(t.clock, span);
+  let count = 0;
+  for (let i = 0; i < t.n; i++) {
+    // What reaches the slot: the kept, and what the draft holds.
+    if (t.f[i]! & HELD && !(t.f[i]! & DRAFT)) continue;
+    const at = t.at[i]!;
+    if (at >= span.a && at < span.b) count++;
+  }
+  const range = parseRange(token.slice(3));
+  return { token, x0: Math.round(span.x0), x1: Math.round(span.x1), label: range?.name ?? token.slice(3), count };
+};
+
+// ---- Landings: the heaviest grains of a flight, predicted from the same model --------------
+
+const SOUNDING = new Set(['commit', 'lift', 'turn', 'arrange']);
+/** At most this many landings a flight (twelve voices a second), four to a frame. */
+export const VOICES = 12, PER_FRAME = 4;
+
+/** When grain i lands (ms from now), by the same transitions the draw steps it with (contact left out). */
+function landingOf(t: Targets, i: number, fresh: boolean, factor: number): number {
+  const m = t.mass[i]!;
+  let dx = S.x[i]! - t.x[i]!, dy = S.y[i]! - t.y[i]!, vx = S.vx[i]!, vy = S.vy[i]! - (fresh ? (J * factor) / m : 0);
+  const [a11, a12, a21, a22] = transition(KX, ZX, m), [b11, b12, b21, b22] = transition(KY, ZY, m);
+  for (let k = 1; k < 240; k++) {
+    const nx = a11 * dx + a12 * vx; vx = a21 * dx + a22 * vx; dx = nx;
+    const ny = b11 * dy + b12 * vy; vy = b21 * dy + b22 * vy; dy = ny;
+    if (Math.abs(dx) < 2 && Math.abs(dy) < 2 && Math.abs(vx) + Math.abs(vy) < 40) return k * H * 1000;
+  }
+  return 2000;
+}
+
+export const fieldLandings: Sources['fieldLandings'] = ([seq]) => {
+  const t = targetsFor(seq);
+  if (!t) return { seq, hits: [] };
+  const already = S.seq === seq;
+  const prev = already ? targetsFor(S.prevSeq) : followed();
+  const trigger = already ? S.trigger : triggerOf(prev, t);
+  if (!SOUNDING.has(trigger) || S.n === 0) return { seq, hits: [] };
+  const factor = (TOSS[trigger] ?? 0) * (t.wide ? 1 : 0.3);
+  const movers: number[] = [];
+  const n = Math.min(t.n, S.n);
+  for (let i = 0; i < n; i++) {
+    const moves = already ? S.isAwake[i] === 1 : Math.abs(S.tx[i]! - t.x[i]!) > 0.5 || Math.abs(S.ty[i]! - t.y[i]!) > 0.5;
+    if (moves) movers.push(i);
+  }
+  movers.sort((a, b) => t.mass[b]! - t.mass[a]! || a - b);
+  const frames = new Map<number, number>();
+  const hits: Result<'fieldLandings'>['hits'] = [];
+  for (const i of movers.slice(0, VOICES * 2)) {
+    if (hits.length >= VOICES) break;
+    const dt = landingOf(t, i, !already, factor);
+    const frame = Math.floor(dt / 16.7);
+    if ((frames.get(frame) ?? 0) >= PER_FRAME) continue;
+    frames.set(frame, (frames.get(frame) ?? 0) + 1);
+    const m = t.mass[i]!;
+    const held = (t.f[i]! & HELD) !== 0;
+    hits.push({
+      src: held ? 'assets/sounds/held.wav' : m < 1.8 ? 'assets/sounds/grain-a.wav' : m < 3 ? 'assets/sounds/grain-b.wav' : 'assets/sounds/grain-c.wav',
+      dt: Math.round(dt),
+      gain: Math.round(100 * 0.25 * (0.45 + 0.55 * Math.min(1, (m - 1) / 4))) / 100,
+      group: '',
+      rate: Math.round(100 * (held ? Math.max(0.8, 1.2 - 0.1 * (m - 1)) : Math.max(0.6, Math.min(1.8, 1.8 - 0.3 * (m - 1))))) / 100,
+      pan: Math.round(100 * Math.max(-0.8, Math.min(0.8, (t.x[i]! / Math.max(1, t.width)) * 1.6 - 0.8))) / 100,
+    });
+  }
+  hits.sort((a, b) => a.dt - b.dt);
+  return { seq, hits };
+};
+
+export const fieldProbe: Sources['fieldProbe'] = ([_tick]) => ({
+  n: S.n,
+  awake: S.awakeN,
+  animating: S.awakeN > 0,
+  retargets: S.retargets,
+  seq: S.seq,
+  trigger: S.trigger,
+  wholes: seen.stillWhole,
+  renders: seen.flyRenders,
+  shed: seen.shed,
+  hot: seen.hot,
+  loupe: seen.loupe,
+});

@@ -6,6 +6,7 @@ import type { Result } from '../app.contract.d.ts';
 import { vendorOf } from './marks';
 import { parseMesh, passes, type MeshSpec } from './mesh';
 import { cleanOpening } from './opening';
+import type { Usage } from './economy';
 
 // ---- Requests ---------------------------------------------------------------------
 
@@ -74,6 +75,26 @@ export interface Conversation {
   tokens: number;
   cost: number | null;
   tags: string[];
+  /** The conversation this one ran inside (`parent_id`); '' for a root or an orphan. */
+  parent: string;
+  /** 'subagent' when its links hold a subagent link, else 'fork' for a fork, resume or branch link, else ''. */
+  kin: '' | 'subagent' | 'fork';
+  /** A sub-agent's type (`Explore`, `general-purpose`); ''. */
+  agent: string;
+  /** The task its parent gave it (`agent_description`); ''. */
+  agentNote: string;
+  /** When it ended, in epoch milliseconds; `at` when the server does not say. */
+  ended: number;
+  /** The git branch it ran on; ''. */
+  branch: string;
+  /** Failed tool calls. */
+  errors: number;
+  /** Calls by tool name, failures by tool name, and calls by tag (`shell:vcs`). */
+  tools: Record<string, number>;
+  toolErrors: Record<string, number>;
+  toolTags: Record<string, number>;
+  /** What it spent, by kind of token and of dollar; null when the server sent none. */
+  usage: Usage | null;
 }
 
 export const baseName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path || 'unknown';
@@ -88,11 +109,48 @@ export function oreOf(vendor: string): string {
   }
 }
 
+const counts = (value: unknown): Record<string, number> => {
+  const out: Record<string, number> = {};
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    for (const [key, n] of Object.entries(value as Record<string, unknown>)) if (typeof n === 'number') out[key] = n;
+  }
+  return out;
+};
+
+const whole = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const dollar = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** The economy fields (`visible=economy`) as a `Usage`; null when the server sent none. */
+function usageOf(c: any): Usage | null {
+  if (whole(c?.input_tokens) === null) return null;
+  const t5 = whole(c.cache_creation_5m_tokens), t1 = whole(c.cache_creation_1h_tokens);
+  const written = whole(c.cache_creation_tokens) ?? 0;
+  return {
+    input: whole(c.input_tokens) ?? 0,
+    cacheRead: whole(c.cache_read_tokens) ?? 0,
+    cacheWrite5m: t5 ?? 0,
+    cacheWrite1h: t1 ?? 0,
+    cacheWriteOther: Math.max(0, written - (t5 ?? 0) - (t1 ?? 0)),
+    output: whole(c.output_tokens) ?? 0,
+    reasoning: whole(c.reasoning_tokens) ?? 0,
+    cost: dollar(c.cost),
+    costUncached: dollar(c.cost_uncached_input),
+    costCacheRead: dollar(c.cost_cache_read),
+    costCacheWrite: dollar(c.cost_cache_write),
+    costOutput: dollar(c.cost_output),
+    dividend: dollar(c.cache_dividend),
+  };
+}
+
 /** One entry of `/api/v1/conversations`, as the sieve keeps it. */
 export function toConversation(c: any): Conversation {
   const model = String(c?.model ?? 'unknown');
   const vendor = vendorOf(model);
   const workspace = String(c?.workspace ?? '');
+  const links: { kind?: unknown }[] = Array.isArray(c?.links) ? c.links : [];
+  const kinds = new Set(links.map((l) => String(l?.kind ?? '')));
+  const at = Date.parse(String(c?.started_at ?? '')) || 0;
+  const ended = Date.parse(String(c?.ended_at ?? ''));
   return {
     id: String(c?.id ?? ''),
     workspace,
@@ -102,13 +160,54 @@ export function toConversation(c: any): Conversation {
     harness: typeof c?.harness === 'string' && c.harness !== '' ? c.harness : 'unknown',
     opening: cleanOpening(String(c?.opening ?? '')),
     ore: oreOf(vendor),
-    at: Date.parse(String(c?.started_at ?? '')) || 0,
+    at,
     // A turn per prompt, plus the one before the first prompt when there is one.
     turns: Number(c?.prompts ?? 0) + (c?.preamble === true ? 1 : 0),
     tokens: Number(c?.tokens ?? 0),
     cost: typeof c?.cost === 'number' ? c.cost : null,
     tags: Array.isArray(c?.tags) ? c.tags.map(String) : [],
+    parent: typeof c?.parent_id === 'string' ? c.parent_id : '',
+    kin: kinds.has('subagent') ? 'subagent' : kinds.has('fork') || kinds.has('resume') || kinds.has('branch') ? 'fork' : '',
+    agent: typeof c?.agent_type === 'string' ? c.agent_type : '',
+    agentNote: typeof c?.agent_description === 'string' ? c.agent_description : '',
+    ended: Number.isFinite(ended) ? ended : at,
+    branch: typeof c?.branch === 'string' ? c.branch : '',
+    errors: Number(c?.error_count ?? 0) || 0,
+    tools: counts(c?.tool_calls),
+    toolErrors: counts(c?.tool_errors),
+    toolTags: counts(c?.tool_tags),
+    usage: usageOf(c),
   };
+}
+
+const kinned = new WeakMap<readonly Conversation[], Map<string, string[]>>();
+
+/**
+ * For each conversation that has any, the ids of its children (by `parent`), in
+ * the corpus's order. Built once per corpus load: the array is its key.
+ */
+export function kinOf(all: readonly Conversation[]): Map<string, string[]> {
+  let kin = kinned.get(all);
+  if (!kin) {
+    kin = new Map();
+    for (const c of all) {
+      if (c.parent === '') continue;
+      const children = kin.get(c.parent);
+      if (children) children.push(c.id); else kin.set(c.parent, [c.id]);
+    }
+    kinned.set(all, kin);
+  }
+  return kin;
+}
+
+/** The ids of the conversations that spawned at least one sub-agent. */
+export function agentParents(all: readonly Conversation[]): Set<string> {
+  const byId = new Map(all.map((c) => [c.id, c]));
+  const out = new Set<string>();
+  for (const [parent, children] of kinOf(all)) {
+    if (children.some((id) => byId.get(id)?.kin === 'subagent')) out.add(parent);
+  }
+  return out;
 }
 
 let corpus: Promise<Conversation[]> | null = null;
@@ -122,7 +221,7 @@ function keep(list: Conversation[]): Conversation[] {
 
 /** Every conversation, newest first. Kept once loaded; a failed load is not. */
 export function loadCorpus(): Promise<Conversation[]> {
-  corpus ??= getJson<{ conversations?: unknown[] }>('/api/v1/conversations?n=1000000&visible=opening,harness').then(
+  corpus ??= getJson<{ conversations?: unknown[] }>('/api/v1/conversations?n=1000000&visible=opening,harness,lineage,timing,economy').then(
     (body) => keep((Array.isArray(body?.conversations) ? body.conversations : []).map(toConversation)),
     (error) => { corpus = null; throw error; },
   );
@@ -133,6 +232,7 @@ export function loadCorpus(): Promise<Conversation[]> {
 export function seedCorpus(conversations: readonly Conversation[] | null): void {
   matches.clear();
   quoted.clear();
+  nearby.clear();
   byId = null;
   corpus = conversations === null ? null : Promise.resolve(keep([...conversations]));
 }
@@ -175,6 +275,48 @@ export function matching(text: string): Promise<Set<string>> {
     matches.set(query, found);
   }
   return found;
+}
+
+// ---- Meshes of meaning --------------------------------------------------------------
+// `~text` asks /api/v1/search (mode=auto) once, when the mesh is committed, and
+// keeps the answer by its text for the session. Every search writes a row to the
+// owner's search log, so a draft never asks. The server's order is the rank.
+
+export interface Near {
+  /** Conversation ids, best first. */
+  ids: string[];
+  rank: Map<string, number>;
+  scores: Map<string, number>;
+  /** The server fell back to word search: no embeddings index behind it. */
+  words: boolean;
+}
+
+const nearby = new Map<string, Promise<Near>>();
+
+export function nearTo(text: string): Promise<Near> {
+  const key = text.trim();
+  let answer = nearby.get(key);
+  if (!answer) {
+    // Nothing to read in it (an empty or all-punctuation query would still get hybrid's nearest-everything).
+    answer = /[\p{L}\p{N}]/u.test(key)
+      ? getJson<{ mode?: string; results?: { conversation_id?: string; max_score?: number; score?: number }[] }>(
+        `/api/v1/search?q=${encodeURIComponent(key)}&mode=auto&view=conversations&n=200`,
+      ).then((body) => {
+        const near: Near = { ids: [], rank: new Map(), scores: new Map(), words: body?.mode === 'fts' };
+        for (const r of body?.results ?? []) {
+          const id = String(r?.conversation_id ?? '');
+          if (id === '' || near.rank.has(id)) continue;
+          near.rank.set(id, near.ids.length);
+          near.ids.push(id);
+          near.scores.set(id, Number(r.max_score ?? r.score ?? 0));
+        }
+        return near;
+      })
+      : Promise.resolve({ ids: [], rank: new Map(), scores: new Map(), words: false });
+    answer.catch(() => nearby.delete(key));
+    nearby.set(key, answer);
+  }
+  return answer;
 }
 
 export type Quote = Result<'quotes'>[number];
@@ -225,7 +367,7 @@ export function quoting(text: string): Promise<Quote[]> {
   let answer = quoted.get(text);
   if (!answer) {
     answer = getJson<{ results?: { conversation_id: string; best_excerpt?: string }[] }>(
-      `/api/v1/search?q=${encodeURIComponent(text)}&view=conversations&mode=fts&n=200`,
+      `/api/v1/search?q=${encodeURIComponent(text)}&view=conversations&mode=auto&n=200`,
     ).then((body) => (body.results ?? []).map((r) => toQuote(String(r.conversation_id), String(r.best_excerpt ?? ''))));
     answer.catch(() => quoted.delete(text));
     quoted.set(text, answer);
@@ -252,6 +394,8 @@ export interface Sifted {
   held: number[];
   /** Per mesh: its text search failed (it then passes everything). */
   failed: boolean[];
+  /** Per mesh: a committed `~` mesh's answer (rank, scores, whether the server fell back to words); null for any other. */
+  near: (Near | null)[];
   /** What passes them all, newest first. */
   kept: Conversation[];
 }
@@ -264,12 +408,19 @@ export async function sifted(stack: string, draft: string, epoch: number, offset
   const specs = tokens.map(parseMesh);
 
   // Ask for every text mesh at once; a failed search passes everything and says so.
-  const asked = await Promise.all(specs.map(async (spec) => {
-    if (spec.kind !== 'text' || ftsQuery(spec.value) === '') return { found: null, failed: false };
-    try { return { found: await matching(spec.value), failed: false }; } catch { return { found: null, failed: true }; }
+  const parents = specs.some((spec) => spec.kind === 'has' && spec.value === 'agents') ? agentParents(all) : null;
+  const asked = await Promise.all(specs.map(async (spec, m): Promise<{ found: Set<string> | null; failed: boolean; near: Near | null }> => {
+    if (spec.kind === 'has') return { found: spec.value === 'agents' ? parents : null, failed: false, near: null };
+    // A meaning is asked for when it is committed, never while it is a draft.
+    if (spec.kind === 'near' && m < committed.length) {
+      try { const near = await nearTo(spec.value); return { found: new Set(near.ids), failed: false, near }; } catch { return { found: null, failed: true, near: null }; }
+    }
+    if (spec.kind !== 'text' || ftsQuery(spec.value) === '') return { found: null, failed: false, near: null };
+    try { return { found: await matching(spec.value), failed: false, near: null }; } catch { return { found: null, failed: true, near: null }; }
   }));
   const found = asked.map((a) => a.found);
   const failed = asked.map((a) => a.failed);
+  const near = asked.map((a) => a.near);
 
   const band: number[] = new Array(all.length);
   const held: number[] = specs.map(() => 0);
@@ -283,5 +434,5 @@ export async function sifted(stack: string, draft: string, epoch: number, offset
     band[i] = stop;
     if (stop === specs.length) kept.push(c); else held[stop]!++;
   }
-  return { all, tokens, committed: committed.length, specs, band, held, failed, kept };
+  return { all, tokens, committed: committed.length, specs, band, held, failed, near, kept };
 }

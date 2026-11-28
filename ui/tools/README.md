@@ -34,6 +34,58 @@ Actions: `type:<testid>:<text>`, `key:<Key>`, `click:<testid>`, `clicksel:<css>`
 (Exact emits `testId=` as `data-testid`). Exit 2 means the page failed to load or a
 selector or action target never matched; otherwise 0.
 
+### The canvas field (`--canvas`, `--pointer-cost`)
+
+The grains are drawn on two canvases, so DOM rectangles see nothing of them. With
+`--canvas` the sampler records, per animation frame, the interval, whether a field
+canvas (`fieldStill`, `fieldFly`, `fieldStrip`) still asks for frames and its draws
+(`exact.canvas2dState()`), every Exact frame callback (`exact.wasm.exact_advance`
+timed: the clock, every due draw, the recorder and the replay), and the first and
+last change under `--list` (default the list) after the input. The motion window
+runs from the input to the last frame a field canvas asked for; a further second at
+rest must show 0 draws and 0 callbacks.
+
+```sh
+bun ui/tools/sample.mjs --url http://127.0.0.1:8821/ --canvas [--scale 2] [--dark] \
+  --do 'type:field:sqlite' --do 'key:Enter'          # a commit
+bun ui/tools/sample.mjs --url 'http://127.0.0.1:8821/?m=sqlite' --canvas --do 'click:mesh-1-lift'
+bun ui/tools/sample.mjs --url http://127.0.0.1:8821/ --canvas --do 'click:arrange-plate'
+bun ui/tools/sample.mjs --url http://127.0.0.1:8821/ --canvas --do 'drag:500:262:1000:262:900'   # a brush
+bun ui/tools/sample.mjs --url http://127.0.0.1:8821/ --pointer-cost [--scale 2]                  # one hover move
+```
+
+More actions for the canvas: `mouse:<x>:<y>` (a move) and `drag:<x0>:<y0>:<x1>:<y1>:<ms>`
+(a mouse drag, one move a frame). `--pointer-cost` traces the main thread over 90
+frames of one synthetic move a frame across the field band, less a control that
+sends the same events to the page's root, and prints what one move costs (script,
+style, layout, paint). The journeys read the draw itself through the `fieldProbe`
+source (`app.test.contract`).
+
+## gen-sounds.ts: the sieve's sound family
+
+Writes nine very short, very quiet WAV one-shots to `ui/assets/sounds/` (and the README table
+beside them): grains, a held grain, stand, lift, turn, open, brush. They are seeded noise,
+filters and envelopes, mono 16-bit 44.1 kHz, so every run writes the same bytes. `--check`
+re-measures the written files (peak, edge samples, DC, size, length, centroid spread) and
+exits 1 if a constraint breaks. The app declares all nine and plays them when the bar's
+sound switch is on (`app.contract`; MOTION.md, "The field").
+
+```sh
+bun ui/tools/gen-sounds.ts [--check]
+```
+
+## card.mjs: the specimen card as a PNG
+
+This Exact revision cannot save a canvas from the page (`share` refuses a picture on the
+web; `saveFile` takes a file or text). So the card has its own address,
+`/assay/card?m=…&theme=paper|obsidian&names=0|1`, drawn on one 1200 × 675 canvas by the
+same code as the preview on the assay page, and this script photographs it at 2× in
+headless Chromium. Point it at a running `siftd serve --ui` (or the stand-in); it only reads.
+
+```sh
+bun ui/tools/card.mjs --url http://127.0.0.1:8794 [--m 'ws:siftd|7d'] [--theme obsidian] [--names] --out card.png
+```
+
 ## Reading the output
 
 - **frames / interval**: median near 16.7 ms is a healthy 60 Hz. `>20ms` and `>34ms`

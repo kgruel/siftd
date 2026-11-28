@@ -3,7 +3,7 @@ import {
   configure, findConversation, ftsQuery, loadCorpus, plainPassage, postJson, seedCorpus, setTags, sifted, toConversation, toQuote, type Conversation,
 } from '../lib/corpus';
 import { hintsFor, level, pct, readDraft, sift, quotes } from '../lib/sift';
-import { MAX_GRAINS } from '../lib/table';
+import { targetsFor } from '../lib/field/store';
 
 const at = (iso: string) => Date.parse(iso);
 const NOW = at('2026-11-28T12:00:00Z');
@@ -19,9 +19,9 @@ const raw = [
 const five = () => raw.map(toConversation);
 
 type Args = Parameters<typeof sift>[0];
-const ask = (over: Partial<{ stack: string; draft: string; tray: string; limit: number; arrange: string; openId: string; width: number; height: number; offset: number }> = {}) => {
-  const a = { stack: '', draft: '', tray: '', limit: 120, arrange: 'when', openId: '', width: 1440, height: 900, offset: 0, ...over };
-  const args: Args = [a.stack, a.draft, a.tray, a.limit, a.arrange, a.openId, a.width, a.height, a.offset, NOW];
+const ask = (over: Partial<{ stack: string; draft: string; tray: string; limit: number; arrange: string; openId: string; width: number; height: number; offset: number; folds: string }> = {}) => {
+  const a = { stack: '', draft: '', tray: '', limit: 120, arrange: 'when', openId: '', width: 1440, height: 900, offset: 0, folds: '', ...over };
+  const args: Args = [a.stack, a.draft, a.tray, a.limit, a.arrange, a.openId, a.width, a.height, a.offset, a.folds, NOW];
   return sift(args, {} as never, {} as never) as Promise<Awaited<ReturnType<typeof sift>>>;
 };
 
@@ -74,7 +74,7 @@ group('the corpus', () => {
     seedCorpus(null);
     const list = await loadCorpus();
     expect(list.map((c) => c.id)).toEqual(['01A', '01B', '01C', '01D', '01E']);
-    expect(asked).toEqual(['/api/v1/conversations?n=1000000&visible=opening,harness']);
+    expect(asked).toEqual(['/api/v1/conversations?n=1000000&visible=opening,harness,lineage,timing,economy']);
     await loadCorpus();
     expect(asked).toHaveLength(1);
     expect((await findConversation('01C'))?.workspace).toBe('/home/ada/code/portal');
@@ -144,13 +144,13 @@ group('sifted', () => {
 
 /** The keys a shape declares, in shapes.contract's order. */
 const SHAPES = {
-  Sieve: ['ready', 'total', 'kept', 'drawn', 'geo', 'meshes', 'grains', 'via', 'by', 'arrange', 'bins', 'level', 'quoted', 'rows', 'more', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'openAt', 'prevId', 'nextId'],
-  Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX'],
+  Sieve: ['ready', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'quoted', 'rows', 'more', 'threads', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'openAt', 'prevId', 'nextId'],
+  Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX', 'stripH'],
   Mesh: ['key', 'n', 'kind', 'value', 'mark', 'held', 'pass', 'grade', 'slot', 'state', 'x'],
-  Grain: ['id', 'x', 'y', 's', 'o', 'ore', 'lane', 'd', 'label'],
+  Decade: ['token', 'y', 'label'],
   Share: ['token', 'mark', 'name', 'count', 'pct', 'ore', 'on'],
   Bin: ['token', 'x', 'w', 'label', 'mark', 'kept', 'total', 'title'],
-  Row: ['id', 'workspace', 'opening', 'when', 'model', 'via', 'viaName', 'by', 'ore', 'turns', 'tokens', 'cost', 'tags', 'why'],
+  Row: ['id', 'workspace', 'opening', 'when', 'model', 'via', 'viaName', 'by', 'ore', 'turns', 'tokens', 'cost', 'tags', 'why', 'fold', 'swarm', 'swarmOf', 'sum', 'child', 'ghost', 'agent', 'parentAt', 'said'],
   Hint: ['token', 'kind', 'value', 'mark', 'count'],
 };
 const keys = (o: object) => Object.keys(o).sort();
@@ -161,7 +161,7 @@ group('the sieve', () => {
     expect(keys(s)).toEqual([...SHAPES.Sieve].sort());
     expect(keys(s.geo)).toEqual([...SHAPES.Geo].sort());
     for (const m of s.meshes) expect(keys(m)).toEqual([...SHAPES.Mesh].sort());
-    for (const g of s.grains) expect(keys(g)).toEqual([...SHAPES.Grain].sort());
+    for (const d of (await ask({ arrange: 'plate' })).decades) expect(keys(d)).toEqual([...SHAPES.Decade].sort());
     for (const x of [...s.via, ...s.by]) expect(keys(x)).toEqual([...SHAPES.Share].sort());
     for (const b of s.bins) expect(keys(b)).toEqual([...SHAPES.Bin].sort());
     for (const r of [...s.rows, ...s.tray]) expect(keys(r)).toEqual([...SHAPES.Row].sort());
@@ -239,6 +239,7 @@ group('the sieve', () => {
     expect(s.rows[0]).toEqual({
       id: '01A', workspace: 'siftd', opening: 'Review the sqlite migration before we merge it.', when: '20 Nov', model: 'claude-fable-5-2',
       via: 'claude_code', viaName: 'Claude Code', by: 'anthropic', ore: 'ore.clay', turns: '3 turns', tokens: '12.0M', cost: '$9.50', tags: ['review'], why: '',
+      fold: '', swarm: 0, swarmOf: 0, sum: false, child: false, ghost: false, agent: '', parentAt: -1, said: '',
     });
     expect(s.tallyTokens).toBe('43.3M');
     expect(s.tallyCost).toBe('$32.00');
@@ -415,9 +416,9 @@ group('the sieve', () => {
     expect(hintsFor('-by:', (await sifted('', '', NOW, 0)).all)).toEqual([]);
   });
 
-  test('the field and the grains come from the table, in corpus order', async () => {
+  test('the field and its grains come from the table, every one, in corpus order', async () => {
     const s = await ask({ stack: 'by:openai' });
-    expect(s.grains.map((g) => g.id)).toEqual(['01A', '01B', '01C', '01D', '01E']);
+    expect(targetsFor(s.fieldSeq)!.ids).toEqual(['01A', '01B', '01C', '01D', '01E']);
     expect(s.arrange).toBe('when');
     expect(s.bins.reduce((n, b) => n + b.kept, 0)).toBe(2);
     const v = await ask({ stack: 'by:openai', arrange: 'via' });
@@ -426,18 +427,21 @@ group('the sieve', () => {
     expect(v.bins.map((b) => b.token)).toEqual(['via:codex_cli']);
     const narrow = await ask({ width: 700 });
     expect(narrow.geo.wide).toBe(false);
-    expect(narrow.grains).toEqual([]);
-    expect(narrow.drawn).toBe(0);
+    // A narrow window draws them all too, in its strip.
+    expect(targetsFor(narrow.fieldSeq)!.mode).toBe('strip');
+    expect(narrow.drawn).toBe(5);
     expect(narrow.rows).toHaveLength(5);
   });
 
-  test('a big corpus draws the newest and counts them all', async () => {
-    seedCorpus(Array.from({ length: MAX_GRAINS + 100 }, (_, i) => toConversation({ id: `b${i}`, model: 'claude', started_at: new Date(NOW - i * 600_000).toISOString() })));
+  test('a big corpus draws every grain and counts them all', async () => {
+    const N = 20_000;
+    seedCorpus(Array.from({ length: N }, (_, i) => toConversation({ id: `b${i}`, model: 'claude', started_at: new Date(NOW - i * 600_000).toISOString() })));
     const s = await ask({ limit: 50 });
-    expect(s.total).toBe(MAX_GRAINS + 100);
-    expect(s.kept).toBe(MAX_GRAINS + 100);
-    expect(s.drawn).toBe(MAX_GRAINS);
-    expect(s.more).toBe(MAX_GRAINS + 50);
+    expect(s.total).toBe(N);
+    expect(s.kept).toBe(N);
+    expect(s.drawn).toBe(N);
+    expect(targetsFor(s.fieldSeq)!.n).toBe(N);
+    expect(s.more).toBe(N - 50);
   });
 });
 
@@ -483,5 +487,290 @@ group('a passage without its markdown', () => {
     expect(quote('the >>>sqlite<<< and >>>cache<<< both')).toEqual(['the ', 'sqlite', ' and cache both']);
     expect(quote('<command-name>/clear</command-name> <command-message>clear</command-message> <command-args></command-args>')).toEqual(['/clear', '', '']);
     expect(quote('**Plain** prompt with `code`')).toEqual(['Plain prompt with code', '', '']);
+  });
+});
+
+// ---- Wave 1: swarms in the list, the new meshes' words, the meaning mesh ----------------------------
+
+import { NEAR_DRAFT, NEAR_WORDS, OPEN_BELOW, foldChoices, plateOf, threadsOf, whyHeld } from '../lib/sift';
+import { parseMesh } from '../lib/mesh';
+
+const stamp = (m: number) => new Date(at('2026-11-20T10:00:00Z') + m * 60_000).toISOString();
+const sub = (id: string, parent: string, m: number, over: object = {}) => ({
+  id, workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: stamp(m), prompts: 1, tokens: 1000, cost: 1, tags: [],
+  parent_id: parent, links: [{ kind: 'subagent', parent_id: parent }], agent_type: 'Explore', agent_description: `task ${id}`, opening: `open ${id}`, ...over,
+});
+const root = (id: string, m: number, over: object = {}) => ({
+  id, workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: stamp(m), prompts: 1, tokens: 1000, cost: 1, tags: [], opening: `open ${id}`, ...over,
+});
+
+/** A swarm of three under P, a lone root R (newer than P) and a root Q (older). `more` adds that many roots, older still. */
+function swarmCorpus(more = 0) {
+  return [
+    root('R', 100),
+    sub('K3', 'P', 60, { cost: null, tokens: 3000 }),
+    sub('K2', 'P', 30, { tokens: 2000, opening: undefined }),
+    sub('K1', 'P', 10, { tokens: 1000, opening: undefined, agent_description: undefined }),
+    root('P', 0, { tokens: 4000, cost: 4 }),
+    root('Q', -50),
+    ...Array.from({ length: more }, (_, i) => root(`Z${i}`, -100 - i)),
+  ].map(toConversation);
+}
+
+group('threads and rows', () => {
+  test('a parent and its kept sub-agents are one thread, by the parent\'s start, children in the order they began', async () => {
+    seedCorpus(swarmCorpus());
+    const s = await sifted('', '', NOW, 0);
+    const threads = threadsOf(s.kept, new Map(s.all.map((c) => [c.id, c])));
+    expect(threads.map((t) => [t.head.id, t.ghost, t.kids.map((k) => k.id)])).toEqual([['R', false, []], ['P', false, ['K1', 'K2', 'K3']], ['Q', false, []]]);
+  });
+
+  test('five to twelve kept: the swarm is open, each child under its parent with its own figures', async () => {
+    const s = await ask({});
+    expect(s.rows.map((r) => r.id)).toEqual(['01A', '01B', '01C', '01D', '01E']);
+    seedCorpus(swarmCorpus());
+    const open = await ask({});
+    expect(open.rows.map((r) => r.id)).toEqual(['R', 'P', 'K1', 'K2', 'K3', 'Q']);
+    expect(open.rows[1]).toMatchObject({ fold: 'open', swarm: 3, swarmOf: 3, sum: false, child: false, tokens: '4.0k', cost: '$4.00', said: '3 sub-agents, unfolded' });
+    expect(open.rows[2]).toMatchObject({ child: true, agent: 'Explore', parentAt: 1, fold: '', said: 'Sub-agent of open P', opening: 'Explore' });
+    // An untitled child goes by its task, then by its agent type; a titled one by its opening.
+    expect(open.rows[3]).toMatchObject({ opening: 'task K2' });
+    expect(open.rows[4]).toMatchObject({ opening: 'open K3' });
+    expect(open.kept).toBe(6);
+    expect(open.threads).toBe(3);
+    expect(open.more).toBe(0);
+  });
+
+  test('a child with no opening and no task goes by its agent type; with no type, by nothing (the view uses the workspace)', async () => {
+    seedCorpus([root('P', 0), sub('K', 'P', 5, { opening: undefined, agent_description: undefined }), sub('J', 'P', 6, { opening: undefined, agent_description: undefined, agent_type: undefined })].map(toConversation));
+    const s = await ask({});
+    expect(s.rows.map((r) => r.opening)).toEqual(['open P', 'Explore', '']);
+  });
+
+  test('more than twelve kept: folded by default, one row with Σ figures, ◆ counts; the count stays in conversations', async () => {
+    seedCorpus(swarmCorpus(OPEN_BELOW));
+    const s = await ask({});
+    expect(s.kept).toBe(6 + OPEN_BELOW);
+    expect(s.threads).toBe(3 + OPEN_BELOW);
+    expect(s.rows.slice(0, 3).map((r) => r.id)).toEqual(['R', 'P', 'Q']);
+    // 4,000 + 1,000 + 2,000 + 3,000 tokens; $4 + $1 + $1 (one child is unpriced and counts as nothing).
+    expect(s.rows[1]).toMatchObject({ fold: 'closed', swarm: 3, swarmOf: 3, sum: true, tokens: '10.0k', cost: '$6.00', said: '3 sub-agents, folded' });
+    expect(s.more).toBe(0);
+  });
+
+  test('unfolded by a choice, folded by a choice, over the default either way', async () => {
+    seedCorpus(swarmCorpus(OPEN_BELOW));
+    const opened = await ask({ folds: '+P' });
+    expect(opened.rows.map((r) => r.id).slice(0, 6)).toEqual(['R', 'P', 'K1', 'K2', 'K3', 'Q']);
+    expect(opened.rows[1]).toMatchObject({ fold: 'open', sum: false });
+    seedCorpus(swarmCorpus());
+    expect((await ask({ folds: '-P' })).rows.map((r) => r.id)).toEqual(['R', 'P', 'Q']);
+    expect(foldChoices('+a,-b,+c,junk,,-').size).toBe(3);
+    expect(foldChoices('+a,-a').get('a')).toBe(false);
+    expect(foldChoices('').size).toBe(0);
+  });
+
+  test('the limit counts visible rows, not conversations, and what is left is counted the same way', async () => {
+    seedCorpus(swarmCorpus());
+    const s = await ask({ limit: 4 });
+    expect(s.rows.map((r) => r.id)).toEqual(['R', 'P', 'K1', 'K2']);
+    expect(s.more).toBe(2);
+    seedCorpus(swarmCorpus(OPEN_BELOW));
+    expect((await ask({ limit: 2 })).more).toBe(3 + OPEN_BELOW - 2);
+  });
+
+  test('a mesh that holds the parent and keeps the children: a dim header, uncounted, over them', async () => {
+    seedCorpus(swarmCorpus());
+    const s = await ask({ stack: 'is:subagent' });
+    expect(s.kept).toBe(3);
+    expect(s.threads).toBe(1);
+    expect(s.rows.map((r) => r.id)).toEqual(['P', 'K1', 'K2', 'K3']);
+    expect(s.rows[0]).toMatchObject({ ghost: true, fold: '', swarm: 3, swarmOf: 3, said: 'Held back by a mesh; 3 sub-agents kept' });
+    expect(s.rows[1]).toMatchObject({ child: true, parentAt: 0 });
+    // Held by a mesh and kept: nine of fourteen.
+    seedCorpus(swarmCorpus());
+    const some = await ask({ stack: 'tag:none|-agent:zzz' });
+    expect(some.kept).toBe(0);
+  });
+
+  test('some of the children held: ◆k of n, and the parent\'s said words', async () => {
+    seedCorpus([root('P', 0), sub('A', 'P', 1), sub('B', 'P', 2, { tokens: 9_000_000 }), sub('C', 'P', 3)].map(toConversation));
+    const s = await ask({ stack: 'tokens:<1m' });
+    expect(s.kept).toBe(3);
+    expect(s.rows[0]).toMatchObject({ id: 'P', fold: 'open', swarm: 2, swarmOf: 3, said: '2 of 3 sub-agents, unfolded' });
+  });
+
+  test('is:root, is:subagent and their opposites, by thread', async () => {
+    seedCorpus(swarmCorpus());
+    expect((await ask({ stack: 'is:root' })).rows.map((r) => r.id)).toEqual(['R', 'P', 'Q']);
+    expect((await ask({ stack: '-is:subagent' })).rows.map((r) => r.id)).toEqual(['R', 'P', 'Q']);
+    expect((await ask({ stack: 'has:agents' })).rows.map((r) => r.id)).toEqual(['P']);
+  });
+
+  test('reading: the swarm of the open conversation stands open, the order is the list\'s, and the rail shows it', async () => {
+    seedCorpus(swarmCorpus(OPEN_BELOW));
+    const s = await ask({ openId: 'K2', limit: 1 });
+    expect(s.rows.map((r) => r.id).slice(0, 6)).toEqual(['R', 'P', 'K1', 'K2', 'K3', 'Q']);
+    // In the list's own order: R, P, K1, K2, K3, Q, then the rest.
+    expect(s.openAt).toBe(3);
+    expect([s.prevId, s.nextId]).toEqual(['K1', 'K3']);
+    const first = await ask({ openId: 'R' });
+    expect([first.prevId, first.nextId]).toEqual(['', 'P']);
+    expect((await ask({ openId: 'K3' })).nextId).toBe('Q');
+  });
+
+  test('a conversation whose parent is not in the archive stands alone', async () => {
+    seedCorpus([root('R', 1), sub('O', 'gone', 0)].map(toConversation));
+    const s = await ask({});
+    expect(s.rows.map((r) => [r.id, r.child, r.fold])).toEqual([['R', false, ''], ['O', false, '']]);
+    expect(s.threads).toBe(2);
+  });
+
+  test('swarms and the tray: a tray lists flat rows', async () => {
+    seedCorpus(swarmCorpus());
+    const s = await ask({ stack: 'is:root', tray: 'is:root' });
+    expect(s.tray.map((r) => [r.id, r.child, r.fold])).toEqual([['K3', false, ''], ['K2', false, ''], ['K1', false, '']]);
+    expect(s.tray.map((r) => r.why)).toEqual(['sub-agent, Explore', 'sub-agent, Explore', 'sub-agent, Explore']);
+  });
+});
+
+group('nameplates and reasons for the new meshes', () => {
+  const one = (over: object = {}) => toConversation({
+    id: 'x', workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T22:10:00Z', prompts: 1, tokens: 1, cost: 1,
+    branch: 'feat/sieve', error_count: 2, tool_calls: { 'file.edit': 3, 'shell.execute': 2 }, tool_errors: { 'file.edit': 2 }, tool_tags: { 'shell:vcs': 2 },
+    parent_id: 'p', links: [{ kind: 'subagent', parent_id: 'p' }], agent_type: 'Explore', ...over,
+  });
+  const why = (token: string, offset = 0) => whyHeld(parseMesh(token), one(), offset);
+
+  test('a plate says what the mesh tests', () => {
+    expect(plateOf(parseMesh('is:subagent'))).toEqual({ kind: 'is', value: 'subagent' });
+    expect(plateOf(parseMesh('-has:error'))).toEqual({ kind: 'not has', value: 'error' });
+    expect(plateOf(parseMesh('tool:edit'))).toEqual({ kind: 'used tool', value: 'edit' });
+    expect(plateOf(parseMesh('shell:git'))).toEqual({ kind: 'shell', value: 'vcs' });
+    expect(plateOf(parseMesh('on:2026-11-10..2026-11-17'))).toEqual({ kind: 'during', value: '10 Nov – 17 Nov 2026' });
+    expect(plateOf(parseMesh('at:21-02'))).toEqual({ kind: 'at', value: '21:00 – 02:59' });
+  });
+
+  test('a ~ draft waits for Return; a committed one is its text, or says it went by words', () => {
+    const near = parseMesh('~migration plan');
+    expect(plateOf(near, { draft: true })).toEqual({ kind: 'near', value: NEAR_DRAFT });
+    expect(NEAR_DRAFT).toBe('Return to search by meaning');
+    expect(plateOf(near)).toEqual({ kind: 'near', value: 'migration plan' });
+    expect(plateOf(near, { words: true }).value).toContain(NEAR_WORDS);
+    expect(NEAR_WORDS).toBe('by words: no meaning index here');
+  });
+
+  test('why a mesh holds a conversation, in words', () => {
+    expect(why('is:subagent')).toBe('sub-agent, Explore');
+    expect(why('is:root')).toBe('sub-agent, Explore');
+    expect(whyHeld(parseMesh('is:subagent'), one({ parent_id: undefined, links: undefined }), 0)).toBe('no parent');
+    expect(whyHeld(parseMesh('has:error'), one({ error_count: 0 }), 0)).toBe('no failure');
+    expect(whyHeld(parseMesh('has:agents'), one(), 0)).toBe('no sub-agents');
+    expect(whyHeld(parseMesh('-has:agents'), one(), 0)).toBe('spawned sub-agents');
+    expect(why('has:error')).toBe('2 failed');
+    expect(why('tool:edit')).toBe('file.edit ×3');
+    expect(why('failed:edit')).toBe('file.edit ×2 failed');
+    expect(why('shell:vcs')).toBe('shell:vcs ×2');
+    expect(why('branch:feat')).toBe('feat/sieve');
+    expect(why('agent:expl')).toBe('Explore');
+    expect(why('at:22')).toBe('22:10');
+    expect(why('at:22', 120)).toBe('00:10');
+    expect(why('dow:fri')).toBe('Friday');
+    expect(why('dow:fri', 120)).toBe('Saturday');
+    expect(why('on:2026-11-20T22:00..22:30')).toBe('20 Nov 2026 22:10');
+    expect(whyHeld(parseMesh('~x'), one(), 0, new Map([['x', 0.714]]))).toBe('near, 0.71');
+    expect(whyHeld(parseMesh('~x'), one(), 0, new Map())).toBe('not near');
+  });
+});
+
+group('suggestions for the new meshes', () => {
+  const list = [
+    { id: 'a', tool_calls: { 'file.edit': 1, 'shell.execute': 2 }, tool_errors: { 'shell.execute': 1 }, error_count: 1, tool_tags: { 'shell:vcs': 2 }, branch: 'main' },
+    { id: 'b', tool_calls: { edit_file: 1 }, branch: 'feat/sieve' },
+    { id: 'c', agent_type: 'Explore', parent_id: 'a', links: [{ kind: 'subagent', parent_id: 'a' }] },
+    { id: 'd', agent_type: 'general-purpose', parent_id: 'a', links: [{ kind: 'subagent', parent_id: 'a' }] },
+    { id: 'e' },
+  ].map((c) => toConversation({ model: 'claude', started_at: '2026-11-20T10:00:00Z', ...c }));
+  const parents = new Set(['a']);
+  const counts = (draft: string) => Object.fromEntries(hintsFor(draft, list, parents).map((h) => [h.token, h.count]));
+
+  test('a prefix lists the values it takes, with what each would keep', () => {
+    expect(counts('is:')).toEqual({ 'is:root': 3, 'is:subagent': 2 });
+    expect(counts('has:')).toEqual({ 'has:error': 1, 'has:agents': 1 });
+    expect(counts('tool:')).toEqual({ 'tool:file.edit': 1, 'tool:shell.execute': 1, 'tool:edit_file': 1 });
+    expect(counts('failed:')).toEqual({ 'failed:shell.execute': 1 });
+    expect(counts('shell:')).toEqual({ 'shell:vcs': 1 });
+    expect(counts('branch:')).toEqual({ 'branch:main': 1, 'branch:feat/sieve': 1 });
+    expect(counts('agent:')).toEqual({ 'agent:Explore': 1, 'agent:general-purpose': 1 });
+    expect(counts('dow:')).toEqual({});
+  });
+
+  test('a needle narrows; a leading - turns each over and counts what it would keep', () => {
+    expect(counts('tool:edit')).toEqual({ 'tool:file.edit': 1, 'tool:edit_file': 1 });
+    expect(counts('-is:')).toEqual({ '-is:root': 2, '-is:subagent': 3 });
+    expect(counts('agent:exp')).toEqual({ 'agent:Explore': 1 });
+  });
+
+  test('weekdays are the viewer\'s', () => {
+    // 2026-11-20 10:00 UTC is Friday in London and Friday 23:00 in Honolulu; fourteen hours east it is Saturday.
+    expect(Object.keys(hintsFor('dow:', [list[0]!, list[1]!], parents, 0))).toEqual([]);
+    const two = [...list, toConversation({ id: 'z', model: 'claude', started_at: '2026-11-21T10:00:00Z' })];
+    expect(hintsFor('dow:', two, parents, 0).map((h) => [h.token, h.count])).toEqual([['dow:fri', 5], ['dow:sat', 1]]);
+  });
+
+  test('a bare word offers them too, after the older facets', () => {
+    expect(hintsFor('err', list, parents).map((h) => h.token)).toContain('has:error');
+    expect(hintsFor('port', list, parents).map((h) => h.token)).toEqual([]);
+  });
+});
+
+group('the meaning mesh in a sift', () => {
+  const searchBody = (mode: string) => Response.json({ mode, view: 'conversations', results: [{ conversation_id: '01C', max_score: 0.712 }, { conversation_id: '01A', max_score: 0.5 }] });
+  const withSearch = (mode: string) => {
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (input: Request | string) => {
+      const url = new URL(typeof input === 'string' ? input : input.url);
+      if (url.pathname === '/api/v1/search' && url.searchParams.get('mode') === 'auto' && url.searchParams.get('q') === 'plan') { asked.push(url.pathname + url.search); return searchBody(mode); }
+      return inner(input);
+    }) as typeof fetch;
+  };
+
+  test('a draft: the slot says it waits; nothing is asked; everything passes', async () => {
+    withSearch('hybrid');
+    const s = await ask({ draft: '~plan' });
+    expect(s.meshes[0]).toMatchObject({ kind: 'near', value: 'Return to search by meaning', slot: true, state: 'ok' });
+    expect(s.kept).toBe(5);
+    expect(asked.filter((a) => a.startsWith('/api/v1/search'))).toEqual([]);
+  });
+
+  test('committed: the server\'s order, each row\'s score in words, one search however often it is drawn again', async () => {
+    withSearch('hybrid');
+    const s = await ask({ stack: '~plan' });
+    expect(s.meshes[0]).toMatchObject({ kind: 'near', value: 'plan', slot: false, held: 3 });
+    expect(s.rows.map((r) => [r.id, r.why])).toEqual([['01C', 'near, 0.71'], ['01A', 'near, 0.50']]);
+    await ask({ stack: '~plan', limit: 10 });
+    await ask({ stack: '~plan|ws:siftd' });
+    expect(asked.filter((a) => a.startsWith('/api/v1/search'))).toHaveLength(1);
+    // The tray of a mesh turned over holds what it found, with its score.
+    const flipped = await ask({ stack: '-~plan', tray: '-~plan' });
+    expect(flipped.tray.map((r) => [r.id, r.why])).toEqual([['01A', 'near, 0.50'], ['01C', 'near, 0.71']]);
+    const tray = await ask({ stack: '~plan', tray: '~plan' });
+    expect(tray.tray.map((r) => r.why)).toEqual(['not near', 'not near', 'not near']);
+  });
+
+  test('answered by words: the plate says so and the mesh still works', async () => {
+    withSearch('fts');
+    const s = await ask({ stack: '~plan' });
+    expect(s.meshes[0]!.value).toContain('by words: no meaning index here');
+    expect(s.rows.map((r) => r.why)).toEqual(['word match, 0.71', 'word match, 0.50']);
+    expect(s.kept).toBe(2);
+  });
+
+  test('quotes ask for mode=auto, and only for a word mesh', async () => {
+    await quotes(['sqlite', '', 'x'] as never, {} as never, {} as never);
+    expect(asked.filter((a) => a.startsWith('/api/v1/search'))).toEqual(['/api/v1/search?q=sqlite&view=conversations&mode=auto&n=200']);
+    asked = [];
+    expect(await quotes(['~plan', '', 'x'] as never, {} as never, {} as never)).toEqual([]);
+    expect(asked).toEqual([]);
   });
 });

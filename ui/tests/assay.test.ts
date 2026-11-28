@@ -1,372 +1,274 @@
 import { afterEach, expect, test } from 'bun:test';
-import { assayOf, assay, forgetStats, type Stats } from '../lib/assay';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  assay, assayOf, billOf, certificateNumber, floorSheetOf, forgetStats, measures, plateAim, floors, spanText, type Stats,
+} from '../lib/assay';
 import { configure, seedCorpus, type Conversation } from '../lib/corpus';
+import { plates } from '../lib/plates';
+import { conv, shapeFields, usageOf } from './fixtures';
 
 const OFFSET = 120; // UTC+2
 const EPOCH = Date.UTC(2026, 10, 28, 12, 0);
 const at = (m: number, d: number, h = 12, min = 0) => Date.UTC(2026, m - 1, d, h, min);
+const SHAPES = shapeFields(readFileSync(join(import.meta.dir, '..', 'shapes.contract'), 'utf8'));
 
-let n = 0;
-function conv(over: Partial<Conversation> & { at: number }): Conversation {
-  n++;
-  const model = over.model ?? 'claude-opus-5-5';
-  const vendor = over.vendor ?? 'anthropic';
-  return {
-    id: `c${n}`, workspace: '/w/siftd', name: 'siftd', model, vendor, harness: 'claude_code', opening: `open ${n}`,
-    ore: vendor === 'anthropic' ? 'ore.clay' : vendor === 'openai' ? 'ore.jade' : 'ore.lapis',
-    turns: 2, tokens: 50_000, cost: 1, tags: [], ...over,
-  };
-}
-const gpt = { model: 'GPT-6.2-Astra', vendor: 'openai', harness: 'codex_cli' };
-const gem = { model: 'gemini-3', vendor: 'google', harness: 'codex_cli' };
+const gpt = { model: 'gpt-6.2-astra', vendor: 'openai', harness: 'codex_cli' };
+const gem = { model: 'Gemini 4 Neon (High)', vendor: 'google', harness: 'antigravity_cli' };
 
-// Sat 31 Oct 21:00Z is Sat 23:00 local (W44, Oct); Sun 1 Nov 22:30Z is Mon 2 Nov 00:30 local (W45, Nov).
 const kept: Conversation[] = [
-  conv({ at: at(10, 31, 21), tokens: 5_000, cost: 0.5 }),
-  conv({ at: at(11, 1, 22, 30), tokens: 120_000, cost: 2, tags: ['review', 'fix'], ...gpt, workspace: '/w/a|b', name: 'a|b' }),
-  conv({ at: at(11, 3, 11), tokens: 2_000_000, cost: 40, tags: ['review'], name: 'api', workspace: '/w/api' }),
-  conv({ at: at(11, 3, 11, 30), tokens: 900_000, cost: null, ...gem }),
-  conv({ at: at(11, 17, 11), tokens: 50_000_000, cost: 300, name: 'api', workspace: '/w/api', turns: 1000 }),
-  conv({ at: at(11, 17, 12), tokens: 200_000_000, cost: 90, ...gpt }),
+  conv({ at: at(11, 3, 9), tokens: 2_000_000, cost: 40, tags: ['review'], name: 'api', workspace: '/w/api', tools: { 'shell.execute': 40, 'file.edit': 10 }, toolErrors: { 'file.edit': 6 }, errors: 6, toolTags: { 'shell:vcs': 12, 'shell:test': 5 } }),
+  conv({ at: at(11, 4, 11, 30), tokens: 900_000, cost: null, ...gem, usage: usageOf(900_000, null) }),
+  conv({ at: at(11, 17, 11), tokens: 50_000_000, cost: 300, name: 'api', workspace: '/w/api', turns: 1000, tools: { 'shell.execute': 300, 'file.read': 100 }, toolErrors: { 'shell.execute': 3 }, errors: 3 }),
+  conv({ at: at(11, 17, 12), tokens: 200_000_000, cost: 90, ...gpt, tools: { 'shell.execute': 500 } }),
   conv({ at: at(11, 18, 8), tokens: 20_000, cost: 0.2, ...gpt, name: 'web', workspace: '/w/web' }),
-  conv({ at: at(11, 19, 9), tokens: 8_000_000, cost: 12, tags: ['fix'] }),
+  conv({ at: at(11, 19, 22), tokens: 8_000_000, cost: 12, tags: ['fix'] }),
   conv({ at: at(11, 20, 10), tokens: 400_000, cost: 3, harness: 'aider' }),
-  conv({ at: at(11, 21, 10), tokens: 25_000, cost: 0.1, ...gem, name: 'web', workspace: '/w/web' }),
-  conv({ at: at(11, 22, 10), tokens: 10_000, cost: 0.05, tags: ['x'] }),
-  conv({ at: at(11, 27, 22), tokens: 1_500_000, cost: 6, ...gpt, name: 'web', workspace: '/w/web' }),
+  conv({ at: at(11, 27, 23), tokens: 1_500_000, cost: 6, ...gpt, name: 'web', workspace: '/w/web' }),
+];
+// Lineage: the first api conversation ran two sub-agents.
+const children = [
+  conv({ at: at(11, 3, 9, 10), parent: kept[0]!.id, kin: 'subagent', agent: 'Explore', name: 'api', workspace: '/w/api' }),
+  conv({ at: at(11, 3, 9, 20), parent: kept[0]!.id, kin: 'subagent', agent: 'general-purpose', name: 'api', workspace: '/w/api' }),
 ];
 
 const stats: Stats = {
   db_size_bytes: 688852992, last_ingest_at: '2026-11-28T07:40:06.768035+00:00',
   counts: { conversations: 472, prompts: 2870, responses: 36817, tool_calls: 39734, workspaces: 52, models: 28 },
-  top_tools: [{ name: 'read', usage_count: 10 }, { name: 'shell.execute', usage_count: 40 }],
 };
-const run = (weigh = 'count', stack = '', st: Stats | null = stats, list = kept, width = 1440) =>
-  assayOf(list, list, { stack, weigh, epoch: EPOCH, offset: OFFSET, width, stats: st });
+const run = (weigh = 'tokens', stack = '', list = kept, width = 1440) =>
+  assayOf(list, [...list, ...children], { stack, weigh, epoch: EPOCH, offset: OFFSET, width, stats, economy: null, tags: null });
 
-test('facts', () => {
-  const a = run();
-  expect(a.ready).toBe(true);
-  expect(a.facts.map((f) => f.label)).toEqual(['conversations', 'tokens', 'cost', 'workspaces', 'turns', 'days']);
-  expect(a.facts[0]!.value).toBe('12');
-  expect(a.facts[1]!.value).toBe('263M');
-  expect(a.facts[2]!.value).toBe('$453.85');
-  expect(a.facts[3]!.value).toBe('4');
-  expect(a.facts[4]!.value).toBe('1,022');
-  expect(a.facts[5]!.value).toBe('10');
-  expect(run('nonsense').weigh).toBe('count');
-});
+afterEach(() => plates.clear());
 
-// A span over 62 days draws week by week: one early conversation stretches `kept`, and the
-// last five weeks are the ones the tests below read.
-const stretched = [conv({ at: at(8, 1), tokens: 1, cost: 0 }), ...kept];
-const lastWeeks = (weigh = 'count') => run(weigh, '', stats, stretched).weeks.slice(-5);
-
-test('weeks include empty ones and read in local time', () => {
-  const w = lastWeeks();
-  expect(w.map((x) => x.key)).toEqual(['2026-W44', '2026-W45', '2026-W46', '2026-W47', '2026-W48']);
-  expect(w[0]!.token).toBe('on:2026-W44');
-  // Monday's day, month first on a new month; a month label is wider than its bar, so it crowds out the next
-  expect(w.map((x) => x.label)).toEqual(['26', '2 Nov', '', '16', '23']);
-  expect(w[2]!.parts).toEqual([]);
-  expect(w[2]!.title).toBe('week 46, 2026 · 0 conversations · 0 tokens · $0.00');
-  expect(w[0]!.title).toBe('week 44, 2026 · 1 conversation · 5.0k tokens · $0.50');
-  // 1 Nov 22:30Z is Monday locally: it is in W45 with the 3 Nov pair, not in W44.
-  expect(w[1]!.title).toContain('3 conversations');
-  expect(w[3]!.title).toBe('week 47, 2026 · 7 conversations · 258M tokens · $405.35');
-});
-
-test('week parts: order, heights', () => {
-  const w = lastWeeks();
-  expect(w[1]!.parts.map((p) => p.ore)).toEqual(['ore.clay', 'ore.jade', 'ore.lapis']);
-  const totals = w.map((x) => x.parts.reduce((s, p) => s + p.h, 0));
-  expect(Math.max(...totals)).toBeCloseTo(128, 6);
-  for (const x of w) for (const p of x.parts) expect(p.h).toBeGreaterThanOrEqual(2);
-  expect(w[0]!.parts).toEqual([{ ore: 'ore.clay', h: 128 / 7 }]);
-  // by tokens the tallest week is W47
-  const t = lastWeeks('tokens').map((x) => x.parts.reduce((s, p) => s + p.h, 0));
-  expect(t.indexOf(Math.max(...t))).toBe(3);
-  expect(Math.max(...t)).toBeCloseTo(128, 6);
-});
-
-test('week cap keeps the most recent 60', () => {
-  const long = Array.from({ length: 80 }, (_, i) => conv({ at: at(1, 5) + i * 7 * 86_400_000 }));
-  const w = run('count', '', null, long).weeks;
-  expect(w.length).toBe(60);
-  expect(w[59]!.parts.length).toBe(1);
-  expect(w[0]!.label).not.toBe('');
-  expect(w[0]!.label).toMatch(/^\d+ [A-Z][a-z]{2}$/);
-});
-
-test('a span over 62 days stays week by week', () => {
-  const a = run('count', '', stats, stretched);
-  expect(a.period).toBe('week');
-  expect(a.weeks[0]!.key).toBe('2026-W31');
-  expect(a.weeks[0]!.label).toBe('27 Jul'); // 1 Aug is a Saturday; its week starts Mon 27 Jul
-  // exactly 62 local days is still day by day, 63 is not
-  const day = 86_400_000;
-  const edge = (days: number) => run('count', '', null, [conv({ at: at(9, 1, 10) }), conv({ at: at(9, 1, 10) + (days - 1) * day })]);
-  expect(edge(62).period).toBe('day');
-  expect(edge(62).weeks.length).toBe(62);
-  expect(edge(63).period).toBe('week');
-});
-
-test('a short span is day by day, empty days included', () => {
-  const a = run();
-  expect(a.period).toBe('day');
-  const w = a.weeks;
-  // 31 Oct 23:00 local .. 28 Nov 00:00 local: 29 days
-  expect(w.length).toBe(29);
-  expect(w[0]!.key).toBe('2026-10-31');
-  expect(w[0]!.token).toBe('on:2026-10-31');
-  expect(w[28]!.key).toBe('2026-11-28');
-  expect(w[1]!.key).toBe('2026-11-01');
-  expect(w[0]!.title).toBe('Sat 31 Oct 2026 · 1 conversation · 5.0k tokens · $0.50');
-  // 1 Nov 22:30Z is 2 Nov 00:30 local
-  expect(w[1]!.parts).toEqual([]);
-  expect(w[1]!.title).toBe('Sun 1 Nov 2026 · 0 conversations · 0 tokens · $0.00 · no conversations');
-  expect(w[2]!.title).toBe('Mon 2 Nov 2026 · 1 conversation · 120k tokens · $2.00');
-  expect(w[17]!.key).toBe('2026-11-17');
-  expect(w[17]!.title).toBe('Tue 17 Nov 2026 · 2 conversations · 250M tokens · $390.00');
-  const tops = w.map((x) => x.parts.reduce((s, p) => s + p.h, 0));
-  expect(Math.max(...tops)).toBeCloseTo(128, 6);
-  for (const x of w) for (const p of x.parts) expect(p.h).toBeGreaterThanOrEqual(2);
-});
-
-test('day labels: day first, month on the first slot and the first of a month', () => {
-  const l = run().weeks.map((x) => x.label);
-  // wide window, 29 slots at 47 px: a "31 Oct" label (55 px) crowds out slot 1's "1 Nov", which is then placed only if it fits
-  expect(l[0]).toBe('31 Oct');
-  expect(l[1]).toBe(''); // "1 Nov" would run into "31 Oct"
-  expect(l[4]).toBe('4');
-  expect(l[28]).toBe('28');
-  expect(l.every((x) => !/^[A-Z]/.test(x))).toBe(true);
-});
-
-test('day labels: thinned by width, month-bearing first', () => {
-  const day = 86_400_000;
-  const list = [conv({ at: at(10, 20, 10) }), conv({ at: at(10, 20, 10) + 39 * day })]; // 40 days, Tue 20 Oct..Sun 29 Nov
-  const wide = run('count', '', null, list).weeks.map((x) => x.label);
-  expect(wide[0]).toBe('20 Oct');
-  expect(wide[12]).toBe('1 Nov'); // the month label wins its place over the bare days around it
-  expect(wide[11]).toBe('31');
-  expect(wide[13]).toBe('');
-  const narrow = run('count', '', null, list, 390).weeks.map((x) => x.label);
-  // 358 px chart, 40 slots: 9 px pitch; a bare day is 25 px wide, so about every third slot
-  expect(narrow.filter((x) => x !== '').length).toBeLessThan(wide.filter((x) => x !== '').length);
-  const at390 = narrow.map((x, i) => [i, x] as const).filter(([, x]) => x !== '');
-  const pitch = (390 - 32 + 3) / 40;
-  for (let k = 1; k < at390.length; k++) {
-    const [i0, t0] = at390[k - 1]!, [i1] = at390[k]!;
-    expect(i1 * pitch).toBeGreaterThanOrEqual(i0 * pitch + t0.length * 7.5 + 10 - 1e-9);
+/** Every key the shape names and no other, all the way down. */
+function exactly(value: unknown, type: string, where: string) {
+  if (type.endsWith('[]')) {
+    expect(Array.isArray(value), where).toBe(true);
+    (value as unknown[]).forEach((v, i) => exactly(v, type.slice(0, -2), `${where}[${i}]`));
+    return;
   }
-  expect(narrow[0]).toBe('20 Oct');
-  expect(narrow[12]).toBe('1 Nov');
+  if (type === 'string') return expect(typeof value, where).toBe('string');
+  if (type === 'number') { expect(typeof value, where).toBe('number'); return expect(Number.isFinite(value as number), where).toBe(true); }
+  if (type === 'bool') return expect(typeof value, where).toBe('boolean');
+  const fields = SHAPES.get(type);
+  expect(fields, `shape ${type}`).toBeDefined();
+  expect(Object.keys(value as object).sort(), where).toEqual(fields!.map((f) => f.name).sort());
+  for (const f of fields!) exactly((value as Record<string, unknown>)[f.name], f.type, `${where}.${f.name}`);
+}
+
+test('answers exactly its shape, all the way down, on every basis', () => {
+  for (const weigh of ['count', 'tokens', 'cost']) exactly(run(weigh), 'Assay', `assay(${weigh})`);
+  exactly(run('tokens', '', [], 1440), 'Assay', 'empty');
+  exactly(run('cost', 'ws:api', kept.filter((c) => c.name === 'api'), 390), 'Assay', 'narrow');
 });
 
-test('day labels: a few slots: month labels are wider than a bar and crowd the next', () => {
-  const day = 86_400_000;
-  const list = [conv({ at: at(10, 29, 10) }), conv({ at: at(10, 29, 10) + 5 * day })]; // 29 Oct..3 Nov
-  const l = run('count', '', null, list).weeks.map((x) => x.label);
-  expect(l).toEqual(['29 Oct', '', '31', '1 Nov', '', '3']);
-});
-
-test('the chart is as wide as the pan: committed meshes narrow it', () => {
-  const day = 86_400_000;
-  const list = [conv({ at: at(10, 20, 10) }), conv({ at: at(10, 20, 10) + 39 * day })];
-  const count = (stack: string) => run('count', stack, null, list, 1000).weeks.filter((x) => x.label !== '').length;
-  expect(count('via:aider|by:openai|ws:api')).toBeLessThanOrEqual(count(''));
-});
-
-test('peak: the tallest bar in words, by the weighing', () => {
-  expect(run().peak).toBe('most: 2 on 3 Nov'); // 3 Nov and 17 Nov tie; the first wins
-  expect(run('tokens').peak).toBe('most: 250M tokens on 17 Nov');
-  expect(run('cost').peak).toBe('most: $390.00 on 17 Nov');
-  expect(run('count', '', stats, stretched).peak).toBe('most: 7 in the week of 16 Nov');
-  expect(run('count', '', null, []).peak).toBe('');
-});
-
-test('empty day bars have no token and say so', () => {
-  const w = run().weeks;
-  expect(w[1]!.token).toBe('');
-  expect(w[1]!.title.endsWith(' · no conversations')).toBe(true);
-  expect(w[2]!.token).toBe('on:2026-11-02');
-  expect(w[2]!.title.endsWith('no conversations')).toBe(false);
-});
-
-test('rhythm note names the three busiest cells', () => {
-  expect(run().rhythmNote).toBe('Busiest: Tuesday 13:00 (3 conversations), Monday 00:00 (1), Tuesday 14:00 (1).');
-  const busy = [
-    ...Array.from({ length: 3 }, () => conv({ at: at(11, 3, 12) })), // Tue 14:00 local
-    ...Array.from({ length: 2 }, () => conv({ at: at(11, 4, 8) })), // Wed 10:00
-    conv({ at: at(11, 2, 19) }), // Mon 21:00
-    conv({ at: at(11, 5, 7) }), // Thu 09:00
-  ];
-  expect(run('count', '', null, busy).rhythmNote).toBe('Busiest: Tuesday 14:00 (3 conversations), Wednesday 10:00 (2), Monday 21:00 (1).');
-  expect(run('count', '', null, [busy[0]!]).rhythmNote).toBe('Busiest: Tuesday 14:00 (1 conversation).');
-  expect(run('cost', '', null, busy).rhythmNote).toBe('Busiest: Tuesday 14:00 ($3.00), Wednesday 10:00 ($2.00), Monday 21:00 ($1.00).');
-  expect(run('count', '', null, []).rhythmNote).toBe('');
-});
-
-test('lines: via, by, ordering, marks, share', () => {
+test('the masthead: a certificate number from the stack, the span, when it was issued', () => {
   const a = run();
-  expect(a.via.map((l) => l.token)).toEqual(['via:codex_cli', 'via:claude_code', 'via:aider']);
-  expect(a.via[1]).toEqual({ token: 'via:claude_code', mark: 'claude_code', name: 'Claude Code', count: 5, share: 5 / 6, tokens: '60.0M', cost: '$352.55', ore: 'ink.soft', on: false });
-  expect(a.by.map((l) => l.name)).toEqual(['Anthropic', 'OpenAI', 'Google']);
-  expect(a.by[1]).toMatchObject({ token: 'by:openai', mark: 'openai', ore: 'ore.jade', count: 4, share: 4 / 6 });
-  expect(a.by[2]).toMatchObject({ cost: '$0.10' });
-  expect(a.via[2]!.share).toBeCloseTo(1 / 6);
-  expect(a.via[0]!.share).toBe(1);
+  expect(a.number).toMatch(/^[0-9A-F]{2}-[0-9A-F]{3}$/);
+  expect(a.number).toBe(certificateNumber(''));
+  expect(run('tokens', 'ws:api').number).not.toBe(a.number);
+  expect(a.weighed).toBe('8 conversations weighed');
+  expect(a.span).toBe('3 – 28 Nov 2026');
+  expect(a.issued).toBe('issued 28 Nov, 14:00');
+  expect(a.title).toBe('The assay of the pan');
+  expect(run('tokens', 'ws:api', kept.filter((c) => c.name === 'api')).title).toBe('The assay of api');
+  expect(spanText(20000, 20000)).toBe('4 Oct 2024');
+  expect(spanText(20000, 20040)).toBe('4 Oct – 13 Nov 2024');
 });
 
-test('weigh changes order and shares', () => {
-  const t = run('tokens');
-  expect(t.by.map((l) => l.name)).toEqual(['OpenAI', 'Anthropic', 'Google']);
-  expect(t.by[0]!.share).toBe(1);
+test('the hero sets the dividend as the card does, one line of figures, and the sentence for a screen reader', () => {
+  const a = run();
+  expect(a.heroLabel).toBe('Caching kept');
+  expect(a.heroFigure).toMatch(/^\$[\d,]+/);
+  expect(a.heroLine).toMatch(/^of \$[\d,.]+ full · paid \$[\d,.]+ · [\d.]+% cache hit$/);
+  expect(a.heroSaid).toContain('were served again from cache');
+  expect(a.heroSaid).toContain('Caching kept');
+  // Caching that cost more than it saved says so, with the numeral.
+  const loss = run('tokens', '', [conv({ usage: { ...usageOf(1000, 1), dividend: -0.5 } })]);
+  expect([loss.heroLabel, loss.heroFigure]).toEqual(['Caching cost', '$0.50']);
+  expect(loss.heroLine).toStartWith('more than it saved · paid $1.00');
+  expect(loss.heroSaid).toContain('Caching cost $0.50 more than it saved.');
+  // Nothing priced: a dash, never $0.
+  const none = run('tokens', '', [conv({ cost: null, usage: usageOf(1000, null) })]);
+  expect([none.heroFigure, none.heroLine]).toEqual(['–', 'no price known in the pan']);
+  // No cache at all.
+  const flat = run('tokens', '', [conv({ usage: { ...usageOf(1000, 2), cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 } })]);
+  expect([flat.heroLabel, flat.heroFigure, flat.heroLine]).toEqual(['The pan cost', '$2.00', 'no cache in the pan']);
+  // Dollars that cover under half the tokens say so.
+  const thin = run('tokens', '', [conv({ tokens: 1000 }), conv({ tokens: 9000, cost: null, usage: usageOf(9000, null) })]);
+  expect(thin.heroLine).toEndWith('· dollars cover 10% of tokens');
+  // A server that sends no economy.
+  const old = run('tokens', '', [conv({ usage: null })]);
+  expect(old.heroFigure).toBe('–');
+  expect(old.heroSaid).toContain('no dividend to weigh');
+});
+
+test('the certificate: checked figures, unknown cost as –, failures as a mesh', () => {
+  const a = run();
+  const fig = Object.fromEntries(a.certificate.map((f) => [f.label, f]));
+  expect(fig.conversations!.value).toBe('8');
+  // Local days (UTC+2): 3, 4, 17, 18, 20 (22:00Z on the 19th), 20, 28 (23:00Z on the 27th).
+  expect(fig['days worked']!.value).toBe('6');
+  expect(fig['failed calls']!.value).toBe('9 †');
+  expect(fig['failed calls']!.token).toBe('has:error');
+  expect(fig.unpriced!.value).toBe('1 conversation, –');
+  const none = run('tokens', '', [conv({ cost: null, usage: usageOf(1000, null) })]);
+  expect(Object.fromEntries(none.certificate.map((f) => [f.label, f.value])).cost).toBe('–');
+  // Plate I's table: dollars are – where nothing is priced, never $0.
+  expect(none.kinds.every((k) => k.dollars === '–')).toBe(true);
+  expect(a.kinds.map((k) => k.key)).toEqual(['cacheRead', 'uncached', 'write5m', 'write1h', 'writeOther', 'output']);
+  // The caveats are one numbered list; the figures they qualify carry their number.
+  const n1h = a.footnotes.findIndex((n) => n.includes('5-minute rate')) + 1;
+  expect(n1h).toBeGreaterThan(0);
+  expect(fig.cost!.note).toBe(String(n1h));
+  expect(fig['at full price']!.note).toBe(String(a.footnotes.findIndex((n) => n.startsWith('The dividend counts priced')) + 1));
+  expect(fig['failed calls']!.note).toBe(String(a.footnotes.findIndex((n) => n.startsWith('Codex CLI')) + 1));
+  expect(fig.conversations!.note).toBe('');
+});
+
+test('the bill splits a conversation by kind of token, of dollar, or by whether it is priced', () => {
+  const c = kept[0]!;
+  const tokens = billOf(c, 'tokens');
+  expect(tokens.map((b) => b.key)).toEqual(['cacheRead', 'uncached', 'write5m', 'write1h', 'writeOther', 'output']);
+  expect(tokens.reduce((n, b) => n + b.weight, 0)).toBe(c.usage!.input + c.usage!.output);
+  const cost = billOf(c, 'cost');
+  expect(cost.reduce((n, b) => n + b.weight, 0)).toBeCloseTo(40, 6);
+  expect(billOf(kept[1]!, 'cost')).toEqual([]);
+  expect(billOf(kept[1]!, 'tokens')).toEqual([{ key: 'unpriced', weight: 900_000 }]);
+  expect(billOf(kept[1]!, 'count')).toEqual([{ key: 'unpriced', weight: 1 }]);
+  expect(billOf(c, 'count')).toEqual([{ key: 'priced', weight: 1 }]);
+});
+
+test('the flow: five stages, each a list of meshes; the cost basis draws no unpriced weight', () => {
+  const a = run('tokens');
+  expect(a.stages.map((s) => s.stage)).toEqual(['harness', 'lab', 'model', 'workspace', 'bill']);
+  const harness = a.stages[0]!.items;
+  expect(harness[0]!.token).toMatch(/^via:/);
+  expect(harness.every((i) => i.said.endsWith('Sift by it.') || i.said.includes('Sift by it.'))).toBe(true);
+  expect(a.stages[1]!.items.map((i) => i.token)).toContain('by:openai');
+  expect(a.stages[4]!.items.some((i) => i.key === 'bill:unpriced')).toBe(true);
+  expect(a.flowCaption).toStartWith('Heaviest paths, by tokens:');
   const c = run('cost');
-  expect(c.by[0]!.name).toBe('Anthropic');
-  expect(c.models[0]!.share).toBe(1);
-  expect(c.models.at(-1)!.count).toBeGreaterThan(0);
+  expect(c.stages[4]!.items.some((i) => i.key === 'bill:unpriced')).toBe(false);
+  expect(c.flowNote).toMatch(/^[\d.]+k unpriced not drawn$/);
+  expect(run('count').flowNote).toBe('bill: priced or not');
+  // A narrow window turns the flow: stages run down.
+  const narrow = run('tokens', '', kept, 390);
+  expect(narrow.vertical).toBe(true);
+  expect(narrow.flowH).toBeGreaterThan(narrow.flowW);
 });
 
-test('models, workspaces, labels: tokens, pipes, unpriced', () => {
+test('the days: a calendar page, its labels as meshes, and a table by week', () => {
   const a = run();
-  const m = a.models.find((l) => l.name === 'GPT-6.2-Astra')!;
-  expect(m).toMatchObject({ token: 'model:gpt-6.2-astra', mark: 'openai', ore: 'ore.jade', count: 4 });
-  const g = a.models.find((l) => l.name === 'gemini-3')!;
-  expect(g).toMatchObject({ count: 2, cost: '$0.10' });
-  const ws = a.workspaces.find((l) => l.name === 'a|b')!;
-  expect(ws.token).toBe('');
-  expect(a.workspaces.find((l) => l.name === 'api')!).toMatchObject({ token: 'ws:api', mark: '', ore: 'ink.soft' });
-  expect(a.labels.map((l) => [l.name, l.count])).toEqual([['fix', 2], ['review', 2], ['x', 1]]);
-  expect(a.labels[0]!.token).toBe('tag:fix');
-  const unpriced = run('count', '', stats, [kept[3]!]);
-  expect(unpriced.by[0]!.cost).toBe('');
+  expect(a.daysForm).toBe('page');
+  const tokens = a.daySpots.map((s) => s.token);
+  expect(tokens).toContain('dow:mon');
+  expect(tokens).toContain('on:2026-11');
+  expect(tokens.some((t) => /^on:2026-W\d\d$/.test(t))).toBe(true);
+  expect(a.weeks.length).toBeGreaterThan(0);
+  expect(a.weeks[0]!.days[0]!.token).toMatch(/^on:2026-11-\d\d$/);
+  expect(a.daysSentence).toContain('Area is tokens');
+  expect(run('cost').daysSentence).toContain('hollow ring');
 });
 
-test('caps and the other line', () => {
-  const many = Array.from({ length: 20 }, (_, i) => conv({ at: at(11, 10), model: `m${String(i).padStart(2, '0')}`, name: `w${String(i).padStart(2, '0')}`, workspace: `/w/w${i}`, tags: [`t${String(i).padStart(2, '0')}`], tokens: 1000 * (20 - i), cost: i === 19 ? null : 1 }));
-  const a = run('count', '', null, many);
-  expect(a.models.length).toBe(11);
-  expect(a.workspaces.length).toBe(15);
-  expect(a.labels.length).toBe(13);
-  expect(a.models[0]!.name).toBe('m00');
-  const other = a.models.at(-1)!;
-  expect(other).toEqual({ token: '', mark: '', name: 'other', count: 10, share: 1, tokens: '55.0k'.replace('55.0k', other.tokens), cost: '$9.00', ore: 'ink.soft', on: false });
-  expect(a.workspaces.at(-1)!.count).toBe(6);
-  expect(a.labels.at(-1)!.name).toBe('other');
-  const t = run('tokens', '', null, many);
-  expect(t.models[0]!.share).toBe(1);
-  expect(t.models.at(-1)!.share).toBeLessThanOrEqual(1);
+test('the hours: 24 buttons and 7, each a mesh; the figures say when work rises and sets', () => {
+  const a = run('count');
+  expect(a.hours.map((h) => h.token)).toEqual(Array.from({ length: 24 }, (_, h) => `at:${String(h).padStart(2, '0')}`));
+  expect(a.weekdays.map((d) => d.token)).toEqual(['dow:mon', 'dow:tue', 'dow:wed', 'dow:thu', 'dow:fri', 'dow:sat', 'dow:sun']);
+  expect(a.dialFacts.map((f) => f.label)).toEqual(['rises', 'sets', 'busiest', 'after 21:00', 'centre of work']);
+  expect(a.dialSentence).toContain('Work begins around');
 });
 
-test('on follows the committed stack', () => {
-  const a = run('count', 'via:aider|model:gpt-6.2-astra|tag:fix|ws:api');
-  expect(a.via.find((l) => l.name === 'Aider')!.on).toBe(true);
-  expect(a.via[1]!.on).toBe(false);
-  expect(a.models.find((l) => l.name === 'GPT-6.2-Astra')!.on).toBe(true);
-  expect(a.labels[0]!.on).toBe(true);
-  expect(a.workspaces.find((l) => l.name === 'api')!.on).toBe(true);
-});
-
-test('rhythm: 168 cells, local weekday and hour', () => {
-  const r = run().rhythm;
-  expect(r.length).toBe(168);
-  expect(r[0]!.key).toBe('0-0');
-  expect(r[167]!.key).toBe('6-23');
-  expect(r.map((c) => c.key)).toEqual(Array.from({ length: 168 }, (_, i) => `${Math.floor(i / 24)}-${i % 24}`));
-  // Mon 2 Nov 00:30 local
-  expect(r[0]!.title).toBe('Mon 00:00 · 1 conversation');
-  // Tue 3 Nov 13:00, 13:30 and Tue 17 Nov 13:00 local
-  expect(r[24 + 13]!.title).toBe('Tue 13:00 · 3 conversations');
-  // Sat 31 Oct 23:00 local
-  expect(r[5 * 24 + 23]!.title).toBe('Sat 23:00 · 1 conversation');
-  expect(r[3]!.level).toBe(0);
-  expect(r[3]!.title).toBe('Mon 03:00 · 0 conversations');
-  const levels = r.map((c) => c.level);
-  expect(Math.max(...levels)).toBe(4);
-  expect(levels.every((l) => l >= 0 && l <= 4)).toBe(true);
-  expect(r[24 + 13]!.level).toBe(4);
-  expect(run('cost').rhythm[24 + 13]!.level).toBeGreaterThan(0);
-});
-
-test('sizes', () => {
-  const s = run().sizes;
-  expect(s.map((b) => b.label)).toEqual(['<10k', '10k', '30k', '100k', '300k', '1M', '3M', '10M', '30M', '100M']);
-  expect(s.map((b) => b.key)).toEqual(Array.from({ length: 10 }, (_, i) => String(i)));
-  expect(s[0]!.title).toBe('under 10k tokens · 1 conversation');
-  expect(s[5]!.title).toBe('1M to 3M tokens · 2 conversations');
-  expect(s[9]!.title).toBe('100M or more tokens · 1 conversation');
-  expect(Math.max(...s.map((b) => b.h))).toBe(80);
-  expect(s[1]!.h).toBeGreaterThanOrEqual(2);
-  expect(run('cost').sizes.map((b) => b.h)).toEqual(s.map((b) => b.h));
-  expect(run('count', '', null, []).sizes.every((b) => b.h === 0)).toBe(true);
-});
-
-test('heaviest: cost first, unpriced last', () => {
-  const h = run().heaviest;
-  expect(h.length).toBe(6);
-  expect(h.map((r) => r.cost)).toEqual(['$300.00', '$90.00', '$40.00', '$12.00', '$6.00', '$3.00']);
-  expect(h[0]).toMatchObject({
-    id: kept[4]!.id, workspace: 'api', opening: kept[4]!.opening, when: '17 Nov', model: 'claude-opus-5-5',
-    via: 'claude_code', viaName: 'Claude Code', by: 'anthropic', ore: 'ore.clay', turns: '1000 turns', tokens: '50.0M', cost: '$300.00', tags: [],
-  });
-  const few = run('count', '', null, kept.filter((c) => c.cost === null || c.cost < 1));
-  expect(few.heaviest.at(-1)!.cost).toBe('');
-  expect(few.heaviest[0]!.cost).toBe('$0.50');
-});
-
-test('tools and archive', () => {
+test('the tools: calls, failures as daggers, shell families; codex never fails, and it is said', () => {
   const a = run();
-  expect(a.tools).toEqual([
-    { token: '', mark: '', name: 'shell.execute', count: 40, share: 1, tokens: '', cost: '', ore: 'ink.soft', on: false },
-    { token: '', mark: '', name: 'read', count: 10, share: 0.25, tokens: '', cost: '', ore: 'ink.soft', on: false },
-  ]);
-  expect(a.archive).toEqual([
-    { label: 'conversations', value: '472' }, { label: 'prompts', value: '2,870' }, { label: 'responses', value: '36,817' },
-    { label: 'tool calls', value: '39,734' }, { label: 'workspaces', value: '52' }, { label: 'models', value: '28' },
-    { label: 'on disk', value: '657 MB' }, { label: 'last poured', value: '09:40' },
-  ]);
-  expect(run('count', '', { ...stats, db_size_bytes: 1.2 * 1024 ** 3 }).archive[6]!.value).toBe('1.2 GB');
-  const none = run('count', '', null);
-  expect(none.tools).toEqual([]);
-  expect(none.archive).toEqual([]);
+  expect(a.callsTotal).toBe('950');
+  expect(a.failedTotal).toBe('9');
+  const edit = a.tools.find((t) => t.name === 'file.edit')!;
+  expect(edit.failed).toBe('6†');
+  expect(edit.failToken).toBe('failed:file.edit');
+  expect(edit.token).toBe('tool:file.edit');
+  expect(a.tools.find((t) => t.name === 'file.read')!.failToken).toBe('');
+  expect(a.shells.map((s) => s.token)).toEqual(['shell:vcs', 'shell:test']);
+  expect(a.footnotes).toContain('Codex CLI records no failed tool calls.');
+  expect(run('tokens', '', kept.filter((c) => c.harness !== 'codex_cli')).footnotes.some((n) => n.startsWith('Codex'))).toBe(false);
 });
 
-test('empty sift still answers its whole shape', () => {
-  const a = run('count', '', null, []);
-  expect(a.weeks).toEqual([]);
-  expect(a.period).toBe('week');
-  expect(a.rhythm.length).toBe(168);
-  expect(a.sizes.length).toBe(10);
-  expect(a.facts[0]!.value).toBe('0');
-  expect(Object.keys(a).sort()).toEqual(['archive', 'by', 'facts', 'heaviest', 'labels', 'models', 'peak', 'period', 'ready', 'rhythm', 'rhythmNote', 'sizes', 'tools', 'via', 'weeks', 'weigh', 'workspaces']);
+test('the floors: a gazetteer by the basis; a floor opened in place has its swarms', () => {
+  const a = run('cost');
+  expect(a.floors.map((f) => f.name)).toEqual(['api', 'siftd', 'web']);
+  const api = a.floors[0]!;
+  expect(api.token).toBe('ws:api');
+  expect(api.n).toBe('01');
+  expect(api.cost).toBe('$340.00');
+  expect(api.fail).toBe('2.0%†');
+  const sheet = floorSheetOf('api', '/w/api', kept, [...kept, ...children], { git_remote: 'git@example:api', tags: [{ name: 'review', count: 3 }] }, 'cost', OFFSET, 1190);
+  exactly(sheet, 'FloorSheet', 'sheet');
+  expect(sheet.sentence).toBe('2 conversations · $340.00 · kept $2,720 · 2 sub-agents in 1 swarm');
+  expect(sheet.swarm).toBeGreaterThan(0);
+  expect(sheet.labels[0]!.token).toBe('tag:review');
+  expect(sheet.remote).toBe('git@example:api');
 });
 
-// ---- the source, with a stand-in network ------------------------------------------
-
-const realFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = realFetch; forgetStats(); seedCorpus(null); });
-
-test('the source wraps it and asks for stats once', async () => {
-  configure('http://stand-in');
-  seedCorpus(kept);
-  let asked = 0;
-  globalThis.fetch = (async () => { asked++; return new Response(JSON.stringify(stats), { status: 200 }); }) as any;
-  const a = await assay(['via:aider', '', 'tokens', 1440, OFFSET, EPOCH]);
-  expect(a.weigh).toBe('tokens');
-  expect(a.facts[0]!.value).toBe('1');
-  expect(a.tools.length).toBe(2);
-  await assay(['', '', 'count', 1440, OFFSET, EPOCH]);
-  expect(asked).toBe(1);
+test('the pointer on a plate answers its mesh and caption from the kept geometry', () => {
+  const a = run('tokens');
+  const none = plateAim(['flow', -1, -1, -1, -1, false, '', a.seq], {} as any, {} as any) as any;
+  expect(none.key).toBe('');
+  const focused = plateAim(['flow', -1, -1, -1, -1, false, 'lab:openai', a.seq], {} as any, {} as any) as any;
+  expect(focused.token).toBe('by:openai');
+  expect(focused.caption).toMatch(/^Codex CLI → OpenAI → gpt-6\.2-astra: [\d.]+M, 3 conversations, \d+% of tokens\.$/);
+  const hour = plateAim(['dial', -1, -1, -1, -1, false, 'h11', a.seq], {} as any, {} as any) as any;
+  expect(hour.token).toBe('at:11');
+  // A morph is the same sift on another basis.
+  const b = run('cost');
+  expect(plates.get(a.seq)!.sift).toBe(plates.get(b.seq)!.sift);
+  expect(plates.get(a.seq)!.basis).not.toBe(plates.get(b.seq)!.basis);
 });
 
-test('a failed stats request leaves the page whole', async () => {
-  configure('http://stand-in');
-  seedCorpus(kept);
-  globalThis.fetch = (async () => new Response('no', { status: 500 })) as any;
-  const a = await assay(['', '', 'count', 1440, OFFSET, EPOCH]);
-  expect(a.tools).toEqual([]);
-  expect(a.archive).toEqual([]);
-  expect(a.facts[0]!.value).toBe('12');
+test('the measures: a body and a margin at 1440, one column when narrow', () => {
+  const m = measures(1440, '');
+  expect(m.twoCols).toBe(true);
+  expect(m.bodyW + m.marginW + 44).toBe(m.fullW);
+  const n = measures(390, '');
+  expect(n.twoCols).toBe(false);
+  expect(n.fullW).toBe(358);
+});
+
+test('the source sifts, fetches the archive once, and answers', async () => {
+  const asked: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (req: Request) => {
+    const url = new URL(req.url);
+    asked.push(url.pathname + url.search);
+    const body = url.pathname === '/api/v1/stats' ? stats
+      : url.pathname === '/api/v1/stats/economy' ? { conversations: 472, tokens: { input: 6_379_379_475, output: 1 }, cache: { hit_pct: 97.54 }, cost: { total: 2937.5656, cache_dividend: 32694.33, priced_token_pct: 90.91 } }
+      : url.pathname === '/api/v1/tags' ? { tags: [{ name: 'review', conversation_count: 4, auto: false, activity: [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 4] }, { name: 'shell:vcs', conversation_count: 9, auto: true, activity: null }] }
+      : url.pathname === '/api/v1/workspaces' ? { workspaces: [{ id: 'W1', path: '/w/api' }] }
+      : url.pathname === '/api/v1/workspaces/W1' ? { git_remote: null, model_mix: [{ name: 'claude-opus-5-5', conversations: 2, cost: 340 }], tags: [] }
+      : { conversations: [] };
+    return new Response(JSON.stringify(body), { status: 200 });
+  }) as any;
+  try {
+    configure('http://stand.in');
+    forgetStats();
+    seedCorpus([...kept, ...children]);
+    const a = await assay(['', '', 'tokens', 1440, OFFSET, EPOCH], {} as any, {} as any);
+    const b = await assay(['', '', 'cost', 1440, OFFSET, EPOCH], {} as any, {} as any);
+    const archive = Object.fromEntries(a.archive.map((f) => [f.label, f.value]));
+    expect([archive['input tokens'], archive['from cache'], archive.cost, archive['caching kept'], archive.priced]).toEqual(['6.4B', '97.5%', '$2,938', '$32,694', '90.9%']);
+    expect(b.archive).toEqual(a.archive);
+    expect(a.labels.map((l) => l.token)).toEqual(['tag:review']);
+    expect(a.labels[0]!.weeks.at(-1)).toBe(1);
+    expect(asked.filter((p) => p.startsWith('/api/v1/stats/economy'))).toHaveLength(1);
+    expect(asked).toContain('/api/v1/tags?visible=activity');
+    const sheets = await floors(['api', '', '', 'cost', 1440, OFFSET, EPOCH], {} as any, {} as any);
+    expect(sheets.map((s) => s.name)).toEqual(['api']);
+    expect(sheets[0]!.models[0]!.value).toBe('2 conv · $340.00');
+    expect(asked).toContain('/api/v1/workspaces/W1');
+  } finally {
+    globalThis.fetch = realFetch;
+    configure('');
+    seedCorpus(null);
+    forgetStats();
+  }
 });

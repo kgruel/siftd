@@ -300,3 +300,213 @@ test('nameplates', () => {
   expect(describe(parseMesh('sqlite'))).toEqual({ kind: 'mentions', value: 'sqlite' });
   expect(describe(parseMesh('on:2026-Q4'))).toEqual({ kind: 'during', value: 'Q4 2026' });
 });
+
+// ---- Wave 1: lineage, failures, tools, branches, spans of minutes, hours, weekdays, meaning ------
+
+const kid = (over: Partial<Sample> = {}) => sample({ parent: 'p1', kin: 'subagent', agent: 'Explore', ...over });
+
+group('is: and has:', () => {
+  test.each([
+    ['is:subagent', { kind: 'is', value: 'subagent', negate: false }],
+    ['is:agent', { kind: 'is', value: 'subagent', negate: false }],
+    ['is:root', { kind: 'is', value: 'root', negate: false }],
+    ['-is:subagent', { kind: 'is', value: 'subagent', negate: true }],
+    ['has:error', { kind: 'has', value: 'error', negate: false }],
+    ['has:errors', { kind: 'has', value: 'error', negate: false }],
+    ['has:agents', { kind: 'has', value: 'agents', negate: false }],
+    ['-has:error', { kind: 'has', value: 'error', negate: true }],
+  ])('%s parses', (token, spec) => expect(parseMesh(token)).toEqual(spec as never));
+
+  test('a sub-agent and a root, and the opposite of each', () => {
+    expect(passesAt('is:subagent', kid())).toBe(true);
+    expect(passesAt('is:subagent', sample())).toBe(false);
+    expect(passesAt('-is:subagent', sample())).toBe(true);
+    expect(passesAt('is:root', sample())).toBe(true);
+    expect(passesAt('is:root', kid())).toBe(false);
+    // A fork has a parent but is no sub-agent.
+    expect(passesAt('is:subagent', sample({ parent: 'p', kin: 'fork' }))).toBe(false);
+    expect(passesAt('is:root', sample({ parent: 'p', kin: 'fork' }))).toBe(false);
+  });
+
+  test('errors are a count; agents are the ids the corpus names', () => {
+    expect(passesAt('has:error', sample({ errors: 2 }))).toBe(true);
+    expect(passesAt('has:error', sample({ errors: 0 }))).toBe(false);
+    expect(passesAt('has:error', sample())).toBe(false);
+    expect(passesAt('-has:error', sample())).toBe(true);
+    expect(passes(parseMesh('has:agents'), sample({ id: 'p1' }), NOW, 0, new Set(['p1']))).toBe(true);
+    expect(passes(parseMesh('has:agents'), sample({ id: 'c9' }), NOW, 0, new Set(['p1']))).toBe(false);
+    expect(passes(parseMesh('-has:agents'), sample({ id: 'c9' }), NOW, 0, new Set(['p1']))).toBe(true);
+  });
+
+  test('a value that is none of ours reads as words and says so', () => {
+    expect(parseMesh('is:banana')).toMatchObject({ kind: 'text', odd: true });
+    expect(parseMesh('has:')).toMatchObject({ kind: 'text', odd: true });
+    expect(parseMesh('has:luck')).toMatchObject({ kind: 'text', odd: true });
+  });
+});
+
+group('tool:, failed:, shell:, branch:, agent:', () => {
+  test.each([
+    ['tool:Edit', { kind: 'tool', value: 'edit', negate: false }],
+    ['failed:edit', { kind: 'failed', value: 'edit', negate: false }],
+    ['shell:vcs', { kind: 'shell', value: 'vcs', negate: false }],
+    ['shell:git', { kind: 'shell', value: 'vcs', negate: false }],
+    ['shell:*', { kind: 'shell', value: '*', negate: false }],
+    ['branch:Main', { kind: 'branch', value: 'main', negate: false }],
+    ['agent:Explore', { kind: 'agent', value: 'explore', negate: false }],
+    ['-tool:edit', { kind: 'tool', value: 'edit', negate: true }],
+  ])('%s parses', (token, spec) => expect(parseMesh(token)).toEqual(spec as never));
+
+  test('a tool whose name holds the text, in any case', () => {
+    const c = sample({ tools: { 'file.edit': 3, 'shell.execute': 1 } });
+    expect(passesAt('tool:edit', c)).toBe(true);
+    expect(passesAt('tool:EDIT', c)).toBe(true);
+    expect(passesAt('tool:file.', c)).toBe(true);
+    expect(passesAt('tool:grep', c)).toBe(false);
+    expect(passesAt('-tool:grep', c)).toBe(true);
+    expect(passesAt('tool:edit', sample({ tools: { edit_file: 1 } }))).toBe(true);
+    expect(passesAt('tool:edit', sample())).toBe(false);
+  });
+
+  test('a failed call of such a tool', () => {
+    const c = sample({ errors: 1, tools: { 'file.edit': 3, 'shell.execute': 1 }, toolErrors: { 'shell.execute': 1 } });
+    expect(passesAt('failed:shell', c)).toBe(true);
+    expect(passesAt('failed:edit', c)).toBe(false);
+    expect(passesAt('failed:*', c)).toBe(true);
+    expect(passesAt('failed:*', sample())).toBe(false);
+  });
+
+  test('a shell tag by its kind; git is vcs; * is any shell tag', () => {
+    const c = sample({ toolTags: { 'shell:vcs': 4, 'shell:test': 1, 'review': 1 } });
+    expect(passesAt('shell:vcs', c)).toBe(true);
+    expect(passesAt('shell:git', c)).toBe(true);
+    expect(passesAt('shell:test', c)).toBe(true);
+    expect(passesAt('shell:db', c)).toBe(false);
+    expect(passesAt('shell:*', c)).toBe(true);
+    // A tag that is not a shell one does not count.
+    expect(passesAt('shell:*', sample({ toolTags: { review: 1 } }))).toBe(false);
+    expect(passesAt('shell:*', sample())).toBe(false);
+  });
+
+  test('a branch holding the text; an agent type, of a sub-agent only', () => {
+    expect(passesAt('branch:main', sample({ branch: 'main' }))).toBe(true);
+    expect(passesAt('branch:feat', sample({ branch: 'feat/sieve' }))).toBe(true);
+    expect(passesAt('branch:feat', sample({ branch: 'main' }))).toBe(false);
+    expect(passesAt('branch:main', sample())).toBe(false);
+    expect(passesAt('agent:explore', kid())).toBe(true);
+    expect(passesAt('agent:EXPL', kid())).toBe(true);
+    expect(passesAt('agent:general', kid())).toBe(false);
+    expect(passesAt('agent:explore', sample({ agent: 'Explore' }))).toBe(false);
+  });
+
+  test('without a value they are still being typed: words, odd', () => {
+    for (const t of ['tool:', 'failed:', 'shell:', 'branch:', 'agent:']) expect(parseMesh(t)).toMatchObject({ kind: 'text', odd: true });
+  });
+});
+
+group('on: spans of days and of minutes', () => {
+  test('whole days, both ends inclusive, in the viewer\'s day', () => {
+    const spec = parseMesh('on:2026-11-10..2026-11-17');
+    expect(spec).toMatchObject({ kind: 'on', unit: 'day', key: '2026-11-10..2026-11-17', value: '10 Nov – 17 Nov 2026' });
+    expect(passesAt('on:2026-11-10..2026-11-17', sample({ at: at('2026-11-10T00:00:00Z') }))).toBe(true);
+    expect(passesAt('on:2026-11-10..2026-11-17', sample({ at: at('2026-11-17T23:59:00Z') }))).toBe(true);
+    expect(passesAt('on:2026-11-10..2026-11-17', sample({ at: at('2026-11-18T00:00:00Z') }))).toBe(false);
+    expect(passesAt('on:2026-11-10..2026-11-17', sample({ at: at('2026-11-09T23:59:00Z') }))).toBe(false);
+    // Eleven hours east, 23:30 UTC on the 17th is already the 18th.
+    expect(passesAt('on:2026-11-10..2026-11-17', sample({ at: at('2026-11-17T23:30:00Z') }), 660)).toBe(false);
+    expect(passesAt('-on:2026-11-10..2026-11-17', sample({ at: at('2026-11-20T10:00:00Z') }))).toBe(true);
+  });
+
+  test('a reversed span is put in order; one day is one day', () => {
+    expect(parseMesh('on:2026-11-17..2026-11-10')).toMatchObject({ key: '2026-11-10..2026-11-17' });
+    expect(parseMesh('on:2026-11-17..2026-11-17')).toMatchObject({ value: '17 Nov 2026' });
+    expect(parseMesh('on:2026-12-30..2027-01-02')).toMatchObject({ value: '30 Dec 2026 – 2 Jan 2027' });
+  });
+
+  test('minutes, in full and in the short form', () => {
+    const full = parseMesh('on:2026-11-27T13:45..2026-11-27T18:15');
+    const short = parseMesh('on:2026-11-27T13:45..18:15');
+    expect(short).toEqual(full);
+    expect(full).toMatchObject({ kind: 'on', key: '2026-11-27T13:45..2026-11-27T18:15', value: '27 Nov 13:45 – 18:15' });
+    const here = (hhmm: string) => passesAt('on:2026-11-27T13:45..18:15', sample({ at: at(`2026-11-27T${hhmm}:00Z`) }));
+    expect(here('13:45')).toBe(true);
+    expect(here('18:15')).toBe(true);
+    expect(here('18:16')).toBe(false);
+    expect(here('13:44')).toBe(false);
+    expect(passesAt('on:2026-11-27T22:00..2026-11-28T03:00', sample({ at: at('2026-11-28T02:30:00Z') }))).toBe(true);
+    expect(passesAt('on:2026-11-27T13:45..18:15', sample({ at: at('2026-11-27T13:00:00Z') }), 60)).toBe(true);
+  });
+
+  test.each(['on:2026-11-10..banana', 'on:2026-02-30..2026-03-02', 'on:2026-11-27T25:00..2026-11-27T26:00', 'on:2026-11-10..', 'on:..2026-11-10', 'on:2026-11-27..18:15'])(
+    '%s does not parse: words, odd', (token) => expect(parseMesh(token)).toMatchObject({ kind: 'text', odd: true }),
+  );
+});
+
+group('at: and dow:', () => {
+  test('an hour, local; a range, both ends inclusive; it may wrap midnight', () => {
+    expect(parseMesh('at:22')).toMatchObject({ kind: 'at', from: 22, to: 22, value: '22:00' });
+    expect(parseMesh('at:22h')).toMatchObject({ kind: 'at', from: 22, to: 22 });
+    expect(parseMesh('at:21-02')).toMatchObject({ kind: 'at', from: 21, to: 2, value: '21:00 – 02:59' });
+    const hour = (h: number, m = 0) => at(`2026-11-20T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00Z`);
+    expect(passesAt('at:22', sample({ at: hour(22, 59) }))).toBe(true);
+    expect(passesAt('at:22', sample({ at: hour(23) }))).toBe(false);
+    for (const h of [21, 23, 0, 1, 2]) expect(passesAt('at:21-02', sample({ at: hour(h) }))).toBe(true);
+    for (const h of [3, 12, 20]) expect(passesAt('at:21-02', sample({ at: hour(h) }))).toBe(false);
+    expect(passesAt('at:9-17', sample({ at: hour(17, 30) }))).toBe(true);
+    expect(passesAt('-at:9-17', sample({ at: hour(18) }))).toBe(true);
+    // 22:00 UTC is 09:00 the next day eleven hours east.
+    expect(passesAt('at:9', sample({ at: hour(22) }), 660)).toBe(true);
+    expect(passesAt('at:22', sample({ at: hour(22) }), 660)).toBe(false);
+  });
+
+  test('an hour past 23 does not parse', () => {
+    expect(parseMesh('at:24')).toMatchObject({ kind: 'text', odd: true });
+    expect(parseMesh('at:')).toMatchObject({ kind: 'text', odd: true });
+  });
+
+  test('a weekday, local; weekday and weekend', () => {
+    // 2026-11-20 is a Friday.
+    const fri = sample({ at: at('2026-11-20T23:30:00Z') });
+    expect(parseMesh('dow:mon')).toMatchObject({ kind: 'dow', days: [0], value: 'Monday' });
+    expect(parseMesh('dow:weekend')).toMatchObject({ kind: 'dow', days: [5, 6], value: 'weekends' });
+    expect(passesAt('dow:fri', fri)).toBe(true);
+    expect(passesAt('dow:friday', fri)).toBe(true);
+    expect(passesAt('dow:mon', fri)).toBe(false);
+    expect(passesAt('dow:weekday', fri)).toBe(true);
+    expect(passesAt('dow:weekend', fri)).toBe(false);
+    expect(passesAt('-dow:weekend', fri)).toBe(true);
+    // Saturday 00:30 for someone an hour east.
+    expect(passesAt('dow:sat', fri, 60)).toBe(true);
+    expect(passesAt('dow:weekend', fri, 60)).toBe(true);
+    expect(parseMesh('dow:someday')).toMatchObject({ kind: 'text', odd: true });
+  });
+});
+
+group('~ meaning', () => {
+  test('parses its text; negates; a bare ~ is words that look like a filter', () => {
+    expect(parseMesh('~migration plan')).toEqual({ kind: 'near', value: 'migration plan', negate: false });
+    expect(parseMesh('~ migration plan')).toMatchObject({ kind: 'near', value: 'migration plan' });
+    expect(parseMesh('-~migration')).toEqual({ kind: 'near', value: 'migration', negate: true });
+    expect(parseMesh('~')).toMatchObject({ kind: 'text', odd: true });
+    expect(parseMesh('so ~it goes')).toMatchObject({ kind: 'text', odd: false });
+  });
+
+  test('what the server returned passes; a draft, or a failed search, passes everything even turned over', () => {
+    const found = new Set(['c1']);
+    expect(passes(parseMesh('~x'), sample({ id: 'c1' }), NOW, 0, found)).toBe(true);
+    expect(passes(parseMesh('~x'), sample({ id: 'c2' }), NOW, 0, found)).toBe(false);
+    expect(passes(parseMesh('-~x'), sample({ id: 'c2' }), NOW, 0, found)).toBe(true);
+    expect(passes(parseMesh('~x'), sample({ id: 'c2' }), NOW, 0, null)).toBe(true);
+    expect(passes(parseMesh('-~x'), sample({ id: 'c2' }), NOW, 0, null)).toBe(true);
+  });
+});
+
+group('describe', () => {
+  test('the new meshes read in words', () => {
+    expect(describe(parseMesh('is:subagent'))).toEqual({ kind: 'is', value: 'subagent' });
+    expect(describe(parseMesh('-has:error'))).toEqual({ kind: 'not has', value: 'error' });
+    expect(describe(parseMesh('tool:edit'))).toEqual({ kind: 'used tool', value: 'edit' });
+    expect(describe(parseMesh('~plan'))).toEqual({ kind: 'near', value: 'plan' });
+    expect(describe(parseMesh('dow:mon'))).toEqual({ kind: 'on', value: 'Monday' });
+  });
+});

@@ -83,7 +83,14 @@ const RATE: Record<string, number> = { 'claude-opus-5-5': 6, 'claude-sonnet-5-5'
 interface Conv {
   seed: number; id: string; workspace: string; harness: string; model: string | null; started_at: string; prompts: number;
   tokens: number; cost: number | null; tags: string[]; opening: string; reply: string; hay: string;
+  /** The conversation this one ran inside (a sub-agent), its type and task. */
+  parent?: Conv; agent_type: string; agent_description: string;
+  /** Wall-clock length in milliseconds, and the git branch ('' when none). */
+  dur: number; branch: string;
 }
+const BRANCHES: readonly (readonly [string, number])[] = [['main', 40], ['feat/sieve', 8], ['feat/economy', 6], ['fix/search-ranking', 5], ['ui/sieve', 8], ['release/0.9', 3], ['chore/deps', 3], ['wave1/swarms', 4], ['spike/embeddings', 3], ['fix/flaky-tests', 4]];
+const AGENT_TYPES: readonly (readonly [string, number])[] = [['workflow-subagent', 113], ['general-purpose', 89], ['Explore', 4], ['fork', 1]];
+const SHELL_TAGS: readonly (readonly [string, number])[] = [['shell:file', 43], ['shell:search', 29], ['shell:vcs', 11], ['shell:test', 7], ['shell:python', 7], ['shell:shell', 2], ['shell:node', 1]];
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const ulid = (ms: number, r: Rng) => {
   let t = '', x = ms;
@@ -103,6 +110,62 @@ const replyFor = (r: Rng, opening: string) => {
   const obj = weighted(r, OBJECTS);
   return `${pick(r, REPLY_OPEN)} ${opening ? obj : 'the repository'} ${pick(r, REPLY_MID)}`;
 };
+
+// Wall-clock length: long-tailed, median about 8 minutes, a few runs of days.
+function durationOf(r: Rng): number {
+  if (r() < 0.05) return Math.min(6.5 * 864e5, Math.exp(Math.log(8 * 36e5) + r() * Math.log(18)) );
+  return Math.min(6.5 * 864e5, Math.max(8e3, Math.exp(Math.log(8 * 6e4) + 1.55 * gauss(r))));
+}
+
+/**
+ * Durations and branches for every conversation, and the swarms: about half of
+ * all rows are sub-agents grouped under about 7% of the others (sizes long-tailed,
+ * 1 to 38). A sub-agent runs in its parent's workspace and service, and starts
+ * while its parent runs.
+ */
+function buildLineage(out: Conv[], seed: number, times: number[]): void {
+  const r = mulberry32(seed * 6151 + 29);
+  for (const c of out) {
+    const d = mulberry32(c.seed ^ 0x2545f491);
+    c.dur = Math.round(durationOf(d));
+    c.branch = c.harness === 'claude_code' ? weighted(d, BRANCHES) : c.harness === 'antigravity_cli' && d() < 0.1 ? weighted(d, BRANCHES) : '';
+  }
+  const n = out.length;
+  const kids = Math.floor(n / 2), parents = Math.min(Math.max(0, n - kids), Math.max(kids > 0 ? 1 : 0, Math.round(0.07 * (n - kids))));
+  if (kids === 0 || parents === 0) return;
+  // A deterministic shuffle: the first `parents` are parents, the next `kids` their children.
+  const order = Array.from({ length: n }, (_, i) => i);
+  for (let i = n - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [order[i], order[j]] = [order[j]!, order[i]!]; }
+  const sizes = Array.from({ length: parents }, () => Math.min(38, Math.max(1, Math.round(Math.exp(Math.log(10) + 1.0 * gauss(r))))));
+  let total = sizes.reduce((a, b) => a + b, 0);
+  for (let guard = 0; total !== kids && guard < 1e6; guard++) {
+    const i = Math.floor(r() * parents);
+    if (total < kids && sizes[i]! < 38) { sizes[i]!++; total++; }
+    else if (total > kids && sizes[i]! > 1) { sizes[i]!--; total--; }
+  }
+  let k = parents;
+  for (let p = 0; p < parents; p++) {
+    const parent = out[order[p]!]!;
+    parent.dur = Math.max(parent.dur, 20 * 6e4 + Math.round(r() * 3 * 36e5));
+    const t0 = Date.parse(parent.started_at);
+    for (let s = 0; s < sizes[p]! && k < n; s++, k++) {
+      const child = out[order[k]!]!;
+      child.parent = parent;
+      child.harness = parent.harness;
+      child.workspace = parent.workspace;
+      child.branch = parent.branch;
+      child.model = r() < 0.75 ? parent.model : weighted(r, parent.harness in MODELS ? MODELS[parent.harness]! : MODELS.mixed!);
+      child.dur = Math.round(Math.min(parent.dur, child.dur));
+      const at = Math.min(NOW - 6e4, t0 + Math.floor((0.02 + 0.9 * r()) * parent.dur / 1000) * 1000);
+      child.started_at = new Date(at).toISOString().replace('.000Z', 'Z');
+      times[order[k]!] = at;
+      if (parent.harness === 'claude_code') {
+        child.agent_type = weighted(r, AGENT_TYPES);
+        child.agent_description = `${pick(r, VERBS)} ${weighted(r, OBJECTS)}`.slice(0, 40);
+      } else if (r() < 0.45) { child.opening = ''; }
+    }
+  }
+}
 
 function buildCorpus(n: number, seed: number): Conv[] {
   const r = mulberry32(seed * 7919 + 13);
@@ -133,15 +196,17 @@ function buildCorpus(n: number, seed: number): Conv[] {
     const zp = gauss(c);
     const prompts = c() < 0.06 ? 0 : Math.min(60, Math.max(1, Math.round(Math.exp(Math.log(4) + 1.1 * zp))));
     const tokens = Math.round(Math.min(80e6, Math.max(2000, Math.exp(Math.log(6e5) + 1.4 * (0.5 * zp + 0.87 * gauss(c))))));
-    const cost = c() < 0.08 ? null : Math.round(tokens / 1e6 * (RATE[model ?? ''] ?? 1) * (0.6 + c() * 0.8) * 100) / 100;
+    const cost = c() < 0.09 ? null : Math.round(tokens / 1e6 * (RATE[model ?? ''] ?? 1) * (0.6 + c() * 0.8) * 100) / 100;
     const tags = c() < 0.06 ? [pick(c, TAGS)] : [];
     const opening = c() < 0.04 ? '' : openingFor(c);
     const reply = replyFor(c, opening);
     out.push({
       seed: cs, id: '', workspace: `/home/ada/code/${weighted(c, wsWeights)}`, harness, model, started_at: new Date(times[i]!).toISOString().replace('.000Z', 'Z'),
       prompts, tokens, cost, tags, opening, reply, hay: normalizeText(`${opening} ${reply}`),
+      agent_type: '', agent_description: '', dur: 0, branch: '',
     });
   }
+  buildLineage(out, seed, times);
   out.sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at) || a.seed - b.seed);
   const ir = mulberry32(seed * 104729 + 7);
   let last = '';
@@ -161,6 +226,50 @@ const NEWEST_FIRST = [...CORPUS].reverse();
 // ---- API ------------------------------------------------------------------
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 
+// Tool calls, failures and tags: seeded by the conversation, so the same bytes come every time.
+// A failure is never recorded for Codex (api.md section 9): about 40% of the rest have at least one.
+const tally = (counts: Record<string, number>) => Object.fromEntries(Object.entries(counts).sort((a, b) => b[1] - a[1]));
+const factsCache = new WeakMap<Conv, { calls: Record<string, number>; errors: Record<string, number>; tags: Record<string, number>; failed: number }>();
+function toolFacts(c: Conv) {
+  let f = factsCache.get(c);
+  if (!f) {
+    const r = mulberry32(c.seed ^ 0x7f4a7c15);
+    const calls: Record<string, number> = {}, errors: Record<string, number> = {}, tags: Record<string, number> = {};
+    const total = Math.round(Math.max(0, Math.min(400, Math.exp(Math.log(Math.max(1, c.prompts) * 6) + 0.8 * gauss(r)))));
+    for (let i = 0; i < total; i++) {
+      const name = weighted(r, [['shell.execute', 6], ['file.read', 3], ['file.edit', 2], ['search.grep', 1.5], ['search.glob', 0.7], ['file.write', 0.6], ['web.fetch', 0.3], ['task.plan', 0.3]] as const);
+      calls[name] = (calls[name] ?? 0) + 1;
+      if (name === 'shell.execute') { const tag = weighted(r, SHELL_TAGS); tags[tag] = (tags[tag] ?? 0) + 1; }
+    }
+    let failed = 0;
+    if (c.harness !== 'codex_cli' && total > 0 && r() < 0.4) {
+      failed = 1 + Math.floor(-Math.log(1 - r()) * 1.6);
+      for (let i = 0; i < failed; i++) { const name = pick(r, Object.keys(calls)); errors[name] = (errors[name] ?? 0) + 1; }
+    }
+    f = { calls: tally(calls), errors: tally(errors), tags: tally(tags), failed };
+    factsCache.set(c, f);
+  }
+  return f;
+}
+
+// Token and dollar parts that add up to the row: 97% of input read from cache, claude_code split into the two
+// write tiers, only codex recording reasoning, and no dollar part when the row has no price (api.md 2d).
+function economyOf(c: Conv) {
+  const r = mulberry32(c.seed ^ 0x3c6ef372);
+  const output = Math.round(c.tokens * (0.02 + 0.04 * r()));
+  const input = c.tokens - output;
+  const read = Math.round(input * (0.955 + 0.03 * r()));
+  const written = Math.round(input * (0.01 + 0.015 * r()));
+  const t5 = Math.round(written * 0.58);
+  const part = (share: number) => (c.cost === null ? null : Math.round(c.cost * share * 1e6) / 1e6);
+  return {
+    input_tokens: input, cache_read_tokens: read, cache_creation_tokens: written,
+    cache_creation_5m_tokens: c.harness === 'claude_code' ? t5 : null, cache_creation_1h_tokens: c.harness === 'claude_code' ? written - t5 : null,
+    output_tokens: output, reasoning_tokens: c.harness === 'codex_cli' ? Math.round(output * 0.3) : null,
+    cost_uncached_input: part(0.06), cost_cache_read: part(0.52), cost_cache_write: part(0.18), cost_output: part(0.24), cache_dividend: part(11),
+  };
+}
+
 function summary(c: Conv, visible: Set<string>) {
   const s: Record<string, unknown> = {
     id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, prompts: c.prompts, responses: Math.max(1, c.prompts),
@@ -168,6 +277,22 @@ function summary(c: Conv, visible: Set<string>) {
   };
   if (visible.has('harness')) s.harness = c.harness;
   if (visible.has('opening')) { if (c.opening) s.opening = c.opening; else s.preamble = true; }
+  if (visible.has('lineage') && c.parent) {
+    s.parent_id = c.parent.id;
+    s.links = [{ kind: 'subagent', parent_id: c.parent.id }];
+    if (c.agent_type) s.agent_type = c.agent_type;
+    if (c.agent_description) s.agent_description = c.agent_description;
+  }
+  if (visible.has('timing')) {
+    const f = toolFacts(c);
+    s.ended_at = new Date(Math.min(NOW, Date.parse(c.started_at) + c.dur)).toISOString().replace('.000Z', 'Z');
+    if (c.branch) s.branch = c.branch;
+    s.error_count = f.failed;
+    s.tool_calls = f.calls;
+    s.tool_errors = f.errors;
+    s.tool_tags = f.tags;
+  }
+  if (visible.has('economy')) Object.assign(s, economyOf(c));
   return s;
 }
 
@@ -229,31 +354,121 @@ function detail(c: Conv) {
   };
 }
 
+// ---- The assay's three routes (ui/assay.contract; api.md §4, §6, §7) -------
+// The whole archive's economy, the workspaces and one by id, the labels with their weeks.
+let economyKept: unknown = null;
+function archiveEconomy() {
+  if (economyKept) return economyKept;
+  const t = { input: 0, read: 0, written: 0, output: 0, w5: 0, w1: 0, reasoning: 0 };
+  const d = { uncached: 0, read: 0, write: 0, output: 0, dividend: 0, total: 0 };
+  let pricedIn = 0, pricedOut = 0, priced = 0;
+  for (const c of CORPUS) {
+    const e = economyOf(c);
+    t.input += e.input_tokens; t.read += e.cache_read_tokens; t.written += e.cache_creation_tokens; t.output += e.output_tokens;
+    t.w5 += e.cache_creation_5m_tokens ?? 0; t.w1 += e.cache_creation_1h_tokens ?? 0; t.reasoning += e.reasoning_tokens ?? 0;
+    if (c.cost !== null) {
+      priced++; pricedIn += e.input_tokens; pricedOut += e.output_tokens; d.total += c.cost;
+      d.uncached += e.cost_uncached_input ?? 0; d.read += e.cost_cache_read ?? 0; d.write += e.cost_cache_write ?? 0; d.output += e.cost_output ?? 0; d.dividend += e.cache_dividend ?? 0;
+    }
+  }
+  const r6 = (x: number) => Math.round(x * 1e6) / 1e6, pct = (a: number, b: number) => (b > 0 ? Math.round((a / b) * 10000) / 100 : 0);
+  economyKept = {
+    scope: { model: null, workspace_id: null }, conversations: CORPUS.length,
+    tokens: { input: t.input, uncached_input: t.input - t.read - t.written, cache_read: t.read, cache_creation: t.written, output: t.output },
+    cache: { hit_pct: pct(t.read, t.input), has_cache: t.read + t.written > 0 },
+    detail_tokens: { reasoning: { tokens: t.reasoning, conversations: CORPUS.filter((c) => c.harness === 'codex_cli').length }, cache_creation_5m: { tokens: t.w5, conversations: CORPUS.filter((c) => c.harness === 'claude_code').length }, cache_creation_1h: { tokens: t.w1, conversations: CORPUS.filter((c) => c.harness === 'claude_code').length } },
+    cost: priced > 0 ? { total: Math.round(d.total * 1e4) / 1e4, uncached_input: r6(d.uncached), cache_read: r6(d.read), cache_write: r6(d.write), output: r6(d.output), cache_dividend: r6(d.dividend), priced_input_tokens: pricedIn, priced_output_tokens: pricedOut, priced_token_pct: pct(pricedIn + pricedOut, t.input + t.output) } : { total: null, cache_dividend: null, priced_token_pct: 0 },
+    cost_coverage: { total_with_tokens: CORPUS.length, with_positive_cost: priced, with_null_cost: CORPUS.length - priced, pct_covered: pct(priced, CORPUS.length) },
+    by_model: [], tool_calls: { calls: 0, errors: 0, error_pct: 0, by_tool: [] }, tool_tags: [], distributions: { by_day: [], by_hour: [], by_dow: [] },
+  };
+  return economyKept;
+}
+const WORKSPACE_IDS = new Map([...new Set(CORPUS.map((c) => c.workspace))].sort().map((path, i) => [path, `01WS${String(i).padStart(22, '0')}`]));
+function workspaceDetail(id: string): Response {
+  const path = [...WORKSPACE_IDS].find(([, x]) => x === id)?.[0];
+  if (!path) return json({ error: 'workspace not found' }, 404);
+  const here = CORPUS.filter((c) => c.workspace === path);
+  const mix = new Map<string, { name: string; conversations: number; input_tokens: number; output_tokens: number; cost: number | null }>();
+  for (const c of here) {
+    const e = economyOf(c), name = c.model ?? 'unknown';
+    const m = mix.get(name) ?? { name, conversations: 0, input_tokens: 0, output_tokens: 0, cost: null };
+    m.conversations++; m.input_tokens += e.input_tokens; m.output_tokens += e.output_tokens;
+    if (c.cost !== null) m.cost = Math.round(((m.cost ?? 0) + c.cost) * 1e4) / 1e4;
+    mix.set(name, m);
+  }
+  const models = [...mix.values()].sort((a, b) => b.input_tokens + b.output_tokens - a.input_tokens - a.output_tokens);
+  const tagCount = new Map<string, number>();
+  for (const c of here) for (const t of c.tags) tagCount.set(t, (tagCount.get(t) ?? 0) + 1);
+  const priced = here.filter((c) => c.cost !== null);
+  return json({
+    id, path, git_remote: `git@example.org:ada/${path.split('/').pop()}.git`, sessions: here.length,
+    input_tokens: models.reduce((n, m) => n + m.input_tokens, 0), output_tokens: models.reduce((n, m) => n + m.output_tokens, 0),
+    cost: priced.length ? Math.round(priced.reduce((n, c) => n + c.cost!, 0) * 1e4) / 1e4 : null,
+    model_mix: models, recent: [...here].reverse().slice(0, 10).map((c) => summary(c, new Set())), cadence: [],
+    tags: [...tagCount].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 12).map(([name, count]) => ({ name, count })),
+  });
+}
+function tagsWithActivity(visible: boolean): Response {
+  const newest = Date.parse(NEWEST_FIRST[0]?.started_at ?? '2026-11-28T00:00:00Z');
+  const names = [...new Set(CORPUS.flatMap((c) => c.tags))].sort();
+  return json({ tags: names.map((name) => {
+    const with_ = CORPUS.filter((c) => c.tags.includes(name));
+    const weeks = Array.from({ length: 12 }, () => 0);
+    for (const c of with_) { const back = Math.floor((newest - Date.parse(c.started_at)) / (7 * 86_400_000)); if (back < 12) weeks[11 - back]!++; }
+    return {
+      name, description: null, created_at: '2026-11-08T00:10:08.962793+00:00', conversation_count: with_.length,
+      workspace_count: new Set(with_.map((c) => c.workspace)).size, tool_call_count: 0, exchange_count: 0, prompt_count: 0, response_count: 0, block_count: 0,
+      pinned: false, auto: false, activity: visible ? (weeks.some((w) => w > 0) ? weeks : null) : null,
+    };
+  }) });
+}
+
 function api(url: URL): Response {
   const p = url.pathname, q = url.searchParams;
   if (p === '/api/v1/health') return json({ status: 'ok' });
   if (p === '/api/v1/conversations') {
     const n = Math.max(0, Math.floor(Number(q.get('n') ?? '20')) || 0);
     const visible = new Set((q.get('visible') ?? '').split(',').map((s) => s.trim()).filter(Boolean));
-    return json({ conversations: matching(q.get('search') ?? '').slice(0, n).map((c) => summary(c, visible)) });
+    return json({ conversations: matching(q.get('search') ?? '').slice(0, n === 0 ? undefined : n).map((c) => summary(c, visible)) });
   }
   const one = /^\/api\/v1\/conversations\/([^/]+)$/.exec(p);
   if (one) {
     const c = BY_ID.get(decodeURIComponent(one[1]!));
     return c ? json({ conversation: detail(c) }) : json({ error: 'conversation not found' }, 404);
   }
+  // mode=auto answers as a server with an embeddings index does ("hybrid": every conversation sharing a word,
+  // scored by how many, with deterministic fake scores); mode=fts as one without.
   if (p === '/api/v1/search') {
     const text = q.get('q') ?? '';
     const n = Math.max(0, Math.floor(Number(q.get('n') ?? '10')) || 0);
+    const mode = q.get('mode') === 'fts' ? 'fts' : 'hybrid';
     const terms = parseTerms(text).map((t) => ({ ...t, prefix: true }));
     const first = terms[0]?.text.split(' ')[0] ?? '';
-    const results = (terms.length ? matching(terms.map((t) => `"${t.text}"*`).join(' ')) : []).slice(0, n).map((c) => ({
-      conversation_id: c.id,
-      best_excerpt: first ? c.reply.replace(new RegExp(`\\b(${first.replace(/[^a-z0-9]/g, '')}\\w*)`, 'i'), '>>>$1<<<') : c.reply,
-      score: 1,
-    }));
-    return json({ results });
+    const scored = (terms.length
+      ? mode === 'fts'
+        ? matching(terms.map((t) => `"${t.text}"*`).join(' ')).map((c) => ({ c, k: terms.length }))
+        : NEWEST_FIRST.map((c) => ({ c, k: terms.filter((t) => c.hay.includes(` ${t.text}`)).length })).filter((h) => h.k > 0)
+      : [])
+      .map((h) => ({ ...h, score: Math.round((0.2 + 0.1 * h.k + (h.c.seed % 7) / 100) * 100) / 100 }))
+      .sort((a, b) => b.score - a.score || (a.c.id < b.c.id ? -1 : 1))
+      .slice(0, n);
+    const excerpt = (c: Conv) => (first ? c.reply.replace(new RegExp(`\\b(${first.replace(/[^a-z0-9]/g, '')}\\w*)`, 'i'), '>>>$1<<<') : c.reply);
+    if (q.get('view') === 'conversations') {
+      return json({ mode, view: 'conversations', result_count: scored.length, results: scored.map(({ c, score }) => ({
+        conversation_id: c.id, max_score: score, mean_score: score, chunk_count: 1, started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop(), best_excerpt: excerpt(c),
+      })) });
+    }
+    return json({ mode, view: 'chunks', result_count: scored.length, results: scored.map(({ c, score }) => ({
+      conversation_id: c.id, score, chunk_type: 'exchange', display_label: 'EXCHANGE', text: excerpt(c),
+      conversation: { started_at: c.started_at.slice(0, 10), workspace: c.workspace.split('/').pop() },
+      ...(mode === 'hybrid' ? { breakdown: { embedding_sim: score, recency_boost: 1, pre_mmr_score: score, mmr_penalty: 0, mmr_rank: 1, final_score: score, fts5_matched: true, fts5_mode: 'and', vector_rank: 1, keyword_rank: null, fused_score: null } } : {}),
+    })) });
   }
+  if (p === '/api/v1/stats/economy') return json(archiveEconomy());
+  if (p === '/api/v1/workspaces') return json({ workspaces: [...WORKSPACE_IDS].map(([path, id]) => ({ id, path, git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) });
+  const ws = /^\/api\/v1\/workspaces\/([^/]+)$/.exec(p);
+  if (ws) return workspaceDetail(decodeURIComponent(ws[1]!));
+  if (p === '/api/v1/tags') return tagsWithActivity((q.get('visible') ?? '').split(',').includes('activity'));
   return json({ error: 'not found' }, 404);
 }
 
