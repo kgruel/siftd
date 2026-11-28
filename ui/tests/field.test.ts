@@ -54,58 +54,52 @@ group('flight', () => {
     expect(massOf(1000)).toBeCloseTo(5, 1);
   });
 
-  /** Fly a grain of mass m from (0, 500) to (900, 500), tossed at full force: its apex and when it is within 2 px. */
-  function fly(m: number) {
-    targets(1, () => [0, 500], { stack: 'a' }, () => m);
-    retarget(targetsOfLast(), false, 0);
-    const t = targets(1, () => [900, 500], { stack: '' }, () => m);
-    retarget(t, false, 0);
-    let apex = 500, settled = -1;
-    for (let ms = 0; ms < 2000; ms += 1000 / 120) {
+  /**
+   * A lift (a full toss) of one grain of mass m from (0, 500) to (900, 500), stepped by the
+   * model at 60 frames a second: its apex, when it came within 2 px to stay, when it slept.
+   */
+  function lift(m: number) {
+    resetSim(); resetTargets();
+    const a = targets(1, () => [0, 500], { stack: 'a' }, () => m);
+    retarget(a, true, 0);
+    const b = targets(1, () => [900, 500], { stack: '' }, () => m);
+    expect(triggerOf(a, b)).toBe('lift');
+    retarget(b, false, 0);
+    let apex = 500, within = -1, asleep = -1;
+    for (let ms = 0; ms <= 2000; ms += 1000 / 60) {
       step(ms);
       apex = Math.min(apex, S.y[0]!);
-      if (settled < 0 && Math.abs(S.x[0]! - 900) < 2 && Math.abs(S.y[0]! - 500) < 2) settled = ms;
-      if (settled >= 0 && Math.abs(S.x[0]! - 900) >= 2) settled = -1;
+      const near = Math.abs(S.x[0]! - 900) < 2 && Math.abs(S.y[0]! - 500) < 2;
+      if (near && within < 0) within = ms;
+      if (!near) within = -1;
+      if (asleep < 0 && S.awakeN === 0) asleep = ms;
     }
-    return { rise: 500 - apex, settled };
+    return { rise: 500 - apex, within, asleep };
   }
-  let last: Targets | undefined;
-  const targetsOfLast = () => last!;
-  beforeEach(() => { last = undefined; });
-  const realTargets = targets;
-  // eslint-disable-next-line no-func-assign
-  function targetsTracking(...a: Parameters<typeof targets>) { last = realTargets(...a); return last; }
 
-  test('a toss lofts the free about 120 px and the dear about 66; the free land first', () => {
-    const run = (m: number) => {
-      resetSim(); resetTargets();
-      const a = targetsTracking(1, () => [0, 500], { stack: 'a' }, () => m);
-      retarget(a, true, 0);
-      const b = targetsTracking(1, () => [900, 500], { stack: '' }, () => m);
-      expect(triggerOf(a, b)).toBe('lift');
-      retarget(b, false, 0);
-      let apex = 500, settled = -1;
-      for (let ms = 0; ms <= 2000; ms += 1000 / 60) {
-        step(ms);
-        apex = Math.min(apex, S.y[0]!);
-        const near = Math.abs(S.x[0]! - 900) < 2 && Math.abs(S.y[0]! - 500) < 2;
-        if (near && settled < 0) settled = ms;
-        if (!near) settled = -1;
-      }
-      return { rise: 500 - apex, settled };
-    };
-    const free = run(1), twenty = run(massOf(20)), dear = run(massOf(1000));
+  test('a toss lofts the free about 120 px and a $20 stone about 66; the free land first', () => {
+    const free = lift(1), twenty = lift(massOf(20)), dear = lift(massOf(1000));
     expect(free.rise).toBeGreaterThan(105);
     expect(free.rise).toBeLessThan(135);
     expect(twenty.rise).toBeGreaterThan(55);
     expect(twenty.rise).toBeLessThan(78);
     expect(dear.rise).toBeLessThan(twenty.rise);
-    expect(free.settled).toBeGreaterThan(200);
-    expect(free.settled).toBeLessThan(420);
-    expect(twenty.settled).toBeGreaterThan(free.settled);
-    expect(dear.settled).toBeGreaterThan(twenty.settled);
-    expect(dear.settled).toBeLessThan(900);
-    void fly;
+  });
+
+  test('a full-toss 900 px trip is within 2 px in about 300 to 660 ms by mass, and sleeps soon after', () => {
+    const runs = [1, massOf(1), massOf(20), massOf(1000)].map(lift);
+    // Free 333, $1 450, $20 533, $1,000 633 ms, at 60 frames a second (MOTION.md, "Flight").
+    expect(runs[0]!.within).toBeGreaterThanOrEqual(290);
+    expect(runs[0]!.within).toBeLessThanOrEqual(360);
+    expect(runs[3]!.within).toBeLessThanOrEqual(660);
+    for (let k = 1; k < runs.length; k++) expect(runs[k]!.within).toBeGreaterThan(runs[k - 1]!.within);
+    for (const r of runs) {
+      expect(r.within).toBeGreaterThan(0);
+      // Asleep (0.3 px, 6 px/s) within 200 ms of arriving, and by 820 ms at the dearest.
+      expect(r.asleep).toBeGreaterThan(r.within);
+      expect(r.asleep - r.within).toBeLessThanOrEqual(200);
+      expect(r.asleep).toBeLessThanOrEqual(820);
+    }
   });
 
   test('the trigger sets the toss: a keystroke half, a commit a quarter, a lift whole, an open none', () => {
