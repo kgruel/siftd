@@ -227,6 +227,7 @@ NOT_CARRIED = {
         "and the edge holds the parent's external_id, so nothing in it goes stale "
         "when either side is re-ingested"
     ),
+    "conversation_model_usage": "the replacement supplies its complete source accounting snapshot",
     "conversation_stats": "derived tier, rebuilt from the replacement's rows",
     "usage_by_conv_model": "derived tier, rebuilt from the replacement's rows",
     "ingested_files": "the replacement writes its own row (record_ingested_file)",

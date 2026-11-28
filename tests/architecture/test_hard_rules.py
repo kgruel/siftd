@@ -902,6 +902,7 @@ class TestSchemaStability:
         "tag_assignments",
         "tag_pins",
         "workspace_pins",
+        "conversation_model_usage",  # authoritative source-reported session accounting (schema v16)
         "conversation_links",  # lineage edge: one parent per conversation (schema v13)
         "search_events",
         "search_opens",
