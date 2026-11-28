@@ -11,10 +11,10 @@ tracked in the ``sync_inbox`` table of the target database.
 from __future__ import annotations
 
 import shutil
-import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from siftd.storage.sql_helpers import table_exists
 from siftd.storage.sqlite import open_database
 
 
@@ -211,8 +211,10 @@ def get_inbox_status(db_path: Path) -> dict:
     if not db_path.exists():
         return {"pending": 0, "total": 0}
 
-    conn = open_database(db_path)
+    conn = open_database(db_path, read_only=True, auto_upgrade=False)
     try:
+        if not table_exists(conn, "sync_inbox"):
+            return {"pending": 0, "total": 0}
         pending = conn.execute(
             "SELECT COUNT(*) FROM sync_inbox WHERE status IN ('staged', 'processing')",
         ).fetchone()[0]
@@ -225,9 +227,6 @@ def get_inbox_status(db_path: Path) -> dict:
                       size_bytes, conversations
                FROM sync_inbox ORDER BY received_at DESC LIMIT 1""",
         ).fetchone()
-    except sqlite3.OperationalError:
-        # Table doesn't exist (old DB without migration)
-        return {"pending": 0, "total": 0}
     finally:
         conn.close()
 

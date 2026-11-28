@@ -110,18 +110,14 @@ def _shell_footer(db_path: Path, *, with_counts: bool) -> dict:
     auth is disabled — the shell route is ``no_auth`` and would otherwise leak
     global totals to an unauthenticated load."""
     foot: dict = {"version": _siftd_version()}
-    if not with_counts:
+    if not with_counts or not db_path.exists():
         return foot
-    try:
-        from siftd.api.stats import get_stats
+    from siftd.api import get_health_status
 
-        stats = get_stats(db_path=db_path)
-        foot["conversations"] = f"{stats.counts.conversations:,}"
-    except Exception:
-        pass
     try:
-        if db_path.exists():
-            foot["on_disk"] = f"{db_path.stat().st_size / 1_000_000:.1f} MB"
+        status = get_health_status(db_path)
+        foot["conversations"] = f"{status.conversations:,}"
+        foot["on_disk"] = f"{status.db_size_bytes / 1_000_000:.1f} MB"
     except Exception:
         pass
     return foot

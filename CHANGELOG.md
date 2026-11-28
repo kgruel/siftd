@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Health probes report pending schema migrations without starting them. Concurrent database opens share one pre-migration backup, and a retry preserves earlier recovery copies.
+- Health, sync status and the UI shell can inspect a database awaiting migration. Concurrent upgrades take one backup. Repeated failures retain the original and latest retry snapshots for each source schema version. HTTP data requests that time out on a busy database return 503 with `Retry-After`.
 
 - Web imports preserve searchable transcripts across malformed updates, route mixed-provider ZIP entries to the correct adapter, and repair missing Gemini Web harness names.
 

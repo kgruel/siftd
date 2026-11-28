@@ -369,6 +369,15 @@ def _crash_during_migration(path):
     open_database(path)
 
 
+def _crash_during_copy(path):
+    def interrupt(source, target):
+        target.write_bytes(b"incomplete")
+        os._exit(24)
+
+    with patch("siftd.storage.sqlite.backup_database", interrupt):
+        open_database(path)
+
+
 def _check_receiver(path, version):
     with closing(sqlite3.connect(path)) as conn:
         assert conn.execute("PRAGMA user_version").fetchone() == (version,)
@@ -406,7 +415,7 @@ class TestMigrationConcurrency:
                     process.join()
 
         assert len(list(v14_db.parent.glob("copy-*"))) == 1
-        (backup,) = v14_db.parent.glob("receiver.bak.*.db")
+        (backup,) = v14_db.parent.glob("receiver.db.bak.*.db")
         _check_receiver(backup, 14)
         _check_receiver(v14_db, SCHEMA_VERSION)
         with closing(sqlite3.connect(backup)) as conn:
@@ -422,7 +431,7 @@ class TestMigrationConcurrency:
             if proc.is_alive():
                 proc.kill()
                 proc.join()
-        (backup,) = v14_db.parent.glob("receiver.bak.*.db")
+        (backup,) = v14_db.parent.glob("receiver.db.bak.*.db")
         _check_receiver(backup, 14)
         _check_receiver(v14_db, 14)
         original = backup.read_bytes()
@@ -434,11 +443,80 @@ class TestMigrationConcurrency:
         open_database(v14_db).close()
 
         assert backup.read_bytes() == original
-        (retry_backup,) = set(v14_db.parent.glob("receiver.bak.*.db")) - {backup}
+        (retry_backup,) = set(v14_db.parent.glob("receiver.db.bak.*.db")) - {backup}
         _check_receiver(retry_backup, 14)
         _check_receiver(v14_db, SCHEMA_VERSION)
         with closing(sqlite3.connect(retry_backup)) as conn:
             assert conn.execute("SELECT branch FROM conversations").fetchone() == ("after-interrupt",)
+
+    def test_retry_reclaims_interrupted_copy(self, v14_db):
+        proc = multiprocessing.get_context("spawn").Process(target=_crash_during_copy, args=(v14_db,))
+        proc.start()
+        try:
+            proc.join(30)
+            assert proc.exitcode == 24
+        finally:
+            if proc.is_alive():
+                proc.kill()
+                proc.join()
+        open_database(v14_db).close()
+        backup = v14_db.with_name("receiver.db.bak.v14.db")
+        assert set(v14_db.parent.iterdir()) == {v14_db, backup}
+        _check_receiver(backup, 14)
+
+    def test_repeated_failed_migrations_bound_snapshots_and_capture_later_commits(self, v14_db, monkeypatch):
+        from siftd.storage.sqlite import MIGRATIONS
+
+        def fail(conn):
+            raise RuntimeError("migration interrupted")
+
+        monkeypatch.setitem(MIGRATIONS, 16, fail)
+        first = v14_db.with_name("receiver.db.bak.v14.db")
+        retry = v14_db.with_name("receiver.db.bak.v14.retry.db")
+        for attempt in range(5):
+            with closing(sqlite3.connect(v14_db)) as conn:
+                conn.execute("UPDATE conversations SET branch = ?", (str(attempt),))
+                conn.commit()
+            with pytest.raises(RuntimeError, match="migration interrupted"):
+                open_database(v14_db)
+            if attempt:
+                assert set(v14_db.parent.glob("*.bak.*.db")) == {first, retry}
+                with closing(sqlite3.connect(retry)) as conn:
+                    assert conn.execute("SELECT branch FROM conversations").fetchone() == (str(attempt),)
+            with closing(sqlite3.connect(first)) as conn:
+                assert conn.execute("SELECT branch FROM conversations").fetchone() == ("0",)
+        _check_receiver(first, 14)
+        _check_receiver(retry, 14)
+        _check_receiver(v14_db, 14)
+
+    def test_busy_retry_copy_preserves_recovery_points(self, v14_db, monkeypatch):
+        from siftd.storage.sqlite import MIGRATIONS
+
+        def fail(conn):
+            raise RuntimeError("migration interrupted")
+
+        with monkeypatch.context() as patcher:
+            patcher.setitem(MIGRATIONS, 16, fail)
+            for _ in range(2):
+                with pytest.raises(RuntimeError, match="migration interrupted"):
+                    open_database(v14_db)
+
+        retry = v14_db.with_name("receiver.db.bak.v14.retry.db")
+        monkeypatch.setattr("siftd.storage.sqlite.MIGRATION_BUSY_TIMEOUT_MS", 50)
+        with closing(sqlite3.connect(retry)) as reader:
+            reader.execute("BEGIN")
+            assert reader.execute("SELECT branch FROM conversations").fetchone() == (None,)
+            with closing(sqlite3.connect(v14_db)) as client:
+                client.execute("UPDATE conversations SET branch = 'new'")
+                client.commit()
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                open_database(v14_db)
+            assert reader.execute("SELECT branch FROM conversations").fetchone() == (None,)
+        _check_receiver(v14_db, 14)
+        open_database(v14_db).close()
+        with closing(sqlite3.connect(retry)) as conn:
+            assert conn.execute("SELECT branch FROM conversations").fetchone() == ("new",)
+        _check_receiver(v14_db.with_name("receiver.db.bak.v14.db"), 14)
 
     def test_copy_failure_aborts_before_migration(self, v14_db):
         def incomplete_copy(source, target):
@@ -452,7 +530,7 @@ class TestMigrationConcurrency:
         _check_receiver(v14_db, 14)
         assert list(v14_db.parent.iterdir()) == [v14_db]
         open_database(v14_db).close()
-        (backup,) = v14_db.parent.glob("receiver.bak.*.db")
+        (backup,) = v14_db.parent.glob("receiver.db.bak.*.db")
         _check_receiver(backup, 14)
         _check_receiver(v14_db, SCHEMA_VERSION)
 
@@ -1428,13 +1506,11 @@ class TestMigrateV4PolymorphicSchema:
         finally:
             conn2.close()
 
-    def test_dated_backup_contains_pre_migration_schema(self, tmp_path):
-        from datetime import date
-
+    def test_backup_contains_pre_migration_schema(self, tmp_path):
         path = _make_v3_db(tmp_path, name="data.db")
         open_database(path).close()
-        (backup,) = tmp_path.glob("data.bak.*.db")
-        assert backup.name == f"data.bak.{date.today():%Y%m%d}.db"
+        (backup,) = tmp_path.glob("data.db.bak.*.db")
+        assert backup.name == "data.db.bak.v3.db"
         with closing(sqlite3.connect(backup)) as conn:
             assert conn.execute("PRAGMA user_version").fetchone() == (3,)
 

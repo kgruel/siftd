@@ -1,5 +1,8 @@
 """Tests for siftd serve — HTTP team sync server."""
 
+import sqlite3
+from contextlib import closing
+
 import pytest
 
 pytest.importorskip("litestar")
@@ -94,8 +97,43 @@ class TestHealth:
                 assert body["status"] == "ok"
                 assert body["migration_pending"] is True
                 assert body["conversations"] == 1
+                inbox = client.get("/api/v1/sync/status")
+                assert inbox.status_code == 200
+                assert inbox.json()["inbox"] == {"pending": 0, "total": 0}
+                assert client.get("/").status_code == 200
         assert v14_db.read_bytes() == before
         assert set(v14_db.parent.iterdir()) == files
+
+    def test_public_sync_status_on_database_without_an_inbox(self, v14_db):
+        with closing(sqlite3.connect(v14_db)) as conn:
+            conn.execute("DROP TABLE sync_inbox")
+        before = v14_db.read_bytes()
+        auth = {"static_token": "secret", "identity": "alice"}
+        with TestClient(create_app(db_path=v14_db, auth_config=auth)) as client:
+            response = client.get("/api/v1/sync/status")
+            assert response.status_code == 200
+            assert response.json()["inbox"] == {"pending": 0, "total": 0}
+        assert v14_db.read_bytes() == before
+        assert list(v14_db.parent.iterdir()) == [v14_db]
+
+    def test_busy_upgrade_is_retryable_while_probes_remain_available(self, v14_db, monkeypatch):
+        monkeypatch.setattr("siftd.storage.sqlite.MIGRATION_BUSY_TIMEOUT_MS", 50)
+        app = create_app(db_path=v14_db, auth_config=None)
+        with closing(sqlite3.connect(v14_db)) as writer, TestClient(app) as client:
+            writer.execute("PRAGMA journal_mode = WAL")
+            writer.execute("BEGIN IMMEDIATE")
+            for path in ("/api/v1/conversations", "/api/v1/stats", "/api/v1/pull?dry_run=1"):
+                busy = client.get(path)
+                assert busy.status_code == 503
+                assert int(busy.headers["Retry-After"]) > 0
+                assert busy.json()["error_type"] == "database_locked"
+            assert client.get("/api/v1/health").json()["migration_pending"] is True
+            assert client.get("/api/v1/sync/status").status_code == 200
+            assert client.get("/").status_code == 200
+            assert not list(v14_db.parent.glob("*.bak.*"))
+            writer.rollback()
+            assert client.get("/api/v1/conversations").status_code == 200
+            assert client.get("/api/v1/health").json()["migration_pending"] is False
 
 
 class TestPush:

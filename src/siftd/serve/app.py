@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,7 @@ from litestar import Litestar
 from litestar.datastructures import MutableScopeHeaders
 from litestar.di import Provide
 from litestar.enums import ScopeType
+from litestar.exceptions.responses import create_exception_response
 from litestar.middleware import ASGIMiddleware
 from litestar.response import Response
 from litestar.static_files import create_static_files_router
@@ -38,6 +40,8 @@ from siftd.serve.html_routes import (
     ui_workspaces,
 )
 from siftd.serve.routes import (
+    _database_busy,
+    _database_busy_response,
     conversation_detail,
     conversation_list,
     event_detail_route,
@@ -227,6 +231,11 @@ def create_app(
     if allow_live_endpoints:
         route_handlers.append(ui_follow)
 
+    def _database_error(request, exc) -> Response:
+        if _database_busy(exc):
+            return _database_busy_response()
+        return create_exception_response(request, exc)
+
     def _user_input_error(_request, exc) -> Response:
         """Honor `UserInputError.http_status` for errors raised outside `_dispatch`.
 
@@ -261,6 +270,7 @@ def create_app(
     return Litestar(
         route_handlers=route_handlers,
         exception_handlers={
+            sqlite3.OperationalError: _database_error,
             UserInputError: _user_input_error,
             AmbiguousPrefix: _ambiguous_prefix_error,
         },

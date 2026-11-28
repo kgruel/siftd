@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+import sqlite3
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -123,6 +124,24 @@ def _not_found_message(path: str) -> str:
     return "conversation not found"
 
 
+def _database_busy(exc: Exception) -> bool:
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    # Extended SQLite result codes carry the primary code in the low byte.
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code is None:
+        return str(exc).lower() in {"database is locked", "database table is locked"}
+    return code & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def _database_busy_response() -> Response:
+    return Response(
+        content={"error": "database is locked", "error_type": "database_locked"},
+        status_code=503,
+        headers={"Retry-After": "5"},
+    )
+
+
 def _dispatch(
     path: str, method: str, fn: Callable, params: dict[str, Any],
     render_method: str, db: Path,
@@ -232,7 +251,9 @@ def _dispatch(
         # status on the class, so serve maps them without importing
         # siftd.embeddings (tests/architecture/test_imports.py).
         return Response(content={"error": str(e)}, status_code=e.http_status)
-    except Exception:
+    except Exception as exc:
+        if _database_busy(exc):
+            return _database_busy_response()
         logging.getLogger("siftd.serve").exception("dispatch error on %s %s", method, path)
         return Response(
             content={"error": f"{path} failed"},
@@ -719,8 +740,6 @@ async def push(request: Request, db_path: Path) -> Response | dict:
             # member fail every push unactionably. Mirrors the SSH receive
             # path's JSON envelope (cli/db.py cmd_db_receive). Truly unexpected
             # errors still propagate to a 500.
-            import sqlite3
-
             from siftd.api.database import PreflightError
 
             if isinstance(exc, PreflightError):
@@ -733,13 +752,8 @@ async def push(request: Request, db_path: Path) -> Response | dict:
                     content={"error": str(exc), "error_type": "invalid_source"},
                     status_code=400,
                 )
-            if isinstance(exc, sqlite3.OperationalError):
-                if "locked" in str(exc).lower():
-                    return Response(
-                        content={"error": str(exc), "error_type": "database_locked"},
-                        status_code=503,
-                    )
-                raise
+            if _database_busy(exc):
+                return _database_busy_response()
             if isinstance(exc, RuntimeError):
                 # Schema-version mismatch / missing runtime schema: same-version
                 # slices only. Distinguishable so the client can prompt an upgrade.

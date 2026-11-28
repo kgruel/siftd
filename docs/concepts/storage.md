@@ -214,7 +214,7 @@ Current migrations:
 - Add content_blobs table for deduplication
 - Add tool_call_tags table
 
-The first open that runs an upgrade takes the SQLite write lock and saves the committed database beside the original as `<name>.bak.YYYYMMDD.db`. Other openers recheck the version after acquiring the lock. If an upgrade fails, a retry takes a fresh snapshot and uses a numbered suffix when the dated name is occupied, preserving the earlier recovery copy. The HTTP health endpoint can report a pending migration without starting one.
+The first open that runs an upgrade takes the SQLite write lock and saves a snapshot next to the database. For example, upgrading `siftd.db` from v14 creates `siftd.db.bak.v14.db`. Other openers recheck the schema after acquiring the lock. If the upgrade fails, later attempts refresh `siftd.db.bak.v14.retry.db` to capture any intervening commits. This keeps the first snapshot plus the most recent retry across restarts and changes of date. Older releases used dated backup names. Those files remain available for manual recovery.
 
 ## Health checks
 

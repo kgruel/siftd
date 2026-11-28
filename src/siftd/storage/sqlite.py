@@ -17,7 +17,6 @@ import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
 
 from siftd.domain import Conversation, Prompt, Response, ToolCall
@@ -398,7 +397,7 @@ def open_database(
                 _logger.info("Migrating schema v%d → v%d (%s)", version, SCHEMA_VERSION, db_path)
                 # BEGIN IMMEDIATE excludes other writers. The backup's separate
                 # reader sees the last commit, before any migration writes.
-                _backup_before_migration(db_path)
+                _backup_before_migration(db_path, version)
 
             _migrate_labels_to_tags(conn)
             _migrate_add_error_column(conn)
@@ -542,37 +541,41 @@ def vacuum_database(path: Path) -> None:
         refresh_planner_stats(conn, full=True, commit=True)
 
 
-def _backup_before_migration(db_path: Path) -> None:
-    """Publish a complete snapshot while the caller holds the source write lock."""
-    # This staging file belongs to the migration under that lock. Reclaim it
-    # on retry if the previous process died during SQLite's copy.
+def _backup_before_migration(db_path: Path, version: int) -> None:
+    """Keep the original and latest pre-upgrade snapshots under the source write lock."""
+    db_path = db_path.resolve()
+    prefix = f"{db_path.name}.bak.v{version}"
+    target = db_path.with_name(f"{prefix}.db")
+    if os.path.lexists(target):
+        target = db_path.with_name(f"{prefix}.retry.db")
+
+    _logger.info("Creating pre-migration backup: %s", target)
+    if os.path.lexists(target):
+        # Refresh the retry copy in a SQLite transaction. A reader may still
+        # have it open. Renaming over it could pair a new DB with old sidecars.
+        if target.is_symlink() or target.stat().st_nlink != 1:
+            raise DriftError(f"Retry backup must be a standalone database file: {target}")
+        with closing(sqlite3.connect(target, timeout=MIGRATION_BUSY_TIMEOUT_MS / 1000)) as dest:
+            # Reserve exclusive access with a bounded wait before backup(),
+            # which would otherwise keep retrying a busy destination. A
+            # rollback journal bounds temporary space even across many retries.
+            dest.execute("PRAGMA locking_mode = EXCLUSIVE")
+            dest.execute("PRAGMA journal_mode = DELETE")
+            dest.execute("BEGIN EXCLUSIVE")
+            dest.commit()
+            with closing(connect_read_only(db_path)) as source:
+                source.backup(dest)
+        return
+
+    # The full source filename and the source write lock give this migration
+    # exclusive use of its staging file across competing opens and retries.
     staging = db_path.with_name(f".{db_path.name}.migration-backup.tmp")
     remove_database(staging)
     Path(f"{staging}-journal").unlink(missing_ok=True)
+    staging.touch(mode=0o600, exist_ok=False)
     try:
-        staging.touch(mode=0o600, exist_ok=False)
-        # An earlier attempt or another upgrade today may already have a
-        # recovery copy. Publish without ever replacing one.
-        prefix = f"{db_path.stem}.bak.{date.today():%Y%m%d}"
-        for attempt in itertools.count():
-            suffix = f".{attempt}" if attempt else ""
-            target = db_path.with_name(f"{prefix}{suffix}.db")
-            # Different source files can share a stem and thus a dated name.
-            # Claim the name for the rename, even on media without hard links.
-            claim = target.with_suffix(".publishing")
-            try:
-                claim.touch(exist_ok=False)
-            except FileExistsError:
-                continue
-            try:
-                if os.path.lexists(target):
-                    continue
-                _logger.info("Creating pre-migration backup: %s", target)
-                backup_database(db_path, staging)
-                staging.rename(target)
-                return
-            finally:
-                claim.unlink()
+        backup_database(db_path, staging)
+        staging.replace(target)
     finally:
         staging.unlink(missing_ok=True)
 
@@ -2026,7 +2029,7 @@ def _migrate_v8_drop_tool_search(conn: sqlite3.Connection) -> None:
     for the four-fork storage. Post-v0.8.0 the events substrate renders it redundant.
     Production data had 400k+ FK orphans against tables dropped in v6.
     Rollback: restore from the auto-generated pre-migration backup file
-    (<db>.bak.YYYYMMDD.db next to the database).
+    (<database filename>.bak.v<source version>.db next to the database).
     """
     if table_exists(conn, "tool_search"):
         row_count = conn.execute("SELECT COUNT(*) FROM tool_search").fetchone()[0]
@@ -2054,7 +2057,7 @@ def _migrate_v9_usage_rollup(conn: sqlite3.Connection) -> None:
     Caller (open_database runner) owns the transaction — this function must not
     call conn.commit(), conn.rollback(), or conn.execute("BEGIN").
     Rollback on assertion failure: restore from the auto-generated pre-migration
-    backup file (<db>.bak.YYYYMMDD.db next to the database).
+    backup file (<database filename>.bak.v<source version>.db next to the database).
     """
     from siftd.storage.usage_rollup import (
         ensure_usage_by_conv_model_table,

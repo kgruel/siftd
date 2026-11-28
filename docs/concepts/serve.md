@@ -133,7 +133,7 @@ siftd db pull team --all --dry-run
 | `/api/v1/events/{event_id}` | GET | Event detail |
 | `/api/v1/export` | GET | Export conversations |
 
-A readable database awaiting an upgrade returns HTTP 200 from `/api/v1/health` with `status: "ok"`, `migration_pending: true`, and the stored conversation count. Probes leave the upgrade to the next migration-capable open.
+A readable database awaiting an upgrade returns HTTP 200 from `/api/v1/health` with `status: "ok"`, `migration_pending: true`, and the stored conversation count. The sync status endpoint and the UI shell also inspect the existing database without starting an upgrade. A data request that times out waiting on a busy database returns HTTP 503 with a `Retry-After` header in seconds.
 
 Pull, conversations, and search accept filter params: `workspace`, `since`, `before`, `model`, `tag`, `n`.
 
