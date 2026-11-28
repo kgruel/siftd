@@ -7,6 +7,7 @@ from .models import (
     Lineage,
     Prompt,
     Response,
+    SessionModelUsage,
     ToolCall,
     Usage,
 )
@@ -31,6 +32,7 @@ __all__ = [
     "Lineage",
     "Prompt",
     "Response",
+    "SessionModelUsage",
     "ToolCall",
     "Usage",
     # Source

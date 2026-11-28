@@ -96,13 +96,14 @@ from siftd.adapters.records import (
     Record,
     ResponseRec,
     Session,
+    SessionUsageRec,
     ToolCallRec,
     ToolResultRec,
     Unknown,
     UsageRec,
 )
 from siftd.dateparse import to_utc
-from siftd.domain import ContentBlock, Conversation, Harness, Lineage, Prompt, Response, ToolCall, Usage
+from siftd.domain import ContentBlock, Conversation, Harness, Lineage, Prompt, Response, SessionModelUsage, ToolCall, Usage
 from siftd.domain.models import CALL_OCCURRENCE_ATTRIBUTE, CONTAINMENT_KINDS, MERGED_EXTERNAL_IDS_ATTRIBUTE
 from siftd.domain.source import Source
 from siftd.errors import SiftdError
@@ -225,6 +226,7 @@ class _Build:
         self.workspace_path: str | None = None
         self.branch: str | None = None
         self.attributes: dict[str, str] = {}
+        self.session_usage: list[SessionModelUsage] = []
         # Context for later responses (a later Meta replaces it).
         self.model: str | None = None
         self.provider: str | None = None
@@ -280,7 +282,7 @@ class _Build:
 
     @property
     def empty(self) -> bool:
-        return not self.prompts and not self.preamble
+        return not self.prompts and not self.preamble and not self.session_usage
 
     def next_seq(self) -> int:
         self.seq += 1
@@ -388,6 +390,7 @@ class Assembler:
                 ended_at=ended_at or (max(times) if infer_end else None),
                 prompts=build.prompts,
                 preamble=build.preamble,
+                session_usage=build.session_usage,
                 workspace_path=build.workspace_path or (default.workspace_path if default else None),
                 branch=build.branch or (default.branch if default else None),
                 attributes={**(default.attributes if default else {}), **build.attributes},
@@ -433,6 +436,10 @@ class Assembler:
         if rec.provider is not None:
             build.provider = rec.provider
         build.attributes.update(rec.attributes)
+        self.ledger.record(rec, Disposition.META)
+
+    def _on_session_usage(self, rec: SessionUsageRec) -> None:
+        self._current().session_usage = list(rec.totals)
         self.ledger.record(rec, Disposition.META)
 
     def _on_prompt(self, rec: PromptRec) -> None:
@@ -665,6 +672,7 @@ class Assembler:
         ToolCallRec: _on_tool_call,
         ToolResultRec: _on_tool_result,
         UsageRec: _on_usage,
+        SessionUsageRec: _on_session_usage,
         PatchRec: _on_patch,
         LineageRec: _on_lineage,
         Ignored: _on_ignored,

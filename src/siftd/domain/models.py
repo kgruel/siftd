@@ -23,6 +23,24 @@ class Usage:
     output_tokens: int | None = None
 
 
+@dataclass(frozen=True)
+class SessionModelUsage:
+    """An authoritative whole-session snapshot for one model, with cache-inclusive input."""
+
+    model: str
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    cache_creation_tokens: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.model, str) or not self.model.strip():
+            raise ValueError("Session accounting requires a model name")
+        for value in (self.input_tokens, self.output_tokens, self.cache_read_tokens, self.cache_creation_tokens):
+            if value is not None and (type(value) is not int or value < 0):
+                raise ValueError("Session token counts must be nonnegative integers or None")
+
+
 #: The sole billed model's raw name when it differs from the selected response model.
 BILLED_MODEL_ATTRIBUTE = "usage.billed_model"
 
@@ -152,6 +170,7 @@ class Conversation:
     # Responses that arrived before any prompt (a forked sub-agent's inherited
     # history, an unwritten opening turn). Stored with no parent event.
     preamble: list[Response] = field(default_factory=list, kw_only=True)
+    session_usage: list[SessionModelUsage] = field(default_factory=list, kw_only=True)
     workspace_path: str | None = None
     branch: str | None = None
     ended_at: str | None = None

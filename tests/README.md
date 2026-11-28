@@ -114,7 +114,7 @@ docstring so its row is meaningful.
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
 | `tests/` | 212 | 3697 |
-| `tests/adapters/` | 21 | 485 |
+| `tests/adapters/` | 21 | 486 |
 | `tests/architecture/` | 18 | 101 |
 | `tests/cli/` | 31 | 696 |
 | `tests/snapshots/` | 1 | 5 |
@@ -343,7 +343,7 @@ docstring so its row is meaningful.
 | [adapters/test_aider.py](adapters/test_aider.py) | 23 | Tests for Aider adapter. |
 | [adapters/test_aider_edges.py](adapters/test_aider_edges.py) | 1 | — |
 | [adapters/test_antigravity_cli.py](adapters/test_antigravity_cli.py) | 54 | Tests for Antigravity CLI adapter. |
-| [adapters/test_assembly.py](adapters/test_assembly.py) | 60 | The shared assembler places every record and accounts for every one. |
+| [adapters/test_assembly.py](adapters/test_assembly.py) | 61 | The shared assembler places every record and accounts for every one. |
 | [adapters/test_claude_code.py](adapters/test_claude_code.py) | 45 | Tests for Claude Code adapter. |
 | [adapters/test_claude_code_edges.py](adapters/test_claude_code_edges.py) | 1 | — |
 | [adapters/test_codex_cli.py](adapters/test_codex_cli.py) | 62 | Tests for the Codex CLI adapter. |

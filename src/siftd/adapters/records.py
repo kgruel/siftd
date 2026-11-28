@@ -22,7 +22,7 @@ rule). ``parent_key`` /
 ``target_key`` point a tool call, usage delta or patch at the response with that
 key; without one they attach to the most recent response.
 
-Usage comes in two shapes, and they combine differently:
+Per-response usage comes in two shapes, and they combine differently:
 
 - ``ResponseRec.usage`` is a **snapshot** of that message's total. Repeated on
   every streamed chunk of one message, so merging keeps the last snapshot.
@@ -39,7 +39,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from siftd.domain import ContentBlock, Usage
+from siftd.domain import ContentBlock, SessionModelUsage, Usage
 
 
 class Disposition(StrEnum):
@@ -183,6 +183,13 @@ class UsageRec:
 
 
 @dataclass(frozen=True, kw_only=True)
+class SessionUsageRec:
+    """A whole-session accounting snapshot. The latest list replaces earlier snapshots."""
+
+    totals: list[SessionModelUsage]
+
+
+@dataclass(frozen=True, kw_only=True)
 class PatchRec:
     """Late response attributes (a turn's duration, a stop reason). Later wins."""
 
@@ -229,6 +236,7 @@ Record = (
     | ToolCallRec
     | ToolResultRec
     | UsageRec
+    | SessionUsageRec
     | PatchRec
     | LineageRec
     | Ignored

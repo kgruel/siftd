@@ -30,12 +30,13 @@ from siftd.adapters.records import (
     PromptRec,
     ResponseRec,
     Session,
+    SessionUsageRec,
     ToolCallRec,
     ToolResultRec,
     Unknown,
     UsageRec,
 )
-from siftd.domain import ContentBlock, Harness, Lineage, Usage
+from siftd.domain import ContentBlock, Harness, Lineage, SessionModelUsage, Usage
 from siftd.domain.source import Source
 
 H = Harness(name="t", source="test", log_format="jsonl")
@@ -175,6 +176,16 @@ def test_chunks_sharing_a_key_merge_and_keep_the_last_usage_snapshot():
     assert response.attributes["cache_read_input_tokens"] == "5"
     assert len(response.tool_calls) == 1
     assert d(out, Disposition.MERGE) == 1
+
+
+def test_session_usage_replaces_its_snapshot_without_creating_a_response():
+    older = SessionModelUsage("model", input_tokens=3)
+    latest = SessionModelUsage("model", input_tokens=8, output_tokens=0)
+    assembly = run(DATED, SessionUsageRec(totals=[older]), SessionUsageRec(totals=[latest]))
+    conv = only(assembly)
+    assert conv.session_usage == [latest]
+    assert conv.prompts == conv.preamble == []
+    assert d(assembly, Disposition.META) == 3
 
 
 def test_usage_increments_sum_onto_the_latest_response():
