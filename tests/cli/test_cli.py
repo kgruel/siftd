@@ -352,9 +352,8 @@ class TestAdaptersCommand:
         assert rc == 0
         captured = capsys.readouterr()
         data = json.loads(captured.out)
-        names = [a["name"] for a in data]
-        # Should include at least claude_code
-        assert "claude_code" in names
+        builtins = {a["name"]: a["tier"] for a in data if a["origin"] == "builtin"}
+        assert builtins["claude_code"] == builtins["pi_agent"] == "core"
 
 
 class TestFTS5ErrorHandling:

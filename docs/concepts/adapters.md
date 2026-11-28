@@ -70,6 +70,7 @@ siftd ships with adapters for:
 | `aider` | Aider | `~/.aider/` | Markdown |
 | `antigravity_cli` | Antigravity CLI | `~/.gemini/antigravity-cli/` | JSONL |
 | `codex_cli` | Codex CLI | `~/.codex/sessions/` | JSONL |
+| `pi_agent` | Pi Coding Agent | `~/.pi/agent/sessions/` | JSONL |
 
 Each adapter knows where its tool writes logs by default. When you run `siftd ingest`, all adapters scan their default locations.
 
@@ -79,7 +80,7 @@ Every adapter carries a support tier that sets expectations for how actively its
 log format is tracked:
 
 - **core** — maintained by siftd; ingest is expected to work and upstream format
-  changes are tracked (`claude_code`, `codex_cli`, `antigravity_cli`).
+  changes are tracked (`claude_code`, `codex_cli`, `antigravity_cli`, `pi_agent`).
 - **contrib** — best-effort; parse errors are possible when the tool's format
   drifts. This is the default for drop-in adapters.
 - **frozen** — kept working as-is; upstream format changes may not be tracked
@@ -97,6 +98,7 @@ claude_code      builtin  core    ~/.claude/projects, ~/.config/claude/projects
 aider            builtin  frozen  ~/.aider
 antigravity_cli  builtin  core    ~/.gemini/antigravity-cli
 codex_cli        builtin  core    ~/.codex/sessions
+pi_agent         builtin  core    ~/.pi/agent/sessions
 ```
 
 The `gemini_cli` adapter was removed in 0.13.0: Gemini CLI became Antigravity

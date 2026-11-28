@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Pi Coding Agent is a core adapter. Its upstream JSONL session format is tracked alongside Claude Code, Codex CLI, and Antigravity CLI.
+
 - The stats cache, CLI and HTTP statistics now use one JSON encoder.
 - Live session follow uses the same peek API as session detail.
 - Doctor checks and embedding backends have independent contracts. Architecture tests reject cycles in both eager and function-local imports.

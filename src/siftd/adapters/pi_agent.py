@@ -31,7 +31,7 @@ from siftd.safecall import parse_json_args
 
 # Adapter self-description
 ADAPTER_INTERFACE_VERSION = 2
-SUPPORT_TIER = "contrib"
+SUPPORT_TIER = "core"
 NAME = "pi_agent"
 DEFAULT_LOCATIONS = ["~/.pi/agent/sessions"]
 DEDUP_STRATEGY = "file"  # one conversation per file
