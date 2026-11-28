@@ -122,7 +122,7 @@ class TestDecoding:
             cells = [c.strip() for c in line.strip().strip("|").split("|")]
             if line.strip().startswith("| `") and len(cells) == 3:
                 rows.append((re.match(r"`([^`]+)`", cells[0]).group(1), cells[1]))
-        assert len(rows) == 12
+        assert len(rows) == 14
         ignored = {name for name, becomes in rows if becomes.startswith("Ignored")}
         assert ignored == copilot_cli._IGNORED_TYPES
         decoder = copilot_cli.CopilotDecoder(Source(kind="file", location=Path("/x/s/events.jsonl")))
@@ -385,3 +385,89 @@ def test_receipt_fallback_counts_only_identifiable_replays(tmp_path):
     responses = _only(path).prompts[0].responses
     assert responses[0].usage.input_tokens == 4 * 7 and responses[1].usage is None
     assert _assembly(path).ledger.reasons[(Disposition.UNKNOWN, "usage_record:no-matching-message")] == 3
+
+
+def test_session_accounting_survives_shutdown_resume_and_unjoinable_receipts(tmp_path):
+    from siftd.domain import SessionModelUsage
+
+    # Real v1.0.117 local-provider capture. The third successful API response
+    # lacks a provider ID. The CLI reported 35 input (20 cached) and 6 output.
+    path = FIXTURES_DIR / "copilot_cli_resumed_accounting.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    first_close, last_close = [i for i, r in enumerate(rows) if r["type"] == "session.shutdown"]
+    first_receipt = next(r for r in rows if r["type"] == "session.usage_record")
+    first_total = SessionModelUsage("local-test", 22, 3, 12, 0)
+    last_total = SessionModelUsage("local-test", 35, 6, 20, 0)
+
+    assert _only(_write(tmp_path, [rows[0], rows[first_close]])).session_usage == [first_total]
+    assert _only(_write(tmp_path, rows[:first_close])).session_usage == [first_total]
+    assert _only(_write(tmp_path, rows[:first_close + 1])).session_usage == [first_total]
+    # Replay the first closed snapshot under its documented checkpoint shape.
+    checkpoint = _event("session.usage_checkpoint", rows[first_close]["timestamp"], {
+        "accountingSnapshot": {"modelMetrics": rows[first_close]["data"]["modelMetrics"]},
+        "usageAccountingWatermarks": rows[first_close]["data"]["usageAccountingWatermarks"],
+    })
+    for stream in (rows, rows[:last_close], [rows[0], checkpoint, first_receipt, *rows[first_close + 1:last_close]],
+                   [*rows, checkpoint]):
+        conversation = _only(_write(tmp_path, stream))
+        assert conversation.session_usage == [last_total]
+        assert conversation.prompts[-1].responses[-1].usage is None
+
+
+def test_session_accounting_respects_source_watermarks_and_tool_request_ids(tmp_path):
+    from siftd.domain import SessionModelUsage
+
+    def receipt(source, seq, model, **counts):
+        return _event("session.usage_record", "T", {"usage": {
+            "model": model, "accounting": {"sourceSessionId": source, "sequence": seq}, **counts,
+        }})
+
+    # Source A/3 and B/1 were delivered before a delayed checkpoint covering
+    # only A/1. A tool redelivery can also acquire a newer source sequence.
+    def tool(request, seq, inputs, output):
+        return _event("tool.execution_complete", "T", {"toolCallId": request, "toolUsage": {
+            "model": "tool", "requestId": request, "accounting": {"sourceSessionId": "A", "sequence": seq},
+            "inputTokens": inputs, "outputTokens": output,
+        }})
+
+    metrics = {"usage": {"inputTokens": 14, "outputTokens": 0, "cacheReadTokens": 8}}
+    checkpoint = _event("session.usage_checkpoint", "T", {
+        "providerModelMetrics": [{"modelId": "main", "metrics": metrics}],
+        "usageAccountingWatermarks": {"A": 1}, "toolUsageRequestIds": ["old-operation"],
+    })
+    rows = [_start(), receipt("A", 3, "main", inputTokens=9, cacheReadTokens=2),
+            receipt("B", 1, "main", inputTokens=5, outputTokens=0), checkpoint,
+            receipt("A", 1, "main", inputTokens=14, cacheReadTokens=8),
+            tool("old-operation", 4, 6, 1), tool("new-operation", 5, 4, 1), tool("new-operation", 6, 4, 1)]
+    conversation = _only(_write(tmp_path, rows))
+    assert conversation.session_usage == [SessionModelUsage("main", 28, 0, 10), SessionModelUsage("tool", 4, 1)]
+    assert not conversation.prompts and not conversation.preamble
+
+
+def test_legacy_unmarked_model_snapshot_and_newer_or_replayed_events(tmp_path):
+    from siftd.domain import SessionModelUsage
+
+    def close(at, tokens):
+        return _event("session.shutdown", at, {"modelMetrics": {"m": {"usage": {"inputTokens": tokens}}}})
+
+    def receipt(at, tokens):
+        return _event("session.usage_record", at, {"usage": {"model": "m", "inputTokens": tokens}})
+
+    first, second = "2026-01-01T01:01:00Z", "2026-01-01T01:02:00Z"
+    rows = [_start(), receipt(first, 10), close(second, 10), close(first, 4), receipt(first, 4), receipt(second, 2)]
+    assert _only(_write(tmp_path, rows)).session_usage == [SessionModelUsage("m", 12)]
+
+
+@pytest.mark.parametrize("selected", ["billed", "selected-alias", None])
+def test_session_and_matched_receipt_keep_the_same_billed_model(tmp_path, selected):
+    from siftd.domain import SessionModelUsage
+    from siftd.domain.models import BILLED_MODEL_ATTRIBUTE
+
+    rows = [_start(), _event("user.message", "T", {"content": "hello"}),
+            _event("assistant.message", "T", {"messageId": "m", "apiCallId": "c", "model": selected}),
+            _event("session.usage_record", "T", {"usage": {"apiCallId": "c", "model": "billed", "inputTokens": 5}})]
+    conv = _only(_write(tmp_path, rows))
+    response, = conv.prompts[0].responses
+    assert response.model == selected
+    assert response.attributes.get(BILLED_MODEL_ATTRIBUTE, response.model) == "billed"
+    assert conv.session_usage == [SessionModelUsage("billed", 5)]

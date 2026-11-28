@@ -114,7 +114,7 @@ docstring so its row is meaningful.
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
 | `tests/` | 212 | 3703 |
-| `tests/adapters/` | 21 | 486 |
+| `tests/adapters/` | 21 | 490 |
 | `tests/architecture/` | 18 | 101 |
 | `tests/cli/` | 31 | 696 |
 | `tests/snapshots/` | 1 | 5 |
@@ -348,7 +348,7 @@ docstring so its row is meaningful.
 | [adapters/test_claude_code_edges.py](adapters/test_claude_code_edges.py) | 1 | — |
 | [adapters/test_codex_cli.py](adapters/test_codex_cli.py) | 62 | Tests for the Codex CLI adapter. |
 | [adapters/test_contract.py](adapters/test_contract.py) | 42 | The adapter contract: versions, optional hooks, derivation, drop-ins, template. |
-| [adapters/test_copilot_cli.py](adapters/test_copilot_cli.py) | 29 | Tests for Copilot CLI adapter. |
+| [adapters/test_copilot_cli.py](adapters/test_copilot_cli.py) | 33 | Tests for Copilot CLI adapter. |
 | [adapters/test_golden.py](adapters/test_golden.py) | 1 | Parametrized golden-fixture tests for adapter parse() contracts. |
 | [adapters/test_infra.py](adapters/test_infra.py) | 13 | Tests for adapter infrastructure: validation, registry, SDK utilities. |
 | [adapters/test_jsonl_edges.py](adapters/test_jsonl_edges.py) | 3 | — |
