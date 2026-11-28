@@ -463,3 +463,32 @@ No product decision is outstanding for these token and tool-count questions.
 All 180 focused adapter, lifecycle and follow tests passed. The final
 `./dev check --all` passed lint, architecture, base, serve, embeddings, slow
 tests and the generated documentation check on Python 3.12.16.
+
+### Pi Coding Agent upstream tracking
+
+Pi is a core adapter. The reviewed release is Pi 1.7.0, commit
+`fb0fe823539f6d04850f6e34748c01f01f212e1f`, with JSONL session header version 3.
+The weekly workflow compares the latest stable release against this baseline,
+including message types and tool definitions that can change between header
+version bumps. The default local check passed against v1.7.0. A comparison
+with v1.5.0 returned exit 1 and identified changes including individual tool definitions.
+[Session format](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/docs/session-format.md)
+and [message types](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/docs/message-types.md).
+
+The existing `pi_agent/empty_result` fixture contains two assistant messages.
+The first used 191 uncached input, 30,336 cache reads, and 95 output. It called
+`read` once. The second used 173 uncached input, 30,464 cache reads, and 60
+output. It called `bash` once. Both reported zero cache writes. That gives
+61,164 input, 155 output, and 61,319 combined. Snapshot peek, stored detail,
+listing, rollup and the canonical tool filters were exercised through the
+lifecycle. The CLI initially failed to read the live session because Codex's
+generic session path predicate ran before Pi's declared location. Peek now
+checks declared locations before fallback predicates. A second CLI test covers
+all eight upstream built-in tool names and one extension-defined name.
+[Pi built-in tool definitions](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/src/core/tools/index.ts).
+
+The fixture verifies assistant usage. Pi also permits usage on compaction,
+branch summaries and tool results that perform nested model work. Those costs
+are outside siftd's current Pi response totals. Attributing them would require
+a decision about representing work with no separate assistant response. Pi
+incremental follow remains outside this tier promotion.

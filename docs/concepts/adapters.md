@@ -101,6 +101,15 @@ codex_cli        builtin  core    ~/.codex/sessions
 pi_agent         builtin  core    ~/.pi/agent/sessions
 ```
 
+Pi's upstream session format is checked every Monday at 09:17 UTC by the
+**Pi upstream session format** GitHub Actions workflow. Run `./dev pi-format`
+locally to compare the latest stable Pi release, or pass a release tag to
+reproduce a comparison. The check lists changes to upstream session, message,
+and tool definitions and documentation. A change in those files calls for
+review even when the JSONL format remains compatible. Inspect the linked diff,
+update the adapter and fixtures if needed, run the Pi adapter and lifecycle
+tests, then advance the reviewed commit in `scripts/pi-format.sh`.
+
 The `gemini_cli` adapter was removed in 0.13.0: Gemini CLI became Antigravity
 CLI, which `antigravity_cli` reads. Conversations it already stored stay in the
 database, searchable as before; nothing new is read from `~/.gemini/tmp`.
