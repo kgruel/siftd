@@ -508,7 +508,7 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
 
 // ---- The fly layer --------------------------------------------------------------------------
 
-const flyLast = { drew: false, key: '', loupe: 0, loupeV: 0, loupeAt: -1, time: -1 };
+const flyLast = { drew: false, key: '', loupe: 0, loupeV: 0, loupeAt: -1, time: -1, easing: false };
 let ids: { of: readonly string[]; map: Map<string, number> } | null = null;
 const indexOf = (t: Targets, id: string): number => {
   if (id === '') return -1;
@@ -536,8 +536,10 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   budget(frame);
   if (!t) return false;
   const moving = S.awakeN > 0 || wiresAwake();
-  // Paint once a frame: while grains move, a pointer's args draw waits for the frame's.
-  if (moving && argsOnly(frame)) return true;
+  // Paint once a frame: while grains move or the loupe eases, a pointer's args draw waits for
+  // the frame's (which reads the newest arguments): the frame draw comes first in a frame, so
+  // painting both drew the loupe twice and showed one.
+  if ((moving || flyLast.easing) && argsOnly(frame)) return true;
 
   // The loupe's strength eases on a critically damped spring (none under reduced motion).
   const lensOn = !moving && !down && px >= 0 && inBand(t, px, py);
@@ -557,6 +559,7 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   const hot = moving || down ? -1 : pick(t, px, py);
   seen.hot = hot;
   const key = `${t.seq}|${px}|${py}|${down}|${bx}|${selId}|${hotId}|${ghost}|${openId}|${hot}|${flyLast.loupe.toFixed(3)}`;
+  flyLast.easing = easing;
   if (!moving && !easing && key === flyLast.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) { seen.flyIdle++; return false; }
   flyLast.key = key;
   seen.flyRenders++;
@@ -736,6 +739,6 @@ export function drawStrip(c: C, args: any[], frame: Frame): boolean {
 
 export function resetDraw() {
   followedSeq = -1; shed = 0; strikes = 0; lastFrame = -1;
-  stillLast.seq = -1; flyLast.key = ''; flyLast.loupe = 0; flyLast.loupeV = 0; flyLast.loupeAt = -1; flyLast.time = -1; stripLast.key = '';
+  stillLast.seq = -1; flyLast.key = ''; flyLast.loupe = 0; flyLast.loupeV = 0; flyLast.loupeAt = -1; flyLast.time = -1; flyLast.easing = false; stripLast.key = '';
   void landAll;
 }
