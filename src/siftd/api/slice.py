@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from siftd.domain.models import BILLED_MODEL_ATTRIBUTE
 from siftd.storage.sqlite import SCHEMA_VERSION, open_database, schema_version
 
 
@@ -172,14 +173,17 @@ def _populate_slice(conn, conv_ids: list[str]) -> None:
                         WHERE c.id IN (SELECT id FROM _slice_conv_ids))
     """)
 
-    # Models referenced by responses in matched conversations
-    conn.execute("""
+    # Include both selected models and separately named billed models.
+    conn.execute(f"""
         INSERT OR IGNORE INTO slice.models
         SELECT m.* FROM models m
         WHERE m.id IN (SELECT DISTINCT er.model_id FROM event_response er
                         JOIN events e ON e.id = er.event_id
                         WHERE e.conversation_id IN (SELECT id FROM _slice_conv_ids)
                         AND er.model_id IS NOT NULL)
+           OR m.raw_name IN (SELECT a.value FROM attributes a JOIN events e ON e.id = a.target_id
+                             WHERE a.key = '{BILLED_MODEL_ATTRIBUTE}' AND a.target_kind = 'response'
+                               AND a.scope = 'provider' AND e.conversation_id IN (SELECT id FROM _slice_conv_ids))
     """)
 
     # Providers the cost rule can name (sql_helpers.price_provider_id_sql): the

@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from siftd.domain import Conversation, Prompt, Response, ToolCall
+from siftd.domain.models import BILLED_MODEL_ATTRIBUTE
 from siftd.errors import DriftError
 from siftd.ids import ulid as _ulid
 from siftd.model_names import parse_model_name
@@ -38,7 +39,13 @@ from siftd.storage.links import insert_conversation_link
 from siftd.storage.queries import ensure_workspace_pins_table
 from siftd.storage.search_log import ensure_search_log_tables
 from siftd.storage.sessions import ensure_session_tables
-from siftd.storage.sql_helpers import placeholders, price_is_complete_sql, price_join_sql, table_exists
+from siftd.storage.sql_helpers import (
+    placeholders,
+    price_is_complete_sql,
+    price_join_sql,
+    table_exists,
+    usage_model_id_sql,
+)
 from siftd.storage.tags import (
     ensure_tag_pins_table,
     tag_derivative_conversation,
@@ -3256,6 +3263,8 @@ def _store_response(
     model_id = None
     if response.model:
         model_id = get_or_create_model(conn, response.model)
+    if billed_model := response.attributes.get(BILLED_MODEL_ATTRIBUTE):
+        get_or_create_model(conn, billed_model)
 
     input_tokens = None
     output_tokens = None
@@ -3774,7 +3783,7 @@ def get_models_without_pricing(conn: sqlite3.Connection) -> list[dict]:
     cur = conn.execute(f"""
         SELECT DISTINCT m.name AS model_name, COALESCE(p.name, 'unknown') AS provider_name
         FROM (
-            SELECT DISTINCT er.model_id, er.provider_id, h.source AS source
+            SELECT DISTINCT {usage_model_id_sql()} AS model_id, er.provider_id, h.source AS source
             FROM event_response er
             JOIN events e ON e.id = er.event_id
             LEFT JOIN conversations c ON c.id = e.conversation_id
@@ -3806,13 +3815,13 @@ def get_priced_models_without_provenance(conn: sqlite3.Connection) -> list[dict]
     if not any(r[1] == "source" for r in conn.execute("PRAGMA table_info(pricing)")):
         return []
 
-    cur = conn.execute("""
+    cur = conn.execute(f"""
         SELECT DISTINCT m.name AS model_name, COALESCE(p.name, 'unknown') AS provider_name
         FROM pricing pr
         JOIN models m ON m.id = pr.model_id
         LEFT JOIN providers p ON p.id = pr.provider_id
         WHERE pr.source IS NULL
-          AND EXISTS (SELECT 1 FROM event_response er WHERE er.model_id = pr.model_id)
+          AND pr.model_id IN (SELECT {usage_model_id_sql()} FROM event_response er)
         ORDER BY provider_name, m.name
     """)
     return [{"model_name": row[0], "provider_name": row[1]} for row in cur.fetchall()]

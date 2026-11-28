@@ -4,6 +4,8 @@ import sqlite3
 from collections.abc import Iterable
 from typing import Any
 
+from siftd.domain.models import BILLED_MODEL_ATTRIBUTE, UNALLOCATED_MODEL_USAGE_ATTRIBUTE
+
 # SQLite default limit is SQLITE_MAX_VARIABLE_NUMBER = 999
 # Use a safe batch size below this limit
 SQLITE_MAX_VARIABLES = 999
@@ -168,6 +170,22 @@ def uncached_input_sql(response_alias: str = "r", *, harness_name: str | None = 
         f" ELSE {it} - {cr}"                          # inclusive (openai + default): strip the subset
         f" END"
     )
+
+
+def usage_model_id_sql(response_alias: str = "er") -> str:
+    """Charge to the identified billed model; multi-model response aggregates remain unallocated."""
+    # The indexed lists are normally empty. Only an alternate model needs a raw-name lookup.
+    return f"""CASE WHEN {response_alias}.event_id IN (
+        SELECT target_id FROM attributes
+        WHERE key = '{UNALLOCATED_MODEL_USAGE_ATTRIBUTE}' AND target_kind = 'response' AND scope = 'provider'
+    ) THEN NULL WHEN {response_alias}.event_id IN (
+        SELECT target_id FROM attributes
+        WHERE key = '{BILLED_MODEL_ATTRIBUTE}' AND target_kind = 'response' AND scope = 'provider'
+    ) THEN (
+        SELECT m_bill.id FROM attributes a_bill JOIN models m_bill ON m_bill.raw_name = a_bill.value
+        WHERE a_bill.target_kind = 'response' AND a_bill.target_id = {response_alias}.event_id
+          AND a_bill.key = '{BILLED_MODEL_ATTRIBUTE}' AND a_bill.scope = 'provider'
+    ) ELSE {response_alias}.model_id END"""
 
 
 def true_input_sql(response_alias: str = "r") -> str:

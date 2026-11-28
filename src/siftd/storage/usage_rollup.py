@@ -23,7 +23,7 @@ price rule.
 
 import sqlite3
 
-from siftd.storage.sql_helpers import cost_expr_sql, price_join_sql, table_exists, true_input_sql
+from siftd.storage.sql_helpers import cost_expr_sql, price_join_sql, table_exists, true_input_sql, usage_model_id_sql
 
 _TABLE = "usage_by_conv_model"
 
@@ -185,7 +185,7 @@ def rebuild_usage_by_conv_model(conn: sqlite3.Connection, *, commit: bool = Fals
                      THEN 1 ELSE 0 END){tail}
         FROM (
             SELECT e.id, e.conversation_id, er.input_tokens, er.output_tokens,
-                   er.model_id, er.provider_id,
+                   {usage_model_id_sql()} AS model_id, er.provider_id,
                    h.source AS source, h.name AS harness_name,
                    COALESCE(cr.v, 0) AS cache_read,
                    COALESCE(cc.v, 0) AS cache_creation

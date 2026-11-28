@@ -33,6 +33,7 @@ from siftd.adapters.records import (
 )
 from siftd.adapters.sdk import AdapterParseError, discover_files, json_integer
 from siftd.domain import ContentBlock, Source, Usage
+from siftd.domain.models import BILLED_MODEL_ATTRIBUTE, UNALLOCATED_MODEL_USAGE_ATTRIBUTE
 from siftd.domain.peek import cache_inclusive_input_tokens
 from siftd.safecall import epoch_ms_to_iso
 
@@ -486,7 +487,17 @@ class VSCodeDecoder:
                 content.append(ContentBlock(block_type="unkeyed", content=part))
                 out.append(Unknown(reason="part:no-kind"))
 
-        model, usage, details = _request_usage(request)
+        billed_models, usage, details = _request_usage(request)
+        model = _ident(request.get("modelId"))
+        if model is None and len(billed_models) == 1:
+            model = next(iter(billed_models))
+        attributes = {}
+        if len(billed_models) > 1:
+            # One reply includes multiple models' charges. Preserve the writer's
+            # component rows while keeping its aggregate out of model billing.
+            attributes[UNALLOCATED_MODEL_USAGE_ATTRIBUTE] = json.dumps(request["modelTotals"])
+        elif billed_models and model not in billed_models:
+            attributes[BILLED_MODEL_ATTRIBUTE] = next(iter(billed_models))
         out.append(
             ResponseRec(
                 at=at,
@@ -496,6 +507,7 @@ class VSCodeDecoder:
                 model=model,
                 usage=usage,
                 usage_details=details,
+                attributes=attributes,
             )
         )
         out.extend(self._tool_records(tool_parts, at=at, parent_key=response_id))
@@ -631,7 +643,7 @@ def _token_count(value: object) -> int | None:
     return count if count is not None and count >= 0 else None
 
 
-def _request_usage(request: dict) -> tuple[str | None, Usage | None, dict[str, int]]:
+def _request_usage(request: dict) -> tuple[set[str], Usage | None, dict[str, int]]:
     """Decode one snapshot after replay, including calls by subagents in modelTotals."""
     models: set[str] = set()
     inputs = cached = outputs = 0
@@ -652,8 +664,7 @@ def _request_usage(request: dict) -> tuple[str | None, Usage | None, dict[str, i
         cached += read
         outputs += output
     if models:
-        billed_model = next(iter(models)) if len(models) == 1 else None
-        return billed_model, Usage(input_tokens=inputs, output_tokens=outputs), {"cache_read_input_tokens": cached}
+        return models, Usage(input_tokens=inputs, output_tokens=outputs), {"cache_read_input_tokens": cached}
 
     result = request.get("result")
     legacy = result.get("usage") if isinstance(result, dict) else None
@@ -669,7 +680,7 @@ def _request_usage(request: dict) -> tuple[str | None, Usage | None, dict[str, i
     usage = None
     if inputs_known is not None or outputs_known is not None:
         usage = Usage(input_tokens=inputs_known, output_tokens=outputs_known)
-    return _ident(request.get("modelId")), usage, {}
+    return models, usage, {}
 
 
 def _resolve_workspace(session_path: Path) -> str | None:

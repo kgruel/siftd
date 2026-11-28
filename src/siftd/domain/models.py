@@ -23,6 +23,13 @@ class Usage:
     output_tokens: int | None = None
 
 
+#: The sole billed model's raw name when it differs from the selected response model.
+BILLED_MODEL_ATTRIBUTE = "usage.billed_model"
+
+#: Source-reported per-model usage for a response whose selected model cannot
+#: own its whole token total. Keep that total unallocated in billing reports.
+UNALLOCATED_MODEL_USAGE_ATTRIBUTE = "usage.unallocated_model_totals"
+
 #: Response attribute listing the external ids of the later chunks merged into
 #: it (a JSON list). A merged response keeps its first chunk's id, so a tag a
 #: person put on a later chunk finds its event again through this.

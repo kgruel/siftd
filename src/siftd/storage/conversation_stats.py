@@ -65,8 +65,8 @@ def rebuild_conversation_stats(conn: sqlite3.Connection, *, commit: bool = False
     Because each rollup group is single-provider and thus uniformly priced or
     unpriced, ``SUM(cost)`` ignoring NULLs matches the historical per-response
     behaviour exactly; the round happens once here, at conversation grain.
-    ``model_name`` is the family-label argmax (``LEFT JOIN models`` so an
-    all-NULL-model conversation still resolves to a NULL label), with a
+    ``model_name`` counts selected response models independently of billing
+    allocation (an all-NULL-model conversation still resolves to a NULL label), with a
     deterministic tiebreak: on equal response counts a *named* model beats the
     NULL-model group (``(m.name IS NULL)``), then alphabetical (``m.name``) — a
     NULL "dominant model" is the least useful label.  ``prompt_count`` still
@@ -88,11 +88,12 @@ def rebuild_conversation_stats(conn: sqlite3.Connection, *, commit: bool = False
             COALESCE((SELECT SUM(u.input_tokens) + SUM(u.output_tokens) FROM {_ROLLUP} u
                       WHERE u.conversation_id = c.id), 0),
             (SELECT m.name
-             FROM {_ROLLUP} u
-             LEFT JOIN models m ON m.id = u.model_id
-             WHERE u.conversation_id = c.id
+             FROM events e
+             JOIN event_response er ON er.event_id = e.id
+             LEFT JOIN models m ON m.id = er.model_id
+             WHERE e.conversation_id = c.id AND e.kind = 'response'
              GROUP BY m.name
-             ORDER BY SUM(u.response_count) DESC, (m.name IS NULL), m.name LIMIT 1),
+             ORDER BY COUNT(*) DESC, (m.name IS NULL), m.name LIMIT 1),
             (SELECT ROUND(SUM(u.cost), 4) FROM {_ROLLUP} u
              WHERE u.conversation_id = c.id)
         FROM conversations c

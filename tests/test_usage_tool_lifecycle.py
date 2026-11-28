@@ -311,3 +311,67 @@ def test_opencode_registered_tools_are_displayed_and_searchable(tmp_path, cli):
     detail = json.loads(cli("show", row["id"], "--tools", "all", "--json"))
     shown = [b["name"] for b in detail["turns"][0]["narrative"] if b["type"] == "tool_call"]
     assert shown == names
+
+
+def test_vscode_selected_model_survives_unallocated_billing(tmp_path, cli, monkeypatch):
+    # Pin both models' prices independently of the shipped reference.
+    from siftd.pricing import PriceEntry
+
+    prices = [
+        PriceEntry("gpt-4o", "openai", 2, 6, 1, None, "fixture", None),
+        PriceEntry("gpt-4o-mini", "openai", 0.15, 0.6, 0.075, None, "fixture", None),
+    ]
+    monkeypatch.setattr("siftd.pricing._load_shipped", lambda: {(p.model, p.provider): p for p in prices})
+    session = tmp_path / ".config/Code/User/workspaceStorage/demo/chatSessions/attribution.json"
+    session.parent.mkdir(parents=True)
+    components = [
+        {"model": "gpt-4o", "inputTokens": 10, "cachedTokens": 2, "outputTokens": 3},
+        {"model": "gpt-4o-mini", "inputTokens": 20, "cachedTokens": 1, "outputTokens": 4},
+    ]
+    session.write_text(json.dumps({
+        "version": 3, "sessionId": "attribution", "creationDate": 1700000000000,
+        "requests": [{"requestId": "r", "responseId": "reply", "timestamp": 1700000000000,
+                      "message": {"text": "Ask a subagent"}, "modelId": "gpt-4o", "modelTotals": components}],
+    }))
+
+    for args in [("ingest", "-a", "vscode"), ("ingest", "-a", "vscode", "--reparse"), ("backfill", "--pricing")]:
+        cli(*args)
+        [row] = json.loads(cli("query", "--model", "gpt-4o", "--json"))["result"]
+        detail = json.loads(cli("show", row["id"], "--json"))
+        assert row["model"] == "gpt-4o" and row["tokens"] == 37
+        assert row["cost"] is None
+        assert (detail["model"], detail["total_input_tokens"], detail["total_output_tokens"]) == ("gpt-4o", 30, 7)
+        assert detail["token_coverage"]["responses"] == 1
+        # A report grouped by billable model cannot assign both rows to gpt-4o.
+        assert "gpt-4o" not in cli("report", "model-usage", "--var", "limit=3")
+        with closing(sqlite3.connect(tmp_path / "usage.db")) as conn:
+            assert conn.execute(
+                "SELECT model_id, input_tokens, output_tokens, cache_read_tokens, response_count, cost "
+                "FROM usage_by_conv_model"
+            ).fetchall() == [(None, 30, 7, 3, 1, None)]
+            allocation, = conn.execute("SELECT value FROM attributes WHERE key='usage.unallocated_model_totals'").fetchone()
+            assert json.loads(allocation) == components
+
+    # Reparse the same selected model with exactly one alternate billed model.
+    # At the reference mini rates, 0.8M × 0.15 + 0.2M × 0.075 + 0.1M × 0.60 = $0.195.
+    raw = json.loads(session.read_text())
+    raw["requests"][0]["modelTotals"] = [
+        {"model": "gpt-4o-mini", "inputTokens": 1_000_000, "cachedTokens": 200_000, "outputTokens": 100_000}
+    ]
+    session.write_text(json.dumps(raw))
+    cli("ingest", "-a", "vscode", "--reparse")
+    cli("backfill", "--pricing")
+    [row] = json.loads(cli("query", "--model", "gpt-4o", "--json"))["result"]
+    assert row["model"] == "gpt-4o" and row["cost"] == 0.195
+    assert ["gpt-4o-mini", "1", "1.0", "0.1", "1.1"] in [
+        line.split() for line in cli("report", "model-usage", "--var", "limit=3").splitlines()
+    ]
+    sliced = tmp_path / "slice.db"
+    cli("db", "slice", str(sliced))
+    for db in (tmp_path / "usage.db", sliced):
+        with closing(sqlite3.connect(db)) as conn:
+            assert conn.execute(
+                "SELECT m.raw_name, u.input_tokens, u.output_tokens, ROUND(u.cost, 4) FROM usage_by_conv_model u "
+                "JOIN models m ON m.id = u.model_id"
+            ).fetchall() == [("gpt-4o-mini", 1_000_000, 100_000, 0.195)]
+            assert conn.execute("SELECT model_name FROM conversation_stats").fetchone() == ("gpt-4o",)

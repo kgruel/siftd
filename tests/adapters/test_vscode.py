@@ -399,16 +399,25 @@ class TestDecoding:
         # Multi-provider cache rule applied separately: (2 + 21) + 20.
         assert response.usage == Usage(input_tokens=43, output_tokens=7)
         assert response.attributes["cache_read_input_tokens"] == "26"
-        assert response.model is None
+        assert response.model == "m"
+        assert json.loads(response.attributes["usage.unallocated_model_totals"]) == request["modelTotals"]
 
-    def test_model_totals_keep_zero_and_attribute_one_reported_model(self, tmp_path):
+    def test_model_totals_keep_zero_and_the_selected_model_when_the_billed_model_differs(self, tmp_path):
         totals = [{"model": "billed", "inputTokens": 0, "cachedTokens": 0, "outputTokens": 0}]
         path = _session_json(tmp_path, [_request(modelTotals=totals, promptTokens=99)])
         (conv,) = _assembly(path).conversations
         (response,) = conv.prompts[0].responses
         assert response.usage == Usage(input_tokens=0, output_tokens=0)
         assert response.attributes["cache_read_input_tokens"] == "0"
-        assert response.model == "billed"
+        assert response.model == "m"
+        assert response.attributes["usage.billed_model"] == "billed"
+
+    def test_sole_billed_model_can_supply_an_absent_request_model(self, tmp_path):
+        totals = [{"model": "billed", "inputTokens": 1, "cachedTokens": 0, "outputTokens": 2}]
+        path = _session_json(tmp_path, [_request(modelId=None, modelTotals=totals)])
+        (conv,) = _assembly(path).conversations
+        (response,) = conv.prompts[0].responses
+        assert response.model == "billed" and "usage.unallocated_model_totals" not in response.attributes
 
     @pytest.mark.parametrize(("fields", "expected"), [
         ({"promptTokens": 3, "completionTokens": 5, "lastCallCompletionTokens": 1}, Usage(3, 5)),
