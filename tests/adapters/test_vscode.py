@@ -450,7 +450,7 @@ class TestDecoding:
             {"kind": 1, "k": ["x"], "v": 1},  # before the root
             {"kind": 0, "v": header},
             {"kind": 2, "k": ["requests"], "v": [_request("ok")]},
-            {"kind": 3, "k": ["requests"], "v": 1},  # unknown kind
+            {"kind": 42, "k": ["requests"], "v": 1},  # unknown kind
             {"kind": 1, "k": ["requests", 9, "result"], "v": {}},  # no such request
             {"kind": 2, "k": [], "v": []},  # no key path
         ]
@@ -460,8 +460,28 @@ class TestDecoding:
         (conv,) = adapt(vscode).parse(S(kind="file", location=path))
         assert len(conv.prompts) == 1
         reasons = _assembly(path).ledger.reasons
-        for reason in ("patch:before-root", "patch:kind-3", "patch:path-missing", "patch:no-path"):
+        for reason in ("patch:before-root", "patch:kind-42", "patch:path-missing", "patch:no-path"):
             assert reasons[(Disposition.UNKNOWN, reason)] == 1, reason
+
+    def test_patch_replacement_truncation_and_delete_remove_superseded_facts(self, tmp_path):
+        # VS Code ObjectMutationLog emits a Push with i to replace an array suffix.
+        # A Push without v only truncates, and a Delete unsets an optional property.
+        request = _request(_invocation("keep"), _invocation("replaced"), result={"usage": {"promptTokens": 30}})
+        session = {"version": 3, "sessionId": "s", "creationDate": 1771376214522, "requests": [request]}
+        response = ["requests", 0, "response"]
+        patches = [
+            {"kind": 0, "v": session},
+            {"kind": 2, "k": response, "i": 1, "v": [_invocation("new"), _invocation("truncated")]},
+            {"kind": 2, "k": response, "i": 2},
+            {"kind": 3, "k": ["requests", 0, "result", "usage"]},
+        ]
+        path = tmp_path / "session.jsonl"
+        path.write_text("\n".join(json.dumps(patch) for patch in patches))
+        assembly = _assembly(path)
+        (conv,) = assembly.conversations
+        assert [call.external_id for call in _tool_calls(conv)] == ["keep", "new"]
+        assert conv.prompts[0].responses[0].usage is None
+        assert assembly.ledger.count(Disposition.UNKNOWN) == 0
 
     def test_a_session_without_creation_date_starts_at_its_latest_request(self, tmp_path):
         # The adapter has always dated such a session by its latest request (not the earliest).

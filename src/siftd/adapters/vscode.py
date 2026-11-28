@@ -99,7 +99,7 @@ TOOL_ALIASES: dict[str, str] = {
 _RAW_CONTENT_KINDS = frozenset({"inlineReference", "mcpServersStarting", "progressMessage", "warning", "command"})
 
 # JSONL patch kinds the replay folds into the session state (see _replay).
-_FOLDED_PATCH_KINDS = frozenset({0, 1, 2})
+_FOLDED_PATCH_KINDS = frozenset({0, 1, 2, 3})
 
 _IGNORED_THINKING_MARKER = "thinking:marker"
 _IGNORED_RESTATED_PENDING = "tool-invocation:pending-restated"
@@ -247,7 +247,7 @@ def _replay(path: Path, *, strict: bool) -> tuple[dict[str, Any] | None, list[st
                 raise AdapterParseError(f"VSCode source {path} has an invalid initial session payload")
             state = value if isinstance(value, dict) else None
             continue
-        if kind not in (1, 2):
+        if kind not in (1, 2, 3):
             unapplied.append(f"patch:kind-{kind}")
             continue
         if state is None:
@@ -257,7 +257,10 @@ def _replay(path: Path, *, strict: bool) -> tuple[dict[str, Any] | None, list[st
         if not isinstance(key_path, list) or not key_path:
             unapplied.append("patch:no-path")
             continue
-        applied = _set_at_path(state, key_path, value) if kind == 1 else _append_at_path(state, key_path, value)
+        if kind == 2:
+            applied = _append_at_path(state, key_path, value, patch.get("i"))
+        else:
+            applied = _set_at_path(state, key_path, value, delete=kind == 3)
         if not applied:
             unapplied.append("patch:path-missing")
 
@@ -266,56 +269,59 @@ def _replay(path: Path, *, strict: bool) -> tuple[dict[str, Any] | None, list[st
     return state, unapplied, malformed
 
 
-def _set_at_path(obj: dict | list, path: list, value) -> bool:
-    """Set a value at a nested key path. False when the path does not exist."""
+def _path_parent(obj, path: list):
+    """Resolve an existing patch parent. VS Code paths contain object keys and array indices."""
+    for key in path[:-1]:
+        if isinstance(obj, list) and type(key) is int and 0 <= key < len(obj):
+            obj = obj[key]
+        elif isinstance(obj, dict) and isinstance(key, str):
+            obj = obj.get(key)
+        else:
+            return None
+    return obj
+
+
+def _set_at_path(obj: dict | list, path: list, value, *, delete: bool = False) -> bool:
     if not path:
         return False
-    for key in path[:-1]:
-        if isinstance(obj, list) and isinstance(key, int):
-            if 0 <= key < len(obj):
-                obj = obj[key]
-            else:
-                return False
-        elif isinstance(obj, dict):
-            child = obj.get(key)
-            if child is None:
-                return False
-            obj = child
+    parent = _path_parent(obj, path)
+    key = path[-1]
+    if isinstance(parent, list) and type(key) is int and 0 <= key < len(parent):
+        # Setting an array element to undefined retains its index, as JSON null.
+        parent[key] = None if delete else value
+        return True
+    if isinstance(parent, dict) and isinstance(key, str):
+        if delete:
+            parent.pop(key, None)
         else:
-            return False
+            parent[key] = value
+        return True
+    return False
 
-    final = path[-1]
-    if isinstance(obj, list) and isinstance(final, int):
-        if 0 <= final < len(obj):
-            obj[final] = value
-            return True
+
+def _append_at_path(obj: dict | list, path: list, value, start=None) -> bool:
+    """Replace a suffix at the optional splice index, or append to the array."""
+    if not path or (value is not None and not isinstance(value, list)):
         return False
-    if isinstance(obj, dict):
-        obj[final] = value
-        return True
-    return False
-
-
-def _append_at_path(obj: dict | list, path: list, value) -> bool:
-    """Append items to an array at a nested key path. False when the path or value does not fit."""
-    for key in path:
-        if isinstance(obj, list) and isinstance(key, int):
-            if 0 <= key < len(obj):
-                obj = obj[key]
-            else:
-                return False
-        elif isinstance(obj, dict):
-            child = obj.get(key)
-            if child is None:
-                return False
-            obj = child
-        else:
+    parent = _path_parent(obj, path)
+    key = path[-1]
+    if isinstance(parent, dict) and isinstance(key, str):
+        items = parent.get(key)
+    elif isinstance(parent, list) and type(key) is int and 0 <= key < len(parent):
+        items = parent[key]
+    else:
+        return False
+    if items is None:
+        items = []
+    if not isinstance(items, list):
+        return False
+    if start is not None:
+        if type(start) is not int or not 0 <= start <= len(items):
             return False
-
-    if isinstance(obj, list) and isinstance(value, list):
-        obj.extend(value)
-        return True
-    return False
+        del items[start:]
+    items.extend(value or [])
+    parent[key] = items
+    return True
 
 
 # --- Decoding ------------------------------------------------------------------
@@ -350,7 +356,8 @@ class VSCodeDecoder:
     | `request:not-an-object` | Unknown (`request:not-an-object`) | A request entry that is not an object. |
     | `patch:0` | folded by the reader | JSONL root: the session object the later patches build on. Not a record. |
     | `patch:1` | folded by the reader | JSONL set at a key path. Not a record. |
-    | `patch:2` | folded by the reader | JSONL append to an array at a key path. Not a record. |
+    | `patch:2` | folded by the reader | Append to an array or replace its suffix at the stated index. |
+    | `patch:3` | folded by the reader | Delete an object property. |
     | `patch:unapplied` | Unknown (`patch:<reason>`) | A patch the replay could not apply: an unknown kind, no key path, a path that does not exist, or no root yet. The state it would have changed is missing, so the record is counted. |
 
     Not stored, and not records: session fields such as `customTitle`,
