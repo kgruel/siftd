@@ -646,4 +646,5 @@ absolute and relative `OPENCODE_DB` overrides.
 The original Fable 5.2 high-effort review completed. Its second pass read the
 expanded storage, adapter and tracking changes, then reached the Claude Code
 Fable quota before delivering a verdict on session billing and the native
-2.x reader. The right-hand Rex pane retains the review conversation.
+2.x reader. Claude Code confirmed that the right-hand Rex pane will resume
+this same review automatically on December 1 at 06:00 America/Chicago.
