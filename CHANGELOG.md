@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `siftd ingest --import PATH` imports ChatGPT, Claude, and Gemini Apps exports from files or folders into a durable local mirror. `siftd adapters` reports mirror status and file counts.
+
 - A weekly upstream check covers all seven core harnesses. Run `./dev upstream-format <adapter>` for the same comparison locally.
 
 - `peek --follow` streams Antigravity CLI prompts, canonical tool calls, and cache-inclusive planner usage.
@@ -32,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Database inspection, restore and receive previews, and vacuum run through the database API.
 
 ### Fixed
+
+- Web imports preserve searchable transcripts across malformed updates, route mixed-provider ZIP entries to the correct adapter, and repair missing Gemini Web harness names.
 
 - Copilot CLI discovers the current session directory, counts persisted per-call usage and maps built-in `grep` to `search.grep`.
 - OpenCode reads native 2.x SQLite sessions, including split and inline tool calls. OpenCode input totals include both cache reads and writes. Output billing distinguishes separately reported reasoning tokens where the source establishes the convention.

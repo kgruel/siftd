@@ -1,0 +1,83 @@
+{
+  "siftd_mirror": 1,
+  "adapter": "claude_web",
+  "id": "synthetic-claude-chat-1",
+  "origin": "api",
+  "fixture_metadata": {
+    "synthetic": true
+  },
+  "conversation": {
+    "uuid": "synthetic-claude-chat-1",
+    "created_at": "2026-10-24T00:00:00Z",
+    "updated_at": "2026-10-24T00:01:00Z",
+    "chat_messages": [
+      {
+        "uuid": "prompt",
+        "sender": "human",
+        "parent_message_uuid": "00000000-root",
+        "created_at": "2026-10-24T00:00:00Z",
+        "content": [
+          {
+            "type": "text",
+            "text": "Find it."
+          }
+        ]
+      },
+      {
+        "uuid": "answer",
+        "sender": "assistant",
+        "parent_message_uuid": "prompt",
+        "created_at": "2026-10-24T00:00:00Z",
+        "content": [
+          {
+            "type": "text",
+            "text": "Searching.",
+            "start_timestamp": "2026-10-24T00:00:01Z"
+          },
+          {
+            "type": "tool_use",
+            "id": "search",
+            "name": "ToolSearch",
+            "input": {
+              "q": "mail"
+            },
+            "start_timestamp": "2026-10-24T00:00:02Z"
+          },
+          {
+            "type": "tool_result",
+            "tool_use_id": "search",
+            "structured_content": {
+              "tools": [
+                "mcp__Synthetic__tool"
+              ]
+            },
+            "meta": {
+              "source": "synthetic"
+            },
+            "start_timestamp": "2026-10-24T00:00:03Z"
+          },
+          {
+            "type": "tool_use",
+            "id": "mcp",
+            "name": "mcp__Synthetic__tool",
+            "input": {},
+            "start_timestamp": "2026-10-24T00:00:04Z"
+          },
+          {
+            "type": "tool_result",
+            "tool_use_id": "mcp",
+            "content": [
+              {
+                "type": "text",
+                "text": "Failed."
+              }
+            ],
+            "is_error": true,
+            "start_timestamp": "2026-10-24T00:00:05Z"
+          }
+        ]
+      }
+    ],
+    "current_leaf_message_uuid": "answer"
+  }
+}

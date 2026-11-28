@@ -1,0 +1,97 @@
+{
+  "siftd_mirror": 1,
+  "adapter": "chatgpt_web",
+  "id": "synthetic-chat-1",
+  "origin": "api",
+  "fixture_metadata": {
+    "synthetic": true
+  },
+  "conversation": {
+    "create_time": 1792814400.5,
+    "update_time": 1792814500.75,
+    "current_node": "a-answer",
+    "mapping": {
+      "a-answer": {
+        "parent": "m-prompt",
+        "message": {
+          "author": {
+            "role": "assistant"
+          },
+          "recipient": "all",
+          "metadata": {
+            "model_slug": "model-b"
+          },
+          "create_time": 1792814401.25,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Answer."
+            ]
+          }
+        }
+      },
+      "b-inactive": {
+        "parent": "m-prompt",
+        "message": {
+          "author": {
+            "role": "assistant"
+          },
+          "recipient": "all",
+          "metadata": {
+            "model_slug": "model-a"
+          },
+          "create_time": 1792814401.25,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Inactive."
+            ]
+          }
+        }
+      },
+      "m-prompt": {
+        "parent": "s-system",
+        "message": {
+          "author": {
+            "role": "user"
+          },
+          "recipient": "all",
+          "metadata": {
+            "model_slug": "model-a"
+          },
+          "create_time": 1792814401.25,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Question."
+            ]
+          }
+        }
+      },
+      "s-system": {
+        "parent": "z-root",
+        "message": {
+          "author": {
+            "role": "system"
+          },
+          "recipient": "all",
+          "metadata": {
+            "model_slug": "model-a"
+          },
+          "create_time": 1792814401.25,
+          "content": {
+            "content_type": "text",
+            "parts": [
+              "Hidden."
+            ]
+          }
+        }
+      },
+      "z-root": {
+        "parent": null,
+        "message": null
+      }
+    },
+    "gizmo_id": "g-p-project"
+  }
+}

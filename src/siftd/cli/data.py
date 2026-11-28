@@ -507,6 +507,8 @@ def cmd_ingest(args) -> int:
                 on_notice=_on_egress_notice,
                 reparse=args.reparse,
                 force=args.force,
+                imports=args.import_path,
+                no_fetch=args.no_fetch,
             )
     except AdapterSelectionError as exc:
         message = str(exc)
@@ -1822,6 +1824,8 @@ def build_data_parser(subparsers) -> None:
     p_ingest.add_argument("-p", "--path", action="append", metavar="DIR", help="Additional directories to scan (can be repeated)")
     p_ingest.add_argument("-a", "--adapter", action="append", metavar="NAME", help="Only run specific adapter(s) (can be repeated)")
     p_ingest.add_argument("--json", action="store_true", help="Output newline-delimited JSON events")
+    p_ingest.add_argument("--import", dest="import_path", action="append", metavar="PATH", help="Import an export file or folder (repeatable)")
+    p_ingest.add_argument("--no-fetch", action="store_true", help="Skip explicit imports")
     p_ingest.add_argument("--rebuild-fts", action="store_true", help="Rebuild FTS index from existing data (skips ingestion)")
     p_ingest.add_argument(
         "--reparse",

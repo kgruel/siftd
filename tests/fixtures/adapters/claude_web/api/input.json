@@ -1,0 +1,780 @@
+{
+  "siftd_mirror": 1,
+  "adapter": "claude_web",
+  "id": "synthetic-claude-chat-1",
+  "updated_at": "2026-10-24T00:00:00+00:00",
+  "origin": "api",
+  "acquired_at": "2026-10-24T00:00:00+00:00",
+  "account": null,
+  "listing": {
+    "project": {
+      "name": "Synthetic Web Project"
+    }
+  },
+  "fixture_metadata": {
+    "sanitized": true
+  },
+  "conversation": {
+    "uuid": "synthetic-id-048",
+    "name": "Synthetic Web Conversation",
+    "model": "synthetic-model",
+    "created_at": "2026-10-24T00:00:00.000Z",
+    "updated_at": "2026-10-24T00:00:00.000Z",
+    "current_leaf_message_uuid": "10000000-0000-4000-8000-000000000012",
+    "chat_messages": [
+      {
+        "uuid": "10000000-0000-4000-8000-000000000001",
+        "text": "Synthetic sanitized content.",
+        "content": [
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "text",
+            "text": "Synthetic sanitized content.",
+            "citations": []
+          }
+        ],
+        "sender": "human",
+        "index": 0,
+        "created_at": "2026-10-24T00:00:00.000Z",
+        "attachments": [],
+        "files": [
+          {
+            "success": true,
+            "file_kind": "document",
+            "file_uuid": "synthetic-id-142",
+            "file_name": "synthetic-attachment.bin",
+            "created_at": "2026-10-24T00:00:00.000Z",
+            "size_bytes": 1,
+            "thumbnail_asset": {
+              "url": "https://example.invalid/",
+              "file_variant": "synthetic",
+              "primary_color": "Synthetic sanitized content.",
+              "image_width": 1,
+              "image_height": 1
+            },
+            "document_asset": {
+              "url": "https://example.invalid/",
+              "file_variant": "synthetic",
+              "page_count": 1,
+              "token_count": 1
+            },
+            "uuid": "synthetic-id-142"
+          }
+        ],
+        "parent_message_uuid": "00000000-0000-4000-8000-000000000000"
+      },
+      {
+        "uuid": "10000000-0000-4000-8000-000000000002",
+        "text": "Synthetic sanitized content.",
+        "content": [
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "thinking",
+            "thinking": "Synthetic sanitized content.",
+            "summaries": [
+              {
+                "summary": "Synthetic sanitized content."
+              },
+              {
+                "summary": "Synthetic sanitized content."
+              }
+            ],
+            "cut_off": false,
+            "truncated": false,
+            "hidden": false,
+            "thinking_hidden": true
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "text",
+            "text": "Synthetic sanitized content.",
+            "citations": []
+          }
+        ],
+        "sender": "assistant",
+        "index": 1,
+        "created_at": "2026-10-24T00:00:00.000Z",
+        "attachments": [],
+        "files": [],
+        "parent_message_uuid": "10000000-0000-4000-8000-000000000001"
+      },
+      {
+        "uuid": "10000000-0000-4000-8000-000000000003",
+        "text": "Synthetic sanitized content.",
+        "content": [
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "text",
+            "text": "Synthetic sanitized content.",
+            "citations": []
+          }
+        ],
+        "sender": "human",
+        "index": 2,
+        "created_at": "2026-10-24T00:00:00.000Z",
+        "attachments": [],
+        "files": [],
+        "parent_message_uuid": "10000000-0000-4000-8000-000000000002"
+      },
+      {
+        "uuid": "10000000-0000-4000-8000-000000000004",
+        "text": "Synthetic sanitized content.",
+        "content": [
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "text",
+            "text": "Synthetic sanitized content.",
+            "citations": []
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "tool_use",
+            "id": "toolu_synthetic_148",
+            "name": "ToolSearch",
+            "input": {
+              "query": "Synthetic sanitized content.",
+              "max_results": 1
+            },
+            "message": "Synthetic sanitized content."
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "tool_result",
+            "tool_use_id": "toolu_synthetic_148",
+            "name": "ToolSearch",
+            "content": [
+              {
+                "type": "text",
+                "text": "Synthetic sanitized content."
+              }
+            ],
+            "is_error": false,
+            "meta": {
+              "tool_references": [
+                "Synthetic sanitized content.",
+                "Synthetic sanitized content.",
+                "Synthetic sanitized content."
+              ]
+            },
+            "integration_name": "Synthetic MCP"
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "tool_use",
+            "id": "toolu_synthetic_147",
+            "name": "mcp__Synthetic__tool",
+            "input": {
+              "query": "Synthetic sanitized content.",
+              "pageSize": 1
+            },
+            "message": "Synthetic sanitized content.",
+            "integration_name": "Synthetic MCP",
+            "mcp_server_url": "https://example.invalid/"
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "tool_result",
+            "tool_use_id": "toolu_synthetic_147",
+            "name": "mcp__Synthetic__tool",
+            "content": [
+              {
+                "type": "text",
+                "text": "Synthetic sanitized content."
+              },
+              {
+                "type": "text",
+                "text": "Synthetic sanitized content."
+              }
+            ],
+            "is_error": false,
+            "structured_content": {
+              "nextPageToken": "Synthetic sanitized content.",
+              "resultCountEstimate": "Synthetic sanitized content.",
+              "threads": [
+                {
+                  "id": "synthetic-id-046",
+                  "messageCount": 1,
+                  "messages": [
+                    {
+                      "date": "Synthetic sanitized content.",
+                      "historyId": "Synthetic sanitized content.",
+                      "id": "synthetic-id-046",
+                      "internalDate": "Synthetic sanitized content.",
+                      "labelIds": [
+                        "Synthetic sanitized content.",
+                        "Synthetic sanitized content.",
+                        "Synthetic sanitized content."
+                      ],
+                      "sender": "Synthetic sanitized content.",
+                      "sizeEstimate": 1,
+                      "snippet": "Synthetic sanitized content.",
+                      "subject": "Synthetic sanitized content.",
+                      "threadId": "Synthetic sanitized content.",
+                      "toRecipients": [
+                        "Synthetic sanitized content."
+                      ],
+                      "viewUrl": "Synthetic sanitized content."
+                    }
+                  ],
+                  "viewUrl": "Synthetic sanitized content."
+                }
+              ]
+            },
+            "integration_name": "Synthetic MCP",
+            "mcp_server_url": "https://example.invalid/"
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "text",
+            "text": "Synthetic sanitized content.",
+            "citations": []
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "tool_use",
+            "id": "toolu_synthetic_145",
+            "name": "mcp__Synthetic__tool",
+            "input": {
+              "threadId": "Synthetic sanitized content.",
+              "messageFormat": "Synthetic sanitized content."
+            },
+            "message": "Synthetic sanitized content.",
+            "integration_name": "Synthetic MCP",
+            "mcp_server_url": "https://example.invalid/"
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "tool_use",
+            "id": "toolu_synthetic_146",
+            "name": "mcp__Synthetic__tool",
+            "input": {
+              "threadId": "Synthetic sanitized content.",
+              "messageFormat": "Synthetic sanitized content."
+            },
+            "message": "Synthetic sanitized content.",
+            "integration_name": "Synthetic MCP",
+            "mcp_server_url": "https://example.invalid/"
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "tool_result",
+            "tool_use_id": "toolu_synthetic_145",
+            "name": "mcp__Synthetic__tool",
+            "content": [
+              {
+                "type": "text",
+                "text": "Synthetic sanitized content."
+              }
+            ],
+            "is_error": false,
+            "structured_content": {
+              "id": "synthetic-id-045",
+              "messageCount": 1,
+              "messages": [
+                {
+                  "attachmentIds": [
+                    "Synthetic sanitized content.",
+                    "Synthetic sanitized content.",
+                    "Synthetic sanitized content.",
+                    "Synthetic sanitized content.",
+                    "Synthetic sanitized content.",
+                    "Synthetic sanitized content.",
+                    "Synthetic sanitized content.",
+                    "Synthetic sanitized content.",
+                    "Synthetic sanitized content."
+                  ],
+                  "attachments": [
+                    {
+                      "filename": "Synthetic sanitized content.",
+                      "id": "synthetic-id-100",
+                      "mimeType": "Synthetic sanitized content.",
+                      "partId": "Synthetic sanitized content."
+                    }
+                  ],
+                  "ccRecipients": [
+                    "Synthetic sanitized content."
+                  ],
+                  "date": "Synthetic sanitized content.",
+                  "historyId": "Synthetic sanitized content.",
+                  "id": "synthetic-id-045",
+                  "internalDate": "Synthetic sanitized content.",
+                  "labelIds": [
+                    "Synthetic sanitized content.",
+                    "Synthetic sanitized content.",
+                    "Synthetic sanitized content."
+                  ],
+                  "plaintextBody": "Synthetic sanitized content.",
+                  "sender": "Synthetic sanitized content.",
+                  "sizeEstimate": 1,
+                  "snippet": "Synthetic sanitized content.",
+                  "subject": "Synthetic sanitized content.",
+                  "threadId": "Synthetic sanitized content.",
+                  "toRecipients": [
+                    "Synthetic sanitized content."
+                  ],
+                  "viewUrl": "Synthetic sanitized content."
+                }
+              ],
+              "viewUrl": "Synthetic sanitized content."
+            },
+            "integration_name": "Synthetic MCP",
+            "mcp_server_url": "https://example.invalid/"
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "tool_result",
+            "tool_use_id": "toolu_synthetic_146",
+            "name": "mcp__Synthetic__tool",
+            "content": [
+              {
+                "type": "text",
+                "text": "Synthetic sanitized content."
+              },
+              {
+                "type": "text",
+                "text": "Synthetic sanitized content."
+              }
+            ],
+            "is_error": false,
+            "structured_content": {
+              "id": "synthetic-id-027",
+              "messageCount": 1,
+              "messages": [
+                {
+                  "ccRecipients": [
+                    "Synthetic sanitized content."
+                  ],
+                  "date": "Synthetic sanitized content.",
+                  "historyId": "Synthetic sanitized content.",
+                  "id": "synthetic-id-027",
+                  "internalDate": "Synthetic sanitized content.",
+                  "labelIds": [
+                    "Synthetic sanitized content.",
+                    "Synthetic sanitized content.",
+                    "Synthetic sanitized content."
+                  ],
+                  "plaintextBody": "Synthetic sanitized content.",
+                  "sender": "Synthetic sanitized content.",
+                  "sizeEstimate": 1,
+                  "snippet": "Synthetic sanitized content.",
+                  "subject": "Synthetic sanitized content.",
+                  "threadId": "Synthetic sanitized content.",
+                  "toRecipients": [
+                    "Synthetic sanitized content."
+                  ],
+                  "viewUrl": "Synthetic sanitized content."
+                }
+              ],
+              "viewUrl": "Synthetic sanitized content."
+            },
+            "integration_name": "Synthetic MCP",
+            "mcp_server_url": "https://example.invalid/"
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "tool_use",
+            "id": "toolu_synthetic_143",
+            "name": "ToolSearch",
+            "input": {
+              "query": "Synthetic sanitized content.",
+              "max_results": 1
+            },
+            "message": "Synthetic sanitized content."
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "tool_result",
+            "tool_use_id": "toolu_synthetic_143",
+            "name": "ToolSearch",
+            "content": [
+              {
+                "type": "text",
+                "text": "Synthetic sanitized content."
+              }
+            ],
+            "is_error": false,
+            "meta": {
+              "tool_references": [
+                "Synthetic sanitized content.",
+                "Synthetic sanitized content.",
+                "Synthetic sanitized content.",
+                "Synthetic sanitized content.",
+                "Synthetic sanitized content."
+              ]
+            },
+            "integration_name": "Synthetic MCP"
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "thinking",
+            "thinking": "Synthetic sanitized content.",
+            "summaries": [
+              {
+                "summary": "Synthetic sanitized content."
+              }
+            ],
+            "cut_off": false,
+            "truncated": false,
+            "hidden": false,
+            "thinking_hidden": true
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "text",
+            "text": "Synthetic sanitized content.",
+            "citations": []
+          }
+        ],
+        "sender": "assistant",
+        "index": 3,
+        "created_at": "2026-10-24T00:00:00.000Z",
+        "attachments": [],
+        "files": [],
+        "parent_message_uuid": "10000000-0000-4000-8000-000000000003"
+      },
+      {
+        "uuid": "10000000-0000-4000-8000-000000000005",
+        "text": "Synthetic sanitized content.",
+        "content": [
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "text",
+            "text": "Synthetic sanitized content.",
+            "citations": []
+          }
+        ],
+        "sender": "human",
+        "index": 4,
+        "created_at": "2026-10-24T00:00:00.000Z",
+        "attachments": [],
+        "files": [
+          {
+            "success": true,
+            "file_kind": "document",
+            "file_uuid": "synthetic-id-049",
+            "file_name": "synthetic-attachment.bin",
+            "created_at": "2026-10-24T00:00:00.000Z",
+            "size_bytes": 1,
+            "thumbnail_asset": {
+              "url": "https://example.invalid/",
+              "file_variant": "synthetic",
+              "primary_color": "Synthetic sanitized content.",
+              "image_width": 1,
+              "image_height": 1
+            },
+            "document_asset": {
+              "url": "https://example.invalid/",
+              "file_variant": "synthetic",
+              "page_count": 1,
+              "token_count": 1
+            },
+            "uuid": "synthetic-id-049"
+          }
+        ],
+        "parent_message_uuid": "10000000-0000-4000-8000-000000000004"
+      },
+      {
+        "uuid": "10000000-0000-4000-8000-000000000006",
+        "text": "Synthetic sanitized content.",
+        "content": [
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "thinking",
+            "thinking": "Synthetic sanitized content.",
+            "summaries": [
+              {
+                "summary": "Synthetic sanitized content."
+              },
+              {
+                "summary": "Synthetic sanitized content."
+              }
+            ],
+            "cut_off": false,
+            "truncated": false,
+            "hidden": false,
+            "thinking_hidden": true
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "text",
+            "text": "Synthetic sanitized content.",
+            "citations": []
+          }
+        ],
+        "sender": "assistant",
+        "index": 5,
+        "created_at": "2026-10-24T00:00:00.000Z",
+        "attachments": [],
+        "files": [],
+        "parent_message_uuid": "10000000-0000-4000-8000-000000000005"
+      },
+      {
+        "uuid": "10000000-0000-4000-8000-000000000007",
+        "text": "Synthetic sanitized content.",
+        "content": [
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "text",
+            "text": "Synthetic sanitized content.",
+            "citations": []
+          }
+        ],
+        "sender": "human",
+        "index": 6,
+        "created_at": "2026-10-24T00:00:00.000Z",
+        "attachments": [],
+        "files": [],
+        "parent_message_uuid": "10000000-0000-4000-8000-000000000006"
+      },
+      {
+        "uuid": "10000000-0000-4000-8000-000000000008",
+        "text": "Synthetic sanitized content.",
+        "content": [
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "thinking",
+            "thinking": "Synthetic sanitized content.",
+            "summaries": [
+              {
+                "summary": "Synthetic sanitized content."
+              }
+            ],
+            "cut_off": false,
+            "truncated": false,
+            "hidden": false,
+            "thinking_hidden": true
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "text",
+            "text": "Synthetic sanitized content.",
+            "citations": []
+          }
+        ],
+        "sender": "assistant",
+        "index": 7,
+        "created_at": "2026-10-24T00:00:00.000Z",
+        "attachments": [],
+        "files": [],
+        "parent_message_uuid": "10000000-0000-4000-8000-000000000007"
+      },
+      {
+        "uuid": "10000000-0000-4000-8000-000000000009",
+        "text": "Synthetic sanitized content.",
+        "content": [
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "text",
+            "text": "Synthetic sanitized content.",
+            "citations": []
+          }
+        ],
+        "sender": "human",
+        "index": 8,
+        "created_at": "2026-10-24T00:00:00.000Z",
+        "attachments": [],
+        "files": [],
+        "parent_message_uuid": "10000000-0000-4000-8000-000000000008"
+      },
+      {
+        "uuid": "10000000-0000-4000-8000-000000000010",
+        "text": "Synthetic sanitized content.",
+        "content": [
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "thinking",
+            "thinking": "Synthetic sanitized content.",
+            "summaries": [
+              {
+                "summary": "Synthetic sanitized content."
+              }
+            ],
+            "cut_off": false,
+            "truncated": false,
+            "hidden": false,
+            "thinking_hidden": true
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "tool_use",
+            "id": "toolu_synthetic_144",
+            "name": "mcp__Synthetic__tool",
+            "input": {
+              "kind": "Synthetic sanitized content.",
+              "variants": [
+                {
+                  "body": "Synthetic sanitized content.",
+                  "label": "Synthetic sanitized content.",
+                  "subject": "Synthetic sanitized content."
+                }
+              ],
+              "summary_title": "Synthetic sanitized content."
+            },
+            "integration_name": "Synthetic MCP"
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "tool_result",
+            "tool_use_id": "toolu_synthetic_144",
+            "name": "Synthetic Web Conversation",
+            "content": [
+              {
+                "type": "text",
+                "text": "Synthetic sanitized content."
+              }
+            ],
+            "is_error": false,
+            "integration_name": "Synthetic MCP"
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "text",
+            "text": "Synthetic sanitized content.",
+            "citations": []
+          }
+        ],
+        "sender": "assistant",
+        "index": 9,
+        "created_at": "2026-10-24T00:00:00.000Z",
+        "attachments": [],
+        "files": [],
+        "parent_message_uuid": "10000000-0000-4000-8000-000000000009"
+      },
+      {
+        "uuid": "10000000-0000-4000-8000-000000000011",
+        "text": "Synthetic sanitized content.",
+        "content": [
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "text",
+            "text": "Synthetic sanitized content.",
+            "citations": []
+          }
+        ],
+        "sender": "human",
+        "index": 10,
+        "created_at": "2026-10-24T00:00:00.000Z",
+        "attachments": [],
+        "files": [],
+        "parent_message_uuid": "10000000-0000-4000-8000-000000000010"
+      },
+      {
+        "uuid": "10000000-0000-4000-8000-000000000013",
+        "text": "Synthetic sanitized content.",
+        "content": [
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "thinking",
+            "thinking": "Synthetic sanitized content.",
+            "summaries": [
+              {
+                "summary": "Synthetic sanitized content."
+              }
+            ],
+            "cut_off": false,
+            "truncated": false,
+            "hidden": false,
+            "thinking_hidden": true
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "text",
+            "text": "Synthetic sanitized content.",
+            "citations": []
+          }
+        ],
+        "sender": "assistant",
+        "index": 11,
+        "created_at": "2026-10-24T00:00:00.000Z",
+        "attachments": [],
+        "files": [],
+        "parent_message_uuid": "10000000-0000-4000-8000-000000000011"
+      },
+      {
+        "uuid": "10000000-0000-4000-8000-000000000014",
+        "text": "Synthetic sanitized content.",
+        "content": [
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "text",
+            "text": "Synthetic sanitized content.",
+            "citations": []
+          }
+        ],
+        "sender": "human",
+        "index": 12,
+        "created_at": "2026-10-24T00:00:00.000Z",
+        "attachments": [],
+        "files": [],
+        "parent_message_uuid": "10000000-0000-4000-8000-000000000013"
+      },
+      {
+        "uuid": "10000000-0000-4000-8000-000000000012",
+        "text": "Synthetic sanitized content.",
+        "content": [
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "thinking",
+            "thinking": "Synthetic sanitized content.",
+            "summaries": [
+              {
+                "summary": "Synthetic sanitized content."
+              }
+            ],
+            "cut_off": false,
+            "truncated": false,
+            "hidden": false,
+            "thinking_hidden": true
+          },
+          {
+            "start_timestamp": "2026-10-24T00:00:00.000Z",
+            "stop_timestamp": "2026-10-24T00:00:00.000Z",
+            "type": "text",
+            "text": "Synthetic sanitized content.",
+            "citations": []
+          }
+        ],
+        "sender": "assistant",
+        "index": 13,
+        "created_at": "2026-10-24T00:00:00.000Z",
+        "attachments": [],
+        "files": [],
+        "parent_message_uuid": "10000000-0000-4000-8000-000000000014"
+      }
+    ]
+  }
+}

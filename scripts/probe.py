@@ -41,6 +41,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from siftd.dateparse import to_utc
+
 if TYPE_CHECKING:
     from siftd.domain import Conversation, Response
 
@@ -483,6 +485,148 @@ def _native_aider(path: Path) -> Tally:
     return t
 
 
+def _native_claude_web(path: Path) -> Tally:
+    """Count active Claude web messages and embedded tool blocks from the mirror."""
+    envelope = _load_json_object(path)
+    conversation = _obj(envelope.get("conversation"))
+    messages = _list(conversation.get("chat_messages"))
+    message_indexes: dict[str, int] = {}
+    for index, raw in enumerate(messages):
+        message_id = _obj(raw).get("uuid")
+        if isinstance(message_id, str) and message_id:
+            message_indexes[message_id] = index
+
+    active: list[int] = []
+    has_parent_pointers = bool(messages) and all(
+        isinstance(message, dict) and "parent_message_uuid" in message for message in messages
+    )
+    position: int | None = None
+    if not has_parent_pointers:
+        active = list(range(len(messages)))
+    elif envelope.get("origin") == "export":
+        parents = {
+            message.get("parent_message_uuid")
+            for message in messages
+            if isinstance(message, dict)
+            and isinstance(message.get("parent_message_uuid"), str)
+            and not message.get("parent_message_uuid", "").startswith("00000000")
+        }
+        leaves = [
+            index
+            for index, raw in enumerate(messages)
+            if (message_id := _obj(raw).get("uuid")) and message_id not in parents
+        ]
+        def export_leaf_key(index: int) -> tuple[bool, datetime, int, int]:
+            message = _obj(messages[index])
+            created_at = message.get("created_at")
+            try:
+                timestamp = to_utc(created_at) if isinstance(created_at, str) else None
+            except ValueError:
+                timestamp = None
+            message_index = message.get("index")
+            fallback_index = (
+                message_index
+                if isinstance(message_index, int) and not isinstance(message_index, bool)
+                else index
+            )
+            return (
+                timestamp is not None,
+                timestamp if timestamp is not None else datetime.min.replace(tzinfo=UTC),
+                fallback_index,
+                index,
+            )
+
+        position = max(leaves, key=export_leaf_key, default=len(messages) - 1)
+    else:
+        leaf = conversation.get("current_leaf_message_uuid")
+        position = message_indexes.get(leaf) if isinstance(leaf, str) else None
+        if not isinstance(leaf, str) or not leaf:
+            active = list(range(len(messages)))
+    seen: set[int] = set()
+    while position is not None and position not in seen:
+        seen.add(position)
+        active.append(position)
+        parent = _obj(messages[position]).get("parent_message_uuid")
+        if not isinstance(parent, str) or parent.startswith("00000000"):
+            break
+        position = message_indexes.get(parent)
+    if seen:
+        active.reverse()
+
+    tally = Tally()
+    tally.records["chat_message"] = len(messages)
+    for index in active:
+        message = _obj(messages[index])
+        if message.get("sender") == "human":
+            tally.user += 1
+        elif message.get("sender") == "assistant":
+            tally.assistant += 1
+            for block in _blocks(message.get("content")):
+                if block.get("type") == "tool_use":
+                    tally.tool_calls += 1
+                elif block.get("type") == "tool_result":
+                    tally.tool_results += 1
+    return tally
+
+
+def _native_chatgpt_web(path: Path) -> Tally:
+    """Count active ChatGPT nodes directly from a mirror envelope."""
+    envelope = _load_json_object(path)
+    conversation = _obj(envelope.get("conversation"))
+    mapping = _obj(conversation.get("mapping"))
+    active: set[str] = set()
+    node_id = conversation.get("current_node")
+    while isinstance(node_id, str) and node_id in mapping and node_id not in active:
+        active.add(node_id)
+        node_id = _obj(mapping[node_id]).get("parent")
+
+    tally = Tally()
+    tally.records["mapping_node"] = len(mapping)
+    for node_id in active:
+        message = _obj(_obj(mapping[node_id]).get("message"))
+        if not message:
+            continue
+        role = _obj(message.get("author")).get("role")
+        kind = _obj(message.get("content")).get("content_type")
+        if role == "system" or kind in {"reasoning_recap", "user_editable_context", "model_editable_context"}:
+            continue
+        if role == "user":
+            tally.user += 1
+        elif role == "assistant":
+            if (message.get("recipient") or "all") == "all":
+                tally.assistant += 1
+            else:
+                tally.tool_calls += 1
+        elif role == "tool":
+            tally.tool_results += 1
+    return tally
+
+
+def _native_gemini_web(path: Path) -> Tally:
+    """Count linked prompt/response rows directly from a Gemini Takeout mirror log."""
+    envelope = _load_json_object(path)
+    tally = Tally()
+    if envelope.get("origin") != "takeout":
+        return tally  # API positional decoding is added with the pull channel.
+    records = _list(envelope.get("conversation"))
+    tally.records["activity"] = len(records)
+    for raw_record in records:
+        record = _obj(raw_record)
+        if not isinstance(record.get("thread_id"), str) or not isinstance(record.get("prompt"), str):
+            continue  # The adapter deliberately records these as activity:no-thread.
+        tally.user += 1
+        response = record.get("safeHtmlItem")
+        if isinstance(response, str) or (
+            isinstance(response, list)
+            and any(
+                isinstance(block, dict) and isinstance(block.get("html"), str)
+                for block in response
+            )
+        ):
+            tally.assistant += 1
+    return tally
+
+
 class NativeCounter(NamedTuple):
     count: Callable[[Path], Tally]
     records_usage: bool  # does the format record token usage at all?
@@ -497,6 +641,9 @@ NATIVE_COUNTERS: dict[str, NativeCounter] = {
     "copilot_cli": NativeCounter(_native_copilot_cli, False),
     "opencode": NativeCounter(_native_opencode, True),
     "aider": NativeCounter(_native_aider, True),
+    "chatgpt_web": NativeCounter(_native_chatgpt_web, False),
+    "claude_web": NativeCounter(_native_claude_web, False),
+    "gemini_web": NativeCounter(_native_gemini_web, False),
 }
 
 

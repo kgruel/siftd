@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from architecture.import_graph import dependency_graph, imported_modules
-from architecture.support import REPO_ROOT, SRC, source_files
+from architecture.support import REPO_ROOT, SRC, parsed_sources, source_files
 
 # Architecture groups (layered, lowest → highest):
 # - domain: pure data models (no internal dependencies)
@@ -37,6 +37,7 @@ ALLOWED_DEPS: dict[str, list[str]] = {
     "storage": ["domain", "content", "utilities"],
     "embeddings": ["domain", "storage", "utilities"],
     "adapters": ["domain", "content", "utilities"],
+    "fetch": ["domain", "utilities"],
     "ingestion": ["domain", "storage", "adapters", "content", "utilities"],
     "peek": ["domain", "adapters", "utilities"],
     "search": ["domain", "storage", "embeddings", "peek", "utilities"],
@@ -54,6 +55,7 @@ ALLOWED_DEPS: dict[str, list[str]] = {
         "content",
         "output",
         "adapters",
+        "fetch",
         "utilities",
     ],
     "cli": ["api", "output", "utilities", "serve", "doctor"],
@@ -72,6 +74,7 @@ MODULE_GROUPS: dict[str, str] = {
     "doctor": "doctor",
     "ingestion": "ingestion",
     "adapters": "adapters",
+    "fetch": "fetch",
     "content": "content",
     "output": "output",
     "serve": "serve",
@@ -152,6 +155,35 @@ def test_import_rules():
         if violations:
             parts.append("Import violations:\n" + "\n".join(sorted(violations)))
         pytest.fail("\n\n".join(parts))
+
+
+def test_adapters_and_ingestion_do_not_import_httpx():
+    violations = []
+    for relative_path, tree, _ in parsed_sources():
+        path = Path(relative_path)
+        if path.parts[0] in {"adapters", "ingestion"}:
+            package = ".".join(("siftd", *path.parent.parts))
+            if any(imported_modules(tree, package=package, modules=set(), eager=False, root="httpx")):
+                violations.append(relative_path)
+    assert not violations, violations
+
+
+def test_fetch_registry_adapters_share_exact_mirror_locations(tmp_path, monkeypatch):
+    """Each fetch NAME has a built-in adapter reading exactly its lazy mirror directory."""
+    from siftd.adapters.registry import load_builtin_adapters
+    from siftd.fetch import REGISTRY
+    from siftd.paths import data_dir
+
+    adapters = {plugin.name: plugin.module for plugin in load_builtin_adapters()}
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    for name, provider in REGISTRY.items():
+        assert provider.NAME == name
+        adapter = adapters[name]
+        module = adapter._module
+        monkeypatch.setattr(module, "DEFAULT_LOCATIONS", list(module.DEFAULT_LOCATIONS))
+        expected = [str(data_dir() / "mirror" / name)]
+        assert adapter.default_locations() == expected
+        assert adapter.DEFAULT_LOCATIONS == expected
 
 
 def test_runtime_modules_and_allowed_layers_are_acyclic():

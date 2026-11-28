@@ -1,0 +1,12 @@
+{
+  "siftd_mirror": 1, "adapter": "chatgpt_web", "id": "synthetic-chat",
+  "origin": "api", "fixture_metadata": {"synthetic": true},
+  "conversation": {"create_time": 1792814400, "update_time": 1792814500,
+    "current_node": "answer", "mapping": {
+      "prompt": {"parent": null, "message": {"author": {"role": "user"}, "recipient": "all", "content": {"content_type": "text", "parts": ["Compute one plus one."]}}},
+      "call": {"parent": "prompt", "message": {"author": {"role": "assistant"}, "recipient": "python", "content": {"content_type": "code", "language": "python", "text": "print(1 + 1)"}}},
+      "result": {"parent": "call", "message": {"author": {"role": "tool"}, "recipient": "all", "content": {"content_type": "text", "parts": ["2"]}}},
+      "answer": {"parent": "result", "message": {"author": {"role": "assistant"}, "recipient": "all", "content": {"content_type": "text", "parts": ["Two."]}}}
+    }
+  }
+}

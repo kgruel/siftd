@@ -249,7 +249,8 @@ class TestDerivation:
     def test_every_builtin_decodes(self):
         decoding = {p.name for p in load_builtin_adapters() if decodes(p.module)}
         assert decoding == {
-            "aider", "antigravity_cli", "claude_code", "codex_cli", "copilot_cli", "opencode", "pi_agent", "vscode",
+            "aider", "antigravity_cli", "chatgpt_web", "claude_code", "claude_web", "codex_cli", "copilot_cli", "gemini_web", "opencode",
+            "pi_agent", "vscode",
         }
 
     def test_adapt_is_idempotent_and_leaves_a_non_module_alone(self):

@@ -5,9 +5,12 @@ from pathlib import Path
 from siftd.adapters import (
     aider,
     antigravity_cli,
+    chatgpt_web,
     claude_code,
+    claude_web,
     codex_cli,
     copilot_cli,
+    gemini_web,
     opencode,
     pi_agent,
     vscode,
@@ -33,6 +36,9 @@ def load_builtin_adapters() -> list[PluginInfo]:
         aider,
         antigravity_cli,
         claude_code,
+        chatgpt_web,
+        claude_web,
+        gemini_web,
         codex_cli,
         copilot_cli,
             opencode,
@@ -104,6 +110,10 @@ class _AdapterPathOverride:
             except ValueError:
                 continue
         return False
+
+    def default_locations(self):
+        """Return configured roots instead of forwarding lazy defaults."""
+        return self._paths
 
     def can_handle(self, source):
         """Constrain can_handle() to configured override roots."""

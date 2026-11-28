@@ -1,0 +1,14 @@
+{
+  "siftd_mirror": 1, "adapter": "chatgpt_web", "id": "synthetic-chat",
+  "origin": "api", "fixture_metadata": {"synthetic": true},
+  "conversation": {"create_time": 1792814400, "update_time": 1792814500,
+    "current_node": "image-answer", "mapping": {
+      "plain": {"parent": null, "message": {"author": {"role": "user"}, "recipient": "all", "content": {"content_type": "text", "parts": ["Earlier question."]}}},
+      "plain-answer": {"parent": "plain", "message": {"author": {"role": "assistant"}, "recipient": "all", "content": {"content_type": "text", "parts": ["Earlier answer."]}}},
+      "mixed": {"parent": "plain-answer", "message": {"author": {"role": "user"}, "recipient": "all", "content": {"content_type": "multimodal_text", "parts": ["What is in this image?", {"content_type": "image_asset_pointer", "asset_pointer": "image-1"}]}}},
+      "mixed-answer": {"parent": "mixed", "message": {"author": {"role": "assistant"}, "recipient": "all", "content": {"content_type": "text", "parts": ["A red square."]}}},
+      "image-only": {"parent": "mixed-answer", "message": {"author": {"role": "user"}, "recipient": "all", "content": {"content_type": "multimodal_text", "parts": [{"content_type": "image_asset_pointer", "asset_pointer": "image-2"}]}}},
+      "image-answer": {"parent": "image-only", "message": {"author": {"role": "assistant"}, "recipient": "all", "content": {"content_type": "text", "parts": ["A blue circle."]}}}
+    }
+  }
+}

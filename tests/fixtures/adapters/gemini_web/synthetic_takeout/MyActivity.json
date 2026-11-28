@@ -1,0 +1,40 @@
+[
+  {
+    "header": "Gemini Apps",
+    "title": "Asked Gemini: Synthetic question one?",
+    "time": "2026-10-24T10:00:00.000Z",
+    "details": [
+      {
+        "name": "Gemini conversation",
+        "url": "https://gemini.google.com/app/synthetic-thread-1"
+      }
+    ],
+    "safeHtmlItem": "<p>Synthetic <b>answer</b> one &amp; only.</p>"
+  },
+  {
+    "header": "Gemini Apps",
+    "title": "Gemini asked: Synthetic question two?",
+    "time": "2026-10-24T10:02:00.000Z",
+    "details": [
+      {
+        "name": "Gemini conversation",
+        "url": "https://gemini.google.com/app/synthetic-thread-1?hl=en"
+      }
+    ],
+    "safeHtmlItem": [
+      {
+        "html": "<p>Synthetic first array line.</p>"
+      },
+      {
+        "html": "<div>Second array block &amp; words.</div>"
+      }
+    ]
+  },
+  {
+    "header": "Gemini Apps",
+    "title": "Asked Gemini: Synthetic unlinked activity",
+    "time": "2026-10-24T10:03:00.000Z",
+    "details": [],
+    "safeHtmlItem": "<p>Synthetic orphan response.</p>"
+  }
+]

@@ -220,6 +220,29 @@ class TestIngestLock:
         )
         return conn
 
+    def test_acquisition_failure_without_callback_is_logged_and_ingest_continues(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        import logging
+
+        db = tmp_path / "acquisition-failure.db"
+        stats = IngestStats(files_found=1)
+        self._wire(monkeypatch, stats)
+        monkeypatch.setattr(ingest_api, "_maybe_auto_index", lambda *_args, **_kwargs: None)
+
+        def fail_acquisition(**_kwargs):
+            with ingest_api._ingest_lock(db) as acquired:
+                assert acquired, "acquisition ran while holding the database lock"
+            raise OSError("fixture import unavailable")
+
+        monkeypatch.setattr("siftd.api.fetch.acquire", fail_acquisition)
+        with caplog.at_level(logging.WARNING, logger="siftd.api.fetch"):
+            result = ingest_api.run_ingest(db_path=db)
+
+        assert result.stats is stats
+        assert result.skipped_locked is False
+        assert "Acquisition failed: fixture import unavailable" in caplog.text
+
     def test_second_invocation_skips_quietly(self, tmp_path, monkeypatch):
         db = tmp_path / "locked.db"
         self._wire(monkeypatch, IngestStats(files_found=1))

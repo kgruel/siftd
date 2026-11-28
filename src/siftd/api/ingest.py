@@ -202,6 +202,8 @@ def run_ingest(
     on_notice: Callable[[str], None] | None = None,
     reparse: bool = False,
     force: bool = False,
+    imports: list[str] | None = None,
+    no_fetch: bool = False,
 ) -> IngestRunResult:
     """Run ingestion from discovered adapters.
 
@@ -217,8 +219,11 @@ def run_ingest(
     ``result.auto_index.notice``) until any surface has shown the notice — interactive
     ingest, or the first explicit ``siftd embed``.
 
-    The *database* phase runs under an exclusive advisory lock on the database: a second
-    concurrent invocation does nothing and returns ``skipped_locked=True`` (stats None).
+    Acquisition is best-effort and runs before the database lock. If ``on_notice`` is absent,
+    acquisition failures are emitted as WARNING log records on ``siftd.api.fetch``; they never
+    turn an otherwise successful ingest into a failure. With a callback, the notice is sent
+    there instead. The *database* phase runs under an exclusive advisory lock on the database:
+    a second concurrent invocation does nothing and returns ``skipped_locked=True`` (stats None).
     This is the single funnel into :func:`~siftd.ingestion.ingest_all` — the CLI ``ingest``
     command and ``doctor fix --ingest`` are its only callers — so the lock belongs here, not
     in either surface.
@@ -235,6 +240,13 @@ def run_ingest(
     """
     if force and not reparse:
         raise UserInputError("--force applies only with --reparse")
+    # Acquisition is best-effort and stays outside the database lock.
+    from siftd.api.fetch import _notify, acquire
+
+    try:
+        acquire(imports=imports, no_fetch=no_fetch, on_notice=on_notice)
+    except Exception as exc:
+        _notify(on_notice, f"Acquisition failed: {exc}")
     path = Path(db_path)
     started = perf_counter()
 

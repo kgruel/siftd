@@ -91,7 +91,11 @@ subprocess go in `tests/acceptance/` (prysk `.t` transcripts) or an
 - **Architecture ratchets are self-contained in their *invariant*, not in their
   mechanics.** Each module in `tests/architecture/` keeps its own property, its
   shrink-only allowlist or stated permanent carve-outs, and the docstring
-  arguing for both — that is what makes it reviewable alone. The neutral parts (`SRC`, `REPO_ROOT`, `source_files`,
+  arguing for both — that is what makes it reviewable alone. `ALLOWED_DEPS`
+  limits fetch to its own layer plus domain/utilities and forbids adapters/ingestion
+  from importing fetch. Separate checks forbid `httpx` imports in adapters/ingestion
+  and pair every fetch registry entry with an adapter reading its exact mirror root.
+  The neutral parts (`SRC`, `REPO_ROOT`, `source_files`,
   `literal_text`) live in `architecture/support.py` and are imported.
   `test_shared_mechanics.py` holds the line so this bullet does not have to —
   its docstring carries the measurement that settled it
@@ -113,10 +117,11 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 212 | 3705 |
-| `tests/adapters/` | 21 | 494 |
-| `tests/architecture/` | 18 | 101 |
-| `tests/cli/` | 31 | 696 |
+| `tests/` | 212 | 3711 |
+| `tests/adapters/` | 24 | 509 |
+| `tests/architecture/` | 18 | 103 |
+| `tests/cli/` | 31 | 697 |
+| `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -126,13 +131,13 @@ docstring so its row is meaningful.
 | [test_adapter_deprecation.py](test_adapter_deprecation.py) | 9 | A deprecated adapter's notice reaches users where they meet the adapter. |
 | [test_adapter_health.py](test_adapter_health.py) | 22 | Tests for adapter-health warnings: zero-discovery and drop-in import failures. |
 | [test_api.py](test_api.py) | 114 | Tests for the public API module. |
-| [test_api_adapters_edges.py](test_api_adapters_edges.py) | 2 | — |
+| [test_api_adapters_edges.py](test_api_adapters_edges.py) | 4 | — |
 | [test_api_backfill.py](test_api_backfill.py) | 5 | Tests for siftd.api.backfill. |
 | [test_api_conversations_edges.py](test_api_conversations_edges.py) | 2 | — |
 | [test_api_doctor.py](test_api_doctor.py) | 6 | Tests for siftd.api.doctor — wrapper re-exports from siftd.doctor. |
 | [test_api_events.py](test_api_events.py) | 24 | Phase 4: tests for the event detail surface. |
 | [test_api_export_edges.py](test_api_export_edges.py) | 1 | — |
-| [test_api_ingest.py](test_api_ingest.py) | 15 | Tests for siftd.api.ingest. |
+| [test_api_ingest.py](test_api_ingest.py) | 16 | Tests for siftd.api.ingest. |
 | [test_api_init_edges.py](test_api_init_edges.py) | 1 | — |
 | [test_api_merge_edges.py](test_api_merge_edges.py) | 2 | — |
 | [test_api_migrations_edges.py](test_api_migrations_edges.py) | 2 | — |
@@ -251,7 +256,7 @@ docstring so its row is meaningful.
 | [test_preflight.py](test_preflight.py) | 12 | Unit tests for siftd.api.database preflight functions. |
 | [test_pricing.py](test_pricing.py) | 11 | v11 pricing-as-reference: the pricing table is a projection of the version-controlled |
 | [test_pricing_sync.py](test_pricing_sync.py) | 26 | Pricing sync (scripts/pricing_sync.py): models.dev -> src/siftd/data/pricing.toml. |
-| [test_probe.py](test_probe.py) | 30 | Conservation probe (scripts/probe.py): native raw-file counts vs parse() output. |
+| [test_probe.py](test_probe.py) | 33 | Conservation probe (scripts/probe.py): native raw-file counts vs parse() output. |
 | [test_progress.py](test_progress.py) | 5 | Tests for the ProgressEvent contract (domain/progress.py). |
 | [test_progress_view.py](test_progress_view.py) | 20 | Tests for the generic ProgressEvent consumer (output/progress_view.py). |
 | [test_push_error_mapping.py](test_push_error_mapping.py) | 5 | I1 — push failures surface a structured, actionable error (client side). |
@@ -344,11 +349,14 @@ docstring so its row is meaningful.
 | [adapters/test_aider_edges.py](adapters/test_aider_edges.py) | 1 | — |
 | [adapters/test_antigravity_cli.py](adapters/test_antigravity_cli.py) | 54 | Tests for Antigravity CLI adapter. |
 | [adapters/test_assembly.py](adapters/test_assembly.py) | 62 | The shared assembler places every record and accounts for every one. |
+| [adapters/test_chatgpt_web.py](adapters/test_chatgpt_web.py) | 4 | Web adapter contracts, ChatGPT tree order, and named loss accounting. |
 | [adapters/test_claude_code.py](adapters/test_claude_code.py) | 45 | Tests for Claude Code adapter. |
 | [adapters/test_claude_code_edges.py](adapters/test_claude_code_edges.py) | 1 | — |
+| [adapters/test_claude_web.py](adapters/test_claude_web.py) | 7 | Claude web mirror decoding, branch selection, and loss accounting. |
 | [adapters/test_codex_cli.py](adapters/test_codex_cli.py) | 62 | Tests for the Codex CLI adapter. |
 | [adapters/test_contract.py](adapters/test_contract.py) | 42 | The adapter contract: versions, optional hooks, derivation, drop-ins, template. |
 | [adapters/test_copilot_cli.py](adapters/test_copilot_cli.py) | 33 | Tests for Copilot CLI adapter. |
+| [adapters/test_gemini_web.py](adapters/test_gemini_web.py) | 4 | Gemini mirror decoding preserves searchable text and counts unlinked activity. |
 | [adapters/test_golden.py](adapters/test_golden.py) | 1 | Parametrized golden-fixture tests for adapter parse() contracts. |
 | [adapters/test_infra.py](adapters/test_infra.py) | 13 | Tests for adapter infrastructure: validation, registry, SDK utilities. |
 | [adapters/test_jsonl_edges.py](adapters/test_jsonl_edges.py) | 3 | — |
@@ -374,7 +382,7 @@ docstring so its row is meaningful.
 | [architecture/test_event_order.py](architecture/test_event_order.py) | 3 | One definition of event order; every reader that orders events asks it. |
 | [architecture/test_exceptions.py](architecture/test_exceptions.py) | 4 | Every custom exception joins the taxonomy or is explicitly allowlisted. |
 | [architecture/test_hard_rules.py](architecture/test_hard_rules.py) | 32 | Static code analysis tests for architectural invariants. |
-| [architecture/test_imports.py](architecture/test_imports.py) | 4 | Test import dependency rules to enforce layered architecture. |
+| [architecture/test_imports.py](architecture/test_imports.py) | 6 | Test import dependency rules to enforce layered architecture. |
 | [architecture/test_prefix_resolution.py](architecture/test_prefix_resolution.py) | 2 | One function spells the id-prefix predicate; every resolver asks it. |
 | [architecture/test_price_resolution.py](architecture/test_price_resolution.py) | 5 | Which price a response gets is decided in one place; the sites that read `pricing` are enumerated. |
 | [architecture/test_readonly_opens.py](architecture/test_readonly_opens.py) | 3 | A read-only open derives immutability from the medium. It does not assert it. |
@@ -404,7 +412,7 @@ docstring so its row is meaningful.
 | [cli/test_ingest_reparse.py](cli/test_ingest_reparse.py) | 38 | ``siftd ingest --reparse`` through the argparse layer. |
 | [cli/test_install.py](cli/test_install.py) | 32 | Tests for 'siftd install plugin' and 'siftd install skill' commands. |
 | [cli/test_lane_grouping.py](cli/test_lane_grouping.py) | 7 | Tests for the lane-grouped top-level help (CLI UX audit, presentation slice). |
-| [cli/test_meta.py](cli/test_meta.py) | 12 | Tests for siftd.cli.meta command handlers. |
+| [cli/test_meta.py](cli/test_meta.py) | 13 | Tests for siftd.cli.meta command handlers. |
 | [cli/test_query_anchor_window.py](cli/test_query_anchor_window.py) | 37 | Tests for anchor + window axes on siftd show <id>. |
 | [cli/test_query_noembed.py](cli/test_query_noembed.py) | 6 | Additional no-embed tests for siftd.cli.query branches. |
 | [cli/test_report.py](cli/test_report.py) | 6 | Tests for `siftd report` — the canonical named-SQL runner. |
@@ -420,6 +428,15 @@ docstring so its row is meaningful.
 | [cli/test_tags.py](cli/test_tags.py) | 76 | Tests for siftd tag CLI command (apply, remove, list, rename, delete). |
 | [cli/test_update_check_isolation.py](cli/test_update_check_isolation.py) | 1 | Routine CLI calls must not start background update checks in the test suite. |
 | [cli/test_upgrade.py](cli/test_upgrade.py) | 21 | Tests for siftd upgrade command and version check. |
+
+### `tests/fetch/`
+
+| File | Tests | Summary |
+|------|-------|---------|
+| [fetch/test_claude_import.py](fetch/test_claude_import.py) | 4 | Claude export recognition, mirror writes, and CLI-to-database replacement. |
+| [fetch/test_gemini_import.py](fetch/test_gemini_import.py) | 10 | Synthetic Gemini import, prompt normalization, HTML responses, and log ordering. |
+| [fetch/test_import.py](fetch/test_import.py) | 15 | Explicit export recognition, provider dispatch, and CLI-to-database import. |
+| [fetch/test_mirror.py](fetch/test_mirror.py) | 12 | Mirror snapshot ordering, log union, path safety, and lazy paths. |
 
 ### `tests/snapshots/`
 

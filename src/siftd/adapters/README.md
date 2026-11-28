@@ -15,9 +15,12 @@ See [Adapters](../../../docs/concepts/adapters.md) for the conceptual model and 
 |---------|--------|------|-------------|
 | `aider` | [aider.py](aider.py) | frozen | Aider adapter for siftd. |
 | `antigravity_cli` | [antigravity_cli.py](antigravity_cli.py) | core | Antigravity CLI adapter for siftd. |
+| `chatgpt_web` | [chatgpt_web.py](chatgpt_web.py) | contrib | Decoder for ChatGPT web conversations stored in siftd's acquisition mirror. |
 | `claude_code` | [claude_code.py](claude_code.py) | core | Claude Code adapter for siftd. |
+| `claude_web` | [claude_web.py](claude_web.py) | contrib | Decoder for Claude web conversations stored in siftd's acquisition mirror. |
 | `codex_cli` | [codex_cli.py](codex_cli.py) | core | Codex CLI adapter for siftd. |
 | `copilot_cli` | [copilot_cli.py](copilot_cli.py) | core | Copilot CLI adapter for siftd. |
+| `gemini_web` | [gemini_web.py](gemini_web.py) | contrib | Decoder for Gemini Apps Takeout logs stored in siftd's acquisition mirror. |
 | `opencode` | [opencode.py](opencode.py) | core | OpenCode adapter for siftd. |
 | `pi_agent` | [pi_agent.py](pi_agent.py) | core | Pi Coding Agent adapter for siftd. |
 | `vscode` | [vscode.py](vscode.py) | core | VSCode chat adapter for siftd. |

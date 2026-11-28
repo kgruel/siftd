@@ -2744,32 +2744,39 @@ _MODEL_COLS = frozenset({"name", "creator", "family", "version", "variant", "rel
 
 def _get_or_create_named(
     conn: sqlite3.Connection, table: str, name: str, attributes: dict, allowed: frozenset[str],
+    *, fill_missing: bool = False,
 ) -> str:
-    """Resolve a unique name, using validated attributes only when inserting."""
+    """Resolve a unique name, optionally filling previously unknown attributes."""
     unknown = attributes.keys() - allowed
     if unknown:
         raise ValueError(f"unknown column(s) for {table}: {sorted(unknown)}; allowed: {sorted(allowed)}")
 
-    lookup = f"SELECT id FROM {table} WHERE name = ?"
+    fields = ", ".join(["id", *attributes]) if fill_missing else "id"
+    lookup = f"SELECT {fields} FROM {table} WHERE name = ?"
     row = conn.execute(lookup, (name,)).fetchone()
-    if row:
-        return row["id"]
+    if row is None:
+        row_id = _ulid()
+        columns = ", ".join(["id", "name", *attributes])
+        values = [row_id, name, *attributes.values()]
+        inserted = conn.execute(
+            f"INSERT INTO {table} ({columns}) VALUES ({placeholders(len(values))}) "
+            "ON CONFLICT(name) DO NOTHING", values,
+        )
+        if inserted.rowcount:
+            return row_id
+        row = conn.execute(lookup, (name,)).fetchone()
 
-    row_id = _ulid()
-    columns = ", ".join(["id", "name", *attributes])
-    values = [row_id, name, *attributes.values()]
-    inserted = conn.execute(
-        f"INSERT INTO {table} ({columns}) VALUES ({placeholders(len(values))}) "
-        "ON CONFLICT(name) DO NOTHING", values,
-    )
-    if inserted.rowcount:
-        return row_id
-    return conn.execute(lookup, (name,)).fetchone()["id"]
+    if fill_missing:
+        missing = {k: v for k, v in attributes.items() if v is not None and row[k] is None}
+        if missing:
+            assignments = ", ".join(f"{k} = COALESCE({k}, ?)" for k in missing)
+            conn.execute(f"UPDATE {table} SET {assignments} WHERE id = ?", (*missing.values(), row["id"]))
+    return row["id"]
 
 
 def get_or_create_harness(conn: sqlite3.Connection, name: str, **kwargs) -> str:
-    """Get or create harness, return id (ULID)."""
-    return _get_or_create_named(conn, "harnesses", name, kwargs, _HARNESS_COLS)
+    """Resolve the harness and fill metadata absent from earlier observations."""
+    return _get_or_create_named(conn, "harnesses", name, kwargs, _HARNESS_COLS, fill_missing=True)
 
 
 def harness_id_for_conversation(conn: sqlite3.Connection, conversation) -> str:
@@ -2926,6 +2933,8 @@ CANONICAL_TOOLS: list[dict[str, str]] = [
     {"name": "file.write", "category": "file", "description": "Write/create a file"},
     {"name": "file.edit", "category": "file", "description": "Edit/modify existing file"},
     {"name": "file.glob", "category": "file", "description": "Find files by pattern"},
+    {"name": "code.execute", "category": "code", "description": "Execute code"},
+    {"name": "document.write", "category": "document", "description": "Write a document"},
     {"name": "shell.execute", "category": "shell", "description": "Execute shell commands"},
     {"name": "shell.stdin", "category": "shell", "description": "Send input to running shell"},
     {"name": "shell.output", "category": "shell", "description": "Read a background shell's output"},

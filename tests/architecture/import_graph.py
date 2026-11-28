@@ -15,15 +15,15 @@ from architecture.support import SRC, parsed_sources
 
 
 def imported_modules(
-    node: ast.AST, *, package: str, modules: set[str], eager: bool
+    node: ast.AST, *, package: str, modules: set[str], eager: bool, root: str = "siftd"
 ) -> Iterator[str]:
     """Resolve imports relative to the containing package, including local aliases."""
     if isinstance(node, ast.Import):
-        yield from (a.name for a in node.names if a.name.split(".")[0] == "siftd")
+        yield from (a.name for a in node.names if a.name.split(".")[0] == root)
         return
     if isinstance(node, ast.ImportFrom):
         base = resolve_name("." * node.level + (node.module or ""), package)
-        if base.split(".")[0] == "siftd":
+        if base.split(".")[0] == root:
             for alias in node.names:
                 child = f"{base}.{alias.name}"
                 yield child if child in modules else base
@@ -38,7 +38,7 @@ def imported_modules(
     elif eager and isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
         return
     for child in children:
-        yield from imported_modules(child, package=package, modules=modules, eager=eager)
+        yield from imported_modules(child, package=package, modules=modules, eager=eager, root=root)
 
 
 def dependency_graph(*, eager: bool = False) -> dict[str, set[str]]:

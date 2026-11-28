@@ -470,6 +470,11 @@ def cmd_adapters(args) -> int:
                 "origin": a.origin,
                 "tier": a.tier,
                 "locations": a.locations,
+                "mirror": (
+                    {"present": a.mirror_present, "files": a.mirror_files}
+                    if a.mirror_present is not None
+                    else None
+                ),
                 "source_path": a.source_path,
                 "entrypoint": a.entrypoint,
                 "deprecated": (
@@ -486,10 +491,21 @@ def cmd_adapters(args) -> int:
     from siftd.output import print_table
 
     str_rows = [
-        [a.name, a.origin, a.tier, ", ".join(a.locations) if a.locations else "-"]
+        [
+            a.name,
+            a.origin,
+            a.tier,
+            ", ".join(a.locations) if a.locations else "-",
+            (
+                f"{a.mirror_files if a.mirror_files is not None else '?'} files "
+                f"({'present' if a.mirror_present else 'absent'})"
+                if a.mirror_present is not None
+                else "—"
+            ),
+        ]
         for a in adapters
     ]
-    print_table(["NAME", "ORIGIN", "TIER", "LOCATIONS"], str_rows)
+    print_table(["NAME", "ORIGIN", "TIER", "LOCATIONS", "MIRROR"], str_rows)
 
     # Deprecations are named under the listing, where the adapter is shown.
     for a in adapters:

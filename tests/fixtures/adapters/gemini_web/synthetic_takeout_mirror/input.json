@@ -1,0 +1,38 @@
+{
+  "siftd_mirror": 1,
+  "adapter": "gemini_web",
+  "id": "synthetic-thread-1",
+  "updated_at": "2026-10-24T10:02:00+00:00",
+  "origin": "takeout",
+  "acquired_at": "synthetic-fixed-time",
+  "fixture_metadata": {
+    "synthetic": true
+  },
+  "conversation": [
+    {
+      "header": "Gemini Apps",
+      "title": "Asked Gemini: Synthetic question one?",
+      "time": "2026-10-24T10:00:00+00:00",
+      "prompt": "Synthetic question one?",
+      "thread_id": "synthetic-thread-1",
+      "safeHtmlItem": "<p>Synthetic <b>answer</b> one &amp; only.</p>",
+      "response_text": "Synthetic\nanswer\none & only."
+    },
+    {
+      "header": "Gemini Apps",
+      "title": "Gemini asked: Synthetic question two?",
+      "time": "2026-10-24T10:02:00+00:00",
+      "prompt": "Synthetic question two?",
+      "thread_id": "synthetic-thread-1",
+      "safeHtmlItem": [
+        {
+          "html": "<p>Synthetic first array line.</p>"
+        },
+        {
+          "html": "<div>Second array block &amp; words.</div>"
+        }
+      ],
+      "response_text": "Synthetic first array line.\nSecond array block & words."
+    }
+  ]
+}

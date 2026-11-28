@@ -14,6 +14,7 @@ How siftd works under the hood.
 
 - [Installation](guides/install.md) — installing siftd and the Claude Code plugin
 - [Writing Adapters](guides/writing-adapters.md) — build a custom log parser
+- [Web Chat Imports](guides/web-ingest.md) — import official export files or folders, and mirror retention
 
 ## Reference
 
