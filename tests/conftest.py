@@ -24,7 +24,7 @@ import sqlite3
 import string
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -168,6 +168,26 @@ from siftd.storage.tags import apply_tag, get_or_create_tag
 from siftd.storage.usage_rollup import rebuild_rollups
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture
+def v14_db(tmp_path):
+    """A receiver awaiting migration, with a conversation and its linked event."""
+    directory = tmp_path / "receiver #1"
+    directory.mkdir()
+    path = directory / "receiver.db"
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript((FIXTURES_DIR / "schemas/v14.sql").read_text())
+        conn.executescript("""
+            PRAGMA foreign_keys = ON;
+            INSERT INTO harnesses (id, name) VALUES ('h1', 'test');
+            INSERT INTO conversations (id, external_id, harness_id, started_at)
+                VALUES ('c1', 'session', 'h1', '2026-11-01');
+            INSERT INTO events (id, kind, conversation_id, timestamp)
+                VALUES ('e1', 'prompt', 'c1', '2026-11-01');
+        """)
+    return path
+
 
 # chmod-based tests are meaningless as root, which bypasses permission bits.
 # Shared because the condition is platform logic, not a per-file choice: it has

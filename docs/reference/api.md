@@ -1433,6 +1433,7 @@ Serve health payload.
 | `db_id` | `str` |  |
 | `db_size_bytes` | `int` |  |
 | `conversations` | `int` |  |
+| `migration_pending` | `bool` |  |
 
 ### PushResult
 

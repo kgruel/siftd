@@ -5,12 +5,15 @@ legacy database schemas (pre-migration state) and verifying migrations work.
 """
 
 import logging
+import multiprocessing
 import os
 import re
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -340,7 +343,119 @@ class TestMigrationRunner:
         assert version == SCHEMA_VERSION
 
 
+def _open_at_barrier(path, barrier, read_only):
+    from siftd.storage.sqlite import backup_database
+
+    def record_backup(source, target):
+        # Count actual copies, even if multiple writers use the same target.
+        (path.parent / f"copy-{os.getpid()}").touch(exist_ok=False)
+        backup_database(source, target)
+
+    with patch("siftd.storage.sqlite.backup_database", record_backup):
+        barrier.wait(timeout=20)
+        with closing(open_database(path, read_only=read_only)) as conn:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+            assert "conversation_model_usage" in _tables(conn)
+
+
+def _crash_during_migration(path):
+    from siftd.storage.sqlite import MIGRATIONS
+
+    def interrupt(conn):
+        conn.execute("DELETE FROM events")
+        os._exit(23)
+
+    MIGRATIONS[16] = interrupt
+    open_database(path)
+
+
+def _check_receiver(path, version):
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (version,)
+        assert conn.execute("PRAGMA quick_check").fetchall() == [("ok",)]
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert conn.execute("SELECT id, conversation_id FROM events").fetchall() == [("e1", "c1")]
+        assert conn.execute("SELECT id, harness_id FROM conversations").fetchall() == [("c1", "h1")]
+        assert ("conversation_model_usage" in _tables(conn)) == (version >= 16)
+
+
 class TestMigrationConcurrency:
+    def test_simultaneous_openers_take_one_backup(self, v14_db):
+        # WAL is already active on the receiver. Keep its latest commit in
+        # the WAL throughout the backup to exercise the separate source reader.
+        with closing(sqlite3.connect(v14_db)) as writer:
+            writer.execute("PRAGMA journal_mode = WAL")
+            writer.execute("UPDATE conversations SET branch = 'in-wal'")
+            writer.commit()
+            ctx = multiprocessing.get_context("spawn")
+            barrier = ctx.Barrier(4)
+            processes = [
+                ctx.Process(target=_open_at_barrier, args=(v14_db, barrier, read_only))
+                for read_only in (True, False, True, False)
+            ]
+            for process in processes:
+                process.start()
+            try:
+                for process in processes:
+                    process.join(30)
+                    assert process.exitcode == 0
+            finally:
+                for process in processes:
+                    if process.is_alive():
+                        process.kill()
+                    process.join()
+
+        assert len(list(v14_db.parent.glob("copy-*"))) == 1
+        (backup,) = v14_db.parent.glob("receiver.bak.*.db")
+        _check_receiver(backup, 14)
+        _check_receiver(v14_db, SCHEMA_VERSION)
+        with closing(sqlite3.connect(backup)) as conn:
+            assert conn.execute("SELECT branch FROM conversations").fetchone() == ("in-wal",)
+
+    def test_interrupted_migration_preserves_recovery_copy_on_retry(self, v14_db):
+        proc = multiprocessing.get_context("spawn").Process(target=_crash_during_migration, args=(v14_db,))
+        proc.start()
+        try:
+            proc.join(30)
+            assert proc.exitcode == 23
+        finally:
+            if proc.is_alive():
+                proc.kill()
+                proc.join()
+        (backup,) = v14_db.parent.glob("receiver.bak.*.db")
+        _check_receiver(backup, 14)
+        _check_receiver(v14_db, 14)
+        original = backup.read_bytes()
+
+        # An old client can commit again before the retry.
+        with closing(sqlite3.connect(v14_db)) as conn:
+            conn.execute("UPDATE conversations SET branch = 'after-interrupt'")
+            conn.commit()
+        open_database(v14_db).close()
+
+        assert backup.read_bytes() == original
+        (retry_backup,) = set(v14_db.parent.glob("receiver.bak.*.db")) - {backup}
+        _check_receiver(retry_backup, 14)
+        _check_receiver(v14_db, SCHEMA_VERSION)
+        with closing(sqlite3.connect(retry_backup)) as conn:
+            assert conn.execute("SELECT branch FROM conversations").fetchone() == ("after-interrupt",)
+
+    def test_copy_failure_aborts_before_migration(self, v14_db):
+        def incomplete_copy(source, target):
+            target.write_bytes(b"partial copy")
+            raise OSError("out of space")
+
+        with patch("siftd.storage.sqlite.backup_database", incomplete_copy):
+            with pytest.raises(OSError, match="out of space"):
+                open_database(v14_db)
+
+        _check_receiver(v14_db, 14)
+        assert list(v14_db.parent.iterdir()) == [v14_db]
+        open_database(v14_db).close()
+        (backup,) = v14_db.parent.glob("receiver.bak.*.db")
+        _check_receiver(backup, 14)
+        _check_receiver(v14_db, SCHEMA_VERSION)
+
     def test_concurrent_open_raises_locked_after_timeout(self, tmp_path):
         """Second open_database call with a low busy_timeout raises 'database is locked'."""
         path = tmp_path / "race.db"
@@ -1313,27 +1428,15 @@ class TestMigrateV4PolymorphicSchema:
         finally:
             conn2.close()
 
-    def test_backup_called_before_migration(self, tmp_path, monkeypatch):
-        """backup_database is called exactly once with the expected source and target paths."""
-        import siftd.storage.sqlite as sqlite_mod
+    def test_dated_backup_contains_pre_migration_schema(self, tmp_path):
         from datetime import date
 
-        backup_calls: list[tuple] = []
-
-        def _record_backup(source, target):
-            backup_calls.append((source, target))
-
-        monkeypatch.setattr(sqlite_mod, "backup_database", _record_backup)
-
         path = _make_v3_db(tmp_path, name="data.db")
-        conn = open_database(path)
-        conn.close()
-
-        assert len(backup_calls) == 1
-        src, dst = backup_calls[0]
-        assert src == path
-        today = date.today().strftime("%Y%m%d")
-        assert dst == path.parent / f"data.bak.{today}.db"
+        open_database(path).close()
+        (backup,) = tmp_path.glob("data.bak.*.db")
+        assert backup.name == f"data.bak.{date.today():%Y%m%d}.db"
+        with closing(sqlite3.connect(backup)) as conn:
+            assert conn.execute("PRAGMA user_version").fetchone() == (3,)
 
     def test_no_backup_on_fresh_db(self, tmp_path, monkeypatch):
         """backup_database is NOT called when opening a brand-new DB."""

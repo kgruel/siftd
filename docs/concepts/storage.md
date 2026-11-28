@@ -214,7 +214,7 @@ Current migrations:
 - Add content_blobs table for deduplication
 - Add tool_call_tags table
 
-When you upgrade siftd, migrations run automatically on first use. No manual intervention needed.
+The first open that runs an upgrade takes the SQLite write lock and saves the committed database beside the original as `<name>.bak.YYYYMMDD.db`. Other openers recheck the version after acquiring the lock. If an upgrade fails, a retry takes a fresh snapshot and uses a numbered suffix when the dated name is occupied, preserving the earlier recovery copy. The HTTP health endpoint can report a pending migration without starting one.
 
 ## Health checks
 

@@ -133,6 +133,8 @@ siftd db pull team --all --dry-run
 | `/api/v1/events/{event_id}` | GET | Event detail |
 | `/api/v1/export` | GET | Export conversations |
 
+A readable database awaiting an upgrade returns HTTP 200 from `/api/v1/health` with `status: "ok"`, `migration_pending: true`, and the stored conversation count. Probes leave the upgrade to the next migration-capable open.
+
 Pull, conversations, and search accept filter params: `workspace`, `since`, `before`, `model`, `tag`, `n`.
 
 Delegation is server-authoritative for embeddings: a client delegating `siftd search` to a served instance gets semantic/hybrid results only if *the server* has a usable `[embed]` backend configured (local extra or remote preset) — the client's own config and API key are never sent. If the server has no backend, or its remote backend is unreachable, the search degrades to FTS5 and the response's `mode` field reports what actually ran, the same truthful-degrade contract as local search (see [Search](search.md#when-embeddings-arent-reachable)).

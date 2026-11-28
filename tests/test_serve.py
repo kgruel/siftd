@@ -80,6 +80,22 @@ class TestHealth:
         assert "db_path" not in body
         assert "db_size_bytes" in body
         assert "conversations" in body
+        assert body["migration_pending"] is False
+
+    def test_repeated_probes_leave_pending_migration_untouched(self, v14_db):
+        before = v14_db.read_bytes()
+        files = set(v14_db.parent.iterdir())
+        app = create_app(db_path=v14_db, auth_config=None)
+        with TestClient(app) as client:
+            for _ in range(3):
+                response = client.get("/api/v1/health")
+                assert response.status_code == 200
+                body = response.json()
+                assert body["status"] == "ok"
+                assert body["migration_pending"] is True
+                assert body["conversations"] == 1
+        assert v14_db.read_bytes() == before
+        assert set(v14_db.parent.iterdir()) == files
 
 
 class TestPush:

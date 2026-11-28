@@ -17,6 +17,7 @@ import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 from siftd.domain import Conversation, Prompt, Response, ToolCall
@@ -142,7 +143,7 @@ def connect_read_only(
             own. Lower it to reach the SQLITE_BUSY path without waiting out the
             full five seconds.
     """
-    uri = f"file:{db_path.as_posix()}?mode=ro"
+    uri = f"{db_path.absolute().as_uri()}?mode=ro"
     conn = sqlite3.connect(uri, uri=True, check_same_thread=check_same_thread, timeout=timeout)
     try:
         conn.execute("PRAGMA schema_version")
@@ -378,24 +379,6 @@ def open_database(
             # reading user_version or any migration metadata (R2 dispatch race).
             conn.execute(f"PRAGMA busy_timeout = {MIGRATION_BUSY_TIMEOUT_MS}")
 
-            # Peek user_version outside the write lock to determine whether a
-            # pre-migration backup is needed.  backup_database() opens its own
-            # source connection so it cannot run while BEGIN IMMEDIATE holds an
-            # exclusive lock on the same file.
-            _version_peek = schema_version(conn)
-            if not is_new and _version_peek < SCHEMA_VERSION:
-                from datetime import date as _date
-                _bak_name = f"{db_path.stem}.bak.{_date.today():%Y%m%d}.db"
-                # Surface the migration + backup so users see the side effect
-                # of the auto-upgrade path; otherwise the backup file appears
-                # silently next to their DB.
-                _logger.info(
-                    "Migrating schema v%d → v%d (%s)",
-                    _version_peek, SCHEMA_VERSION, db_path,
-                )
-                _logger.info("Creating pre-migration backup: %s", _bak_name)
-                backup_database(db_path, db_path.parent / _bak_name)
-
             # PRAGMA foreign_keys cannot be changed inside an active transaction
             # (SQLite silently ignores it). Migrations need FK OFF so that
             # DROP TABLE in _recreate_table_with_fks does not trigger ON DELETE
@@ -410,6 +393,12 @@ def open_database(
                     f"Database schema version {version} is from a newer version of siftd "
                     f"(expected {SCHEMA_VERSION}). Please upgrade siftd."
                 )
+
+            if version < SCHEMA_VERSION:
+                _logger.info("Migrating schema v%d → v%d (%s)", version, SCHEMA_VERSION, db_path)
+                # BEGIN IMMEDIATE excludes other writers. The backup's separate
+                # reader sees the last commit, before any migration writes.
+                _backup_before_migration(db_path)
 
             _migrate_labels_to_tags(conn)
             _migrate_add_error_column(conn)
@@ -551,6 +540,41 @@ def vacuum_database(path: Path) -> None:
     with closing(open_database(path)) as conn:
         conn.execute("VACUUM")
         refresh_planner_stats(conn, full=True, commit=True)
+
+
+def _backup_before_migration(db_path: Path) -> None:
+    """Publish a complete snapshot while the caller holds the source write lock."""
+    # This staging file belongs to the migration under that lock. Reclaim it
+    # on retry if the previous process died during SQLite's copy.
+    staging = db_path.with_name(f".{db_path.name}.migration-backup.tmp")
+    remove_database(staging)
+    Path(f"{staging}-journal").unlink(missing_ok=True)
+    try:
+        staging.touch(mode=0o600, exist_ok=False)
+        # An earlier attempt or another upgrade today may already have a
+        # recovery copy. Publish without ever replacing one.
+        prefix = f"{db_path.stem}.bak.{date.today():%Y%m%d}"
+        for attempt in itertools.count():
+            suffix = f".{attempt}" if attempt else ""
+            target = db_path.with_name(f"{prefix}{suffix}.db")
+            # Different source files can share a stem and thus a dated name.
+            # Claim the name for the rename, even on media without hard links.
+            claim = target.with_suffix(".publishing")
+            try:
+                claim.touch(exist_ok=False)
+            except FileExistsError:
+                continue
+            try:
+                if os.path.lexists(target):
+                    continue
+                _logger.info("Creating pre-migration backup: %s", target)
+                backup_database(db_path, staging)
+                staging.rename(target)
+                return
+            finally:
+                claim.unlink()
+    finally:
+        staging.unlink(missing_ok=True)
 
 
 def backup_database(source_path: Path, target_path: Path) -> None:

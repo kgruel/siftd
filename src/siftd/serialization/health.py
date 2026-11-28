@@ -16,4 +16,5 @@ def serialize_health_status(status: HealthStatus) -> dict[str, Any]:
         "db_id": status.db_id,
         "db_size_bytes": status.db_size_bytes,
         "conversations": status.conversations,
+        "migration_pending": status.migration_pending,
     }

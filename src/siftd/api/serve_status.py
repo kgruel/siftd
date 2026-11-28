@@ -9,9 +9,11 @@ from pathlib import Path
 
 from siftd.ids import ulid
 from siftd.storage.sqlite import (
+    SCHEMA_VERSION,
     ensure_audit_log_table,
     ensure_push_log_table,
     open_database,
+    schema_version,
 )
 
 
@@ -24,6 +26,7 @@ class HealthStatus:
     db_id: str
     db_size_bytes: int
     conversations: int
+    migration_pending: bool = False
 
 
 def get_health_status(db_path: Path) -> HealthStatus:
@@ -31,11 +34,13 @@ def get_health_status(db_path: Path) -> HealthStatus:
     db_path_str = str(db_path.resolve())
     db_id = hashlib.sha256(db_path_str.encode("utf-8")).hexdigest()
     size_bytes = db_path.stat().st_size if db_path.exists() else 0
+    migration_pending = False
     conversations = 0
 
     if db_path.exists():
-        conn = open_database(db_path, read_only=True)
+        conn = open_database(db_path, read_only=True, auto_upgrade=False)
         try:
+            migration_pending = schema_version(conn) < SCHEMA_VERSION
             row = conn.execute("SELECT COUNT(*) FROM conversations").fetchone()
             conversations = int(row[0]) if row else 0
         finally:
@@ -47,6 +52,7 @@ def get_health_status(db_path: Path) -> HealthStatus:
         db_id=db_id,
         db_size_bytes=size_bytes,
         conversations=conversations,
+        migration_pending=migration_pending,
     )
 
 
