@@ -183,6 +183,14 @@ The rules a decoder follows:
   counted `Unknown`, which is how a new record type in the tool's log shows up
   instead of vanishing. Say why each ignored type is ignored in the decoder's
   docstring.
+- **Preserve whole-session billing.** A decoder can emit
+  `SessionUsageRec(totals=[SessionModelUsage(...)])` when the source measures
+  usage for a model across the session. Report cache-inclusive input, cache
+  reads and writes, and output. Leave unavailable directions as `None` and
+  retain measured zeroes. The latest list replaces the prior session snapshot.
+  Reconcile provider-specific replay and overlapping receipts in the decoder.
+  siftd stores these totals alongside response observations, so charged work
+  can contribute to the conversation total without creating a response.
 - **Decode, don't decide structure.** Do not look for "the current prompt" or
   invent one for a response that arrives first; emit `PromptRec`,
   `ResponseRec`, `ToolCallRec` and `ToolResultRec` and let the assembler place

@@ -534,8 +534,8 @@ Comparisons against Copilot v1.0.116, OpenCode v1.19.0/v2.4.0 and VS Code
   A resumed run reused the provider ID for a genuinely new charge. Historical
   transcripts without receipts still have zero measured responses. An ID-less
   model response can have a billed receipt with no provable message association.
-  Historical checkpoint/shutdown-only usage is cumulative. Representing these
-  facts without assigning charges to an arbitrary response remains a product decision.
+  Historical checkpoint/shutdown-only usage is cumulative. The subsequent
+  session-accounting decision and its verification are recorded below.
   [Copilot CLI release](https://github.com/github/copilot-cli/releases/tag/v1.0.117).
 - **OpenCode 1.x.** The existing SQLite tool fixture has 500 uncached input,
   50 cache reads, 10 cache writes, 120 output and a single `bash` request
@@ -575,3 +575,61 @@ behavior. Review caught a migration test typo and a test which left the Windows
 discovery roots active on Linux. Both corrections passed targeted reruns.
 Copilot incremental follow has no dedicated tail decoder; the file-based checks
 above establish snapshot peek only.
+
+### Full-branch review and the accounting and reader extensions
+
+Claude Fable 5.2 reviewed the full diff from `dec7b57a` to `d1a31478` at
+high effort in the requested right-hand Rex pane. It independently checked
+all seven current upstream signals and the existence of all 49 paths watched
+at that revision. It exercised cumulative counts, canonical filters, follow
+handoffs, partial detail windows, and model-report SQL. Its conditional approval
+called out OpenCode reasoning output and missing tool aliases, a Copilot
+correlation edge, and the loss of the selected model on multi-model VS Code
+requests. Each received an implementation change and a regression check.
+
+- **OpenCode 1.x reasoning and tools.** Two real captures establish different
+  output conventions. A v1.18.5 row has 6,866 uncached + 1,792 read + 5 visible
+  + 13 reasoning = 8,676 total. Its 18 billed output tokens produce an Opus
+  cost of $0.107028 at the fixture's rates. A v1.2.0 row's 111 output already
+  includes 29 reasoning. The decoder uses the recorded per-message total to
+  distinguish them. If the old raw total was never stored, reparse with the
+  original source. The canonical filter matrix now includes the verified 1.x
+  tool registry and a third-party control.
+- **Copilot.** If the first join misses its turn boundary siftd can still use a
+  unique API-call match. The delegated, replayed and resumed tests use records
+  from the released binary. Source session and sequence identify a billed
+  receipt independently of the API call ID. The canonical filter matrix uses
+  the built-ins observed in the binary's published tool descriptions.
+- **VS Code.** A selected model remains visible and searchable when another
+  model supplies the usage. A single separately identified billed model gets
+  its own price. The original and rebuilt sliced database both report $0.195
+  for 0.8M uncached + 0.2M cached + 0.1M output on the test rates. A mixed
+  response retains the complete per-model rows, its measured token totals,
+  and a response count of one. Allocating that single response across priced
+  model report rows remains a product decision. The local editor's latest-call
+  input counter remains the only available input when whole-turn totals are absent.
+
+The user approved two further changes on this branch.
+
+1. **Session-level accounting.** The adapter SDK accepts `SessionUsageRec`;
+   schema v16 stores nullable source counters by conversation and billed model.
+   A known model total replaces overlapping response sums for that direction.
+   Splitting, merging, reparsing and rebuilding preserve the separate evidence.
+   A real Copilot v1.0.117 shutdown reports 22 input (12 reads) and 3 output.
+   Removing both per-message receipts leaves 25 billed tokens, two responses
+   and zero responses with measurements. A resumed call adds 13 input (8
+   reads) and 3 output without a message API ID. With the final shutdown
+   removed, the expected session is 35 input, 6 output and 20 cache reads,
+   with only two of three responses carrying usage. Tests compare stored
+   `show`, listing, static peek and canonical tool matches through the lifecycle.
+2. **OpenCode 2.x.** The released 2.4.2 binary imported an isolated session.
+   After moving three inline parts into native `session_part` rows, its own
+   `session export` reconstructed the original order, including the remaining
+   inline suffix. Raw input 7 + 11 reads + 5 writes gives 23. Visible output
+   3 + 2 reasoning gives 5. The three calls are `shell.execute`, `file.read`,
+   `shell.execute`. The CLI lifecycle test checks these facts in a database
+   containing a native session, a stale 1.x copy with the same ID and a
+   distinct surviving 1.x session. Editing a part without advancing the
+   timestamp updates the canonical matches. Upstream tracking includes the
+   history reader, database selection and compatibility conversions.
+   [OpenCode session history](https://github.com/anomalyco/opencode/blob/v2.4.2/packages/core/src/session/history.ts).
