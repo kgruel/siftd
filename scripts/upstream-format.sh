@@ -113,6 +113,8 @@ case "$adapter" in
             "$chat/common/model/"
             "$chat/common/chatService/chatService.ts"
             "$chat/common/chatUsage.ts"
+            "$chat/common/tools/terminalToolIds.ts"
+            "$chat/common/tools/builtinTools/"
             "$chat/browser/agentSessions/agentHost/stateToProgressAdapter.ts"
             src/vs/platform/agentHost/node/claude/claudeMapSessionEvents.ts
             src/vs/platform/agentHost/node/codex/codexMapAppServerEvents.ts
