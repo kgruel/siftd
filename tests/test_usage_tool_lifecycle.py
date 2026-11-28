@@ -536,3 +536,83 @@ def test_cost_report_includes_session_only_measurements(tmp_path, cli, inputs, o
     assert ["/cost-demo", "gpt-4o", "multi", str(inputs), str(outputs), cost] in [
         line.split() for line in report.splitlines()
     ]
+
+
+@pytest.mark.parametrize("mode, expected", [
+    ("single", (35, 6)), ("unnamed", (35, 6)), ("multi", (35, 6)),
+    ("partial", (35, 6)), ("no-output", (35, 6)), ("zero-output", (35, 0)),
+    ("single-partial", (35, 6)), ("single-zero", (35, 0)), ("mixed", (35, 6)), ("unknown-counters", (35, 6)),
+])
+def test_copilot_covered_receipts_never_add_a_second_model_charge(tmp_path, cli, mode, expected):
+    path = fixture_source(tmp_path, "copilot_cli_resumed_accounting.jsonl",
+                          ".copilot/session-state/covered", "events.jsonl").as_path
+    rows = [json.loads(s) for s in path.read_text().splitlines()]
+    rows = [r for r in rows if r["type"] != "session.shutdown"] + [rows[-1]]
+    for row in rows:
+        if row["type"] == "session.usage_record":
+            raw = row["data"]["usage"]
+            if mode == "unnamed":
+                raw.pop("model")
+            else:
+                raw["model"] = "provider-version"
+        if mode == "unnamed" and row["type"] == "assistant.message":
+            row["data"].pop("model", None)
+    if mode.startswith("single-"):
+        usage = rows[-1]["data"]["modelMetrics"]["local-test"]["usage"]
+        if mode == "single-partial":
+            del usage["outputTokens"]
+        else:
+            usage["outputTokens"] = 0
+    elif mode not in ("single", "unnamed"):
+        metrics = rows[-1]["data"]["modelMetrics"] = {
+            "a": {"usage": {"inputTokens": 10, "outputTokens": 2, "cacheReadTokens": 8}},
+            "b": {"usage": {"inputTokens": 25, "outputTokens": 4, "cacheReadTokens": 12}},
+        }
+        if mode == "unknown-counters":
+            # B exists in the producer's breakdown even though its counters
+            # are unavailable. A cannot be assumed to own the anonymous calls.
+            metrics["b"]["usage"] = {"inputTokens": None, "outputTokens": None}
+        elif mode == "mixed":
+            # ID-less third call contributed three of model A's four output
+            # tokens. Of the other three observed, only one can overlap A.
+            last_receipt = next(r for r in reversed(rows) if r["type"] == "session.usage_record")
+            last_receipt["data"]["usage"]["model"] = "a"
+            metrics["a"]["usage"]["outputTokens"] = 4
+            del metrics["b"]["usage"]["outputTokens"]
+        elif mode == "partial":
+            # The model reporting two output tokens may cover two of the six
+            # measured tokens. The other four cannot be attributed to a model.
+            del metrics["b"]["usage"]["outputTokens"]
+        elif mode == "no-output":
+            for entry in metrics.values():
+                del entry["usage"]["outputTokens"]
+        elif mode == "zero-output":
+            for entry in metrics.values():
+                entry["usage"]["outputTokens"] = 0
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    def verify():
+        row, = json.loads(cli("query", "--json"))["result"]
+        detail = json.loads(cli("show", row["id"], "--json"))
+        assert (detail["total_input_tokens"], detail["total_output_tokens"]) == expected
+        assert row["tokens"] == sum(expected)
+        assert detail["token_coverage"] == {"responses": 3, "with_input": 2, "with_output": 2, "with_tokens": 2}
+        assert [sum(t["tokens"][direction] for t in detail["turns"]) for direction in ("input", "output")] == [22, 3]
+        report = cli("report", "model-usage", "--var", "limit=10")
+        assert "provider-version" not in report
+
+    ingest = ("ingest", "-a", "copilot_cli")
+    for operation in (ingest, ingest, (*ingest, "--reparse")):
+        cli(*operation)
+        verify()
+    with closing(sqlite3.connect(tmp_path / "usage.db")) as conn:
+        if mode in ("partial", "no-output", "mixed"):
+            unknown, = conn.execute(
+                "SELECT output_tokens, cost FROM usage_by_conv_model WHERE model_id IS NULL"
+            ).fetchall()
+            assert unknown == ({"partial": 4, "no-output": 6, "mixed": 2}[mode], None)
+        conn.execute("DELETE FROM usage_by_conv_model")
+        conn.execute("DELETE FROM conversation_stats")
+        conn.commit()
+    verify()
+    cli("backfill", "--pricing")
+    verify()

@@ -6,13 +6,14 @@ each event line into canonical records, and the shared assembler
 (:mod:`siftd.adapters.assembly`) decides where they attach.
 """
 
+import json
 import os
 import sys
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 
-from siftd.adapters._copilot_accounting import CopilotAccounting
+from siftd.adapters._copilot_accounting import CopilotAccounting, Receipt
 from siftd.adapters.assembly import read_jsonl
 from siftd.adapters.records import (
     Ignored,
@@ -30,7 +31,11 @@ from siftd.adapters.records import (
 )
 from siftd.adapters.sdk import discover_files
 from siftd.domain import ContentBlock, Source, Usage
-from siftd.domain.models import BILLED_MODEL_ATTRIBUTE
+from siftd.domain.models import (
+    BILLED_MODEL_ATTRIBUTE,
+    SESSION_COVERED_RESPONSE_ATTRIBUTE,
+    UNALLOCATED_SESSION_USAGE_ATTRIBUTE,
+)
 from siftd.safecall import parse_json_args
 
 # Adapter self-description
@@ -152,7 +157,7 @@ class CopilotDecoder:
         # distinguish those calls, even when the CLI restarts its own turnId at 0.
         self._turns: Counter[str | None] = Counter()
         self._messages_for_call: dict[str, dict[tuple[str | None, int], tuple[str, str | None]]] = {}
-        self._receipts: list[tuple[tuple[str | None, int, str], Usage, dict[str, int], str | None]] = []
+        self._receipts: list[tuple[tuple[str | None, int, str], Usage, dict[str, int], Receipt]] = []
         self._accounting = CopilotAccounting()
         self._cwd: str | None = None
         self._branch: str | None = None
@@ -204,17 +209,25 @@ class CopilotDecoder:
     def finish(self) -> list[Record]:
         """The conversation's name and workspace: the file's last header, stated once."""
         records: list[Record] = []
-        for (agent, turn, call_id), usage, details, billed_model in self._receipts:
+        for (agent, turn, call_id), usage, details, receipt in self._receipts:
             if target := self._receipt_target(agent, turn, call_id):
                 key, selected_model = target
                 records.append(UsageRec(at=None, usage=usage, usage_details=details, target_key=key))
-                if billed_model and billed_model != selected_model:
+                billed_model, covered = self._accounting.billed_model(receipt)
+                if covered and billed_model is None:
+                    records.append(Unknown(reason="usage_record:ambiguous-snapshot-model"))
+                    records.append(PatchRec(at=None, target_key=key, attributes={SESSION_COVERED_RESPONSE_ATTRIBUTE: "true"}))
+                elif billed_model and billed_model != selected_model:
                     records.append(PatchRec(at=None, target_key=key, attributes={BILLED_MODEL_ATTRIBUTE: billed_model}))
             else:
                 records.append(Unknown(reason="usage_record:no-matching-message"))
         if totals := self._accounting.totals():
             records.append(SessionUsageRec(totals=totals))
-        records.append(Session(external_id=self._external_id(), workspace_path=self._cwd or None, branch=self._branch or None))
+        attributes = {}
+        if residual := self._accounting.unallocated():
+            attributes[UNALLOCATED_SESSION_USAGE_ATTRIBUTE] = json.dumps(residual)
+        records.append(Session(external_id=self._external_id(), workspace_path=self._cwd or None,
+                               branch=self._branch or None, attributes=attributes))
         return records
 
     # -- events --
@@ -253,11 +266,12 @@ class CopilotDecoder:
         accounting = raw.get("accounting")
         if not call_id and data.get("apiCallIdFromUsageId") is True and isinstance(accounting, dict):
             call_id = accounting.get("usageId")
-        observed = self._accounting.observe(raw, at, event_id)
-        if observed is None:
+        receipt = self._accounting.observe(raw, at, event_id)
+        if receipt is None:
             return Ignored(reason="usage_record:replayed")
         if not isinstance(call_id, str) or not call_id:
             return Unknown(reason="usage_record:no-api-call-id")
+        observed = receipt.counts
         inputs = observed.get("inputTokens")
         output = observed.get("outputTokens")
         reads = observed.get("cacheReadTokens")
@@ -271,9 +285,7 @@ class CopilotDecoder:
         # convention includes reads in the column and adds writes from attributes.
         stored_input = inputs - (writes or 0) if inputs is not None else None
         key = (agent, self._turns[agent], call_id)
-        model = raw.get("model")
-        billed = model if isinstance(model, str) and model.strip() else None
-        self._receipts.append((key, Usage(input_tokens=stored_input, output_tokens=output), details, billed))
+        self._receipts.append((key, Usage(input_tokens=stored_input, output_tokens=output), details, receipt))
         return Meta(at=at)
 
     def _assistant(self, data: dict, at: str | None, agent: str | None) -> list[Record]:

@@ -48,6 +48,13 @@ BILLED_MODEL_ATTRIBUTE = "usage.billed_model"
 #: own its whole token total. Keep that total unallocated in billing reports.
 UNALLOCATED_MODEL_USAGE_ATTRIBUTE = "usage.unallocated_model_totals"
 
+#: A response whose usage is included in a session snapshot but has no identifiable
+#: billed model. Keep its turn observations; reconcile billing at session scope.
+SESSION_COVERED_RESPONSE_ATTRIBUTE = "usage.covered_by_session"
+
+#: Unallocated tokens that cannot already be included in named session totals.
+UNALLOCATED_SESSION_USAGE_ATTRIBUTE = "usage.unallocated_session_usage"
+
 #: Response attribute listing the external ids of the later chunks merged into
 #: it (a JSON list). A merged response keeps its first chunk's id, so a tag a
 #: person put on a later chunk finds its event again through this.

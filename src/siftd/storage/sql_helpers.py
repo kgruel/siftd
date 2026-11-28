@@ -4,7 +4,12 @@ import sqlite3
 from collections.abc import Iterable
 from typing import Any
 
-from siftd.domain.models import BILLED_MODEL_ATTRIBUTE, UNALLOCATED_MODEL_USAGE_ATTRIBUTE
+from siftd.domain.models import (
+    BILLED_MODEL_ATTRIBUTE,
+    SESSION_COVERED_RESPONSE_ATTRIBUTE,
+    UNALLOCATED_MODEL_USAGE_ATTRIBUTE,
+    UNALLOCATED_SESSION_USAGE_ATTRIBUTE,
+)
 
 # SQLite default limit is SQLITE_MAX_VARIABLE_NUMBER = 999
 # Use a safe batch size below this limit
@@ -177,7 +182,7 @@ def usage_model_id_sql(response_alias: str = "er") -> str:
     # The indexed lists are normally empty. Only an alternate model needs a raw-name lookup.
     return f"""CASE WHEN {response_alias}.event_id IN (
         SELECT target_id FROM attributes
-        WHERE key = '{UNALLOCATED_MODEL_USAGE_ATTRIBUTE}' AND target_kind = 'response' AND scope = 'provider'
+        WHERE key IN ('{UNALLOCATED_MODEL_USAGE_ATTRIBUTE}', '{SESSION_COVERED_RESPONSE_ATTRIBUTE}') AND target_kind = 'response' AND scope = 'provider'
     ) THEN NULL WHEN {response_alias}.event_id IN (
         SELECT target_id FROM attributes
         WHERE key = '{BILLED_MODEL_ATTRIBUTE}' AND target_kind = 'response' AND scope = 'provider'
@@ -249,11 +254,20 @@ def model_usage_sql(conversation_filter: str) -> str:
     return f"""
         WITH facts AS (
             SELECT r.conversation_id, r.billed_model_id AS model_id,
-                   {true_input_sql()} AS inputs, r.output_tokens AS outputs,
-                   r.cache_read, r.cache_creation, 1 AS responses,
+                   CASE WHEN covered.target_id IS NULL THEN {true_input_sql()} END AS inputs,
+                   CASE WHEN covered.target_id IS NULL THEN r.output_tokens END AS outputs,
+                   CASE WHEN covered.target_id IS NULL THEN r.cache_read END AS cache_read,
+                   CASE WHEN covered.target_id IS NULL THEN r.cache_creation END AS cache_creation, 1 AS responses,
                    r.input_tokens IS NOT NULL AS with_input, r.output_tokens IS NOT NULL AS with_output,
                    COALESCE(r.input_tokens, r.output_tokens) IS NOT NULL AS with_tokens
             FROM ({response_facts}) r
+            LEFT JOIN attributes covered ON covered.target_kind = 'response' AND covered.target_id = r.id
+                   AND covered.scope = 'provider' AND covered.key = '{SESSION_COVERED_RESPONSE_ATTRIBUTE}'
+            UNION ALL
+            SELECT target_id, NULL, json_extract(value, '$.inputTokens'), json_extract(value, '$.outputTokens'),
+                   json_extract(value, '$.cacheReadTokens'), json_extract(value, '$.cacheWriteTokens'), 0, 0, 0, 0
+            FROM attributes WHERE target_kind = 'conversation' AND scope = 'analyzer'
+              AND key = '{UNALLOCATED_SESSION_USAGE_ATTRIBUTE}' AND json_valid(value) AND target_id {conversation_filter}
             UNION ALL
             SELECT conversation_id, model_id, NULL, NULL, NULL, NULL, 0, 0, 0, 0
             FROM conversation_model_usage WHERE conversation_id {conversation_filter}

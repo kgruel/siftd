@@ -23,6 +23,7 @@ price rule.
 
 import sqlite3
 
+from siftd.domain.models import UNALLOCATED_SESSION_USAGE_ATTRIBUTE
 from siftd.storage.sql_helpers import (
     cost_expr_sql,
     model_usage_sql,
@@ -231,6 +232,9 @@ def _apply_session_model_usage(conn: sqlite3.Connection, *, has_pricing: bool) -
         return
     conn.execute(f"""DELETE FROM {_TABLE} WHERE (conversation_id, model_id) IN
                  (SELECT conversation_id, model_id FROM conversation_model_usage)""")
+    unallocated = f"""SELECT target_id FROM attributes WHERE target_kind = 'conversation'
+                     AND scope = 'analyzer' AND key = '{UNALLOCATED_SESSION_USAGE_ATTRIBUTE}'"""
+    conn.execute(f"DELETE FROM {_TABLE} WHERE model_id IS NULL AND conversation_id IN ({unallocated})")
     live = model_usage_sql("IN (SELECT DISTINCT conversation_id FROM conversation_model_usage)")
     cost = f"({cost_expr_sql(inclusive_input=True)}) / 1000000.0" if has_pricing else "NULL"
     pricing = price_join_sql("r", "pr") if has_pricing else ""
@@ -241,9 +245,10 @@ def _apply_session_model_usage(conn: sqlite3.Connection, *, has_pricing: bool) -
                COALESCE(r.cache_read, 0), COALESCE(r.cache_creation, 0), r.responses, r.with_tokens, {cost}
         FROM (
             SELECT l.*, h.source, p.id AS provider_id FROM ({live}) l
-            JOIN conversation_model_usage s ON s.conversation_id = l.conversation_id AND s.model_id = l.model_id
+            LEFT JOIN conversation_model_usage s ON s.conversation_id = l.conversation_id AND s.model_id = l.model_id
             JOIN conversations c ON c.id = l.conversation_id JOIN harnesses h ON h.id = c.harness_id
             LEFT JOIN providers p ON p.name = h.source
+            WHERE s.model_id IS NOT NULL OR (l.model_id IS NULL AND l.conversation_id IN ({unallocated}))
         ) r {pricing}
     """)
 

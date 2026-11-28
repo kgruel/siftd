@@ -46,8 +46,9 @@ def _sum_metrics(entries: Iterable[tuple[object, Any]]) -> dict[str, Counter[str
         if not isinstance(model, str) or not model.strip() or not isinstance(metric, dict):
             continue
         usage = metric.get("usage")
-        if isinstance(usage, dict) and (observed := _counts(usage)):
-            totals.setdefault(model, Counter()).update(observed)
+        observations = totals.setdefault(model, Counter())
+        if isinstance(usage, dict):
+            observations.update(_counts(usage))
     return totals
 
 
@@ -58,22 +59,26 @@ def _model_metrics(data: dict) -> dict[str, Counter[str]]:
         if not isinstance(metrics, dict):
             continue
         by_model = metrics.get("modelMetrics")
-        if isinstance(by_model, dict) and (totals := _sum_metrics(by_model.items())):
-            return totals
+        if isinstance(by_model, dict):
+            totals = _sum_metrics(by_model.items())
+            if any(totals.values()):
+                return totals
         providers = metrics.get("providerModelMetrics")
         if isinstance(providers, list):
             entries = ((p.get("modelId"), p.get("metrics")) for p in providers if isinstance(p, dict))
-            if totals := _sum_metrics(entries):
+            totals = _sum_metrics(entries)
+            if any(totals.values()):
                 return totals
     return {}
 
 
 @dataclass
-class _Receipt:
+class Receipt:
+    position: int
     at: str | None
     sequence: SourceSequence | None
     tool_id: str | None
-    model: str
+    model: str | None
     counts: Counter[str]
 
 
@@ -86,7 +91,7 @@ class _Snapshot:
     complete_watermarks: bool
     tool_ids: set[str]
 
-    def covers(self, receipt: _Receipt, position: int) -> bool:
+    def covers(self, receipt: Receipt) -> bool:
         if receipt.tool_id is not None and receipt.tool_id in self.tool_ids:
             return True
         if receipt.sequence is not None:
@@ -100,20 +105,20 @@ class _Snapshot:
         stamp = _time(receipt.at)
         if self.time is not None and stamp is not None and stamp != self.time:
             return stamp < self.time
-        return position < self.position
+        return receipt.position < self.position
 
 
 class CopilotAccounting:
     """Keep one root accounting snapshot and the receipts it does not yet cover."""
 
     def __init__(self):
-        self._receipts: list[_Receipt] = []
+        self._receipts: list[Receipt] = []
         self._seen: set[SourceSequence | str] = set()
         self._tool_ids: set[str] = set()
         self._snapshot: _Snapshot | None = None
 
-    def observe(self, usage: dict, at: str | None, event_id: object, *, tool_id: str | None = None) -> Counter[str] | None:
-        """Return this event's observed counts, or None for a redelivery."""
+    def observe(self, usage: dict, at: str | None, event_id: object, *, tool_id: str | None = None) -> Receipt | None:
+        """Return this receipt, or None for a redelivery."""
         sequence = _source_sequence(usage)
         identity = sequence or (event_id if isinstance(event_id, str) and event_id else None)
         # A metered tool operation can be resent under a newer accounting sequence.
@@ -126,9 +131,10 @@ class CopilotAccounting:
             return None
         observed = _counts(usage)
         model = usage.get("model")
-        if isinstance(model, str) and model.strip() and observed:
-            self._receipts.append(_Receipt(at, sequence, tool_id, model, observed))
-        return observed
+        receipt = Receipt(len(self._receipts), at, sequence, tool_id,
+                          model if isinstance(model, str) and model.strip() else None, observed)
+        self._receipts.append(receipt)
+        return receipt
 
     def checkpoint(self, data: dict, at: str | None) -> None:
         totals = _model_metrics(data)
@@ -156,11 +162,67 @@ class CopilotAccounting:
         floors = marks if marks is not None else (prior.watermarks if prior else {})
         self._snapshot = _Snapshot(stamp, len(self._receipts), totals, floors, marks is not None, tool_ids)
 
+    def billed_model(self, receipt: Receipt) -> tuple[str | None, bool]:
+        """A covered receipt follows its snapshot's model keys when identifiable."""
+        snapshot = self._snapshot
+        if snapshot is None or not snapshot.covers(receipt):
+            return receipt.model, False
+        if receipt.model in snapshot.totals:
+            return receipt.model, True
+        if len(snapshot.totals) == 1:
+            return next(iter(snapshot.totals)), True
+        return None, True
+
+    def _covered_counts(self, *, include_cache_floors: bool = False) -> tuple[dict[str, Counter[str]], Counter[str]]:
+        known: dict[str, Counter[str]] = {}
+        ambiguous: Counter[str] = Counter()
+        for receipt in self._receipts:
+            model, covered = self.billed_model(receipt)
+            if covered and receipt.counts:
+                counts = ambiguous if model is None else known.setdefault(model, Counter())
+                counts.update(receipt.counts)
+                if include_cache_floors and "inputTokens" not in receipt.counts and (
+                    "cacheReadTokens" in receipt.counts or "cacheWriteTokens" in receipt.counts
+                ):
+                    counts["inputTokens"] += receipt.counts["cacheReadTokens"] + receipt.counts["cacheWriteTokens"]
+        return known, ambiguous
+
+    def unallocated(self) -> Counter[str]:
+        """Minimum extra usage proven by receipts that could belong to several snapshot models."""
+        snapshot = self._snapshot
+        if snapshot is None or len(snapshot.totals) < 2:
+            return Counter()
+        known, ambiguous = self._covered_counts(include_cache_floors=True)
+        for field, observed in ambiguous.items():
+            if all(field in counts for counts in snapshot.totals.values()):
+                ambiguous[field] = 0
+                continue
+            # For a partially reported direction an unknown-model receipt can
+            # overlap only the part of a reported total not claimed by other,
+            # identifiable calls. The excess is unallocated, hence unpriced.
+            available = 0
+            for model, counts in snapshot.totals.items():
+                floor = counts[field]
+                if field == "inputTokens" and field not in counts:
+                    floor = counts["cacheReadTokens"] + counts["cacheWriteTokens"]
+                available += max(0, floor - known.get(model, Counter())[field])
+            ambiguous[field] = max(0, observed - available)
+        return ambiguous
+
     def totals(self) -> list[SessionModelUsage]:
         snapshot = self._snapshot
         totals = {m: c.copy() for m, c in snapshot.totals.items()} if snapshot else {}
-        for i, receipt in enumerate(self._receipts):
-            if snapshot is None or not snapshot.covers(receipt, i):
+        # A published zero overrides receipts. Missing directions retain all
+        # available receipt evidence, including calls with no assistant message.
+        if snapshot:
+            known, _ = self._covered_counts()
+            for model, observations in known.items():
+                for field, value in observations.items():
+                    if field == "inputTokens" and field not in totals[model]:
+                        value = max(value, totals[model]["cacheReadTokens"] + totals[model]["cacheWriteTokens"])
+                    totals[model].setdefault(field, value)
+        for receipt in self._receipts:
+            if receipt.model and receipt.counts and (snapshot is None or not snapshot.covers(receipt)):
                 totals.setdefault(receipt.model, Counter()).update(receipt.counts)
         return [SessionModelUsage(model, c.get("inputTokens"), c.get("outputTokens"),
                                   c.get("cacheReadTokens"), c.get("cacheWriteTokens"))

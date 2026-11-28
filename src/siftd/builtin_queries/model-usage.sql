@@ -31,7 +31,7 @@ WITH cache AS (
     LEFT JOIN models billed ON billed.raw_name = billing.value
     WHERE e.kind = 'response' AND e.id NOT IN (
         SELECT target_id FROM attributes
-        WHERE key = 'usage.unallocated_model_totals' AND target_kind = 'response' AND scope = 'provider'
+        WHERE key IN ('usage.unallocated_model_totals', 'usage.covered_by_session') AND target_kind = 'response' AND scope = 'provider'
     )
 ), facts AS (
     SELECT conversation_id, model_id, input_tokens, output_tokens, reads, writes, 1 AS response_count FROM responses
