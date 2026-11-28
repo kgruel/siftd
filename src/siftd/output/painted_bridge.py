@@ -573,6 +573,8 @@ def conversation_header_pairs(detail, ds: DomainStyles) -> list[tuple[str, list[
             ),
         ],
     ))
+    if getattr(detail, "session_usage", None):
+        header_pairs.append(("Accounting", [("Includes session-level usage", ds.metric)]))
     if observations := fmt_usage_observations(getattr(detail, "token_coverage", None)):
         header_pairs.append(("Usage recorded", [(observations, ds.metric)]))
     if detail.tags:

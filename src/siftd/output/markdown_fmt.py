@@ -111,6 +111,8 @@ def render_detail(result: Any, fidelity: Fidelity, **context: Any) -> str:
             )
         if total_tokens:
             meta_parts.append(fmt_tokens(total_tokens) + " tokens")
+        if getattr(detail, "session_usage", None):
+            meta_parts.append("Includes session-level usage")
         if observations := fmt_usage_observations(getattr(detail, "token_coverage", None)):
             meta_parts.append(f"Usage recorded: {observations}")
         tags = getattr(detail, "tags", None)

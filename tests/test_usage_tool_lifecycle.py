@@ -468,3 +468,44 @@ def test_native_opencode_2x_database_and_migrated_sessions(tmp_path, cli):
         db.commit()
     cli(*ingest)
     verify(1)
+
+
+@pytest.mark.parametrize("snapshot_only", [True, False], ids=["historical-summary", "resumed-without-shutdown"])
+def test_copilot_session_accounting_is_separate_from_response_coverage(tmp_path, cli, snapshot_only):
+    # From two real Copilot 1.0.117 shutdowns, with the last one withheld.
+    path = fixture_source(tmp_path, "copilot_cli_resumed_accounting.jsonl",
+                          ".copilot/session-state/4d60df36-0034-4b4f-a84b-d1c8c56e8155", "events.jsonl").as_path
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    first_close = next(i for i, event in enumerate(events) if event["type"] == "session.shutdown")
+    if snapshot_only:
+        events = [event for event in events[:first_close + 1] if event["type"] != "session.usage_record"]
+        inputs, outputs, cached, responses, measured = 22, 3, 12, 2, 0
+    else:
+        events.pop()  # No final shutdown: append the unjoinable 13/3 receipt once.
+        inputs, outputs, cached, responses, measured = 22 + 13, 3 + 3, 12 + 8, 3, 2
+    path.write_text("".join(json.dumps(e) + "\n" for e in events))
+    billed = [{"model": "local-test", "input_tokens": inputs, "output_tokens": outputs,
+               "cache_read_tokens": cached, "cache_creation_tokens": 0}]
+    peek = json.loads(cli("peek", "4d60df36", "--json"))
+    assert peek["session_usage"] == billed
+    ingest = ("ingest", "-a", "copilot_cli")
+    for args in [ingest, ingest, (*ingest, "--reparse"), ("backfill", "--pricing")]:
+        if args[0] == "backfill":
+            with closing(sqlite3.connect(tmp_path / "usage.db")) as db:
+                db.execute("DELETE FROM usage_by_conv_model")
+                db.execute("DELETE FROM conversation_stats")
+                db.commit()
+        cli(*args)
+        row, = json.loads(cli("query", "--json", "--tool", "file.read"))["result"]
+        detail = json.loads(cli("show", row["id"], "--tools", "all", "--json"))
+        assert row["tokens"] == detail["total_tokens"] == inputs + outputs
+        assert (detail["total_input_tokens"], detail["total_output_tokens"]) == (inputs, outputs)
+        assert detail["session_usage"] == billed
+        assert detail["token_coverage"] == row["token_coverage"] == {
+            "responses": responses, "with_input": measured, "with_output": measured, "with_tokens": measured,
+        }
+        turns = detail["turns"]
+        assert sum(turn["tokens"]["input"] for turn in turns) == (0 if snapshot_only else 22)
+        assert [(b["name"], b["count"]) for turn in turns for b in turn["narrative"] if b["type"] == "tool_call"] == [
+            ("file.read", 1),
+        ]
