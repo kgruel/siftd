@@ -104,13 +104,17 @@ def test_discovery_uses_the_configured_database_filename(tmp_path, monkeypatch, 
 
 
 class TestDecoding:
-    @pytest.mark.parametrize("proof", [
-        {},  # The producer total is optional.
-        {"total": 48},  # Does not reconcile under either convention.
-        {"total": 37, "cache": {"read": 7}},  # Missing cache writes are unknown.
+    @pytest.mark.parametrize(("proof", "output", "ambiguous"), [
+        ({}, 4, True),  # The producer total is optional.
+        ({"total": 48}, 4, True),  # Does not reconcile under either convention.
+        ({"total": 33, "cache": {"read": 7}}, 4, True),  # The write count is unknown.
+        ({"total": 31}, 4, False),  # 20 + 7 + 4, reasoning already included.
+        ({"total": 33}, 6, False),  # 20 + 7 + 4 + 2, separately reported.
+        ({"reasoning": 0}, 4, False),  # Either convention gives the same output.
+        ({"output": None}, None, False),  # There is no reported output to interpret.
     ])
-    def test_ambiguous_reasoning_is_preserved_as_a_breakdown(self, tmp_path, proof):
-        tokens = {"input": 20, "output": 4, "reasoning": 6, "cache": {"read": 7, "write": 0}, **proof}
+    def test_reasoning_fallback_names_only_unresolved_output(self, tmp_path, proof, output, ambiguous):
+        tokens = {"input": 20, "output": 4, "reasoning": 2, "cache": {"read": 7, "write": 0}, **proof}
         path = tmp_path / "opencode.db"
         conn = _db(path)
         _session(conn, "s")
@@ -118,10 +122,12 @@ class TestDecoding:
         _message(conn, "s", "a", _TS + 1, {"role": "assistant", "tokens": tokens})
         conn.commit()
         conn.close()
-        (conv,) = adapt(opencode).parse(_source(path))
+        assembly = _assembly(path)
+        (conv,) = assembly.conversations
         response, = conv.prompts[0].responses
-        assert response.usage.output_tokens == 4
-        assert response.attributes["reasoning_output_tokens"] == "6"
+        assert response.usage.output_tokens == output
+        assert response.attributes["reasoning_output_tokens"] == str(tokens["reasoning"])
+        assert _reasons(assembly, Disposition.UNKNOWN) == ({"message:tokens.reasoning-ambiguous"} if ambiguous else set())
 
     def test_v1_migration_keeps_the_matching_original_output_convention(self, tmp_path):
         source = load_golden_input("opencode", "native_v2", tmp_path)
@@ -131,7 +137,9 @@ class TestDecoding:
         original = {"input": 7, "output": 3, "reasoning": 2, "cache": {"read": 11, "write": 5}, "total": 26}
         _message(conn, "ses_v2_reader", "msg_response_v2", _TS, {"role": "assistant", "tokens": original})
         conn.commit()
-        (conv,) = adapt(opencode).parse(source)
+        assembly = adapt(opencode).assemble(source)
+        assert "message:tokens.reasoning-ambiguous" not in _reasons(assembly, Disposition.UNKNOWN)
+        (conv,) = assembly.conversations
         (response,) = conv.prompts[0].responses
         assert response.usage.output_tokens == 3
         assert response.attributes["reasoning_output_tokens"] == "2"
@@ -139,7 +147,9 @@ class TestDecoding:
         conn.execute("UPDATE session_message SET data = json_set(data, '$.tokens.output', 4) WHERE type = 'assistant'")
         conn.commit()
         conn.close()
-        (edited,) = adapt(opencode).parse(source)
+        assembly = adapt(opencode).assemble(source)
+        assert "message:tokens.reasoning-ambiguous" not in _reasons(assembly, Disposition.UNKNOWN)
+        (edited,) = assembly.conversations
         assert edited.prompts[0].responses[0].usage.output_tokens == 6
 
     def test_v1_migration_preserves_the_paired_compaction_request_usage(self, tmp_path):

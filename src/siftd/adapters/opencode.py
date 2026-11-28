@@ -360,6 +360,10 @@ class OpencodeDecoder:
     decode, or whose session did not open, is ``Unknown`` for the same reason:
     its message is the only place it can attach.
 
+    A v1 response whose total cannot distinguish separate from included reasoning
+    keeps its reported output. The ledger records ``message:tokens.reasoning-ambiguous``
+    when the distinction could change the count.
+
     Identity. ``opencode::<session id>`` names the conversation; messages and
     parts keep their own ids as their keys. A session with no usable id or start
     time is ``Unknown``, and so is everything in it.
@@ -562,7 +566,7 @@ def _response(message_id: str, at: str | None, data: dict, *, separate_reasoning
 
 
 def _tokens(raw, *, separate_reasoning: bool = False) -> tuple[Usage | None, dict[str, int], list[str]]:
-    """A message's token counts, and the names of the fields that were not counts.
+    """A message's token counts and ledger reasons for malformed or ambiguous usage.
 
     A falsy ``tokens`` states nothing. A count is an integer SQLite can store; any
     other value is named in the returned list and left out, so the message's text
@@ -609,13 +613,16 @@ def _tokens(raw, *, separate_reasoning: bool = False) -> tuple[Usage | None, dic
         else:
             output = None
             bad.append("message:tokens.output")
-    elif (
-        inputs is not None and output is not None and reasoning is not None
-        and read is not None and write is not None
-        and min(inputs, output, reasoning, read, write) >= 0
-        and total == inputs + read + write + output + reasoning
-    ):
-        output += reasoning
+    elif output is not None and output >= 0 and reasoning is not None and reasoning > 0:
+        subtotal = None
+        if inputs is not None and read is not None and write is not None and min(inputs, read, write) >= 0:
+            subtotal = inputs + read + write + output
+        if subtotal is not None and total == subtotal + reasoning:
+            output += reasoning
+        elif subtotal is None or total != subtotal:
+            # Keep the reported output and its reasoning breakdown. The source
+            # does not establish whether adding reasoning would count it twice.
+            bad.append("message:tokens.reasoning-ambiguous")
     return Usage(input_tokens=inputs, output_tokens=output), details, bad
 
 
