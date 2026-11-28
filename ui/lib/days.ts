@@ -67,6 +67,8 @@ export interface Days {
   pitch: number;
   /** The widest a dot may be drawn. */
   rMax: number;
+  /** How far right of and below its cell's centre a dot sits (the page's numeral has the top left); 0 in bands. */
+  nudge: number;
   /** First and last active local day numbers; null with no activity. */
   first: number | null;
   last: number | null;
@@ -98,6 +100,15 @@ export const PAGE_DAYS = 62;
 export const PAGE_PITCH = 44;
 export const BAND_PITCH = 20;
 export const SEED = 1.5;
+/**
+ * The page's numeral, the day of the month at a cell's top left: its left edge and
+ * baseline in the cell, its size, and two digits' advance (the mono's 0.6 em).
+ */
+export const NUMERAL = { x: 2, baseline: 9, size: 8.5, width: 2 * 0.6 * 8.5 } as const;
+/** On the page a dot sits this share of the pitch right of and below its cell's centre, away from the numeral. */
+export const PAGE_NUDGE = 0.07;
+/** The page's widest dot as a share of the pitch, and the least room it leaves the numeral (px). */
+export const PAGE_R = 0.41, NUMERAL_CLEAR = 2;
 
 const GUTTER = 36; // the page's left margin for week ticks
 const HEAD = 24; // the page's weekday row
@@ -152,7 +163,7 @@ export function daysOf(records: readonly DayRecord[], opts: DaysOptions): Days {
   const maxWeight = Math.max(0, ...[...tally.values()].map((t) => t.weight));
 
   const width = Math.max(0, opts.width);
-  let pitch: number, rMax: number;
+  let pitch: number, rMax: number, nudge = 0;
   const labels: DayLabel[] = [];
   const bands: Band[] = [];
   const dots: Dot[] = [];
@@ -177,21 +188,25 @@ export function daysOf(records: readonly DayRecord[], opts: DaysOptions): Days {
 
   if (form === 'page') {
     pitch = Math.max(1, Math.min(PAGE_PITCH, (width - GUTTER) / 7));
-    rMax = pitch * 0.45;
-    INITIALS.forEach((text, i) => labels.push({ kind: 'weekday', text, token: `dow:${DOW_TOKENS[i]}`, x: GUTTER + i * pitch + pitch / 2, y: HEAD / 2 }));
+    // A day's numeral has its cell's top left; the dot sits a little right of and below the
+    // centre, and is never wide enough to reach the numeral's nearest corner.
+    nudge = pitch * PAGE_NUDGE;
+    const c = pitch / 2 + nudge;
+    rMax = Math.max(SEED, Math.min(pitch * PAGE_R, Math.hypot(c - NUMERAL.x - NUMERAL.width, c - NUMERAL.baseline) - NUMERAL_CLEAR));
+    INITIALS.forEach((text, i) => labels.push({ kind: 'weekday', text, token: `dow:${DOW_TOKENS[i]}`, x: GUTTER + i * pitch + c, y: HEAD / 2 }));
     if (any) {
       const start = first - weekday(first);
       const rows = Math.floor((last - start) / 7) + 1;
       height = HEAD + rows * pitch;
       for (let row = 0; row < rows; row++) {
         const monday = start + row * 7;
-        labels.push({ kind: 'week', text: `W${two(isoWeek(monday).week)}`, token: weekToken(monday), x: GUTTER / 2, y: HEAD + row * pitch + pitch / 2 });
+        labels.push({ kind: 'week', text: `W${two(isoWeek(monday).week)}`, token: weekToken(monday), x: GUTTER / 2, y: HEAD + row * pitch + c });
       }
       for (let day = first; day <= last; day++) {
         const off = day - start;
         const col = weekday(day), row = Math.floor(off / 7);
         const d = new Date(day * DAY);
-        const x = GUTTER + col * pitch + pitch / 2, y = HEAD + row * pitch + pitch / 2;
+        const x = GUTTER + col * pitch + c, y = HEAD + row * pitch + c;
         dots.push(dotAt(day, col, row, x, y));
         if (d.getUTCDate() === 1 || day === first) {
           // The month's name sits at the row where it begins, right of the grid.
@@ -204,7 +219,7 @@ export function daysOf(records: readonly DayRecord[], opts: DaysOptions): Days {
       // A page that never reaches a month's first still names the month it is in.
       if (!labels.some((l) => l.kind === 'month')) {
         const d = new Date(first * DAY);
-        labels.push({ kind: 'month', text: MONTHS[d.getUTCMonth()]!, token: `on:${d.getUTCFullYear()}-${two(d.getUTCMonth() + 1)}`, x: GUTTER + 7 * pitch + 8, y: HEAD + pitch / 2 });
+        labels.push({ kind: 'month', text: MONTHS[d.getUTCMonth()]!, token: `on:${d.getUTCFullYear()}-${two(d.getUTCMonth() + 1)}`, x: GUTTER + 7 * pitch + 8, y: HEAD + c });
       }
     } else {
       height = HEAD;
@@ -245,7 +260,7 @@ export function daysOf(records: readonly DayRecord[], opts: DaysOptions): Days {
     height = years.length * stride - BAND_GAP;
   }
 
-  return { form, width, height, pitch, rMax, first: any ? first : null, last: any ? last : null, dots, labels, bands, ...factsOf(dots, any, spanDays) };
+  return { form, width, height, pitch, rMax, nudge, first: any ? first : null, last: any ? last : null, dots, labels, bands, ...factsOf(dots, any, spanDays) };
 }
 
 function factsOf(dots: readonly Dot[], any: boolean, spanDays: number): { facts: DaysFacts; sentence: string } {
@@ -272,11 +287,11 @@ function factsOf(dots: readonly Dot[], any: boolean, spanDays: number): { facts:
 
 // ---- Pointing ----------------------------------------------------------------------
 
-/** The day whose cell holds the point (a cell is a pitch-wide square), or null. */
+/** The day whose cell holds the point (a cell is a pitch-wide square, its dot nudged inside it), or null. */
 export function hitDays(days: Days, x: number, y: number): string | null {
   const half = days.pitch / 2;
   for (const d of days.dots) {
-    if (d.inSpan && Math.abs(x - d.x) <= half && Math.abs(y - d.y) <= half) return d.key;
+    if (d.inSpan && Math.abs(x - d.x + days.nudge) <= half && Math.abs(y - d.y + days.nudge) <= half) return d.key;
   }
   return null;
 }

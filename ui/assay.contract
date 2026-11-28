@@ -438,14 +438,15 @@ component StageButton
       text it.label font-size=12 color=(it.pooled ? "ink.mute" : "ink") flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
       text it.share class=FactStyle font-size=10.5 color="ink.mute" flex="none"
 
-// A name placed over a plate's canvas: a weekday, a week, a month, a year.
+// A name placed over a plate's canvas: a weekday, a week, a month, a year. A weekday or a
+// week is centred on (x, y), its padding counted (lengths are content-box: 20 + 6 by 18 + 4).
 component SpotButton
   props
     s: Spot
     press: action
   view
     button press=press appearance="none" cursor="pointer" position="absolute" class=Plate font-size=(s.kind == "year" ? 13 : 9.5) color=(s.kind == "year" ? "ink" : "ink.mute") padding="2px 3px" border-radius=2
-      left=(s.kind == "weekday" ? s.x - 10 : s.kind == "week" ? s.x - 17 : s.x) top=(s.kind == "year" ? s.y - 18 : s.y - 9) width=(s.kind == "weekday" ? 20 : s.kind == "week" ? 34 : "auto") height=18 text-align="center"
+      left=(s.kind == "weekday" ? s.x - 13 : s.kind == "week" ? s.x - 20 : s.x) top=(s.kind == "year" ? s.y - 18 : s.y - 11) width=(s.kind == "weekday" ? 20 : s.kind == "week" ? 34 : "auto") height=18 text-align="center"
       aria-label=s.said testId=`spot-${s.token}`
       text s.text
 
