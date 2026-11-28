@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from itertools import chain
 from pathlib import Path
 
 from siftd.adapters import chatgpt_web, claude_web
@@ -12,6 +13,7 @@ from siftd.adapters.contract import DecodingAdapter
 from siftd.domain import Source
 from siftd.errors import UserInputError
 from siftd.fetch import REGISTRY
+from siftd.fetch.export_files import MalformedExport
 from siftd.fetch.mirror import AdapterLock, write_entry
 
 logger = logging.getLogger(__name__)
@@ -20,8 +22,8 @@ logger = logging.getLogger(__name__)
 _SNAPSHOT_ADAPTERS = {module.NAME: DecodingAdapter(module) for module in (chatgpt_web, claude_web)}
 
 
-def _validate_snapshot(envelope: dict) -> None:
-    """Use the ingest decoder before publishing a snapshot at its durable path."""
+def _snapshot_message_text(envelope: dict) -> dict[str, bool]:
+    """Validate the active transcript and identify which messages carry authored text."""
     adapter = _SNAPSHOT_ADAPTERS[envelope["adapter"]]
     source = Source(kind="file", location=f"{envelope['id']}.json")
     try:
@@ -30,8 +32,34 @@ def _validate_snapshot(envelope: dict) -> None:
         raise ValueError(f"snapshot could not be decoded: {exc}") from exc
     if not result.conversations:
         raise ValueError("snapshot decodes to no conversation")
-    if any(reason == "content:blocks:invalid" for _, reason in result.ledger.reasons):
-        raise ValueError("snapshot has invalid message content blocks")
+    # Unsupported but well-formed content (such as image pointers) can still
+    # have a usable turn. Malformed fields can turn that same turn into an
+    # empty placeholder, even when assembly produced a conversation.
+    for _, reason in result.ledger.reasons:
+        if reason.endswith((":invalid", ":null", ":missing")) or reason == "content:part:unknown":
+            raise ValueError(f"snapshot contains a malformed record ({reason})")
+
+    conversation, = result.conversations
+    messages = chain(conversation.preamble, conversation.prompts, *(p.responses for p in conversation.prompts))
+    return {
+        msg.external_id: any(block.block_type == "text" and block.content.get("text") for block in msg.content)
+        for msg in messages if msg.external_id is not None
+    }
+
+
+def _validate_snapshot(envelope: dict, previous: dict | None) -> None:
+    """Keep a text-bearing message from being overwritten by an empty placeholder."""
+    incoming = _snapshot_message_text(envelope)
+    blank_ids = [identity for identity, has_text in incoming.items() if not has_text]
+    if previous is None or not blank_ids:
+        return
+    try:
+        prior = _snapshot_message_text(previous)
+    except ValueError:
+        return  # A valid export can repair a mirror saved by an older importer.
+    for identity in blank_ids:
+        if prior.get(identity):
+            raise ValueError(f"snapshot message {identity!r} lost its text")
 
 
 def _sniff(path: Path) -> tuple[list, list[str]]:
@@ -64,10 +92,12 @@ def _import_matches(path: Path, matches: list, failures: list[str]) -> int:
                         count += write_entry(entry, module.KIND, validate_snapshot=_validate_snapshot)
                     except Exception as exc:
                         failures.append(f"{module.NAME} entry {entry.id!r}: {exc}")
+        except MalformedExport as exc:
+            failures.extend(exc.issues)
         except Exception as exc:
             failures.append(f"{module.NAME}: {exc}")
     if failures:
-        detail = "; ".join(failures)
+        detail = "; ".join(dict.fromkeys(failures))
         raise UserInputError(f"Partially imported {path}; valid entries were kept. {detail}")
     return count
 

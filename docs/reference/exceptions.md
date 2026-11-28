@@ -24,6 +24,7 @@ SiftdError (exit 1, HTTP 500) — errors.py
 │   ├── QueryError — api/conversations.py
 │   ├── AdapterSelectionError — api/ingest.py
 │   ├── EmbeddingsRequiredError — api/search.py
+│   ├── MalformedExport — fetch/export_files.py
 │   └── AmbiguousSessionError — peek/reader.py
 ├── DriftError (exit 1, HTTP 503) — errors.py
 │   ├── EmbeddingsNotAvailable  (HTTP 501) — embeddings/availability.py
@@ -53,6 +54,7 @@ SiftdError (exit 1, HTTP 500) — errors.py
 | `QueryError` | `api/conversations.py` | UserInputError | Error running a SQL query file |
 | `AdapterSelectionError` | `api/ingest.py` | UserInputError | Raised when requested adapter names match no discovered adapters |
 | `EmbeddingsRequiredError` | `api/search.py` | UserInputError | Raised when an explicit ``semantic``/``hybrid`` mode is requested but embeddings are unavailable |
+| `MalformedExport` | `fetch/export_files.py` | UserInputError | Individual row or member diagnostics collected while yielding valid siblings |
 | `AmbiguousSessionError` | `peek/reader.py` | UserInputError | Raised when a session ID prefix matches multiple files |
 | `EmbeddingsNotAvailable` | `embeddings/availability.py` | DriftError | Raised when embedding functionality is requested but no backend is available |
 | `EmbeddingConfigError` | `embeddings/base.py` | DriftError | [embed] config is present but unusable — bad backend name, unresolvable key ref, or a preset missing a required model/base_url |

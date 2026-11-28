@@ -102,7 +102,7 @@ def _atomic_replace(path: Path, encoded: bytes) -> None:
 
 
 def write_snapshot(
-    entry: MirrorEntry, root: Path | None = None, *, validate_snapshot: Callable[[dict], None] | None = None,
+    entry: MirrorEntry, root: Path | None = None, *, validate_snapshot: Callable[[dict, dict | None], None] | None = None,
 ) -> bool:
     """Write a whole-conversation snapshot only when its ordering wins."""
     path = _destination(entry, root)
@@ -112,6 +112,7 @@ def write_snapshot(
     to_utc(str(value["updated_at"]))
     encoded = _encode(value)
 
+    stored = None
     if path.exists():
         existing_bytes = path.read_bytes()
         if existing_bytes == encoded:
@@ -128,14 +129,14 @@ def write_snapshot(
             ):
                 return False
             try:
-                validate_snapshot(stored)
+                validate_snapshot(stored, None)
             except ValueError:
                 pass
             else:
                 return False
 
     if validate_snapshot is not None:
-        validate_snapshot(value)
+        validate_snapshot(value, stored)
     _atomic_replace(path, encoded)
     return True
 
@@ -214,7 +215,7 @@ def write_log(entry: MirrorEntry, root: Path | None = None) -> bool:
 
 
 def write_entry(
-    entry: MirrorEntry, kind: str, root: Path | None = None, *, validate_snapshot: Callable[[dict], None] | None = None,
+    entry: MirrorEntry, kind: str, root: Path | None = None, *, validate_snapshot: Callable[[dict, dict | None], None] | None = None,
 ) -> bool:
     """Dispatch by provider kind, except API-origin copies are always snapshots."""
     if kind == "snapshot" or (kind == "log" and entry.origin == "api"):

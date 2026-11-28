@@ -45,8 +45,10 @@ by timestamp and prompt digest, so a later rolling export cannot erase older act
 There is no separate import tracking state: idempotence comes from these mirror rules.
 
 Before saving a ChatGPT or Claude snapshot, siftd runs its conversation decoder.
-If the snapshot yields no conversation or contains invalid message content blocks,
+If the active message chain is broken, its records are malformed, or it yields no conversation,
 siftd reports the entry and keeps the previous mirror and searchable transcript.
+This also protects an existing message when an update reuses its ID but leaves its
+previously readable text empty. New attachment-only messages are accepted.
 You can retry with a corrected export at the rejected timestamp. A corrected export
 at the same timestamp can also repair an unreadable mirror saved by an earlier version.
 

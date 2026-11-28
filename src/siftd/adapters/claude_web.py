@@ -85,18 +85,27 @@ def _active_order(envelope: dict, conversation: dict, messages: list) -> tuple[l
     if not messages:
         return [], "inferred-latest-leaf" if envelope.get("origin") == "export" else None
 
-    # Old exports predate parent_message_uuid; their serialized order is the
-    # only available ancestry. The fallback also handles partially missing data
-    # without inventing links between messages.
-    if not all(isinstance(message, dict) and "parent_message_uuid" in message for message in messages):
+    # Older exports omit parent pointers throughout and preserve message order.
+    linked = [message for message in messages if isinstance(message, dict) and "parent_message_uuid" in message]
+    if not linked:
         note = "inferred-latest-leaf" if envelope.get("origin") == "export" else None
         return list(range(len(messages))), note
+    if len(linked) != len(messages):
+        raise ValueError("invalid Claude message tree: partially missing parent pointers")
+    # Multiple branches may share Claude's explicit virtual root. A null
+    # pointer alongside another root makes the ancestry ambiguous.
+    parents = [m["parent_message_uuid"] for m in linked]
+    roots = [parent for parent in parents if parent is None or _is_root_parent(parent)]
+    if len(roots) > 1 and None in roots:
+        raise ValueError("invalid Claude message tree: disconnected roots")
 
     by_id: dict[str, int] = {}
     for position, raw in enumerate(messages):
         message = _object(raw)
-        if message_id := _message_id(message):
-            by_id[message_id] = position
+        message_id = _message_id(message)
+        if not message_id or message_id in by_id:
+            raise ValueError("invalid Claude message tree: missing or duplicate message UUID")
+        by_id[message_id] = position
 
     branch_selection = "inferred-latest-leaf" if envelope.get("origin") == "export" else None
     if envelope.get("origin") == "export":
@@ -122,13 +131,15 @@ def _active_order(envelope: dict, conversation: dict, messages: list) -> tuple[l
     ancestry_reversed: list[int] = []
     seen: set[int] = set()
     position = by_id.get(leaf_id) if isinstance(leaf_id, str) else None
-    while position is not None and position not in seen:
+    while True:
+        if position is None or position in seen:
+            raise ValueError("invalid Claude active branch: dangling or cyclic parent link")
         seen.add(position)
         ancestry_reversed.append(position)
         parent = _object(messages[position]).get("parent_message_uuid")
-        if _is_root_parent(parent) or not isinstance(parent, str):
+        if _is_root_parent(parent) or parent is None:
             break
-        position = by_id.get(parent)
+        position = by_id.get(parent) if isinstance(parent, str) else None
     return list(reversed(ancestry_reversed)), branch_selection
 
 
@@ -302,6 +313,10 @@ class ClaudeWebDecoder:
         if not isinstance(message, dict):
             return [Unknown(reason="message:invalid")]
         sender = message.get("sender")
+        blocks = message.get("content")
+        legacy = message.get("text")
+        if (blocks is None or blocks == []) and legacy is not None and not isinstance(legacy, str):
+            return [Unknown(reason="content:text:invalid")]
         if sender == "human":
             content, ignored = _prompt_content(message)
             return [
@@ -315,7 +330,6 @@ class ClaudeWebDecoder:
         if sender != "assistant":
             return [Unknown(reason=f"message:sender:{sender}")]
 
-        blocks = message.get("content")
         if blocks is None:
             blocks = []
         if not isinstance(blocks, list):
@@ -333,7 +347,10 @@ class ClaudeWebDecoder:
             kind = block.get("type")
             at = _block_time(block, message)
             if kind in {"text", "thinking"}:
-                response_content.append(_response_content(block))
+                if isinstance(block.get(kind), str):
+                    response_content.append(_response_content(block))
+                else:
+                    ignored.append(Ignored(reason=f"content:{kind}:invalid"))
             elif kind == "tool_use":
                 call_id = block.get("id")
                 name = block.get("name")

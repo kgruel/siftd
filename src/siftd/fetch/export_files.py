@@ -10,7 +10,16 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import cast
 
+from siftd.errors import UserInputError
 from siftd.fetch.mirror import MirrorEntry
+
+
+class MalformedExport(UserInputError):
+    """Individual row or member diagnostics collected while yielding valid siblings."""
+
+    def __init__(self, issues: list[str]):
+        self.issues = issues
+        super().__init__("; ".join(issues))
 
 
 def supported_member(name: str) -> bool:
@@ -26,11 +35,12 @@ def iter_payloads(path: Path) -> Iterator[tuple[str, object, str | None]]:
     if path.suffix.lower() == ".zip":
         try:
             with zipfile.ZipFile(path) as archive:
-                for name in archive.namelist():
-                    if name.endswith("/") or not supported_member(name):
+                for member in archive.infolist():
+                    name = member.filename
+                    if member.is_dir() or not supported_member(name):
                         continue
                     try:
-                        payload = json.loads(archive.read(name))
+                        payload = json.loads(archive.read(member))
                     except (
                         OSError, RuntimeError, ValueError, zipfile.BadZipFile, KeyError, zlib.error,
                     ) as exc:
@@ -96,6 +106,6 @@ def export_entries(path: Path, provider: str, decode: Callable[[dict], MirrorEnt
                 try:
                     yield decode(row)
                 except (OSError, OverflowError, TypeError, ValueError) as exc:
-                    failures.append(f"{name}: conversation {index}: {exc}")
+                    failures.append(f"{provider}: {name}: conversation {index}: {exc}")
     if failures:
-        raise ValueError(f"Malformed {provider} export entry(s): " + "; ".join(failures))
+        raise MalformedExport(failures)

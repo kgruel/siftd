@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import sqlite3
 import zipfile
@@ -101,7 +102,7 @@ def test_explode_reports_bad_split_member_and_yields_valid_sibling(tmp_path, pro
         archive.writestr("conversations-001.json", json.dumps([row]))
     assert provider.sniff(archive_path)
     entries = []
-    with pytest.raises(ValueError, match="conversations-000.json"):
+    with pytest.raises(UserInputError, match="conversations-000.json"):
         for entry in provider.explode(archive_path):
             entries.append(entry)
     assert [entry.id for entry in entries] == [row[id_key]]
@@ -421,14 +422,40 @@ def test_mixed_provider_zip_routes_members_and_rows_once(tmp_path, monkeypatch):
     assert {p.stem for p in (mirror / "chatgpt_web").glob("*.json")} == {chatgpt["id"], "third"}
     assert {p.stem for p in (mirror / "claude_web").glob("*.json")} == {claude["uuid"], "fourth"}
 
+    with zipfile.ZipFile(archive, "a") as output:
+        output.writestr("broken/conversations.json", "{")
+    with pytest.raises(UserInputError) as failure:
+        import_path(archive)
+    assert str(failure.value).count("broken/conversations.json") == 1
 
-@pytest.mark.parametrize("case", ["empty-mapping", "missing-leaf", "invalid-claude-blocks"])
-def test_unreadable_update_preserves_snapshot_and_accepts_corrected_retry(tmp_path, monkeypatch, capsys, case):
+
+_ABSENT = object()
+
+
+@pytest.mark.parametrize(("provider", "field", "invalid_value"), [
+    ("chatgpt_web", ("mapping",), {}),
+    ("chatgpt_web", ("current_node",), None),
+    ("chatgpt_web", ("mapping", "a-answer", "parent"), "absent"),
+    ("chatgpt_web", ("mapping", "a-answer", "parent"), None),
+    ("chatgpt_web", ("mapping", "a-answer", "parent"), _ABSENT),
+    ("chatgpt_web", ("mapping", "a-answer", "message", "metadata", "model_slug"), ["bad"]),
+    ("chatgpt_web", ("mapping", "m-prompt", "message", "content", "parts"), {}),
+    ("claude_web", ("chat_messages", -1, "content"), {}),
+    ("claude_web", ("chat_messages", 0, "content", 0, "text"), {"bad": 1}),
+    ("claude_web", ("chat_messages", -1, "parent_message_uuid"), "absent"),
+    ("claude_web", ("chat_messages", -1, "parent_message_uuid"), None),
+    ("claude_web", ("chat_messages", -1, "parent_message_uuid"), _ABSENT),
+    ("claude_web", ("chat_messages", 0, "content"), _ABSENT),
+    ("claude_web", ("chat_messages", 0, "content"), []),
+    ("chatgpt_web", ("mapping", "m-prompt", "message", "content", "parts"), []),
+])
+def test_unreadable_update_preserves_snapshot_and_accepts_corrected_retry(
+    tmp_path, monkeypatch, capsys, provider, field, invalid_value,
+):
     from siftd.cli import main
 
     data = tmp_path / "data"
     monkeypatch.setenv("XDG_DATA_HOME", str(data))
-    provider = "claude_web" if case == "invalid-claude-blocks" else "chatgpt_web"
     fixture = json.loads(Path(f"tests/fixtures/adapters/{provider}/minimal/input.json").read_text())
     row = fixture["conversation"]
     if provider == "chatgpt_web":
@@ -443,11 +470,17 @@ def test_unreadable_update_preserves_snapshot_and_accepts_corrected_retry(tmp_pa
     if provider == "chatgpt_web":
         row["update_time"] += 60
         row["mapping"]["m-prompt"]["message"]["content"]["parts"] = ["Corrected question."]
-        broken = {**row, "mapping": {}} if case == "empty-mapping" else {**row, "current_node": None}
     else:
         row["updated_at"] = "2026-10-25T00:00:00Z"
         row["chat_messages"][0]["content"][0]["text"] = "Corrected question."
-        broken = {**row, "chat_messages": [row["chat_messages"][0], {"sender": "assistant", "content": {}}]}
+    broken = copy.deepcopy(row)
+    container = broken
+    for key in field[:-1]:
+        container = container[key]
+    if invalid_value is _ABSENT:
+        del container[field[-1]]
+    else:
+        container[field[-1]] = invalid_value
     with sqlite3.connect(data / "siftd/siftd.db") as db:
         before = db.execute("SELECT id, kind FROM events ORDER BY sequence").fetchall()
         assert before

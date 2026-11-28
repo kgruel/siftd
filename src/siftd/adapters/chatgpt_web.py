@@ -61,15 +61,22 @@ def read_envelope(envelope: dict):
     conversation = _object(envelope.get("conversation"))
     mapping = _object(conversation.get("mapping"))
 
+    roots = [key for key, node in mapping.items() if isinstance(node, dict) and node.get("parent") is None]
+    if len(roots) > 1:
+        raise ValueError("invalid ChatGPT message tree: multiple roots")
+
     active_reversed: list[str] = []
     seen: set[str] = set()
     node_id = conversation.get("current_node")
-    while isinstance(node_id, str) and node_id in mapping and node_id not in seen:
+    while node_id is not None:
+        if not isinstance(node_id, str) or node_id not in mapping or node_id in seen:
+            raise ValueError("invalid ChatGPT active branch: dangling or cyclic parent link")
         seen.add(node_id)
         active_reversed.append(node_id)
         node = mapping[node_id]
-        parent = node.get("parent") if isinstance(node, dict) else None
-        node_id = parent if isinstance(parent, str) else None
+        if not isinstance(node, dict):
+            raise ValueError("invalid ChatGPT active branch node")
+        node_id = node.get("parent")
 
     active_order = list(reversed(active_reversed))
     for current_id in active_order:
@@ -193,7 +200,8 @@ class ChatGPTDecoder:
         node = unit["node"]
         message = node.get("message") if isinstance(node, dict) else None
         if message is None:
-            return [*opening, Ignored(reason="node:root")]
+            reason = "message:invalid" if unit["active"] and node.get("parent") is not None else "node:root"
+            return [*opening, Ignored(reason=reason)]
         if not unit["active"]:
             return [*opening, Ignored(reason="branch:inactive")]
         if not isinstance(message, dict):
@@ -213,8 +221,14 @@ class ChatGPTDecoder:
             "model_editable_context",
         }:
             return [*opening, Ignored(reason=f"content:{content_type}")]
+        if not isinstance(role, str):
+            return [*opening, Unknown(reason="message:role:invalid")]
         if role not in {"user", "assistant", "tool"}:
             return [*opening, Unknown(reason=f"message:role:{role}")]
+        model = metadata.get("model_slug")
+        if model is not None and not isinstance(model, str):
+            opening.append(Ignored(reason="model:invalid"))
+            model = None
         timestamp = _timestamp(message.get("create_time"))
         if content_type == "thoughts":
             if role != "assistant" or (message.get("recipient") or "all") != "all":
@@ -225,7 +239,7 @@ class ChatGPTDecoder:
                 ResponseRec(
                     at=timestamp,
                     external_id=unit["node_id"],
-                    model=metadata.get("model_slug"),
+                    model=model,
                     content=blocks,
                 ),
                 *ignored,
@@ -269,7 +283,7 @@ class ChatGPTDecoder:
             record = ResponseRec(
                 at=timestamp,
                 external_id=unit["node_id"],
-                model=metadata.get("model_slug"),
+                model=model,
                 content=[ContentBlock("text", {"text": text})] if text else [],
             )
         return [*opening, record, *ignored]
