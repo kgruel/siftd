@@ -56,9 +56,13 @@ component RowLine
     aim: action
   // What the caller indents under a use is the swarm's gutter (a `Caret`), which
   // sits in the row's own wash and rule; the assay's rows have none.
+  //
+  // A list item in a `role=list` (every caller wraps its rows in one), a sub-agent at
+  // level 2. The link is the row's one Tab stop and opens the conversation; whether a
+  // swarm is open is said by its caret (a button) and by the link's name.
   slot
   view
-    row align-items="stretch" testId=`line-${r.id}`
+    row align-items="stretch" role="listitem" aria-level=(r.child ? 2 : 1) testId=`line-${r.id}`
       border-top="1px solid var(--line.soft)"
       background-color=(current ? "kept.wash" : selected ? "kept.wash" : hot ? "raised" : "transparent")
       box-shadow=(current or selected ? "inset 2px 0 0 var(--kept)" : "none")
@@ -132,7 +136,8 @@ component RowLine
           padding=(level == "tall" ? "5px 0 0" : level == "slabs" ? "10px 0 0" : "0")
 
 // The list's gutter: a swarm's caret, or the same room kept empty so the rows'
-// marks line up. A real button: it says whether the swarm is open.
+// marks line up. A real button: it says whether the swarm is open. It is out of the
+// Tab order, so a row stays one stop: from the keys, Right unfolds and Left folds.
 component Caret
   props
     r: Row
@@ -140,7 +145,7 @@ component Caret
     toggle: action
   view
     if r.fold != ""
-      button press=toggle appearance="none" cursor="pointer" flex="none" width=22 align-self="flex-start" display="flex" align-items="center" justify-content="flex-start" color="ink.soft" font-size=13
+      button press=toggle appearance="none" cursor="pointer" flex="none" width=22 align-self="flex-start" display="flex" align-items="center" justify-content="flex-start" color="ink.soft" font-size=13 tabindex=-1
         height=(level == "slabs" ? 32 : level == "tall" ? 26 : 20) margin=(level == "rows" ? "8px 0 0" : level == "tall" ? "14px 0 0" : "22px 0 0")
         aria-expanded=(r.fold == "open") aria-label=`${r.fold == "open" ? "Fold" : "Unfold"} ${plural(r.swarm, "sub-agent", "sub-agents")}` testId=`fold-${r.id}`
         text (r.fold == "open" ? "▾" : "▸")

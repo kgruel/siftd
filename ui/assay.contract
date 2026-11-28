@@ -303,8 +303,9 @@ component AssayPage
                     text l.count class=FactStyle font-size=11
             column gap=4
               text "the heaviest six" class=Plate color="ink.soft"
-              for r, i in assay.heaviest key=r.id
-                RowLine(r=r, i=(2000 + i), level="rows", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), quote=Quote(id="", before="", hit="", after=""), quoted=false, wide=wide, room=(wide ? 2 : 0), over=idle, aim=idle(false))
+              column gap=4 role="list" aria-label="The heaviest six"
+                for r, i in assay.heaviest key=r.id
+                  RowLine(r=r, i=(2000 + i), level="rows", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), quote=Quote(id="", before="", hit="", after=""), quoted=false, wide=wide, room=(wide ? 2 : 0), over=idle, aim=idle(false))
             column gap=6
               button press=toggleNotes appearance="none" class=Plate cursor="pointer" padding="6px 0" align-self="flex-start" color="kept" aria-expanded=notesOpen aria-controls="notes" testId="notes-toggle"
                 text (notesOpen ? `notes (${assay.footnotes.length}) ▴` : `notes (${assay.footnotes.length}) ▾`)
