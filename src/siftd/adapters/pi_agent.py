@@ -41,12 +41,16 @@ HARNESS_SOURCE = "multi"
 HARNESS_LOG_FORMAT = "jsonl"
 HARNESS_DISPLAY_NAME = "Pi Coding Agent"
 
-# Raw tool name → canonical tool name. Names as pi writes them in
-# tests/fixtures/adapters/pi_agent; a tool not seen there yet stays raw.
+# Pi's built-in tool definitions. Extension tools keep their original names.
 TOOL_ALIASES: dict[str, str] = {
     "bash": "shell.execute",
+    "powershell": "shell.execute",
     "read": "file.read",
     "edit": "file.edit",
+    "write": "file.write",
+    "grep": "search.grep",
+    "find": "file.glob",
+    "ls": "file.glob",
 }
 
 # pi's provider names, spelled as siftd's pricing and harness sources spell

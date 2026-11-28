@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Canonical tool filters now include Pi’s built-in PowerShell, write, grep, find, and directory-listing calls.
+
 - `siftd peek` recognizes Pi session files under `~/.pi/agent/sessions` even when another adapter accepts generic session paths.
 
 - Live peek tool summaries retain the recorded call status. Antigravity follow shows a newly declared call as pending, and a later snapshot shows its recorded outcome.

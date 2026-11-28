@@ -165,3 +165,28 @@ def test_antigravity_partial_planner_usage(tmp_path, cli):
                 "ORDER BY e.sequence"
             ).fetchall()
         assert counters == [(None, 7, "0"), (0, None, None), (None, None, "11"), (None, 0, None)]
+
+
+def test_pi_builtin_tool_names_are_searchable(tmp_path, cli):
+    # Pi 1.7 createAllToolDefinitions. Extension-defined names keep their spelling.
+    tools = [
+        ("bash", "shell.execute"), ("powershell", "shell.execute"), ("read", "file.read"),
+        ("edit", "file.edit"), ("write", "file.write"), ("grep", "search.grep"),
+        ("find", "file.glob"), ("ls", "file.glob"), ("extension_tool", "extension_tool"),
+    ]
+    path = fixture_source(
+        tmp_path, "adapters/pi_agent/empty_result/input.jsonl", ".pi/agent/sessions/--demo--", "pi-tools.jsonl",
+    ).as_path
+    header, prompt, assistant = [json.loads(line) for line in path.read_text().splitlines()[:3]]
+    assistant["message"]["content"] = [
+        {"type": "toolCall", "name": raw, "id": str(i), "arguments": {}} for i, (raw, _) in enumerate(tools)
+    ]
+    path.write_text("".join(json.dumps(record) + "\n" for record in (header, prompt, assistant)))
+    cli("ingest", "-a", "pi_agent")
+    row, = json.loads(cli("query", "--json"))["result"]
+    detail = json.loads(cli("show", row["id"], "--tools", "all", "--json"))
+    displayed = [b["name"] for b in detail["turns"][0]["narrative"] if b["type"] == "tool_call"]
+    assert displayed == [canonical for _, canonical in tools]
+    for name in set(displayed):
+        matches = json.loads(cli("query", "--json", "--tool", name))["result"]
+        assert [match["id"] for match in matches] == [row["id"]]
