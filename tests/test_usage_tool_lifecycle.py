@@ -355,7 +355,8 @@ def test_vscode_selected_model_survives_unallocated_billing(tmp_path, cli, monke
         assert row["cost"] is None
         assert (detail["model"], detail["total_input_tokens"], detail["total_output_tokens"]) == ("gpt-4o", 30, 7)
         assert detail["token_coverage"]["responses"] == 1
-        # A report grouped by billable model cannot assign both rows to gpt-4o.
+        # Mixed components stay unallocated; only the selected model matches this turn.
+        assert not json.loads(cli("query", "--model", "gpt-4o-mini", "--json"))["result"]
         assert "gpt-4o" not in cli("report", "model-usage", "--var", "limit=3")
         with closing(sqlite3.connect(tmp_path / "usage.db")) as conn:
             assert conn.execute(
@@ -365,17 +366,24 @@ def test_vscode_selected_model_survives_unallocated_billing(tmp_path, cli, monke
             allocation, = conn.execute("SELECT value FROM attributes WHERE key='usage.unallocated_model_totals'").fetchone()
             assert json.loads(allocation) == components
 
-    # Reparse the same selected model with exactly one alternate billed model.
+    # Reparse with distinguishable selected and billed names so either filter must work.
     # At the reference mini rates, 0.8M × 0.15 + 0.2M × 0.075 + 0.1M × 0.60 = $0.195.
     raw = json.loads(session.read_text())
+    raw["requests"][0]["modelId"] = "gpt-5.2"
     raw["requests"][0]["modelTotals"] = [
         {"model": "gpt-4o-mini", "inputTokens": 1_000_000, "cachedTokens": 200_000, "outputTokens": 100_000}
     ]
     session.write_text(json.dumps(raw))
     cli("ingest", "-a", "vscode", "--reparse")
     cli("backfill", "--pricing")
-    [row] = json.loads(cli("query", "--model", "gpt-4o", "--json"))["result"]
-    assert row["model"] == "gpt-4o" and row["cost"] == 0.195
+    [row] = json.loads(cli("query", "--json"))["result"]
+    assert row["model"] == "gpt-5.2" and row["cost"] == 0.195
+    for model, expected_ids in [("gpt-5.2", {row["id"]}), ("gpt-4o-mini", {row["id"]}), ("gpt-3", set())]:
+        listing = json.loads(cli("query", "--model", model, "--json"))["result"]
+        assert {r["id"] for r in listing} == expected_ids
+        search = json.loads(cli("search", "--mode", "fts", "--no-exclude-active", "--model", model,
+                                "--json", "subagent"))["results"]
+        assert {r["conversation_id"] for r in search} == expected_ids
     assert ["gpt-4o-mini", "1", "1.0", "0.1", "1.1"] in [
         line.split() for line in cli("report", "model-usage", "--var", "limit=3").splitlines()
     ]
@@ -387,7 +395,7 @@ def test_vscode_selected_model_survives_unallocated_billing(tmp_path, cli, monke
                 "SELECT m.raw_name, u.input_tokens, u.output_tokens, ROUND(u.cost, 4) FROM usage_by_conv_model u "
                 "JOIN models m ON m.id = u.model_id"
             ).fetchall() == [("gpt-4o-mini", 1_000_000, 100_000, 0.195)]
-            assert conn.execute("SELECT model_name FROM conversation_stats").fetchone() == ("gpt-4o",)
+            assert conn.execute("SELECT model_name FROM conversation_stats").fetchone() == ("gpt-5.2",)
 
 
 def test_copilot_builtin_tool_filters(tmp_path, cli):

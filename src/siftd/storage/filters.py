@@ -1,5 +1,6 @@
 """Dynamic WHERE clause builder for conversation filters."""
 
+from siftd.storage.sql_helpers import usage_model_id_sql
 
 # Canonical tag target-kind vocabulary. Every site that enumerates kinds (per-kind
 # query arms, validation gates, merge/slice copies) derives from these sets instead
@@ -124,11 +125,12 @@ class WhereBuilder:
             self.add("c.workspace_id = ?", value)
 
     def model(self, value: str | None, *, include_session_usage: bool = False) -> None:
+        """Match selected and attributable billed models by raw or canonical name."""
         if value:
             response_match = (
                 "EXISTS (SELECT 1 FROM events e_m"
                 " JOIN event_response er_m ON er_m.event_id = e_m.id"
-                " JOIN models m ON m.id = er_m.model_id"
+                f" JOIN models m ON m.id IN (er_m.model_id, {usage_model_id_sql('er_m')})"
                 " WHERE e_m.conversation_id = c.id AND e_m.kind = 'response'"
                 " AND (m.raw_name LIKE ? OR m.name LIKE ?))"
             )
