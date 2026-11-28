@@ -113,7 +113,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 212 | 3703 |
+| `tests/` | 212 | 3704 |
 | `tests/adapters/` | 21 | 493 |
 | `tests/architecture/` | 18 | 101 |
 | `tests/cli/` | 31 | 696 |
@@ -327,7 +327,7 @@ docstring so its row is meaningful.
 | [test_usage_read_sites.py](test_usage_read_sites.py) | 7 | Read-site regressions for the S2 rollup re-point (api.stats). |
 | [test_usage_rollup.py](test_usage_rollup.py) | 10 | Tests for the usage_by_conv_model rollup — the keystone derived tier. |
 | [test_usage_rollup_cache.py](test_usage_rollup_cache.py) | 6 | v10 cache-coherence: the rollup folds Anthropic cache tokens into the usage |
-| [test_usage_tool_lifecycle.py](test_usage_tool_lifecycle.py) | 10 | Raw harness fixture answers through the CLI's storage lifecycle. |
+| [test_usage_tool_lifecycle.py](test_usage_tool_lifecycle.py) | 11 | Raw harness fixture answers through the CLI's storage lifecycle. |
 | [test_wire_form_roundtrip.py](test_wire_form_roundtrip.py) | 32 | Round-trip tests for the wire-form deserializers. |
 | [test_workspace_detail.py](test_workspace_detail.py) | 7 | Behavioral tests for the workspace-detail Operation (api.stats.workspace_detail). |
 | [test_workspace_detail_idor.py](test_workspace_detail_idor.py) | 4 | COMMIT-A correctness/security tests for workspace_detail. |

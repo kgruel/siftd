@@ -509,3 +509,22 @@ def test_copilot_session_accounting_is_separate_from_response_coverage(tmp_path,
         assert [(b["name"], b["count"]) for turn in turns for b in turn["narrative"] if b["type"] == "tool_call"] == [
             ("file.read", 1),
         ]
+
+
+@pytest.mark.parametrize(("inputs", "outputs", "cached", "cost"), [(22, 3, 12, "0.0001"), (0, 0, 0, "0.0")])
+def test_cost_report_includes_session_only_measurements(tmp_path, cli, inputs, outputs, cached, cost):
+    path = fixture_source(tmp_path, "copilot_cli_resumed_accounting.jsonl",
+                          ".copilot/session-state/cost-demo", "events.jsonl").as_path
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    header = events[0]
+    header["data"]["context"] = {"cwd": "/cost-demo"}
+    shutdown = next(e for e in events if e["type"] == "session.shutdown")
+    shutdown["data"]["modelMetrics"] = {"gpt-4o": {"usage": {
+        "inputTokens": inputs, "outputTokens": outputs, "cacheReadTokens": cached, "cacheWriteTokens": 0,
+    }}}
+    path.write_text("\n".join(json.dumps(e) for e in (header, shutdown)) + "\n")
+    cli("ingest", "-a", "copilot_cli")
+    report = cli("report", "cost", "--var", "limit=5")
+    assert ["/cost-demo", "gpt-4o", "multi", str(inputs), str(outputs), cost] in [
+        line.split() for line in report.splitlines()
+    ]

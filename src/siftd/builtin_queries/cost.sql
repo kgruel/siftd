@@ -23,7 +23,12 @@ JOIN conversations c ON c.id = u.conversation_id
 JOIN workspaces w ON w.id = c.workspace_id
 LEFT JOIN models m ON m.id = u.model_id
 LEFT JOIN providers pv ON pv.id = u.provider_id
+-- Include measured zeroes from either source, including sessions with no measured response.
+WHERE u.responses_with_tokens > 0 OR u.input_tokens > 0 OR u.output_tokens > 0 OR EXISTS (
+    SELECT 1 FROM conversation_model_usage s
+    WHERE s.conversation_id = u.conversation_id AND s.model_id = u.model_id
+      AND COALESCE(s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_creation_tokens) IS NOT NULL
+)
 GROUP BY w.path, m.name, pv.name
-HAVING SUM(u.responses_with_tokens) > 0
 ORDER BY approx_cost_usd DESC
 LIMIT $limit
