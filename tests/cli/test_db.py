@@ -3,6 +3,9 @@
 import io
 import re
 import sqlite3
+import subprocess
+import sys
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -205,8 +208,54 @@ def test_db_restore_refuses_overwrite(test_db, tmp_path, capsys):
     assert "already exists" in capsys.readouterr().err
 
 
-def test_db_restore_force_removes_stale_sidecars(test_db, tmp_path):
-    """Forced restore removes stale -wal/-shm files before copying the backup."""
+@pytest.mark.parametrize("mode", ["WAL", "DELETE"])
+def test_restore_refuses_incomplete_snapshot_before_touching_target(tmp_path, capsys, mode):
+    source = tmp_path / "backup.db"
+    target = tmp_path / "target.db"
+    with closing(sqlite3.connect(source)) as conn:
+        conn.execute("CREATE TABLE pages(data BLOB)")
+        conn.executemany("INSERT INTO pages VALUES (zeroblob(4096))", [()] * 512)
+        conn.commit()
+    with closing(sqlite3.connect(target)) as conn:
+        conn.execute("CREATE TABLE original(id)")
+    original = target.read_bytes()
+    # Force actual page spills so the rollback journal needs recovery. In WAL
+    # mode leave committed frames that a bare file copy would omit.
+    script = """
+import os, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.execute("PRAGMA journal_mode = " + sys.argv[2])
+conn.execute("PRAGMA wal_autocheckpoint = 0")
+conn.execute("PRAGMA cache_size = 8")
+conn.execute("UPDATE pages SET data = randomblob(4096)")
+if sys.argv[2] == "WAL":
+    conn.commit()
+os._exit(23)
+"""
+    assert subprocess.run([sys.executable, "-c", script, str(source), mode], timeout=20).returncode == 23
+    for option in ("--dry-run", "--force"):
+        assert main(["--db", str(target), "db", "restore", str(source), option]) == 1
+        assert "standalone backup" in capsys.readouterr().err
+        assert target.read_bytes() == original
+
+
+def test_force_restore_of_damaged_target_and_same_file_guard(tmp_path, capsys):
+    source = tmp_path / "source.db"
+    with closing(sqlite3.connect(source)) as conn:
+        conn.execute("CREATE TABLE saved(id)")
+    target = tmp_path / "target.db"
+    target.write_bytes(b"damaged database")
+    assert main(["--db", str(target), "db", "restore", str(source), "--force"]) == 0
+    with closing(sqlite3.connect(target)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM saved").fetchone() == (0,)
+    original = source.read_bytes()
+    assert main(["--db", str(source), "db", "restore", str(source), "--force"]) == 1
+    assert "same file" in capsys.readouterr().err
+    assert source.read_bytes() == original
+
+
+def test_db_restore_force_preserves_live_reader_and_retires_sidecars(test_db, tmp_path):
+    """Forced restore updates the live WAL through SQLite and retires it on last close."""
     seed = sqlite3.connect(str(test_db))
     try:
         seed.execute(
@@ -238,10 +287,11 @@ def test_db_restore_force_removes_stale_sidecars(test_db, tmp_path):
 
         rc = main(["--db", str(target), "db", "restore", str(backup_path), "--force"])
         assert rc == 0
-        assert not Path(f"{target}-wal").exists()
-        assert not Path(f"{target}-shm").exists()
+        assert reader.execute("SELECT 1 FROM tags WHERE name='stale-tag'").fetchone() is None
     finally:
         reader.close()
+    assert not Path(f"{target}-wal").exists()
+    assert not Path(f"{target}-shm").exists()
 
     conn = sqlite3.connect(str(target))
     try:

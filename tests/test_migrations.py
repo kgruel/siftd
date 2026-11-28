@@ -8,6 +8,7 @@ import logging
 import multiprocessing
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -371,8 +372,13 @@ def _crash_during_migration(path):
 
 def _crash_during_copy(path):
     def interrupt(source, target):
-        target.write_bytes(b"incomplete")
-        os._exit(24)
+        def stop_after_page_spill(status, remaining, total):
+            if remaining and total - remaining >= total // 2:
+                os._exit(24)
+
+        with closing(sqlite3.connect(source)) as src, closing(sqlite3.connect(target)) as dest:
+            dest.execute("PRAGMA cache_size = 8")
+            src.backup(dest, pages=8, progress=stop_after_page_spill)
 
     with patch("siftd.storage.sqlite.backup_database", interrupt):
         open_database(path)
@@ -449,7 +455,31 @@ class TestMigrationConcurrency:
         with closing(sqlite3.connect(retry_backup)) as conn:
             assert conn.execute("SELECT branch FROM conversations").fetchone() == ("after-interrupt",)
 
-    def test_retry_reclaims_interrupted_copy(self, v14_db):
+    @pytest.mark.parametrize("refresh_retry", [False, True])
+    def test_retry_reclaims_interrupted_copy(self, v14_db, refresh_retry, monkeypatch):
+        from siftd.cli import main
+        from siftd.storage.sqlite import MIGRATIONS
+
+        first = v14_db.with_name("receiver.db.bak.v14.db")
+        retry = v14_db.with_name("receiver.db.bak.v14.retry.db")
+        if refresh_retry:
+            def fail(conn):
+                raise RuntimeError("stop after backup")
+
+            with closing(sqlite3.connect(v14_db)) as conn:
+                conn.execute("CREATE TABLE payload(data BLOB)")
+                conn.execute("INSERT INTO payload VALUES (zeroblob(8388608))")
+                conn.commit()
+            with monkeypatch.context() as m:
+                m.setitem(MIGRATIONS, 16, fail)
+                for _ in range(2):
+                    with pytest.raises(RuntimeError, match="stop after backup"):
+                        open_database(v14_db)
+            with closing(sqlite3.connect(v14_db)) as conn:
+                conn.execute("UPDATE payload SET data = randomblob(8388608)")
+                conn.commit()
+            previous = retry.read_bytes()
+
         proc = multiprocessing.get_context("spawn").Process(target=_crash_during_copy, args=(v14_db,))
         proc.start()
         try:
@@ -459,10 +489,24 @@ class TestMigrationConcurrency:
             if proc.is_alive():
                 proc.kill()
                 proc.join()
+        if refresh_retry:
+            # Inspect the published file before SQLite can replay any journal.
+            assert retry.read_bytes() == previous
+            assert not Path(f"{retry}-journal").exists()
+            isolated = v14_db.parent.parent / "isolated.db"
+            shutil.copyfile(retry, isolated)
+            restored = isolated.with_name("restored.db")
+            assert main(["--db", str(restored), "db", "restore", str(isolated)]) == 0
+            with closing(sqlite3.connect(restored)) as conn:
+                assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+                assert conn.execute("SELECT data = zeroblob(8388608) FROM payload").fetchone() == (1,)
         open_database(v14_db).close()
-        backup = v14_db.with_name("receiver.db.bak.v14.db")
-        assert set(v14_db.parent.iterdir()) == {v14_db, backup}
-        _check_receiver(backup, 14)
+        expected = {v14_db, first, retry} if refresh_retry else {v14_db, first}
+        assert set(v14_db.parent.iterdir()) == expected
+        _check_receiver(first, 14)
+        if refresh_retry:
+            with closing(sqlite3.connect(retry)) as conn:
+                assert conn.execute("SELECT data != zeroblob(8388608) FROM payload").fetchone() == (1,)
 
     def test_repeated_failed_migrations_bound_snapshots_and_capture_later_commits(self, v14_db, monkeypatch):
         from siftd.storage.sqlite import MIGRATIONS
@@ -509,7 +553,7 @@ class TestMigrationConcurrency:
             with closing(sqlite3.connect(v14_db)) as client:
                 client.execute("UPDATE conversations SET branch = 'new'")
                 client.commit()
-            with pytest.raises(sqlite3.OperationalError, match="locked"):
+            with pytest.raises(sqlite3.OperationalError, match=re.escape(str(retry))):
                 open_database(v14_db)
             assert reader.execute("SELECT branch FROM conversations").fetchone() == (None,)
         _check_receiver(v14_db, 14)
@@ -517,6 +561,33 @@ class TestMigrationConcurrency:
         with closing(sqlite3.connect(retry)) as conn:
             assert conn.execute("SELECT branch FROM conversations").fetchone() == ("new",)
         _check_receiver(v14_db.with_name("receiver.db.bak.v14.db"), 14)
+
+    def test_retry_keeps_its_role_after_original_is_removed(self, v14_db, monkeypatch):
+        from siftd.storage.sqlite import MIGRATIONS
+
+        def fail(conn):
+            raise RuntimeError("stop after backup")
+
+        with monkeypatch.context() as m:
+            m.setitem(MIGRATIONS, 16, fail)
+            for _ in range(2):
+                with pytest.raises(RuntimeError, match="stop after backup"):
+                    open_database(v14_db)
+        first = v14_db.with_name("receiver.db.bak.v14.db")
+        retry = v14_db.with_name("receiver.db.bak.v14.retry.db")
+        first.unlink()
+        with closing(sqlite3.connect(v14_db)) as conn:
+            conn.execute("UPDATE conversations SET branch = 'later'")
+            conn.commit()
+        with closing(sqlite3.connect(retry)) as viewer:
+            assert viewer.execute("SELECT branch FROM conversations").fetchone() == (None,)
+            # Windows denies renaming a file while any viewer has it open.
+            if os.name == "nt":
+                viewer.close()
+            open_database(v14_db).close()
+        assert not first.exists()
+        with closing(sqlite3.connect(retry)) as conn:
+            assert conn.execute("SELECT branch FROM conversations").fetchone() == ("later",)
 
     def test_copy_failure_aborts_before_migration(self, v14_db):
         def incomplete_copy(source, target):

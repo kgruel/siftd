@@ -238,10 +238,10 @@ def cmd_db_restore(args) -> int:
     db = resolve_db(args)
 
     if getattr(args, "dry_run", False):
-        from siftd.api.database import database_preview
+        from siftd.api.database import database_preview, restore_source_preview
 
+        src_schema_ver, src_counts = restore_source_preview(source)
         tgt_schema_ver, tgt_counts = database_preview(db) if db.exists() else (None, {})
-        src_schema_ver, src_counts = database_preview(source)
         from siftd.output.listing import print_definitions, print_heading
         from siftd.output.status import severity_mark
         from siftd.output.table import print_table
@@ -284,9 +284,9 @@ def cmd_db_restore(args) -> int:
         status.error(f"Database already exists: {db}", hint="Use --force to overwrite.")
         return 1
 
-    db.parent.mkdir(parents=True, exist_ok=True)
-    remove_database(db)
-    shutil.copy2(source, db)
+    from siftd.api.database import restore_database
+
+    restore_database(source, db, overwrite=args.force)
     size = db.stat().st_size
     status.confirm(f"Restored to: {db} ({size / 1024:.1f} KB)")
     return 0

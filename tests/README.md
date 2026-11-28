@@ -117,10 +117,10 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 212 | 3720 |
+| `tests/` | 212 | 3721 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 18 | 103 |
-| `tests/cli/` | 31 | 697 |
+| `tests/cli/` | 31 | 699 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
 
@@ -230,7 +230,7 @@ docstring so its row is meaningful.
 | [test_merge.py](test_merge.py) | 41 | Tests for siftd db merge — importing a slice into the main database. |
 | [test_merge_blob_gc.py](test_merge_blob_gc.py) | 2 | D2 — orphan content_blob GC on merge. |
 | [test_merge_owner_scope.py](test_merge_owner_scope.py) | 3 | Multi-tenant write-IDOR guard for the merge path (S0/S1/D1). |
-| [test_migrations.py](test_migrations.py) | 73 | Tests for siftd storage migration paths. |
+| [test_migrations.py](test_migrations.py) | 74 | Tests for siftd storage migration paths. |
 | [test_mmr.py](test_mmr.py) | 12 | Tests for MMR diversity reranking in search.py. |
 | [test_mmr_focus.py](test_mmr_focus.py) | 1 | — |
 | [test_model_names.py](test_model_names.py) | 7 | Tests for model name parsing. |
@@ -403,7 +403,7 @@ docstring so its row is meaningful.
 | [cli/test_cmd_peek.py](cli/test_cmd_peek.py) | 41 | Tests for siftd peek command (cmd_peek). |
 | [cli/test_cmd_search.py](cli/test_cmd_search.py) | 30 | Integration tests for 'siftd search' semantic search CLI. |
 | [cli/test_data.py](cli/test_data.py) | 108 | Tests for siftd data CLI commands (ingest, backfill, migrate, doctor, copy). |
-| [cli/test_db.py](cli/test_db.py) | 54 | Tests for siftd db namespace commands. |
+| [cli/test_db.py](cli/test_db.py) | 56 | Tests for siftd db namespace commands. |
 | [cli/test_embed_status_render.py](cli/test_embed_status_render.py) | 4 | Rendering tests for 'siftd embed --status' states (base lane — synthetic status). |
 | [cli/test_export_cli.py](cli/test_export_cli.py) | 15 | Tests for siftd cli export — cmd_export and build_export_parser. |
 | [cli/test_filter_args.py](cli/test_filter_args.py) | 4 | Tests for the shared CLI filter argument group. |

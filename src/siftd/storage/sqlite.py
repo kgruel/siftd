@@ -13,9 +13,11 @@ import itertools
 import json
 import logging
 import os
+import shutil
 import sqlite3
+import tempfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -525,13 +527,97 @@ def inspect_database(path: Path) -> DatabaseFileInfo:
 def database_preview(path: Path) -> tuple[int, dict[str, int]]:
     """Read the schema version and raw table counts for restore and receive previews."""
     with closing(open_database(path, read_only=True, auto_upgrade=False)) as conn:
-        version = schema_version(conn)
-        counts = {
-            table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-            for table in ("conversations", "events", "tags", "content_blobs")
-            if table_exists(conn, table)
-        }
-        return version, counts
+        return _preview_connection(conn)
+
+
+def _preview_connection(conn: sqlite3.Connection) -> tuple[int, dict[str, int]]:
+    counts = {
+        table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        for table in ("conversations", "events", "tags", "content_blobs")
+        if table_exists(conn, table)
+    }
+    return schema_version(conn), counts
+
+
+def _require_standalone_backup(path: Path) -> None:
+    state = _sidecar_state(path)
+    if state:
+        raise DriftError(
+            f"Backup {path} has {state}. Keep the files together, let SQLite recover "
+            "the database on writable storage, then take a fresh standalone backup."
+        )
+
+
+@contextmanager
+def _restore_source(path: Path) -> Iterator[sqlite3.Connection]:
+    # Diagnose a hot journal before the read-only open attempts recovery.
+    _require_standalone_backup(path)
+    try:
+        with closing(connect_read_only(path)) as conn:
+            conn.execute("BEGIN")
+            conn.execute("SELECT count(*) FROM sqlite_schema").fetchone()
+            _require_standalone_backup(path)
+            result = conn.execute("PRAGMA quick_check(1)").fetchone()[0]
+            if result != "ok":
+                raise DriftError(f"Backup {path} failed SQLite quick_check: {result}")
+            yield conn
+    except sqlite3.DatabaseError as exc:
+        raise DriftError(f"Cannot restore {path}: {exc}") from exc
+
+
+def restore_source_preview(path: Path) -> tuple[int, dict[str, int]]:
+    """Preview the same checked snapshot that a restore would use."""
+    with _restore_source(path) as conn:
+        return _preview_connection(conn)
+
+
+def restore_database(source_path: Path, target: Path, *, overwrite: bool = False) -> None:
+    """Restore a checked standalone snapshot, preserving SQLite's transaction boundaries."""
+    with _restore_source(source_path) as source:
+        if target.exists():
+            if not overwrite:
+                raise DriftError(f"Database already exists: {target}. Use --force to overwrite.")
+            if source_path.samefile(target):
+                raise DriftError("The backup and restore destination are the same file.")
+            if not target.is_symlink() and target.stat().st_nlink == 1:
+                # Existing SQLite readers keep their coherent view. SQLite
+                # retires the target's WAL/journal when it is safe to do so.
+                try:
+                    with closing(sqlite3.connect(target)) as dest:
+                        source_page = source.execute("PRAGMA page_size").fetchone()[0]
+                        if dest.execute("PRAGMA page_size").fetchone()[0] != source_page:
+                            dest.execute("PRAGMA journal_mode = DELETE")
+                        source.backup(dest, progress=_stop_on_busy_restore)
+                    return
+                except sqlite3.DatabaseError as exc:
+                    # --force can also replace an offline, damaged destination.
+                    if exc.sqlite_errorcode & 0xFF not in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+                        raise
+        _require_clear_snapshot_destination(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+            staged = Path(tmp) / "restore.db"
+            with closing(sqlite3.connect(staged)) as snapshot:
+                source.backup(snapshot)
+            shutil.copystat(source_path, staged)
+            if not overwrite:
+                # Reserve the new destination in case another restore finished
+                # while this one was making its snapshot.
+                try:
+                    target.touch(mode=0o600, exist_ok=False)
+                except FileExistsError as exc:
+                    raise DriftError(f"Database already exists: {target}.") from exc
+            try:
+                staged.replace(target)
+            except OSError:
+                if not overwrite:
+                    target.unlink(missing_ok=True)
+                raise
+
+
+def _stop_on_busy_restore(status: int, remaining: int, total: int) -> None:
+    if status & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        raise DriftError("Restore destination is busy. Close its active readers and writers and retry.")
 
 
 def vacuum_database(path: Path) -> None:
@@ -545,27 +631,10 @@ def _backup_before_migration(db_path: Path, version: int) -> None:
     """Keep the original and latest pre-upgrade snapshots under the source write lock."""
     db_path = db_path.resolve()
     prefix = f"{db_path.name}.bak.v{version}"
-    target = db_path.with_name(f"{prefix}.db")
-    if os.path.lexists(target):
-        target = db_path.with_name(f"{prefix}.retry.db")
-
+    first = db_path.with_name(f"{prefix}.db")
+    retry = db_path.with_name(f"{prefix}.retry.db")
+    target = retry if os.path.lexists(first) or os.path.lexists(retry) else first
     _logger.info("Creating pre-migration backup: %s", target)
-    if os.path.lexists(target):
-        # Refresh the retry copy in a SQLite transaction. A reader may still
-        # have it open. Renaming over it could pair a new DB with old sidecars.
-        if target.is_symlink() or target.stat().st_nlink != 1:
-            raise DriftError(f"Retry backup must be a standalone database file: {target}")
-        with closing(sqlite3.connect(target, timeout=MIGRATION_BUSY_TIMEOUT_MS / 1000)) as dest:
-            # Reserve exclusive access with a bounded wait before backup(),
-            # which would otherwise keep retrying a busy destination. A
-            # rollback journal bounds temporary space even across many retries.
-            dest.execute("PRAGMA locking_mode = EXCLUSIVE")
-            dest.execute("PRAGMA journal_mode = DELETE")
-            dest.execute("BEGIN EXCLUSIVE")
-            dest.commit()
-            with closing(connect_read_only(db_path)) as source:
-                source.backup(dest)
-        return
 
     # The full source filename and the source write lock give this migration
     # exclusive use of its staging file across competing opens and retries.
@@ -575,9 +644,47 @@ def _backup_before_migration(db_path: Path, version: int) -> None:
     staging.touch(mode=0o600, exist_ok=False)
     try:
         backup_database(db_path, staging)
-        staging.replace(target)
+        # A copy of a WAL source inherits WAL mode. Publish in DELETE mode so
+        # an idle viewer can read a snapshot without pinning WAL sidecars.
+        with closing(sqlite3.connect(staging)) as snapshot:
+            snapshot.execute("PRAGMA journal_mode = DELETE")
+        if os.path.lexists(target):
+            _replace_retry_snapshot(staging, target)
+        else:
+            _require_clear_snapshot_destination(target)
+            staging.replace(target)
     finally:
         staging.unlink(missing_ok=True)
+
+
+def _require_clear_snapshot_destination(target: Path) -> None:
+    if any(os.path.lexists(f"{target}{suffix}") for suffix in ("-wal", "-shm", "-journal")):
+        raise DriftError(f"Cannot publish {target} while SQLite sidecars remain beside it.")
+
+
+def _replace_retry_snapshot(staging: Path, target: Path) -> None:
+    """Retire the old snapshot only after the replacement copy is complete."""
+    if target.is_symlink() or target.stat().st_nlink != 1:
+        raise DriftError(f"Retry backup must be a standalone database file: {target}")
+    try:
+        with closing(sqlite3.connect(target, timeout=MIGRATION_BUSY_TIMEOUT_MS / 1000)) as old:
+            # Let SQLite recover legacy hot journals and checkpoint legacy WAL
+            # copies. Exclude active transactions through the name switch.
+            old.execute("PRAGMA journal_mode = DELETE")
+            old.execute("BEGIN EXCLUSIVE")
+            if os.name != "nt":
+                staging.replace(target)
+                return
+        # Windows requires our handle closed and refuses replacement if
+        # another SQLite handle still has the old file open.
+        staging.replace(target)
+    except sqlite3.OperationalError as exc:
+        if exc.sqlite_errorcode & 0xFF not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+        exc.args = (f"Retry backup is locked: {target}. Close its active reader or writer and retry.",)
+        raise
+    except PermissionError as exc:
+        raise DriftError(f"Cannot replace retry backup {target}. Close any open viewer and check permissions.") from exc
 
 
 def backup_database(source_path: Path, target_path: Path) -> None:

@@ -14,6 +14,8 @@ from siftd.storage.sqlite import (
     database_preview,
     inspect_database,
     remove_database,
+    restore_database,
+    restore_source_preview,
     schema_version,
     vacuum_database,
 )
@@ -25,7 +27,7 @@ from siftd.storage.sqlite import (
 # the cli/serve → storage boundary enforced by tests/architecture/test_imports.py.
 __all__ = [
     "SchemaUpgradeRequiredError", "database_preview", "inspect_database",
-    "remove_database", "schema_version", "vacuum_database",
+    "remove_database", "restore_database", "restore_source_preview", "schema_version", "vacuum_database",
 ]
 
 # Checks run as pre-flight gates before merge/receive.

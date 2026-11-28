@@ -177,6 +177,8 @@ Restore from a backup:
 siftd db restore ~/backup/siftd-20250115.db
 ```
 
+Restore and `--dry-run` check that SQLite can read the backup independently and run `quick_check` on the same snapshot. If a rollback journal needs recovery or a WAL contains transaction frames, keep the files together, open the database on writable storage to let SQLite recover it, and use `siftd db backup` to produce a standalone copy.
+
 The embeddings database can be rebuilt from the main database:
 
 ```bash
@@ -214,7 +216,7 @@ Current migrations:
 - Add content_blobs table for deduplication
 - Add tool_call_tags table
 
-The first open that runs an upgrade takes the SQLite write lock and saves a snapshot next to the database. For example, upgrading `siftd.db` from v14 creates `siftd.db.bak.v14.db`. Other openers recheck the schema after acquiring the lock. If the upgrade fails, later attempts refresh `siftd.db.bak.v14.retry.db` to capture any intervening commits. This keeps the first snapshot plus the most recent retry across restarts and changes of date. Older releases used dated backup names. Those files remain available for manual recovery.
+The first open that runs an upgrade takes the SQLite write lock and saves a snapshot next to the database. For example, upgrading `siftd.db` from v14 creates `siftd.db.bak.v14.db`. Other openers recheck the schema after acquiring the lock. If the upgrade fails, later attempts refresh `siftd.db.bak.v14.retry.db` to capture any intervening commits. This keeps the first snapshot plus the most recent retry across restarts and changes of date. Each retry makes a full copy under the source write lock. With both snapshots present, allow about three database sizes for the source and backups combined, and four while a replacement is staged, plus any live SQLite journals. For a 6.8 GiB database that is about 20.4 GiB steady and 27.2 GiB during refresh. A completed staging file replaces the previous retry snapshot atomically. If the original has been removed, subsequent attempts continue to refresh the retry file. Older releases used dated backup names. Those files remain available for manual recovery.
 
 ## Health checks
 
