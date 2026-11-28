@@ -69,14 +69,32 @@ and the brush. A resting field draws nothing and asks for no frame (measured:
 
 **Sizes and shapes.** At 1,200 or fewer passing the committed meshes, field
 grains are beads: anti-aliased circles (diamonds for sub-agents) of 5 / 7 / 9 /
-12 px by token class with 1.5 px between, one scale for all (not below half)
-when the band cannot hold them. The heap is mounds: a bead rolls to a
-neighbouring column while that is two lower, so a busy hour is a slope, not a
-spike; a swarm is a ribbon two or three beads wide. On the plate they are
-translucent discs (fill about 0.55, a 1 px full-ore rim); trails are thin
-curves that fade to nothing, a session over 12 hours (resumed) is a 24 px
-tail, and combs show only for the hovered or selected swarm. Past 1,200 the
-dense heap and its 1.5 to 6 px squares are unchanged.
+12 px by token class, one scale for all: the largest (not below half) at which
+the tallest crest stands 8 px under the band's top; at half scale a bead that
+would stand higher goes sideways instead. The heap is poured (pass two, from
+the owner's playtest: a swarm had been a three-wide ribbon with a thread lattice
+through it, mounds flat-topped blocks clipped at the band's top). Every single
+bead, lab by lab (commonest lowest) and in an order hashed from its id (so the
+pour has no direction), drops at its true time and rests in a pocket: the one
+lowest for the least travel, a pocket d px away sitting at least 0.8 d +
+0.014 d² lower. So a busy hour is a mound with a rounded crest and flanks at an
+angle of repose, never a column; beads keep 1.5 px between, ± 1.1 by hash, so
+equal beads do not settle into rows. Then each swarm of four or more, largest
+first, is a bunch: built on level ground (its parent at the foot, its children
+dropped round it on a bell, clinging to it), set down whole where it fits near
+the parent's time (it moves aside while that is 0.6 px lower per px), and poured
+there for real, no child lower than the parent's foot; everything else keeps
+4 px of air from it. Smaller swarms pour with the single beads. At rest no
+thread is drawn: a bunch reads by adjacency and its air (a faint wash of ore
+round each bunch was tried and dropped: bunches tile the busy mounds, so it
+muddied them). Hovered or selected, its thread lights in short hops behind its
+beads. In flight a swarm streaks once, behind its parent; its children ride the
+stretching thread (spawn order) as beads, and the thread is gone when the last
+lands. On the plate they are translucent discs (fill about 0.55, a 1 px
+full-ore rim); trails are thin curves that fade to nothing, a session over 12
+hours (resumed) is a 24 px tail, and combs show only for the hovered or
+selected swarm. Past 1,200 the dense heap and its 1.5 to 6 px squares are
+unchanged.
 
 **Flight** (direction, "Flight"; sieve-A §4–5). Every grain is a body on two
 springs to its rest point, across K 680, ζ 0.9 and vertical K 340, ζ 0.7,

@@ -89,6 +89,25 @@ export const NORMAL = 1200;
 /** Bead diameters by token class, the gap between neighbours, and the least a crowded field may shrink them. */
 export const BEADS = [5, 7, 9, 12] as const;
 export const BEAD_GAP = 1.5, BEAD_MIN_SCALE = 0.5;
+/**
+ * Mounds at a normal count: the slope a crest of single beads holds (tan of its angle
+ * of repose), the steeper one a swarm's bunch holds, how fast a flank steepens away
+ * from the crest (per px: it rounds the crest), the air round a swarm, and the air
+ * kept over the tallest crest.
+ */
+export const REPOSE = 0.8, REPOSE_SWARM = 1.2, CURVE = 0.014, SWARM_AIR = 4, CREST_AIR = 8;
+/**
+ * A bunch set down whole moves sideways while that is this much lower per px (no curve: it
+ * is wide, and a curve would stack bunches into towers), and counts each px its foot would
+ * hang over the ground as this much height.
+ */
+export const REPOSE_BUNCH = 0.6, HANG = 2.5;
+/**
+ * A swarm of this many or more is poured as a bunch, after every single bead; its children
+ * are dropped round its parent with a spread of DOME · √n bead pitches; a bead's gap varies
+ * over GAP_JITTER px, centred on BEAD_GAP.
+ */
+export const BUNCH = 4, DOME = 0.55, GAP_JITTER = 2.2;
 /** A session that ran longer than this was resumed: its trail is a short fading tail, not a line across the plate. */
 export const RESUMED_MS = 12 * 3_600_000, TAIL = 24;
 /** The strip below 900 px. */
@@ -874,81 +893,306 @@ function placeHeap(
 }
 
 /**
- * The heap at a normal count: beads in mounds. Units (a root and its kept swarm)
- * go down lab by lab (commonest first, so it lies lowest), each in time order,
- * into the column of its true time; a single bead rolls to a neighbour while that
- * is two lower (an angle of repose) or its column is full, so a busy hour is a
- * mound and every bead is as near its time as the slope allows. A swarm is a
- * bunch: its parent and children packed in a ribbon two or three beads wide.
- * One scale for all beads (not below half) when the band cannot hold them.
+ * The heap at a normal count: beads poured into mounds. Every bead is dropped at
+ * its true time and comes to rest in a pocket (held from both sides, or on the
+ * floor), choosing the pocket that is lowest for the least sideways travel: one
+ * that is `d` px from its time must sit `REPOSE · d + CURVE · d²` lower than one
+ * at its time, so a flank stands no steeper than its angle of repose, steepening
+ * away from a rounded crest, and a busy hour is a mound, never a column. Sizes
+ * and gaps differ (`GAP_JITTER`), so rows do not line up.
+ *
+ * First every single bead (and every swarm smaller than `BUNCH`), lab by lab,
+ * commonest first (so it lies lowest), in a shuffled order (their ids hashed), so
+ * the pour has no direction and a mound does not lean toward later. Then each
+ * larger swarm, lab by lab, largest first, as a bunch (`pour`): built on level
+ * ground with its parent at the foot, set down whole where it fits near the
+ * parent's time, and poured there for real, so it is one rounded lump; everything
+ * else keeps `SWARM_AIR` from it. Bunches go last so no single bead is poured into
+ * the gap between two of them, and none is buried.
+ *
+ * One scale for all beads: the largest at which no bead would stand higher than
+ * `CREST_AIR` under the band's top; at half scale a bead that would still stand
+ * too high spreads sideways instead.
  */
 function placeMounds(t: Targets, items: readonly Item[], f: Facts, isKept: (i: number) => boolean, clock: Clock, band: number): { pitch: number; rows: number } {
   const N = items.length, kept = new Uint8Array(N);
   for (let i = 0; i < N; i++) if (isKept(i)) kept[i] = 1;
   const { roots, start, members } = unitsOf(items, f, kept);
-  const fieldW = clock.x1 - clock.x0;
-  const shape = (k: number) => { const w = k === 1 ? 1 : k <= 4 ? 2 : 3; return { w, h: Math.ceil(k / w) }; };
-  let need = 0;
-  for (let u = 0; u < roots.length; u++) { const s = shape(start[u + 1]! - start[u]!); need += s.w * s.h; }
-  let scale = 1, p = BEADS[3] + BEAD_GAP, cols = 1, rows = 1;
-  for (; ; scale = Math.max(BEAD_MIN_SCALE, scale * 0.92)) {
-    p = BEADS[3] * scale + BEAD_GAP;
-    cols = Math.max(4, Math.floor(fieldW / p)); rows = Math.max(1, Math.floor(band / p));
-    // Mounds leave air under their slopes: ask for about twice the room the beads take.
-    if (need * 1.9 <= cols * rows || scale === BEAD_MIN_SCALE) break;
-  }
-  const atOf = (i: number) => (items[i]!.at > 0 ? items[i]!.at : clock.t0);
-  const colOf = (i: number) => clamp(0, Math.floor(((atOf(i) - clock.t0) / (clock.t1 - clock.t0 || 1)) * cols), cols - 1);
+  const keys = shuffleKeys(items);
+  const size = (u: number) => start[u + 1]! - start[u]!;
+  const bunch = (u: number) => (size(u) >= BUNCH ? 1 : 0);
   const order = Array.from({ length: roots.length }, (_, u) => u).sort((a, b) =>
-    f.labRank[roots[a]!]! - f.labRank[roots[b]!]! || atOf(roots[a]!) - atOf(roots[b]!) || roots[b]! - roots[a]!);
-  const h = new Int32Array(cols);
+    bunch(a) - bunch(b) || f.labRank[roots[a]!]! - f.labRank[roots[b]!]! || bunch(b) * (size(b) - size(a))
+    || keys[roots[a]!]! - keys[roots[b]!]! || roots[b]! - roots[a]!);
+  const seq = new Int32Array(members.length), unitAt = new Int32Array(order.length + 1);
+  let m = 0;
+  order.forEach((u, k) => { unitAt[k] = m; for (let j = start[u]!; j < start[u + 1]!; j++) seq[m++] = members[j]!; });
+  unitAt[order.length] = m;
+  const fieldW = clock.x1 - clock.x0, span = clock.t1 - clock.t0 || 1;
+  const timeX = new Float32Array(m);
+  for (let k = 0; k < m; k++) { const at = items[seq[k]!]!.at; timeX[k] = clamp(0, ((at > 0 ? at : clock.t0) - clock.t0) / span, 1) * fieldW; }
+  const ceiling = band - CREST_AIR;
+  let scale = 1, poured = pour(seq, unitAt, f, keys, timeX, fieldW, ceiling, scale);
+  for (let tries = 0; poured.wanted > ceiling && scale > BEAD_MIN_SCALE; tries++) {
+    // Heights shrink about as the scale (a little faster): the first guess is bold, then smaller steps.
+    scale = Math.max(BEAD_MIN_SCALE, scale * Math.min(0.95, (ceiling / poured.wanted) ** (tries === 0 ? 0.8 : 0.5)));
+    poured = pour(seq, unitAt, f, keys, timeX, fieldW, ceiling, scale);
+  }
   const floorY = clock.y0 + band;
-  const strandStart: number[] = [0], strand: number[] = [];
-  const put = (i: number, c: number, slot: number) => {
-    t.x[i] = clock.x0 + (c + 0.5) * p;
-    t.y[i] = Math.max(clock.y0 + p / 2, floorY - (Math.min(slot, rows - 1) + 0.5) * p);
+  for (let k = 0; k < m; k++) {
+    const i = seq[k]!;
+    t.x[i] = clock.x0 + poured.x[k]!;
+    t.y[i] = floorY - poured.h[k]!;
     t.r[i] = (BEADS[f.size[i]!]! * scale) / 2;
     t.a[i] = 1;
     t.f[i]! |= FIELD;
-  };
-  for (const u of order) {
-    const k = start[u + 1]! - start[u]!, { w, h: tall } = shape(k), c0 = clamp(0, colOf(roots[u]!), cols - w);
-    if (w === 1) {
-      let c = c0;
-      for (let step = 0; step < cols * 2; step++) {
-        const l = c > 0 ? h[c - 1]! : Infinity, r = c < cols - 1 ? h[c + 1]! : Infinity;
-        if (h[c]! >= rows || Math.min(l, r) < h[c]! - 1) {
-          if (Math.min(l, r) === Infinity) break;
-          c = l < r || (l === r && c > c0) ? c - 1 : c + 1;
-        } else break;
-      }
-      put(roots[u]!, c, h[c]!);
-      h[c]!++;
-      continue;
-    }
-    // A bunch: the lowest footing near its time, within the band if it can be.
-    let best = c0, bestCost = Infinity;
-    for (let c = Math.max(0, c0 - 8); c <= Math.min(cols - w, c0 + 8); c++) {
-      let base = 0;
-      for (let j = 0; j < w; j++) base = Math.max(base, h[c + j]!);
-      const cost = base + 0.35 * Math.abs(c - c0) + (base + tall > rows ? 100 : 0);
-      if (cost < bestCost) { bestCost = cost; best = c; }
-    }
-    let base = 0;
-    for (let j = 0; j < w; j++) base = Math.max(base, h[best + j]!);
-    for (let j = start[u]!, k2 = 0; j < start[u + 1]!; j++, k2++) {
-      // The ribbon rises row by row, turning at each end, so its thread is a short zigzag.
-      const row = Math.floor(k2 / w), along = k2 % w, col = row % 2 === 0 ? along : w - 1 - along;
-      put(members[j]!, best + col, base + row);
-    }
-    for (let j = 0; j < w; j++) h[best + j] = base + tall;
+  }
+  // A swarm's thread, root first and then its children in spawn order: drawn only in flight (a
+  // beaded string that stretches between time and the bunch) or lit (in short hops, by the draw).
+  const strandStart: number[] = [0], strand: number[] = [];
+  for (let u = 0; u < roots.length; u++) {
+    if (size(u) < 2) continue;
     for (let j = start[u]!; j < start[u + 1]!; j++) { t.strandOf[members[j]!] = strandStart.length - 1; strand.push(members[j]!); }
     strandStart.push(strand.length);
   }
   t.strandStart = Int32Array.from(strandStart);
   t.strand = Int32Array.from(strand);
+  const p = BEADS[3] * scale + BEAD_GAP;
   t.pitch = p;
-  return { pitch: p, rows };
+  return { pitch: p, rows: Math.max(1, Math.floor(band / p)) };
+}
+
+/** The pour's resolution (px): a bead rests on a cell. */
+const CELL = 1;
+const shuffled = new WeakMap<readonly Item[], Uint32Array>();
+/** Per conversation, its id hashed (FNV-1a): the single beads' pouring order, the same on every reload. */
+function shuffleKeys(items: readonly Item[]): Uint32Array {
+  let keys = shuffled.get(items);
+  if (keys) return keys;
+  keys = new Uint32Array(items.length);
+  for (let i = 0; i < items.length; i++) {
+    const id = items[i]!.id;
+    let h = 2166136261;
+    for (let k = 0; k < id.length; k++) { h ^= id.charCodeAt(k); h = Math.imul(h, 16777619); }
+    keys[i] = h >>> 0;
+  }
+  shuffled.set(items, keys);
+  return keys;
+}
+
+/**
+ * Pour `seq` (units at `unitAt`, in order) at one scale. The ground is kept as
+ * the height a bead's centre would rest at in each cell, one profile per size
+ * class and per view: as a single bead sees it, and as a swarm's bead sees it
+ * (everything else, with air round it); the swarm being poured has its own. Answers
+ * each bead's centre (x from the field's left, height above the floor) and the
+ * highest any bead wanted to stand.
+ */
+function pour(
+  seq: Int32Array, unitAt: Int32Array, f: Facts, keys: Uint32Array, timeX: Float32Array, fieldW: number, ceiling: number, scale: number,
+): { x: Float32Array; h: Float32Array; wanted: number } {
+  const last = scale <= BEAD_MIN_SCALE;
+  const cells = Math.max(3, Math.ceil(fieldW / CELL) + 1);
+  // Per size class: the radius a bead keeps clear (half the gap included; a diamond's tips reach
+  // 1.2 r as drawn, but against a neighbour in a pocket about 1.05 r, so round and diamond share
+  // it), and how high its top stands over its centre (by shape: size class * 2 + diamond).
+  const bulkOf = new Float32Array(4), topOf = new Float32Array(8);
+  for (let s = 0; s < 4; s++) {
+    const r = (BEADS[s]! * scale) / 2;
+    bulkOf[s] = r * 1.06 + BEAD_GAP / 2;
+    topOf[2 * s] = r; topOf[2 * s + 1] = r * 1.2;
+  }
+  const sizeOf = (i: number) => f.size[i]!;
+  const topAt = (i: number) => topOf[2 * f.size[i]! + (f.flags[i]! & DIAMOND ? 1 : 0)]!;
+  // A landed bead keeps a little more or less room than its class's, by its own hash: equal beads do not settle into rows.
+  const bulkAt = (i: number) => bulkOf[sizeOf(i)]! + (((keys[i]! >>> 8) & 0xff) / 255 - 0.5) * GAP_JITTER;
+  // The ground, per size class: the height a bead's centre would rest at in each cell.
+  const single = new Float32Array(4 * cells), swarm = new Float32Array(4 * cells);
+  for (let s = 0; s < 4; s++) { single.fill(bulkOf[s]!, s * cells, (s + 1) * cells); swarm.fill(bulkOf[s]!, s * cells, (s + 1) * cells); }
+  const X = new Float32Array(seq.length), H = new Float32Array(seq.length);
+  const air = SWARM_AIR * Math.max(0.6, scale);
+  let wanted = 0;
+  /** Raise every class's resting heights in `view` round a bead at cell cx, height h, bulk R (plus `pad`). */
+  const stamp = (view: Float32Array, cx: number, h: number, R: number, pad: number) => {
+    for (let s = 0; s < 4; s++) {
+      const D = R + pad + bulkOf[s]!, K = Math.floor(D / CELL), base = s * cells;
+      for (let u = -K; u <= K; u++) {
+        const j = cx + u;
+        if (j < 0 || j >= cells) continue;
+        const v = h + Math.sqrt(Math.max(0, D * D - u * CELL * u * CELL));
+        if (v > view[base + j]!) view[base + j] = v;
+      }
+    }
+  };
+  const rest = new Float32Array(cells), clings = new Uint8Array(cells);
+  // The swarm being built, as each class would rest on it (0 where it would not touch it).
+  const own = new Float32Array(4 * cells);
+  /** Resting heights over cells k0..k1 for class row `base` of `view` (and the swarm being built, for a child). */
+  const fill = (k0: number, k1: number, base: number, view: Float32Array, child: boolean) => {
+    for (let k = k0; k <= k1; k++) {
+      const v = view[base + k]!;
+      if (!child) { rest[k] = v; continue; }
+      const o = own[base + k]!;
+      clings[k] = o >= v - 0.75 ? 1 : 0;
+      rest[k] = o > v ? o : v;
+    }
+  };
+  let dropH = 0;
+  /**
+   * Where bead i dropped at x0 comes to rest (its cell; its centre's height in dropH): the
+   * pocket that costs least, a pocket's cost its height plus `slope · d + CURVE · d²` for
+   * its distance d from x0. A swarm's child rests only where it touches its swarm
+   * (`clings`), so a bunch grows as one lump, not a coat.
+   */
+  const drop = (i: number, x0: number, slope: number, view: Float32Array, child: boolean, least = 0): number => {
+    const s = sizeOf(i), R = bulkOf[s]!, top = topAt(i), base = s * cells;
+    const lo = Math.ceil(R / CELL), hi = cells - 1 - lo;
+    dropH = R;
+    if (lo > hi) return Math.floor(cells / 2);
+    const x0c = clamp(lo, Math.round(x0 / CELL), hi);
+    let ca = x0c, cb = x0c - 1, sa = x0c, sb = x0c - 1, reach = 24;
+    let fit = -1, fitCost = Infinity, free = -1, freeCost = Infinity, loose = -1, looseCost = Infinity;
+    for (;;) {
+      const a0 = Math.max(lo, x0c - reach), b0 = Math.min(hi, x0c + reach);
+      const ea = Math.max(lo, a0 - 1), eb = Math.min(hi, b0 + 1);
+      fill(ea, ca - 1, base, view, child);
+      fill(Math.max(cb + 1, ea), eb, base, view, child);
+      ca = Math.min(ca, ea); cb = Math.max(cb, eb);
+      for (let k = a0; k <= b0; k++) {
+        if (k === sa && sb >= sa) { k = sb; continue; }
+        // Only a pocket holds a bead: nothing lower beside it.
+        const h = rest[k]!;
+        if ((k > lo && rest[k - 1]! < h) || (k < hi && rest[k + 1]! < h)) continue;
+        const d = Math.abs(k - x0c) * CELL, cost = h + slope * d + CURVE * d * d;
+        if (cost < looseCost) { looseCost = cost; loose = k; }
+        if (child && (!clings[k] || h < least)) continue;
+        if (cost < freeCost) { freeCost = cost; free = k; }
+        if (h + top <= ceiling && cost < fitCost) { fitCost = cost; fit = k; }
+      }
+      sa = a0; sb = b0;
+      // Nothing farther out can cost less than resting on the floor that far away.
+      const d = reach * CELL;
+      if ((a0 === lo && b0 === hi) || fitCost <= R + slope * d + CURVE * d * d) break;
+      reach *= 2;
+    }
+    if (free < 0) { free = loose; freeCost = looseCost; }
+    if (free < 0) return x0c;
+    if (freeCost < fitCost) wanted = Math.max(wanted, rest[free]! + top);
+    const k = fit >= 0 ? fit : free;
+    dropH = rest[k]!;
+    return k;
+  };
+  // A swarm is built on level ground first (its parent at the foot, its children clinging onto
+  // it), set down whole where it fits near the parent's time, and then poured there for real.
+  const flat = new Float32Array(4 * cells);
+  for (let s = 0; s < 4; s++) flat.fill(bulkOf[s]!, s * cells, (s + 1) * cells);
+  const mid = Math.floor(cells / 2);
+  let dxOf = new Int32Array(0), hOf = new Float32Array(0);
+  /** Clear the swarm being built from `own`, over cells a..b and the reach of a bead beyond. */
+  const forget = (a: number, b: number) => {
+    const pad = 2 * Math.ceil((bulkOf[3]! + GAP_JITTER) / CELL) + 2;
+    for (let s = 0; s < 4; s++) own.fill(0, s * cells + Math.max(0, a - pad), s * cells + Math.min(cells, b + pad + 1));
+  };
+  const setDown = (from: number, to: number) => {
+    const n = to - from;
+    if (dxOf.length < n) { dxOf = new Int32Array(n); hOf = new Float32Array(n); }
+    // Children are dropped round the parent on a bell (a golden-ratio sequence through a logistic
+    // quantile), not at one point: a pile poured at one point is a cone, a bell's is a dome.
+    let pitch = 0;
+    for (let j = from; j < to; j++) pitch += 2 * bulkOf[sizeOf(seq[j]!)]!;
+    const spread = DOME * Math.sqrt(n) * (pitch / n);
+    let left = 0, right = 0, top = 0;
+    for (let q = 0; q < n; q++) {
+      const i = seq[from + q]!, p = Math.min(0.98, Math.max(0.02, (0.5 + q * 0.6180339887) % 1));
+      const k = q === 0 ? mid : drop(i, mid * CELL + spread * 0.5513 * Math.log(p / (1 - p)), REPOSE_SWARM, flat, true);
+      const h = q === 0 ? bulkOf[sizeOf(i)]! : dropH;
+      dxOf[q] = k - mid; hOf[q] = h;
+      stamp(own, k, h, bulkAt(i), 0);
+      const K = Math.ceil(bulkOf[sizeOf(i)]! / CELL);
+      left = Math.max(left, K - dxOf[q]!); right = Math.max(right, K + dxOf[q]!); top = Math.max(top, h + topAt(i));
+    }
+    forget(mid - left, mid + right);
+    // Whole: the origin (the parent's cell) that costs least, resting on the highest point under any
+    // bead; its cost counts how far its foot would hang over the ground, so it chooses ground it fits.
+    const lo = left, hi = cells - 1 - right;
+    const x0c = clamp(lo, Math.round(timeX[from]! / CELL), Math.max(lo, hi));
+    let feet = 0;
+    for (let q = 0; q < n; q++) if (hOf[q]! < bulkOf[sizeOf(seq[from + q]!)]! + 0.5) feet++;
+    let hang = 0;
+    const liftAt = (k: number) => {
+      let z = 0, under = 0;
+      for (let q = 0; q < n; q++) {
+        const s = sizeOf(seq[from + q]!), v = swarm[s * cells + k + dxOf[q]!]! - hOf[q]!;
+        if (v > z) z = v;
+        if (hOf[q]! < bulkOf[s]! + 0.5) under += v;
+      }
+      hang = z - under / Math.max(1, feet);
+      return z;
+    };
+    let best = -1, bestCost = Infinity, bestZ = 0, loose = x0c, looseCost = Infinity, reach = 24, done = x0c, doneHi = x0c - 1;
+    for (;;) {
+      const a0 = Math.max(lo, x0c - reach), b0 = Math.min(hi, x0c + reach);
+      for (let k = a0; k <= b0; k++) {
+        if (k >= done && k <= doneHi) continue;
+        const z = liftAt(k), d = Math.abs(k - x0c) * CELL, cost = z + HANG * hang + REPOSE_BUNCH * d;
+        if (cost < looseCost) { looseCost = cost; loose = k; }
+        if (z + top <= ceiling && cost < bestCost) { bestCost = cost; best = k; bestZ = z; }
+      }
+      done = a0; doneHi = b0;
+      const d = reach * CELL;
+      if ((a0 === lo && b0 === hi) || Math.min(looseCost, bestCost) <= REPOSE_BUNCH * d) break;
+      reach *= 2;
+    }
+    // There it is poured for real: the parent first, each child aimed at its place in the bunch.
+    const was = wanted;
+    const crest = conform(from, n, loose);
+    if (crest > ceiling) {
+      // Too high where it lands: at the least scale it is set down whole where it fits, else the pour shrinks.
+      if (last && best >= 0) { wanted = was; placeWhole(from, n, best, bestZ); }
+      else wanted = Math.max(wanted, crest);
+    }
+  };
+  /**
+   * Pour a built swarm there: its parent into the pocket nearest cell k0, then its children
+   * aimed at their places in the bunch round it, clinging, none resting lower than the
+   * parent's foot. Answers its crest.
+   */
+  const conform = (from: number, n: number, k0: number): number => {
+    let crest = 0, a = cells, b = 0, foot = 0, at = k0;
+    for (let q = 0; q < n; q++) {
+      const j = from + q, i = seq[j]!;
+      const k = q === 0 ? drop(i, k0 * CELL, REPOSE, swarm, false) : drop(i, (at + dxOf[q]!) * CELL, REPOSE_SWARM, swarm, true, foot + bulkOf[sizeOf(i)]! - 0.5);
+      const h = dropH;
+      if (q === 0) { at = k; foot = h - bulkOf[sizeOf(i)]!; }
+      X[j] = k * CELL; H[j] = h;
+      stamp(own, k, h, bulkAt(i), 0);
+      crest = Math.max(crest, h + topAt(i)); a = Math.min(a, k); b = Math.max(b, k);
+    }
+    forget(a, b);
+    return crest;
+  };
+  /** Set a built swarm down whole with its parent at cell k0, lifted z0 (where it fits under the band's top). */
+  const placeWhole = (from: number, n: number, k0: number, z0: number) => {
+    for (let q = 0; q < n; q++) { X[from + q] = (k0 + dxOf[q]!) * CELL; H[from + q] = hOf[q]! + z0; }
+  };
+  for (let u = 0; u + 1 < unitAt.length; u++) {
+    const from = unitAt[u]!, to = unitAt[u + 1]!;
+    if (to - from === 1) {
+      const i = seq[from]!;
+      const k = drop(i, timeX[from]!, REPOSE, single, false), h = dropH;
+      X[from] = k * CELL; H[from] = h;
+      stamp(single, k, h, bulkAt(i), 0);
+      stamp(swarm, k, h, bulkAt(i), air);
+      continue;
+    }
+    setDown(from, to);
+    for (let j = from; j < to; j++) {
+      const k = Math.round(X[j]! / CELL), R = bulkAt(seq[j]!);
+      stamp(single, k, H[j]!, R, air);
+      stamp(swarm, k, H[j]!, R, air);
+    }
+  }
+  return { x: X, h: H, wanted };
 }
 
 /** The plate: each kept grain at its start time and its cost; trails to its end; a comb per swarm. */
@@ -992,6 +1236,19 @@ function placePlate(
     t.trailW[i] = share > 0.55 ? 2 : share > 0.2 ? 1 : 0;
   }
   t.tethers = Int32Array.from(tethers);
+  // Each swarm's thread, root first and then its children by start: never drawn at rest on the
+  // plate (the comb is), but in flight a swarm is a beaded string with one streak, its root's.
+  const kept = new Uint8Array(N);
+  for (let i = 0; i < N; i++) if (isKept(i)) kept[i] = 1;
+  const { start, members } = unitsOf(items, f, kept);
+  const strandStart: number[] = [0], strand: number[] = [];
+  for (let u = 0; u + 1 < start.length; u++) {
+    if (start[u + 1]! - start[u]! < 2) continue;
+    for (let j = start[u]!; j < start[u + 1]!; j++) { t.strandOf[members[j]!] = strandStart.length - 1; strand.push(members[j]!); }
+    strandStart.push(strand.length);
+  }
+  t.strandStart = Int32Array.from(strandStart);
+  t.strand = Int32Array.from(strand);
 }
 
 /** Held grains: each bay's pile, from the floor up and from its screen leftwards, banded by lab. */
