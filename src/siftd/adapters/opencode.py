@@ -47,12 +47,23 @@ HARNESS_SOURCE = "multi"
 HARNESS_LOG_FORMAT = "sqlite"
 HARNESS_DISPLAY_NAME = "OpenCode"
 
-# Raw tool name → canonical tool name. Names as OpenCode writes them in
-# tests/fixtures/adapters/opencode; a tool not seen there yet stays raw.
+# OpenCode v1 registered tool IDs (packages/opencode/src/tool). Third-party
+# tools keep their own names. ShellID.ToolID is "bash" across platforms.
 TOOL_ALIASES: dict[str, str] = {
     "bash": "shell.execute",
     "read": "file.read",
     "write": "file.write",
+    "edit": "file.edit",
+    "apply_patch": "file.edit",
+    "glob": "file.glob",
+    "grep": "search.grep",
+    "webfetch": "web.fetch",
+    "websearch": "search.web",
+    "task": "task.spawn",
+    "todowrite": "ui.todo",
+    "question": "ui.ask",
+    "plan_exit": "ui.plan",
+    "skill": "skill.invoke",
 }
 
 # Part types that carry no conversation content. Each is Ignored by name; the

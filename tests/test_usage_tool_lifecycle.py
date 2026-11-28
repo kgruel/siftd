@@ -278,3 +278,36 @@ def test_opencode_output_includes_separately_reported_reasoning(tmp_path, cli):
     check()
     cli("backfill", "--pricing")
     check()
+
+
+def test_opencode_registered_tools_are_displayed_and_searchable(tmp_path, cli):
+    # OpenCode v1.19.6 registers these literal tool IDs. Its shell ID is always
+    # "bash", including hosts where the underlying command runs in PowerShell.
+    tools = [
+        ("grep", "search.grep"), ("glob", "file.glob"), ("edit", "file.edit"),
+        ("apply_patch", "file.edit"), ("read", "file.read"), ("write", "file.write"),
+        ("webfetch", "web.fetch"), ("websearch", "search.web"), ("task", "task.spawn"),
+        ("question", "ui.ask"), ("todowrite", "ui.todo"), ("skill", "skill.invoke"),
+        ("plan_exit", "ui.plan"), ("extension_tool", "extension_tool"),
+    ]
+    path = tmp_path / ".local/share/opencode/opencode.db"
+    path.parent.mkdir(parents=True)
+    load_golden_input("opencode", "tool_use", tmp_path).as_path.rename(path)
+    with closing(sqlite3.connect(path)) as conn:
+        # Keep the fixture's original bash call and add distinct calls to its response.
+        for i, (raw, _) in enumerate(tools, 1):
+            conn.execute(
+                "INSERT INTO part SELECT ?, message_id, session_id, time_created + ?, time_updated + ?, "
+                "json_set(data, '$.tool', ?, '$.callID', ?) FROM part WHERE id = 'p3'",
+                (f"pt-{i}", i, i, raw, f"call-{i}"),
+            )
+        conn.commit()
+    cli("ingest", "-a", "opencode")
+    row, = json.loads(cli("query", "--json"))["result"]
+    names = ["shell.execute", *(canonical for _, canonical in tools)]
+    for name in dict.fromkeys(names):
+        matches = json.loads(cli("query", "--tool", name, "--json"))["result"]
+        assert [match["id"] for match in matches] == [row["id"]], name
+    detail = json.loads(cli("show", row["id"], "--tools", "all", "--json"))
+    shown = [b["name"] for b in detail["turns"][0]["narrative"] if b["type"] == "tool_call"]
+    assert shown == names
