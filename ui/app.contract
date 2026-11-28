@@ -28,10 +28,13 @@ font "Newsreader"
   400 italic = "assets/fonts/Newsreader-Italic.ttf"
   600 = "assets/fonts/Newsreader-SemiBold.ttf"
 
+// The pan's other faces are routes under home, so home is always beneath them
+// and one step back. (A second top-level route would be a tab, and the router
+// will not replace one tab's root with another's.)
 routes nav
   home "/"
     conv "/c/:id"
-  assay "/assay"
+    assay "/assay"
   notfound
 
 fn quoteOf(quotes: Quote[], id: string): Quote =
@@ -103,7 +106,6 @@ component App
   state arrange = "when" persist
   state shakes = 0
   state shaken = ""
-  state cameFromList = false
   // The conversation's own sieve: which of its layers pass, as a comma list.
   state show = ""
   state turnsShown = 6
@@ -201,8 +203,10 @@ component App
     turnAt = 0
     callOpen = ""
     tray = ""
-    cameFromList = not reading
-    nav = reading ? replace(nav, url) : go(nav, url)
+    if url.startsWith("/c/") or url.startsWith("/assay")
+      nav = depth(nav) > 1 ? replace(nav, url) : go(nav, url)
+    else
+      toPan()
   action openSelected
     match sieve.rows.at(sel)
       case some(r)
@@ -217,16 +221,11 @@ component App
       nav = replace(nav, path("conv", id) + query)
   action leave
     callOpen = ""
-    if cameFromList
-      cameFromList = false
-      nav = back(nav)
-    else
-      nav = replace(nav, path("home") + query)
-  action toAssay
-    tray = ""
-    nav = replace(nav, path("assay") + query)
+    toPan()
+  // Home is beneath every other face, but its address may hold an older
+  // stack: step back to it, then give it the stack as it is now.
   action toPan
-    nav = replace(nav, path("home") + query)
+    nav = depth(nav) > 1 ? replace(back(nav), path("home") + query) : replace(nav, path("home") + query)
   action retry
     refresh sieve
   action setWeigh(v: string)
@@ -458,7 +457,7 @@ component App
                       width=(reading ? geo.railW + geo.pad : "auto")
                       padding=`0 ${reading ? 0 : geo.pad}px 0 ${geo.pad}px`
                       border-right=(reading ? "1px solid var(--line)" : "none")
-                      PanHead(sieve=sieve, reading=reading, weighing=false, arrange=arrange, toAssay=toAssay, toPan=toPan, byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
+                      PanHead(sieve=sieve, reading=reading, weighing=false, arrange=arrange, panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
                       // What the pan is made of: by service and by lab. Press a part to sift by it.
                       column height=geo.assayH overflow="hidden" flex="none" justify-content="center" gap=6 testId="assay-strip"
                         transition=(still ? "none" : "height 240ms cubic-bezier(0.32, 0.72, 0, 1)")
@@ -503,7 +502,7 @@ component App
                   if weighing
                     column flex="1 1 0px" min-width=0 min-height=0 padding=`0 ${geo.pad}px` testId="assay"
                       animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                      PanHead(sieve=sieve, reading=false, weighing=true, arrange="", toAssay=toAssay, toPan=toPan, byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
+                      PanHead(sieve=sieve, reading=false, weighing=true, arrange="", panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
                       AssayPage(assay=assay, loading=(not current(assay)), still=still, weigh=weigh, query=query, wide=true, pick=toggle, setWeigh=setWeigh, idle=idle)
 
                 // Every grain, over the table: dust in the bays, strata in the pan, a spine beside a conversation.
@@ -560,10 +559,10 @@ component App
                             image "symbol:close"
                   scroll flex=1 min-height=0 padding="0 16px 48px" testId="list"
                     if weighing
-                      PanHead(sieve=sieve, reading=false, weighing=true, arrange="", toAssay=toAssay, toPan=toPan, byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
+                      PanHead(sieve=sieve, reading=false, weighing=true, arrange="", panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
                       AssayPage(assay=assay, loading=(not current(assay)), still=still, weigh=weigh, query=query, wide=false, pick=toggle, setWeigh=setWeigh, idle=idle)
                     else
-                      PanHead(sieve=sieve, reading=false, weighing=false, arrange="", toAssay=toAssay, toPan=toPan, byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
+                      PanHead(sieve=sieve, reading=false, weighing=false, arrange="", panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
                       for r, i in sieve.rows key=r.id
                         RowLine(r=r, i=i, level=(sieve.level == "rows" ? "tall" : sieve.level), selected=(sel == i), hot=false, current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), wide=false, over=peek(r.id, ""))
                       if sieve.more > 0
@@ -581,8 +580,8 @@ component PanHead
     reading: bool
     weighing: bool
     arrange: string
-    toAssay: action
-    toPan: action
+    panHref: string
+    assayHref: string
     byWhen: action
     byWhere: action
     byVia: action
@@ -600,10 +599,10 @@ component PanHead
             text sieve.span color="ink.mute"
       if not reading
         column gap=5 flex="none" align-items="flex-end"
-          row role="tablist" gap=14 aria-label="Faces of the pan"
-            button role="tab" press=toPan appearance="none" class=Plate cursor="pointer" aria-selected=(not weighing) color=(weighing ? "ink.mute" : "kept") testId="face-pan"
+          nav appearance="none" display="flex" gap=14 aria-label="Faces of the pan"
+            link href=panHref class=Plate text-decoration="none" aria-current=(weighing ? "false" : "page") color=(weighing ? "ink.mute" : "kept") testId="face-pan"
               text "the pan"
-            button role="tab" press=toAssay appearance="none" class=Plate cursor="pointer" aria-selected=weighing color=(weighing ? "kept" : "ink.mute") testId="face-assay"
+            link href=assayHref class=Plate text-decoration="none" aria-current=(weighing ? "page" : "false") color=(weighing ? "kept" : "ink.mute") testId="face-assay"
               text "the assay"
           if arrange != ""
             row gap=10 align-items="baseline"

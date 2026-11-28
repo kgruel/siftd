@@ -30,9 +30,9 @@ function input(items: Item[], over: Partial<TableInput> = {}): TableInput {
   };
 }
 
-/** A stack's bands: every `k`th held by mesh m, cycling through the meshes; the rest kept. */
+/** A stack's bands: every `k`th held, by each mesh in turn; the rest kept. */
 function bands(items: Item[], meshes: number, k: number, shift = 0): number[] {
-  return items.map((_, i) => ((i + shift) % k === 0 && meshes > 0 ? (i + shift) % meshes : meshes));
+  return items.map((_, i) => ((i + shift) % k === 0 && meshes > 0 ? Math.floor((i + shift) / k) % meshes : meshes));
 }
 
 const keptOf = (t: Table, band: number[], meshes: number) => t.grains.filter((_, i) => band[i] === meshes);
@@ -215,9 +215,7 @@ group('the field', () => {
     expect(t.bins[0]!.token).toBe('on:2026-10-30');
     expect(t.bins.at(-1)!.token).toBe('on:2026-11-28');
     for (let i = 1; i < t.bins.length; i++) expect(t.bins[i]!.x).toBeGreaterThan(t.bins[i - 1]!.x);
-    expect(t.bins[0]!.label).toBe('Oct');
-    expect(t.bins[1]!.label).toBe('Nov');
-    expect(t.bins[2]!.label).toBe('');
+    expect(t.bins.slice(0, 4).map((b) => b.label)).toEqual(['Oct', '', 'Nov', '']);
     expect(t.bins[0]!.title).toBe('30 Oct 2026 · 1 of 1 kept');
 
     // Two clumps a year apart: no bins for the empty months between.
@@ -233,14 +231,14 @@ group('the field', () => {
   });
 
   test('week bins are ISO weeks, labelled with the month they start in', () => {
-    const items = corpus(800, DAY / 6); // ~133 days
-    const t = layoutTable(input(items, { width: 1000, committed: 2, band: items.map(() => 2) }));
-    if (t.bins[0]!.token.includes('-W')) {
-      expect(t.bins[0]!.title).toMatch(/^week \d+, 2026 · /);
-      expect(t.bins.filter((b) => b.label !== '').every((b) => /^[A-Z][a-z]{2}$/.test(b.label))).toBe(true);
-    } else {
-      expect(t.bins[0]!.token).toMatch(/^on:2026-\d{2}$/);
-    }
+    // 100 days, three a day: too many days for 101 columns, but 15 weeks fit in four rows.
+    const items = corpus(300, DAY / 3);
+    const t = layoutTable(input(items));
+    expect(t.rows).toBe(4);
+    expect(t.bins.map((b) => b.token)).toEqual(Array.from({ length: 15 }, (_, i) => `on:2026-W${String(34 + i).padStart(2, '0')}`));
+    expect(t.bins[0]!.title).toBe('week 34, 2026 · 10 of 10 kept');
+    // Mondays 17 Aug, 31 Aug, 7 Sep … : a month's name on the first week that starts in it.
+    expect(t.bins.map((b) => b.label)).toEqual(['Aug', '', '', 'Sep', '', '', '', 'Oct', '', '', '', 'Nov', '', '', '']);
   });
 
   test('workspaces by size, the tail as one other', () => {
@@ -259,9 +257,12 @@ group('the field', () => {
   test('services and labs carry their marks', () => {
     const items = corpus(200);
     const via = layoutTable(input(items, { arrange: 'via' }));
-    expect(via.bins.map((b) => b.token)).toEqual(HARNESSES.map((h) => `via:${h}`));
-    expect(via.bins.map((b) => b.mark)).toEqual(HARNESSES);
-    expect(via.bins[0]!.title).toBe('Claude Code · 50 of 50 kept');
+    // Fifty each: ties go by key.
+    const sorted = [...HARNESSES].sort();
+    expect(via.bins.map((b) => b.token)).toEqual(sorted.map((h) => `via:${h}`));
+    expect(via.bins.map((b) => b.mark)).toEqual(sorted);
+    expect(via.bins[0]!.title).toBe('Antigravity · 50 of 50 kept');
+    expect(via.bins[1]!.label).toBe('Claude Code');
     const by = layoutTable(input(items, { arrange: 'by' }));
     expect(by.bins.map((b) => b.token)).toEqual(['by:anthropic', 'by:google', 'by:openai'].sort((a, b) => {
       const count = (t: string) => items.filter((c) => `by:${c.vendor}` === t).length;
@@ -312,8 +313,9 @@ group('reading', () => {
     const items = corpus(10);
     expect(layoutTable(input(items, { width: 1000 })).geo.railW).toBe(240);
     expect(layoutTable(input(items, { width: 2560 })).geo.railW).toBe(320);
-    const mid = layoutTable(input(items, { width: 1440 })).geo;
+    const mid = layoutTable(input(items, { width: 1100 })).geo;
     expect(mid.railW).toBe(Math.round(mid.panW * 0.26));
+    expect(mid.railW).toBeGreaterThan(240);
   });
 });
 

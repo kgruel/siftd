@@ -58,10 +58,10 @@ component Reader
           text (missing ? "Not in the archive" : script.title) font-family="Newsreader, Georgia, serif" font-size=20 font-weight=600 letter-spacing=-0.2
             white-space="nowrap" overflow="hidden" text-overflow="ellipsis" role="heading" aria-level=1 testId="reader-title"
         row gap=2 flex="none" align-items="center" color="ink.mute"
-          button press=prev appearance="none" disabled=(prevId == "") aria-label="The kept conversation before this one" cursor="pointer" width=28 height=28 display="flex" align-items="center" justify-content="center" opacity=(prevId == "" ? 0.3 : 1) rotate="90deg" testId="reader-prev"
-            image "symbol:back"
+          button press=prev appearance="none" disabled=(prevId == "") aria-label="The kept conversation before this one" cursor="pointer" width=28 height=28 display="flex" align-items="center" justify-content="center" opacity=(prevId == "" ? 0.3 : 1) rotate="-90deg" testId="reader-prev"
+            image "symbol:forward-chevron"
           button press=next appearance="none" disabled=(nextId == "") aria-label="The kept conversation after this one" cursor="pointer" width=28 height=28 display="flex" align-items="center" justify-content="center" opacity=(nextId == "" ? 0.3 : 1) rotate="90deg" testId="reader-next"
-            image "symbol:forward"
+            image "symbol:forward-chevron"
           button press=leave appearance="none" aria-label="Back to the pan" cursor="pointer" width=28 height=28 display="flex" align-items="center" justify-content="center" testId="back"
             image "symbol:close"
 
@@ -145,13 +145,13 @@ component Reader
                       text "thought" class=Plate
                       text e.body font-family="Newsreader, Georgia, serif" font-style="italic" font-size=15.5 line-height=1.55 color="ink.soft" white-space="pre-wrap" overflow-wrap="anywhere"
                   if e.kind == "fold"
-                    button press=unfold(e.body) appearance="none" cursor="pointer" display="flex" gap=10 align-items="baseline" padding="6px 10px" background-color="sunk" border-radius=3 text-align="left" width="100%" testId=`fold-${e.key}`
+                    button press=unfold(e.body) appearance="none" cursor="pointer" display="flex" gap=10 align-items="baseline" padding="6px 10px" background-color="sunk" border-radius=3 text-align="left" testId=`fold-${e.key}`
                       aria-label=`Held back: ${e.body}. Show them.`
                       text (e.failed > 0 ? `${e.count} · ${e.failed} failed` : `${e.count}`) class=Plate flex="none" color=(e.failed > 0 ? "ore.clay" : "ink.mute")
                       text e.body font-size=12 color="ink.soft" min-width=0 overflow-wrap="anywhere"
                   if e.kind == "call"
-                    column gap=0 testId=`call-${e.key}`
-                      button press=openCall(e.callId) appearance="none" cursor=(e.callId == "" ? "default" : "pointer") disabled=(e.callId == "") display="flex" gap=10 align-items="baseline" padding="5px 10px" text-align="left" width="100%"
+                    column gap=0
+                      button press=openCall(e.callId) appearance="none" cursor=(e.callId == "" ? "default" : "pointer") disabled=(e.callId == "") display="flex" gap=10 align-items="baseline" padding="5px 10px" text-align="left" testId=`call-${e.key}`
                         background-color=(callOpen == e.callId and e.callId != "" ? "kept.wash" : "sunk") border-radius=3 aria-expanded=(callOpen == e.callId and e.callId != "")
                         view width=7 height=7 flex="none" background-color=familyTint(e.family, true) aria-hidden=true
                         text familyWord(e.family) class=Plate flex="none" width=62 color=(e.failed > 0 ? "ore.clay" : "ink.mute")
