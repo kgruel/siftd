@@ -457,6 +457,22 @@ def test_legacy_unmarked_model_snapshot_and_newer_or_replayed_events(tmp_path):
     rows = [_start(), receipt(first, 10), close(second, 10), close(first, 4), receipt(first, 4), receipt(second, 2)]
     assert _only(_write(tmp_path, rows)).session_usage == [SessionModelUsage("m", 12)]
 
+    # A newer snapshot with no watermarks still subsumes operations already
+    # covered by the previous one. A genuinely new sequence after it counts.
+    marked = close(first, 13)
+    marked["data"]["usageAccountingWatermarks"] = {"p": 1}
+    marked["data"]["toolUsageRequestIds"] = ["old-tool"]
+    later = "2026-01-01T01:03:00Z"
+    replay = receipt(later, 13)
+    replay["data"]["usage"]["accounting"] = {"sourceSessionId": "p", "sequence": 1}
+    fresh = receipt(later, 9)
+    fresh["data"]["usage"]["accounting"] = {"sourceSessionId": "p", "sequence": 3}
+    repeated_tool = _event("tool.execution_complete", later, {"toolCallId": "tool", "toolUsage": {
+        "model": "m", "inputTokens": 7, "requestId": "old-tool",
+    }})
+    rows = [_start(), marked, close(second, 22), replay, repeated_tool, fresh]
+    assert _only(_write(tmp_path, rows)).session_usage == [SessionModelUsage("m", 31)]
+
 
 @pytest.mark.parametrize("selected", ["billed", "selected-alias", None])
 def test_session_and_matched_receipt_keep_the_same_billed_model(tmp_path, selected):

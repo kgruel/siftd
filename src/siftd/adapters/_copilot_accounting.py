@@ -82,15 +82,19 @@ class _Snapshot:
     time: datetime | None
     position: int
     totals: dict[str, Counter[str]]
-    watermarks: dict[str, int] | None
+    watermarks: dict[str, int]
+    complete_watermarks: bool
     tool_ids: set[str]
 
     def covers(self, receipt: _Receipt, position: int) -> bool:
         if receipt.tool_id is not None and receipt.tool_id in self.tool_ids:
             return True
-        if receipt.sequence is not None and self.watermarks is not None:
+        if receipt.sequence is not None:
             source, number = receipt.sequence
-            return number <= self.watermarks.get(source, 0)
+            if number <= self.watermarks.get(source, 0):
+                return True
+            if self.complete_watermarks:
+                return False
         # Legacy records have no sequence watermark. Copilot stamps the event
         # when it records it in this session. Equal timestamps retain file order.
         stamp = _time(receipt.at)
@@ -136,14 +140,19 @@ class CopilotAccounting:
         stamp = _time(at)
         prior = self._snapshot
         if prior:
-            if marks is not None and prior.watermarks is not None and marks != prior.watermarks:
+            if marks is not None and marks != prior.watermarks:
                 if any(marks.get(k, 0) < n for k, n in prior.watermarks.items()):
                     return
             elif stamp is not None and prior.time is not None and stamp < prior.time:
                 return
         ids = data.get("toolUsageRequestIds")
         tool_ids = {key for key in ids if isinstance(key, str)} if isinstance(ids, list) else set()
-        self._snapshot = _Snapshot(stamp, len(self._receipts), totals, marks, tool_ids)
+        # A later legacy snapshot may omit identities. It still includes the
+        # cumulative charges already proven by an earlier checkpoint.
+        if prior:
+            tool_ids.update(prior.tool_ids)
+        floors = marks if marks is not None else (prior.watermarks if prior else {})
+        self._snapshot = _Snapshot(stamp, len(self._receipts), totals, floors, marks is not None, tool_ids)
 
     def totals(self) -> list[SessionModelUsage]:
         snapshot = self._snapshot
