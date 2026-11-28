@@ -188,6 +188,12 @@ def test_session_usage_replaces_its_snapshot_without_creating_a_response():
     assert d(assembly, Disposition.META) == 3
 
 
+def test_session_usage_requires_one_row_per_model_in_a_snapshot():
+    duplicate = SessionUsageRec(totals=[SessionModelUsage("m", input_tokens=10), SessionModelUsage("m", output_tokens=2)])
+    with pytest.raises(AssemblyError, match="SessionUsageRec.*duplicate model 'm'"):
+        run(DATED, duplicate)
+
+
 def test_usage_increments_sum_onto_the_latest_response():
     # Codex reports usage once per API call; last-wins kept ~20% of it (#98).
     out = run(

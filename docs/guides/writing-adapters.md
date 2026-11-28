@@ -185,7 +185,8 @@ The rules a decoder follows:
   docstring.
 - **Preserve whole-session billing.** A decoder can emit
   `SessionUsageRec(totals=[SessionModelUsage(...)])` when the source measures
-  usage for a model across the session. Report cache-inclusive input, cache
+  usage for a model across the session. Include one row per model in each
+  snapshot. Report cache-inclusive input, cache
   reads and writes, and output. Leave unavailable directions as `None` and
   retain measured zeroes. The latest list replaces the prior session snapshot.
   Reconcile provider-specific replay and overlapping receipts in the decoder.

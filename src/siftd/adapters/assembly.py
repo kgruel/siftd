@@ -449,6 +449,11 @@ class Assembler:
         self.ledger.record(rec, Disposition.META)
 
     def _on_session_usage(self, rec: SessionUsageRec) -> None:
+        models: set[str] = set()
+        for usage in rec.totals:
+            if usage.model in models:
+                raise AssemblyError(f"SessionUsageRec contains duplicate model {usage.model!r}")
+            models.add(usage.model)
         self._current().session_usage = list(rec.totals)
         self.ledger.record(rec, Disposition.META)
 
