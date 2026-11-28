@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added prices for `claude-fable-5-2`, `gemini-4-carbon`, `gemini-4-hydrogen`, `gemini-4-neon`, `chatgpt-image-latest`, `gpt-image-1.5`, `gpt-6-astra-healthcare`, `gpt-6.1-sol-healthcare`, `gpt-6.1-terra`, `gpt-6.2-astra`, `gpt-6.2-astra-healthcare`, `gpt-6.2-sol`, and `gpt-6.2-sol-healthcare`.
+
 - `siftd ingest --import PATH` imports ChatGPT, Claude, and Gemini Apps exports from files or folders into a durable local mirror. `siftd adapters` reports mirror status and file counts.
 
 - A weekly upstream check covers all seven core harnesses. Run `./dev upstream-format <adapter>` for the same comparison locally.
@@ -20,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Conversation list and detail JSON include token reporting coverage by direction. Detail also carries whole-conversation input and output totals for windowed reads.
 
 ### Changed
+
+- Pinned standard image-output prices for `gemini-2.5-flash-image`, `gemini-3-pro-image`, `gemini-3.1-flash-image`, and `gemini-3.1-flash-lite-image`. Cost estimates use one output rate per model, so text-only responses on these models are priced as image output. With no upstream cache rate, `gemini-2.5-flash-image` now uses its input rate of $0.30 per million cache-read tokens.
 
 - Pi Coding Agent, GitHub Copilot CLI, OpenCode and VS Code Chat are core adapters. Weekly checks track changes in the upstream formats or published CLI releases.
 
