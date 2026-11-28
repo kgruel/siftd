@@ -75,6 +75,13 @@ export const TRAIL_MIN = 3, TRAIL_MIN_MANY = 12, TRAILS_MAX = 3000;
 export const GUTTER = 12;
 /** The heaviest 3% of the kept glow in dark mode, at most this many. */
 export const GLOW_SHARE = 0.03, GLOW_MAX = 200;
+/** At this many or fewer the field is drawn as beads (circles; diamonds for sub-agents) with room between. */
+export const NORMAL = 1200;
+/** Bead diameters by token class, the gap between neighbours, and the least a crowded field may shrink them. */
+export const BEADS = [5, 7, 9, 12] as const;
+export const BEAD_GAP = 1.5, BEAD_MIN_SCALE = 0.5;
+/** A session that ran longer than this was resumed: its trail is a short fading tail, not a line across the plate. */
+export const RESUMED_MS = 12 * 3_600_000, TAIL = 24;
 /** The strip below 900 px. */
 export const STRIP_H = 96, STRIP_BAY = 14, STRIP_GUTTER = 16, STRIP_AXIS = 14;
 export const STRIP_PITCHES = [4, 3, 2.5, 2, 1.5] as const;
@@ -617,12 +624,15 @@ export function layoutTable(input: TableInput): Table {
   }
   const isKept = (i: number) => band[i] === meshCount;
   const sides = keptN > MANY ? SIDES_MANY : SIDES;
+  let baseN = 0;
+  for (let i = 0; i < N; i++) baseN += base[i]!;
+  const beads = wide && baseN <= NORMAL;
 
   const t = blankTargets(N);
   t.ids = f.ids; t.at = f.at; t.mass = f.mass; t.parentOf = f.parentOf;
   t.mode = !wide ? 'strip' : reading ? 'spine' : arrange;
   t.stack = input.stack ?? ''; t.draft = input.draft ?? ''; t.arrange = arrange; t.openId = input.openId;
-  t.width = W; t.height = input.height; t.wide = wide; t.kept = keptN;
+  t.width = W; t.height = input.height; t.wide = wide; t.kept = keptN; t.beads = beads;
   for (let i = 0; i < N; i++) {
     t.c[i] = f.colour[i]!;
     t.f[i] = f.flags[i]! | (isKept(i) ? 0 : HELD) | (input.drafting && band[i] === input.committed ? DRAFT : 0);
@@ -661,7 +671,9 @@ export function layoutTable(input: TableInput): Table {
       token: b.token, x: ruler.x[i]!, w: ruler.w[i]!, label: b.label, mark: '', kept: ruler.kept[i]!, total: b.count,
       title: `${b.name} · ${ruler.kept[i]} of ${b.count} kept`,
     }));
-    if (arrange === 'when') {
+    if (arrange === 'when' && beads) {
+      if (!reading) { const m = placeMounds(t, items, f, isKept, clock, bandH); pitch = m.pitch; rows = m.rows; }
+    } else if (arrange === 'when') {
       const heap = placeHeap(t, items, f, base, isKept, clock, bandH, PITCHES, sides, reading ? 0 : 1);
       pitch = heap.pitch; rows = Math.round(bandH / heap.py);
     } else {
@@ -671,7 +683,7 @@ export function layoutTable(input: TableInput): Table {
       const yOf = (cost: number) => bottom - ((Math.log10(Math.max(0.01, cost)) - scale.lo) / (scale.hi - scale.lo)) * (bottom - top);
       decades = [];
       for (let e = scale.lo; e <= scale.hi; e++) decades.push({ token: decadeToken(e), y: Math.round(yOf(10 ** e)), label: decadeLabel(e) });
-      if (!reading) placePlate(t, items, f, isKept, clock, yOf, floorY - GUTTER / 2, sides, keptN);
+      if (!reading) placePlate(t, items, f, isKept, clock, yOf, floorY - GUTTER / 2, sides, keptN, beads);
       pitch = 0; rows = 0;
     }
   } else {
@@ -702,7 +714,7 @@ export function layoutTable(input: TableInput): Table {
         const c = binCol[b]! + Math.floor(k / rows), r = k % rows;
         t.x[i] = fieldX + c * pitch + pitch / 2;
         t.y[i] = floorY - r * pitch - pitch / 2;
-        t.r[i] = sides[f.size[i]!]! / 2;
+        t.r[i] = beads ? Math.max(1, Math.min(BEADS[f.size[i]!]!, pitch - BEAD_GAP)) / 2 : sides[f.size[i]!]! / 2;
         t.a[i] = 1;
         t.f[i]! |= FIELD;
       }
@@ -824,10 +836,88 @@ function placeHeap(
   return heap;
 }
 
+/**
+ * The heap at a normal count: beads in mounds. Units (a root and its kept swarm)
+ * go down lab by lab (commonest first, so it lies lowest), each in time order,
+ * into the column of its true time; a single bead rolls to a neighbour while that
+ * is two lower (an angle of repose) or its column is full, so a busy hour is a
+ * mound and every bead is as near its time as the slope allows. A swarm is a
+ * bunch: its parent and children packed in a ribbon two or three beads wide.
+ * One scale for all beads (not below half) when the band cannot hold them.
+ */
+function placeMounds(t: Targets, items: readonly Item[], f: Facts, isKept: (i: number) => boolean, clock: Clock, band: number): { pitch: number; rows: number } {
+  const N = items.length, kept = new Uint8Array(N);
+  for (let i = 0; i < N; i++) if (isKept(i)) kept[i] = 1;
+  const { roots, start, members } = unitsOf(items, f, kept);
+  const fieldW = clock.x1 - clock.x0;
+  const shape = (k: number) => { const w = k === 1 ? 1 : k <= 4 ? 2 : 3; return { w, h: Math.ceil(k / w) }; };
+  let need = 0;
+  for (let u = 0; u < roots.length; u++) { const s = shape(start[u + 1]! - start[u]!); need += s.w * s.h; }
+  let scale = 1, p = BEADS[3] + BEAD_GAP, cols = 1, rows = 1;
+  for (; ; scale = Math.max(BEAD_MIN_SCALE, scale * 0.92)) {
+    p = BEADS[3] * scale + BEAD_GAP;
+    cols = Math.max(4, Math.floor(fieldW / p)); rows = Math.max(1, Math.floor(band / p));
+    // Mounds leave air under their slopes: ask for about twice the room the beads take.
+    if (need * 1.9 <= cols * rows || scale === BEAD_MIN_SCALE) break;
+  }
+  const atOf = (i: number) => (items[i]!.at > 0 ? items[i]!.at : clock.t0);
+  const colOf = (i: number) => clamp(0, Math.floor(((atOf(i) - clock.t0) / (clock.t1 - clock.t0 || 1)) * cols), cols - 1);
+  const order = Array.from({ length: roots.length }, (_, u) => u).sort((a, b) =>
+    f.labRank[roots[a]!]! - f.labRank[roots[b]!]! || atOf(roots[a]!) - atOf(roots[b]!) || roots[b]! - roots[a]!);
+  const h = new Int32Array(cols);
+  const floorY = clock.y0 + band;
+  const strandStart: number[] = [0], strand: number[] = [];
+  const put = (i: number, c: number, slot: number) => {
+    t.x[i] = clock.x0 + (c + 0.5) * p;
+    t.y[i] = Math.max(clock.y0 + p / 2, floorY - (Math.min(slot, rows - 1) + 0.5) * p);
+    t.r[i] = (BEADS[f.size[i]!]! * scale) / 2;
+    t.a[i] = 1;
+    t.f[i]! |= FIELD;
+  };
+  for (const u of order) {
+    const k = start[u + 1]! - start[u]!, { w, h: tall } = shape(k), c0 = clamp(0, colOf(roots[u]!), cols - w);
+    if (w === 1) {
+      let c = c0;
+      for (let step = 0; step < cols * 2; step++) {
+        const l = c > 0 ? h[c - 1]! : Infinity, r = c < cols - 1 ? h[c + 1]! : Infinity;
+        if (h[c]! >= rows || Math.min(l, r) < h[c]! - 1) {
+          if (Math.min(l, r) === Infinity) break;
+          c = l < r || (l === r && c > c0) ? c - 1 : c + 1;
+        } else break;
+      }
+      put(roots[u]!, c, h[c]!);
+      h[c]!++;
+      continue;
+    }
+    // A bunch: the lowest footing near its time, within the band if it can be.
+    let best = c0, bestCost = Infinity;
+    for (let c = Math.max(0, c0 - 8); c <= Math.min(cols - w, c0 + 8); c++) {
+      let base = 0;
+      for (let j = 0; j < w; j++) base = Math.max(base, h[c + j]!);
+      const cost = base + 0.35 * Math.abs(c - c0) + (base + tall > rows ? 100 : 0);
+      if (cost < bestCost) { bestCost = cost; best = c; }
+    }
+    let base = 0;
+    for (let j = 0; j < w; j++) base = Math.max(base, h[best + j]!);
+    for (let j = start[u]!, k2 = 0; j < start[u + 1]!; j++, k2++) {
+      // The ribbon rises row by row, turning at each end, so its thread is a short zigzag.
+      const row = Math.floor(k2 / w), along = k2 % w, col = row % 2 === 0 ? along : w - 1 - along;
+      put(members[j]!, best + col, base + row);
+    }
+    for (let j = 0; j < w; j++) h[best + j] = base + tall;
+    for (let j = start[u]!; j < start[u + 1]!; j++) { t.strandOf[members[j]!] = strandStart.length - 1; strand.push(members[j]!); }
+    strandStart.push(strand.length);
+  }
+  t.strandStart = Int32Array.from(strandStart);
+  t.strand = Int32Array.from(strand);
+  t.pitch = p;
+  return { pitch: p, rows };
+}
+
 /** The plate: each kept grain at its start time and its cost; trails to its end; a comb per swarm. */
 function placePlate(
   t: Targets, items: readonly Item[], f: Facts, isKept: (i: number) => boolean, clock: Clock,
-  yOf: (cost: number) => number, gutterY: number, sides: readonly number[], keptN: number,
+  yOf: (cost: number) => number, gutterY: number, sides: readonly number[], keptN: number, beads = false,
 ): void {
   const N = items.length;
   const span = clock.t1 - clock.t0 || 1, w = clock.x1 - clock.x0;
@@ -844,19 +934,23 @@ function placePlate(
     const x = xOf(c.at > 0 ? c.at : clock.t0);
     t.x[i] = x;
     t.y[i] = c.cost === null ? gutterY : yOf(c.cost);
-    t.r[i] = sides[f.size[i]!]! / 2;
+    t.r[i] = (beads ? BEADS[f.size[i]!]! : sides[f.size[i]!]!) / 2;
     // Nothing is jittered, so coincident marks multiply: the more kept, the lighter each mark's ink.
     t.a[i] = ink;
     t.f[i]! |= FIELD;
-    const end = Math.min(clock.x1, xOf(Math.max(c.at, c.ended)));
+    // A session that ran past RESUMED_MS was resumed: a short tail, not a line across the plate.
+    const resumed = beads && c.ended - c.at > RESUMED_MS;
+    const end = resumed ? Math.min(clock.x1, x + TAIL) : Math.min(clock.x1, xOf(Math.max(c.at, c.ended)));
     if (c.cost !== null && end - x >= minLen) trails.push(i);
     const p = f.parentOf[i]!;
-    if (p >= 0 && isKept(p) && keptN <= MANY) tethers.push(p, i);
+    // Combs at rest only when there are too many to hover one by one; at a normal count the hovered or selected swarm's.
+    if (p >= 0 && isKept(p) && keptN <= MANY && !beads) tethers.push(p, i);
   }
   trails.sort((a, b) => (items[b]!.cost ?? 0) - (items[a]!.cost ?? 0));
   for (const i of trails.slice(0, TRAILS_MAX)) {
     const c = items[i]!;
-    t.trail[i] = Math.min(clock.x1, xOf(Math.max(c.at, c.ended)));
+    const resumed = beads && c.ended - c.at > RESUMED_MS;
+    t.trail[i] = resumed ? Math.min(clock.x1, t.x[i]! + TAIL) : Math.min(clock.x1, xOf(Math.max(c.at, c.ended)));
     const share = Math.sqrt((c.cost ?? 0) / (dearest || 1));
     t.trailW[i] = share > 0.55 ? 2 : share > 0.2 ? 1 : 0;
   }

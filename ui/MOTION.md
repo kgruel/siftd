@@ -54,6 +54,17 @@ answer; `fieldFly` draws what moves, the screens' wire, the loupe, the rings
 and the brush. A resting field draws nothing and asks for no frame (measured:
 0 draws and 0 frame callbacks in the second after every event below).
 
+**Sizes and shapes.** At 1,200 or fewer passing the committed meshes, field
+grains are beads: anti-aliased circles (diamonds for sub-agents) of 5 / 7 / 9 /
+12 px by token class with 1.5 px between, one scale for all (not below half)
+when the band cannot hold them. The heap is mounds: a bead rolls to a
+neighbouring column while that is two lower, so a busy hour is a slope, not a
+spike; a swarm is a ribbon two or three beads wide. On the plate they are
+translucent discs (fill about 0.55, a 1 px full-ore rim); trails are thin
+curves that fade to nothing, a session over 12 hours (resumed) is a 24 px
+tail, and combs show only for the hovered or selected swarm. Past 1,200 the
+dense heap and its 1.5 to 6 px squares are unchanged.
+
 **Flight** (direction, "Flight"; sieve-A §4–5). Every grain is a body on two
 springs to its rest point, across K 680, ζ 0.9 and vertical K 340, ζ 0.7,
 `c = 2ζ√(K·m)`, mass `1 + log10(1 + cost/$0.10)` (unpriced: 1). A departure is

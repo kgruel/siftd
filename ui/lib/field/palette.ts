@@ -68,6 +68,8 @@ export interface Paint {
   combLit: string;
   wash: string;
   glint: string;
+  /** A bead's thin darker rim in light mode. */
+  rim: string;
   tick: string;
   /** Plate trails by colour and weight step (3 steps): `trail[c * 3 + w]`. */
   trail: string[];
@@ -100,6 +102,7 @@ export function paint(dark: boolean, p3 = false): Paint {
     combLit: rgba(t['ink.soft'], 0.9),
     wash: rgba(t.kept, dark ? 0.16 : 0.12),
     glint: dark ? 'rgba(255, 246, 228, 0.55)' : 'rgba(255, 255, 255, 0.5)',
+    rim: 'rgba(28, 26, 22, 0.28)',
     tick: rgba(t['ink.soft'], 1),
   };
   cache.set(key, p);

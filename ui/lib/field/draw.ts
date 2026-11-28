@@ -40,7 +40,9 @@ function follow(seq: number, still: boolean, now: number): Targets | undefined {
     if (t) retarget(t, still, now, shed >= 4);
     followedSeq = seq;
   }
-  return followed();
+  const f = followed();
+  setBeads(!!f?.beads, f?.mode === 'plate');
+  return f;
 }
 
 // ---- Shedding: two long frames in a row give up the decoration, in order -------------
@@ -62,7 +64,13 @@ function schemeOf(c: C): boolean {
 
 // ---- Grains ---------------------------------------------------------------------------
 
-const SHAPES = 4; // square, diamond, hollow square, hollow diamond
+// square, diamond, hollow square, hollow diamond; then at a normal count, in the field:
+// bead, bead diamond, hollow bead, hollow bead diamond (anti-aliased, with room between).
+const SHAPES = 8;
+const TAU = Math.PI * 2;
+/** Beads are drawn at normal counts (Targets.beads); the plate's are translucent discs with a full rim. */
+let beadMode = false, plateMode = false;
+export function setBeads(on: boolean, plate: boolean) { beadMode = on; plateMode = plate; }
 const KEYS = SHAPES * COLOURS * ALPHAS;
 let order = new Int32Array(0), keyOf = new Int16Array(0);
 const counts = new Int32Array(KEYS + 1), fillAt = new Int32Array(KEYS);
@@ -82,7 +90,7 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
   for (let k = 0; k < count; k++) {
     const i = pick[k]!, step = Math.round(a[i]! * ALPHAS) - 1;
     if (step < 0) { keyOf[k] = -1; continue; }
-    const fl = f[i]!, shape = (fl & HOLLOW ? 2 : 0) + (fl & DIAMOND ? 1 : 0);
+    const fl = f[i]!, shape = (beadMode && fl & FIELD ? 4 : 0) + (fl & HOLLOW ? 2 : 0) + (fl & DIAMOND ? 1 : 0);
     const key = (shape * COLOURS + S.c[i]!) * ALPHAS + Math.min(ALPHAS - 1, step);
     keyOf[k] = key; counts[key + 1]!++;
   }
@@ -117,7 +125,7 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
         const i = order[k]!, s = Math.max(1, r[i]!), gx = m > 1 ? distort(x[i]!, fx, m) : x[i]!;
         c.strokeRect(px(gx - s) + 0.5, px(y[i]! - s) + 0.5, 2 * s - 1, 2 * s - 1);
       }
-    } else {
+    } else if (shape === 3) {
       c.strokeStyle = P.fills[style]!;
       c.lineWidth = 1;
       c.beginPath();
@@ -126,6 +134,8 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
         c.moveTo(gx, gy - s); c.lineTo(gx + s, gy); c.lineTo(gx, gy + s); c.lineTo(gx - s, gy); c.lineTo(gx, gy - s);
       }
       c.stroke();
+    } else {
+      drawBeads(c, P, shape, style, from, to, fx, m);
     }
   }
   // An errored grain carries a 1x3 tick on top: a crack, never red.
@@ -140,6 +150,31 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
   return drawn;
 }
 
+/**
+ * Beads: one path a style, circles (`arc`) or diamonds, filled, then a rim: a thin
+ * darker one in light, the ore itself on the plate's translucent discs. Unpriced
+ * beads are rims alone. Dark mode's glint is drawn after, by drawGlints.
+ */
+function drawBeads(c: C, P: Paint, shape: number, style: number, from: number, to: number, fx: number, m: number) {
+  const { x, y, r } = S;
+  const diamond = shape === 5 || shape === 7, hollow = shape >= 6;
+  const colour = Math.floor(style / ALPHAS), step = style % ALPHAS;
+  c.beginPath();
+  for (let k = from; k < to; k++) {
+    const i = order[k]!, gx = m > 1 ? distort(x[i]!, fx, m) : x[i]!, gy = y[i]!;
+    if (diamond) { const d = r[i]! * 1.2; c.moveTo(gx, gy - d); c.lineTo(gx + d, gy); c.lineTo(gx, gy + d); c.lineTo(gx - d, gy); c.lineTo(gx, gy - d); }
+    else { const s = r[i]!; c.moveTo(gx + s, gy); c.arc(gx, gy, s, 0, TAU); }
+  }
+  if (!hollow) {
+    // The plate's discs are luminous: translucent, their rim the full ore.
+    c.fillStyle = plateMode ? P.fills[colour * ALPHAS + Math.max(0, Math.round((step + 1) * 0.55) - 1)]! : P.fills[style]!;
+    c.fill();
+  }
+  c.lineWidth = hollow || plateMode ? 1 : 0.75;
+  c.strokeStyle = hollow || plateMode ? P.ore[colour]! : P.dark ? P.fills[style]! : P.rim;
+  c.stroke();
+}
+
 /** Dark mode's 1 px glint on a stone's lit corner (the light is at the hopper, upper left). */
 function drawGlints(c: C, P: Paint, pick: Int32Array, count: number, scale: number) {
   c.fillStyle = P.glint;
@@ -147,7 +182,9 @@ function drawGlints(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
   for (let k = 0; k < count; k++) {
     const i = pick[k]!;
     if (r[i]! < 1.5 || a[i]! < 0.9 || f[i]! & (HOLLOW | HELD | DIAMOND)) continue;
-    c.fillRect(Math.round((x[i]! - r[i]!) * scale) / scale, Math.round((y[i]! - r[i]!) * scale) / scale, 1, 1);
+    // On a round bead the glint sits inside its upper left, not at its box's corner.
+    const off = beadMode && f[i]! & FIELD ? r[i]! * 0.45 : r[i]!;
+    c.fillRect(Math.round((x[i]! - off) * scale) / scale, Math.round((y[i]! - off) * scale) / scale, 1, 1);
   }
 }
 
@@ -197,6 +234,7 @@ const strandAsleep = (t: Targets, k: number) => {
 
 /** The plate's exposure trails: start to end at the grain's height, bowed like a star trail, with an end tick. */
 function drawTrails(c: C, P: Paint, t: Targets, pickL: Int32Array | null, count: number, fx = 0, m = 1) {
+  if (t.beads) { fadingTrails(c, P, t, pickL, count, fx, m); return; }
   const W = [0.8, 1.4, 2.4];
   for (let col = 0; col < COLOURS; col++) {
     for (let w = 0; w < 3; w++) {
@@ -221,6 +259,45 @@ function drawTrails(c: C, P: Paint, t: Targets, pickL: Int32Array | null, count:
       if (any) c.stroke();
     }
   }
+}
+
+/** At a normal count: each trail a thin bowed curve whose ink fades to nothing at its end (four steps). */
+const FADE = [0.75, 0.5, 0.28, 0.1];
+function fadingTrails(c: C, P: Paint, t: Targets, pickL: Int32Array | null, count: number, fx: number, m: number) {
+  const n = pickL ? count : t.n;
+  c.lineWidth = 1;
+  for (let col = 0; col < COLOURS; col++) {
+    for (let q = 0; q < FADE.length; q++) {
+      c.strokeStyle = rgbaOf(P.ore[col]!, FADE[q]!);
+      c.beginPath();
+      let any = false;
+      for (let k = 0; k < n; k++) {
+        const i = pickL ? pickL[k]! : k;
+        if (t.trail[i]! === 0 || S.c[i] !== col || S.a[i]! < 0.5) continue;
+        const dx = S.x[i]! - S.tx[i]!, y = S.y[i]!;
+        const x0 = m > 1 ? distort(S.x[i]!, fx, m) : S.x[i]!, x1 = m > 1 ? distort(t.trail[i]! + dx, fx, m) : t.trail[i]! + dx;
+        const len = x1 - x0;
+        if (len < 2) continue;
+        const bow = Math.min(8, len * 0.12);
+        // The bowed curve from (x0, y) to (x1, y), a quarter of it per ink step.
+        const at = (u: number) => [x0 + len * u, y - 4 * bow * u * (1 - u)] as const;
+        const a = at(q / 4), b = at((q + 0.5) / 4), e = at((q + 1) / 4);
+        c.moveTo(a[0], a[1]); c.quadraticCurveTo(2 * b[0] - (a[0] + e[0]) / 2, 2 * b[1] - (a[1] + e[1]) / 2, e[0], e[1]);
+        any = true;
+      }
+      if (any) c.stroke();
+    }
+  }
+}
+const rgbaCache = new Map<string, string>();
+function rgbaOf(hex: string, a: number): string {
+  const key = `${hex}${a}`;
+  let v = rgbaCache.get(key);
+  if (!v) {
+    v = hex.startsWith('#') ? `rgba(${parseInt(hex.slice(1, 3), 16)}, ${parseInt(hex.slice(3, 5), 16)}, ${parseInt(hex.slice(5, 7), 16)}, ${a})` : hex.replace(')', ` / ${a})`);
+    rgbaCache.set(key, v);
+  }
+  return v;
 }
 
 /** The plate's combs: a vertical hairline from the parent's trail, at the minute the child began, to the child. */
@@ -563,6 +640,8 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   const rowHot = indexOf(t, hotId);
   if (rowHot >= 0 && rowHot !== hot && !S.isAwake[rowHot]) ring(c, rowHot, xAt(rowHot), P.t.ink);
   const sel = indexOf(t, selId);
+  // At a normal count the plate's combs are drawn only for the hovered swarm, and the selected one.
+  if (sel >= 0 && t.mode === 'plate' && t.beads && hot < 0) drawTethers(c, P.combLit, t, 1, sel);
   // The keys' ring sits on the selected grain's rest point, undistorted, at once.
   if (sel >= 0 && sel < t.n) ring(c, sel, S.tx[sel]!, P.t.kept, 3, S.ty[sel]!);
   const open = indexOf(t, openId);

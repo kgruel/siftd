@@ -1,7 +1,7 @@
 import { describe as group, expect, test } from 'bun:test';
 import {
   BAR, FIELD_H, FOLD, HEAD, HOPPER, LABEL_CHAR, PAD, PILE_GAP, FLOOR_GAP, SCREEN, STRIP_H, WIDE, WS_NAMED, GUTTER, HELD_ALPHA, DRAFT_ALPHA,
-  clipLabel, fitLabels, layoutTable, rowsToFit, unitWidth, type Item, type Table, type TableInput,
+  BEADS, BEAD_GAP, NORMAL, RESUMED_MS, TAIL, clipLabel, fitLabels, layoutTable, rowsToFit, unitWidth, type Item, type Table, type TableInput,
 } from '../lib/table';
 import { DIAMOND, DRAFT, FIELD, HELD, HOLLOW, WEAVE, targetsFor } from '../lib/field/store';
 import { parseMesh } from '../lib/mesh';
@@ -98,7 +98,12 @@ group('every grain', () => {
     const items = corpus(400).map((c, i) => ({ ...c, kin: i % 5 === 0 ? 'subagent' : '' }));
     const t = layoutTable(input(items));
     const g = targetsFor(t.seq)!;
-    expect(new Set(Array.from(g.r).map((r) => r * 2))).toEqual(new Set([2, 3, 4, 6]));
+    // A normal count: beads of 5, 7, 9 and 12 px.
+    expect(g.beads).toBe(true);
+    expect(new Set(Array.from(g.r).map((r) => r * 2))).toEqual(new Set(BEADS));
+    const dense = targetsFor(layoutTable(input(corpus(NORMAL + 100, DAY / 12))).seq)!;
+    expect(dense.beads).toBe(false);
+    expect(new Set(Array.from(dense.r).map((r) => r * 2))).toEqual(new Set([2, 3, 4, 6]));
     items.forEach((c, i) => {
       expect(Boolean(g.f[i]! & DIAMOND)).toBe(c.kin === 'subagent');
       expect(Boolean(g.f[i]! & HOLLOW)).toBe(c.cost === null);
@@ -147,8 +152,8 @@ group('every grain', () => {
 });
 
 group('the heap', () => {
-  test('a true clock across: columns follow start time; stacks rise from the floor with no gaps', () => {
-    const items = corpus(800, DAY / 7);
+  test('dense: a true clock across; columns follow start time; stacks rise from the floor with no gaps', () => {
+    const items = corpus(NORMAL + 300, DAY / 7);
     const t = layoutTable(input(items));
     const g = targetsFor(t.seq)!;
     const floor = t.geo.fieldY + t.geo.fieldH;
@@ -170,8 +175,8 @@ group('the heap', () => {
     }
   });
 
-  test('a swarm is a strand: the parent lowest, its children above in spawn order, folded at eight', () => {
-    const items = corpus(60, DAY / 2);
+  test('dense: a swarm is a strand, the parent lowest, its children above in spawn order, folded at eight', () => {
+    const items = corpus(NORMAL + 60, DAY / 20);
     // c00010 spawned twelve children, started just after it.
     const parent = items[10]!;
     const swarm = Array.from({ length: 12 }, (_, k): Item => ({ ...parent, id: `kid${k}`, at: parent.at + (k + 1) * 60_000, parent: parent.id, kin: 'subagent' }));
@@ -208,9 +213,9 @@ group('the heap', () => {
     }
   });
 
-  test('typing a draft never recomputes the heap; a commit does', () => {
+  test('dense: typing a draft never recomputes the heap; a commit does', () => {
     let reads = 0;
-    const items: Item[] = corpus(300).map((c) => {
+    const items: Item[] = corpus(NORMAL * 2, DAY / 20).map((c) => {
       const at = c.at;
       return { ...c, get at() { reads++; return at; } };
     });
@@ -225,6 +230,42 @@ group('the heap', () => {
     reads = 0;
     layoutTable(input(items, { committed: 2, band: draft }));
     expect(reads).toBeGreaterThan(2 * draft.filter((m) => m >= 2).length);
+  });
+
+  test('a normal count is beads in mounds: room between neighbours, inside the band, no spikes', () => {
+    const items = corpus(521, DAY / 14);
+    const t = layoutTable(input(items));
+    const g = targetsFor(t.seq)!;
+    expect(g.beads).toBe(true);
+    const floor = t.geo.fieldY + t.geo.fieldH;
+    const cells = new Set<string>();
+    for (let i = 0; i < items.length; i++) {
+      expect(g.y[i]!).toBeGreaterThan(t.geo.fieldY);
+      expect(g.y[i]!).toBeLessThan(floor);
+      cells.add(`${g.x[i]},${g.y[i]}`);
+    }
+    expect(cells.size).toBe(items.length);
+    for (let i = 0; i < items.length; i++) expect(2 * g.r[i]! + BEAD_GAP).toBeLessThanOrEqual(t.pitch + 1e-6);
+    const heights = new Map<number, number>();
+    for (let i = 0; i < items.length; i++) heights.set(g.x[i]!, Math.max(heights.get(g.x[i]!) ?? 0, Math.round((floor - g.y[i]!) / t.pitch + 0.5)));
+    const xs = [...heights.keys()].sort((a, b) => a - b);
+    for (let k = 1; k < xs.length; k++) if (Math.abs(xs[k]! - xs[k - 1]! - t.pitch) < 0.01) expect(Math.abs(heights.get(xs[k]!)! - heights.get(xs[k - 1]!)!)).toBeLessThanOrEqual(3);
+  });
+
+  test('a normal count\'s swarm is a bunch: parent at its foot, children packed beside and above, three wide', () => {
+    const items = corpus(60, DAY / 2);
+    const parent = items[10]!;
+    const swarm = Array.from({ length: 12 }, (_, k): Item => ({ ...parent, id: `kid${k}`, at: parent.at + (k + 1) * 60_000, parent: parent.id, kin: 'subagent' }));
+    const all = [...items.slice(0, 10), ...swarm.reverse(), ...items.slice(10)];
+    const t = layoutTable(input(all));
+    const g = targetsFor(t.seq)!;
+    const p = all.findIndex((c) => c.id === parent.id);
+    const s = g.strandOf[p]!;
+    const strand = Array.from(g.strand.slice(g.strandStart[s]!, g.strandStart[s + 1]!));
+    expect(strand[0]).toBe(p);
+    expect(strand).toHaveLength(13);
+    expect(new Set(strand.map((i) => g.x[i])).size).toBe(3);
+    expect(Math.max(...strand.map((i) => g.y[i]!))).toBe(g.y[p]);
   });
 
   test('the ruler: every period across the clock, the finest at least 16 px wide, its month said once', () => {
@@ -268,14 +309,21 @@ group('the plate', () => {
     expect(t.decades.map((d) => d.label)).toEqual(['$.01', '$.1', '$1', '$10']);
   });
 
-  test('trails run to the end time; tethers comb a swarm', () => {
-    const items = corpus(40, DAY / 2);
+  test('trails run to the end time; a resumed session is a short tail; combs at rest only past a normal count', () => {
+    const items = corpus(40, DAY / 2).map((c, i) => (i === 9 ? { ...c, ended: c.at + 3 * DAY } : c));
     const parent = items[5]!;
     const all = [...items.slice(0, 5), { ...parent, id: 'kid', at: parent.at + 600_000, parent: parent.id, kin: 'subagent' }, ...items.slice(5)];
     const t = layoutTable(input(all, { arrange: 'plate' }));
     const g = targetsFor(t.seq)!;
     for (let i = 0; i < all.length; i++) if (g.trail[i]! > 0) expect(g.trail[i]!).toBeGreaterThanOrEqual(g.x[i]! + 3);
-    expect(Array.from(g.tethers)).toEqual([6, 5]);
+    // Item 9 (now at 10) ran three days: resumed, so a short tail.
+    expect(all[10]!.ended - all[10]!.at).toBeGreaterThan(RESUMED_MS);
+    expect(g.trail[10]! - g.x[10]!).toBeCloseTo(TAIL, 3);
+    expect(Array.from(g.tethers)).toEqual([]);
+    const big = corpus(NORMAL + 40, DAY / 20);
+    const p = big[5]!;
+    const many = [...big.slice(0, 5), { ...p, id: 'kid', at: p.at + 60_000, parent: p.id, kin: 'subagent' }, ...big.slice(5)];
+    expect(Array.from(targetsFor(layoutTable(input(many, { arrange: 'plate' })).seq)!.tethers)).toEqual([6, 5]);
   });
 });
 

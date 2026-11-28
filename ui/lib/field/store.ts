@@ -97,6 +97,8 @@ export interface Targets {
   parentOf: Int32Array;
   grid: Grid | null;
   kept: number;
+  /** A normal count (NORMAL or fewer pass the committed meshes): the field's grains are beads. */
+  beads: boolean;
 }
 
 const KEEP = 8;
@@ -113,7 +115,7 @@ export function blankTargets(n: number): Targets {
     screens: [], solids: [], clock: null, mode: 'when',
     stack: '', draft: '', arrange: 'when', openId: '', width: 0, height: 0, wide: true,
     hopperX: 0, hopperY: 0, fieldY: 0, fieldH: 0, pitch: 12,
-    bay: new Int16Array(n).fill(-1), ids: [], at: new Float64Array(n), mass: new Float32Array(n), parentOf: new Int32Array(n).fill(-1), grid: null, kept: 0,
+    bay: new Int16Array(n).fill(-1), ids: [], at: new Float64Array(n), mass: new Float32Array(n), parentOf: new Int32Array(n).fill(-1), grid: null, kept: 0, beads: false,
   };
 }
 
