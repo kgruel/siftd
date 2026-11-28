@@ -34,7 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Copilot CLI discovers the current session directory, counts persisted per-call usage and maps built-in `grep` to `search.grep`.
-- OpenCode 1.x input totals and costs include both cache reads and writes. Existing SQLite databases refresh their derived totals on upgrade.
+- OpenCode reads native 2.x SQLite sessions, including split and inline tool calls. OpenCode input totals include both cache reads and writes. Output billing distinguishes separately reported reasoning tokens where the source establishes the convention.
+- Copilot CLI stores whole-session model accounting separately from message observations. Conversation totals retain historical billed usage and ID-less calls without charging overlapping receipts twice.
+- Database upgrades refresh historical OpenCode input totals. Upgrade both database sync peers together; earlier siftd versions cannot write the upgraded schema.
+- Run `siftd ingest --reparse -a copilot_cli -a opencode -a vscode` to recover newly decoded usage and tool facts for unchanged sources already ingested.
 - VS Code Chat replays indexed array changes and property deletions, reads persisted turn usage and recognizes registered tool IDs in detail and filters.
 
 - Canonical tool filters now include Pi’s built-in PowerShell, write, grep, find, and directory-listing calls.

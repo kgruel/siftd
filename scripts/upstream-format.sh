@@ -100,7 +100,10 @@ case "$adapter" in
                 paths+=(
                     packages/schema/src/session-message.ts
                     packages/schema/src/session-event.ts
+                    packages/schema/src/session-legacy.ts
+                    packages/cli/src/database-path.ts
                     packages/schema/src/token-usage.ts
+                    packages/core/src/session/history.ts
                     packages/core/src/session/message.ts
                     packages/core/src/session/usage.ts
                     packages/core/src/session/store.ts

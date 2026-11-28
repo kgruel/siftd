@@ -70,12 +70,23 @@ siftd ships with adapters for:
 | `aider` | Aider | `~/.aider/` | Markdown |
 | `antigravity_cli` | Antigravity CLI | `~/.gemini/antigravity-cli/` | JSONL |
 | `codex_cli` | Codex CLI | `~/.codex/sessions/` | JSONL |
-| `copilot_cli` | GitHub Copilot CLI | `~/.copilot/session-state/` or `$COPILOT_HOME/session-state/`, also the legacy platform location | JSONL |
-| `opencode` | OpenCode 1.x | `~/.local/share/opencode/opencode.db` | SQLite |
+| `copilot_cli` | GitHub Copilot CLI | `$COPILOT_HOME/session-state/` when set. Otherwise `~/.copilot/session-state/` and the legacy platform location | JSONL |
+| `opencode` | OpenCode 1.x and 2.x | `~/.local/share/opencode/opencode.db` | SQLite |
 | `vscode` | VS Code Chat | `Code/User/workspaceStorage/*/chatSessions/` and `Code/User/globalStorage/emptyWindowChatSessions/` under the platform configuration directory | JSON or JSONL patches |
 | `pi_agent` | Pi Coding Agent | `~/.pi/agent/sessions/` | JSONL |
 
 Each adapter knows where its tool writes logs by default. When you run `siftd ingest`, all adapters scan their default locations.
+
+### Session-level token accounting
+
+Some Copilot CLI transcripts retain billed usage by model even when earlier
+messages have no usage receipts. The `session_usage` array in `show --json` and
+snapshot `peek --json` exposes the whole-session input, output and cache counters
+when available. Input includes cache reads and writes. A null counter is
+unavailable and a zero is measured. Conversation totals use these model totals
+once. Turn totals and response coverage continue to describe only usage that
+can be associated with individual responses. For example, a shutdown recording
+22 input and 3 output can establish a total of 25 with zero measured responses.
 
 ### Support tiers
 
@@ -126,7 +137,7 @@ release as a second argument to repeat a particular comparison.
 | VS Code Chat | Stable editor session patches, usage serialization and bundled Copilot Chat tool definitions | `1.148.0` |
 
 For Pi, Codex, OpenCode and VS Code the check prints changed paths and a comparison link.
-OpenCode 2.x has a separate database schema. The current reader handles the 1.x schema.
+OpenCode reads both database layouts. A migrated 2.x session supersedes its 1.x copy in the same database.
 For Claude Code, Antigravity and Copilot CLI every release change calls for a transcript review.
 Inspect the upstream diff or release notes, compare a sample transcript with
 the adapter's fixtures, and run the adapter and lifecycle tests. Once reviewed,
