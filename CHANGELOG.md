@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Incremental push delivers edits to older conversations and resumes from confirmed revision IDs after a partial transfer. The first push after upgrading resends matching conversations once.
+
 - Interrupted migration retries leave a standalone recovery snapshot. Database restore and its dry run check the backup and reject sources that still depend on SQLite sidecars.
 
 - Health, sync status and the UI shell can inspect a database awaiting migration. Concurrent upgrades take one backup. Repeated failures retain the original and latest retry snapshots for each source schema version. HTTP data requests that time out on a busy database return 503 with `Retry-After`.

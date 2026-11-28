@@ -14,6 +14,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from conftest import make_db
 
 from siftd.api.sync import (
     SyncError,
@@ -126,7 +127,8 @@ class TestSyncPushEmitsProgress:
         )
         _patch_httpx(monkeypatch)
 
-        result = sync_push(_db(tmp_path), _remote(), on_progress=seen.append)
+        db = make_db(tmp_path / "push.db", conversations=[{"external_id": "one"}])
+        result = sync_push(db, _remote(), on_progress=seen.append)
         assert result.conversations == 7
         # start (index 0) → window completing (index 1) → done (the resolved ✓).
         assert seen[0].index == 0
@@ -159,28 +161,15 @@ class TestBisectionFlipsTheBar:
         )
 
         # Two conversations so the parent can split; halves slice to 1 each.
-        convs = [
-            SimpleNamespace(started_at="2024-01-01T00:00:00Z"),
-            SimpleNamespace(started_at="2024-02-01T00:00:00Z"),
-        ]
+        sizes = iter([999, 100, 100])
         monkeypatch.setattr(
-            "siftd.api.conversations.list_conversations", lambda **kw: iter(convs)
-        )
-
-        sizes = iter([
-            {"conversations": 2, "size_bytes": 999},  # parent slice
-            {"conversations": 1, "size_bytes": 100},  # lower half
-            {"conversations": 1, "size_bytes": 100},  # upper half
-        ])
-        monkeypatch.setattr(
-            "siftd.api.slice.slice_database", lambda **kw: next(sizes)
+            "siftd.api.slice.slice_conversation_ids", lambda db, target, ids: (ids, next(sizes))
         )
         _patch_httpx(monkeypatch)
 
         existed, total_convs, total_bytes, _owned = _post_window_with_bisect(
             url="http://srv/api/v1/push", headers={}, client=object(),
-            db_path=_db(tmp_path), filters={}, since=None, before=None,
-            connect_timeout=5, command_timeout=30, progress=progress,
+            db_path=_db(tmp_path), revisions=["a", "b"], receipts=None, progress=progress,
         )
         assert total_convs == 2 and total_bytes == 200
         # bisecting() fired → at least one event with total=None (the sweep).

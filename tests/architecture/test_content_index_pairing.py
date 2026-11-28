@@ -60,10 +60,10 @@ EVENT_CONTENT_WRITERS: dict[tuple[str, str], Writer] = {
     ("api/merge.py", "_merge_attached"): Writer(
         sites=1, owner=("api/merge.py", "merge_database"),
     ),
-    # Slice copies the selected blocks into the slice database; slice_database
+    # Slice copies the selected blocks into the slice database; slice_conversation_ids
     # rebuilds the index over the slice's conversations after populating it.
     ("api/slice.py", "_populate_slice"): Writer(
-        sites=1, owner=("api/slice.py", "slice_database"),
+        sites=1, owner=("api/slice.py", "slice_conversation_ids"),
     ),
     # CARVE-OUT: frozen migration v4 backfills event_content from the pre-v4
     # tables. It writes no index, and does not need to: migration v5 drops
@@ -91,7 +91,7 @@ LEAF_CALLERS: dict[str, set[tuple[str, str]]] = {
     # The bulk writers are helpers too: their owner is their caller, so a
     # second caller would copy blocks without the owner's index write.
     "_merge_attached": {("api/merge.py", "merge_database")},
-    "_populate_slice": {("api/slice.py", "slice_database")},
+    "_populate_slice": {("api/slice.py", "slice_conversation_ids")},
 }
 
 # An INSERT into event_content, in every spelling this codebase can produce:

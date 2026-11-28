@@ -1890,7 +1890,7 @@ Push conversations to a remote database.
 - `db_path`: Path to the local siftd database.
 - `remote`: The remote to push to.
 - `since`: Only push conversations started after this date.
-- `push_all`: Push all conversations (ignore last_push). workspace..owner: Filter kwargs (override remote config filters).
+- `push_all`: Resend all matching conversations. workspace..owner: Filter kwargs (override remote config filters).
 - `dry_run`: If True, slice and report but don't transfer.
 
 **Returns:** PushResult with stats.

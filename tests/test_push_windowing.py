@@ -1,17 +1,4 @@
-"""Tests for push windowing (feat/push-windowing).
-
-Covers:
-- _derive_date_windows: correct split / single-window / empty / boundary-dup filter
-- sync_push HTTP path: windowed split with low injected cap
-- sync_push HTTP path: steady-state single POST when estimate fits
-- sync_push HTTP path: 413 bisection triggers on 413 only (not 401/403/422/500)
-- sync_push HTTP path: 413 bisection on [A,A,A,B] advances past duplicate timestamps
-- sync_push HTTP path: 413 all-same-timestamp raises SyncError
-- sync_push HTTP path: resume after partial seed — cursor advance + rerun from cursor
-- sync_push HTTP path: cap discovery from sync/status
-- sync_status_route: max_body_size field present in response (e2e smoke)
-- CLI cmd_db_push: multi-window print + resume hint
-"""
+"""HTTP push batching, progress, retry and capability negotiation."""
 
 from __future__ import annotations
 
@@ -32,79 +19,10 @@ from conftest import make_db
 
 from siftd.api.sync import (
     SyncError,
-    _derive_date_windows,
 )
 from siftd.domain.sync import PushResult, SyncRemote, SyncStatus
 
 
-# ---------------------------------------------------------------------------
-# Pure function unit tests (no I/O)
-# ---------------------------------------------------------------------------
-
-
-class TestDeriveDateWindows:
-    def _make_convs(self, timestamps):
-        return [SimpleNamespace(started_at=ts) for ts in timestamps]
-
-    def test_empty_returns_empty(self):
-        assert _derive_date_windows([], 1_000_000, 1000.0) == []
-
-    def test_single_window_when_estimate_fits(self):
-        convs = self._make_convs([
-            "2024-01-01T00:00:00",
-            "2024-01-02T00:00:00",
-            "2024-01-03T00:00:00",
-        ])
-        # 1MB cap, 100 bytes/conv → chunk_size = 10000 ≥ 3 convs → single window
-        windows = _derive_date_windows(convs, 1_000_000, 100.0)
-        assert windows == [(None, None)]
-
-    def test_splits_into_two_windows(self):
-        convs = self._make_convs([
-            "2024-01-01T00:00:00",
-            "2024-01-02T00:00:00",
-            "2024-01-03T00:00:00",
-            "2024-01-04T00:00:00",
-        ])
-        # chunk_size = int(2 / 1.0) = 2 → 2 windows of 2 convs each
-        windows = _derive_date_windows(convs, 2, 1.0)
-        assert len(windows) == 2
-        assert windows[0] == (None, "2024-01-03T00:00:00")
-        assert windows[1] == ("2024-01-03T00:00:00", None)
-
-    def test_first_window_since_is_none(self):
-        convs = self._make_convs(["2024-01-01T00:00:00", "2024-01-02T00:00:00"])
-        windows = _derive_date_windows(convs, 1, 1.0)
-        assert windows[0][0] is None
-
-    def test_last_window_before_is_none(self):
-        convs = self._make_convs([
-            "2024-01-01T00:00:00",
-            "2024-01-02T00:00:00",
-            "2024-01-03T00:00:00",
-        ])
-        windows = _derive_date_windows(convs, 1, 1.0)
-        assert windows[-1][1] is None
-
-    def test_boundary_duplicate_timestamps_skips_empty_windows(self):
-        """[A,A,A,B] with chunk_size=2: boundary falls on A, first window (None,A) is empty.
-
-        The filter must drop it so reported window count is accurate.
-        """
-        convs = self._make_convs([
-            "2024-01-01T00:00:00",  # A
-            "2024-01-01T00:00:00",  # A
-            "2024-01-01T00:00:00",  # A
-            "2024-01-02T00:00:00",  # B
-        ])
-        # chunk_size = int(2 / 1.0) = 2
-        # Naively: [(None, A), (A, None)] but (None, A) is empty → filtered out
-        windows = _derive_date_windows(convs, 2, 1.0)
-        assert len(windows) == 1
-        assert windows[0] == ("2024-01-01T00:00:00", None)
-
-
-# ---------------------------------------------------------------------------
 # HTTP push integration tests
 # ---------------------------------------------------------------------------
 
@@ -302,17 +220,29 @@ class TestSyncPushHttpWindowing:
         # 1 initial 413 + 2 bisected POSTs
         assert len(client.post_calls) == 3
 
-    def test_413_same_timestamp_raises_sync_error(self, tmp_path, monkeypatch):
-        """413 on a window where all convs share a timestamp raises SyncError immediately."""
+    def test_413_with_equal_start_times_splits_by_revision(self, tmp_path, monkeypatch):
         db = _make_same_ts_push_db(tmp_path, n_convs=2)
-
-        # Large cap so no pre-splitting; server always 413s to trigger bisection.
         client = _patch_push_deps(monkeypatch, max_body_size=500_000_000,
-                                   responses=[_PostResp(status=413)] * 10)
+                                  responses=[_PostResp(status=413), _PostResp(), _PostResp()])
 
         from siftd.api.sync import sync_push
-        with pytest.raises(SyncError, match="all conversations share timestamp"):
-            sync_push(db_path=db, remote=_remote())
+        assert sync_push(db_path=db, remote=_remote()).conversations == 2
+        assert len(client.post_calls) == 3
+        assert sync_push(db_path=db, remote=_remote()).conversations == 0
+        assert len(client.post_calls) == 3
+
+    def test_failed_second_half_retries_only_unconfirmed_revision(self, tmp_path, monkeypatch):
+        from siftd.api.sync import sync_push
+
+        db = _make_same_ts_push_db(tmp_path, n_convs=2)
+        client = _patch_push_deps(monkeypatch, max_body_size=None, responses=[
+            _PostResp(status=413), _PostResp(), _PostResp(status=500), _PostResp(),
+        ])
+        with pytest.raises(SyncError, match="HTTP 500"):
+            sync_push(db, _remote())
+        assert sync_push(db, _remote()).conversations == 1
+        assert sync_push(db, _remote()).conversations == 0
+        assert len(client.post_calls) == 4
 
     def test_non_413_raises_sync_error_no_bisect(self, tmp_path, monkeypatch):
         """A 500 response must NOT trigger bisection — raises SyncError immediately."""
@@ -360,18 +290,13 @@ class TestSyncPushHttpWindowing:
         assert len(client.post_calls) == 1
 
     def test_413_straddling_timestamps_bisects_successfully(self, tmp_path, monkeypatch):
-        """[A,A,A,B]: bisection advances past repeated A-timestamps to split at B."""
-        # 3 convs at same timestamp (A) + 1 at a later timestamp (B)
+        """Split a batch with repeated timestamps without losing a revision."""
         db = make_db(tmp_path / "aaab.db", conversations=[
             {"external_id": "c0", "started_at": "2024-01-01T10:00:00Z"},
             {"external_id": "c1", "started_at": "2024-01-01T10:00:00Z"},
             {"external_id": "c2", "started_at": "2024-01-01T10:00:00Z"},
             {"external_id": "c3", "started_at": "2024-01-02T10:00:00Z"},
         ])
-        # Large cap → single initial window (None, None); 413 triggers bisection.
-        # Bisection: mid_idx=2, mid_ts=A, advanced to B.
-        # Lower [None, B): 3 A-convs → ok
-        # Upper [B, None): 1 B-conv → ok
         client = _patch_push_deps(monkeypatch, max_body_size=500_000_000,
                                    responses=[
                                        _PostResp(status=413),
@@ -440,7 +365,7 @@ class TestSyncPushHttpWindowing:
         cursor_ts = cursor_state["ts"]
         assert len(client1.post_calls) == 2  # window 0 ok + window 1 fail
 
-        # --- Run 2: large cap, resume from cursor → effective_since != None → 1 POST ---
+        # The remaining three revisions fit in one batch.
         client2 = _PartialClient(succeed=10)
         monkeypatch.setattr(
             "siftd.api.sync._preflight_http",
@@ -495,25 +420,17 @@ class TestSyncPushHttpWindowing:
         assert len(update_calls) == result.windows
 
     def test_incremental_push_windows_when_over_cap(self, tmp_path, monkeypatch):
-        """Incremental/resume push windows too — not just full (--all) pushes.
-
-        Windowing used to be gated on ``effective_since is None``, so a delta /
-        resume push sent the whole post-cursor remainder as one un-windowed
-        slice — fragile on slow links and not resumable mid-remainder. It now
-        windows any push whose estimated slice exceeds the cap; the per-conv
-        estimate uses the whole-db ratio (db_size / total convs) so a partial
-        push is sized correctly. (The since-floor on window 0 is covered in
-        test_push_windowing_floor.)
-        """
+        """Every batch of an explicit --since push respects the start-date floor."""
         db = _make_push_db(tmp_path, n_convs=3)
         # Tiny cap forces per-conv windows for the 3-conv delta.
         client = _patch_push_deps(monkeypatch, max_body_size=1,
                                    responses=[_PostResp(body={"status": "ok"})] * 10)
 
         from siftd.api.sync import sync_push
-        result = sync_push(db_path=db, remote=_remote(), since="2024-01-01T00:00:00Z")
+        result = sync_push(db_path=db, remote=_remote(), since="2024-01-02T00:00:00Z")
 
-        assert result.windows >= 2
+        assert result.conversations == 2
+        assert result.windows == 2
         assert len(client.post_calls) == result.windows
 
 

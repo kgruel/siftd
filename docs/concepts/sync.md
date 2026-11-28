@@ -56,14 +56,14 @@ Pushing to alcove (deploy@192.168.1.44)...
 Pushed 47 conversations (182.3 KB)
 ```
 
-The first push to a new remote creates the database. Subsequent pushes merge only the delta — conversations added since the last push.
+The first push to a new remote creates the database. Subsequent pushes merge only the delta — new and re-ingested conversations.
 
 ### Filtering what you push
 
 ```bash
 siftd db push alcove --since 7d       # only last 7 days
 siftd db push alcove -w myproject     # only one workspace
-siftd db push alcove --all            # everything, ignoring last_push
+siftd db push alcove --all            # resend all matching conversations
 siftd db push alcove --dry-run        # preview without transferring
 ```
 
@@ -105,7 +105,9 @@ alcove               deploy@192.168.1.44:/data/siftd/team.db
                      last pull: 2026-02-24T08:35:00+00:00
 ```
 
-When you run `siftd db push alcove` without `--since`, it automatically pushes only conversations newer than `last_push`. Same for pull with `last_pull`. This makes repeated syncs fast — only the delta transfers.
+An ordinary push sends each new or re-ingested conversation once per destination and filter set. The sender records the revision IDs confirmed by the receiver under `$XDG_STATE_HOME/siftd/push-receipts.db` (default `~/.local/state/siftd/`). If a transfer fails, rerunning the push retries the unconfirmed revisions. The first incremental push after upgrading from timestamp-only tracking resends all matching conversations once. The receiver merges them idempotently.
+
+Pull continues to select conversations by start time using `last_pull`. An explicit `--since` on either operation selects by conversation start time.
 
 The `--since` flag overrides delta tracking for that invocation without updating the timestamp. Use this for one-off transfers:
 

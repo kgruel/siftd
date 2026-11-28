@@ -49,22 +49,7 @@ def slice_database(
 
     from siftd.api.conversations import list_conversations
 
-    if not source_db.exists():
-        raise FileNotFoundError(f"Database not found: {source_db}")
-
-    # Verify source DB is at the current schema version. We do not auto-migrate here
-    # because opening in write mode creates a backup file alongside the source, which
-    # is surprising and breaks on read-only filesystems. Callers must upgrade first.
-    _check_conn = open_database(source_db, read_only=True, auto_upgrade=False)
-    try:
-        _src_version = schema_version(_check_conn)
-    finally:
-        _check_conn.close()
-    if _src_version < SCHEMA_VERSION:
-        raise RuntimeError(
-            f"Source database is at schema v{_src_version}; current schema is v{SCHEMA_VERSION}. "
-            "Run 'siftd query' against the source to upgrade it first."
-        )
+    check_slice_source(source_db)
 
     # Step 1: Resolve conversation IDs using existing filter infrastructure
     conversations = list_conversations(
@@ -86,6 +71,33 @@ def slice_database(
     )
     conv_ids = [c.id for c in conversations]
 
+    copied, size = slice_conversation_ids(source_db, target_path, conv_ids, rebuild_fts=rebuild_fts)
+    return {"conversations": len(copied), "size_bytes": size}
+
+
+def check_slice_source(source_db: Path) -> None:
+    if not source_db.exists():
+        raise FileNotFoundError(f"Database not found: {source_db}")
+
+    # Verify source DB is at the current schema version. We do not auto-migrate here
+    # because opening in write mode creates a backup file alongside the source, which
+    # is surprising and breaks on read-only filesystems. Callers must upgrade first.
+    _check_conn = open_database(source_db, read_only=True, auto_upgrade=False)
+    try:
+        _src_version = schema_version(_check_conn)
+    finally:
+        _check_conn.close()
+    if _src_version < SCHEMA_VERSION:
+        raise RuntimeError(
+            f"Source database is at schema v{_src_version}; current schema is v{SCHEMA_VERSION}. "
+            "Run 'siftd query' against the source to upgrade it first."
+        )
+
+
+def slice_conversation_ids(
+    source_db: Path, target_path: Path, conv_ids: list[str], *, rebuild_fts: bool = False,
+) -> tuple[list[str], int]:
+    """Copy selected revisions from a checked source and report the IDs actually copied."""
     # Step 2: Create target DB with full schema
     target_path.parent.mkdir(parents=True, exist_ok=True)
     from siftd.storage.sqlite import create_empty_database
@@ -123,6 +135,7 @@ def slice_database(
     try:
         from siftd.storage.usage_rollup import rebuild_rollups
 
+        copied = [row[0] for row in target_conn.execute("SELECT id FROM conversations")]
         rebuild_rollups(target_conn, commit=True)
         if rebuild_fts:
             from siftd.storage.fts import rebuild_fts_index
@@ -132,7 +145,7 @@ def slice_database(
         target_conn.close()
 
     size_bytes = target_path.stat().st_size
-    return {"conversations": len(conv_ids), "size_bytes": size_bytes}
+    return copied, size_bytes
 
 
 def _populate_slice(conn, conv_ids: list[str]) -> None:

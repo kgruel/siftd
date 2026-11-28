@@ -35,6 +35,7 @@ See [Storage](../../../docs/concepts/storage.md) for where data lives, deduplica
 | [fts.py](fts.py) | FTS5 full-text search operations for siftd storage. |
 | [links.py](links.py) | Conversation lineage edges: write parents, resolve parents and children at read time (schema v13). |
 | [migrate_workspaces.py](migrate_workspaces.py) | Migration script for workspace git remote identity. |
+| [push_receipts.py](push_receipts.py) | Sender-local record of the conversation revisions confirmed by each destination. |
 | [queries.py](queries.py) | Centralized SQL read queries for siftd storage. |
 | [replacement.py](replacement.py) | What a conversation replacement has to carry across delete-then-insert. |
 | [search_log.py](search_log.py) | Search-log storage: capture executed searches and later 'opened' signals. |

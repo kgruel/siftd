@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import asyncssh
 import pytest
+from conftest import make_db
 
 from siftd.api.auth import AuthError
 from siftd.api.sync import (
@@ -26,7 +27,6 @@ from siftd.api.sync import (
     _push_local,
     _push_ssh,
     _resolve_pull_since,
-    _resolve_since,
     sync_pull,
     sync_push,
 )
@@ -59,61 +59,6 @@ class TestIsHttpRemote:
 
     def test_https(self):
         assert _is_http_remote(_remote("https://x"))
-
-
-class TestResolveSince:
-    def test_explicit(self):
-        """An explicit value passes through — argparse's `date_arg` already
-        normalized it, and `parse_date` accepts its own output either way."""
-        assert _resolve_since("2024-01-15", False, _remote()) == "2024-01-15"
-
-    def test_push_all(self):
-        assert _resolve_since(None, True, _remote()) is None
-
-    def test_no_history(self):
-        assert _resolve_since(None, False, _remote()) is None
-
-    @pytest.mark.parametrize(
-        "stored,expected",
-        [
-            # `cursor_ts = win_before or now` — so a cursor is either
-            # `datetime.now(UTC).isoformat()` …
-            ("2024-01-15T09:30:12.780749+00:00", "2024-01-15T09:30:12"),
-            # … or a conversation's own `started_at`, in whichever spelling
-            # its adapter writes. claude_code's is this one.
-            ("2024-01-15T09:30:12Z", "2024-01-15T09:30:12"),
-            ("2024-01-15T09:30:12", "2024-01-15T09:30:12"),
-            ("2024-01-15T09:30:12+00:00", "2024-01-15T09:30:12"),
-        ],
-    )
-    def test_stored_cursor_is_normalized(self, stored, expected):
-        """A stored cursor never passed through argparse, so it must be
-        normalized here or each transport invents its own bound."""
-        assert _resolve_since(None, False, _remote(last_push=stored)) == expected
-
-    def test_a_zulu_cursor_no_longer_skips_its_own_second(self):
-        """The defect, stated as the property that failed.
-
-        `Z` is 0x5A and `.` is 0x2E, so the raw cursor `...T09:30:12Z` sorts
-        *above* every fractional row in its own second. Those rows fell below
-        the bound on the local and HTTP transports, and the cursor then
-        advanced past them, so no later sync reconsidered them. `_pull_ssh`
-        was immune only because it re-parses the cursor as the remote's
-        `--since` argument.
-        """
-        raw = "2024-01-15T09:30:12Z"
-        row = "2024-01-15T09:30:12.900749+00:00"  # 0.9s *after* the cursor
-        assert row < raw  # what the local/HTTP bound compared against
-
-        bound = _resolve_since(None, False, _remote(last_push=raw))
-        assert bound is not None
-        assert row >= bound
-
-    def test_unparseable_cursor_falls_back_to_a_full_sync(self):
-        """Only a hand-edited config can produce one. Full sync is always
-        correct, merges idempotently, and rewrites the cursor readable —
-        the same remedy the filter-signature branch already applies."""
-        assert _resolve_since(None, False, _remote(last_push="lastweek")) is None
 
 
 class TestFriendlyOsError:
@@ -314,13 +259,17 @@ def _patch_httpx_module(monkeypatch, client_factory):
     monkeypatch.setitem(sys.modules, "httpx", fake)
 
 
+def _push_db(tmp_path):
+    return make_db(tmp_path / "push.db", conversations=[{"external_id": "one"}])
+
+
 class TestSyncPushBranches:
     def test_dry_run_non_empty_slice(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
-            "siftd.api.slice.slice_database",
-            lambda **kw: {"conversations": 2, "size_bytes": 42},
+            "siftd.api.slice.slice_conversation_ids",
+            lambda *a: (["id"] * 2, 42),
         )
-        result = sync_push(_db(tmp_path), _remote(path=str(tmp_path / "r.db")), dry_run=True)
+        result = sync_push(_push_db(tmp_path), _remote(path=str(tmp_path / "r.db")), dry_run=True)
         assert result.dry_run and result.conversations == 2 and result.size_bytes == 42
 
     def test_http_branch_updates_last_push(self, tmp_path, monkeypatch, caplog):
@@ -341,7 +290,7 @@ class TestSyncPushBranches:
         monkeypatch.setattr("siftd.config_sync.update_last_push", lambda n, ts, **kw: called.append((n, ts)))
         import logging
         with caplog.at_level(logging.WARNING, logger="siftd.api.sync"):
-            result = sync_push(_db(tmp_path), _remote(path="http://srv"))
+            result = sync_push(_push_db(tmp_path), _remote(path="http://srv"))
         assert result.remote_existed and result.last_push_updated and called
         assert any("preflight unavailable" in r.message for r in caplog.records)
 
@@ -366,7 +315,7 @@ class TestSyncPushBranches:
             lambda *a: (_ for _ in ()).throw(AuthError("no-auth")),
         )
         with pytest.raises(SyncError, match="newer than local"):
-            sync_push(_db(tmp_path), _remote(path="http://srv"))
+            sync_push(_push_db(tmp_path), _remote(path="http://srv"))
         assert not push_called
 
     def test_http_preflight_no_staged_cap_still_pushes(self, tmp_path, monkeypatch):
@@ -388,7 +337,7 @@ class TestSyncPushBranches:
             lambda *a: (_ for _ in ()).throw(AuthError("no-auth")),
         )
         monkeypatch.setattr("siftd.config_sync.update_last_push", lambda n, ts, **kw: called.append((n, ts)))
-        result = sync_push(_db(tmp_path), _remote(path="http://srv"))
+        result = sync_push(_push_db(tmp_path), _remote(path="http://srv"))
         assert result.last_push_updated and called
 
     def test_ssh_branch(self, tmp_path, monkeypatch):
@@ -400,49 +349,49 @@ class TestSyncPushBranches:
             return SyncStatus(capabilities=frozenset({"staged"}))
 
         monkeypatch.setattr(
-            "siftd.api.slice.slice_database",
-            lambda **kw: {"conversations": 1, "size_bytes": 7},
+            "siftd.api.slice.slice_conversation_ids",
+            lambda *a: (["id"] * 1, 7),
         )
         monkeypatch.setattr("siftd.api.sync._push_ssh", _fake_push_ssh)
         monkeypatch.setattr("siftd.api.sync._preflight_ssh", _staged_preflight)
         async def _fake_process(*a): pass
         monkeypatch.setattr("siftd.api.sync._process_remote_ssh", _fake_process)
         monkeypatch.setattr("siftd.config_sync.update_last_sent", lambda *_, **__: None)
-        result = sync_push(_db(tmp_path), _remote(path="/r.db", host="box"))
+        result = sync_push(_push_db(tmp_path), _remote(path="/r.db", host="box"))
         assert result.remote_existed is False
 
     def test_ssh_preflight_failure_raises(self, tmp_path, monkeypatch):
         """Preflight returning None must raise, not silently fall back to blocking merge."""
         monkeypatch.setattr(
-            "siftd.api.slice.slice_database",
-            lambda **kw: {"conversations": 1, "size_bytes": 7},
+            "siftd.api.slice.slice_conversation_ids",
+            lambda *a: (["id"] * 1, 7),
         )
         async def _no_preflight(*a): return None
         monkeypatch.setattr("siftd.api.sync._preflight_ssh", _no_preflight)
         with pytest.raises(SyncError, match="Could not negotiate sync capabilities"):
-            sync_push(_db(tmp_path), _remote(path="/r.db", host="box"))
+            sync_push(_push_db(tmp_path), _remote(path="/r.db", host="box"))
 
     def test_ssh_no_staged_capability_raises(self, tmp_path, monkeypatch):
         """Remote without staged capability must raise, not fall back to blocking merge."""
         monkeypatch.setattr(
-            "siftd.api.slice.slice_database",
-            lambda **kw: {"conversations": 1, "size_bytes": 7},
+            "siftd.api.slice.slice_conversation_ids",
+            lambda *a: (["id"] * 1, 7),
         )
         async def _old_preflight(*a):
             from siftd.domain.sync import SyncStatus
             return SyncStatus(capabilities=frozenset())
         monkeypatch.setattr("siftd.api.sync._preflight_ssh", _old_preflight)
         with pytest.raises(SyncError, match="does not support staged receive"):
-            sync_push(_db(tmp_path), _remote(path="/r.db", host="box"))
+            sync_push(_push_db(tmp_path), _remote(path="/r.db", host="box"))
 
     def test_local_transport_branch(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
-            "siftd.api.slice.slice_database",
-            lambda **kw: {"conversations": 1, "size_bytes": 7},
+            "siftd.api.slice.slice_conversation_ids",
+            lambda *a: (["id"] * 1, 7),
         )
         monkeypatch.setattr("siftd.api.sync._push_local", lambda *a, **k: True)
         monkeypatch.setattr("siftd.config_sync.update_last_push", lambda *_, **__: None)
-        result = sync_push(_db(tmp_path), _remote(path=str(tmp_path / "remote.db")))
+        result = sync_push(_push_db(tmp_path), _remote(path=str(tmp_path / "remote.db")))
         assert result.remote_existed
 
 
@@ -474,7 +423,7 @@ class TestResolvePullSince:
         assert _resolve_pull_since(None, False, _remote(last_pull="2024-06-15")) == "2024-06-15"
 
     def test_stored_cursor_is_normalized(self):
-        """Pull shares `_normalized_cursor` with push. Before it, `_pull_ssh`
+        """Before cursor normalization, `_pull_ssh`
         got the normalized bound (the remote's argparse re-parsed the cursor)
         while `_pull_local` and `_pull_http` got the raw string."""
         assert _resolve_pull_since(
@@ -871,28 +820,6 @@ class TestFilterSignature:
 class TestFilterAwareCursors:
     """C3: Cursor resets when filter signature changes."""
 
-    def test_push_same_filters_uses_cursor(self):
-        sig = _filter_signature({"workspace": "proj"})
-        r = _remote(last_push="2024-06-15", last_push_filters=sig)
-        assert _resolve_since(None, False, r, sig) == "2024-06-15"
-
-    def test_push_different_filters_resets_cursor(self):
-        old_sig = _filter_signature({"workspace": "proj"})
-        new_sig = _filter_signature({"workspace": "other"})
-        r = _remote(last_push="2024-06-15", last_push_filters=old_sig)
-        assert _resolve_since(None, False, r, new_sig) is None
-
-    def test_push_no_stored_sig_with_new_filters_resets(self):
-        """Pre-existing cursor without filter sig resets when filters are added."""
-        sig = _filter_signature({"workspace": "proj"})
-        r = _remote(last_push="2024-06-15")  # no stored filter sig
-        assert _resolve_since(None, False, r, sig) is None
-
-    def test_push_no_stored_sig_no_filters_uses_cursor(self):
-        """Pre-existing cursor without filters continues working."""
-        r = _remote(last_push="2024-06-15")
-        assert _resolve_since(None, False, r, "") == "2024-06-15"
-
     def test_pull_same_filters_uses_cursor(self):
         sig = _filter_signature({"tag": ["public"]})
         r = _remote(last_pull="2024-06-15", last_pull_filters=sig)
@@ -903,16 +830,6 @@ class TestFilterAwareCursors:
         new_sig = _filter_signature({"tag": ["private"]})
         r = _remote(last_pull="2024-06-15", last_pull_filters=old_sig)
         assert _resolve_pull_since(None, False, r, new_sig) is None
-
-    def test_last_sent_filters_checked(self):
-        """When last_sent is used, its filter sig is checked."""
-        sig = _filter_signature({"owner": "alice"})
-        r = _remote(last_sent="2024-07-15", last_sent_filters=sig)
-        assert _resolve_since(None, False, r, sig) == "2024-07-15"
-
-        new_sig = _filter_signature({"owner": "bob"})
-        assert _resolve_since(None, False, r, new_sig) is None
-
 
 class TestStagedCursorAdvancement:
     """C1: Cursor only advances after processing is confirmed."""
@@ -932,8 +849,8 @@ class TestStagedCursorAdvancement:
             pass  # success
 
         monkeypatch.setattr(
-            "siftd.api.slice.slice_database",
-            lambda **kw: {"conversations": 1, "size_bytes": 10},
+            "siftd.api.slice.slice_conversation_ids",
+            lambda *a: (["id"] * 1, 10),
         )
         monkeypatch.setattr("siftd.api.sync._push_ssh", _fake_push_ssh)
         monkeypatch.setattr("siftd.api.sync._preflight_ssh", _fake_preflight)
@@ -943,7 +860,7 @@ class TestStagedCursorAdvancement:
             lambda n, ts, **kw: called.update(sent=ts),
         )
 
-        result = sync_push(_db(tmp_path), _remote(path="/r.db", host="box"))
+        result = sync_push(_push_db(tmp_path), _remote(path="/r.db", host="box"))
         assert result.last_push_updated
         assert "sent" in called
 
@@ -962,8 +879,8 @@ class TestStagedCursorAdvancement:
             raise SyncError("remote timeout")
 
         monkeypatch.setattr(
-            "siftd.api.slice.slice_database",
-            lambda **kw: {"conversations": 1, "size_bytes": 10},
+            "siftd.api.slice.slice_conversation_ids",
+            lambda *a: (["id"] * 1, 10),
         )
         monkeypatch.setattr("siftd.api.sync._push_ssh", _fake_push_ssh)
         monkeypatch.setattr("siftd.api.sync._preflight_ssh", _fake_preflight)
@@ -973,7 +890,7 @@ class TestStagedCursorAdvancement:
             lambda n, ts, **kw: called.update(sent=ts),
         )
 
-        result = sync_push(_db(tmp_path), _remote(path="/r.db", host="box"))
+        result = sync_push(_push_db(tmp_path), _remote(path="/r.db", host="box"))
         assert not result.last_push_updated
         assert "sent" not in called
 

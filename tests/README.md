@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 212 | 3721 |
+| `tests/` | 211 | 3704 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 18 | 103 |
 | `tests/cli/` | 31 | 699 |
@@ -260,8 +260,7 @@ docstring so its row is meaningful.
 | [test_progress.py](test_progress.py) | 5 | Tests for the ProgressEvent contract (domain/progress.py). |
 | [test_progress_view.py](test_progress_view.py) | 20 | Tests for the generic ProgressEvent consumer (output/progress_view.py). |
 | [test_push_error_mapping.py](test_push_error_mapping.py) | 5 | I1 — push failures surface a structured, actionable error (client side). |
-| [test_push_windowing.py](test_push_windowing.py) | 27 | Tests for push windowing (feat/push-windowing). |
-| [test_push_windowing_floor.py](test_push_windowing_floor.py) | 3 | Regression: a delta/resume push must window with a since-floor. |
+| [test_push_windowing.py](test_push_windowing.py) | 22 | HTTP push batching, progress, retry and capability negotiation. |
 | [test_queries.py](test_queries.py) | 30 | Tests for storage/queries.py correctness and efficiency. |
 | [test_query_files.py](test_query_files.py) | 25 | Tests for user-defined SQL query files with dual variable syntax. |
 | [test_reader.py](test_reader.py) | 34 | Tests for siftd.peek.reader — session file reading utilities. |
@@ -311,8 +310,8 @@ docstring so its row is meaningful.
 | [test_status.py](test_status.py) | 11 | Contract tests for the status vocabulary (output/status.py). |
 | [test_storage.py](test_storage.py) | 99 | Tests for siftd storage layer coverage. |
 | [test_store_preamble.py](test_store_preamble.py) | 3 | A response that precedes every prompt is stored with no parent, not dropped. |
-| [test_sync.py](test_sync.py) | 95 | Tests for siftd.api.sync — sync protocol utilities. |
-| [test_sync_e2e.py](test_sync_e2e.py) | 10 | End-to-end sync tests: db send → db receive with real subprocesses. |
+| [test_sync.py](test_sync.py) | 84 | Tests for siftd.api.sync — sync protocol utilities. |
+| [test_sync_e2e.py](test_sync_e2e.py) | 12 | End-to-end sync tests: db send → db receive with real subprocesses. |
 | [test_sync_http_streaming.py](test_sync_http_streaming.py) | 20 | Tests for Y3: HTTP streaming for sync push and pull. |
 | [test_sync_progress.py](test_sync_progress.py) | 11 | Tests for push/pull progress emission (api/sync.py). |
 | [test_sync_transport.py](test_sync_transport.py) | 15 | Tests for SSH transport in siftd.api.sync using FakeSSH. |

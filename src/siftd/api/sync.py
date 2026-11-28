@@ -40,6 +40,7 @@ from siftd.domain.sync import (
 )
 from siftd.errors import DriftError, SiftdError
 from siftd.safecall import parse_json
+from siftd.storage.push_receipts import PushReceipts
 from siftd.storage.sqlite import remove_database
 
 logger = logging.getLogger(__name__)
@@ -169,7 +170,7 @@ def sync_push(
         db_path: Path to the local siftd database.
         remote: The remote to push to.
         since: Only push conversations started after this date.
-        push_all: Push all conversations (ignore last_push).
+        push_all: Resend all matching conversations.
         workspace..owner: Filter kwargs (override remote config filters).
         dry_run: If True, slice and report but don't transfer.
         on_progress: Optional ``ProgressEvent`` sink for a live transfer bar.
@@ -183,11 +184,8 @@ def sync_push(
         SyncError: On transport or merge failure.
         FileNotFoundError: If local database doesn't exist.
     """
-    if not db_path.exists():
-        raise FileNotFoundError(f"Database not found: {db_path}")
-
     # Strategy "full" forces push_all
-    if remote.strategy == "full" and not push_all:
+    if remote.strategy == "full":
         push_all = True
 
     # Merge CLI filters with remote config filters (CLI overrides config)
@@ -195,30 +193,42 @@ def sync_push(
                              no_tag=no_tag, owner=owner)
 
     current_sig = _filter_signature(filters)
-    effective_since = _resolve_since(since, push_all, remote, current_sig)
-    should_update_cursor = since is None
+    # Re-ingest replaces a conversation under a new ULID. Track exact revisions
+    # received, so an old started_at or a write during transfer cannot hide one.
+    from siftd.api.slice import check_slice_source, slice_conversation_ids
 
+    check_slice_source(db_path)
+    destination = remote.path if remote.host or _is_http_remote(remote) else str(Path(remote.path).resolve())
+    scope = json.dumps([str(db_path.resolve()), remote.name, remote.host, destination, current_sig])
+    receipts = PushReceipts(hashlib.sha256(scope.encode()).hexdigest()) if since is None else None
+    new_local = not remote.host and not _is_http_remote(remote) and not Path(remote.path).exists()
+    delivered = receipts.delivered() if receipts and not push_all and not new_local else set()
+    if since or any(filters.values()):
+        from painted import Fidelity
+
+        from siftd.api.conversations import list_conversations
+
+        matches = list_conversations(fidelity=Fidelity(), db_path=db_path, since=since, n=0, **filters)
+        pending = [c.id for c in matches if c.id not in delivered]
+    else:
+        from contextlib import closing
+
+        from siftd.storage.sqlite import open_database
+
+        with closing(open_database(db_path, read_only=True, auto_upgrade=False)) as conn:
+            rows = conn.execute("SELECT id FROM conversations ORDER BY id")
+            pending = [row[0] for row in rows if row[0] not in delivered]
+
+    if not pending:
+        return PushResult(conversations=0, size_bytes=0, remote_name=remote.name,
+                          remote_existed=not new_local, dry_run=dry_run)
     if _is_http_remote(remote):
-        return _sync_push_http(
-            db_path, remote, filters, effective_since,
-            should_update_cursor, current_sig, dry_run, on_progress,
-        )
-
-    # Slice to a temp file (no FTS — remote doesn't need it)
-    from siftd.api.slice import slice_database
+        return _sync_push_http(db_path, remote, pending, receipts, current_sig, dry_run, on_progress)
 
     with tempfile.TemporaryDirectory(prefix="siftd-push-") as tmp:
         slice_path = Path(tmp) / "push-slice.db"
-        result = slice_database(
-            source_db=db_path,
-            target_path=slice_path,
-            since=effective_since,
-            rebuild_fts=False,
-            **filters,
-        )
-
-        conversations = result["conversations"]
-        size_bytes = result["size_bytes"]
+        copied, size_bytes = slice_conversation_ids(db_path, slice_path, pending)
+        conversations = len(copied)
 
         if conversations == 0:
             return PushResult(
@@ -265,7 +275,7 @@ def sync_push(
 
     now = datetime.now(UTC).isoformat()
     last_push_updated = False
-    if should_update_cursor:
+    if receipts is not None:
         if use_staged:
             # Staged: trigger processing, only advance cursor on confirmation.
             # If processing fails the data is safely staged on the remote;
@@ -292,6 +302,9 @@ def sync_push(
                              filter_signature=current_sig)
             last_push_updated = True
 
+        if last_push_updated:
+            receipts.record(copied, reset=not remote_existed and not use_staged)
+
     return PushResult(
         conversations=conversations,
         size_bytes=size_bytes,
@@ -302,63 +315,8 @@ def sync_push(
     )
 
 
-def _resolve_since(
-    explicit: str | None,
-    push_all: bool,
-    remote: SyncRemote,
-    current_filter_sig: str = "",
-) -> str | None:
-    """Determine the effective --since value.
-
-    Priority: explicit flag > push_all (None) > last_sent > last_push > None.
-    ``last_sent`` is preferred because it records the most recent successful
-    delivery (staged or blocking), whereas ``last_push`` only records
-    confirmed blocking merges.
-
-    When filters change (different signature), the stored cursor no longer
-    covers the new filter set and we reset to None (full sync).
-    """
-    if explicit is not None:
-        return explicit
-    if push_all:
-        return None
-
-    cursor = remote.last_sent or remote.last_push
-    if cursor is None:
-        return None
-
-    # Check filter signature — reset cursor if filters changed
-    stored_sig = (remote.last_sent_filters if remote.last_sent
-                  else remote.last_push_filters)
-    if current_filter_sig != (stored_sig or ""):
-        return None  # filters changed → full sync
-
-    return _normalized_cursor(cursor)
-
-
 def _normalized_cursor(cursor: str) -> str | None:
-    """Render a stored cursor as the bound `--since` would have produced.
-
-    An *explicit* `--since` reaches here already normalized, because argparse
-    ran `date_arg` on it. A stored cursor never passed through argparse, so
-    until this ran, one cursor resolved to as many bounds as there were
-    transports: `_pull_ssh` re-parses it as the remote's `--since` argument
-    and got the normalized form, while `_pull_local` and `_pull_http` put the
-    raw string straight into `started_at >= ?`.
-
-    Raw is not merely inconsistent, it drops rows. `cursor_ts = win_before or
-    now` stores a *conversation's own* `started_at`, so the cursor inherits
-    whichever spelling that adapter writes — and for claude_code's
-    `...T09:30:12Z`, the `Z` sorts above the `.` of every fractional row in
-    the same second (`0x5A > 0x2E`). Those rows fall below the bound, and the
-    cursor advances past them, so no later sync reconsiders them.
-
-    An unparseable cursor resolves to a full sync rather than an error. It can
-    only come from a hand-edited config, full sync is always correct and
-    merges idempotently, and it self-heals — the run rewrites the cursor in
-    the canonical form. That is the rule the filter-signature branch above
-    already applies to a cursor that has stopped meaning what it said.
-    """
+    """Normalize a stored pull cursor the same way argparse handles --since."""
     try:
         return parse_date(cursor)
     except ValueError:
@@ -712,43 +670,6 @@ def _count_conversations(db_path: Path) -> int:
         conn.close()
 
 
-def _derive_date_windows(
-    convs: list,
-    target_bytes: int,
-    bytes_per_conv: float,
-    since_floor: str | None = None,
-) -> list[tuple[str | None, str | None]]:
-    """Split a sorted (oldest-first) conversation list into date-bounded windows.
-
-    Each window is sized to fit within target_bytes given the per-conv estimate.
-    Returns a list of (since, before) tuples matching the list_conversations semantics
-    (since = inclusive lower bound, before = exclusive upper bound).
-
-    ``since_floor`` is the lower bound of the *first* window. For a full push it
-    is None (no floor); for a delta/resume push it is the resolved cursor, so the
-    first window starts at the cursor rather than reaching back before it.
-    Subsequent windows chain via the conv timestamps regardless.
-    """
-    if not convs:
-        return []
-    n = len(convs)
-    chunk_size = max(1, int(target_bytes / max(bytes_per_conv, 1)))
-    if chunk_size >= n:
-        return [(since_floor, None)]
-    windows: list[tuple[str | None, str | None]] = []
-    i = 0
-    while i < n:
-        win_since = convs[i].started_at if i > 0 else since_floor
-        next_i = i + chunk_size
-        win_before = convs[next_i].started_at if next_i < n else None
-        # Skip windows that would be empty due to boundary-duplicate timestamps
-        # (e.g. [A,A,A,B] with chunk_size=2 produces a [None,A) empty first window).
-        if win_before is None or convs[i].started_at < win_before:
-            windows.append((win_since, win_before))
-        i = next_i
-    return windows
-
-
 def _push_slice_http(client: Any, url: str, headers: dict[str, str], slice_path: Path) -> Any:
     """Stream-POST a pre-built slice file. Returns the httpx Response.
 
@@ -800,15 +721,12 @@ def _post_window_with_bisect(
     headers: dict[str, str],
     client: Any,
     db_path: Path,
-    filters: dict,
-    since: str | None,
-    before: str | None,
-    connect_timeout: float,
-    command_timeout: float,
+    revisions: list[str],
+    receipts: PushReceipts | None,
     token_source: str | None = None,
     progress: _PushProgress | None = None,
 ) -> tuple[bool, int, int, int | None]:
-    """Slice a date window, POST it, and bisect on 413.
+    """Slice a batch of conversation revisions, POST it, and bisect on 413.
 
     Returns (remote_existed, conversations, size_bytes, owned). ``owned`` is
     the server-stamped ownership count when the response carries it
@@ -821,20 +739,12 @@ def _post_window_with_bisect(
     """
     import httpx
 
-    from siftd.api.slice import slice_database
+    from siftd.api.slice import slice_conversation_ids
 
     with tempfile.TemporaryDirectory(prefix="siftd-push-") as tmp:
         slice_path = Path(tmp) / "push-slice.db"
-        result = slice_database(
-            source_db=db_path,
-            target_path=slice_path,
-            since=since,
-            before=before,
-            rebuild_fts=False,
-            **filters,
-        )
-        conversations = result["conversations"]
-        size_bytes = result["size_bytes"]
+        copied, size_bytes = slice_conversation_ids(db_path, slice_path, revisions)
+        conversations = len(copied)
 
         if conversations == 0:
             return True, 0, 0, None
@@ -860,46 +770,12 @@ def _post_window_with_bisect(
             # fixed windows-total no longer holds. Flip the bar to the sweep.
             if progress is not None:
                 progress.bisecting()
-            # Bisect on timestamp midpoint
-            from painted import Fidelity
-
-            from siftd.api.conversations import list_conversations
-
-            sub_convs = list(list_conversations(
-                fidelity=Fidelity(),
-                db_path=db_path,
-                since=since,
-                before=before,
-                oldest=True,
-                n=0,
-                **filters,
-            ))
-            mid_idx = len(sub_convs) // 2
-            mid_ts = sub_convs[mid_idx].started_at
-            min_ts = sub_convs[0].started_at
-            if mid_ts == min_ts:
-                # Naive midpoint lands on the minimum timestamp — advance to the
-                # first distinct timestamp so the lower half is non-empty.
-                if min_ts is None:
-                    raise SyncError(
-                        "Cannot bisect window: conversation timestamps are unset."
-                    )
-                mid_ts = next(
-                    (c.started_at for c in sub_convs
-                     if c.started_at is not None and c.started_at > min_ts),
-                    None,
-                )
-                if mid_ts is None:
-                    raise SyncError(
-                        f"Cannot bisect window: all conversations share timestamp {min_ts}."
-                    )
+            mid = conversations // 2
             lo_existed, lo_convs, lo_bytes, lo_owned = _post_window_with_bisect(
-                url, headers, client, db_path, filters, since, mid_ts,
-                connect_timeout, command_timeout, token_source, progress,
+                url, headers, client, db_path, copied[:mid], receipts, token_source, progress,
             )
             _, hi_convs, hi_bytes, hi_owned = _post_window_with_bisect(
-                url, headers, client, db_path, filters, mid_ts, before,
-                connect_timeout, command_timeout, token_source, progress,
+                url, headers, client, db_path, copied[mid:], receipts, token_source, progress,
             )
             return (
                 lo_existed,
@@ -914,6 +790,8 @@ def _post_window_with_bisect(
             raise SyncError(_friendly_http_push_error(resp)) from e
 
         body = resp.json()
+        if receipts is not None:
+            receipts.record(copied)
         owned = body.get("owned")
         return (
             body.get("status") != "created",
@@ -926,9 +804,8 @@ def _post_window_with_bisect(
 def _sync_push_http(
     db_path: Path,
     remote: SyncRemote,
-    filters: dict,
-    effective_since: str | None,
-    should_update_cursor: bool,
+    pending: list[str],
+    receipts: PushReceipts | None,
     current_sig: str,
     dry_run: bool,
     on_progress: ProgressSink | None = None,
@@ -952,69 +829,26 @@ def _sync_push_http(
             "upgrade local siftd."
         )
 
-    # Derive date windows when the full DB likely exceeds the advertised cap.
-    # Only safe to window when effective_since is None: the estimate
-    # db_size / total_convs is only accurate for a full push.
-    target_bytes: int | None = None
+    batch_size = len(pending)
     if http_status and http_status.max_body_size is not None:
-        target_bytes = int(http_status.max_body_size * _WINDOW_SAFETY)
+        bytes_per_conv = db_path.stat().st_size / max(_count_conversations(db_path), 1)
+        target_bytes = http_status.max_body_size * _WINDOW_SAFETY
+        batch_size = max(1, int(target_bytes / max(bytes_per_conv, 1)))
+    batches = [pending[i:i + batch_size] for i in range(0, len(pending), batch_size)]
 
-    # Window any push whose slice would exceed the cap — full OR delta. The
-    # per-conv byte estimate uses the whole-db ratio (db_size / total convs);
-    # the slice file for a delta carries only the post-`since` rows, so the
-    # slice is estimated as that ratio * delta-count and split when it exceeds
-    # target. _post_window_with_bisect corrects any estimate miss via 413
-    # splitting. (Windowing was previously gated to full pushes, so a delta /
-    # resume push sent one un-windowed slice — fragile on slow links and not
-    # resumable mid-remainder.)
-    date_windows: list[tuple[str | None, str | None]] = [(effective_since, None)]
-    if target_bytes is not None:
-        from painted import Fidelity
-
-        from siftd.api.conversations import list_conversations
-
-        push_convs = list(list_conversations(
-            fidelity=Fidelity(),
-            db_path=db_path,
-            n=0,
-            oldest=True,
-            since=effective_since,
-            **filters,
-        ))
-        if push_convs:
-            db_size = db_path.stat().st_size
-            total_convs = (
-                len(push_convs) if effective_since is None
-                else _count_conversations(db_path)
-            )
-            bytes_per_conv = db_size / max(total_convs, 1)
-            if len(push_convs) * bytes_per_conv > target_bytes:
-                date_windows = _derive_date_windows(
-                    push_convs, target_bytes, bytes_per_conv,
-                    since_floor=effective_since,
-                )
-
-    # Dry-run: single slice of everything to report size/count estimate.
     if dry_run:
-        from siftd.api.slice import slice_database
+        from siftd.api.slice import slice_conversation_ids
 
         with tempfile.TemporaryDirectory(prefix="siftd-dry-") as tmp:
-            slice_path = Path(tmp) / "push-slice.db"
-            result = slice_database(
-                source_db=db_path,
-                target_path=slice_path,
-                since=effective_since,
-                rebuild_fts=False,
-                **filters,
-            )
+            copied, size_bytes = slice_conversation_ids(db_path, Path(tmp) / "push-slice.db", pending)
         return PushResult(
-            conversations=result["conversations"],
-            size_bytes=result["size_bytes"],
+            conversations=len(copied),
+            size_bytes=size_bytes,
             remote_name=remote.name,
             remote_existed=True,
             dry_run=True,
             last_push_updated=False,
-            windows=len(date_windows),
+            windows=len(batches),
         )
 
     remote_cfg = get_sync_remote(remote.name)
@@ -1033,7 +867,7 @@ def _sync_push_http(
     remote_existed = True
     now = datetime.now(UTC).isoformat()
 
-    progress = _PushProgress(on_progress, len(date_windows))
+    progress = _PushProgress(on_progress, len(batches))
     progress.start()
 
     with httpx.Client(
@@ -1044,17 +878,14 @@ def _sync_push_http(
             pool=connect_timeout,
         ),
     ) as client:
-        for win_idx, (win_since, win_before) in enumerate(date_windows):
+        for win_idx, revisions in enumerate(batches):
             win_existed, win_convs, win_bytes, win_owned = _post_window_with_bisect(
                 url=url,
                 headers=headers,
                 client=client,
                 db_path=db_path,
-                filters=filters,
-                since=win_since,
-                before=win_before,
-                connect_timeout=connect_timeout,
-                command_timeout=command_timeout,
+                revisions=revisions,
+                receipts=receipts,
                 token_source=token_source,
                 progress=progress,
             )
@@ -1065,15 +896,14 @@ def _sync_push_http(
             total_owned = _sum_owned(total_owned, win_owned)
             progress.window_done(win_convs, win_bytes)
 
-            if should_update_cursor and win_convs > 0:
+            if receipts is not None and win_convs > 0:
                 from siftd.config_sync import update_last_push
 
-                cursor_ts = win_before or now
-                update_last_push(remote.name, cursor_ts, filter_signature=current_sig)
+                update_last_push(remote.name, now, filter_signature=current_sig)
 
     progress.done()  # resolve the bar to ✓ now that every window has posted
 
-    last_push_updated = should_update_cursor and total_conversations > 0
+    last_push_updated = receipts is not None and total_conversations > 0
     return PushResult(
         conversations=total_conversations,
         size_bytes=total_size_bytes,
@@ -1081,7 +911,7 @@ def _sync_push_http(
         remote_existed=remote_existed,
         dry_run=False,
         last_push_updated=last_push_updated,
-        windows=len(date_windows),
+        windows=len(batches),
         owned=total_owned,
     )
 

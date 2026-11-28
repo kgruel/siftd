@@ -1127,7 +1127,7 @@ examples:
     p_push.add_argument("--since", metavar="DATE", type=date_arg,
                         help=f"Push conversations after this date ({DATE_VOCABULARY})")
     p_push.add_argument("--all", action="store_true", dest="push_all",
-                        help="Push all conversations (ignore last_push)")
+                        help="Resend all matching conversations")
     p_push.add_argument("--dry-run", action="store_true",
                         help="Preview what would be pushed without transferring")
     p_push.add_argument("-w", "--workspace", metavar="SUBSTR",

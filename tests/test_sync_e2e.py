@@ -342,3 +342,76 @@ class TestStagedReceive:
         inbox = json.loads(status.stdout)["inbox"]
         assert inbox["pending"] == 0
         assert inbox["last"]["status"] == "done"
+
+
+def test_push_delivers_reingest_during_transfer(tmp_path, monkeypatch):
+    from siftd.adapters import codex_cli
+    from siftd.api import sync
+    from siftd.domain.sync import SyncRemote
+    from siftd.ingestion import ingest_all
+
+    logs = tmp_path / "sessions"
+    logs.mkdir()
+    log = logs / "rollout-session.jsonl"
+    timestamp = "2024-01-01T00:00:00Z"
+    source, target = tmp_path / "source.db", tmp_path / "target.db"
+    remote = SyncRemote("test", None, str(target), last_push="2026-01-01", last_sent="2026-01-01")
+    discover = codex_cli.discover
+    monkeypatch.setattr(codex_cli, "discover", lambda locations=None: discover([str(logs)]))
+
+    def append(kind, payload):
+        with log.open("a") as out:
+            print(json.dumps({"timestamp": timestamp, "type": kind, "payload": payload}), file=out)
+
+    def turn(text):
+        append("response_item", {"type": "message", "role": "user",
+                                 "content": [{"type": "input_text", "text": text}]})
+        with closing(open_database(source)) as conn:
+            stats = ingest_all(conn, [codex_cli])
+            assert stats.files_errored == 0
+
+    def snapshot(path):
+        with closing(sqlite3.connect(path)) as conn:
+            return conn.execute("SELECT id FROM conversations").fetchall(), conn.execute(
+                "SELECT id, conversation_id FROM events ORDER BY id"
+            ).fetchall()
+
+    append("session_meta", {"id": "revision-test", "cwd": "/tmp/review"})
+    turn("first turn")
+    assert sync.sync_push(source, remote).conversations == 1
+    original = snapshot(target)
+    assert original == snapshot(source)
+    turn("second turn")
+    revision = snapshot(source)
+    assert len(revision[0]) == 1 and revision[0] != original[0]
+    assert len(revision[1]) > len(original[1])
+    assert sync.sync_push(source, remote, since="2025-01-01").conversations == 0
+    assert sync.sync_push(source, remote, dry_run=True).conversations == 1
+
+    push_local = sync._push_local
+    with monkeypatch.context() as patch:
+        def append_during_push(*args):
+            turn("third turn")
+            return push_local(*args)
+
+        patch.setattr(sync, "_push_local", append_during_push)
+        assert sync.sync_push(source, remote).conversations == 1
+    assert snapshot(target) == revision
+    assert sync.sync_push(source, remote).conversations == 1
+    assert snapshot(target) == snapshot(source)
+    assert len(snapshot(target)[1]) > len(revision[1])
+    assert sync.sync_push(source, remote).conversations == 0
+
+
+def test_push_filter_change_includes_previously_excluded_revisions(tmp_path):
+    from siftd.api.sync import sync_push
+    from siftd.domain.sync import SyncRemote
+
+    source = _seed_db(tmp_path)
+    target = tmp_path / "filtered.db"
+    remote = SyncRemote("filtered", None, str(target))
+    assert sync_push(source, remote, tag=["private"]).conversations == 1
+    assert _external_ids(target) == {"b"}
+    assert sync_push(source, remote, tag=["public"]).conversations == 1
+    assert _external_ids(target) == {"a", "b"}
+    assert sync_push(source, remote, tag=["public"]).conversations == 0
