@@ -22,4 +22,5 @@ jobs:
           persist-credentials: false
       - run: ./dev upstream-format "$ADAPTER"
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           ADAPTER: ${{ matrix.adapter }}

@@ -14,7 +14,15 @@ if (( $# < 1 || $# > 2 )); then
 fi
 
 release_version() {
-    curl -fsSL --retry 2 --max-time 30 "$1" | jq -er "$2 | strings | select(length > 0)"
+    local url=$1 field=$2
+    local -a headers=()
+    if [[ $url == https://api.github.com/* && -n ${GITHUB_TOKEN:-} ]]; then
+        headers=(-H "Authorization: Bearer $GITHUB_TOKEN")
+    fi
+    if ! curl -fsSL --retry 2 --max-time 30 "${headers[@]}" "$url" | jq -er "$field | strings | select(length > 0)"; then
+        echo "Could not read release metadata from $url." >&2
+        return 2
+    fi
 }
 
 adapter=$1
@@ -64,7 +72,10 @@ case "$adapter" in
             status=0
             for package in opencode-ai @opencode/cli; do
                 version=$(release_version "https://registry.npmjs.org/$package/latest" .version)
-                "$0" "$adapter" "v$version" || status=1
+                "$0" "$adapter" "v$version" || {
+                    rc=$?
+                    if (( rc > status )); then status=$rc; fi
+                }
             done
             exit "$status"
         fi

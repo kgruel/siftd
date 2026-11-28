@@ -25,7 +25,9 @@ parse below fails loudly — rather than passing vacuously — if it changes.
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -118,3 +120,21 @@ def test_upstream_format_schedule_covers_every_core_adapter():
     matrix = re.search(r"^        adapter: (.+)$", workflow, re.MULTILINE)
     assert matrix is not None
     assert set(json.loads(matrix[1])) == core
+
+
+def test_upstream_release_token_is_scoped_to_github(tmp_path):
+    # Run the actual release-only paths against a fake transport.
+    curl = tmp_path / "curl"
+    curl.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE"\n'
+        """echo '{"tag_name":"test-release","version":"test-release"}'\n"""
+    )
+    curl.chmod(0o755)
+    capture = tmp_path / "curl-arguments"
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "GITHUB_TOKEN": "test-only", "CAPTURE": str(capture)}
+    tracker = _CI_YML.parents[2] / "scripts/upstream-format.sh"
+    for adapter in ("copilot_cli", "antigravity_cli"):
+        assert subprocess.run([tracker, adapter], env=env).returncode == 1
+        assert ("Authorization: Bearer test-only" in capture.read_text()) == (adapter == "copilot_cli")
+    curl.write_text("#!/bin/sh\nexit 22\n")
+    assert subprocess.run([tracker, "copilot_cli"], env=env).returncode == 2
