@@ -15,6 +15,7 @@ import json
 import os
 import sqlite3
 from collections.abc import Iterable, Iterator
+from contextlib import closing
 from pathlib import Path
 
 from siftd.adapters.records import (
@@ -85,10 +86,17 @@ def discover(locations=None) -> Iterable[Source]:
     roots = locations or DEFAULT_LOCATIONS
     if not locations and (xdg := os.environ.get("XDG_DATA_HOME")):
         roots = [str(Path(xdg) / "opencode"), *roots]
+    override = os.environ.get("OPENCODE_DB") if not locations else None
+    if override == ":memory:":
+        return
+    if override:
+        # databasePath resolves a relative filename inside the active data directory.
+        paths = [Path(roots[0]).expanduser() / override]
+    else:
+        bases = (Path(location).expanduser() for location in roots)
+        paths = [base if base.is_file() else base / "opencode.db" for base in bases]
     seen: set[Path] = set()
-    for location in roots:
-        base = Path(location).expanduser()
-        db_path = base if base.is_file() else base / "opencode.db"
+    for db_path in paths:
         if db_path.is_file() and db_path not in seen:
             seen.add(db_path)
             yield Source(kind="sqlite", location=db_path)
@@ -99,7 +107,16 @@ def can_handle(source: Source) -> bool:
     if source.kind != "sqlite":
         return False
     path = Path(source.location)
-    return path.name == "opencode.db"
+    if path.name == "opencode.db":
+        return True
+    # A configured database can have any filename. Only claim other SQLite
+    # files when their schema identifies an OpenCode v1 or v2 projection.
+    try:
+        with closing(open_external_db(path)) as conn:
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
+    except sqlite3.Error:
+        return False
+    return {"session", "message", "part"} <= tables or {"session_v2", "session_message"} <= tables
 
 
 def change_paths(source: Source) -> list[Path]:

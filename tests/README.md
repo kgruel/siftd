@@ -114,7 +114,7 @@ docstring so its row is meaningful.
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
 | `tests/` | 212 | 3703 |
-| `tests/adapters/` | 21 | 492 |
+| `tests/adapters/` | 21 | 493 |
 | `tests/architecture/` | 18 | 101 |
 | `tests/cli/` | 31 | 696 |
 | `tests/snapshots/` | 1 | 5 |
@@ -352,7 +352,7 @@ docstring so its row is meaningful.
 | [adapters/test_golden.py](adapters/test_golden.py) | 1 | Parametrized golden-fixture tests for adapter parse() contracts. |
 | [adapters/test_infra.py](adapters/test_infra.py) | 13 | Tests for adapter infrastructure: validation, registry, SDK utilities. |
 | [adapters/test_jsonl_edges.py](adapters/test_jsonl_edges.py) | 3 | — |
-| [adapters/test_opencode.py](adapters/test_opencode.py) | 27 | Tests for the OpenCode adapter: the decoder, the row reader, the content revision, and peek's deferral. |
+| [adapters/test_opencode.py](adapters/test_opencode.py) | 28 | Tests for the OpenCode adapter: the decoder, the row reader, the content revision, and peek's deferral. |
 | [adapters/test_peek_projection.py](adapters/test_peek_projection.py) | 22 | Peek built from the assembler: the projection's own contract, and claude_code's hooks over it. |
 | [adapters/test_pi_agent.py](adapters/test_pi_agent.py) | 3 | Tests for Pi Agent adapter. |
 | [adapters/test_pi_agent_decoding.py](adapters/test_pi_agent_decoding.py) | 34 | Pi Agent decoding: each test names the placement or conversion it pins, and the defect it replaces. |

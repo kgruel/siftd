@@ -81,6 +81,28 @@ def _reasons(assembly, disposition):
     return {reason for (d, reason) in assembly.ledger.reasons if d == disposition}
 
 
+@pytest.mark.parametrize("absolute", [True, False])
+def test_discovery_uses_the_configured_database_filename(tmp_path, monkeypatch, absolute):
+    data = tmp_path / "xdg"
+    directory = data / "opencode"
+    directory.mkdir(parents=True)
+    db = directory / "custom.sqlite"
+    load_golden_input("opencode", "native_v2", tmp_path).as_path.rename(db)
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    monkeypatch.setenv("OPENCODE_DB", str(db) if absolute else db.name)
+    source, = opencode.discover()
+    assert source.as_path == db and opencode.can_handle(source)
+    (conv,) = adapt(opencode).parse(source)
+    assert conv.external_id == "opencode::ses_v2_reader"
+    monkeypatch.setenv("OPENCODE_DB", ":memory:")
+    assert list(opencode.discover()) == []
+    source, = opencode.discover([str(db)])
+    assert opencode.can_handle(source)
+    unrelated = directory / "other.sqlite"
+    sqlite3.connect(unrelated).close()
+    assert not opencode.can_handle(_source(unrelated))
+
+
 class TestDecoding:
     @pytest.mark.parametrize("proof", [
         {},  # The producer total is optional.
