@@ -550,3 +550,220 @@ test "the strip's shares that do not fit whole are one +N"
   expect tree missing "share-via:claude_code"
   expect text "share-via-more" == "+3"
   expect text "share-by-more" == "+3"
+
+// ---- Pass two, through the probe: bays as beads or sediment, the dense horizon, ghost arcs ----
+// A journey's window is narrow unless it says otherwise (a strip has no bays), so each says 1440x900.
+// The stand-in has five rows; `request POST "/__fixture" {"n": N}` then `reload` gives it N more (ui/server.ts),
+// enough for sediment (36 or more held) and a horizon (1,201 kept). Each such journey sets it and the last puts it back.
+// `probed.ghosts` is the last set of arcs the draw drew: it stays when the pointer leaves, so a journey reads it after
+// the probe's own press has taken the pointer away. A journey cannot press Tab onto a control, so a key on the lift
+// button (Shift, which does nothing else) stands for focusing it.
+
+test "a small catch is beads, and hovering its bay says where its grains would go, in each arrangement"
+  size 1440x900
+  clock data
+  clock +1500
+  tap "field-probe"
+  clock data
+  expect state probed.ghosts == ""
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  clock +1500
+  tap "mesh-1" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.bays == "0:beads:3"
+  expect state probed.horizon == false
+  expect state probed.jewels == 0
+  expect state probed.ghosts == "pan:3,edge:1"
+  tap "arrange-ws"
+  clock data
+  clock +1500
+  tap "mesh-1" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.ghosts == "pan:3,edge:0"
+  tap "arrange-plate"
+  clock data
+  clock +1500
+  tap "mesh-1" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.bays == "0:beads:3"
+  expect state probed.ghosts == "pan:3,edge:1"
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.awake == 0
+  expect state probed.animating == false
+
+test "focusing a bay's lift button from the keys shows the same arcs as hovering the bay"
+  size 1440x900
+  clock data
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  clock +1500
+  expect state ghost == -1
+  type "mesh-1-lift" key "Shift"
+  clock data
+  expect state ghost == 0
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.ghosts == "pan:3,edge:1"
+  expect state ghost == -1
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.awake == 0
+  expect state probed.animating == false
+
+test "1,200 kept is beads; 1,201 is a horizon of sixty jewels"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 1195}
+  reload
+  clock data
+  clock +1500
+  tap "field-probe"
+  clock data
+  expect state probed.n == 1200
+  expect state probed.horizon == false
+  expect state probed.jewels == 0
+  request POST "/__fixture" {"n": 1196}
+  reload
+  clock data
+  clock +1500
+  tap "field-probe"
+  clock data
+  expect state probed.n == 1201
+  expect state probed.horizon == true
+  expect state probed.jewels == 60
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.awake == 0
+  expect state probed.animating == false
+
+test "a big bay is sediment under a dense horizon; its arcs are the same in every arrangement; lifting it leaves the horizon"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 1600}
+  reload
+  clock data
+  type "field" "tokens:<7m"
+  type "field" key "Enter"
+  clock data
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.n == 1605
+  expect state probed.horizon == true
+  expect state probed.jewels == 60
+  expect state probed.bays == "0:strata:348"
+  expect state probed.ghosts == ""
+  tap "mesh-1" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.ghosts == "pan:348,edge:0"
+  tap "arrange-plate"
+  clock data
+  clock +2000
+  tap "mesh-1" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.horizon == false
+  expect state probed.jewels == 0
+  expect state probed.bays == "0:strata:348"
+  expect state probed.ghosts == "pan:348,edge:0"
+  tap "arrange-when"
+  clock data
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.horizon == true
+  expect state probed.jewels == 60
+  tap "mesh-1-lift"
+  clock data
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.bays == ""
+  expect state probed.horizon == true
+  expect state probed.jewels == 60
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.awake == 0
+  expect state probed.animating == false
+
+test "two big bays: the arcs split between the next bay and the pan, past the clock's edge, and the summary follows the arrangement"
+  size 1440x900
+  epoch "2026-11-28T12:00:00Z"
+  clock data
+  request POST "/__fixture" {"n": 1600}
+  reload
+  clock data
+  type "field" "7d"
+  type "field" key "Enter"
+  clock data
+  type "field" "tokens:<7m"
+  type "field" key "Enter"
+  clock data
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.bays == "0:strata:1393,1:strata:40"
+  expect state probed.horizon == false
+  expect state probed.ghosts == ""
+  tap "mesh-1" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.ghosts == "pan:1085,bay1:308,edge:1083"
+  tap "arrange-ws"
+  clock data
+  clock +2000
+  tap "mesh-1" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.ghosts == "pan:1085,bay1:308,edge:0"
+  tap "mesh-2" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.ghosts == "pan:40,edge:0"
+  tap "arrange-plate"
+  clock data
+  clock +2000
+  tap "mesh-1" hover
+  clock +100
+  tap "field-probe"
+  clock data
+  expect state probed.bays == "0:strata:1393,1:strata:40"
+  expect state probed.ghosts == "pan:1085,bay1:308,edge:1083"
+  clock +2000
+  tap "field-probe"
+  clock data
+  expect state probed.awake == 0
+  expect state probed.animating == false
+
+test "the stand-in is put back to its five rows"
+  size 1440x900
+  clock data
+  request POST "/__fixture" {"n": 0}
+  reload
+  clock data
+  clock +1500
+  tap "field-probe"
+  clock data
+  expect state probed.n == 5
+  expect state probed.bays == ""

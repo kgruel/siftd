@@ -149,7 +149,7 @@ field is a short strip of the grains instead of the stage.
 | `lib/opening.ts` | A conversation's title as a person would give it: a harness's wrapping taken off. |
 | `lib/format.ts`, `lib/marks.ts` | Numbers and dates; which mark and name a service or lab goes by. |
 | `MOTION.md` | The timing sheet: what moves, how long, on which curve, the flight's mass and springs, and what deliberately does not. |
-| `server.ts` | A five-conversation stand-in for `siftd serve`, for the tests only. |
+| `server.ts` | A five-conversation stand-in for `siftd serve`, for the tests only. A journey that needs a big pan posts `{"n": N}` to `/__fixture` and reloads: N more deterministic rows until it posts 0. |
 | `tools/` | A 20,000-conversation stand-in, a frame sampler, a screenshot tool, the specimen card's PNG saver (`card.mjs`) and the sound generator (`gen-sounds.ts`); see `tools/README.md`. |
 | `app.test.contract`, `tests/` | Browser journeys; unit tests. |
 | `assets/fonts/` | Ioskeley Mono and Newsreader, subset to Latin plus code symbols. Both are OFL; the licences sit beside them. |

@@ -19,6 +19,24 @@ const CORPUS: Fixture[] = [
   { id: '01E', harness: 'codex_cli', workspace: '/home/ada/code/archive', model: 'gpt-6.2-astra', started_at: '2026-11-16T09:00:00Z', prompts: 0, tokens: 90_000, cost: 0.1, tags: [], opening: '', reply: 'Indexed nothing new.' },
 ];
 
+// A journey that needs a big pan (a bay of 36 or more, a horizon of 1,201) asks for one: `request POST "/__fixture"
+// {"n": 1300}`, then `reload`. The list then answers the five rows above and `n` more, deterministic, over 40 days;
+// `{"n": 0}` puts it back. By default there are none, so the five-row behaviour is exactly as it was.
+let EXTRA: Fixture[] = [];
+const MODELS: [string, string][] = [['claude_code', 'claude-opus-5-5'], ['claude_code', 'claude-opus-5-5'], ['codex_cli', 'gpt-6.2-astra'], ['antigravity_cli', 'gemini-4-neon'], ['codex_cli', 'gpt-6.2-astra']];
+function extras(n: number): Fixture[] {
+  const t0 = Date.parse('2026-11-27T00:00:00Z');
+  return Array.from({ length: n }, (_, i) => {
+    const [harness, model] = MODELS[i % 5]!;
+    return {
+      id: `X${String(i).padStart(5, '0')}`, harness, workspace: `/home/ada/code/${['siftd', 'portal', 'archive', 'lab'][i % 4]}`, model,
+      started_at: new Date(t0 - ((i * 7919) % 960) * 3_600_000 - (i % 60) * 60_000).toISOString().replace('.000Z', 'Z'), prompts: 1 + (i % 4),
+      tokens: 20_000 + ((i * 104729) % 9_000_000), cost: i % 9 === 4 ? null : Math.round((0.02 + ((i * 6007) % 100003) / 997) * 100) / 100, tags: [],
+      opening: `Bulk conversation ${i}`, reply: 'Done.',
+    };
+  });
+}
+
 // --- what happened in each conversation -------------------------------------
 
 interface Call { id: string; name: string; status: string; input: object; result: object; stdout?: string }
@@ -288,7 +306,16 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
   '/api/v1/conversations': (req) => {
     const q = new URL(req.url).searchParams;
     const visible = (q.get('visible') ?? '').split(',').map((s) => s.trim());
-    return send({ conversations: CORPUS.filter((c) => mentions(c, termsOf(q.get('search') ?? ''))).map((c) => summary(c, visible)) });
+    return send({ conversations: [...CORPUS, ...EXTRA].filter((c) => mentions(c, termsOf(q.get('search') ?? ''))).map((c) => summary(c, visible)) });
+  },
+  '/__fixture': async (req) => {
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+    if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
+    const body: any = await req.json().catch(() => undefined);
+    const n = Number(body?.n);
+    if (!Number.isInteger(n) || n < 0 || n > 5000) return send({ error: 'n must be a whole number from 0 to 5000' }, 400);
+    EXTRA = extras(n);
+    return send({ extra: EXTRA.length });
   },
   '/api/v1/conversations/:id': (req) => {
     const c = find(req.params.id);
