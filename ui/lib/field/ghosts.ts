@@ -52,7 +52,11 @@ function inBay(t: Targets, i: number, m: number): [number, number] {
     const y = plateHeight(t, t.cost[i]!);
     return [b.drift.base - crestAt(b.drift, y) - 1.5, y];
   }
-  const x = b.x0 + (0.1 + 0.8 * hash(i, 5)) * (b.x1 - b.x0);
+  // On the pile itself: where its surface stands above the floor.
+  let lo = -1, hi = -1;
+  for (let k = 0; k < b.sky.top.length; k++) if (b.sky.top[k]! < b.floor - 0.5) { if (lo < 0) lo = k; hi = k; }
+  const a = lo < 0 ? b.x0 : b.sky.x0 + lo, z = lo < 0 ? b.x1 : b.sky.x0 + hi;
+  const x = a + (0.08 + 0.84 * hash(i, 5)) * (z - a);
   return [x, skyAt(b.sky, x, b.floor) - 1];
 }
 
@@ -109,23 +113,23 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
     }
   }
   if (out.length > 0 && k) {
-    const scale = Math.max(3_600_000, (k.t1 - k.t0) * 0.35);
+    // Beyond an edge the gutter takes them as a small pile: columns outward by how far outside each
+    // is (nearest at the clock's edge), a few to a column, so the spread is monotone and no two share a pixel.
+    const usable = GUTTER_W - EDGE_IN - EDGE_OUT, taken = new Set<string>();
     for (const side of [-1, 1]) {
       const these = out.filter((o) => o.side === side).sort((a, b) => a.d - b.d || a.q - b.q);
-      let lastX = NaN, row = 0;
-      for (const o of these) {
-        const u = 1 - Math.exp(-o.d / scale);
-        const reach = EDGE_IN + u * (GUTTER_W - EDGE_IN - EDGE_OUT);
-        const x = side < 0 ? k.x0 - reach : k.x1 + reach;
-        // Two on one pixel stack a row up instead.
-        row = Math.round(x) === Math.round(lastX) ? row + 1 : 0;
-        lastX = x;
+      const per = Math.max(1, Math.ceil(these.length / (usable + 1))), cols = Math.max(1, Math.ceil(these.length / per));
+      these.forEach((o, r) => {
+        const col = Math.floor(r / per), u = cols === 1 ? 0 : col / (cols - 1);
+        const x = side < 0 ? k.x0 - EDGE_IN - u * usable : k.x1 + EDGE_IN + u * usable;
+        let y = g.y[o.q]! >= 0 ? g.y[o.q]! : floorY - 1;
+        while (taken.has(`${Math.round(x)},${Math.round(y)}`)) y -= 2.5;
+        taken.add(`${Math.round(x)},${Math.round(y)}`);
         g.x[o.q] = x;
-        const base = g.y[o.q]! >= 0 ? g.y[o.q]! : floorY - 1;
-        g.y[o.q] = base - row * 2.5;
+        g.y[o.q] = y;
         // The arc fades toward the edge: the further outside, the fainter.
         g.a[o.q] = 1 - 0.6 * u;
-      }
+      });
     }
   }
   memo = g;

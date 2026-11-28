@@ -778,8 +778,9 @@ function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
   const ax = new Float32Array(g.n), ay = new Float32Array(g.n), boost = new Float32Array(g.n);
   for (let q = 0; q < g.n; q++) {
     const i = g.i[q]!, x0 = S.x[i]!, y0 = S.y[i]!, x1 = g.x[q]!, y1 = g.y[q]!, m = t.mass[i]!;
-    // The apex a toss of J/m would reach: lower for the dear.
-    ax[q] = (x0 + x1) / 2; ay[q] = Math.min(y0, y1) - 120 / Math.sqrt(m);
+    // The apex a toss of J/m would reach, lower for the dear; a short hop lofts less, and none leaves the stage.
+    const loft = (120 / Math.sqrt(m)) * Math.max(0.45, Math.min(1, Math.abs(x1 - x0) / 300));
+    ax[q] = (x0 + x1) / 2; ay[q] = Math.max(6, Math.min(y0, y1) - loft);
     boost[q] = (0.78 + 0.22 * Math.min(1, (m - 1) / 3)) * g.a[q]!;
   }
   c.save();
@@ -787,7 +788,7 @@ function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
   c.lineCap = 'round';
   for (let col = 0; col < COLOURS; col++) {
     for (let lv = 1; lv <= GHOST_LEVELS; lv++) {
-      c.strokeStyle = rgbaOf(P.ore[col]!, (lv / GHOST_LEVELS) * (P.dark ? 0.85 : 0.75));
+      c.strokeStyle = rgbaOf(P.ore[col]!, (lv / GHOST_LEVELS) * (P.dark ? 0.72 : 0.6));
       c.beginPath();
       let any = false;
       for (let q = 0; q < g.n; q++) {

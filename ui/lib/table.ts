@@ -1310,7 +1310,7 @@ function plateDrift(t: Targets, f: Facts, list: readonly number[], a: BayArea, g
   const tops = new Float32Array(L * n), run = new Float32Array(n);
   for (let l = 0; l < L; l++) {
     for (let k = 0; k < n; k++) run[k]! += count[l * n + k]!;
-    tops.set(smooth(run, 3 / ds), l * n);
+    tops.set(smooth(run, 5 / ds), l * n);
   }
   let most = 0;
   for (let k = 0; k < n; k++) most = Math.max(most, tops[(L - 1) * n + k]!);
