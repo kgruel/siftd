@@ -399,7 +399,7 @@ def test_a_commit_that_lands_after_the_first_parse_is_seen_by_the_next_ingest(tm
 
 
 def test_first_query_repairs_v14_opencode_totals_without_the_source(tmp_path, capsys):
-    source = load_golden_input("opencode", "tool_use", tmp_path).as_path().rename(tmp_path / "opencode.db")
+    source = load_golden_input("opencode", "tool_use", tmp_path).as_path.rename(tmp_path / "opencode.db")
     # Scale the fixture so the model-usage report's two-decimal MTok values
     # distinguish 0.51 (v14) from 0.56 (500k uncached + 50k read + 10k write).
     with closing(sqlite3.connect(source)) as raw:
