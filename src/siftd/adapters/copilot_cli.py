@@ -136,9 +136,9 @@ class CopilotDecoder:
         # A resumed run can reuse a provider ID. Agent-specific turn boundaries
         # distinguish those calls, even when the CLI restarts its own turnId at 0.
         self._turns: Counter[str | None] = Counter()
-        self._message_for_call: dict[tuple[str | None, int, str], str] = {}
+        self._messages_for_call: dict[str, dict[tuple[str | None, int], str]] = {}
         self._receipts: list[tuple[tuple[str | None, int, str], Usage, dict[str, int]]] = []
-        self._seen_receipts: set[tuple[str, int]] = set()
+        self._seen_receipts: set[tuple[str, int] | str] = set()
         self._cwd: str | None = None
         self._branch: str | None = None
 
@@ -165,7 +165,7 @@ class CopilotDecoder:
         if kind == "assistant.message":
             return self._assistant(data, at, agent)
         if kind == "session.usage_record":
-            return [self._usage_receipt(data, at, agent)]
+            return [self._usage_receipt(data, at, agent, unit.get("id"))]
         if kind == "tool.execution_complete":
             return [self._tool_result(data, at)]
         if kind == "session.start":
@@ -180,8 +180,8 @@ class CopilotDecoder:
     def finish(self) -> list[Record]:
         """The conversation's name and workspace: the file's last header, stated once."""
         records: list[Record] = []
-        for call_id, usage, details in self._receipts:
-            if key := self._message_for_call.get(call_id):
+        for (agent, turn, call_id), usage, details in self._receipts:
+            if key := self._receipt_target(agent, turn, call_id):
                 records.append(UsageRec(at=None, usage=usage, usage_details=details, target_key=key))
             else:
                 records.append(Unknown(reason="usage_record:no-matching-message"))
@@ -205,7 +205,18 @@ class CopilotDecoder:
         blocks = [ContentBlock(block_type="text", content={"text": content})] if content else []
         return PromptRec(at=at, content=blocks)
 
-    def _usage_receipt(self, data: dict, at: str | None, agent: str | None) -> Record:
+    def _receipt_target(self, agent: str | None, turn: int, call_id: str) -> str | None:
+        windows = self._messages_for_call.get(call_id, {})
+        if key := windows.get((agent, turn)):
+            return key
+        # A delayed receipt can cross a turn boundary. Use an unambiguous
+        # match within its agent, or across agents if the envelope omitted it.
+        candidates = {key for (owner, _), key in windows.items() if owner == agent}
+        if not candidates and agent is None:
+            candidates = set(windows.values())
+        return next(iter(candidates)) if len(candidates) == 1 else None
+
+    def _usage_receipt(self, data: dict, at: str | None, agent: str | None, event_id: object) -> Record:
         raw = data.get("usage")
         if not isinstance(raw, dict):
             return Unknown(reason="usage_record:no-usage")
@@ -215,13 +226,16 @@ class CopilotDecoder:
             call_id = accounting.get("usageId")
         if not isinstance(call_id, str) or not call_id:
             return Unknown(reason="usage_record:no-api-call-id")
+        identity: tuple[str, int] | str | None = event_id if isinstance(event_id, str) and event_id else None
         if isinstance(accounting, dict):
             source = accounting.get("sourceSessionId")
             sequence = json_integer(accounting.get("sequence"))
             if isinstance(source, str) and source and sequence is not None:
-                if (source, sequence) in self._seen_receipts:
-                    return Ignored(reason="usage_record:replayed")
-                self._seen_receipts.add((source, sequence))
+                identity = (source, sequence)
+        if identity is not None:
+            if identity in self._seen_receipts:
+                return Ignored(reason="usage_record:replayed")
+            self._seen_receipts.add(identity)
         inputs = json_integer(raw.get("inputTokens"))
         output = json_integer(raw.get("outputTokens"))
         reads = json_integer(raw.get("cacheReadTokens"))
@@ -242,7 +256,8 @@ class CopilotDecoder:
         message_id = data.get("messageId") or None
         call_id = data.get("apiCallId")
         if isinstance(call_id, str) and call_id and isinstance(message_id, str) and message_id:
-            self._message_for_call.setdefault((agent, self._turns[agent], call_id), message_id)
+            windows = self._messages_for_call.setdefault(call_id, {})
+            windows.setdefault((agent, self._turns[agent]), message_id)
         requests = data.get("toolRequests") or []
         extras: list[Record] = []
         if not isinstance(requests, list):

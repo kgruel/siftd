@@ -344,3 +344,44 @@ def test_billed_calls_across_chunks_agents_and_resumes(tmp_path):
         (13, 2), None, (None, 0), (0, None),
     ]
     assert responses[0].attributes["cache_creation_input_tokens"] == "3"
+
+
+def test_delegated_receipts_with_delayed_delivery(tmp_path):
+    # Reduced capture from Copilot CLI v1.0.117, using a deterministic local
+    # provider and the built-in task tool. The CLI reported 31 input (16
+    # cached) and 3 output. All three API calls have different provider IDs.
+    rows = [json.loads(line) for line in (FIXTURES_DIR / "copilot_cli_delegated_receipts.jsonl").read_text().splitlines()]
+    expected = [(13, 3), (9, 0), (9, 0)]
+    for delayed in (False, True):
+        if delayed:
+            # Replay the same observations across a turn boundary. Older envelopes
+            # can omit the child agent ID, but its API call ID remains unique.
+            receipts = [r for r in rows if r["type"] == "session.usage_record"]
+            rows = [r for r in rows if r["type"] != "session.usage_record"] + receipts
+            child = next(r for r in receipts if "agentId" in r)
+            del child["agentId"]
+        conv = _only(_write(tmp_path, rows))
+        responses = [r for prompt in conv.prompts for r in prompt.responses]
+        assert [(r.usage.input_tokens, r.usage.output_tokens) if r.usage else None for r in responses] == expected
+        assert [r.attributes["cache_read_input_tokens"] for r in responses] == ["8", "4", "4"]
+
+
+def test_receipt_fallback_counts_only_identifiable_replays(tmp_path):
+    def message(key, agent=None):
+        return _event("assistant.message", "T", {"messageId": key, "apiCallId": "same", "content": key}, agentId=agent)
+
+    def receipt(agent=None, **envelope):
+        return _event("session.usage_record", "T", {"usage": {"apiCallId": "same", "inputTokens": 7}},
+                      agentId=agent, **envelope)
+
+    rows = [_start(), _event("user.message", "T", {"content": "hello"}), message("first", "child"),
+            receipt("child", id="a"), receipt("child", id="a"), receipt("child", id="b"),
+            receipt("child"), receipt("child")]
+    # Four billable observations. Only a repeated envelope ID establishes replay.
+    assert _only(_write(tmp_path, rows)).prompts[0].responses[0].usage.input_tokens == 4 * 7
+    rows += [_event("assistant.turn_start", "T", agentId="child"), message("second", "child"),
+             _event("assistant.turn_start", "T", agentId="child"), receipt("child"), receipt(), receipt("another-child")]
+    path = _write(tmp_path, rows)
+    responses = _only(path).prompts[0].responses
+    assert responses[0].usage.input_tokens == 4 * 7 and responses[1].usage is None
+    assert _assembly(path).ledger.reasons[(Disposition.UNKNOWN, "usage_record:no-matching-message")] == 3
