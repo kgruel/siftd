@@ -201,6 +201,7 @@ def _v2_rows(conn: sqlite3.Connection, path: Path) -> Iterator[dict]:
     """Read native 2.x messages by seq; split assistant parts precede legacy inline content."""
     try:
         has_parts = bool(conn.execute("PRAGMA table_info(session_part)").fetchone())
+        has_legacy = bool(conn.execute("PRAGMA table_info(message)").fetchone())
         sessions = conn.execute(
             "SELECT id, directory, parent_id, fork_session_id, time_created, time_updated "
             "FROM session_v2 ORDER BY time_created, id"
@@ -217,10 +218,12 @@ def _v2_rows(conn: sqlite3.Connection, path: Path) -> Iterator[dict]:
                     "FROM session_part WHERE session_id = ? ORDER BY message_id, ordinal", (session["id"],),
                 ):
                     parts.setdefault(row["message_id"], []).append(row)
-            yield {"table": "session", "row": dict(session), "content_revision": _revision(session, messages, parts)}
+            originals = _v1_usage_for_v2(conn, session["id"], messages) if has_legacy else {}
+            revision = _revision(session, messages, parts, original_usage=originals)
+            yield {"table": "session", "row": dict(session), "content_revision": revision}
             for row in messages:
                 data = _json_object(row["data"])
-                yield {"table": "v2_message", "row": dict(row), "data": data}
+                yield {"table": "v2_message", "row": dict(row), "data": data, "original_usage": originals.get(row["id"])}
                 for part in parts.pop(row["id"], []):
                     yield {"table": "v2_part", "row": dict(part), "data": _json_object(part["data"])}
                 if row["type"] == "assistant" and data is not None:
@@ -238,7 +241,49 @@ def _v2_rows(conn: sqlite3.Connection, path: Path) -> Iterator[dict]:
         raise AdapterParseError(f"OpenCode source {path} has no readable 2.x session projection: {e}") from e
 
 
-def _revision(session: sqlite3.Row, messages: list[sqlite3.Row], parts: dict[str, list[sqlite3.Row]]) -> str:
+def _v1_usage_for_v2(conn: sqlite3.Connection, session_id: str, messages: list[sqlite3.Row]) -> dict:
+    """Recover measurements the upstream v1 migration omitted from its v2 rows."""
+    originals: dict[str, dict] = {}
+    summaries: dict[str, list[dict]] = {}
+    for row in conn.execute("SELECT id, data FROM message WHERE session_id = ?", (session_id,)):
+        data = _json_object(row["data"])
+        if not data or data.get("role") != "assistant" or not isinstance(data.get("tokens"), dict):
+            continue
+        facts = {k: data[k] for k in ("tokens", "modelID", "cost") if k in data}
+        originals[row["id"]] = facts
+        parent = _str_or_none(data.get("parentID"))
+        time = data.get("time")
+        if (parent and data.get("summary") is True and not data.get("error")
+                and isinstance(time, dict) and time.get("completed") is not None):
+            summaries.setdefault(parent, []).append(facts)
+
+    if not originals:
+        return {}
+    recovered = {}
+    for row in messages:
+        data = _json_object(row["data"])
+        if data is None:
+            continue
+        key = row["id"]
+        if row["type"] == "assistant" and key in originals:
+            # The v1 importer copied these four fields and discarded the total.
+            # Once native v2 updates any field, only its own snapshot applies.
+            old = originals[key]["tokens"]
+            tokens = data.get("tokens")
+            components = ("input", "output", "reasoning", "cache")
+            if isinstance(tokens, dict) and all(k in tokens and tokens[k] == old.get(k) for k in components):
+                recovered[key] = {"tokens": old}
+        elif row["type"] == "compaction" and data.get("status") == "completed" and "tokens" not in data:
+            # A migrated compact command becomes one message keyed by the old
+            # user ID. Its paired assistant summary originally owned the usage.
+            candidates = summaries.get(key, [])
+            if len(candidates) == 1:
+                recovered[key] = candidates[0]
+    return recovered
+
+
+def _revision(session: sqlite3.Row, messages: list[sqlite3.Row], parts: dict[str, list[sqlite3.Row]],
+              *, original_usage: dict | None = None) -> str:
     """A digest of every row a session was read from, in the order the reader yields them.
 
     Every column is covered, so an edit that moves no timestamp (same millisecond,
@@ -249,6 +294,8 @@ def _revision(session: sqlite3.Row, messages: list[sqlite3.Row], parts: dict[str
     rows += [("part", p) for message_parts in parts.values() for p in message_parts]
     for table, row in rows:
         digest.update(json.dumps([table, dict(row)], sort_keys=True, default=repr).encode())
+    if original_usage:
+        digest.update(json.dumps(original_usage, sort_keys=True).encode())
     return digest.hexdigest()
 
 
@@ -408,7 +455,14 @@ class OpencodeDecoder:
             model = data.get("model")
             facts = {"modelID": model.get("id") if isinstance(model, dict) else None,
                      "tokens": data.get("tokens"), "cost": data.get("cost")}
-            records = _response(key, at, facts, separate_reasoning=True)
+            original = unit.get("original_usage")
+            if original:
+                facts["tokens"] = original["tokens"]
+                if facts["modelID"] is None:
+                    facts["modelID"] = original.get("modelID")
+                if facts["cost"] is None:
+                    facts["cost"] = original.get("cost")
+            records = _response(key, at, facts, separate_reasoning=not original)
             if kind == "compaction" and isinstance(summary := data.get("summary"), str) and summary:
                 records.extend(_text("text", key, "assistant", at, {"text": summary}))
             return records

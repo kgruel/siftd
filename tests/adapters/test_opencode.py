@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from conftest import load_golden_input
 
 from siftd.adapters import opencode
 from siftd.adapters.contract import adapt
@@ -99,6 +100,46 @@ class TestDecoding:
         response, = conv.prompts[0].responses
         assert response.usage.output_tokens == 4
         assert response.attributes["reasoning_output_tokens"] == "6"
+
+    def test_v1_migration_keeps_the_matching_original_output_convention(self, tmp_path):
+        source = load_golden_input("opencode", "native_v2", tmp_path)
+        conn = _db(source.as_path)
+        _session(conn, "ses_v2_reader")
+        # v2.4.2's v1 migration copies the components and discards total.
+        original = {"input": 7, "output": 3, "reasoning": 2, "cache": {"read": 11, "write": 5}, "total": 26}
+        _message(conn, "ses_v2_reader", "msg_response_v2", _TS, {"role": "assistant", "tokens": original})
+        conn.commit()
+        (conv,) = adapt(opencode).parse(source)
+        (response,) = conv.prompts[0].responses
+        assert response.usage.output_tokens == 3
+        assert response.attributes["reasoning_output_tokens"] == "2"
+        # After a v2 edit the older v1 total no longer describes the response.
+        conn.execute("UPDATE session_message SET data = json_set(data, '$.tokens.output', 4) WHERE type = 'assistant'")
+        conn.commit()
+        conn.close()
+        (edited,) = adapt(opencode).parse(source)
+        assert edited.prompts[0].responses[0].usage.output_tokens == 6
+
+    def test_v1_migration_preserves_the_paired_compaction_request_usage(self, tmp_path):
+        source = load_golden_input("opencode", "native_v2", tmp_path)
+        conn = _db(source.as_path)
+        sid = "ses_v2_reader"
+        _session(conn, sid)
+        _message(conn, sid, "compact", _TS, {"role": "user"})
+        _message(conn, sid, "summary", _TS + 1, {
+            "role": "assistant", "summary": True, "parentID": "compact", "time": {"completed": _TS + 2},
+            "modelID": "compact-model", "cost": 0.005,
+            "tokens": {"input": 7, "output": 3, "reasoning": 2, "cache": {"read": 11, "write": 5}, "total": 28},
+        })
+        data = {"status": "completed", "reason": "auto", "summary": "The context", "time": {"created": _TS}}
+        conn.execute("INSERT INTO session_message VALUES (?,?,?,?,?,?,?)",
+                     ("compact", sid, "compaction", 3, _TS, _TS + 2, json.dumps(data)))
+        conn.commit()
+        conn.close()
+        (conv,) = adapt(opencode).parse(source)
+        _, summary = conv.prompts[0].responses
+        assert (summary.model, summary.usage.input_tokens, summary.usage.output_tokens) == ("compact-model", 7, 5)
+        assert summary.attributes["cost"] == "0.005"
 
     def test_a_session_reads_as_one_conversation_of_prompt_response_and_tool(self, tmp_path):
         path = tmp_path / "opencode.db"
