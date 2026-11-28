@@ -33,6 +33,7 @@ from siftd.adapters.records import (
 )
 from siftd.adapters.sdk import AdapterParseError, discover_files, json_integer
 from siftd.domain import ContentBlock, Source, Usage
+from siftd.domain.peek import cache_inclusive_input_tokens
 from siftd.safecall import epoch_ms_to_iso
 
 ADAPTER_INTERFACE_VERSION = 2
@@ -339,7 +340,7 @@ class VSCodeDecoder:
     | Unit or part | Becomes | Why |
     |---|---|---|
     | `session` | Session | The header. `sessionId` names the conversation (`vscode::<sessionId>`, the file stem when absent), `creationDate` starts it (without one, the latest request's timestamp), and the workspace comes from the sibling `workspace.json`. The header is the whole session, so it is also where each tool call's final emission is learned. |
-    | `request` | PromptRec, ResponseRec, then the tool records of its parts | One request is one user turn and the answer it drew. The prompt is keyed by `requestId`, the response by `responseId`, and `result.usage` is the response's usage. A request with no answer still gets an empty response. |
+    | `request` | PromptRec, ResponseRec, then the tool records of its parts | One request is one user turn and the answer it drew. The prompt is keyed by `requestId`, the response by `responseId`, and usage comes from whole-turn model totals, current request counters, or the older `result.usage`. A request with no answer still gets an empty response. |
     | `part:text` | content (text block) | Answer prose: a part with no `kind` and a string `value`. All 29 answer parts in the corpus. |
     | `part:thinking` | content (thinking block) | Model reasoning with text. |
     | `part:thinking:marker` | Ignored (`thinking:marker`) | A thinking part with an empty value: a metadata marker carrying an id and a title, or an encrypted-content id. 47 in the corpus, none with text. |
@@ -470,14 +471,16 @@ class VSCodeDecoder:
                 content.append(ContentBlock(block_type="unkeyed", content=part))
                 out.append(Unknown(reason="part:no-kind"))
 
+        model, usage, details = _request_usage(request)
         out.append(
             ResponseRec(
                 at=at,
                 content=content,
                 external_id=response_id,
                 key=response_id,
-                model=request.get("modelId"),
-                usage=_usage(request.get("result")),
+                model=model,
+                usage=usage,
+                usage_details=details,
             )
         )
         out.extend(self._tool_records(tool_parts, at=at, parent_key=response_id))
@@ -608,16 +611,50 @@ def _settled_state(part: dict) -> tuple[str, dict] | None:
     return None
 
 
-def _usage(result: Any) -> Usage | None:
-    """The request's token usage: a snapshot of the whole request, from ``result.usage``."""
-    if not isinstance(result, dict) or not isinstance(result.get("usage"), dict):
-        return None
-    usage = result["usage"]
-    prompt = usage.get("promptTokens")
-    completion = usage.get("completionTokens")
-    if prompt is None and completion is None:
-        return None
-    return Usage(input_tokens=json_integer(prompt), output_tokens=json_integer(completion))
+def _token_count(value: object) -> int | None:
+    count = json_integer(value)
+    return count if count is not None and count >= 0 else None
+
+
+def _request_usage(request: dict) -> tuple[str | None, Usage | None, dict[str, int]]:
+    """Decode one snapshot after replay, including calls by subagents in modelTotals."""
+    models: set[str] = set()
+    inputs = cached = outputs = 0
+    totals = request.get("modelTotals")
+    for entry in totals if isinstance(totals, list) else ():
+        if not isinstance(entry, dict):
+            continue
+        model = _ident(entry.get("model"))
+        native = _token_count(entry.get("inputTokens"))
+        read = _token_count(entry.get("cachedTokens"))
+        output = _token_count(entry.get("outputTokens"))
+        if model is None or native is None or read is None or output is None:
+            continue
+        models.add(model)
+        # VS Code preserves the host's input convention. Apply siftd's multi-provider
+        # rule per model before combining rows from potentially different hosts.
+        inputs += cache_inclusive_input_tokens(HARNESS_SOURCE, native, {"cache_read_input_tokens": read}) or 0
+        cached += read
+        outputs += output
+    if models:
+        billed_model = next(iter(models)) if len(models) == 1 else None
+        return billed_model, Usage(input_tokens=inputs, output_tokens=outputs), {"cache_read_input_tokens": cached}
+
+    result = request.get("result")
+    legacy = result.get("usage") if isinstance(result, dict) else None
+    # Current completionTokens spans the response. promptTokens covers only its
+    # latest call when no whole-turn model totals were persisted.
+    inputs_known = _token_count(request.get("promptTokens"))
+    outputs_known = _token_count(request.get("completionTokens"))
+    if isinstance(legacy, dict):
+        if inputs_known is None:
+            inputs_known = _token_count(legacy.get("promptTokens"))
+        if outputs_known is None:
+            outputs_known = _token_count(legacy.get("completionTokens"))
+    usage = None
+    if inputs_known is not None or outputs_known is not None:
+        usage = Usage(input_tokens=inputs_known, output_tokens=outputs_known)
+    return _ident(request.get("modelId")), usage, {}
 
 
 def _resolve_workspace(session_path: Path) -> str | None:

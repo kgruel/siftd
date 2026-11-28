@@ -365,6 +365,43 @@ class TestDecoding:
         (plain,) = adapt(vscode).parse(S(kind="file", location=JSONL_CASE))
         assert all(r.usage is None for p in plain.prompts for r in p.responses)
 
+    def test_model_totals_cover_every_call_and_take_precedence_over_snapshots(self, tmp_path):
+        request = _request(
+            modelTotals=[
+                {"model": "a", "inputTokens": 2, "cachedTokens": 21, "outputTokens": 3},
+                {"model": "b", "inputTokens": 20, "cachedTokens": 5, "outputTokens": 4},
+            ],
+            promptTokens=2, completionTokens=7, lastCallCompletionTokens=1,
+            result={"usage": {"promptTokens": 1, "completionTokens": 1}},
+        )
+        (conv,) = _assembly(_session_json(tmp_path, [request])).conversations
+        (response,) = conv.prompts[0].responses
+        # Multi-provider cache rule applied separately: (2 + 21) + 20.
+        assert response.usage == Usage(input_tokens=43, output_tokens=7)
+        assert response.attributes["cache_read_input_tokens"] == "26"
+        assert response.model is None
+
+    def test_model_totals_keep_zero_and_attribute_one_reported_model(self, tmp_path):
+        totals = [{"model": "billed", "inputTokens": 0, "cachedTokens": 0, "outputTokens": 0}]
+        path = _session_json(tmp_path, [_request(modelTotals=totals, promptTokens=99)])
+        (conv,) = _assembly(path).conversations
+        (response,) = conv.prompts[0].responses
+        assert response.usage == Usage(input_tokens=0, output_tokens=0)
+        assert response.attributes["cache_read_input_tokens"] == "0"
+        assert response.model == "billed"
+
+    @pytest.mark.parametrize(("fields", "expected"), [
+        ({"promptTokens": 3, "completionTokens": 5, "lastCallCompletionTokens": 1}, Usage(3, 5)),
+        ({"modelTotals": [{"model": "m"}], "completionTokens": 0}, Usage(None, 0)),
+        ({"promptTokens": 0, "result": {"usage": {"completionTokens": 2}}}, Usage(0, 2)),
+        ({"lastCallCompletionTokens": 3, "promptTokens": False}, None),
+    ])
+    def test_request_counters_preserve_absent_fields_and_whole_response_output(self, tmp_path, fields, expected):
+        (conv,) = _assembly(_session_json(tmp_path, [_request(**fields)])).conversations
+        (response,) = conv.prompts[0].responses
+        assert response.usage == expected
+        assert "cache_read_input_tokens" not in response.attributes
+
     def test_a_re_emitted_invocation_is_one_call_in_its_last_state(self, tmp_path):
         running = _invocation("c1", "Reading")
         done = {**running, "isComplete": True, "invocationMessage": {"value": "Read file"},
