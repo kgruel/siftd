@@ -652,6 +652,18 @@ native OpenCode 2.x database against the 2.4.2 sources. Its focused run passed
 441 tests with 16 skips. It identified two issues to fix before tagging and
 several smaller follow-ups.
 
+- **Copilot snapshot overlap (N1).** Changing a receipt model name or removing
+  it from a copy of the released resumed fixture produced 57 input and 9
+  output. The messages had contributed 22/3 a second time. The authoritative
+  shutdown gives 35/6, and the two measured responses still show 22/3. The
+  model-name mismatch is synthetic. With two billed models, A reporting 2
+  output, B omitting output and receipts proving 6, the rollup retains 2 on
+  A and an unpriced 4 without a model. Two measured zeroes override the
+  receipts. A receipt with only 8 cached input adds a floor of 8 to the 22
+  measured by separate calls. The conversation shows at least 30 across the
+  shutdown/resume boundary, and a wholly absent native input field remains
+  null in storage. Fourteen fixture variants check ingest, unchanged ingest,
+  reparse, deletion of derived tables and pricing/rollup rebuild through the CLI.
 - **Workspace cost (N2).** With both message receipts removed, the Copilot
   shutdown still bills 22 input (12 reads) and 3 output. At the test model's
   rates, (10 × $2.50 + 12 × $1.25 + 3 × $10) / 1M = $0.000070.
@@ -674,3 +686,19 @@ several smaller follow-ups.
   with an unbound header array before reading release metadata. The same
   `./dev upstream-format copilot_cli` now accepts the reviewed release and
   returns 0. The CLI test also checks unauthenticated requests and token scope.
+
+**Final verification at `62145041`.** Fable signed off on N1 and N2 with no
+blocking reproduction. It reran 25 Copilot cases through the CLI, removed and
+rebuilt the projections, reparsed the source, and checked the priced and
+unpriced portions of a two-model slice. Its five cost-report controls included
+a billed shutdown, a measured-zero shutdown, and a shutdown with no counters.
+The focused module run passed 150 tests. Separately, `./dev check --all`
+passed lint, architecture, base, serve, embeddings, slow and generated docs.
+
+Two limits matter when interpreting the results. The multi-model Copilot
+cases are mutations of the real single-model capture. Their unallocated
+usage makes the price a lower bound. Also, the existing conversation listing
+shows a cost of 0.0 for a priced model with no measured usage. The cost report
+omits that row, and session counters and response coverage preserve the
+difference from a measured zero. Changing the listing's cost convention
+would be a separate product decision.
