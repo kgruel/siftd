@@ -1,0 +1,94 @@
+// What every face of the instrument shares: the two type styles, and a
+// conversation as one line of a list at each size the pan shows it.
+use Row, Quote from "./shapes.contract"
+use Mark from "./marks.contract"
+
+// Small tracked capitals: the instrument's engraving.
+style Plate
+  font-family="Ioskeley Mono, ui-monospace, monospace"
+  font-size=10.5
+  letter-spacing=1.1
+  text-transform="uppercase"
+  color="ink.mute"
+
+style Fact
+  font-family="Ioskeley Mono, ui-monospace, monospace"
+  font-size=12
+  color="ink.soft"
+  font-variant-numeric="tabular-nums"
+
+fn plural(n: number, one: string, many: string): string = `${n} ${n == 1 ? one : many}`
+
+// A conversation in a list. What was asked is its handle; one with no prompt
+// of its own goes by its workspace. The same row is a rail line while a
+// conversation is open, a dense row among many, a taller one among a few
+// dozen and a slab among a handful: sifting makes things bigger.
+//
+// Its edges are the pan's: the mark sits on the pan's leading line, the title
+// one column in, and the time ends on the trailing line.
+component RowLine
+  props
+    r: Row
+    i: number
+    level: string
+    selected: bool
+    hot: bool
+    current: bool
+    href: string
+    quote: Quote
+    wide: bool
+    over: action
+  view
+    link id=`row-${i}` href=href display="flex" gap=12 color="ink" text-decoration="none" hover=over testId=`row-${r.id}`
+      align-items=(level == "rows" or level == "rail" ? "center" : "flex-start")
+      padding=(level == "rail" ? "7px 12px 7px 0" : level == "rows" ? "8px 0" : level == "tall" ? "14px 0" : "22px 0")
+      border-top="1px solid var(--line.soft)"
+      background-color=(current ? "kept.wash" : selected ? "kept.wash" : hot ? "raised" : "transparent")
+      box-shadow=(current or selected ? "inset 2px 0 0 var(--kept)" : "none")
+      aria-current=(current ? "true" : "false")
+      row flex="none" width=16 height=(level == "slabs" ? 32 : level == "tall" ? 26 : 20) align-items="center" justify-content="center" color=r.ore title=r.viaName
+        Mark(name=r.via, size=(level == "rail" ? 13 : 15))
+      column flex="1 1 12rem" min-width=0 gap=(level == "slabs" ? 10 : level == "tall" ? 6 : 3)
+        row align-items="baseline" gap=10 min-width=0
+          text (r.opening == "" ? r.workspace : r.opening) font-family="Newsreader, Georgia, serif" testId=`title-${i}`
+            font-size=(level == "rail" ? 14 : level == "rows" ? 16.5 : level == "tall" ? 20 : 27)
+            line-height=(level == "slabs" ? 1.22 : 1.3)
+            letter-spacing=(level == "slabs" ? -0.3 : 0)
+            font-style=(r.opening == "" ? "italic" : "normal") color=(r.opening == "" ? "ink.soft" : "ink")
+            overflow="hidden" text-overflow="ellipsis" min-width=0
+            line-clamp=(level == "rows" or level == "rail" ? 1 : level == "slabs" ? 3 : 2)
+          if level == "rows"
+            for tag in r.tags key=tag
+              text tag class=Plate flex="none" padding="0 5px" border="1px solid var(--line)" border-radius=2
+        if level == "tall" or level == "slabs" or (level == "rows" and not wide)
+          row align-items="center" gap=10 min-width=0 flex-wrap="wrap"
+            text r.workspace class=Plate flex="none" color="ink.soft"
+            text r.viaName class=Plate flex="none"
+            if r.model != "unknown"
+              row align-items="center" gap=5 flex="none" color="ink.mute"
+                Mark(name=r.by, size=11)
+                text r.model class=Plate
+            text r.turns class=Plate flex="none"
+            text `${r.tokens} tokens` class=Plate flex="none"
+            if r.cost != ""
+              text r.cost class=Plate flex="none"
+            if level != "rows"
+              for tag in r.tags key=tag
+                text tag class=Plate flex="none" padding="0 5px" border="1px solid var(--line)" border-radius=2
+        if quote.id != "" and level != "rail"
+          text font-size=12 color="ink.mute" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
+            text quote.before
+            text quote.hit color="kept" font-weight=500
+            text quote.after
+      if wide and level == "rows"
+        text r.workspace class=Plate flex="0 0 7rem" color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+        row align-items="center" gap=5 flex="0 0 12rem" min-width=0 color="ink.mute"
+          if r.model != "unknown"
+            Mark(name=r.by, size=11)
+            text r.model class=Plate white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
+        text r.turns class=Fact flex="0 0 4.5rem" text-align="right" color="ink.mute"
+        text r.tokens class=Fact flex="0 0 3.25rem" text-align="right"
+        text r.cost class=Fact flex="0 0 4rem" text-align="right"
+      text r.when class=Fact color="ink.mute" text-align="right" white-space="nowrap"
+        flex=(level == "rail" ? "none" : wide ? "0 0 5.25rem" : "none")
+        padding=(level == "tall" ? "5px 0 0" : level == "slabs" ? "10px 0 0" : "0")

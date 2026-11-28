@@ -1,0 +1,264 @@
+// The seam between the view and app.ts: every shape a source answers with.
+// A source answers exactly its shape (an extra field fails the resource), so a
+// change here is a change to lib/ and to app.contract.d.ts in the same commit.
+
+shape Time
+  epochAtZero: number
+  utcOffset: number
+
+shape Viewport
+  width: number
+  height: number
+  prefersReducedMotion: bool
+
+// Where things are, in pixels from the table's top-left corner (the table is
+// everything under the bar). lib/table.ts is the only place these are decided:
+// the view places its columns from them and the grains land on the same numbers.
+shape Geo
+  wide: bool
+  width: number
+  height: number
+  hopper: number
+  unit: number
+  screen: number
+  panX: number
+  panW: number
+  pad: number
+  head: number
+  assayY: number
+  assayH: number
+  fieldY: number
+  fieldH: number
+  axisH: number
+  listY: number
+  railW: number
+  spineX: number
+
+// One mesh and its bay. The last one is always the slot the next mesh will
+// stand in: empty (key "") or holding what is being typed.
+shape Mesh
+  key: string
+  n: number
+  kind: string
+  value: string
+  mark: string
+  held: number
+  pass: number
+  grade: string
+  slot: bool
+  state: string
+  x: number
+
+// A conversation as a 10px square: moved with translate, sized with scale.
+shape Grain
+  id: string
+  x: number
+  y: number
+  s: number
+  o: number
+  ore: string
+  lane: number
+  d: number
+  label: string
+
+// A part of what the pan is made of. token is the mesh a press adds.
+shape Share
+  token: string
+  mark: string
+  name: string
+  count: number
+  pct: string
+  ore: string
+  on: bool
+
+// One stratum of the field: a week, a workspace, a service or a lab.
+shape Bin
+  token: string
+  x: number
+  w: number
+  label: string
+  mark: string
+  kept: number
+  total: number
+  title: string
+
+shape Row
+  id: string
+  workspace: string
+  opening: string
+  when: string
+  model: string
+  via: string
+  viaName: string
+  by: string
+  ore: string
+  turns: string
+  tokens: string
+  cost: string
+  tags: string[]
+
+shape Hint
+  token: string
+  kind: string
+  value: string
+  mark: string
+  count: number
+
+shape Sieve
+  ready: bool
+  total: number
+  kept: number
+  drawn: number
+  geo: Geo
+  meshes: Mesh[]
+  grains: Grain[]
+  via: Share[]
+  by: Share[]
+  arrange: string
+  bins: Bin[]
+  level: string
+  rows: Row[]
+  more: number
+  tallyTokens: string
+  tallyCost: string
+  tallyWorkspaces: number
+  span: string
+  hints: Hint[]
+  trayOf: string
+  trayKind: string
+  trayValue: string
+  trayHeld: number
+  tray: Row[]
+  trayMore: number
+  openAt: number
+  prevId: string
+  nextId: string
+
+// Why a conversation matched the last text mesh: the passage around the hit.
+shape Quote
+  id: string
+  before: string
+  hit: string
+  after: string
+
+// One thing that happened in a turn, in order. kind is said, thought, call or
+// fold (a run the conversation's own sieve is holding back, as one line).
+shape Event
+  key: string
+  kind: string
+  family: string
+  name: string
+  body: string
+  count: number
+  failed: number
+  callId: string
+
+shape Stratum
+  family: string
+  h: number
+  on: bool
+
+shape Turn
+  key: string
+  n: string
+  when: string
+  prompt: string
+  events: Event[]
+  strata: Stratum[]
+  weight: number
+  calls: number
+  failed: number
+
+// One mesh of a conversation's own sieve: thought, calls, a family of tool
+// (ran, read, edited, searched, fetched, delegated, other) or failed.
+shape Layer
+  key: string
+  name: string
+  count: number
+  on: bool
+
+shape Transcript
+  id: string
+  title: string
+  workspace: string
+  path: string
+  model: string
+  via: string
+  viaName: string
+  by: string
+  ore: string
+  started: string
+  tokens: string
+  cost: string
+  tags: string[]
+  turns: Turn[]
+  layers: Layer[]
+  total: number
+
+// A tool call opened up: what it was given and what came back.
+shape Call
+  id: string
+  name: string
+  status: string
+  input: string
+  output: string
+  took: string
+  cut: number
+
+shape Reply
+  ok: bool
+  error: string
+
+// A line of the assay: a name, how much of the pan it is, and the mesh a press adds.
+shape Line
+  token: string
+  mark: string
+  name: string
+  count: number
+  share: number
+  tokens: string
+  cost: string
+  ore: string
+  on: bool
+
+shape Part
+  ore: string
+  h: number
+
+shape Week
+  key: string
+  token: string
+  label: string
+  parts: Part[]
+  title: string
+
+shape Cell
+  key: string
+  level: number
+  title: string
+
+shape Fact
+  label: string
+  value: string
+
+shape Bar
+  key: string
+  h: number
+  label: string
+  title: string
+
+shape Assay
+  ready: bool
+  facts: Fact[]
+  weigh: string
+  weeks: Week[]
+  via: Line[]
+  by: Line[]
+  models: Line[]
+  workspaces: Line[]
+  rhythm: Cell[]
+  sizes: Bar[]
+  heaviest: Row[]
+  labels: Line[]
+  tools: Line[]
+  archive: Fact[]

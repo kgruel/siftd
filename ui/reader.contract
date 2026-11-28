@@ -1,0 +1,184 @@
+// A conversation, opened inside the pan.
+//
+// It is a sieve of its own. Its grains are the things that happened: what was
+// asked, what was said, what was thought, every tool call. What was asked and
+// said always passes; the rest passes when its layer is on, and what is held
+// back is folded to one line you can press. The core, above, is the whole
+// conversation edge on: a column a turn, as wide as its reply, stacked with
+// what its tools did.
+use Transcript, Turn, Event, Layer, Call from "./shapes.contract"
+use Plate, Fact from "./parts.contract"
+use Mark from "./marks.contract"
+
+fn familyTint(family: string, on: bool): string =
+  not on ? "line" : family == "thought" ? "ink.faint" : family == "ran" ? "ink" : family == "read" ? "ink.mute" : family == "edited" ? "kept" : family == "searched" ? "ore.lapis" : family == "fetched" ? "ore.jade" : family == "delegated" ? "ore.clay" : "ink.soft"
+
+fn familyWord(family: string): string =
+  family == "ran" ? "ran" : family == "read" ? "read" : family == "edited" ? "edited" : family == "searched" ? "searched" : family == "fetched" ? "fetched" : family == "delegated" ? "delegated" : "used"
+
+component Reader
+  props
+    script: Transcript
+    missing: bool
+    loading: bool
+    call: Call
+    callOpen: string
+    callPending: bool
+    turnsShown: number
+    turnAt: number
+    still: bool
+    wide: bool
+    prevId: string
+    nextId: string
+    at: number
+    kept: number
+    labelDraft: string
+    labelError: string
+    labelBusy: bool
+    exportHref: string
+    show: string
+    leave: action
+    words: action
+    layer: action
+    unfold: action
+    openCall: action
+    toTurn: action
+    prev: action
+    next: action
+    editLabel: action
+    addLabel: action
+    dropLabel: action
+    moreTurns: action
+  view
+    column flex=1 min-height=0 min-width=0
+      // Its nameplate: where it sits among the kept, what was asked, and the way out.
+      row height=64 box-sizing="border-box" align-items="flex-start" gap=16 flex="none" padding=(wide ? "14px 28px 0 32px" : "14px 16px 0")
+        column gap=3 flex=1 min-width=0
+          text (at >= 0 ? `${at + 1} of ${kept} in the pan` : "not in the pan") class=Plate color="kept" testId="reader-place"
+          text (missing ? "Not in the archive" : script.title) font-family="Newsreader, Georgia, serif" font-size=20 font-weight=600 letter-spacing=-0.2
+            white-space="nowrap" overflow="hidden" text-overflow="ellipsis" role="heading" aria-level=1 testId="reader-title"
+        row gap=2 flex="none" align-items="center" color="ink.mute"
+          button press=prev appearance="none" disabled=(prevId == "") aria-label="The kept conversation before this one" cursor="pointer" width=28 height=28 display="flex" align-items="center" justify-content="center" opacity=(prevId == "" ? 0.3 : 1) rotate="90deg" testId="reader-prev"
+            image "symbol:back"
+          button press=next appearance="none" disabled=(nextId == "") aria-label="The kept conversation after this one" cursor="pointer" width=28 height=28 display="flex" align-items="center" justify-content="center" opacity=(nextId == "" ? 0.3 : 1) rotate="90deg" testId="reader-next"
+            image "symbol:forward"
+          button press=leave appearance="none" aria-label="Back to the pan" cursor="pointer" width=28 height=28 display="flex" align-items="center" justify-content="center" testId="back"
+            image "symbol:close"
+
+      if missing
+        column gap=8 padding=(wide ? "24px 32px" : "24px 16px") testId="missing"
+          text "That conversation isn’t in the archive." font-family="Newsreader, Georgia, serif" font-size=22
+          text "It may have been removed, or the link is from another database." class=Fact color="ink.mute"
+      else
+        // Its own sieve: the core, then the layers that may pass.
+        column flex="none" gap=10 padding=(wide ? "0 28px 12px 32px" : "0 16px 12px") border-bottom="1px solid var(--line)"
+          if script.turns.length > 1
+            row height=34 gap=2 align-items="flex-end" testId="core" role="group" aria-label="Turns"
+              for t, i in script.turns key=t.key
+                button press=toTurn(i) appearance="none" cursor="pointer" aria-label=`Turn ${t.n}: ${t.calls} tool calls` title=`${t.n} · ${t.when}` aria-current=(turnAt == i ? "true" : "false")
+                  flex-grow=t.weight flex-shrink=1 flex-basis=0 min-width=3 height=34 display="flex" flex-direction="column-reverse" align-items="stretch"
+                  border-bottom=(turnAt == i ? "2px solid var(--kept)" : "2px solid var(--line)")
+                  for s in t.strata key=s.family
+                    view height=s.h flex="none" background-color=familyTint(s.family, s.on) opacity=(s.on ? 1 : 0.7)
+                      transition=(still ? "none" : "background-color 200ms cubic-bezier(0.23, 1, 0.32, 1)")
+          row gap=6 align-items="center" flex-wrap="wrap" role="group" aria-label="What passes" testId="layers"
+            button press=words appearance="none" class=Plate cursor="pointer" padding="3px 8px" border-radius=3 aria-pressed=(show == "") testId="layer-words"
+              border=(show == "" ? "1px solid var(--kept)" : "1px solid var(--line)") color=(show == "" ? "kept" : "ink.mute")
+              text "words only"
+            for l in script.layers key=l.key
+              button press=layer(l.key) appearance="none" cursor="pointer" padding="3px 8px" border-radius=3 display="flex" gap=6 align-items="center" aria-pressed=l.on testId=`layer-${l.key}`
+                border=(l.on ? "1px solid var(--kept)" : "1px solid var(--line)") opacity=(l.count == 0 ? 0.45 : 1)
+                if l.key != "thought" and l.key != "calls" and l.key != "failed"
+                  view width=7 height=7 flex="none" background-color=familyTint(l.key, true) aria-hidden=true
+                text l.name class=Plate color=(l.on ? "kept" : l.key == "failed" and l.count > 0 ? "ore.clay" : "ink.mute")
+                text `${l.count}` class=Fact font-size=11 color="ink.mute"
+
+        scroll flex=1 min-width=0 min-height=0 padding=(wide ? "28px 28px 96px 32px" : "20px 16px 72px") testId="reader-scroll"
+          column gap=40 max-width="46rem" margin="0 auto" opacity=(loading ? 0.45 : 1)
+            // The facts, and its labels.
+            column gap=12
+              row align-items="center" gap=14 flex-wrap="wrap" class=Fact
+                row align-items="center" gap=6 color=script.ore
+                  Mark(name=script.via, size=13)
+                  text script.viaName color="ink.soft"
+                row align-items="center" gap=6 color="ink.mute"
+                  Mark(name=script.by, size=12)
+                  text script.model color="ink.soft"
+                text script.workspace title=script.path
+                text `${script.tokens} tokens`
+                if script.cost != ""
+                  text script.cost
+                text script.started color="ink.mute"
+                link href=exportHref class=Plate color="ink.mute" target="_blank" testId="export"
+                  text "export .md"
+              row align-items="center" gap=6 flex-wrap="wrap" testId="labels"
+                for tag in script.tags key=tag
+                  row align-items="center" gap=2 padding="2px 2px 2px 8px" border="1px solid var(--line)" border-radius=3 testId=`label-${tag}`
+                    animation=(still ? "none" : "labelIn 120ms cubic-bezier(0.23, 1, 0.32, 1) both")
+                    text tag class=Plate color="ink.soft"
+                    button press=dropLabel(tag) appearance="none" aria-label=`Remove the label ${tag}` cursor="pointer" width=18 height=18 display="flex" align-items="center" justify-content="center" color="ink.mute" font-size=9 testId=`unlabel-${tag}`
+                      image "symbol:close"
+                row align-items="center" gap=6 padding="2px 8px" border="1px dashed var(--line)" border-radius=3
+                  input id="label" value=labelDraft input=editLabel submit=addLabel placeholder="label it" aria-label="Add a label" disabled=labelBusy testId="label-field"
+                    autocomplete="off" autocapitalize="off" appearance="none" border="none" outline="none" background-color="transparent" color="ink"
+                    font-family="Ioskeley Mono, ui-monospace, monospace" font-size=11 width=92 letter-spacing=0.6
+                if labelError != ""
+                  text labelError class=Fact color="ore.clay" role="alert" testId="label-error"
+
+            for t, i in script.turns.slice(0, turnsShown) key=t.key
+              column id=`turn-${i}` gap=16 testId=t.key
+                row align-items="baseline" gap=12
+                  text t.n class=Plate color="kept" role="heading" aria-level=2
+                  text t.when class=Plate
+                  if t.calls > 0
+                    text `${t.calls} ${t.calls == 1 ? "tool call" : "tool calls"}` class=Plate
+                  if t.failed > 0
+                    text `${t.failed} failed` class=Plate color="ore.clay"
+                if t.prompt != ""
+                  text t.prompt font-family="Newsreader, Georgia, serif" font-size=19 line-height=1.5 white-space="pre-wrap" overflow-wrap="anywhere"
+                    padding="0 0 0 16px" border-left="2px solid var(--kept)"
+                for e in t.events key=e.key
+                  if e.kind == "said"
+                    text e.body markup="markdown" font-family="Newsreader, Georgia, serif" font-size=17 line-height=1.6 color="ink" overflow-wrap="anywhere"
+                  if e.kind == "thought"
+                    column gap=6 padding="0 0 0 16px" border-left="2px dotted var(--ink.faint)" testId=`thought-${e.key}`
+                      text "thought" class=Plate
+                      text e.body font-family="Newsreader, Georgia, serif" font-style="italic" font-size=15.5 line-height=1.55 color="ink.soft" white-space="pre-wrap" overflow-wrap="anywhere"
+                  if e.kind == "fold"
+                    button press=unfold(e.body) appearance="none" cursor="pointer" display="flex" gap=10 align-items="baseline" padding="6px 10px" background-color="sunk" border-radius=3 text-align="left" width="100%" testId=`fold-${e.key}`
+                      aria-label=`Held back: ${e.body}. Show them.`
+                      text (e.failed > 0 ? `${e.count} · ${e.failed} failed` : `${e.count}`) class=Plate flex="none" color=(e.failed > 0 ? "ore.clay" : "ink.mute")
+                      text e.body font-size=12 color="ink.soft" min-width=0 overflow-wrap="anywhere"
+                  if e.kind == "call"
+                    column gap=0 testId=`call-${e.key}`
+                      button press=openCall(e.callId) appearance="none" cursor=(e.callId == "" ? "default" : "pointer") disabled=(e.callId == "") display="flex" gap=10 align-items="baseline" padding="5px 10px" text-align="left" width="100%"
+                        background-color=(callOpen == e.callId and e.callId != "" ? "kept.wash" : "sunk") border-radius=3 aria-expanded=(callOpen == e.callId and e.callId != "")
+                        view width=7 height=7 flex="none" background-color=familyTint(e.family, true) aria-hidden=true
+                        text familyWord(e.family) class=Plate flex="none" width=62 color=(e.failed > 0 ? "ore.clay" : "ink.mute")
+                        text (e.body == "" ? e.name : e.body) font-size=12 color="ink" min-width=0 flex=1 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                        if e.count > 1
+                          text `×${e.count}` class=Fact font-size=11 flex="none"
+                        if e.failed > 0
+                          text "failed" class=Plate color="ore.clay" flex="none"
+                      if callOpen == e.callId and e.callId != ""
+                        column gap=10 padding="12px 10px 14px 27px" border-left="2px solid var(--kept)" margin="2px 0 0" testId="call-detail"
+                          if callPending
+                            text "opening…" class=Plate
+                          else
+                            row gap=10 align-items="baseline" class=Plate
+                              text call.name color="ink.soft"
+                              text call.status color=(call.status == "success" ? "ink.mute" : "ore.clay")
+                              if call.took != ""
+                                text call.took
+                            text call.input font-size=12 line-height=1.5 white-space="pre-wrap" overflow-wrap="anywhere" color="ink" testId="call-input"
+                            if call.output != ""
+                              scroll max-height=320 padding="10px 12px" background-color="sunk" border-radius=3
+                                text call.output font-size=11.5 line-height=1.5 white-space="pre-wrap" overflow-wrap="anywhere" color="ink.soft" testId="call-output"
+                            if call.cut > 0
+                              text `${call.cut} more characters not shown` class=Plate
+            if turnsShown < script.turns.length
+              for boundary in [turnsShown] key=boundary
+                view intersect=moreTurns intersect-margin="0px 0px 900px 0px" height=1 testId="more-turns"
+
+keyframes labelIn
+  from opacity=0 scale=0.95

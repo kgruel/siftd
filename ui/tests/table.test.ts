@@ -1,0 +1,328 @@
+import { describe as group, expect, test } from 'bun:test';
+import {
+  BAR, DENSE, FIELD_SCALE, GRAIN, HEAD, HOPPER, MAX_GRAINS, PAD, ROWS_MAX, SCREEN, WIDE, WS_NAMED,
+  layoutTable, rowsToFit, sizer, unitWidth, type Item, type Table, type TableInput,
+} from '../lib/table';
+
+const DAY = 86_400_000;
+const NOW = Date.parse('2026-11-28T12:00:00Z');
+const HARNESSES = ['claude_code', 'codex_cli', 'antigravity_cli', 'pi_agent'];
+const VENDORS = ['anthropic', 'openai', 'google'];
+
+/** `n` conversations, newest first, one every `every` ms, over a few workspaces, harnesses and labs. */
+function corpus(n: number, every = DAY / 3, workspaces = 5): Item[] {
+  return Array.from({ length: n }, (_, i) => ({
+    id: `c${String(i).padStart(5, '0')}`,
+    at: NOW - i * every,
+    name: `ws${i % workspaces}`,
+    harness: HARNESSES[i % HARNESSES.length]!,
+    vendor: VENDORS[i % VENDORS.length]!,
+    tokens: (i % 10) * 1000,
+    ore: 'ore.clay',
+    opening: i % 7 === 0 ? '' : `opening ${i}`,
+  }));
+}
+
+function input(items: Item[], over: Partial<TableInput> = {}): TableInput {
+  return {
+    width: 1440, height: 900, committed: 0, drafting: false, items, band: items.map(() => 0),
+    openId: '', arrange: 'when', offset: 0, epoch: NOW, sizeOf: sizer(items.map((c) => c.tokens)), ...over,
+  };
+}
+
+/** A stack's bands: every `k`th held by mesh m, cycling through the meshes; the rest kept. */
+function bands(items: Item[], meshes: number, k: number, shift = 0): number[] {
+  return items.map((_, i) => ((i + shift) % k === 0 && meshes > 0 ? (i + shift) % meshes : meshes));
+}
+
+const keptOf = (t: Table, band: number[], meshes: number) => t.grains.filter((_, i) => band[i] === meshes);
+const heldOf = (t: Table, band: number[], meshes: number) => t.grains.map((g, i) => ({ g, b: band[i]! })).filter((x) => x.b !== meshes);
+const binShape = (t: Table) => t.bins.map(({ token, x, w, label, mark, total }) => ({ token, x, w, label, mark, total }));
+
+group('the horizontal', () => {
+  test('units: one per committed mesh plus the slot, clamped', () => {
+    expect(unitWidth(1440, 0)).toBe(116);
+    expect(unitWidth(1440, 4)).toBe(Math.floor((0.4 * 1440 - HOPPER) / 5));
+    expect(unitWidth(900, 6)).toBe(72);
+  });
+
+  test('the pan runs to the right edge, at every width and stack', () => {
+    const items = corpus(50);
+    for (const width of [600, 899, 900, 1280, 1440, 2560]) {
+      for (const committed of [0, 1, 3, 7]) {
+        const t = layoutTable(input(items, { width, committed, band: bands(items, committed, 3) }));
+        expect(t.geo.panX + t.geo.panW).toBe(width);
+        expect(t.meshX).toHaveLength(committed + 1);
+        if (width >= WIDE) {
+          expect(t.geo.panX).toBe(HOPPER + (committed + 1) * t.geo.unit);
+          t.meshX.forEach((x, m) => expect(x).toBe(HOPPER + m * t.geo.unit));
+        }
+      }
+    }
+  });
+
+  test('narrow: no grains and no positions, everything else filled', () => {
+    const items = corpus(40);
+    const t = layoutTable(input(items, { width: 600, committed: 2, band: bands(items, 2, 3) }));
+    expect(t.geo.wide).toBe(false);
+    expect(t.grains).toEqual([]);
+    expect(t.meshX).toEqual([0, 0, 0]);
+    expect(t.bins.length).toBeGreaterThan(0);
+    expect(t.bins.every((b) => b.x === 0 && b.w === 0 && b.total > 0)).toBe(true);
+    expect(t.geo.panX).toBe(0);
+    expect(t.geo.panW).toBe(600);
+    expect(t.geo.fieldH).toBeGreaterThan(0);
+    expect(t.geo.listY).toBe(t.geo.fieldY + t.geo.fieldH + t.geo.axisH + 12);
+  });
+});
+
+group('grains', () => {
+  test('keep the corpus\'s order whatever pile they are in', () => {
+    const items = corpus(300);
+    const ids = items.map((c) => c.id);
+    const layouts = [
+      layoutTable(input(items)),
+      layoutTable(input(items, { committed: 1, band: bands(items, 1, 2) })),
+      layoutTable(input(items, { committed: 2, band: bands(items, 2, 3, 1) })),
+      layoutTable(input(items, { committed: 2, drafting: true, band: bands(items, 3, 2) })),
+      layoutTable(input(items, { committed: 2, band: bands(items, 2, 3), openId: items[4]!.id })),
+      layoutTable(input(items, { arrange: 'via' })),
+    ];
+    for (const t of layouts) expect(t.grains.map((g) => g.id)).toEqual(ids);
+  });
+
+  test('only the newest MAX_GRAINS are drawn', () => {
+    const items = corpus(MAX_GRAINS + 300, DAY / 20);
+    const t = layoutTable(input(items));
+    expect(t.grains).toHaveLength(MAX_GRAINS);
+    expect(t.drawn).toBe(MAX_GRAINS);
+    expect(t.grains.at(-1)!.id).toBe(items[MAX_GRAINS - 1]!.id);
+  });
+
+  test('lanes, delays and labels', () => {
+    const items = corpus(50);
+    const t = layoutTable(input(items));
+    expect(t.grains.map((g) => g.lane).slice(0, 4)).toEqual([0, 1, 2, 0]);
+    expect(t.grains[41]!.d).toBe((41 % 3) * 60 + (41 % 40) * 3);
+    expect(t.grains[1]!.label).toBe('ws1 · opening 1');
+    expect(t.grains[0]!.label).toBe('ws0 · 12:00');
+  });
+
+  test('held grains are dust in their bay: inside its x-range, under the head, on the floor', () => {
+    const items = corpus(600);
+    for (const [committed, drafting] of [[1, false], [3, false], [3, true], [6, false]] as const) {
+      const meshes = committed + (drafting ? 1 : 0);
+      const band = bands(items, meshes, 2);
+      const t = layoutTable(input(items, { committed, drafting, band }));
+      const { unit } = t.geo;
+      const tableH = 900 - BAR;
+      const held = heldOf(t, band, meshes);
+      expect(held.length).toBeGreaterThan(0);
+      for (const { g, b } of held) {
+        const left = HOPPER + b * unit;
+        expect(g.x).toBeGreaterThanOrEqual(left);
+        expect(g.x + GRAIN).toBeLessThanOrEqual(left + unit - SCREEN);
+        expect(g.y).toBeGreaterThanOrEqual(HEAD);
+        expect(g.y + GRAIN / 2).toBeLessThanOrEqual(tableH - 14);
+        expect(g.o).toBe(0.4);
+        expect([0.4, 0.3]).toContain(g.s);
+      }
+      if (drafting) {
+        // What the draft holds rests in the slot's bay.
+        const slot = held.filter((h) => h.b === committed);
+        expect(slot.length).toBeGreaterThan(0);
+        for (const { g } of slot) expect(g.x).toBeGreaterThanOrEqual(t.meshX[committed]!);
+      }
+    }
+  });
+
+  test('a pile too tall for its bay goes finer, then shares its top row', () => {
+    const items = corpus(2000, DAY / 10);
+    const band = items.map(() => 0);
+    for (const height of [900, 400]) {
+      const t = layoutTable(input(items, { committed: 1, band, height }));
+      for (const g of t.grains) expect(g.y).toBeGreaterThanOrEqual(HEAD);
+      expect(t.grains[0]!.s).toBe(0.3);
+    }
+    const small = layoutTable(input(items.slice(0, 20), { committed: 1, band: band.slice(0, 20) }));
+    expect(small.grains[0]!.s).toBe(0.4);
+    // From the screen side: the first held grain is the rightmost of the floor row.
+    const right = Math.max(...small.grains.filter((g) => g.y === small.grains[0]!.y).map((g) => g.x));
+    expect(small.grains[0]!.x).toBe(right);
+  });
+});
+
+group('the field', () => {
+  test('kept grains never share a cell, and sit in their bin, in the field', () => {
+    for (const n of [40, 500, 1500, MAX_GRAINS]) {
+      const items = corpus(n, DAY / 4);
+      for (const arrange of ['when', 'ws', 'via', 'by']) {
+        const band = bands(items, 2, 3);
+        const t = layoutTable(input(items, { committed: 2, band, arrange }));
+        const kept = keptOf(t, band, 2);
+        const cells = new Set(kept.map((g) => `${g.x},${g.y}`));
+        expect(cells.size).toBe(kept.length);
+        for (const g of kept) {
+          const cx = g.x + GRAIN / 2, cy = g.y + GRAIN / 2;
+          expect(cy).toBeGreaterThan(t.geo.fieldY);
+          expect(cy).toBeLessThan(t.geo.fieldY + t.geo.fieldH);
+          expect(t.bins.some((b) => cx > b.x && cx < b.x + b.w)).toBe(true);
+          expect(g.o).toBe(1);
+        }
+        expect(t.bins.reduce((s, b) => s + b.kept, 0)).toBe(kept.length);
+        expect(t.bins.reduce((s, b) => s + b.total, 0)).toBe(Math.min(n, MAX_GRAINS));
+      }
+    }
+  });
+
+  test('a sift never moves a stratum: bins are the same for any stack of the same length', () => {
+    const items = corpus(800, DAY / 5);
+    for (const arrange of ['when', 'ws', 'via', 'by']) {
+      const a = layoutTable(input(items, { committed: 2, arrange, band: bands(items, 2, 2) }));
+      const b = layoutTable(input(items, { committed: 2, arrange, band: bands(items, 2, 5, 3) }));
+      const c = layoutTable(input(items, { committed: 2, drafting: true, arrange, band: bands(items, 3, 3) }));
+      expect(binShape(b)).toEqual(binShape(a));
+      expect(binShape(c)).toEqual(binShape(a));
+      expect(b.geo.fieldH).toBe(a.geo.fieldH);
+      expect(a.bins.map((x) => x.kept)).not.toEqual(b.bins.map((x) => x.kept));
+    }
+  });
+
+  test('pitch and size by how many are drawn', () => {
+    const few = corpus(DENSE);
+    const t = layoutTable(input(few));
+    expect(t.pitch).toBe(12);
+    expect(new Set(t.grains.map((g) => g.s))).toEqual(new Set(FIELD_SCALE[12]));
+    const many = corpus(DENSE + 1);
+    const u = layoutTable(input(many));
+    expect(u.pitch).toBe(8);
+    expect(new Set(u.grains.map((g) => g.s))).toEqual(new Set(FIELD_SCALE[8]));
+  });
+
+  test('rows: the fewest from 2 to 8 that fit side by side', () => {
+    expect(rowsToFit([10, 10], 1, 100)).toBe(2);
+    expect(rowsToFit([40, 40], 1, 21)).toBe(4); // 10 + 1 + 10
+    expect(rowsToFit([5], 2, 1)).toBe(Infinity);
+    const t = layoutTable(input(corpus(60)));
+    expect(t.rows).toBeGreaterThanOrEqual(2);
+    expect(t.rows).toBeLessThanOrEqual(ROWS_MAX);
+    expect(t.geo.fieldH).toBe(t.rows * t.pitch);
+  });
+
+  test('when: periods oldest at the left, the finest that fits, empty ones skipped', () => {
+    const items = corpus(30, DAY); // 30 days, one a day
+    const t = layoutTable(input(items));
+    expect(t.bins[0]!.token).toBe('on:2026-10-30');
+    expect(t.bins.at(-1)!.token).toBe('on:2026-11-28');
+    for (let i = 1; i < t.bins.length; i++) expect(t.bins[i]!.x).toBeGreaterThan(t.bins[i - 1]!.x);
+    expect(t.bins[0]!.label).toBe('Oct');
+    expect(t.bins[1]!.label).toBe('Nov');
+    expect(t.bins[2]!.label).toBe('');
+    expect(t.bins[0]!.title).toBe('30 Oct 2026 · 1 of 1 kept');
+
+    // Two clumps a year apart: no bins for the empty months between.
+    const gap = [...corpus(5, DAY), ...corpus(5, DAY).map((c, i) => ({ ...c, id: `old${i}`, at: c.at - 365 * DAY }))];
+    const g = layoutTable(input(gap));
+    expect(g.bins.length).toBe(10);
+
+    // Two years of a conversation an hour cannot be days side by side: it coarsens.
+    const long = corpus(MAX_GRAINS, 7 * 3_600_000);
+    const c = layoutTable(input(long, { committed: 3, band: long.map(() => 3) }));
+    expect(c.bins[0]!.token).not.toMatch(/^on:\d{4}-\d{2}-\d{2}$/);
+    expect(c.bins.every((b) => b.token.startsWith('on:'))).toBe(true);
+  });
+
+  test('week bins are ISO weeks, labelled with the month they start in', () => {
+    const items = corpus(800, DAY / 6); // ~133 days
+    const t = layoutTable(input(items, { width: 1000, committed: 2, band: items.map(() => 2) }));
+    if (t.bins[0]!.token.includes('-W')) {
+      expect(t.bins[0]!.title).toMatch(/^week \d+, 2026 · /);
+      expect(t.bins.filter((b) => b.label !== '').every((b) => /^[A-Z][a-z]{2}$/.test(b.label))).toBe(true);
+    } else {
+      expect(t.bins[0]!.token).toMatch(/^on:2026-\d{2}$/);
+    }
+  });
+
+  test('workspaces by size, the tail as one other', () => {
+    const items = corpus(400, DAY / 4, 30);
+    const t = layoutTable(input(items, { arrange: 'ws' }));
+    expect(t.arrange).toBe('ws');
+    const other = t.bins.at(-1)!;
+    expect(other.token).toBe('');
+    expect(t.bins.length).toBeLessThanOrEqual(WS_NAMED + 1);
+    expect(t.bins.slice(0, -1).every((b) => b.token.startsWith('ws:'))).toBe(true);
+    for (let i = 1; i < t.bins.length - 1; i++) expect(t.bins[i]!.total).toBeLessThanOrEqual(t.bins[i - 1]!.total);
+    expect(t.bins.every((b) => b.w >= 2 * t.pitch)).toBe(true);
+    expect(t.bins.every((b) => b.label === '' || b.w >= 4 * t.pitch)).toBe(true);
+  });
+
+  test('services and labs carry their marks', () => {
+    const items = corpus(200);
+    const via = layoutTable(input(items, { arrange: 'via' }));
+    expect(via.bins.map((b) => b.token)).toEqual(HARNESSES.map((h) => `via:${h}`));
+    expect(via.bins.map((b) => b.mark)).toEqual(HARNESSES);
+    expect(via.bins[0]!.title).toBe('Claude Code · 50 of 50 kept');
+    const by = layoutTable(input(items, { arrange: 'by' }));
+    expect(by.bins.map((b) => b.token)).toEqual(['by:anthropic', 'by:google', 'by:openai'].sort((a, b) => {
+      const count = (t: string) => items.filter((c) => `by:${c.vendor}` === t).length;
+      return count(b) - count(a) || (a < b ? -1 : 1);
+    }));
+    expect(by.bins.every((b) => b.mark !== '')).toBe(true);
+    expect(layoutTable(input(items, { arrange: 'sideways' })).arrange).toBe('when');
+  });
+
+  test('more grains than eight rows hold: the rows grow, cells stay single', () => {
+    const items = corpus(MAX_GRAINS, DAY / 30);
+    const band = items.map(() => 0);
+    const t = layoutTable(input(items, { width: 1440, band }));
+    expect(t.rows).toBeGreaterThan(ROWS_MAX);
+    const cells = new Set(t.grains.map((g) => `${g.x},${g.y}`));
+    expect(cells.size).toBe(MAX_GRAINS);
+    for (const g of t.grains) expect(g.x + GRAIN / 2).toBeLessThan(1440 - PAD);
+  });
+});
+
+group('reading', () => {
+  test('kept grains make a spine beside the rail; the field folds away', () => {
+    const items = corpus(120);
+    const band = bands(items, 1, 3);
+    const open = items[5]!.id; // 5 % 3 !== 0: kept
+    const t = layoutTable(input(items, { committed: 1, band, openId: open }));
+    expect(t.geo.assayH).toBe(0);
+    expect(t.geo.fieldH).toBe(0);
+    expect(t.geo.axisH).toBe(0);
+    expect(t.geo.fieldY).toBe(HEAD);
+    expect(t.geo.listY).toBe(HEAD);
+    expect(t.geo.spineX).toBe(t.geo.panX + 9);
+    const kept = keptOf(t, band, 1);
+    for (const g of kept) {
+      expect(g.x + GRAIN / 2).toBe(t.geo.panX + 14);
+      expect(g.o).toBe(0.9);
+      expect(g.s).toBe(g.id === open ? 1 : 0.4);
+    }
+    const ys = kept.map((g) => g.y + GRAIN / 2);
+    expect(ys[0]).toBe(HEAD + 16);
+    expect(ys.at(-1)).toBeCloseTo(900 - BAR - 24, 0);
+    for (let i = 1; i < ys.length; i++) expect(ys[i]!).toBeGreaterThan(ys[i - 1]!);
+    // Held grains stay in their bays.
+    for (const { g } of heldOf(t, band, 1)) expect(g.x).toBeLessThan(t.geo.panX);
+  });
+
+  test('the rail\'s width is a quarter of the pan, clamped', () => {
+    const items = corpus(10);
+    expect(layoutTable(input(items, { width: 1000 })).geo.railW).toBe(240);
+    expect(layoutTable(input(items, { width: 2560 })).geo.railW).toBe(320);
+    const mid = layoutTable(input(items, { width: 1440 })).geo;
+    expect(mid.railW).toBe(Math.round(mid.panW * 0.26));
+  });
+});
+
+test('the vertical, not reading', () => {
+  const t = layoutTable(input(corpus(100)));
+  expect(t.geo.height).toBe(900 - BAR);
+  expect(t.geo.assayY).toBe(HEAD);
+  expect(t.geo.assayH).toBe(56);
+  expect(t.geo.fieldY).toBe(HEAD + 56 + 8);
+  expect(t.geo.axisH).toBe(20);
+  expect(t.geo.listY).toBe(t.geo.fieldY + t.geo.fieldH + 20 + 12);
+});

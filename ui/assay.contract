@@ -1,0 +1,150 @@
+// The assay: the pan, weighed. Everything here is of what the sift kept, and
+// every named line is a mesh: press one and it stands up at the left, the
+// grains drain, and this page weighs what is left.
+use Assay, Line, Week, Cell, Fact, Bar, Row, Quote from "./shapes.contract"
+use Plate, RowLine from "./parts.contract"
+use Fact as FactStyle from "./parts.contract"
+use Mark from "./marks.contract"
+
+fn heat(level: number): number = level == 0 ? 0.07 : level == 1 ? 0.22 : level == 2 ? 0.42 : level == 3 ? 0.66 : 0.92
+
+component AssayPage
+  props
+    assay: Assay
+    loading: bool
+    still: bool
+    weigh: string
+    query: string
+    wide: bool
+    pick: action
+    setWeigh: action
+    idle: action
+  view
+    scroll flex=1 min-height=0 padding="0 0 96px" testId="assay-page"
+      column gap=36 opacity=(loading and not assay.ready ? 0.4 : 1)
+        // The headline: the pan in six numbers.
+        row gap=40 flex-wrap="wrap" align-items="flex-end" padding="8px 0 0"
+          for f in assay.facts key=f.label
+            column gap=4 testId=`fact-${f.label}`
+              text f.value font-family="Newsreader, Georgia, serif" font-size=34 letter-spacing=-0.6 line-height=1 font-variant-numeric="tabular-nums"
+              text f.label class=Plate
+
+        // Strata: week by week, each lab its own colour.
+        column gap=10
+          Rule(title="week by week")
+            row gap=10 align-items="baseline"
+              text "weigh by" class=Plate color="ink.faint" aria-hidden=true
+              button press=setWeigh("count") appearance="none" class=Plate cursor="pointer" aria-pressed=(weigh == "count") color=(weigh == "count" ? "ink" : "ink.mute") aria-label="Weigh by conversations" testId="weigh-count"
+                text "count"
+              button press=setWeigh("tokens") appearance="none" class=Plate cursor="pointer" aria-pressed=(weigh == "tokens") color=(weigh == "tokens" ? "ink" : "ink.mute") aria-label="Weigh by tokens" testId="weigh-tokens"
+                text "tokens"
+              button press=setWeigh("cost") appearance="none" class=Plate cursor="pointer" aria-pressed=(weigh == "cost") color=(weigh == "cost" ? "ink" : "ink.mute") aria-label="Weigh by cost" testId="weigh-cost"
+                text "cost"
+          row align-items="flex-end" gap=3 height=132 border-bottom="1px solid var(--line)" testId="weeks"
+            for w in assay.weeks key=w.key
+              button press=pick(w.token) appearance="none" cursor="pointer" flex="1 1 0px" max-width=28 min-width=3 height=132 display="flex" flex-direction="column-reverse" title=w.title aria-label=`${w.title}. Sift by it.`
+                for p in w.parts key=p.ore
+                  view height=p.h flex="none" background-color=p.ore
+                    transition=(still ? "none" : "height 200ms cubic-bezier(0.23, 1, 0.32, 1)")
+          row gap=3 height=14 aria-hidden=true
+            for w in assay.weeks key=w.key
+              view flex="1 1 0px" max-width=28 min-width=3 overflow="visible"
+                text w.label class=Plate white-space="nowrap"
+
+        // What it came through, and who made it.
+        row gap=48 flex-wrap="wrap" align-items="flex-start"
+          column gap=10 flex="1 1 17rem" min-width=0
+            Rule(title="via")
+            Lines(lines=assay.via, pick=pick, still=still)
+          column gap=10 flex="1 1 17rem" min-width=0
+            Rule(title="by")
+            Lines(lines=assay.by, pick=pick, still=still)
+          column gap=10 flex="0 0 auto"
+            Rule(title="when in the week")
+            row gap=8
+              column gap=2 aria-hidden=true
+                for d in ["M", "T", "W", "T ", "F", "S", "S "] key=d
+                  text d.trim() class=Plate height=11 line-height="11px" font-size=9
+              row width=310 flex-wrap="wrap" gap=2 testId="rhythm"
+                for c in assay.rhythm key=c.key
+                  view width=11 height=11 background-color="ink" opacity=heat(c.level) title=c.title
+            row gap=0 width=310 margin="0 0 0 17px" justify-content="space-between" aria-hidden=true
+              text "00" class=Plate font-size=9
+              text "06" class=Plate font-size=9
+              text "12" class=Plate font-size=9
+              text "18" class=Plate font-size=9
+              text "23" class=Plate font-size=9
+
+        row gap=48 flex-wrap="wrap" align-items="flex-start"
+          column gap=10 flex="2 1 24rem" min-width=0
+            Rule(title="where")
+            Lines(lines=assay.workspaces, pick=pick, still=still)
+          column gap=10 flex="1 1 17rem" min-width=0
+            Rule(title="models")
+            Lines(lines=assay.models, pick=pick, still=still)
+
+        row gap=48 flex-wrap="wrap" align-items="flex-start"
+          column gap=10 flex="1 1 17rem" min-width=0
+            Rule(title="how big")
+            row align-items="flex-end" gap=3 height=84 border-bottom="1px solid var(--line)" testId="sizes"
+              for b in assay.sizes key=b.key
+                view flex="1 1 0px" height=b.h background-color="ink.faint" title=b.title
+                  transition=(still ? "none" : "height 200ms cubic-bezier(0.23, 1, 0.32, 1)")
+            row gap=3 aria-hidden=true
+              for b in assay.sizes key=b.key
+                text b.label class=Plate font-size=9 flex="1 1 0px" text-align="center" white-space="nowrap" overflow="hidden"
+          column gap=10 flex="1 1 17rem" min-width=0
+            Rule(title="labels")
+            if assay.labels.length == 0
+              text "Nothing in the pan is labelled. Open a conversation and label it." class=FactStyle color="ink.mute"
+            Lines(lines=assay.labels, pick=pick, still=still)
+          column gap=10 flex="1 1 17rem" min-width=0
+            Rule(title="tools, whole archive")
+            Lines(lines=assay.tools, pick=pick, still=still)
+
+        column gap=4
+          Rule(title="heaviest")
+          for r, i in assay.heaviest key=r.id
+            RowLine(r=r, i=(2000 + i), level="rows", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), quote=Quote(id="", before="", hit="", after=""), wide=wide, over=idle)
+
+        column gap=10
+          Rule(title="the archive")
+          row gap=32 flex-wrap="wrap"
+            for f in assay.archive key=f.label
+              column gap=3
+                text f.value class=FactStyle color="ink" font-size=13
+                text f.label class=Plate
+
+// A section's name, with a hairline to the trailing edge.
+component Rule
+  props
+    title: string
+  slot
+  view
+    row align-items="baseline" gap=12
+      text title class=Plate color="ink.soft" role="heading" aria-level=2
+      view flex=1 height=1 background-color="line" align-self="center"
+      children
+
+// Named lines with their share: a mark, a name, a track, and the numbers.
+component Lines
+  props
+    lines: Line[]
+    pick: action
+    still: bool
+  view
+    column gap=0
+      for l in lines key=l.name
+        button press=pick(l.token) appearance="none" cursor=(l.token == "" ? "default" : "pointer") disabled=(l.token == "") display="flex" align-items="center" gap=10 padding="5px 0" width="100%" text-align="left"
+          aria-pressed=l.on aria-label=`${l.name}: ${l.count}. ${l.token == "" ? "" : l.on ? "Lift this mesh." : "Sift by it."}` testId=`line-${l.name}`
+          row width=14 flex="none" justify-content="center" color=(l.on ? "kept" : "ink.soft")
+            if l.mark != ""
+              Mark(name=l.mark, size=13)
+            else
+              view width=5 height=5 background-color=l.ore
+          text l.name font-size=12 color=(l.on ? "kept" : "ink") flex="0 0 9.5rem" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+          row flex="1 1 3rem" height=5 min-width=24 background-color="line.soft"
+            view height=5 width=`${l.share * 100}%` background-color=(l.on ? "kept" : l.ore)
+          text `${l.count}` class=FactStyle flex="0 0 2.5rem" text-align="right" color="ink"
+          text l.tokens class=FactStyle flex="0 0 3.25rem" text-align="right" font-size=11
+          text l.cost class=FactStyle flex="0 0 3.75rem" text-align="right" font-size=11

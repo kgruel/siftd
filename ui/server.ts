@@ -1,48 +1,221 @@
 // A stand-in for `siftd serve`, for the tests only: `bun exact.mjs test web`
 // starts it and the page (built with SIFTD_API naming it) asks it instead of
-// its own origin. It answers the three reads the UI makes, from a corpus small
-// enough to count by hand. Nothing here ships: a real build has no SIFTD_API.
+// its own origin. It imitates the routes the UI uses (list, detail with its
+// windows, events, search, tags, stats) from a corpus small enough to count by
+// hand. Nothing here ships: a real build has no SIFTD_API.
 const PORT = Number(process.env.PORT ?? new URL(process.env.SIFTD_API ?? 'http://127.0.0.1:8793').port);
 
-interface Fixture { id: string; workspace: string; model: string; started_at: string; prompts: number; tokens: number; cost: number | null; tags: string[]; opening: string; reply: string }
+interface Fixture { id: string; harness: string; workspace: string; model: string; started_at: string; prompts: number; tokens: number; cost: number | null; tags: string[]; opening: string; reply: string }
 
 const CORPUS: Fixture[] = [
-  { id: '01A', workspace: '/home/ada/code/siftd', model: 'claude-fable-5-2', started_at: '2026-11-20T10:00:00Z', prompts: 3, tokens: 12_000_000, cost: 9.5, tags: ['review'], opening: 'Review the sqlite migration before we merge it.', reply: 'The **sqlite** migration is safe to merge. I checked `schema.sql` and the backup path.' },
-  { id: '01B', workspace: '/home/ada/code/siftd', model: 'gpt-6.2-astra', started_at: '2026-11-19T09:00:00Z', prompts: 1, tokens: 800_000, cost: 0.4, tags: [], opening: 'Rename the adapter interface.', reply: 'Renamed across four adapters.' },
-  { id: '01C', workspace: '/home/ada/code/portal', model: 'claude-opus-5-5', started_at: '2026-11-18T09:00:00Z', prompts: 5, tokens: 30_000_000, cost: 22, tags: [], opening: 'Draw the reading room for the portal.', reply: 'Here is the reading room, with a lamp.' },
-  { id: '01D', workspace: '/home/ada/code/portal', model: 'gemini-4-neon', started_at: '2026-11-17T09:00:00Z', prompts: 2, tokens: 400_000, cost: null, tags: [], opening: 'Does the sqlite cache survive a restart?', reply: 'Yes: the sqlite cache is on disk.' },
-  { id: '01E', workspace: '/home/ada/code/archive', model: 'gpt-6.2-astra', started_at: '2026-11-16T09:00:00Z', prompts: 0, tokens: 90_000, cost: 0.1, tags: [], opening: '', reply: 'Indexed nothing new.' },
+  { id: '01A', harness: 'claude_code', workspace: '/home/ada/code/siftd', model: 'claude-fable-5-2', started_at: '2026-11-20T10:00:00Z', prompts: 3, tokens: 12_000_000, cost: 9.5, tags: ['review'], opening: 'Review the sqlite migration before we merge it.', reply: 'The **sqlite** migration is safe to merge. I checked `schema.sql` and the backup path.' },
+  { id: '01B', harness: 'codex_cli', workspace: '/home/ada/code/siftd', model: 'gpt-6.2-astra', started_at: '2026-11-19T09:00:00Z', prompts: 1, tokens: 800_000, cost: 0.4, tags: [], opening: 'Rename the adapter interface.', reply: 'Renamed across four adapters.' },
+  { id: '01C', harness: 'claude_code', workspace: '/home/ada/code/portal', model: 'claude-opus-5-5', started_at: '2026-11-18T09:00:00Z', prompts: 5, tokens: 30_000_000, cost: 22, tags: [], opening: 'Draw the reading room for the portal.', reply: 'Here is the reading room, with a lamp.' },
+  { id: '01D', harness: 'antigravity_cli', workspace: '/home/ada/code/portal', model: 'gemini-4-neon', started_at: '2026-11-17T09:00:00Z', prompts: 2, tokens: 400_000, cost: null, tags: [], opening: 'Does the sqlite cache survive a restart?', reply: 'Yes: the sqlite cache is on disk.' },
+  { id: '01E', harness: 'codex_cli', workspace: '/home/ada/code/archive', model: 'gpt-6.2-astra', started_at: '2026-11-16T09:00:00Z', prompts: 0, tokens: 90_000, cost: 0.1, tags: [], opening: '', reply: 'Indexed nothing new.' },
 ];
 
-const CORS = { 'access-control-allow-origin': '*' };
+// --- what happened in each conversation -------------------------------------
+
+interface Call { id: string; name: string; status: string; input: object; result: object; stdout?: string }
+interface Turn { prompt: string | null; thinking: string; calls: Call[]; text: string }
+
+const TURNS: Record<string, number> = { '01A': 3, '01C': 2 };
+
+function turnsOf(c: Fixture): Turn[] {
+  const n = TURNS[c.id] ?? 1;
+  return Array.from({ length: n }, (_, t) => {
+    const id = (k: number) => `${c.id}T${t}C${k}`;
+    const call = (k: number, name: string, input: object, content: string, status = 'success'): Call =>
+      ({ id: id(k), name, status, input, result: { content }, ...(name === 'shell.execute' ? { stdout: content } : {}) });
+    let calls: Call[] = [];
+    if (t === 0) calls = [
+      call(0, 'shell.execute', { command: 'sqlite3 db .schema', description: 'Show the schema' }, 'CREATE TABLE conversations (...);'),
+      call(1, 'shell.execute', { command: 'ls backups' }, 'a.db\nb.db'),
+      call(2, 'file.read', { file_path: '/home/ada/code/siftd/schema.sql' }, 'CREATE TABLE ...'),
+    ];
+    else if (c.id === '01A' && t === 1) calls = [
+      call(0, 'shell.execute', { command: 'pytest tests/test_migration.py' }, 'FAILED tests/test_migration.py::test_backup', 'error'),
+      call(1, 'search.grep', { pattern: 'backup_path', path: 'src' }, 'src/migrate.py:12: backup_path'),
+    ];
+    else if (c.id === '01A' && t === 2) calls = [call(0, 'file.edit', { file_path: 'src/migrate.py', old_string: 'a', new_string: 'b' }, 'edited')];
+    else if (c.id === '01C') calls = [
+      call(0, 'file.read', { file_path: 'room.svg' }, '<svg/>'),
+      call(1, 'file.read', { file_path: 'lamp.svg' }, '<svg/>'),
+    ];
+    return {
+      prompt: t === 0 ? c.opening || null : `Follow-up question ${t + 1}.`,
+      thinking: c.id === '01A' && t === 0 ? 'The migration touches the backup path; check it first.' : '',
+      calls,
+      text: t === 0 ? c.reply : `Follow-up ${t + 1} answered.`,
+    };
+  });
+}
+
+const stamp = (c: Fixture, t: number) => new Date(Date.parse(c.started_at) + t * 3_600_000).toISOString().replace('.000Z', 'Z');
+
+// Consecutive same-name calls collapse into one block with a count, unless tool content is asked for.
+function narrativeOf(c: Fixture, turn: Turn, t: number, thinking: boolean, content: boolean) {
+  const out: object[] = [];
+  const block = (type: string, body: object) => out.push({ type, ...body, event_id: `${c.id}R${t}`, block_id: `${c.id}B${t}-${out.length}` });
+  if (thinking && turn.thinking) block('thinking', { content: turn.thinking });
+  if (content) {
+    for (const k of turn.calls) block('tool_call', { name: k.name, count: 1, status: k.status, input: JSON.stringify(k.input), result: JSON.stringify(k.result), tool_call_id: k.id });
+  } else {
+    for (let i = 0; i < turn.calls.length;) {
+      let j = i;
+      while (j + 1 < turn.calls.length && turn.calls[j + 1]!.name === turn.calls[i]!.name) j++;
+      const run = turn.calls.slice(i, j + 1);
+      block('tool_call', { name: run[0]!.name, count: run.length, status: run.some((k) => k.status !== 'success') ? 'error' : 'success', tool_call_id: run[0]!.id });
+      i = j + 1;
+    }
+  }
+  block('text', { content: turn.text });
+  return out;
+}
+
+function turnJson(c: Fixture, turn: Turn, t: number, thinking: boolean, content: boolean) {
+  return {
+    timestamp: stamp(c, t),
+    prompt: turn.prompt,
+    ...(turn.prompt ? { prompt_id: `${c.id}P${t}`, } : { preamble: true }),
+    tokens: { input: Math.round(c.tokens * 0.9 / (TURNS[c.id] ?? 1)), output: Math.round(c.tokens * 0.1 / (TURNS[c.id] ?? 1)) },
+    response_ids: [`${c.id}R${t}`],
+    tool_call_ids: turn.calls.map((k) => k.id),
+    narrative: narrativeOf(c, turn, t, thinking, content),
+  };
+}
+
+// --- helpers ----------------------------------------------------------------
+
+const CORS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-headers': 'content-type',
+  'access-control-allow-methods': 'GET, POST, OPTIONS',
+};
 const send = (body: unknown, status = 200) => Response.json(body, { status, headers: CORS });
 // The UI quotes each term and stars bare words ("sqlite"*): match them as prefixes of words.
 const termsOf = (search: string) => [...search.matchAll(/"([^"]+)"/g)].map((m) => m[1]!.toLowerCase());
 const mentions = (c: Fixture, terms: string[]) =>
   terms.every((term) => `${c.opening} ${c.reply}`.toLowerCase().split(/[^a-z0-9]+/).some((word) => word.startsWith(term)));
-const summary = (c: Fixture) => ({
+const find = (id: string) => CORPUS.find((x) => x.id === id) ?? (id.length >= 2 ? CORPUS.find((x) => x.id.startsWith(id)) : undefined);
+
+const summary = (c: Fixture, visible: string[]) => ({
   id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, prompts: c.prompts, responses: 1,
-  tokens: c.tokens, cost: c.cost, tags: c.tags, ...(c.opening ? { opening: c.opening } : { preamble: true }),
+  tokens: c.tokens, cost: c.cost, tags: c.tags,
+  ...(visible.includes('opening') ? (c.opening ? { opening: c.opening } : { preamble: true }) : {}),
+  ...(visible.includes('harness') ? { harness: c.harness } : {}),
 });
+
+function detail(c: Fixture, q: URLSearchParams) {
+  const thinking = q.get('include_thinking') === 'true';
+  const content = q.get('include_tool_content') === 'true';
+  let turns = turnsOf(c).map((turn, t) => ({ t, turn }));
+  if (q.get('anchor')) {
+    if (q.get('anchor') !== 'at_turn') return send({ error: 'unsupported anchor in this stand-in' }, 400);
+    const at = Number(q.get('anchor_value'));
+    if (!Number.isInteger(at) || at < 0 || at >= turns.length) return send({ error: `turn ${q.get('anchor_value')} out of range` }, 400);
+    const from = at + Number(q.get('window_start') ?? 0), to = at + Number(q.get('window_end') ?? 0);
+    turns = turns.filter(({ t }) => t >= from && t <= to);
+  }
+  const input = Math.round(c.tokens * 0.9);
+  return send({ conversation: {
+    id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags,
+    total_tokens: c.tokens, total_input_tokens: input, total_output_tokens: c.tokens - input, cost: c.cost,
+    token_coverage: { responses: 1, with_input: 1, with_output: 1, with_tokens: 1 },
+    turns: turns.map(({ t, turn }) => turnJson(c, turn, t, thinking, content)),
+  } });
+}
+
+function event(id: string) {
+  for (const c of CORPUS) {
+    const turns = turnsOf(c);
+    for (let t = 0; t < turns.length; t++) {
+      const k = turns[t]!.calls.find((x) => x.id === id);
+      if (!k) continue;
+      const at = Date.parse(stamp(c, t));
+      return send({
+        id: k.id, kind: 'tool_call', conversation_id: c.id, parent_id: `${c.id}R${t}`, external_id: `toolu_${k.id}`, timestamp: new Date(at).toISOString(), tags: [],
+        conversation: { id: c.id, started_at: c.started_at, workspace: c.workspace, model: c.model },
+        tool_call: {
+          tool_name: k.name, status: k.status, input: JSON.stringify(k.input), result: JSON.stringify(k.result),
+          attributes: { completed_at: new Date(at + 340).toISOString(), ...(k.stdout ? { stdout: k.stdout } : {}) },
+        },
+      });
+    }
+  }
+  return send({ error: `event not found: ${id}` }, 404);
+}
+
+function tags(visible: string[]) {
+  const names = [...new Set(CORPUS.flatMap((c) => c.tags))].sort();
+  return send({ tags: names.map((name) => ({
+    name, description: null, created_at: '2026-11-08T00:10:08.962793+00:00',
+    conversation_count: CORPUS.filter((c) => c.tags.includes(name)).length, workspace_count: 0, tool_call_count: 0,
+    exchange_count: 0, prompt_count: 0, response_count: 0, block_count: 0, pinned: false, auto: false,
+    activity: visible.includes('activity') ? Array.from({ length: 12 }, (_, i) => (i === 11 ? 1 : 0)) : null,
+  })) });
+}
+
+async function applyTag(req: Request) {
+  const body: any = await req.json().catch(() => undefined);
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) return send({ error: 'request body must be a JSON object' }, 400);
+  if (body.action !== 'apply' && body.action !== 'remove') return send({ error: `unsupported action: ${body.action}` }, 400);
+  if (!Array.isArray(body.tags) || body.tags.length === 0 || !body.tags.every((t: unknown) => typeof t === 'string' && t.trim() !== '')) return send({ error: 'tags must be a non-empty list of names' }, 400);
+  if (body.entity_type !== 'conversation') return send({ error: `unsupported entity_type: ${body.entity_type}` }, 400);
+  if (typeof body.entity_id !== 'string' || body.entity_id === '') return send({ error: 'entity_id or last required' }, 400);
+  const c = find(body.entity_id);
+  if (!c) return send({ error: 'no matching entities found' }, 404);
+  const results = body.tags.map((tag: string) => {
+    const has = c.tags.includes(tag);
+    if (body.action === 'apply') { if (!has) c.tags.push(tag); return { tag, status: 'applied', count: 1 }; }
+    if (has) c.tags = c.tags.filter((x) => x !== tag);
+    return has ? { tag, status: 'removed', count: 1 } : { tag, status: 'not_found', count: 0 };
+  });
+  return send({ action: body.action, results });
+}
+
+function stats() {
+  const tally = <T>(xs: T[], key: (x: T) => string) => { const m = new Map<string, number>(); for (const x of xs) m.set(key(x), (m.get(key(x)) ?? 0) + 1); return m; };
+  const calls = CORPUS.flatMap((c) => turnsOf(c).flatMap((t) => t.calls));
+  const starts = CORPUS.map((c) => c.started_at).sort();
+  const ranked = (m: Map<string, number>) => [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const workspaces = new Map<string, { n: number; last: string }>();
+  for (const c of CORPUS) { const w = workspaces.get(c.workspace) ?? { n: 0, last: '' }; w.n++; if (c.started_at > w.last) w.last = c.started_at; workspaces.set(c.workspace, w); }
+  const harnesses = ranked(tally(CORPUS, (c) => c.harness));
+  const tools = ranked(tally(calls, (k) => k.name));
+  return send({
+    db_path: '/stand-in/siftd.db', db_size_bytes: 1_048_576,
+    counts: {
+      conversations: CORPUS.length, prompts: CORPUS.reduce((n, c) => n + c.prompts, 0), responses: CORPUS.length, tool_calls: calls.length,
+      harnesses: harnesses.length, workspaces: workspaces.size, tools: tools.length, models: new Set(CORPUS.map((c) => c.model)).size, ingested_files: CORPUS.length,
+    },
+    harnesses: harnesses.map(([name]) => ({ name, source: 'stand-in', log_format: 'jsonl' })),
+    harness_counts: harnesses.map(([name, conversation_count]) => ({ name, conversation_count })),
+    top_workspaces: [...workspaces].sort((a, b) => b[1].n - a[1].n || a[0].localeCompare(b[0])).map(([path, w]) => ({ path, conversation_count: w.n, last_activity: w.last })),
+    models: [...new Set(CORPUS.map((c) => c.model))].sort(),
+    top_tools: tools.map(([name, usage_count]) => ({ name, usage_count })),
+    top_tags: ranked(tally(CORPUS.flatMap((c) => c.tags), (t) => t)).map(([name, count]) => ({ name, count })),
+    activity_window: [starts[0], starts[starts.length - 1]],
+    last_ingest_at: '2026-11-28T07:40:06.768035+00:00',
+  });
+}
 
 Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
   '/api/v1/health': () => send({ status: 'ok' }),
   '/api/v1/conversations': (req) => {
-    const search = new URL(req.url).searchParams.get('search') ?? '';
-    return send({ conversations: CORPUS.filter((c) => mentions(c, termsOf(search))).map(summary) });
+    const q = new URL(req.url).searchParams;
+    const visible = (q.get('visible') ?? '').split(',').map((s) => s.trim());
+    return send({ conversations: CORPUS.filter((c) => mentions(c, termsOf(q.get('search') ?? ''))).map((c) => summary(c, visible)) });
   },
   '/api/v1/conversations/:id': (req) => {
-    const c = CORPUS.find((x) => x.id === req.params.id);
-    if (!c) return send({ error: 'conversation not found' }, 404);
-    return send({ conversation: {
-      id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags, total_tokens: c.tokens, cost: c.cost,
-      turns: [{ timestamp: c.started_at, prompt: c.opening || null, narrative: [
-        { type: 'tool_call', name: 'shell.execute', count: 2, status: 'success' },
-        { type: 'tool_call', name: 'file.read', count: 1, status: 'success' },
-        { type: 'text', content: c.reply },
-      ] }],
-    } });
+    const c = find(req.params.id);
+    return c ? detail(c, new URL(req.url).searchParams) : send({ error: 'conversation not found' }, 404);
   },
+  '/api/v1/events/:id': (req) => event(req.params.id),
+  '/api/v1/tags': (req) => tags((new URL(req.url).searchParams.get('visible') ?? '').split(',')),
+  '/api/v1/tag': (req) => (req.method === 'OPTIONS' ? new Response(null, { status: 204, headers: CORS }) : req.method === 'POST' ? applyTag(req) : send({ error: 'method not allowed' }, 405)),
+  '/api/v1/stats': () => stats(),
   '/api/v1/search': (req) => {
     const q = (new URL(req.url).searchParams.get('q') ?? '').toLowerCase();
     const terms = q.split(/\s+/).filter(Boolean);
