@@ -36,6 +36,11 @@ shape Geo
   spineX: number
   // The narrow window's field: a strip this tall between the chips and the list.
   stripH: number
+  // The stage under the bar (hopper, bays, the pan's field) and the slot's width (a slim
+  // wire, or a bay while a draft is typed); on the assay and in a conversation, a ribbon.
+  stageH: number
+  slotW: number
+  ribbonH: number
 
 // One mesh and its bay. The last one is always the slot the next mesh will
 // stand in: empty (key "") or holding what is being typed.

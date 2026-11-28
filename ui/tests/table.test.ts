@@ -1,7 +1,7 @@
 import { describe as group, expect, test } from 'bun:test';
 import {
   BAR, FIELD_H, FOLD, HEAD, HOPPER, LABEL_CHAR, PAD, PILE_GAP, FLOOR_GAP, SCREEN, STRIP_H, WIDE, WS_NAMED, GUTTER, HELD_ALPHA, DRAFT_ALPHA,
-  BEADS, BEAD_GAP, NORMAL, RESUMED_MS, TAIL, clipLabel, fitLabels, layoutTable, rowsToFit, unitWidth, type Item, type Table, type TableInput,
+  ASSAY_H, ASSAY_GAP, AXIS_H, LIST_GAP, RIBBON_H, SLOT_W, STAGE_FOOT, BEADS, BEAD_GAP, NORMAL, RESUMED_MS, TAIL, clipLabel, fitLabels, layoutTable, rowsToFit, unitWidth, type Item, type Table, type TableInput,
 } from '../lib/table';
 import { DIAMOND, DRAFT, FIELD, HELD, HOLLOW, WEAVE, targetsFor } from '../lib/field/store';
 import { parseMesh } from '../lib/mesh';
@@ -66,8 +66,14 @@ group('the horizontal', () => {
         expect(t.geo.panX + t.geo.panW).toBe(width);
         expect(t.meshX).toHaveLength(committed + 1);
         if (width >= WIDE) {
-          expect(t.geo.panX).toBe(HOPPER + (committed + 1) * t.geo.unit);
+          // Each standing mesh has a bay; with no draft the slot is a slim wire.
+          expect(t.geo.slotW).toBe(SLOT_W);
+          expect(t.geo.panX).toBe(HOPPER + committed * t.geo.unit + SLOT_W);
           t.meshX.forEach((x, m) => expect(x).toBe(HOPPER + m * t.geo.unit));
+          // A draft opens the slot to a bay's width; the field gives up that room.
+          const d = layoutTable(input(items, { width, committed, drafting: true, band: bands(items, committed + 1, 3) }));
+          expect(d.geo.slotW).toBe(d.geo.unit);
+          expect(d.geo.panX).toBe(HOPPER + (committed + 1) * d.geo.unit);
         }
       }
     }
@@ -199,14 +205,16 @@ group('the heap', () => {
     for (let k = FOLD + 1; k < strand.length; k++) expect(g.y[strand[k]!]!).toBeGreaterThan(g.y[strand[k - 1]!]!);
   });
 
-  test('a draft never moves a stratum or the band: the strata stand on what the committed meshes pass', () => {
+  test('a draft never changes the strata or the band: they stand on what the committed meshes pass', () => {
     const items = corpus(800, DAY / 5);
     const stack = bands(items, 2, 4);
     const draft = (pick: (i: number) => boolean) => stack.map((m, i) => (m < 2 ? m : pick(i) ? 2 : 3));
     for (const arrange of ['when', 'plate', 'ws', 'via', 'by']) {
       const a = layoutTable(input(items, { committed: 2, arrange, band: stack }));
       const b = layoutTable(input(items, { committed: 2, drafting: true, arrange, band: draft((i) => i % 3 === 0) }));
-      expect(binPlace(b)).toEqual(binPlace(a));
+      // The slot opens, so the field is narrower: the same strata, the same totals.
+      const strata = (t: Table) => t.bins.map(({ token, total }) => ({ token, total }));
+      expect(strata(b)).toEqual(strata(a));
       expect(b.geo.fieldH).toBe(a.geo.fieldH);
       expect(b.geo.listY).toBe(a.geo.listY);
       expect(sum(b, 'kept')).toBe(draft((i) => i % 3 === 0).filter((m) => m === 3).length);
@@ -225,7 +233,10 @@ group('the heap', () => {
     reads = 0;
     const draft = stack.map((m, i) => (m < 1 ? m : i % 2 === 0 ? 1 : 2));
     layoutTable(input(items, { committed: 1, drafting: true, band: draft }));
-    // A draft reads each start time twice (its clock and its ruler), and the heap's units not at all.
+    // The draft opened its bay (a new field width); its next keystroke reads each start time
+    // twice (its clock and its ruler) and the heap's units not at all.
+    reads = 0;
+    layoutTable(input(items, { committed: 1, drafting: true, band: stack.map((m, i) => (m < 1 ? m : i % 3 === 0 ? 1 : 2)) }));
     expect(reads).toBe(2 * base);
     reads = 0;
     layoutTable(input(items, { committed: 2, band: draft }));
@@ -373,15 +384,14 @@ group('screens and solids', () => {
     expect(idle.screens[0]!.empty).toBe(true);
   });
 
-  test('the list is a wall below the field; a tray is one beside it; the reader, from the head down', () => {
+  test('the stage\'s floor is the wall; the list is below the stage and out of every flight', () => {
     const items = corpus(50);
-    const t = layoutTable(input(items));
+    const t = layoutTable(input(items, { committed: 1, band: bands(items, 1, 2), tray: true }));
     const g = targetsFor(t.seq)!;
-    expect(g.solids).toEqual([{ x0: t.geo.panX + 2 + PAD, y0: t.geo.listY, x1: 1440 - PAD, y1: 900 - BAR + 400 }]);
-    const tray = targetsFor(layoutTable(input(items, { committed: 1, band: bands(items, 1, 2), tray: true })).seq)!;
-    expect(tray.solids).toHaveLength(2);
-    const r = layoutTable(input(items, { openId: items[2]!.id }));
-    expect(targetsFor(r.seq)!.solids[0]!.y0).toBe(HEAD);
+    const floor = t.geo.fieldY + t.geo.fieldH;
+    expect(g.solids).toEqual([{ x0: 0, y0: floor, x1: 1440, y1: 900 - BAR + 400 }]);
+    expect(t.geo.listY).toBeGreaterThan(floor);
+    expect(g.stageH).toBe(t.geo.stageH);
     // No grain rests under a wall.
     for (let i = 0; i < items.length; i++) for (const s of g.solids) expect(g.y[i]! < s.y0 || g.x[i]! < s.x0).toBe(true);
   });
@@ -395,7 +405,8 @@ group('reading', () => {
     const t = layoutTable(input(items, { committed: 1, band, openId: open }));
     const g = targetsFor(t.seq)!;
     expect(t.geo.fieldH).toBe(0);
-    expect(t.geo.listY).toBe(HEAD);
+    // Reading, the stage is a ribbon and the reader has the rest.
+    expect(t.geo.listY).toBe(RIBBON_H);
     const k = kept(t, band, 1);
     for (const i of k) {
       expect(g.x[i]).toBe(t.geo.panX + 14);
@@ -408,7 +419,7 @@ group('reading', () => {
 });
 
 group('the narrow strip', () => {
-  test('a bay per mesh, then the clock and the heap, all inside the strip', () => {
+  test('the strip is the field alone; held grains leave it toward their chips and fade', () => {
     const items = corpus(3000, DAY / 10);
     const band = bands(items, 2, 3);
     const t = layoutTable(input(items, { width: 390, height: 844, committed: 2, band }));
@@ -416,23 +427,31 @@ group('the narrow strip', () => {
     expect(t.geo.wide).toBe(false);
     expect(t.geo.stripH).toBe(STRIP_H);
     expect(g.mode).toBe('strip');
+    expect(g.screens).toEqual([]);
     for (let i = 0; i < items.length; i++) {
+      if (band[i]! < 2) {
+        // Up and to the left, out of the strip, transparent.
+        expect(g.y[i]!).toBeLessThan(0);
+        expect(g.a[i]).toBe(0);
+        continue;
+      }
       expect(g.x[i]!).toBeGreaterThanOrEqual(0);
       expect(g.x[i]!).toBeLessThanOrEqual(390 - 32);
       expect(g.y[i]!).toBeGreaterThanOrEqual(0);
       expect(g.y[i]!).toBeLessThanOrEqual(STRIP_H);
-      if (band[i]! < 2) expect(g.x[i]!).toBeLessThan((band[i]! + 1) * 14);
     }
-  });
+});
 });
 
 test('the vertical: the field band is fixed, so a refit never moves the list', () => {
   for (const n of [3, 100, 20000]) {
     const t = layoutTable(input(corpus(n, DAY / 30)));
     expect(t.geo.height).toBe(900 - BAR);
-    expect(t.geo.fieldY).toBe(HEAD + 56 + 8);
+    expect(t.geo.fieldY).toBe(HEAD + ASSAY_H + ASSAY_GAP);
     expect(t.geo.fieldH).toBe(FIELD_H);
-    expect(t.geo.listY).toBe(t.geo.fieldY + FIELD_H + 20 + 12);
+    expect(t.geo.stageH).toBe(t.geo.fieldY + FIELD_H + AXIS_H + STAGE_FOOT);
+    expect(t.geo.stageH).toBeLessThanOrEqual(260);
+    expect(t.geo.listY).toBe(t.geo.stageH + LIST_GAP);
   }
 });
 

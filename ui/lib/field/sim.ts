@@ -331,7 +331,7 @@ function retargetWires(screens: readonly Screen[], _now: number, land: boolean) 
     if (land) { w.x = s.x; w.v = 0; }
   }
   for (const [k, w] of wires) if (w.seen !== wireGen) wires.delete(k);
-  tableH = followedTargets ? followedTargets.height - 52 : tableH;
+  tableH = followedTargets ? followedTargets.stageH || followedTargets.height - 52 : tableH;
 }
 
 export function wiresAwake(): boolean {

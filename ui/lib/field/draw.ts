@@ -565,7 +565,8 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   const P = paint(dark);
   c.globalCompositeOperation = 'source-over';
   c.clearRect(0, 0, frame.width, frame.height);
-  drawScreens(c, P, frame.height);
+  // The wires run the stage's height (the answer's, not the bitmap's: Exact can report a stale box).
+  drawScreens(c, P, t.stageH || frame.height);
 
   if (S.awakeN > 0) {
     const { awake, awakeN } = S;
@@ -714,7 +715,7 @@ export function drawStrip(c: C, args: any[], frame: Frame): boolean {
   c.globalCompositeOperation = 'source-over';
   c.clearRect(0, 0, frame.width, frame.height);
   drawRuler(c, P, t);
-  drawScreens(c, P, frame.height - 14);
+  drawScreens(c, P, Math.min(frame.height, t.fieldY + t.fieldH + 4));
   if (all.length < t.n) all = new Int32Array(t.n);
   for (let i = 0; i < t.n; i++) all[i] = i;
   drawStrands(c, P, t, () => true, P.thread);

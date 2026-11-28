@@ -67,8 +67,7 @@ component RowLine
         view flex="none" width=22 margin="0 0 0 0" aria-hidden=true
           view width=1 height="100%" margin="0 0 0 8px" background-color="line"
       link id=`row-${i}` href=href display="flex" gap=12 color="ink" text-decoration="none" hover=over focus=aim flex="1 1 0px" min-width=0 testId=`row-${r.id}`
-        aria-label=`${(r.opening == "" ? r.workspace : r.opening).slice(0, 90)}. ${r.viaName}, ${r.workspace}, ${r.when}${r.why == "" ? "" : `. ${r.why}`}${r.said == "" ? "" : `. ${r.said}`}`
-        aria-level=(r.child ? 2 : 1)
+        aria-label=`${r.child ? "Sub-agent. " : ""}${(r.opening == "" ? r.workspace : r.opening).slice(0, 90)}. ${r.viaName}, ${r.workspace}, ${r.when}${r.why == "" ? "" : `. ${r.why}`}${r.said == "" ? "" : `. ${r.said}`}`
         align-items=(level == "rows" or level == "rail" ? "center" : "flex-start")
         padding=(level == "rail" ? "7px 12px 7px 0" : level == "rows" ? "8px 0" : level == "tall" ? "14px 0" : "22px 0")
         aria-current=(current ? "true" : "false")

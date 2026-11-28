@@ -39,16 +39,25 @@ export const UNIT_MAX = 116;
 /** A mesh's strip, at its unit's right edge. */
 export const SCREEN = 10;
 export const PAD = 28;
-export const HEAD = 64;
-export const ASSAY_H = 56;
+/** The pan's head in the stage: the tally and its controls on one line. */
+export const HEAD = 40;
+export const ASSAY_H = 28;
 /** Between the assay and the field. */
-export const ASSAY_GAP = 8;
+export const ASSAY_GAP = 6;
 /** The field band: fixed, so a refit never moves the list (sieve-A §3). */
-export const FIELD_H = 160;
+export const FIELD_H = 140;
 export const FIELD_H_MIN = 96;
 export const AXIS_H = 20;
 /** Between the field's axis and the list. */
-export const LIST_GAP = 12;
+export const LIST_GAP = 10;
+/** The slot with no draft: a slim dashed wire beside the hopper, not a resting bay. */
+export const SLOT_W = 18;
+/** Under the field's axis, the stage's last few px. */
+export const STAGE_FOOT = 4;
+/** On the assay and in a conversation the stage is a ribbon of chips this tall. */
+export const RIBBON_H = 48;
+/** A bay's pile starts under its nameplate. */
+export const BAY_TOP = 92;
 export const RAIL_MIN = 240;
 export const RAIL_MAX = 320;
 /** The heap's pitch, largest first: the first that fits the tallest column into the band. */
@@ -85,6 +94,8 @@ export const RESUMED_MS = 12 * 3_600_000, TAIL = 24;
 /** The strip below 900 px. */
 export const STRIP_H = 96, STRIP_BAY = 14, STRIP_GUTTER = 16, STRIP_AXIS = 14;
 export const STRIP_PITCHES = [4, 3, 2.5, 2, 1.5] as const;
+/** Where a narrow window's mesh chips sit, seen from the strip: up and to the left of it. */
+export const STRIP_CHIP_X = 40, STRIP_CHIP_W = 110, STRIP_CHIP_UP = 30;
 
 export type Arrange = 'when' | 'plate' | 'ws' | 'via' | 'by';
 export const ARRANGES: readonly Arrange[] = ['when', 'plate', 'ws', 'via', 'by'];
@@ -171,7 +182,7 @@ export function unitWidth(width: number, committed: number): number {
 }
 
 /** The field band's height for a window: 160 px, less on a short one. */
-export const fieldHeight = (tableH: number) => clamp(FIELD_H_MIN, Math.round(tableH * 0.19), FIELD_H);
+export const fieldHeight = (tableH: number) => clamp(FIELD_H_MIN, Math.round(tableH * 0.165), FIELD_H);
 
 // ---- Per corpus ------------------------------------------------------------------
 
@@ -592,27 +603,33 @@ export function layoutTable(input: TableInput): Table {
   const arrange = normaliseArrange(input.arrange);
   const n = input.committed + 1;
   const meshCount = input.committed + (input.drafting ? 1 : 0);
-  const unit = unitWidth(W, input.committed);
-  const panX = wide ? HOPPER + n * unit : 0;
+  // Every standing mesh and a draft has a bay; with no draft the slot is a slim wire.
+  const unit = unitWidth(W, Math.max(0, meshCount - 1));
+  const slotW = input.drafting ? unit : SLOT_W;
+  const panX = wide ? HOPPER + input.committed * unit + slotW : 0;
   const panW = W - panX;
   const items = input.items, N = items.length;
   const f = factsOf(items);
   const band = input.band;
   const bandH = fieldHeight(tableH);
 
+  // The stage: one full-width plane under the bar (hopper, bays, the pan's field), the list
+  // under it at full width. Reading, the stage is a ribbon and the reader has the rest.
   const fieldX = panX + PAD, fieldX1 = W - PAD;
   const assayY = HEAD;
   const assayH = reading ? 0 : ASSAY_H;
-  const fieldY = reading ? HEAD : HEAD + ASSAY_H + ASSAY_GAP;
+  const fieldY = HEAD + ASSAY_H + ASSAY_GAP;
   const fieldH = reading ? 0 : bandH;
   const axisH = reading ? 0 : AXIS_H;
-  const listY = reading ? HEAD : fieldY + fieldH + axisH + LIST_GAP;
+  const stageH = fieldY + bandH + AXIS_H + STAGE_FOOT;
+  const listY = reading ? RIBBON_H : stageH + LIST_GAP;
   const geo: Geo = {
     wide, width: W, height: tableH, hopper: HOPPER, unit, screen: SCREEN, panX, panW, pad: PAD, head: HEAD,
     assayY, assayH, fieldY, fieldH, axisH, listY,
-    railW: clamp(RAIL_MIN, Math.round(panW * 0.26), RAIL_MAX),
+    railW: clamp(RAIL_MIN, Math.round(W * 0.24), RAIL_MAX),
     spineX: panX + 9,
     stripH: STRIP_H,
+    stageH, slotW, ribbonH: RIBBON_H,
   };
   const meshX = Array.from({ length: n }, (_, m) => (wide ? HOPPER + m * unit : 0));
 
@@ -641,25 +658,34 @@ export function layoutTable(input: TableInput): Table {
 
   // ---- The narrow strip --------------------------------------------------------------
   if (!wide) {
+    // The strip is the pan's field alone, full width. What a mesh holds is said on its chip
+    // (a bar and a count); its grains leave the field toward the chip, up and to the left,
+    // and fade as they reach it, and come back from it when the mesh is lifted.
     const sw = Math.max(1, W - 2 * STRIP_GUTTER), sh = STRIP_H;
-    const bays = meshCount;
-    const hx0 = bays * STRIP_BAY + (bays > 0 ? 6 : 0), floorY = sh - STRIP_AXIS;
-    const clock = clockOf(items, base, hx0, sw - 2, 4, floorY, input.offset);
+    const floorY = sh - STRIP_AXIS;
+    const clock = clockOf(items, base, 2, sw - 2, 4, floorY, input.offset);
     const ruler = rulerOf(items, base, isKept, clock);
     const bins = ruler.bins.map((b, i): Bin => ({ token: b.token, x: 0, w: 0, label: b.label, mark: '', kept: ruler.kept[i]!, total: b.count, title: `${b.name} · ${ruler.kept[i]} of ${b.count} kept` }));
     placeHeap(t, items, f, base, isKept, clock, floorY - 4, STRIP_PITCHES, keptN > MANY ? SIDES_MANY : SIDES, 1);
-    // Bays: 14 px each, held grains piled from the floor.
-    pileBays(t, f, band, meshCount, input.drafting, input.committed, (b) => ({ x0: b * STRIP_BAY + 1, x1: b * STRIP_BAY + STRIP_BAY - 3, y0: 4, y1: floorY }), [2, 1.5, 1]);
+    for (let i = 0; i < N; i++) {
+      if (isKept(i)) continue;
+      t.x[i] = Math.min(sw - 8, STRIP_CHIP_X + band[i]! * STRIP_CHIP_W);
+      t.y[i] = -STRIP_CHIP_UP;
+      t.r[i] = 1;
+      t.a[i] = 0;
+    }
     t.clock = clock; t.fieldY = 4; t.fieldH = floorY - 4; t.hopperX = 0; t.hopperY = sh / 2;
-    t.screens = Array.from({ length: bays }, (_, b): Screen => ({ key: `${b}`, x: b * STRIP_BAY + STRIP_BAY - 3, weave: weaveOf(input.specs?.[b]), spacing: 6, negate: input.specs?.[b]?.negate ?? false, draft: b >= input.committed, empty: false }));
-    t.grid = buildGrid(t.x, t.y, t.r, N, sw, sh, () => true);
+    t.screens = [];
+    t.grid = buildGrid(t.x, t.y, t.r, N, sw, sh, (i) => t.a[i]! > 0);
     const seq = keepTargets(t);
     return { geo, meshX, bins, decades: [], arrange, rows: 0, pitch: t.pitch, drawn: N, seq, targets: t };
   }
 
   // ---- The field band ----------------------------------------------------------------
   const floorY = fieldY + bandH;
+  t.stageH = stageH;
   let bins: Bin[] = [];
+  let plateY: ((cost: number) => number) | null = null;
   let decades: Decade[] = [];
   let rows = 0, pitch = 12;
   const clock = clockOf(items, base, fieldX, fieldX1, fieldY, floorY, input.offset);
@@ -681,6 +707,7 @@ export function layoutTable(input: TableInput): Table {
       scaleMemo.set(items, scale);
       const top = fieldY + 6, bottom = floorY - GUTTER - 4;
       const yOf = (cost: number) => bottom - ((Math.log10(Math.max(0.01, cost)) - scale.lo) / (scale.hi - scale.lo)) * (bottom - top);
+      plateY = yOf;
       decades = [];
       for (let e = scale.lo; e <= scale.hi; e++) decades.push({ token: decadeToken(e), y: Math.round(yOf(10 ** e)), label: decadeLabel(e) });
       if (!reading) placePlate(t, items, f, isKept, clock, yOf, floorY - GUTTER / 2, sides, keptN, beads);
@@ -743,9 +770,23 @@ export function layoutTable(input: TableInput): Table {
   }
 
   // ---- The bays: held grains pile against their screen, banded by lab ----------------------
-  const ceiling = HEAD + PILE_GAP, floor = tableH - FLOOR_GAP;
+  // On the stage's floor, the same line as the heap's: each bay's pile under its nameplate, against its wire.
   pileBays(t, f, band, meshCount, input.drafting, input.committed,
-    (b) => ({ x0: HOPPER + b * unit + 6, x1: HOPPER + b * unit + unit - SCREEN - 2, y0: ceiling, y1: floor }), BAY_PITCHES);
+    (b) => ({ x0: HOPPER + b * unit + 6, x1: HOPPER + b * unit + unit - SCREEN - 2, y0: BAY_TOP, y1: floorY - 1 }), BAY_PITCHES);
+  if (arrange === 'plate' && plateY) {
+    // On the plate a held grain keeps its cost's height in its bay, packed from its wire leftwards.
+    const used = new Map<string, number>();
+    for (let i = 0; i < N; i++) {
+      if (isKept(i)) continue;
+      const b = band[i]!, x1 = HOPPER + b * unit + unit - SCREEN - 2, x0 = HOPPER + b * unit + 6;
+      const c = items[i]!, y = c.cost === null ? floorY - GUTTER / 2 : plateY(c.cost);
+      const key = `${b}:${Math.round(y / 3)}`, k = used.get(key) ?? 0;
+      used.set(key, k + 1);
+      const per = Math.max(1, Math.floor((x1 - x0) / 3));
+      t.x[i] = x1 - (k % per) * 3 - 1.5;
+      t.y[i] = y;
+    }
+  }
 
   // ---- Screens, solids, glow, the hit grid ---------------------------------------------
   t.screens = [];
@@ -760,20 +801,16 @@ export function layoutTable(input: TableInput): Table {
     for (let i = 0; i < N; i++) { if (band[i]! >= m) arriving++; if (band[i]! > m) pass++; }
     const share = arriving === 0 ? 1 : pass / arriving;
     t.screens.push({
-      key, x: HOPPER + m * unit + unit - SCREEN, weave: weaveOf(spec), spacing: share > 0.5 ? 12 : share > 0.12 ? 6 : 3,
+      key, x: HOPPER + m * unit + (slot ? slotW : unit) - SCREEN, weave: weaveOf(spec), spacing: share > 0.5 ? 12 : share > 0.12 ? 6 : 3,
       negate: spec?.negate ?? false, draft: slot && input.drafting, empty: slot && !input.drafting,
     });
   }
   const solids: Solid[] = [];
   const big = tableH + 400;
   const trayWide = Math.min(460, panW - 340);
-  if (input.weighing) solids.push({ x0: panX + 2, y0: 0, x1: W, y1: big });
-  else if (reading) solids.push({ x0: panX + 2 + PAD, y0: HEAD, x1: W, y1: big });
-  else {
-    const trayW = input.tray ? trayWide : 0;
-    if (trayW > 0) solids.push({ x0: panX, y0: listY, x1: panX + trayW, y1: big });
-    solids.push({ x0: panX + 2 + PAD + (trayW > 0 ? trayW - PAD + 18 : 0), y0: listY, x1: W - PAD, y1: big });
-  }
+  // The stage's floor is the wall now: the list is below the stage and out of every flight.
+  void trayWide;
+  solids.push({ x0: 0, y0: floorY, x1: W, y1: big });
   t.solids = solids;
   t.hopperX = HOPPER / 2; t.hopperY = fieldY + bandH / 2;
 

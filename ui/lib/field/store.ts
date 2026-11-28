@@ -11,6 +11,26 @@ import type { Grid } from './grid';
 
 /** Grain flags. */
 export const DIAMOND = 1, HOLLOW = 2, ERRORED = 4, HELD = 8, DRAFT = 16, FIELD = 32;
+/** Dense: a jewel floats above the horizon as a bead; an aggregated grain is drawn only while it flies. */
+export const JEWEL = 64, MERGED = 128;
+
+/** The dense heap at rest: a horizon of stacked lab strata over clock bins. */
+export interface Horizon {
+  /** Bin centres (table px), the floor, the bin width. */
+  xs: Float32Array;
+  floorY: number;
+  binW: number;
+  /** Ore index of each stratum, lowest first. */
+  order: Uint8Array;
+  /** Per stratum k and bin b, the top of the cumulative stack above the floor (px): tops[k * n + b]. */
+  tops: Float32Array;
+  /** Per bin: raw counts by ore (count[o * n + b]) and cost. */
+  count: Int32Array;
+  cost: Float64Array;
+}
+
+/** A bay's held grains as a bar per lab: x0, y0, x1, y1, ore, alpha (six numbers each). */
+export type Bars = Float32Array;
 
 /** The weave a screen's strip shows, by what its mesh tests (sieve-A §6). */
 export const WEAVE = { words: 0, near: 1, facet: 2, time: 3, plate: 4, twist: 5, bar: 6, comb: 7 } as const;
@@ -99,6 +119,11 @@ export interface Targets {
   kept: number;
   /** A normal count (NORMAL or fewer pass the committed meshes): the field's grains are beads. */
   beads: boolean;
+  /** Dense and arranged by time: the horizon drawn at rest instead of every grain. */
+  horizon: Horizon | null;
+  bars: Bars;
+  /** The stage's height: the screens' wires run its height. */
+  stageH: number;
 }
 
 const KEEP = 8;
@@ -115,7 +140,7 @@ export function blankTargets(n: number): Targets {
     screens: [], solids: [], clock: null, mode: 'when',
     stack: '', draft: '', arrange: 'when', openId: '', width: 0, height: 0, wide: true,
     hopperX: 0, hopperY: 0, fieldY: 0, fieldH: 0, pitch: 12,
-    bay: new Int16Array(n).fill(-1), ids: [], at: new Float64Array(n), mass: new Float32Array(n), parentOf: new Int32Array(n).fill(-1), grid: null, kept: 0, beads: false,
+    bay: new Int16Array(n).fill(-1), ids: [], at: new Float64Array(n), mass: new Float32Array(n), parentOf: new Int32Array(n).fill(-1), grid: null, kept: 0, beads: false, horizon: null, bars: new Float32Array(0), stageH: 0,
   };
 }
 

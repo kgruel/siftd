@@ -145,7 +145,7 @@ group('sifted', () => {
 /** The keys a shape declares, in shapes.contract's order. */
 const SHAPES = {
   Sieve: ['ready', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'quoted', 'rows', 'more', 'threads', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'openAt', 'prevId', 'nextId'],
-  Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX', 'stripH'],
+  Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX', 'stripH', 'stageH', 'slotW', 'ribbonH'],
   Mesh: ['key', 'n', 'kind', 'value', 'mark', 'held', 'pass', 'grade', 'slot', 'state', 'x'],
   Decade: ['token', 'y', 'label'],
   Share: ['token', 'mark', 'name', 'count', 'pct', 'ore', 'on'],
@@ -179,13 +179,15 @@ group('the sieve', () => {
     ]);
     expect(s.meshes.map((m) => m.grade)).toEqual(['medium', 'medium', 'coarse']);
     expect(s.meshes.map((m) => m.x)).toEqual([56, 56 + s.geo.unit, 56 + 2 * s.geo.unit]);
-    expect(s.geo.panX).toBe(56 + 3 * s.geo.unit);
+    // With no draft the slot is a slim wire, not a bay.
+    expect(s.geo.panX).toBe(56 + 2 * s.geo.unit + s.geo.slotW);
 
     const d = await ask({ stack: 'ws:siftd', draft: ' -by:anthropic ' });
     expect(d.meshes).toHaveLength(2);
     expect(d.meshes[1]).toMatchObject({ key: '-by:anthropic', n: 2, kind: 'not by', value: 'Anthropic', mark: 'anthropic', held: 1, pass: 1, slot: true });
-    // Typing a draft never moves the pan.
-    expect(d.geo.panX).toBe((await ask({ stack: 'ws:siftd' })).geo.panX);
+    // Typing a draft opens the slot to a bay's width: the pan gives up that room.
+    expect(d.geo.slotW).toBe(d.geo.unit);
+    expect(d.geo.panX).toBe(56 + 2 * d.geo.unit);
   });
 
   test('what the pan is made of', async () => {
