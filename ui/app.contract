@@ -942,10 +942,15 @@ component App
                         if l.branch != ""
                           text `⑂ ${l.branch}` color="ink.mute" overflow="hidden" text-overflow="ellipsis" min-width=0
 
-                  // A brush being dragged: the span it has written, and how many it holds.
+                  // A brush being dragged: the span it has written, and how many it holds. It hangs
+                  // inside the field's top edge from the brush's first dam, clear of the shares above
+                  // and the ruler below; the spacer gives way first, so near the field's right end it
+                  // stops at the field's edge, and it only clips if it is wider than the whole field.
                   if down and dragged and brush.token != ""
-                    text `${brush.label} · ${plural(brush.count, "conversation", "conversations")}` class=Plate color="kept" position="absolute" left=0 top=0
-                      translate=`${min(brush.x0, geo.width - geo.pad - 260)}px ${geo.fieldY - 17}px` z-index=5 pointer-events="none" background-color="page" padding="0 4px" white-space="nowrap" testId="brush-span"
+                    row position="absolute" top=geo.fieldY left=(geo.panX + geo.pad) right=geo.pad z-index=5 pointer-events="none"
+                      view flex-grow=0 flex-shrink=1 flex-basis=max(0, brush.x0 - geo.panX - geo.pad) min-width=0
+                      text `${brush.label} · ${plural(brush.count, "conversation", "conversations")}` class=Plate color="kept" flex="none" max-width="100%" overflow="hidden" text-overflow="ellipsis"
+                        background-color="page" padding="1px 4px 2px" white-space="nowrap" testId="brush-span"
 
                   // The pan's edge, riding with its ground.
                   view position="absolute" top=0 height=geo.stageH left=0 width=2 background-color="kept" translate=`${geo.panX}px 0px` pointer-events="none" aria-hidden=true z-index=4 testId="pan-edge"
