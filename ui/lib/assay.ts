@@ -129,8 +129,9 @@ export function certificateNumber(stack: string): string {
 /** The pan's content width (see `table.ts`), less a scrollbar's room. */
 function contentWidth(width: number, stack: string): number {
   if (width < WIDE) return Math.max(240, width - 32);
-  const committed = splitStack(stack).length;
-  return width - (HOPPER + (committed + 1) * unitWidth(width, committed)) - 2 * PAD - 22;
+  // The assay has the full width under the stage's ribbon now: no bays beside it.
+  void stack; void HOPPER; void unitWidth;
+  return width - 2 * PAD - 22;
 }
 
 export interface Measures { wide: boolean; fullW: number; bodyW: number; marginW: number; twoCols: boolean }

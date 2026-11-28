@@ -204,6 +204,8 @@ component App
   derive trayW = sieve.trayOf != "" and not reading and not weighing ? trayWide : 0
   // The list's columns give way as meshes (or a tray) take the pan's room; the title never does.
   derive room = trayW > 0 ? -1 : geo.width - 2 * geo.pad >= 1100 ? 2 : geo.width - 2 * geo.pad >= 880 ? 1 : 0
+  // The stage's head shares the pan's width with its controls: facts give way as bays take the room.
+  derive headRoom = geo.panW >= 1300 ? 2 : geo.panW >= 1150 ? 1 : geo.panW >= 1020 ? 0 : geo.panW >= 900 ? -1 : -2
   derive nextHint = hintAt + 1 >= sieve.hints.length ? 0 : hintAt + 1
   // The list keeps a column for carets while any swarm is on it.
   derive swarmed = sieve.rows.filter(r => r.swarm > 0).length > 0
@@ -867,7 +869,7 @@ component App
                       row height=geo.head box-sizing="border-box" align-items="center" gap=8 overflow="hidden" pointer-events="auto" testId="hints"
                         Hints(hints=sieve.hints, at=hintAt, next=nextHint, wide=true, pick=toggle)
                     else
-                      PanHead(sieve=sieve, wide=true, room=room, reading=false, weighing=false, arrange=arrange, panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byPlate=setArrange("plate"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
+                      PanHead(sieve=sieve, wide=true, room=headRoom, reading=false, weighing=false, arrange=arrange, panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byPlate=setArrange("plate"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
                   // What the pan is made of, by service and by lab, side by side. Press a part to sift by it.
                   row position="absolute" top=geo.assayY left=(geo.panX + geo.pad) right=geo.pad height=geo.assayH align-items="center" gap=28 overflow="hidden" testId="assay-strip"
                     if sieve.kept > 0
@@ -1110,9 +1112,10 @@ component PanHead
         row align-items="baseline" column-gap=14 row-gap=2 class=Fact white-space="nowrap" overflow="hidden" flex-wrap=(wide ? "nowrap" : "wrap")
           text plural(sieve.kept, "conversation", "conversations") color="ink" font-size=14 font-weight=400 role="heading" aria-level=(reading ? 2 : 1) id="tally" tabindex=-1 outline="none" testId="tally"
             aria-label=(weighing ? `The assay of ${plural(sieve.kept, "conversation", "conversations")}` : `${plural(sieve.kept, "conversation", "conversations")} in the pan`)
-          if not reading and not weighing and sieve.kept > 0 and sieve.threads != sieve.kept
+          // Facts give way as the room shrinks: span, workspaces, cost and tokens, then threads; never the tally.
+          if not reading and not weighing and sieve.kept > 0 and sieve.threads != sieve.kept and room >= -1
             text `· ${plural(sieve.threads, "thread", "threads")}` testId="threads"
-          if not reading and not weighing and sieve.kept > 0
+          if not reading and not weighing and sieve.kept > 0 and room >= 0
             text `${sieve.tallyTokens} tokens`
             text sieve.tallyCost
             if room >= 1

@@ -21,9 +21,8 @@ So the budget is split in two:
 | What you act on: rows, counts, field, focus, selection | 0 ms | Keyboard-driven, tens to hundreds of times a day (Emil: never animate keyboard actions) |
 | What explains: grains, bays, the pan's edge, the reader arriving | 120 to 460 ms, transform and opacity only | Spatial consistency; it may lag, it may not block |
 
-The grains fly over the table and **under the list**: the list and an open
-conversation are opaque, and everything else in the pan lets the grains show
-through. A grain never crosses a line you are reading. (Amended: the first
+The grains fly on the stage above the list (Wave 1: "The stage", below), so a grain
+never crosses a line you are reading. (Amended: the first
 build drew them on top, and a reviewer counted 222 of 462 grains in flight
 inside the list's rectangle.)
 
@@ -48,6 +47,20 @@ pan's edge, the tray, the reader, the units.)
 
 ## The field (Wave 1: every grain on a canvas)
 
+**The stage** (Wave 1, from the owner's playtest). The hopper, every bay with its
+wire, and the pan's field share one full-width stage under the bar (about 240 px:
+the pan's head on one line, VIA and BY side by side, the field, its ruler), all on
+one floor line; the list runs under it at full width and never moves with it. A
+held grain piles on that floor against its wire (on PLATE, at its cost's height in
+its bay). With no draft the slot is an 18 px dashed wire; a draft or a mesh opens a
+bay to its width and the field gives up that room (the units ride on the drawer's
+240 ms). The stage's floor is the only wall: the list is below the stage and out of
+every flight. On the assay and in a conversation the stage is a 48 px ribbon of
+chips (a mark, a held-versus-kept bar, the held count, turn over, lift, press for
+the tray) and the page has the full width under it. A narrow window's strip is the
+field alone: what a mesh holds is said on its chip, and its grains leave the strip
+toward the chip, up and to the left, fading as they go.
+
 Every conversation is drawn, to 20,000, on two Canvas 2D layers under the list
 (`lib/field/`): `fieldStill` keeps what rests and redraws whole once per
 answer; `fieldFly` draws what moves, the screens' wire, the loupe, the rings
@@ -71,10 +84,10 @@ springs to its rest point, across K 680, ζ 0.9 and vertical K 340, ζ 0.7,
 tossed upward `J/m`, J = 4,800 px/s × the trigger's factor. Stepped in fixed
 1/120 s steps, each the damped spring's exact transition for that grain's mass
 (amended: semi-implicit Euler at 1/120 s lofted a free grain 96 px, not 120;
-its damping step is too coarse). Contact is resolved between steps: the list,
-a tray and the reader are walls (restitution 0.2, friction 0.85), entered only
-from outside, so grains bound for a bay skid along the list's top and pan-bound
-ones climb its left face.
+its damping step is too coarse). Contact is resolved between steps: the stage's
+floor is the wall (restitution 0.2, friction 0.85), so a grain that overshoots its
+rest lands on it. (Amended with the stage: the list, a tray and the reader were
+walls when the bays stood beside the list, and grains climbed its face.)
 
 | | free | $1 | $20 | $1,000 |
 |---|---|---|---|---|
