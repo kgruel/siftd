@@ -41,7 +41,7 @@ export const RAIL_MIN = 240;
 export const RAIL_MAX = 320;
 export const GRAIN = 10;
 /** Past this only the newest are drawn; counts stay exact. */
-export const MAX_GRAINS = 2400;
+export const MAX_GRAINS = 2000;
 /** The field's pitch is 12 up to this many drawn grains, 8 past it. */
 export const DENSE = 900;
 export const ROWS_MIN = 2;
@@ -145,10 +145,12 @@ function whenGroupings(items: readonly Item[], drawn: number, offset: number): G
       for (const i of bin.index) of[i] = b;
       const d = new Date(bin.start);
       const month = d.getUTCFullYear() * 12 + d.getUTCMonth(), year = d.getUTCFullYear();
+      // A day or a week goes by its day of the month, and says the month when it turns.
       let label = '';
       if (unit === 'year') label = `${year}`;
       else if (unit === 'quarter') label = year !== lastYear ? `${year}` : '';
-      else if (unit === 'month' || month !== lastMonth) label = MONTH_SHORT[d.getUTCMonth()]!;
+      else if (unit === 'month') label = MONTH_SHORT[d.getUTCMonth()]!;
+      else label = month !== lastMonth ? `${MONTH_SHORT[d.getUTCMonth()]} ${d.getUTCDate()}` : `${d.getUTCDate()}`;
       lastMonth = month; lastYear = year;
       return { token: `on:${bin.span.key}`, name: bin.span.name, label, mark: '', count: bin.index.length };
     });
@@ -191,6 +193,44 @@ function facetGroupings(items: readonly Item[], drawn: number, arrange: Exclude<
     for (let i = 0; i < drawn; i++) of[i] = Math.min(rankOfItem[i]!, k);
     return { of, bins };
   });
+}
+
+/** A stratum's name is engraved in `Plate`: this wide a letter, with its tracking. */
+export const LABEL_CHAR = 7.5;
+const LABEL_GAP = 10;
+
+/**
+ * Which strata are named, so no name runs into the next. Dates keep their
+ * text and give way to each other (one that says a month goes first); a
+ * facet's name is cut to the room its stratum has.
+ */
+export function fitLabels(bins: readonly { x: number; w: number; label: string; mark: string }[], arrange: Arrange, pitch: number): string[] {
+  if (arrange !== 'when') {
+    return bins.map((b) => {
+      const room = Math.floor((b.w + pitch - LABEL_GAP - (b.mark === '' ? 0 : 15)) / LABEL_CHAR);
+      if (b.label.length <= room) return b.label;
+      return room >= 4 ? `${b.label.slice(0, room - 1)}…` : '';
+    });
+  }
+  // Dates: the ones that say a month go first, the latest of them winning; one
+  // that loses, and every other day, goes by its number where there is room.
+  const out = bins.map(() => '');
+  const taken: [number, number][] = [];
+  const place = (i: number, text: string) => {
+    const a = bins[i]!.x, z = a + text.length * LABEL_CHAR + LABEL_GAP;
+    if (text === '' || !taken.every(([ta, tz]) => z <= ta || a >= tz)) return false;
+    taken.push([a, z]);
+    out[i] = text;
+    return true;
+  };
+  const lettered = (text: string) => /[a-z]/i.test(text);
+  for (let i = bins.length - 1; i >= 0; i--) if (lettered(bins[i]!.label)) place(i, bins[i]!.label);
+  for (let i = 0; i < bins.length; i++) {
+    if (out[i] !== '') continue;
+    const short = bins[i]!.label.replace(/^[a-z]+ /i, '');
+    if (!lettered(short)) place(i, short);
+  }
+  return out;
 }
 
 /** Columns a grouping needs at `rows` rows: each bin side by side, one empty column between. */
@@ -307,13 +347,16 @@ export function layoutTable(input: TableInput): Table {
       token: b.token,
       x,
       w,
-      label: arrange === 'when' ? b.label : cols < 4 ? '' : b.name,
+      label: arrange === 'when' ? b.label : b.name,
       mark: b.mark,
       kept: kept[index]!,
       total: b.count,
       title: `${b.name} · ${kept[index]!} of ${b.count} kept`,
     };
   });
+
+  const fitted = fitLabels(bins, arrange, pitch);
+  bins.forEach((b, i) => { b.label = fitted[i]!; });
 
   if (!wide) return { geo, meshX, grains: [], bins, arrange, rows, pitch, drawn };
 

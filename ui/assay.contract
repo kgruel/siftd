@@ -31,7 +31,7 @@ component AssayPage
 
         // Strata: week by week, each lab its own colour.
         column gap=10
-          Rule(title="week by week")
+          Rule(title=(assay.period == "day" ? "day by day" : "week by week"))
             row gap=10 align-items="baseline"
               text "weigh by" class=Plate color="ink.faint" aria-hidden=true
               button press=setWeigh("count") appearance="none" class=Plate cursor="pointer" aria-pressed=(weigh == "count") color=(weigh == "count" ? "ink" : "ink.mute") aria-label="Weigh by conversations" testId="weigh-count"
@@ -42,13 +42,13 @@ component AssayPage
                 text "cost"
           row align-items="flex-end" gap=3 height=132 border-bottom="1px solid var(--line)" testId="weeks"
             for w in assay.weeks key=w.key
-              button press=pick(w.token) appearance="none" cursor="pointer" flex="1 1 0px" max-width=28 min-width=3 height=132 display="flex" flex-direction="column-reverse" title=w.title aria-label=`${w.title}. Sift by it.`
+              button press=pick(w.token) appearance="none" cursor="pointer" flex="1 1 0px" max-width=44 min-width=3 height=132 display="flex" flex-direction="column-reverse" title=w.title aria-label=`${w.title}. Sift by it.`
                 for p in w.parts key=p.ore
                   view height=p.h flex="none" background-color=p.ore
                     transition=(still ? "none" : "height 200ms cubic-bezier(0.23, 1, 0.32, 1)")
           row gap=3 height=14 aria-hidden=true
             for w in assay.weeks key=w.key
-              view flex="1 1 0px" max-width=28 min-width=3 overflow="visible"
+              view flex="1 1 0px" max-width=44 min-width=3 overflow="visible"
                 text w.label class=Plate white-space="nowrap"
 
         // What it came through, and who made it.
@@ -105,7 +105,7 @@ component AssayPage
         column gap=4
           Rule(title="heaviest")
           for r, i in assay.heaviest key=r.id
-            RowLine(r=r, i=(2000 + i), level="rows", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), quote=Quote(id="", before="", hit="", after=""), wide=wide, over=idle)
+            RowLine(r=r, i=(2000 + i), level="rows", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), quote=Quote(id="", before="", hit="", after=""), wide=wide, room=(wide ? 2 : 0), over=idle)
 
         column gap=10
           Rule(title="the archive")

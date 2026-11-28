@@ -251,6 +251,7 @@ shape Assay
   ready: bool
   facts: Fact[]
   weigh: string
+  period: string
   weeks: Week[]
   via: Line[]
   by: Line[]

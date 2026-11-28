@@ -183,7 +183,7 @@ group('the sieve', () => {
 
     const d = await ask({ stack: 'ws:siftd', draft: ' -by:anthropic ' });
     expect(d.meshes).toHaveLength(2);
-    expect(d.meshes[1]).toMatchObject({ key: '-by:anthropic', n: 2, kind: 'not by', value: 'anthropic', mark: 'anthropic', held: 1, pass: 1, slot: true });
+    expect(d.meshes[1]).toMatchObject({ key: '-by:anthropic', n: 2, kind: 'not by', value: 'Anthropic', mark: 'anthropic', held: 1, pass: 1, slot: true });
     // Typing a draft never moves the pan.
     expect(d.geo.panX).toBe((await ask({ stack: 'ws:siftd' })).geo.panX);
   });

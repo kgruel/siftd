@@ -37,6 +37,9 @@ component RowLine
     href: string
     quote: Quote
     wide: bool
+    // How much room the pan has for columns: 2 all of them, 1 without turns
+    // and tokens, 0 without the model as well. The title never gives way.
+    room: number
     over: action
   view
     link id=`row-${i}` href=href display="flex" gap=12 color="ink" text-decoration="none" hover=over testId=`row-${r.id}`
@@ -82,12 +85,14 @@ component RowLine
             text quote.after
       if wide and level == "rows"
         text r.workspace class=Plate flex="0 0 7rem" color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-        row align-items="center" gap=5 flex="0 0 12rem" min-width=0 color="ink.mute"
-          if r.model != "unknown"
-            Mark(name=r.by, size=11)
-            text r.model class=Plate white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
-        text r.turns class=Fact flex="0 0 4.5rem" text-align="right" color="ink.mute"
-        text r.tokens class=Fact flex="0 0 3.25rem" text-align="right"
+        if room >= 1
+          row align-items="center" gap=5 flex="0 0 10.5rem" min-width=0 color="ink.mute"
+            if r.model != "unknown"
+              Mark(name=r.by, size=11)
+              text r.model class=Plate white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
+        if room >= 2
+          text r.turns class=Fact flex="0 0 4.5rem" text-align="right" color="ink.mute"
+          text r.tokens class=Fact flex="0 0 3.25rem" text-align="right"
         text r.cost class=Fact flex="0 0 4rem" text-align="right"
       text r.when class=Fact color="ink.mute" text-align="right" white-space="nowrap"
         flex=(level == "rail" ? "none" : wide ? "0 0 5.25rem" : "none")

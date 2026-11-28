@@ -3,10 +3,10 @@
 // puts the answer together field by field (an extra field fails the resource).
 import type { Result, Sources } from '../app.contract.d.ts';
 import { quoting, sifted, splitStack, oreOf, type Conversation } from './corpus';
-import { describe, markOf, parseMesh } from './mesh';
+import { describe, markOf, parseMesh, type MeshSpec } from './mesh';
 import { harnessKey, harnessName, layoutTable, sizer } from './table';
 import { compact, dollars, shortWhen } from './format';
-import { vendorMark } from './marks';
+import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
 
 type Sieve = Result<'sift'>;
 type Mesh = Sieve['meshes'][number];
@@ -42,6 +42,14 @@ export const grade = (pass: number, arriving: number) => {
   const share = arriving === 0 ? 1 : pass / arriving;
   return share > 0.5 ? 'coarse' : share > 0.12 ? 'medium' : 'fine';
 };
+
+/** A mesh's nameplate. A service or lab named by its exact key goes by its name: `codex_cli` reads Codex CLI. */
+export function plateOf(spec: MeshSpec): { kind: string; value: string } {
+  const plate = describe(spec);
+  if (spec.kind === 'via' && Object.hasOwn(HARNESS_MARKS, spec.value)) return { kind: plate.kind, value: HARNESS_MARKS[spec.value]!.name };
+  if (spec.kind === 'by' && Object.hasOwn(VENDOR_MARKS, spec.value)) return { kind: plate.kind, value: VENDOR_MARKS[spec.value]!.name };
+  return plate;
+}
 
 export function level(reading: boolean, kept: number): string {
   if (reading) return 'rail';
@@ -150,7 +158,7 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
   let arriving = all.length;
   const meshes: Mesh[] = specs.map((spec, m) => {
     const pass = arriving - held[m]!;
-    const plate = describe(spec);
+    const plate = plateOf(spec);
     const mesh: Mesh = {
       key: tokens[m]!,
       n: m + 1,
@@ -188,7 +196,7 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
   if (trayAt >= 0) {
     for (let i = 0; i < all.length && trayRows.length < TRAY; i++) if (band[i] === trayAt) trayRows.push(toRow(all[i]!, epoch, offset));
   }
-  const trayPlate = trayAt >= 0 ? describe(specs[trayAt]!) : { kind: '', value: '' };
+  const trayPlate = trayAt >= 0 ? plateOf(specs[trayAt]!) : { kind: '', value: '' };
   const trayHeld = trayAt >= 0 ? held[trayAt]! : 0;
 
   const cost = kept.reduce((sum, c) => sum + (c.cost ?? 0), 0);

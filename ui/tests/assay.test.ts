@@ -57,11 +57,16 @@ test('facts', () => {
   expect(run('nonsense').weigh).toBe('count');
 });
 
+// A span over 62 days draws week by week: one early conversation stretches `kept`, and the
+// last five weeks are the ones the tests below read.
+const stretched = [conv({ at: at(8, 1), tokens: 1, cost: 0 }), ...kept];
+const lastWeeks = (weigh = 'count') => run(weigh, '', stats, stretched).weeks.slice(-5);
+
 test('weeks include empty ones and read in local time', () => {
-  const w = run().weeks;
+  const w = lastWeeks();
   expect(w.map((x) => x.key)).toEqual(['2026-W44', '2026-W45', '2026-W46', '2026-W47', '2026-W48']);
   expect(w[0]!.token).toBe('on:2026-W44');
-  expect(w.map((x) => x.label)).toEqual(['Oct', 'Nov', '', '', '']);
+  expect(w.map((x) => x.label)).toEqual(['', 'Nov', '', '', '']);
   expect(w[2]!.parts).toEqual([]);
   expect(w[2]!.title).toBe('week 46, 2026 · 0 conversations · 0 tokens · $0.00');
   expect(w[0]!.title).toBe('week 44, 2026 · 1 conversation · 5.0k tokens · $0.50');
@@ -71,14 +76,14 @@ test('weeks include empty ones and read in local time', () => {
 });
 
 test('week parts: order, heights', () => {
-  const w = run().weeks;
+  const w = lastWeeks();
   expect(w[1]!.parts.map((p) => p.ore)).toEqual(['ore.clay', 'ore.jade', 'ore.lapis']);
   const totals = w.map((x) => x.parts.reduce((s, p) => s + p.h, 0));
   expect(Math.max(...totals)).toBeCloseTo(128, 6);
   for (const x of w) for (const p of x.parts) expect(p.h).toBeGreaterThanOrEqual(2);
   expect(w[0]!.parts).toEqual([{ ore: 'ore.clay', h: 128 / 7 }]);
   // by tokens the tallest week is W47
-  const t = run('tokens').weeks.map((x) => x.parts.reduce((s, p) => s + p.h, 0));
+  const t = lastWeeks('tokens').map((x) => x.parts.reduce((s, p) => s + p.h, 0));
   expect(t.indexOf(Math.max(...t))).toBe(3);
   expect(Math.max(...t)).toBeCloseTo(128, 6);
 });
@@ -89,6 +94,71 @@ test('week cap keeps the most recent 60', () => {
   expect(w.length).toBe(60);
   expect(w[59]!.parts.length).toBe(1);
   expect(w[0]!.label).not.toBe('');
+});
+
+test('a span over 62 days stays week by week', () => {
+  const a = run('count', '', stats, stretched);
+  expect(a.period).toBe('week');
+  expect(a.weeks[0]!.key).toBe('2026-W31');
+  expect(a.weeks[0]!.label).toBe('Jul'); // 1 Aug is a Saturday; its week starts Mon 27 Jul
+  // exactly 62 local days is still day by day, 63 is not
+  const day = 86_400_000;
+  const edge = (days: number) => run('count', '', null, [conv({ at: at(9, 1, 10) }), conv({ at: at(9, 1, 10) + (days - 1) * day })]);
+  expect(edge(62).period).toBe('day');
+  expect(edge(62).weeks.length).toBe(62);
+  expect(edge(63).period).toBe('week');
+});
+
+test('a short span is day by day, empty days included', () => {
+  const a = run();
+  expect(a.period).toBe('day');
+  const w = a.weeks;
+  // 31 Oct 23:00 local .. 28 Nov 00:00 local: 29 days
+  expect(w.length).toBe(29);
+  expect(w[0]!.key).toBe('2026-10-31');
+  expect(w[0]!.token).toBe('on:2026-10-31');
+  expect(w[28]!.key).toBe('2026-11-28');
+  expect(w[1]!.key).toBe('2026-11-01');
+  expect(w[0]!.title).toBe('Sat 31 Oct 2026 · 1 conversation · 5.0k tokens · $0.50');
+  // 1 Nov 22:30Z is 2 Nov 00:30 local
+  expect(w[1]!.parts).toEqual([]);
+  expect(w[1]!.title).toBe('Sun 1 Nov 2026 · 0 conversations · 0 tokens · $0.00');
+  expect(w[2]!.title).toBe('Mon 2 Nov 2026 · 1 conversation · 120k tokens · $2.00');
+  expect(w[17]!.key).toBe('2026-11-17');
+  expect(w[17]!.title).toBe('Tue 17 Nov 2026 · 2 conversations · 250M tokens · $390.00');
+  const tops = w.map((x) => x.parts.reduce((s, p) => s + p.h, 0));
+  expect(Math.max(...tops)).toBeCloseTo(128, 6);
+  for (const x of w) for (const p of x.parts) expect(p.h).toBeGreaterThanOrEqual(2);
+});
+
+test('day labels: months, every other day up to 31 slots', () => {
+  const l = run().weeks.map((x) => x.label);
+  expect(l.slice(0, 6)).toEqual(['Oct 31', 'Nov 1', '', '', '4', '']);
+  // 29 slots: even indexes carry the day of month; 1 Nov (slot 1) is a month start, slot 2 is held back
+  expect(l[28]).toBe('28');
+});
+
+test('day labels: Mondays only past 31 slots, a gap after a month label', () => {
+  const day = 86_400_000;
+  const list = [conv({ at: at(10, 20, 10) }), conv({ at: at(10, 20, 10) + 39 * day })]; // 40 days, Tue 20 Oct..Sun 29 Nov
+  const w = run('count', '', null, list).weeks;
+  expect(w.length).toBe(40);
+  const l = w.map((x) => x.label);
+  expect(l[0]).toBe('Oct 20');
+  expect(l[1]).toBe('');
+  expect(l[6]).toBe('26'); // Monday 26 Oct
+  expect(l[12]).toBe('Nov 1'); // Sunday, first of the month
+  expect(l[13]).toBe(''); // Monday 2 Nov: held back after a month label
+  expect(l[20]).toBe('9');
+  expect(l.filter((x) => x !== '').length).toBe(l.filter((x) => /^\d+$/.test(x) || /^[A-Z]/.test(x)).length);
+  expect(l.filter((x) => /^\d+$/.test(x))).toEqual(['26', '9', '16', '23']);
+});
+
+test('day labels: no gap needed up to 14 slots', () => {
+  const day = 86_400_000;
+  const list = [conv({ at: at(10, 29, 10) }), conv({ at: at(10, 29, 10) + 5 * day })]; // 29 Oct..3 Nov
+  const l = run('count', '', null, list).weeks.map((x) => x.label);
+  expect(l).toEqual(['Oct 29', '', '31', 'Nov 1', '2', '']);
 });
 
 test('lines: via, by, ordering, marks, share', () => {
@@ -219,10 +289,11 @@ test('tools and archive', () => {
 test('empty sift still answers its whole shape', () => {
   const a = run('count', '', null, []);
   expect(a.weeks).toEqual([]);
+  expect(a.period).toBe('week');
   expect(a.rhythm.length).toBe(168);
   expect(a.sizes.length).toBe(10);
   expect(a.facts[0]!.value).toBe('0');
-  expect(Object.keys(a).sort()).toEqual(['archive', 'by', 'facts', 'heaviest', 'labels', 'models', 'ready', 'rhythm', 'sizes', 'tools', 'via', 'weeks', 'weigh', 'workspaces']);
+  expect(Object.keys(a).sort()).toEqual(['archive', 'by', 'facts', 'heaviest', 'labels', 'models', 'period', 'ready', 'rhythm', 'sizes', 'tools', 'via', 'weeks', 'weigh', 'workspaces']);
 });
 
 // ---- the source, with a stand-in network ------------------------------------------

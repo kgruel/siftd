@@ -1,6 +1,6 @@
 import { describe as group, expect, test } from 'bun:test';
 import {
-  BAR, DENSE, FIELD_SCALE, GRAIN, HEAD, HOPPER, MAX_GRAINS, PAD, ROWS_MAX, SCREEN, WIDE, WS_NAMED,
+  BAR, DENSE, FIELD_SCALE, GRAIN, HEAD, HOPPER, LABEL_CHAR, MAX_GRAINS, PAD, ROWS_MAX, SCREEN, WIDE, WS_NAMED,
   layoutTable, rowsToFit, sizer, unitWidth, type Item, type Table, type TableInput,
 } from '../lib/table';
 
@@ -215,7 +215,9 @@ group('the field', () => {
     expect(t.bins[0]!.token).toBe('on:2026-10-30');
     expect(t.bins.at(-1)!.token).toBe('on:2026-11-28');
     for (let i = 1; i < t.bins.length; i++) expect(t.bins[i]!.x).toBeGreaterThan(t.bins[i - 1]!.x);
-    expect(t.bins.slice(0, 4).map((b) => b.label)).toEqual(['Oct', '', 'Nov', '']);
+    // A day goes by its number; the month is said where it turns, and a name that would run into it gives way.
+    expect(t.bins.slice(0, 4).map((b) => b.label)).toEqual(['30', '', 'Nov 1', '']);
+    expect(t.bins.at(-1)!.label).toBe('28');
     expect(t.bins[0]!.title).toBe('30 Oct 2026 · 1 of 1 kept');
 
     // Two clumps a year apart: no bins for the empty months between.
@@ -230,15 +232,19 @@ group('the field', () => {
     expect(c.bins.every((b) => b.token.startsWith('on:'))).toBe(true);
   });
 
-  test('week bins are ISO weeks, labelled with the month they start in', () => {
+  test('week bins are ISO weeks, labelled with the day they start on', () => {
     // 100 days, three a day: too many days for 101 columns, but 15 weeks fit in four rows.
     const items = corpus(300, DAY / 3);
     const t = layoutTable(input(items));
     expect(t.rows).toBe(4);
     expect(t.bins.map((b) => b.token)).toEqual(Array.from({ length: 15 }, (_, i) => `on:2026-W${String(34 + i).padStart(2, '0')}`));
     expect(t.bins[0]!.title).toBe('week 34, 2026 · 10 of 10 kept');
-    // Mondays 17 Aug, 31 Aug, 7 Sep … : a month's name on the first week that starts in it.
-    expect(t.bins.map((b) => b.label)).toEqual(['Aug', '', '', 'Sep', '', '', '', 'Oct', '', '', '', 'Nov', '', '', '']);
+    // Mondays 17 Aug, 24 Aug, 31 Aug, 7 Sep … : the month on the first week that starts in it, and no name over another.
+    const labels = t.bins.map((b) => b.label);
+    expect(labels.slice(0, 5)).toEqual(['Aug 17', '', '31', 'Sep 7', '14']);
+    expect(labels.filter((l) => /[a-z]/i.test(l))).toEqual(['Aug 17', 'Sep 7', 'Oct 5', 'Nov 2']);
+    const named = t.bins.filter((b) => b.label !== '');
+    for (let i = 1; i < named.length; i++) expect(named[i]!.x).toBeGreaterThanOrEqual(named[i - 1]!.x + named[i - 1]!.label.length * LABEL_CHAR);
   });
 
   test('workspaces by size, the tail as one other', () => {
@@ -251,7 +257,9 @@ group('the field', () => {
     expect(t.bins.slice(0, -1).every((b) => b.token.startsWith('ws:'))).toBe(true);
     for (let i = 1; i < t.bins.length - 1; i++) expect(t.bins[i]!.total).toBeLessThanOrEqual(t.bins[i - 1]!.total);
     expect(t.bins.every((b) => b.w >= 2 * t.pitch)).toBe(true);
-    expect(t.bins.every((b) => b.label === '' || b.w >= 4 * t.pitch)).toBe(true);
+    // A name is cut to the room its stratum has, or left out.
+    expect(t.bins.every((b) => b.label.length * LABEL_CHAR <= b.w + t.pitch)).toBe(true);
+    expect(t.bins.some((b) => b.label !== '')).toBe(true);
   });
 
   test('services and labs carry their marks', () => {

@@ -124,6 +124,8 @@ component App
   derive still = viewport.prefersReducedMotion
   derive wide = viewport.width >= 900
   derive geo = sieve.geo
+  // The list's columns give way as meshes take the pan's room; the title never does.
+  derive room = geo.panW >= 1100 ? 2 : geo.panW >= 880 ? 1 : 0
   derive labelError = match labelled { case some(r) => r.error, case none => "" }
 
   // The field follows typing at once; the sieve follows a beat later.
@@ -219,9 +221,19 @@ component App
       turnAt = 0
       callOpen = ""
       nav = replace(nav, path("conv", id) + query)
+  // Back to the pan: the row that was open is the selected one, and the
+  // field has the keys again.
   action leave
     callOpen = ""
+    sel = sieve.openAt
     toPan()
+    focus("field")
+  // A conversation that opens takes the focus to its heading, so a screen
+  // reader says where it is and the keys (j, k, the arrows, Escape) are its own.
+  task arrived when reading key=openId
+    after(40, focusReader)
+  action focusReader
+    focus("reader-title")
   // Home is beneath every other face, but its address may hold an older
   // stack: step back to it, then give it the stack as it is now.
   action toPan
@@ -449,15 +461,14 @@ component App
                       animation=(still or m.slot or shaken != m.key ? "none" : shakes - floor(shakes / 2) * 2 == 0 ? "shakeA 200ms cubic-bezier(0.23, 1, 0.32, 1)" : "shakeB 200ms cubic-bezier(0.23, 1, 0.32, 1)")
 
                 // The pan.
-                row position="absolute" top=0 bottom=0 right=0 left=geo.panX background-color="page" border-left="2px solid var(--kept)" testId="pan"
-                  -exact-layout-transition=(still ? "none" : "240ms cubic-bezier(0.32, 0.72, 0, 1)")
+                row position="absolute" top=0 bottom=0 right=0 left=geo.panX background-color="page" padding="0 0 0 2px" testId="pan"
                   // Its list: everything while sifting, a rail beside a conversation.
                   if not weighing
                     column min-width=0 min-height=0 flex=(reading ? "none" : "1 1 0px")
                       width=(reading ? geo.railW + geo.pad : "auto")
                       padding=`0 ${reading ? 0 : geo.pad}px 0 ${geo.pad}px`
                       border-right=(reading ? "1px solid var(--line)" : "none")
-                      PanHead(sieve=sieve, reading=reading, weighing=false, arrange=arrange, panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
+                      PanHead(sieve=sieve, wide=true, reading=reading, weighing=false, arrange=arrange, panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
                       // What the pan is made of: by service and by lab. Press a part to sift by it.
                       column height=geo.assayH overflow="hidden" flex="none" justify-content="center" gap=6 testId="assay-strip"
                         transition=(still ? "none" : "height 240ms cubic-bezier(0.32, 0.72, 0, 1)")
@@ -481,7 +492,7 @@ component App
                       view flex="none" height=(geo.listY - geo.fieldY - geo.fieldH - geo.axisH)
                       scroll id="list" flex=1 min-height=0 padding=(reading ? "0 0 48px" : "0 0 64px") testId="list"
                         for r, i in sieve.rows key=r.id
-                          RowLine(r=r, i=i, level=sieve.level, selected=(sel == i and not reading), hot=(hot == r.id), current=(openId == r.id), href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), wide=true, over=peek(r.id, ""))
+                          RowLine(r=r, i=i, level=sieve.level, selected=(sel == i and not reading), hot=(hot == r.id), current=(openId == r.id), href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), wide=true, room=room, over=peek(r.id, ""))
                         if sieve.more > 0
                           button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Plate cursor="pointer" testId="more"
                             text `${sieve.more} more`
@@ -502,8 +513,13 @@ component App
                   if weighing
                     column flex="1 1 0px" min-width=0 min-height=0 padding=`0 ${geo.pad}px` testId="assay"
                       animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                      PanHead(sieve=sieve, reading=false, weighing=true, arrange="", panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
+                      PanHead(sieve=sieve, wide=true, reading=false, weighing=true, arrange="", panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
                       AssayPage(assay=assay, loading=(not current(assay)), still=still, weigh=weigh, query=query, wide=true, pick=toggle, setWeigh=setWeigh, idle=idle)
+
+                // The pan's edge. The pan is redrawn where it now stands; its edge
+                // rides there with the slot beside it.
+                view position="absolute" top=0 bottom=0 left=0 width=2 background-color="kept" translate=`${geo.panX}px 0px` pointer-events="none" aria-hidden=true testId="pan-edge"
+                  transition=(still ? "none" : "translate 240ms cubic-bezier(0.32, 0.72, 0, 1)")
 
                 // Every grain, over the table: dust in the bays, strata in the pan, a spine beside a conversation.
                 view position="absolute" inset=0 pointer-events="none" aria-hidden=true testId="grains"
@@ -533,7 +549,7 @@ component App
                         image "symbol:close"
                     scroll flex=1 min-height=0 padding="0 14px 48px 20px"
                       for r, i in sieve.tray key=r.id
-                        RowLine(r=r, i=(1000 + i), level="rail", selected=false, hot=(hot == r.id), current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, ""), wide=true, over=peek(r.id, ""))
+                        RowLine(r=r, i=(1000 + i), level="rail", selected=false, hot=(hot == r.id), current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, ""), wide=true, room=0, over=peek(r.id, ""))
                       if sieve.trayMore > 0
                         text `and ${sieve.trayMore} more` class=Plate padding="14px 0"
                       if sieve.tray.length == 0
@@ -559,12 +575,12 @@ component App
                             image "symbol:close"
                   scroll flex=1 min-height=0 padding="0 16px 48px" testId="list"
                     if weighing
-                      PanHead(sieve=sieve, reading=false, weighing=true, arrange="", panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
+                      PanHead(sieve=sieve, wide=false, reading=false, weighing=true, arrange="", panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
                       AssayPage(assay=assay, loading=(not current(assay)), still=still, weigh=weigh, query=query, wide=false, pick=toggle, setWeigh=setWeigh, idle=idle)
                     else
-                      PanHead(sieve=sieve, reading=false, weighing=false, arrange="", panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
+                      PanHead(sieve=sieve, wide=false, reading=false, weighing=false, arrange="", panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
                       for r, i in sieve.rows key=r.id
-                        RowLine(r=r, i=i, level=(sieve.level == "rows" ? "tall" : sieve.level), selected=(sel == i), hot=false, current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), wide=false, over=peek(r.id, ""))
+                        RowLine(r=r, i=i, level=(sieve.level == "rows" ? "tall" : sieve.level), selected=(sel == i), hot=false, current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), wide=false, room=0, over=peek(r.id, ""))
                       if sieve.more > 0
                         button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Plate cursor="pointer" testId="more"
                           text `${sieve.more} more`
@@ -577,6 +593,7 @@ component App
 component PanHead
   props
     sieve: Sieve
+    wide: bool
     reading: bool
     weighing: bool
     arrange: string
@@ -587,10 +604,10 @@ component PanHead
     byVia: action
     byLab: action
   view
-    row height=64 box-sizing="border-box" align-items="flex-start" padding="14px 0 0" gap=20 flex="none" testId="pan-head"
+    row height=(wide ? 64 : "auto") box-sizing="border-box" align-items="flex-start" padding=(wide ? "14px 0 0" : "14px 0 12px") gap=20 flex="none" testId="pan-head"
       column gap=3 flex=1 min-width=0
         text (weighing ? "the assay of the pan" : "in the pan") class=Plate color="kept" testId="listing"
-        row align-items="baseline" gap=14 class=Fact white-space="nowrap" overflow="hidden"
+        row align-items="baseline" column-gap=14 row-gap=2 class=Fact white-space="nowrap" overflow="hidden" flex-wrap=(wide ? "nowrap" : "wrap")
           text plural(sieve.kept, "conversation", "conversations") color="ink" font-size=14 testId="tally"
           if not reading
             text `${sieve.tallyTokens} tokens`

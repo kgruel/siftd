@@ -16,6 +16,11 @@ fn familyTint(family: string, on: bool): string =
 fn familyWord(family: string): string =
   family == "ran" ? "ran" : family == "read" ? "read" : family == "edited" ? "edited" : family == "searched" ? "searched" : family == "fetched" ? "fetched" : family == "delegated" ? "delegated" : "used"
 
+// Whether the event before this one was a call too: a run of calls is drawn
+// as one block of lines, not as separate things.
+fn afterCall(events: Event[], j: number): bool =
+  j > 0 and (match events.at(j - 1) { case some(p) => p.kind == "call", case none => false })
+
 component Reader
   props
     script: Transcript
@@ -56,7 +61,7 @@ component Reader
         column gap=3 flex=1 min-width=0
           text (at >= 0 ? `${at + 1} of ${kept} in the pan` : "not in the pan") class=Plate color="kept" testId="reader-place"
           text (missing ? "Not in the archive" : script.title) font-family="Newsreader, Georgia, serif" font-size=20 font-weight=600 letter-spacing=-0.2
-            white-space="nowrap" overflow="hidden" text-overflow="ellipsis" role="heading" aria-level=1 testId="reader-title"
+            white-space="nowrap" overflow="hidden" text-overflow="ellipsis" role="heading" aria-level=1 id="reader-title" tabindex=-1 outline="none" testId="reader-title"
         row gap=2 flex="none" align-items="center" color="ink.mute"
           button press=prev appearance="none" disabled=(prevId == "") aria-label="The kept conversation before this one" cursor="pointer" width=28 height=28 display="flex" align-items="center" justify-content="center" opacity=(prevId == "" ? 0.3 : 1) rotate="-90deg" testId="reader-prev"
             image "symbol:forward-chevron"
@@ -137,7 +142,7 @@ component Reader
                 if t.prompt != ""
                   text t.prompt font-family="Newsreader, Georgia, serif" font-size=19 line-height=1.5 white-space="pre-wrap" overflow-wrap="anywhere"
                     padding="0 0 0 16px" border-left="2px solid var(--kept)"
-                for e in t.events key=e.key
+                for e, j in t.events key=e.key
                   if e.kind == "said"
                     text e.body markup="markdown" font-family="Newsreader, Georgia, serif" font-size=17 line-height=1.6 color="ink" overflow-wrap="anywhere"
                   if e.kind == "thought"
@@ -150,11 +155,11 @@ component Reader
                       text (e.failed > 0 ? `${e.count} · ${e.failed} failed` : `${e.count}`) class=Plate flex="none" color=(e.failed > 0 ? "ore.clay" : "ink.mute")
                       text e.body font-size=12 color="ink.soft" min-width=0 overflow-wrap="anywhere"
                   if e.kind == "call"
-                    column gap=0
-                      button press=openCall(e.callId) appearance="none" cursor=(e.callId == "" ? "default" : "pointer") disabled=(e.callId == "") display="flex" gap=10 align-items="baseline" padding="5px 10px" text-align="left" testId=`call-${e.key}`
-                        background-color=(callOpen == e.callId and e.callId != "" ? "kept.wash" : "sunk") border-radius=3 aria-expanded=(callOpen == e.callId and e.callId != "")
+                    column gap=0 margin=(afterCall(t.events, j) ? "-15px 0 0" : "0")
+                      button press=openCall(e.callId) appearance="none" cursor=(e.callId == "" ? "default" : "pointer") disabled=(e.callId == "") display="flex" gap=10 align-items="baseline" padding="4px 10px" text-align="left" testId=`call-${e.key}`
+                        background-color=(callOpen == e.callId and e.callId != "" ? "kept.wash" : "sunk") aria-expanded=(callOpen == e.callId and e.callId != "")
                         view width=7 height=7 flex="none" background-color=familyTint(e.family, true) aria-hidden=true
-                        text familyWord(e.family) class=Plate flex="none" width=62 color=(e.failed > 0 ? "ore.clay" : "ink.mute")
+                        text familyWord(e.family) class=Plate flex="none" width=70 color=(e.failed > 0 ? "ore.clay" : "ink.mute")
                         text (e.body == "" ? e.name : e.body) font-size=12 color="ink" min-width=0 flex=1 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                         if e.count > 1
                           text `×${e.count}` class=Fact font-size=11 flex="none"

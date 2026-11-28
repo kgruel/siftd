@@ -101,6 +101,63 @@ function isoWeek(monday: number): { year: number; week: number } {
   return { year, week: Math.floor((thursday - jan1) / 7) + 1 };
 }
 
+/** A span of this many local days or fewer is drawn day by day. */
+const DAY_SPAN = 62;
+
+/** Day by day: one slot per local day from the first to the last, empty days included. */
+function daysOf(placed: { c: Conversation; day: number }[], first: number, last: number, weigh: Weigh): Week[] {
+  const count = last - first + 1;
+  const slots = Array.from({ length: count }, () => ({
+    n: 0, tokens: 0, cost: 0, by: new Map<string, number>(),
+  }));
+  for (const { c, day } of placed) {
+    const slot = slots[day - first]!;
+    slot.n++; slot.tokens += c.tokens; slot.cost += c.cost ?? 0;
+    const ore = oreOf(c.vendor);
+    slot.by.set(ore, (slot.by.get(ore) ?? 0) + measureOf(c, weigh));
+  }
+  const totals = slots.map((s) => [...s.by.values()].reduce((a, b) => a + b, 0));
+  const tallest = Math.max(0, ...totals);
+
+  let held = false; // the previous slot carried a "Nov 7" label
+  return slots.map((slot, i) => {
+    const day = first + i;
+    const d = new Date(day * DAY);
+    const dom = d.getUTCDate();
+    const dow = (((day + 3) % 7) + 7) % 7;
+    let label = '';
+    if (i === 0 || dom === 1) {
+      label = `${MONTHS[d.getUTCMonth()]} ${dom}`;
+      held = true;
+    } else if (held && count > 14) {
+      held = false;
+    } else {
+      held = false;
+      if (count <= 31 ? i % 2 === 0 : dow === 0) label = String(dom);
+    }
+    const key = dayKey(day * DAY, 0);
+    const present = ORES.filter((ore) => (slot.by.get(ore) ?? 0) > 0);
+    const h = heights(present.map((ore) => slot.by.get(ore)!), tallest, WEEK_H);
+    return {
+      key,
+      token: `on:${key}`,
+      label,
+      parts: present.map((ore, p) => ({ ore, h: h[p]! })),
+      title: `${WEEKDAYS[dow]} ${dom} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()} · ${noun(slot.n, 'conversation', 'conversations')} · ${compact(slot.tokens)} tokens · ${dollars(slot.cost)}`,
+    };
+  });
+}
+
+/** The strata: day by day when the kept span is short, else week by week. */
+function strataOf(kept: readonly Conversation[], weigh: Weigh, offset: number): { period: string; weeks: Week[] } {
+  if (kept.length === 0) return { period: 'week', weeks: [] };
+  const placed = kept.map((c) => ({ c, day: localParts(c.at, offset).day }));
+  let first = Infinity, last = -Infinity;
+  for (const { day } of placed) { first = Math.min(first, day); last = Math.max(last, day); }
+  if (last - first + 1 <= DAY_SPAN) return { period: 'day', weeks: daysOf(placed, first, last, weigh) };
+  return { period: 'week', weeks: weeksOf(kept, weigh, offset) };
+}
+
 function weeksOf(kept: readonly Conversation[], weigh: Weigh, offset: number): Week[] {
   if (kept.length === 0) return [];
   const placed = kept.map((c) => {
@@ -364,11 +421,13 @@ export function assayOf(kept: readonly Conversation[], all: readonly Conversatio
     name: key, token: safe(`tag:${key}`, key), mark: '', ore: 'ink.soft',
   }));
 
+  const strata = strataOf(kept, weigh, offset);
   return {
     ready: true,
     facts: factsOf(kept, offset),
     weigh,
-    weeks: weeksOf(kept, weigh, offset),
+    period: strata.period,
+    weeks: strata.weeks,
     via: linesOf(via, Infinity, stack),
     by: linesOf(by, Infinity, stack),
     models: linesOf(models, 10, stack),
