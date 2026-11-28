@@ -247,6 +247,19 @@ def test_cli_import_keeps_aged_out_records_in_mirror_and_database(tmp_path, monk
     conn.close()
 
 
+def test_unchanged_gemini_import_fills_legacy_missing_harness_name(tmp_path, monkeypatch):
+    from siftd.cli import main
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    args = ["ingest", "-a", "gemini_web", "--import", str(FIXTURE)]
+    assert main(args) == 0
+    with sqlite3.connect(tmp_path / "data/siftd/siftd.db") as db:
+        db.execute("UPDATE harnesses SET display_name=NULL WHERE name='gemini_web'")
+        db.commit()
+        assert main(args) == 0
+        assert db.execute("SELECT display_name FROM harnesses WHERE name='gemini_web'").fetchone() == ("Gemini Web",)
+
+
 def test_api_origin_snapshot_replaces_takeout_and_later_windows_cannot_overwrite(tmp_path):
     takeout = list(gemini_web.explode(FIXTURE))[0]
     root = tmp_path / "mirror"

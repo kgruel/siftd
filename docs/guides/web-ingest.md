@@ -29,7 +29,7 @@ Recognised files are imported; others are skipped, with one notice reporting
 “imported N, skipped M unrecognised files”. Other file types are ignored.
 
 Imports run before ordinary local-log ingestion. Malformed entries are reported while
-valid siblings are kept. `--no-fetch` skips imports, even when `--import` is supplied;
+valid siblings are kept. A single ZIP can contain exports from multiple providers. `--no-fetch` skips imports, even when `--import` is supplied;
 existing mirror files are still ingested.
 
 ## Mirror and retention
@@ -43,6 +43,12 @@ skips them. Newer whole-conversation snapshots replace older ones; on equal time
 an API-origin snapshot takes precedence over an export. Gemini Takeout records are unioned
 by timestamp and prompt digest, so a later rolling export cannot erase older activity.
 There is no separate import tracking state: idempotence comes from these mirror rules.
+
+Before saving a ChatGPT or Claude snapshot, siftd runs its conversation decoder.
+If the snapshot yields no conversation or contains invalid message content blocks,
+siftd reports the entry and keeps the previous mirror and searchable transcript.
+You can retry with a corrected export at the rejected timestamp. A corrected export
+at the same timestamp can also repair an unreadable mirror saved by an earlier version.
 
 The mirror is the durable source for the web adapters, including `ingest --reparse`.
 Deleting a chat at the provider does not delete its mirror file or local database history.

@@ -98,17 +98,8 @@ def test_import_registry_routes_both_provider_shapes_without_cross_claims(tmp_pa
 
     chatgpt_path = tmp_path / "chatgpt" / "conversations.json"
     chatgpt_path.parent.mkdir()
-    chatgpt_path.write_text(
-        json.dumps(
-            [
-                {
-                    "id": "synthetic-chatgpt-import",
-                    "create_time": 1_798_200_000,
-                    "mapping": {},
-                }
-            ]
-        )
-    )
+    chatgpt = json.loads(Path("tests/fixtures/adapters/chatgpt_web/minimal/input.json").read_text())
+    chatgpt_path.write_text(json.dumps([{**chatgpt["conversation"], "id": "synthetic-chatgpt-import"}]))
     assert import_path(chatgpt_path) == 1
 
     mirror = tmp_path / "data/siftd/mirror"

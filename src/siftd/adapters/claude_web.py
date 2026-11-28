@@ -133,9 +133,11 @@ def _active_order(envelope: dict, conversation: dict, messages: list) -> tuple[l
 
 
 def read(source: Source):
+    return read_envelope(_object(json.loads(source.as_path.read_text(encoding="utf-8"))))
+
+
+def read_envelope(envelope: dict):
     """Yield one session unit, active ancestry, then inactive messages for accounting."""
-    envelope = json.loads(source.as_path.read_text(encoding="utf-8"))
-    envelope = _object(envelope)
     conversation = _object(envelope.get("conversation"))
     messages = _messages(conversation)
     active_order, branch_selection = _active_order(envelope, conversation, messages)

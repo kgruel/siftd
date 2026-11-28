@@ -6,11 +6,32 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 
+from siftd.adapters import chatgpt_web, claude_web
+from siftd.adapters.assembly import AssemblyError
+from siftd.adapters.contract import DecodingAdapter
+from siftd.domain import Source
 from siftd.errors import UserInputError
 from siftd.fetch import REGISTRY
 from siftd.fetch.mirror import AdapterLock, write_entry
 
 logger = logging.getLogger(__name__)
+
+
+_SNAPSHOT_ADAPTERS = {module.NAME: DecodingAdapter(module) for module in (chatgpt_web, claude_web)}
+
+
+def _validate_snapshot(envelope: dict) -> None:
+    """Use the ingest decoder before publishing a snapshot at its durable path."""
+    adapter = _SNAPSHOT_ADAPTERS[envelope["adapter"]]
+    source = Source(kind="file", location=f"{envelope['id']}.json")
+    try:
+        result = adapter.assemble(source, units=adapter.read_envelope(envelope))
+    except (AssemblyError, OverflowError, TypeError, ValueError) as exc:
+        raise ValueError(f"snapshot could not be decoded: {exc}") from exc
+    if not result.conversations:
+        raise ValueError("snapshot decodes to no conversation")
+    if any(reason == "content:blocks:invalid" for _, reason in result.ledger.reasons):
+        raise ValueError("snapshot has invalid message content blocks")
 
 
 def _sniff(path: Path) -> tuple[list, list[str]]:
@@ -40,7 +61,7 @@ def _import_matches(path: Path, matches: list, failures: list[str]) -> int:
             with AdapterLock(module.NAME):
                 for entry in module.explode(path):
                     try:
-                        count += write_entry(entry, module.KIND)
+                        count += write_entry(entry, module.KIND, validate_snapshot=_validate_snapshot)
                     except Exception as exc:
                         failures.append(f"{module.NAME} entry {entry.id!r}: {exc}")
         except Exception as exc:

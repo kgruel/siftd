@@ -803,23 +803,17 @@ def ingest_all(
 
     seen: dict[str, int] = {}
 
-    # Register tool aliases for each adapter (once per harness)
+    # Register aliases and fill declared display metadata even when every source is unchanged.
     registered_harnesses: set[str] = set()
     for adapter in adapters:
         harness_name = adapter.NAME
         if harness_name in registered_harnesses:
             continue
         aliases = getattr(adapter, "TOOL_ALIASES", None)
-        if aliases:
-            harness_kwargs = {}
-            if hasattr(adapter, "HARNESS_SOURCE"):
-                harness_kwargs["source"] = adapter.HARNESS_SOURCE
-            if hasattr(adapter, "HARNESS_LOG_FORMAT"):
-                harness_kwargs["log_format"] = adapter.HARNESS_LOG_FORMAT
-            if hasattr(adapter, "HARNESS_DISPLAY_NAME"):
-                harness_kwargs["display_name"] = adapter.HARNESS_DISPLAY_NAME
-            harness_id = get_or_create_harness(conn, harness_name, **harness_kwargs)
-            ensure_tool_aliases(conn, harness_id, aliases)
+        if aliases or (harness_name in totals and getattr(adapter, "HARNESS_DISPLAY_NAME", None)):
+            harness_id = _adapter_harness_id(conn, adapter)
+            if aliases:
+                ensure_tool_aliases(conn, harness_id, aliases)
             conn.commit()
         registered_harnesses.add(harness_name)
 
@@ -1120,10 +1114,7 @@ def _record_file_error(
             )
             conn.commit()
         else:
-            harness_kwargs = {}
-            if hasattr(adapter, "HARNESS_SOURCE"):
-                harness_kwargs["source"] = adapter.HARNESS_SOURCE
-            harness_id = get_or_create_harness(conn, adapter.NAME, **harness_kwargs)
+            harness_id = _adapter_harness_id(conn, adapter)
             record_failed_file(conn, file_path, file_hash, harness_id, error, file_mtime=st.st_mtime, file_size=st.st_size)
             conn.commit()
     except Exception:
@@ -1401,6 +1392,16 @@ def _declined_for_tags(conn, plan: _Plan, conversation, *, file_path: str, run: 
     return True
 
 
+def _adapter_harness_id(conn, adapter) -> str:
+    """Register the same declared metadata for aliases, empty files and errors."""
+    metadata = {
+        field: value
+        for field in ("source", "log_format", "display_name")
+        if (value := getattr(adapter, f"HARNESS_{field.upper()}", None)) is not None
+    }
+    return get_or_create_harness(conn, adapter.NAME, **metadata)
+
+
 def _execute(conn, adapter, conversation, plan: _Plan, *, file_path: str, run: _Run) -> str | None:
     """Apply a plan: the one door that removes a conversation or its assignments.
 
@@ -1538,8 +1539,7 @@ def _ingest_file(
         clear_ingested_file_error(conn, file_path)  # the row is written again below
     conv_id = _execute(conn, adapter, conversation, plan, file_path=file_path, run=run)
     if conv_id is None:
-        harness_kwargs = {"source": adapter.HARNESS_SOURCE} if hasattr(adapter, "HARNESS_SOURCE") else {}
-        harness_id = get_or_create_harness(conn, harness_name, **harness_kwargs)
+        harness_id = _adapter_harness_id(conn, adapter)
         record_empty_file(conn, file_path, file_hash, harness_id, file_mtime=file_stat.st_mtime, file_size=file_stat.st_size)
     else:
         record_ingested_file(conn, file_path, file_hash, conv_id, file_mtime=file_stat.st_mtime, file_size=file_stat.st_size)

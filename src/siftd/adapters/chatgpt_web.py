@@ -47,6 +47,10 @@ def can_handle(source: Source) -> bool:
 
 
 def read(source: Source):
+    return read_envelope(json.loads(source.as_path.read_text(encoding="utf-8")))
+
+
+def read_envelope(envelope: dict):
     """Yield the active ancestry in event order, then every off-branch node.
 
     Mirror serialization is not an event-order contract: mapping keys may be
@@ -54,7 +58,6 @@ def read(source: Source):
     the provider's explicit ordering, and inactive nodes follow only so the
     decoder can account for them in the disposition ledger.
     """
-    envelope = json.loads(source.as_path.read_text())
     conversation = _object(envelope.get("conversation"))
     mapping = _object(conversation.get("mapping"))
 

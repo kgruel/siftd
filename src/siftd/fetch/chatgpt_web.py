@@ -5,60 +5,21 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import UTC
 from pathlib import Path
-from typing import cast
 
 from siftd.dateparse import to_utc
-from siftd.fetch.export_files import iter_payloads, supported_member
+from siftd.fetch.export_files import export_entries, sniff_conversations
 from siftd.fetch.mirror import MirrorEntry, validate_component
 
 NAME = "chatgpt_web"
 KIND = "snapshot"
 
 
-def _valid_payload(payload: object) -> bool:
-    """Recognize a non-empty export collection, not merely its filename."""
-    if isinstance(payload, dict):
-        rows: list[object] = [payload]
-    elif isinstance(payload, list) and payload:
-        rows = payload
-    else:
-        return False
-
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        conversation = cast(dict[str, object], row)
-        conversation_id = conversation.get("id")
-        if (
-            isinstance(conversation_id, str)
-            and conversation_id
-            and isinstance(conversation.get("mapping"), dict)
-        ):
-            return True
-    return False
-
-
 def sniff(path: Path) -> bool:
-    """Claim a named ChatGPT export only when its provider payload matches."""
-    if path.suffix.lower() != ".zip" and not supported_member(path.name):
-        return False
-    return any(error is None and _valid_payload(payload) for _, payload, error in iter_payloads(path))
+    return sniff_conversations(path, NAME)
 
 
 def explode(path: Path) -> Iterable[MirrorEntry]:
-    """Decode valid conversations and report failures by source member name."""
-    malformed: list[str] = []
-    for name, payload, error in iter_payloads(path):
-        if error is not None:
-            malformed.append(f"{name}: {error}")
-        elif not _valid_payload(payload):
-            malformed.append(f"{name}: invalid ChatGPT conversation payload")
-        else:
-            entries, failures = _decode(payload, source=name)
-            yield from entries
-            malformed.extend(failures)
-    if malformed:
-        raise ValueError("Malformed ChatGPT export entry(s): " + "; ".join(malformed))
+    return export_entries(path, NAME, _decode)
 
 
 def _normalize_timestamp(value: object) -> str:
@@ -74,32 +35,10 @@ def _normalize_timestamp(value: object) -> str:
     return to_utc(value).isoformat()
 
 
-def _decode(rows: object, *, source: str) -> tuple[list[MirrorEntry], list[str]]:
-    if isinstance(rows, dict):
-        rows = [rows]
-    if not isinstance(rows, list):
-        raise ValueError("ChatGPT export must contain a conversation list")
-
-    entries: list[MirrorEntry] = []
-    failures: list[str] = []
-    for index, row in enumerate(rows):
-        try:
-            if not isinstance(row, dict):
-                raise ValueError("conversation must contain an id and mapping")
-            conversation = cast(dict[str, object], row)
-            if not isinstance(conversation.get("mapping"), dict):
-                raise ValueError("conversation must contain an id and mapping")
-            cid = conversation.get("id")
-            if not isinstance(cid, str) or not cid:
-                raise ValueError("conversation id must be a non-empty string")
-            validate_component(cid, label="conversation id")
-            updated = conversation.get("update_time")
-            if updated is None:
-                updated = conversation.get("create_time")
-            if updated is None:
-                updated = 0
-            when = _normalize_timestamp(updated)
-            entries.append(MirrorEntry(NAME, cid, when, "export", conversation))
-        except (OSError, OverflowError, TypeError, ValueError) as exc:
-            failures.append(f"{source}: conversation {index}: {exc}")
-    return entries, failures
+def _decode(conversation: dict) -> MirrorEntry:
+    identity = validate_component(conversation["id"], label="conversation id")
+    updated = conversation.get("update_time")
+    if updated is None:
+        updated = conversation.get("create_time")
+    when = _normalize_timestamp(0 if updated is None else updated)
+    return MirrorEntry(NAME, identity, when, "export", conversation)

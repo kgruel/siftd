@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC
 from pathlib import Path
@@ -101,7 +101,9 @@ def _atomic_replace(path: Path, encoded: bytes) -> None:
             os.unlink(temporary)
 
 
-def write_snapshot(entry: MirrorEntry, root: Path | None = None) -> bool:
+def write_snapshot(
+    entry: MirrorEntry, root: Path | None = None, *, validate_snapshot: Callable[[dict], None] | None = None,
+) -> bool:
     """Write a whole-conversation snapshot only when its ordering wins."""
     path = _destination(entry, root)
     value = entry.envelope()
@@ -116,8 +118,24 @@ def write_snapshot(entry: MirrorEntry, root: Path | None = None) -> bool:
             return False
         stored = json.loads(existing_bytes)
         if not should_replace(value, stored):
-            return False
+            # A corrected export at the same instant can repair an undecodable
+            # mirror written by an earlier version. Healthy ties keep their bytes.
+            if (
+                validate_snapshot is None
+                or value["origin"] != stored["origin"]
+                or to_utc(value["updated_at"]) != to_utc(stored["updated_at"])
+                or value["conversation"] == stored["conversation"]
+            ):
+                return False
+            try:
+                validate_snapshot(stored)
+            except ValueError:
+                pass
+            else:
+                return False
 
+    if validate_snapshot is not None:
+        validate_snapshot(value)
     _atomic_replace(path, encoded)
     return True
 
@@ -195,10 +213,12 @@ def write_log(entry: MirrorEntry, root: Path | None = None) -> bool:
     return True
 
 
-def write_entry(entry: MirrorEntry, kind: str, root: Path | None = None) -> bool:
+def write_entry(
+    entry: MirrorEntry, kind: str, root: Path | None = None, *, validate_snapshot: Callable[[dict], None] | None = None,
+) -> bool:
     """Dispatch by provider kind, except API-origin copies are always snapshots."""
     if kind == "snapshot" or (kind == "log" and entry.origin == "api"):
-        return write_snapshot(entry, root)
+        return write_snapshot(entry, root, validate_snapshot=validate_snapshot)
     if kind == "log":
         return write_log(entry, root)
     raise ValueError(f"unknown mirror kind: {kind!r}")

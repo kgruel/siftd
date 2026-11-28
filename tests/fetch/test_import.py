@@ -147,7 +147,7 @@ def test_import_continues_writes_after_an_entry_failure(tmp_path, monkeypatch):
     monkeypatch.setattr("siftd.api.fetch.AdapterLock", lambda _name: _NullLock())
     attempted = []
 
-    def write(entry, _kind):
+    def write(entry, _kind, **_kwargs):
         attempted.append(entry.id)
         if entry.id == "bad":
             raise ValueError("invalid fixture entry")
@@ -180,7 +180,7 @@ def test_import_checks_every_provider_and_dispatches_by_kind(tmp_path, monkeypat
     monkeypatch.setattr("siftd.api.fetch.REGISTRY", providers)
     monkeypatch.setattr("siftd.api.fetch.AdapterLock", lambda _name: _NullLock())
     writes = []
-    monkeypatch.setattr("siftd.api.fetch.write_entry", lambda entry, kind: writes.append((entry.adapter, kind)) or True)
+    monkeypatch.setattr("siftd.api.fetch.write_entry", lambda entry, kind, **_kwargs: writes.append((entry.adapter, kind)) or True)
 
     assert import_path(archive) == 2
     assert calls == ["sniff:first", "sniff:second", "explode:first", "explode:second"]
@@ -210,7 +210,7 @@ def test_registry_falls_through_when_chatgpt_does_not_claim_unrelated_zip(tmp_pa
     )
     monkeypatch.setattr("siftd.api.fetch.REGISTRY", {"chatgpt_web": chatgpt_web, "other_web": fallback})
     monkeypatch.setattr("siftd.api.fetch.AdapterLock", lambda _name: _NullLock())
-    monkeypatch.setattr("siftd.api.fetch.write_entry", lambda _entry, _kind: True)
+    monkeypatch.setattr("siftd.api.fetch.write_entry", lambda _entry, _kind, **_kwargs: True)
 
     assert import_path(archive) == 1
     assert calls == ["fallback:sniff"]
@@ -405,3 +405,75 @@ def test_configured_location_with_arbitrary_basename_ingests(tmp_path, monkeypat
     ).fetchone()[0]
     conn.close()
     assert found == 1
+
+
+def test_mixed_provider_zip_routes_members_and_rows_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    chatgpt = _raw_export()
+    claude = json.loads(Path("tests/fixtures/adapters/claude_web/minimal/input.json").read_text())["conversation"]
+    archive = tmp_path / "combined.zip"
+    with zipfile.ZipFile(archive, "w") as output:
+        output.writestr("one/conversations.json", json.dumps([chatgpt]))
+        output.writestr("two/conversations.json", json.dumps([claude]))
+        output.writestr("conversations-003.json", json.dumps([{**chatgpt, "id": "third"}, {**claude, "uuid": "fourth"}]))
+    assert import_path(archive) == 4
+    mirror = tmp_path / "data/siftd/mirror"
+    assert {p.stem for p in (mirror / "chatgpt_web").glob("*.json")} == {chatgpt["id"], "third"}
+    assert {p.stem for p in (mirror / "claude_web").glob("*.json")} == {claude["uuid"], "fourth"}
+
+
+@pytest.mark.parametrize("case", ["empty-mapping", "missing-leaf", "invalid-claude-blocks"])
+def test_unreadable_update_preserves_snapshot_and_accepts_corrected_retry(tmp_path, monkeypatch, capsys, case):
+    from siftd.cli import main
+
+    data = tmp_path / "data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    provider = "claude_web" if case == "invalid-claude-blocks" else "chatgpt_web"
+    fixture = json.loads(Path(f"tests/fixtures/adapters/{provider}/minimal/input.json").read_text())
+    row = fixture["conversation"]
+    if provider == "chatgpt_web":
+        row["id"] = fixture["id"]
+    export = tmp_path / "conversations.json"
+    args = ["ingest", "--import", str(export), "-a", provider]
+    export.write_text(json.dumps([row]))
+    assert main(args) == 0
+    mirror = data / "siftd/mirror" / provider / f"{fixture['id']}.json"
+    previous = mirror.read_bytes()
+
+    if provider == "chatgpt_web":
+        row["update_time"] += 60
+        row["mapping"]["m-prompt"]["message"]["content"]["parts"] = ["Corrected question."]
+        broken = {**row, "mapping": {}} if case == "empty-mapping" else {**row, "current_node": None}
+    else:
+        row["updated_at"] = "2026-10-25T00:00:00Z"
+        row["chat_messages"][0]["content"][0]["text"] = "Corrected question."
+        broken = {**row, "chat_messages": [row["chat_messages"][0], {"sender": "assistant", "content": {}}]}
+    with sqlite3.connect(data / "siftd/siftd.db") as db:
+        before = db.execute("SELECT id, kind FROM events ORDER BY sequence").fetchall()
+        assert before
+        export.write_text(json.dumps([broken]))
+        assert main(args) == 0  # acquisition failures are reported as notices
+        assert "snapshot" in capsys.readouterr().err
+        assert mirror.read_bytes() == previous
+        assert db.execute("SELECT id, kind FROM events ORDER BY sequence").fetchall() == before
+
+        export.write_text(json.dumps([row]))
+        assert main(args) == 0
+        assert json.loads(mirror.read_bytes())["conversation"] == row
+        assert db.execute("SELECT 1 FROM event_content WHERE json_extract(content, '$.text') = 'Corrected question.'").fetchone()
+
+
+def test_corrected_export_repairs_legacy_empty_snapshot_at_equal_timestamp(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    row = _raw_export()
+    source = tmp_path / "conversations.json"
+    source.write_text(json.dumps([row]))
+    assert import_path(source) == 1
+    mirror = data / "siftd/mirror/chatgpt_web" / f"{row['id']}.json"
+    envelope = json.loads(mirror.read_bytes())
+    envelope["conversation"]["mapping"] = {}
+    mirror.write_text(json.dumps(envelope))  # produced by the older importer
+    assert import_path(source) == 1
+    assert json.loads(mirror.read_bytes())["conversation"] == row
+    assert import_path(source) == 0

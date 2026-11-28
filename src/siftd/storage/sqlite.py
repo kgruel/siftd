@@ -2692,7 +2692,7 @@ create_database = open_database
 
 
 # In-process caches for vocabulary lookups (valid within single connection lifetime)
-_harness_cache: dict[str, str] = {}
+_harness_cache: dict[tuple[str, frozenset[str]], str] = {}
 _provider_cache: dict[str, str] = {}
 _model_cache: dict[str, str] = {}
 
@@ -2737,13 +2737,19 @@ def get_or_create_harness(conn: sqlite3.Connection, name: str, **kwargs) -> str:
         raise ValueError(
             f"unknown column(s) for harnesses: {sorted(unknown)}; allowed: {sorted(_HARNESS_COLS)}"
         )
-    if name in _harness_cache:
-        return _harness_cache[name]
+    # A later caller may know fields the first observation did not supply.
+    kwargs = {key: value for key, value in kwargs.items() if value is not None}
+    cache_key = (name, frozenset(kwargs))
+    if cache_key in _harness_cache:
+        return _harness_cache[cache_key]
 
-    cur = conn.execute("SELECT id FROM harnesses WHERE name = ?", (name,))
-    row = cur.fetchone()
+    row = conn.execute("SELECT * FROM harnesses WHERE name = ?", (name,)).fetchone()
     if row:
-        _harness_cache[name] = row["id"]
+        missing = {key: value for key, value in kwargs.items() if row[key] is None}
+        if missing:
+            assignments = ", ".join(f"{key} = COALESCE({key}, ?)" for key in missing)
+            conn.execute(f"UPDATE harnesses SET {assignments} WHERE id = ?", (*missing.values(), row["id"]))
+        _harness_cache[cache_key] = row["id"]
         return row["id"]
 
     ulid = _ulid()
@@ -2752,7 +2758,7 @@ def get_or_create_harness(conn: sqlite3.Connection, name: str, **kwargs) -> str:
     placeholders = ", ".join("?" * len(vals))
     col_names = ", ".join(cols)
     conn.execute(f"INSERT INTO harnesses ({col_names}) VALUES ({placeholders})", vals)
-    _harness_cache[name] = ulid
+    _harness_cache[cache_key] = ulid
     return ulid
 
 
