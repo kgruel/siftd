@@ -109,9 +109,9 @@ fall inside the direction's 300 to 660 ms. The sound's landings are predicted
 from the same constants, so they moved with them; the screens' wire has its own
 springs and is unchanged.)
 
-The 20,000-conversation and hover measurements below were taken before this
-retune and before the hover work of the same day; they are re-measured after
-the merge.
+The 20,000-conversation measurements below were taken before this retune (the
+pointer move's "after" on this branch alone, with it); the 20,000 and hover
+numbers are re-measured after the merge.
 
 | Trigger | Toss | Measured with 20,000 (stand-in) |
 |---|---|---|
@@ -186,12 +186,42 @@ callback median holds everywhere (1 to 7 ms) and the field's own frame
 callbacks stay under 38 ms. The target is missed by the long frames, which are
 not the field's callback: in a commit and a lift they are the list's and the
 router's task (style 33 to 47 ms, `replaceState` 12 to 15 ms); at device scale 2
-on an arrangement they are outside every callback (most likely the software
-raster of a 2880 × 1696 bitmap on the main thread, which a GPU takes off it;
-not proven). One pointer move over the field costs 20 ms of main thread at
-scale 1 and 26 ms at scale 2 (`--pointer-cost`), far over the prototype's
-1.8 to 3.6 ms: the card's remount, the rows' wash bindings and the cursor
-binding are the suspects; not yet profiled.
+on an arrangement they are outside every callback. (Amended, November 28, by a
+trace with Skia's categories: they are the software raster of the fly layer in
+the compositor's commit, 400 to 500 ms of `SkCanvas::drawPath` in the first
+frames of heap → plate. The paths are the streaks, one stroked path a lab with a
+segment a flying grain, 12,105 for clay; and the sub-agents' diamonds, one filled
+path a style, 5,605 quads for clay. Removing either alone left the other's;
+removing both (an experiment, not this build) took heap → plate at scale 2 from
+19% of frames over 34 ms and a longest of 483 to 500 ms to 2% and 83 ms, and a
+commit's frames over 20 ms from 14% to 1%. In a lift on the heap the largest
+path is the strands' threads, one stroked path of 700 strands and 10,000
+segments, 35 to 71 ms a frame at scale 2. A GPU takes the raster off the main
+thread.)
+
+**A pointer move** (`--pointer-cost`, medians of five interleaved runs, load
+1.4 to 4). Profiled at 20,000 (23 ms a move): 7.5 ms was style, a 12 ms
+restyle of all 2,371 elements on most moves, because the card was mounted
+among the table's own children (Exact's sibling `:has()` rules then restyle the
+table) and the cursor binding sat on the table (an inherited property); the
+card's source was async, so each move made two commits, and Exact runs two
+whole-document scans after every commit; and the fly layer painted the loupe
+twice a frame while it eased. Now the card lives in a wrapper that is always
+mounted and is updated in place, the cursor is set on the ground and the bays,
+the card is answered in the move's own commit, and the fly layer paints once a
+frame:
+
+| | scale 1 | scale 2 |
+|---|---|---|
+| 20,000 (stand-in), before → after | 20.8 → 10.2 ms | 26.8 → 15.1 ms |
+| the archive (472), before → after | 13.9 → 6.2 ms | 16.0 → 8.8 ms |
+
+Still over the 4 ms aim. What is left, at 20,000 and scale 1: the fly layer's
+one repaint a move, about 6 ms (the loupe redraws every grain and every strand
+under it, then the whole bitmap is cleared, rasterised and uploaded in
+software); the list's rendering, about 1.6 ms (a washed row repaints its
+4,600 px scrolling layer); and Exact's commit with its whole-document scans and
+the pointer flush, about 3 ms. The archive's fly layer costs about 1.6 ms.
 
 ## The events
 
