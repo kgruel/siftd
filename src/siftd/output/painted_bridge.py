@@ -731,6 +731,10 @@ def render_peek_detail_block(
     if last_activity:
         header_pairs.append(("Last activity", [(last_activity, ds.temporal)]))
     header_pairs.append(("Model", [(info.model or "unknown", ds.model)]))
+    for usage in getattr(info, "session_usage", []):
+        inputs = str(usage.input_tokens) if usage.input_tokens is not None else "unknown"
+        outputs = str(usage.output_tokens) if usage.output_tokens is not None else "unknown"
+        header_pairs.append(("Session usage", [(f"{usage.model} · {inputs} input, {outputs} output", ds.metric)]))
     header_pairs.append(("Adapter", [(info.adapter_name or "unknown", ds.adapter)]))
     header_pairs.append(("Exchanges", [(exchanges_text, ds.metric)]))
     if getattr(info, "parent_session_id", None):

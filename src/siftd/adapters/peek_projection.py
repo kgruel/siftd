@@ -93,6 +93,7 @@ def peek_scan_from_assembly(assembly: Assembly) -> PeekScanResult | None:
         last_activity_at=conversation.ended_at,
         parent_session_id=(_session_part(conversation.harness, link.parent) if link is not None else None),
         attributes=dict(conversation.attributes),
+        session_usage=sorted(conversation.session_usage, key=lambda usage: usage.model),
     )
 
 

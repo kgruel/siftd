@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from siftd.domain.models import SessionModelUsage
+
 
 def cache_inclusive_input_tokens(
     source: str | None, native: int | None, attributes: Mapping[str, str | int],
@@ -69,6 +71,7 @@ class PeekScanResult:
     last_activity_at: str | None = None
     parent_session_id: str | None = None
     attributes: dict[str, str] = field(default_factory=dict)
+    session_usage: list[SessionModelUsage] = field(default_factory=list, kw_only=True)
 
 
 @dataclass
@@ -122,6 +125,7 @@ class SessionInfo:
     parent_session_id: str | None = None
     started_at: str | None = None
     attributes: dict[str, str] = field(default_factory=dict)
+    session_usage: list[SessionModelUsage] = field(default_factory=list, kw_only=True)
 
 
 @dataclass

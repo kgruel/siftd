@@ -167,6 +167,7 @@ Session metadata for list display.
 | `parent_session_id` | `str \| None` |  |
 | `started_at` | `str \| None` |  |
 | `attributes` | `dict[str, str]` |  |
+| `session_usage` | `list[SessionModelUsage]` |  |
 
 ### Functions
 

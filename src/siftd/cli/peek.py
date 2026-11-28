@@ -290,6 +290,10 @@ def cmd_peek(args) -> int:
                     for ex in detail.exchanges
                 ],
             }
+            if session_usage := getattr(detail.info, "session_usage", None):
+                from dataclasses import asdict
+
+                out["session_usage"] = [asdict(usage) for usage in session_usage]
             print(_json.dumps(out, indent=2))
             return 0
 

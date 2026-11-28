@@ -219,6 +219,7 @@ def session_info_from_scan(file_info: DiscoveredFile, result: PeekScanResult) ->
         adapter_name=file_info.adapter_name,
         parent_session_id=result.parent_session_id,
         started_at=result.started_at,
+        session_usage=getattr(result, "session_usage", []),
         attributes=result.attributes,
     )
 
