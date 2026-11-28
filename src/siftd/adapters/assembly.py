@@ -103,7 +103,17 @@ from siftd.adapters.records import (
     UsageRec,
 )
 from siftd.dateparse import to_utc
-from siftd.domain import ContentBlock, Conversation, Harness, Lineage, Prompt, Response, SessionModelUsage, ToolCall, Usage
+from siftd.domain import (
+    ContentBlock,
+    Conversation,
+    Harness,
+    Lineage,
+    Prompt,
+    Response,
+    SessionModelUsage,
+    ToolCall,
+    Usage,
+)
 from siftd.domain.models import CALL_OCCURRENCE_ATTRIBUTE, CONTAINMENT_KINDS, MERGED_EXTERNAL_IDS_ATTRIBUTE
 from siftd.domain.source import Source
 from siftd.errors import SiftdError
