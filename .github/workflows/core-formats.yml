@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        adapter: ["antigravity_cli", "claude_code", "codex_cli", "pi_agent"]
+        adapter: ["antigravity_cli", "claude_code", "codex_cli", "copilot_cli", "opencode", "pi_agent", "vscode"]
     steps:
       - uses: actions/checkout@v4
         with:
