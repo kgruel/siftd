@@ -60,14 +60,15 @@ const lerp = (a: number, b: number, p: number) => a + (b - a) * p;
  * Interpolated along each body's own extent, so a bay that slides as its unit
  * moves carries its mound with it. A missing end is the same body flat on its base.
  */
-export function lerpStrata(a: Strata | null, b: Strata | null, p: number): Strata | null {
+export function lerpStrata(a: Strata | null, b: Strata | null, p: number, into?: Strata): Strata | null {
   const to = b ?? a;
   if (!to) return null;
   const from = a ?? b!;
   const n = to.n, L = Math.max(from.layers, to.layers);
   const span = (s: Strata) => s.ds * Math.max(1, s.n - 1);
   const s0 = lerp(from.s0, to.s0, p), ds = lerp(span(from), span(to), p) / Math.max(1, n - 1);
-  const tops = new Float32Array(L * n);
+  // A morph redraws every frame: it may write into last frame's body instead of a new one.
+  const tops = into && into.tops.length === L * n ? into.tops : new Float32Array(L * n);
   for (let l = 0; l < L; l++) {
     for (let k = 0; k < n; k++) {
       const u = n === 1 ? 0 : k / (n - 1);
@@ -75,10 +76,12 @@ export function lerpStrata(a: Strata | null, b: Strata | null, p: number): Strat
       tops[l * n + k] = lerp(va, vb, p);
     }
   }
-  return {
+  const body: Strata = into ?? ({} as Strata);
+  Object.assign(body, {
     key: to.key, side: to.side, base: lerp(from.base, to.base, p), s0, ds, n, layers: L,
     ore: to.layers >= from.layers ? to.ore : from.ore, tops, alpha: lerp(from.alpha, to.alpha, p), bay: to.bay, ground: to.ground,
-  };
+  });
+  return body;
 }
 function sampleAt(s: Strata, l: number, u: number): number {
   const x = u * (s.n - 1), k = Math.min(s.n - 2, Math.max(0, Math.floor(x))), f = x - k, row = Math.min(l, s.layers - 1) * s.n;

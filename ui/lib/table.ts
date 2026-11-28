@@ -1238,7 +1238,8 @@ function mound(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: Bay
   const seed = hashKey(a.key), th = new Float32Array(L), tops = new Float32Array(L * n);
   for (let k = 0; k < n; k++) {
     const pos = s0 + k * ds, v = (a.x1 - pos) / len;
-    const prof = 0.5 * (1 + Math.cos(Math.PI * Math.pow(Math.min(1, v), 0.85)));
+    // A full shoulder at the wire, a long slope, a toe that meets the floor tangentially.
+    const prof = Math.pow(Math.cos((Math.PI / 2) * Math.min(1, v)), 1.4);
     // The crest's character: a long swell and a fine ripple, fading toward the toe.
     const ripple = Math.min(1, H / 28) * Math.sqrt(prof) * (0.9 * Math.sin(pos * 0.21 + seed * 9) + 0.45 * Math.sin(pos * 0.73 + seed * 17));
     const crest = Math.max(0, H * prof + ripple);

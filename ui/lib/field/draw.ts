@@ -76,7 +76,9 @@ const sameBodies = (a: readonly Strata[], b: readonly Strata[]) => a.length === 
 });
 
 function startMorph(t: Targets, now: number, snap: boolean) {
-  const from = morph.active ? bodiesAt(now) : morph.shown;
+  // Interrupted, the new morph starts from where this one is (copied: the frame's bodies are reused).
+  const from = morph.active ? bodiesAt(now).map((s) => ({ ...s, tops: s.tops.slice() })) : morph.shown;
+  morphOut.clear();
   morph.to = t.strata;
   if (snap || sameBodies(from, t.strata)) {
     if (morph.active) morph.dirty = true;
@@ -93,13 +95,19 @@ function morphing(now: number): boolean {
   return morph.active;
 }
 
+/** The bodies at `now`, written into the same objects frame after frame (a morph allocates once). */
+const morphOut = new Map<string, Strata>();
 function bodiesAt(now: number): Strata[] {
   const p = outCurve((now - morph.t0) / MORPH_MS);
   const byKey = new Map(morph.from.map((s) => [s.key, s]));
   const keys = new Set(morph.to.map((s) => s.key));
   const out: Strata[] = [];
-  for (const b of morph.to) { const s = lerpStrata(byKey.get(b.key) ?? null, b, p); if (s) out.push(s); }
-  for (const a of morph.from) if (!keys.has(a.key)) { const s = lerpStrata(a, null, p); if (s) out.push(s); }
+  const put = (a: Strata | null, b: Strata | null) => {
+    const key = (b ?? a)!.key, s = lerpStrata(a, b, p, morphOut.get(key));
+    if (s) { morphOut.set(key, s); out.push(s); }
+  };
+  for (const b of morph.to) put(byKey.get(b.key) ?? null, b);
+  for (const a of morph.from) if (!keys.has(a.key)) put(a, null);
   return out;
 }
 
@@ -251,8 +259,8 @@ function drawGlints(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
 
 /** The heaviest few glow (dark only): shadowBlur on a capped batch. Shed first. */
 function drawGlow(c: C, P: Paint, t: Targets, only: Uint8Array | null, scale = 1) {
-  // Shed first in a heavy flight; at rest it is a handful of fills, so it is always laid down.
-  if (shed >= 1 && S.awakeN > 0) return;
+  // A handful of fills (one a colour), laid down as the lit ones land: never shed, or a jewel that
+  // landed during a heavy flight would stay unlit until the next answer.
   // The heaviest kept, and every crest jewel of a bay: lit from within under ultraviolet.
   const lit: number[] = [];
   for (let k = 0; k < t.glow.length; k++) lit.push(t.glow[k]!);
