@@ -64,11 +64,11 @@ source (`app.test.contract`).
 ## gen-sounds.ts: the sieve's sound family
 
 Writes nine very short, very quiet WAV one-shots to `ui/assets/sounds/` (and the README table
-beside them): grains, a held grain, stand, lift, turn, open, brush. They are seeded noise,
-filters and envelopes, mono 16-bit 44.1 kHz, so every run writes the same bytes. `--check`
-re-measures the written files (peak, edge samples, DC, size, length, centroid spread) and
-exits 1 if a constraint breaks. The app declares all nine and plays them when the bar's
-sound switch is on (`app.contract`; MOTION.md, "The field").
+beside them): grains, a held grain, stand, lift, turn, open, brush. All but `brush` are two or
+three damped inharmonic sine modes plus a 1-2 ms click (wood, ceramic, stone; no sustained
+noise); `brush` is soft noise. Mono 16-bit 44.1 kHz, seeded, so every run writes the same bytes.
+`--check` re-measures the written files (peak, edges, DC, size, length, mode energy,
+fundamentals, `brush`'s hash) and exits 1 if a constraint breaks. Nothing in the app plays them yet.
 
 ```sh
 bun ui/tools/gen-sounds.ts [--check]
