@@ -269,7 +269,7 @@ group('the heap', () => {
     for (let k = 1; k < xs.length; k++) if (Math.abs(xs[k]! - xs[k - 1]! - t.pitch) < 0.01) expect(Math.abs(heights.get(xs[k]!)! - heights.get(xs[k - 1]!)!)).toBeLessThanOrEqual(3);
   });
 
-  test('a normal count\'s swarm is a bunch: parent at its foot, children packed beside and above, three wide', () => {
+  test('a normal count\'s swarm is a bunch: parent at its foot, children packed beside and above it', () => {
     const items = corpus(60, DAY / 2);
     const parent = items[10]!;
     const swarm = Array.from({ length: 12 }, (_, k): Item => ({ ...parent, id: `kid${k}`, at: parent.at + (k + 1) * 60_000, parent: parent.id, kin: 'subagent' }));
@@ -281,8 +281,14 @@ group('the heap', () => {
     const strand = Array.from(g.strand.slice(g.strandStart[s]!, g.strandStart[s + 1]!));
     expect(strand[0]).toBe(p);
     expect(strand).toHaveLength(13);
-    expect(new Set(strand.map((i) => g.x[i])).size).toBe(3);
-    expect(Math.max(...strand.map((i) => g.y[i]!))).toBe(g.y[p]);
+    // At the foot: nothing of its swarm rests lower than it.
+    expect(Math.max(...strand.map((i) => g.y[i]! + g.r[i]!))).toBeLessThanOrEqual(g.y[p]! + g.r[p]! + 1);
+    // Packed: every child touches another bead of its swarm, and the bunch is not a ribbon.
+    for (const i of strand.slice(1)) {
+      const gap = Math.min(...strand.filter((o) => o !== i).map((o) => Math.hypot(g.x[i]! - g.x[o]!, g.y[i]! - g.y[o]!) - g.r[i]! - g.r[o]!));
+      expect(gap).toBeLessThan(4);
+    }
+    expect(new Set(strand.map((i) => Math.round(g.x[i]!))).size).toBeGreaterThan(5);
   });
 
   test('the ruler: every period across the clock, the finest at least 16 px wide, its month said once', () => {

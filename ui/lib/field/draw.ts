@@ -292,16 +292,22 @@ function drawGlow(c: C, P: Paint, t: Targets, only: Uint8Array | null, scale = 1
 
 // ---- Threads, trails, combs --------------------------------------------------------------
 
-/** Strands (heap swarms): 1 px threads through each strand's grains, where they are now. */
+/**
+ * Strands (swarms): 1 px threads through each strand's grains, where they are now.
+ * At a normal count and on the plate a thread is drawn only lit (hovered or
+ * selected, in another style) or while one of its grains flies: a bunch at rest
+ * reads by adjacency, and its thread is the beaded string that stretches in flight.
+ */
 function drawStrands(c: C, P: Paint, t: Targets, which: (k: number) => boolean, style: string, fx = 0, m = 1) {
   const st = t.strandStart, s = t.strand;
   if (st.length < 2) return;
+  const quiet = style === P.thread && (t.beads || t.mode === 'plate');
   c.strokeStyle = style;
   c.lineWidth = 1;
   c.beginPath();
   let any = false;
   for (let k = 0; k + 1 < st.length; k++) {
-    if (!which(k)) continue;
+    if (!which(k) || (quiet && strandAsleep(t, k))) continue;
     any = true;
     for (let j = st[k]!; j < st[k + 1]!; j++) {
       const i = s[j]!, gx = m > 1 ? distort(S.x[i]!, fx, m) : S.x[i]!;
@@ -315,6 +321,60 @@ const strandAsleep = (t: Targets, k: number) => {
   for (let j = t.strandStart[k]!; j < t.strandStart[k + 1]!; j++) if (S.isAwake[t.strand[j]!]) return false;
   return true;
 };
+
+/** A grain flying on a thread behind its strand's first grain: it draws no streak of its own. */
+const threaded = (t: Targets, i: number) => {
+  const k = t.strandOf[i]!;
+  return k >= 0 && t.strand[t.strandStart[k]!] !== i;
+};
+
+let litMemo = { seq: -1, k: -1, path: new Int32Array(0) };
+/**
+ * A resting strand's beads in short hops: from its root to the nearest bead not yet
+ * threaded, and on, then uncrossed (2-opt), so a lit thread runs through a bunch like a
+ * necklace, not a scribble. Kept for the answer and strand last asked.
+ */
+function litPath(t: Targets, k: number): Int32Array {
+  if (litMemo.seq === t.seq && litMemo.k === k) return litMemo.path;
+  const from = t.strandStart[k]!, to = t.strandStart[k + 1]!;
+  const gap = (a: number, b: number) => Math.hypot(t.x[a]! - t.x[b]!, t.y[a]! - t.y[b]!);
+  const left = Array.from(t.strand.subarray(from + 1, to)), path = [t.strand[from]!];
+  while (left.length > 0) {
+    const at = path[path.length - 1]!;
+    let near = 0;
+    for (let q = 1; q < left.length; q++) if (gap(at, left[q]!) < gap(at, left[near]!)) near = q;
+    path.push(left[near]!); left[near] = left[left.length - 1]!; left.pop();
+  }
+  for (let pass = 0, better = true; better && pass < 4; pass++) {
+    better = false;
+    for (let a = 0; a + 2 < path.length; a++) {
+      for (let b = a + 2; b < path.length; b++) {
+        const tail = b + 1 < path.length;
+        if (gap(path[a]!, path[a + 1]!) + (tail ? gap(path[b]!, path[b + 1]!) : 0) > gap(path[a]!, path[b]!) + (tail ? gap(path[a + 1]!, path[b + 1]!) : 0) + 1e-6) {
+          for (let l = a + 1, r = b; l < r; l++, r--) [path[l], path[r]] = [path[r]!, path[l]!];
+          better = true;
+        }
+      }
+    }
+  }
+  litMemo = { seq: t.seq, k, path: Int32Array.from(path) };
+  return litMemo.path;
+}
+
+/** A strand lit (hovered or selected) at rest: its thread in short hops, then its grains again over it, so the thread runs behind them. */
+function litStrand(c: C, P: Paint, t: Targets, k: number, scale: number, fx = 0, m = 1) {
+  const path = litPath(t, k);
+  c.strokeStyle = P.combLit;
+  c.lineWidth = 1;
+  c.beginPath();
+  for (let q = 0; q < path.length; q++) {
+    const i = path[q]!, gx = m > 1 ? distort(S.x[i]!, fx, m) : S.x[i]!;
+    if (q === 0) c.moveTo(gx, S.y[i]!); else c.lineTo(gx, S.y[i]!);
+  }
+  c.stroke();
+  drawGrains(c, P, path, path.length, scale, fx, m);
+  if (P.dark && m <= 1) drawGlints(c, P, path, path.length, scale);
+}
 
 /** The plate's exposure trails: start to end at the grain's height, bowed like a star trail, with an end tick. */
 function drawTrails(c: C, P: Paint, t: Targets, pickL: Int32Array | null, count: number, fx = 0, m = 1) {
@@ -663,7 +723,8 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
 
   if (S.awakeN > 0) {
     const { awake, awakeN } = S;
-    // Streaks: each flying grain trails its last 80 ms, 1 px, its tint at 35%.
+    // Streaks: each flying grain trails its last 80 ms, 1 px, its tint at 35%. A swarm streaks once,
+    // behind its first grain; the rest ride the thread as beads.
     if (shed < 2 && !still) {
       c.lineWidth = 1;
       for (let col = 0; col < COLOURS; col++) {
@@ -672,7 +733,7 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
         let any = false;
         for (let k = 0; k < awakeN; k++) {
           const i = awake[k]!;
-          if (S.c[i] !== col || S.a[i]! < 0.1) continue;
+          if (S.c[i] !== col || S.a[i]! < 0.1 || threaded(t, i)) continue;
           const vx = S.vx[i]!, vy = S.vy[i]!, sp = Math.abs(vx) + Math.abs(vy);
           if (sp < 60) continue;
           const k8 = Math.min(0.08, 48 / sp);
@@ -724,11 +785,17 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   const fxNow = flyLast.loupeAt;
   const xAt = (i: number) => (lensing && S.f[i]! & FIELD ? distort(S.x[i]!, fxNow, mNow) : S.x[i]!);
 
-  // The hovered grain: its strand or comb lights, an ink ring (in the dense loupe, around its revealed bead).
+  // The selected row's swarm and the hovered grain's are lit: the thread, its beads over it
+  // (on the plate the comb instead). Then the hovered grain's ink ring (in the dense loupe, around its revealed bead).
+  const sel = indexOf(t, selId);
+  const litFx = lensing ? fxNow : 0, litM = lensing ? mNow : 1;
+  const hotStrand = hot >= 0 ? t.strandOf[hot]! : -1, selStrand = sel >= 0 && sel < t.n ? t.strandOf[sel]! : -1;
+  if (selStrand >= 0 && selStrand !== hotStrand && t.beads && t.mode !== 'plate' && S.awakeN === 0) litStrand(c, P, t, selStrand, frame.scale, litFx, litM);
   if (hot >= 0) {
     if (t.mode === 'plate') drawTethers(c, P.combLit, t, 1, hot, fxNow, mNow);
-    const s = t.strandOf[hot]!;
-    if (s >= 0) drawStrands(c, P, t, (k) => k === s, P.combLit, lensing ? fxNow : 0, lensing ? mNow : 1);
+    else if (hotStrand >= 0 && t.beads) litStrand(c, P, t, hotStrand, frame.scale, litFx, litM);
+    // Past a normal count the threads are drawn at rest: the hovered one is drawn again, lit.
+    else if (hotStrand >= 0) drawStrands(c, P, t, (k) => k === hotStrand, P.combLit, litFx, litM);
     if (revealing(t) && lensing) { const [hx, hy, hr] = shownAt(t, hot, px, py); ring(c, hot, hx, P.t.ink, 2, hy, hr); }
     else ring(c, hot, xAt(hot), P.t.ink);
   }
@@ -742,7 +809,6 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   // A row under the pointer rings its grain; the selected row's grain carries a kept ring, at once.
   const rowHot = indexOf(t, hotId);
   if (rowHot >= 0 && rowHot !== hot && !S.isAwake[rowHot]) marked(rowHot, P.t.ink, 2, false);
-  const sel = indexOf(t, selId);
   // At a normal count the plate's combs are drawn only for the hovered swarm, and the selected one.
   if (sel >= 0 && t.mode === 'plate' && t.beads && hot < 0) drawTethers(c, P.combLit, t, 1, sel);
   // The keys' ring sits on the selected grain's rest point, undistorted, at once.
