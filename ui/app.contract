@@ -513,6 +513,19 @@ component App
   action toggleFloor(name: string)
     let open = floorsOpen == "" ? [] : floorsOpen.split("|")
     floorsOpen = (open.includes(name) ? open.filter(n => n != name) : open.concat([name])).join("|")
+  // Escape on the assay: the floor opened last closes, and the focus goes back to its own button.
+  action shutFloor
+    let open = floorsOpen == "" ? [] : floorsOpen.split("|")
+    match open.at(-1)
+      case some(name)
+        floorsOpen = open.slice(0, open.length - 1).join("|")
+        match assay.floors.filter(f => f.name == name).at(0)
+          case some(f)
+            focus(`floor-open-${f.n}`)
+          case none
+            focus("floors-head")
+      case none
+        floorsOpen = ""
 
   // The conversation's own sieve.
   action layer(key: string)
@@ -656,23 +669,27 @@ component App
         if help
           help = false
         else
-          if hintAt >= 0
-            hintAt = -1
+          // On the assay an open floor closes first, the last opened first.
+          if weighing and floorsOpen != ""
+            shutFloor()
           else
-            if draft != ""
-              draft = ""
-              live = ""
+            if hintAt >= 0
+              hintAt = -1
             else
-              if tray != ""
-                shut()
+              if draft != ""
+                draft = ""
+                live = ""
               else
-                if sel >= 0
-                  sel = -1
-                  focus("field")
+                if tray != ""
+                  shut()
                 else
-                  if weighing
-                    toPan()
+                  if sel >= 0
+                    sel = -1
                     focus("field")
+                  else
+                    if weighing
+                      toPan()
+                      focus("field")
     if k == "Backspace" and typing and draft == "" and stack != ""
       liftLast()
 

@@ -508,3 +508,28 @@ test "sound is off until switched on, then a commit clacks and a lift lifts"
   tap "mesh-1-lift"
   clock data
   expect sound has "assets/sounds/lift.wav"
+
+// Escape on the assay closes the floor opened last before it does anything else, then the
+// one before it, then steps back to the pan. (That the focus lands on the closed floor's own
+// button is checked in a browser: a journey cannot read the focus.)
+test "Escape closes the floor opened last, then the next, then steps back to the pan"
+  at "/assay"
+  clock data
+  clock settle
+  tap "floor-open-siftd"
+  clock data
+  tap "floor-open-portal"
+  clock data
+  expect tree has "floor-sheet-siftd"
+  expect tree has "floor-sheet-portal"
+  type "basis-cost" key "Escape"
+  expect state floorsOpen == "siftd"
+  expect tree missing "floor-sheet-portal"
+  expect tree has "floor-sheet-siftd"
+  type "floor-open-portal" key "Escape"
+  expect state floorsOpen == ""
+  expect tree missing "floor-sheet-siftd"
+  expect tree has "assay-page"
+  type "floor-open-siftd" key "Escape"
+  clock data
+  expect tree missing "assay-page"
