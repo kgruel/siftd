@@ -23,7 +23,14 @@ price rule.
 
 import sqlite3
 
-from siftd.storage.sql_helpers import cost_expr_sql, price_join_sql, table_exists, true_input_sql, usage_model_id_sql
+from siftd.storage.sql_helpers import (
+    cost_expr_sql,
+    model_usage_sql,
+    price_join_sql,
+    table_exists,
+    true_input_sql,
+    usage_model_id_sql,
+)
 
 _TABLE = "usage_by_conv_model"
 
@@ -210,10 +217,35 @@ def rebuild_usage_by_conv_model(conn: sqlite3.Connection, *, commit: bool = Fals
         {cost_join}
         GROUP BY r.conversation_id, r.model_id, r.provider_id
     """)
+    if cache_aware and table_exists(conn, "conversation_model_usage"):
+        _apply_session_model_usage(conn, has_pricing=has_pricing)
     count = conn.execute(f"SELECT COUNT(*) FROM {_TABLE}").fetchone()[0]
     if commit:
         conn.commit()
     return count
+
+
+def _apply_session_model_usage(conn: sqlite3.Connection, *, has_pricing: bool) -> None:
+    """Replace only groups with authoritative session billing, leaving response counts intact."""
+    if conn.execute("SELECT 1 FROM conversation_model_usage LIMIT 1").fetchone() is None:
+        return
+    conn.execute(f"""DELETE FROM {_TABLE} WHERE (conversation_id, model_id) IN
+                 (SELECT conversation_id, model_id FROM conversation_model_usage)""")
+    live = model_usage_sql("IN (SELECT DISTINCT conversation_id FROM conversation_model_usage)")
+    cost = f"({cost_expr_sql(inclusive_input=True)}) / 1000000.0" if has_pricing else "NULL"
+    pricing = price_join_sql("r", "pr") if has_pricing else ""
+    conn.execute(f"""
+        INSERT INTO {_TABLE} (conversation_id, model_id, provider_id, input_tokens, output_tokens,
+                              cache_read_tokens, cache_creation_tokens, response_count, responses_with_tokens, cost)
+        SELECT r.conversation_id, r.model_id, r.provider_id, COALESCE(r.input_tokens, 0), COALESCE(r.output_tokens, 0),
+               COALESCE(r.cache_read, 0), COALESCE(r.cache_creation, 0), r.responses, r.with_tokens, {cost}
+        FROM (
+            SELECT l.*, h.source, p.id AS provider_id FROM ({live}) l
+            JOIN conversation_model_usage s ON s.conversation_id = l.conversation_id AND s.model_id = l.model_id
+            JOIN conversations c ON c.id = l.conversation_id JOIN harnesses h ON h.id = c.harness_id
+            LEFT JOIN providers p ON p.name = h.source
+        ) r {pricing}
+    """)
 
 
 def rebuild_rollups(conn: sqlite3.Connection, *, commit: bool = False) -> int:

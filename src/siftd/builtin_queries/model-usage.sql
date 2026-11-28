@@ -13,8 +13,8 @@ WITH cache AS (
     WHERE target_kind = 'response' AND key IN ('cache_read_input_tokens', 'cache_creation_input_tokens')
     GROUP BY target_id
 ), responses AS (
-    SELECT CASE WHEN billing.target_id IS NULL THEN er.model_id ELSE billed.id END AS model_id,
-           er.output_tokens,
+    SELECT e.conversation_id, CASE WHEN billing.target_id IS NULL THEN er.model_id ELSE billed.id END AS model_id,
+           er.output_tokens, cache.reads, cache.writes,
            CASE WHEN cache.reads > 0 OR cache.writes > 0 THEN
                COALESCE(er.input_tokens, 0) + COALESCE(cache.writes, 0)
                + CASE WHEN h.source = 'anthropic' OR h.name = 'opencode'
@@ -33,14 +33,29 @@ WITH cache AS (
         SELECT target_id FROM attributes
         WHERE key = 'usage.unallocated_model_totals' AND target_kind = 'response' AND scope = 'provider'
     )
+), facts AS (
+    SELECT conversation_id, model_id, input_tokens, output_tokens, reads, writes, 1 AS response_count FROM responses
+    UNION ALL
+    SELECT conversation_id, model_id, NULL, NULL, NULL, NULL, 0 FROM conversation_model_usage
+), usage AS (
+    SELECT f.conversation_id, f.model_id, SUM(f.response_count) AS responses,
+           CASE WHEN s.input_tokens IS NOT NULL THEN s.input_tokens
+                WHEN s.cache_read_tokens > 0 OR s.cache_creation_tokens > 0 THEN
+                    MAX(COALESCE(SUM(f.input_tokens), 0), COALESCE(s.cache_read_tokens, SUM(f.reads), 0)
+                                                        + COALESCE(s.cache_creation_tokens, SUM(f.writes), 0))
+                ELSE SUM(f.input_tokens) END AS input_tokens,
+           COALESCE(s.output_tokens, SUM(f.output_tokens)) AS output_tokens
+    FROM facts f LEFT JOIN conversation_model_usage s
+      ON s.conversation_id = f.conversation_id AND s.model_id = f.model_id
+    GROUP BY f.conversation_id, f.model_id
 )
 SELECT
     m.raw_name AS model,
-    COUNT(*) AS responses,
+    SUM(r.responses) AS responses,
     ROUND(SUM(r.input_tokens) / 1000000.0, 2) AS input_mtok,
     ROUND(SUM(r.output_tokens) / 1000000.0, 2) AS output_mtok,
     ROUND(SUM(COALESCE(r.input_tokens, 0) + COALESCE(r.output_tokens, 0)) / 1000000.0, 2) AS total_mtok
-FROM responses r
+FROM usage r
 JOIN models m ON m.id = r.model_id
 GROUP BY m.raw_name
 ORDER BY total_mtok DESC

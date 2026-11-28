@@ -8,7 +8,7 @@ from pathlib import Path
 from siftd.dateparse import to_utc
 from siftd.domain.search_types import ScoreBreakdown, SearchChunk
 from siftd.storage.filters import WhereBuilder
-from siftd.storage.sql_helpers import batched_in_query, has_conversation_owners_table
+from siftd.storage.sql_helpers import batched_in_query, has_conversation_owners_table, table_exists
 from siftd.storage.sqlite import open_database
 
 # Hard cap on MMR candidates to prevent unbounded memory usage.
@@ -320,7 +320,7 @@ def _filter_conversations_conn(
 
     wb = WhereBuilder()
     wb.workspace(workspace)
-    wb.model(model)
+    wb.model(model, include_session_usage=bool(model) and table_exists(conn, "conversation_model_usage"))
     wb.since(since)
     wb.before(before)
     wb.owner(owner)

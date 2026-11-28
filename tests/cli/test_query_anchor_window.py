@@ -453,6 +453,7 @@ class TestGetConversationConnectionSafety:
             "siftd.api.conversations.fetch_conversation_by_id_or_prefix",
             lambda conn, cid: {"id": "conv1", "workspace": "/w", "started_at": "2024-01-01"},
         )
+        monkeypatch.setattr("siftd.api.conversations.fetch_session_model_usage", lambda *a, **k: [])
         monkeypatch.setattr("siftd.api.conversations.fetch_conversation_model", lambda *a, **k: None)
         monkeypatch.setattr(
             "siftd.api.conversations.fetch_conversation_usage",

@@ -14,11 +14,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from siftd.domain.models import SessionModelUsage
 from siftd.domain.stats import ConversationTokenCoverage
 from siftd.storage.sql_helpers import (
     batched_in_query,
     event_order,
+    fallback_session_model_sql,
     has_conversation_owners_table,
+    model_usage_sql,
     owner_predicate,
     response_usage_sql,
     table_exists,
@@ -395,9 +398,11 @@ def fetch_conversation_model(
         "JOIN event_response er ON er.event_id = e.id "
         "LEFT JOIN models m ON m.id = er.model_id "
         "WHERE e.conversation_id = ? AND e.kind = 'response' "
-        "GROUP BY m.name ORDER BY COUNT(*) DESC LIMIT 1",
+        "GROUP BY m.name ORDER BY COUNT(*) DESC, (m.name IS NULL), m.name LIMIT 1",
         (conversation_id,),
     ).fetchone()
+    if (not row or row["name"] is None) and table_exists(conn, "conversation_model_usage"):
+        return conn.execute(f"SELECT {fallback_session_model_sql('?')}", (conversation_id,)).fetchone()[0]
     return row["name"] if row else None
 
 
@@ -441,10 +446,32 @@ def fetch_conversation_token_totals(
     return inputs, outputs
 
 
+def fetch_session_model_usage(conn: sqlite3.Connection, conversation_id: str) -> list[SessionModelUsage]:
+    """The original per-model session counts, including unreported directions."""
+    if not table_exists(conn, "conversation_model_usage"):
+        return []
+    rows = conn.execute("""
+        SELECT m.raw_name AS model, u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_creation_tokens
+        FROM conversation_model_usage u JOIN models m ON m.id = u.model_id
+        WHERE u.conversation_id = ? ORDER BY m.raw_name
+    """, (conversation_id,))
+    return [SessionModelUsage(**dict(row)) for row in rows]
+
+
 def fetch_conversation_usage(
-    conn: sqlite3.Connection, conversation_id: str,
+    conn: sqlite3.Connection, conversation_id: str, *, session_usage: list[SessionModelUsage] | None = None,
 ) -> tuple[int, int, ConversationTokenCoverage]:
-    """Whole-conversation totals and reporting coverage in the same aggregate."""
+    """Whole-conversation totals and attribution coverage; turn totals remain response-only."""
+    if session_usage is None:
+        session_usage = fetch_session_model_usage(conn, conversation_id)
+    if session_usage:
+        row = conn.execute(f"""
+            SELECT COALESCE(SUM(input_tokens), 0) AS input_tok, COALESCE(SUM(output_tokens), 0) AS output_tok,
+                   SUM(responses) AS responses, SUM(with_input) AS with_input,
+                   SUM(with_output) AS with_output, SUM(with_tokens) AS with_tokens
+            FROM ({model_usage_sql('= ?1')})
+        """, (conversation_id,)).fetchone()
+        return row["input_tok"], row["output_tok"], _token_coverage(row)
     row = conn.execute(
         f"SELECT COALESCE(SUM({true_input_sql('r')}), 0) AS input_tok, "
         f"COALESCE(SUM(r.output_tokens), 0) AS output_tok, {_COVERAGE_COLUMNS} "
@@ -733,15 +760,9 @@ def fetch_table_count(
             (owner,),
         ).fetchone()[0]
     if table_name == "models":
-        # Canonical grain (COUNT DISTINCT models.name), not raw model_id, so the
-        # owner-scoped count collapses spellings the same way the ledger does.
         return conn.execute(
-            f"SELECT COUNT(DISTINCT m.name) FROM events e "
-            f"JOIN event_response er ON er.event_id = e.id "
-            f"JOIN models m ON m.id = er.model_id "
-            f"WHERE e.kind = 'response' AND er.model_id IS NOT NULL "
-            f"AND {owner_predicate('e.conversation_id')}",
-            (owner,),
+            f"SELECT COUNT(DISTINCT m.name) FROM ({_owned_model_ids_sql(conn)}) ids JOIN models m ON m.id = ids.model_id",
+            {"owner": owner},
         ).fetchone()[0]
     if table_name == "ingested_files":
         return conn.execute(
@@ -1076,6 +1097,16 @@ def fetch_last_ingest_time(conn: sqlite3.Connection, *, owner: str | None = None
     return row["last_ingest"]
 
 
+def _owned_model_ids_sql(conn: sqlite3.Connection) -> str:
+    """Selected response models and session-only billed models visible to this owner."""
+    owned = "IN (SELECT conversation_id FROM conversation_owners WHERE user_id = :owner)"
+    response_models = (f"SELECT er.model_id FROM events e JOIN event_response er ON er.event_id = e.id "
+                       f"WHERE e.kind = 'response' AND e.conversation_id {owned}")
+    if table_exists(conn, "conversation_model_usage"):
+        return f"{response_models} UNION ALL SELECT model_id FROM conversation_model_usage WHERE conversation_id {owned}"
+    return response_models
+
+
 def fetch_model_names(conn: sqlite3.Connection, *, owner: str | None = None) -> list[str]:
     """Fetch model names at the v11 canonical grain, optionally scoped to an owner.
 
@@ -1090,12 +1121,8 @@ def fetch_model_names(conn: sqlite3.Connection, *, owner: str | None = None) -> 
     if owner:
         rows = conn.execute(
             f"SELECT DISTINCT COALESCE(m.name, m.raw_name, 'unknown') AS name "
-            f"FROM events e "
-            f"JOIN event_response er ON er.event_id = e.id "
-            f"LEFT JOIN models m ON m.id = er.model_id "
-            f"WHERE e.kind = 'response' AND {owner_predicate('e.conversation_id')} "
-            f"ORDER BY name",
-            (owner,),
+            f"FROM ({_owned_model_ids_sql(conn)}) ids LEFT JOIN models m ON m.id = ids.model_id ORDER BY name",
+            {"owner": owner},
         ).fetchall()
         return [row["name"] for row in rows if row["name"]]
     rows = conn.execute(

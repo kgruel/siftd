@@ -7,4 +7,7 @@ SELECT
     (SELECT COUNT(*) FROM events WHERE kind = 'response') as responses,
     (SELECT COUNT(*) FROM events WHERE kind = 'tool_call') as tool_calls,
     (SELECT COUNT(DISTINCT workspace_id) FROM conversations WHERE workspace_id IS NOT NULL) as workspaces,
-    (SELECT COUNT(DISTINCT er.model_id) FROM event_response er WHERE er.model_id IS NOT NULL) as models_used
+    (SELECT COUNT(*) FROM (
+        SELECT model_id FROM event_response WHERE model_id IS NOT NULL
+        UNION SELECT model_id FROM conversation_model_usage
+    )) as models_used

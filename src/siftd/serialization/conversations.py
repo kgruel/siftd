@@ -116,6 +116,8 @@ def serialize_conversation_detail(
     }
     if (coverage := getattr(detail, "token_coverage", None)) is not None:
         result["token_coverage"] = asdict(coverage)
+    if session_usage := getattr(detail, "session_usage", None):
+        result["session_usage"] = [asdict(u) for u in session_usage]
     if hasattr(detail, "total_input_tokens") and hasattr(detail, "total_output_tokens"):
         result["total_input_tokens"] = detail.total_input_tokens
         result["total_output_tokens"] = detail.total_output_tokens

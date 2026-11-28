@@ -139,3 +139,81 @@ def test_conversation_coverage_counts_reported_zero_in_each_direction(tmp_path, 
     del detail_json["token_coverage"]
     assert deserialize_conversation_summary(summary_json).token_coverage is None
     assert deserialize_conversation_detail({"conversation": detail_json}).token_coverage is None
+
+
+def test_session_usage_overlays_only_known_directions_and_preserves_response_coverage(tmp_path):
+    from siftd.api.stats import get_usage_by_model
+    from siftd.domain.stats import ConversationTokenCoverage
+
+    db = tmp_path / "attributed.db"
+    cid = _conv(db, "multi", 10, 2, 1, out=6)
+    conn = sq.open_database(db)
+    original = sq.get_or_create_model(conn, "the-model")
+    extra = sq.get_or_create_model(conn, "another-model")
+    provider = sq.get_or_create_provider(conn, "multi")
+    # The two responses contain 11 inclusive input and 6 output each.
+    # The model summary replaces their input, inherits their output and 2 cache writes.
+    conn.executemany("INSERT INTO conversation_model_usage VALUES (?, ?, ?, ?, ?, ?)", [
+        (cid, original, 35, None, 7, None), (cid, extra, 11, 0, 3, 1),
+    ])
+    for model in (original, extra):
+        conn.execute(
+            "INSERT INTO pricing (id, model_id, provider_id, input_per_mtok, output_per_mtok, "
+            "cache_read_per_mtok, cache_creation_per_mtok) VALUES (?, ?, ?, 2, 7, 1, 4)",
+            (model, model, provider),
+        )
+    rebuild_rollups(conn, commit=True)
+    conn.close()
+    stats = {r.name: r for r in get_usage_by_model(db_path=db)}
+    # Main model: 26*2 + 12*7 + 7*1 + 2*4. Other model: 7*2 + 3*1 + 1*4.
+    assert (stats["the-model"].input_tokens, stats["the-model"].output_tokens) == (35, 12)
+    assert stats["the-model"].cost == pytest.approx(151e-6)
+    assert (stats["another-model"].input_tokens, stats["another-model"].output_tokens) == (11, 0)
+    assert stats["another-model"].cost == pytest.approx(21e-6)
+    for derived in (True, False):
+        if not derived:
+            with sqlite3.connect(db) as raw:
+                raw.execute("DELETE FROM conversation_stats")
+                raw.execute("DELETE FROM usage_by_conv_model")
+        [row] = list_conversations(fidelity=Fidelity(), model="another-model", db_path=db)
+        detail = get_conversation(cid, fidelity=Fidelity(), db_path=db)
+        assert row.model == detail.model == "the-model"
+        assert row.total_tokens == 58 and (detail.total_input_tokens, detail.total_output_tokens) == (46, 12)
+        assert row.token_coverage == detail.token_coverage == ConversationTokenCoverage(2, 2, 2, 2)
+        assert [(t.total_input_tokens, t.total_output_tokens) for t in detail.turns] == [(11, 6), (11, 6)]
+
+
+def test_session_only_model_appears_without_responses_or_a_rollup(tmp_path):
+    from siftd.api.conversations import run_query_file
+    from siftd.api.deserialize import deserialize_conversation_detail
+    from siftd.domain.stats import ConversationTokenCoverage
+    from siftd.serialization.conversations import serialize_conversation_detail
+
+    db = tmp_path / "session-only.db"
+    conn = sq.create_database(db)
+    harness = sq.get_or_create_harness(conn, "copilot_cli", source="multi")
+    model = sq.get_or_create_model(conn, "summary-model")
+    cid = sq.insert_conversation(conn, "summary", harness, None, "2024-01-01T00:00:00Z")
+    conn.execute("INSERT INTO conversation_model_usage VALUES (?, ?, NULL, 0, 120000, NULL)", (cid, model))
+    conn.commit()
+    conn.close()
+    for derived in (False, True):
+        if derived:
+            conn = sq.open_database(db)
+            rebuild_rollups(conn, commit=True)
+            conn.close()
+        [row] = list_conversations(fidelity=Fidelity(), model="summary-model", db_path=db)
+        detail = get_conversation(cid, fidelity=Fidelity(), db_path=db)
+        wire = serialize_conversation_detail(detail)
+        assert wire["session_usage"] == [
+            {"model": "summary-model", "input_tokens": None, "output_tokens": 0,
+             "cache_read_tokens": 120000, "cache_creation_tokens": None}
+        ]
+        assert deserialize_conversation_detail({"conversation": wire}).session_usage == detail.session_usage
+        assert detail.turns == [] and row.response_count == 0
+        assert row.token_coverage == detail.token_coverage == ConversationTokenCoverage()
+        assert row.model == detail.model == "summary-model"
+        assert row.total_tokens == 120000 and (detail.total_input_tokens, detail.total_output_tokens) == (120000, 0)
+        assert run_query_file("model-usage", {"limit": "1"}, db_path=db).rows == [
+            ["summary-model", 0, 0.12, 0.0, 0.12]
+        ]

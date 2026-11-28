@@ -3808,6 +3808,11 @@ def get_models_without_pricing(conn: sqlite3.Connection) -> list[dict]:
 
     # Price depends only on (model, provider, harness source): resolve once per
     # distinct triple, not once per response.
+    session_models = ""
+    if table_exists(conn, "conversation_model_usage"):
+        session_models = """UNION SELECT u.model_id, p.id, h.source FROM conversation_model_usage u
+            JOIN conversations c ON c.id = u.conversation_id JOIN harnesses h ON h.id = c.harness_id
+            LEFT JOIN providers p ON p.name = h.source"""
     cur = conn.execute(f"""
         SELECT DISTINCT m.name AS model_name, COALESCE(p.name, 'unknown') AS provider_name
         FROM (
@@ -3816,7 +3821,7 @@ def get_models_without_pricing(conn: sqlite3.Connection) -> list[dict]:
             JOIN events e ON e.id = er.event_id
             LEFT JOIN conversations c ON c.id = e.conversation_id
             LEFT JOIN harnesses h ON h.id = c.harness_id
-            WHERE er.model_id IS NOT NULL
+            {session_models}
         ) r
         JOIN models m ON m.id = r.model_id
         LEFT JOIN providers p ON p.id = r.provider_id
@@ -3843,13 +3848,15 @@ def get_priced_models_without_provenance(conn: sqlite3.Connection) -> list[dict]
     if not any(r[1] == "source" for r in conn.execute("PRAGMA table_info(pricing)")):
         return []
 
+    session_models = ("UNION SELECT model_id FROM conversation_model_usage"
+                      if table_exists(conn, "conversation_model_usage") else "")
     cur = conn.execute(f"""
         SELECT DISTINCT m.name AS model_name, COALESCE(p.name, 'unknown') AS provider_name
         FROM pricing pr
         JOIN models m ON m.id = pr.model_id
         LEFT JOIN providers p ON p.id = pr.provider_id
         WHERE pr.source IS NULL
-          AND pr.model_id IN (SELECT {usage_model_id_sql()} FROM event_response er)
+          AND pr.model_id IN (SELECT {usage_model_id_sql()} FROM event_response er {session_models})
         ORDER BY provider_name, m.name
     """)
     return [{"model_name": row[0], "provider_name": row[1]} for row in cur.fetchall()]

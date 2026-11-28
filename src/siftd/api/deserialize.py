@@ -40,6 +40,7 @@ from siftd.api.conversations import (
     Turn,
 )
 from siftd.api.export import ExportArtifact
+from siftd.domain.models import SessionModelUsage
 from siftd.domain.stats import ConversationTokenCoverage
 
 # ---------------------------------------------------------------------------
@@ -292,6 +293,21 @@ def deserialize_turn(d: dict[str, Any]) -> Turn | None:
         return None
 
 
+def _session_usage(raw: Any) -> list[SessionModelUsage]:
+    usage = []
+    for row in _coerce_list(raw):
+        if not isinstance(row, dict):
+            continue
+        try:
+            usage.append(SessionModelUsage(
+                model=row["model"], input_tokens=row.get("input_tokens"), output_tokens=row.get("output_tokens"),
+                cache_read_tokens=row.get("cache_read_tokens"), cache_creation_tokens=row.get("cache_creation_tokens"),
+            ))
+        except (KeyError, ValueError):
+            continue
+    return usage
+
+
 def deserialize_conversation_detail(body: dict[str, Any]) -> ConversationDetail | None:
     """Inverse of ``serialize_conversation_detail``.
 
@@ -336,6 +352,7 @@ def deserialize_conversation_detail(body: dict[str, Any]) -> ConversationDetail 
         return ConversationDetail(
             id=d["id"],
             token_coverage=_token_coverage(d.get("token_coverage")),
+            session_usage=_session_usage(d.get("session_usage")),
             workspace_path=d.get("workspace"),
             model=d.get("model"),
             started_at=d.get("started_at"),

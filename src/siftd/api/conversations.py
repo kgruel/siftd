@@ -12,7 +12,7 @@ from typing import ClassVar
 
 from painted import Fidelity
 
-from siftd.domain.models import continued_link
+from siftd.domain.models import SessionModelUsage, continued_link
 from siftd.domain.search_types import ROLE_ASSISTANT, ROLE_USER
 from siftd.domain.stats import ConversationTokenCoverage
 from siftd.errors import UserInputError
@@ -37,14 +37,18 @@ from siftd.storage.queries import (
     fetch_prompts_for_conversation,
     fetch_response_content_blocks,
     fetch_responses_for_conversation,
+    fetch_session_model_usage,
     fetch_tags_for_conversations,
     fetch_tool_calls_for_conversation,
 )
 from siftd.storage.sql_helpers import (
     batched_in_query,
+    fallback_session_model_sql,
     has_conversation_owners_table,
+    model_usage_sql,
     owner_predicate,
     response_usage_sql,
+    table_exists,
     true_input_sql,
 )
 from siftd.storage.sqlite import open_database
@@ -294,6 +298,7 @@ class ConversationDetail:
     # chip-remove semantics uniform across maps.
     block_tags: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     token_coverage: ConversationTokenCoverage | None = None
+    session_usage: list[SessionModelUsage] = field(default_factory=list)
 
     @property
     def exchanges(self) -> list[Exchange]:
@@ -416,7 +421,8 @@ def _list_conversations_impl(
     wb = WhereBuilder()
     wb.workspace(workspace)
     wb.workspace_id(workspace_id)
-    wb.model(model)
+    session_usage = table_exists(conn, "conversation_model_usage")
+    wb.model(model, include_session_usage=session_usage)
     wb.since(since)
     wb.before(before)
     if owner and not has_conversation_owners_table(conn):
@@ -496,6 +502,16 @@ def _list_conversations_impl(
     placeholders = ",".join("?" * len(conv_ids))
     use_stats = has_conversation_stats_table(conn)
 
+    live_tokens = _LIVE_TOKENS_SQL
+    live_model = """(SELECT m2.name FROM events e2 JOIN event_response er2 ON er2.event_id = e2.id
+                     LEFT JOIN models m2 ON m2.id = er2.model_id
+                     WHERE e2.kind = 'response' AND e2.conversation_id = c.id
+                     GROUP BY m2.name ORDER BY COUNT(*) DESC, (m2.name IS NULL), m2.name LIMIT 1)"""
+    if session_usage:
+        live_tokens = f"""CASE WHEN EXISTS (SELECT 1 FROM conversation_model_usage s WHERE s.conversation_id = c.id)
+            THEN (SELECT COALESCE(SUM(input_tokens), 0) + COALESCE(SUM(output_tokens), 0)
+                  FROM ({model_usage_sql('= c.id')})) ELSE {_LIVE_TOKENS_SQL} END"""
+        live_model = f"COALESCE({live_model}, {fallback_session_model_sql('c.id')})"
     if use_stats:
         # Fast path: read precomputed stats from conversation_stats table.
         # COALESCEs to live subqueries for any rows missing from the stats
@@ -510,14 +526,8 @@ def _list_conversations_impl(
                         (SELECT COUNT(*) FROM events WHERE kind = 'response' AND conversation_id = c.id)
                     ) AS responses,
                     {_HAS_PREAMBLE_SQL} AS has_preamble,
-                    COALESCE(cs.total_tokens, {_LIVE_TOKENS_SQL}) AS tokens,
-                    COALESCE(cs.model_name,
-                        (SELECT m2.name FROM events e2
-                         JOIN event_response er2 ON er2.event_id = e2.id
-                         LEFT JOIN models m2 ON m2.id = er2.model_id
-                         WHERE e2.kind = 'response' AND e2.conversation_id = c.id
-                         GROUP BY m2.name ORDER BY COUNT(*) DESC LIMIT 1)
-                    ) AS model,
+                    COALESCE(cs.total_tokens, {live_tokens}) AS tokens,
+                    COALESCE(cs.model_name, {live_model}) AS model,
                     cs.cost
                 FROM conversations c
                 LEFT JOIN workspaces w ON w.id = c.workspace_id
@@ -539,16 +549,12 @@ def _list_conversations_impl(
         # canonical path emits NULL.)
         rows = conn.execute(
             f"""SELECT c.id AS conversation_id, w.path AS workspace,
-                    (SELECT m2.name FROM events e2
-                     JOIN event_response er2 ON er2.event_id = e2.id
-                     LEFT JOIN models m2 ON m2.id = er2.model_id
-                     WHERE e2.kind = 'response' AND e2.conversation_id = c.id
-                     GROUP BY m2.name ORDER BY COUNT(*) DESC LIMIT 1) AS model,
+                    {live_model} AS model,
                     c.started_at, c.external_id AS external_id,
                     (SELECT COUNT(*) FROM events WHERE kind = 'prompt' AND conversation_id = c.id) AS prompts,
                     (SELECT COUNT(*) FROM events WHERE kind = 'response' AND conversation_id = c.id) AS responses,
                     {_HAS_PREAMBLE_SQL} AS has_preamble,
-                    {_LIVE_TOKENS_SQL} AS tokens,
+                    {live_tokens} AS tokens,
                     NULL AS cost
                 FROM conversations c
                 LEFT JOIN workspaces w ON w.id = c.workspace_id
@@ -812,7 +818,8 @@ def get_conversation(
 
         # Model (most frequent) and token totals
         model_name = fetch_conversation_model(conn, conv_id)
-        total_input, total_output, coverage = fetch_conversation_usage(conn, conv_id)
+        session_usage = fetch_session_model_usage(conn, conv_id)
+        total_input, total_output, coverage = fetch_conversation_usage(conn, conv_id, session_usage=session_usage)
 
         # Fetch prompts and their text content (bulk)
         prompts = fetch_prompts_for_conversation(conn, conv_id)
@@ -946,6 +953,7 @@ def get_conversation(
             model=model_name,
             started_at=conv["started_at"],
             token_coverage=coverage,
+            session_usage=session_usage,
             total_input_tokens=total_input,
             total_output_tokens=total_output,
             turns=turns,

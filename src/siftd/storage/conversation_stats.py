@@ -9,7 +9,7 @@ conversation instead of joining/aggregating the responses table.
 import sqlite3
 from dataclasses import dataclass
 
-from siftd.storage.sql_helpers import table_exists
+from siftd.storage.sql_helpers import fallback_session_model_sql, table_exists
 
 _TABLE = "conversation_stats"
 _ROLLUP = "usage_by_conv_model"
@@ -98,6 +98,9 @@ def rebuild_conversation_stats(conn: sqlite3.Connection, *, commit: bool = False
              WHERE u.conversation_id = c.id)
         FROM conversations c
     """)
+    if table_exists(conn, "conversation_model_usage"):
+        conn.execute(f"""UPDATE {_TABLE} AS cs SET model_name = {fallback_session_model_sql('cs.conversation_id')}
+            WHERE cs.model_name IS NULL AND cs.conversation_id IN (SELECT conversation_id FROM conversation_model_usage)""")
     count = conn.execute(f"SELECT COUNT(*) FROM {_TABLE}").fetchone()[0]
     if commit:
         conn.commit()

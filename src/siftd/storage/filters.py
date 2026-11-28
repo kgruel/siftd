@@ -123,17 +123,24 @@ class WhereBuilder:
         if value:
             self.add("c.workspace_id = ?", value)
 
-    def model(self, value: str | None) -> None:
+    def model(self, value: str | None, *, include_session_usage: bool = False) -> None:
         if value:
-            self.add(
+            response_match = (
                 "EXISTS (SELECT 1 FROM events e_m"
                 " JOIN event_response er_m ON er_m.event_id = e_m.id"
                 " JOIN models m ON m.id = er_m.model_id"
                 " WHERE e_m.conversation_id = c.id AND e_m.kind = 'response'"
-                " AND (m.raw_name LIKE ? OR m.name LIKE ?))",
-                f"%{value}%",
-                f"%{value}%",
+                " AND (m.raw_name LIKE ? OR m.name LIKE ?))"
             )
+            pattern = f"%{value}%"
+            if include_session_usage:
+                self.add(
+                    f"({response_match} OR EXISTS (SELECT 1 FROM conversation_model_usage u "
+                    "JOIN models m ON m.id = u.model_id WHERE u.conversation_id = c.id "
+                    "AND (m.raw_name LIKE ? OR m.name LIKE ?)))", pattern, pattern, pattern, pattern,
+                )
+            else:
+                self.add(response_match, pattern, pattern)
 
     def tool(self, value: str | None) -> None:
         """Filter to conversations with a tool_call event matching a canonical name.

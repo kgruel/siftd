@@ -227,6 +227,7 @@ def response_usage_sql(where: str) -> str:
 
     return (
         "SELECT e.id, e.conversation_id, e.parent_id, e.timestamp, e.sequence,"
+        f" {usage_model_id_sql()} AS billed_model_id,"
         " er.input_tokens, er.output_tokens, usage_h.source AS source, usage_h.name AS harness_name,"
         f" {cache('cache_read_input_tokens')} AS cache_read,"
         f" {cache('cache_creation_input_tokens')} AS cache_creation"
@@ -235,6 +236,50 @@ def response_usage_sql(where: str) -> str:
         " LEFT JOIN harnesses usage_h ON usage_h.id = usage_c.harness_id"
         f" WHERE e.kind = 'response' AND {where}"
     )
+
+
+def model_usage_sql(conversation_filter: str) -> str:
+    """Live response counts and per-model usage, overlaid with whole-session observations.
+
+    The filter is a SQL comparison on a conversation ID (e.g. `= ?1` or `= c.id`).
+    Summaries can supply a model that has no response. Each observed direction,
+    including a measured zero, takes precedence independently.
+    """
+    response_facts = response_usage_sql(f"e.conversation_id {conversation_filter}")
+    return f"""
+        WITH facts AS (
+            SELECT r.conversation_id, r.billed_model_id AS model_id,
+                   {true_input_sql()} AS inputs, r.output_tokens AS outputs,
+                   r.cache_read, r.cache_creation, 1 AS responses,
+                   r.input_tokens IS NOT NULL AS with_input, r.output_tokens IS NOT NULL AS with_output,
+                   COALESCE(r.input_tokens, r.output_tokens) IS NOT NULL AS with_tokens
+            FROM ({response_facts}) r
+            UNION ALL
+            SELECT conversation_id, model_id, NULL, NULL, NULL, NULL, 0, 0, 0, 0
+            FROM conversation_model_usage WHERE conversation_id {conversation_filter}
+        )
+        SELECT f.conversation_id, f.model_id,
+               CASE WHEN s.input_tokens IS NOT NULL THEN s.input_tokens
+                    WHEN s.cache_read_tokens > 0 OR s.cache_creation_tokens > 0 THEN
+                        MAX(COALESCE(SUM(f.inputs), 0), COALESCE(s.cache_read_tokens, SUM(f.cache_read), 0)
+                                                       + COALESCE(s.cache_creation_tokens, SUM(f.cache_creation), 0))
+                    ELSE SUM(f.inputs) END AS input_tokens,
+               COALESCE(s.output_tokens, SUM(f.outputs)) AS output_tokens,
+               COALESCE(s.cache_read_tokens, SUM(f.cache_read)) AS cache_read,
+               COALESCE(s.cache_creation_tokens, SUM(f.cache_creation)) AS cache_creation,
+               SUM(f.responses) AS responses, SUM(f.with_input) AS with_input,
+               SUM(f.with_output) AS with_output, SUM(f.with_tokens) AS with_tokens
+        FROM facts f LEFT JOIN conversation_model_usage s
+          ON s.conversation_id = f.conversation_id AND s.model_id = f.model_id
+        GROUP BY f.conversation_id, f.model_id
+    """
+
+
+def fallback_session_model_sql(conversation_id: str) -> str:
+    """Choose the largest billed model when no response names a model."""
+    return f"""(SELECT m.name FROM conversation_model_usage u JOIN models m ON m.id = u.model_id
+                WHERE u.conversation_id = {conversation_id}
+                ORDER BY COALESCE(u.input_tokens, 0) + COALESCE(u.output_tokens, 0) DESC, m.name LIMIT 1)"""
 
 
 def price_is_complete_sql(pricing_alias: str = "pr") -> str:
@@ -312,6 +357,7 @@ def cost_expr_sql(
     *,
     coalesce_pricing: bool = False,
     harness_name: str | None = None,
+    inclusive_input: bool = False,
 ) -> str:
     """SQL fragment: per-response cost — cache-aware, four billed components.
 
@@ -356,6 +402,8 @@ def cost_expr_sql(
     uncached = uncached_input_sql(r, harness_name=harness_name)
     cr = f"COALESCE({r}.cache_read, 0)"
     cc = f"COALESCE({r}.cache_creation, 0)"
+    if inclusive_input:
+        uncached = f"MAX(0, COALESCE({r}.input_tokens, 0) - {cr} - {cc})"
     out = f"COALESCE({r}.output_tokens, 0)"
     return (
         f"({uncached}) * {input_rate}"
