@@ -222,7 +222,7 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
   for (const h of d.harnesses.slice(0, 5)) mark(harnessGlyph(h.key), p.ink, h.count);
   x += 14;
   for (const l of d.labs.slice(0, 5)) mark(vendorGlyph(l.key), oreColour(p, labOre(l.key)), l.count);
-  tracked(c, d.pricedShare >= 0.9995 ? 'every token priced' : `priced ${(d.pricedShare * 100).toFixed(1)}% of tokens · the rest in no dollar`, CARD_W - M, 640, p.inkMute, 10.5, 1.4, 'right');
+  tracked(c, d.pricedShare >= 0.9995 ? 'every token priced' : `priced ${(d.pricedShare * 100).toFixed(1)}% of tokens · the rest unpriced`, CARD_W - M, 640, p.inkMute, 10.5, 1.4, 'right');
 
   c.restore();
 }
