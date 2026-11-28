@@ -32,7 +32,6 @@ current command list.
 | [gen-adapter-fixture](gen-adapter-fixture.sh) | Generate or update tests/fixtures/adapters/<adapter>/<case>/expected.json |
 | [gen-schema-fixture](gen-schema-fixture.sh) | Dump current schema as fixture for tests/fixtures/schemas/v${SCHEMA_VERSION}.sql |
 | [lint](lint.sh) | Run ty type checker + ruff linter (with autofix) |
-| [pi-format](pi-format.sh) | Check Pi's released session format against the last reviewed upstream revision |
 | [pricing-sync](pricing-sync.sh) | Refresh src/siftd/data/pricing.toml from models.dev |
 | [probe](probe.sh) | Conservation probe: raw-file counts vs adapter parse() output, per adapter (read-only) |
 | [setup](setup.sh) | Setup worktree (venv, deps, optional extras) |
@@ -42,4 +41,5 @@ current command list.
 | [test-serve](test-serve.sh) | Run serve tests |
 | [test-slow](test-slow.sh) | Run slow tests |
 | [test](test.sh) | Run base tests |
+| [upstream-format](upstream-format.sh) | Check a core adapter against its latest upstream release |
 <!-- gen:end -->

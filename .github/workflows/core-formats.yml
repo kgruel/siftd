@@ -1,0 +1,25 @@
+name: Core adapter upstream formats
+
+on:
+  schedule:
+    - cron: '17 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-format:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        adapter: ["antigravity_cli", "claude_code", "codex_cli", "pi_agent"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: ./dev upstream-format "$ADAPTER"
+        env:
+          ADAPTER: ${{ matrix.adapter }}

@@ -492,3 +492,21 @@ branch summaries and tool results that perform nested model work. Those costs
 are outside siftd's current Pi response totals. Attributing them would require
 a decision about representing work with no separate assistant response. Pi
 incremental follow remains outside this tier promotion.
+
+### Scheduled upstream checks for all core adapters
+
+The weekly workflow runs an independent job for every core adapter. A base
+test compares the matrix to the built-in adapter registry. Pi and Codex use
+source comparisons. For Codex the reviewed CLI release is `rust-v0.172.0`,
+commit `3d86e43b075adeba2193ec5c22ac92f55afd82e6`. Comparing v0.171.0
+flagged the rollout recorder, persistence policy and protocol definitions.
+The Claude Code check tracks Anthropic's published CLI release tag
+(`v2.1.332`). The Antigravity check reads the stable Linux CLI updater
+manifest identified by Google's installer (`1.5.18`). Both require review
+on every version change. All four default comparisons passed locally.
+Explicit earlier release values exercised the review-required exit on each.
+
+Independent review replayed all four current and earlier comparisons and
+verified that the Codex change list includes both the provider usage decoder
+and the token-count event producer. The final `./dev check --all` passed,
+including the regression for the schedule, tracker command and core matrix.

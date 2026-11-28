@@ -24,6 +24,7 @@ parse below fails loudly — rather than passing vacuously — if it changes.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -105,3 +106,15 @@ def test_ci_markers_match_local_lanes():
         f"CI and ./dev lanes select different tests.\n  only in ci.yml: {sorted(ci - local)}\n"
         f"  only in scripts/test*.sh: {sorted(local - ci)}"
     )
+
+
+def test_upstream_format_schedule_covers_every_core_adapter():
+    from siftd.adapters.registry import load_builtin_adapters
+
+    core = {p.name for p in load_builtin_adapters() if p.module.SUPPORT_TIER == "core"}
+    workflow = (_CI_YML.parent / "core-formats.yml").read_text()
+    assert re.search(r"^  schedule:\n    - cron: .+", workflow, re.MULTILINE)
+    assert 'run: ./dev upstream-format "$ADAPTER"' in workflow
+    matrix = re.search(r"^        adapter: (.+)$", workflow, re.MULTILINE)
+    assert matrix is not None
+    assert set(json.loads(matrix[1])) == core

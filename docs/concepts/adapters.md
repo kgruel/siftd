@@ -101,14 +101,26 @@ codex_cli        builtin  core    ~/.codex/sessions
 pi_agent         builtin  core    ~/.pi/agent/sessions
 ```
 
-Pi's upstream session format is checked every Monday at 09:17 UTC by the
-**Pi upstream session format** GitHub Actions workflow. Run `./dev pi-format`
-locally to compare the latest stable Pi release, or pass a release tag to
-reproduce a comparison. The check lists changes to upstream session, message,
-and tool definitions and documentation. A change in those files calls for
-review even when the JSONL format remains compatible. Inspect the linked diff,
-update the adapter and fixtures if needed, run the Pi adapter and lifecycle
-tests, then advance the reviewed commit in `scripts/pi-format.sh`.
+#### Scheduled upstream checks
+
+The **Core adapter upstream formats** GitHub Actions workflow checks each core
+adapter independently on Mondays at 09:17 UTC. It also supports manual runs.
+Use `./dev upstream-format <adapter>` to reproduce one check locally. Pass a
+release as a second argument to repeat a particular comparison.
+
+| Adapter | Upstream signal | Example release argument |
+| --- | --- | --- |
+| Pi Coding Agent | Changes to the released session and message definitions, tool definitions, or format documentation | `v1.7.0` |
+| Codex CLI | Changes to the released protocol, rollout persistence, token accounting, or tool sources | `rust-v0.172.0` |
+| Claude Code | A change in the published Claude Code release tag | `v2.1.332` |
+| Antigravity CLI | A change in the version in Google's stable Linux CLI update manifest | `1.5.18` |
+
+For Pi and Codex the check prints the changed paths and a comparison link.
+For Claude and Antigravity every release change calls for a transcript review.
+Inspect the upstream diff or release notes, compare a sample transcript with
+the adapter's fixtures, and run the adapter and lifecycle tests. Once reviewed,
+advance the corresponding baseline in `scripts/upstream-format.sh`. A failed
+network request also fails the job and leaves the baseline intact.
 
 The `gemini_cli` adapter was removed in 0.13.0: Gemini CLI became Antigravity
 CLI, which `antigravity_cli` reads. Conversations it already stored stay in the
