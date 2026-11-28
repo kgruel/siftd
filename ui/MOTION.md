@@ -64,8 +64,15 @@ Roles are the choreography skill's: lead, support, decoration, static.
 |---|---|---|---|---|---|
 | Rows, counts, held numbers | Static | 0 | 0 | redrawn | the answer |
 | Grains that change pile | Lead | 0 | 280 / 360 / 460 | translate to the new pile; scale and opacity to dust (0.4, 38%) or back, 200 ms | together |
-| Assay segments | Support | 0 | 200 `out` | box moves and resizes | together |
+| Assay segments | Static | 0 | 0 | redrawn | |
 | The next slot (the dashed screen the draft fills) | Static | | | its label is the draft, redrawn | |
+
+The assay strip's segments are redrawn, not eased. (Amended: they moved with
+a layout transition, and a profile found that one transition was the main
+cause of the long frame before every motion: with it on the page the
+framework flushes style and layout around every update and asks for every
+running animation on every frame, which re-ticks each flying grain. Lifting a
+mesh at 20,000 conversations took 1,739 ms with it and 420 without.)
 
 The slot for the next mesh is always there, so the pan does not jump sideways
 under the eyes on a first keystroke. The suggestions for a draft take the

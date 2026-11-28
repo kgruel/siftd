@@ -274,9 +274,22 @@ apps before the build):
 - A spring costs about 1.3 ms of main thread per node per commit; a CSS easing
   costs nothing. The first version's springs looked unplayed for that reason.
   Every curve here is a CSS easing.
-- CSS-eased translate holds 60 fps to about 2,000 nodes and drops frames at
-  5,000, so at most 2,000 grains are drawn (the newest) and the hopper says so.
-  Counts, the list and the assay are always exact.
+- CSS-eased translate holds 60 fps to about 2,000 nodes in isolation and
+  drops frames at 5,000, so at most 2,000 grains are drawn (the newest) and
+  the field says so. Counts, the list and the assay are always exact.
+- **No `-exact-layout-transition` on a page with the grains.** A profile of
+  this app found that one such transition (on the assay strip's segments) made
+  the framework flush style and layout around every update and call
+  `getAnimations()` on every frame, re-ticking every flying grain: a lift at
+  20,000 conversations took 1,739 ms with it and 420 without. There is none
+  now.
+- **A grain must not keep a finished animation.** The first pour's animation,
+  left on each node, stops the browser moving that node's transitions off the
+  main thread. A `poured` state drops it after the pour.
+- What is left of the long frame is the framework's own writes (about 200 ms
+  per sift at 2,000 grains: a remove, a set and a read-back per new
+  `translate`) and the compositor's 2,000 layers. That needs fewer grains or
+  one drawn surface, not another attribute.
 - Markdown is rendered by a WebAssembly module, so `siftd serve --ui` adds
   `'wasm-unsafe-eval'` to its Content-Security-Policy (and only then).
 
