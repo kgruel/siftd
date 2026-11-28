@@ -1,0 +1,7 @@
+{"kind":0,"v":{"version":3,"sessionId":"vscode-turn-patches","creationDate":1700000000000,"requests":[{"requestId":"r1","responseId":"rsp1","timestamp":1700000000000,"modelId":"example","message":{"text":"Find the file and read it."},"result":{"usage":{"promptTokens":30,"completionTokens":8}},"response":[{"kind":"toolInvocationSerialized","toolId":"copilot_readFile","toolCallId":"read","isComplete":true},{"kind":"toolInvocationSerialized","toolId":"run_in_terminal","toolCallId":"removed","isComplete":true}]}]}}
+{"kind":3,"k":["requests",0,"result","usage"]}
+{"kind":2,"k":["requests",0,"response"],"i":1,"v":[{"kind":"toolInvocationSerialized","toolId":"copilot_findFiles","toolCallId":"find","isComplete":true}]}
+{"kind":1,"k":["requests",0,"promptTokens"],"v":12}
+{"kind":1,"k":["requests",0,"completionTokens"],"v":19}
+{"kind":1,"k":["requests",0,"lastCallCompletionTokens"],"v":3}
+{"kind":1,"k":["requests",0,"modelTotals"],"v":[{"model":"example","inputTokens":57,"cachedTokens":11,"outputTokens":19}]}

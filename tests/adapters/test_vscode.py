@@ -169,6 +169,26 @@ class TestVscode:
         (call,) = _tool_calls(list(adapt(vscode).parse(S(kind="file", location=path)))[0])
         assert (call.status, call.result) == (status, result)
 
+    def test_current_file_tools_are_canonical_after_patch_replay(self):
+        (exchange,) = adapt(vscode).peek_exchanges(FIXTURES_DIR / "vscode_turn_patches.jsonl", last_n=1)
+        calls = [call for part in exchange.narrative for call in part.tool_calls]
+        assert [(call.tool_name, call.count) for call in calls] == [("file.read", 1), ("file.glob", 1)]
+
+    @pytest.mark.parametrize(("tool_id", "canonical"), [
+        ("copilot_listDirectory", "file.glob"), ("copilot_createFile", "file.write"),
+        ("copilot_applyPatch", "file.edit"), ("copilot_insertEdit", "file.edit"),
+        ("copilot_replaceString", "file.edit"), ("copilot_multiReplaceString", "file.edit"),
+        ("copilot_editNotebook", "notebook.edit"), ("copilot_fetchWebPage", "web.fetch"),
+        ("get_terminal_output", "shell.output"), ("send_to_terminal", "shell.stdin"),
+        ("runSubagent", "task.spawn"), ("vscode_askQuestions", "ui.ask"),
+        ("manage_todo_list", "ui.todo"), ("extension_custom", "extension_custom"),
+    ])
+    def test_registered_tool_id_is_used_for_canonical_display(self, tmp_path, tool_id, canonical):
+        path = _session_json(tmp_path, [_request(_invocation("call", toolId=tool_id, isComplete=True))])
+        (exchange,) = adapt(vscode).peek_exchanges(path, last_n=1)
+        (call,) = [call for part in exchange.narrative for call in part.tool_calls]
+        assert call.tool_name == canonical
+
     def test_jsonl_and_json_of_the_same_session_parse_identically(self, tmp_path):
         from_jsonl = list(adapt(vscode).parse(_session_file(tmp_path / "a", JSONL_CASE, "same.jsonl")))
         from_json = list(adapt(vscode).parse(_session_file(tmp_path / "b", JSON_CASE, "same.json")))

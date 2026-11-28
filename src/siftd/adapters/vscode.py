@@ -88,12 +88,26 @@ _GLOB_PATTERNS = [
     "emptyWindowChatSessions/*.jsonl",
 ]
 
-# Raw tool name -> canonical tool name, for the names the corpus holds. A name
-# not listed here is shown as it was written.
+# VS Code serializes the registered tool ID (Copilot ContributedToolName for
+# the bundled extension). Unrecognized extension tools keep their own names.
 TOOL_ALIASES: dict[str, str] = {
     "copilot_readFile": "file.read",
+    "copilot_findFiles": "file.glob",
+    "copilot_listDirectory": "file.glob",
     "copilot_findTextInFiles": "search.grep",
+    "copilot_createFile": "file.write",
+    "copilot_applyPatch": "file.edit",
+    "copilot_insertEdit": "file.edit",
+    "copilot_replaceString": "file.edit",
+    "copilot_multiReplaceString": "file.edit",
+    "copilot_editNotebook": "notebook.edit",
+    "copilot_fetchWebPage": "web.fetch",
     "run_in_terminal": "shell.execute",
+    "get_terminal_output": "shell.output",
+    "send_to_terminal": "shell.stdin",
+    "runSubagent": "task.spawn",
+    "vscode_askQuestions": "ui.ask",
+    "manage_todo_list": "ui.todo",
 }
 
 # Response parts whose kind is content kept as the raw part, with no Unknown.
