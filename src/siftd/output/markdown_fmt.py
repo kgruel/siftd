@@ -69,7 +69,14 @@ def render_detail(result: Any, fidelity: Fidelity, **context: Any) -> str:
         turns: override which turns to render (default: result.turns)
         no_header: bool — omit session header (default: False)
     """
-    from siftd.output.common import fmt_model, fmt_timestamp, fmt_tokens, fmt_workspace, preamble_heading
+    from siftd.output.common import (
+        fmt_model,
+        fmt_timestamp,
+        fmt_tokens,
+        fmt_usage_observations,
+        fmt_workspace,
+        preamble_heading,
+    )
     from siftd.output.narrative import MarkdownEmitter
     from siftd.serialization.narrative import walk_narrative
 
@@ -104,6 +111,8 @@ def render_detail(result: Any, fidelity: Fidelity, **context: Any) -> str:
             )
         if total_tokens:
             meta_parts.append(fmt_tokens(total_tokens) + " tokens")
+        if observations := fmt_usage_observations(getattr(detail, "token_coverage", None)):
+            meta_parts.append(f"Usage recorded: {observations}")
         tags = getattr(detail, "tags", None)
         if tags:
             meta_parts.append("tags: " + ", ".join(tags))

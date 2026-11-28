@@ -9,6 +9,7 @@ from pathlib import Path
 
 from siftd.dateparse import to_utc
 from siftd.domain.search_types import MATCH_CLOSE, MATCH_OPEN
+from siftd.domain.stats import ConversationTokenCoverage
 from siftd.output.terminal import prefers_ascii as prefers_ascii
 from siftd.output.terminal import should_use_ansi as should_use_ansi
 from siftd.output.terminal import supports_unicode as supports_unicode
@@ -73,6 +74,16 @@ def live_input_tokens(exchange) -> int:
     """Input for a live token total, falling back to native counts on legacy exchanges."""
     inclusive = getattr(exchange, "cache_inclusive_input_tokens", None)
     return inclusive if inclusive is not None else getattr(exchange, "input_tokens", 0) or 0
+
+
+def fmt_usage_observations(coverage: ConversationTokenCoverage | None) -> str:
+    """Describe where counts are recorded, including cumulative harness snapshots."""
+    if coverage is None or coverage.responses == coverage.with_input == coverage.with_output:
+        return ""
+    return (
+        f"input on {coverage.with_input}/{coverage.responses} responses, "
+        f"output on {coverage.with_output}/{coverage.responses}"
+    )
 
 
 def fmt_tokens(n: int) -> str:

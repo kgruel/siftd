@@ -12,6 +12,7 @@ from siftd.output.common import (
     fmt_count,
     fmt_timestamp,
     fmt_tokens,
+    fmt_usage_observations,
     fmt_workspace,
     format_refs_annotation,
     live_input_tokens,
@@ -572,12 +573,8 @@ def conversation_header_pairs(detail, ds: DomainStyles) -> list[tuple[str, list[
             ),
         ],
     ))
-    coverage = getattr(detail, "token_coverage", None)
-    if coverage is not None and (coverage.with_input < coverage.responses or coverage.with_output < coverage.responses):
-        header_pairs.append(("Token coverage", [(
-            f"{coverage.with_input}/{coverage.responses} responses reported input, "
-            f"{coverage.with_output}/{coverage.responses} reported output", ds.metric,
-        )]))
+    if observations := fmt_usage_observations(getattr(detail, "token_coverage", None)):
+        header_pairs.append(("Usage recorded", [(observations, ds.metric)]))
     if detail.tags:
         header_pairs.append(("Tags", [(", ".join(detail.tags), ds.tag)]))
     return header_pairs
