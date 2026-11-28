@@ -37,7 +37,7 @@ from siftd.domain.peek import cache_inclusive_input_tokens
 from siftd.safecall import epoch_ms_to_iso
 
 ADAPTER_INTERFACE_VERSION = 2
-SUPPORT_TIER = "contrib"
+SUPPORT_TIER = "core"
 NAME = "vscode"
 DEDUP_STRATEGY = "file"
 HARNESS_SOURCE = "multi"
@@ -223,7 +223,8 @@ def _replay(path: Path, *, strict: bool) -> tuple[dict[str, Any] | None, list[st
     """Replay a JSONL patch log into the session it builds.
 
     kind 0 sets the root (the session object), kind 1 sets the value at a key
-    path, kind 2 appends a list at a key path. Returns the state, the reasons
+    path, kind 2 appends or replaces an array suffix, and kind 3 deletes a
+    property. Returns the state, the reasons
     for patches that could not apply, and the lines that did not parse.
     """
     try:

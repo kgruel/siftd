@@ -113,8 +113,8 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 212 | 3690 |
-| `tests/adapters/` | 21 | 474 |
+| `tests/` | 212 | 3692 |
+| `tests/adapters/` | 21 | 481 |
 | `tests/architecture/` | 18 | 101 |
 | `tests/cli/` | 31 | 696 |
 | `tests/snapshots/` | 1 | 5 |
@@ -233,7 +233,7 @@ docstring so its row is meaningful.
 | [test_narrative.py](test_narrative.py) | 13 | Tests for siftd.serialization.narrative + conversations + json_fmt + format_registry. |
 | [test_normalizers.py](test_normalizers.py) | 2 | Cross-format normalizer validation tests. |
 | [test_op_route_parity.py](test_op_route_parity.py) | 7 | Contract tests: CLI Operation params must be accepted by their serve route. |
-| [test_opencode_ingest.py](test_opencode_ingest.py) | 13 | OpenCode change detection through real ingest: what a re-run must notice. |
+| [test_opencode_ingest.py](test_opencode_ingest.py) | 14 | OpenCode change detection through real ingest: what a re-run must notice. |
 | [test_output_common.py](test_output_common.py) | 32 | Tests for siftd.output.common — pure formatting helpers. |
 | [test_output_format_registry.py](test_output_format_registry.py) | 1 | — |
 | [test_output_formats.py](test_output_formats.py) | 132 | Tests for output format rendering: lists, search, detail, narrative. |
@@ -327,7 +327,7 @@ docstring so its row is meaningful.
 | [test_usage_read_sites.py](test_usage_read_sites.py) | 7 | Read-site regressions for the S2 rollup re-point (api.stats). |
 | [test_usage_rollup.py](test_usage_rollup.py) | 10 | Tests for the usage_by_conv_model rollup — the keystone derived tier. |
 | [test_usage_rollup_cache.py](test_usage_rollup_cache.py) | 6 | v10 cache-coherence: the rollup folds Anthropic cache tokens into the usage |
-| [test_usage_tool_lifecycle.py](test_usage_tool_lifecycle.py) | 3 | Raw harness fixture answers through the CLI's storage lifecycle. |
+| [test_usage_tool_lifecycle.py](test_usage_tool_lifecycle.py) | 4 | Raw harness fixture answers through the CLI's storage lifecycle. |
 | [test_wire_form_roundtrip.py](test_wire_form_roundtrip.py) | 32 | Round-trip tests for the wire-form deserializers. |
 | [test_workspace_detail.py](test_workspace_detail.py) | 7 | Behavioral tests for the workspace-detail Operation (api.stats.workspace_detail). |
 | [test_workspace_detail_idor.py](test_workspace_detail_idor.py) | 4 | COMMIT-A correctness/security tests for workspace_detail. |
@@ -348,7 +348,7 @@ docstring so its row is meaningful.
 | [adapters/test_claude_code_edges.py](adapters/test_claude_code_edges.py) | 1 | — |
 | [adapters/test_codex_cli.py](adapters/test_codex_cli.py) | 62 | Tests for the Codex CLI adapter. |
 | [adapters/test_contract.py](adapters/test_contract.py) | 42 | The adapter contract: versions, optional hooks, derivation, drop-ins, template. |
-| [adapters/test_copilot_cli.py](adapters/test_copilot_cli.py) | 26 | Tests for Copilot CLI adapter. |
+| [adapters/test_copilot_cli.py](adapters/test_copilot_cli.py) | 27 | Tests for Copilot CLI adapter. |
 | [adapters/test_golden.py](adapters/test_golden.py) | 1 | Parametrized golden-fixture tests for adapter parse() contracts. |
 | [adapters/test_infra.py](adapters/test_infra.py) | 13 | Tests for adapter infrastructure: validation, registry, SDK utilities. |
 | [adapters/test_jsonl_edges.py](adapters/test_jsonl_edges.py) | 3 | — |
@@ -360,7 +360,7 @@ docstring so its row is meaningful.
 | [adapters/test_registry_edges.py](adapters/test_registry_edges.py) | 5 | — |
 | [adapters/test_sdk_edges.py](adapters/test_sdk_edges.py) | 8 | — |
 | [adapters/test_validation.py](adapters/test_validation.py) | 15 | Tests for adapter signature validation (H16). |
-| [adapters/test_vscode.py](adapters/test_vscode.py) | 30 | Tests for VSCode adapter. |
+| [adapters/test_vscode.py](adapters/test_vscode.py) | 36 | Tests for VSCode adapter. |
 
 ### `tests/architecture/`
 

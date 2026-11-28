@@ -510,3 +510,68 @@ Independent review replayed all four current and earlier comparisons and
 verified that the Codex change list includes both the provider usage decoder
 and the token-count event producer. The final `./dev check --all` passed,
 including the regression for the schedule, tracker command and core matrix.
+
+### Copilot CLI, OpenCode and VS Code Chat
+
+Each adapter now has a weekly upstream check. Copilot CLI v1.0.117 emits a
+private durable receipt outside the SDK's published event union. Its check
+flags every new stable release. The two OpenCode npm channels are compared
+separately (v1.19.6 and v2.4.2). The VS Code baseline is stable 1.148.0,
+including its bundled Copilot Chat extension. All current versions passed.
+Comparisons against Copilot v1.0.116, OpenCode v1.19.0/v2.4.0 and VS Code
+1.147.0 each reported a review-required change.
+
+- **Copilot CLI.** An independent reviewer ran the released binary against a
+  local model endpoint. In the reduced two-call transcript the receipts are
+  13 + 9 = 22 input (including 8 + 4 cache reads) and 3 + 0 = 3 output. The
+  shutdown repeats these totals. One request calls `grep`, which is searchable
+  as `search.grep`. Before the change default discovery missed the new directory,
+  an explicitly ingested transcript reported zero measured responses, and the
+  canonical filter missed the call. The decoder correlates durable receipts by
+  agent, turn and API call ID, with replay protection by source session and
+  sequence. Another actual provider returned 5 uncached + 8 read + 3 written =
+  16 input; the multi-provider storage representation carries 13 plus 3 writes.
+  A resumed run reused the provider ID for a genuinely new charge. Historical
+  transcripts without receipts still have zero measured responses. An ID-less
+  model response can have a billed receipt with no provable message association.
+  Historical checkpoint/shutdown-only usage is cumulative. Representing these
+  facts without assigning charges to an arbitrary response remains a product decision.
+  [Copilot CLI release](https://github.com/github/copilot-cli/releases/tag/v1.0.117).
+- **OpenCode 1.x.** The existing SQLite tool fixture has 500 uncached input,
+  50 cache reads, 10 cache writes, 120 output and a single `bash` request
+  (`shell.execute`). The correct totals are 560 input and 680 combined.
+  The adapter already preserved these raw counters; the shared multi-provider
+  read rule previously returned 510 input. Detail, listing, model usage, costs
+  and rollup rebuilds now apply the OpenCode convention. A v14 database test
+  opens an existing database after deleting the source and verifies the rebuilt
+  totals. An independent, separately priced upgrade verified 50 + 12 + 5 =
+  67 input and $0.000342 on its OpenCode row and $0.000318 on its inclusive
+  control harness. The independently distributed OpenCode 2.x
+  session_message/session_part schema has its own tracker baseline.
+  [OpenCode 1.x producer](https://github.com/anomalyco/opencode/blob/v1.19.6/packages/opencode/src/session/session.ts).
+- **VS Code Chat.** An initial response contains a read and a shell call, with
+  interim usage 30/8. A kind-3 patch removes that usage, and a kind-2 patch
+  replaces the array suffix with a file search. The final model totals give
+  57 input (including 11 cached) and 19 output. The saved history therefore
+  contains one `file.read`, one `file.glob` and zero `shell.execute`.
+  Previously the deleted values survived replay. Registered tool IDs now
+  reach canonical filters. When whole-turn modelTotals are absent, the local
+  writer may expose only the latest call's promptTokens plus whole-turn
+  completionTokens. Earlier calls' input cannot be reconstructed from that
+  snapshot. Older result.usage records remain readable.
+  [VS Code session model](https://github.com/microsoft/vscode/tree/1.148.0/src/vs/workbench/contrib/chat/common/model).
+
+The CLI lifecycle tests run unchanged ingest, explicit reparse and a pricing
+backfill after clearing derived rows. They check raw expected totals, listing
+and detail coverage, displayed tool multiplicity and the matched conversation
+IDs for each canonical filter. File-based sessions also exercise snapshot peek.
+OpenCode's session-based SQLite adapter has no peek surface.
+
+Each harness received a separate Codex review. The Copilot reviewer reproduced
+all eight correlatable cases using v1.0.117, including an explicit API ID and a
+resumed session with a replayed receipt. The VS Code and OpenCode implementers
+cross-reviewed each other's changes against the release sources and database
+behavior. Review caught a migration test typo and a test which left the Windows
+discovery roots active on Linux. Both corrections passed targeted reruns.
+Copilot incremental follow has no dedicated tail decoder; the file-based checks
+above establish snapshot peek only.

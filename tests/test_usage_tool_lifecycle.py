@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import closing
 
 import pytest
-from conftest import fixture_source
+from conftest import fixture_source, load_golden_input
 
 from siftd.cli import main
 
@@ -198,3 +198,50 @@ def test_pi_builtin_tool_names_are_searchable(tmp_path, cli):
     for name in set(displayed):
         matches = json.loads(cli("query", "--json", "--tool", name))["result"]
         assert [match["id"] for match in matches] == [row["id"]]
+
+
+def test_opencode_vscode_and_historical_copilot_lifecycle(tmp_path, cli):
+    opencode = tmp_path / ".local/share/opencode/opencode.db"
+    opencode.parent.mkdir(parents=True)
+    load_golden_input("opencode", "tool_use", tmp_path).as_path.rename(opencode)
+    fixture_source(tmp_path, "vscode_turn_patches.jsonl",
+                   ".config/Code/User/workspaceStorage/demo/chatSessions", "vscode-turn-patches.jsonl")
+    fixture_source(tmp_path, "adapters/copilot_cli/minimal/input.jsonl",
+                   ".local/state/.copilot/session-state/legacy", "events.jsonl")
+    # OpenCode stores three disjoint input counters. VS Code stores inclusive
+    # modelTotals. Historical Copilot messages carry no billed token counts.
+    expected = {
+        "claude-3-opus": (500 + 50 + 10, 120, 1, 1, ["shell.execute"]),
+        "example": (57, 19, 1, 1, ["file.read", "file.glob"]),
+        "claude-haiku-4-5": (0, 0, 2, 0, ["shell.execute"]),
+    }
+
+    def check_answers():
+        rows = json.loads(cli("query", "--json"))["result"]
+        assert sorted(row["model"] for row in rows) == sorted(expected)
+        for row in rows:
+            inputs, outputs, responses, measured, calls = expected[row["model"]]
+            detail = json.loads(cli("show", row["id"], "--tools", "all", "--json"))
+            assert (detail["total_input_tokens"], detail["total_output_tokens"]) == (inputs, outputs)
+            assert detail["total_tokens"] == row["tokens"] == inputs + outputs
+            assert detail["token_coverage"] == row["token_coverage"] == {
+                "responses": responses, "with_input": measured, "with_output": measured, "with_tokens": measured,
+            }
+            shown = [(b["name"], b["count"]) for t in detail["turns"] for b in t["narrative"] if b["type"] == "tool_call"]
+            assert shown == [(name, 1) for name in calls]
+        for name in ("file.read", "file.glob", "shell.execute"):
+            matches = json.loads(cli("query", "--tool", name, "--json"))["result"]
+            assert {m["id"] for m in matches} == {r["id"] for r in rows if name in expected[r["model"]][-1]}
+
+    exchange, = json.loads(cli("peek", "vscode-turn-patches", "--json"))["exchanges"]
+    assert (exchange["cache_inclusive_input_tokens"], exchange["output_tokens"]) == (57, 19)
+    ingest = ("ingest", "-a", "opencode", "-a", "vscode", "-a", "copilot_cli")
+    for args in [ingest, ingest, (*ingest, "--reparse")]:
+        cli(*args)
+        check_answers()
+    with closing(sqlite3.connect(tmp_path / "usage.db")) as conn:
+        conn.execute("DELETE FROM usage_by_conv_model")
+        conn.execute("DELETE FROM conversation_stats")
+        conn.commit()
+    cli("backfill", "--pricing")
+    check_answers()

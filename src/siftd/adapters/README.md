@@ -17,8 +17,8 @@ See [Adapters](../../../docs/concepts/adapters.md) for the conceptual model and 
 | `antigravity_cli` | [antigravity_cli.py](antigravity_cli.py) | core | Antigravity CLI adapter for siftd. |
 | `claude_code` | [claude_code.py](claude_code.py) | core | Claude Code adapter for siftd. |
 | `codex_cli` | [codex_cli.py](codex_cli.py) | core | Codex CLI adapter for siftd. |
-| `copilot_cli` | [copilot_cli.py](copilot_cli.py) | contrib | Copilot CLI adapter for siftd. |
-| `opencode` | [opencode.py](opencode.py) | contrib | OpenCode adapter for siftd. |
+| `copilot_cli` | [copilot_cli.py](copilot_cli.py) | core | Copilot CLI adapter for siftd. |
+| `opencode` | [opencode.py](opencode.py) | core | OpenCode adapter for siftd. |
 | `pi_agent` | [pi_agent.py](pi_agent.py) | core | Pi Coding Agent adapter for siftd. |
-| `vscode` | [vscode.py](vscode.py) | contrib | VSCode chat adapter for siftd. |
+| `vscode` | [vscode.py](vscode.py) | core | VSCode chat adapter for siftd. |
 <!-- gen:end -->

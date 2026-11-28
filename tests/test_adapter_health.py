@@ -319,9 +319,9 @@ class TestNonCoreErrorTagging:
     def test_json_mode_noncore_errors_event(self, tmp_path, capsys, monkeypatch):
         result = _make_result(
             tmp_path,
-            adapters=["opencode"],
-            by_harness={"opencode": {"errors": 2}},
-            adapter_tiers={"opencode": "contrib"},
+            adapters=["custom_adapter"],
+            by_harness={"custom_adapter": {"errors": 2}},
+            adapter_tiers={"custom_adapter": "contrib"},
         )
         monkeypatch.setattr("siftd.api.run_ingest", lambda **kw: result)
         monkeypatch.setattr("siftd.paths.ensure_dirs", lambda: None)
@@ -336,7 +336,7 @@ class TestNonCoreErrorTagging:
         assert len(warning_events) == 1
         ev = warning_events[0]
         assert ev["kind"] == "noncore_errors"
-        assert ev["adapter"] == "opencode"
+        assert ev["adapter"] == "custom_adapter"
         assert ev["tier"] == "contrib"
         assert ev["errors"] == 2
 

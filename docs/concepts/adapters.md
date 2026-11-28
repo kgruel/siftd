@@ -70,6 +70,9 @@ siftd ships with adapters for:
 | `aider` | Aider | `~/.aider/` | Markdown |
 | `antigravity_cli` | Antigravity CLI | `~/.gemini/antigravity-cli/` | JSONL |
 | `codex_cli` | Codex CLI | `~/.codex/sessions/` | JSONL |
+| `copilot_cli` | GitHub Copilot CLI | `~/.copilot/session-state/` or `$COPILOT_HOME/session-state/`, also the legacy platform location | JSONL |
+| `opencode` | OpenCode 1.x | `~/.local/share/opencode/opencode.db` | SQLite |
+| `vscode` | VS Code Chat | `Code/User/workspaceStorage/*/chatSessions/` and `Code/User/globalStorage/emptyWindowChatSessions/` under the platform configuration directory | JSON or JSONL patches |
 | `pi_agent` | Pi Coding Agent | `~/.pi/agent/sessions/` | JSONL |
 
 Each adapter knows where its tool writes logs by default. When you run `siftd ingest`, all adapters scan their default locations.
@@ -80,7 +83,8 @@ Every adapter carries a support tier that sets expectations for how actively its
 log format is tracked:
 
 - **core** — maintained by siftd; ingest is expected to work and upstream format
-  changes are tracked (`claude_code`, `codex_cli`, `antigravity_cli`, `pi_agent`).
+  changes are tracked (`claude_code`, `codex_cli`, `antigravity_cli`,
+  `pi_agent`, `copilot_cli`, `opencode`, `vscode`).
 - **contrib** — best-effort; parse errors are possible when the tool's format
   drifts. This is the default for drop-in adapters.
 - **frozen** — kept working as-is; upstream format changes may not be tracked
@@ -98,7 +102,10 @@ claude_code      builtin  core    ~/.claude/projects, ~/.config/claude/projects
 aider            builtin  frozen  ~/.aider
 antigravity_cli  builtin  core    ~/.gemini/antigravity-cli
 codex_cli        builtin  core    ~/.codex/sessions
+copilot_cli      builtin  core    ~/.copilot/session-state, ...
+opencode         builtin  core    ~/.local/share/opencode
 pi_agent         builtin  core    ~/.pi/agent/sessions
+vscode           builtin  core    .../Code/User/workspaceStorage, ...
 ```
 
 #### Scheduled upstream checks
@@ -114,9 +121,13 @@ release as a second argument to repeat a particular comparison.
 | Codex CLI | Changes to the released protocol, rollout persistence, token accounting, or tool sources | `rust-v0.172.0` |
 | Claude Code | A change in the published Claude Code release tag | `v2.1.332` |
 | Antigravity CLI | A change in the version in Google's stable Linux CLI update manifest | `1.5.18` |
+| GitHub Copilot CLI | Any published stable CLI release; its binary emits durable receipts outside the public SDK event union | `v1.0.117` |
+| OpenCode | Session persistence, token accounting and tools on the stable 1.x and 2.x npm channels | `v1.19.6` or `v2.4.2` |
+| VS Code Chat | Stable editor session patches, usage serialization and bundled Copilot Chat tool definitions | `1.148.0` |
 
-For Pi and Codex the check prints the changed paths and a comparison link.
-For Claude and Antigravity every release change calls for a transcript review.
+For Pi, Codex, OpenCode and VS Code the check prints changed paths and a comparison link.
+OpenCode 2.x has a separate database schema. The current reader handles the 1.x schema.
+For Claude Code, Antigravity and Copilot CLI every release change calls for a transcript review.
 Inspect the upstream diff or release notes, compare a sample transcript with
 the adapter's fixtures, and run the adapter and lifecycle tests. Once reviewed,
 advance the corresponding baseline in `scripts/upstream-format.sh`. A failed

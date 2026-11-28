@@ -31,7 +31,7 @@ from siftd.safecall import parse_json_args
 
 # Adapter self-description
 ADAPTER_INTERFACE_VERSION = 2
-SUPPORT_TIER = "contrib"
+SUPPORT_TIER = "core"
 NAME = "copilot_cli"
 DEDUP_STRATEGY = "file"  # one conversation per events.jsonl
 

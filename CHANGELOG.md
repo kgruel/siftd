@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- A weekly upstream check covers all four core harnesses. Run `./dev upstream-format <adapter>` for the same comparison locally.
+- A weekly upstream check covers all seven core harnesses. Run `./dev upstream-format <adapter>` for the same comparison locally.
 
 - `peek --follow` streams Antigravity CLI prompts, canonical tool calls, and cache-inclusive planner usage.
 
@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Pi Coding Agent is a core adapter. Its upstream JSONL session format is tracked alongside Claude Code, Codex CLI, and Antigravity CLI.
+- Pi Coding Agent, GitHub Copilot CLI, OpenCode and VS Code Chat are core adapters. Weekly checks track changes in the upstream formats or published CLI releases.
 
 - The stats cache, CLI and HTTP statistics now use one JSON encoder.
 - Live session follow uses the same peek API as session detail.
@@ -32,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Database inspection, restore and receive previews, and vacuum run through the database API.
 
 ### Fixed
+
+- Copilot CLI discovers the current session directory, counts persisted per-call usage and maps built-in `grep` to `search.grep`.
+- OpenCode 1.x input totals and costs include both cache reads and writes. Existing SQLite databases refresh their derived totals on upgrade.
+- VS Code Chat replays indexed array changes and property deletions, reads persisted turn usage and recognizes registered tool IDs in detail and filters.
 
 - Canonical tool filters now include Pi’s built-in PowerShell, write, grep, find, and directory-listing calls.
 

@@ -100,9 +100,15 @@ class TestCopilotCliAdapter:
 
         import siftd.adapters.copilot_cli as mod
 
-        monkeypatch.setattr(mod.sys, "platform", "win32")
-        mod = importlib.reload(mod)
-        assert any("AppData/Local/.copilot/session-state" in p for p in mod.DEFAULT_LOCATIONS)
+        with monkeypatch.context() as env:
+            env.delenv("COPILOT_HOME", raising=False)
+            env.setattr(mod.sys, "platform", "win32")
+            importlib.reload(mod)
+            assert any("AppData/Local/.copilot/session-state" in p for p in mod.DEFAULT_LOCATIONS)
+            env.setenv("COPILOT_HOME", "/custom/copilot")
+            importlib.reload(mod)
+            assert mod.DEFAULT_LOCATIONS == ["/custom/copilot/session-state"]
+        importlib.reload(mod)
 
 
 GOLDEN_CASES = sorted(p.name for p in GOLDEN.iterdir() if p.is_dir())

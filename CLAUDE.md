@@ -13,10 +13,10 @@ Personal LLM usage analytics. Ingests conversation logs from CLI coding tools in
 - Aider (`~/.aider`)
 - Antigravity CLI (`~/.gemini/antigravity-cli`)
 - Codex CLI (`~/.codex/sessions`)
-- VSCode Chat (`~/.config/Code/User/History/chat/`)
+- VS Code Chat (`~/.config/Code/User/workspaceStorage/*/chatSessions/`, also global storage)
 - Pi Coding Agent (`~/.pi/agent/sessions`)
 - OpenCode (`~/.local/share/opencode/opencode.db`)
-- Copilot CLI (`~/.local/state/.copilot/session-state`)
+- Copilot CLI (`~/.copilot/session-state`, also the legacy platform location)
 - Drop-in adapters via `~/.config/siftd/adapters/`
 
 ## Development
