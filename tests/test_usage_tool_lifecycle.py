@@ -245,3 +245,36 @@ def test_opencode_vscode_and_historical_copilot_lifecycle(tmp_path, cli):
         conn.commit()
     cli("backfill", "--pricing")
     check_answers()
+
+
+def test_opencode_output_includes_separately_reported_reasoning(tmp_path, cli):
+    source = tmp_path / ".local/share/opencode/opencode.db"
+    source.parent.mkdir(parents=True)
+    load_golden_input("opencode", "multi_session", tmp_path).as_path.rename(source)
+    db = tmp_path / "usage.db"
+    ingest = ("ingest", "-a", "opencode")
+
+    def check():
+        first, = json.loads(cli("query", "-w", "/Users/user/work/1", "--json"))["result"]
+        # First real 1.18.5 message: 6866 + 1792 input, 5 visible + 13 reasoning.
+        assert first["tokens"] == 8676
+        detail = json.loads(cli("show", first["id"], "--json"))
+        assert (detail["total_input_tokens"], detail["total_output_tokens"]) == (8658, 18)
+        return first["id"]
+
+    cli(*ingest)
+    check()
+    cli(*ingest)
+    cid = check()
+    # Older siftd stored only the five visible tokens. A new projection alone
+    # cannot distinguish those rows from old producers with inclusive output.
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(
+            "UPDATE event_response SET output_tokens = 5 "
+            "WHERE event_id IN (SELECT id FROM events WHERE conversation_id = ?)", (cid,)
+        )
+        conn.commit()
+    cli(*ingest, "--reparse")
+    check()
+    cli("backfill", "--pricing")
+    check()

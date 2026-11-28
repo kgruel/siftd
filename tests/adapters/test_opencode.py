@@ -81,6 +81,25 @@ def _reasons(assembly, disposition):
 
 
 class TestDecoding:
+    @pytest.mark.parametrize("proof", [
+        {},  # The producer total is optional.
+        {"total": 48},  # Does not reconcile under either convention.
+        {"total": 37, "cache": {"read": 7}},  # Missing cache writes are unknown.
+    ])
+    def test_ambiguous_reasoning_is_preserved_as_a_breakdown(self, tmp_path, proof):
+        tokens = {"input": 20, "output": 4, "reasoning": 6, "cache": {"read": 7, "write": 0}, **proof}
+        path = tmp_path / "opencode.db"
+        conn = _db(path)
+        _session(conn, "s")
+        _message(conn, "s", "u", _TS, {"role": "user"})
+        _message(conn, "s", "a", _TS + 1, {"role": "assistant", "tokens": tokens})
+        conn.commit()
+        conn.close()
+        (conv,) = adapt(opencode).parse(_source(path))
+        response, = conv.prompts[0].responses
+        assert response.usage.output_tokens == 4
+        assert response.attributes["reasoning_output_tokens"] == "6"
+
     def test_a_session_reads_as_one_conversation_of_prompt_response_and_tool(self, tmp_path):
         path = tmp_path / "opencode.db"
         conn = _db(path)

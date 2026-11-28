@@ -113,8 +113,8 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 212 | 3692 |
-| `tests/adapters/` | 21 | 481 |
+| `tests/` | 212 | 3693 |
+| `tests/adapters/` | 21 | 482 |
 | `tests/architecture/` | 18 | 101 |
 | `tests/cli/` | 31 | 696 |
 | `tests/snapshots/` | 1 | 5 |
@@ -327,7 +327,7 @@ docstring so its row is meaningful.
 | [test_usage_read_sites.py](test_usage_read_sites.py) | 7 | Read-site regressions for the S2 rollup re-point (api.stats). |
 | [test_usage_rollup.py](test_usage_rollup.py) | 10 | Tests for the usage_by_conv_model rollup — the keystone derived tier. |
 | [test_usage_rollup_cache.py](test_usage_rollup_cache.py) | 6 | v10 cache-coherence: the rollup folds Anthropic cache tokens into the usage |
-| [test_usage_tool_lifecycle.py](test_usage_tool_lifecycle.py) | 4 | Raw harness fixture answers through the CLI's storage lifecycle. |
+| [test_usage_tool_lifecycle.py](test_usage_tool_lifecycle.py) | 5 | Raw harness fixture answers through the CLI's storage lifecycle. |
 | [test_wire_form_roundtrip.py](test_wire_form_roundtrip.py) | 32 | Round-trip tests for the wire-form deserializers. |
 | [test_workspace_detail.py](test_workspace_detail.py) | 7 | Behavioral tests for the workspace-detail Operation (api.stats.workspace_detail). |
 | [test_workspace_detail_idor.py](test_workspace_detail_idor.py) | 4 | COMMIT-A correctness/security tests for workspace_detail. |
@@ -352,7 +352,7 @@ docstring so its row is meaningful.
 | [adapters/test_golden.py](adapters/test_golden.py) | 1 | Parametrized golden-fixture tests for adapter parse() contracts. |
 | [adapters/test_infra.py](adapters/test_infra.py) | 13 | Tests for adapter infrastructure: validation, registry, SDK utilities. |
 | [adapters/test_jsonl_edges.py](adapters/test_jsonl_edges.py) | 3 | — |
-| [adapters/test_opencode.py](adapters/test_opencode.py) | 24 | Tests for the OpenCode adapter: the decoder, the row reader, the content revision, and peek's deferral. |
+| [adapters/test_opencode.py](adapters/test_opencode.py) | 25 | Tests for the OpenCode adapter: the decoder, the row reader, the content revision, and peek's deferral. |
 | [adapters/test_peek_projection.py](adapters/test_peek_projection.py) | 22 | Peek built from the assembler: the projection's own contract, and claude_code's hooks over it. |
 | [adapters/test_pi_agent.py](adapters/test_pi_agent.py) | 3 | Tests for Pi Agent adapter. |
 | [adapters/test_pi_agent_decoding.py](adapters/test_pi_agent_decoding.py) | 34 | Pi Agent decoding: each test names the placement or conversion it pins, and the defect it replaces. |

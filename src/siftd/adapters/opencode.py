@@ -394,6 +394,7 @@ def _tokens(raw) -> tuple[Usage | None, dict[str, int], list[str]]:
     reasoning = count(raw.get("reasoning"), "message:tokens.reasoning")
     if reasoning is not None:
         details["reasoning_output_tokens"] = reasoning
+    read = write = None
     cache = raw.get("cache")
     if isinstance(cache, dict):
         read = count(cache.get("read"), "message:tokens.cache.read")
@@ -404,11 +405,20 @@ def _tokens(raw) -> tuple[Usage | None, dict[str, int], list[str]]:
             details["cache_creation_input_tokens"] = write
     elif cache:
         bad.append("message:tokens.cache")
-    usage = Usage(
-        input_tokens=count(raw.get("input"), "message:tokens.input"),
-        output_tokens=count(raw.get("output"), "message:tokens.output"),
-    )
-    return usage, details, bad
+    inputs = count(raw.get("input"), "message:tokens.input")
+    output = count(raw.get("output"), "message:tokens.output")
+    total = count(raw.get("total"), "message:tokens.total")
+    # v1.18.5+ rows can separate visible and reasoning output. Older rows
+    # include reasoning in output. Only a complete per-message total
+    # distinguishes those encodings across sessions resumed after an upgrade.
+    if (
+        inputs is not None and output is not None and reasoning is not None
+        and read is not None and write is not None
+        and min(inputs, output, reasoning, read, write) >= 0
+        and total == inputs + read + write + output + reasoning
+    ):
+        output += reasoning
+    return Usage(input_tokens=inputs, output_tokens=output), details, bad
 
 
 def _text(kind: str, message_id: str, role: str, at: str | None, data: dict) -> list[Record]:
