@@ -633,3 +633,17 @@ The user approved two further changes on this branch.
    timestamp updates the canonical matches. Upstream tracking includes the
    history reader, database selection and compatibility conversions.
    [OpenCode session history](https://github.com/anomalyco/opencode/blob/v2.4.2/packages/core/src/session/history.ts).
+
+At `e8f57560`, `./dev check --all` passed lint, architecture, base, serve,
+embeddings, slow and generated-document checks. Independent OpenCode review
+also found that the 2.4.2 migrator copies older output fields while dropping
+the original message total. Siftd checks a retained, matching 1.x message
+before adding reasoning and recovers a uniquely matched migrated compaction
+summary's model, cost and usage. Native edits take precedence. A 2.x-only
+archive cannot establish a lost older convention. The discovery tests cover
+absolute and relative `OPENCODE_DB` overrides.
+
+The original Fable 5.2 high-effort review completed. Its second pass read the
+expanded storage, adapter and tracking changes, then reached the Claude Code
+Fable quota before delivering a verdict on session billing and the native
+2.x reader. The right-hand Rex pane retains the review conversation.
