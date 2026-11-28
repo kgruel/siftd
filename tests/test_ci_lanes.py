@@ -136,5 +136,8 @@ def test_upstream_release_token_is_scoped_to_github(tmp_path):
     for adapter in ("copilot_cli", "antigravity_cli"):
         assert subprocess.run([tracker, adapter], env=env).returncode == 1
         assert ("Authorization: Bearer test-only" in capture.read_text()) == (adapter == "copilot_cli")
+    del env["GITHUB_TOKEN"]
+    assert subprocess.run([tracker, "copilot_cli"], env=env).returncode == 1
+    assert "Authorization:" not in capture.read_text()
     curl.write_text("#!/bin/sh\nexit 22\n")
     assert subprocess.run([tracker, "copilot_cli"], env=env).returncode == 2

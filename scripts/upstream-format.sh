@@ -15,11 +15,11 @@ fi
 
 release_version() {
     local url=$1 field=$2
-    local -a headers=()
+    local -a curl_args=(-fsSL --retry 2 --max-time 30)
     if [[ $url == https://api.github.com/* && -n ${GITHUB_TOKEN:-} ]]; then
-        headers=(-H "Authorization: Bearer $GITHUB_TOKEN")
+        curl_args+=(-H "Authorization: Bearer $GITHUB_TOKEN")
     fi
-    if ! curl -fsSL --retry 2 --max-time 30 "${headers[@]}" "$url" | jq -er "$field | strings | select(length > 0)"; then
+    if ! curl "${curl_args[@]}" "$url" | jq -er "$field | strings | select(length > 0)"; then
         echo "Could not read release metadata from $url." >&2
         return 2
     fi
