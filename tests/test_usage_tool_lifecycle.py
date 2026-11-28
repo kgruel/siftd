@@ -251,6 +251,13 @@ def test_opencode_output_includes_separately_reported_reasoning(tmp_path, cli):
     source = tmp_path / ".local/share/opencode/opencode.db"
     source.parent.mkdir(parents=True)
     load_golden_input("opencode", "multi_session", tmp_path).as_path.rename(source)
+    # Give the first fixture response a priced model; its recorded usage stays unchanged.
+    with closing(sqlite3.connect(source)) as conn:
+        conn.execute(
+            "UPDATE message SET data = json_set(data, '$.modelID', 'claude-3-opus-20240229', "
+            "'$.providerID', 'anthropic') WHERE id = 'msg_fa6d6c8d2001aa3n08mS8MSDIO'"
+        )
+        conn.commit()
     db = tmp_path / "usage.db"
     ingest = ("ingest", "-a", "opencode")
 
@@ -260,6 +267,12 @@ def test_opencode_output_includes_separately_reported_reasoning(tmp_path, cli):
         assert first["tokens"] == 8676
         detail = json.loads(cli("show", first["id"], "--json"))
         assert (detail["total_input_tokens"], detail["total_output_tokens"]) == (8658, 18)
+        # Opus per million: 6866 × $15 + 1792 × $1.50 + (5 + 13) × $75.
+        with closing(sqlite3.connect(db)) as conn:
+            cost, = conn.execute(
+                "SELECT cost FROM usage_by_conv_model WHERE conversation_id = ?", (first["id"],)
+            ).fetchone()
+        assert cost == pytest.approx(0.107028)
         return first["id"]
 
     cli(*ingest)
