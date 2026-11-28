@@ -5,6 +5,7 @@
 import type { Result } from '../app.contract.d.ts';
 import { vendorOf } from './marks';
 import { parseMesh, passes, type MeshSpec } from './mesh';
+import { cleanOpening } from './opening';
 
 // ---- Requests ---------------------------------------------------------------------
 
@@ -65,6 +66,7 @@ export interface Conversation {
   vendor: string;
   /** `claude_code`, `codex_cli`, …; 'unknown' from a server that predates `visible=harness`. */
   harness: string;
+  /** The first prompt, cut to a line, without the harness's wrapping (`cleanOpening`); '' when nothing is left. */
   opening: string;
   ore: string;
   at: number;
@@ -98,7 +100,7 @@ export function toConversation(c: any): Conversation {
     model,
     vendor,
     harness: typeof c?.harness === 'string' && c.harness !== '' ? c.harness : 'unknown',
-    opening: String(c?.opening ?? ''),
+    opening: cleanOpening(String(c?.opening ?? '')),
     ore: oreOf(vendor),
     at: Date.parse(String(c?.started_at ?? '')) || 0,
     // A turn per prompt, plus the one before the first prompt when there is one.
@@ -178,14 +180,40 @@ export function matching(text: string): Promise<Set<string>> {
 export type Quote = Result<'quotes'>[number];
 const quoted = new Map<string, Promise<Quote[]>>();
 
+// The hit's markers while the markdown comes off: characters no rule below touches.
+const OPEN = '\u0001', CLOSE = '\u0002';
+
+/**
+ * A passage with markdown's punctuation taken off: fences, heading marks, quote
+ * marks, list bullets, table rules and pipes, bold, code ticks, and link and
+ * image syntax (the label stays; the address too when the hit is in it). The
+ * hit's markers (OPEN, CLOSE) come through every rule.
+ */
+export function plainPassage(text: string): string {
+  return text
+    .replace(/```[\w+.-]*/g, ' ')
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')
+    .replace(/^[ \t]*>[ \t]?/gm, '')
+    .replace(/^[ \t]*[-*+][ \t]+/gm, '')
+    // A table's rule row (|---|:--:|), then the pipes between cells; `||` is code and stays.
+    .replace(/^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$/gm, '')
+    .replace(/(^|\s)\|(?=\s|$)/gm, '$1')
+    .replace(/!?\[([^\]\n]*)\]\(([^)\n]*)\)/g, (_, label: string, url: string) => (url.includes(OPEN) ? `${label} ${url}` : label))
+    // Bold as asterisks only: `__` is as likely Python's __init__.
+    .replace(/\*\*/g, '')
+    .replace(/`+/g, '');
+}
+
 /** The server marks a hit as >>>word<<<; keep a line's worth either side of the first. */
-function toQuote(id: string, excerpt: string): Quote {
-  const flat = excerpt.replace(/\s+/g, ' ').trim();
-  const open = flat.indexOf('>>>'), close = flat.indexOf('<<<', open);
-  if (open < 0 || close < 0) return { id, before: flat.slice(0, 160), hit: '', after: '' };
-  const clean = (text: string) => text.replaceAll('>>>', '').replaceAll('<<<', '');
-  const before = clean(flat.slice(0, open)), after = clean(flat.slice(close + 3));
-  return { id, before: before.length > 18 ? `…${before.slice(-18)}` : before, hit: flat.slice(open + 3, close), after: after.slice(0, 140) };
+export function toQuote(id: string, excerpt: string): Quote {
+  const marked = excerpt.replaceAll('>>>', OPEN).replaceAll('<<<', CLOSE);
+  const flat = plainPassage(marked).replace(/\s+/g, ' ').trim();
+  const open = flat.indexOf(OPEN), close = flat.indexOf(CLOSE, open);
+  const unmark = (text: string) => text.replaceAll(OPEN, '').replaceAll(CLOSE, '');
+  // No hit: the passage is the first prompt, so it reads as an opening does.
+  if (open < 0 || close < 0) return { id, before: cleanOpening(unmark(flat)).slice(0, 160), hit: '', after: '' };
+  const before = unmark(flat.slice(0, open)), after = unmark(flat.slice(close + 1));
+  return { id, before: before.length > 18 ? `…${before.slice(-18)}` : before, hit: flat.slice(open + 1, close), after: after.slice(0, 140) };
 }
 
 export function quoting(text: string): Promise<Quote[]> {

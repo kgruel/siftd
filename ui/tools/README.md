@@ -40,9 +40,18 @@ selector or action target never matched; otherwise 0.
   count dropped or badly late frames. A big p95 or max means the main thread was busy.
 - **dx dy dw dh**: distinct x, y, width, height values (half-pixel buckets) across frames.
 - **travel**: total path length in px. **first / last**: when the element first and last
-  changed, in ms after the last action (a `type` action ends when typing ends).
-- **verdict**: `still` (travel 1px or less), `jumped` (2 or fewer distinct positions but it
-  moved: it teleported), `eased` (many positions: it travelled through frames).
+  changed, in ms after time zero. Time zero is the last trusted input of the last action
+  (the final keydown of a `type`, or the click or pointerdown), stamped inside the page by a
+  capture-phase listener; an action with no input (`wait`, `hover`, `goto`) falls back to its
+  start. Negative times mean it moved before the input.
+- **verdict**: `still` (never moved), `eased` (it moved in at least 4 consecutive frames: it
+  travelled), `jumped` (it moved, but in fewer: it teleported or stepped through a state or
+  two). **run**: its longest streak of moving frames, the number behind the verdict (one
+  repeated frame inside a streak is forgiven, two end it).
+- **longest frame**: the single longest gap between frames and when it ended after time
+  zero: a stall right after the input is jank the user feels.
+- **first move**: the smallest first-move among the watched elements, the delay before
+  anything starts moving (per element it is the `first` column).
 - **settled after N ms**: the latest last-move among the watched elements.
 - Compare a run with `--reduced-motion`: elements should be `jumped` or `still`, never `eased`.
 - `--count` and `--nodes` report how heavy the settled page is.

@@ -44,8 +44,9 @@ fn quoteOf(quotes: Quote[], id: string): Quote =
   }
 
 // The first pour: every grain leaves the hopper for its place, once a visit.
+// It starts at the field's height, so the stream runs left to right.
 keyframes pour
-  from opacity=0 translate="24px 360px" scale=0.3
+  from opacity=0 translate="24px 172px" scale=0.3
 
 // A committed screen shakes once. Two names for one motion: changing the
 // name is what plays it again.
@@ -80,6 +81,17 @@ keyframes vanish
 keyframes breathe
   50% opacity=0.35
 
+// What a screen reader is told when the sift or the selection changes: the
+// list is walked from the field, so the row under the arrows is said here.
+fn rowSaid(rows: Row[], sel: number): string =
+  match rows.at(sel) {
+    case some(r) => `${(r.opening == "" ? r.workspace : r.opening).slice(0, 90)}. ${r.viaName}, ${r.workspace}, ${r.when}. Return opens it.`,
+    case none => ""
+  }
+
+fn said(rows: Row[], sel: number, kept: number, total: number, hints: number): string =
+  sel >= 0 ? rowSaid(rows, sel) : hints > 0 ? `${kept} of ${total} conversations kept. ${plural(hints, "suggestion", "suggestions")}: Tab picks through them, Return takes the picked one.` : `${kept} of ${total} conversations kept.`
+
 component App
   resource time = exactTime() as shape Time
   resource viewport = exactViewport() as shape Viewport
@@ -94,11 +106,14 @@ component App
   }
   derive reading = top(nav).name == "conv"
   derive weighing = top(nav).name == "assay"
+  derive lost = top(nav).name == "notfound"
 
   state draft = ""
   state live = ""
   state typing = false
+  state labelling = false
   state tray = ""
+  state trayN = 0
   state limit = 120
   state sel = -1
   state hot = ""
@@ -106,27 +121,37 @@ component App
   state arrange = "when" persist
   state shakes = 0
   state shaken = ""
+  state poured = false
+  state hintAt = -1
+  state help = false
   // The conversation's own sieve: which of its layers pass, as a comma list.
   state show = ""
   state turnsShown = 6
   state turnAt = 0
   state callOpen = ""
   state labelDraft = ""
+  state labelNew = ""
   state weigh = "count" persist
 
   resource sieve = sift(stack, live, tray, limit, arrange, openId, viewport.width, viewport.height, time.utcOffset) with time.epochAtZero as shape Sieve else empty()
   resource quotes = quotes(stack, live) as shape Quote[] else empty()
   resource script = transcript(openId, show, turnsShown, time.utcOffset) with time.epochAtZero when openId != "" as shape Transcript else empty()
   resource call = callDetail(callOpen) when callOpen != "" as shape Call else empty()
-  resource assay = assay(stack, live, weigh, time.utcOffset) with time.epochAtZero when weighing as shape Assay else empty()
+  resource assay = assay(stack, live, weigh, viewport.width, time.utcOffset) with time.epochAtZero when weighing as shape Assay else empty()
   mutation labelled as shape Reply queue refreshes sieve, script, assay then afterLabel
 
   derive still = viewport.prefersReducedMotion
   derive wide = viewport.width >= 900
   derive geo = sieve.geo
-  // The list's columns give way as meshes take the pan's room; the title never does.
-  derive room = geo.panW >= 1100 ? 2 : geo.panW >= 880 ? 1 : 0
   derive labelError = match labelled { case some(r) => r.error, case none => "" }
+  // The keys are the instrument's unless a field has them.
+  derive busy = typing or labelling
+  // A tray pulled out beside the list takes this much of the pan's room.
+  derive trayWide = min(460, geo.panW - 340)
+  derive trayW = sieve.trayOf != "" and not reading and not weighing ? trayWide : 0
+  // The list's columns give way as meshes (or a tray) take the pan's room; the title never does.
+  derive room = trayW > 0 ? -1 : geo.panW >= 1100 ? 2 : geo.panW >= 880 ? 1 : 0
+  derive nextHint = hintAt + 1 >= sieve.hints.length ? 0 : hintAt + 1
 
   // The field follows typing at once; the sieve follows a beat later.
   task settle when draft != live key=draft
@@ -134,9 +159,16 @@ component App
   action settleDraft
     live = draft
 
+  // The first pour plays once: after it, no grain carries an animation.
+  task pouring when sieve.ready and not poured key="pour"
+    after(900, setPoured)
+  action setPoured
+    poured = true
+
   action edit(v: string)
     draft = v.replaceAll("|", " ")
     sel = -1
+    hintAt = -1
   action began
     typing = true
   action ended
@@ -149,32 +181,50 @@ component App
     sel = -1
     let q = next == "" ? "" : `?m=${encodeURIComponent(next)}`
     nav = replace(nav, (reading ? path("conv", openId) : weighing ? path("assay") : path("home")) + q)
+  // Return in the field: the selected row opens, or the picked suggestion
+  // stands, or what was typed does.
   action commit
     if sel >= 0 and not reading
       openSelected()
     else
-      if draft.trim() != ""
-        let token = draft.trim()
-        draft = ""
-        live = ""
-        if not stack.split("|").includes(token)
-          shakes = shakes + 1
-          shaken = token
-          setStack(stack == "" ? token : `${stack}|${token}`)
+      if hintAt >= 0
+        match sieve.hints.at(hintAt)
+          case some(h)
+            toggle(h.token)
+          case none
+            hintAt = -1
+      else
+        if draft.trim() != ""
+          stand(draft.trim())
+  // A mesh stands up. If it is already standing the other way up, it is
+  // turned over instead: a stack never holds a test and its opposite.
+  action stand(token: string)
+    draft = ""
+    live = ""
+    hintAt = -1
+    let on = stack == "" ? [] : stack.split("|")
+    let other = token.startsWith("-") ? token.slice(1) : `-${token}`
+    if on.includes(other)
+      setStack(on.map(t => t == other ? token : t).join("|"))
+    else
+      if not on.includes(token)
+        shakes = shakes + 1
+        shaken = token
+        setStack(on.concat([token]).join("|"))
   // Press a part of the assay, a stratum or a suggestion: that mesh goes in,
   // or comes out if it is already standing.
   action toggle(token: string)
     if token != ""
-      draft = ""
-      live = ""
       if stack.split("|").includes(token)
+        draft = ""
+        live = ""
+        hintAt = -1
         setStack(stack.split("|").filter(t => t != token).join("|"))
       else
-        shakes = shakes + 1
-        shaken = token
-        setStack(stack == "" ? token : `${stack}|${token}`)
+        stand(token)
   action lift(key: string)
     setStack(stack.split("|").filter(t => t != key).join("|"))
+    focus("field")
   action liftLast
     setStack(stack.split("|").slice(0, -1).join("|"))
   action liftAll
@@ -184,10 +234,17 @@ component App
     focus("field")
   action turnOver(key: string)
     setStack(stack.split("|").map(t => t == key ? (t.startsWith("-") ? t.slice(1) : `-${t}`) : t).join("|"))
-  action pull(key: string)
+  // A bay's tray: pulled out, the focus goes into it; pushed back, to its bay.
+  action pull(key: string, n: number)
+    trayN = n
     tray = tray == key ? "" : key
+  task trayOut when sieve.trayOf != "" key=sieve.trayOf
+    after(40, focusTray)
+  action focusTray
+    focus("tray-title")
   action shut
     tray = ""
+    focus(`mesh-${trayN}-look`)
   action more
     limit = limit + 240
   action peek(id: string, label: string, on: bool)
@@ -195,26 +252,34 @@ component App
     hotLabel = on ? label : ""
   action idle(on: bool)
     hot = hot
+  action aimAt(i: number)
+    sel = i
   action setArrange(v: string)
     arrange = v
+  action toggleHelp
+    help = not help
 
   // Every link in the instrument comes through here, so the stack is never
   // lost on the way to a conversation or to the assay.
   action follow(url: string)
-    turnsShown = 6
-    turnAt = 0
-    callOpen = ""
-    tray = ""
     if url.startsWith("/c/") or url.startsWith("/assay")
+      turnsShown = 6
+      turnAt = 0
+      callOpen = ""
+      tray = ""
       nav = depth(nav) > 1 ? replace(nav, url) : go(nav, url)
     else
-      toPan()
+      if url == "/" or url.startsWith("/?")
+        callOpen = ""
+        tray = ""
+        toPan()
   action openSelected
-    match sieve.rows.at(sel)
-      case some(r)
-        follow(path("conv", r.id) + query)
-      case none
-        sel = -1
+    if sel >= 0
+      match sieve.rows.at(sel)
+        case some(r)
+          follow(path("conv", r.id) + query)
+        case none
+          sel = -1
   action step(id: string)
     if id != ""
       turnsShown = 6
@@ -228,12 +293,14 @@ component App
     sel = sieve.openAt
     toPan()
     focus("field")
-  // A conversation that opens takes the focus to its heading, so a screen
-  // reader says where it is and the keys (j, k, the arrows, Escape) are its own.
-  task arrived when reading key=openId
+  // A conversation that opens takes the focus to its text, so a screen
+  // reader says where it is, Space and Page Down scroll it, and the keys
+  // (j, k, the arrows, Escape) are its own. It waits for the transcript, so a
+  // conversation opened from its address gets the focus too.
+  task arrived when reading and script.id == openId key=openId
     after(40, focusReader)
   action focusReader
-    focus("reader-title")
+    focus("reader-scroll")
   // Home is beneath every other face, but its address may hold an older
   // stack: step back to it, then give it the stack as it is now.
   action toPan
@@ -248,12 +315,14 @@ component App
     let on = show == "" ? [] : show.split(",")
     show = (on.includes(key) ? on.filter(k => k != key) : on.concat([key])).join(",")
     callOpen = ""
-  // A folded run says what it folds: press it and that layer passes.
+  // A folded run says what it folds: press it and that layer passes. The
+  // fold is gone then, so the focus goes to the layer that replaced it.
   action unfold(body: string)
     let key = body.includes("tool call") ? "calls" : "thought"
     let on = show == "" ? [] : show.split(",")
     if not on.includes(key)
       show = on.concat([key]).join(",")
+    focus(`layer-${key}`)
   action words
     show = ""
     callOpen = ""
@@ -262,7 +331,16 @@ component App
   action moreTurns(entry: IntersectionObserverEntry)
     if entry.isIntersecting and turnsShown < script.total
       turnsShown = turnsShown + 6
-  action toTurn(i: number)
+  // A key steps a turn at once and takes the focus to its heading; a press
+  // on the core may glide there.
+  action stepTurn(i: number)
+    if i >= 0 and i < script.total
+      if i >= turnsShown
+        turnsShown = i + 3
+      turnAt = i
+      scrollIntoView(`turn-${i}`)
+      focus(`turn-${i}-n`)
+  action seekTurn(i: number)
     if i >= 0 and i < script.total
       if i >= turnsShown
         turnsShown = i + 3
@@ -273,32 +351,49 @@ component App
         scrollIntoView(`turn-${i}`, behavior="smooth")
   action editLabel(v: string)
     labelDraft = v
+  action labelOn
+    labelling = true
+  action labelOff
+    labelling = false
   action addLabel
     if labelDraft.trim() != "" and not pending(labelled)
+      labelNew = labelDraft.trim()
       send labelled = tag(openId, labelDraft.trim(), "apply")
   action dropLabel(name: string)
     send labelled = tag(openId, name, "remove")
+    focus("label")
   action afterLabel
     if labelError == ""
       labelDraft = ""
+  // A label is a mesh too: press one and the pan is sifted by it.
+  action byLabel(name: string)
+    toggle(`tag:${name}`)
 
-  // One keyboard for the whole instrument. The field keeps its letters; the
+  // One keyboard for the whole instrument. A field keeps its letters; the
   // keys it has no use for (the arrows, Escape, Tab) work the list and the stack.
   action onKey(k: string)
-    if k == "/" and not typing
+    if k == "/" and not busy
       preventDefault()
       focus("field")
+    if k == "?" and not busy
+      help = not help
     if reading
       if k == "Escape"
-        if callOpen != ""
-          callOpen = ""
+        if help
+          help = false
         else
-          leave()
-      if not typing
+          if labelling
+            focus("reader-scroll")
+          else
+            if callOpen != ""
+              callOpen = ""
+            else
+              leave()
+      if not busy
         if k == "j"
-          toTurn(turnAt + 1)
+          stepTurn(turnAt + 1)
         if k == "k"
-          toTurn(turnAt - 1)
+          stepTurn(turnAt - 1)
         if k == "ArrowDown"
           preventDefault()
           step(sieve.nextId)
@@ -306,97 +401,106 @@ component App
           preventDefault()
           step(sieve.prevId)
     else
-      if k == "ArrowDown" and not weighing
+      if k == "ArrowDown" and not weighing and not lost
         preventDefault()
         let next = min(sel + 1, sieve.rows.length - 1)
         sel = next
         scrollIntoView(`row-${next}`, block="nearest")
-      if k == "ArrowUp" and not weighing
+        if not typing
+          focus(`row-${next}`)
+      if k == "ArrowUp" and not weighing and not lost
         preventDefault()
         let next = max(sel - 1, -1)
         sel = next
         if next >= 0
           scrollIntoView(`row-${next}`, block="nearest")
-      if k == "Enter" and not typing
-        openSelected()
-      if k == "Tab" and typing and draft != ""
-        match first(sieve.hints)
-          case some(h)
-            preventDefault()
-            toggle(h.token)
-            focus("field")
-          case none
-            sel = -1
-      if k == "Escape"
-        if draft != ""
-          draft = ""
-          live = ""
+          if not typing
+            focus(`row-${next}`)
         else
-          if tray != ""
-            tray = ""
+          focus("field")
+      if k == "Tab" and typing and draft != ""
+        preventDefault()
+        if sieve.hints.length > 0
+          hintAt = nextHint
+      if k == "Escape"
+        if help
+          help = false
+        else
+          if hintAt >= 0
+            hintAt = -1
           else
-            if sel >= 0
-              sel = -1
+            if draft != ""
+              draft = ""
+              live = ""
             else
-              if weighing
-                toPan()
+              if tray != ""
+                shut()
               else
-                blur("field")
+                if sel >= 0
+                  sel = -1
+                  focus("field")
+                else
+                  if weighing
+                    toPan()
+                    focus("field")
     if k == "Backspace" and typing and draft == "" and stack != ""
       liftLast()
 
   view
     view navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%" keycapture=onKey
-      display="flex" flex-direction="column" overflow="hidden"
+      display="flex" flex-direction="column" overflow="hidden" position="relative"
       background-color="page" color="ink" font-family="Ioskeley Mono, ui-monospace, monospace" font-size=13
-      if top(nav).name == "notfound"
+      if not lost
+        head title=(reading and script.title != "" ? `${script.title} · siftd` : weighing ? "The assay · siftd" : "siftd")
+      // The bar: the mark, the field you pour into, and the count.
+      header appearance="none" display="flex" align-items="center" gap=20 padding="0 28px 0 18px" height=52 box-sizing="border-box" flex="none" border-bottom="1px solid var(--line)"
+        link href=(path("home") + query) display="flex" align-items="baseline" gap=5 flex="none" color="ink" text-decoration="none" aria-label="siftd: the sieve"
+          text "siftd" font-family="Newsreader, Georgia, serif" font-size=23 font-weight=600 letter-spacing=-0.4
+          view width=6 height=6 background-color="kept" aria-hidden=true
+        row align-items="center" gap=10 flex=1 min-width=0 height=34 padding="0 12px"
+          background-color="raised" border-radius=3
+          border=(typing ? "1px solid var(--kept)" : "1px solid var(--line)")
+          box-shadow=(typing ? "0 0 0 1px var(--kept)" : "none")
+          text "sift" class=Plate aria-hidden=true color=(typing ? "kept" : "ink.mute")
+          input id="field" value=draft input=edit submit=commit focus=began blur=ended autofocus=(not reading)
+            placeholder="a word, in:name, via:service, by:lab, #label, 7d, $>5" aria-label="Add a mesh" testId="field"
+            autocomplete="off" autocapitalize="off"
+            appearance="none" border="none" outline="none" background-color="transparent" color="ink"
+            font-family="Ioskeley Mono, ui-monospace, monospace" font-size=14 flex=1 min-width=0
+            ::placeholder
+              color="ink.mute"
+          if wide
+            text (hintAt >= 0 ? "return takes it" : draft != "" ? "return stands it up" : stack != "" and typing ? "backspace lifts the last" : typing ? "" : "press / to sift") class=Plate aria-hidden=true flex="none"
+        button press=toggleHelp appearance="none" cursor="pointer" width=24 height=24 flex="none" display="flex" align-items="center" justify-content="center" border-radius=3 class=Plate
+          border=(help ? "1px solid var(--kept)" : "1px solid var(--line)") color=(help ? "kept" : "ink.mute")
+          aria-label="What you can write, and the keys" aria-expanded=help testId="help"
+          text "?"
+        if sieve.ready
+          row align-items="baseline" gap=6 flex="none" class=Fact aria-hidden=true
+            text `${sieve.kept}` font-size=20 font-weight=500 color="kept" testId="kept"
+            text `of ${sieve.total}` color="ink.mute" testId="total"
+        // Said, not shown: the count as a sentence, the row under the arrows.
+        text (sieve.ready ? said(sieve.rows, sel, sieve.kept, sieve.total, draft != "" ? sieve.hints.length : 0) : "") role="status" aria-live="polite"
+          position="absolute" width=1 height=1 overflow="hidden" clip-path="path('M0 0 Z')" white-space="nowrap" testId="said"
+
+      if help
+        Legend(shut=toggleHelp)
+
+      if lost
         main display="flex" flex-direction="column" align-items="flex-start" justify-content="center" gap=12 padding=48 flex=1 testId="notfound"
           head title="Not here · siftd" status=404
-          text "Nothing at this address." font-family="Newsreader, Georgia, serif" font-size=28
+          text "Nothing at this address." font-family="Newsreader, Georgia, serif" font-size=28 role="heading" aria-level=1
           link href=path("home") class=Plate color="kept"
             text "back to the sieve"
       else
-        head title=(reading and script.title != "" ? `${script.title} · siftd` : weighing ? "The assay · siftd" : "siftd")
-        // The bar: the mark, the field you pour into, and the count.
-        header appearance="none" display="flex" align-items="center" gap=20 padding="0 28px 0 18px" height=52 box-sizing="border-box" flex="none" border-bottom="1px solid var(--line)"
-          link href=(path("home") + query) display="flex" align-items="baseline" gap=5 flex="none" color="ink" text-decoration="none" aria-label="siftd: the sieve"
-            text "siftd" font-family="Newsreader, Georgia, serif" font-size=23 font-weight=600 letter-spacing=-0.4
-            view width=6 height=6 background-color="kept" aria-hidden=true
-          row align-items="center" gap=10 flex=1 min-width=0 height=34 padding="0 12px"
-            background-color="raised" border-radius=3
-            border=(typing ? "1px solid var(--kept)" : "1px solid var(--line)")
-            transition=(still ? "none" : "border-color 120ms ease")
-            text "sift" class=Plate aria-hidden=true color=(typing ? "kept" : "ink.mute")
-            input id="field" value=draft input=edit submit=commit focus=began blur=ended autofocus=true
-              placeholder="a word, in:name, via:service, by:lab, 7d, $>5" aria-label="Add a mesh" testId="field"
-              autocomplete="off" autocapitalize="off"
-              appearance="none" border="none" outline="none" background-color="transparent" color="ink"
-              font-family="Ioskeley Mono, ui-monospace, monospace" font-size=14 flex=1 min-width=0
-            if wide
-              text (draft != "" ? "return stands it up" : stack != "" and typing ? "backspace lifts the last" : typing ? "" : "press / to sift") class=Plate aria-hidden=true flex="none"
-          row align-items="baseline" gap=6 flex="none" class=Fact aria-live="polite"
-            text `${sieve.kept}` font-size=20 font-weight=500 color="kept" testId="kept"
-            text `of ${sieve.total}` color="ink.mute" testId="total"
-
-        // What a half-typed mesh could mean, and how much each would keep.
-        if draft != "" and sieve.hints.length > 0
-          row gap=8 align-items="center" padding="0 28px 0 18px" height=36 flex="none" border-bottom="1px solid var(--line)" background-color="raised" overflow="hidden" testId="hints"
-            text "or" class=Plate flex="none"
-            for h, i in sieve.hints key=h.token
-              button press=toggle(h.token) appearance="none" padding="3px 8px" border-radius=3 display="flex" gap=6 align-items="center" cursor="pointer" flex="none" testId=`hint-${h.token}`
-                border=(i == 0 ? "1px solid var(--kept)" : "1px solid var(--line)")
-                if h.mark != ""
-                  row color="ink.soft" flex="none"
-                    Mark(name=h.mark, size=12)
-                text h.kind class=Plate
-                text h.value font-size=12 color="ink"
-                text `${h.count}` font-size=11 color="ink.mute"
-                if i == 0 and wide
-                  text "tab" class=Plate color="kept"
+        // On a narrow window, what a half-typed mesh could mean sits under the bar.
+        if not wide and draft != "" and sieve.hints.length > 0
+          row gap=8 align-items="center" padding="0 16px" height=36 flex="none" border-bottom="1px solid var(--line)" background-color="raised" overflow="hidden" testId="hints"
+            Hints(hints=sieve.hints, at=hintAt, next=nextHint, wide=false, pick=toggle)
 
         if failed(sieve)
           column gap=10 padding=48 align-items="flex-start" flex=1 testId="unreachable"
-            text "siftd isn’t answering." font-family="Newsreader, Georgia, serif" font-size=24
+            text "siftd isn’t answering." font-family="Newsreader, Georgia, serif" font-size=24 role="heading" aria-level=1
             text "The page loaded but the archive behind it did not reply." class=Fact color="ink.mute"
             button press=retry buttonStyle="bordered" testId="retry"
               text "Try again"
@@ -409,90 +513,152 @@ component App
               // The table.
               main position="relative" flex=1 min-height=0 overflow="hidden" testId="table"
                 // The hopper: where everything comes from. Press it to lift every mesh.
-                button press=liftAll appearance="none" position="absolute" left=0 top=0 bottom=0 width=geo.hopper
+                button press=liftAll appearance="none" position="absolute" left=0 top=0 bottom=0 width=geo.hopper box-sizing="border-box"
                   display="flex" flex-direction="column" align-items="center" gap=3 padding="14px 0 0"
                   background-color="sunk" border-right="1px solid var(--line)" cursor=(stack == "" ? "default" : "pointer")
                   aria-label=(stack == "" ? `All ${plural(sieve.total, "conversation", "conversations")}` : `All ${plural(sieve.total, "conversation", "conversations")}: lift every mesh`) testId="hopper"
                   text "all" class=Plate
                   text `${sieve.total}` class=Fact color="ink" font-size=13 testId="hopper-total"
-                  if sieve.drawn < sieve.total
-                    text `${sieve.drawn} drawn` class=Plate font-size=8.5 letter-spacing=0.4 text-align="center"
 
                 // The meshes, left to right: each a bay and the screen it rests against.
-                for m in sieve.meshes key=(m.slot ? " slot" : m.key)
+                // A mesh keeps its place when it is turned over, so it is keyed without its sign.
+                for m in sieve.meshes key=(m.slot ? " slot" : m.key.startsWith("-") ? m.key.slice(1) : m.key)
                   column position="absolute" left=0 top=0 bottom=0 width=geo.unit translate=`${m.x}px 0px` testId=(m.slot ? "slot" : `mesh-${m.n}`)
                     transition=(still ? "none" : "translate 240ms cubic-bezier(0.32, 0.72, 0, 1)")
                     -exact-exit-animation=(still ? "none" : "vanish 140ms ease-out both")
                     background-color=(tray == m.key and not m.slot ? "raised" : "sunk")
                     // Its nameplate, and what is under it: the bay, pulled out as a tray.
                     if m.slot
-                      button press=focusField appearance="none" display="flex" flex-direction="column" gap=3 align-items="flex-start" height=geo.head box-sizing="border-box" padding="14px 14px 0 8px" cursor="text"
+                      button press=focusField appearance="none" display="flex" flex-direction="column" gap=3 align-items="flex-start" min-height=geo.head box-sizing="border-box" padding="14px 16px 0 8px" cursor="text" text-align="left"
                         aria-label="Add a mesh" testId="slot-plate"
-                        text (m.key == "" ? "next" : m.kind) class=Plate color=(m.key == "" ? "ink.faint" : "kept")
-                        text (m.key == "" ? "…" : m.value) font-size=12.5 color=(m.key == "" ? "ink.faint" : "ink") white-space="nowrap" overflow="hidden" text-overflow="ellipsis" max-width="100%" testId="slot-value"
+                        text (m.key == "" ? "next" : m.kind) class=Plate color=(m.key == "" ? "ink.mute" : "kept")
+                        text (m.key == "" ? "…" : m.value) font-size=12.5 line-height=1.25 color=(m.key == "" ? "ink.mute" : "ink") overflow-wrap="anywhere" line-clamp=2 max-width="100%" testId="slot-value"
                         if m.key != ""
                           row gap=4 class=Plate
                             text `${m.held}` testId="slot-held"
                             text "held"
+                        if m.state == "odd"
+                          text "not a filter: read as words" font-size=10.5 line-height=1.25 color="ore.clay" testId="slot-odd"
                     else
-                      row height=geo.head box-sizing="border-box" align-items="flex-start" padding="14px 12px 0 8px" gap=2
-                        button press=pull(m.key) appearance="none" flex=1 min-width=0 display="flex" flex-direction="column" gap=3 align-items="flex-start" cursor="pointer"
+                      column padding="14px 16px 0 8px" gap=4 align-items="flex-start"
+                        button press=pull(m.key, m.n) id=`mesh-${m.n}-look` appearance="none" max-width="100%" display="flex" flex-direction="column" gap=3 align-items="flex-start" cursor="pointer" text-align="left"
                           aria-label=`${m.kind} ${m.value}: holding ${m.held}. Show them.` aria-expanded=(tray == m.key) testId=`mesh-${m.n}-look`
                           row align-items="center" gap=4 max-width="100%"
                             if m.mark != ""
                               row color="ink.soft" flex="none"
                                 Mark(name=m.mark, size=11)
                             text m.kind class=Plate color=(tray == m.key ? "kept" : "ink.mute") white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                          text m.value font-size=12.5 color=(m.state == "error" ? "ore.clay" : "ink") white-space="nowrap" overflow="hidden" text-overflow="ellipsis" max-width="100%" title=m.key
+                          text m.value font-size=12.5 line-height=1.25 color=(m.state == "error" ? "ore.clay" : "ink") overflow-wrap="anywhere" line-clamp=2 max-width="100%" title=m.key
                           row gap=4 class=Plate color=(tray == m.key ? "kept" : "ink.mute")
                             text `${m.held}` testId=`mesh-${m.n}-held`
                             text "held"
-                        column gap=2 flex="none" color="ink.mute"
-                          button press=lift(m.key) appearance="none" aria-label=`Lift mesh ${m.n} out` cursor="pointer" width=16 height=16 display="flex" align-items="center" justify-content="center" font-size=10 testId=`mesh-${m.n}-lift`
-                            image "symbol:close"
-                          button press=turnOver(m.key) appearance="none" aria-label=`Turn mesh ${m.n} over` cursor="pointer" width=16 height=16 display="flex" align-items="center" justify-content="center" font-size=10 testId=`mesh-${m.n}-flip`
+                        if m.state == "odd"
+                          text "not a filter: read as words" font-size=10.5 line-height=1.25 color="ore.clay"
+                        if m.state == "error"
+                          text "the search failed: it holds nothing" font-size=10.5 line-height=1.25 color="ore.clay"
+                        row gap=0 margin="0 0 0 -6px" color="ink.mute"
+                          button press=turnOver(m.key) appearance="none" aria-label=`Turn mesh ${m.n} over: keep what it holds` title="Turn it over" cursor="pointer" width=24 height=24 display="flex" align-items="center" justify-content="center" font-size=10 testId=`mesh-${m.n}-flip`
                             image "symbol:repeat"
+                          button press=lift(m.key) appearance="none" aria-label=`Lift mesh ${m.n} out` title="Lift it out" cursor="pointer" width=24 height=24 display="flex" align-items="center" justify-content="center" font-size=10 testId=`mesh-${m.n}-lift`
+                            image "symbol:close"
                     // The screen itself, edge on.
                     view position="absolute" top=0 bottom=0 right=0 width=geo.screen aria-hidden=true
                       border-left=(m.slot ? "1px dashed var(--ink.faint)" : "1px solid var(--ink.mute)")
                       border-right=(m.slot ? "1px dashed var(--ink.faint)" : "1px solid var(--ink.mute)")
                       opacity=(m.slot and m.key == "" ? 0.55 : 1)
-                      background-image=(m.slot and m.key == "" ? "none" : m.grade == "coarse" ? "repeating-linear-gradient(0deg, #8a8272 0 1px, transparent 1px 12px)" : m.grade == "medium" ? "repeating-linear-gradient(0deg, #8a8272 0 1px, transparent 1px 6px)" : "repeating-linear-gradient(0deg, #8a8272 0 1px, transparent 1px 3px)")
+                      background-image=(m.slot and m.key == "" ? "none" : m.grade == "coarse" ? "repeating-linear-gradient(0deg, var(--ink.faint) 0 1px, transparent 1px 12px)" : m.grade == "medium" ? "repeating-linear-gradient(0deg, var(--ink.faint) 0 1px, transparent 1px 6px)" : "repeating-linear-gradient(0deg, var(--ink.faint) 0 1px, transparent 1px 3px)")
                       animation=(still or m.slot or shaken != m.key ? "none" : shakes - floor(shakes / 2) * 2 == 0 ? "shakeA 200ms cubic-bezier(0.23, 1, 0.32, 1)" : "shakeB 200ms cubic-bezier(0.23, 1, 0.32, 1)")
 
-                // The pan.
-                row position="absolute" top=0 bottom=0 right=0 left=geo.panX background-color="page" padding="0 0 0 2px" testId="pan"
+                // The pan's ground, under the grains. It rides to where the pan
+                // now stands with the slot beside it; what is in the pan is
+                // redrawn there at once.
+                view position="absolute" top=0 bottom=0 left=0 right=0 translate=`${geo.panX}px 0px` background-color="page" aria-hidden=true testId="pan-ground"
+                  transition=(still ? "none" : "translate 240ms cubic-bezier(0.32, 0.72, 0, 1)")
+
+                // Every grain: dust in the bays, strata in the pan's field, a spine
+                // beside a conversation. They fly over the ground and under the
+                // list, so a grain never crosses a line you are reading.
+                view position="absolute" inset=0 pointer-events="none" aria-hidden=true testId="grains"
+                  for g in sieve.grains key=g.id
+                    view position="absolute" left=0 top=0 width=10 height=10 title=g.label pointer-events="auto" cursor="pointer" tabindex=-1
+                      translate=`${g.x}px ${g.y}px` scale=(hot == g.id ? g.s * 1.6 : g.s)
+                      background-color=(openId == g.id ? "kept" : g.ore) opacity=(weighing and g.o == 1 ? 0 : hot == g.id ? 1 : g.o)
+                      animation=(still or poured ? "none" : `pour 420ms cubic-bezier(0.23, 1, 0.32, 1) ${g.d}ms backwards`)
+                      transition=(still ? "none" : (g.lane == 0 ? "translate 280ms cubic-bezier(0.23, 1, 0.32, 1), scale 200ms cubic-bezier(0.23, 1, 0.32, 1), opacity 200ms ease" : g.lane == 1 ? "translate 360ms cubic-bezier(0.23, 1, 0.32, 1), scale 200ms cubic-bezier(0.23, 1, 0.32, 1), opacity 200ms ease" : "translate 460ms cubic-bezier(0.23, 1, 0.32, 1), scale 200ms cubic-bezier(0.23, 1, 0.32, 1), opacity 200ms ease"))
+                      hover=peek(g.id, g.label) press=follow(path("conv", g.id) + query)
+
+                // A bay's tray, pulled out beside the list: what that mesh is holding.
+                if sieve.trayOf != ""
+                  column position="absolute" top=geo.listY bottom=0 left=geo.panX width=trayWide z-index=3 background-color="raised" border-left="2px solid var(--ink.mute)" border-right="1px solid var(--line)" border-top="1px solid var(--line)"
+                    box-shadow="18px 0 36px -24px rgba(0, 0, 0, 0.35)" role="region" aria-labelledby="tray-title" testId="tray"
+                    animation=(still ? "none" : "slideOut 200ms cubic-bezier(0.32, 0.72, 0, 1) both")
+                    -exact-exit-animation=(still ? "none" : "slideBack 140ms ease-out both")
+                    row box-sizing="border-box" align-items="flex-start" padding="12px 12px 10px 26px" gap=12 flex="none"
+                      column gap=3 flex=1 min-width=0
+                        text `held by ${sieve.trayKind}` class=Plate id="tray-title" tabindex=-1 outline="none" role="heading" aria-level=2 testId="tray-title"
+                        row align-items="baseline" gap=10 class=Fact
+                          text sieve.trayValue color="ink" font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="tray-value"
+                          text plural(sieve.trayHeld, "conversation", "conversations") flex="none" testId="tray-held"
+                      button press=turnOver(sieve.trayOf) buttonStyle="bordered" testId="tray-flip"
+                        text "Keep these instead"
+                      button press=shut appearance="none" aria-label="Push the tray back" cursor="pointer" width=28 height=28 display="flex" align-items="center" justify-content="center" color="ink.mute" testId="tray-shut"
+                        image "symbol:close"
+                    scroll flex=1 min-height=0 padding="0 16px 48px 26px"
+                      for r, i in sieve.tray key=r.id
+                        RowLine(r=r, i=(1000 + i), level="rail", selected=false, hot=(hot == r.id), current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, ""), quoted=false, wide=true, room=0, over=peek(r.id, ""), aim=idle(false))
+                      if sieve.trayMore > 0
+                        text `and ${sieve.trayMore} more` class=Plate padding="14px 0"
+                      if sieve.tray.length == 0
+                        text "This mesh holds nothing: everything that reached it passed." class=Fact color="ink.mute" padding="24px 0"
+
+                // The pan: its nameplate, what it is made of, the field, the list.
+                // Only its list and a conversation are opaque: the grains show
+                // through everywhere else.
+                row position="absolute" top=0 bottom=0 right=0 left=geo.panX padding="0 0 0 2px" pointer-events="none" testId="pan"
                   // Its list: everything while sifting, a rail beside a conversation.
                   if not weighing
                     column min-width=0 min-height=0 flex=(reading ? "none" : "1 1 0px")
                       width=(reading ? geo.railW + geo.pad : "auto")
                       padding=`0 ${reading ? 0 : geo.pad}px 0 ${geo.pad}px`
                       border-right=(reading ? "1px solid var(--line)" : "none")
-                      PanHead(sieve=sieve, wide=true, reading=reading, weighing=false, arrange=arrange, panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
+                      if draft != "" and sieve.hints.length > 0 and not reading
+                        // What a half-typed mesh could mean, and how much each would
+                        // keep: on the pan's nameplate while you type, so nothing moves.
+                        row height=64 box-sizing="border-box" align-items="center" gap=8 flex="none" overflow="hidden" pointer-events="auto" testId="hints"
+                          Hints(hints=sieve.hints, at=hintAt, next=nextHint, wide=true, pick=toggle)
+                      else
+                        PanHead(sieve=sieve, wide=true, reading=reading, weighing=false, arrange=arrange, panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
                       // What the pan is made of: by service and by lab. Press a part to sift by it.
-                      column height=geo.assayH overflow="hidden" flex="none" justify-content="center" gap=6 testId="assay-strip"
-                        transition=(still ? "none" : "height 240ms cubic-bezier(0.32, 0.72, 0, 1)")
-                        ShareLine(label="via", shares=sieve.via, still=still, pick=toggle)
-                        ShareLine(label="by", shares=sieve.by, still=still, pick=toggle)
-                      // The field: the grains fly in over this. Under it, the strata's names.
+                      column height=geo.assayH overflow="hidden" flex="none" justify-content="center" gap=6 pointer-events="auto" testId="assay-strip"
+                        if not reading and sieve.kept > 0
+                          ShareLine(label="via", shares=sieve.via, still=still, pick=toggle)
+                          ShareLine(label="by", shares=sieve.by, still=still, pick=toggle)
+                      // The field: the grains lie over this. Under it, the strata's names.
                       view flex="none" height=(geo.fieldY - geo.assayY - geo.assayH + geo.fieldH) border-bottom=(reading ? "none" : "1px solid var(--line)")
-                        transition=(still ? "none" : "height 240ms cubic-bezier(0.32, 0.72, 0, 1)")
                       view position="relative" flex="none" height=geo.axisH overflow="hidden"
-                        transition=(still ? "none" : "height 240ms cubic-bezier(0.32, 0.72, 0, 1)")
-                        for b in sieve.bins key=b.token
-                          if b.label != "" or b.mark != ""
-                            button press=toggle(b.token) appearance="none" position="absolute" top=4 left=0 translate=`${b.x - geo.panX - geo.pad}px 0px` display="flex" align-items="center" gap=4 cursor="pointer"
-                              title=b.title aria-label=`${b.title}. Sift by it.` color="ink.mute" testId=`bin-${b.token}`
-                              transition=(still ? "none" : "translate 240ms cubic-bezier(0.32, 0.72, 0, 1)")
-                              if b.mark != ""
-                                Mark(name=b.mark, size=11)
-                              text b.label class=Plate white-space="nowrap"
-                        text hotLabel class=Fact font-size=11 position="absolute" top=3 right=0 max-width="60%" padding="0 0 0 12px" background-color="page"
-                          white-space="nowrap" overflow="hidden" text-overflow="ellipsis" aria-hidden=true testId="peek"
+                        if not reading
+                          for b in sieve.bins key=b.token
+                            if b.label != "" or b.mark != ""
+                              if b.token != ""
+                                button press=toggle(b.token) appearance="none" position="absolute" top=4 left=0 translate=`${b.x - geo.panX - geo.pad}px 0px` display="flex" align-items="center" gap=4 cursor="pointer" pointer-events="auto" tabindex=-1
+                                  title=b.title aria-label=`${b.title}. Sift by it.` color=(b.kept > 0 ? "ink.soft" : "ink.mute") testId=`bin-${b.token}`
+                                  if b.mark != ""
+                                    Mark(name=b.mark, size=11)
+                                  text b.label class=Plate white-space="nowrap" color=(b.kept > 0 ? "ink.soft" : "ink.mute")
+                              else
+                                row position="absolute" top=4 left=0 translate=`${b.x - geo.panX - geo.pad}px 0px` align-items="center" gap=4 color="ink.mute" title=b.title
+                                  text b.label class=Plate white-space="nowrap" color="ink.mute"
+                          if hotLabel != ""
+                            text hotLabel class=Fact font-size=11 position="absolute" top=3 right=0 max-width="60%" padding="0 0 0 12px" background-color="page"
+                              white-space="nowrap" overflow="hidden" text-overflow="ellipsis" aria-hidden=true testId="peek"
+                          else
+                            if sieve.drawn < sieve.total
+                              text `the newest ${sieve.drawn} of ${sieve.total} are drawn` class=Plate position="absolute" top=4 right=0 padding="0 0 0 12px" background-color="page" testId="drawn"
                       view flex="none" height=(geo.listY - geo.fieldY - geo.fieldH - geo.axisH)
-                      scroll id="list" flex=1 min-height=0 padding=(reading ? "0 0 48px" : "0 0 64px") testId="list"
+                      scroll id="list" flex=1 min-height=0 padding=(reading ? "0 0 48px" : "0 0 64px") background-color="page" pointer-events="auto" role="region" aria-label="Kept conversations" testId="list"
+                        margin=(trayW > 0 ? `0 0 0 ${trayW - geo.pad + 18}px` : "0")
                         for r, i in sieve.rows key=r.id
-                          RowLine(r=r, i=i, level=sieve.level, selected=(sel == i and not reading), hot=(hot == r.id), current=(openId == r.id), href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), wide=true, room=room, over=peek(r.id, ""))
+                          RowLine(r=r, i=i, level=sieve.level, selected=(sel == i and not reading), hot=(hot == r.id), current=(openId == r.id), href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), quoted=sieve.quoted, wide=true, room=room, over=peek(r.id, ""), aim=aimAt(i))
                         if sieve.more > 0
                           button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Plate cursor="pointer" testId="more"
                             text `${sieve.more} more`
@@ -503,72 +669,39 @@ component App
 
                   // A conversation, opened where the list was.
                   if reading
-                    column flex="1 1 0px" min-width=0 min-height=0 testId="reader"
+                    column flex="1 1 0px" min-width=0 min-height=0 background-color="page" pointer-events="auto" role="region" aria-labelledby="reader-title" testId="reader"
                       animation=(still ? "none" : "arrive 220ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                      -exact-exit-animation=(still ? "none" : "depart 150ms ease-out both")
-                      Reader(script=script, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnAt, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelBusy=pending(labelled), exportHref=`/export?id=${openId}&format=md`, show=show,
-                        leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=toTurn, prev=step(sieve.prevId), next=step(sieve.nextId), editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, moreTurns=moreTurns)
+                      Reader(script=script, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnAt, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, exportHref=`/export?id=${openId}&format=md`, show=show, stack=stack,
+                        leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, labelOn=labelOn, labelOff=labelOff, moreTurns=moreTurns)
 
                   // The assay: the same pan, weighed.
                   if weighing
-                    column flex="1 1 0px" min-width=0 min-height=0 padding=`0 ${geo.pad}px` testId="assay"
+                    column flex="1 1 0px" min-width=0 min-height=0 padding=`0 ${geo.pad}px` background-color="page" pointer-events="auto" testId="assay"
                       animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
                       PanHead(sieve=sieve, wide=true, reading=false, weighing=true, arrange="", panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
-                      AssayPage(assay=assay, loading=(not current(assay)), still=still, weigh=weigh, query=query, wide=true, pick=toggle, setWeigh=setWeigh, idle=idle)
+                      AssayPage(assay=assay, kept=sieve.kept, loading=(not current(assay)), still=still, weigh=weigh, query=query, wide=true, pick=toggle, setWeigh=setWeigh, idle=idle)
 
-                // The pan's edge. The pan is redrawn where it now stands; its edge
-                // rides there with the slot beside it.
-                view position="absolute" top=0 bottom=0 left=0 width=2 background-color="kept" translate=`${geo.panX}px 0px` pointer-events="none" aria-hidden=true testId="pan-edge"
+                // The pan's edge, riding with its ground.
+                view position="absolute" top=0 bottom=0 left=0 width=2 background-color="kept" translate=`${geo.panX}px 0px` pointer-events="none" aria-hidden=true z-index=4 testId="pan-edge"
                   transition=(still ? "none" : "translate 240ms cubic-bezier(0.32, 0.72, 0, 1)")
-
-                // Every grain, over the table: dust in the bays, strata in the pan, a spine beside a conversation.
-                view position="absolute" inset=0 pointer-events="none" aria-hidden=true testId="grains"
-                  for g in sieve.grains key=g.id
-                    view position="absolute" left=0 top=0 width=10 height=10 title=g.label pointer-events="auto" cursor="pointer"
-                      translate=`${g.x}px ${g.y}px` scale=(hot == g.id ? g.s * 1.6 : g.s)
-                      background-color=(openId == g.id ? "kept" : g.ore) opacity=(weighing and g.o == 1 ? 0 : hot == g.id ? 1 : g.o)
-                      animation=(still ? "none" : `pour 420ms cubic-bezier(0.23, 1, 0.32, 1) ${g.d}ms backwards`)
-                      transition=(still ? "none" : (g.lane == 0 ? "translate 280ms cubic-bezier(0.23, 1, 0.32, 1), scale 200ms cubic-bezier(0.23, 1, 0.32, 1), opacity 200ms ease" : g.lane == 1 ? "translate 360ms cubic-bezier(0.23, 1, 0.32, 1), scale 200ms cubic-bezier(0.23, 1, 0.32, 1), opacity 200ms ease" : "translate 460ms cubic-bezier(0.23, 1, 0.32, 1), scale 200ms cubic-bezier(0.23, 1, 0.32, 1), opacity 200ms ease"))
-                      hover=peek(g.id, g.label) press=follow(path("conv", g.id) + query)
-
-                // A bay's tray, pulled out over the pan: what that mesh is holding.
-                if sieve.trayOf != ""
-                  column position="absolute" top=0 bottom=0 left=geo.panX width=min(460, geo.panW - 96) background-color="raised" border-left="2px solid var(--ink.mute)" border-right="1px solid var(--line)"
-                    box-shadow="18px 0 36px -24px rgba(0, 0, 0, 0.35)" role="region" aria-label=`Held by ${sieve.trayKind} ${sieve.trayValue}` testId="tray"
-                    animation=(still ? "none" : "slideOut 200ms cubic-bezier(0.32, 0.72, 0, 1) both")
-                    -exact-exit-animation=(still ? "none" : "slideBack 140ms ease-out both")
-                    row height=geo.head box-sizing="border-box" align-items="flex-start" padding="14px 14px 0 20px" gap=12 flex="none"
-                      column gap=3 flex=1 min-width=0
-                        text `held by ${sieve.trayKind}` class=Plate testId="tray-title"
-                        row align-items="baseline" gap=10 class=Fact
-                          text sieve.trayValue color="ink" font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="tray-value"
-                          text plural(sieve.trayHeld, "conversation", "conversations") flex="none" testId="tray-held"
-                      button press=turnOver(sieve.trayOf) buttonStyle="bordered" testId="tray-flip"
-                        text "Keep these instead"
-                      button press=shut appearance="none" aria-label="Push the tray back" cursor="pointer" width=28 height=28 display="flex" align-items="center" justify-content="center" color="ink.mute" testId="tray-shut"
-                        image "symbol:close"
-                    scroll flex=1 min-height=0 padding="0 14px 48px 20px"
-                      for r, i in sieve.tray key=r.id
-                        RowLine(r=r, i=(1000 + i), level="rail", selected=false, hot=(hot == r.id), current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, ""), wide=true, room=0, over=peek(r.id, ""))
-                      if sieve.trayMore > 0
-                        text `and ${sieve.trayMore} more` class=Plate padding="14px 0"
-                      if sieve.tray.length == 0
-                        text "This mesh holds nothing: everything that reached it passed." class=Fact color="ink.mute" padding="24px 0"
             else
               // A narrow window: the same sift as a page. The meshes are a strip,
               // the pan is the list, and a conversation takes the screen.
               main flex=1 min-height=0 display="flex" flex-direction="column" testId="table"
                 if reading
-                  Reader(script=script, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnAt, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelBusy=pending(labelled), exportHref=`/export?id=${openId}&format=md`, show=show,
-                        leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=toTurn, prev=step(sieve.prevId), next=step(sieve.nextId), editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, moreTurns=moreTurns)
+                  Reader(script=script, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnAt, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, exportHref=`/export?id=${openId}&format=md`, show=show, stack=stack,
+                        leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, labelOn=labelOn, labelOff=labelOff, moreTurns=moreTurns)
                 else
                   if stack != ""
                     row gap=8 padding="10px 16px" flex="none" overflow-x="auto" border-bottom="1px solid var(--line)" background-color="sunk" testId="strip"
-                      for m in sieve.meshes.filter(m => not m.slot) key=m.key
-                        row align-items="center" gap=6 padding="4px 4px 4px 8px" border="1px solid var(--line)" border-radius=3 flex="none" background-color="raised" testId=`mesh-${m.n}`
-                          text m.kind class=Plate
-                          text m.value font-size=12
-                          text `${m.held}` class=Plate testId=`mesh-${m.n}-held`
+                      for m in sieve.meshes.filter(m => not m.slot) key=(m.key.startsWith("-") ? m.key.slice(1) : m.key)
+                        row align-items="center" gap=2 padding="2px 2px 2px 0" border-radius=3 flex="none" background-color="raised" testId=`mesh-${m.n}`
+                          border=(tray == m.key ? "1px solid var(--kept)" : "1px solid var(--line)")
+                          button press=pull(m.key, m.n) id=`mesh-${m.n}-look` appearance="none" cursor="pointer" display="flex" align-items="center" gap=6 padding="4px 4px 4px 8px" min-height=24
+                            aria-label=`${m.kind} ${m.value}: holding ${m.held}. Show them.` aria-expanded=(tray == m.key) testId=`mesh-${m.n}-look`
+                            text m.kind class=Plate
+                            text m.value font-size=12
+                            text `${m.held}` class=Plate testId=`mesh-${m.n}-held`
                           button press=turnOver(m.key) appearance="none" aria-label=`Turn mesh ${m.n} over` cursor="pointer" width=24 height=24 display="flex" align-items="center" justify-content="center" color="ink.mute" font-size=11 testId=`mesh-${m.n}-flip`
                             image "symbol:repeat"
                           button press=lift(m.key) appearance="none" aria-label=`Lift mesh ${m.n} out` cursor="pointer" width=24 height=24 display="flex" align-items="center" justify-content="center" color="ink.mute" font-size=11 testId=`mesh-${m.n}-lift`
@@ -576,20 +709,41 @@ component App
                   scroll flex=1 min-height=0 padding="0 16px 48px" testId="list"
                     if weighing
                       PanHead(sieve=sieve, wide=false, reading=false, weighing=true, arrange="", panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
-                      AssayPage(assay=assay, loading=(not current(assay)), still=still, weigh=weigh, query=query, wide=false, pick=toggle, setWeigh=setWeigh, idle=idle)
+                      AssayPage(assay=assay, kept=sieve.kept, loading=(not current(assay)), still=still, weigh=weigh, query=query, wide=false, pick=toggle, setWeigh=setWeigh, idle=idle)
                     else
-                      PanHead(sieve=sieve, wide=false, reading=false, weighing=false, arrange="", panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
-                      for r, i in sieve.rows key=r.id
-                        RowLine(r=r, i=i, level=(sieve.level == "rows" ? "tall" : sieve.level), selected=(sel == i), hot=false, current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), wide=false, room=0, over=peek(r.id, ""))
-                      if sieve.more > 0
-                        button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Plate cursor="pointer" testId="more"
-                          text `${sieve.more} more`
-                      if sieve.rows.length == 0
-                        column gap=6 padding="40px 0" align-items="flex-start" testId="nothing"
-                          text "Nothing got through." font-family="Newsreader, Georgia, serif" font-size=24
-                          text "Lift a mesh, or turn one over to keep what it was holding." class=Fact color="ink.mute"
+                      if sieve.trayOf != ""
+                        // A chip's tray, as a page: what that mesh is holding.
+                        column testId="tray" role="region" aria-labelledby="tray-title"
+                          row align-items="flex-start" padding="14px 0 12px" gap=12
+                            column gap=3 flex=1 min-width=0
+                              text `held by ${sieve.trayKind}` class=Plate id="tray-title" tabindex=-1 outline="none" role="heading" aria-level=2 testId="tray-title"
+                              row align-items="baseline" column-gap=10 row-gap=2 flex-wrap="wrap" class=Fact
+                                text sieve.trayValue color="ink" font-size=14 testId="tray-value"
+                                text plural(sieve.trayHeld, "conversation", "conversations") testId="tray-held"
+                            button press=shut appearance="none" aria-label="Back to what is kept" cursor="pointer" width=28 height=28 display="flex" align-items="center" justify-content="center" color="ink.mute" testId="tray-shut"
+                              image "symbol:close"
+                          button press=turnOver(sieve.trayOf) buttonStyle="bordered" align-self="flex-start" margin="0 0 12px" testId="tray-flip"
+                            text "Keep these instead"
+                          for r, i in sieve.tray key=r.id
+                            RowLine(r=r, i=(1000 + i), level="rail", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, ""), quoted=false, wide=false, room=0, over=peek(r.id, ""), aim=idle(false))
+                          if sieve.trayMore > 0
+                            text `and ${sieve.trayMore} more` class=Plate padding="14px 0"
+                          if sieve.tray.length == 0
+                            text "This mesh holds nothing: everything that reached it passed." class=Fact color="ink.mute" padding="24px 0"
+                      else
+                        PanHead(sieve=sieve, wide=false, reading=false, weighing=false, arrange="", panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
+                        for r, i in sieve.rows key=r.id
+                          RowLine(r=r, i=i, level=(sieve.level == "rows" ? "tall" : sieve.level), selected=(sel == i), hot=false, current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), quoted=sieve.quoted, wide=false, room=0, over=peek(r.id, ""), aim=aimAt(i))
+                        if sieve.more > 0
+                          button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Plate cursor="pointer" testId="more"
+                            text `${sieve.more} more`
+                        if sieve.rows.length == 0
+                          column gap=6 padding="40px 0" align-items="flex-start" testId="nothing"
+                            text "Nothing got through." font-family="Newsreader, Georgia, serif" font-size=24
+                            text "Lift a mesh, or turn one over to keep what it was holding." class=Fact color="ink.mute"
 
-// The pan's nameplate: what is in it, and its two faces.
+// The pan's nameplate: what is in it, and its two faces. Its count is the
+// page's heading.
 component PanHead
   props
     sieve: Sieve
@@ -604,37 +758,40 @@ component PanHead
     byVia: action
     byLab: action
   view
-    row height=(wide ? 64 : "auto") box-sizing="border-box" align-items="flex-start" padding=(wide ? "14px 0 0" : "14px 0 12px") gap=20 flex="none" testId="pan-head"
+    row height=(wide ? 64 : "auto") box-sizing="border-box" align-items="flex-start" padding=(wide ? "14px 0 0" : "14px 0 12px") gap=20 flex="none" pointer-events="auto" testId="pan-head"
       column gap=3 flex=1 min-width=0
         text (weighing ? "the assay of the pan" : "in the pan") class=Plate color="kept" testId="listing"
         row align-items="baseline" column-gap=14 row-gap=2 class=Fact white-space="nowrap" overflow="hidden" flex-wrap=(wide ? "nowrap" : "wrap")
-          text plural(sieve.kept, "conversation", "conversations") color="ink" font-size=14 testId="tally"
-          if not reading
+          text plural(sieve.kept, "conversation", "conversations") color="ink" font-size=14 font-weight=400 role="heading" aria-level=1 testId="tally"
+            aria-label=(weighing ? `The assay of ${plural(sieve.kept, "conversation", "conversations")}` : `${plural(sieve.kept, "conversation", "conversations")} in the pan`)
+          if not reading and not weighing and sieve.kept > 0
             text `${sieve.tallyTokens} tokens`
             text sieve.tallyCost
             text plural(sieve.tallyWorkspaces, "workspace", "workspaces")
+          if not reading
             text sieve.span color="ink.mute"
       if not reading
-        column gap=5 flex="none" align-items="flex-end"
+        column gap=0 flex="none" align-items="flex-end" margin="-5px 0 0"
           nav appearance="none" display="flex" gap=14 aria-label="Faces of the pan"
-            link href=panHref class=Plate text-decoration="none" aria-current=(weighing ? "false" : "page") color=(weighing ? "ink.mute" : "kept") testId="face-pan"
+            link href=panHref class=Plate text-decoration="none" padding="6px 0" aria-current=(weighing ? "false" : "page") color=(weighing ? "ink.mute" : "kept") testId="face-pan"
               text "the pan"
-            link href=assayHref class=Plate text-decoration="none" aria-current=(weighing ? "page" : "false") color=(weighing ? "kept" : "ink.mute") testId="face-assay"
+            link href=assayHref class=Plate text-decoration="none" padding="6px 0" aria-current=(weighing ? "page" : "false") color=(weighing ? "kept" : "ink.mute") testId="face-assay"
               text "the assay"
           if arrange != ""
-            row gap=10 align-items="baseline"
-              text "strata" class=Plate color="ink.faint" aria-hidden=true
-              button press=byWhen appearance="none" class=Plate cursor="pointer" aria-pressed=(arrange == "when") color=(arrange == "when" ? "ink" : "ink.mute") aria-label="Arrange the field by when" testId="arrange-when"
+            row gap=10 align-items="baseline" role="group" aria-label="Arrange the field"
+              text "strata" class=Plate aria-hidden=true
+              button press=byWhen appearance="none" class=Plate cursor="pointer" padding="6px 0" aria-pressed=(arrange == "when") color=(arrange == "when" ? "ink" : "ink.mute") text-decoration=(arrange == "when" ? "underline" : "none") aria-label="Arrange the field by when" testId="arrange-when"
                 text "when"
-              button press=byWhere appearance="none" class=Plate cursor="pointer" aria-pressed=(arrange == "ws") color=(arrange == "ws" ? "ink" : "ink.mute") aria-label="Arrange the field by workspace" testId="arrange-ws"
+              button press=byWhere appearance="none" class=Plate cursor="pointer" padding="6px 0" aria-pressed=(arrange == "ws") color=(arrange == "ws" ? "ink" : "ink.mute") text-decoration=(arrange == "ws" ? "underline" : "none") aria-label="Arrange the field by workspace" testId="arrange-ws"
                 text "where"
-              button press=byVia appearance="none" class=Plate cursor="pointer" aria-pressed=(arrange == "via") color=(arrange == "via" ? "ink" : "ink.mute") aria-label="Arrange the field by service" testId="arrange-via"
+              button press=byVia appearance="none" class=Plate cursor="pointer" padding="6px 0" aria-pressed=(arrange == "via") color=(arrange == "via" ? "ink" : "ink.mute") text-decoration=(arrange == "via" ? "underline" : "none") aria-label="Arrange the field by service" testId="arrange-via"
                 text "via"
-              button press=byLab appearance="none" class=Plate cursor="pointer" aria-pressed=(arrange == "by") color=(arrange == "by" ? "ink" : "ink.mute") aria-label="Arrange the field by lab" testId="arrange-by"
+              button press=byLab appearance="none" class=Plate cursor="pointer" padding="6px 0" aria-pressed=(arrange == "by") color=(arrange == "by" ? "ink" : "ink.mute") text-decoration=(arrange == "by" ? "underline" : "none") aria-label="Arrange the field by lab" testId="arrange-by"
                 text "by"
 
 // One line of the assay strip: a proportional bar, then each part with its
 // mark and its count. A part is a button: press it and that mesh stands up.
+// The bar starts on the list's title line.
 component ShareLine
   props
     label: string
@@ -642,16 +799,15 @@ component ShareLine
     still: bool
     pick: action
   view
-    row align-items="center" gap=12 height=20 min-width=0 testId=`share-${label}`
-      text label class=Plate flex="none" width=22
+    row align-items="center" gap=12 height=24 min-width=0 testId=`share-${label}` role="group" aria-label=(label == "via" ? "By service" : "By lab")
+      text label class=Plate flex="none" width=16 aria-hidden=true
       row flex="none" width=168 height=7 gap=1 aria-hidden=true
         for s in shares key=s.token
           view height=7 min-width=2 flex-grow=s.count flex-shrink=1 flex-basis=0 background-color=s.ore
-            -exact-layout-transition=(still ? "none" : "200ms cubic-bezier(0.23, 1, 0.32, 1)")
       row align-items="center" gap=16 min-width=0 flex=1 overflow="hidden"
         for s in shares key=s.token
           if s.token != ""
-            button press=pick(s.token) appearance="none" display="flex" align-items="center" gap=6 cursor="pointer" flex="none"
+            button press=pick(s.token) appearance="none" display="flex" align-items="center" gap=6 cursor="pointer" flex="none" min-height=24
               aria-pressed=s.on aria-label=`${s.name}: ${s.count}, ${s.pct}. ${s.on ? "Lift this mesh." : "Sift by it."}` testId=`share-${s.token}`
               row color=(s.on ? "kept" : s.ore) flex="none"
                 Mark(name=s.mark, size=13)
@@ -661,3 +817,67 @@ component ShareLine
             row align-items="center" gap=6 flex="none"
               text "other" font-size=12 color="ink.mute"
               text `${s.count}` class=Fact font-size=11 color="ink.mute"
+
+// What a half-typed mesh could mean, and how much each would keep. Tab picks
+// through them; Return takes the picked one.
+component Hints
+  props
+    hints: Hint[]
+    at: number
+    next: number
+    wide: bool
+    pick: action
+  view
+    row gap=8 align-items="center" min-width=0 role="group" aria-label="Suggestions"
+      text "or" class=Plate flex="none" aria-hidden=true
+      for h, i in hints key=h.token
+        button press=pick(h.token) appearance="none" padding="3px 8px" border-radius=3 display="flex" gap=6 align-items="center" cursor="pointer" flex="none" min-height=24 testId=`hint-${h.token}`
+          border=(i == at ? "1px solid var(--kept)" : "1px solid var(--line)") background-color=(i == at ? "kept.wash" : "transparent")
+          aria-label=`${h.kind} ${h.value}: keeps ${h.count}`
+          if h.mark != ""
+            row color="ink.soft" flex="none"
+              Mark(name=h.mark, size=12)
+          text h.kind class=Plate
+          text h.value font-size=12 color="ink"
+          text `${h.count}` font-size=11 color="ink.mute"
+          if wide and i == at
+            text "return" class=Plate color="kept" aria-hidden=true
+          if wide and i == next and i != at
+            text "tab" class=Plate color="ink.mute" aria-hidden=true
+
+// What you can write in the field, and the keys.
+component Legend
+  props
+    shut: action
+  view
+    column position="absolute" top=58 right=28 width=456 max-width="92%" z-index=6 background-color="raised" border="1px solid var(--line)" border-radius=3 box-shadow="0 18px 40px -22px rgba(0, 0, 0, 0.45)" padding="14px 18px 16px" gap=12 role="region" aria-label="What you can write, and the keys" testId="legend"
+      row align-items="baseline" gap=12
+        text "a mesh is one test" class=Plate color="kept" flex=1
+        button press=shut appearance="none" class=Plate cursor="pointer" color="ink.mute" padding="4px 0" aria-label="Close" testId="legend-shut"
+          text "esc"
+      column gap=5
+        Wrote(write="sqlite migration", keeps="mentions every word; quote a phrase to match it exactly")
+        Wrote(write="in:siftd", keeps="in that workspace")
+        Wrote(write="via:codex  by:anthropic", keeps="ran in that service; made by that lab")
+        Wrote(write="model:fable", keeps="used that model")
+        Wrote(write="#review  tag:review", keeps="carries that label")
+        Wrote(write="7d  24h  2w", keeps="started within that long")
+        Wrote(write="on:2026-11-20  on:2026-W47", keeps="started on that day, week, month or year")
+        Wrote(write="$>5  tokens:>1m  turns:>10", keeps="cost, weighed or ran that much")
+        Wrote(write="-in:bench", keeps="a leading - turns any mesh over")
+      column gap=5 padding="10px 0 0" border-top="1px solid var(--line.soft)"
+        Wrote(write="return", keeps="stands the mesh up; opens the selected row")
+        Wrote(write="tab", keeps="picks through the suggestions")
+        Wrote(write="backspace", keeps="in an empty field, lifts the last mesh")
+        Wrote(write="up  down", keeps="walk the list; in a conversation, the next kept one")
+        Wrote(write="j  k", keeps="in a conversation, step by turn")
+        Wrote(write="/  ?  esc", keeps="the field; this card; step back out")
+
+component Wrote
+  props
+    write: string
+    keeps: string
+  view
+    row gap=14 align-items="baseline"
+      text write font-size=12 color="ink" flex="0 0 13rem" white-space="pre"
+      text keeps font-size=12 color="ink.soft" flex=1 min-width=0

@@ -35,9 +35,25 @@ function bands(items: Item[], meshes: number, k: number, shift = 0): number[] {
   return items.map((_, i) => ((i + shift) % k === 0 && meshes > 0 ? Math.floor((i + shift) / k) % meshes : meshes));
 }
 
+/** Conversations on days of November 2026, `counts[day]` on each, newest first. */
+function days(counts: Record<number, number>): Item[] {
+  const out: Item[] = [];
+  for (const [day, n] of Object.entries(counts).sort((a, b) => Number(b[0]) - Number(a[0]))) {
+    for (let k = 0; k < n; k++) {
+      out.push({ id: `d${day}-${k}`, at: Date.UTC(2026, 10, Number(day), 20 - k), name: 'ws0', harness: 'claude_code', vendor: 'anthropic', tokens: 1000, ore: 'ore.clay', opening: 'x' });
+    }
+  }
+  return out;
+}
+
 const keptOf = (t: Table, band: number[], meshes: number) => t.grains.filter((_, i) => band[i] === meshes);
 const heldOf = (t: Table, band: number[], meshes: number) => t.grains.map((g, i) => ({ g, b: band[i]! })).filter((x) => x.b !== meshes);
-const binShape = (t: Table) => t.bins.map(({ token, x, w, label, mark, total }) => ({ token, x, w, label, mark, total }));
+/** Where the strata stand: everything but how much is kept, and the labels that follow it. */
+const binPlace = (t: Table) => t.bins.map(({ token, x, w, mark, total }) => ({ token, x, w, mark, total }));
+const sum = (t: Table, of: 'kept' | 'total') => t.bins.reduce((n, b) => n + b[of], 0);
+/** fitLabels' gap after a name. */
+const LABEL_GAP = 10;
+const reach = (b: Table['bins'][number], text: string) => [b.x, b.x + text.length * LABEL_CHAR + LABEL_GAP] as const;
 
 group('the horizontal', () => {
   test('units: one per committed mesh plus the slot, clamped', () => {
@@ -103,7 +119,9 @@ group('grains', () => {
     const items = corpus(50);
     const t = layoutTable(input(items));
     expect(t.grains.map((g) => g.lane).slice(0, 4)).toEqual([0, 1, 2, 0]);
-    expect(t.grains[41]!.d).toBe((41 % 3) * 60 + (41 % 40) * 3);
+    expect(t.grains[41]!.d).toBe((41 % 3) * 40 + (41 % 40) * 2);
+    // The last grain sets off within 160 ms, so a pour of 440 ms ends inside 600.
+    expect(Math.max(...layoutTable(input(corpus(300))).grains.map((g) => g.d))).toBe(2 * 40 + 39 * 2);
     expect(t.grains[1]!.label).toBe('ws1 · opening 1');
     expect(t.grains[0]!.label).toBe('ws0 · 12:00');
   });
@@ -169,23 +187,82 @@ group('the field', () => {
           expect(t.bins.some((b) => cx > b.x && cx < b.x + b.w)).toBe(true);
           expect(g.o).toBe(1);
         }
-        expect(t.bins.reduce((s, b) => s + b.kept, 0)).toBe(kept.length);
-        expect(t.bins.reduce((s, b) => s + b.total, 0)).toBe(Math.min(n, MAX_GRAINS));
+        expect(sum(t, 'kept')).toBe(kept.length);
+        // The strata count what passes the committed meshes, among the drawn.
+        expect(sum(t, 'total')).toBe(band.slice(0, MAX_GRAINS).filter((m) => m >= 2).length);
       }
     }
   });
 
-  test('a sift never moves a stratum: bins are the same for any stack of the same length', () => {
+  test('a draft never moves a stratum: the strata stand on what the committed meshes pass', () => {
     const items = corpus(800, DAY / 5);
+    const stack = bands(items, 2, 4);
+    // A draft holds some of what reaches it (band 2) and keeps the rest (band 3).
+    const draft = (pick: (i: number) => boolean) => stack.map((m, i) => (m < 2 ? m : pick(i) ? 2 : 3));
     for (const arrange of ['when', 'ws', 'via', 'by']) {
-      const a = layoutTable(input(items, { committed: 2, arrange, band: bands(items, 2, 2) }));
-      const b = layoutTable(input(items, { committed: 2, arrange, band: bands(items, 2, 5, 3) }));
-      const c = layoutTable(input(items, { committed: 2, drafting: true, arrange, band: bands(items, 3, 3) }));
-      expect(binShape(b)).toEqual(binShape(a));
-      expect(binShape(c)).toEqual(binShape(a));
+      const a = layoutTable(input(items, { committed: 2, arrange, band: stack }));
+      const b = layoutTable(input(items, { committed: 2, drafting: true, arrange, band: draft((i) => i % 3 === 0) }));
+      const c = layoutTable(input(items, { committed: 2, drafting: true, arrange, band: draft((i) => i % 5 !== 1) }));
+      expect(binPlace(b)).toEqual(binPlace(a));
+      expect(binPlace(c)).toEqual(binPlace(a));
       expect(b.geo.fieldH).toBe(a.geo.fieldH);
-      expect(a.bins.map((x) => x.kept)).not.toEqual(b.bins.map((x) => x.kept));
+      // With no draft all of a stratum is kept; a draft takes grains out of it.
+      expect(a.bins.map((x) => x.kept)).toEqual(a.bins.map((x) => x.total));
+      expect(sum(b, 'kept')).toBe(draft((i) => i % 3 === 0).filter((m) => m === 3).length);
+      expect(b.bins.map((x) => x.kept)).not.toEqual(c.bins.map((x) => x.kept));
     }
+  });
+
+  test('a commit refits the field to what passes it; nothing passing, no strata', () => {
+    // A hundred days: weeks for the whole archive.
+    const items = corpus(300, DAY / 3);
+    expect(layoutTable(input(items)).bins[0]!.token).toMatch(/^on:\d{4}-W\d{2}$/);
+    // One mesh holds all but the last twenty days: the field is those days.
+    const recent = items.map((c) => (c.at > NOW - 20 * DAY ? 1 : 0));
+    const t = layoutTable(input(items, { committed: 1, band: recent }));
+    expect(t.bins.every((b) => /^on:\d{4}-\d{2}-\d{2}$/.test(b.token))).toBe(true);
+    expect(t.bins[0]!.token).toBe('on:2026-11-08');
+    expect(t.bins.at(-1)!.token).toBe('on:2026-11-28');
+    expect(sum(t, 'total')).toBe(recent.filter((m) => m === 1).length);
+    expect(sum(t, 'kept')).toBe(sum(t, 'total'));
+    // The grains go there.
+    for (const g of keptOf(t, recent, 1)) expect(t.bins.some((b) => g.x + GRAIN / 2 > b.x && g.x + GRAIN / 2 < b.x + b.w)).toBe(true);
+
+    // Workspaces, services and labs: only the ones in it.
+    const two = items.map((c) => (c.name === 'ws1' || c.name === 'ws3' ? 1 : 0));
+    expect(layoutTable(input(items, { committed: 1, arrange: 'ws', band: two })).bins.map((b) => b.token)).toEqual(['ws:ws1', 'ws:ws3']);
+    const codex = items.map((c) => (c.harness === 'codex_cli' ? 1 : 0));
+    expect(layoutTable(input(items, { committed: 1, arrange: 'via', band: codex })).bins.map((b) => b.token)).toEqual(['via:codex_cli']);
+
+    for (const arrange of ['when', 'ws', 'via', 'by']) {
+      const none = layoutTable(input(items, { committed: 1, arrange, band: items.map(() => 0) }));
+      expect(none.bins).toEqual([]);
+      expect(none.grains.every((g) => g.o === 0.4)).toBe(true);
+      // A draft over nothing is nothing too.
+      expect(layoutTable(input(items, { committed: 1, drafting: true, arrange, band: items.map(() => 0) })).bins).toEqual([]);
+    }
+  });
+
+  test('typing a draft never recomputes the strata; a commit does', () => {
+    let reads = 0;
+    // Every opening is said, so only the strata read when a conversation began.
+    const items: Item[] = corpus(300).map((c) => {
+      const at = c.at;
+      return { ...c, opening: 'x', get at() { reads++; return at; } };
+    });
+    const stack = bands(items, 1, 3);
+    for (const arrange of ['when', 'ws']) {
+      layoutTable(input(items, { committed: 1, arrange, band: stack }));
+      reads = 0;
+      for (const k of [2, 3, 7]) {
+        layoutTable(input(items, { committed: 1, drafting: true, arrange, band: stack.map((m, i) => (m < 1 ? m : i % k === 0 ? 1 : 2)) }));
+      }
+      layoutTable(input(items, { committed: 1, arrange, band: stack }));
+      expect(reads).toBe(0);
+    }
+    // The draft committed: a new base set, new strata.
+    layoutTable(input(items, { committed: 2, band: stack.map((m, i) => (m < 1 ? m : i % 2 === 0 ? 1 : 2)) }));
+    expect(reads).toBeGreaterThan(0);
   });
 
   test('pitch and size by how many are drawn', () => {
@@ -215,8 +292,8 @@ group('the field', () => {
     expect(t.bins[0]!.token).toBe('on:2026-10-30');
     expect(t.bins.at(-1)!.token).toBe('on:2026-11-28');
     for (let i = 1; i < t.bins.length; i++) expect(t.bins[i]!.x).toBeGreaterThan(t.bins[i - 1]!.x);
-    // A day goes by its number; the month is said where it turns, and a name that would run into it gives way.
-    expect(t.bins.slice(0, 4).map((b) => b.label)).toEqual(['30', '', 'Nov 1', '']);
+    // A day goes by its number; the month is said once, day first, and a name that would run into it gives way.
+    expect(t.bins.slice(0, 4).map((b) => b.label)).toEqual(['30', '', '1 Nov', '']);
     expect(t.bins.at(-1)!.label).toBe('28');
     expect(t.bins[0]!.title).toBe('30 Oct 2026 · 1 of 1 kept');
 
@@ -241,10 +318,67 @@ group('the field', () => {
     expect(t.bins[0]!.title).toBe('week 34, 2026 · 10 of 10 kept');
     // Mondays 17 Aug, 24 Aug, 31 Aug, 7 Sep … : the month on the first week that starts in it, and no name over another.
     const labels = t.bins.map((b) => b.label);
-    expect(labels.slice(0, 5)).toEqual(['Aug 17', '', '31', 'Sep 7', '14']);
-    expect(labels.filter((l) => /[a-z]/i.test(l))).toEqual(['Aug 17', 'Sep 7', 'Oct 5', 'Nov 2']);
+    expect(labels.slice(0, 5)).toEqual(['17 Aug', '', '31', '7 Sep', '14']);
+    expect(labels.filter((l) => /[a-z]/i.test(l))).toEqual(['17 Aug', '7 Sep', '5 Oct', '2 Nov']);
     const named = t.bins.filter((b) => b.label !== '');
     for (let i = 1; i < named.length; i++) expect(named[i]!.x).toBeGreaterThanOrEqual(named[i - 1]!.x + named[i - 1]!.label.length * LABEL_CHAR);
+  });
+
+  test('day labels: the month once, then the most kept first', () => {
+    // A busy 1st, then a quiet day just left of each busy one: each quiet day's
+    // number would run into its neighbour's.
+    const items = days({ 1: 6, 10: 1, 11: 6, 12: 1, 13: 6, 14: 1, 15: 6 });
+    const t = layoutTable(input(items));
+    expect(t.bins.map((b) => b.token.slice(-2))).toEqual(['01', '10', '11', '12', '13', '14', '15']);
+    // Placed left to right, the quiet days would take every busy day's label.
+    expect(t.bins.map((b) => b.label)).toEqual(['1 Nov', '', '11', '', '13', '', '15']);
+
+    // A draft that holds all of the 1st and the 10th: the month goes to the first day
+    // that keeps anything, an empty day wins nothing, and no stratum moves.
+    const empty = (c: Item) => c.id.startsWith('d1-') || c.id.startsWith('d10-');
+    const d = layoutTable(input(items, { drafting: true, band: items.map((c) => (empty(c) ? 0 : 1)) }));
+    expect(binPlace(d)).toEqual(binPlace(t));
+    expect(d.bins.map((b) => b.label)).toEqual(['1', '', '11 Nov', '', '13', '', '15']);
+  });
+
+  test('a stratum that keeps anything loses its label only to a month or to one that keeps as much', () => {
+    // Forty days over two months, unevenly busy.
+    const items: Item[] = [];
+    for (let d = 0; d < 40; d++) {
+      const n = [1, 6, 2, 1, 9, 3, 1][d % 7]!;
+      for (let k = 0; k < n; k++) items.push({ ...corpus(1)[0]!, id: `u${d}-${k}`, at: NOW - d * DAY - k * 3_600_000 });
+    }
+    const sifts: Partial<TableInput>[] = [
+      {},
+      { drafting: true, band: items.map((_, i) => ((i * 7) % 5 === 0 ? 0 : 1)) },
+      { drafting: true, band: items.map((_, i) => (i % 3 === 0 ? 1 : 0)) },
+      { committed: 1, band: items.map((_, i) => (i % 4 === 0 ? 0 : 1)) },
+      { committed: 1, drafting: true, band: items.map((_, i) => (i % 4 === 0 ? 0 : i % 9 < 4 ? 1 : 2)) },
+    ];
+    for (const over of sifts) {
+      const t = layoutTable(input(items, over));
+      expect(t.bins.every((b) => /^on:\d{4}-\d{2}-\d{2}$/.test(b.token))).toBe(true);
+      const lettered = (s: string) => /[a-z]/i.test(s);
+      // A month is said at most once, on its first day that keeps anything (or its first).
+      const months = new Map<string, number[]>();
+      t.bins.forEach((b, i) => months.set(b.token.slice(3, 10), [...(months.get(b.token.slice(3, 10)) ?? []), i]));
+      for (const strata of months.values()) {
+        const said = strata.filter((i) => lettered(t.bins[i]!.label));
+        expect(said.length).toBeLessThanOrEqual(1);
+        if (said.length === 1) expect(said[0]).toBe(strata.find((i) => t.bins[i]!.kept > 0) ?? strata[0]);
+      }
+      t.bins.forEach((b, i) => {
+        if (b.label !== '' || b.kept === 0) return;
+        const [a, z] = reach(b, String(Number(b.token.slice(-2))));
+        const blocked = t.bins.some((o, j) => {
+          if (o.label === '') return false;
+          const [oa, oz] = reach(o, o.label);
+          if (z <= oa || a >= oz) return false;
+          return lettered(o.label) || o.kept > b.kept || (o.kept === b.kept && (o.total > b.total || (o.total === b.total && j > i)));
+        });
+        expect(blocked).toBe(true);
+      });
+    }
   });
 
   test('workspaces by size, the tail as one other', () => {
@@ -260,6 +394,36 @@ group('the field', () => {
     // A name is cut to the room its stratum has, or left out.
     expect(t.bins.every((b) => b.label.length * LABEL_CHAR <= b.w + t.pitch)).toBe(true);
     expect(t.bins.some((b) => b.label !== '')).toBe(true);
+  });
+
+  test('a cut name takes the field\'s spare columns, until it fits or none are left', () => {
+    const named = (items: Item[]) => items.map((c) => ({ ...c, name: `a-workspace-with-a-long-name-${c.name.slice(2)}` }));
+    // Room enough: every name in full.
+    const few = named(corpus(30, DAY, 3));
+    const t = layoutTable(input(few, { arrange: 'ws' }));
+    expect(t.bins.map((b) => b.label)).toEqual(t.bins.map((b) => b.token.slice(3)));
+    for (let i = 1; i < t.bins.length; i++) expect(t.bins[i]!.x).toBe(t.bins[i - 1]!.x + t.bins[i - 1]!.w + t.pitch);
+    expect(t.bins.at(-1)!.x + t.bins.at(-1)!.w).toBeLessThanOrEqual(1440 - PAD);
+    // The grains still fill a stratum from its left column.
+    t.grains.forEach((g, i) => {
+      const b = t.bins.find((x) => x.token === `ws:${few[i]!.name}`)!;
+      expect(g.x + GRAIN / 2).toBeGreaterThan(b.x);
+      expect(g.x + GRAIN / 2).toBeLessThan(b.x + Math.ceil(b.total / t.rows) * t.pitch);
+    });
+
+    // Not room enough: the field is full, and the spare went round from the left to the names still cut.
+    const many = named(corpus(400, DAY / 4, 30));
+    const u = layoutTable(input(many, { arrange: 'ws' }));
+    const fieldEnd = u.geo.panX + PAD + Math.floor((u.geo.panW - 2 * PAD) / u.pitch) * u.pitch;
+    expect(u.bins.at(-1)!.x + u.bins.at(-1)!.w).toBe(fieldEnd);
+    const extra = u.bins.map((b) => b.w / u.pitch - Math.max(2, Math.ceil(b.total / u.rows)));
+    const cut = u.bins.map((b, i) => i).filter((i) => u.bins[i]!.label !== u.bins[i]!.token.slice(3) && u.bins[i]!.token !== '');
+    expect(cut.length).toBeGreaterThan(0);
+    expect(Math.max(...extra)).toBeGreaterThan(0);
+    const given = cut.map((i) => extra[i]!);
+    for (let k = 1; k < given.length; k++) expect(given[k]!).toBeLessThanOrEqual(given[k - 1]!);
+    expect(Math.max(...given) - Math.min(...given)).toBeLessThanOrEqual(1);
+    expect(u.bins.every((b) => b.label.length * LABEL_CHAR <= b.w + u.pitch)).toBe(true);
   });
 
   test('services and labs carry their marks', () => {

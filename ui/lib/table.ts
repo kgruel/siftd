@@ -122,40 +122,75 @@ export function unitWidth(width: number, committed: number): number {
 
 // ---- Strata ----------------------------------------------------------------------
 
-/** One way to bin the drawn grains, finest first among its kind. */
-interface Grouping {
-  /** Per drawn item, its bin. */
-  of: Int32Array;
-  bins: { token: string; name: string; label: string; mark: string; count: number }[];
+/** A stratum as a grouping makes it, before it has a place. */
+interface Stratum {
+  token: string;
+  name: string;
+  /** A day or a week: its day of the month (`7`); a month, quarter or year: its label. */
+  label: string;
+  /** A day or a week: the same with its month (`7 Nov`), said once a month; '' otherwise. */
+  lead: string;
+  /** A day or a week: its month (year * 12 + month), which `lead` is said once for; -1 otherwise. */
+  month: number;
+  mark: string;
+  count: number;
 }
 
-function whenGroupings(items: readonly Item[], drawn: number, offset: number): Grouping[] {
+/** One way to bin the base set, finest first among its kind. */
+interface Grouping {
+  /** Per drawn item, its bin, or -1 when a committed mesh holds it. */
+  of: Int32Array;
+  bins: Stratum[];
+}
+
+function whenGroupings(items: readonly Item[], drawn: number, base: Uint8Array, offset: number): Grouping[] {
   return PERIODS.map((unit: Period) => {
     const byKey = new Map<string, { start: number; index: number[]; span: Span }>();
     for (let i = 0; i < drawn; i++) {
+      if (base[i] === 0) continue;
       const span = spanAt(unit, items[i]!.at, offset);
       let bin = byKey.get(span.key);
       if (!bin) byKey.set(span.key, bin = { start: span.start, index: [], span });
       bin.index.push(i);
     }
     const ordered = [...byKey.values()].sort((a, b) => a.start - b.start);
-    const of = new Int32Array(drawn);
-    let lastMonth = -1, lastYear = -1;
-    const bins = ordered.map((bin, b) => {
+    const of = new Int32Array(drawn).fill(-1);
+    const daily = unit === 'day' || unit === 'week';
+    let lastYear = -1;
+    const bins = ordered.map((bin, b): Stratum => {
       for (const i of bin.index) of[i] = b;
+      // A week goes by its Monday.
       const d = new Date(bin.start);
-      const month = d.getUTCFullYear() * 12 + d.getUTCMonth(), year = d.getUTCFullYear();
-      // A day or a week goes by its day of the month, and says the month when it turns.
+      const year = d.getUTCFullYear(), mon = MONTH_SHORT[d.getUTCMonth()]!, date = d.getUTCDate();
       let label = '';
       if (unit === 'year') label = `${year}`;
       else if (unit === 'quarter') label = year !== lastYear ? `${year}` : '';
-      else if (unit === 'month') label = MONTH_SHORT[d.getUTCMonth()]!;
-      else label = month !== lastMonth ? `${MONTH_SHORT[d.getUTCMonth()]} ${d.getUTCDate()}` : `${d.getUTCDate()}`;
-      lastMonth = month; lastYear = year;
-      return { token: `on:${bin.span.key}`, name: bin.span.name, label, mark: '', count: bin.index.length };
+      else if (unit === 'month') label = mon;
+      else label = `${date}`;
+      lastYear = year;
+      return {
+        token: `on:${bin.span.key}`, name: bin.span.name, label,
+        lead: daily ? `${date} ${mon}` : '', month: daily ? year * 12 + d.getUTCMonth() : -1,
+        mark: '', count: bin.index.length,
+      };
     });
     return { of, bins };
   });
+}
+
+/**
+ * A day or a week goes by its number (`8`), and each month is said once (`7 Nov`),
+ * on its first stratum that keeps anything, or its first when none does. Day
+ * first, so the number stands over its own column and not the next.
+ */
+function dateLabels(bins: readonly Stratum[], kept: Int32Array): string[] {
+  const lead = new Map<number, number>();
+  bins.forEach((b, i) => {
+    if (b.month < 0) return;
+    const at = lead.get(b.month);
+    if (at === undefined || (kept[at] === 0 && kept[i]! > 0)) lead.set(b.month, i);
+  });
+  return bins.map((b, i) => (b.month >= 0 && lead.get(b.month) === i ? b.lead : b.label));
 }
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -163,14 +198,19 @@ const knownHarness = (h: string) => Object.hasOwn(HARNESS_MARKS, h);
 export const harnessKey = (h: string) => (knownHarness(h) ? h : 'unknown');
 export const harnessName = (h: string) => (knownHarness(h) ? HARNESS_MARKS[h]!.name : h);
 
-function facetGroupings(items: readonly Item[], drawn: number, arrange: Exclude<Arrange, 'when'>): Grouping[] {
+function facetGroupings(items: readonly Item[], drawn: number, base: Uint8Array, arrange: Exclude<Arrange, 'when'>): Grouping[] {
   const keyOf = arrange === 'ws' ? (c: Item) => c.name : arrange === 'via' ? (c: Item) => c.harness : (c: Item) => c.vendor;
   const counts = new Map<string, number>();
-  for (let i = 0; i < drawn; i++) { const k = keyOf(items[i]!); counts.set(k, (counts.get(k) ?? 0) + 1); }
+  const rankOfItem = new Int32Array(drawn).fill(-1);
+  const keys: string[] = new Array(drawn);
+  for (let i = 0; i < drawn; i++) {
+    if (base[i] === 0) continue;
+    const k = keys[i] = keyOf(items[i]!);
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
   const ranked = [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   const rankOf = new Map(ranked.map(([k], r) => [k, r]));
-  const rankOfItem = new Int32Array(drawn);
-  for (let i = 0; i < drawn; i++) rankOfItem[i] = rankOf.get(keyOf(items[i]!))!;
+  for (let i = 0; i < drawn; i++) if (base[i] !== 0) rankOfItem[i] = rankOf.get(keys[i]!)!;
 
   const describe = (key: string) => arrange === 'ws'
     ? { token: `ws:${key}`, name: key, mark: '' }
@@ -185,12 +225,12 @@ function facetGroupings(items: readonly Item[], drawn: number, arrange: Exclude<
   for (let k = first; k >= 1; k--) if (!(k === total - 1 && first === total)) named.push(k);
   if (total === 0) named.push(0);
   return named.map((k) => {
-    const bins = ranked.slice(0, k).map(([key, count]) => ({ ...describe(key), label: '', count }));
+    const bins: Stratum[] = ranked.slice(0, k).map(([key, count]) => ({ ...describe(key), label: '', lead: '', month: -1, count }));
     if (k < total) {
-      bins.push({ token: '', name: 'other', mark: arrange === 'ws' ? '' : 'unknown', label: '', count: ranked.slice(k).reduce((n, [, c]) => n + c, 0) });
+      bins.push({ token: '', name: 'other', mark: arrange === 'ws' ? '' : 'unknown', label: '', lead: '', month: -1, count: ranked.slice(k).reduce((n, [, c]) => n + c, 0) });
     }
-    const of = new Int32Array(drawn);
-    for (let i = 0; i < drawn; i++) of[i] = Math.min(rankOfItem[i]!, k);
+    const of = new Int32Array(drawn).fill(-1);
+    for (let i = 0; i < drawn; i++) if (rankOfItem[i]! >= 0) of[i] = Math.min(rankOfItem[i]!, k);
     return { of, bins };
   });
 }
@@ -198,22 +238,30 @@ function facetGroupings(items: readonly Item[], drawn: number, arrange: Exclude<
 /** A stratum's name is engraved in `Plate`: this wide a letter, with its tracking. */
 export const LABEL_CHAR = 7.5;
 const LABEL_GAP = 10;
+/** A mark before a name, with its gap. */
+const MARK_W = 15;
+
+/** How many letters of a name a stratum this wide has room for. */
+const roomFor = (w: number, mark: string, pitch: number) => Math.floor((w + pitch - LABEL_GAP - (mark === '' ? 0 : MARK_W)) / LABEL_CHAR);
 
 /**
- * Which strata are named, so no name runs into the next. Dates keep their
- * text and give way to each other (one that says a month goes first); a
- * facet's name is cut to the room its stratum has.
+ * Which strata are named, so no name runs into the next. A facet's name is cut
+ * to the room its stratum has. Dates keep their text and give way to each
+ * other: the ones that say a month go first, then every other one by its
+ * number; within each, the stratum that keeps the most goes first, then the
+ * one with the most in it, then the later. So a stratum that keeps anything
+ * loses its label only to a month, or to one that keeps at least as much.
  */
-export function fitLabels(bins: readonly { x: number; w: number; label: string; mark: string }[], arrange: Arrange, pitch: number): string[] {
+export function fitLabels(
+  bins: readonly { x: number; w: number; label: string; mark: string; kept: number; total: number }[], arrange: Arrange, pitch: number,
+): string[] {
   if (arrange !== 'when') {
     return bins.map((b) => {
-      const room = Math.floor((b.w + pitch - LABEL_GAP - (b.mark === '' ? 0 : 15)) / LABEL_CHAR);
+      const room = roomFor(b.w, b.mark, pitch);
       if (b.label.length <= room) return b.label;
       return room >= 4 ? `${b.label.slice(0, room - 1)}…` : '';
     });
   }
-  // Dates: the ones that say a month go first, the latest of them winning; one
-  // that loses, and every other day, goes by its number where there is room.
   const out = bins.map(() => '');
   const taken: [number, number][] = [];
   const place = (i: number, text: string) => {
@@ -224,13 +272,31 @@ export function fitLabels(bins: readonly { x: number; w: number; label: string; 
     return true;
   };
   const lettered = (text: string) => /[a-z]/i.test(text);
-  for (let i = bins.length - 1; i >= 0; i--) if (lettered(bins[i]!.label)) place(i, bins[i]!.label);
-  for (let i = 0; i < bins.length; i++) {
+  const order = bins.map((_, i) => i).sort((a, b) => bins[b]!.kept - bins[a]!.kept || bins[b]!.total - bins[a]!.total || b - a);
+  for (const i of order) if (lettered(bins[i]!.label)) place(i, bins[i]!.label);
+  for (const i of order) {
     if (out[i] !== '') continue;
-    const short = bins[i]!.label.replace(/^[a-z]+ /i, '');
-    if (!lettered(short)) place(i, short);
+    // One that said its month and lost goes by its number.
+    const bare = bins[i]!.label.replace(/ [a-z]+$/i, '');
+    if (!lettered(bare)) place(i, bare);
   }
   return out;
+}
+
+/**
+ * Columns left over in the field go to the strata whose names are cut: one
+ * each, from the left, round and round until every name fits or none is left.
+ * The grains still fill each stratum from its left column.
+ */
+function widen(cols: number[], bins: readonly Stratum[], avail: number, pitch: number): void {
+  let spare = avail - cols.reduce((n, c) => n + c, 0) - Math.max(0, cols.length - 1);
+  while (spare > 0) {
+    let gave = false;
+    for (let b = 0; b < cols.length && spare > 0; b++) {
+      if (bins[b]!.name.length > roomFor(cols[b]! * pitch, bins[b]!.mark, pitch)) { cols[b]!++; spare--; gave = true; }
+    }
+    if (!gave) return;
+  }
 }
 
 /** Columns a grouping needs at `rows` rows: each bin side by side, one empty column between. */
@@ -269,14 +335,19 @@ function choose(groupings: readonly Grouping[], minw: number, avail: number): { 
   return { pick, rows: need[pick]! };
 }
 
-// One answer's groupings are kept: they depend on the corpus, the arrangement
-// and the offset only, so typing a mesh never recomputes them.
-let memo: { items: readonly Item[]; drawn: number; arrange: Arrange; offset: number; groupings: Grouping[] } | null = null;
+// One answer's groupings are kept: they depend on the corpus, the base set (what
+// passes every committed mesh), the arrangement and the offset only, so typing
+// a draft never recomputes them. The base set is keyed by its membership, one
+// byte per drawn grain, compared in full: as cheap as hashing it, and exact.
+let memo: { items: readonly Item[]; base: Uint8Array; arrange: Arrange; offset: number; groupings: Grouping[] } | null = null;
 
-function groupingsFor(items: readonly Item[], drawn: number, arrange: Arrange, offset: number): Grouping[] {
-  if (memo && memo.items === items && memo.drawn === drawn && memo.arrange === arrange && memo.offset === offset) return memo.groupings;
-  const groupings = arrange === 'when' ? whenGroupings(items, drawn, offset) : facetGroupings(items, drawn, arrange);
-  memo = { items, drawn, arrange, offset, groupings };
+const sameSet = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+function groupingsFor(items: readonly Item[], base: Uint8Array, arrange: Arrange, offset: number): Grouping[] {
+  if (memo && memo.items === items && memo.arrange === arrange && memo.offset === offset && sameSet(memo.base, base)) return memo.groupings;
+  const drawn = base.length;
+  const groupings = arrange === 'when' ? whenGroupings(items, drawn, base, offset) : facetGroupings(items, drawn, base, arrange);
+  memo = { items, base, arrange, offset, groupings };
   return groupings;
 }
 
@@ -295,11 +366,14 @@ export function layoutTable(input: TableInput): Table {
   const drawn = Math.min(input.items.length, MAX_GRAINS);
   const pitch = drawn <= DENSE ? 12 : 8;
 
-  // The strata: from every drawn grain, so a sift only takes grains out of them.
+  // The strata: from the base set, what passes every committed mesh. A commit
+  // refits the field to what is kept; a draft only takes grains out of it.
   const fieldX = panX + PAD;
   const avail = Math.max(1, Math.floor((panW - 2 * PAD) / pitch));
   const minw = arrange === 'when' ? 1 : 2;
-  const groupings = groupingsFor(input.items, drawn, arrange, input.offset);
+  const base = new Uint8Array(drawn);
+  for (let i = 0; i < drawn; i++) if (input.band[i]! >= input.committed) base[i] = 1;
+  const groupings = groupingsFor(input.items, base, arrange, input.offset);
   const { pick, rows } = choose(groupings, minw, avail);
   const grouping = groupings[pick]!;
 
@@ -335,19 +409,21 @@ export function layoutTable(input: TableInput): Table {
   const kept = new Int32Array(grouping.bins.length);
   const isKept = (i: number) => input.band[i] === meshCount;
   for (let i = 0; i < drawn; i++) if (isKept(i)) kept[grouping.of[i]!]!++;
+  const binCols = grouping.bins.map((b) => Math.max(minw, Math.ceil(b.count / rows)));
+  if (arrange !== 'when') widen(binCols, grouping.bins, avail, pitch);
+  const labels = arrange === 'when' ? dateLabels(grouping.bins, kept) : grouping.bins.map((b) => b.name);
   const binCol: number[] = [];
-  const binCols: number[] = [];
   let col = 0;
   const bins: Bin[] = grouping.bins.map((b, index) => {
-    const cols = Math.max(minw, Math.ceil(b.count / rows));
-    binCol.push(col); binCols.push(cols);
+    const cols = binCols[index]!;
+    binCol.push(col);
     const x = wide ? fieldX + col * pitch : 0, w = wide ? cols * pitch : 0;
     col += cols + 1;
     return {
       token: b.token,
       x,
       w,
-      label: arrange === 'when' ? b.label : b.name,
+      label: labels[index]!,
       mark: b.mark,
       kept: kept[index]!,
       total: b.count,
@@ -372,7 +448,7 @@ export function layoutTable(input: TableInput): Table {
       ore: c.ore,
       // Three speeds, fixed per conversation, so a pile lands as a scatter and not as a slab.
       lane: i % 3,
-      d: (i % 3) * 60 + (i % 40) * 3,
+      d: (i % 3) * 40 + (i % 40) * 2,
       label: c.opening === '' ? `${c.name} · ${shortWhen(c.at, input.epoch, input.offset)}` : `${c.name} · ${c.opening.slice(0, 64)}`,
     };
   };

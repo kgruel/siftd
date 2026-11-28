@@ -1,6 +1,6 @@
 import { describe as group, expect, test } from 'bun:test';
 import {
-  describe, harnessFor, markOf, monthKey, parseMesh, parseSpan, passes, periodKey, quarterKey, spanAt, vendorFor, weekKey, yearKey,
+  describe, harnessFor, inWorkspace, looksLikeFilter, markOf, monthKey, parseMesh, parseSpan, passes, periodKey, quarterKey, spanAt, vendorFor, weekKey, yearKey,
   type Sample,
 } from '../lib/mesh';
 
@@ -16,7 +16,7 @@ const passesAt = (token: string, c: Sample, offset = 0) => passes(parseMesh(toke
 
 group('parseMesh', () => {
   test.each([
-    ['sqlite migration', { kind: 'text', value: 'sqlite migration', negate: false }],
+    ['sqlite migration', { kind: 'text', value: 'sqlite migration', negate: false, odd: false }],
     ['ws:siftd', { kind: 'ws', value: 'siftd', negate: false }],
     ['workspace:Portal', { kind: 'ws', value: 'portal', negate: false }],
     ['in:Portal', { kind: 'ws', value: 'portal', negate: false }],
@@ -180,8 +180,7 @@ group('via and by', () => {
     expect(passesAt('#rev', sample())).toBe(true);
     expect(passesAt('7d', sample({ at: NOW - 6 * 24 * HOUR }))).toBe(true);
     expect(passesAt('7d', sample({ at: NOW - 8 * 24 * HOUR }))).toBe(false);
-    expect(passesAt('$>2', sample())).toBe(true);
-    expect(passesAt('$<2', sample({ cost: null }))).toBe(true);
+    expect(passesAt('$>1', sample())).toBe(true);
     expect(passes(parseMesh('sqlite'), sample(), NOW, 0, new Set(['other']))).toBe(false);
     expect(passes(parseMesh('-sqlite'), sample(), NOW, 0, new Set(['other']))).toBe(true);
     expect(passes(parseMesh('sqlite'), sample(), NOW, 0, null)).toBe(true);
@@ -199,6 +198,95 @@ group('via and by', () => {
     expect(markOf(parseMesh('via:codex'))).toBe('codex_cli');
     expect(markOf(parseMesh('by:google'))).toBe('google');
     expect(markOf(parseMesh('ws:siftd'))).toBe('');
+  });
+});
+
+group('in: the workspace\'s name, or its path at a segment', () => {
+  const at = (name: string, workspace: string) => sample({ name, workspace });
+  test('a word is found in the name, not in the path above it', () => {
+    const c = at('siftd', '/home/ada/code/siftd');
+    expect(passesAt('in:sift', c)).toBe(true);
+    expect(passesAt('ws:IFT', c)).toBe(true);
+    // Every workspace lives under ~/code or /home: neither is a name.
+    expect(passesAt('in:code', c)).toBe(false);
+    expect(passesAt('in:home', c)).toBe(false);
+    expect(passesAt('in:ada', c)).toBe(false);
+    expect(passesAt('-in:code', c)).toBe(true);
+  });
+
+  test('a value with a slash reads the path, starting at a segment', () => {
+    const c = at('siftd', '/home/ada/code/siftd');
+    expect(passesAt('ws:code/siftd', c)).toBe(true);
+    expect(passesAt('in:code/sift', c)).toBe(true);
+    expect(passesAt('in:/home/ada', c)).toBe(true);
+    expect(passesAt('in:ode/siftd', c)).toBe(false);
+    expect(passesAt('in:/ada', c)).toBe(true);
+    expect(passesAt('in:/code/siftd/ui', c)).toBe(false);
+  });
+
+  test('a trailing slash ends the segment too', () => {
+    expect(inWorkspace('siftd/', 'siftd', '/home/ada/code/siftd')).toBe(true);
+    expect(inWorkspace('siftd/', 'ui', '/home/ada/code/siftd/ui')).toBe(true);
+    expect(inWorkspace('siftd/', 'siftd-old', '/home/ada/code/siftd-old')).toBe(false);
+    expect(inWorkspace('siftd/', 'siftd', '/home/ada/code/siftd/')).toBe(true);
+  });
+});
+
+group('cost, tokens and turns: strict bounds; an unknown cost passes no cost test', () => {
+  test('over is strictly over, under strictly under', () => {
+    const c = sample({ cost: 5, tokens: 1_000_000, turns: 10 });
+    expect(passesAt('$>5', c)).toBe(false);
+    expect(passesAt('$>4.99', c)).toBe(true);
+    expect(passesAt('$<5', c)).toBe(false);
+    expect(passesAt('cost:<5.01', c)).toBe(true);
+    expect(passesAt('>$5', c)).toBe(false);
+    expect(passesAt('tokens:>1m', c)).toBe(false);
+    expect(passesAt('tokens:>999k', c)).toBe(true);
+    expect(passesAt('tokens:<1m', c)).toBe(false);
+    expect(passesAt('turns:>10', c)).toBe(false);
+    expect(passesAt('turns:>9', c)).toBe(true);
+    expect(passesAt('turns:<10', c)).toBe(false);
+    expect(passesAt('turns:<11', c)).toBe(true);
+  });
+
+  test('an unknown cost is neither over nor under; turned over, a cost mesh keeps it', () => {
+    const unknown = sample({ cost: null });
+    expect(passesAt('$<1', unknown)).toBe(false);
+    expect(passesAt('$>0', unknown)).toBe(false);
+    expect(passesAt('-$<1', unknown)).toBe(true);
+    expect(passesAt('-$>5', unknown)).toBe(true);
+    // A free one is known: it is under a dollar.
+    expect(passesAt('$<1', sample({ cost: 0 }))).toBe(true);
+  });
+});
+
+group('a filter that did not parse still searches its words, flagged odd', () => {
+  test.each([
+    'on:yesterday', 'on:2026-13', 'on:', '-on:friday', 'on:2026-Q5',
+    'via:', 'in:', 'ws:', 'by:', 'model:', 'tag:', 'in:   ',
+    'tokens:5m', 'tokens:>1x', 'turns:10', 'turns:>', 'cost:5', 'cost:>abc', 'since:yesterday', 'last:week',
+    '$', '$>', '$<', '$>abc', '$<<5', '>5', '<10', '>=5', '>$abc', '-$>x',
+    'date:2026-11-20', 'service:codex', 'lab:openai', 'label:review', 'labels:x', 'tags:review', 'project:siftd', 'repo:siftd', 'vendor:openai', 'Date:today', 'date: 2026',
+    '2026-02-30', '2025-W53', '2026-00',
+    // A filter typed inside a word search, outside any quote.
+    'sqlite in:siftd', 'migration -via:codex', 'error on:2026-11-20', 'slow $>5',
+  ])('%s', (token) => {
+    const spec = parseMesh(token);
+    expect(spec).toMatchObject({ kind: 'text', odd: true });
+  });
+
+  test.each([
+    'sqlite migration', 'http://localhost:8792', 'https://example.com/a:b', 'foo::bar', 'std::vector', 'key: value', 'a:b', 'note:', 'TODO: fix',
+    '$5', '$HOME', '$PATH:/usr/bin', '<div>', '->', '-', '#', '# heading', '2026', '2026-Q4', '2026-3', '"in:siftd"', '"date:2026" migration', 'C:\\Users',
+    'mode:dark', 'type: module', 'localhost:3000', '12:30',
+  ])('%s is content', (token) => {
+    expect(parseMesh(token)).toMatchObject({ kind: 'text', odd: false });
+  });
+
+  test('what parses is never odd, and an odd mesh keeps its words and its turn', () => {
+    for (const token of ['on:2026', 'in:siftd', '$>5', '7d', '#review', '2026-11-20']) expect(parseMesh(token).kind).not.toBe('text');
+    expect(parseMesh('-date:2026')).toEqual({ kind: 'text', value: 'date:2026', negate: true, odd: true });
+    expect(looksLikeFilter('a word or two')).toBe(false);
   });
 });
 

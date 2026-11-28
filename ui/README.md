@@ -12,54 +12,121 @@ siftd serve --ui ui/dist         # serve it at / beside the API
 
 ## The idea
 
-One instrument instead of pages. Every conversation is a **grain**. A **mesh**
-is one test: a word, a workspace, a model, a span of days, a cost. Grains a mesh
-holds rest in a pile on top of it; the rest fall to the next mesh; what passes
-them all lands in the **pan**, which is the list beside the tower. Because every
-mesh shows what it holds, a sift is legible: you can see which test removed
-what, look at any pile, turn a mesh over to keep what it was holding, or lift it
-out.
+One instrument instead of pages, read left to right. Every conversation is a
+**grain**. A **mesh** is one test (a word, a workspace, a service, a lab, a span
+of days, a cost) and stands as a screen across the table. What it holds back
+rests as dust in the **bay** before it; the rest goes on. What passes every
+screen lands in the **pan**, which is most of the window.
+
+```
+ hopper │ bay ║ bay ║ slot ┆ the pan
+  all   │     ║     ║ next ┆   assay strip   what it is made of, by service and by lab
+  472   │ ▒▒  ║ ▒   ║      ┆   field         the kept grains, in strata
+        │ ▒▒▒ ║ ▒▒  ║      ┆   list          the conversations: the real interface
+```
+
+- **The slot** is where the next mesh will stand. It is always there, so the
+  pan does not jump sideways on a first keystroke. A draft fills it as you type:
+  the grains move before you commit.
+- **A bay pulls out as a tray**: press a mesh's nameplate to list what it is
+  holding. Turn the mesh over to keep those instead, or lift it out.
+- **The assay strip** says what the pan is made of, by service (`via`) and by
+  lab (`by`), each with its own mark. Every part is a mesh: press it and it
+  stands up.
+- **The field** draws the kept grains in strata: by day, week or month
+  (whichever fits), by workspace, by service or by lab. A stratum's label is a
+  mesh too. Grain size is the conversation's tokens; colour is the lab.
+- **The list** is the interface. Its rows grow as the count falls: dense rows
+  among many, taller ones with the matching passage among a few dozen, slabs
+  among a handful. Its columns give way as meshes take the pan's room; the
+  title never does.
+- **A conversation opens inside the pan.** The list folds to a rail, the kept
+  grains line up as a spine beside it, and the sift stays where it was. The
+  conversation is a sieve of its own: what was asked and said always passes;
+  thinking and tool calls are folded to one line until their layer is switched
+  on (`thought`, `tools`, one family of tool, `failed`). Its **core** is the
+  whole conversation edge on, a column a turn. A tool call opens to what it was
+  given and what came back. Labels go on and come off here.
+- **The assay** (`/assay`) weighs whatever is in the pan: six figures, day by
+  day or week by week, by service, lab, model and workspace, when in the week,
+  how big, labels, tools, the heaviest. Every named line is a mesh.
 
 | You write | It keeps conversations that |
 |---|---|
 | `sqlite migration` | mention every word (each as a prefix); quote a phrase to match it exactly |
-| `ws:siftd` `model:fable` `tag:review` `#review` | are in that workspace, used that model, carry that tag |
+| `in:siftd` `ws:siftd` | are in that workspace |
+| `via:codex` `by:anthropic` `model:fable` | ran in that service, were made by that lab, used that model |
+| `tag:review` `#review` | carry that label |
 | `7d` `24h` `2w` | started within that long |
+| `on:2026-11-20` `on:2026-W47` `on:2026-11` `2026` | started on that day, week, month, quarter or year |
 | `$>5` `$<1` `tokens:>1m` `turns:>10` | cost, weigh or run that much |
-| `-ws:bench` | fail the test: a leading `-` turns any mesh over |
+| `-in:bench` | fail the test: a leading `-` turns any mesh over |
 
-The stack lives in the address (`/?m=ws:siftd|sqlite`), so a sift survives a
-reload and can be sent. Keys: `/` focuses the field, Return adds the mesh, Tab
-takes the first suggestion, Backspace on an empty field lifts the last mesh, the
-arrows walk the pan, Return opens the selected conversation, Escape steps back
-out. In a conversation, `j`/`k` move by turn and Escape returns to the sift.
+The stack lives in the address on every route (`/?m=in:siftd|sqlite`,
+`/c/<id>?m=…`, `/assay?m=…`), so a sift survives a reload, can be sent, and is
+still there behind a conversation.
+
+Keys: `/` focuses the field, Return stands the mesh up, Tab takes the first
+suggestion, Backspace on an empty field lifts the last mesh, the arrows walk
+the list, Return opens the selected conversation, Escape steps back out. In a
+conversation `j`/`k` move by turn, the arrows step to the neighbouring kept
+conversation and Escape returns to the pan.
+
+A window narrower than 900px gets the same sift as a page: the meshes are a
+strip of chips, the pan is the list, a conversation takes the screen, and no
+grains are drawn.
 
 ## How it is put together
 
 | File | Holds |
 |---|---|
-| `app.contract` | The view, in Exact's Contract language: shapes, routes, state, the keyboard, layout and motion. |
-| `app.tamber` | The palette ("assay"): paper and ink, one accent for what is kept, a mineral tint per model vendor. |
-| `app.ts` | The data module. Loads every conversation once (`/api/v1/conversations?visible=opening`), then answers each sift from memory. Only a text mesh asks the server. |
+| `app.contract` | The table: the bar, the hopper, bays and screens, the slot, the pan, the grain layer, the tray, the keyboard, and the routes. |
+| `parts.contract` | The two type styles, and a conversation as one row at each size the pan shows it. |
+| `reader.contract` | A conversation inside the pan: its core, its layers, its turns, a tool call opened, its labels. |
+| `assay.contract` | The stats page. |
+| `marks.contract` | The service and lab marks as SVG paths. Generated by `tools/gen-marks.ts` from `lib/marks.ts` and `assets/marks/` (sources and licences in `assets/marks/SOURCES.md`). |
+| `shapes.contract` | The seam: every shape a source answers with. |
+| `app.tamber` | The palette: paper and ink, one accent for what is kept, a mineral tint per lab. |
+| `app.ts` | Wiring only: the sources and the grants. |
+| `lib/corpus.ts` | Loads every conversation once (`/api/v1/conversations?visible=opening,harness`) and answers each sift from memory. Only a text mesh asks the server. |
 | `lib/mesh.ts` | The mesh grammar above. |
-| `lib/tower.ts` | Where each grain sits. |
-| `lib/format.ts`, `lib/transcript.ts` | Numbers and dates; a conversation folded for reading. |
+| `lib/table.ts` | The geometry: the only place a length is decided, so the columns and the grains land on the same numbers. |
+| `lib/sift.ts` | The `sift` source: meshes, shares, rows, the tray, hints. |
+| `lib/reader.ts`, `lib/transcript.ts` | The `transcript`, `callDetail` and `tag` sources; a conversation as events, layers, folds and strata. |
+| `lib/assay.ts` | The `assay` source. |
+| `lib/format.ts`, `lib/marks.ts` | Numbers and dates; which mark and name a service or lab goes by. |
+| `MOTION.md` | The timing sheet: what moves, how long, on which curve, and what deliberately does not. Written before the build. |
 | `server.ts` | A five-conversation stand-in for `siftd serve`, for the tests only. |
+| `tools/` | A 20,000-conversation stand-in, a frame sampler and a screenshot tool (`tools/README.md`). |
 | `app.test.contract`, `tests/` | Browser journeys; unit tests. |
-| `assets/fonts/` | Ioskeley Mono and Newsreader, subset to Latin plus code symbols. Both are OFL; the licenses sit beside them. |
+| `assets/fonts/` | Ioskeley Mono and Newsreader, subset to Latin plus code symbols. Both are OFL; the licences sit beside them. |
 
 Rules that are easy to break:
 
-- **Grains keep the corpus's order** in the list `app.ts` returns, whichever pile
-  they are in. A node that changes place in a list is re-inserted by the browser,
-  which ends its transition, and then nothing falls. `tests/tower.test.ts` holds this.
-- **`app.ts` reads no clock.** Exact refuses it there; the launch time arrives as
-  an argument (`with time.epochAtZero`), which also lets the last answer paint at
-  once on the next launch.
+- **The list never animates.** Rows and counts are redrawn in the frame the
+  answer lands. Grains explain; they may trail, they may not block. `MOTION.md`
+  has the reasons.
+- **Grains keep the corpus's order** in the list the source returns, whichever
+  pile they are in. A node that changes place in a list is re-inserted by the
+  browser, which ends its transition, and then nothing travels.
+  `tests/table.test.ts` holds this.
+- **`lib/table.ts` decides every length.** A padding changed in a contract and
+  not there puts the grains beside their columns.
+- **The data module reads no clock.** Exact refuses it there; the launch time
+  arrives as an argument (`with time.epochAtZero`).
 - **Every request is same-origin.** `SIFTD_API` is unset in a real build. The
   tests set it to the stand-in, which is why `./dev ui` unsets it before building.
 - **A source answers exactly its declared shape.** An extra field fails the
-  resource: build each record field by field.
+  resource: build each record field by field, and change `shapes.contract` in
+  the same commit (`bun exact.mjs contract types app.contract -o app.contract.d.ts`
+  regenerates the types).
+- **A second top-level route is a tab**, and the router will not replace one
+  tab's root with another's. The conversation and the assay are children of
+  `home` for that reason.
+- **Work in progress builds to `ui/dist.next`**, never `ui/dist`: Exact refuses
+  an `--out` outside `dist` or `target`, so build to `target/next` and copy.
+
+SANITY-CHECKS-GO-HERE
 
 ## Exact
 
@@ -69,19 +136,33 @@ against revision `bb94e796116ed257544b7bfa9d88bb4afd03af1b`; upgrade on purpose.
 Its guide for agents is `docs/start-here.md` in that checkout, and
 `bun exact.mjs contract vocab <name>` answers any name.
 
-Two things this revision does on the web that shaped the code:
+What this revision does on the web that shaped the code (measured with probe
+apps before the build):
 
-- A spring (`-exact-spring`) on a `translate` bound to data is not played, so
-  the fall is a CSS easing with a little overshoot.
+- One layout persists across routes: nothing remounts, so the table, the
+  grains and their running transitions survive opening a conversation.
+- Transitions run on translate, scale, rotate, opacity, colours, box-shadow and
+  a numeric height. They are refused on width, flex, left, filter and
+  clip-path, which is why the pan's edge is its own translated line and the
+  grains are 10px boxes moved by translate and sized by scale.
+- A spring costs about 1.3 ms of main thread per node per commit; a CSS easing
+  costs nothing. The first version's springs looked unplayed for that reason.
+  Every curve here is a CSS easing.
+- CSS-eased translate holds 60 fps to about 2,000 nodes and drops frames at
+  5,000, so at most 2,000 grains are drawn (the newest) and the hopper says so.
+  Counts, the list and the assay are always exact.
 - Markdown is rendered by a WebAssembly module, so `siftd serve --ui` adds
   `'wasm-unsafe-eval'` to its Content-Security-Policy (and only then).
 
 ## Not here yet
 
+- **Live sessions.** The server has no JSON route for them.
+- **Sub-agent links.** A conversation that spawned others does not say so: the
+  API does not serialise the link.
 - **Sign-in.** The UI sends no token. It works against `siftd serve --no-auth`
   or a server with no `[serve.auth]`; against an authenticated server every read
   is refused and the page says the archive is not answering.
 - **Packaging.** `ui/dist` is not in the wheel. Shipping it means either
   committing the build or giving CI an Exact checkout.
-- What the built-in UI has and this does not: live sessions, tag editing, export,
-  the stats page, tool-call contents and thinking in a transcript.
+- **Every grain past 2,000.** The data module's canvas could draw 20,000, in
+  one colour and without the travel; it is not used.

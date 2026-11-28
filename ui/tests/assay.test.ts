@@ -41,8 +41,8 @@ const stats: Stats = {
   counts: { conversations: 472, prompts: 2870, responses: 36817, tool_calls: 39734, workspaces: 52, models: 28 },
   top_tools: [{ name: 'read', usage_count: 10 }, { name: 'shell.execute', usage_count: 40 }],
 };
-const run = (weigh = 'count', stack = '', st: Stats | null = stats, list = kept) =>
-  assayOf(list, list, { stack, weigh, epoch: EPOCH, offset: OFFSET, stats: st });
+const run = (weigh = 'count', stack = '', st: Stats | null = stats, list = kept, width = 1440) =>
+  assayOf(list, list, { stack, weigh, epoch: EPOCH, offset: OFFSET, width, stats: st });
 
 test('facts', () => {
   const a = run();
@@ -66,7 +66,8 @@ test('weeks include empty ones and read in local time', () => {
   const w = lastWeeks();
   expect(w.map((x) => x.key)).toEqual(['2026-W44', '2026-W45', '2026-W46', '2026-W47', '2026-W48']);
   expect(w[0]!.token).toBe('on:2026-W44');
-  expect(w.map((x) => x.label)).toEqual(['', 'Nov', '', '', '']);
+  // Monday's day, month first on a new month; a month label is wider than its bar, so it crowds out the next
+  expect(w.map((x) => x.label)).toEqual(['26', '2 Nov', '', '16', '23']);
   expect(w[2]!.parts).toEqual([]);
   expect(w[2]!.title).toBe('week 46, 2026 · 0 conversations · 0 tokens · $0.00');
   expect(w[0]!.title).toBe('week 44, 2026 · 1 conversation · 5.0k tokens · $0.50');
@@ -94,13 +95,14 @@ test('week cap keeps the most recent 60', () => {
   expect(w.length).toBe(60);
   expect(w[59]!.parts.length).toBe(1);
   expect(w[0]!.label).not.toBe('');
+  expect(w[0]!.label).toMatch(/^\d+ [A-Z][a-z]{2}$/);
 });
 
 test('a span over 62 days stays week by week', () => {
   const a = run('count', '', stats, stretched);
   expect(a.period).toBe('week');
   expect(a.weeks[0]!.key).toBe('2026-W31');
-  expect(a.weeks[0]!.label).toBe('Jul'); // 1 Aug is a Saturday; its week starts Mon 27 Jul
+  expect(a.weeks[0]!.label).toBe('27 Jul'); // 1 Aug is a Saturday; its week starts Mon 27 Jul
   // exactly 62 local days is still day by day, 63 is not
   const day = 86_400_000;
   const edge = (days: number) => run('count', '', null, [conv({ at: at(9, 1, 10) }), conv({ at: at(9, 1, 10) + (days - 1) * day })]);
@@ -122,7 +124,7 @@ test('a short span is day by day, empty days included', () => {
   expect(w[0]!.title).toBe('Sat 31 Oct 2026 · 1 conversation · 5.0k tokens · $0.50');
   // 1 Nov 22:30Z is 2 Nov 00:30 local
   expect(w[1]!.parts).toEqual([]);
-  expect(w[1]!.title).toBe('Sun 1 Nov 2026 · 0 conversations · 0 tokens · $0.00');
+  expect(w[1]!.title).toBe('Sun 1 Nov 2026 · 0 conversations · 0 tokens · $0.00 · no conversations');
   expect(w[2]!.title).toBe('Mon 2 Nov 2026 · 1 conversation · 120k tokens · $2.00');
   expect(w[17]!.key).toBe('2026-11-17');
   expect(w[17]!.title).toBe('Tue 17 Nov 2026 · 2 conversations · 250M tokens · $390.00');
@@ -131,34 +133,79 @@ test('a short span is day by day, empty days included', () => {
   for (const x of w) for (const p of x.parts) expect(p.h).toBeGreaterThanOrEqual(2);
 });
 
-test('day labels: months, every other day up to 31 slots', () => {
+test('day labels: day first, month on the first slot and the first of a month', () => {
   const l = run().weeks.map((x) => x.label);
-  expect(l.slice(0, 6)).toEqual(['Oct 31', 'Nov 1', '', '', '4', '']);
-  // 29 slots: even indexes carry the day of month; 1 Nov (slot 1) is a month start, slot 2 is held back
+  // wide window, 29 slots at 47 px: a "31 Oct" label (55 px) crowds out slot 1's "1 Nov", which is then placed only if it fits
+  expect(l[0]).toBe('31 Oct');
+  expect(l[1]).toBe(''); // "1 Nov" would run into "31 Oct"
+  expect(l[4]).toBe('4');
   expect(l[28]).toBe('28');
+  expect(l.every((x) => !/^[A-Z]/.test(x))).toBe(true);
 });
 
-test('day labels: Mondays only past 31 slots, a gap after a month label', () => {
+test('day labels: thinned by width, month-bearing first', () => {
   const day = 86_400_000;
   const list = [conv({ at: at(10, 20, 10) }), conv({ at: at(10, 20, 10) + 39 * day })]; // 40 days, Tue 20 Oct..Sun 29 Nov
-  const w = run('count', '', null, list).weeks;
-  expect(w.length).toBe(40);
-  const l = w.map((x) => x.label);
-  expect(l[0]).toBe('Oct 20');
-  expect(l[1]).toBe('');
-  expect(l[6]).toBe('26'); // Monday 26 Oct
-  expect(l[12]).toBe('Nov 1'); // Sunday, first of the month
-  expect(l[13]).toBe(''); // Monday 2 Nov: held back after a month label
-  expect(l[20]).toBe('9');
-  expect(l.filter((x) => x !== '').length).toBe(l.filter((x) => /^\d+$/.test(x) || /^[A-Z]/.test(x)).length);
-  expect(l.filter((x) => /^\d+$/.test(x))).toEqual(['26', '9', '16', '23']);
+  const wide = run('count', '', null, list).weeks.map((x) => x.label);
+  expect(wide[0]).toBe('20 Oct');
+  expect(wide[12]).toBe('1 Nov'); // the month label wins its place over the bare days around it
+  expect(wide[11]).toBe('31');
+  expect(wide[13]).toBe('');
+  const narrow = run('count', '', null, list, 390).weeks.map((x) => x.label);
+  // 358 px chart, 40 slots: 9 px pitch; a bare day is 25 px wide, so about every third slot
+  expect(narrow.filter((x) => x !== '').length).toBeLessThan(wide.filter((x) => x !== '').length);
+  const at390 = narrow.map((x, i) => [i, x] as const).filter(([, x]) => x !== '');
+  const pitch = (390 - 32 + 3) / 40;
+  for (let k = 1; k < at390.length; k++) {
+    const [i0, t0] = at390[k - 1]!, [i1] = at390[k]!;
+    expect(i1 * pitch).toBeGreaterThanOrEqual(i0 * pitch + t0.length * 7.5 + 10 - 1e-9);
+  }
+  expect(narrow[0]).toBe('20 Oct');
+  expect(narrow[12]).toBe('1 Nov');
 });
 
-test('day labels: no gap needed up to 14 slots', () => {
+test('day labels: a few slots: month labels are wider than a bar and crowd the next', () => {
   const day = 86_400_000;
   const list = [conv({ at: at(10, 29, 10) }), conv({ at: at(10, 29, 10) + 5 * day })]; // 29 Oct..3 Nov
   const l = run('count', '', null, list).weeks.map((x) => x.label);
-  expect(l).toEqual(['Oct 29', '', '31', 'Nov 1', '2', '']);
+  expect(l).toEqual(['29 Oct', '', '31', '1 Nov', '', '3']);
+});
+
+test('the chart is as wide as the pan: committed meshes narrow it', () => {
+  const day = 86_400_000;
+  const list = [conv({ at: at(10, 20, 10) }), conv({ at: at(10, 20, 10) + 39 * day })];
+  const count = (stack: string) => run('count', stack, null, list, 1000).weeks.filter((x) => x.label !== '').length;
+  expect(count('via:aider|by:openai|ws:api')).toBeLessThanOrEqual(count(''));
+});
+
+test('peak: the tallest bar in words, by the weighing', () => {
+  expect(run().peak).toBe('most: 2 on 3 Nov'); // 3 Nov and 17 Nov tie; the first wins
+  expect(run('tokens').peak).toBe('most: 250M tokens on 17 Nov');
+  expect(run('cost').peak).toBe('most: $390.00 on 17 Nov');
+  expect(run('count', '', stats, stretched).peak).toBe('most: 7 in the week of 16 Nov');
+  expect(run('count', '', null, []).peak).toBe('');
+});
+
+test('empty day bars have no token and say so', () => {
+  const w = run().weeks;
+  expect(w[1]!.token).toBe('');
+  expect(w[1]!.title.endsWith(' · no conversations')).toBe(true);
+  expect(w[2]!.token).toBe('on:2026-11-02');
+  expect(w[2]!.title.endsWith('no conversations')).toBe(false);
+});
+
+test('rhythm note names the three busiest cells', () => {
+  expect(run().rhythmNote).toBe('Busiest: Tuesday 13:00 (3 conversations), Monday 00:00 (1), Tuesday 14:00 (1).');
+  const busy = [
+    ...Array.from({ length: 3 }, () => conv({ at: at(11, 3, 12) })), // Tue 14:00 local
+    ...Array.from({ length: 2 }, () => conv({ at: at(11, 4, 8) })), // Wed 10:00
+    conv({ at: at(11, 2, 19) }), // Mon 21:00
+    conv({ at: at(11, 5, 7) }), // Thu 09:00
+  ];
+  expect(run('count', '', null, busy).rhythmNote).toBe('Busiest: Tuesday 14:00 (3 conversations), Wednesday 10:00 (2), Monday 21:00 (1).');
+  expect(run('count', '', null, [busy[0]!]).rhythmNote).toBe('Busiest: Tuesday 14:00 (1 conversation).');
+  expect(run('cost', '', null, busy).rhythmNote).toBe('Busiest: Tuesday 14:00 ($3.00), Wednesday 10:00 ($2.00), Monday 21:00 ($1.00).');
+  expect(run('count', '', null, []).rhythmNote).toBe('');
 });
 
 test('lines: via, by, ordering, marks, share', () => {
@@ -260,7 +307,7 @@ test('heaviest: cost first, unpriced last', () => {
   const h = run().heaviest;
   expect(h.length).toBe(6);
   expect(h.map((r) => r.cost)).toEqual(['$300.00', '$90.00', '$40.00', '$12.00', '$6.00', '$3.00']);
-  expect(h[0]).toEqual({
+  expect(h[0]).toMatchObject({
     id: kept[4]!.id, workspace: 'api', opening: kept[4]!.opening, when: '17 Nov', model: 'claude-opus-5-5',
     via: 'claude_code', viaName: 'Claude Code', by: 'anthropic', ore: 'ore.clay', turns: '1000 turns', tokens: '50.0M', cost: '$300.00', tags: [],
   });
@@ -293,7 +340,7 @@ test('empty sift still answers its whole shape', () => {
   expect(a.rhythm.length).toBe(168);
   expect(a.sizes.length).toBe(10);
   expect(a.facts[0]!.value).toBe('0');
-  expect(Object.keys(a).sort()).toEqual(['archive', 'by', 'facts', 'heaviest', 'labels', 'models', 'period', 'ready', 'rhythm', 'sizes', 'tools', 'via', 'weeks', 'weigh', 'workspaces']);
+  expect(Object.keys(a).sort()).toEqual(['archive', 'by', 'facts', 'heaviest', 'labels', 'models', 'peak', 'period', 'ready', 'rhythm', 'rhythmNote', 'sizes', 'tools', 'via', 'weeks', 'weigh', 'workspaces']);
 });
 
 // ---- the source, with a stand-in network ------------------------------------------
@@ -306,11 +353,11 @@ test('the source wraps it and asks for stats once', async () => {
   seedCorpus(kept);
   let asked = 0;
   globalThis.fetch = (async () => { asked++; return new Response(JSON.stringify(stats), { status: 200 }); }) as any;
-  const a = await assay(['via:aider', '', 'tokens', OFFSET, EPOCH]);
+  const a = await assay(['via:aider', '', 'tokens', 1440, OFFSET, EPOCH]);
   expect(a.weigh).toBe('tokens');
   expect(a.facts[0]!.value).toBe('1');
   expect(a.tools.length).toBe(2);
-  await assay(['', '', 'count', OFFSET, EPOCH]);
+  await assay(['', '', 'count', 1440, OFFSET, EPOCH]);
   expect(asked).toBe(1);
 });
 
@@ -318,7 +365,7 @@ test('a failed stats request leaves the page whole', async () => {
   configure('http://stand-in');
   seedCorpus(kept);
   globalThis.fetch = (async () => new Response('no', { status: 500 })) as any;
-  const a = await assay(['', '', 'count', OFFSET, EPOCH]);
+  const a = await assay(['', '', 'count', 1440, OFFSET, EPOCH]);
   expect(a.tools).toEqual([]);
   expect(a.archive).toEqual([]);
   expect(a.facts[0]!.value).toBe('12');

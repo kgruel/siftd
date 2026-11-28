@@ -59,6 +59,49 @@ test "what the pan is made of is a row of meshes: a service's mark sifts by it"
   clock data
   expect text "kept" == "5"
 
+// The suggestions for a draft sit on the pan's nameplate. Tab picks through
+// them and Return takes the picked one, so each is reachable from the keys.
+test "Tab picks a suggestion and Return stands it up"
+  type "field" "port"
+  clock +200
+  clock data
+  expect tree has "hint-ws:portal"
+  type "field" key "Tab"
+  expect state hintAt == 0
+  type "field" key "Enter"
+  clock data
+  expect state draft == ""
+  expect text "kept" == "2"
+  expect tree has "mesh-1"
+
+// A stack never holds a test and its opposite: writing the opposite turns the mesh over.
+test "writing a mesh's opposite turns it over"
+  at "/?m=ws%3Asiftd"
+  clock data
+  expect text "kept" == "2"
+  type "field" "-ws:siftd"
+  type "field" key "Enter"
+  clock data
+  expect text "kept" == "3"
+  expect tree has "mesh-1"
+  expect tree missing "mesh-2"
+
+// Return on a control is that control's: it must not open a conversation.
+test "Return on a control does not open a conversation"
+  clock data
+  clock settle
+  type "arrange-ws" key "Enter"
+  clock data
+  expect tree missing "reader"
+  expect state arrange == "ws"
+
+test "the key to the grammar opens and shuts"
+  clock data
+  tap "help"
+  expect tree has "legend"
+  tap "legend-shut"
+  expect tree missing "legend"
+
 test "a sift that keeps nothing says so"
   at "/?m=ws%3Asiftd%7Cmodel%3Agemini"
   clock data
@@ -106,6 +149,16 @@ test "a conversation is a sieve of its own: tools and thinking are folded until 
   expect tree has "fold-t0-0"
   expect tree missing "call-t0-1"
 
+// A label is a mesh too: press one and the pan behind the conversation is sifted by it.
+test "a label sifts by itself"
+  at "/c/01A"
+  clock data
+  clock settle
+  tap "sift-review"
+  clock data
+  expect tree has "mesh-1"
+  expect text "reader-place" == "1 of 1 in the pan"
+
 test "a label goes on and comes off"
   at "/c/01B"
   clock data
@@ -139,6 +192,11 @@ test "a narrow window is the same sift as a page"
   expect text "kept" == "2"
   expect tree has "strip"
   expect tree missing "grains"
+  tap "mesh-1-look"
+  clock data
+  expect text "tray-held" == "3 conversations"
+  tap "tray-shut"
+  expect tree missing "tray"
   tap "mesh-1-lift"
   clock data
   expect text "kept" == "5"

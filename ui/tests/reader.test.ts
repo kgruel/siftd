@@ -113,12 +113,98 @@ test('call text helpers', () => {
   expect(took('2026-11-20T10:00:00Z', '2026-11-20T10:01:12Z')).toBe('1 m 12 s');
   expect(took('', '2026-11-20T10:01:12Z')).toBe('');
   expect(took('2026-11-20T10:00:00Z', '')).toBe('');
-  expect(inputText('{"file_path":"a","n":1}')).toBe('{\n  "file_path": "a",\n  "n": 1\n}');
+  expect(inputText('{"file_path":"a","n":1}')).toBe('file_path: a\nn: 1');
   expect(inputText('raw words')).toBe('raw words');
   expect(inputText(JSON.stringify({ command: 'x'.repeat(5000) }))).toHaveLength(4000);
   expect(outputText('{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}', undefined)).toBe('a\nb');
   expect(outputText('{"k":1}', { stdout: 'o', stderr: 'e' })).toBe('o\ne');
-  expect(outputText('{"k":1}', undefined)).toBe('{"k":1}');
+  expect(outputText('{"k":1}', undefined)).toBe('k: 1');
+});
+
+// Synthetic payloads in each harness's shape. None may come back as JSON text.
+const noEscapes = (s: string) => { expect(s).not.toContain('\\"'); expect(s).not.toContain('\\n'); };
+
+test('an opened call reads its command as the command itself, with real newlines', () => {
+  const cases: [object | string, string][] = [
+    [{ command: 'cd /w &&\nmake "all"', description: 'build' }, 'cd /w &&\nmake "all"'], // claude, pi
+    [{ CommandLine: 'ls -la\npwd', WaitMsBeforeAsync: 500, toolSummary: 'list' }, 'ls -la\npwd'], // antigravity
+    [{ raw: 'const c=eval(load("cmd"));\ntext((await c("git status")).output)' }, 'const c=eval(load("cmd"));\ntext((await c("git status")).output)'], // codex
+    [{ code: 'text(await tools.bash({command:"ls"}))' }, 'text(await tools.bash({command:"ls"}))'], // pi code mode
+    [{ command: ['bash', '-lc', 'echo "hi"'] }, 'echo "hi"'], // an argv
+    [JSON.stringify({ cmd: 'ls\n-a' }), 'ls\n-a'], // a JSON string inside the string, opened once
+  ];
+  for (const [input, want] of cases) {
+    const text = inputText(typeof input === 'string' ? JSON.stringify(input) : JSON.stringify(input));
+    expect(text).toBe(want);
+  }
+  expect(inputText('*** Begin Patch\n*** Add File: a\n+x\n*** End Patch')).toBe('*** Begin Patch\n*** Add File: a\n+x\n*** End Patch');
+});
+
+test('an opened call reads any other input as key: value lines', () => {
+  const text = inputText(JSON.stringify({
+    file_path: '/a/b.ts', old_string: 'const "a" = 1;\nconst b = 2;', replace_all: false, limit: null,
+    tags: ['p', 'q'], opts: {}, edits: [{ oldText: 'x', newText: 'y\nz' }, 'plain'], Arguments: { item_id: 7, deep: { on: true } },
+  }));
+  expect(text.split('\n')).toEqual([
+    'file_path: /a/b.ts',
+    'old_string:',
+    '  const "a" = 1;',
+    '  const b = 2;',
+    'replace_all: false',
+    'limit: null',
+    'tags: p, q',
+    'opts: {}',
+    'edits:',
+    '  - oldText: x',
+    '    newText:',
+    '      y',
+    '      z',
+    '  - plain',
+    'Arguments:',
+    '  item_id: 7',
+    '  deep:',
+    '    on: true',
+  ]);
+  noEscapes(text);
+  expect(inputText(JSON.stringify({ questions: [{ question: 'Which?', options: ['a', 'b'] }] }))).toBe('questions:\n  - question: Which?\n    options: a, b');
+});
+
+test('an opened call unwraps what came back into its text', () => {
+  const out = (v: unknown, attributes?: any) => outputText(typeof v === 'string' ? v : JSON.stringify(v), attributes);
+  const codex = { output: [{ type: 'input_text', text: 'line 1\nline "2"' }, { type: 'input_image', image_url: 'data:image/png;base64,AAAA' }] };
+  expect(out(codex)).toBe('line 1\nline "2"\n[image]');
+  expect(out({ output: 'Exit code: 0\nWall time: 1 s' })).toBe('Exit code: 0\nWall time: 1 s'); // antigravity, pi, codex agents
+  expect(out({ content: 'a\tb\nc' })).toBe('a\tb\nc'); // claude
+  expect(out({ content: [{ type: 'text', text: 'done' }, { type: 'text', text: 'again' }] })).toBe('done\nagain');
+  expect(out({ content: [{ type: 'image', source: { type: 'base64', data: 'AAAA' } }], output: 'Read image' })).toBe('Read image\n[image]'); // pi image
+  expect(out({ content: [{ type: 'tool_reference', tool_name: 'Monitor' }] })).toBe('Monitor');
+  expect(out([{ type: 'text', text: 'one' }, { type: 'text', text: 'two' }])).toBe('one\ntwo'); // a bare list of parts
+  // a JSON string inside the string, unwrapped once (and only once)
+  expect(out(JSON.stringify(JSON.stringify('x\ny')))).toBe('x\ny');
+  expect(out({ output: JSON.stringify('quoted\ntext') })).toBe('quoted\ntext');
+  expect(out({ output: JSON.stringify({ content: [{ type: 'text', text: 'deep' }] }) })).toBe('deep');
+  expect(out({ output: JSON.stringify({ output: JSON.stringify({ output: 'x' }) }) })).toBe('{"output":"x"}');
+  // what a command printed as JSON is kept as it printed it
+  expect(out({ output: '{"rows": 2}' })).toBe('{"rows": 2}');
+  // empty wrappers say nothing; the streams answer when the wrapper is empty
+  expect(out({ content: '' })).toBe('');
+  expect(out({ output: '' }, { stdout: 'from stdout' })).toBe('from stdout');
+  expect(out({ output: null })).toBe('');
+  expect(out({ exit: 1, error: 'boom\nbang' })).toBe('exit: 1\nerror:\n  boom\n  bang');
+  expect(out('not json')).toBe('not json');
+  for (const v of [codex, { content: [{ type: 'text', text: 'a\nb' }] }, JSON.stringify(JSON.stringify('x\ny'))]) noEscapes(out(v));
+});
+
+test('callDetail answers codex-shaped calls as text, and counts what it cut', async () => {
+  const raw = 'text(await tools.exec_command({cmd:"ls"}))';
+  const result = JSON.stringify({ output: [{ type: 'input_text', text: 'y'.repeat(4000) }, { type: 'input_text', text: 'z'.repeat(2500) }] });
+  const { reader } = setup(8, { getJson: async () => ({ timestamp: '2026-11-20T10:00:00Z', tool_call: { tool_name: 'shell.execute', status: 'success', input: JSON.stringify({ raw }), result, attributes: { completed_at: '2026-11-20T10:00:00.340Z' } } }) as any });
+  const c = await reader.callDetail(['E']);
+  expect(c.input).toBe(raw);
+  expect(c.output).toHaveLength(6000);
+  expect(c.output.startsWith('y'.repeat(4000) + '\n')).toBe(true);
+  expect(c.cut).toBe(501); // 4000 + newline + 2500, less 6000
+  expect(c.took).toBe('340 ms');
 });
 
 test('long output is cut and counted', async () => {
@@ -127,6 +213,7 @@ test('long output is cut and counted', async () => {
   const c = await reader.callDetail(['E']);
   expect(c.output).toHaveLength(6000);
   expect(c.cut).toBe(500);
+  expect(c.input).toBe('');
 });
 
 test('tag applies, removes and updates the caches', async () => {

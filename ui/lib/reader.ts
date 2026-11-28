@@ -3,7 +3,7 @@
 // exports at the bottom wire it to lib/corpus. Nothing here reads the clock.
 import type { Sources } from '../app.contract.d.ts';
 import { getJson, postJson, findConversation, setTags, oreOf, type Conversation } from './corpus';
-import { toTranscript, wantsCalls } from './transcript';
+import { toTranscript, wantsCalls, COMMAND_KEYS, normKey, argv } from './transcript';
 import { harnessMark, vendorOf } from './marks';
 
 export interface Deps {
@@ -27,28 +27,105 @@ function parse(text: string): unknown {
   try { return JSON.parse(text); } catch { return undefined; }
 }
 
-/** What a call was given: its command verbatim, else the input pretty-printed. */
+const isScalar = (v: unknown) => v === null || typeof v !== 'object';
+const scalarText = (v: unknown) => (v === null ? 'null' : String(v));
+const isEmpty = (v: unknown) => v !== null && typeof v === 'object' && Object.keys(v as object).length === 0;
+
+/**
+ * A value as `key: value` lines, the way it reads: strings as themselves with
+ * their real newlines, a multi-line string or anything nested indented under its
+ * key, a list of plain values on one line, a list of things as `- ` items.
+ */
+export function keyValueLines(value: unknown, pad = ''): string[] {
+  const block = (s: string, at: string) => s.split('\n').map((l) => `${at}${l}`);
+  if (isScalar(value)) return block(scalarText(value), pad);
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => {
+      const inner = isScalar(item) ? block(scalarText(item), `${pad}  `) : isEmpty(item) ? [`${pad}  ${Array.isArray(item) ? '[]' : '{}'}`] : keyValueLines(item, `${pad}  `);
+      return inner.map((l, j) => (j === 0 ? `${pad}- ${l.slice(pad.length + 2)}` : l));
+    });
+  }
+  return Object.entries(value as Record<string, unknown>).flatMap(([k, v]) => {
+    if (isScalar(v)) {
+      const s = scalarText(v);
+      return s.includes('\n') ? [`${pad}${k}:`, ...block(s, `${pad}  `)] : [`${pad}${k}: ${s}`];
+    }
+    if (isEmpty(v)) return [`${pad}${k}: ${Array.isArray(v) ? '[]' : '{}'}`];
+    if (Array.isArray(v) && v.every((x) => isScalar(x) && !scalarText(x).includes('\n'))) return [`${pad}${k}: ${v.map(scalarText).join(', ')}`];
+    return [`${pad}${k}:`, ...keyValueLines(v, `${pad}  `)];
+  });
+}
+
+/** A JSON text inside a string, parsed once: what it holds when that is a string or an object, else the string. */
+function openOnce(s: string): unknown {
+  if (!/^\s*["{[]/.test(s)) return s;
+  const inner = parse(s);
+  return inner !== null && (typeof inner === 'string' || typeof inner === 'object') ? inner : s;
+}
+
+/** What a call was given, as text: its command verbatim (with its real newlines), else `key: value` lines. */
 export function inputText(input: string): string {
-  const value = parse(input);
+  let value = parse(input);
+  if (typeof value === 'string') value = openOnce(value);
   let text = input;
-  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-    const command = (value as Record<string, unknown>).command;
-    text = typeof command === 'string' ? command : JSON.stringify(value, null, 2);
+  if (typeof value === 'string') text = value;
+  else if (value !== null && typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    const key = Array.isArray(value) ? undefined : COMMAND_KEYS.map((k) => Object.keys(obj).find((x) => normKey(x) === k && (typeof obj[x] === 'string' || isArgv(obj[x])))).find((k) => k !== undefined);
+    text = key === undefined ? keyValueLines(value).join('\n') : typeof obj[key] === 'string' ? (obj[key] as string) : argv(obj[key] as string[]);
   }
   return text.slice(0, INPUT_LIMIT);
 }
 
-/** What came back, as text. */
+const isArgv = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string');
+
+/** What a result is wrapped in: `{output}`, `{content}`, a `{type, text}` part, or a list of parts. */
+function isWrapper(v: unknown): boolean {
+  if (Array.isArray(v)) return v.length > 0 && v.every((p) => p !== null && typeof p === 'object' && !Array.isArray(p) && typeof (p as any).type === 'string');
+  if (v === null || typeof v !== 'object') return false;
+  const o = v as Record<string, unknown>;
+  return 'output' in o || 'content' in o || (typeof o.text === 'string' && typeof o.type === 'string');
+}
+
+/**
+ * The text a result holds: a string as itself (a JSON string or wrapper inside
+ * it opened once), a part as its text (an image as `[image]`, a tool reference
+ * by name), a list of parts and `{output, content}` as their texts joined by
+ * real newlines. undefined when the value is none of these.
+ */
+function unwrap(v: unknown, open: boolean): string | undefined {
+  if (typeof v === 'string') {
+    if (!open) return v;
+    const inner = openOnce(v);
+    return typeof inner === 'string' ? inner : isWrapper(inner) ? (unwrap(inner, false) ?? v) : v;
+  }
+  if (Array.isArray(v)) {
+    const texts = v.map((p) => unwrap(p, open) ?? (p === null || typeof p !== 'object' ? String(p) : keyValueLines(p).join('\n')));
+    return texts.filter((t) => t !== '').join('\n');
+  }
+  if (v === null || typeof v !== 'object') return undefined;
+  const p = v as Record<string, unknown>;
+  if (typeof p.text === 'string') return unwrap(p.text, open);
+  if (typeof p.type === 'string' && p.type.includes('image')) return '[image]';
+  if (p.type === 'tool_reference' && typeof p.tool_name === 'string') return p.tool_name;
+  const keys = ['output', 'content'].filter((k) => k in p);
+  if (keys.length === 0) return undefined;
+  return keys.map((k) => {
+    const x = p[k];
+    return x == null ? '' : unwrap(x, open) ?? (typeof x === 'object' ? keyValueLines(x).join('\n') : String(x));
+  }).filter((t) => t !== '').join('\n');
+}
+
+/** What came back, as text: `output`, `content` and their parts unwrapped, never the JSON around them. */
 export function outputText(result: string, attributes: any): string {
   const value = parse(result);
-  if (value !== null && typeof value === 'object') {
-    const content = (value as any).content;
-    if (typeof content === 'string') return content;
-    if (Array.isArray(content)) return content.map((p: any) => (typeof p === 'string' ? p : typeof p?.text === 'string' ? p.text : '')).filter(Boolean).join('\n');
-  } else if (typeof value === 'string') return value;
+  if (value === undefined) return result;
+  const text = unwrap(value, true);
+  if (text !== undefined && text !== '') return text;
   const streams = [attributes?.stdout, attributes?.stderr].filter((s) => typeof s === 'string' && s !== '');
   if (streams.length > 0) return streams.join('\n');
-  return result;
+  if (text !== undefined || value === null) return '';
+  return typeof value === 'object' ? keyValueLines(value).join('\n') : result;
 }
 
 /** `340 ms`, `2.4 s`, `1 m 12 s`; '' when unknown. */

@@ -2,15 +2,16 @@
 // (assayOf: a list, the viewer's offset and "now" in, a record out); the source
 // at the bottom only fetches the sift and the archive's stats and calls it.
 import type { Result, Sources } from '../app.contract.d.ts';
-import { getJson, oreOf, sifted, type Conversation } from './corpus';
+import { getJson, oreOf, sifted, splitStack, type Conversation } from './corpus';
 import { compact, dayKey, dollars, shortWhen } from './format';
 import { HARNESS_MARKS, VENDOR_MARKS, harnessMark, vendorMark } from './marks';
+import { toRow } from './sift';
+import { HOPPER, LABEL_CHAR, PAD, WIDE, unitWidth } from './table';
 
 type Assay = Result<'assay'>;
 type Line = Assay['via'][number];
 type Week = Assay['weeks'][number];
 type Fact = Assay['facts'][number];
-type Row = Assay['heaviest'][number];
 
 export type Weigh = 'count' | 'tokens' | 'cost';
 
@@ -28,6 +29,8 @@ export interface Options {
   weigh: string;
   epoch: number;
   offset: number;
+  /** The viewport's width in CSS px: the chart's width, so its labels are thinned to fit. */
+  width: number;
   /** The whole archive's stats; null when they could not be had. */
   stats: Stats | null;
 }
@@ -35,6 +38,7 @@ export interface Options {
 const DAY = 86_400_000;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const WEEKDAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const ORES = ['ore.clay', 'ore.jade', 'ore.lapis', 'ore.slate'];
 const WEEK_CAP = 60;
 const WEEK_H = 128;
@@ -103,13 +107,58 @@ function isoWeek(monday: number): { year: number; week: number } {
 
 /** A span of this many local days or fewer is drawn day by day. */
 const DAY_SPAN = 62;
+const BAR_MAX = 44;
+const BAR_GAP = 3;
+const LABEL_GAP = 10;
+
+/** How wide the chart is: as wide as the pan's content (see `table.ts`). */
+function chartWidth(width: number, stack: string): number {
+  if (width < WIDE) return width - 32;
+  const committed = splitStack(stack).length;
+  return width - (HOPPER + (committed + 1) * unitWidth(width, committed)) - 2 * PAD;
+}
+
+/**
+ * Which slots carry their label: month-bearing ones first, then the rest left to right,
+ * each only if its text (from its bar's left edge) would not run into one already placed.
+ */
+function thinned(texts: readonly string[], months: readonly boolean[], chart: number): string[] {
+  const slots = texts.length;
+  const pitch = Math.min(BAR_MAX + BAR_GAP, (chart + BAR_GAP) / Math.max(1, slots));
+  const placed: [number, number][] = [];
+  const out = texts.map(() => '');
+  const place = (i: number) => {
+    const from = i * pitch;
+    const to = from + texts[i]!.length * LABEL_CHAR + LABEL_GAP;
+    if (placed.some(([a, b]) => from < b && a < to)) return;
+    placed.push([from, to]);
+    out[i] = texts[i]!;
+  };
+  for (let i = 0; i < slots; i++) if (months[i]) place(i);
+  for (let i = 0; i < slots; i++) if (!months[i]) place(i);
+  return out;
+}
+
+interface Slot { n: number; tokens: number; cost: number; by: Map<string, number> }
+const emptySlots = (count: number): Slot[] =>
+  Array.from({ length: count }, () => ({ n: 0, tokens: 0, cost: 0, by: new Map<string, number>() }));
+
+/** The tallest slot in words: "most: 71 on 11 Nov"; '' when there is nothing to say. */
+function peakOf(slots: readonly Slot[], totals: readonly number[], weigh: Weigh, where: (i: number) => string): string {
+  let at = -1;
+  for (let i = 0; i < slots.length; i++) if (totals[i]! > 0 && (at < 0 || totals[i]! > totals[at]!)) at = i;
+  if (at < 0) return '';
+  const slot = slots[at]!;
+  const value = weigh === 'tokens' ? `${compact(slot.tokens)} tokens` : weigh === 'cost' ? dollars(slot.cost) : thousands(slot.n);
+  return `most: ${value} ${where(at)}`;
+}
+
+interface Strata { period: string; weeks: Week[]; peak: string }
 
 /** Day by day: one slot per local day from the first to the last, empty days included. */
-function daysOf(placed: { c: Conversation; day: number }[], first: number, last: number, weigh: Weigh): Week[] {
+function daysOf(placed: { c: Conversation; day: number }[], first: number, last: number, weigh: Weigh, chart: number): Strata {
   const count = last - first + 1;
-  const slots = Array.from({ length: count }, () => ({
-    n: 0, tokens: 0, cost: 0, by: new Map<string, number>(),
-  }));
+  const slots = emptySlots(count);
   for (const { c, day } of placed) {
     const slot = slots[day - first]!;
     slot.n++; slot.tokens += c.tokens; slot.cost += c.cost ?? 0;
@@ -119,47 +168,41 @@ function daysOf(placed: { c: Conversation; day: number }[], first: number, last:
   const totals = slots.map((s) => [...s.by.values()].reduce((a, b) => a + b, 0));
   const tallest = Math.max(0, ...totals);
 
-  let held = false; // the previous slot carried a "Nov 7" label
-  return slots.map((slot, i) => {
+  const dates = slots.map((_, i) => new Date((first + i) * DAY));
+  const texts = dates.map((d, i) => (i === 0 || d.getUTCDate() === 1 ? `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}` : String(d.getUTCDate())));
+  const labels = thinned(texts, dates.map((d, i) => i === 0 || d.getUTCDate() === 1), chart);
+  const dayName = (i: number) => `${dates[i]!.getUTCDate()} ${MONTHS[dates[i]!.getUTCMonth()]}`;
+
+  const weeks = slots.map((slot, i) => {
     const day = first + i;
-    const d = new Date(day * DAY);
-    const dom = d.getUTCDate();
+    const dom = dates[i]!.getUTCDate();
     const dow = (((day + 3) % 7) + 7) % 7;
-    let label = '';
-    if (i === 0 || dom === 1) {
-      label = `${MONTHS[d.getUTCMonth()]} ${dom}`;
-      held = true;
-    } else if (held && count > 14) {
-      held = false;
-    } else {
-      held = false;
-      if (count <= 31 ? i % 2 === 0 : dow === 0) label = String(dom);
-    }
     const key = dayKey(day * DAY, 0);
     const present = ORES.filter((ore) => (slot.by.get(ore) ?? 0) > 0);
     const h = heights(present.map((ore) => slot.by.get(ore)!), tallest, WEEK_H);
+    const quiet = slot.n === 0;
     return {
       key,
-      token: `on:${key}`,
-      label,
+      token: quiet ? '' : `on:${key}`,
+      label: labels[i]!,
       parts: present.map((ore, p) => ({ ore, h: h[p]! })),
-      title: `${WEEKDAYS[dow]} ${dom} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()} · ${noun(slot.n, 'conversation', 'conversations')} · ${compact(slot.tokens)} tokens · ${dollars(slot.cost)}`,
+      title: `${WEEKDAYS[dow]} ${dom} ${MONTHS[dates[i]!.getUTCMonth()]} ${dates[i]!.getUTCFullYear()} · ${noun(slot.n, 'conversation', 'conversations')} · ${compact(slot.tokens)} tokens · ${dollars(slot.cost)}${quiet ? ' · no conversations' : ''}`,
     };
   });
+  return { period: 'day', weeks, peak: peakOf(slots, totals, weigh, (i) => `on ${dayName(i)}`) };
 }
 
 /** The strata: day by day when the kept span is short, else week by week. */
-function strataOf(kept: readonly Conversation[], weigh: Weigh, offset: number): { period: string; weeks: Week[] } {
-  if (kept.length === 0) return { period: 'week', weeks: [] };
+function strataOf(kept: readonly Conversation[], weigh: Weigh, offset: number, chart: number): Strata {
+  if (kept.length === 0) return { period: 'week', weeks: [], peak: '' };
   const placed = kept.map((c) => ({ c, day: localParts(c.at, offset).day }));
   let first = Infinity, last = -Infinity;
   for (const { day } of placed) { first = Math.min(first, day); last = Math.max(last, day); }
-  if (last - first + 1 <= DAY_SPAN) return { period: 'day', weeks: daysOf(placed, first, last, weigh) };
-  return { period: 'week', weeks: weeksOf(kept, weigh, offset) };
+  if (last - first + 1 <= DAY_SPAN) return daysOf(placed, first, last, weigh, chart);
+  return weeksOf(kept, weigh, offset, chart);
 }
 
-function weeksOf(kept: readonly Conversation[], weigh: Weigh, offset: number): Week[] {
-  if (kept.length === 0) return [];
+function weeksOf(kept: readonly Conversation[], weigh: Weigh, offset: number, chart: number): Strata {
   const placed = kept.map((c) => {
     const p = localParts(c.at, offset);
     return { c, monday: p.day - p.dow };
@@ -169,9 +212,7 @@ function weeksOf(kept: readonly Conversation[], weigh: Weigh, offset: number): W
   first = Math.max(first, last - 7 * (WEEK_CAP - 1));
 
   const count = (last - first) / 7 + 1;
-  const slots = Array.from({ length: count }, () => ({
-    n: 0, tokens: 0, cost: 0, by: new Map<string, number>(),
-  }));
+  const slots = emptySlots(count);
   for (const { c, monday } of placed) {
     if (monday < first) continue;
     const slot = slots[(monday - first) / 7]!;
@@ -182,24 +223,25 @@ function weeksOf(kept: readonly Conversation[], weigh: Weigh, offset: number): W
   const totals = slots.map((s) => [...s.by.values()].reduce((a, b) => a + b, 0));
   const tallest = Math.max(0, ...totals);
 
-  let monthBefore = -1;
-  return slots.map((slot, i) => {
-    const monday = first + i * 7;
-    const month = new Date(monday * DAY).getUTCMonth();
-    const label = i === 0 || month !== monthBefore ? MONTHS[month]! : '';
-    monthBefore = month;
-    const { year, week } = isoWeek(monday);
+  const dates = slots.map((_, i) => new Date((first + i * 7) * DAY));
+  const months = dates.map((d, i) => i === 0 || d.getUTCMonth() !== dates[i - 1]!.getUTCMonth());
+  const texts = dates.map((d, i) => (months[i] ? `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}` : String(d.getUTCDate())));
+  const labels = thinned(texts, months, chart);
+  const weeks = slots.map((slot, i) => {
+    const { year, week } = isoWeek(first + i * 7);
     const key = `${year}-W${String(week).padStart(2, '0')}`;
     const present = ORES.filter((ore) => (slot.by.get(ore) ?? 0) > 0);
     const h = heights(present.map((ore) => slot.by.get(ore)!), tallest, WEEK_H);
     return {
       key,
       token: `on:${key}`,
-      label,
+      label: labels[i]!,
       parts: present.map((ore, p) => ({ ore, h: h[p]! })),
       title: `week ${week}, ${year} · ${noun(slot.n, 'conversation', 'conversations')} · ${compact(slot.tokens)} tokens · ${dollars(slot.cost)}`,
     };
   });
+  const monday = (i: number) => `${dates[i]!.getUTCDate()} ${MONTHS[dates[i]!.getUTCMonth()]}`;
+  return { period: 'week', weeks, peak: peakOf(slots, totals, weigh, (i) => `in the week of ${monday(i)}`) };
 }
 
 // ---- Lines -------------------------------------------------------------------------
@@ -276,7 +318,7 @@ const safe = (token: string, name: string) => (name.includes('|') ? '' : token);
 
 // ---- Rhythm and sizes --------------------------------------------------------------
 
-function rhythmOf(kept: readonly Conversation[], weigh: Weigh, offset: number): Assay['rhythm'] {
+function rhythmOf(kept: readonly Conversation[], weigh: Weigh, offset: number): { cells: Assay['rhythm']; note: string } {
   const n = new Array<number>(168).fill(0);
   const m = new Array<number>(168).fill(0);
   for (const c of kept) {
@@ -291,7 +333,7 @@ function rhythmOf(kept: readonly Conversation[], weigh: Weigh, offset: number): 
     while (upto < filled.length && filled[upto]! <= v) upto++;
     return Math.min(4, Math.max(1, Math.ceil((4 * upto) / filled.length)));
   };
-  return n.map((count, i) => {
+  const cells = n.map((count, i) => {
     const d = Math.floor(i / 24), h = i % 24;
     return {
       key: `${d}-${h}`,
@@ -299,6 +341,17 @@ function rhythmOf(kept: readonly Conversation[], weigh: Weigh, offset: number): 
       title: `${WEEKDAYS[d]} ${String(h).padStart(2, '0')}:00 · ${noun(count, 'conversation', 'conversations')}`,
     };
   });
+  // The three busiest cells by the current weighing, for a reader who cannot see the chart.
+  const busiest = m.map((v, i) => i).filter((i) => m[i]! > 0).sort((a, b) => m[b]! - m[a]! || a - b).slice(0, 3);
+  const said = (i: number, first: boolean) => {
+    const v = m[i]!;
+    return weigh === 'cost' ? dollars(v)
+      : weigh === 'tokens' ? (first ? `${compact(v)} tokens` : compact(v))
+      : first ? noun(v, 'conversation', 'conversations') : thousands(v);
+  };
+  const note = busiest.length === 0 ? ''
+    : `Busiest: ${busiest.map((i, k) => `${WEEKDAY_NAMES[Math.floor(i / 24)]} ${String(i % 24).padStart(2, '0')}:00 (${said(i, k === 0)})`).join(', ')}.`;
+  return { cells, note };
 }
 
 const EDGES = [10_000, 30_000, 100_000, 300_000, 1_000_000, 3_000_000, 10_000_000, 30_000_000, 100_000_000];
@@ -327,31 +380,12 @@ function sizesOf(kept: readonly Conversation[]): Assay['sizes'] {
 
 // ---- Heaviest ----------------------------------------------------------------------
 
-/** A conversation as the sift lists it (lib/sift.ts is not in the tree yet: keep this in step with it). */
-export function rowOf(c: Conversation, epoch: number, offset: number): Row {
-  return {
-    id: c.id,
-    workspace: c.name,
-    opening: c.opening,
-    when: shortWhen(c.at, epoch, offset),
-    model: c.model,
-    via: c.harness,
-    viaName: harnessMark(c.harness).name,
-    by: c.vendor,
-    ore: c.ore,
-    turns: `${c.turns} ${c.turns === 1 ? 'turn' : 'turns'}`,
-    tokens: compact(c.tokens),
-    cost: c.cost === null ? '' : dollars(c.cost),
-    tags: [...c.tags],
-  };
-}
-
-function heaviestOf(kept: readonly Conversation[], epoch: number, offset: number): Row[] {
+function heaviestOf(kept: readonly Conversation[], epoch: number, offset: number): Assay['heaviest'] {
   const order = (a: Conversation, b: Conversation) => {
     if ((a.cost === null) !== (b.cost === null)) return a.cost === null ? 1 : -1;
     return (b.cost ?? 0) - (a.cost ?? 0) || b.tokens - a.tokens || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   };
-  return [...kept].sort(order).slice(0, 6).map((c) => rowOf(c, epoch, offset));
+  return [...kept].sort(order).slice(0, 6).map((c) => toRow(c, epoch, offset));
 }
 
 // ---- The archive -------------------------------------------------------------------
@@ -421,18 +455,21 @@ export function assayOf(kept: readonly Conversation[], all: readonly Conversatio
     name: key, token: safe(`tag:${key}`, key), mark: '', ore: 'ink.soft',
   }));
 
-  const strata = strataOf(kept, weigh, offset);
+  const strata = strataOf(kept, weigh, offset, chartWidth(opts.width, opts.stack));
+  const rhythm = rhythmOf(kept, weigh, offset);
   return {
     ready: true,
     facts: factsOf(kept, offset),
     weigh,
     period: strata.period,
+    peak: strata.peak,
     weeks: strata.weeks,
     via: linesOf(via, Infinity, stack),
     by: linesOf(by, Infinity, stack),
     models: linesOf(models, 10, stack),
     workspaces: linesOf(workspaces, 14, stack),
-    rhythm: rhythmOf(kept, weigh, offset),
+    rhythm: rhythm.cells,
+    rhythmNote: rhythm.note,
     sizes: sizesOf(kept),
     heaviest: heaviestOf(kept, epoch, offset),
     labels: linesOf(labels, 12, stack),
@@ -459,7 +496,7 @@ export function forgetStats(): void {
   statsOnce = null;
 }
 
-export const assay: Sources['assay'] = async ([stack, draft, weigh, offset, epoch]) => {
+export const assay: Sources['assay'] = async ([stack, draft, weigh, width, offset, epoch]) => {
   const [sift, stats] = await Promise.all([sifted(stack, draft, epoch, offset), archiveStats()]);
-  return assayOf(sift.kept, sift.all, { stack, weigh, epoch, offset, stats });
+  return assayOf(sift.kept, sift.all, { stack, weigh, epoch, offset, width, stats });
 };

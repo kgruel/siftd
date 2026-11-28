@@ -124,11 +124,64 @@ export function parseSpan(text: string, bare = false): Span | null {
 // ---- The grammar --------------------------------------------------------------
 
 export type MeshSpec = { negate: boolean } & (
-  | { kind: 'text' | 'ws' | 'model' | 'tag' | 'via' | 'by'; value: string }
+  /** `odd`: it looks like a filter that did not parse; it still searches the words. */
+  | { kind: 'text'; value: string; odd: boolean }
+  | { kind: 'ws' | 'model' | 'tag' | 'via' | 'by'; value: string }
   | { kind: 'when'; value: string; amount: number }
   | { kind: 'on'; value: string; unit: Period; key: string; start: number; end: number }
   | { kind: 'cost' | 'tokens' | 'turns'; value: string; op: '<' | '>'; amount: number }
 );
+
+// ---- What looks like a filter ----------------------------------------------------
+// A text mesh is odd when one of its words, outside a quoted phrase (a quote is
+// always words to find), is:
+//   - one of our prefixes (`on:`, `in:`, `tokens:` …) the parser did not take:
+//     an empty or impossible value, or a filter typed inside a word search;
+//   - a prefix from LOOKALIKE (`date:`, `service:`, `lab:`, `label:` …);
+//   - a comparison: `$` alone or followed by `<` or `>`, or `<`/`>` (with `=`)
+//     followed by `$` or a digit;
+//   - a bare date of the shape on: takes bare (`2026-02-30`, `2025-W53`) that is
+//     no day, week or month.
+// A prefix counts only as a run of letters straight before the colon and not
+// followed by `/` or another `:`, so `http://…`, `foo::bar`, `key: value` (key is
+// no filter word), `a:b`, `$5`, `$HOME`, `<div>`, `->` and `#123` are content.
+
+const OURS = new Set(['ws', 'workspace', 'in', 'via', 'harness', 'by', 'model', 'tag', 'on', 'when', 'since', 'last', 'cost', 'tokens', 'turns']);
+/** Words a person may reach for meaning one of ours. */
+export const LOOKALIKE: ReadonlySet<string> = new Set([
+  // where
+  'project', 'proj', 'repo', 'repository', 'dir', 'directory', 'folder', 'path', 'cwd', 'workspaces',
+  // which service
+  'service', 'tool', 'app', 'client', 'cli', 'agent', 'harnesses', 'source', 'adapter', 'platform',
+  // which lab, which model
+  'lab', 'labs', 'vendor', 'provider', 'maker', 'company', 'org', 'models', 'llm',
+  // labels
+  'label', 'labels', 'tags', 'tagged',
+  // when
+  'date', 'day', 'days', 'week', 'month', 'year', 'time', 'during', 'before', 'after', 'until', 'from', 'ago', 'started', 'age',
+  // how much
+  'price', 'spend', 'spent', 'dollars', 'usd', 'token', 'size', 'turn', 'prompts', 'messages', 'length',
+  // the words themselves, GitHub style
+  'text', 'word', 'words', 'mentions', 'query', 'search', 'has', 'is',
+]);
+
+function oddWord(word: string): boolean {
+  const w = /^-[a-z0-9$]/i.test(word) ? word.slice(1) : word;
+  if (/^\$(?:[<>].*)?$/.test(w) || /^[<>]=?[$\d]/.test(w)) return true;
+  const prefix = w.match(/^([a-z]+):(?![/:])/i);
+  if (prefix) {
+    const p = prefix[1]!.toLowerCase();
+    return OURS.has(p) || LOOKALIKE.has(p);
+  }
+  if (/^\d{4}-(?:W\d{2}|\d{2}(?:-\d{2})?)$/i.test(w)) return parseSpan(w, true) === null;
+  return false;
+}
+
+/** Whether a word search looks like a filter that did not parse. */
+export function looksLikeFilter(text: string): boolean {
+  const words = text.replace(/"[^"]*"?/g, ' ').split(/\s+/).filter((w) => w !== '');
+  return words.some(oddWord);
+}
 
 export function parseMesh(token: string): MeshSpec {
   const raw = token.trim();
@@ -136,11 +189,12 @@ export function parseMesh(token: string): MeshSpec {
   const t = negate ? raw.slice(1).trim() : raw;
   let m: RegExpMatchArray | null;
 
-  if ((m = t.match(/^(?:ws|workspace|in):(.+)$/i))) return { negate, kind: 'ws', value: m[1]!.trim().toLowerCase() };
-  if ((m = t.match(/^(?:via|harness):(.+)$/i))) return { negate, kind: 'via', value: m[1]!.trim().toLowerCase() };
-  if ((m = t.match(/^by:(.+)$/i))) return { negate, kind: 'by', value: m[1]!.trim().toLowerCase() };
-  if ((m = t.match(/^model:(.+)$/i))) return { negate, kind: 'model', value: m[1]!.trim().toLowerCase() };
-  if ((m = t.match(/^(?:tag:|#)(.+)$/i))) return { negate, kind: 'tag', value: m[1]!.trim().toLowerCase() };
+  // A prefix takes a value that is not blank: `via:` alone is still being typed.
+  if ((m = t.match(/^(?:ws|workspace|in):\s*(\S.*)$/i))) return { negate, kind: 'ws', value: m[1]!.trim().toLowerCase() };
+  if ((m = t.match(/^(?:via|harness):\s*(\S.*)$/i))) return { negate, kind: 'via', value: m[1]!.trim().toLowerCase() };
+  if ((m = t.match(/^by:\s*(\S.*)$/i))) return { negate, kind: 'by', value: m[1]!.trim().toLowerCase() };
+  if ((m = t.match(/^model:\s*(\S.*)$/i))) return { negate, kind: 'model', value: m[1]!.trim().toLowerCase() };
+  if ((m = t.match(/^(?:tag:\s*|#)(\S.*)$/i))) return { negate, kind: 'tag', value: m[1]!.trim().toLowerCase() };
   const span = (m = t.match(/^on:(.+)$/i)) ? parseSpan(m[1]!.trim()) : parseSpan(t, true);
   if (span) return { negate, kind: 'on', value: span.name, unit: span.unit, key: span.key, start: span.start, end: span.end };
   if ((m = t.match(/^(?:(?:when|since|last):)?(\d+)([hdwm])$/i))) {
@@ -156,7 +210,7 @@ export function parseMesh(token: string): MeshSpec {
     const amount = Number(m[3]) * SCALE[m[4]!.toLowerCase()]!;
     return { negate, kind, op, amount, value: `${op === '>' ? 'over' : 'under'} ${m[3]}${m[4]!.toUpperCase()}` };
   }
-  return { negate, kind: 'text', value: t };
+  return { negate, kind: 'text', value: t, odd: looksLikeFilter(t) };
 }
 
 const NOUN: Record<MeshSpec['kind'], string> = {
@@ -194,24 +248,41 @@ const vendorName = (vendor: string) => VENDOR_NAMES.get(vendor) ?? vendorMark(ve
 export const byMatches = (vendor: string, value: string) => vendor === value || vendorName(vendor).startsWith(value);
 
 /**
+ * Whether a workspace answers to an `in:` value. A name (the path's last
+ * segment) holds it anywhere, so `in:sift` is siftd, and `in:code` is not every
+ * workspace under ~/code. A value with a `/` is read against the whole path and starts
+ * at a segment (`code/siftd`, `/home/ada`); a trailing `/` ends one too
+ * (`siftd/` is siftd and what is under it, not siftd-old).
+ */
+export function inWorkspace(value: string, name: string, workspace: string): boolean {
+  if (!value.includes('/')) return name.toLowerCase().includes(value);
+  const path = `/${workspace.toLowerCase().replace(/\/+$/, '')}/`;
+  return path.includes(value.startsWith('/') ? value : `/${value}`);
+}
+
+/** Strictly more or strictly less. */
+const compare = (op: '<' | '>', n: number, amount: number) => (op === '<' ? n < amount : n > amount);
+
+/**
  * Whether a conversation passes a mesh. `now` and `offset` (minutes) place the
  * time meshes; `found` is a text mesh's matches (null passes everything: no
- * search, or a failed one).
+ * search, or a failed one). An unknown cost passes no cost test, either way, so
+ * a cost mesh turned over keeps it.
  */
 export function passes(spec: MeshSpec, c: Sample, now: number, offset: number, found: Set<string> | null): boolean {
   let ok: boolean;
   switch (spec.kind) {
     case 'text': ok = found === null || found.has(c.id); break;
-    case 'ws': ok = c.name.toLowerCase().includes(spec.value) || c.workspace.toLowerCase().includes(spec.value); break;
+    case 'ws': ok = inWorkspace(spec.value, c.name, c.workspace); break;
     case 'via': ok = c.harness.toLowerCase().includes(spec.value); break;
     case 'by': ok = byMatches(c.vendor, spec.value); break;
     case 'model': ok = c.model.toLowerCase().includes(spec.value); break;
     case 'tag': ok = c.tags.some((t) => t.toLowerCase().includes(spec.value)); break;
     case 'when': ok = c.at >= now - spec.amount; break;
     case 'on': { const t = c.at + offset * 60_000; ok = c.at !== 0 && t >= spec.start && t < spec.end; break; }
-    case 'cost': ok = spec.op === '<' ? (c.cost ?? 0) < spec.amount : (c.cost ?? 0) >= spec.amount; break;
-    case 'tokens': ok = spec.op === '<' ? c.tokens < spec.amount : c.tokens >= spec.amount; break;
-    case 'turns': ok = spec.op === '<' ? c.turns < spec.amount : c.turns >= spec.amount; break;
+    case 'cost': ok = c.cost !== null && compare(spec.op, c.cost, spec.amount); break;
+    case 'tokens': ok = compare(spec.op, c.tokens, spec.amount); break;
+    case 'turns': ok = compare(spec.op, c.turns, spec.amount); break;
   }
   return spec.negate ? !ok : ok;
 }

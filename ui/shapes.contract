@@ -96,6 +96,8 @@ shape Row
   tokens: string
   cost: string
   tags: string[]
+  // In a tray: why its mesh holds this one (its cost, its day, "no mention"). '' in the list.
+  why: string
 
 shape Hint
   token: string
@@ -117,6 +119,8 @@ shape Sieve
   arrange: string
   bins: Bin[]
   level: string
+  // A word mesh stands: rows keep a line for the passage that matched, before it arrives.
+  quoted: bool
   rows: Row[]
   more: number
   tallyTokens: string
@@ -252,12 +256,16 @@ shape Assay
   facts: Fact[]
   weigh: string
   period: string
+  // The tallest bar, in words: "most: 71 on 11 Nov".
+  peak: string
   weeks: Week[]
   via: Line[]
   by: Line[]
   models: Line[]
   workspaces: Line[]
   rhythm: Cell[]
+  // The rhythm in a sentence, for a screen reader: "Busiest: Tuesday 14:00, 12 conversations; …".
+  rhythmNote: string
   sizes: Bar[]
   heaviest: Row[]
   labels: Line[]

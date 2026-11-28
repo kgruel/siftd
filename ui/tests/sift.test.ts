@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe as group, expect, test } from 'bun:test';
 import {
-  configure, findConversation, ftsQuery, loadCorpus, postJson, seedCorpus, setTags, sifted, toConversation, type Conversation,
+  configure, findConversation, ftsQuery, loadCorpus, plainPassage, postJson, seedCorpus, setTags, sifted, toConversation, toQuote, type Conversation,
 } from '../lib/corpus';
-import { level, pct, sift, quotes } from '../lib/sift';
+import { hintsFor, level, pct, readDraft, sift, quotes } from '../lib/sift';
 import { MAX_GRAINS } from '../lib/table';
 
 const at = (iso: string) => Date.parse(iso);
@@ -144,13 +144,13 @@ group('sifted', () => {
 
 /** The keys a shape declares, in shapes.contract's order. */
 const SHAPES = {
-  Sieve: ['ready', 'total', 'kept', 'drawn', 'geo', 'meshes', 'grains', 'via', 'by', 'arrange', 'bins', 'level', 'rows', 'more', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'openAt', 'prevId', 'nextId'],
+  Sieve: ['ready', 'total', 'kept', 'drawn', 'geo', 'meshes', 'grains', 'via', 'by', 'arrange', 'bins', 'level', 'quoted', 'rows', 'more', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'openAt', 'prevId', 'nextId'],
   Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX'],
   Mesh: ['key', 'n', 'kind', 'value', 'mark', 'held', 'pass', 'grade', 'slot', 'state', 'x'],
   Grain: ['id', 'x', 'y', 's', 'o', 'ore', 'lane', 'd', 'label'],
   Share: ['token', 'mark', 'name', 'count', 'pct', 'ore', 'on'],
   Bin: ['token', 'x', 'w', 'label', 'mark', 'kept', 'total', 'title'],
-  Row: ['id', 'workspace', 'opening', 'when', 'model', 'via', 'viaName', 'by', 'ore', 'turns', 'tokens', 'cost', 'tags'],
+  Row: ['id', 'workspace', 'opening', 'when', 'model', 'via', 'viaName', 'by', 'ore', 'turns', 'tokens', 'cost', 'tags', 'why'],
   Hint: ['token', 'kind', 'value', 'mark', 'count'],
 };
 const keys = (o: object) => Object.keys(o).sort();
@@ -219,15 +219,16 @@ group('the sieve', () => {
     expect(pct(1, 3)).toBe('33%');
   });
 
-  test('levels: rows, tall, slabs, the rail', async () => {
+  test('levels: rows past twelve, tall from five to twelve, slabs for a handful, the rail', async () => {
     expect(level(false, 0)).toBe('rows');
     expect(level(false, 1)).toBe('slabs');
-    expect(level(false, 6)).toBe('slabs');
-    expect(level(false, 7)).toBe('tall');
-    expect(level(false, 24)).toBe('tall');
-    expect(level(false, 25)).toBe('rows');
+    expect(level(false, 4)).toBe('slabs');
+    expect(level(false, 5)).toBe('tall');
+    expect(level(false, 12)).toBe('tall');
+    expect(level(false, 13)).toBe('rows');
     expect(level(true, 3)).toBe('rail');
-    expect((await ask()).level).toBe('slabs');
+    expect((await ask()).level).toBe('tall');
+    expect((await ask({ stack: 'ws:portal' })).level).toBe('slabs');
     expect((await ask({ openId: '01C' })).level).toBe('rail');
   });
 
@@ -237,7 +238,7 @@ group('the sieve', () => {
     expect(s.more).toBe(3);
     expect(s.rows[0]).toEqual({
       id: '01A', workspace: 'siftd', opening: 'Review the sqlite migration before we merge it.', when: '20 Nov', model: 'claude-fable-5-2',
-      via: 'claude_code', viaName: 'Claude Code', by: 'anthropic', ore: 'ore.clay', turns: '3 turns', tokens: '12.0M', cost: '$9.50', tags: ['review'],
+      via: 'claude_code', viaName: 'Claude Code', by: 'anthropic', ore: 'ore.clay', turns: '3 turns', tokens: '12.0M', cost: '$9.50', tags: ['review'], why: '',
     });
     expect(s.tallyTokens).toBe('43.3M');
     expect(s.tallyCost).toBe('$32.00');
@@ -289,16 +290,129 @@ group('the sieve', () => {
     expect(s.trayHeld).toBe(100);
   });
 
-  test('hints: none for an empty draft; ws, via, by, model and tag with their marks', async () => {
+  test('the tray says why its mesh holds each one; the list says nothing', async () => {
+    const why = async (stack: string, tray = stack) => (await ask({ stack, tray })).tray.map((r) => [r.id, r.why]);
+    expect(await why('$>1')).toEqual([['01B', '$0.40'], ['01D', 'no cost'], ['01E', '$0.10']]);
+    // Turned over, the unknown cost passes: it is neither over nor under.
+    expect(await why('-$>1')).toEqual([['01A', '$9.50'], ['01C', '$22.00']]);
+    expect(await why('tokens:>1m')).toEqual([['01B', '800k tokens'], ['01D', '400k tokens'], ['01E', '90.0k tokens']]);
+    expect(await why('turns:>2')).toEqual([['01B', '1 turn'], ['01D', '2 turns'], ['01E', '1 turn']]);
+    expect(await why('7d')).toEqual([['01A', '20 Nov 2026'], ['01B', '19 Nov 2026'], ['01C', '18 Nov 2026'], ['01D', '17 Nov 2026'], ['01E', '16 Nov 2026']]);
+    expect((await why('on:2026-11-20')).slice(0, 2)).toEqual([['01B', '19 Nov 2026'], ['01C', '18 Nov 2026']]);
+    expect(await why('in:siftd')).toEqual([['01C', 'portal'], ['01D', 'portal'], ['01E', 'archive']]);
+    expect((await why('in:code/siftd'))[0]).toEqual(['01C', '/home/ada/code/portal']);
+    expect(await why('via:codex')).toEqual([['01A', 'Claude Code'], ['01C', 'Claude Code'], ['01D', 'Antigravity']]);
+    expect(await why('by:openai')).toEqual([['01A', 'Anthropic'], ['01C', 'Anthropic'], ['01D', 'Google']]);
+    expect(await why('model:gpt')).toEqual([['01A', 'claude-fable-5-2'], ['01C', 'claude-opus-5-5'], ['01D', 'gemini-4-neon']]);
+    expect((await why('#review'))[0]).toEqual(['01B', 'no label']);
+    setTags('01A', ['review', 'keep']);
+    expect(await why('-#review')).toEqual([['01A', 'review, keep']]);
+    expect(await why('sqlite')).toEqual([['01B', 'no mention'], ['01C', 'no mention'], ['01E', 'no mention']]);
+    expect(await why('-sqlite')).toEqual([['01A', 'mentions it'], ['01D', 'mentions it']]);
+    // The tray of the second mesh says what that one tests.
+    expect(await why('in:siftd|$<1', '$<1')).toEqual([['01A', '$9.50']]);
+    const s = await ask({ stack: '$>1', tray: '$>1' });
+    expect(s.rows.every((r) => r.why === '')).toBe(true);
+  });
+
+  test('quoted: a word mesh stands, in the stack or the draft, and is not turned over', async () => {
+    expect((await ask()).quoted).toBe(false);
+    expect((await ask({ stack: 'sqlite' })).quoted).toBe(true);
+    expect((await ask({ stack: 'ws:siftd', draft: 'sqlite' })).quoted).toBe(true);
+    expect((await ask({ stack: 'ws:siftd|sqlite', draft: 'via:codex' })).quoted).toBe(true);
+    expect((await ask({ stack: '-sqlite' })).quoted).toBe(false);
+    expect((await ask({ stack: 'ws:siftd', draft: 'via:codex' })).quoted).toBe(false);
+    // The same test the quotes source answers by: whenever it is true, quotes asks.
+    for (const [stack, draft] of [['sqlite', ''], ['-sqlite', ''], ['ws:siftd', 'sqlite'], ['ws:siftd', '']]) {
+      seedCorpus(five()); // forgets the kept passages, so each asks afresh
+      asked = [];
+      const s = await ask({ stack, draft });
+      await quotes([stack, draft], {} as never, {} as never);
+      expect(asked.some((p) => p.startsWith('/api/v1/search'))).toBe(s.quoted);
+    }
+  });
+
+  test('a filter that did not parse stands as odd; a failed search is still an error', async () => {
+    const s = await ask({ stack: 'ws:siftd|on:yesterday', draft: 'sqlite' });
+    expect(s.meshes.map((m) => m.state)).toEqual(['ok', 'odd', 'ok']);
+    expect(s.meshes[1]).toMatchObject({ kind: 'mentions', value: 'on:yesterday' });
+    expect((await ask({ draft: 'date:2026-11-20' })).meshes[0]!.state).toBe('odd');
+    expect((await ask({ draft: 'http://localhost' })).meshes[0]!.state).toBe('ok');
+    searchFails = true;
+    seedCorpus(five()); // forgets the search that worked
+    expect((await ask({ draft: 'date:2026-11-20' })).meshes[0]!.state).toBe('error');
+  });
+
+  test('hints: none for an empty draft; a value\'s kind and name as its nameplate reads them', async () => {
     expect((await ask()).hints).toEqual([]);
-    const s = await ask({ draft: 'co' });
-    expect(s.hints).toContainEqual({ token: 'via:codex_cli', kind: 'via', value: 'codex_cli', mark: 'codex_cli', count: 2 });
-    expect(s.hints).toContainEqual({ token: 'via:claude_code', kind: 'via', value: 'claude_code', mark: 'claude_code', count: 2 });
-    const g = await ask({ draft: 'goo' });
-    expect(g.hints).toEqual([{ token: 'by:google', kind: 'by', value: 'google', mark: 'google', count: 1 }]);
-    const w = await ask({ draft: 'port' });
-    expect(w.hints).toContainEqual({ token: 'ws:portal', kind: 'ws', value: 'portal', mark: '', count: 2 });
-    expect((await ask({ draft: 'ws:' })).hints).toEqual([]);
+    expect((await ask({ draft: 'co' })).hints).toEqual([
+      { token: 'via:claude_code', kind: 'via', value: 'Claude Code', mark: 'claude_code', count: 2 },
+      { token: 'via:codex_cli', kind: 'via', value: 'Codex CLI', mark: 'codex_cli', count: 2 },
+    ]);
+    expect((await ask({ draft: 'goo' })).hints).toEqual([{ token: 'by:google', kind: 'by', value: 'Google', mark: 'google', count: 1 }]);
+    expect((await ask({ draft: 'port' })).hints).toEqual([{ token: 'ws:portal', kind: 'in', value: 'portal', mark: '', count: 2 }]);
+    expect((await ask({ draft: 'rev' })).hints).toEqual([{ token: 'tag:review', kind: 'label', value: 'review', mark: '', count: 1 }]);
+    // Hints offer what reaches the draft: past ws:siftd, no portal.
+    expect((await ask({ stack: 'ws:siftd', draft: 'port' })).hints).toEqual([]);
+  });
+
+  test('hints: a prefix narrows them to its facet; with nothing after it, every value', async () => {
+    const tokens = async (draft: string) => (await ask({ draft })).hints.map((h) => [h.token, h.kind, h.value, h.count]);
+    expect(await tokens('via:')).toEqual([
+      ['via:claude_code', 'via', 'Claude Code', 2], ['via:codex_cli', 'via', 'Codex CLI', 2], ['via:antigravity_cli', 'via', 'Antigravity', 1],
+    ]);
+    expect(await tokens('via:cod')).toEqual([['via:claude_code', 'via', 'Claude Code', 2], ['via:codex_cli', 'via', 'Codex CLI', 2]]);
+    expect(await tokens('harness:anti')).toEqual([['via:antigravity_cli', 'via', 'Antigravity', 1]]);
+    expect(await tokens('by:')).toEqual([['by:anthropic', 'by', 'Anthropic', 2], ['by:openai', 'by', 'OpenAI', 2], ['by:google', 'by', 'Google', 1]]);
+    expect(await tokens('in:')).toEqual([['ws:portal', 'in', 'portal', 2], ['ws:siftd', 'in', 'siftd', 2], ['ws:archive', 'in', 'archive', 1]]);
+    expect(await tokens('workspace:SIF')).toEqual([['ws:siftd', 'in', 'siftd', 2]]);
+    expect(await tokens('model:gpt')).toEqual([['model:gpt-6.2-astra', 'model', 'gpt-6.2-astra', 2]]);
+    expect((await tokens('model:')).map((h) => h[0])).toEqual(['model:gpt-6.2-astra', 'model:claude-fable-5-2', 'model:claude-opus-5-5', 'model:gemini-4-neon']);
+    expect(await tokens('#')).toEqual([['tag:review', 'label', 'review', 1]]);
+    expect(await tokens('tag:re')).toEqual([['tag:review', 'label', 'review', 1]]);
+    // Only the prefix's own facet: `by:co` is no service.
+    expect(await tokens('by:co')).toEqual([]);
+    // Not one of ours: matched as words against every facet, like any draft.
+    expect(await tokens('date:')).toEqual([]);
+    expect(readDraft('constructor:x')).toEqual({ negate: false, facet: null, needle: 'constructor:x' });
+    expect(readDraft(' -#Rev ')).toEqual({ negate: true, facet: 'tag', needle: 'rev' });
+  });
+
+  test('hints: a leading - is carried onto the token, and the count is what it keeps', async () => {
+    const tokens = async (draft: string) => (await ask({ draft })).hints.map((h) => [h.token, h.kind, h.value, h.count]);
+    expect(await tokens('-via:')).toEqual([
+      ['-via:claude_code', 'not via', 'Claude Code', 3], ['-via:codex_cli', 'not via', 'Codex CLI', 3], ['-via:antigravity_cli', 'not via', 'Antigravity', 4],
+    ]);
+    expect(await tokens('-co')).toEqual([['-via:claude_code', 'not via', 'Claude Code', 3], ['-via:codex_cli', 'not via', 'Codex CLI', 3]]);
+    expect(await tokens('-#')).toEqual([['-tag:review', 'not label', 'review', 4]]);
+  });
+
+  test('hints: each count is what its mesh keeps when pressed, a name inside another counted with it', async () => {
+    const at = (id: string, workspace: string, model: string, tags: string[] = []) => toConversation({ id, workspace, model, harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', tags });
+    seedCorpus([
+      at('u1', '/w/ui', 'gpt-6', ['review']), at('u2', '/x/ui', 'gpt-6-mini', ['review-later']), at('u3', '/w/build', 'gpt-6'),
+      at('u4', '/w/guide', 'claude-opus', ['review', 'review-later']), at('u5', '/w/api', 'claude-opus'),
+    ]);
+    const ui = (await ask({ draft: 'in:ui' })).hints;
+    expect(ui.map((h) => [h.token, h.count])).toEqual([['ws:ui', 4], ['ws:build', 1], ['ws:guide', 1]]);
+    for (const stack of ['', 'model:gpt']) {
+      for (const draft of ['in:', 'in:ui', '-in:ui', 'model:', 'model:gpt', '#', '#review', '-#', 'u', 'gpt']) {
+        for (const h of (await ask({ stack, draft })).hints) {
+          const pressed = await ask({ stack: stack === '' ? h.token : `${stack}|${h.token}` });
+          expect([draft, h.token, pressed.kept]).toEqual([draft, h.token, h.count]);
+        }
+      }
+    }
+  });
+
+  test('hints: at most eight; none that keeps everything or nothing', async () => {
+    seedCorpus(Array.from({ length: 30 }, (_, i) => toConversation({ id: `h${i}`, workspace: `/w/space${i % 12}`, model: 'claude', started_at: new Date(NOW - i * 60_000).toISOString() })));
+    const s = await ask({ draft: 'in:space' });
+    expect(s.hints).toHaveLength(8);
+    expect(s.hints.every((h) => h.kind === 'in' && h.count > 0 && h.count < 30)).toBe(true);
+    // Every one is by claude: offering by:anthropic would change nothing.
+    expect((await ask({ draft: 'by:' })).hints).toEqual([]);
+    expect(hintsFor('-by:', (await sifted('', '', NOW, 0)).all)).toEqual([]);
   });
 
   test('the field and the grains come from the table, in corpus order', async () => {
@@ -308,7 +422,8 @@ group('the sieve', () => {
     expect(s.bins.reduce((n, b) => n + b.kept, 0)).toBe(2);
     const v = await ask({ stack: 'by:openai', arrange: 'via' });
     expect(v.arrange).toBe('via');
-    expect(v.bins.map((b) => b.token)).toEqual(['via:claude_code', 'via:codex_cli', 'via:antigravity_cli']);
+    // The strata stand on what the committed meshes pass (table.test.ts holds the rule).
+    expect(v.bins.map((b) => b.token)).toEqual(['via:codex_cli']);
     const narrow = await ask({ width: 700 });
     expect(narrow.geo.wide).toBe(false);
     expect(narrow.grains).toEqual([]);
@@ -331,4 +446,42 @@ test('quotes: the passage around the hit, for the last text mesh', async () => {
   const q = await quotes(['ws:siftd|sqlite', ''], {} as never, {} as never);
   expect(q).toEqual([{ id: '01A', before: 'Review the ', hit: 'sqlite', after: ' migration before we merge it.' }]);
   expect(asked.some((p) => p.startsWith('/api/v1/search?q=sqlite'))).toBe(true);
+});
+
+group('a passage without its markdown', () => {
+  const quote = (excerpt: string) => {
+    const { before, hit, after } = toQuote('q', excerpt);
+    return [before, hit, after];
+  };
+
+  test('bold, code ticks and heading marks come off; the hit stays', () => {
+    expect(quote('**Bold** words then >>>sqlite<<< here')).toEqual(['Bold words then ', 'sqlite', ' here']);
+    expect(quote('A **much longer** run of words before the >>>sqlite<<< hit')[0]).toBe('… words before the ');
+    expect(quote('run `>>>sqlite<<<3 db.sqlite` now')).toEqual(['run ', 'sqlite', '3 db.sqlite now']);
+    expect(quote('## The >>>sqlite<<< cache\nmore below')).toEqual(['The ', 'sqlite', ' cache more below']);
+    expect(quote('**>>>sqlite<<<** is fast')).toEqual(['', 'sqlite', ' is fast']);
+    expect(quote('```ts\nconst a = 1;\n```\n>>>sqlite<<<')).toEqual(['const a = 1; ', 'sqlite', '']);
+    expect(quote('> quoted >>>sqlite<<< line\n- a bullet')).toEqual(['quoted ', 'sqlite', ' line a bullet']);
+  });
+
+  test('a table loses its pipes and its rule row', () => {
+    expect(quote('| name | >>>sqlite<<< |\n|---|:---:|\n| a | b |')).toEqual(['name ', 'sqlite', ' a b']);
+  });
+
+  test('a link keeps its label; its address too when the hit is in it', () => {
+    expect(quote('see [the >>>sqlite<<< docs](https://example.org/x) now')).toEqual(['see the ', 'sqlite', ' docs now']);
+    expect(quote('see [docs](https://>>>sqlite<<<.example.org) now')).toEqual(['see docs https://', 'sqlite', '.example.org now']);
+    expect(quote('![diagram](a.png) and >>>sqlite<<<')).toEqual(['diagram and ', 'sqlite', '']);
+  });
+
+  test('code that only looks like markdown stays', () => {
+    expect(plainPassage('if a || b then __init__ and 3 * 4')).toBe('if a || b then __init__ and 3 * 4');
+    expect(quote('>>>sqlite<<< a || b')).toEqual(['', 'sqlite', ' a || b']);
+  });
+
+  test('a second hit loses its markers; no hit reads as an opening does', () => {
+    expect(quote('the >>>sqlite<<< and >>>cache<<< both')).toEqual(['the ', 'sqlite', ' and cache both']);
+    expect(quote('<command-name>/clear</command-name> <command-message>clear</command-message> <command-args></command-args>')).toEqual(['/clear', '', '']);
+    expect(quote('**Plain** prompt with `code`')).toEqual(['Plain prompt with code', '', '']);
+  });
 });
