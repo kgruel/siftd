@@ -12,6 +12,7 @@ deferred for this reason (see the end of :class:`OpencodeDecoder`'s docstring).
 
 import hashlib
 import json
+import os
 import sqlite3
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -51,6 +52,10 @@ HARNESS_DISPLAY_NAME = "OpenCode"
 # tools keep their own names. ShellID.ToolID is "bash" across platforms.
 TOOL_ALIASES: dict[str, str] = {
     "bash": "shell.execute",
+    # OpenCode 2.x registered counterparts.
+    "shell": "shell.execute",
+    "patch": "file.edit",
+    "subagent": "task.spawn",
     "read": "file.read",
     "write": "file.write",
     "edit": "file.edit",
@@ -77,12 +82,15 @@ _SQLITE_INT_RANGE = range(-(2**63), 2**63)
 
 def discover(locations=None) -> Iterable[Source]:
     """Yield Source objects for OpenCode databases."""
-    for location in locations or DEFAULT_LOCATIONS:
+    roots = locations or DEFAULT_LOCATIONS
+    if not locations and (xdg := os.environ.get("XDG_DATA_HOME")):
+        roots = [str(Path(xdg) / "opencode"), *roots]
+    seen: set[Path] = set()
+    for location in roots:
         base = Path(location).expanduser()
-        if not base.exists():
-            continue
-        db_path = base / "opencode.db"
-        if db_path.is_file():
+        db_path = base if base.is_file() else base / "opencode.db"
+        if db_path.is_file() and db_path not in seen:
+            seen.add(db_path)
             yield Source(kind="sqlite", location=db_path)
 
 
@@ -124,6 +132,7 @@ def read_rows(source: Source) -> Iterator[dict]:
     except sqlite3.Error as e:
         raise AdapterParseError(f"OpenCode source {path} could not be opened as SQLite: {e}") from e
     try:
+        conn.execute("BEGIN")  # Read one consistent projection, including uncheckpointed WAL rows.
         yield from _rows(conn, path)
     finally:
         conn.close()
@@ -133,13 +142,21 @@ def _rows(conn: sqlite3.Connection, path: Path) -> Iterator[dict]:
     # ``parent_id`` is read only where the schema has it: databases from before
     # the child-session column existed still parse.
     session_columns = {row[1] for row in conn.execute("PRAGMA table_info(session)")}
+    current = bool(conn.execute("PRAGMA table_info(session_v2)").fetchone())
+    if current:
+        yield from _v2_rows(conn, path)
+    if not session_columns and current:
+        return
     if not session_columns:
         raise AdapterParseError(f"OpenCode source {path} is missing the session table")
     parent = "parent_id" if "parent_id" in session_columns else "NULL"
+    # The upstream v1 migration retains the original tables and session IDs.
+    # Prefer the migrated projection, including edits made after the migration.
+    remaining = "WHERE id NOT IN (SELECT id FROM session_v2)" if current else ""
     try:
         sessions = conn.execute(
             f"SELECT id, directory, {parent} AS parent_id, time_created, time_updated "
-            "FROM session ORDER BY time_created"
+            f"FROM session {remaining} ORDER BY time_created"
         ).fetchall()
     except sqlite3.OperationalError as e:
         raise AdapterParseError(f"OpenCode source {path} has no readable session table: {e}") from e
@@ -178,6 +195,47 @@ def _rows(conn: sqlite3.Connection, path: Path) -> Iterator[dict]:
             if message_id not in placed:
                 for part in rows:
                     yield {"table": "part", "row": dict(part)}
+
+
+def _v2_rows(conn: sqlite3.Connection, path: Path) -> Iterator[dict]:
+    """Read native 2.x messages by seq; split assistant parts precede legacy inline content."""
+    try:
+        has_parts = bool(conn.execute("PRAGMA table_info(session_part)").fetchone())
+        sessions = conn.execute(
+            "SELECT id, directory, parent_id, fork_session_id, time_created, time_updated "
+            "FROM session_v2 ORDER BY time_created, id"
+        )
+        for session in sessions:
+            messages = conn.execute(
+                "SELECT id, session_id, type, seq, time_created, time_updated, data FROM session_message "
+                "WHERE session_id = ? ORDER BY seq", (session["id"],),
+            ).fetchall()
+            parts: dict[str, list[sqlite3.Row]] = {}
+            if has_parts:
+                for row in conn.execute(
+                    "SELECT message_id, session_id, ordinal, type, call_id, time_created, time_updated, data "
+                    "FROM session_part WHERE session_id = ? ORDER BY message_id, ordinal", (session["id"],),
+                ):
+                    parts.setdefault(row["message_id"], []).append(row)
+            yield {"table": "session", "row": dict(session), "content_revision": _revision(session, messages, parts)}
+            for row in messages:
+                data = _json_object(row["data"])
+                yield {"table": "v2_message", "row": dict(row), "data": data}
+                for part in parts.pop(row["id"], []):
+                    yield {"table": "v2_part", "row": dict(part), "data": _json_object(part["data"])}
+                if row["type"] == "assistant" and data is not None:
+                    inline = data.get("content", [])
+                    if isinstance(inline, list):
+                        for item in inline:
+                            yield {"table": "v2_part", "row": {"message_id": row["id"], "time_created": row["time_created"]},
+                                   "data": item}
+                    else:
+                        yield {"table": "v2_part", "row": {"message_id": row["id"]}, "data": None}
+            for orphans in parts.values():
+                for part in orphans:
+                    yield {"table": "v2_part", "row": dict(part), "data": _json_object(part["data"])}
+    except sqlite3.OperationalError as e:
+        raise AdapterParseError(f"OpenCode source {path} has no readable 2.x session projection: {e}") from e
 
 
 def _revision(session: sqlite3.Row, messages: list[sqlite3.Row], parts: dict[str, list[sqlite3.Row]]) -> str:
@@ -272,6 +330,10 @@ class OpencodeDecoder:
             return self._message(unit)
         if table == "part":
             return self._part(unit)
+        if table == "v2_message":
+            return self._v2_message(unit)
+        if table == "v2_part":
+            return self._v2_part(unit)
         return [Unknown(reason=f"table:{table}")]
 
     # -- session --
@@ -300,6 +362,8 @@ class OpencodeDecoder:
         parent = row.get("parent_id")
         if isinstance(parent, str) and parent:
             records.append(LineageRec(at=None, kind="subagent", parent=f"{NAME}::{parent}"))
+        if fork := _str_or_none(row.get("fork_session_id")):
+            records.append(LineageRec(at=None, kind="fork", parent=f"{NAME}::{fork}"))
         return records
 
     # -- message --
@@ -326,6 +390,52 @@ class OpencodeDecoder:
             return _response(message_id, at, data)
         self._roles[message_id] = None
         return [Unknown(reason=f"message:role:{role}")]
+
+    def _v2_message(self, unit: dict) -> list[Record]:
+        row, data = unit["row"], unit["data"]
+        key = _str_or_none(row["id"])
+        if not self._session or not key or row["session_id"] != self._session or not isinstance(data, dict):
+            return [Unknown(reason="v2:message")]
+        kind = row["type"]
+        self._roles[key] = kind
+        at = _iso(row["time_created"])
+        if kind == "user":
+            content = []
+            if isinstance(text := data.get("text"), str) and text:
+                content.append(ContentBlock(block_type="text", content={"text": text}))
+            return [PromptRec(at=at, key=key, external_id=f"{NAME}::{key}", content=content)]
+        if kind == "assistant" or kind == "compaction" and data.get("status") in ("completed", "failed"):
+            model = data.get("model")
+            facts = {"modelID": model.get("id") if isinstance(model, dict) else None,
+                     "tokens": data.get("tokens"), "cost": data.get("cost")}
+            records = _response(key, at, facts, separate_reasoning=True)
+            if kind == "compaction" and isinstance(summary := data.get("summary"), str) and summary:
+                records.extend(_text("text", key, "assistant", at, {"text": summary}))
+            return records
+        if kind in ("idle", "agent-switched", "model-switched", "location-switched", "compaction",
+                    "system", "synthetic", "skill", "shell"):
+            return [Ignored(reason=f"v2:{kind}")]
+        return [Unknown(reason=f"v2:message:{kind}")]
+
+    def _v2_part(self, unit: dict) -> list[Record]:
+        row, data = unit["row"], unit["data"]
+        key = row["message_id"]
+        if self._roles.get(key) != "assistant" or not isinstance(data, dict):
+            return [Unknown(reason="v2:part:data-or-parent")]
+        at = _iso(row.get("time_created"))
+        kind = data.get("type")
+        if kind in ("text", "reasoning"):
+            return _text(kind, key, "assistant", at, data)
+        if kind == "tool":
+            state = data.get("state")
+            if not isinstance(state, dict):
+                return [Unknown(reason="part:tool:state")]
+            time = data.get("time")
+            # Content is a list of typed result blocks on both successful and failed calls.
+            normalized = {**state, "output": state.get("content") or state.get("error"),
+                          "time": {"end": time.get("completed") if isinstance(time, dict) else None}}
+            return _tool(key, "assistant", at, {"callID": data.get("id"), "tool": data.get("name"), "state": normalized})
+        return [Unknown(reason=f"v2:part:{kind}")]
 
     # -- part --
 
@@ -355,7 +465,7 @@ class OpencodeDecoder:
         return [Unknown(reason=f"part:{kind}")]
 
 
-def _response(message_id: str, at: str | None, data: dict) -> list[Record]:
+def _response(message_id: str, at: str | None, data: dict, *, separate_reasoning: bool = False) -> list[Record]:
     bad: list[str] = []
     model = data.get("modelID")
     if isinstance(model, str):
@@ -367,7 +477,7 @@ def _response(message_id: str, at: str | None, data: dict) -> list[Record]:
     cost = data.get("cost")
     if cost is not None:
         attributes["cost"] = str(cost)
-    usage, details, token_bad = _tokens(data.get("tokens"))
+    usage, details, token_bad = _tokens(data.get("tokens"), separate_reasoning=separate_reasoning)
     record = ResponseRec(
         at=at,
         key=message_id,
@@ -380,7 +490,7 @@ def _response(message_id: str, at: str | None, data: dict) -> list[Record]:
     return [record, *(Unknown(reason=name) for name in bad + token_bad)]
 
 
-def _tokens(raw) -> tuple[Usage | None, dict[str, int], list[str]]:
+def _tokens(raw, *, separate_reasoning: bool = False) -> tuple[Usage | None, dict[str, int], list[str]]:
     """A message's token counts, and the names of the fields that were not counts.
 
     A falsy ``tokens`` states nothing. A count is an integer SQLite can store; any
@@ -422,7 +532,13 @@ def _tokens(raw) -> tuple[Usage | None, dict[str, int], list[str]]:
     # v1.18.5+ rows can separate visible and reasoning output. Older rows
     # include reasoning in output. Only a complete per-message total
     # distinguishes those encodings across sessions resumed after an upgrade.
-    if (
+    if separate_reasoning and output is not None and reasoning is not None:
+        if output + reasoning in _SQLITE_INT_RANGE:
+            output += reasoning
+        else:
+            output = None
+            bad.append("message:tokens.output")
+    elif (
         inputs is not None and output is not None and reasoning is not None
         and read is not None and write is not None
         and min(inputs, output, reasoning, read, write) >= 0

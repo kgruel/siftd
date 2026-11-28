@@ -420,3 +420,51 @@ def test_copilot_builtin_tool_filters(tmp_path, cli):
     for canonical in names.values():
         matches = json.loads(cli("query", "--tool", canonical, "--json"))["result"]
         assert [m["id"] for m in matches] == [row["id"]]
+
+
+def test_native_opencode_2x_database_and_migrated_sessions(tmp_path, cli):
+    # 2.4.2's own session export reconstructs the split parts, then the inline suffix.
+    source = tmp_path / ".local/share/opencode/opencode.db"
+    source.parent.mkdir(parents=True)
+    load_golden_input("opencode", "native_v2", tmp_path).as_path.rename(source)
+    legacy = load_golden_input("opencode", "tool_use", tmp_path).as_path
+    with closing(sqlite3.connect(legacy)) as old, closing(sqlite3.connect(source)) as db:
+        db.executescript("\n".join(old.iterdump()))
+        # OpenCode's migration keeps its v1 tables. The shadow has stale values.
+        db.execute("INSERT INTO session(id,directory,time_created,time_updated) VALUES "
+                   "('ses_v2_reader','/old',1770000000000,1770000000999)")
+        db.commit()
+
+    def verify(shell_count):
+        rows = json.loads(cli("query", "--json"))["result"]
+        assert len(rows) == 2
+        row, = [r for r in rows if r["model"] == "example-v2"]
+        detail = json.loads(cli("show", row["id"], "--tools", "all", "--json"))
+        assert (detail["total_input_tokens"], detail["total_output_tokens"], row["tokens"]) == (7 + 11 + 5, 3 + 2, 28)
+        assert detail["token_coverage"] == row["token_coverage"] == {
+            "responses": 1, "with_input": 1, "with_output": 1, "with_tokens": 1,
+        }
+        calls = [b["name"] for turn in detail["turns"] for b in turn["narrative"] if b["type"] == "tool_call"]
+        assert calls == ["shell.execute", "file.read", "shell.execute" if shell_count == 2 else "file.edit"]
+        for name, count in (("file.read", 1), ("shell.execute", 2), ("file.edit", 2 - shell_count)):
+            matches = json.loads(cli("query", "--json", "--tool", name))["result"]
+            assert len(matches) == count
+            assert (row["id"] in [m["id"] for m in matches]) == bool(count)
+
+    ingest = ("ingest", "-a", "opencode")
+    for args in [ingest, ingest, (*ingest, "--reparse")]:
+        cli(*args)
+        verify(2)
+    with closing(sqlite3.connect(tmp_path / "usage.db")) as db:
+        db.execute("DELETE FROM usage_by_conv_model")
+        db.execute("DELETE FROM conversation_stats")
+        db.commit()
+    cli("backfill", "--pricing")
+    verify(2)
+
+    with closing(sqlite3.connect(source)) as db:
+        db.execute("UPDATE session_message SET data=json_set(data,'$.content[0].name','patch') "
+                   "WHERE id='msg_response_v2'")
+        db.commit()
+    cli(*ingest)
+    verify(1)

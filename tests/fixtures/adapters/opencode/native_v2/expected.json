@@ -1,0 +1,144 @@
+[
+  {
+    "attributes": {
+      "content.revision": "f99efc93ad7366c10125eab70a0c719f3a86b3f3359a84d94e7c68ebec86d05c"
+    },
+    "ended_at": "2026-02-02T02:40:00.005000+00:00",
+    "external_id": "opencode::ses_v2_reader",
+    "harness": {
+      "display_name": "OpenCode",
+      "log_format": "sqlite",
+      "name": "opencode",
+      "source": "multi"
+    },
+    "prompts": [
+      {
+        "content": [
+          {
+            "block_type": "text",
+            "content": {
+              "text": "Read the notes."
+            }
+          }
+        ],
+        "external_id": "opencode::msg_prompt_v2",
+        "responses": [
+          {
+            "attributes": {
+              "cache_creation_input_tokens": "5",
+              "cache_read_input_tokens": "11",
+              "cost": "0",
+              "reasoning_output_tokens": "2"
+            },
+            "content": [
+              {
+                "block_type": "text",
+                "content": {
+                  "text": "Looking."
+                }
+              },
+              {
+                "block_type": "tool_use",
+                "content": {
+                  "id": "call-0",
+                  "name": "shell"
+                }
+              },
+              {
+                "block_type": "tool_use",
+                "content": {
+                  "id": "call-1",
+                  "name": "read"
+                }
+              },
+              {
+                "block_type": "tool_use",
+                "content": {
+                  "id": "call-2",
+                  "name": "shell"
+                }
+              }
+            ],
+            "external_id": "opencode::msg_response_v2",
+            "model": "example-v2",
+            "sequence": 1,
+            "timestamp": "2026-02-02T02:40:00+00:00",
+            "tool_calls": [
+              {
+                "attributes": {
+                  "completed_at": "2026-02-02T02:40:00.003000+00:00"
+                },
+                "external_id": "call-0",
+                "input": {
+                  "command": "ls"
+                },
+                "result": {
+                  "output": [
+                    {
+                      "text": "done",
+                      "type": "text"
+                    }
+                  ]
+                },
+                "sequence": 2,
+                "status": "success",
+                "timestamp": "2026-02-02T02:40:00+00:00",
+                "tool_name": "shell"
+              },
+              {
+                "attributes": {
+                  "completed_at": "2026-02-02T02:40:00.003000+00:00"
+                },
+                "external_id": "call-1",
+                "input": {
+                  "path": "notes"
+                },
+                "result": {
+                  "output": [
+                    {
+                      "text": "done",
+                      "type": "text"
+                    }
+                  ]
+                },
+                "sequence": 3,
+                "status": "success",
+                "timestamp": "2026-02-02T02:40:00+00:00",
+                "tool_name": "read"
+              },
+              {
+                "attributes": {
+                  "completed_at": "2026-02-02T02:40:00.003000+00:00"
+                },
+                "external_id": "call-2",
+                "input": {
+                  "command": "pwd"
+                },
+                "result": {
+                  "output": [
+                    {
+                      "text": "done",
+                      "type": "text"
+                    }
+                  ]
+                },
+                "sequence": 4,
+                "status": "success",
+                "timestamp": "2026-02-02T02:40:00+00:00",
+                "tool_name": "shell"
+              }
+            ],
+            "usage": {
+              "input_tokens": 7,
+              "output_tokens": 5
+            }
+          }
+        ],
+        "sequence": 0,
+        "timestamp": "2026-02-02T02:40:00+00:00"
+      }
+    ],
+    "started_at": "2026-02-02T02:40:00+00:00",
+    "workspace_path": "/example/project"
+  }
+]
