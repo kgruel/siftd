@@ -21,7 +21,10 @@ bun ui/tools/standin.ts --n 20000 --dist ui/dist.next --port 8794 [--seed 7]
 
 Motion is verified by measurement. The sampler records, on every animation frame, the
 rect and opacity of up to `--watch-max` elements matching `--watch` while the actions run.
-It uses headless Chromium through `~/code/exact`'s playwright-core.
+It uses headless Chromium (`CHROME`, default `/usr/bin/chromium`) through the Exact
+checkout's playwright-core: the one `EXACT` names, else the sibling checkout beside the
+repository (`../../../exact` from this folder). In a worktree there is no sibling, so set
+`EXACT`; with neither, it says where it looked and exits 2.
 
 ```sh
 bun ui/tools/sample.mjs --url http://127.0.0.1:8794/ --watch '[data-testid="tower"] > div' \
@@ -32,7 +35,8 @@ bun ui/tools/sample.mjs --url http://127.0.0.1:8794/ --watch '[data-testid="towe
 Actions: `type:<testid>:<text>`, `key:<Key>`, `click:<testid>`, `clicksel:<css>`,
 `hover:<testid>`, `wait:<ms>`, `goto:<path>`. A testid is matched as `[data-testid="..."]`
 (Exact emits `testId=` as `data-testid`). Exit 2 means the page failed to load or a
-selector or action target never matched; otherwise 0.
+selector or action target never matched (or no playwright-core was found); 1 means a
+`--max-ms` budget was exceeded; otherwise 0.
 
 ### The canvas field (`--canvas`, `--pointer-cost`)
 
@@ -51,15 +55,19 @@ bun ui/tools/sample.mjs --url http://127.0.0.1:8821/ --canvas [--scale 2] [--dar
 bun ui/tools/sample.mjs --url 'http://127.0.0.1:8821/?m=sqlite' --canvas --do 'click:mesh-1-lift'
 bun ui/tools/sample.mjs --url http://127.0.0.1:8821/ --canvas --do 'click:arrange-plate'
 bun ui/tools/sample.mjs --url http://127.0.0.1:8821/ --canvas --do 'drag:500:262:1000:262:900'   # a brush
-bun ui/tools/sample.mjs --url http://127.0.0.1:8821/ --pointer-cost [--scale 2]                  # one hover move
+bun ui/tools/sample.mjs --url http://127.0.0.1:8821/ --pointer-cost [--scale 2] [--max-ms 4]     # one hover move
 ```
 
 More actions for the canvas: `mouse:<x>:<y>` (a move) and `drag:<x0>:<y0>:<x1>:<y1>:<ms>`
 (a mouse drag, one move a frame). `--pointer-cost` traces the main thread over 90
-frames of one synthetic move a frame across the field band, less a control that
-sends the same events to the page's root, and prints what one move costs (script,
-style, layout, paint). The journeys read the draw itself through the `fieldProbe`
-source (`app.test.contract`).
+frames (`--frames`) of one synthetic move a frame across the field band, less a control
+that sends the same events to the page's root, and prints what one move costs (script,
+style, layout, paint; script counts nested calls more than once, so it can exceed the
+total) and whether the loupe's card is showing at the end. With `--max-ms <n>` it exits 1
+when one move costs more than `n` ms, so a check can assert the budget. The number moves
+by a millisecond or two between runs on a busy machine: compare medians of interleaved
+runs. The journeys read the draw itself through the `fieldProbe` source
+(`app.test.contract`).
 
 ## gen-sounds.ts: the sieve's sound family
 

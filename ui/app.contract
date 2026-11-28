@@ -70,6 +70,10 @@ keyframes slideBack
 keyframes appear
   from opacity=0
 
+// The same fade under a second name: the loupe's card changes grains in place, and a new name restarts it.
+keyframes appearAgain
+  from opacity=0
+
 keyframes vanish
   to opacity=0
 
@@ -189,6 +193,9 @@ component App
   resource brush = fieldBrush(bx, px, sieve.fieldSeq) when down and dragged as shape Brush else empty()
   resource landing = fieldLandings(sieve.fieldSeq) when soundOn and not still as shape Landings else empty()
   resource probed = fieldProbe(probeTick) as shape FieldProbe else empty()
+  // What the rows and the cursor read of the card: they change when the grain does, not on every move.
+  derive lensId = lens.id
+  derive grainCursor = down ? "col-resize" : lens.near ? "pointer" : "auto"
   // The selected row's grain, ringed at once from the keys.
   derive selId = sel < 0 ? "" : match sieve.rows.at(sel) {
     case some(r) => r.id,
@@ -754,9 +761,11 @@ component App
               // The table: a stage under the bar (the hopper, a bay per mesh, the pan's field,
               // all on one floor), the list under it at full width. On the assay and in a
               // conversation the stage is a ribbon of chips and the page has the rest.
+              // The cursor is inherited: set here it restyles everything in the table (11 ms at
+              // 20,000), so the grain's pointer is set on what the pointer is over (`grainCursor`).
               main position="relative" flex=1 min-height=0 overflow="hidden" testId="table"
                 pointermove=aim pointerdown=grab pointerup=drop hover=overTable
-                cursor=(down ? "col-resize" : lens.near ? "pointer" : "auto")
+                cursor=(down ? "col-resize" : "auto")
                 if reading or weighing
                   MeshRibbon(meshes=sieve.meshes, total=sieve.total, stack=stack, tray=tray, h=geo.ribbonH, liftAll=liftAll, pull=pull, turnOver=turnOver, lift=lift)
                   if reading
@@ -765,7 +774,7 @@ component App
                       column flex="none" width=(geo.railW + geo.pad) min-height=0 padding=`0 0 0 ${geo.pad}px` border-right="1px solid var(--line)"
                         scroll id="list" flex=1 min-height=0 padding="0 0 48px" background-color="page" role="region" aria-label="Kept conversations" testId="list"
                           for r, i in sieve.rows key=r.id
-                            RowLine(r=r, i=i, level=sieve.level, selected=(sel == i and not reading), hot=(hot == r.id or lens.id == r.id), current=(openId == r.id), href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), quoted=sieve.quoted, wide=true, room=room, over=peek(r.id, ""), aim=aimAt(i))
+                            RowLine(r=r, i=i, level=sieve.level, selected=(sel == i and not reading), hot=(hot == r.id or lensId == r.id), current=(openId == r.id), href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), quoted=sieve.quoted, wide=true, room=room, over=peek(r.id, ""), aim=aimAt(i))
                               if swarmed
                                 Caret(r=r, level=sieve.level, toggle=setFold(r.id, r.fold == "closed"))
                           if sieve.more > 0
@@ -797,7 +806,7 @@ component App
                   // The meshes, left to right: each a bay and the screen it rests against.
                   // A mesh keeps its place when it is turned over, so it is keyed without its sign.
                   for m in sieve.meshes key=(m.slot ? " slot" : m.key.startsWith("-") ? m.key.slice(1) : m.key)
-                    column position="absolute" left=0 top=0 height=geo.stageH width=(m.slot ? geo.slotW : geo.unit) translate=`${m.x}px 0px` testId=(m.slot ? "slot" : `mesh-${m.n}`) overflow="hidden"
+                    column position="absolute" left=0 top=0 height=geo.stageH width=(m.slot ? geo.slotW : geo.unit) translate=`${m.x}px 0px` testId=(m.slot ? "slot" : `mesh-${m.n}`) overflow="hidden" cursor=grainCursor
                       hover=bayHover((m.slot ? -1 : m.n - 1))
                       transition=(still ? "none" : "translate 240ms cubic-bezier(0.32, 0.72, 0, 1)")
                       -exact-exit-animation=(still ? "none" : "vanish 140ms ease-out both")
@@ -842,7 +851,7 @@ component App
 
                   // The pan's ground on the stage, under the grains. It rides to where the pan now stands.
                   view position="absolute" top=0 height=geo.stageH left=0 right=0 translate=`${geo.panX}px 0px` background-color="page" aria-hidden=true testId="pan-ground"
-                    transition=(still ? "none" : "translate 240ms cubic-bezier(0.32, 0.72, 0, 1)")
+                    transition=(still ? "none" : "translate 240ms cubic-bezier(0.32, 0.72, 0, 1)") cursor=grainCursor
                   // The stage's floor runs under the bays and the pan alike.
                   view position="absolute" top=geo.stageH left=0 right=0 height=1 background-color="line" aria-hidden=true
 
@@ -893,7 +902,7 @@ component App
                   // The list, under the stage at full width; a tray pushes it aside.
                   scroll id="list" position="absolute" top=geo.listY bottom=0 left=0 right=0 padding=`0 ${geo.pad}px 64px ${geo.pad + (trayW > 0 ? trayW + 18 : 0)}px` background-color="page" role="region" aria-label="Kept conversations" testId="list"
                       for r, i in sieve.rows key=r.id
-                        RowLine(r=r, i=i, level=sieve.level, selected=(sel == i and not reading), hot=(hot == r.id or lens.id == r.id), current=(openId == r.id), href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), quoted=sieve.quoted, wide=true, room=room, over=peek(r.id, ""), aim=aimAt(i))
+                        RowLine(r=r, i=i, level=sieve.level, selected=(sel == i and not reading), hot=(hot == r.id or lensId == r.id), current=(openId == r.id), href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), quoted=sieve.quoted, wide=true, room=room, over=peek(r.id, ""), aim=aimAt(i))
                           if swarmed
                             Caret(r=r, level=sieve.level, toggle=setFold(r.id, r.fold == "closed"))
                       if sieve.more > 0
@@ -913,34 +922,39 @@ component App
 
                   // The grain under the pointer, said in full above the field. It fades in
                   // fresh and never slides; its row washes too. The keys' twin is the row.
-                  for l in [lens].filter(x => x.id != "" and not reading and not weighing and not down) key=l.id
-                    column position="absolute" left=0 top=0 width=440 z-index=5 pointer-events="none" aria-hidden=true testId="loupe-card"
-                      translate=`${min(max(l.x - 28, geo.panX + geo.pad), geo.width - geo.pad - 440)}px ${l.y >= geo.fieldY - 8 and l.y <= geo.fieldY + geo.fieldH + 8 ? geo.fieldY - 70 : max(4, l.y - 80)}px`
-                      background-color="raised" border="1px solid var(--line)" border-radius=3 box-shadow="0 12px 28px -18px rgba(0, 0, 0, 0.5)" padding="7px 11px 8px" gap=3
-                      animation=(still ? "none" : "appear 120ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                      row align-items="center" gap=7 min-width=0
-                        row color=l.ore flex="none"
-                          Mark(name=l.via, size=13)
-                        text l.title font-family="Newsreader, Georgia, serif" font-size=15 line-height=1.25 color="ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0 testId="loupe-title"
-                      row align-items="center" gap=10 class=Plate white-space="nowrap" overflow="hidden" min-width=0
-                        text l.workspace color="ink.soft" flex="none"
-                        if l.model != ""
-                          row align-items="center" gap=4 flex="none"
-                            row color=l.ore flex="none"
-                              Mark(name=l.by, size=10)
-                            text l.model
-                        text l.when flex="none"
-                        if l.took != ""
-                          text l.took flex="none"
-                      row align-items="baseline" gap=12 class=Fact font-size=11.5 white-space="nowrap" overflow="hidden" min-width=0
-                        text l.tokens color="ink" flex="none"
-                        text l.cost color="ink" flex="none" testId="loupe-cost"
-                        if l.agents != ""
-                          text l.agents color="ink.soft" flex="none"
-                        if l.errors != ""
-                          text l.errors color="ink.soft" flex="none"
-                        if l.branch != ""
-                          text `⑂ ${l.branch}` color="ink.mute" overflow="hidden" text-overflow="ellipsis" min-width=0
+                  // It stays mounted from grain to grain (each new grain restarts its fade), inside a
+                  // wrapper that is always there: an element mounted among the table's own children
+                  // restyles the whole table (Exact's sibling `:has()` rules: about 11 ms at 20,000),
+                  // one mounted in the wrapper only itself.
+                  view position="absolute" left=0 top=0 width=0 height=0 z-index=5 pointer-events="none" aria-hidden=true
+                    if lens.id != "" and not reading and not weighing and not down
+                      column position="absolute" left=0 top=0 width=440 z-index=5 pointer-events="none" aria-hidden=true testId="loupe-card"
+                        translate=`${min(max(lens.x - 28, geo.panX + geo.pad), geo.width - geo.pad - 440)}px ${lens.y >= geo.fieldY - 8 and lens.y <= geo.fieldY + geo.fieldH + 8 ? geo.fieldY - 70 : max(4, lens.y - 80)}px`
+                        background-color="raised" border="1px solid var(--line)" border-radius=3 box-shadow="0 12px 28px -18px rgba(0, 0, 0, 0.5)" padding="7px 11px 8px" gap=3
+                        animation=(still ? "none" : `${lens.fresh % 2 == 0 ? "appear" : "appearAgain"} 120ms cubic-bezier(0.23, 1, 0.32, 1) both`)
+                        row align-items="center" gap=7 min-width=0
+                          row color=lens.ore flex="none"
+                            Mark(name=lens.via, size=13)
+                          text lens.title font-family="Newsreader, Georgia, serif" font-size=15 line-height=1.25 color="ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0 testId="loupe-title"
+                        row align-items="center" gap=10 class=Plate white-space="nowrap" overflow="hidden" min-width=0
+                          text lens.workspace color="ink.soft" flex="none"
+                          if lens.model != ""
+                            row align-items="center" gap=4 flex="none"
+                              row color=lens.ore flex="none"
+                                Mark(name=lens.by, size=10)
+                              text lens.model
+                          text lens.when flex="none"
+                          if lens.took != ""
+                            text lens.took flex="none"
+                        row align-items="baseline" gap=12 class=Fact font-size=11.5 white-space="nowrap" overflow="hidden" min-width=0
+                          text lens.tokens color="ink" flex="none"
+                          text lens.cost color="ink" flex="none" testId="loupe-cost"
+                          if lens.agents != ""
+                            text lens.agents color="ink.soft" flex="none"
+                          if lens.errors != ""
+                            text lens.errors color="ink.soft" flex="none"
+                          if lens.branch != ""
+                            text `⑂ ${lens.branch}` color="ink.mute" overflow="hidden" text-overflow="ellipsis" min-width=0
 
                   // A brush being dragged: the span it has written, and how many it holds.
                   if down and dragged and brush.token != ""

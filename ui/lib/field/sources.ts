@@ -7,7 +7,7 @@
 //   fieldLandings  when and where the heaviest grains of a flight will land, for the sound
 //   fieldProbe     what the draw knows, as numbers a journey can `expect state`
 import type { Result, Sources } from '../../app.contract.d.ts';
-import { kinOf, loadCorpus } from '../corpus';
+import { kinOf, loadCorpus, type Conversation } from '../corpus';
 import { compact, dollars, longWhen } from '../format';
 import { parseRange } from '../mesh';
 import { harnessKey, harnessName } from '../table';
@@ -18,7 +18,7 @@ import { snapSpan, spanToken } from './clock';
 import { seen } from './draw';
 
 type Lens = Result<'fieldLens'>;
-const NONE: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', agents: '', errors: '', branch: '', kin: '', near: false };
+const NONE: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', agents: '', errors: '', branch: '', kin: '', near: false, fresh: 0 };
 /** A press this close to a grain (in the loupe's space) opens it; farther, it brushes. */
 export const ON_GRAIN = 6;
 
@@ -34,19 +34,33 @@ export function took(ms: number): string {
   return `${Math.round(h / 24)} d`;
 }
 
-export const fieldLens: Sources['fieldLens'] = async ([px, py, seq, offset]) => {
+// The corpus once loaded (it is loaded once and kept). The card is asked on every pointer
+// move: answered at once rather than awaited, it lands in the move's own commit instead of a
+// second one a microtask later, and Exact runs its whole-tree hooks after every commit
+// (README, "Exact"). Only the first ask, before the corpus is known here, waits for it.
+let known: readonly Conversation[] | null = null;
+// Where the card stands for the grain it shows: where the loupe showed that grain when it was
+// picked. The loupe moves the grain under the pointer; the card does not follow (it never slides).
+// `fresh` counts the grains picked: the card stays mounted while the pointer goes from grain to
+// grain (a remount cost more than the move), and fades in again when this changes.
+let shown = { seq: -1, i: -1, x: 0, fresh: 0 };
+
+export const fieldLens: Sources['fieldLens'] = (args) =>
+  known ? lensOf(args, known) : loadCorpus().then((all) => { known = all; return lensOf(args, all); });
+
+function lensOf([px, py, seq, offset]: [number, number, number, number], all: readonly Conversation[]): Lens {
   const t = targetsFor(seq);
   if (!t || px < 0 || S.awakeN > 0) return NONE;
   const i = pick(t, px, py);
   if (i < 0) return NONE;
-  const all = await loadCorpus();
   const c = all[i];
   if (!c || c.id !== t.ids[i]) return NONE;
   const kids = kinOf(all).get(c.id)?.length ?? 0;
   const x = inBand(t, px, py) ? distort(t.x[i]!, px, magnification(t)) : t.x[i]!;
+  if (shown.seq !== t.seq || shown.i !== i) shown = { seq: t.seq, i, x: Math.round(x), fresh: shown.fresh + 1 };
   return {
     id: c.id,
-    x: Math.round(x),
+    x: shown.x,
     y: Math.round(t.y[i]!),
     title: c.opening !== '' ? c.opening.slice(0, 120) : c.agent !== '' ? `${c.agent} · ${c.name}` : c.name,
     workspace: c.name,
@@ -64,8 +78,9 @@ export const fieldLens: Sources['fieldLens'] = async ([px, py, seq, offset]) => 
     branch: c.branch,
     kin: c.kin,
     near: Math.hypot(x - px, t.y[i]! - py) <= Math.max(ON_GRAIN, t.r[i]! + 3),
+    fresh: shown.fresh,
   };
-};
+}
 
 export const fieldBrush: Sources['fieldBrush'] = ([bx, px, seq]) => {
   const t = targetsFor(seq);
