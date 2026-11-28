@@ -643,8 +643,34 @@ summary's model, cost and usage. Native edits take precedence. A 2.x-only
 archive cannot establish a lost older convention. The discovery tests cover
 absolute and relative `OPENCODE_DB` overrides.
 
-The original Fable 5.2 high-effort review completed. Its second pass read the
-expanded storage, adapter and tracking changes, then reached the Claude Code
-Fable quota before delivering a verdict on session billing and the native
-2.x reader. Claude Code confirmed that the right-hand Rex pane will resume
-this same review automatically on December 1 at 06:00 America/Chicago.
+After the quota reset, Fable 5.2 (high) completed its independent review of
+`dec7b57a..e8f57560` in the right-hand Rex pane and **approved** the branch.
+It considered the eight first-round findings addressed. It checked 60 generated
+conversations across five harnesses against report, rollup, detail and listing
+results, exercised v15 upgrade and slice/merge paths, and checked a separate
+native OpenCode 2.x database against the 2.4.2 sources. Its focused run passed
+441 tests with 16 skips. It identified two issues to fix before tagging and
+several smaller follow-ups.
+
+- **Workspace cost (N2).** With both message receipts removed, the Copilot
+  shutdown still bills 22 input (12 reads) and 3 output. At the test model's
+  rates, (10 × $2.50 + 12 × $1.25 + 3 × $10) / 1M = $0.000070.
+  `report cost` previously returned no row. It now displays $0.0001 at its
+  four-decimal precision. A shutdown with measured zero returns a $0 row.
+- **VS Code model filter (N3, N5).** A response selecting A and billing B now
+  matches either model in listings and text search. A third model does not
+  match. For a turn billed to both B and C, siftd preserves the component
+  records and counts one response. Pricing the components and representing
+  that single response in per-model reports and filters remain a product decision.
+- **OpenCode 1.x reasoning (N4).** When the source cannot establish whether
+  output already includes nonzero reasoning, siftd retains the original counts
+  and names the ambiguity in the ingest ledger as
+  `message:tokens.reasoning-ambiguous`. Both established conventions retain
+  their previous accounting and produce no warning.
+- **Adapter SDK (N6).** The assembler rejects duplicate model entries within
+  one session snapshot with a model-specific error. The regression test
+  exercises the adapter boundary, ahead of SQLite's uniqueness constraint.
+- **Release tracker (N7).** On GNU Bash 3.2.0 an anonymous Copilot check failed
+  with an unbound header array before reading release metadata. The same
+  `./dev upstream-format copilot_cli` now accepts the reviewed release and
+  returns 0. The CLI test also checks unauthenticated requests and token scope.
