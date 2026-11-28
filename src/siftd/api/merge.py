@@ -397,6 +397,18 @@ def _merge_attached(conn, *, replace: bool = True, user_id: str | None = None) -
             )
         """)
 
+    # A session total is one snapshot across all its models. A repeat or older
+    # merge must not mix in extra models when the target already has a snapshot.
+    conn.execute("""
+        INSERT INTO conversation_model_usage
+            (conversation_id, model_id, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens)
+        SELECT u.conversation_id, mm.target_id, u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_creation_tokens
+        FROM src.conversation_model_usage u
+        JOIN _id_map mm ON mm.table_name = 'models' AND mm.source_id = u.model_id
+        WHERE u.conversation_id IN (SELECT conversation_id FROM _eligible_convs)
+          AND u.conversation_id NOT IN (SELECT conversation_id FROM main.conversation_model_usage)
+    """)
+
     # conversation_links — keyed by the child, parent held as an external_id, so
     # nothing to remap and a parent that never lands is just a dangling edge.
     # Confined to eligible conversations like every other child row.
@@ -731,7 +743,7 @@ def _map_workspaces(conn) -> int:
 
 def _missing_merge_runtime_schema(conn, schema_name: str) -> list[str]:
     """Return runtime schema objects merge depends on but the DB does not have."""
-    required = ("content_blobs", "events", "event_response", "event_tool_call", "event_content", "conversation_links")
+    required = ("content_blobs", "events", "event_response", "event_tool_call", "event_content", "conversation_links", "conversation_model_usage")
     return [f"{table} table" for table in required if not table_exists(conn, table, schema=schema_name)]
 
 

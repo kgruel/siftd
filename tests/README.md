@@ -113,7 +113,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 212 | 3698 |
+| `tests/` | 212 | 3700 |
 | `tests/adapters/` | 21 | 486 |
 | `tests/architecture/` | 18 | 101 |
 | `tests/cli/` | 31 | 696 |
@@ -267,7 +267,7 @@ docstring so its row is meaningful.
 | [test_row.py](test_row.py) | 14 | Tests for siftd.output.row — the shared row atom. |
 | [test_safecall.py](test_safecall.py) | 6 | Tests for siftd.safecall — safe operations with structured error handling. |
 | [test_scanner.py](test_scanner.py) | 30 | Tests for siftd.peek.scanner — session discovery utilities. |
-| [test_schema_fixtures.py](test_schema_fixtures.py) | 6 | Parametrized upgrade tests: load every checked-in schema fixture, run open_database(), |
+| [test_schema_fixtures.py](test_schema_fixtures.py) | 7 | Parametrized upgrade tests: load every checked-in schema fixture, run open_database(), |
 | [test_search.py](test_search.py) | 30 | Tests for search module. |
 | [test_search_element_tags.py](test_search_element_tags.py) | 10 | WS2: filter-only search enumerates tagged elements; ranked hits carry tags. |
 | [test_search_log.py](test_search_log.py) | 14 | Tests for search-log storage: search_events + search_opens side tables. |
@@ -307,7 +307,7 @@ docstring so its row is meaningful.
 | [test_storage.py](test_storage.py) | 99 | Tests for siftd storage layer coverage. |
 | [test_store_preamble.py](test_store_preamble.py) | 3 | A response that precedes every prompt is stored with no parent, not dropped. |
 | [test_sync.py](test_sync.py) | 95 | Tests for siftd.api.sync — sync protocol utilities. |
-| [test_sync_e2e.py](test_sync_e2e.py) | 9 | End-to-end sync tests: db send → db receive with real subprocesses. |
+| [test_sync_e2e.py](test_sync_e2e.py) | 10 | End-to-end sync tests: db send → db receive with real subprocesses. |
 | [test_sync_http_streaming.py](test_sync_http_streaming.py) | 20 | Tests for Y3: HTTP streaming for sync push and pull. |
 | [test_sync_progress.py](test_sync_progress.py) | 11 | Tests for push/pull progress emission (api/sync.py). |
 | [test_sync_transport.py](test_sync_transport.py) | 15 | Tests for SSH transport in siftd.api.sync using FakeSSH. |

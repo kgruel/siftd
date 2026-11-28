@@ -107,6 +107,17 @@ CREATE TABLE conversations (
     UNIQUE (harness_id, external_id)
 );
 
+-- Whole-session model accounting as recorded by the source. Input includes cache.
+CREATE TABLE conversation_model_usage (
+    conversation_id       TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    model_id              TEXT NOT NULL REFERENCES models(id) ON DELETE CASCADE,
+    input_tokens          INTEGER CHECK (input_tokens IS NULL OR (typeof(input_tokens) = 'integer' AND input_tokens >= 0)),
+    output_tokens         INTEGER CHECK (output_tokens IS NULL OR (typeof(output_tokens) = 'integer' AND output_tokens >= 0)),
+    cache_read_tokens     INTEGER CHECK (cache_read_tokens IS NULL OR (typeof(cache_read_tokens) = 'integer' AND cache_read_tokens >= 0)),
+    cache_creation_tokens INTEGER CHECK (cache_creation_tokens IS NULL OR (typeof(cache_creation_tokens) = 'integer' AND cache_creation_tokens >= 0)),
+    PRIMARY KEY (conversation_id, model_id)
+);
+
 --------------------------------------------------------------------------------
 -- TAG TABLES
 -- User-defined categorization

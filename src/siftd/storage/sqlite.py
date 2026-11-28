@@ -53,7 +53,7 @@ from siftd.storage.tags import (
 )
 
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 
 def schema_version(conn: sqlite3.Connection, schema: str = "main") -> int:
@@ -2503,6 +2503,24 @@ def _migrate_v15_opencode_input(conn: sqlite3.Connection) -> None:
 MIGRATIONS[15] = _migrate_v15_opencode_input
 
 
+def _migrate_v16_session_model_usage(conn: sqlite3.Connection) -> None:
+    """Existing databases have no session-level measurements until source reparse."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS conversation_model_usage (
+            conversation_id       TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            model_id              TEXT NOT NULL REFERENCES models(id) ON DELETE CASCADE,
+            input_tokens          INTEGER CHECK (input_tokens IS NULL OR (typeof(input_tokens) = 'integer' AND input_tokens >= 0)),
+            output_tokens         INTEGER CHECK (output_tokens IS NULL OR (typeof(output_tokens) = 'integer' AND output_tokens >= 0)),
+            cache_read_tokens     INTEGER CHECK (cache_read_tokens IS NULL OR (typeof(cache_read_tokens) = 'integer' AND cache_read_tokens >= 0)),
+            cache_creation_tokens INTEGER CHECK (cache_creation_tokens IS NULL OR (typeof(cache_creation_tokens) = 'integer' AND cache_creation_tokens >= 0)),
+            PRIMARY KEY (conversation_id, model_id)
+        )
+    """)
+
+
+MIGRATIONS[16] = _migrate_v16_session_model_usage
+
+
 def ensure_content_blobs_table(conn: sqlite3.Connection) -> None:
     """Create content_blobs table and result_hash column if they don't exist. Idempotent."""
     # Create content_blobs table (with NOT NULL + CHECK added in schema v3).
@@ -3191,6 +3209,16 @@ def store_conversation(
     for attr_key, attr_value in conversation.attributes.items():
         set_attribute(conn, "conversation", conversation_id, attr_key, attr_value, scope="analyzer")
 
+    for usage in conversation.session_usage:
+        model_id = get_or_create_model(conn, usage.model)
+        conn.execute(
+            "INSERT INTO conversation_model_usage "
+            "(conversation_id, model_id, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (conversation_id, model_id, usage.input_tokens, usage.output_tokens,
+             usage.cache_read_tokens, usage.cache_creation_tokens),
+        )
+
     for link in conversation.lineage:
         insert_conversation_link(conn, conversation_id, link)
 
@@ -3369,7 +3397,7 @@ def delete_conversations(conn: sqlite3.Connection, conversation_ids: Sequence[st
 
     Conversation FK CASCADE handles: events, event_content, event_response,
     event_tool_call, ingested_files, conversation_owners, conversation_links,
-    usage_by_conv_model,
+    conversation_model_usage, usage_by_conv_model,
     conversation_stats, content_blobs (via tr_event_tool_call_* trigger).
 
     tr_polymorphic_*_cleanup triggers handle tag_assignments and attributes for

@@ -9,11 +9,13 @@ import json
 import os
 import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from siftd.storage.sqlite import open_database
+from siftd.domain import Conversation, Harness, SessionModelUsage
+from siftd.storage.sqlite import delete_conversations, get_or_create_model, open_database, store_conversation
 from siftd.storage.tags import apply_tag, get_or_create_tag
 
 
@@ -138,6 +140,47 @@ class TestSendReceivePipeline:
 
         assert _count_conversations(target) == 3
         assert _external_ids(target) == {"a", "b", "c"}
+
+    def test_session_model_totals_follow_new_and_replaced_conversations(self, tmp_path, isolated_env):
+        source = tmp_path / "source.db"
+        target = tmp_path / "target.db"
+        with closing(open_database(target)) as conn:
+            target_model = get_or_create_model(conn, "accounting-only")
+            conn.commit()
+
+        def send_receive():
+            send = _run_siftd("--db", str(source), "db", "send", env=isolated_env)
+            assert send.returncode == 0, send.stderr
+            recv = _run_siftd("--db", str(target), "db", "receive", stdin=send.stdout, env=isolated_env)
+            assert recv.returncode == 0, recv.stderr
+            with closing(sqlite3.connect(target)) as conn:
+                assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+                return conn.execute(
+                    "SELECT m.raw_name, u.input_tokens, u.output_tokens, u.cache_read_tokens, "
+                    "u.cache_creation_tokens FROM conversation_model_usage u JOIN models m ON m.id = u.model_id "
+                    "ORDER BY m.raw_name"
+                ).fetchall()
+
+        conversation = Conversation(
+            external_id="summary-only", started_at="2026-01-01T00:00:00Z", harness=Harness("test"),
+            session_usage=[SessionModelUsage("accounting-only", 8, 0, 4), SessionModelUsage("old", 2, None)],
+        )
+        with closing(open_database(source)) as conn:
+            old_id = store_conversation(conn, conversation, commit=True)
+            assert get_or_create_model(conn, "accounting-only") != target_model
+        assert send_receive() == [
+            ("accounting-only", 8, 0, 4, None), ("old", 2, None, None, None),
+        ]
+        with closing(open_database(source)) as conn:
+            delete_conversations(conn, [old_id])
+            conversation.session_usage = [SessionModelUsage("accounting-only", 22, 3, 12, 0)]
+            store_conversation(conn, conversation, commit=True)
+        expected = [("accounting-only", 22, 3, 12, 0)]
+        assert send_receive() == expected
+        assert send_receive() == expected
+        with closing(sqlite3.connect(target)) as conn:
+            assert conn.execute("SELECT model_id FROM conversation_model_usage").fetchone() == (target_model,)
+            assert conn.execute("SELECT count(*) FROM events").fetchone() == (0,)
 
     def test_send_with_tag_filter(self, tmp_path, isolated_env):
         source = _seed_db(tmp_path)

@@ -4,6 +4,7 @@ verify the result satisfies the full v3 contract.
 
 import re
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -130,3 +131,20 @@ class TestFixtureMigration:
             )
         finally:
             conn.close()
+
+
+def test_v15_response_measurements_do_not_become_session_snapshots(tmp_path):
+    path = tmp_path / "v15.db"
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript((FIXTURE_DIR / "v15.sql").read_text())
+        conn.executescript("""
+            INSERT INTO harnesses (id, name) VALUES ('h', 'test');
+            INSERT INTO conversations (id, external_id, harness_id, started_at)
+                VALUES ('c', 'test::c', 'h', '2026-01-01');
+            INSERT INTO events (id, kind, conversation_id, timestamp)
+                VALUES ('r', 'response', 'c', '2026-01-01');
+            INSERT INTO event_response (event_id, input_tokens, output_tokens) VALUES ('r', 8, 0);
+        """)
+    with closing(open_database(path, read_only=True)) as conn:
+        assert conn.execute("SELECT count(*) FROM conversation_model_usage").fetchone()[0] == 0
+        assert tuple(conn.execute("SELECT input_tokens, output_tokens FROM event_response").fetchone()) == (8, 0)

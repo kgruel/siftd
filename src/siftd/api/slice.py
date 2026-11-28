@@ -181,6 +181,8 @@ def _populate_slice(conn, conv_ids: list[str]) -> None:
                         JOIN events e ON e.id = er.event_id
                         WHERE e.conversation_id IN (SELECT id FROM _slice_conv_ids)
                         AND er.model_id IS NOT NULL)
+           OR m.id IN (SELECT model_id FROM conversation_model_usage
+                       WHERE conversation_id IN (SELECT id FROM _slice_conv_ids))
            OR m.raw_name IN (SELECT a.value FROM attributes a JOIN events e ON e.id = a.target_id
                              WHERE a.key = '{BILLED_MODEL_ATTRIBUTE}' AND a.target_kind = 'response'
                                AND a.scope = 'provider' AND e.conversation_id IN (SELECT id FROM _slice_conv_ids))
@@ -240,6 +242,13 @@ def _populate_slice(conn, conv_ids: list[str]) -> None:
         SELECT id, external_id, harness_id, workspace_id, branch, started_at, ended_at
         FROM conversations
         WHERE id IN (SELECT id FROM _slice_conv_ids)
+    """)
+
+    conn.execute("""
+        INSERT INTO slice.conversation_model_usage
+            (conversation_id, model_id, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens)
+        SELECT conversation_id, model_id, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens
+        FROM conversation_model_usage WHERE conversation_id IN (SELECT id FROM _slice_conv_ids)
     """)
 
     # Content blobs referenced by event_tool_call (must precede event_tool_call for FK).
