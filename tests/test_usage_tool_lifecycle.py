@@ -541,19 +541,33 @@ def test_cost_report_includes_session_only_measurements(tmp_path, cli, inputs, o
 @pytest.mark.parametrize("mode, expected", [
     ("single", (35, 6)), ("unnamed", (35, 6)), ("multi", (35, 6)),
     ("partial", (35, 6)), ("no-output", (35, 6)), ("zero-output", (35, 0)),
-    ("single-partial", (35, 6)), ("single-cache-floor", (30, 6)), ("single-zero", (35, 0)), ("mixed", (35, 6)), ("unknown-counters", (35, 6)),
+    ("single-partial", (35, 6)), ("single-cache-floor", (30, 6)),
+    ("resumed-cache-floor", (30, 6)), ("receipt-only-cache-floor", (30, 6)), ("historical-cache-floor", (25, 6)), ("single-zero", (35, 0)), ("mixed", (35, 6)), ("unknown-counters", (35, 6)),
 ])
 def test_copilot_covered_receipts_never_add_a_second_model_charge(tmp_path, cli, mode, expected):
     path = fixture_source(tmp_path, "copilot_cli_resumed_accounting.jsonl",
                           ".copilot/session-state/covered", "events.jsonl").as_path
     rows = [json.loads(s) for s in path.read_text().splitlines()]
-    rows = [r for r in rows if r["type"] != "session.shutdown"] + [rows[-1]]
+    cache_boundary = mode in ("resumed-cache-floor", "receipt-only-cache-floor", "historical-cache-floor")
+    if cache_boundary:
+        rows.pop()  # Observe the resumed session before its second shutdown.
+        if mode == "receipt-only-cache-floor":
+            rows = [r for r in rows if r["type"] != "session.shutdown"]
+        if mode == "historical-cache-floor":
+            first_close = next(i for i, r in enumerate(rows) if r["type"] == "session.shutdown")
+            rows[first_close]["data"]["modelMetrics"]["local-test"]["usage"].pop("inputTokens")
+            rows = [r for i, r in enumerate(rows) if i > first_close or r["type"] != "session.usage_record"]
+        else:
+            last = next(r for r in reversed(rows) if r["type"] == "session.usage_record")
+            del last["data"]["usage"]["inputTokens"]
+    else:
+        rows = [r for r in rows if r["type"] != "session.shutdown"] + [rows[-1]]
     for row in rows:
         if row["type"] == "session.usage_record":
             raw = row["data"]["usage"]
             if mode == "unnamed":
                 raw.pop("model")
-            else:
+            elif not cache_boundary:
                 raw["model"] = "provider-version"
         if mode == "unnamed" and row["type"] == "assistant.message":
             row["data"].pop("model", None)
@@ -569,7 +583,7 @@ def test_copilot_covered_receipts_never_add_a_second_model_charge(tmp_path, cli,
             del last_receipt["data"]["usage"]["inputTokens"]
         else:
             usage["outputTokens"] = 0
-    elif mode not in ("single", "unnamed"):
+    elif not cache_boundary and mode not in ("single", "unnamed"):
         metrics = rows[-1]["data"]["modelMetrics"] = {
             "a": {"usage": {"inputTokens": 10, "outputTokens": 2, "cacheReadTokens": 8}},
             "b": {"usage": {"inputTokens": 25, "outputTokens": 4, "cacheReadTokens": 12}},
@@ -601,8 +615,11 @@ def test_copilot_covered_receipts_never_add_a_second_model_charge(tmp_path, cli,
         detail = json.loads(cli("show", row["id"], "--json"))
         assert (detail["total_input_tokens"], detail["total_output_tokens"]) == expected
         assert row["tokens"] == sum(expected)
-        assert detail["token_coverage"] == {"responses": 3, "with_input": 2, "with_output": 2, "with_tokens": 2}
-        assert [sum(t["tokens"][direction] for t in detail["turns"]) for direction in ("input", "output")] == [22, 3]
+        measured = 0 if mode == "historical-cache-floor" else 2
+        assert detail["token_coverage"] == {"responses": 3, "with_input": measured, "with_output": measured,
+                                            "with_tokens": measured}
+        turn_totals = [sum(t["tokens"][direction] for t in detail["turns"]) for direction in ("input", "output")]
+        assert turn_totals == ([0, 0] if mode == "historical-cache-floor" else [22, 3])
         report = cli("report", "model-usage", "--var", "limit=10")
         assert "provider-version" not in report
 

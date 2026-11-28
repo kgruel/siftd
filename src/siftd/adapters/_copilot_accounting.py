@@ -227,9 +227,19 @@ class CopilotAccounting:
                         value = max(value + cache_only[model],
                                     totals[model]["cacheReadTokens"] + totals[model]["cacheWriteTokens"])
                     totals[model].setdefault(field, value)
+        # The snapshot and each subsequent call cover disjoint work. Where
+        # one of them lacks native input, its cache counts still bound that
+        # period's input. Leave native input absent if none ever measured it.
+        cache_only_inputs = Counter({model: c["cacheReadTokens"] + c["cacheWriteTokens"]
+                                     for model, c in totals.items() if "inputTokens" not in c})
         for receipt in self._receipts:
             if receipt.model and receipt.counts and (snapshot is None or not snapshot.covers(receipt)):
                 totals.setdefault(receipt.model, Counter()).update(receipt.counts)
+                if "inputTokens" not in receipt.counts:
+                    cache_only_inputs[receipt.model] += receipt.counts["cacheReadTokens"] + receipt.counts["cacheWriteTokens"]
+        for model, floor in cache_only_inputs.items():
+            if "inputTokens" in totals[model]:
+                totals[model]["inputTokens"] += floor
         return [SessionModelUsage(model, c.get("inputTokens"), c.get("outputTokens"),
                                   c.get("cacheReadTokens"), c.get("cacheWriteTokens"))
                 for model, c in totals.items()]
