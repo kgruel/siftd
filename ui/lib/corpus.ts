@@ -204,6 +204,11 @@ export function plainPassage(text: string): string {
     .replace(/`+/g, '');
 }
 
+/** A harness's wrapping around a slash command (<command-name>/clear</command-name>): the tags go, what they hold stays. */
+const untag = (text: string) => text
+  .replace(/<\/?(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|bash-input|bash-stdout|bash-stderr|system-reminder)>/g, ' ')
+  .replace(/\s+/g, ' ');
+
 /** The server marks a hit as >>>word<<<; keep a line's worth either side of the first. */
 export function toQuote(id: string, excerpt: string): Quote {
   const marked = excerpt.replaceAll('>>>', OPEN).replaceAll('<<<', CLOSE);
@@ -212,7 +217,7 @@ export function toQuote(id: string, excerpt: string): Quote {
   const unmark = (text: string) => text.replaceAll(OPEN, '').replaceAll(CLOSE, '');
   // No hit: the passage is the first prompt, so it reads as an opening does.
   if (open < 0 || close < 0) return { id, before: cleanOpening(unmark(flat)).slice(0, 160), hit: '', after: '' };
-  const before = unmark(flat.slice(0, open)), after = unmark(flat.slice(close + 1));
+  const before = untag(unmark(flat.slice(0, open))), after = untag(unmark(flat.slice(close + 1)));
   return { id, before: before.length > 18 ? `…${before.slice(-18)}` : before, hit: flat.slice(open + 1, close), after: after.slice(0, 140) };
 }
 

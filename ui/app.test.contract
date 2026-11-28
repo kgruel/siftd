@@ -79,7 +79,7 @@ test "writing a mesh's opposite turns it over"
   at "/?m=ws%3Asiftd"
   clock data
   expect text "kept" == "2"
-  type "field" "-ws:siftd"
+  type "field" "-in:Siftd"
   type "field" key "Enter"
   clock data
   expect text "kept" == "3"

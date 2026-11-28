@@ -28,14 +28,17 @@ screen lands in the **pan**, which is most of the window.
 - **The slot** is where the next mesh will stand. It is always there, so the
   pan does not jump sideways on a first keystroke. A draft fills it as you type:
   the grains move before you commit.
-- **A bay pulls out as a tray**: press a mesh's nameplate to list what it is
-  holding. Turn the mesh over to keep those instead, or lift it out.
+- **A bay pulls out as a tray**, beside the list: press a mesh's nameplate to
+  see what it is holding and why. Turn the mesh over to keep those instead, or
+  lift it out.
 - **The assay strip** says what the pan is made of, by service (`via`) and by
   lab (`by`), each with its own mark. Every part is a mesh: press it and it
   stands up.
 - **The field** draws the kept grains in strata: by day, week or month
-  (whichever fits), by workspace, by service or by lab. A stratum's label is a
-  mesh too. Grain size is the conversation's tokens; colour is the lab.
+  (the finest that fits what the committed meshes keep), by workspace, by
+  service or by lab. A stratum's label is a mesh too. Grain size is the
+  conversation's tokens; colour is the lab. Grains fly under the list, never
+  across it.
 - **The list** is the interface. Its rows grow as the count falls: dense rows
   among many, taller ones with the matching passage among a few dozen, slabs
   among a handful. Its columns give way as meshes take the pan's room; the
@@ -66,11 +69,16 @@ The stack lives in the address on every route (`/?m=in:siftd|sqlite`,
 `/c/<id>?m=…`, `/assay?m=…`), so a sift survives a reload, can be sent, and is
 still there behind a conversation.
 
-Keys: `/` focuses the field, Return stands the mesh up, Tab takes the first
-suggestion, Backspace on an empty field lifts the last mesh, the arrows walk
-the list, Return opens the selected conversation, Escape steps back out. In a
-conversation `j`/`k` move by turn, the arrows step to the neighbouring kept
-conversation and Escape returns to the pan.
+Keys: `/` focuses the field, Return stands the mesh up, Tab picks through the
+suggestions (Return then takes the picked one), Backspace on an empty field
+lifts the last mesh, the arrows walk the list, Return opens the selected
+conversation, Escape steps back out, `?` shows all of this. In a conversation
+`j`/`k` move by turn, the arrows step to the neighbouring kept conversation,
+Space and Page Down scroll, and Escape returns to the pan.
+
+Writing a mesh that is the opposite of one already standing turns that one
+over. A mesh that looks like a filter but does not parse (`on:banana`) is read
+as words and says so on its nameplate.
 
 A window narrower than 900px gets the same sift as a page: the meshes are a
 strip of chips, the pan is the list, a conversation takes the screen, and no
@@ -106,6 +114,12 @@ Rules that are easy to break:
 - **The list never animates.** Rows and counts are redrawn in the frame the
   answer lands. Grains explain; they may trail, they may not block. `MOTION.md`
   has the reasons.
+- **Only the list and an open conversation are opaque** in the pan. The
+  grain layer is drawn over the pan's ground and under its contents, and the
+  pan's row passes pointer events through, so a grain can be hovered in the
+  field and never covers a row.
+- **Every control leaves the focus somewhere.** An action that removes the
+  thing it was pressed on says where the focus goes next.
 - **Grains keep the corpus's order** in the list the source returns, whichever
   pile they are in. A node that changes place in a list is re-inserted by the
   browser, which ends its transition, and then nothing travels.
@@ -126,7 +140,119 @@ Rules that are easy to break:
 - **Work in progress builds to `ui/dist.next`**, never `ui/dist`: Exact refuses
   an `--out` outside `dist` or `target`, so build to `target/next` and copy.
 
-SANITY-CHECKS-GO-HERE
+## Sanity checks (November 28, 2026)
+
+Run against the build of this commit. "The archive" is a real one of 472
+conversations over 21 days (a disposable copy, so nothing here wrote to it);
+"the stand-in" is `tools/standin.ts`. Headless Chromium, 1440 by 900 unless
+said. The checks were run by agents that did not write the code.
+
+**1. The suites.** `./dev check --serve` and `./dev ui --test` are green: 260
+unit tests and 18 browser journeys. The journeys cover the horizontal flow (a
+draft in the slot, a mesh stood up, turned over, lifted), a tray, a
+conversation inside the pan and its own layers, labels, the assay, a narrow
+window, reduced motion, the keys (Tab through suggestions, Return on a
+control) and the two failure pages.
+
+**2. Keyboard, screen reader, reduced motion, without the decoration.**
+Checked twice by independent agents with the accessibility tree and keys only
+(no screen reader was run: that is the limit of this check).
+
+- Every grain is out of the Tab order and hidden from assistive technology.
+  From the field, the first row is the 19th Tab stop; a full cycle is 142.
+- Return on a control is that control's. The arrows walk the list from the
+  field and a `role=status` line says the row; Return opens it.
+- The pan has one level-1 heading; the list, a tray and an open conversation
+  are named regions; a conversation's turns are headings with "Asked" and
+  "Answered" under them; the assay's rhythm chart has a sentence.
+- Focus goes into a tray and back to its bay, to a conversation's text when
+  it opens (also from its address) and back to the field when it closes, and
+  stays put or goes somewhere sensible after a lift, a turn-over, a label and
+  a face change. Page Down, Space and End scroll an open conversation.
+- Text contrast in light mode: placeholder 5.8, the plates 4.8 to 5.4 (all at
+  least 4.5:1).
+- With reduced motion no transition or animation runs (measured on eleven
+  interactions). The framework's own press dim still fades; nothing moves.
+- Known gaps: Shift+Tab does not walk the suggestions backwards (the key
+  handler is given the key's name only); on a narrow window the suggestions
+  are a strip that pushes the list down 37 px.
+
+**3. Motion, by measurement** (`tools/sample.mjs`, per animation frame, timed
+from the input). On the archive:
+
+| Event | What was measured | Sheet |
+|---|---|---|
+| Typing a draft | rows redrawn once, 235 ms after the last key; grains ease; longest frame 50 to 67 ms | rows at once; travel up to 460 |
+| Committing | the pan's edge eases 108 to 291 ms | 240 |
+| Lifting | grains ease, last lands at 531 ms; one 117 ms frame | 460 |
+| Arranging the field | grains ease, last lands at 418 ms | 460 |
+| Opening a conversation | reader eases in; grains to the spine by 511 ms; one 117 ms frame | 220 / 460 |
+| Closing | a cut: the reader is gone on the first frame | cut |
+| A tray | eases 12 px in 150 ms; the pan and its grains stay still | 200 |
+| The first pour | plays once, under the list, left to right | under 600 |
+| Reduced motion | everything jumps or stays; nothing eases | none |
+
+Every event still begins with one long frame (50 to 120 ms at 472 grains)
+before anything moves: the grain layer's update. The sheet's "starts at 0" is
+therefore "starts after one long frame". Lifting misses its budget by that
+much.
+
+**4. Independent critique.** Nine agents (Impeccable's critique, audit and
+detector, its finish reviewer, a gridlines pass, a review against Emil
+Kowalski's rules, an accessibility walk, a motion measurer and a first-time
+designer) returned 137 findings; verifiers confirmed 125, refuted 4 and marked
+8 as taste. The material ones were fixed and a further agent then tried to
+break 22 of the fixes: 14 held and 8 held in part. Most of those parts were
+then fixed (focus after a deep link under a word mesh, opposite meshes spelled
+differently, the legend on a narrow window, a picked suggestion scrolled into
+view and said); what was not is listed under "known gaps" above and here: the
+assay page overflows sideways by a pixel or two, and at rest the hopper is a
+Tab stop that does nothing. What was declined, and why:
+
+- *The bays are dead space; the hopper and slot take 172 px at rest.* The
+  brief asks for the sieve to run left to right with the pan as most of the
+  window. The pan is 88% of a 1440 window at rest and at least 60% with six
+  meshes.
+- *The commit shake reads as "rejected"; grain travel of up to 460 ms follows
+  every keystroke.* Deliberate, argued in `MOTION.md`: 3 px on a 10 px strip,
+  and the grains never block the list.
+- *The phone loses the sieve.* A narrow window gets the list, the meshes as
+  chips and the tray as a page. A table 390 px wide would leave the pan no
+  room.
+- *Small capitals above headings; the paper palette.* The instrument's
+  engraving, kept.
+- *Functional text under 11 px.* The plates are 10.5 px tracked capitals at
+  4.8:1 or better. The 8.5 px note is gone; the 9 px chart ticks remain.
+- *Press feedback and hover washes are the framework's, not the sheet's.* The
+  sheet now says so.
+- *The spine of grains does not line up with the rail's rows.* It is a map of
+  everything kept, not of the rows on screen.
+- *About a quarter of conversations have no title of their own.* Slash-command
+  wrappers are now read (`/goal …`), but 113 openings are a harness's preamble
+  that the server cuts at 240 characters before the request begins. Those rows
+  go by their workspace. The fix is in `fetch_opening_prompt_texts`, not here.
+- *Label everything in the pan; rename and delete labels.* Not built: a bulk
+  write to the archive wants its own confirmation design.
+- *Lab colours for colour-blind viewers.* Jade and slate are close in
+  deuteranopia. Every coloured thing also has a mark or a name beside it.
+
+**5. A dozen conversations someone might look for** (the archive; targets
+varied by age, workspace, service, model, cost, length, a word said inside,
+no first prompt, near-identical openings, a date). All twelve were reachable.
+Typed in full, the sifts took a median of 12.5 keystrokes (4 to 39) and ten of
+twelve landed on the first screen. With a suggestion (a few letters, Tab,
+Return) the long ones take 4 to 7. The two misses were the oldest of sixteen
+in one service, and the seventh of sixteen under a loose time mesh: each needs
+one more mesh. Rows now stay dense until twelve or fewer are kept, which was
+the cause of one miss.
+
+**6. Twenty thousand conversations** (the stand-in). The page loads and shows
+rows in about 350 ms. The newest 2,000 grains are drawn and the field says so;
+counts, the list and the assay are of all 20,000. The list still redraws
+140 ms after the last key. The grains do not keep up: the layer's update
+blocks for 330 to 450 ms on a sift or on opening a conversation, and the
+travel then drops frames (10 of about 60 over 34 ms). It is usable and it is
+not smooth. A lower cap or the canvas path would fix it; neither is done.
 
 ## Exact
 

@@ -3,6 +3,7 @@
 // replies always pass; the rest passes only when its layer is on, and a run of
 // what is held back is folded to one line. Pure: no fetch, no clock.
 import { compact, dollars, longWhen, clock } from './format';
+import { cleanOpening } from './opening';
 
 export const FAMILIES = ['ran', 'read', 'edited', 'searched', 'fetched', 'delegated', 'other'] as const;
 export type Family = (typeof FAMILIES)[number];
@@ -429,8 +430,10 @@ export function toTranscript(c: any, h: Helpers) {
   });
 
   const path = String(c?.workspace ?? '');
+  // The title is the list's: the first prompt with the harness's wrapping taken off.
   const firstPrompt = all.map((t) => (typeof t?.prompt === 'string' ? t.prompt : '')).find((p) => p.trim() !== '');
-  const firstLine = firstPrompt?.split('\n').map((l: string) => l.trim()).find(Boolean) ?? '';
+  const cleaned = firstPrompt?.trimStart().startsWith('<') ? cleanOpening(firstPrompt) : firstPrompt;
+  const firstLine = cleaned?.split('\n').map((l: string) => l.trim()).find(Boolean) ?? '';
   const title = firstLine ? (firstLine.length > 140 ? `${firstLine.slice(0, 139)}…` : firstLine) : baseName(path);
   return {
     id: String(c?.id ?? ''),
