@@ -869,6 +869,9 @@ export function layoutTable(input: TableInput): Table {
 
   // Hit-testing: every grain not under the list, a tray or the reader.
   const under = (i: number) => solids.some((s) => t.x[i]! > s.x0 && t.x[i]! < s.x1 && t.y[i]! > s.y0 && t.y[i]! < s.y1);
+  // The floor is a wall: a grain whose rest overlapped it would be held off its rest by the contact and
+  // never sleep (the field would never come to rest). Every rest above the floor clears it.
+  for (let i = 0; i < N; i++) if (t.y[i]! < floorY && t.y[i]! + t.r[i]! > floorY) t.y[i] = floorY - t.r[i]! - 0.01;
   // A merged grain is part of a body of strata at rest: never picked there.
   t.grid = buildGrid(t.x, t.y, t.r, N, W, tableH, (i) => t.a[i]! > 0 && !(t.f[i]! & MERGED) && !under(i));
   const seq = keepTargets(t);

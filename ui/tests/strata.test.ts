@@ -303,3 +303,15 @@ group('the strata as shapes', () => {
     expect(lerpStrata(a, null, 1)!.tops[1]).toBe(0);
   });
 });
+
+test('no grain rests across the stage\'s floor: the contact would hold it off its rest and the field would never sleep', () => {
+  const items = corpus(3000, DAY / 30);
+  for (const arrange of ['when', 'plate', 'ws', 'via', 'by']) {
+    for (const band of [items.map(() => 0), items.map((_, i) => (i % 3 === 0 ? 0 : i % 5 === 0 ? 1 : 2)), items.map((_, i) => (i < 2900 ? 0 : 1))]) {
+      const committed = Math.max(...band);
+      const t = targets(items, { committed, band, arrange, stack: committed === 0 ? '' : committed === 1 ? 'a' : 'a|b' });
+      const floor = t.solids[0]!.y0;
+      for (let i = 0; i < t.n; i++) if (t.y[i]! < floor) expect(t.y[i]! + t.r[i]!).toBeLessThanOrEqual(floor);
+    }
+  }
+});
