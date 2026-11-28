@@ -541,7 +541,7 @@ def test_cost_report_includes_session_only_measurements(tmp_path, cli, inputs, o
 @pytest.mark.parametrize("mode, expected", [
     ("single", (35, 6)), ("unnamed", (35, 6)), ("multi", (35, 6)),
     ("partial", (35, 6)), ("no-output", (35, 6)), ("zero-output", (35, 0)),
-    ("single-partial", (35, 6)), ("single-zero", (35, 0)), ("mixed", (35, 6)), ("unknown-counters", (35, 6)),
+    ("single-partial", (35, 6)), ("single-cache-floor", (30, 6)), ("single-zero", (35, 0)), ("mixed", (35, 6)), ("unknown-counters", (35, 6)),
 ])
 def test_copilot_covered_receipts_never_add_a_second_model_charge(tmp_path, cli, mode, expected):
     path = fixture_source(tmp_path, "copilot_cli_resumed_accounting.jsonl",
@@ -561,6 +561,12 @@ def test_copilot_covered_receipts_never_add_a_second_model_charge(tmp_path, cli,
         usage = rows[-1]["data"]["modelMetrics"]["local-test"]["usage"]
         if mode == "single-partial":
             del usage["outputTokens"]
+        elif mode == "single-cache-floor":
+            del usage["inputTokens"]
+            last_receipt = next(r for r in reversed(rows) if r["type"] == "session.usage_record")
+            # The two full receipts contribute 13+9 input. The third only
+            # proves its eight cached tokens, disjoint from those first calls.
+            del last_receipt["data"]["usage"]["inputTokens"]
         else:
             usage["outputTokens"] = 0
     elif mode not in ("single", "unnamed"):

@@ -173,26 +173,26 @@ class CopilotAccounting:
             return next(iter(snapshot.totals)), True
         return None, True
 
-    def _covered_counts(self, *, include_cache_floors: bool = False) -> tuple[dict[str, Counter[str]], Counter[str]]:
-        known: dict[str, Counter[str]] = {}
-        ambiguous: Counter[str] = Counter()
+    def _covered_counts(self) -> tuple[dict[str | None, Counter[str]], Counter[str | None]]:
+        totals: dict[str | None, Counter[str]] = {}
+        cache_only: Counter[str | None] = Counter()
         for receipt in self._receipts:
             model, covered = self.billed_model(receipt)
             if covered and receipt.counts:
-                counts = ambiguous if model is None else known.setdefault(model, Counter())
-                counts.update(receipt.counts)
-                if include_cache_floors and "inputTokens" not in receipt.counts and (
-                    "cacheReadTokens" in receipt.counts or "cacheWriteTokens" in receipt.counts
-                ):
-                    counts["inputTokens"] += receipt.counts["cacheReadTokens"] + receipt.counts["cacheWriteTokens"]
-        return known, ambiguous
+                totals.setdefault(model, Counter()).update(receipt.counts)
+                if "inputTokens" not in receipt.counts:
+                    cache_only[model] += receipt.counts["cacheReadTokens"] + receipt.counts["cacheWriteTokens"]
+        return totals, cache_only
 
     def unallocated(self) -> Counter[str]:
         """Minimum extra usage proven by receipts that could belong to several snapshot models."""
         snapshot = self._snapshot
         if snapshot is None or len(snapshot.totals) < 2:
             return Counter()
-        known, ambiguous = self._covered_counts(include_cache_floors=True)
+        known, cache_only = self._covered_counts()
+        ambiguous = known.pop(None, Counter())
+        if cache_only[None]:
+            ambiguous["inputTokens"] += cache_only[None]
         for field, observed in ambiguous.items():
             if all(field in counts for counts in snapshot.totals.values()):
                 ambiguous[field] = 0
@@ -205,7 +205,10 @@ class CopilotAccounting:
                 floor = counts[field]
                 if field == "inputTokens" and field not in counts:
                     floor = counts["cacheReadTokens"] + counts["cacheWriteTokens"]
-                available += max(0, floor - known.get(model, Counter())[field])
+                claimed = known.get(model, Counter())[field]
+                if field == "inputTokens":
+                    claimed += cache_only[model]
+                available += max(0, floor - claimed)
             ambiguous[field] = max(0, observed - available)
         return ambiguous
 
@@ -215,11 +218,14 @@ class CopilotAccounting:
         # A published zero overrides receipts. Missing directions retain all
         # available receipt evidence, including calls with no assistant message.
         if snapshot:
-            known, _ = self._covered_counts()
+            known, cache_only = self._covered_counts()
             for model, observations in known.items():
+                if model is None:
+                    continue
                 for field, value in observations.items():
                     if field == "inputTokens" and field not in totals[model]:
-                        value = max(value, totals[model]["cacheReadTokens"] + totals[model]["cacheWriteTokens"])
+                        value = max(value + cache_only[model],
+                                    totals[model]["cacheReadTokens"] + totals[model]["cacheWriteTokens"])
                     totals[model].setdefault(field, value)
         for receipt in self._receipts:
             if receipt.model and receipt.counts and (snapshot is None or not snapshot.covers(receipt)):
