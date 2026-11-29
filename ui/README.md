@@ -29,7 +29,7 @@ below it at the full width of the window.
   472   │ ▒▒▒ ║ ▒▒  ║ ╎    ┆   (a bay's grains pile on the floor, against its wire)
  ────────────────────────────────────────────────────────────────────────────
  list (full width)           the conversations: the real interface
- tray (when a bay is open)   opens below the stage, above the list
+ tray (when a bay is open)   opens below the stage, at the left; the list moves aside
 ```
 
 - **The hopper** is compact, about 56 px: the count of every conversation. Then
@@ -37,33 +37,72 @@ below it at the full width of the window.
 - **The slot** is where the next mesh will stand, a dashed wire. A draft fills it
   as you type: the grains move before you commit. With no mesh standing there is
   no empty lane: the hopper and a slim slot wire, then the field.
+- **A bay shows its catch.** 35 or fewer held are beads poured against the bay's
+  wire, the dearest at its foot. More are a sediment mound the bay's width,
+  rising without a plateau to a rounded crown by the wire, stacked by lab (the
+  commonest lowest), with 8 to 12 of its costliest along the crest as jewels.
+  Its strata read as sediment: a faint bedding line along each contact and one
+  faint contour inside each band thick enough to hold one; in dark mode a bay's
+  bands are lifted toward their ore. Height follows the catch: a pile grows with
+  its count up to a cap, and a mound starts at that cap and grows on a log of
+  what it holds to the bay's full height at everything. The readout says what
+  the priced part cost (`$X`, with `held` only when every bay has room for it,
+  and the commonest labs' marks), or `–` when none of it is priced. On `PLATE`
+  the catch lies on its side against the wire at its cost heights, the costliest
+  seated on it at their own height, and the readout stays at the bay's top,
+  under the nameplate, with its jewels kept clear of it, lab marks included.
+- **Ghost arcs.** Hovering a bay, or focusing its lift button, shows where its
+  grains would really go were it lifted: up to 200 of them, shared among the
+  destinations in proportion. Each is one parabola from the catch, its apex
+  higher the farther it sails, and the arcs bound for one place fan their apexes
+  by rank, so none runs along a shared ceiling. Each lands as a small ghost bead:
+  in a short talus along the crest of the next bay that would hold it, or in the
+  pan as it is arranged. On `WHERE`, `VIA` and `BY` the beads pile at the
+  compartment's own pitch, continuing its column, and every pile carries its
+  true `+N`; there is no pan total there. A downstream bay carries its count
+  (`+237`), and so does the pan on `WHEN` and `PLATE`, where those older or newer
+  than its clock land in a small talus in the gutter past that edge, under
+  `N EARLIER` or `N LATER`. Counts above 9,999 are grouped (`19,691`).
 - **A bay pulls out as a tray**, below the stage: press a mesh's nameplate to
   see what it is holding and why. Turn the mesh over to keep those instead, or
   lift it out.
 - **The assay strip** says what the pan is made of, by service (`via`) and by
   lab (`by`), each with its own mark. Every part is a mesh: press it and it
-  stands up.
-- **The field** draws every conversation, none left out, on two Canvas 2D
-  surfaces in the stage. At 1,200 kept or fewer a grain is a bead (a diamond
-  for a sub-agent), sized by tokens and coloured by lab, and beads lie in mounds
-  on a true clock (`WHEN`): x is time. Above that the field draws a stacked
-  horizon by lab, with the heaviest conversations floating above it as jewels.
-  A second arrangement, `PLATE`, puts start time across and log cost up; each
+  stands up. It shows the shares that fit whole, then one `+N` for the rest
+  (named to a screen reader; not pressable, so type `by:` for them).
+- **The field** draws every conversation, none left out, on Canvas 2D surfaces
+  in the stage. At 1,200 kept or fewer a grain is a bead (a diamond for a
+  sub-agent, hollow when unpriced), sized by tokens and coloured by lab, and
+  beads are poured into mounds on a true clock (`WHEN`): x is time. Above that,
+  on `WHEN`, the field is a smoothed horizon stacked by lab with a crest, and the
+  costliest 60 to 120 float just above the ridge as jewels and follow it. A
+  second arrangement, `PLATE`, puts start time across and log cost up; each
   conversation's duration is a fading trail behind it and its sub-agents hang
-  from it. Strata by workspace, service and lab remain. A stratum's label is a
-  mesh too.
+  from it. Strata by workspace, service and lab remain (`WHERE`, `VIA`, `BY`; at
+  a normal count each compartment's beads lie in offset rows; when a mesh holds
+  grains of a value the pan has none of, room for a `new` compartment is kept at
+  layout time, right of the last and never over `OTHER`). Above 1,200,
+  `PLATE`, `WHERE`, `VIA` and `BY` are still small squares. A stratum's label is
+  a mesh too, and the ruler names the year where the clock crosses one. In dark
+  mode the heaviest glow, the light laid beneath the stone so it keeps its lab's
+  ore.
 - **Flight is weighed.** Cost is mass: a dear conversation is slower to move and
   settles harder than a cheap one. The screens are wires drawn on the canvas, and
   they bow where grains strike. Hovering the field opens a **time loupe** and a
-  card for the grain under it. Dragging on the field is a **brush**: it writes a
-  date range (`on:A..B`) into the draft. Sound is opt-in (the `quiet`/`sound`
-  switch in the bar), quiet, and generated by `tools/gen-sounds.ts`. On a window narrower than
-  900px the field is a strip.
+  card for the grain under it, ringed in its own shape; the card is as wide as
+  its facts and never cuts its own text. Over the dense horizon the loupe is a
+  pane of glass that shows every real conversation under it as a bead, with the
+  horizon's crest running on through it. Dragging on the field is a **brush**:
+  it writes a date range (`on:A..B`) into the draft. Sound is opt-in (the
+  `quiet`/`sound` switch in the bar), quiet, and generated by
+  `tools/gen-sounds.ts`. On a window narrower than 900px the field is a strip.
 - **The list** is the interface. Its rows grow as the count falls: dense rows
   among many, taller ones with the matching passage among a few dozen, slabs
   among a handful. Its columns give way as meshes take the pan's room; the
   title never does. A conversation and the sub-agents it ran that are kept fold
-  into one row (a swarm); the row opens and closes in place.
+  into one row (a swarm); the row opens and closes in place. The rows are a
+  `list` of `listitem`s with `aria-level` 1, or 2 for a sub-agent, each one Tab
+  stop. An unknown cost is `–`, never a blank.
 - **A conversation opens at the full width of the window.** The stage collapses
   to a slim full-width ribbon of the standing meshes (each with its count, its
   weave or mark, a held-versus-kept mini-bar, and flip, lift and press-to-inspect
@@ -76,10 +115,12 @@ below it at the full width of the window.
 - **The assay** (`/assay`) is an almanac of whatever is in the pan. The stage is the same slim ribbon there, and the plates take the full width. Its figure
   is the cache dividend. Then a token ledger that morphs between tokens and
   dollars when the basis changes; a five-stage flow (harness, lab, model,
-  workspace, bill); a dot calendar of the days; a 24-hour dial; tools and
-  failures; and workspace floors. Every named line is a mesh. The tables and
-  notes sit behind closed disclosures. `/assay/card` is the same almanac as one
-  specimen card, and `tools/card.mjs` saves it as a PNG.
+  workspace, bill); a dot calendar of the days (Plate III; a day's dot stands
+  clear of its numeral); a 24-hour dial; tools and failures; and workspace
+  floors. Every named line is a mesh. The tables and notes sit behind closed
+  disclosures. `/assay/card` is the same almanac as one specimen card, and
+  `tools/card.mjs` saves it as a PNG; its colophon says what share of tokens is
+  priced and "the rest unpriced".
 
 | You write | It keeps conversations that |
 |---|---|
@@ -115,7 +156,8 @@ walk the list, Return opens the selected conversation, Escape steps back out,
 its swarm, Left folds it, and Left on a sub-agent goes to its parent. In a
 conversation `j`/`k` move by turn, the up and down arrows step to the
 neighbouring kept conversation, and Escape closes a tool call, then returns to
-the pan.
+the pan. On the assay Escape closes the floor opened last, then the next, then
+returns to the pan.
 
 Writing a mesh that is the opposite of one already standing turns that one
 over. A mesh that looks like a filter but does not parse (`on:banana`) is read
@@ -129,7 +171,7 @@ field is a short strip of the grains instead of the stage.
 
 | File | Holds |
 |---|---|
-| `app.contract` | The table: the bar, the hopper, bays and screens, the slot, the pan, the field's two canvases, the tray, the keyboard, and the routes. |
+| `app.contract` | The table: the bar, the hopper, bays and screens, the slot, the pan, the field's canvases and the hover card, the tray, the keyboard, and the routes. |
 | `parts.contract` | The two type styles, and a conversation as one row at each size the pan shows it, with the swarm's gutter. |
 | `reader.contract` | A conversation inside the pan: its core, its layers, its turns, a tool call opened, its labels. |
 | `assay.contract` | The almanac and the specimen card: the plates' canvases, their tables and notes. |
@@ -139,9 +181,9 @@ field is a short strip of the grains instead of the stage.
 | `app.ts` | Wiring only: the sources, the grants, and the surfaces handed to `lib/field` and `lib/plates`. |
 | `lib/corpus.ts` | Loads every conversation once (`/api/v1/conversations?visible=opening,harness,lineage,timing,economy`) and answers each sift from memory. Only a text mesh asks the server; a `~` mesh asks `/api/v1/search?mode=auto`, once, on Return. |
 | `lib/mesh.ts` | The mesh grammar above. |
-| `lib/table.ts` | The geometry: the only place a length is decided, so the columns and the grains land on the same numbers. |
-| `lib/sift.ts` | The `sift` source: meshes, shares, rows (a parent and its kept sub-agents folded into one), the tray, hints. |
-| `lib/field/` | The field: `sim.ts` (the mass-weighted springs), `draw.ts` (the two surfaces), `store.ts` (what a sift writes for the draw, by sequence number), `grid.ts` (hit-testing), `lens.ts` (the loupe, its reveal of the dense pan's real grains, and the nearest-grain rule), `strata.ts` (the one strata renderer: the dense horizon, a bay's sediment, the plate's drift, and their morph), `ghosts.ts` (where a bay's grains would land were its mesh lifted), `clock.ts` (the time axis and the brush), `palette.ts` (the field's colours, copied from `app.tamber`), `sources.ts` (what the draw cannot say to the view: the card, the brush, the probe), `index.ts`. |
+| `lib/table.ts` | The geometry: the only place a length is decided, so the columns and the grains land on the same numbers. Also where every grain rests: the mounds (`placeMounds`, `pour`), the dense horizon and its jewels (`horizonOf`), the bays (`pileBays`: `beadPile`, `mound`, `plateDrift`). |
+| `lib/sift.ts` | The `sift` source: meshes, shares and the strip's `+N`, rows (a parent and its kept sub-agents folded into one), the tray, hints, a bay's readout and lift note (`readoutOf`). |
+| `lib/field/` | The field: `sim.ts` (the mass-weighted springs), `draw.ts` (the surfaces: still, fly, the loupe's own, the narrow strip), `store.ts` (what a sift writes for the draw, by sequence number), `grid.ts` (hit-testing), `lens.ts` (the loupe, its reveal of the dense pan's real grains, and the nearest-grain rule), `strata.ts` (the one strata renderer: the dense horizon, a bay's sediment, the plate's drift, and their morph), `ghosts.ts` (where a bay's grains would land were its mesh lifted: the sample, the arcs, the counts), `clock.ts` (the time axis and the brush), `palette.ts` (the field's colours, copied from `app.tamber`, one ramp a lab), `sources.ts` (what the draw cannot say to the view: the card, the brush, the probe), `index.ts`. |
 | `lib/reader.ts`, `lib/transcript.ts` | The `transcript`, `callDetail` and `tag` sources; a conversation as events, layers, folds and strata. |
 | `lib/assay.ts` | The `assay` source. |
 | `lib/economy.ts`, `lib/alluvial.ts`, `lib/days.ts`, `lib/dial.ts` | The almanac's numbers, with no clock and no drawing: the cache dividend and token ledger, the five-stage flow, the dot calendar, the 24-hour dial. |
@@ -151,7 +193,7 @@ field is a short strip of the grains instead of the stage.
 | `MOTION.md` | The timing sheet: what moves, how long, on which curve, the flight's mass and springs, and what deliberately does not. |
 | `server.ts` | A five-conversation stand-in for `siftd serve`, for the tests only. A journey that needs a big pan posts `{"n": N}` to `/__fixture` and reloads: N more deterministic rows until it posts 0. |
 | `tools/` | A 20,000-conversation stand-in, a frame sampler, a screenshot tool, the specimen card's PNG saver (`card.mjs`) and the sound generator (`gen-sounds.ts`); see `tools/README.md`. |
-| `app.test.contract`, `tests/` | Browser journeys; unit tests. |
+| `app.test.contract`, `tests/` | Browser journeys; unit tests (`tests/pass2-*.test.ts` are the independent test writer's, below). |
 | `assets/fonts/` | Ioskeley Mono and Newsreader, subset to Latin plus code symbols. Both are OFL; the licences sit beside them. |
 | `assets/sounds/` | The generated one-shots (`tools/gen-sounds.ts` writes them): grains landing, a mesh stood up, lifted or turned, a conversation opened, the brush. `assets/sounds/README.md` lists them. |
 
@@ -172,9 +214,17 @@ Rules that are easy to break:
   batched `rect()` is lowered to them): Chrome's `closePath` is linear in the
   path's length, and 20,000 squares took 3 seconds. Circles cost seven times a
   square; the beads are the exception because they are few.
-- **A canvas needs `width` and `height`.** `position="absolute" inset=0` alone
-  leaves it 300 by 150. A resize is a new generation: a cleared bitmap and a
+- **A canvas needs `width`, `height` and `min-height=0`.** `position="absolute"
+  inset=0` alone leaves it 300 by 150, and without `min-height=0` Exact's
+  `min-height: min-content` and a canvas's 2:1 ratio made the stage's 1440 by
+  720 instead of 238. A resize is a new generation: a cleared bitmap and a
   fresh context.
+- **The hover card stays mounted, in its wrapper, and `fieldLens` answers at
+  once.** A node mounted among the table's own children makes Exact's sibling
+  `:has()` rules restyle the whole table (about 11 ms at 20,000); an async card
+  source made each pointer move two commits. The grain cursor is set on the
+  pan's ground and the bays, never on the table: `cursor` is inherited, so
+  changing it there restyled everything.
 - **A record reaches `draw` as a positional array.** Pass numbers, strings and
   bools, or a sequence number that names what the data module holds.
 - **The draw cannot reach the view and cannot play a sound.** It has no channel
@@ -210,9 +260,9 @@ Rules that are easy to break:
 ## Sanity checks (November 28, 2026)
 
 These were run against the build before Wave 1 (commit `94229167`). Wave 1's
-checks follow in their own section when they have been run.
+are in the next section, "Sanity checks: Wave 1".
 
-Run against the build of this commit. "The archive" is a real one of 472
+Run against the build of that commit. "The archive" is a real one of 472
 conversations over 21 days (a disposable copy, so nothing here wrote to it);
 "the stand-in" is `tools/standin.ts`. Headless Chromium, 1440 by 900 unless
 said. The checks were run by agents that did not write the code.
@@ -324,6 +374,212 @@ blocks for 330 to 450 ms on a sift or on opening a conversation, and the
 travel then drops frames (10 of about 60 over 34 ms). It is usable and it is
 not smooth. A lower cap or the canvas path would fix it; neither is done.
 
+## Sanity checks: Wave 1
+
+Run against `ui/sieve` at `ea27708a`, the end of Wave 1, unless a number says
+otherwise. "The archive copy" is a disposable copy of a real archive
+(nothing here wrote to the real one); "the stand-in" is `tools/standin.ts` at
+20,000 conversations. Headless Chromium, software raster, 1440 by 900.
+
+**1. The suites.**
+
+```sh
+(cd ui && bun test tests)                            # the unit tests
+flock /tmp/siftd-ui-journeys.lock ./dev ui --test    # the unit tests again, then the browser journeys
+./dev check --serve                                  # the Python side, with the serve lane
+```
+
+At `ea27708a` 712 unit tests pass and none is skipped, and the 44 journeys in
+`app.test.contract` pass. The journeys run against `ui/server.ts` on the fixed
+port 8793, so when agents share the machine each takes the lock above first. A journey that needs a big pan posts `{"n": N}` to `/__fixture` on
+`ui/server.ts` for N more deterministic rows (a bay of 36 or more, a horizon of
+1,201) and posts 0 to put it back; the route exists for the journeys only.
+
+**2. The independent judgment.** The build at `4e99dfe7` was judged by four
+that did not build it: two Opus critics, one of material, light and spectacle
+(19 findings, ids `M`) and one of truth and legibility (20, ids `T`); a Sonnet
+gridlines and accessibility audit (6 major findings, all from before this pass,
+and 18 minor; ids `A`); and a test writer (5 defects, ids `D`, pinned by 10
+skipped tests in `tests/pass2-*.test.ts`). The material verdict: the bays
+"nearly", the ghost arcs "no" (truthful, but a bundle of cables with no counts),
+the pan "nearly". The truth critic found three marks that said something false:
+a bay's height was not monotone in what it held, the dense horizon sank to the
+floor at "now", and an unknown cost showed as a blank. The director ruled on
+every finding: accepted into a fix lane, declined with a reason, or deferred.
+
+Accepted, lane A, truth and bays (merged in `4529899c`):
+
+| Id | Fix | From |
+|---|---|---|
+| A1 | The horizon's smoothing renormalised at the clock's ends, so a busy last week stands at "now" | T2 |
+| A2 | A bay's height monotone in what it holds: 35 or fewer a poured talus growing with its count, more a mound never lower than the tallest pile | T1, M12 |
+| A3 | 8 to 12 crest jewels on every mound at uneven spacing; a fuller drift; each lab layer exact at the wire, wavering within ±8% | D1, D2, M6, T14 |
+| A4 | `PLATE`'s bay: its jewels seated on the drift at their cost height, never demoted; its readout clear of the cost scale and the beads; no hairline up the wire | D3, D4, M14, T4 |
+| A5 | Unknown cost is `–`: the list's cost cell, a bay holding only unpriced grains, `PLATE`'s unpriced gutter | T3, T4 |
+| A6 | The ruler names the year where the clock crosses one | T9 |
+| A7 | The dense pan's jewels float just above the ridge and follow it, not in a band of their own | M9, T11 |
+| A8 | One readout format across bays: `$X`, with `held` only if every bay has room | M18 |
+| A9 | A swarm's child never rests clear of its bunch (landed later, in `e59dc15e`, with its test on) | D5 |
+| A10 | `WHERE`/`VIA`/`BY` at a normal count in offset rows, not a square grid; the new-strata zone set apart and labelled `new` | M7, T7 (parts) |
+
+Accepted, lane B, light (merged in `d259b9ee`) and the arcs (merged in `2317c1c2`):
+
+| Id | Fix | From |
+|---|---|---|
+| B1 | Ghost arcs: 200 sampled across the destinations in proportion, leaving the crest, the apex rising with distance and lower for the dear, one smooth grade, landing as ghost beads, a count at each destination, a gutter talus with `N EARLIER` / `N LATER` (revised by R1 to R8, below) | M1, M2, M3, T5, T6, T7 |
+| B2 | The hover and selection ring takes the grain's shape; in the dense loupe it rings one revealed bead | M4 |
+| B3 | Dark mode keeps hue = lab: the glow beneath the stone, one ramp a lab, the crest tinted by the stratum on top | M5, T15, M10, M17 |
+| B4 | The dense loupe: beads on offset rows, a glass edge, the jewels crisp, the horizon's crest running through it | M8, T10 |
+| B5 | The hover card never cuts its own text | T12 |
+| B6 | A failure is a notch cut into the bead's rim | M11 |
+| B7 | Display-P3 canvases: tried and reverted to sRGB ("Exact", below) | the builder |
+
+Accepted, lane C, alignment and targets (merged in `9a8bd293`): the assay's
+masthead and body share one right line (A M-1); the reader rail's fold caret is
+centred on its row (A M-4); the bar's logo sits on the hopper's text line, and
+at 390 px its count reaches the content edge (A M-2, M-3); `arrange-by` and the
+fold carets have a 24 px hit area; the narrow nameplate's name says the held
+dollars (A N-3).
+
+Declined:
+
+| Finding | Why |
+|---|---|
+| M2 (part): the arcs re-fan when the arrangement changes | The pointer must leave the bay to press the control, so there is no hovered state to animate between. |
+| M15: opaque `PLATE` stones | The owner asked for luminous translucent discs there. |
+| M19: obsidian as a textured material | Dark mode was approved as it stands. |
+| M16: tapered streaks; M13: the last hex rows in bunches | Within the owner's bar at arm's length; a big flight already sheds its streaks. |
+| T8: `WITHIN 7 days / 379 HELD` misread; T17: clipped nameplates and a short head at six meshes; T19: the `STRATA` label; A N-2 | The stage and its giving way were approved (`e5e15d5a`, `56e494cd`); each control's accessible name is whole. |
+| T9 (part): the clock should span the mesh's window | The clock is of what is in the pan. |
+| T13, A N-4: `+N` cannot be pressed and reads as arithmetic | The owner asked for a clean `+N`; its hidden text names what it hides, and those labs are reachable by typing `by:`. |
+| T16: Plate III's caption | The assay's prose is locked. |
+| T18: four number formats | The readout's compact money is deliberate in a 72 px bay. |
+| A M-5: no programmatic state on the selected row | The `role=status` line says it; a combobox and listbox pattern would undo the list semantics just verified. |
+| A M-6: plain-word drafts call `/api/v1/search` | By design since v1 (only `~` waits for Return). Each draft writes a row to the owner's search log: raised with the owner as a backend decision for Wave 2. |
+| A N-5, N-9, N-10, P-1 to P-5 | Sub-pixel and density-dependent lines from before this pass; no harm to a reader measured. |
+| Plate III's hover ring touching the heaviest day's numeral | A passing hover state. |
+
+Deferred to Wave 2: M7 and M15 above 1,200 kept (`WHERE`/`VIA`/`BY` and `PLATE`
+are still small squares, a static barcode; this pass's notes named `WHEN`); T20
+(dates on the narrow strip and the specimen card's calendar band); T3 in part
+(the pan head's `$` total does not say how many are unpriced).
+
+The arcs were then judged again, twice, by one independent Opus critic who did
+not build them; both times every count reconciled against the archive (read
+only). At `2317c1c2`: the arcs on `WHEN` "nearly", on `PLATE` "nearly", on
+`WHERE` "no" (landings collapsed into capsules, the `new` block drawn on
+`OTHER`'s beads, a flat cable under the strip), the bays "nearly". The rulings,
+built as arcs pass three (merged in `76ace5e3`; ids are the recheck's own):
+
+| Id | Ruling | From |
+|---|---|---|
+| R1 | Accept. `WHERE` ghost piles stack at the compartment's own pitch, continuing its column; a pile that would overflow is capped and carries its own `+N`; the pan is not re-laid on hover | M1 |
+| R2 | Accept. The `new` slot (its width and label) is kept at layout time whenever a mesh's held grains would open new compartments; never drawn over `OTHER` | M2 |
+| R3 | Accept. No shared ceiling: farther arcs sit higher and none coincide; within one destination the apexes fan by rank | M3 |
+| R4 | Accept. Short fans are visible in light: an arc's ink ramps in over its first 24 px, with a floor for every arc drawn | M4 |
+| R5 | Accept in part. Ghosts bound for a downstream bay land along its crest as a short talus in their labs' colours. Declined: routing pan-bound arcs around that bay (they do fly past its mesh) | M5 |
+| R6 | Accept. In dark, arcs and rings in each lab's lit tint, added as light under the same cap | M6 |
+| R7 | Accept. `PLATE`'s bay jewels clear of the readout | M7 |
+| R8 | Accept. The pan's `+N` by its landings; edge captions inset 4 px and clear of the grains under them; counts above 9,999 grouped; the `later` talus slopes and fades like the `earlier` one | m1 to m4 |
+| R9 | Accept. A faint bedding line between a bay's strata and a faint contour inside each, following the crest; in dark the bays' strata lifted a step toward their jewels | m5 |
+
+At `76ace5e3`: `WHEN` "yes", `PLATE` "yes", `WHERE` "nearly" (an uncapped pile
+showed only the sample, with no count; the pan total read as one column's), the
+bays "nearly" (the contours too faint at 1x). The rulings, merged in
+`ea27708a`:
+
+| Id | Ruling |
+|---|---|
+| S1 | Accept. On `WHERE`, `VIA` and `BY` every ghost pile carries its true `+N`, and the pan total is not drawn there |
+| S2 | Accept. Bedding lines and contours made visible at 1x in both themes |
+| S3 | Accept. On dense compartments an arc that cannot clear the columns draws only its rise from the crest, fading out before the column |
+| S4 | Declined: grouping four-digit counts. The pan head does not group its own |
+| S5 | Declined: a larger talus on a downstream bay. Its `+N` states the count, and the crest the arcs can reach is short |
+| S6 | Declined: arcs grazing the two tallest mounds. The approved 238 px stage leaves no more headroom, and the ink there is under 20% |
+
+S1 to S3 were accepted on the director's own look. There was no third
+independent pass.
+
+The audit also re-checked two gaps from the earlier checks: the hopper is still
+a Tab stop that does nothing at rest, and the assay no longer scrolls sideways
+(none at 390, 720, 820, 900, 1440 or 1920 px).
+
+**3. The numbers.** An independent Sonnet profiler that did not build it ran
+`tools/sample.mjs` against `ea27708a`: three runs a cell, one after another,
+medians below. One table, so a new profile replaces cells and not prose;
+`MOTION.md` ("Measured", "A pointer move") carries the same numbers with their
+detail. "Before pass two" is the pointer move at the start of pass two and the
+flights at `0d42391d`.
+
+| Measure | Corpus | Scale 1 | Scale 2 | Before pass two (1 / 2) | Aim |
+|---|---|---|---|---|---|
+| One pointer move over the field | archive copy | 5.2 ms | 6.4 ms | 13.9 / 16.0 ms | under 4 ms |
+| | stand-in | 7.8 ms | 10.8 ms | 20.8 / 26.8 ms | under 4 ms |
+| A pointer action that writes nothing (one trace, after the perf pass) | archive copy | about 2.9 ms | | | |
+| Commit (`sqlite`, Return): frames over 34 ms | stand-in | 1% | 3% | 1% / 5% | none |
+| Commit: longest frame | stand-in | 150 ms | 167 ms | 133 / 167 ms | 34 ms |
+| Commit: frame callback median | stand-in | 0.6 ms | 0.5 ms | 1.7 / 1.0 ms | under 8 ms |
+| Lift: the first field frame after the input | stand-in | 211 to 227 ms | 225 to 227 ms | 233 / 567 ms | |
+| Lift, after it: frames over 34 ms | stand-in | 0% | 7% | 4% / 19% | none |
+| Lift, after it: longest frame | stand-in | 33 ms | 50 ms | 50 / 383 ms | 34 ms |
+| Lift: frame callback median | stand-in | 3.5 ms | 2.4 ms | 3.0 / 1.8 ms | under 8 ms |
+| Heap to plate: frames over 34 ms | stand-in | 3% | 4% | 5% / 21% | none |
+| Heap to plate: longest frame | stand-in | 100 ms | 117 ms | 133 / 417 ms | 34 ms |
+| Heap to plate: frame callback median | stand-in | 16.0 ms | 17.4 ms | 4.4 / 2.8 ms | under 8 ms |
+| Brush, a 500 px drag over 0.9 s | stand-in | not comparable: the window held only its first 150 ms | | 7% / 13% over 34 ms | |
+| Plate to heap | stand-in | not re-measured | | 2% / 38% over 34 ms | |
+| Ghost arcs shown on a bay hover | both | cannot be timed with the tool as it stands | | | |
+| The second at rest after each event | stand-in | 0 draws, 0 frame callbacks in 24 of 24 runs | | 0, 0 | none |
+
+Frame intervals are better than before pass two in every row measured, most of
+all heap to plate at scale 2 (longest frame 117 ms against 417, frames over
+34 ms 4% against 21%) and the lift at scale 2, whose stall before the first
+field frame fell from 567 ms to about 226. Within those rows two figures moved
+the other way, by less than 15%: a commit's longest frame at scale 1 (150 ms against 133) and the
+share of heap to plate's frames over 20 ms at scale 2 (43% against 39%). A 20,000 lift visibly flies: after
+the stall, grains are in the air for about 0.6 s (screencast frames, scale 1).
+
+The field's own frame callback went the other way on heap to plate: its median
+is 16 to 17 ms, over the 8 ms aim, against 4.4 and 2.8 before. The likely
+reading, not traced, is that pass two's shedding moved the cost out of the
+compositor's raster and into the callback. The lift's callback is up too (p95
+at scale 2 21 ms against 13). Not chased in Wave 1: dense `PLATE` is to be
+redrawn in Wave 2.
+
+Three rows say what is missing rather than keep old numbers standing. The
+sampler's window for the brush closed about 150 ms into the 900 ms drag, so
+that row is not like for like. Plate to heap was not run. Showing the arcs asks
+for no animated field frame, so the sampler records nothing to time; the
+longest frame seen around it was 33 ms on the stand-in.
+
+The pointer move misses its aim, and cannot meet it as the list stands. A
+pointer action that changes nothing already costs about 2.9 ms: Exact's commit
+and the whole-document scans that follow it, over the page's 2,348 elements,
+2,173 of them the list's 120 mounted rows. On the archive copy at scale 1 a move
+adds the card's update (about 1.5 ms) and the loupe's canvas (about 0.6 ms).
+Under 4 ms is declined for Wave 1: it needs the list virtualized, a Wave 2
+candidate.
+
+How to measure (`tools/README.md` has every action and flag):
+
+```sh
+bun ui/tools/standin.ts --n 20000 --dist ui/dist.next --port 8794
+bun ui/tools/sample.mjs --url http://127.0.0.1:8794/ --pointer-cost [--scale 2] [--max-ms 4]
+bun ui/tools/sample.mjs --url http://127.0.0.1:8794/ --canvas [--scale 2] --do 'type:field:sqlite' --do 'key:Enter'
+```
+
+`--pointer-cost` traces 90 frames of one synthetic move a frame across the field
+band, less a control that sends the same events to the page's root, and prints
+what one move costs; with `--max-ms <n>` it exits 1 when a move costs more.
+`--canvas` records each frame's interval and Exact's frame callback from the
+input to the last frame a field canvas asks for, then a second at rest that must
+show 0 draws and 0 callbacks. A lift is `--do 'click:mesh-1-lift'` on
+`?m=sqlite`, an arrangement `--do 'click:arrange-plate'`, a brush
+`--do 'drag:500:262:1000:262:900'`. A run moves by a millisecond or two on a busy
+machine: compare medians of interleaved runs. A typed word searches, and against
+a real archive each search writes the owner's search log: measure on the
+stand-in or a copy.
+
 ## Exact
 
 Exact is pre-1.0 and has no packaged release: this app runs from a checkout,
@@ -354,14 +610,16 @@ main thread):
   at device scale 1 and 2 (the frame callback is 4.4 to 4.8 ms median, 6.5 ms
   p95). A sift that moves a tenth of them costs 0.5 to 0.7 ms a frame with two
   layers. A resting field costs nothing: no draws, no frame callbacks. One
-  pointer move costs about 1.8 ms.
+  pointer move costs the prototype about 1.8 ms; the app's whole move, with its
+  list and card, is in "Sanity checks: Wave 1".
 - **Two canvases, because one cannot be drawn onto another.** `still` keeps every
   resting grain in its bitmap and is redrawn whole once per answer; `fly`
   clears and draws only what moves, plus the wires and rings; the loupe and the
   hovered grain have a third, 480 px wide, that stands round the pointer, so a
   move redraws that alone. A grain within 0.3 px and under 6 px/s snaps and
   sleeps. Each sets `min-height=0`, or Exact's `min-height: min-content` and a
-  canvas's 2:1 ratio make it twice as tall as it is wide.
+  canvas's 2:1 ratio make it half as tall as it is wide (the stage's were 1440
+  by 720, not 238).
 - **A draw runs on the main thread, in the same module instance as the
   sources.** A source writes the answer into module state under a sequence
   number (a small ring, since a draft may never be committed) and the view
@@ -376,10 +634,12 @@ main thread):
   field's and the plates' palettes are tables in TypeScript held equal to
   `app.tamber` by a unit test. A canvas can declare its bitmap's colour space
   (`color-space="display-p3"`, HTML's `getContext` setting), and the field's
-  draw then paints dark mode's ores past sRGB (`RAMPS_P3_DARK`); the field's
-  canvases do not declare it, because in headless Chromium's software raster
-  it added about 1.5 to 1.8 ms to a pointer move at device scale 2 (both
-  archives, four interleaved runs each).
+  draw then paints dark mode's ores past sRGB (`RAMPS_P3_DARK`). The field's
+  canvases were given it in pass two and reverted to sRGB: in headless
+  Chromium's software raster a P3 bitmap added about 1.5 to 1.8 ms to a pointer
+  move at device scale 2 (both archives, four interleaved runs each). The ramps
+  and the draw's question to its canvas stay, so turning it back on is one
+  attribute a canvas.
 - **Timing traps.** The step clock restarts on a retarget, or the first step
   after an idle spell covers minutes and the grains teleport. An args draw runs
   in the input's task and a frame draw in the animation frame, so a pointer move
@@ -411,5 +671,25 @@ main thread):
 - **The hopper's finder.** Left for later; the hopper is still only the count.
 - **A faster list.** The server's list takes about 14 seconds for 20,000
   conversations with every `visible` value on.
+- **The dense pan's other arrangements** (Wave 2). Above 1,200 kept, `PLATE`,
+  `WHERE`, `VIA` and `BY` are still the dense field's small squares; only `WHEN`
+  is a horizon with jewels. Arranging 20,000 onto `PLATE` costs the field's
+  frame callback 16 to 17 ms a frame (median), over its 8 ms aim; it was left
+  for the redraw of dense `PLATE`.
+- **Dates on the narrow strip and the specimen card's calendar band.** The strip
+  has ticks and the band has dots, with no date at either end.
+- **The unpriced in the pan's head.** Its `$` total is of the priced
+  conversations and does not say how many are unpriced.
+- **A virtual list.** The list keeps its rows mounted (120, and 240 more a
+  press), which puts a pointer move over its 4 ms aim ("Sanity checks: Wave 1").
+  Virtualizing it is a Wave 2 candidate.
+- **The Reader's core bar.** The grey bar of a conversation's turns is unlabelled;
+  it is left for Wave 2.
+- **A search that writes no log.** A plain-word draft asks `/api/v1/search` for
+  its passages as you type, and each search writes a row to the owner's search
+  log; whether the server should offer not to log is a backend decision for
+  Wave 2.
+- **Display-P3 field canvases.** Tried and reverted ("Exact"): a P3 bitmap cost
+  a pointer move about 1.5 ms more at device scale 2.
 - **Isolated preview services.** The preview services share the project's
   `.venv`, so a dependency change under one shows in the others.

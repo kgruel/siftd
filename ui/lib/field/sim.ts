@@ -10,7 +10,7 @@
 // trip landed in 400 to 758 ms, later than the direction's 300 to 660). A toss's apex goes as
 // J/√(K·m), so J is 4,800 × √1.5 and the apexes stay the direction's: about 119 px free,
 // 84 at $1, 66 at $20, 53 at $1,000. The whole flight is the old one, 1/√1.5 as long: within
-// 2 px of a 900 px trip at 333 / 450 / 542 / 633 ms, asleep at 425 / 567 / 683 / 800 ms
+// 2 px of a 900 px trip at 333 / 450 / 533 / 633 ms, asleep at 417 / 567 / 683 / 817 ms
 // (free / $1 / $20 / $1,000, this model stepped at 120 Hz; tests/field.test.ts steps it).
 //
 // Stepped in fixed 1/120 s steps, so a long frame takes more steps and never
