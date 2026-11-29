@@ -30,6 +30,12 @@ fn startsSaying(events: Event[], j: number): bool =
 
 fn passes(show: string, key: string): bool = show.split(",").includes(key)
 
+// The room of `s` in Martian Mono at `px`, in whole pixels (lib/type.ts MONO_EM: 0.65 em a letter, every glyph).
+// A run of it before a stamp sits in a box this wide, so the stamp after it starts on a whole pixel: Departure
+// Mono is a bitmap face, and set from a fractional x it is drawn soft at 1x. (parts.contract `monoW` is the
+// same count; the Reader keeps its own.)
+fn monoBox(s: string, px: number): number = ceil(s.length * 0.65 * px)
+
 // ---- The core's hatches -------------------------------------------------------------------------
 // One alphabet, in the core, in every plug and on the layer keys that are its legend: what was asked
 // is solid ink; what was said is ruled like lines of prose; what was thought leans, as its italic
@@ -95,6 +101,8 @@ component Reader
   // since any action here costs a commit (about 3 ms). (j past the loaded turns has the same fault, from
   // before; mending it here would cost every step that commit, so it waits for a task in the App.)
   state pendingAt = -1
+  // The layer keys of what was done: the tools, their families, and (on a wide window) the failures.
+  derive done = script.layers.filter(l => l.key != "thought" and (wide or l.key != "failed"))
   action seek(i: number)
     if i >= script.turns.length
       pendingAt = i
@@ -149,19 +157,27 @@ component Reader
             text (missing ? "Not in the archive" : script.title) class=Display font-size=(wide ? 25 : 20) line-height=1.2 letter-spacing="-0.01em"
               line-clamp=2 overflow="hidden" overflow-wrap="anywhere" role="heading" aria-level=1 id="reader-title" testId="reader-title"
             if not missing
+              // Each run of telemetry in a box of whole pixels, so `EXPORT .MD` after them starts on one.
               row align-items="baseline" column-gap=10 row-gap=6 flex-wrap="wrap" class=Fact font-size=12 color="ink.soft" opacity=(loading ? 0.45 : 1)
-                text script.workspace color="ink" title=script.path
+                view flex="none" width=monoBox(script.workspace, 12)
+                  text script.workspace color="ink" title=script.path
                 if wide
-                  text "·" color="ink.mute" aria-hidden=true
-                text `${script.tokens} tokens`
+                  view flex="none" width=monoBox("·", 12) aria-hidden=true
+                    text "·" color="ink.mute"
+                view flex="none" width=monoBox(`${script.tokens} tokens`, 12)
+                  text `${script.tokens} tokens`
                 if script.cost != ""
                   if wide
-                    text "·" color="ink.mute" aria-hidden=true
+                    view flex="none" width=monoBox("·", 12) aria-hidden=true
+                      text "·" color="ink.mute"
                   // The cost is the strongest fact on the line, as on the list.
-                  text script.cost color="ink" font-weight=500
+                  view flex="none" width=monoBox(script.cost, 12)
+                    text script.cost color="ink" font-weight=500
                 if wide
-                  text "·" color="ink.mute" aria-hidden=true
-                text script.started
+                  view flex="none" width=monoBox("·", 12) aria-hidden=true
+                    text "·" color="ink.mute"
+                view flex="none" width=monoBox(script.started, 12)
+                  text script.started
                 ExportKey(href=exportHref, still=still)
 
           if missing
@@ -172,26 +188,34 @@ component Reader
             // The layer keys: the core's legend, and its sieve. Latched down while its layer passes.
             // Two deliberate groups, never an orphan: what is read (words only, thought), then what was done (the tools,
             // their families, the failures). Where the bank does not fit one row (1280 with every family) it breaks
-            // between them, not inside the second.
+            // between them, not inside the second. Where the second wraps, its last two keys go together, so no key
+            // stands alone on a row; on a narrow window the failures close the first group instead (about 270 of its
+            // 338 px at 390), so the second breaks four and three.
             row flex="none" column-gap=14 row-gap=8 align-items="center" flex-wrap="wrap" padding=(wide ? "10px 16px 12px 24px" : "10px 12px 12px 16px")
               border-top="1px solid var(--line)" role="group" aria-label="What passes" testId="layers"
               row gap=4 align-items="center" flex="none"
                 LayerKey(name="layer-words", said="Words only: what was asked and said", tid="layer-words", on=(show == ""), off=false, still=still, press=words)
                   view width=8 height=10 flex="none" box-sizing="border-box" border-top=(show == "" ? "2px solid var(--key.on.ink)" : "2px solid var(--ink)") background-image=swatchOf("words", show == "") aria-hidden=true
                   text "words only"
-                for l in script.layers.filter(l => l.key == "thought") key=l.key
+                for l in script.layers.filter(l => l.key == "thought" or (not wide and l.key == "failed")) key=l.key
                   LayerKey(name=`layer-${l.key}`, said=`${l.name}: ${l.count}. ${l.on ? "Hold them back." : "Let them pass."}`, tid=`layer-${l.key}`, on=l.on, off=(l.count == 0), still=still, press=layer(l.key))
                     if swatchOf(l.key, l.on) != ""
                       view width=8 height=10 flex="none" background-image=swatchOf(l.key, l.on) aria-hidden=true
                     text l.name
-                    text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
+                    view flex="none" width=monoBox(grouped(l.count), 11)
+                      text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
               row gap=4 align-items="center" flex-wrap="wrap" row-gap=8 min-width=0
-                for l in script.layers.filter(l => l.key != "thought") key=l.key
-                  LayerKey(name=`layer-${l.key}`, said=`${l.name}: ${l.count}. ${l.on ? "Hold them back." : "Let them pass."}`, tid=`layer-${l.key}`, on=l.on, off=(l.count == 0), still=still, press=layer(l.key))
-                    if swatchOf(l.key, l.on) != ""
-                      view width=8 height=10 flex="none" background-image=swatchOf(l.key, l.on) aria-hidden=true
-                    text l.name
-                    text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
+                // Each key a box of its own but the last two, which share one (one key, when it is alone).
+                for k, i in done key=k.key
+                  if i < max(1, done.length - 1)
+                    row gap=4 align-items="center" flex="none"
+                      for l in done.slice(i, i == done.length - 2 ? done.length : i + 1) key=l.key
+                        LayerKey(name=`layer-${l.key}`, said=`${l.name}: ${l.count}. ${l.on ? "Hold them back." : "Let them pass."}`, tid=`layer-${l.key}`, on=l.on, off=(l.count == 0), still=still, press=layer(l.key))
+                          if swatchOf(l.key, l.on) != ""
+                            view width=8 height=10 flex="none" background-image=swatchOf(l.key, l.on) aria-hidden=true
+                          text l.name
+                          view flex="none" width=monoBox(grouped(l.count), 11)
+                            text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
 
             scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0
               border-top="1px solid var(--line)" padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") testId="reader-scroll"
@@ -497,7 +521,8 @@ component CoreTray
         text "core" class=Stamp color="ink.soft"
         if total > 0
           row align-items="baseline" gap=5
-            text `${total}` class=Fact font-size=12 font-weight=500 color="ink" testId="core-total"
+            view flex="none" width=monoBox(`${total}`, 12)
+              text `${total}` class=Fact font-size=12 font-weight=500 color="ink" testId="core-total"
             text (total == 1 ? "turn" : "turns") class=Stamp color="ink.soft"
       row flex=1 min-height=0 align-items="stretch" flex-direction=(wide ? "row" : "column") padding=(wide ? "0" : "7px 2px 20px")
         // The depth scale (its labels hang from the beds); on a wide tray its foot is the hole's full depth.
@@ -547,8 +572,7 @@ component CoreTray
               top=(wide ? `calc(${b.top * 100}% - 1px)` : "calc(100% + 1px)") right=(wide ? "calc(100% + 1px)" : "auto") left=(wide ? "auto" : `calc(${b.top * 100}% - 1px)`)
               width=(wide ? 6 : 1) height=(wide ? 1 : 5)
             text b.tick class=Stamp color="ink.soft" position="absolute" white-space="nowrap" aria-hidden=true
-              top=(wide ? `calc(${b.top * 100}% - 6px)` : "calc(100% + 6px)") right=(wide ? "calc(100% + 10px)" : "auto") left=(wide ? "auto" : pct(b.top))
-              translate=(wide ? "0px 0px" : "-50% 0px")
+              top=(wide ? `calc(${b.top * 100}% - 6px)` : "calc(100% + 6px)") right=(wide ? "calc(100% + 10px)" : "auto") left=(wide ? "auto" : `round(nearest, calc(${b.top * 100}% - ${b.tick.length * 3.5}px), 1px)`)
           // The beds themselves, bare boxes to press, are laid when a pointer first comes to the core: a
           // conversation opens with the core painted and nothing in it to lay out.
           view position="absolute" top=0 left=0 right=0 bottom=0 display="flex" flex-direction=(wide ? "column" : "row") hover=arm

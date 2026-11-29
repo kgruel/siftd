@@ -6,7 +6,7 @@
 import { describe as group, expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { stampWidth, STAMP_PX } from '../lib/type';
+import { MONO_EM, stampWidth, STAMP_PX } from '../lib/type';
 
 const UI = join(import.meta.dir, '..');
 const read = (p: string) => readFileSync(join(UI, p), 'utf8');
@@ -95,6 +95,42 @@ group('the slab and its keys', () => {
     // Meta is 10 px: every use of it in the Reader sets its own size.
     for (const line of reader.split('\n').filter((l) => /class=Meta\b/.test(l))) expect([line.trim(), /font-size=(1[1-9]|[2-9]\d)/.test(line)]).toEqual([line.trim(), true]);
     expect(STAMP_PX).toBeGreaterThanOrEqual(11);
+  });
+
+  test('a stamp after Martian Mono starts on a whole pixel: every run of it that sets a stamp\'s x is in a box of whole pixels', () => {
+    // The box is the face's counted advance, rounded up: 0.65 em a letter (lib/type.ts MONO_EM).
+    expect(reader).toContain('fn monoBox(s: string, px: number): number = ceil(s.length * 0.65 * px)');
+    expect(MONO_EM).toBe(0.65);
+    // A layer key's count, before the next key's stamp (in both groups).
+    expect(reader.match(/view flex="none" width=monoBox\(grouped\(l\.count\), 11\)\n\s*text grouped\(l\.count\) class=Fact font-size=11 /g)).toHaveLength(2);
+    expect(reader).not.toMatch(/\n\s*text l\.name\n\s*text grouped\(l\.count\)/);
+    // The core's total, before `TURNS`.
+    expect(reader).toMatch(/view flex="none" width=monoBox\(`\$\{total\}`, 12\)\n\s*text `\$\{total\}` class=Fact[^\n]*testId="core-total"\n\s*text \(total == 1 \? "turn" : "turns"\) class=Stamp/);
+    // The facts line, before `EXPORT .MD`: every text in it is boxed.
+    const head = block(reader, 'component', 'Reader');
+    const facts = head.slice(head.indexOf('class=Fact font-size=12 color="ink.soft" opacity='), head.indexOf('ExportKey(href=exportHref'));
+    const texts = facts.split('\n').filter((l) => /^\s*text /.test(l));
+    expect(texts.length).toBe(7);
+    for (const t of texts) {
+      const lines = facts.split('\n'), at = lines.indexOf(t);
+      expect([t.trim(), /^\s*view flex="none" width=monoBox\(/.test(lines[at - 1]!)]).toEqual([t.trim(), true]);
+    }
+    // A depth stamp along a narrow core is centred on its tick and rounded to a pixel, not translated by half its width.
+    expect(reader).toContain('left=(wide ? "auto" : `round(nearest, calc(${b.top * 100}% - ${b.tick.length * 3.5}px), 1px)`)');
+    expect(stampWidth('10') / 2).toBe(2 * 3.5);
+  });
+
+  test('no layer key stands alone on a row: what was done wraps with its last two keys together, and on a narrow window the failures close what is read', () => {
+    const head = block(reader, 'component', 'Reader');
+    expect(head).toContain('derive done = script.layers.filter(l => l.key != "thought" and (wide or l.key != "failed"))');
+    expect(head).toContain('for l in script.layers.filter(l => l.key == "thought" or (not wide and l.key == "failed")) key=l.key');
+    expect(head).toMatch(/for k, i in done key=k\.key\n\s*if i < max\(1, done\.length - 1\)\n\s*row gap=4 align-items="center" flex="none"\n\s*for l in done\.slice\(i, i == done\.length - 2 \? done\.length : i \+ 1\) key=l\.key/);
+    // Each layer is drawn once whatever the width: the chunks cover the list, the last two in one.
+    for (const n of [1, 2, 3, 8]) {
+      const done = Array.from({ length: n }, (_, k) => k), seen: number[] = [];
+      done.forEach((_, i) => { if (i < Math.max(1, n - 1)) seen.push(...done.slice(i, i === n - 2 ? n : i + 1)); });
+      expect(seen).toEqual(done);
+    }
   });
 });
 
