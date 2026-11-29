@@ -135,3 +135,41 @@ class TestCliHeuristicLinkage:
         conv1 = _conv_id(test_db, "conv1")
         get_conversation(conv1, fidelity=Fidelity(depth=1), db_path=test_db)
         assert _opens(test_db) == []
+
+
+class TestCaptureDoesNotWriteOnTheReadPath:
+    """The opened-signal capture may not turn a detail view into a write.
+
+    A write-open runs migration checks, reader/writer pragmas and the pricing
+    bootstrap - ~320 statements - and `siftd show` used to pay it before it knew
+    whether there was anything to record. The lookups are reads; only the final
+    record_open mutates.
+    """
+
+    def _opens_with(self, test_db, monkeypatch):
+        import siftd.storage.sqlite as sq
+
+        seen = []
+        real = sq.open_database
+
+        def spy(path, **kwargs):
+            seen.append(bool(kwargs.get("read_only")))
+            return real(path, **kwargs)
+
+        monkeypatch.setattr(sq, "open_database", spy)
+        return seen
+
+    def test_nothing_to_link_never_opens_for_write(self, test_db, monkeypatch):
+        seen = self._opens_with(test_db, monkeypatch)
+        get_conversation(_conv_id(test_db, "conv1"), db_path=test_db, fidelity=Fidelity())
+        assert seen, "expected the detail view to open the database"
+        assert all(seen), f"read path took a write connection: {seen}"
+
+    def test_linked_open_writes_exactly_once(self, test_db, monkeypatch):
+        conv = _conv_id(test_db, "conv1")
+        sid = _seed_search(test_db, result_ids=[conv], session_id="sess-1")
+        monkeypatch.setenv("SIFTD_SESSION_ID", "sess-1")
+        seen = self._opens_with(test_db, monkeypatch)
+        get_conversation(conv, db_path=test_db, fidelity=Fidelity(), search_event_id=sid)
+        assert seen.count(False) == 1, f"expected exactly one write open, got {seen}"
+        assert len(_opens(test_db)) == 1

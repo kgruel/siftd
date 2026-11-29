@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 212 | 3712 |
+| `tests/` | 212 | 3715 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 18 | 103 |
 | `tests/cli/` | 31 | 699 |
@@ -143,7 +143,7 @@ docstring so its row is meaningful.
 | [test_api_migrations_edges.py](test_api_migrations_edges.py) | 2 | — |
 | [test_api_search_capture.py](test_api_search_capture.py) | 7 | Search-log capture at the api/search.py::search_view Operation (S2). |
 | [test_api_search_edges.py](test_api_search_edges.py) | 11 | — |
-| [test_api_search_opens.py](test_api_search_opens.py) | 8 | Opened-signal linkage at api/conversations.py::get_conversation (S3). |
+| [test_api_search_opens.py](test_api_search_opens.py) | 10 | Opened-signal linkage at api/conversations.py::get_conversation (S3). |
 | [test_api_sessions_edges.py](test_api_sessions_edges.py) | 1 | — |
 | [test_api_slice_edges.py](test_api_slice_edges.py) | 2 | — |
 | [test_api_stats_edges.py](test_api_stats_edges.py) | 2 | — |
@@ -185,7 +185,7 @@ docstring so its row is meaningful.
 | [test_embeddings_base_edges.py](test_embeddings_base_edges.py) | 21 | Deterministic, config-driven backend resolution (base lane — no fastembed). |
 | [test_embeddings_fastembed_backend_edges.py](test_embeddings_fastembed_backend_edges.py) | 3 | — |
 | [test_embeddings_indexer_edges.py](test_embeddings_indexer_edges.py) | 21 | Edge tests for the schema-v2 index lifecycle (base lane — fake backend, no fastembed). |
-| [test_embeddings_presets.py](test_embeddings_presets.py) | 9 | Embedding preset reference data — loading, per-provider fields, validation. |
+| [test_embeddings_presets.py](test_embeddings_presets.py) | 10 | Embedding preset reference data — loading, per-provider fields, validation. |
 | [test_embeddings_remote_edges.py](test_embeddings_remote_edges.py) | 19 | RemoteBackend edge cases — fake httpx transport, no network (base lane). |
 | [test_embeddings_storage.py](test_embeddings_storage.py) | 15 | Tests for embeddings storage. |
 | [test_event_sequence.py](test_event_sequence.py) | 23 | events.sequence: the recorded order of a conversation, and every reader that follows it. |
