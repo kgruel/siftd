@@ -310,6 +310,9 @@ group('how many: a count at each destination', () => {
           resetGhosts();
           const g = ghostsOf(t, mesh.n - 1);
           // The lift note's numbers, in its order, are ghostCounts'.
+          // No two counts overlap.
+          const boxes = g.labels.map((l) => { const w = captionW(l.text), x = l.align === 'left' ? l.x : l.align === 'right' ? l.x - w : l.x - w / 2; return [x, l.y - CAPTION_PX, x + w, l.y] as const; });
+          boxes.forEach((a, p) => boxes.forEach((b, q) => { if (p < q) expect([stack, arrange, a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]]).toEqual([stack, arrange, false]); }));
           const said = [...mesh.liftNote.matchAll(/(\d+) to /g)].map((m) => Number(m[1]));
           expect([stack, mesh.n, ghostCounts(g).map((c) => c.n)]).toEqual([stack, mesh.n, said]);
           // Each is on the canvas: `+N` over a bay downstream; the pan's as `+N`, or as its edge's caption when all lie past it.

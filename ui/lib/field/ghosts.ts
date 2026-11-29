@@ -398,7 +398,10 @@ function countLabels(t: Targets, g: Ghosts): void {
     // Nearly all past an edge: over that edge's caption, the two read as one note.
     const edgeCap = g.labels.filter((l) => l.to === -1).sort((a, b) => Number(b.text.split(' ')[0]) - Number(a.text.split(' ')[0]))[0];
     if (edgeCap && c < 0.1 * drawn) {
-      g.labels.push({ text, x: edgeCap.x, y: Math.max(t.fieldY + CAPTION_PX + 1, edgeCap.y - CAPTION_PX - 3), align: edgeCap.align, to: -1 });
+      // (No room above it at the field's top: the caption steps down a line instead.)
+      const minY = t.fieldY + CAPTION_PX + 1, y = Math.max(minY, edgeCap.y - CAPTION_PX - 3);
+      edgeCap.y = Math.max(edgeCap.y, y + CAPTION_PX + 3);
+      g.labels.push({ text, x: edgeCap.x, y, align: edgeCap.align, to: -1 });
       continue;
     }
     let x = c > 0 ? sx / c : k.x0 + w / 2;
