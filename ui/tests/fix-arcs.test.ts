@@ -113,7 +113,8 @@ group('out of the window: a talus of ghost beads in the gutter, and a caption', 
     const cols = new Map<number, number[]>();
     for (const q of out) {
       const x = g.bx[q]!, y = g.by[q]!, r = g.br[q]!;
-      expect(r).toBeGreaterThanOrEqual(2);
+      // Small: the gutter's beads are a little smaller than a landing's (2 to 2.5 px), so the talus stays low.
+      expect(r).toBeGreaterThanOrEqual(1.5);
       expect(r).toBeLessThanOrEqual(2.5);
       // Inside the gutter: between its outer edge and the clock's start, clear of both.
       expect(x - r).toBeGreaterThanOrEqual(k.x0 - 28 + 3);

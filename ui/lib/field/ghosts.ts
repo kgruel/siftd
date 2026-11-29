@@ -23,9 +23,9 @@ export const GHOSTS = 200;
 const EDGE_IN = 3, EDGE_OUT = 4;
 /** A ghost bead's radius by token size class; the gutter's beads, their pitch across and up. */
 export const BEAD_R = [2, 2.15, 2.3, 2.5] as const;
-export const GUTTER_R = 2, GUTTER_PITCH = 4.4, GUTTER_ROW = 3.7;
+export const GUTTER_R = 1.6, GUTTER_PITCH = 3.4, GUTTER_ROW = 2.95;
 /** The gutter's talus stands at most this share of the field band, its outer column this share of its inner. */
-const TALUS_H = 0.5, TALUS_TOE = 0.2;
+const TALUS_H = 0.33, TALUS_TOE = 0.3;
 /** The captions' type: the field's small tracked capitals (px, tracking px). */
 export const CAPTION_PX = 9, CAPTION_TRACK = 1;
 /** A caption's width as placed (the draw measures the real one for its halo). */
@@ -82,12 +82,13 @@ export function plateHeight(t: Targets, cost: number): number {
 
 /**
  * A bay's `$X` readout, as table.ts reserves room for it: over the first 72% of the bay from its
- * left (78 px on the plate), 14 px tall from `readY`. Arcs keep out of it.
+ * left and a little more (78 px on the plate), 14 px tall from `readY`. Arcs keep out of it.
  */
 export function readoutBox(t: Targets, m: number): { x0: number; x1: number; y0: number; y1: number } | null {
   const b = t.bays[m];
   if (!b || b.mode === 'none') return null;
-  const w = b.x1 - b.x0, span = b.drift || t.mode === 'plate' ? Math.min(w, 78) : w * 0.72;
+  // (Its lab marks can run a little past the room table.ts keeps clear for it.)
+  const w = b.x1 - b.x0, span = b.drift || t.mode === 'plate' ? Math.min(w, 78) : Math.min(w - 6, w * 0.72 + 8);
   return { x0: b.x0, x1: b.x0 + 2 + span, y0: b.readY - 1, y1: b.readY + 15 };
 }
 
