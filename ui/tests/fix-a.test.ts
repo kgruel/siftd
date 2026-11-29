@@ -275,6 +275,44 @@ group('A6: the ruler names the year where the clock crosses one', () => {
   });
 });
 
+group('A10: compartments at a normal count, and the new-strata zone', () => {
+  for (const arrange of ['ws', 'via', 'by'] as const) {
+    test(`${arrange}: offset rows, not a square grid; none overlapping; dense compartments unchanged`, () => {
+      const items = world(900, { ws: (i) => `ws${i % 7}`, vendor: (i) => (i % 10 < 5 ? 'anthropic' : i % 10 < 8 ? 'openai' : 'google') });
+      const t = targets(items, { arrange });
+      const kept = range(0, 900).filter((i) => t.f[i]! & FIELD);
+      // Rows alternate their offset: the x positions of row 0 and row 1 in one compartment differ by half a pitch.
+      const byRow = new Map<number, number[]>();
+      for (const i of kept) { const y = Math.round(t.y[i]! * 10) / 10; byRow.set(y, [...(byRow.get(y) ?? []), t.x[i]!]); }
+      const rows = [...byRow.keys()].sort((a, b) => b - a);
+      expect(rows.length).toBeGreaterThan(1);
+      const frac = (x: number) => ((x - t.clock!.x0) / t.pitch) % 1;
+      expect(Math.abs(frac(byRow.get(rows[0]!)![0]!) - frac(byRow.get(rows[1]!)![0]!))).toBeCloseTo(0.5, 3);
+      for (let a = 0; a < kept.length; a += 7) for (let b = a + 1; b < kept.length; b++) {
+        const i = kept[a]!, j = kept[b]!;
+        expect(Math.hypot(t.x[i]! - t.x[j]!, t.y[i]! - t.y[j]!)).toBeGreaterThanOrEqual(t.r[i]! + t.r[j]! - 1e-3);
+      }
+      // Dense (over 1,200): the grid stands as it was, every row at one x per column.
+      const dense = targets(world(3000, { ws: (i) => `ws${i % 7}` }), { arrange });
+      const d0 = range(0, 3000).filter((i) => dense.f[i]! & FIELD).map((i) => ((dense.x[i]! - dense.clock!.x0) / dense.pitch) % 1);
+      expect(Math.max(...d0) - Math.min(...d0)).toBeLessThan(1e-3);
+    });
+  }
+
+  test('the new-strata zone stands a clear gap right of the last compartment, with a quiet `new` label that is not a mesh', () => {
+    const items = world(900, { ws: (i) => (i < 40 ? `fresh${i % 3}` : `ws${i % 4}`) });
+    const { table, t } = lay(items, { arrange: 'ws', committed: 1, band: items.map((_, i) => (i < 40 ? 0 : 1)), stack: 'q' });
+    const comps = table.bins.filter((b) => b.token !== '+new'), last = comps.at(-1)!;
+    expect(t.freshX - (last.x + last.w)).toBeGreaterThanOrEqual(18);
+    const fresh = table.bins.find((b) => b.token === '+new')!;
+    expect(fresh.label).toBe('new');
+    expect(fresh.x).toBe(t.freshX);
+    // Nothing held lands there: no label.
+    const none = lay(items, { arrange: 'ws' }).table;
+    expect(none.bins.some((b) => b.token === '+new')).toBe(false);
+  });
+});
+
 group('A7: the dense pan\'s jewels float just above the ridge and follow it', () => {
   for (const [n, every, width] of [[20_000, DAY / 36, 1440], [6000, DAY / 9, 1440], [20_000, DAY / 36, 700]] as const) {
     test(`${n} kept at ${width} px: each jewel near its time, clear of the crest, and close over it`, () => {

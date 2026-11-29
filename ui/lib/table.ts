@@ -133,6 +133,8 @@ export const READ_H = 14, MOUND_ROOM = 34;
 export const TALUS_FILL = 0.55, TALUS_MIN_SCALE = 0.35, DRAPE_WAVER = 0.035;
 /** On the plate a drift jewel whose seat at its cost height is taken slides along the outline at most this far (px, A4). */
 export const PLATE_SLIDE = 14;
+/** The new-strata zone: at least this far right of the last compartment (px), and its label's token (not a mesh: A10). */
+export const FRESH_GAP = 18, FRESH_TOKEN = '+new';
 /** A bay's beads and jewels against the pan's (smaller: the bay is narrow); a held bead's alpha. */
 export const BAY_BEAD_SCALE = 0.78, BAY_JEWEL_SCALE = 0.72, BEAD_HELD_ALPHA = 0.85;
 /** The strip below 900 px. */
@@ -818,7 +820,8 @@ export function layoutTable(input: TableInput): Table {
     // that took its value, or a new-strata zone right of the last one (Note 8).
     t.boxes = Float32Array.from(bins.flatMap((b) => [b.x, b.w]));
     const last = bins[bins.length - 1];
-    t.freshX = Math.min(fieldX1 - 24, last ? last.x + last.w + 2 * pitch + 4 : fieldX);
+    // The new-strata zone stands a clear gutter right of the last compartment (A10).
+    t.freshX = Math.min(fieldX1 - 24, last ? last.x + last.w + Math.max(3 * pitch, FRESH_GAP) : fieldX);
     const keyOf = arrange === 'ws' ? (c: Item) => c.name : arrange === 'via' ? (c: Item) => c.harness : (c: Item) => c.vendor;
     const prefix = `${arrange}:`;
     const named = new Map<string, number>();
@@ -832,18 +835,25 @@ export function layoutTable(input: TableInput): Table {
       t.facet[i] = at !== undefined ? at : otherAt >= 0 && present.has(key) ? otherAt : -1;
     }
     if (!reading) {
+      // At a normal count the beads lie in offset rows (A10): each row shifted a quarter pitch the other
+      // way from the one below, so they nest a little lower than a square grid. Dense, the grid stands.
+      const py = beads ? pitch * 0.9 : pitch;
       const placed = new Int32Array(grouping.bins.length);
       for (let i = N - 1; i >= 0; i--) {
         if (!isKept(i) || grouping.of[i]! < 0) continue;
         const b = grouping.of[i]!, k = placed[b]!++;
         const c = binCol[b]! + Math.floor(k / rows), r = k % rows;
-        t.x[i] = fieldX + c * pitch + pitch / 2;
-        t.y[i] = floorY - r * pitch - pitch / 2;
+        t.x[i] = fieldX + c * pitch + pitch / 2 + (beads ? (r % 2 === 0 ? -pitch / 4 : pitch / 4) : 0);
+        t.y[i] = floorY - r * py - pitch / 2;
         t.r[i] = beads ? Math.max(1, Math.min(BEADS[f.size[i]!]!, pitch - BEAD_GAP)) / 2 : sides[f.size[i]!]! / 2;
         t.a[i] = 1;
         t.f[i]! |= FIELD;
       }
     }
+    // The new-strata zone's quiet label (A10), while a bay holds grains that would start a stratum there.
+    let fresh = 0;
+    for (let i = 0; i < N; i++) if (band[i]! < meshCount && t.facet[i] === -1) fresh++;
+    if (fresh > 0 && !reading) bins.push({ token: FRESH_TOKEN, x: t.freshX, w: 3 * LABEL_CHAR + LABEL_GAP, label: 'new', mark: '', kept: 0, total: fresh, title: `new: ${fresh} held would start a stratum here` });
   }
   const fitted = fitLabels(bins, arrange, Math.max(1, pitch));
   // A label never runs past the table's edge.
