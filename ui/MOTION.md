@@ -522,10 +522,27 @@ a sift is not a performance: the assay is redrawn like the list.
 | Element | Duration | Motion | Source |
 |---|---|---|---|
 | Row, chip, legend hover | the host's | a wash; nothing moves | the reel's source (ui-moments): hover is opacity only |
-| A press | the host's | a dim | the framework's own press paint, on every pressable |
+| A press on a boxed key (the bar, the stage's head, the bays, the tray, the ribbon, the help) | 70 `out` | down its shadow: `translate` 2 px, 2 px and the 2 px shadow closing; back up on release | the identity brief ("control in a box", 60 to 90 ms); the travel is the key's own pointer state, so nothing else redraws |
+| A switch latched (an arrangement, sound, a turned-over mesh, a face of the pan, a picked suggestion, an open tray or card) | 70 `out` | stays down and inverted (pyrite for a pick or an open one) until released by the next | a tape deck's key bank |
+| The hopper's key rising (the first mesh stood up) or settling flush (the last lifted) | 70 `out` | the same travel, upward: it gains its shadow when there is something to lift | material state, not decoration |
+| A mesh struck (stood up, turned over) | die 170 `out`; plate 900 `out` | the field's SIFT die driven 1 px into the plate with a flash of pyrite; the mesh's nameplate comes off it pyrite and cools to its resting ink | identity, the chrome's one flourish (below) |
+| A press elsewhere | the host's | a dim | the framework's own press paint |
 | A grain under the pointer | 0; the card 120 `out` | ringed in its own shape, at once; the card fades in fresh and never slides | "The loupe" |
-| The selected row | 0 | a wash and a 2 px rule | keyboard |
+| The selected row | 0 | a wash and a 3 px pyrite rule | keyboard |
 | A label added | 120 `out` | opacity from 0, scale from 0.95 | Emil: never from scale 0 |
+
+**The strike.** Standing a mesh up is the instrument's one verb, so it is the
+one that gets a sound-visual flourish in the chrome: Return drives the field's
+`SIFT` die into the plate (a 1 px press, a flash of pyrite, back), in the same
+frame the `stand` sound clacks (with sound on) and the screen's wire starts to
+ring, and the
+mesh's nameplate arrives hot and cools. It is a keyboard action, so nothing
+waits for it: the stack, the list and the counts are redrawn in the same action,
+and the strike is CSS alone. No timer ends it. (Amended while it was built: a
+900 ms task that let the plate go changed the App's state in the middle of the
+grains' flight; that split the field's step into stalls, and the journeys' clock
+jumps past `MAX_DT` with it, so the grains landed late. The plate's animation is
+now left in place until the next strike or until the bays unmount.)
 
 ### 9. The first pour (once a visit)
 
@@ -579,8 +596,10 @@ pour, the toss, the streaks and the wire's ring are not played; the field's
 springs are solved to rest in one step and the strata do not morph; the loupe
 does not distort or ease (the dense pan's pane opens at once), its ring and
 card stay; the ghost arcs, which never move, are the same; sound plays only a
-commit, a lift and a turn-over. Colour changes on hover and selection stay,
-because they are state, not motion. The list, the keyboard and the screen
+commit, a lift and a turn-over. A boxed key still goes down and a switch still
+latches, with no travel between; the die does not strike and a struck plate
+arrives cool. Colour changes on hover and selection stay, because they are
+state, not motion. The list, the keyboard and the screen
 reader's view are the same as without it.
 
 ## How it is checked
