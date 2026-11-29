@@ -253,6 +253,15 @@ Rules that are easy to break:
   source made each pointer move two commits. The grain cursor is set on the
   pan's ground and the bays, never on the table: `cursor` is inherited, so
   changing it there restyled everything.
+- **A row's styles are literals, or turn on its level alone.** Exact writes a
+  computed style inline on every row as it mounts, unless every computed row of
+  that node turns on one value (the level), which it lowers to a class per value.
+  A lift mounts a hundred rows at once: a colour that followed `selected` on
+  eleven facts, and a title weight that followed the row, were about 1,500
+  inline properties and 14 ms at 20,000 (`target/identity/reports/perf-lift-2.md`).
+  A conditional class (`class=(c ? A : B)`) is lowered to the same inline rows. A
+  tone that follows the selection is set once, on the row's link, and its facts
+  take it as `color="currentColor"`.
 - **The loupe's card is counted, not measured.** `lib/field/card.ts` (`CARD`)
   sets its padding, border, tier line heights and widths, and the view sets
   exactly those (`height=lens.h`): the leader on the loupe's canvas aims at the
