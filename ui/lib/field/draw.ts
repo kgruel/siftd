@@ -25,7 +25,8 @@ import { NODES, S, followed, landAll, retarget, step, wires, wiresAwake, type Wi
 import { LOUPE_OMEGA, LOUPE_R, LOUPE_W, LOUPE_ZONE, distort, inBand, magnification, pick, reveal, revealing, shownAt } from './lens';
 import { readingOf, snapSpan, xOf } from './clock';
 import { cardFor } from './card';
-import { STAMP, stampWidth } from '../type';
+import { stampWidth } from '../type';
+import { STAMP, STAMP_PX } from '../plates/ink';
 import { eachIn } from './grid';
 import { crestAt, drawStrata, lerpStrata } from './strata';
 import { APEX_TICK, ARC_LEVELS, DASH, RING_LEVELS, drawGhostLabels, ghostStrokes, ghostSummary, ghostsOf } from './ghosts';
@@ -1093,8 +1094,11 @@ function glassFrame(c: C, P: Paint, x0: number, y0: number, x1: number, y1: numb
 
 /** The target ring's radius and stroke, its ticks (from past the ring, this long), the light beneath. */
 export const RETICLE = { r: 15, width: 1.3, gap: 2.5, tick: 4, halo: 11, glow: 20 } as const;
-/** The reading's tag at the ruler: its top below the floor line, its height, its text inset. */
-export const READING = { top: 4, h: 12, pad: 4 } as const;
+/**
+ * The reading's tag at the ruler: its top below the floor line, its text inset, and its height: the Stamp
+ * face's own size (`STAMP_PX`) and room about it, so the tag grows with the face.
+ */
+export const READING = { top: 4, pad: 4, h: STAMP_PX + 4, under: 3 } as const;
 
 function reticle(c: C, P: Paint, t: Targets, hot: number, x: number, y: number, r: number, bead: boolean, lx: number, cross: boolean) {
   const R = RETICLE.r;
@@ -1153,7 +1157,7 @@ function reticle(c: C, P: Paint, t: Targets, hot: number, x: number, y: number, 
   if (reading.seq !== t.seq || reading.i !== hot) { const text = readingOf(k, t.at[hot]!); reading = { seq: t.seq, i: hot, text, w: Math.ceil(stampWidth(text)) }; }
   const text = reading.text;
   c.save();
-  c.font = `8px ${STAMP}`;
+  c.font = `${STAMP_PX}px ${STAMP}`;
   (c as { letterSpacing?: string }).letterSpacing = '1px';
   const w = reading.w + 2 * READING.pad, h = READING.h, top = floor + READING.top;
   // Right of the graduation, as the ruler's own names stand; left of it near this canvas's right edge.
@@ -1165,7 +1169,7 @@ function reticle(c: C, P: Paint, t: Targets, hot: number, x: number, y: number, 
   c.fillStyle = P.t.ink;
   c.textAlign = 'left';
   c.textBaseline = 'alphabetic';
-  c.fillText(text, Math.round(left) + READING.pad, top + h - 3);
+  c.fillText(text, Math.round(left) + READING.pad, top + h - READING.under);
   c.restore();
 }
 let reading = { seq: -1, i: -1, text: '', w: 0 };

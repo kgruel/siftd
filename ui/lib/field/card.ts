@@ -10,14 +10,15 @@
 // It never cuts a word or a number: a fact is shown whole or dropped whole, in a set order.
 import { LOUPE_W } from './lens';
 import { MONO_EM, sansWidth, stampWidth } from '../type';
+import { STAMP_PX } from '../plates/ink';
 
 export const CARD = {
   /** Its widths: the narrowest that holds every line, else the widest. */
   widths: [256, 288, 320] as const,
   min: 256, max: 320,
   border: 1.5, padX: 14, padY: 12,
-  /** Tier heights (line heights) and the gaps between tiers and telemetry rows. */
-  eyebrow: 10, title: 18, row: 13, gapEyebrow: 6, gapTitle: 5, gapRow: 2,
+  /** Tier heights (line heights; the eyebrow's the Stamp face's own size and 2 px) and the gaps between tiers and telemetry rows. */
+  eyebrow: STAMP_PX + 2, title: 18, row: 13, gapEyebrow: 6, gapTitle: 5, gapRow: 2,
   /** The title's type, the telemetry's advance (Martian Mono at 10 px), the gaps between facts. */
   titlePx: 14, fact: MONO_EM * 10, gapFacts: 10,
   /** The eyebrow: a `·` between its stamps (Martian Mono at 9 px), with this gap each side; the lab's mark before the model. */

@@ -19,7 +19,7 @@ import { fitsLoupe, seen } from './draw';
 import { fitCard, placeCard, showCard, CARD, type FittedCard, type Placed } from './card';
 
 type Lens = Result<'fieldLens'>;
-const NONE: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', cache: '', agents: '', errors: '', branch: '', kin: '', near: false, fresh: 0, spill: false, w: 0, h: 0, cx: 0, cy: 0, lines: 1, lineage: false, cross: false };
+const NONE: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', cache: '', agents: '', errors: '', branch: '', kin: '', near: false, fresh: 0, spill: false, w: 0, h: 0, eh: CARD.eyebrow, cx: 0, cy: 0, lines: 1, lineage: false, cross: false };
 /** A press this close to a grain (in the loupe's space) opens it; farther, it brushes. */
 export const ON_GRAIN = 6;
 
@@ -114,6 +114,7 @@ function lensOf([px, py, seq, offset, lx]: [number, number, number, number, numb
     spill: !fitsLoupe(t, i, lx ?? 0),
     w: card.w,
     h: card.h,
+    eh: CARD.eyebrow,
     cx: card.place.x,
     cy: card.place.y,
     lines: card.lines,

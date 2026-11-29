@@ -105,6 +105,8 @@ shape Lens
   // telemetry row (sub-agents, failures, branch) shows.
   w: number
   h: number
+  // The eyebrow's height: the Stamp face's size and room about it (card.ts), so the count holds if the face changes.
+  eh: number
   cx: number
   cy: number
   lines: number

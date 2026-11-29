@@ -4,7 +4,10 @@
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { CAST_ALPHA, DARK, LIGHT, ORES, PALE_DARK, oklchOf, paint } from '../lib/field/palette';
-import { DATUM, FIN_LIFT, FIN_W, LIFT_PX, LIFT_STEPS, RETICLE, castOffset, finOpenings, resetDraw } from '../lib/field/draw';
+import { DATUM, FIN_LIFT, FIN_W, LIFT_PX, LIFT_STEPS, READING, RETICLE, castOffset, finOpenings, resetDraw } from '../lib/field/draw';
+import { STAMP_PX } from '../lib/plates/ink';
+import { stampWidth } from '../lib/type';
+import { CAPTION_PX, captionW } from '../lib/field/ghosts';
 import { MARK_NAMED, MARK_YEAR, DIAMOND, FIELD, HELD, HOLLOW, JEWEL, WEAVE, blankTargets, keepTargets, resetTargets, type Strata, type Targets } from '../lib/field/store';
 import { resetSim } from '../lib/field/sim';
 import { resetLens } from '../lib/field/lens';
@@ -380,6 +383,20 @@ group('the loupe: its card, its reticle, its crosshair', () => {
     expect(CARD.padX).toBe(14); expect(CARD.padY).toBe(12); expect(CARD.border).toBe(1.5);
     // The loupe's canvas stands over the ruler's names, so the reading is stamped over them.
     expect(contract).toMatch(/canvas surface=fieldLoupe\([^)]*\)[^\n]*\n[^\n]*z-index=1/);
+  });
+});
+
+group('a stamp on the stage takes the Stamp face\'s own size, so the face can change in one place', () => {
+  test('the counts, the reading and the card\'s eyebrow are sized from STAMP_PX and stampWidth, never a number of their own', () => {
+    expect(CAPTION_PX).toBe(STAMP_PX);
+    expect(captionW('+237')).toBe(stampWidth('+237'));
+    expect(READING.h).toBeGreaterThanOrEqual(STAMP_PX + 4);
+    expect(CARD.eyebrow).toBe(STAMP_PX + 2);
+    expect(contract).toContain('row align-items="center" gap=6 height=lens.eh');
+    for (const f of ['draw.ts', 'ghosts.ts', 'card.ts']) {
+      const src = readFileSync(new URL(`../lib/field/${f}`, import.meta.url), 'utf8');
+      expect(src).not.toMatch(/['`]8px \$\{STAMP\}|stampWidth\([^)]*, 8\b/);
+    }
   });
 });
 

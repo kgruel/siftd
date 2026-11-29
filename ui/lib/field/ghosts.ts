@@ -17,7 +17,8 @@ import { eachIn } from './grid';
 import { BAY_TOP, BEAD_GAP, BEADS, MANY, PAD, SCREEN, SIDES, SIDES_MANY } from '../table';
 import { READ_CHAR, READ_MARK, READ_PAD, money } from '../sift';
 import { rgba, type Paint } from './palette';
-import { STAMP, stampWidth } from '../type';
+import { stampWidth } from '../type';
+import { STAMP, STAMP_PX, stampText } from '../plates/ink';
 import type { Ctx2D } from '../../app.contract.d.ts';
 
 /** A bay hovered shows at most this many arcs, sampled across where they go. */
@@ -29,10 +30,13 @@ export const BEAD_R = [2, 2.15, 2.3, 2.5] as const;
 export const GUTTER_R = 1.6, GUTTER_PITCH = 3.4, GUTTER_ROW = 2.95;
 /** The gutter's talus stands at most this share of the field band, its outer column this share of its inner. */
 const TALUS_H = 0.33, TALUS_TOE = 0.3;
-/** The captions' type: counts stamped on the drawing, so the Stamp face (Silkscreen at its 8 px, tracked a whole px). */
-export const CAPTION_PX = 8, CAPTION_TRACK = 1;
-/** A caption's width as placed: Silkscreen's own advances (lib/type.ts); the draw measures the real one for its halo. */
-export const captionW = (s: string) => stampWidth(s, CAPTION_PX, CAPTION_TRACK);
+/**
+ * The captions' type: counts stamped on the drawing, so the Stamp face at its own size (`STAMP_PX`, the
+ * size `stampText` sets; never a number of its own here, so the face can change in one place).
+ */
+export const CAPTION_PX = STAMP_PX, CAPTION_TRACK = 1;
+/** A caption's width as placed: the face's own advances (lib/type.ts, `stampWidth` at its default size); the draw measures the real one for its plate. */
+export const captionW = (s: string) => stampWidth(s);
 
 /**
  * A count drawn while the arcs show: its text, where its baseline starts (or ends, or centres), and
@@ -1181,22 +1185,23 @@ export function ghostStrokes(t: Targets, g: Ghosts, colours = 4, dark = false): 
   return s;
 }
 
-/** The counts while the arcs show, stamped (Silkscreen, 8 px, tracked 1), each on a plate of the page. */
+/** The counts while the arcs show, stamped (`stampText`, the Stamp face at its own size), each on a plate of the page sized to the text. */
 export function drawGhostLabels(c: Ctx2D, P: Paint, g: Ghosts): void {
   if (g.labels.length === 0 || typeof c.fillText !== 'function') return;
   c.save();
-  c.font = `${CAPTION_PX}px ${STAMP}`;
-  (c as { letterSpacing?: string }).letterSpacing = `${CAPTION_TRACK}px`;
   c.textBaseline = 'alphabetic';
   for (const l of g.labels) {
-    const m = typeof c.measureText === 'function' ? c.measureText(l.text) : null;
+    // Measured in the face as it is set, its plate the text and 2 px about it.
+    c.font = `${STAMP_PX}px ${STAMP}`;
+    (c as { letterSpacing?: string }).letterSpacing = `${CAPTION_TRACK}px`;
+    const m = typeof c.measureText === 'function' ? c.measureText(l.text.toUpperCase()) : null;
     const w = m && m.width > 0 ? m.width : captionW(l.text);
     const left = l.align === 'left' ? l.x : l.align === 'right' ? l.x - w : l.x - w / 2;
     c.fillStyle = rgba(P.t.page, P.dark ? 0.78 : 0.82);
     c.fillRect(left - 2, l.y - CAPTION_PX + 1, w + 4, CAPTION_PX + 2);
-    c.fillStyle = P.t['ink.soft'];
-    c.textAlign = l.align;
-    c.fillText(l.text, l.x, l.y);
+    // `stampText` measures as it sets; a canvas that cannot measure is given the text as it is.
+    if (m) stampText(c as never, l.text, left, l.y, P.t['ink.soft']);
+    else { c.fillStyle = P.t['ink.soft']; c.textAlign = 'left'; c.fillText(l.text, left, l.y); }
   }
   c.restore();
 }
