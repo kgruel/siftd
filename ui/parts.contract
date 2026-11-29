@@ -97,6 +97,41 @@ style Key
     border-color="key.on"
     box-shadow="0px 0px 0 var(--key.edge)"
 
+// The same box for the keys whose press starts a heavy redraw (lift, turn over, the hopper, the chips'
+// and the tray's keys): measured at 20,000 conversations, a pointer edge that sets component state costs
+// 4 to 5 ms, and the sampler's click sends both edges before the click's action runs, so it delayed the
+// list's redraw by about 10 ms. These keep no pointer state: their press is the host's own `:active`
+// (a scale, which paints nothing the page must restyle), and only a latch (`on`, `live`) moves them.
+style KeyHeavy
+  appearance="none"
+  cursor="pointer"
+  box-sizing="border-box"
+  display="flex"
+  align-items="center"
+  justify-content="center"
+  gap=6
+  height=24
+  min-width=24
+  padding="0 8px"
+  border="1.5px solid var(--line.strong)"
+  border-radius=2
+  background-color="raised"
+  color="ink.soft"
+  box-shadow="2px 2px 0 var(--key.edge)"
+  font-family="Departure Mono, Martian Mono, monospace"
+  font-size=11
+  line-height="12px"
+  letter-spacing=0
+  text-transform="uppercase"
+  white-space="nowrap"
+  :active
+    -exact-press-scale=0.92
+  :checked
+    background-color="key.on"
+    color="key.on.ink"
+    border-color="key.on"
+    box-shadow="0px 0px 0 var(--key.edge)"
+
 // ---- The lifted slab ----------------------------------------------------------------------------
 // A slab stands 4 px above the floor (the loupe's card, a tray, the help card). By Day the one sun
 // casts its hard 4 px shadow down-right. By Night nothing casts: the same offset is the displaced
@@ -267,19 +302,8 @@ component KeyAim
     press: action
     aim: action
     unaim: action
-  state down = false
-  action sink(e: PointerEvent)
-    down = true
-  action rise(e: PointerEvent)
-    down = false
-  action leave(over: bool)
-    if not over
-      down = false
   view
-    button press=press focus=aim blur=unaim class=Key width=24 padding=0 flex="none" pointerdown=sink pointerup=rise hover=leave aria-label=said title=tip testId=tid
-      translate=(down ? "2px 2px" : "0px 0px")
-      box-shadow=(down ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
-      transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
+    button press=press focus=aim blur=unaim class=KeyHeavy width=24 padding=0 flex="none" aria-label=said title=tip testId=tid
       Glyph(name=glyph)
 
 // A link in a box: one face of a switch between pages, latched down and inverted while it is the
@@ -335,19 +359,8 @@ component KeyGlyph
     tid: string
     still: bool
     press: action
-  state down = false
-  action sink(e: PointerEvent)
-    down = true
-  action rise(e: PointerEvent)
-    down = false
-  action leave(over: bool)
-    if not over
-      down = false
   view
-    button press=press class=Key width=24 padding=0 flex="none" pointerdown=sink pointerup=rise hover=leave aria-label=said title=tip testId=tid
-      translate=(down ? "2px 2px" : "0px 0px")
-      box-shadow=(down ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
-      transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
+    button press=press class=KeyHeavy width=24 padding=0 flex="none" aria-label=said title=tip testId=tid
       Glyph(name=glyph)
 
 // A glyph key that latches, like a tape deck's: a mesh's turn-over key stays down, inverted, while
@@ -361,18 +374,10 @@ component KeyGlyphSwitch
     on: bool
     still: bool
     press: action
-  state down = false
-  action sink(e: PointerEvent)
-    down = true
-  action rise(e: PointerEvent)
-    down = false
-  action leave(over: bool)
-    if not over
-      down = false
   view
-    button press=press class=Key width=24 padding=0 flex="none" pointerdown=sink pointerup=rise hover=leave aria-pressed=on aria-label=said title=tip testId=tid
-      translate=(down or on ? "2px 2px" : "0px 0px")
-      box-shadow=(down or on ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
+    button press=press class=KeyHeavy width=24 padding=0 flex="none" aria-pressed=on aria-label=said title=tip testId=tid
+      translate=(on ? "2px 2px" : "0px 0px")
+      box-shadow=(on ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       Glyph(name=glyph)
 

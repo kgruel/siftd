@@ -43,7 +43,10 @@ function apcaLc(text: string, background: string): number {
   return s > -0.1 ? 0 : (s + 0.027) * 100;
 }
 
-const KEYS = ['KeyButton', 'KeySwitch', 'KeyPick', 'KeyOpen', 'KeyLink', 'KeyGlyph', 'KeyGlyphSwitch', 'KeyAim', 'HopperKey'];
+const KEYS = ['KeyButton', 'KeySwitch', 'KeyPick', 'KeyOpen', 'KeyLink'];
+// Keys whose press starts a heavy redraw keep no pointer state (a pointer edge that sets state delayed the lift's
+// list redraw by about 10 ms at 20,000): their press is `:active`'s scale, and only a latch moves them.
+const HEAVY = ['KeyGlyph', 'KeyGlyphSwitch', 'KeyAim', 'HopperKey'];
 
 group('the boxed keys', () => {
   test('every key is the Key style, travels down its shadow from the pointer, and drops the travel (never the state) under reduced motion', () => {
@@ -55,6 +58,16 @@ group('the boxed keys', () => {
       expect([name, /box-shadow=\(down[^)]*\? "0px 0px 0 var\(--key\.edge\)" : "2px 2px 0 var\(--key\.edge\)"\)/.test(b)]).toEqual([name, true]);
       expect([name, b.includes('transition=(still ? "none" : "translate 70ms')]).toEqual([name, true]);
     }
+  });
+
+  test('a heavy-path key is the KeyHeavy box, presses with the host\'s :active scale, and holds no pointer state', () => {
+    for (const name of HEAVY) {
+      const b = block(name === 'HopperKey' ? app : parts, name);
+      expect([name, /class=KeyHeavy\b/.test(b)]).toEqual([name, true]);
+      expect([name, b.includes('pointerdown=') || b.includes('state down')]).toEqual([name, false]);
+    }
+    expect(parts).toMatch(/style KeyHeavy[\s\S]*?:active\n    -exact-press-scale=0\.92/);
+    for (const name of ['KeyGlyphSwitch']) expect(block(parts, name)).toContain('translate=(on ? "2px 2px" : "0px 0px")');
   });
 
   test('a key is at least 24 by 24, and a key that is only a glyph is exactly 24 square', () => {
@@ -86,7 +99,7 @@ group('the boxed keys', () => {
   test('the hopper sits flush and out of the Tab order until there is a mesh to lift', () => {
     const b = block(app, 'HopperKey');
     expect(b).toContain('disabled=(not live)');
-    expect(b).toContain('translate=(down or not live ? "2px 2px" : "0px 0px")');
+    expect(b).toContain('translate=(not live ? "2px 2px" : "0px 0px")');
     expect(app.match(/HopperKey\([^\n]*live=\(stack != ""\)/g)?.length).toBe(2);
   });
 });
