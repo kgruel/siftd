@@ -1008,7 +1008,7 @@ component App
                       row height=geo.head box-sizing="border-box" align-items="center" gap=8 overflow="hidden" pointer-events="auto" testId="hints"
                         Hints(hints=sieve.hints, at=hintAt, next=nextHint, wide=true, pick=toggle)
                     else
-                      PanHead(sieve=sieve, wide=true, room=headRoom, reading=false, weighing=false, arrange=arrange, panHref=(path("home") + query), assayHref=(path("assay") + query), byWhen=setArrange("when"), byPlate=setArrange("plate"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
+                      PanHead(sieve=sieve, wide=true, room=headRoom, reading=false, weighing=false, arrange=arrange, byWhen=setArrange("when"), byPlate=setArrange("plate"), byWhere=setArrange("ws"), byVia=setArrange("via"), byLab=setArrange("by"))
                   // What the pan is made of, by service and by lab, side by side. Press a part to sift by it.
                   row position="absolute" top=geo.assayY left=(geo.panX + geo.pad) right=geo.pad height=geo.assayH align-items="center" gap=28 overflow="hidden" testId="assay-strip"
                     if sieve.kept > 0
@@ -1041,7 +1041,7 @@ component App
                             if swarmed
                               Caret(r=r, level=sieve.level, toggle=setFold(r.id, r.fold == "closed"))
                       if sieve.more > 0
-                        button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Stamp cursor="pointer" testId="more"
+                        button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Stamp color="ink.soft" cursor="pointer" testId="more"
                           text `${sieve.more} more`
                       if sieve.rows.length == 0
                         column gap=6 padding="40px 0" align-items="flex-start" testId="nothing"
@@ -1388,8 +1388,6 @@ component PanHead
     reading: bool
     weighing: bool
     arrange: string
-    panHref: string
-    assayHref: string
     byWhen: action
     byPlate: action
     byWhere: action

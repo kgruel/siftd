@@ -185,6 +185,27 @@ group('the chrome\'s material', () => {
   });
 });
 
+group('the list\'s edges', () => {
+  test('"N more" is read to act, so it is ink.soft wherever the list ends (wide, the rail, a phone)', () => {
+    const more = [...app.matchAll(/button press=more[^\n]*testId="more"/g)].map((m) => m[0]);
+    expect(more.length).toBe(3);
+    for (const m of more) expect(m).toContain('class=Stamp color="ink.soft"');
+  });
+
+  test('"Nothing got through." is the empty pan beside Syne wherever the list is empty, one construction', () => {
+    const nothing = [...app.matchAll(/testId="nothing"\n(?:[^\n]*\n){4}/g)].map((m) => m[0].replace(/^ +/gm, ''));
+    expect(nothing.length).toBe(3);
+    expect(new Set(nothing).size).toBe(1);
+    expect(nothing[0]).toContain('PanMark(size=32, state="empty")');
+    expect(nothing[0]).toContain('text "Nothing got through." class=Display');
+  });
+
+  test('the pan\'s head takes only what it uses (the faces are the bar\'s)', () => {
+    expect(block(app, 'PanHead')).not.toMatch(/panHref|assayHref/);
+    expect(app).not.toMatch(/PanHead\([^\n]*Href=/);
+  });
+});
+
 group('the bar', () => {
   test('below 900 px the bar is two rows, so the well keeps its room: the mark, the faces, help and the count; then the well at full width', () => {
     const bar = app.slice(app.indexOf('      header appearance="none"'), app.indexOf('// Said, not shown'));
