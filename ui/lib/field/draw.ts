@@ -156,6 +156,24 @@ function room(n: number) {
   if (order.length < n) { order = new Int32Array(n); keyOf = new Int16Array(n); }
 }
 
+/** A bead this big or bigger (radius, px) shows its failure as a notch in its rim; a smaller grain keeps the tick. */
+export const NOTCH_MIN = 1.75, NOTCH_W = 1.1;
+/**
+ * The notch an errored bead carries: a short cut from just outside its rim inward, at its upper
+ * right (45°), square to the rim, as deep as 0.35 r (at least 1.1 px). On a bead diamond it cuts
+ * from the middle of its upper-right edge toward its centre. Returns the cut's two ends.
+ */
+export function notchAt(x: number, y: number, r: number, diamond: boolean): [number, number, number, number] {
+  const depth = Math.max(1.1, r * 0.35), out = 0.6, u = Math.SQRT1_2;
+  // The rim's point at the upper right: a circle's at r along the diagonal, a diamond's edge's middle at 0.6 r · √2.
+  const rim = diamond ? r * 1.2 * u : r;
+  return [x + (rim + out) * u, y - (rim + out) * u, x + (rim - depth) * u, y - (rim - depth) * u];
+}
+function notch(c: C, x: number, y: number, r: number, diamond: boolean) {
+  const [x0, y0, x1, y1] = notchAt(x, y, r, diamond);
+  c.moveTo(x0, y0); c.lineTo(x1, y1);
+}
+
 /**
  * Draw the grains in `pick` (count of them), bucketed. `fx`/`m`: a loupe at fx
  * of magnification m (m 1: none). `snap`: pixel-snap squares (at rest).
@@ -221,15 +239,24 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
       drawBeads(c, P, shape, style, from, to, fx, m);
     }
   }
-  // An errored grain carries a 1x3 tick on top: a crack, never red.
-  let ticked = false;
+  // An errored grain is cracked, never red. A bead big enough to show it has a notch cut into its
+  // rim at the upper right, in the page's colour (one path for them all); a small square of a dense
+  // field keeps its 1x3 tick on top.
+  let ticked = false, notched = false;
   for (let k = 0; k < count; k++) {
     const i = pick[k]!;
     if (!(f[i]! & ERRORED) || a[i]! < 0.3 || f[i]! & (HELD | MERGED)) continue;
-    if (!ticked) { c.fillStyle = P.tick; ticked = true; }
     const gx = m > 1 ? distort(x[i]!, fx, m) : x[i]!;
+    const bead = ((beadMode && f[i]! & FIELD) || f[i]! & JEWEL) && !squares;
+    if (bead && r[i]! >= NOTCH_MIN) {
+      if (!notched) { c.beginPath(); notched = true; }
+      notch(c, gx, y[i]!, r[i]!, (f[i]! & DIAMOND) !== 0);
+      continue;
+    }
+    if (!ticked) { c.fillStyle = P.tick; ticked = true; }
     c.fillRect(px(gx) - 0.5, px(y[i]! - r[i]!) - 3.5, 1, 3);
   }
+  if (notched) { c.strokeStyle = P.t.page; c.lineWidth = NOTCH_W; c.lineCap = 'butt'; c.stroke(); }
   return drawn;
 }
 
@@ -291,22 +318,24 @@ function drawGlow(c: C, P: Paint, t: Targets, only: Uint8Array | null) {
   for (let k = 0; k < t.glow.length; k++) lit.push(t.glow[k]!);
   for (let i = 0; i < t.n; i++) if (t.f[i]! & JEWEL && t.f[i]! & HELD && t.a[i]! > 0.5) lit.push(i);
   if (lit.length === 0) return;
-  c.save();
+  for (const i of lit) if (!(S.isAwake[i] || (only && !only[i]) || S.f[i]! & MERGED)) halo(c, P, i);
+}
+
+/** One stone's halo where it rests: its ore, added light, from its edge out HALO px. */
+function halo(c: C, P: Paint, i: number) {
+  const col = S.c[i]!, ore = P.t[ORES[col]!], x = S.x[i]!, y = S.y[i]!;
+  const r = S.r[i]! * (S.f[i]! & DIAMOND ? 1.1 : 1), R = r + HALO;
+  const g = typeof c.createRadialGradient === 'function' ? c.createRadialGradient(x, y, r, x, y, R) : null;
+  const op = c.globalCompositeOperation, alpha = c.globalAlpha;
   c.globalCompositeOperation = 'lighter';
-  c.globalAlpha = HALO_ALPHA;
-  const radial = typeof c.createRadialGradient === 'function';
-  for (const i of lit) {
-    if (S.isAwake[i] || (only && !only[i]) || S.f[i]! & MERGED) continue;
-    const col = S.c[i]!, ore = P.t[ORES[col]!], x = S.x[i]!, y = S.y[i]!;
-    const r = S.r[i]! * (S.f[i]! & DIAMOND ? 1.1 : 1), R = r + HALO;
-    const g = radial ? c.createRadialGradient(x, y, r, x, y, R) : null;
-    if (g && typeof (g as CanvasGradient).addColorStop === 'function') {
-      for (const [at, a] of HALO_STOPS) g.addColorStop(at, rgbaOf(ore, a));
-      c.fillStyle = g;
-    } else c.fillStyle = rgbaOf(ore, 0.3);
-    c.beginPath(); c.moveTo(x + R, y); c.arc(x, y, R, 0, TAU); c.fill();
-  }
-  c.restore();
+  c.globalAlpha = alpha * HALO_ALPHA;
+  if (g && typeof (g as CanvasGradient).addColorStop === 'function') {
+    for (const [at, a] of HALO_STOPS) g.addColorStop(at, rgbaOf(ore, a));
+    c.fillStyle = g;
+  } else c.fillStyle = rgbaOf(ore, 0.3);
+  c.beginPath(); c.moveTo(x + R, y); c.arc(x, y, R, 0, TAU); c.fill();
+  c.globalCompositeOperation = op;
+  c.globalAlpha = alpha;
 }
 
 // ---- Threads, trails, combs --------------------------------------------------------------
@@ -1096,22 +1125,41 @@ function drawBead(c: C, P: Paint, i: number, x: number, y: number, r: number) {
   c.stroke();
 }
 
-/** The reveal's slab fades in over this many px at each end. */
+/** How far past the reveal's window its glass and what it clips reach at each end. */
 const REVEAL_SOFT = 18;
-/** The dense pan's loupe: the horizon gives way under a page-coloured slab with soft ends, and every real grain shows as a bead. */
+/** The glass's inner highlight runs this far in from each edge. */
+const GLASS_SHEEN = 7;
+let jewelsIn = new Int32Array(0);
+
+/**
+ * The dense pan's loupe: a pane of glass over the horizon. Under it the horizon gives way to every
+ * real grain of its span as one of the instrument's beads (a circle, a diamond for a sub-agent,
+ * hollow when unpriced) on offset rows (lens.ts `reveal`, the layout the pick reads too); the
+ * horizon's own crest runs on through it as a faint hairline, magnified as the beads are, so the
+ * smoothed ridge can be read against the real columns; the jewels floating in its span stay crisp
+ * over it. Its rim is a fine edge with a soft highlight just inside, not a cut and not a blur.
+ */
 function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, scale: number) {
-  const r = reveal(t, fx, magnification(t));
-  const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH, soft = REVEAL_SOFT, w = r.x1 - r.x0 + 2 * soft;
+  const m = magnification(t), r = reveal(t, fx, m);
+  const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH, h = y1 - y0;
   c.save();
   c.globalAlpha = Math.min(1, strength * 1.3);
-  const page = P.t.page;
-  const g = typeof c.createLinearGradient === 'function' ? c.createLinearGradient(r.x0 - soft, 0, r.x1 + soft, 0) : null;
-  if (g && typeof (g as CanvasGradient).addColorStop === 'function') {
-    g.addColorStop(0, rgbaOf(page, 0)); g.addColorStop(soft / w, rgbaOf(page, 1)); g.addColorStop(1 - soft / w, rgbaOf(page, 1)); g.addColorStop(1, rgbaOf(page, 0));
-    c.fillStyle = g;
-  } else c.fillStyle = page;
-  c.fillRect(r.x0 - soft, y0, w, y1 - y0);
-  const round = r.pitch >= 3;
+  // The pane: the page over the window, the horizon under it given way.
+  c.fillStyle = P.t.page;
+  c.fillRect(r.x0, y0, r.x1 - r.x0, h);
+  // Its soft inner highlight, a few px in from each edge.
+  const sheen = P.dark ? 'rgba(233, 228, 216, ' : 'rgba(255, 255, 255, ';
+  const strong = P.dark ? 0.1 : 0.85;
+  if (typeof c.createLinearGradient === 'function') {
+    for (const [from, to] of [[r.x0, r.x0 + GLASS_SHEEN], [r.x1, r.x1 - GLASS_SHEEN]] as const) {
+      const g = c.createLinearGradient(from, 0, to, 0);
+      if (!g || typeof (g as CanvasGradient).addColorStop !== 'function') break;
+      g.addColorStop(0, `${sheen}${strong})`); g.addColorStop(0.35, `${sheen}${strong * 0.3})`); g.addColorStop(1, `${sheen}0)`);
+      c.fillStyle = g;
+      c.fillRect(Math.min(from, to), y0, GLASS_SHEEN, h);
+    }
+  }
+  // The beads, one path a lab and shape.
   for (let col = 0; col < COLOURS; col++) {
     for (let shape = 0; shape < 4; shape++) {
       const diamond = (shape & 1) === 1, hollow = (shape & 2) === 2;
@@ -1122,20 +1170,57 @@ function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, sc
         if (S.c[i] !== col || Boolean(f & DIAMOND) !== diamond || Boolean(f & HOLLOW) !== hollow) continue;
         const x = r.x[q]!, y = r.y[q]!, s = r.r[q]!;
         if (diamond) { const d = s * 1.2; c.moveTo(x, y - d); c.lineTo(x + d, y); c.lineTo(x, y + d); c.lineTo(x - d, y); c.lineTo(x, y - d); }
-        else if (round) { c.moveTo(x + s, y); c.arc(x, y, s, 0, TAU); }
-        else { c.moveTo(x - s, y - s); c.lineTo(x + s, y - s); c.lineTo(x + s, y + s); c.lineTo(x - s, y + s); c.lineTo(x - s, y - s); }
+        else { c.moveTo(x + s, y); c.arc(x, y, s, 0, TAU); }
         any = true;
       }
       if (!any) continue;
       if (!hollow) { c.fillStyle = P.fills[col * ALPHAS + ALPHAS - 1]!; c.fill(); }
-      if (hollow || round) {
-        c.lineWidth = hollow ? 1 : 0.6;
+      // A rim only where a bead is big enough to carry one; under 3 px a rim would only blur it.
+      if (hollow || r.pitch >= 3) {
+        c.lineWidth = hollow ? (r.pitch >= 3 ? 1 : 0.6) : 0.6;
         c.strokeStyle = hollow ? P.ore[col]! : P.rims[col * ALPHAS + ALPHAS - 1]!;
         c.stroke();
       }
     }
   }
-  void scale;
+  // A failed conversation's bead carries its notch here too, where the beads are big enough to show one.
+  if (r.r.length > 0) {
+    c.beginPath();
+    let any = false;
+    for (let q = 0; q < r.n; q++) {
+      const i = r.i[q]!;
+      if (!(S.f[i]! & ERRORED) || r.r[q]! < NOTCH_MIN) continue;
+      notch(c, r.x[q]!, r.y[q]!, r.r[q]!, (S.f[i]! & DIAMOND) !== 0);
+      any = true;
+    }
+    if (any) { c.strokeStyle = P.t.page; c.lineWidth = NOTCH_W; c.lineCap = 'butt'; c.stroke(); }
+  }
+  // The horizon's crest through the pane, magnified as the beads are: a faint hairline.
+  const pan = t.strata.find((s) => s.key === 'pan');
+  if (pan) {
+    c.beginPath();
+    for (let x = r.x0; x <= r.x1 + 0.01; x += 2) {
+      const y = pan.base - crestAt(pan, fx + (x - fx) / m);
+      if (x === r.x0) c.moveTo(x, y); else c.lineTo(x, y);
+    }
+    c.strokeStyle = rgbaOf(P.t.ink, P.dark ? 0.32 : 0.38);
+    c.lineWidth = 0.75;
+    c.stroke();
+  }
+  // The pane's fine edge.
+  c.fillStyle = P.dark ? rgbaOf(P.t['ink.faint'], 1) : rgbaOf(P.t['ink.faint'], 0.9);
+  c.fillRect(Math.round(r.x0 * scale) / scale - 0.5, y0, 1, h);
+  c.fillRect(Math.round(r.x1 * scale) / scale - 0.5, y0, 1, h);
+  // The jewels floating over the pane's span stay as they are outside it: crisp, at full ore, lit.
+  if (jewelsIn.length < t.n) jewelsIn = new Int32Array(t.n);
+  let nj = 0;
+  if (t.grid) eachIn(t.grid, r.x0 - 8, t.fieldY - 8, r.x1 + 8, y1, (i) => { if ((S.f[i]! & (JEWEL | FIELD | HELD)) === (JEWEL | FIELD) && !(S.f[i]! & MERGED)) jewelsIn[nj++] = i; });
+  if (nj > 0) {
+    c.globalAlpha = 1;
+    if (P.dark) for (let k = 0; k < nj; k++) halo(c, P, jewelsIn[k]!);
+    drawGrains(c, P, jewelsIn, nj, scale);
+    if (P.dark) drawGlints(c, P, jewelsIn, nj, scale);
+  }
   c.restore();
 }
 

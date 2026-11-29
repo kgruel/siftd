@@ -3,11 +3,114 @@
 // judged from captures.
 import { describe as group, expect, test } from 'bun:test';
 import { DIAMOND, FIELD, HOLLOW, JEWEL } from '../lib/field/store';
-import { GAP_HOVER, GAP_KEPT, RING_CIRCLE, RING_DIAMOND, RING_SQUARE, ringExtent, ringShape } from '../lib/field/draw';
+import { GAP_HOVER, GAP_KEPT, NOTCH_MIN, RING_CIRCLE, RING_DIAMOND, RING_SQUARE, notchAt, ringExtent, ringShape } from '../lib/field/draw';
 import { ALPHAS, DARK, LIGHT, ORES, RAMPS, oklchOf, paint } from '../lib/field/palette';
 import { CREST_OWN, crestRuns } from '../lib/field/strata';
 import type { Strata } from '../lib/field/store';
 import { CARD, FACTS_DROP, META_DROP, fitCard, type CardFacts } from '../lib/field/sources';
+import { magnification, pick, resetLens, reveal, revealSlot, rowPitch, shownAt } from '../lib/field/lens';
+import { DAY, lay, world } from './pass2-kit';
+
+group('a failure is a notch cut into the bead\'s rim, not a fuse on top', () => {
+  test('the cut crosses the rim at the upper right, square to it, and stays inside the bead\'s box', () => {
+    for (const r of [NOTCH_MIN, 2.5, 3.5, 6]) {
+      // A circle: from just outside its rim to 0.35 r (at least 1.1 px) inside, along the diagonal.
+      const [x0, y0, x1, y1] = notchAt(10, 20, r, false);
+      expect(Math.hypot(x0 - 10, y0 - 20)).toBeGreaterThan(r);
+      expect(Math.hypot(x1 - 10, y1 - 20)).toBeCloseTo(r - Math.max(1.1, 0.35 * r), 6);
+      expect(x0 - 10).toBeCloseTo(-(y0 - 20), 6);
+      // Never above the bead's top or past its right side by more than the rim's own width.
+      expect(y0).toBeGreaterThan(20 - r - 0.5);
+      expect(x0).toBeLessThan(10 + r + 0.5);
+      // A diamond: through the middle of its upper-right edge (x + y = 0.6 r·2 from the centre), toward the centre.
+      const [dx0, dy0, dx1, dy1] = notchAt(0, 0, r, true);
+      const mid = 0.6 * r;
+      expect(dx0 - dy0).toBeGreaterThan(2 * mid);
+      expect(dx1 - dy1).toBeLessThan(2 * mid);
+      expect(dx0).toBeCloseTo(-dy0, 6);
+    }
+  });
+});
+
+group('the loupe over the dense horizon: beads on offset rows', () => {
+  test('an odd row sits half a slot over, in the hollows of the row under it; an even row does not', () => {
+    for (let k = 0; k < 4; k++) {
+      expect(revealSlot(k, 0)).toBe(k + 0.5);
+      expect(revealSlot(k, 2)).toBe(k + 0.5);
+      expect(revealSlot(k, 1)).toBe(k + 1);
+      expect(revealSlot(k, 3)).toBe(k + 1);
+    }
+  });
+
+  test('rows nest: a bead clears the two it rests on by its pitch, and the one two rows down', () => {
+    for (const q of [1.5, 3, 6, 12]) {
+      for (const slot of [q, q * 1.2, q * 1.6, q * 2, q * 3]) {
+        const rp = rowPitch(q, slot);
+        expect(Math.hypot(slot / 2, rp)).toBeGreaterThanOrEqual(q - 1e-9);
+        expect(2 * rp).toBeGreaterThanOrEqual(q - 1e-9);
+        // Nested, never stacked square: tighter than a whole pitch whenever the slot allows it.
+        if (slot < 2 * q) expect(rp).toBeLessThan(q);
+      }
+    }
+  });
+
+  const dense = () => lay(world(6000, { every: DAY / 100 })).t;
+
+  test('no two revealed beads overlap, and they all stand inside the band', () => {
+    const t = dense(), k = t.clock!, m = magnification(t);
+    for (const fx of [k.x0 + 40, (k.x0 + k.x1) / 2, k.x1 - 60]) {
+      resetLens();
+      const r = reveal(t, fx, m);
+      expect(r.n).toBeGreaterThan(20);
+      let worst = Infinity;
+      for (let a = 0; a < r.n; a++) {
+        for (let b = a + 1; b < r.n; b++) {
+          const d = Math.hypot(r.x[a]! - r.x[b]!, r.y[a]! - r.y[b]!) - r.r[a]! - r.r[b]!;
+          if (d < worst) worst = d;
+        }
+        expect(r.y[a]! + r.r[a]!).toBeLessThanOrEqual(t.fieldY + t.fieldH + 1e-3);
+        expect(r.y[a]! - r.r[a]!).toBeGreaterThanOrEqual(t.fieldY - 1e-3);
+      }
+      // A diamond is 1.2 r to its points, so allow its corners a little.
+      expect(worst).toBeGreaterThanOrEqual(-0.25 * r.pitch);
+    }
+  });
+
+  test('columns keep to absolute time: a pointer step slides every bead alike and reorders none', () => {
+    const t = dense(), k = t.clock!, m = magnification(t), fx = (k.x0 + k.x1) / 2;
+    resetLens();
+    const a = reveal(t, fx, m);
+    const at = new Map<number, [number, number]>();
+    for (let q = 0; q < a.n; q++) at.set(a.i[q]!, [a.x[q]!, a.y[q]!]);
+    resetLens();
+    const b = reveal(t, fx + 1, m);
+    expect(b.pitch).toBe(a.pitch);
+    let both = 0;
+    for (let q = 0; q < b.n; q++) {
+      const was = at.get(b.i[q]!);
+      if (!was) continue;
+      both++;
+      // The window magnifies about the pointer: moving it 1 px moves every bead by 1 - m, the same for all.
+      expect(b.x[q]! - was[0]).toBeCloseTo(1 - m, 3);
+      expect(b.y[q]!).toBeCloseTo(was[1], 5);
+    }
+    expect(both).toBeGreaterThan(a.n * 0.8);
+  });
+
+  test('the ring\'s bead is the pick\'s: the draw, the pick and the card read one layout', () => {
+    const t = dense(), k = t.clock!, m = magnification(t);
+    for (let px = k.x0 + 50; px < k.x1 - 50; px += 173) {
+      resetLens();
+      const py = t.fieldY + t.fieldH - 8, hot = pick(t, px, py);
+      if (hot < 0) continue;
+      const r = reveal(t, px, m), [x, y, rr] = shownAt(t, hot, px, py);
+      let q = 0;
+      while (q < r.n && r.i[q] !== hot) q++;
+      expect(q).toBeLessThan(r.n);
+      expect([x, y, rr]).toEqual([r.x[q]!, r.y[q]!, r.r[q]!]);
+    }
+  });
+});
 
 group('one colour ramp a lab', () => {
   const hueGap = (a: number, b: number) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
