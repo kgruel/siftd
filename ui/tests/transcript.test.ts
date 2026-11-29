@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { familyOf, summarizeInput, toTranscript, strataHeights, unlinkLocal, CORE_PX } from '../lib/transcript';
+import { familyOf, summarizeInput, toTranscript, unlinkLocal, coreScale, BEDS_MAX, CALL_CHARS } from '../lib/transcript';
 
 const call = (name: string, extra: object = {}) => ({ type: 'tool_call', name, count: 1, status: 'success', ...extra });
 const conv = (turns: object[], extra: object = {}) => ({
@@ -195,52 +195,101 @@ test('folds name at most four tools, most used first, then count the rest', () =
   expect(fold!.count).toBe(12);
 });
 
-test('strata: one per family present plus thought, in order, sharing the turn height', () => {
-  const t = run(conv([TURN]), 'ran,thought').turns[0]!;
-  // six things in five parts: 4·√6 ≈ 10 px, which the five floors take
-  expect(t.strata).toEqual([
-    { family: 'ran', h: 2, on: true },
-    { family: 'read', h: 2, on: false },
-    { family: 'edited', h: 2, on: false },
-    { family: 'searched', h: 2, on: false },
-    { family: 'thought', h: 2, on: true },
-  ]);
-  expect(t.calls).toBe(5);
-  expect(t.failed).toBe(1);
-  const one = (n: number) => run(conv([{ timestamp: '', prompt: 'p', narrative: [call('shell.execute', { count: n })] }])).turns[0]!.strata;
-  expect(one(1)).toEqual([{ family: 'ran', h: 4, on: false }]);
-  expect(one(16)[0]!.h).toBe(16);
-  expect(one(400)[0]!.h).toBe(CORE_PX);
-  expect(run(conv([TURN]), 'calls').turns[0]!.strata.every((s) => s.family === 'thought' || s.on)).toBe(true);
+// The drill core: a bed a turn over the whole conversation, its kinds as shares in the order a turn runs.
+const turnOf = (prompt: string, narrative: object[]) => ({ timestamp: '2026-11-27T23:48:00Z', prompt, narrative });
+
+test('the core is every turn of the conversation, a bed each, whatever is shown', () => {
+  const t = toTranscript(conv([TURN, TURN, TURN]), { ...base, show: '', shown: 1 });
+  expect(t.turns).toHaveLength(1);
+  expect(t.beds.map((b) => [b.key, b.first, b.last])).toEqual([['bed-0', 0, 0], ['bed-1', 1, 1], ['bed-2', 2, 2]]);
+  expect(t.perBed).toBe(1);
+  expect(run(conv([])).beds).toEqual([]);
 });
 
-test('strata never overflow the core: a 109-call turn fits in 32 px by share', () => {
-  // the judges' turn stacked 25 + 21 + 26 = 72 px over a 34 px core
-  const narrative = [call('shell.execute', { count: 39 }), call('file.read', { count: 28 }), call('file.edit', { count: 42 })];
-  const strata = run(conv([{ timestamp: '', prompt: 'p', narrative }])).turns[0]!.strata;
-  expect(strata.map((s) => [s.family, s.h])).toEqual([['ran', 12], ['read', 8], ['edited', 12]]);
-  expect(strataHeights([100, 1])).toEqual([30, 2]); // the floor holds, the rest shrinks to make room
-  expect(strataHeights([])).toEqual([]);
+test('a bed holds its kinds as shares in the order a turn runs: asked, thought, tools; said is the rest', () => {
+  // asked 18 characters, thought 3, five calls at 40, said 8 (a blank reply is not said)
+  const [b] = run(conv([TURN])).beds;
+  const all = 18 + 3 + 5 * CALL_CHARS + 8;
+  expect(b!.asked).toBeCloseTo(18 / all, 4);
+  expect(b!.thought).toBeCloseTo(3 / all, 4);
+  expect(b!.tools).toBeCloseTo((5 * CALL_CHARS) / all, 4);
+  expect(1 - b!.asked - b!.thought - b!.tools).toBeCloseTo(8 / all, 3);
+  expect([b!.calls, b!.failed]).toEqual([5, 1]);
+  expect(b!.weight).toBeCloseTo(Math.sqrt(all / CALL_CHARS), 2);
+  expect(b!.label).toBe('Turn 1, 23:48: 5 tool calls, 1 failed, thought');
+  // A turn of nothing but words has no tools and no thought; one with no prompt opens with no asked band.
+  const words = run(conv([turnOf('', [{ type: 'text', content: 'Only words.' }])])).beds[0]!;
+  expect([words.asked, words.thought, words.tools, words.calls]).toEqual([0, 0, 0, 0]);
+  expect(words.label).toBe('Turn 1, 23:48');
 });
 
-test('strata heights: within the core, floored, in proportion, growing with the turn', () => {
-  let seed = 7;
-  const rand = (n: number) => { seed = (seed * 48271) % 2147483647; return 1 + (seed % n); };
-  for (let trial = 0; trial < 2000; trial += 1) {
-    const counts = Array.from({ length: rand(8) }, () => rand(trial % 3 === 0 ? 3 : 120));
-    const h = strataHeights(counts);
-    const sum = h.reduce((s, x) => s + x, 0);
-    const all = counts.reduce((s, x) => s + x, 0);
-    expect(sum).toBe(Math.min(CORE_PX, Math.max(2 * counts.length, Math.round(4 * Math.sqrt(all)))));
-    expect(sum).toBeLessThanOrEqual(CORE_PX);
-    expect(h.every((x) => Number.isInteger(x) && x >= 2)).toBe(true);
-    for (let a = 0; a < counts.length; a += 1) for (let b = 0; b < counts.length; b += 1) {
-      if (counts[a]! > counts[b]!) expect(h[a]!).toBeGreaterThanOrEqual(h[b]!);
+test('a bed\'s tools are lit when some call in it passes the layers that are on', () => {
+  const lit = (show: string) => run(conv([TURN]), show).beds[0]!.toolsOn;
+  expect(lit('')).toBe(false);
+  expect(lit('thought')).toBe(false);
+  expect(lit('calls')).toBe(true);
+  expect(lit('ran')).toBe(true);
+  expect(lit('fetched')).toBe(false);          // no fetch in it
+  expect(lit('failed')).toBe(true);            // the failed read passes
+  expect(lit('failed,edited')).toBe(false);    // failed among the edits only: the edit did not fail
+});
+
+test('a bed stands as the root of what it holds: never under 1, taller as it holds more', () => {
+  const bed = (n: number) => run(conv([turnOf('p', [call('shell.execute', { count: n })])])).beds[0]!.weight;
+  const ws = [1, 4, 16, 64, 256].map(bed);
+  for (let i = 1; i < ws.length; i += 1) expect(ws[i]!).toBeGreaterThan(ws[i - 1]!);
+  expect(ws[4]! / ws[2]!).toBeCloseTo(4, 0);  // sixteen times the calls, four times the thickness
+  expect(run(conv([turnOf('', [])])).beds[0]!.weight).toBe(1);
+});
+
+test('a long core stays light: past BEDS_MAX turns neighbours share a bed, every turn in exactly one, in order', () => {
+  const many = (n: number) => run(conv(Array.from({ length: n }, (_, i) => turnOf(`p${i}`, [call('file.read', { count: 1 + (i % 5) }), { type: 'text', content: 'ok' }]))));
+  for (const n of [1, 9, 60, BEDS_MAX, BEDS_MAX + 1, 300, 1234]) {
+    const t = many(n);
+    const { per } = coreScale(n);
+    expect(t.perBed).toBe(per);
+    expect(t.beds.length).toBeLessThanOrEqual(BEDS_MAX);
+    expect(t.beds[0]!.first).toBe(0);
+    expect(t.beds.at(-1)!.last).toBe(n - 1);
+    t.beds.forEach((b, j) => {
+      if (j > 0) expect(b.first).toBe(t.beds[j - 1]!.last + 1);
+      expect(b.last - b.first + 1).toBeLessThanOrEqual(per);
+    });
+    expect(t.beds.reduce((s, b) => s + b.calls, 0)).toBe(Array.from({ length: n }, (_, i) => 1 + (i % 5)).reduce((s, x) => s + x, 0));
+  }
+  expect(many(97).beds[0]!.label).toBe('Turns 1 to 2: 3 tool calls');
+});
+
+test('the depth is stamped every ten turns, or at a wider step when beds are shared, never two labels within five beds', () => {
+  const ticks = (n: number) => run(conv(Array.from({ length: n }, () => turnOf('p', [{ type: 'text', content: 'ok' }])))).beds;
+  expect(ticks(60).filter((b) => b.tick !== '').map((b) => [b.first, b.tick])).toEqual([[10, '10'], [20, '20'], [30, '30'], [40, '40'], [50, '50']]);
+  expect(ticks(10).every((b) => b.tick === '')).toBe(true); // no depth crossed inside the hole
+  expect(coreScale(60)).toEqual({ per: 1, step: 10 });
+  expect(coreScale(97)).toEqual({ per: 2, step: 10 });
+  expect(coreScale(500)).toEqual({ per: 6, step: 50 });
+  for (const n of [97, 300, 1234, 20000]) {
+    const beds = ticks(n);
+    const { step } = coreScale(n);
+    const at = beds.flatMap((b, j) => (b.tick === '' ? [] : [j]));
+    expect(at.length).toBe(Math.floor((n - 1) / step));
+    for (let k = 1; k < at.length; k += 1) expect(at[k]! - at[k - 1]!).toBeGreaterThanOrEqual(5);
+    for (const j of at) {
+      const d = Number(beds[j]!.tick);
+      expect(d % step).toBe(0);
+      expect(d >= beds[j]!.first && d <= beds[j]!.last).toBe(true);
     }
   }
-  // the turn stands taller as it holds more, until the core is full
-  const totals = [1, 2, 4, 9, 16, 25, 36, 49, 64, 100].map((n) => strataHeights([n]).reduce((s, x) => s + x, 0));
-  expect(totals).toEqual([4, 6, 8, 12, 16, 20, 24, 28, 32, 32]);
+});
+
+test('each shown turn carries a plug cut from its own bed', () => {
+  const t = run(conv([TURN, turnOf('Next.', [{ type: 'text', content: 'Done.' }])]), 'calls');
+  t.turns.forEach((turn, i) => {
+    const { tick: _t, label: _l, ...bed } = t.beds[i]!;
+    const { tick, label, ...plug } = turn.plug;
+    expect(plug).toEqual(bed);
+    expect([tick, label]).toEqual(['', '']);
+  });
+  expect([t.turns[0]!.calls, t.turns[0]!.failed]).toEqual([5, 1]);
 });
 
 test('title, headers and turn fields', () => {
@@ -254,7 +303,8 @@ test('title, headers and turn fields', () => {
   expect(t.total).toBe(2);
   expect(t.via).toBe('claude_code');
   expect(t.turns.map((x) => [x.key, x.n, x.when, x.prompt])).toEqual([['turn-0', '01', '23:48', 'Review it.\nPlease.'], ['turn-1', '02', '00:10', '']]);
-  expect(t.turns[1]!.weight).toBe(1);
+  expect(t.turns[1]!.plug.weight).toBe(1);
+  expect(t.beds[1]!.weight).toBe(1);
   expect(run(conv([{ timestamp: '', prompt: null, narrative: [] }])).title).toBe('siftd');
   expect(run(conv([{ timestamp: '', prompt: 'z'.repeat(200), narrative: [] }])).title).toHaveLength(140);
   expect(toTranscript(conv([TURN, TURN]), { ...base, show: '', shown: 1 }).turns).toHaveLength(1);
