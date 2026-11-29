@@ -312,6 +312,14 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
       let lo = x0 + w, hi = x0;
       if (t.sky) for (let x = Math.ceil(x0); x <= x0 + w; x++) if (skyAt(t.sky, x, floorY + 1) < floorY) { lo = Math.min(lo, x); hi = Math.max(hi, x); }
       if (hi < lo) { lo = x0; hi = x0 + w; }
+      // On its top: over the part standing within 2 px of its highest (not down beside a short last column).
+      if (t.sky) {
+        let top = floorY;
+        for (let x = Math.ceil(lo); x <= hi; x++) top = Math.min(top, skyAt(t.sky, x, floorY + 1));
+        let a = hi, z = lo;
+        for (let x = Math.ceil(lo); x <= hi; x++) if (skyAt(t.sky, x, floorY + 1) <= top + 2) { a = Math.min(a, x); z = Math.max(z, x); }
+        if (z >= a) { lo = a; hi = z; }
+      }
       // In rows across the column's top, the heaviest lowest; a crowd overlaps rather than towers (a cap of 14 px at most).
       const j = onTop.get(box) ?? 0;
       onTop.set(box, j + 1);
@@ -524,6 +532,8 @@ function arcsOf(t: Targets, g: Ghosts): void {
         if (hit < best.hit) best = { c, hit };
         if (hit === 0) break search;
       }
+      // A graze of a sample or two is better than a run along the ceiling with every other arc.
+      if (best.hit <= 2) break search;
       for (const alpha of [0.2, 0.1, 0.03]) {
         for (let H = Math.min(y0, y3); H > t.fieldY - 200; H -= 3) {
           const c = flat(alpha, H), [hit, over] = misses(c);
