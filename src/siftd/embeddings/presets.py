@@ -9,6 +9,7 @@ the format. Mirrors ``siftd/pricing.py``'s shipped-reference loader.
 
 from __future__ import annotations
 
+import functools
 import importlib.resources
 import tomllib
 from typing import NamedTuple
@@ -115,10 +116,21 @@ def _parse_toml(text: str) -> dict[str, EmbedPreset]:
     return out
 
 
-def load_presets() -> dict[str, EmbedPreset]:
-    """Return the shipped preset map, keyed by preset name."""
+@functools.cache
+def _shipped_presets() -> dict[str, EmbedPreset]:
     ref = importlib.resources.files("siftd").joinpath("data/embed_presets.toml")
     return _parse_toml(ref.read_text(encoding="utf-8"))
+
+
+def load_presets() -> dict[str, EmbedPreset]:
+    """Return the shipped preset map, keyed by preset name.
+
+    Cached, because a single search resolves the same file two or three times
+    (mode selection, dimension check, provider client) and each resolution was a
+    resource lookup plus a TOML parse. The cache is private: callers get a copy,
+    so a mutation cannot silently become the process-wide shipped preset set.
+    """
+    return dict(_shipped_presets())
 
 
 def get_preset(name: str) -> EmbedPreset | None:
