@@ -309,7 +309,16 @@ Rules that are easy to break:
 - **A token inside a computed gradient is written bare** (`ink.soft`, not
   `var(--ink.soft)`). The build folds a literal's `var()`; a computed string
   keeps it, the browser refuses it, and the background is `none`. A computed
-  `clip-path` is refused the same way.
+  `clip-path` is refused too unless it is `path()`, `url()` or `none`: the
+  core's wash was cut to its bed by an `inset()` and washed every bed instead,
+  so it is a window placed by `top` and `height`.
+- **A refused style is said only in the runtime's journal** (`invalid <row>
+  value …; unset`, `… trapped …; unset`, `unset <row>: … is not a value it
+  takes`), and the build passes. The field's probe reads the journal
+  (`probed.refused`, `lib/field/sources.ts` `refusedStyles`) and two journeys
+  expect it empty after the pan, a sift, a conversation's core stepped through
+  (wide and narrow) and the assay. A computed length that can go negative
+  while its data loads (`crop - 7`) is one: hold it at zero.
 - **One moving box among many siblings restyles them all.** Exact's sibling
   `:has()` rules re-run on every sibling when one's inline style changes, so
   the core's pyrite line lives in a box apart from its sixty beds.
