@@ -12,7 +12,7 @@
 // the columns drawn here and the grains flying over them land on the same
 // numbers. MOTION.md is the timing sheet for everything that moves.
 use Time, Viewport, Geo, Mesh, Share, Bin, Decade, Row, Hint, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Quote, Transcript, Call, Reply, Assay, Aim, FloorSheet from "./shapes.contract"
-use Stamp, Fact, Meta, Display, Key, Slab, SlabKept, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, RowLine, Caret from "./parts.contract"
+use Stamp, Fact, Meta, Display, Key, Slab, SlabKept, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, RowLine, Caret from "./parts.contract"
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
 use AssayPage, CardPage from "./assay.contract"
@@ -132,7 +132,7 @@ fn hintSaid(hints: Hint[], at: number): string =
   }
 
 fn said(rows: Row[], sel: number, kept: number, total: number, hints: number): string =
-  sel >= 0 ? rowSaid(rows, sel) : hints > 0 ? `${kept} of ${total} conversations kept. ${plural(hints, "suggestion", "suggestions")}: Tab picks through them, Return takes the picked one.` : `${kept} of ${total} conversations kept.`
+  sel >= 0 ? rowSaid(rows, sel) : hints > 0 ? `${grouped(kept)} of ${grouped(total)} conversations kept. ${plural(hints, "suggestion", "suggestions")}: Tab picks through them, Return takes the picked one.` : `${grouped(kept)} of ${grouped(total)} conversations kept.`
 
 component App
   resource time = exactTime() as shape Time
@@ -800,9 +800,9 @@ component App
           // On a narrow window `of N` stands under it, as on a gauge.
           if sieve.ready
             view display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "baseline" : "flex-end") gap=(wide ? 7 : 3) flex="none" aria-hidden=true
-              text `${sieve.kept}` class=Display font-size=(wide ? 26 : 21) line-height=1.2 letter-spacing="-0.03em" color="kept" font-variant-numeric="tabular-nums" font-feature-settings="'kern' 0"
-                min-width=(`${sieve.total}`.length * (wide ? 17.63 : 14.24)) text-align="right" testId="kept"
-              text `of ${sieve.total}` class=Fact font-size=(wide ? 11.5 : 9.5) line-height=(wide ? "normal" : "11px") color="ink.mute" white-space="nowrap" testId="total"
+              text grouped(sieve.kept) class=Display font-size=(wide ? 26 : 21) line-height=1.2 letter-spacing="-0.03em" color="kept" font-variant-numeric="tabular-nums" font-feature-settings="'kern' 0"
+                min-width=(`${sieve.total}`.length * (wide ? 17.63 : 14.24) + (sieve.total > 9999 ? floor((`${sieve.total}`.length - 1) / 3) * (wide ? 5.23 : 4.22) : 0)) text-align="right" testId="kept"
+              text `of ${grouped(sieve.total)}` class=Fact font-size=(wide ? 11.5 : 9.5) line-height=(wide ? "normal" : "11px") color="ink.mute" white-space="nowrap" testId="total"
         if not wide
           Well(draft=draft, stack=stack, typing=typing, hintAt=hintAt, strikes=strikes, still=still, dark=dark, wide=false, reading=reading, edit=edit, commit=commit, began=began, ended=ended)
         // Said, not shown: the count as a sentence, the row under the arrows.
@@ -864,7 +864,7 @@ component App
                                   Caret(r=r, level=sieve.level, toggle=setFold(r.id, r.fold == "closed"))
                           if sieve.more > 0
                             button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Stamp color="ink.soft" cursor="pointer" testId="more"
-                              text `${sieve.more} more`
+                              text `${grouped(sieve.more)} more`
                           if sieve.rows.length == 0
                             column gap=6 padding="40px 0" align-items="flex-start" testId="nothing"
                               row align-items="center" gap=10 color="ink.soft"
@@ -910,7 +910,7 @@ component App
                             text (m.key == "" ? "…" : m.value) class=Fact font-size=12 line-height=1.3 color="ink" overflow-wrap="anywhere" line-clamp=1 max-width="100%" testId="slot-value"
                             if m.key != ""
                               row gap=5 align-items="baseline"
-                                text `${m.held}` class=Fact font-size=11 color="ink" testId="slot-held"
+                                text grouped(m.held) class=Fact font-size=11 color="ink" testId="slot-held"
                                 text "held" class=Stamp color="ink.soft"
                           if m.state == "odd"
                             text "not a filter: read as words" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft" padding="4px 0 0" testId="slot-odd"
@@ -932,7 +932,7 @@ component App
                               text m.kind class=Stamp color=(tray == m.key ? "kept.ink" : "ink.soft") white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                             text m.value class=Fact font-size=12 line-height=1.3 color=(m.state == "error" ? "ink.mute" : "ink") text-decoration=(m.state == "error" ? "line-through" : "none") overflow-wrap="anywhere" line-clamp=1 max-width="100%" title=m.key
                             row gap=5 align-items="baseline"
-                              text `${m.held}` class=Fact font-size=11 color="ink" testId=`mesh-${m.n}-held`
+                              text grouped(m.held) class=Fact font-size=11 color="ink" testId=`mesh-${m.n}-held`
                               text "held" class=Stamp color=(tray == m.key ? "kept.ink" : "ink.soft")
                           if m.state == "odd"
                             text "not a filter: read as words" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft"
@@ -1039,7 +1039,7 @@ component App
                               Caret(r=r, level=sieve.level, toggle=setFold(r.id, r.fold == "closed"))
                       if sieve.more > 0
                         button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Stamp color="ink.soft" cursor="pointer" testId="more"
-                          text `${sieve.more} more`
+                          text `${grouped(sieve.more)} more`
                       if sieve.rows.length == 0
                         column gap=6 padding="40px 0" align-items="flex-start" testId="nothing"
                           row align-items="center" gap=10 color="ink.soft"
@@ -1143,7 +1143,7 @@ component App
                         for r, i in sieve.tray key=r.id
                           RowLine(r=r, i=(1000 + i), level="rail", selected=false, hot=(hot == r.id), current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, ""), quoted=false, wide=true, room=0, over=peek(r.id, ""), aim=idle(false))
                       if sieve.trayMore > 0
-                        text `and ${sieve.trayMore} more` class=Stamp color="ink.soft" padding="14px 0"
+                        text `and ${grouped(sieve.trayMore)} more` class=Stamp color="ink.soft" padding="14px 0"
                       if sieve.tray.length == 0
                         text "This mesh holds nothing: everything that reached it passed." font-size=12.5 color="ink.soft" padding="24px 0"
             else
@@ -1181,7 +1181,7 @@ component App
                             for r, i in sieve.tray key=r.id
                               RowLine(r=r, i=(1000 + i), level="rail", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, ""), quoted=false, wide=false, room=0, over=peek(r.id, ""), aim=idle(false))
                           if sieve.trayMore > 0
-                            text `and ${sieve.trayMore} more` class=Stamp color="ink.soft" padding="14px 0"
+                            text `and ${grouped(sieve.trayMore)} more` class=Stamp color="ink.soft" padding="14px 0"
                           if sieve.tray.length == 0
                             text "This mesh holds nothing: everything that reached it passed." font-size=12.5 color="ink.soft" padding="24px 0"
                       else
@@ -1193,7 +1193,7 @@ component App
                                 Caret(r=r, level=(sieve.level == "rows" ? "tall" : sieve.level), toggle=setFold(r.id, r.fold == "closed"))
                         if sieve.more > 0
                           button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Stamp color="ink.soft" cursor="pointer" testId="more"
-                            text `${sieve.more} more`
+                            text `${grouped(sieve.more)} more`
                         if sieve.rows.length == 0
                           column gap=6 padding="40px 0" align-items="flex-start" testId="nothing"
                             row align-items="center" gap=10 color="ink.soft"
@@ -1273,7 +1273,7 @@ component HopperKey
       border-color=(live ? "line.strong" : "line") background-color=(live ? "raised" : "sunk")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       text "all" color="ink.soft"
-      text `${total}` class=Fact font-size=12 line-height="15px" color="ink" letter-spacing=0 testId="hopper-total"
+      text grouped(total) class=Fact font-size=12 line-height="15px" color="ink" letter-spacing=0 testId="hopper-total"
 
 // A tray's front: what the mesh it belongs to holds, under a pyrite rule (this is the mesh you are
 // looking into; its nameplate on the stage is the pyrite one), and two keys: keep these instead (the
@@ -1374,7 +1374,7 @@ component ChipFace
       row width=36 height=4 flex="none" aria-hidden=true
         view height=4 flex-grow=m.held flex-basis=0 background-color="line"
         view height=4 flex-grow=m.pass flex-basis=0 background-color="kept"
-      text `${m.held}` class=Fact font-size=11 line-height="15px" color="ink.soft" letter-spacing=0 testId=tid
+      text grouped(m.held) class=Fact font-size=11 line-height="15px" color="ink.soft" letter-spacing=0 testId=tid
       if word
         text "held" class=Stamp color="ink.soft"
 
@@ -1467,11 +1467,11 @@ component ShareLine
               row color=(s.on ? "kept" : s.ore) flex="none"
                 Mark(name=s.mark, size=13)
               text s.name font-size=12 color=(s.on ? "kept.ink" : "ink") white-space="nowrap"
-              text `${s.count}` class=Fact font-size=11 color="ink.soft"
+              text grouped(s.count) class=Fact font-size=11 color="ink.soft"
           else
             row align-items="center" gap=6 flex="none"
               text "other" font-size=12 color="ink.soft"
-              text `${s.count}` class=Fact font-size=11 color="ink.soft"
+              text grouped(s.count) class=Fact font-size=11 color="ink.soft"
         // What did not fit whole: one `+N`, named in full for the pointer and the screen reader.
         if more > 0
           text `+${more}` font-size=12 color="ink.soft" flex="none" white-space="nowrap" aria-hidden=true
@@ -1501,7 +1501,7 @@ component Hints
               Mark(name=h.mark, size=11)
           text h.kind
           text h.value class=Fact font-size=11.5 line-height="15px" color="ink" letter-spacing=0 text-transform="none"
-          text `${h.count}` class=Fact font-size=10.5 line-height="15px" color=(i == at ? "kept.ink" : "ink.mute") letter-spacing=0
+          text grouped(h.count) class=Fact font-size=10.5 line-height="15px" color=(i == at ? "kept.ink" : "ink.mute") letter-spacing=0
           if wide and i == next and i != at
             KeyName(name="tab")
 

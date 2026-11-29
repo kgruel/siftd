@@ -132,6 +132,13 @@ group('the director\'s rulings', () => {
     expect(app).toContain('column padding="4px 14px 0 5px" gap=4 align-items="stretch"');
   });
 
+  test('every count above 9,999 is grouped: one fn in the contract, one in the data module, the same text', () => {
+    expect(parts).toContain('fn grouped(n: number): string = n < 10000 ? `${n}` : n < 1000000 ? `${floor(n / 1000)},${n % 1000 < 10 ? "00" : n % 1000 < 100 ? "0" : ""}${n % 1000}` : `${n}`');
+    expect(parts).toContain('fn plural(n: number, one: string, many: string): string = `${grouped(n)} ');
+    for (const at of ['text `of ${grouped(sieve.total)}`', 'text grouped(total) class=Fact', 'text grouped(s.count) class=Fact', 'text grouped(m.held)']) expect(app).toContain(at);
+    expect(app).not.toMatch(/text `\$\{(total|s\.count|m\.held|sieve\.kept)\}`/);
+  });
+
   test('an empty ribbon shows the slot\'s dashed wire and says no mesh is standing', () => {
     const r = block(app, 'MeshRibbon');
     expect(r).toContain('if meshes.filter(x => not x.slot or x.key != "").length == 0');
@@ -230,15 +237,18 @@ group('the bar', () => {
   test('the count keeps the room of the most it can be: Syne\'s tabular figures, kerning off, less 0.03 em tracking', () => {
     // Syne's own figures are proportional (a 1 is 0.39 em, a 0 0.738) and some pairs kern; its `tnum` figures
     // share one advance, read here from its GSUB and hmtx, so the room is digits x (advance - 0.03 em).
-    const tabular = figureAdvances(readFileSync(join(UI, 'assets', 'fonts', 'Syne-Bold.ttf')), 'tnum');
+    const font = readFileSync(join(UI, 'assets', 'fonts', 'Syne-Bold.ttf'));
+    const tabular = figureAdvances(font, 'tnum');
     expect(new Set(tabular).size).toBe(1);
     const em = tabular[0]! - 0.03;
-    const count = app.slice(app.indexOf('text `${sieve.kept}` class=Display'), app.indexOf('testId="kept"'));
+    // Above 9,999 the figure is grouped: each comma (kerning off, tracked) adds its own advance.
+    const comma = figureAdvances(font, 'tnum', ',')[0]! - 0.03;
+    const count = app.slice(app.indexOf('text grouped(sieve.kept) class=Display'), app.indexOf('testId="kept"'));
     expect(count).toContain(`font-feature-settings="'kern' 0"`);
     expect(count).toContain('font-variant-numeric="tabular-nums"');
     expect(count).toContain('letter-spacing="-0.03em"');
     expect(count).toContain('font-size=(wide ? 26 : 21)');
-    expect(count).toContain(`min-width=(\`\${sieve.total}\`.length * (wide ? ${+(26 * em).toFixed(2)} : ${+(21 * em).toFixed(2)}))`);
+    expect(count).toContain(`min-width=(\`\${sieve.total}\`.length * (wide ? ${+(26 * em).toFixed(2)} : ${+(21 * em).toFixed(2)}) + (sieve.total > 9999 ? floor((\`\${sieve.total}\`.length - 1) / 3) * (wide ? ${+(26 * comma).toFixed(2)} : ${+(21 * comma).toFixed(2)}) : 0))`);
   });
 
   test('the die is a latched key\'s ground at rest (never chalk-white at Night) and pyrite while a draft is live; a strike drives it 1 px and restarts on the next', () => {
@@ -267,7 +277,7 @@ group('the bar', () => {
  * The advances of the figures 0 to 9, in em, from a TrueType font's cmap (format 4) and hmtx; with
  * `feature`, after that feature's single substitutions in GSUB (`tnum`: the tabular figures).
  */
-function figureAdvances(buf: Buffer, feature = ''): number[] {
+function figureAdvances(buf: Buffer, feature = '', chars = '0123456789'): number[] {
   const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const u16 = (at: number) => v.getUint16(at);
   const tables = new Map<string, number>();
@@ -311,5 +321,5 @@ function figureAdvances(buf: Buffer, feature = ''): number[] {
     }
     return g;
   };
-  return [...'0123456789'].map((c) => { const g = substitute(glyph(c.codePointAt(0)!)); return u16(hmtx + 4 * Math.min(g, metrics - 1)) / upm; });
+  return [...chars].map((c) => { const g = substitute(glyph(c.codePointAt(0)!)); return u16(hmtx + 4 * Math.min(g, metrics - 1)) / upm; });
 }

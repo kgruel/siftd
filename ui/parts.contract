@@ -128,7 +128,10 @@ component PanMark
       if state == "kept"
         circle cx=24 cy=40 r=6.2 fill="var(--kept)"
 
-fn plural(n: number, one: string, many: string): string = `${n} ${n == 1 ? one : many}`
+// A count as it is written everywhere: whole to 9,999, grouped by thousands above (lib/format.ts `group` is
+// the same, for the widths the data module counts). Written to 999,999: no archive here is larger.
+fn grouped(n: number): string = n < 10000 ? `${n}` : n < 1000000 ? `${floor(n / 1000)},${n % 1000 < 10 ? "00" : n % 1000 < 100 ? "0" : ""}${n % 1000}` : `${n}`
+fn plural(n: number, one: string, many: string): string = `${grouped(n)} ${n == 1 ? one : many}`
 
 // A boxed key that travels: pressed, it goes down its shadow's length (2 px right, 2 px down) and
 // the shadow closes, in 70 ms; let go, it comes back. The travel is drawn from the pointer's own
