@@ -204,6 +204,8 @@ export interface TableInput {
   weighing?: boolean;
   /** Per item held by a mesh: the next mesh that would hold it were that one lifted (the mesh count: none, the pan). */
   route?: readonly number[];
+  /** Per committed mesh: how far its bay's readout runs (px, figure and lab marks; lib/sift.ts sets it), so the plate's beads keep clear of all of it. */
+  readW?: readonly number[];
 }
 
 export interface Table {
@@ -889,7 +891,7 @@ export function layoutTable(input: TableInput): Table {
   const unsign = (k: string) => (k.startsWith('-') ? k.slice(1) : k);
   const bayKey = (b: number) => `bay:${unsign(b < input.committed ? (written0[b] ?? `${b}`) : (input.draft ?? ''))}`;
   const readY = pileBays(t, f, band, meshCount, input.drafting, input.committed,
-    (b) => ({ x0: HOPPER + b * unit + 6, x1: HOPPER + b * unit + unit - SCREEN - 2, y0: BAY_TOP, y1: floorY - 1, key: bayKey(b) }),
+    (b) => ({ x0: HOPPER + b * unit + 6, x1: HOPPER + b * unit + unit - SCREEN - 2, y0: BAY_TOP, y1: floorY - 1, key: bayKey(b), readW: b < input.committed ? input.readW?.[b] : undefined }),
     arrange === 'plate' && plateY ? { yOf: (i) => (Number.isNaN(f.cost[i]!) ? floorY - GUTTER / 2 : plateY!(f.cost[i]!)), top: fieldY + 6, gutterY: floorY - GUTTER / 2 } : null);
   // The pan's surface, where a lifted bay's grains would land.
   if (!t.sky && !reading) t.sky = skyFromGrains(t, fieldX - PAD, fieldX1 + PAD, floorY, (i) => isKept(i) && (t.f[i]! & FIELD) !== 0);
@@ -1105,37 +1107,58 @@ function pour(
   const X = new Float32Array(seq.length), H = new Float32Array(seq.length);
   const air = SWARM_AIR * Math.max(0.6, scale);
   let wanted = 0;
-  /** Raise every class's resting heights in `view` round a bead at cell cx, height h, bulk R (plus `pad`). */
-  const stamp = (view: Float32Array, cx: number, h: number, R: number, pad: number) => {
+  // Which class rows a view still needs: after the last unit that reads a row, raising it changes nothing.
+  // `single` is read by single beads (their class); `swarm` by every bead of a swarm (dropped, or under it as it is set down).
+  const units = unitAt.length - 1;
+  const lastSingle = new Int32Array(4).fill(-1), lastSwarm = new Int32Array(4).fill(-1);
+  for (let u = 0; u < units; u++) {
+    const from = unitAt[u]!, to = unitAt[u + 1]!;
+    if (to - from === 1) lastSingle[sizeOf(seq[from]!)] = u;
+    else for (let j = from; j < to; j++) lastSwarm[sizeOf(seq[j]!)] = u;
+  }
+  /** The rows (a bit a class) a view is still read in after unit u. */
+  const rowsAfter = (last: Int32Array, u: number) => (last[0]! > u ? 1 : 0) | (last[1]! > u ? 2 : 0) | (last[2]! > u ? 4 : 0) | (last[3]! > u ? 8 : 0);
+  // The swarm being built, as each class would rest on it (0 where it would not touch it), and the cells it covers.
+  const own = new Float32Array(4 * cells);
+  let ownLo = cells, ownHi = -1;
+  /**
+   * Raise the class rows `rows` of `view` round a bead at cell cx, height h, bulk R (plus `pad`):
+   * each cell to `h + √(D² − u²)` at u cells from cx (D = R + pad + the class's bulk), never lower.
+   */
+  const stamp = (view: Float32Array, cx: number, h: number, R: number, pad: number, rows = 15) => {
     for (let s = 0; s < 4; s++) {
-      const D = R + pad + bulkOf[s]!, K = Math.floor(D / CELL), base = s * cells;
-      for (let u = -K; u <= K; u++) {
-        const j = cx + u;
-        if (j < 0 || j >= cells) continue;
-        const v = h + Math.sqrt(Math.max(0, D * D - u * CELL * u * CELL));
-        if (v > view[base + j]!) view[base + j] = v;
+      if (!(rows & (1 << s))) continue;
+      const D = R + pad + bulkOf[s]!, K = Math.floor(D / CELL), base = s * cells, DD = D * D;
+      if (view === own) { if (cx - K < ownLo) ownLo = Math.max(0, cx - K); if (cx + K > ownHi) ownHi = Math.min(cells - 1, cx + K); }
+      // Symmetric about cx: one root for u and -u (CELL is 1, so u·CELL·u·CELL is u·u, never over D², since u ≤ ⌊D⌋).
+      // To the right, cx + u for u in aLo..aHi; to the left, cx − u for u in bLo..bHi: only cells on the field.
+      const aLo = Math.max(0, -cx), aHi = Math.min(K, cells - 1 - cx), bLo = Math.max(1, cx - (cells - 1)), bHi = Math.min(K, cx);
+      for (let u = Math.min(aLo, bLo), end = Math.max(aHi, bHi); u <= end; u++) {
+        const v = h + Math.sqrt(DD - u * u);
+        if (u >= aLo && u <= aHi) { const p = base + cx + u; if (v > view[p]!) view[p] = v; }
+        if (u >= bLo && u <= bHi) { const p = base + cx - u; if (v > view[p]!) view[p] = v; }
       }
     }
   };
-  const rest = new Float32Array(cells), clings = new Uint8Array(cells);
-  // The swarm being built, as each class would rest on it (0 where it would not touch it).
-  const own = new Float32Array(4 * cells);
-  /** Resting heights over cells k0..k1 for class row `base` of `view` (and the swarm being built, for a child). */
-  const fill = (k0: number, k1: number, base: number, view: Float32Array, child: boolean) => {
-    for (let k = k0; k <= k1; k++) {
-      const v = view[base + k]!;
-      if (!child) { rest[k] = v; continue; }
-      const o = own[base + k]!;
-      clings[k] = o >= v - 0.75 ? 1 : 0;
-      rest[k] = o > v ? o : v;
-    }
+  /** The height bead class row `base` would rest at in cell k: on `view`, or on the swarm being built when it stands higher. */
+  const restOf = (view: Float32Array, base: number, k: number, child: boolean) => {
+    const v = view[base + k]!;
+    if (!child) return v;
+    const o = own[base + k]!;
+    return o > v ? o : v;
   };
   let dropH = 0;
   /**
    * Where bead i dropped at x0 comes to rest (its cell; its centre's height in dropH): the
    * pocket that costs least, a pocket's cost its height plus `slope · d + CURVE · d²` for
    * its distance d from x0. A swarm's child rests only where it touches its swarm
-   * (`clings`), so a bunch grows as one lump, not a coat.
+   * (clings: its swarm stands there within 0.75 px of the ground), so a bunch grows as one
+   * lump, not a coat.
+   *
+   * Searched outward from x0, one distance at a time: nothing at distance d can cost less
+   * than resting on the floor there (R + slope · d + CURVE · d²), so the search stops when
+   * that passes the best fit. Equal costs go to the nearer of the windows of 24, 48, 96 …
+   * cells round x0, then to the left (the order the pocket search has always kept).
    */
   const drop = (i: number, x0: number, slope: number, view: Float32Array, child: boolean, least = 0): number => {
     const s = sizeOf(i), R = bulkOf[s]!, top = topAt(i), base = s * cells;
@@ -1143,36 +1166,72 @@ function pour(
     dropH = R;
     if (lo > hi) return Math.floor(cells / 2);
     const x0c = clamp(lo, Math.round(x0 / CELL), hi);
-    let ca = x0c, cb = x0c - 1, sa = x0c, sb = x0c - 1, reach = 24;
-    let fit = -1, fitCost = Infinity, free = -1, freeCost = Infinity, loose = -1, looseCost = Infinity;
-    for (;;) {
-      const a0 = Math.max(lo, x0c - reach), b0 = Math.min(hi, x0c + reach);
-      const ea = Math.max(lo, a0 - 1), eb = Math.min(hi, b0 + 1);
-      fill(ea, ca - 1, base, view, child);
-      fill(Math.max(cb + 1, ea), eb, base, view, child);
-      ca = Math.min(ca, ea); cb = Math.max(cb, eb);
-      for (let k = a0; k <= b0; k++) {
-        if (k === sa && sb >= sa) { k = sb; continue; }
+    let fit = -1, fitCost = Infinity, fitJ = 0, free = -1, freeCost = Infinity, freeJ = 0, loose = -1, looseCost = Infinity, looseJ = 0;
+    let touch = -1, touchCost = Infinity, touchJ = 0, touchFit = -1, touchFitCost = Infinity, touchFitJ = 0;
+    // A child clings only where its swarm is (own is 0 elsewhere, and the ground is never under 0.75).
+    const c0 = child ? ownLo : lo, c1 = child ? ownHi : hi;
+    // Two walkers, out to the left (kl = x0c − d) and to the right (kr = x0c + d), each carrying the
+    // resting height of its cell (Lh, Rh) and of the cell inside it (Lin, Rin).
+    let Lh = restOf(view, base, x0c, child), Lin = x0c < hi ? restOf(view, base, x0c + 1, child) : 0;
+    let Rin = Lh, Rh = Lin;
+    const span = Math.max(x0c - lo, hi - x0c);
+    for (let d = 0, j = 0, jr = 24; d <= span; d++) {
+      if (d > jr) { j++; jr *= 2; }
+      const sd = slope * d, cd = CURVE * d * d;
+      const floor = R + sd + cd;
+      if (floor > fitCost) break;
+      // Past the swarm's cells only `loose` can still change.
+      if (floor > looseCost && x0c - d < c0 && x0c + d > c1) break;
+      const kl = x0c - d;
+      if (kl >= lo) {
+        const out = kl > lo ? restOf(view, base, kl - 1, child) : 0, h = Lh;
+        if (child && own[base + kl]! >= view[base + kl]! - 0.75 && !(h < least)) {
+          const cost = h + sd + cd;
+          if (cost < touchCost || (cost === touchCost && j === touchJ)) { touchCost = cost; touch = kl; touchJ = j; }
+          if (h + top <= ceiling && (cost < touchFitCost || (cost === touchFitCost && j === touchFitJ))) { touchFitCost = cost; touchFit = kl; touchFitJ = j; }
+        }
         // Only a pocket holds a bead: nothing lower beside it.
-        const h = rest[k]!;
-        if ((k > lo && rest[k - 1]! < h) || (k < hi && rest[k + 1]! < h)) continue;
-        const d = Math.abs(k - x0c) * CELL, cost = h + slope * d + CURVE * d * d;
-        if (cost < looseCost) { looseCost = cost; loose = k; }
-        if (child && (!clings[k] || h < least)) continue;
-        if (cost < freeCost) { freeCost = cost; free = k; }
-        if (h + top <= ceiling && cost < fitCost) { fitCost = cost; fit = k; }
+        if (!((kl > lo && out < h) || (kl < hi && Lin < h))) {
+          // Of two equals in one window, the left was always found first.
+          const cost = h + sd + cd;
+          if (cost < looseCost || (cost === looseCost && j === looseJ)) { looseCost = cost; loose = kl; looseJ = j; }
+          if (!child || (own[base + kl]! >= view[base + kl]! - 0.75 && !(h < least))) {
+            if (cost < freeCost || (cost === freeCost && j === freeJ)) { freeCost = cost; free = kl; freeJ = j; }
+            if (h + top <= ceiling && (cost < fitCost || (cost === fitCost && j === fitJ))) { fitCost = cost; fit = kl; fitJ = j; }
+          }
+        }
+        Lin = h; Lh = out;
       }
-      sa = a0; sb = b0;
-      // Nothing farther out can cost less than resting on the floor that far away.
-      const d = reach * CELL;
-      if ((a0 === lo && b0 === hi) || fitCost <= R + slope * d + CURVE * d * d) break;
-      reach *= 2;
+      const kr = x0c + d;
+      if (d > 0 && kr <= hi) {
+        const out = kr < hi ? restOf(view, base, kr + 1, child) : 0, h = Rh;
+        if (child && own[base + kr]! >= view[base + kr]! - 0.75 && !(h < least)) {
+          const cost = h + sd + cd;
+          if (cost < touchCost) { touchCost = cost; touch = kr; touchJ = j; }
+          if (h + top <= ceiling && cost < touchFitCost) { touchFitCost = cost; touchFit = kr; touchFitJ = j; }
+        }
+        if (!((kr > lo && Rin < h) || (kr < hi && out < h))) {
+          const cost = h + sd + cd;
+          if (cost < looseCost) { looseCost = cost; loose = kr; looseJ = j; }
+          if (!child || (own[base + kr]! >= view[base + kr]! - 0.75 && !(h < least))) {
+            if (cost < freeCost) { freeCost = cost; free = kr; freeJ = j; }
+            if (h + top <= ceiling && cost < fitCost) { fitCost = cost; fit = kr; fitJ = j; }
+          }
+        }
+        Rin = h; Rh = out;
+      }
+    }
+    // A child with no pocket on its swarm (beside a lone parent on level ground there is none, only the
+    // floor clear of it) rests where it touches its swarm, on its flank, before anywhere else (A9).
+    if (free < 0 && touch >= 0) {
+      free = touch; freeCost = touchCost;
+      if (touchFit >= 0) { fit = touchFit; fitCost = touchFitCost; }
     }
     if (free < 0) { free = loose; freeCost = looseCost; }
     if (free < 0) return x0c;
-    if (freeCost < fitCost) wanted = Math.max(wanted, rest[free]! + top);
+    if (freeCost < fitCost) wanted = Math.max(wanted, restOf(view, base, free, child) + top);
     const k = fit >= 0 ? fit : free;
-    dropH = rest[k]!;
+    dropH = restOf(view, base, k, child);
     return k;
   };
   // A swarm is built on level ground first (its parent at the foot, its children clinging onto
@@ -1184,7 +1243,9 @@ function pour(
   /** Clear the swarm being built from `own`, over cells a..b and the reach of a bead beyond. */
   const forget = (a: number, b: number) => {
     const pad = 2 * Math.ceil((bulkOf[3]! + GAP_JITTER) / CELL) + 2;
-    for (let s = 0; s < 4; s++) own.fill(0, s * cells + Math.max(0, a - pad), s * cells + Math.min(cells, b + pad + 1));
+    const c0 = Math.max(0, a - pad), c1 = Math.min(cells, b + pad + 1);
+    for (let s = 0; s < 4; s++) own.fill(0, s * cells + c0, s * cells + c1);
+    if (c0 <= ownLo && c1 - 1 >= ownHi) { ownLo = cells; ownHi = -1; }
   };
   const setDown = (from: number, to: number) => {
     const n = to - from;
@@ -1212,29 +1273,41 @@ function pour(
     let feet = 0;
     for (let q = 0; q < n; q++) if (hOf[q]! < bulkOf[sizeOf(seq[from + q]!)]! + 0.5) feet++;
     let hang = 0;
-    const liftAt = (k: number) => {
+    /** The lift at origin k, or -1 as soon as it passes `cut` (then that origin cannot win). */
+    const liftAt = (k: number, cut: number) => {
       let z = 0, under = 0;
       for (let q = 0; q < n; q++) {
         const s = sizeOf(seq[from + q]!), v = swarm[s * cells + k + dxOf[q]!]! - hOf[q]!;
-        if (v > z) z = v;
+        if (v > z) { z = v; if (z > cut) return -1; }
         if (hOf[q]! < bulkOf[s]! + 0.5) under += v;
       }
       hang = z - under / Math.max(1, feet);
       return z;
     };
-    let best = -1, bestCost = Infinity, bestZ = 0, loose = x0c, looseCost = Infinity, reach = 24, done = x0c, doneHi = x0c - 1;
-    for (;;) {
-      const a0 = Math.max(lo, x0c - reach), b0 = Math.min(hi, x0c + reach);
-      for (let k = a0; k <= b0; k++) {
-        if (k >= done && k <= doneHi) continue;
-        const z = liftAt(k), d = Math.abs(k - x0c) * CELL, cost = z + HANG * hang + REPOSE_BUNCH * d;
-        if (cost < looseCost) { looseCost = cost; loose = k; }
-        if (z + top <= ceiling && cost < bestCost) { bestCost = cost; best = k; bestZ = z; }
+    // Searched outward from x0c, a distance at a time, in the windows of 24, 48, 96 … cells the search has
+    // always kept (equal costs to the nearer window, then the left). A cost is never under its lift plus
+    // REPOSE_BUNCH · d (hang is never negative), so what cannot pass the best so far is not lifted whole.
+    const EPS = 1e-6;
+    let best = -1, bestCost = Infinity, bestZ = 0, bestJ = 0, loose = x0c, looseCost = Infinity, looseJ = 0;
+    const span = hi >= lo ? Math.max(x0c - lo, hi - x0c) : -1;
+    for (let d = 0, j = 0, jr = 24; d <= span; d++) {
+      if (d > jr) {
+        // A window is enough when its cheapest costs no more than its reach.
+        if (Math.min(looseCost, bestCost) <= REPOSE_BUNCH * (jr * CELL)) break;
+        j++; jr *= 2;
       }
-      done = a0; doneHi = b0;
-      const d = reach * CELL;
-      if ((a0 === lo && b0 === hi) || Math.min(looseCost, bestCost) <= REPOSE_BUNCH * d) break;
-      reach *= 2;
+      const near = REPOSE_BUNCH * d - EPS;
+      if (near > bestCost) break;
+      for (let side = 0; side < 2; side++) {
+        if (side === 1 && d === 0) break;
+        const k = side === 0 ? x0c - d : x0c + d;
+        if (k < lo || k > hi) continue;
+        const z = liftAt(k, Math.min(bestCost - near, Math.max(looseCost - near, ceiling - top + EPS)));
+        if (z < 0) continue;
+        const cost = z + HANG * hang + REPOSE_BUNCH * d, tie = side === 0;
+        if (cost < looseCost || (tie && cost === looseCost && j === looseJ)) { looseCost = cost; loose = k; looseJ = j; }
+        if (z + top <= ceiling && (cost < bestCost || (tie && cost === bestCost && j === bestJ))) { bestCost = cost; best = k; bestZ = z; bestJ = j; }
+      }
     }
     // There it is poured for real: the parent first, each child aimed at its place in the bunch.
     const was = wanted;
@@ -1268,21 +1341,22 @@ function pour(
   const placeWhole = (from: number, n: number, k0: number, z0: number) => {
     for (let q = 0; q < n; q++) { X[from + q] = (k0 + dxOf[q]!) * CELL; H[from + q] = hOf[q]! + z0; }
   };
-  for (let u = 0; u + 1 < unitAt.length; u++) {
+  for (let u = 0; u < units; u++) {
     const from = unitAt[u]!, to = unitAt[u + 1]!;
+    const singleRows = rowsAfter(lastSingle, u), swarmRows = rowsAfter(lastSwarm, u);
     if (to - from === 1) {
       const i = seq[from]!;
       const k = drop(i, timeX[from]!, REPOSE, single, false), h = dropH;
       X[from] = k * CELL; H[from] = h;
-      stamp(single, k, h, bulkAt(i), 0);
-      stamp(swarm, k, h, bulkAt(i), air);
+      if (singleRows) stamp(single, k, h, bulkAt(i), 0, singleRows);
+      if (swarmRows) stamp(swarm, k, h, bulkAt(i), air, swarmRows);
       continue;
     }
     setDown(from, to);
     for (let j = from; j < to; j++) {
       const k = Math.round(X[j]! / CELL), R = bulkAt(seq[j]!);
-      stamp(single, k, H[j]!, R, air);
-      stamp(swarm, k, H[j]!, R, air);
+      if (singleRows) stamp(single, k, H[j]!, R, air, singleRows);
+      if (swarmRows) stamp(swarm, k, H[j]!, R, air, swarmRows);
     }
   }
   return { x: X, h: H, wanted };
@@ -1515,7 +1589,7 @@ function readAbove(sky: Sky, x0: number, span: number, y0: number, y1: number): 
   return Math.round(clamp(y0 + 2, top - 5 - READ_H, y1 - READ_H - 2));
 }
 
-interface BayArea { x0: number; x1: number; y0: number; y1: number; key: string }
+interface BayArea { x0: number; x1: number; y0: number; y1: number; key: string; readW?: number }
 interface BayGrains { alpha: number; beadAlpha: number; heldAlpha: number }
 
 /** The tallest a bay's bead pile may stand: TALUS_FILL of the bay's maximum (A2). A mound never stands lower. */
@@ -1590,14 +1664,16 @@ function drape(cnt: Float32Array, held: number, v: number, seed: number, out: Fl
 
 /**
  * The drift's profile at v (0 at the wire, 1 at the toe), as a share of its height (A3):
- * a concave toe meeting the floor tangentially, a full convex shoulder, the crest `vc`
- * back from the wire, and a short slip face falling `drop` (a share of the height) to it.
+ * a concave toe meeting the floor tangentially, a convex shoulder that keeps rising, gently,
+ * to a rounded crest `vc` back from the wire (it falls away from the crest as the square of
+ * the distance, so there is no plateau), and a short slip face falling `drop` (a share of
+ * the height) to the wire.
  */
 function driftProfile(v: number, vc: number, drop: number): number {
   if (v >= 1) return 0;
   if (v < vc) return 1 - drop * Math.pow(1 - v / vc, 1.5);
-  const u = (1 - v) / (1 - vc), s = 1 - Math.pow(1 - u, 1.7);
-  return s * s * (3 - 2 * s);
+  const u = (1 - v) / (1 - vc), w = 1 - (1 - u) * (1 - u);
+  return Math.pow(w, 1.5);
 }
 
 /** A sediment bay's height (A2): from the tallest bead pile at 36 held up to its maximum at everything, on a log of the count. */
@@ -1608,8 +1684,8 @@ export function moundHeight(held: number, total: number, cap: number, hmax: numb
 
 /**
  * A large catch (Note 7): a silky sediment drift the bay's full width, its crest a
- * few px back from the wire over a short slip face, falling away upstream over a
- * full shoulder to a concave toe (`driftProfile`). Its height (`moundHeight`) is never
+ * few px back from the wire over a short slip face, rounded, falling away upstream
+ * over a shoulder to a concave toe (`driftProfile`). Its height (`moundHeight`) is never
  * lower than the tallest bead pile and grows with what it holds. Stacked by lab, the
  * commonest lowest, the layers draping with the dune and thinning toward its toe.
  * Its 8 to 12 costliest rest along the crest as jewels; the rest are MERGED inside
@@ -1629,8 +1705,10 @@ function mound(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: Bay
   for (let k = 0; k < n; k++) {
     const pos = s0 + k * ds, v = (a.x1 - pos) / len;
     const prof = driftProfile(v, vc, drop);
-    // The crest's character: a long swell and a fine ripple, fading toward the toe.
-    const ripple = Math.min(1, H / 28) * Math.sqrt(prof) * (0.9 * Math.sin(pos * 0.21 + seed * 9) + 0.45 * Math.sin(pos * 0.73 + seed * 17));
+    // The crest's character: a long swell and a fine ripple, fading toward the toe, and calm over the
+    // crown (the last 40% of the height), so the rise to the peak is never broken.
+    const calm = Math.min(1, Math.max(0, (1 - prof) / 0.4)) ** 2;
+    const ripple = Math.min(1, H / 28) * Math.sqrt(prof) * calm * (0.9 * Math.sin(pos * 0.21 + seed * 9) + 0.45 * Math.sin(pos * 0.73 + seed * 17));
     const crest = Math.max(0, H * prof + ripple);
     drape(cnt, held, v, seed, th);
     let cum = 0;
@@ -1681,19 +1759,24 @@ function mound(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: Bay
   return { body, sky, jewels: isJewel.size };
 }
 
-/** On the plate a bay's readout sits at its top, under the nameplate (A4): its box, which beads keep clear of. */
-const plateRead = (a: BayArea) => ({ y: a.y0 + 2, x1: a.x0 + Math.min(a.x1 - a.x0, 78) });
+/**
+ * On the plate a bay's readout sits at its top, under the nameplate (A4): its box, which beads keep clear of.
+ * The readout starts 2 px in (the view's left=8 on its unit) and runs its figure and its lab marks (`readW`);
+ * given no width the box is 78 px wide, and a lab mark past that sat among the costliest jewels.
+ */
+const plateRead = (a: BayArea) => ({ y: a.y0 + 2, x1: a.readW !== undefined ? Math.min(a.x1, a.x0 + 2 + a.readW + 2) : a.x0 + Math.min(a.x1 - a.x0, 78) });
 
 /**
  * Seat each grain of `order` at its own height `y`, as near the wire as it fits (`reach(y)`: how far
  * from the wire something there already stands, the drift's outline): touching the outline, or a
- * neighbour outward of it, never over another or under the readout's box. When a grain finds no
- * room inside the bay, every radius shrinks a step and all are seated again (never below `rMin`;
- * at that, the last falls back to the free place that overlaps least).
+ * neighbour outward of it, never over another and never under the readout's box: a grain with no
+ * place beside the readout at its height goes just below it. When a grain finds no room inside the
+ * bay, every radius shrinks a step and all are seated again (never below `rMin`; at that, the last
+ * falls back to the free place that overlaps least, still off the readout).
  */
 function seatAtHeights(
   t: Targets, order: readonly number[], a: BayArea, ys: Map<number, number>, r0: Map<number, number>,
-  reach: (y: number) => number, rMin: number, sink: number, softBox = false, slide = 0,
+  reach: (y: number) => number, rMin: number, sink: number, slide = 0,
 ): void {
   const box = plateRead(a);
   for (let k = 1; ; k *= 0.9) {
@@ -1713,24 +1796,46 @@ function seatAtHeights(
           const yy = y + d, s = seatAt(yy);
           let xx = s;
           while (xx - r >= a.x0 && !clear(placed, xx, yy, r, 1)) xx -= 0.5;
-          if (xx - r < a.x0) continue;
-          const cost = Math.abs(d) + (s - xx) + (under(yy) && xx - r < box.x1 ? 40 : 0);
+          // Never onto the readout.
+          if (xx - r < a.x0 || (under(yy) && xx - r < box.x1)) continue;
+          const cost = Math.abs(d) + (s - xx);
           if (cost < bestCost) { bestCost = cost; best = yy; }
         }
         y = best;
       }
-      const underBox = under(y);
-      const seat = seatAt(y);
-      let x = seat;
-      while (x - r >= a.x0 && (!clear(placed, x, y, r, 1) || (underBox && x - r < box.x1))) x -= 0.5;
-      // A soft box (the drift's jewels): rather under the readout than shrunk or over another.
-      if (x - r < a.x0 && softBox && underBox) { x = seat; while (x - r >= a.x0 && !clear(placed, x, y, r, 1)) x -= 0.5; }
-      if (x - r < a.x0) {
+      /** The seat at height yy: from the wire inward to the first free place, beside the readout where it is (NaN: none in the bay). */
+      const seatOf = (yy: number) => {
+        const u = under(yy);
+        let x = seatAt(yy);
+        while (x - r >= a.x0 && (!clear(placed, x, yy, r, 1) || (u && x - r < box.x1))) x -= 0.5;
+        return x - r >= a.x0 ? x : NaN;
+      };
+      let x = seatOf(y);
+      const least = k * Math.max(...r0.values()) <= rMin + 1e-6;
+      // Never under the readout (the dearest crowd the top of the scale, where it is): at the least size, a
+      // grain with no place beside it at its height takes the nearest height just below it that has one.
+      // A jewel never slides more than `slide` from its true height (A4).
+      const below = box.y + READ_H + 1 + r + 0.01, lowest = slide > 0 ? ys.get(i)! + slide : Infinity;
+      if (Number.isNaN(x) && least && under(y)) {
+        for (let yy = below; yy <= Math.min(below + 2 * READ_H, lowest) && yy + r <= a.y1; yy += 0.5) {
+          const xx = seatOf(yy);
+          if (!Number.isNaN(xx)) { y = yy; x = xx; break; }
+        }
+      }
+      if (Number.isNaN(x)) {
         fits = false;
-        if (k * Math.max(...r0.values()) > rMin + 1e-6) break;
-        // At the least size: the free place nearest its seat, else its seat itself (inside the bay).
-        x = Math.max(a.x0 + r, seat);
-        for (let X = seat; X - r >= a.x0; X -= 0.5) if (clear(placed, X, y, r, 0)) { x = X; break; }
+        if (!least) break;
+        // At the least size: off the readout (below it when that is within its slide), then the free place
+        // nearest its seat (beside the readout first), else its seat itself (inside the bay). Only a bay too
+        // narrow and too crowded for all of that leaves a grain under the readout, never over another.
+        const freeAt = (yy: number, edge: number) => { for (let X = seatAt(yy); X - r >= edge; X -= 0.5) if (clear(placed, X, yy, r, 0)) return X; return NaN; };
+        const off = under(y) && below <= lowest ? freeAt(below, a.x0) : NaN;
+        if (!Number.isNaN(off)) { y = below; x = off; } else {
+          const seat = seatAt(y);
+          x = Math.max(a.x0 + r, seat);
+          const X = under(y) ? freeAt(y, Math.max(a.x0, box.x1)) : NaN, Y = Number.isNaN(X) ? freeAt(y, a.x0) : X;
+          if (!Number.isNaN(Y)) x = Y;
+        }
       }
       placed.push({ x, y, r });
       t.x[i] = x; t.y[i] = y; t.r[i] = r;
@@ -1784,7 +1889,7 @@ function plateDrift(t: Targets, f: Facts, list: readonly number[], a: BayArea, g
   const want = costliest(list, f.cost, f.tokens, bayJewelCount(list.length));
   const isJewel = new Set(want), ys = new Map<number, number>(), r0 = new Map<number, number>();
   for (const i of want) { ys.set(i, yOf(i)); r0.set(i, (BEADS[f.size[i]!]! * BAY_JEWEL_SCALE) / 2); }
-  seatAtHeights(t, want, a, ys, r0, (y) => crestAt(body, y), (BEADS[0] * BAY_JEWEL_SCALE) / 2, 0, true, PLATE_SLIDE);
+  seatAtHeights(t, want, a, ys, r0, (y) => crestAt(body, y), (BEADS[0] * BAY_JEWEL_SCALE) / 2, 0, PLATE_SLIDE);
   for (const i of want) { t.a[i] = g.beadAlpha; t.f[i]! |= JEWEL; }
   for (const i of list) {
     if (isJewel.has(i)) continue;

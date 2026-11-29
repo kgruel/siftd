@@ -4,7 +4,7 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { agentParents, kinOf, quoting, sifted, splitStack, oreOf, type Conversation, type Near } from './corpus';
 import { describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, type MeshSpec } from './mesh';
-import { SCREEN, harnessKey, harnessName, layoutTable, sizer } from './table';
+import { SCREEN, harnessKey, harnessName, layoutTable, sizer, unitWidth } from './table';
 import { compact, dollars, shortWhen } from './format';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
 
@@ -69,6 +69,9 @@ function catchOf(held: readonly Conversation[]): { cost: number; priced: number;
   }
   return { cost, priced, top: [...labs].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 3).map(([k]) => k) };
 }
+
+/** How far a readout runs from its left, in px: its letters, then each lab mark (10 px) after a 4 px gap, as the view lays them. */
+export const readoutWidth = (r: { readout: string; readLabs: readonly string[] }) => (r.readout === '' ? 0 : r.readout.length * READ_CHAR + r.readLabs.length * 14);
 
 /** Whether a bay's readout has room for `$X held` and a lab mark (an empty bay always has). */
 export function wordFits(held: readonly Conversation[], unit: number): boolean {
@@ -487,12 +490,6 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
   const facts = corpusFacts(all);
   const reading = openId !== '';
 
-  // The field: where every grain rests, written into the data module under one number (lib/field).
-  const trayOut = tray.trim() !== '' && tokens.indexOf(tray.trim()) >= 0 && !reading;
-  const table = layoutTable({
-    width, height, committed, drafting, items: all, band, openId, arrange, offset, epoch, sizeOf: facts.sizeOf,
-    specs, stack: splitStack(stack).join('|'), draft: drafting ? tokens[committed]! : '', tray: trayOut, route: s.next,
-  });
   // Each bay's catch, for its readout and its lift's note: what it holds, and where each would go.
   const heldBy: Conversation[][] = specs.map(() => []);
   const routes = specs.map(() => ({ pan: 0, to: new Map<number, number>() }));
@@ -503,18 +500,30 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
     const to = s.next[i]!;
     if (to >= specs.length) routes[b]!.pan++; else routes[b]!.to.set(to, (routes[b]!.to.get(to) ?? 0) + 1);
   }
+  // The readouts come before the field, which keeps the plate's beads clear of each one's whole width.
+  // A unit is as wide as layoutTable makes it: one per standing mesh and the draft.
+  const unit = unitWidth(width, Math.max(0, specs.length - 1));
+  // One readout format across the stage's bays (A8): the word `held` only if every bay has room for it.
+  const word = specs.every((_, m) => m >= committed || wordFits(heldBy[m]!, unit));
+  const reads = specs.map((_, m) => readoutOf(heldBy[m]!, unit, {
+    pan: routes[m]!.pan,
+    to: [...routes[m]!.to].sort((a, b) => a[0] - b[0]).map(([k, n]) => [k >= committed ? 'the draft' : tokens[k]!, n]),
+  }, word));
+
+  // The field: where every grain rests, written into the data module under one number (lib/field).
+  const trayOut = tray.trim() !== '' && tokens.indexOf(tray.trim()) >= 0 && !reading;
+  const table = layoutTable({
+    width, height, committed, drafting, items: all, band, openId, arrange, offset, epoch, sizeOf: facts.sizeOf,
+    specs, stack: splitStack(stack).join('|'), draft: drafting ? tokens[committed]! : '', tray: trayOut, route: s.next,
+    readW: reads.slice(0, committed).map(readoutWidth),
+  });
 
   // One mesh per committed token, then the slot (holding the draft when there is one).
   let arriving = all.length;
-  // One readout format across the stage's bays (A8): the word `held` only if every bay has room for it.
-  const word = specs.every((_, m) => m >= committed || wordFits(heldBy[m]!, table.geo.unit));
   const meshes: Mesh[] = specs.map((spec, m) => {
     const pass = arriving - held[m]!;
     const plate = plateOf(spec, { draft: m >= committed, words: near[m]?.words });
-    const read = readoutOf(heldBy[m]!, table.geo.unit, {
-      pan: routes[m]!.pan,
-      to: [...routes[m]!.to].sort((a, b) => a[0] - b[0]).map(([k, n]) => [k >= committed ? 'the draft' : tokens[k]!, n]),
-    }, word);
+    const read = reads[m]!;
     const mesh: Mesh = {
       key: tokens[m]!,
       n: m + 1,
