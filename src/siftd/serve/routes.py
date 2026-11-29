@@ -966,7 +966,9 @@ def conversation_detail(
     window_start: int | None = Parameter(query="window_start", default=None),
     window_end: int | None = Parameter(query="window_end", default=None),
     # Opt-in enrichment, comma-separated: ``lineage`` adds the parent edges and
-    # the sub-agent's type and description, as on the listing row.
+    # the sub-agent's type and description, as on the listing row; ``metrics``
+    # adds ``turn_metrics`` (every turn's time, tokens, context, cost and calls)
+    # and the element ``tags`` of each narrative tool call.
     visible: str | None = Parameter(query="visible", default=None),
 ) -> dict | Response:
     """Get a single conversation by ID (supports prefix match).
@@ -985,9 +987,10 @@ def conversation_detail(
         visible_tags.add("thinking")
     if include_tool_content:
         visible_tags.add("tools")
-    # Only ``lineage`` is honored here; the content axes keep their own params.
-    if isinstance(visible, str) and "lineage" in {t.strip() for t in visible.split(",")}:
-        visible_tags.add("lineage")
+    # Only ``lineage`` and ``metrics`` are honored here; the content axes keep
+    # their own params.
+    if isinstance(visible, str):
+        visible_tags |= {t.strip() for t in visible.split(",")} & {"lineage", "metrics"}
     fidelity = Fidelity(depth=3, visible=frozenset(visible_tags))
 
     # Coerce anchor_value: int for at_turn, str for around, None otherwise.

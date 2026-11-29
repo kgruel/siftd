@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `GET /api/v1/conversations?visible=economy` adds each conversation's tokens by class (true input, cache reads, cache writes and their 5-minute/1-hour split where recorded, output, reasoning where recorded), its cost by class (`cost_uncached_input`, `cost_cache_read`, `cost_cache_write`, `cost_output`, which add up to `cost`), and its `cache_dividend`: what caching saved at the same prices. Dollars are null when nothing was priced. The fields sum across any set of rows. The default response is unchanged.
 
+- `GET /api/v1/conversations/{id}?visible=metrics` adds `turn_metrics`: one row for every turn, whatever the anchor or window asked for, with when it started and ended and how long it took, its responses, tokens by class, `context_tokens` (the true input of the turn's last response, the size of what the model was sent), its cost and the running cost, its models, and its tool calls, failures and tool-call tags. A turn's cost is null when any of its responses is unpriced; a conversation billed by session says `cost_basis: "session"` and has no per-turn cost. Each narrative `tool_call` block also carries its calls' `tags`. The default response is unchanged.
+
 - `GET /api/v1/stats/economy` reports the archive's token and cost economy: tokens and cost by class, the cache hit rate, the cache dividend per model and in total with the priced share stated, cost coverage, reasoning and cache-write tier tokens, failed tool calls by tool, tool-call tag counts, and the daily, hourly and weekday distributions. `model` and `workspace_id` scope it.
 
 ### Fixed

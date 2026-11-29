@@ -286,6 +286,7 @@ Full conversation with timeline.
 | `token_coverage` | `siftd.domain.stats.ConversationTokenCoverage \| None` |  |
 | `session_usage` | `list[SessionModelUsage]` |  |
 | `lineage` | `siftd.api.conversations.ConversationLineage \| None` |  |
+| `turn_metrics` | `siftd.api.turn_metrics.TurnMetrics \| None` |  |
 
 ### Exchange
 
@@ -324,6 +325,7 @@ Tool call with optional input/result for --tools mode.
 | `input` | `str \| None` |  |
 | `result` | `str \| None` |  |
 | `tool_call_id` | `str \| None` |  |
+| `member_ids` | `list[str]` |  |
 
 ### ToolCallSummary
 

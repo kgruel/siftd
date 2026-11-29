@@ -61,4 +61,5 @@ the tag" respectively).
 | [sync.py](sync.py) | Sync local conversations with a remote siftd database. |
 | [tags.py](tags.py) | Tag management API for siftd. |
 | [target_ref.py](target_ref.py) | TargetRef — one grammar for "which thing gets the tag". |
+| [turn_metrics.py](turn_metrics.py) | Per-turn instruments for a conversation: time, tokens, context, cost and tool calls of every turn. |
 <!-- gen:end -->
