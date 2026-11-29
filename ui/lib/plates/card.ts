@@ -410,16 +410,30 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
   // The foot: the hallmark, the marks with their counts, and what the dollars cover.
   c.fillStyle = alpha(p.ink, 0.35);
   c.fillRect(L, T + 500, R - L, 1);
-  hallmark(c, p, d, L, T + 514);
-  // The marks with their counts, harnesses then labs, as many of each as the row holds whole (a
-  // lab is never dropped for a fourth harness: each kind keeps at least its heaviest two).
+  const struck = L + hallmark(c, p, d, L, T + 514);
+  // The marks with their counts, harnesses then labs, each legend after its caption as the pan's strip
+  // says it (`via` a service, `by` a lab, telemetry in the quiet ink), ending on the slab's right margin
+  // over the colophon, as many of each as the row holds whole and 40 px clear of the hallmark (a lab is
+  // never dropped for a fourth harness: each kind keeps at least its heaviest two).
+  const CAPTION_PX = 11, CAPTION_GAP = 7, KINDS_GAP = 10;
+  c.font = mono(CAPTION_PX);
+  const captionW = (t: string) => c.measureText(t).width + CAPTION_GAP;
+  const captions = captionW('via') + captionW('by');
   c.font = mono(12);
   const item = (n: number) => 19 + c.measureText(n.toLocaleString('en-US')).width + 16;
-  const room = R - RIGHT_X - 10;
+  const room = R - struck - 40;
   let hs = Math.min(4, d.harnesses.length), ls = Math.min(4, d.labs.length);
-  const width = () => d.harnesses.slice(0, hs).reduce((a, h) => a + item(h.count), 0) + d.labs.slice(0, ls).reduce((a, l) => a + item(l.count), 0) - 16;
+  const width = () => captions + d.harnesses.slice(0, hs).reduce((a, h) => a + item(h.count), 0) + KINDS_GAP + d.labs.slice(0, ls).reduce((a, l) => a + item(l.count), 0) - 16;
   while (width() > room && (hs > 2 || ls > 2)) { if (hs >= ls && hs > 2) hs--; else ls--; }
-  let x = RIGHT_X;
+  let x = R - width();
+  const caption = (t: string) => {
+    c.font = mono(CAPTION_PX);
+    c.fillStyle = p.inkMute;
+    c.textAlign = 'left';
+    c.textBaseline = 'middle';
+    c.fillText(t, x, T + 531.5);
+    x += captionW(t);
+  };
   const mark = (glyph: ReturnType<typeof harnessGlyph>, colour: string, n: number) => {
     drawGlyph(c, glyph, x, T + 524, 14, colour);
     c.font = mono(12);
@@ -430,8 +444,10 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
     c.fillText(t, x + 19, T + 531.5);
     x += item(n);
   };
+  caption('via');
   for (const h of d.harnesses.slice(0, hs)) mark(harnessGlyph(h.key), p.ink, h.count);
-  x += 10;
+  x += KINDS_GAP;
+  caption('by');
   for (const l of d.labs.slice(0, ls)) mark(vendorGlyph(l.key), oreColour(p, labOre(l.key)), l.count);
   tracked(c, d.pricedShare >= 0.9995 ? 'every token priced' : `priced ${pct1(d.pricedShare)} of tokens · the rest unpriced`, R, T + 562, p.inkSoft, 11, 0, 'right');
 
