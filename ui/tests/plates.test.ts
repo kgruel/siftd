@@ -309,6 +309,30 @@ test('Plate I’s legend swatches name the same token inks the canvas fills and 
   }
 });
 
+test('on the assay a control is a key, never a caption: no pressable stamp, no resting pyrite, no glyph in a stamp', () => {
+  const contract = readFileSync(join(import.meta.dir, '..', 'assay.contract'), 'utf8');
+  const controls = contract.split('\n').filter((l) => /^\s*(button|link)\b/.test(l)).map((l) => l.trim());
+  expect(controls.length).toBeGreaterThan(20);
+  for (const l of controls) {
+    // A pressable thing set in the stamp face reads as a caption: a stamp that presses is a boxed key.
+    expect([l, /class=Stamp\b/.test(l)]).toEqual([l, false]);
+    // Pyrite on a control only while it is open or latched, never as its resting colour.
+    expect([l, /color="kept(\.ink)?"/.test(l)]).toEqual([l, false]);
+  }
+  // The disclosures, a floor's open and the notes open as keys, latched in pyrite while open.
+  const disclose = contract.split('\ncomponent Disclose\n')[1]!.split('\n\n')[0]!;
+  expect(disclose).toContain('class=Key');
+  expect(disclose).toContain('border-color=(open ? "kept" : "line.strong") background-color=(open ? "kept.wash" : "raised") color=(open ? "kept.ink" : "ink.soft")');
+  // The hours and the weekdays are switches for their meshes, latched while the mesh stands.
+  for (const v of ['h', 'd']) expect(contract).toContain(`aria-pressed=standing(query, ${v}.token)`);
+  const body = /fn standing\(query: string, token: string\): bool = (.+)/.exec(contract)![1]!;
+  const standing = new Function('query', 'token', `return ${body.replace(/ and /g, ' && ').replace(/ != /g, ' !== ')};`) as (q: string, t: string) => boolean;
+  const query = `?m=${encodeURIComponent('at:09|dow:tue|-in:siftd')}`;
+  expect([standing(query, 'at:09'), standing(query, 'dow:tue'), standing(query, '-in:siftd'), standing(query, 'at:1'), standing('', 'at:09')]).toEqual([true, true, true, false, false]);
+  // A stamp's face is ASCII: no drawn triangle says open or shut (the latch does).
+  expect(contract).not.toMatch(/[▾▴]/);
+});
+
 test('the hatches are a section: the stipple is aggregate fixed to the canvas, and a bar has its cut line', () => {
   const seeds = (x: number) => {
     const { ctx, calls } = fakeCtx();
