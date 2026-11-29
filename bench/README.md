@@ -1,8 +1,44 @@
-# bench — offline search-quality harness
+# bench — offline harnesses
 
-Offline benchmarking for siftd's hybrid search: cached-artifact replicas of the
-live engine, a ground-truth query set, and a fidelity gate that proves the
-replica reproduces the real engine before any offline number is trusted.
+Two harnesses live here, and they answer different questions:
+
+| harness | question | entrypoint |
+|---|---|---|
+| search quality (`stage1/`, `ab_rrf.py`, `strategies/`) | *did ranking change, and is it better?* | `bench/stage1/fidelity_gate.py`, `sweep.py` |
+| cost (`latency.py`) | *what does a path cost in wall time, memory, and SQL statements?* | `./dev perf` |
+
+Cost numbers are inputs to `docs/dev/perf-audit-2026-11-29.md` and its fix plan.
+They are **never** asserted in CI: wall time is machine-dependent. The harness
+reports statement counts and peak RSS too, which are the deterministic signals a
+test may pin.
+
+## Running the cost harness
+
+```console
+./dev perf                          # real DB (if present) + small synthetic anchors
+./dev perf --only 'vector.*'        # one family
+./dev perf --scale power            # 2,000-file corpus, 200k x 1536 vectors
+./dev perf --json bench/runs/perf-before.json
+```
+
+Each scenario runs in a fresh child process, so wall time includes a cold import
+and peak RSS belongs to that scenario alone. Anchors are cached under
+`bench/runs/anchors/` (gitignored) and rebuilt with `--rebuild`:
+
+- `a` — a copy of `~/.local/share/siftd`; skipped when absent. CLI scenarios run
+the real binary against it with isolated `XDG_DATA_HOME`/`XDG_CONFIG_HOME` and
+`SIFTD_EMBED_BACKEND=off`, so no user config is read and nothing egresses.
+- `b` — a synthetic main DB built by *really ingesting* a seeded JSONL corpus,
+  plus a small synthetic embeddings DB.
+- `b-power` — the vector anchor at `--chunks`/`--dim`.
+
+The `search.hybrid` scenario uses a deterministic in-process embedding stub that
+borrows the index's identity (so compatibility validation passes) but draws
+vectors from a hash of the query. It measures cost only — never ranking.
+
+Disk footprint: `bench/runs/` is gitignored and fully rebuildable — the real-DB
+copy is ~0.85 GB, the power vector anchor ~1.65 GB, and the audit-scale corpus
+~0.5 GB. Delete the directory (or `--rebuild`) to reclaim it.
 
 ## Standing policy: no search-behavior change ships without a bench re-gate
 
