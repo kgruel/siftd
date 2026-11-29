@@ -2,7 +2,8 @@
 // flags, alphas and threads) of a set of corpora, hashed, must stay what it was before the
 // speed work (lib/table.ts: placeMounds, pour). A changed hash is a moved bead.
 import { describe as group, expect, test } from 'bun:test';
-import { NORMAL, type Item, type TableInput } from '../lib/table';
+import { NORMAL, READ_H, type Item, type TableInput } from '../lib/table';
+import { readoutOf, readoutWidth } from '../lib/sift';
 import { JEWEL, type Targets } from '../lib/field/store';
 import { crestAt } from '../lib/field/strata';
 import { DAY, HOUR, NOW, ORES, lay, world } from './pass2-kit';
@@ -158,5 +159,35 @@ group('the mound\'s crown', () => {
         expect(sink).toBeLessThan(1.01);
       }
     });
+  }
+});
+
+// Touch-up (b): on PLATE a bay's readout (its figure and lab marks, at the bay's top) is never crossed by
+// its beads or crest jewels, however wide it runs, when the costliest sit at the top of the scale.
+group('the plate\'s readout', () => {
+  test('a readout is as wide as its letters and its marks', () => {
+    const r = { readout: '$31K HELD', readLabs: ['anthropic', 'openai'] };
+    expect(readoutWidth(r)).toBeCloseTo(9 * 6.9 + 2 * 14, 6);
+    expect(readoutWidth({ readout: '', readLabs: [] })).toBe(0);
+    expect(readoutOf([], 116, { pan: 0, to: [] }).readout).toBe('');
+  });
+  for (const held of [20, 36, 600]) {
+    for (const readW of [62, 76, 90]) {
+      test(`${held} held, the costliest, a readout ${readW} px wide: nothing of the bay crosses it`, () => {
+        const items = world(4000);
+        // The bay holds the dearest: on the shared cost scale they sit at its top, by the readout.
+        const dear = new Set([...items.keys()].sort((a, b) => (items[b]!.cost ?? -1) - (items[a]!.cost ?? -1)).slice(0, held));
+        const { t, table } = lay(items, { committed: 1, band: items.map((_, i) => (dear.has(i) ? 0 : 1)), stack: 'q', arrange: 'plate', readW: [readW] });
+        const bay = t.bays[0]!, y0 = table.readY[0]!, x0 = bay.x0 + 2, x1 = bay.x0 + 2 + readW;
+        let beads = 0;
+        for (const i of dear) {
+          if (!(t.f[i]! & JEWEL)) continue;
+          beads++;
+          const crosses = t.x[i]! + t.r[i]! > x0 && t.x[i]! - t.r[i]! < x1 && t.y[i]! + t.r[i]! > y0 && t.y[i]! - t.r[i]! < y0 + READ_H;
+          expect([i, crosses]).toEqual([i, false]);
+        }
+        expect(beads).toBeGreaterThan(0);
+      });
+    }
   }
 });

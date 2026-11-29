@@ -204,6 +204,8 @@ export interface TableInput {
   weighing?: boolean;
   /** Per item held by a mesh: the next mesh that would hold it were that one lifted (the mesh count: none, the pan). */
   route?: readonly number[];
+  /** Per committed mesh: how far its bay's readout runs (px, figure and lab marks; lib/sift.ts sets it), so the plate's beads keep clear of all of it. */
+  readW?: readonly number[];
 }
 
 export interface Table {
@@ -889,7 +891,7 @@ export function layoutTable(input: TableInput): Table {
   const unsign = (k: string) => (k.startsWith('-') ? k.slice(1) : k);
   const bayKey = (b: number) => `bay:${unsign(b < input.committed ? (written0[b] ?? `${b}`) : (input.draft ?? ''))}`;
   const readY = pileBays(t, f, band, meshCount, input.drafting, input.committed,
-    (b) => ({ x0: HOPPER + b * unit + 6, x1: HOPPER + b * unit + unit - SCREEN - 2, y0: BAY_TOP, y1: floorY - 1, key: bayKey(b) }),
+    (b) => ({ x0: HOPPER + b * unit + 6, x1: HOPPER + b * unit + unit - SCREEN - 2, y0: BAY_TOP, y1: floorY - 1, key: bayKey(b), readW: b < input.committed ? input.readW?.[b] : undefined }),
     arrange === 'plate' && plateY ? { yOf: (i) => (Number.isNaN(f.cost[i]!) ? floorY - GUTTER / 2 : plateY!(f.cost[i]!)), top: fieldY + 6, gutterY: floorY - GUTTER / 2 } : null);
   // The pan's surface, where a lifted bay's grains would land.
   if (!t.sky && !reading) t.sky = skyFromGrains(t, fieldX - PAD, fieldX1 + PAD, floorY, (i) => isKept(i) && (t.f[i]! & FIELD) !== 0);
@@ -1587,7 +1589,7 @@ function readAbove(sky: Sky, x0: number, span: number, y0: number, y1: number): 
   return Math.round(clamp(y0 + 2, top - 5 - READ_H, y1 - READ_H - 2));
 }
 
-interface BayArea { x0: number; x1: number; y0: number; y1: number; key: string }
+interface BayArea { x0: number; x1: number; y0: number; y1: number; key: string; readW?: number }
 interface BayGrains { alpha: number; beadAlpha: number; heldAlpha: number }
 
 /** The tallest a bay's bead pile may stand: TALUS_FILL of the bay's maximum (A2). A mound never stands lower. */
@@ -1757,19 +1759,24 @@ function mound(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: Bay
   return { body, sky, jewels: isJewel.size };
 }
 
-/** On the plate a bay's readout sits at its top, under the nameplate (A4): its box, which beads keep clear of. */
-const plateRead = (a: BayArea) => ({ y: a.y0 + 2, x1: a.x0 + Math.min(a.x1 - a.x0, 78) });
+/**
+ * On the plate a bay's readout sits at its top, under the nameplate (A4): its box, which beads keep clear of.
+ * The readout starts 2 px in (the view's left=8 on its unit) and runs its figure and its lab marks (`readW`);
+ * given no width the box is 78 px wide, and a lab mark past that sat among the costliest jewels.
+ */
+const plateRead = (a: BayArea) => ({ y: a.y0 + 2, x1: a.readW !== undefined ? Math.min(a.x1, a.x0 + 2 + a.readW + 2) : a.x0 + Math.min(a.x1 - a.x0, 78) });
 
 /**
  * Seat each grain of `order` at its own height `y`, as near the wire as it fits (`reach(y)`: how far
  * from the wire something there already stands, the drift's outline): touching the outline, or a
- * neighbour outward of it, never over another or under the readout's box. When a grain finds no
- * room inside the bay, every radius shrinks a step and all are seated again (never below `rMin`;
- * at that, the last falls back to the free place that overlaps least).
+ * neighbour outward of it, never over another and never under the readout's box: a grain with no
+ * place beside the readout at its height goes just below it. When a grain finds no room inside the
+ * bay, every radius shrinks a step and all are seated again (never below `rMin`; at that, the last
+ * falls back to the free place that overlaps least, still off the readout).
  */
 function seatAtHeights(
   t: Targets, order: readonly number[], a: BayArea, ys: Map<number, number>, r0: Map<number, number>,
-  reach: (y: number) => number, rMin: number, sink: number, softBox = false, slide = 0,
+  reach: (y: number) => number, rMin: number, sink: number, slide = 0,
 ): void {
   const box = plateRead(a);
   for (let k = 1; ; k *= 0.9) {
@@ -1789,24 +1796,46 @@ function seatAtHeights(
           const yy = y + d, s = seatAt(yy);
           let xx = s;
           while (xx - r >= a.x0 && !clear(placed, xx, yy, r, 1)) xx -= 0.5;
-          if (xx - r < a.x0) continue;
-          const cost = Math.abs(d) + (s - xx) + (under(yy) && xx - r < box.x1 ? 40 : 0);
+          // Never onto the readout.
+          if (xx - r < a.x0 || (under(yy) && xx - r < box.x1)) continue;
+          const cost = Math.abs(d) + (s - xx);
           if (cost < bestCost) { bestCost = cost; best = yy; }
         }
         y = best;
       }
-      const underBox = under(y);
-      const seat = seatAt(y);
-      let x = seat;
-      while (x - r >= a.x0 && (!clear(placed, x, y, r, 1) || (underBox && x - r < box.x1))) x -= 0.5;
-      // A soft box (the drift's jewels): rather under the readout than shrunk or over another.
-      if (x - r < a.x0 && softBox && underBox) { x = seat; while (x - r >= a.x0 && !clear(placed, x, y, r, 1)) x -= 0.5; }
-      if (x - r < a.x0) {
+      /** The seat at height yy: from the wire inward to the first free place, beside the readout where it is (NaN: none in the bay). */
+      const seatOf = (yy: number) => {
+        const u = under(yy);
+        let x = seatAt(yy);
+        while (x - r >= a.x0 && (!clear(placed, x, yy, r, 1) || (u && x - r < box.x1))) x -= 0.5;
+        return x - r >= a.x0 ? x : NaN;
+      };
+      let x = seatOf(y);
+      const least = k * Math.max(...r0.values()) <= rMin + 1e-6;
+      // Never under the readout (the dearest crowd the top of the scale, where it is): at the least size, a
+      // grain with no place beside it at its height takes the nearest height just below it that has one.
+      // A jewel never slides more than `slide` from its true height (A4).
+      const below = box.y + READ_H + 1 + r + 0.01, lowest = slide > 0 ? ys.get(i)! + slide : Infinity;
+      if (Number.isNaN(x) && least && under(y)) {
+        for (let yy = below; yy <= Math.min(below + 2 * READ_H, lowest) && yy + r <= a.y1; yy += 0.5) {
+          const xx = seatOf(yy);
+          if (!Number.isNaN(xx)) { y = yy; x = xx; break; }
+        }
+      }
+      if (Number.isNaN(x)) {
         fits = false;
-        if (k * Math.max(...r0.values()) > rMin + 1e-6) break;
-        // At the least size: the free place nearest its seat, else its seat itself (inside the bay).
-        x = Math.max(a.x0 + r, seat);
-        for (let X = seat; X - r >= a.x0; X -= 0.5) if (clear(placed, X, y, r, 0)) { x = X; break; }
+        if (!least) break;
+        // At the least size: off the readout (below it when that is within its slide), then the free place
+        // nearest its seat (beside the readout first), else its seat itself (inside the bay). Only a bay too
+        // narrow and too crowded for all of that leaves a grain under the readout, never over another.
+        const freeAt = (yy: number, edge: number) => { for (let X = seatAt(yy); X - r >= edge; X -= 0.5) if (clear(placed, X, yy, r, 0)) return X; return NaN; };
+        const off = under(y) && below <= lowest ? freeAt(below, a.x0) : NaN;
+        if (!Number.isNaN(off)) { y = below; x = off; } else {
+          const seat = seatAt(y);
+          x = Math.max(a.x0 + r, seat);
+          const X = under(y) ? freeAt(y, Math.max(a.x0, box.x1)) : NaN, Y = Number.isNaN(X) ? freeAt(y, a.x0) : X;
+          if (!Number.isNaN(Y)) x = Y;
+        }
       }
       placed.push({ x, y, r });
       t.x[i] = x; t.y[i] = y; t.r[i] = r;
@@ -1860,7 +1889,7 @@ function plateDrift(t: Targets, f: Facts, list: readonly number[], a: BayArea, g
   const want = costliest(list, f.cost, f.tokens, bayJewelCount(list.length));
   const isJewel = new Set(want), ys = new Map<number, number>(), r0 = new Map<number, number>();
   for (const i of want) { ys.set(i, yOf(i)); r0.set(i, (BEADS[f.size[i]!]! * BAY_JEWEL_SCALE) / 2); }
-  seatAtHeights(t, want, a, ys, r0, (y) => crestAt(body, y), (BEADS[0] * BAY_JEWEL_SCALE) / 2, 0, true, PLATE_SLIDE);
+  seatAtHeights(t, want, a, ys, r0, (y) => crestAt(body, y), (BEADS[0] * BAY_JEWEL_SCALE) / 2, 0, PLATE_SLIDE);
   for (const i of want) { t.a[i] = g.beadAlpha; t.f[i]! |= JEWEL; }
   for (const i of list) {
     if (isJewel.has(i)) continue;
