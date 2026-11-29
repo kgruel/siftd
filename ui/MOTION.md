@@ -505,7 +505,11 @@ exit faded on top of the list that had already come back. Opening and closing
 are keyboard actions: they are now cuts, with one entrance.)
 
 Stepping through a conversation's turns with j and k is instant. A press on
-the core may glide there.
+the core may glide there; a turn pressed low on the core, not on the page yet,
+glides there when it arrives. (j past the loaded turns still leaves its turn
+low, as before: mending it in the Reader would cost every step a commit.) The pyrite depth line on the core and the turn counted on the
+eyebrow's drums move in the frame of the key, and nothing rolls: both are a
+translate, so a step lays nothing out.
 
 Stepping to the next kept conversation while reading (up, down) is a keyboard
 action repeated quickly: the reader's content is replaced with no transition at
@@ -585,11 +589,13 @@ and it rose from below, across the first rows.)
 | Element | Role | Starts | Duration | Motion | Relationship |
 |---|---|---|---|---|---|
 | The blocks that appear | Static | 0 | 0 | there at once; the turn being read stays put | expand in place |
-| The core's strata | Support | 0 | 200 `out` | opacity: what is held back is at 25%, what passes is full | together |
+| The core's beds | Static | 0 | 0 | a kind that passes shows its hatch, one held back is a flat matte band, at once | together |
+| A layer key | Feedback | 0 | 70 `out` | down its shadow while pressed; latched down while its layer passes | the boxed key |
 
-(Amended: the blocks never faded, and a layer chip is pressed often enough
-that they should not. The strata keep their family's colour at 25%; they used
-to go grey.)
+(Amended: the blocks never faded, and a layer key is pressed often enough
+that they should not. Amended again with the identity: the core's strata
+faded over 200 ms at 25%; the drill core's beds switch at once, as the
+blocks do, since a key that waits on its own fade is a queue.)
 
 ## What does not move, and why
 

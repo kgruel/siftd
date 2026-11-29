@@ -288,10 +288,25 @@ shape Event
   failed: number
   callId: string
 
-shape Stratum
-  family: string
-  h: number
-  on: bool
+// One bed of a conversation's drill core: a turn, or in a long conversation a run
+// of neighbouring turns (`first` to `last`). `top` and `span` are its place down
+// the core and its share of it. Its kinds lie in the order a turn runs, as shares
+// of the bed: asked, thought, tools; what was said is the rest.
+shape Bed
+  key: string
+  first: number
+  last: number
+  weight: number
+  top: number
+  span: number
+  asked: number
+  thought: number
+  tools: number
+  toolsOn: bool
+  calls: number
+  failed: number
+  tick: string
+  label: string
 
 shape Turn
   key: string
@@ -299,8 +314,7 @@ shape Turn
   when: string
   prompt: string
   events: Event[]
-  strata: Stratum[]
-  weight: number
+  plug: Bed
   calls: number
   failed: number
 
@@ -329,6 +343,11 @@ shape Transcript
   turns: Turn[]
   layers: Layer[]
   total: number
+  // The core: every turn of the conversation, a bed each (or `perBed` to a bed).
+  beds: Bed[]
+  perBed: number
+  // The core at rest, painted: up to four lists of gradient stops (lib/transcript.ts `coreArt`).
+  art: string[]
 
 // A tool call opened up: what it was given and what came back.
 shape Call

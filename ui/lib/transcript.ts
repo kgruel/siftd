@@ -316,38 +316,151 @@ function itemsOf(narrative: any[]): Item[] {
   return items;
 }
 
-/** The core is 34px with a 2px rule under each turn: strata stack in what is left. */
-export const CORE_PX = 32;
-const FLOOR_PX = 2;
+// ---- The drill core -------------------------------------------------------------------------
+// The whole conversation edge on, as a core sample: a bed a turn, top to bottom, as thick as the
+// turn is heavy. Inside a bed its kinds lie in the order a turn runs: what was asked, then what was
+// thought, the tools, and what was said (the rest of the bed). The view tells them apart by ink and
+// hatch, never by a lab's ore.
+
+/** What a tool call weighs in the core, in characters of text. */
+export const CALL_CHARS = 40;
+/** The most beds a core lays: past this, neighbouring turns share one, so the tray stays light. */
+export const BEDS_MAX = 60;
+/** The steps a depth label may take, in turns: every ten, unless that would crowd the scale. */
+const DEPTH_STEPS = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
+
+/** No bed is thinner than this share of the average one, so a one-line turn still shows among heavy ones. */
+export const BED_FLOOR = 0.4;
+
+/** One bed of the core: a turn, or (in a long conversation) a run of neighbouring turns. */
+export interface Bed {
+  key: string;
+  first: number;     // its first turn (0-based): a press goes there
+  last: number;      // its last turn
+  weight: number;    // its thickness, against the other beds
+  top: number;       // where it starts down the core, and how much of it it is (0 to 1): the
+  span: number;      //   beds lie exactly by weight, so the pyrite mark can be laid over one by these
+  asked: number;     // shares of the bed, 0 to 1; what was said is the rest
+  thought: number;
+  tools: number;
+  toolsOn: boolean;  // some call in it passes the layers that are on
+  calls: number;
+  failed: number;
+  tick: string;      // the depth stamped at its top ("10", "20"), or ""
+  label: string;     // what it is, in words
+}
+
+interface Weights { asked: number; thought: number; tools: number; said: number; toolsOn: number; calls: number; failed: number }
+
+function weighTurn(prompt: string, items: Item[], show: Show): Weights {
+  const w: Weights = { asked: prompt.trim() === '' ? 0 : prompt.length, thought: 0, tools: 0, said: 0, toolsOn: 0, calls: 0, failed: 0 };
+  for (const it of items) {
+    if (it.kind === 'said') w.said += it.body.length;
+    else if (it.kind === 'thought') w.thought += it.body.length;
+    else {
+      w.tools += it.count * CALL_CHARS;
+      w.calls += it.count;
+      w.failed += it.failed;
+      if (callPasses(show, it.family, it.failed > 0)) w.toolsOn += it.count;
+    }
+  }
+  return w;
+}
+
+const share = (part: number, all: number) => (all > 0 ? Math.round((part / all) * 10000) / 10000 : 0);
+
+function bedOf(w: Weights, first: number, last: number, tick: string, label: string): Bed {
+  const all = w.asked + w.thought + w.tools + w.said;
+  return {
+    key: `bed-${first}`, first, last,
+    // A bed stands as √ of what it holds, so a one-call turn still shows beside a 200-call one.
+    weight: Math.max(1, Math.round(Math.sqrt(all / CALL_CHARS) * 100) / 100), top: 0, span: 1,
+    asked: share(w.asked, all), thought: share(w.thought, all), tools: share(w.tools, all),
+    toolsOn: w.toolsOn > 0, calls: w.calls, failed: w.failed, tick, label,
+  };
+}
+
+const bedWords = (w: Weights) =>
+  [w.calls > 0 ? plural(w.calls, 'tool call', 'tool calls') : '', w.failed > 0 ? `${w.failed} failed` : '', w.thought > 0 ? 'thought' : '']
+    .filter(Boolean).join(', ');
+
+/** How many turns share a bed, and every how many turns the depth is stamped, for a core of `n` turns. */
+export function coreScale(n: number): { per: number; step: number } {
+  const per = Math.max(1, Math.ceil(n / BEDS_MAX));
+  // Labels at least eight beds apart, so two never print over each other, even across a phone's width.
+  const step = DEPTH_STEPS.find((s) => s >= 8 * per && s >= 10) ?? DEPTH_STEPS[DEPTH_STEPS.length - 1]!;
+  return { per, step };
+}
+
+/** The core's beds, over every turn of the conversation (not only those shown). */
+export function coreOf(weights: Weights[], whens: string[]): Bed[] {
+  const n = weights.length;
+  const { per, step } = coreScale(n);
+  const beds: Bed[] = [];
+  for (let first = 0; first < n; first += per) {
+    const last = Math.min(n, first + per) - 1;
+    const sum: Weights = { asked: 0, thought: 0, tools: 0, said: 0, toolsOn: 0, calls: 0, failed: 0 };
+    for (let i = first; i <= last; i += 1) for (const k of Object.keys(sum) as (keyof Weights)[]) sum[k] += weights[i]![k];
+    // The depth at a bed's top is the turns above it: stamped where it crosses a step.
+    const crossed = Math.floor(last / step) * step;
+    const tick = crossed > 0 && crossed >= first && crossed <= last ? String(crossed) : '';
+    const what = bedWords(sum);
+    const name = first === last ? `Turn ${first + 1}${whens[first] ? `, ${whens[first]}` : ''}` : `Turns ${first + 1} to ${last + 1}`;
+    beds.push(bedOf(sum, first, last, tick, what ? `${name}: ${what}` : name));
+  }
+  // Floored against the average bed, then laid end to end: each bed's place and share of the core.
+  const floor = (BED_FLOOR * beds.reduce((s, b) => s + b.weight, 0)) / Math.max(1, beds.length);
+  for (const b of beds) b.weight = Math.round(Math.max(b.weight, floor) * 100) / 100;
+  const all = beds.reduce((s, b) => s + b.weight, 0);
+  let at = 0;
+  for (const b of beds) {
+    b.top = Math.round((at / all) * 100000) / 100000;
+    at += b.weight;
+    b.span = Math.round((at / all) * 100000) / 100000 - b.top;
+  }
+  return beds;
+}
+
+/** A CSS gradient takes at most 64 colour stops, and a background at most four gradients. */
+const ART_STOPS = 60;
+/** What was asked is never thinner than this share of the whole core (about a pixel and a half). */
+const ASKED_FLOOR = 0.0025;
+const at3 = (x: number) => `${Math.round(Math.min(1, Math.max(0, x)) * 100000) / 1000}%`;
 
 /**
- * A turn's strata heights from its counts (calls per family, then thoughts): the
- * turn stands 4·√(all of them) px, never more than CORE_PX; each part takes its
- * share of that, a part present takes at least FLOOR_PX, and the integers sum to
- * the turn's height exactly.
+ * The core at rest, painted: every bed's solid and flat bands as the stops of at most four hard-stop
+ * gradients, each a list of `colour from% to%` stops for the view to wrap in `linear-gradient(<down or
+ * along>, …)`. What was asked is ink; a kind the layers hold back is a flat `line` band; what passes,
+ * and what was said, is left clear (a lit kind is laid over by the view in its hatch; said is the core's
+ * own ruled ground). So the beds themselves are bare boxes, and sixty of them cost little to lay.
  */
-export function strataHeights(counts: number[]): number[] {
-  const k = counts.length;
-  if (k === 0) return [];
-  const all = counts.reduce((s, n) => s + n, 0);
-  const total = Math.min(CORE_PX, Math.max(FLOOR_PX * k, Math.round(4 * Math.sqrt(all))));
-  // Proportional shares; a share under the floor is pinned to it and the rest re-split.
-  const pinned = counts.map(() => false);
-  let shares: number[] = [];
-  for (;;) {
-    const free = total - FLOOR_PX * pinned.filter(Boolean).length;
-    const weight = counts.reduce((s, n, j) => (pinned[j] ? s : s + n), 0);
-    shares = counts.map((n, j) => (pinned[j] ? FLOOR_PX : weight > 0 ? (free * n) / weight : FLOOR_PX));
-    const under = shares.map((s, j) => !pinned[j] && s < FLOOR_PX);
-    if (!under.some(Boolean)) break;
-    under.forEach((u, j) => { if (u) pinned[j] = true; });
+export function coreArt(beds: Bed[], thoughtLit: boolean): string[] {
+  const segs: [string, number, number][] = [];
+  const push = (colour: string, from: number, to: number) => {
+    if (to <= from) return;
+    const last = segs[segs.length - 1];
+    if (last && last[0] === colour && Math.abs(last[2] - from) < 1e-9) last[2] = to;
+    else segs.push([colour, from, to]);
+  };
+  for (const b of beds) {
+    const end = b.top + b.span;
+    const asked = b.asked > 0 ? Math.min(end, b.top + Math.max(b.asked * b.span, ASKED_FLOOR)) : b.top;
+    const thought = Math.min(end, asked + b.thought * b.span);
+    const tools = Math.min(end, thought + b.tools * b.span);
+    push('ink', b.top, asked);
+    push(b.thought > 0 && !thoughtLit ? 'line' : 'transparent', asked, thought);
+    push(b.tools > 0 && !b.toolsOn ? 'line' : 'transparent', thought, tools);
+    push('transparent', tools, end);
   }
-  // Whole pixels by largest remainder (ties to the earlier part), summing to `total`.
-  const h = shares.map(Math.floor);
-  let left = total - h.reduce((s, x) => s + x, 0);
-  const order = shares.map((s, j) => [s - Math.floor(s), j] as const).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
-  for (const [, j] of order) { if (left <= 0) break; h[j]! += 1; left -= 1; }
-  return h;
+  const layers: string[] = [];
+  for (let i = 0; i < segs.length && layers.length < 4; i += ART_STOPS) {
+    const chunk = segs.slice(i, i + ART_STOPS);
+    const stops = chunk.map(([c, a, z]) => `${c} ${at3(a)} ${at3(z)}`);
+    if (chunk[0]![1] > 0) stops.unshift(`transparent 0% ${at3(chunk[0]![1])}`);
+    if (chunk[chunk.length - 1]![2] < 1) stops.push(`transparent ${at3(chunk[chunk.length - 1]![2])} 100%`);
+    if (chunk.some(([c]) => c !== 'transparent')) layers.push(stops.join(', '));
+  }
+  return layers;
 }
 
 export function toTranscript(c: any, h: Helpers) {
@@ -374,6 +487,12 @@ export function toTranscript(c: any, h: Helpers) {
     layer('failed', 'failed', show.failed),
   ];
 
+  // The core is of every turn, whatever is shown; each shown turn carries its own bed as a plug.
+  const prompts = all.map((t) => (typeof t?.prompt === 'string' ? t.prompt : ''));
+  const whens = all.map((t) => { const at = Date.parse(String(t?.timestamp ?? '')) || 0; return at ? clock(at, h.offset) : ''; });
+  const weights = allItems.map((items, i) => weighTurn(prompts[i]!, items, show));
+  const beds = coreOf(weights, whens);
+
   const turns = all.slice(0, Math.max(0, h.shown)).map((turn, index) => {
     const items = allItems[index]!;
     const events: { key: string; kind: string; family: string; name: string; body: string; count: number; failed: number; callId: string }[] = [];
@@ -392,40 +511,17 @@ export function toTranscript(c: any, h: Helpers) {
     }
     flush();
 
-    // Strata: what the turn is made of, a small stacked bar for the core.
-    const per = new Map<string, { n: number; failed: number }>();
-    let calls = 0, failed = 0, thoughts = 0, weightChars = 0;
-    for (const it of items) {
-      if (it.kind === 'call') {
-        const e = per.get(it.family) ?? { n: 0, failed: 0 };
-        e.n += it.count; e.failed += it.failed;
-        per.set(it.family, e);
-        calls += it.count; failed += it.failed;
-        weightChars += it.count * 40;
-      } else {
-        weightChars += it.body.length;
-        if (it.kind === 'thought') thoughts += 1;
-      }
-    }
-    const strata: { family: string; h: number; on: boolean }[] = FAMILIES.filter((f) => per.has(f)).map((f) => ({
-      family: f,
-      h: per.get(f)!.n,
-      on: show.calls || show.families.has(f) || (show.failed && per.get(f)!.failed > 0),
-    }));
-    if (thoughts > 0) strata.push({ family: 'thought', h: thoughts, on: show.thought });
-    strataHeights(strata.map((s) => s.h)).forEach((h, j) => { strata[j]!.h = h; });
-
-    const at = Date.parse(String(turn?.timestamp ?? '')) || 0;
+    const w = weights[index]!;
     return {
       key: `turn-${index}`,
       n: String(index + 1).padStart(2, '0'),
-      when: at ? clock(at, h.offset) : '',
+      when: whens[index]!,
       prompt: typeof turn?.prompt === 'string' ? unlinkLocal(turn.prompt) : '',
       events,
-      strata,
-      weight: Math.max(1, Math.round(Math.sqrt(weightChars / 40))),
-      calls,
-      failed,
+      // Its own bed, cut from the core: the plug its heading carries.
+      plug: bedOf(w, index, index, '', ''),
+      calls: w.calls,
+      failed: w.failed,
     };
   });
 
@@ -452,5 +548,8 @@ export function toTranscript(c: any, h: Helpers) {
     turns,
     layers,
     total: all.length,
+    beds,
+    perBed: coreScale(all.length).per,
+    art: coreArt(beds, show.thought),
   };
 }
