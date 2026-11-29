@@ -12,7 +12,7 @@
 // the columns drawn here and the grains flying over them land on the same
 // numbers. MOTION.md is the timing sheet for everything that moves.
 use Time, Viewport, Geo, Mesh, Share, Bin, Decade, Row, Hint, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Quote, Transcript, Call, Reply, Assay, Aim, FloorSheet from "./shapes.contract"
-use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, monoW, RowLine, Caret, KeyHeavy from "./parts.contract"
+use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, monoW, RowLine, Caret, KeyHeavy, LoupeCard from "./parts.contract"
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
 use AssayPage, CardPage from "./assay.contract"
@@ -1134,38 +1134,9 @@ component App
                   // one mounted in the wrapper only itself.
                   view position="absolute" left=0 top=0 width=0 height=0 z-index=5 pointer-events="none" aria-hidden=true
                     if lens.id != "" and not reading and not weighing and not down
-                      // The card (lib/field/card.ts): opaque plaster, a 1.5 px pyrite edge, a lifted slab's 4 px offset (Slab: by Night
-                      // `line.strong`, as every slab's, so the pyrite is the rim alone);
-                      // three tiers (the stamped eyebrow, the title on up to two lines, telemetry). Its size and place
-                      // are counted (lens.w, lens.h, lens.cx, lens.cy), so the leader on the loupe's canvas meets its
-                      // corner. A fact is shown whole or dropped whole: it never cuts a word or a number.
-                      column position="absolute" left=0 top=0 width=lens.w height=lens.h box-sizing="border-box" z-index=5 pointer-events="none" aria-hidden=true testId="loupe-card"
-                        translate=`${lens.cx}px ${lens.cy}px`
-                        class=Slab background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="12px 14px" overflow="hidden"
-                        animation=(still ? "none" : `${lens.fresh % 2 == 0 ? "appear" : "appearAgain"} 120ms cubic-bezier(0.23, 1, 0.32, 1) both`)
-                        row align-items="center" gap=5 height=lens.eh flex="none" white-space="nowrap" min-width=0
-                          text "loupe" class=Stamp color="kept.ink" flex="none"
-                          text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" width=6 text-align="center" display=(lens.viaName != "" ? "block" : "none")
-                          text lens.viaName class=Stamp color="kept.ink" flex="none" display=(lens.viaName != "" ? "block" : "none")
-                          text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" width=6 text-align="center" display=(lens.model != "" ? "block" : "none")
-                          row align-items="center" gap=4 flex="none" display=(lens.model != "" ? "flex" : "none")
-                            row color=lens.ore flex="none"
-                              Mark(name=lens.by, size=10)
-                            text lens.model class=Stamp color="kept.ink"
-                        text lens.title font-size=14 font-weight=600 line-height="18px" height=(18 * lens.lines) flex="none" margin-top=6 color="ink" line-clamp=lens.lines overflow="hidden" testId="loupe-title"
-                        column gap=2 margin-top=5 flex="none" class=Meta
-                          row align-items="center" column-gap=10 height=13 white-space="nowrap" min-width=0
-                            text lens.workspace color="ink.soft" flex="none" display=(lens.workspace != "" ? "block" : "none")
-                            text lens.when color="ink.mute" flex="none"
-                            text lens.took color="ink.mute" flex="none" display=(lens.took != "" ? "block" : "none")
-                          row align-items="center" column-gap=10 height=13 white-space="nowrap" min-width=0
-                            text lens.tokens color="ink" flex="none"
-                            text lens.cost color="ink" flex="none" testId="loupe-cost"
-                            text lens.cache color="moss" flex="none" display=(lens.cache != "" ? "block" : "none")
-                          row align-items="center" column-gap=10 height=13 white-space="nowrap" min-width=0 display=(lens.lineage ? "flex" : "none")
-                            text lens.agents color="ink.soft" flex="none" display=(lens.agents != "" ? "block" : "none")
-                            text lens.errors color="ink.soft" flex="none" display=(lens.errors != "" ? "block" : "none")
-                            text `⑂ ${lens.branch}` color="ink.mute" flex="none" display=(lens.branch != "" ? "block" : "none")
+                      // The card (parts.contract `LoupeCard`, shared with the atlas): its size and place are counted, so the
+                      // leader on the loupe's canvas meets its corner.
+                      LoupeCard(lens=lens, still=still)
                       // On the plate the crosshair runs on to the cost scale: past the loupe's canvas (which draws it as far
                       // as it reaches) a hairline, and where it meets the scale the cost, stamped. They move with the grain only.
                       if lens.cross and arrange == "plate"

@@ -22,6 +22,8 @@ import { DAY, NOW, lay, world } from './pass2-kit';
 beforeEach(() => { resetSim(); resetTargets(); resetLens(); resetDraw(); resetGhosts(); hideCard(); });
 
 const contract = readFileSync(new URL('../app.contract', import.meta.url), 'utf8');
+// The loupe's card is one component (parts.contract `LoupeCard`), shared by every sheet with a loupe.
+const card = (() => { const parts = readFileSync(new URL('../parts.contract', import.meta.url), 'utf8'); return parts.slice(parts.indexOf('component LoupeCard')); })();
 
 /** A canvas that records its calls (name, the style then, the args). */
 function recorder(dark = false) {
@@ -638,10 +640,11 @@ group('the loupe: its card, its reticle, its crosshair', () => {
   });
 
   test('the card is the brief\'s construction, its size and place counted, and on the plate the crosshair runs on to the scale', () => {
-    expect(contract).toContain('class=Slab background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="12px 14px"');
-    expect(contract).toContain('width=lens.w height=lens.h box-sizing="border-box"');
-    expect(contract).toContain('translate=`${lens.cx}px ${lens.cy}px`');
-    expect(contract).toContain('text lens.cache color="moss"');
+    expect(contract).toContain('LoupeCard(lens=lens, still=still)');
+    expect(card).toContain('class=Slab background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="12px 14px"');
+    expect(card).toContain('width=lens.w height=lens.h box-sizing="border-box"');
+    expect(card).toContain('translate=`${lens.cx}px ${lens.cy}px`');
+    expect(card).toContain('text lens.cache color="moss"');
     expect(contract).toContain('testId="loupe-cross"');
     expect(CARD.padX).toBe(14); expect(CARD.padY).toBe(12); expect(CARD.border).toBe(1.5);
     // The loupe's canvas stands over the ruler's names, so the reading is stamped over them.
@@ -656,10 +659,10 @@ group('a stamp on the stage takes the Stamp face\'s own size, so the face can ch
     expect(READING.h).toBeGreaterThanOrEqual(STAMP_PX + 4);
     expect(CARD.eyebrow).toBe(STAMP_PX + 2);
     // The view's eyebrow row is spaced as the card counts it.
-    expect(contract).toContain(`row align-items="center" gap=${CARD.gapDot} height=lens.eh`);
+    expect(card).toContain(`row align-items="center" gap=${CARD.gapDot} height=lens.eh`);
     // Its `·` is a whole-pixel box, as the card counts it, so the stamps after it stay on the pixel grid.
     expect(Number.isInteger(CARD.dot)).toBe(true);
-    expect(contract.match(new RegExp(`text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" width=${CARD.dot} text-align="center"`, 'g'))?.length).toBe(2);
+    expect(card.match(new RegExp(`text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" width=${CARD.dot} text-align="center"`, 'g'))?.length).toBe(2);
     // The reading's tracking is the face's, as its width is counted (stampWidth's default).
     expect(readFileSync(new URL('../lib/field/draw.ts', import.meta.url), 'utf8')).toContain('letterSpacing = `${STAMP_TRACK}px`');
     for (const f of ['draw.ts', 'ghosts.ts', 'card.ts']) {

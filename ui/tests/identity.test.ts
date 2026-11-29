@@ -165,9 +165,11 @@ group('the tokens, proved', () => {
     // Two offset recipes in all, the slab's and the key's: the pyrite-edged loupe is a slab like the rest.
     expect(parts).not.toMatch(/style SlabKept|slab\.edge\.kept/);
     const app = read('app.contract');
-    expect(app).toMatch(/class=Slab [^\n]*border="1\.5px solid var\(--kept\)"/);
+    // The loupe's card (parts.contract `LoupeCard`), the tray and the legend.
+    expect(parts.slice(parts.indexOf('component LoupeCard'))).toMatch(/class=Slab [^\n]*border="1\.5px solid var\(--kept\)"/);
     expect(app).toMatch(/testId="legend"/);
-    expect(app.match(/class=Slab\b/g)?.length).toBe(3);
+    expect(app.match(/class=Slab\b/g)?.length).toBe(2);
+    expect(parts.match(/class=Slab\b/g)?.length).toBe(1);
     for (const f of ['app.contract', 'parts.contract']) expect([f, /4px 4px 0 var\(--shadow\)/.test(read(f))]).toEqual([f, false]);
   });
 });
