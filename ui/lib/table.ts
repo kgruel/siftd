@@ -38,7 +38,8 @@ export const BAR_NARROW = 94;
 export const WIDE = 900;
 export const HOPPER = 56;
 export const UNIT_MIN = 72;
-export const UNIT_MAX = 116;
+/** The widest a bay stands. A nameplate is the unit less 19 (its insets), its border and padding take 13 more: at 124 it has 92 px, the 13 stamped letters of `not used tool` (91) whole. */
+export const UNIT_MAX = 124;
 /** A mesh's strip, at its unit's right edge. */
 export const SCREEN = 10;
 export const PAD = 28;
