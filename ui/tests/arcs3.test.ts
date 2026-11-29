@@ -5,7 +5,7 @@
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { FIELD, HELD, MERGED, resetTargets, type Strata, type Targets } from '../lib/field/store';
 import { ARC_FLOOR, ARC_LEVELS, ARC_SEGS, CAPTION_PX, PILE_AIR, minRise, RAMP_PX, captionW, countText, ghostStrokes, ghostsOf, readoutBox, resetGhosts, type Ghosts } from '../lib/field/ghosts';
-import { skyAt } from '../lib/field/strata';
+import { BEDDING, CONTOUR, skyAt } from '../lib/field/strata';
 import { drawStrata } from '../lib/field/strata';
 import { paint } from '../lib/field/palette';
 import { drawField } from '../lib/field';
@@ -211,6 +211,62 @@ group('R1: WHERE ghosts pile at the compartment\'s own pitch, continuing its col
   }
 });
 
+group('on the compartments every pile says its own count, and the counts make the catch', () => {
+  for (const arrange of ['ws', 'via', 'by']) {
+    test(`${arrange}: a +N over every pile, capped or not, its true count; no pan total; piles, bays and captions sum to what the bay holds`, () => {
+      for (const make of [() => where(1440, 1000, arrange), () => where(1440, 3000, arrange), () => { const t = three(arrange); return t; }]) {
+        resetGhosts();
+        const t = make(), g = ghostsOf(t, 0);
+        const held = range(0, t.n).filter((i) => t.bay[i] === 0 && t.f[i]! & HELD);
+        // Every destination in the pan that drew any ghost has its pile's label, with the whole count.
+        const boxes = new Set(range(0, g.n).filter((q) => g.to[q] === -1).map((q) => t.facet[g.i[q]!]!));
+        for (const box of boxes) {
+          const to = box >= 0 ? -10 - box : -4, labels = g.labels.filter((l) => l.to === to);
+          expect(labels.length).toBe(1);
+          const total = held.filter((i) => t.route[i] === -1 && (box >= 0 ? t.facet[i] === box : t.facet[i] === -1)).length;
+          expect(labels[0]!.text).toBe(`+${countText(total)}`);
+        }
+        // No floating total for the pan.
+        expect(g.labels.filter((l) => l.to === -1).length).toBe(0);
+        // The piles, the bays downstream and the edges' captions sum to the bay's catch.
+        const sum = g.labels.reduce((s, l) => s + Number(l.text.replace(/^\+/, '').split(' ')[0]!.replace(/,/g, '')), 0);
+        expect(sum).toBe(held.length);
+      }
+    });
+  }
+});
+
+group('dense compartments: an arc that cannot clear the columns is only its rise', () => {
+  test('no drawn piece of any arc lies in a column (nor in the gaps beyond one it cannot clear); a cut arc fades out before it', () => {
+    for (const [width, n] of [[1440, 3000], [1440, 1000], [900, 3000]] as const) {
+      resetGhosts();
+      const t = where(width, n), g = ghostsOf(t, 0), s = ghostStrokes(t, g), sky = t.sky!, floor = t.fieldY + t.fieldH;
+      const lv = new Int16Array(g.n * ARC_SEGS);
+      for (let b = 0; b + 1 < s.arcStart.length; b++) for (let j = s.arcStart[b]!; j < s.arcStart[b + 1]!; j++) lv[s.arcAt[j]!] = (b % ARC_LEVELS) + 1;
+      const bez = (o: number, d: number, u: number) => { const v = 1 - u; return v * v * v * s.seg[o + d]! + 3 * v * v * u * s.seg[o + d + 2]! + 3 * v * u * u * s.seg[o + d + 4]! + u * u * u * s.seg[o + d + 6]!; };
+      let cut = 0;
+      for (let q = 0; q < g.n; q++) {
+        if (g.cut[q]! < Infinity) cut++;
+        for (let k = 0; k < ARC_SEGS; k++) {
+          if (lv[q * ARC_SEGS + k] === 0) continue;
+          const o = (q * ARC_SEGS + k) * 8;
+          for (let m = 0; m <= 8; m++) {
+            const x = bez(o, 0, m / 8), y = bez(o, 1, m / 8), top = skyAt(sky, x, Infinity);
+            if (Math.abs(x - g.arc[q * 8 + 6]!) < g.br[q]! + 2.5 || top >= floor - 0.5) continue;
+            expect([width, n, q, y <= top + 0.5]).toEqual([width, n, q, true]);
+          }
+        }
+        // A cut one fades: its last drawn piece fainter than its strongest.
+        if (g.cut[q]! < Infinity && g.w[q]! > 0) {
+          const drawn = range(0, ARC_SEGS).map((k) => lv[q * ARC_SEGS + k]!).filter((v) => v > 0);
+          if (drawn.length > 2) expect(drawn[drawn.length - 1]!).toBeLessThan(Math.max(...drawn));
+        }
+      }
+      if (n === 3000) expect(cut).toBeGreaterThan(10);
+    }
+  });
+});
+
 group('R2: the new-strata zone is kept at layout time, never over OTHER', () => {
   for (const [width, n, arrange] of [[1440, 1000, 'ws'], [1440, 3000, 'ws'], [900, 1000, 'ws'], [900, 3000, 'ws']] as const) {
     test(`${width} px, ${n} conversations: right of the last compartment by its gap, inside the field, its label whole; arcs into it pass over OTHER`, () => {
@@ -359,7 +415,7 @@ group('R9: a bay\'s strata are sediment', () => {
     const n = 40, L = 3, tops = new Float32Array(L * n);
     for (let l = 0; l < L; l++) for (let k = 0; k < n; k++) tops[l * n + k] = (l + 1) * 12 * Math.sin((Math.PI * (k + 0.5)) / n);
     const body = (bay: number): Strata => ({ key: bay >= 0 ? 'bay:q' : 'pan', side: 0, base: 200, s0: 10, ds: 2, n, layers: L, ore: Uint8Array.from([0, 1, 2]), tops, alpha: 1, bay, ground: bay >= 0 ? 1 : 0 });
-    const count = (bay: number) => { ops.length = 0; drawStrata(ctx, paint(false), body(bay), 1); return { bedding: ops.filter((s) => s === 'stroke:0.7').length, contour: ops.filter((s) => s === 'stroke:0.6').length }; };
+    const count = (bay: number) => { ops.length = 0; drawStrata(ctx, paint(false), body(bay), 1); return { bedding: ops.filter((s) => s === `stroke:${BEDDING.width}`).length, contour: ops.filter((s) => s === `stroke:${CONTOUR.width}`).length }; };
     const bay = count(0), pan = count(-1);
     expect(bay.bedding).toBe(L - 1);
     expect(bay.contour).toBe(L);

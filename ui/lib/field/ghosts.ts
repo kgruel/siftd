@@ -68,6 +68,12 @@ export interface Ghosts {
   w: Float32Array;
   /** Per arc, how many arcs share its cells on average (its share's reason; dark mode adds light, so shares less). */
   crowd: Float32Array;
+  /**
+   * Per arc, how far along it (px of its length) it is drawn: all of it (Infinity), or on the
+   * compartments, where it would run into a column it cannot clear, only its rise from the crest,
+   * fading to nothing before that column (its pile's `+N` says the rest).
+   */
+  cut: Float32Array;
   /** Of all the bay holds (not only the drawn), how many go to the pan, past its clock's edges (before, after), and to each bay. */
   pan: number;
   edge: number;
@@ -330,8 +336,8 @@ export const countText = (n: number) => (n > 9999 ? n.toLocaleString('en-US') : 
  * that compartment's own packing (column by column from the floor, `rows` high, at its pitch, the
  * offset rows of beads), continuing its column upward as a bead the size the grain would be there, the
  * heaviest lowest. Where the compartment has no slot left under PILE_AIR the pile is capped: the rest
- * land on its top beads without beads of their own, and the pile carries its own `+N` (all it would
- * take, not only the drawn). The pan is never re-laid.
+ * land on its top beads without beads of their own. Every pile, capped or not, carries its own `+N`
+ * (all it would take, not only the drawn). The pan is never re-laid.
  */
 function pileUp(t: Targets, g: Ghosts, box: number, qs: readonly number[], total: number): void {
   const p = t.pitch, rows = Math.max(1, t.rows || Math.floor(t.fieldH / p)), beads = t.beads;
@@ -360,8 +366,7 @@ function pileUp(t: Targets, g: Ghosts, box: number, qs: readonly number[], total
     mine.push(q);
   }
   const rest = qs.slice(mine.length);
-  if (rest.length === 0) return;
-  if (mine.length === 0) {
+  if (rest.length > 0 && mine.length === 0) {
     // No slot at all: one bead on the compartment's top, over its last column.
     const q = rest.shift()!, r = radius(g.i[q]!), x = x0 + (cols - 0.5) * p, top = t.sky ? skyAt(t.sky, x, floorY) : floorY;
     const y = Math.max(t.fieldY + r + 0.5, top - r - 0.5);
@@ -375,6 +380,7 @@ function pileUp(t: Targets, g: Ghosts, box: number, qs: readonly number[], total
     g.x[q] = g.bx[o]!; g.y[q] = g.by[o]!; g.bx[q] = g.bx[o]!; g.by[q] = g.by[o]!; g.br[q] = g.br[o]!;
     g.own[q] = 0;
   });
+  // Every pile says all it would take (the drawn are a sample of it), over its top, capped or not.
   let top = Infinity, sx = 0;
   for (const q of tops) { top = Math.min(top, g.by[q]! - g.br[q]!); sx += g.bx[q]!; }
   g.labels.push({ text: `+${countText(total)}`, x: sx / tops.length, y: Math.max(t.fieldY + CAPTION_PX + 1, top - 3), align: 'center', to: box >= 0 ? boxDest(box) : PAN_FRESH });
@@ -488,7 +494,7 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
   const f32 = () => new Float32Array(n);
   const g: Ghosts = {
     seq: t.seq, bay, n, i: Int32Array.from(pick), x: f32(), y: f32(), a: new Float32Array(n).fill(1), to: new Int16Array(n),
-    bx: f32(), by: f32(), br: f32(), own: new Uint8Array(n).fill(1), arc: new Float32Array(n * 8), rise: f32(), w: new Float32Array(n).fill(1), crowd: new Float32Array(n).fill(1), pan, edge, early: 0, late: 0, bays, labels: [],
+    bx: f32(), by: f32(), br: f32(), own: new Uint8Array(n).fill(1), arc: new Float32Array(n * 8), rise: f32(), w: new Float32Array(n).fill(1), crowd: new Float32Array(n).fill(1), cut: new Float32Array(n).fill(Infinity), pan, edge, early: 0, late: 0, bays, labels: [],
   };
   for (const [d, list] of byDest) { if (d === PAN_EARLY) g.early = list.length; else if (d === PAN_LATE) g.late = list.length; }
   if (n === 0 || !t.bays[bay]) { memo = g; return g; }
@@ -559,9 +565,9 @@ export function ghostCounts(g: Ghosts): { to: number; n: number }[] {
 
 /**
  * One count per destination while the arcs show, beside where its arcs land: `+237` over a bay
- * downstream (above its beads, clear of its readout), `+142` at the top of the field over the pan's
- * landings. When every one the pan would take lies past one edge of its clock, that edge's caption
- * (`142 EARLIER`) is its count.
+ * downstream (above its beads, clear of its readout), `+142` by the pan's landings. When every one the
+ * pan would take lies past one edge of its clock, that edge's caption (`142 EARLIER`) is its count. On
+ * the compartments the pan's count is its piles' (pileUp), each over its own.
  */
 function countLabels(t: Targets, g: Ghosts): void {
   const k = t.clock;
@@ -584,6 +590,8 @@ function countLabels(t: Targets, g: Ghosts): void {
       continue;
     }
     if (!k) continue;
+    // On the compartments each pile says its own count: a total beside them would read as one's.
+    if (t.mode !== 'when' && t.mode !== 'plate') continue;
     // All past one edge: the caption there says it.
     if ((g.early === g.pan && g.late === 0) || (g.late === g.pan && g.early === 0)) continue;
     let sx = 0, sy = 0, c = 0, drawn = 0;
@@ -734,6 +742,8 @@ const TOP_SHARE = 0.94;
 const FAN_PER = 0.8, FAN_MAX = 36;
 /** Arcs landing in the pan in the window are a bundle when their landings are within this many px. */
 const BUNDLE_W = 48;
+/** An arc cut short of a column it cannot clear ends this far (px of its length) before it. */
+const CUT_PX = 6;
 /** Two apexes of one bundle stand at least this far apart in height (px), where the room allows. */
 const APEX_GAP = 0.6;
 
@@ -993,6 +1003,24 @@ function arcsOf(t: Targets, g: Ghosts, env: ArcEnv): void {
     g.arc[o + 4] = x3 + (2 / 3) * (xm - x3); g.arc[o + 5] = y3 + (2 / 3) * (ym - y3);
     g.rise[q] = liftOf(y3 - y0, A);
   }
+  // On the compartments an arc that would run into a column it cannot clear is drawn only up to CUT_PX
+  // short of it (the draw fades it out before there): never in pieces through the gaps between columns.
+  if (t.mode !== 'when' && t.mode !== 'plate' && t.sky) {
+    const sky = t.sky;
+    for (let q = 0; q < g.n; q++) {
+      const o = q * 8, x3 = g.arc[o + 6]!;
+      let s = 0, px = g.arc[o]!, py = g.arc[o + 1]!;
+      for (let k = 1; k <= 480; k++) {
+        const u = k / 480, x = cub(g.arc[o]!, g.arc[o + 2]!, g.arc[o + 4]!, g.arc[o + 6]!, u), y = cub(g.arc[o + 1]!, g.arc[o + 3]!, g.arc[o + 5]!, g.arc[o + 7]!, u);
+        const was = s;
+        s += Math.hypot(x - px, y - py); px = x; py = y;
+        if (Math.abs(x - x3) < g.br[q]! + END_FREE) break;
+        // (Inside it, not a graze over its top: a clean arc keeps CLEAR over it at its samples.)
+        const top = skyAt(sky, x, Infinity);
+        if (top < t.fieldY + t.fieldH - 0.5 && y > top + 0.5) { g.cut[q] = Math.max(0, was - CUT_PX); break; }
+      }
+    }
+  }
   // Where arcs run together, each takes a share of the ink, so their sum stays near BEAM_CAP: every arc
   // is laid on a 3 px grid past the first few px it flies (where its ink ramps in), and its share follows
   // how many others share its cells.
@@ -1050,6 +1078,8 @@ export const ARC_SEGS = 10, RAMP_SEGS = 6, ARC_LEVELS = 16, RING_LEVELS = 8;
 /** An arc's ink by how far along its ramp it is (0 at the crest, 1 at RAMP_PX and beyond): faint where it leaves, full soon after. */
 export const arcRamp = (f: number) => 0.1 + 0.9 * Math.min(1, Math.max(0, f));
 
+/** A cut arc fades out over this share of what is drawn of it, at most FADE_PX: its rise shows, then it is gone before the column. */
+const FADE_SHARE = 0.6, FADE_PX = 48;
 /** The least ink a drawn arc carries at full ramp (a share of ARC_PEAK), R4: a thinned bundle's strands still show. */
 export const ARC_FLOOR = ARC_MIN / ARC_PEAK;
 
@@ -1084,10 +1114,11 @@ export function ghostStrokes(t: Targets, g: Ghosts, colours = 4, dark = false): 
     const i = g.i[q]!, o = q * 8, col = Math.min(colours - 1, t.c[i]!);
     // Its length along u, to cut it by length.
     for (let k = 1; k <= NS; k++) len[k] = len[k - 1]! + Math.hypot(P(o, k / NS, 0) - P(o, (k - 1) / NS, 0), P(o, k / NS, 1) - P(o, (k - 1) / NS, 1));
-    const total = len[NS]!;
+    // (A cut arc is drawn only so far, and fades out over the last of that.)
+    const cut = g.cut[q]!, total = Math.min(len[NS]!, cut), fadeOut = (sv: number) => (cut === Infinity ? 1 : Math.max(0, Math.min(1, (cut - sv) / Math.max(1, Math.min(FADE_PX, FADE_SHARE * cut)))));
     const uAt = (s: number) => {
       if (s <= 0) return 0;
-      if (s >= total) return 1;
+      if (s >= len[NS]!) return 1;
       let k = 1;
       while (k < NS && len[k]! < s) k++;
       return (k - 1 + (s - len[k - 1]!) / Math.max(1e-6, len[k]! - len[k - 1]!)) / NS;
@@ -1105,7 +1136,7 @@ export function ghostStrokes(t: Targets, g: Ghosts, colours = 4, dark = false): 
         seg[s + 4 + d] = P(o, ub, d) - h * dP(o, ub, d);
         seg[s + 6 + d] = P(o, ub, d);
       }
-      const lv = Math.min(ARC_LEVELS, Math.round(ink * arcRamp((sa + sb) / 2 / RAMP_PX) * ARC_LEVELS));
+      const lv = Math.min(ARC_LEVELS, Math.round(ink * arcRamp((sa + sb) / 2 / RAMP_PX) * fadeOut((sa + sb) / 2) * ARC_LEVELS));
       if (lv > 0) arcB[q * K + k] = col * ARC_LEVELS + lv - 1;
     }
     ringB[q] = g.own[q] ? col * RING_LEVELS + Math.max(1, Math.min(RING_LEVELS, Math.round(g.a[q]! * Math.max(0.45, g.w[q]!) * RING_LEVELS))) - 1 : -1;

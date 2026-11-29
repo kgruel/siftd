@@ -384,6 +384,11 @@ group('how many: a count at each destination', () => {
                 const overlap = l.x + w / 2 > box.x0 && l.x - w / 2 < box.x1 && l.y > box.y0 && l.y - CAPTION_PX < box.y1;
                 expect(overlap).toBe(false);
               }
+            } else if (arrange !== 'when' && arrange !== 'plate') {
+              // On the compartments the pan's count is its piles', each over its own (no total beside them).
+              expect(mine.length).toBe(0);
+              const piles = g.labels.filter((l) => l.to <= -4).reduce((s, l) => s + Number(l.text.slice(1).replace(/,/g, '')), 0);
+              expect([stack, arrange, piles]).toEqual([stack, arrange, n]);
             } else {
               const texts = mine.map((l) => l.text);
               expect(texts.includes(`+${n}`) || texts.includes(`${n} EARLIER`) || texts.includes(`${n} LATER`)).toBe(true);
