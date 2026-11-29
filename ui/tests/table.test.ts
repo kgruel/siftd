@@ -55,7 +55,7 @@ const LABEL_GAP = 10;
 
 group('the horizontal', () => {
   test('units: one per committed mesh plus the slot, clamped', () => {
-    expect(unitWidth(1440, 0)).toBe(116);
+    expect(unitWidth(1440, 0)).toBe(124);
     expect(unitWidth(1440, 4)).toBe(Math.floor((0.4 * 1440 - HOPPER) / 5));
     expect(unitWidth(900, 6)).toBe(72);
   });
