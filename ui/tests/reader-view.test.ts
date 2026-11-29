@@ -52,7 +52,9 @@ group('the slab and its keys', () => {
       const s = m[1]!;
       // the rest: a key's travel down its own 2 px edge, the open call's pyrite rule, a bed's hover ring
       const ok = /^\(down[^)]*\? "0px 0px 0 var\(--key\.edge\)" : "2px 2px 0 var\(--key\.edge\)"\)$/.test(s)
-        || s.includes('inset 3px 0 0 var(--kept)') || s === '"inset 0 0 0 1px kept"';
+        || s.includes('inset 3px 0 0 var(--kept)') || s === '"inset 0 0 0 1px kept"'
+        // the core's tray, cut in by the sun's 2 px by Day (the well's recess; nothing at Night)
+        || s === '"inset 2px 2px 0 light-dark(color-mix(in srgb, var(--shadow) 14%, transparent), transparent)"';
       expect([s, ok]).toEqual([s, true]);
     }
   });
@@ -126,7 +128,7 @@ group('the core', () => {
   test('no kind is told apart by a lab\'s ore: the core\'s colours are ink, moss, line and pyrite', () => {
     const core = block(reader, 'component', 'CoreTray') + block(reader, 'component', 'Plug');
     const used = new Set([...core.matchAll(/(?:background-color|color)="([\w.]+)"/g)].map((m) => m[1]!));
-    for (const c of used) expect([c, /^(ink|ink\.soft|ink\.faint|raised|sunk|line|line\.strong|kept|moss)$/.test(c)]).toEqual([c, true]);
+    for (const c of used) expect([c, /^(ink|ink\.soft|ink\.faint|raised|sunk|line|line\.strong|kept|kept\.wash|moss)$/.test(c)]).toEqual([c, true]);
   });
 
   test('a step through the core touches no bed: nothing in a bed reads the turn you are on, and the line moves by a translate alone', () => {
