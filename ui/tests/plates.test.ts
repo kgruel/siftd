@@ -401,6 +401,40 @@ test('the certificate is struck: its hallmark’s figures are the card’s own, 
   expect(blank.meshes).toEqual([]);
 });
 
+test('the page’s certificate is struck as the card is: its hallmark in the foot, the office stamped ALL with no mesh standing', async () => {
+  const { assayOf } = await import('../lib/assay');
+  const { conv } = await import('./fixtures');
+  const { hallmarkLayout, hallmarkOf, PUNCH_H } = await import('../lib/plates/card');
+  const epoch = Date.UTC(2026, 10, 28, 12);
+  const a = assayOf([conv({})], [], { stack: '', weigh: 'tokens', epoch, offset: 0, width: 1440, stats: null });
+  const card = plates.get(a.seq)!.data.card;
+  // No mesh standing: the whole pan was assayed, and the office says so in its stamp.
+  expect(hallmarkOf(card)[2]!.text).toBe('ALL');
+  // The view sizes the canvas by the layout: one row on a wide page.
+  expect([a.hallmarkW, a.hallmarkH]).toEqual([Math.ceil(hallmarkLayout(card).w), PUNCH_H]);
+  // The surface strikes the four punches with their figures, and asks for no frame.
+  const { ctx, calls } = fakeCtx();
+  expect(drawPlate('hallmark', [a.seq], ctx, frame(a.hallmarkW, a.hallmarkH))).toBe(false);
+  const texts = calls.filter((c) => c.op === 'fillText').map((c) => String(c.args[0]));
+  for (const t of [String(card.fineness).padStart(3, '0'), 'ALL', card.struck]) expect(texts).toContain(t);
+  // With meshes standing, one fin a mesh; on a narrow page the punches break into rows the slab holds.
+  const narrow = assayOf([conv({})], [], { stack: 'by:anthropic|-via:codex_cli|tool:edit', weigh: 'tokens', epoch, offset: 0, width: 390, stats: null });
+  expect(hallmarkOf(plates.get(narrow.seq)!.data.card)[2]!.text).toBe('');
+  expect(narrow.hallmarkW).toBeLessThanOrEqual(narrow.bodyW);
+  expect(narrow.hallmarkH).toBe(2 * PUNCH_H + 8);
+});
+
+test('the page’s hero is its one struck slab: a 2 px ink border, lifted 6 px by the slab recipe; the plates lie flat', () => {
+  const contract = readFileSync(join(import.meta.dir, '..', 'assay.contract'), 'utf8');
+  const style = (name: string) => contract.split(`\nstyle ${name}\n`)[1]!.split('\n\n')[0]!;
+  expect(style('Struck')).toContain('border="2px solid var(--ink)"');
+  expect(style('Struck')).toContain('box-shadow="6px 6px 0 -1px var(--slab.fill), 6px 6px 0 0 var(--slab.edge)"');
+  expect(style('Specimen')).not.toContain('box-shadow');
+  expect(contract.match(/class=Struck\b/g)!.length).toBe(1);
+  expect(contract).toMatch(/class=Struck[^\n]*testId="hero-slab"/);
+  expect(contract).toContain('canvas surface=hallmark(assay.seq)');
+});
+
 test('the certificate stands on its ground, lifted 6 px: a solid shadow by Day, a hollow outline by Night', async () => {
   const { assayOf } = await import('../lib/assay');
   const { conv } = await import('./fixtures');

@@ -14,7 +14,7 @@ import { KIND_HATCH, headline, inWords, ledger, percent, tableOfKinds, weigh as 
 import { compact, dollars, shortWhen } from './format';
 import { HARNESS_MARKS, VENDOR_MARKS, harnessMark, vendorMark, vendorOf } from './marks';
 import { plates } from './plates';
-import { CARD_W, type CardData } from './plates/card';
+import { CARD_W, hallmarkLayout, type CardData } from './plates/card';
 import { FLOW_LABELS, FLOW_TOP, flowHitAt } from './plates/flow';
 import { CROP, onFigure } from './plates/frame';
 import { ONE_H, oneGeo } from './plates/one';
@@ -720,6 +720,7 @@ export function assayOf(kept: readonly Conversation[], all: readonly Conversatio
   const unpricedDays = weigh === 'cost' && daysP.days.dots.some((d) => d.inSpan && d.count > 0 && d.weight <= 0);
 
   const card = cardOf(kept, e, weigh, dial, number, span, now, opts.stack, floor, offset);
+  const mark = hallmarkLayout(card, m.figW);
   const seq = plates.put(`${opts.stack}\u0000${(opts.draft ?? '').trim()}\u0000${m.fullW}`, weigh, {
     one, flow: { flow, vertical }, days: daysP.days, dial, dialSize, card, cost: weigh === 'cost',
   });
@@ -739,6 +740,8 @@ export function assayOf(kept: readonly Conversation[], all: readonly Conversatio
     heroSaid: hero.said,
     heroCache: hero.cache,
     tiles: tilesOf(kept, e, offset, notes),
+    hallmarkW: Math.ceil(mark.w),
+    hallmarkH: Math.ceil(mark.h),
     bodyW: m.bodyW,
     marginW: m.marginW,
     fullW: m.fullW,

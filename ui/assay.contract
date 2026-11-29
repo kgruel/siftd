@@ -29,12 +29,23 @@ fn swatchImage(h: string): string =
   h == "solid" or h == "mute" ? "none" : h == "diagonal" ? "repeating-linear-gradient(-45deg, ink.faint 0 1px, transparent 1px 4px)" : h == "vertical" ? "repeating-linear-gradient(90deg, ink.soft 0 1px, transparent 1px 3px)" : h == "cross" ? "repeating-linear-gradient(45deg, ink.soft 0 0.8px, transparent 0.8px 5px), repeating-linear-gradient(-45deg, ink.soft 0 0.8px, transparent 0.8px 5px)" : "repeating-linear-gradient(0deg, ink.soft 0 1px, transparent 1px 3px)"
 
 // A plate laid on the drafting table: a plaster slab by Day, a slate plate in the bath by Night, in a
-// hairline frame. It lies flat (only the struck card casts), and nothing in it is another slab.
+// hairline frame. It lies flat (only the struck certificate casts), and nothing in it is another slab.
 style Specimen
   background-color="raised"
   border="1px solid var(--line)"
   border-radius=2
   min-width=0
+
+// The certificate, struck as the card is (lib/plates/card.ts): a 2 px ink border, lifted 6 px. By Day
+// the sun's solid shadow; by Night nothing casts, and the offset is the displaced slab's outline in
+// line.strong with the bath inside (the shared slab recipe's tokens, at the certificate's height). The
+// page's one lifted slab.
+style Struck
+  background-color="raised"
+  border="2px solid var(--ink)"
+  border-radius=2
+  min-width=0
+  box-shadow="6px 6px 0 -1px var(--slab.fill), 6px 6px 0 0 var(--slab.edge)"
 
 // A floor opens in place: 200 ms in, nothing else moves.
 keyframes floorIn
@@ -162,9 +173,12 @@ component AssayBody
           Ground()
           column position="relative" gap=42 padding="14px 0 0" min-width=0
 
-            // ---- The certificate: the dividend, its stamped cells, and the checked figures beside it.
-            column class=Specimen testId="hero-slab"
-              row align-items="center" column-gap=12 row-gap=4 flex-wrap="wrap" padding=`10px ${assay.crop}px 9px` border-bottom="1px solid var(--line)"
+            // ---- The certificate: the dividend, its stamped cells, the checked figures beside it, and its
+            // hallmark in the foot. Struck 6 px short of the table's edge, so its offset ends where the plates
+            // do (the scroll clips past it); inside its 2 px border its text stands over the plates' figures:
+            // `crop - 1` in at the left, `crop - 7` at the right.
+            column class=Struck margin-right=6 testId="hero-slab"
+              row align-items="center" column-gap=12 row-gap=4 flex-wrap="wrap" padding=`10px ${assay.crop - 7}px 9px ${assay.crop - 1}px` border-bottom="1px solid var(--line)"
                 row align-items="center" gap=8 flex="none" color="ink" role="heading" aria-level=2 aria-label=`The certificate, number ${assay.number}` testId="certificate-head"
                   PanMark(size=14, state="kept")
                   text "the certificate" class=Stamp color="ink.soft"
@@ -174,7 +188,7 @@ component AssayBody
                 // The stamp last in the row, so it ends on the slab's whole-pixel edge and stays sharp.
                 text assay.issued class=Meta testId="assay-issued"
                 text `no. ${assay.number}` class=Stamp color="ink.soft" testId="certificate-number"
-              row column-gap=44 row-gap=24 flex-wrap="wrap" align-items="flex-start" padding=`20px ${assay.crop}px 20px`
+              row column-gap=44 row-gap=24 flex-wrap="wrap" align-items="flex-start" padding=`20px ${assay.crop - 7}px 20px ${assay.crop - 1}px`
                 // The dividend as the card sets it. The sentence it stands for is read, not shown.
                 column gap=0 width=assay.bodyW max-width="100%" min-width=0 testId="hero"
                   text assay.heroSaid role="heading" aria-level=2 position="absolute" width="0.0625rem" height="0.0625rem" overflow="hidden" clip-path="path('M0 0 Z')" white-space="nowrap" testId="headline"
@@ -196,6 +210,9 @@ component AssayBody
                 column gap=6 width=assay.marginW max-width="100%" min-width=0 testId="certificate"
                   for f in assay.certificate.filter(f => not tiled(f.label)) key=f.label
                     Checked(f=f, pick=pick)
+              // The foot: the hallmark, the card's own punches (maker, fineness, office, date), drawn once an answer.
+              row padding=`12px ${assay.crop - 7}px 14px ${assay.crop - 1}px` border-top="1px solid var(--line)"
+                canvas surface=hallmark(assay.seq) width=assay.hallmarkW height=assay.hallmarkH flex="none" min-height=0 color="ink" color-space="display-p3" aria-hidden=true tabindex=-1 testId="hallmark"
 
             // ---- Plate I: the token ledger, across the table.
             column class=Specimen testId="plate-one-slab"
