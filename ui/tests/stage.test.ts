@@ -1,0 +1,369 @@
+// The identity slice's stage: concrete under one sun by Day, a cyanotype in its bath by Night.
+// The pure rules and what the draws ask the canvas for; how it looks is judged from captures
+// (ui/target/identity/shots/stage/).
+import { beforeEach, describe as group, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { CAST_ALPHA, DARK, LIGHT, ORES, PALE_DARK, oklchOf, paint } from '../lib/field/palette';
+import { DATUM, FIN_LIFT, FIN_W, LIFT_PX, LIFT_STEPS, RETICLE, castOffset, finOpenings, resetDraw } from '../lib/field/draw';
+import { MARK_NAMED, MARK_YEAR, DIAMOND, FIELD, HELD, HOLLOW, JEWEL, WEAVE, blankTargets, keepTargets, resetTargets, type Strata, type Targets } from '../lib/field/store';
+import { resetSim } from '../lib/field/sim';
+import { resetLens } from '../lib/field/lens';
+import { drawField } from '../lib/field';
+import { drawStrata } from '../lib/field/strata';
+import { APEX_TICK, DASH_PERIOD, RAMP_PX, ARC_SEGS, ghostStrokes, ghostsOf, resetGhosts } from '../lib/field/ghosts';
+import { CARD, CARD_REACH, CARD_TOP, cardFor, hideCard, placeCard, showCard } from '../lib/field/card';
+import { readingOf } from '../lib/field/clock';
+import { LOUPE_W } from '../lib/field/lens';
+import { DAY, NOW, lay, world } from './pass2-kit';
+
+beforeEach(() => { resetSim(); resetTargets(); resetLens(); resetDraw(); resetGhosts(); hideCard(); });
+
+const contract = readFileSync(new URL('../app.contract', import.meta.url), 'utf8');
+
+/** A canvas that records its calls (name, the style then, the args). */
+function recorder(dark = false) {
+  const calls: { k: string; style: string; stroke: string; width: number; a: unknown[]; op: string }[] = [];
+  const o: Record<string, unknown> = { fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1, globalCompositeOperation: 'source-over', font: '', letterSpacing: '0px' };
+  const ctx: any = new Proxy(o, {
+    get(target, k) {
+      if (k in target) return target[k as string];
+      if (k === 'createLinearGradient' || k === 'createRadialGradient') return () => ({ addColorStop() {} });
+      if (k === 'measureText') return (s: string) => ({ width: s.length * 7 });
+      return (...a: unknown[]) => { calls.push({ k: String(k), style: String(target.fillStyle), stroke: String(target.strokeStyle), width: Number(target.lineWidth), a, op: String(target.globalCompositeOperation) }); };
+    },
+    set(target, k, v) { if (k === 'fillStyle' && v === 'currentColor') v = dark ? '#eaf0f6' : '#131f2e'; target[k as string] = v; return true; },
+  });
+  return { ctx, calls };
+}
+const frame = (time: number, cause = 'mount') => ({ time, mounted: 0, cause, causes: [cause], width: 1440, height: 238, pixelWidth: 1440, pixelHeight: 238, scale: 1 }) as any;
+
+/** Grains resting in a row at the floor: kept beads, or held by the first mesh. */
+function row(n: number, flags: (i: number) => number): Targets {
+  const t = blankTargets(n);
+  for (let i = 0; i < n; i++) { t.x[i] = 400 + i * 14; t.y[i] = 208; t.r[i] = 4; t.a[i] = 1; t.mass[i] = 1; t.f[i] = flags(i); }
+  t.ids = Array.from({ length: n }, (_, i) => `g${i}`);
+  t.width = 1440; t.height = 900; t.fieldY = 74; t.fieldH = 140; t.stageH = 238; t.beads = true;
+  keepTargets(t);
+  return t;
+}
+
+group('the floor is formwork, surveyed from the pan\'s edge and the floor line', () => {
+  test('a tie hole every 14 px and a joint every 70 (five holes a panel), origin at the floor line, riding in the pan\'s ground', () => {
+    const ground = contract.indexOf('testId="pan-ground"'), formwork = contract.indexOf('testId="formwork"');
+    expect(ground).toBeGreaterThan(0);
+    // The formwork is the pan's ground's own child, so it rides with the pan's edge.
+    expect(formwork).toBeGreaterThan(ground);
+    expect(contract.slice(ground, formwork)).not.toContain('\n                  view ');
+    expect(contract).toContain('pattern id="ties" x=0 y=(geo.fieldY + geo.fieldH) width=14 height=14 patternUnits="userSpaceOnUse"');
+    expect(contract).toContain('pattern id="joints" x=0 y=(geo.fieldY + geo.fieldH) width=70 height=70 patternUnits="userSpaceOnUse"');
+    // Only above the floor: under it is the ruler.
+    expect(contract).toMatch(/height=\(geo\.fieldY \+ geo\.fieldH\) pointer-events="none" aria-hidden=true testId="formwork"/);
+  });
+
+  test('by Day the aggregate tooth; by Night the bath is clean; the texture stays for the journeys', () => {
+    expect(contract).toContain('testId="texture"');
+    expect(contract).toMatch(/if not dark\n\s+rect x=0 y=0 width="100%" height="100%" filter="url\(#fibre\)"/);
+  });
+});
+
+group('each screen is a weir fin whose openings are its weave', () => {
+  const area = (weave: number, gap: number) => {
+    let a = 0;
+    finOpenings(weave, gap, 0, 200, (xa, ya, xb, yb, xc, yc, xd, yd) => {
+      // The shoelace area of the quad.
+      a += Math.abs((xa * yb - xb * ya) + (xb * yc - xc * yb) + (xc * yd - xd * yc) + (xd * ya - xa * yd)) / 2;
+    });
+    return a;
+  };
+  test('every opening lies within the fin, and a coarse fin is more open than a fine one', () => {
+    for (const weave of Object.values(WEAVE)) {
+      finOpenings(weave, 6, 0, 200, (...p) => {
+        for (let q = 0; q < 8; q += 2) { expect(p[q]!).toBeGreaterThanOrEqual(0); expect(p[q]!).toBeLessThanOrEqual(FIN_W); expect(p[q + 1]!).toBeGreaterThanOrEqual(0); expect(p[q + 1]!).toBeLessThanOrEqual(200); }
+      });
+      if (weave === WEAVE.bar) continue; // one gate, whatever it holds
+      expect(area(weave, 12)).toBeGreaterThan(area(weave, 3));
+    }
+  });
+
+  function screens(dark: boolean) {
+    const t = row(4, () => FIELD);
+    t.screens = [
+      { key: 'a', x: 100, weave: WEAVE.time, spacing: 6, negate: false, draft: false, empty: false },
+      { key: ' slot', x: 200, weave: WEAVE.words, spacing: 12, negate: false, draft: false, empty: true },
+    ];
+    keepTargets(t);
+    const { ctx, calls } = recorder(dark);
+    drawField('fieldStill', [t.seq, true], recorder(dark).ctx, frame(0));
+    drawField('fieldFly', [t.seq, true, -1, -1, false, -1, '', '', -1, ''], ctx, frame(0));
+    return { calls, P: paint(dark) };
+  }
+  test('by Day a built fin casts its slatted shadow (even-odd, FIN_LIFT px down-right, cut at the floor); by Night nothing casts', () => {
+    const day = screens(false), night = screens(true);
+    const shadow = (c: { calls: ReturnType<typeof recorder>['calls'] }, P: ReturnType<typeof paint>) => c.calls.filter((k) => k.k === 'fill' && k.a[0] === 'evenodd' && k.style.startsWith(`rgba(${parseInt(P.t.shadow.slice(1, 3), 16)}, `));
+    expect(shadow(day, day.P).length).toBe(1);
+    expect(day.calls.some((k) => k.k === 'clip')).toBe(true);
+    expect(shadow(night, night.P).length).toBe(0);
+    expect(FIN_LIFT).toBe(4);
+  });
+  test('a built fin stands on a footing with a datum under it; the empty slot (not yet built) has neither', () => {
+    const day = screens(false);
+    const feet = day.calls.filter((k) => k.k === 'fillRect' && k.a[2] === FIN_W + 2 * DATUM.foot && k.a[3] === DATUM.plate);
+    expect(feet.length).toBe(1);
+    expect(feet[0]!.a[0]).toBe(100 - DATUM.foot);
+  });
+  test('by Night the pan\'s gate is pyrite, and lit (added light)', () => {
+    const night = screens(true);
+    expect(night.calls.some((k) => k.k === 'stroke' && k.op === 'lighter' && k.stroke.startsWith('rgba(244, 190, 66'))).toBe(true);
+  });
+});
+
+group('one sun on the grains', () => {
+  test('a resting grain casts 1 px; in flight it is lifted, 1 px more a LIFT_PX still to go, to LIFT_STEPS more', () => {
+    expect(castOffset(0)).toBe(1);
+    expect(castOffset(LIFT_PX - 1)).toBe(1);
+    expect(castOffset(LIFT_PX)).toBe(2);
+    expect(castOffset(10_000)).toBe(1 + LIFT_STEPS);
+    for (let d = 0; d < 400; d += 7) expect(castOffset(d + 7)).toBeGreaterThanOrEqual(castOffset(d));
+  });
+
+  function still(t: Targets, dark: boolean) {
+    const { ctx, calls } = recorder(dark);
+    drawField('fieldStill', [t.seq, true], ctx, frame(0));
+    return calls;
+  }
+  test('by Day every kept bead casts in `shadow` at a low alpha, laid before any stone; held dust casts nothing', () => {
+    const P = paint(false);
+    expect(P.cast).toBe(`rgba(19, 31, 46, ${CAST_ALPHA})`);
+    expect(CAST_ALPHA).toBeLessThan(0.5);
+    const kept = still(row(6, (i) => FIELD | (i === 2 ? DIAMOND : 0) | (i === 4 ? HOLLOW : 0)), false);
+    const casts = kept.filter((k) => (k.k === 'fill' && k.style === P.cast) || (k.k === 'stroke' && k.stroke === P.cast));
+    // Filled beads and diamonds in one path, the hollow one stroked.
+    expect(casts.length).toBe(2);
+    const firstStone = kept.findIndex((k) => k.k === 'fill' && k.style !== P.cast);
+    expect(kept.findIndex((k) => k.k === 'fill' && k.style === P.cast)).toBeLessThan(firstStone);
+    // Offset down-right by 1 px: the shadow's arcs are centred at (x + 1, y + 1).
+    const arcs = kept.filter((k) => k.k === 'arc').map((k) => [k.a[0], k.a[1]]);
+    expect(arcs).toContainEqual([401, 209]);
+    resetTargets(); resetDraw();
+    const held = still(row(6, () => FIELD | HELD), false);
+    expect(held.some((k) => (k.k === 'fill' && k.style === P.cast) || (k.k === 'stroke' && k.stroke === P.cast))).toBe(false);
+  });
+  test('by Night nothing casts', () => {
+    expect(paint(true).cast).toBe('');
+    const calls = still(row(6, () => FIELD), true);
+    expect(calls.some((k) => k.style.startsWith('rgba(4, 8, 16') || k.stroke.startsWith('rgba(4, 8, 16'))).toBe(false);
+  });
+
+  test('by Night what is held is a pale silhouette: low chroma, cool, lighter than the bath, its lab only whispered; the kept keep their ores', () => {
+    const bath = oklchOf(DARK.sunk)[0];
+    PALE_DARK.forEach((p, c) => {
+      for (const h of [p.bead, p.rim, p.tint, p.base, p.shade]) {
+        const [L, C, H] = oklchOf(h);
+        expect(C).toBeLessThan(0.05);
+        expect(L).toBeGreaterThan(bath + 0.15);
+        // Cool: toward the bath's blue.
+        expect(H).toBeGreaterThan(180);
+        expect(H).toBeLessThan(300);
+      }
+      // Far quieter than its ore, which is what the kept are drawn in (slate is a quiet ore already).
+      const ore = oklchOf(DARK[ORES[c]!])[1];
+      if (ore > 0.08) expect(oklchOf(p.bead)[1]).toBeLessThan(ore / 2);
+    });
+    // Each lab still tells from the others, a little.
+    const hues = new Set(PALE_DARK.map((p) => p.bead));
+    expect(hues.size).toBe(ORES.length);
+    // Night's held paint is the silhouettes; Day's is the ores themselves (matte, but their own).
+    expect(paint(true).held.ore).toEqual(PALE_DARK.map((p) => p.bead));
+    expect(paint(false).held.ore).toEqual(paint(false).ore);
+    expect(paint(true).ore[0]).toBe(DARK['ore.clay']);
+  });
+
+  test('by Night a held grain is drawn in its silhouette, and a kept one in its ore', () => {
+    const held = still(row(3, () => FIELD | HELD), true), kept = (resetTargets(), resetDraw(), still(row(3, () => FIELD), true));
+    const P = paint(true);
+    expect(held.some((k) => k.k === 'fill' && k.style === P.held.fills[7])).toBe(true);
+    expect(held.some((k) => k.k === 'fill' && k.style === P.fills[7])).toBe(false);
+    expect(kept.some((k) => k.k === 'fill' && k.style === P.fills[7])).toBe(true);
+  });
+
+  test('only what is kept emits: a bay\'s crest jewels do not glow, the heaviest kept do', () => {
+    const t = row(4, (i) => (i < 2 ? FIELD | JEWEL | HELD : FIELD));
+    t.glow = Int32Array.from([0, 2]);
+    keepTargets(t);
+    const calls = still(t, true);
+    // One halo (a radial fill, added light) for the kept stone; none for the held jewel.
+    const halos = calls.filter((k) => k.k === 'arc' && k.op === 'lighter');
+    expect(halos.length).toBe(1);
+    expect(halos[0]!.a[0]).toBe(t.x[2]);
+  });
+
+  const body = (bay: number): Strata => {
+    const n = 40, L = 2, tops = new Float32Array(L * n);
+    for (let l = 0; l < L; l++) for (let k = 0; k < n; k++) tops[l * n + k] = (l + 1) * 14 * Math.sin((Math.PI * (k + 0.5)) / n);
+    return { key: bay >= 0 ? 'bay:q' : 'pan', side: 0, base: 200, s0: 10, ds: 2, n, layers: L, ore: Uint8Array.from([0, 1]), tops, alpha: 1, bay, ground: bay >= 0 ? 1 : 0 };
+  };
+  test('the horizon (kept) casts its hard under-edge by Day, offset 1 px; a bay\'s sediment (held) does not, and has no sheen', () => {
+    const draw = (bay: number, dark: boolean) => { const r = recorder(dark); drawStrata(r.ctx, paint(dark), body(bay), 1); return r.calls; };
+    const P = paint(false);
+    const pan = draw(-1, false), bay = draw(0, false);
+    expect(pan.some((k) => k.k === 'fill' && k.style === P.cast)).toBe(true);
+    expect(pan.some((k) => k.k === 'translate' && k.a[0] === 1 && k.a[1] === 1)).toBe(true);
+    expect(bay.some((k) => k.k === 'fill' && k.style === P.cast)).toBe(false);
+    // The sheen is the pan's 0.75 px lip; a bay's crest has none.
+    expect(pan.filter((k) => k.k === 'stroke' && k.width === 0.75).length).toBeGreaterThan(0);
+    expect(bay.filter((k) => k.k === 'stroke' && k.width === 0.75).length).toBe(0);
+  });
+  test('by Night the horizon\'s crest is drawn again in chalk; a bay\'s crest adds no light', () => {
+    const draw = (bay: number) => { const r = recorder(true); drawStrata(r.ctx, paint(true), body(bay), 1); return r.calls; };
+    const pan = draw(-1), bay = draw(0);
+    expect(pan.some((k) => k.k === 'stroke' && k.stroke.startsWith('rgba(234, 240, 246'))).toBe(true);
+    expect(bay.some((k) => k.k === 'stroke' && k.op === 'lighter')).toBe(false);
+    expect(pan.some((k) => k.k === 'stroke' && k.op === 'lighter')).toBe(true);
+  });
+});
+
+group('drafted lines', () => {
+  test('ghost arcs are dashed construction lines: past the ramp every piece is whole dash periods, so the dash runs on', () => {
+    const items = world(300, { every: DAY / 4 });
+    const band = items.map((_, i) => (i % 3 === 0 ? 0 : 1));
+    const { t } = lay(items, { committed: 1, band, stack: 'm0' });
+    const g = ghostsOf(t, 0);
+    expect(g.n).toBeGreaterThan(20);
+    const s = ghostStrokes(t, g, 4, false);
+    let checked = 0;
+    for (let q = 0; q < g.n; q++) {
+      let total = 0;
+      const lens: number[] = [];
+      for (let k = 0; k < ARC_SEGS; k++) {
+        const o = (q * ARC_SEGS + k) * 8, l = Math.hypot(s.seg[o + 6]! - s.seg[o]!, s.seg[o + 7]! - s.seg[o + 1]!);
+        lens.push(l); total += l;
+      }
+      if (total < 3 * RAMP_PX || g.cut[q] !== Infinity) continue;
+      // Pieces between the ramp and the last are a chord of whole periods (a chord is a little shorter than its arc).
+      for (let k = 6; k < ARC_SEGS - 1; k++) {
+        if (lens[k]! < 0.5) continue;
+        const periods = lens[k]! / DASH_PERIOD;
+        expect(Math.abs(periods - Math.round(periods)) < 0.35 || lens[k]! > 3 * DASH_PERIOD).toBe(true);
+      }
+      checked++;
+    }
+    expect(checked).toBeGreaterThan(5);
+  });
+
+  test('each arc that rises is ticked at its apex, its highest point, and only there', () => {
+    const items = world(300, { every: DAY / 4 });
+    const band = items.map((_, i) => (i % 3 === 0 ? 0 : 1));
+    const { t } = lay(items, { committed: 1, band, stack: 'm0' });
+    const g = ghostsOf(t, 0), s = ghostStrokes(t, g, 4, false);
+    let ticks = 0;
+    for (let q = 0; q < g.n; q++) {
+      const ax = s.apex[q * 2]!, ay = s.apex[q * 2 + 1]!;
+      if (Number.isNaN(ax)) continue;
+      ticks++;
+      const o = q * 8, a = g.arc;
+      for (let u = 0; u <= 1; u += 1 / 32) {
+        const v = 1 - u, y = v * v * v * a[o + 1]! + 3 * v * v * u * a[o + 3]! + 3 * v * u * u * a[o + 5]! + u * u * u * a[o + 7]!;
+        expect(y).toBeGreaterThanOrEqual(ay - 0.6);
+      }
+      expect(ay).toBeLessThan(Math.min(a[o + 1]!, a[o + 7]!));
+    }
+    expect(ticks).toBeGreaterThan(g.n / 2);
+    expect(APEX_TICK).toBeGreaterThanOrEqual(3);
+  });
+
+  test('the ruler is graduated from the same periods the names are placed on; a year begins with the longest', () => {
+    // A clock across the turn of a year, by month.
+    const items = world(400, { every: DAY });
+    const { table, t } = lay(items);
+    const k = t.clock!;
+    expect(k.marks!.length).toBeGreaterThan(6);
+    const named = table.bins.filter((b) => b.label !== '' && b.x > k.x0 + 0.5).map((b) => b.x);
+    const markedNamed = Array.from(k.marks!).filter((_, j) => k.markKind![j] !== 0);
+    for (const x of named) expect(markedNamed.some((m) => Math.abs(m - x) < 1e-3)).toBe(true);
+    const years = Array.from(k.markKind!).filter((v) => v === MARK_YEAR).length;
+    expect(years).toBeGreaterThanOrEqual(1);
+    // The year's graduation is where a period of a new year starts.
+    const j = Array.from(k.markKind!).indexOf(MARK_YEAR), bin = table.bins.find((b) => Math.abs(b.x - k.marks![j]!) < 1e-3);
+    expect(bin!.token.slice(3, 7)).not.toBe(table.bins[table.bins.indexOf(bin!) - 1]!.token.slice(3, 7));
+    expect(MARK_NAMED).toBe(1);
+  });
+
+  test('the period names stand right of their graduation on the clock', () => {
+    expect(contract).toContain('padding-left=(arrange == "when" or arrange == "plate" ? 4 : 0)');
+  });
+});
+
+group('the loupe: its card, its reticle, its crosshair', () => {
+  test('the card stands at the stage\'s top, inside the field\'s edges, beside the grain and never over it', () => {
+    for (const lx of [0, 300, 900]) {
+      for (let gx = lx + 30; gx < lx + LOUPE_W - 30; gx += 37) {
+        for (const gy of [80, 120, 170, 210]) {
+          const p = placeCard(gx, gy, CARD.max, 110, lx, 336, 1412);
+          expect(p.y).toBe(CARD_TOP);
+          expect(p.x).toBeGreaterThanOrEqual(336);
+          expect(p.x + p.w).toBeLessThanOrEqual(1412);
+          // The grain is clear of it: beside it, or below its foot.
+          const beside = gx < p.x - CARD_REACH.min / 2 + 1 || gx > p.x + p.w + CARD_REACH.min / 2 - 1;
+          const below = gy >= CARD_TOP + 110 + CARD_REACH.min / 2;
+          if (gx > 336 + CARD.max + CARD_REACH.max && gx < 1412 - CARD.max - CARD_REACH.max) expect(beside || below).toBe(true);
+          // Its corner is one of the card's, the nearest of them.
+          expect([p.x, p.x + p.w]).toContain(p.cornerX);
+          expect([CARD_TOP, CARD_TOP + 110]).toContain(p.cornerY);
+          // Away from the field's ends, the leader's corner lies on the loupe's canvas.
+          if (p.x > 336 && p.x + p.w < 1412) { expect(p.cornerX).toBeGreaterThanOrEqual(lx); expect(p.cornerX).toBeLessThanOrEqual(lx + LOUPE_W); }
+        }
+      }
+    }
+  });
+
+  test('a grain well below the card\'s foot is reached by a 45° leader', () => {
+    const p = placeCard(700, 200, 288, 100, 600, 336, 1412);
+    expect(Math.abs(p.cornerX - 700)).toBe(200 - (CARD_TOP + 100));
+    expect(p.cornerY).toBe(CARD_TOP + 100);
+  });
+
+  test('the crosshair\'s reading is the start to the minute in the viewer\'s calendar, stamped', () => {
+    const k = { x0: 0, x1: 1000, y0: 0, y1: 100, t0: 0, t1: 1, offset: 60, minor: 60_000, days: false, ticks: new Float32Array(0) };
+    expect(readingOf(k, Date.parse('2026-02-13T13:06:00Z'))).toBe('13 FEB 26 14:06');
+    expect(readingOf(k, Date.parse('2025-12-31T23:30:00Z'))).toBe('1 JAN 26 00:30');
+  });
+
+  test('the loupe draws the reticle round the hovered grain, a leader to the card the source placed, and the crosshair\'s reading', () => {
+    const { t } = lay(world(120, { every: DAY / 2 }));
+    // A kept grain of the pan, the pointer on it.
+    const i = Array.from({ length: t.n }, (_, k) => k).find((k) => (t.f[k]! & FIELD) !== 0 && t.x[k]! > 400)!;
+    const gx = t.x[i]!, gy = t.y[i]!, lx = Math.max(0, Math.floor(gx) - LOUPE_W / 2);
+    const { ctx, calls } = recorder(false);
+    drawField('fieldStill', [t.seq, true], recorder(false).ctx, frame(0));
+    showCard(t.seq, i, { x: gx + 60, y: CARD_TOP, w: 288, h: 100, cornerX: gx + 60, cornerY: CARD_TOP + 100 });
+    drawField('fieldLoupe', [t.seq, true, gx, gy, lx, '', '', false], ctx, frame(0));
+    expect(cardFor(t.seq, i)).not.toBeNull();
+    const ring = calls.find((k) => k.k === 'arc' && k.a[2] === RETICLE.r);
+    expect(ring).toBeDefined();
+    expect(ring!.a[0] as number).toBeCloseTo(gx, 3);
+    expect(ring!.a[1] as number).toBeCloseTo(gy, 3);
+    expect(ring!.width).toBe(RETICLE.width);
+    // The leader ends at the card's corner.
+    expect(calls.some((k) => k.k === 'lineTo' && Math.abs((k.a[0] as number) - (gx + 60)) < 1e-3 && k.a[1] === CARD_TOP + 100)).toBe(true);
+    // Four reticle ticks round the grain at RETICLE.r + RETICLE.gap.
+    const a = RETICLE.r + RETICLE.gap;
+    for (const [x, y] of [[gx, gy - a], [gx + a, gy], [gx, gy + a], [gx - a, gy]] as const) {
+      expect(calls.some((k) => k.k === 'moveTo' && Math.abs((k.a[0] as number) - x) < 1e-3 && Math.abs((k.a[1] as number) - y) < 1e-3)).toBe(true);
+    }
+    // The crosshair's reading, stamped at the ruler: the grain's start to the minute.
+    expect(calls.some((k) => k.k === 'fillText' && k.a[0] === readingOf(t.clock!, t.at[i]!))).toBe(true);
+  });
+
+  test('the card is the brief\'s construction, its size and place counted, and on the plate the crosshair runs on to the scale', () => {
+    expect(contract).toContain('border="1.5px solid var(--kept)" border-radius=3 box-shadow="4px 4px 0 var(--shadow)" padding="12px 14px"');
+    expect(contract).toContain('width=lens.w height=lens.h box-sizing="border-box"');
+    expect(contract).toContain('translate=`${lens.cx}px ${lens.cy}px`');
+    expect(contract).toContain('text lens.cache color="moss"');
+    expect(contract).toContain('testId="loupe-cross"');
+    expect(CARD.padX).toBe(14); expect(CARD.padY).toBe(12); expect(CARD.border).toBe(1.5);
+    // The loupe's canvas stands over the ruler's names, so the reading is stamped over them.
+    expect(contract).toMatch(/canvas surface=fieldLoupe\([^)]*\)[^\n]*\n[^\n]*z-index=1/);
+  });
+});
+
+void NOW;

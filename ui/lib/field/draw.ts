@@ -22,8 +22,10 @@ import type { Ctx2D, Frame } from '../../app.contract.d.ts';
 import { ALPHAS, COLOURS, darkFromInk, paint, type Paint } from './palette';
 import { DIAMOND, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, targetsFor, type Strata, type Targets } from './store';
 import { NODES, S, followed, landAll, retarget, step, wires, wiresAwake, type Wire } from './sim';
-import { LOUPE_OMEGA, LOUPE_R, distort, inBand, magnification, pick, reveal, revealing, shownAt } from './lens';
-import { snapSpan } from './clock';
+import { LOUPE_OMEGA, LOUPE_R, LOUPE_W, LOUPE_ZONE, distort, inBand, magnification, pick, reveal, revealing, shownAt } from './lens';
+import { readingOf, snapSpan, xOf } from './clock';
+import { cardFor } from './card';
+import { STAMP, stampWidth } from '../type';
 import { eachIn } from './grid';
 import { crestAt, drawStrata, lerpStrata } from './strata';
 import { APEX_TICK, ARC_LEVELS, DASH, RING_LEVELS, drawGhostLabels, ghostStrokes, ghostSummary, ghostsOf } from './ghosts';
@@ -621,13 +623,14 @@ export function finOpenings(weave: number, gap: number, y0: number, y1: number, 
     case WEAVE.words: // a square weave: two columns of square openings
       for (let y = y0 + bar; y + open <= y1; y += gap) { box(1.5, y, 4.5, y + open); box(5.5, y, 8.5, y + open); }
       break;
-    case WEAVE.near: // riffles: chevrons, as a sluice's riffle bars
-      for (let y = y0 + bar + 2; y + open <= y1; y += gap) {
-        const h = Math.min(open, 3);
+    case WEAVE.near: { // riffles: chevrons, as a sluice's riffle bars, deeper the coarser
+      const h = Math.max(1, open * 0.5);
+      for (let y = y0 + bar; y + 2 + h <= y1; y += gap) {
         quad(1.5, y + 2, 5, y, 5, y + h, 1.5, y + 2 + h);
         quad(5, y, 8.5, y + 2, 8.5, y + 2 + h, 5, y + h);
       }
       break;
+    }
     case WEAVE.time: // a ladder: one rung's opening a pitch
       for (let y = y0 + bar; y + open <= y1; y += gap) box(1.5, y, 8.5, y + open);
       break;
@@ -637,8 +640,8 @@ export function finOpenings(weave: number, gap: number, y0: number, y1: number, 
       break;
     }
     case WEAVE.twist: // twisted wire: slanted slots, alternating
-      for (let y = y0 + bar, k = 0; y + open <= y1; y += gap, k++) {
-        const h = Math.min(open, 4), s = k % 2 ? 2 : -2;
+      for (let y = y0 + bar, k = 0; y + 2 + open * 0.6 <= y1; y += gap, k++) {
+        const h = open * 0.6, s = k % 2 ? 2 : -2;
         quad(1.5, y + Math.max(0, s), 8.5, y + Math.max(0, -s), 8.5, y + Math.max(0, -s) + h, 1.5, y + Math.max(0, s) + h);
       }
       break;
@@ -889,8 +892,8 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
 // loupe's canvas (a long comb on the plate) is drawn by the fly layer outside the slab and by
 // the loupe's canvas inside it.
 
-/** The loupe's canvas: this wide, moved only when the pointer leaves its middle (LOUPE_ZONE in from each edge). */
-export const LOUPE_W = 480, LOUPE_ZONE = 120;
+/** The loupe's canvas: this wide, moved only when the pointer leaves its middle (LOUPE_ZONE in from each edge): lens.ts. */
+export { LOUPE_W, LOUPE_ZONE };
 /**
  * Where the loupe's canvas stands after a pointer move to x, from where it stood (the view's
  * `standLoupe`, which this mirrors for the tests): moving it restyles it and updates its layer,
@@ -987,9 +990,7 @@ function paintGlass(c: C, P: Paint, t: Targets, g: Glass, still: boolean, scale:
     c.globalAlpha = Math.min(1, lens.loupe * 1.4);
     c.fillStyle = P.t.raised;
     c.fillRect(x0, y0, x1 - x0, y1 - y0);
-    c.strokeStyle = P.t.line;
-    c.lineWidth = 1;
-    c.strokeRect(Math.round(x0) + 0.5, Math.round(y0) + 0.5, Math.round(x1 - x0) - 1, Math.round(y1 - y0) - 1);
+    glassFrame(c, P, x0, y0, x1, y1);
     c.globalAlpha = 1;
     if (near.length < t.n) near = new Int32Array(t.n);
     let m2 = 0;
@@ -1001,12 +1002,124 @@ function paintGlass(c: C, P: Paint, t: Targets, g: Glass, still: boolean, scale:
     drawGrains(c, P, near, m2, scale, fx, m);
     c.restore();
   }
-  // A kept hairline reads the minute.
+  // A kept hairline reads the minute under the pointer (a grain under it drops its own crosshair instead).
+  if (seen.hot >= 0) return;
   const ly0 = t.fieldY - 2, ly1 = t.fieldY + t.fieldH + 2;
   c.strokeStyle = P.t.kept;
   c.lineWidth = 1;
   c.beginPath(); c.moveTo(Math.round(fx) + 0.5, ly0); c.lineTo(Math.round(fx) + 0.5, ly1); c.stroke();
 }
+
+/**
+ * The loupe's frame, drafted, for the slab and the dense pan's pane alike: its edges a structural
+ * line, its corners held by pyrite brackets, as a viewfinder's.
+ */
+export const FRAME = { bracket: 6, width: 1.5 } as const;
+function glassFrame(c: C, P: Paint, x0: number, y0: number, x1: number, y1: number) {
+  const a = Math.round(x0) + 0.5, b = Math.round(x1) - 0.5, top = Math.round(y0) + 0.5, foot = Math.round(y1) - 0.5;
+  c.strokeStyle = P.t['line.strong'];
+  c.lineWidth = 1;
+  c.beginPath(); c.moveTo(a, top); c.lineTo(b, top); c.lineTo(b, foot); c.lineTo(a, foot); c.lineTo(a, top); c.stroke();
+  const k = FRAME.bracket;
+  c.strokeStyle = P.t.kept;
+  c.lineWidth = FRAME.width;
+  c.lineCap = 'butt';
+  c.beginPath();
+  c.moveTo(a, top + k); c.lineTo(a, top); c.lineTo(a + k, top);
+  c.moveTo(b - k, top); c.lineTo(b, top); c.lineTo(b, top + k);
+  c.moveTo(a, foot - k); c.lineTo(a, foot); c.lineTo(a + k, foot);
+  c.moveTo(b - k, foot); c.lineTo(b, foot); c.lineTo(b, foot - k);
+  c.stroke();
+}
+
+// ---- The reticle: the hovered grain under the loupe, locked to its card -----------------------------
+// Beneath the grain a pyrite light (by Day a hard disc, the sun brought to a point by the glass; by Night
+// an emission, added); round it a crisp target ring with four reticle ticks; from the ring a 1 px leader to
+// the card's nearest corner (card.ts places the card and keeps where), so ring and card read as one
+// instrument. Under the loupe a grain of the pan also drops its crosshair: a hairline to where its
+// true start meets the ruler (through the fisheye that is a ray back to the undistorted axis), where its
+// reading is stamped; on the plate a second runs to the cost scale (the view carries it past this canvas).
+
+/** The target ring's radius and stroke, its ticks (from past the ring, this long), the light beneath. */
+export const RETICLE = { r: 15, width: 1.3, gap: 2.5, tick: 4, halo: 11, glow: 20 } as const;
+/** The reading's tag at the ruler: its top below the floor line, its height, its text inset. */
+export const READING = { top: 4, h: 12, pad: 4 } as const;
+
+function reticle(c: C, P: Paint, t: Targets, hot: number, x: number, y: number, r: number, bead: boolean, lx: number, cross: boolean) {
+  const R = RETICLE.r;
+  // The light beneath the stone, then the stone again over it.
+  if (P.dark) {
+    const g = typeof c.createRadialGradient === 'function' ? c.createRadialGradient(x, y, r, x, y, RETICLE.glow) : null;
+    c.save();
+    c.globalCompositeOperation = 'lighter';
+    if (g && typeof (g as CanvasGradient).addColorStop === 'function') {
+      g.addColorStop(0, rgbaOf(P.t.kept, 0.42)); g.addColorStop(0.45, rgbaOf(P.t.kept, 0.12)); g.addColorStop(1, rgbaOf(P.t.kept, 0));
+      c.fillStyle = g;
+    } else c.fillStyle = rgbaOf(P.t.kept, 0.15);
+    c.beginPath(); c.moveTo(x + RETICLE.glow, y); c.arc(x, y, RETICLE.glow, 0, TAU); c.fill();
+    c.restore();
+  } else {
+    c.fillStyle = rgbaOf(P.t.kept, 0.2);
+    c.beginPath(); c.moveTo(x + RETICLE.halo, y); c.arc(x, y, RETICLE.halo, 0, TAU); c.fill();
+  }
+  if (bead || S.f[hot]! & DIAMOND) drawBead(c, P, hot, x, y, r);
+  else { c.fillStyle = (P.dark && S.f[hot]! & HELD ? P.held : P).fills[S.c[hot]! * ALPHAS + ALPHAS - 1]!; c.fillRect(x - r, y - r, 2 * r, 2 * r); }
+  // The ring and its ticks.
+  c.strokeStyle = P.t.kept;
+  c.lineWidth = RETICLE.width;
+  c.beginPath(); c.moveTo(x + R, y); c.arc(x, y, R, 0, TAU); c.stroke();
+  c.lineWidth = 1;
+  c.beginPath();
+  const a = R + RETICLE.gap, b = a + RETICLE.tick;
+  c.moveTo(x, y - a); c.lineTo(x, y - b); c.moveTo(x + a, y); c.lineTo(x + b, y);
+  c.moveTo(x, y + a); c.lineTo(x, y + b); c.moveTo(x - a, y); c.lineTo(x - b, y);
+  c.stroke();
+  // The leader, from the ring to the card's nearest corner.
+  const card = cardFor(t.seq, hot);
+  if (card) {
+    const dx = card.cornerX - x, dy = card.cornerY - y, d = Math.hypot(dx, dy);
+    if (d > R + 2) {
+      c.strokeStyle = rgbaOf(P.t.kept, 0.9);
+      c.beginPath(); c.moveTo(x + (dx / d) * (R + 0.65), y + (dy / d) * (R + 0.65)); c.lineTo(card.cornerX, card.cornerY); c.stroke();
+    }
+  }
+  if (!cross || !t.clock) return;
+  // The crosshair, drafted square: down to the floor, along the ruler to the grain's true start (a heap
+  // pours a grain beside its time, and the fisheye moves it further), and down that graduation; its
+  // reading beside it.
+  const k = t.clock, floor = t.fieldY + t.fieldH, tx = Math.round(xOf(k, t.at[hot]!)) + 0.5, foot = floor + RULE.year + 1;
+  const sx = Math.round(x) + 0.5, jog = floor + CROSS_JOG + 0.5;
+  c.strokeStyle = rgbaOf(P.t.kept, 0.75);
+  c.beginPath();
+  c.moveTo(sx, Math.min(y + b, jog)); c.lineTo(sx, jog); c.lineTo(tx, jog); c.lineTo(tx, foot);
+  if (t.mode === 'plate') {
+    // To the cost scale, as far as this canvas reaches (the view draws on past it).
+    const to = Math.min(lx + LOUPE_W, k.x1 + PLATE_SCALE_GAP), hy = Math.round(y) + 0.5;
+    if (to > x + b) { c.moveTo(x + b, hy); c.lineTo(to, hy); }
+  }
+  c.stroke();
+  const text = readingOf(k, t.at[hot]!);
+  c.save();
+  c.font = `8px ${STAMP}`;
+  (c as { letterSpacing?: string }).letterSpacing = '1px';
+  const tw = typeof c.measureText === 'function' ? Math.ceil(c.measureText(text).width) : stampWidth(text);
+  const w = tw + 2 * READING.pad, h = READING.h, top = floor + READING.top;
+  // Right of the graduation, as the ruler's own names stand; left of it near this canvas's right edge.
+  const left = tx + 3 + w > lx + LOUPE_W - 2 ? tx - 3 - w : tx + 3;
+  c.fillStyle = P.t.raised;
+  c.fillRect(Math.round(left), top, w, h);
+  c.strokeStyle = P.t.kept;
+  c.strokeRect(Math.round(left) + 0.5, top + 0.5, w - 1, h - 1);
+  c.fillStyle = P.t.ink;
+  c.textAlign = 'left';
+  c.textBaseline = 'alphabetic';
+  c.fillText(text, Math.round(left) + READING.pad, top + h - 3);
+  c.restore();
+}
+/** The crosshair's jog along the ruler runs this far under the floor line. */
+export const CROSS_JOG = 2;
+/** On the plate the crosshair's hairline stops this far past the field's right edge, where the cost scale stands. */
+export const PLATE_SCALE_GAP = 2;
 
 /** The hovered grain's swarm, lit: on the plate its comb, at a normal count its thread in hops, dense its strand. */
 function paintSwarm(c: C, P: Paint, t: Targets, hot: number, g: Glass, scale: number) {
@@ -1089,10 +1202,17 @@ export function drawLoupe(c: C, args: any[], frame: Frame): boolean {
     const shared = !fitsLoupe(t, hot, lx) || (selLit && selStrand === hotStrand);
     if (!shared) paintSwarm(c, P, t, hot, g, frame.scale);
     else if (g.slab) { c.save(); clipTo(c, g.x0, g.y0, g.x1, g.y1); paintSwarm(c, P, t, hot, g, frame.scale); c.restore(); }
-    // Then its ink ring (in the dense loupe, around its revealed bead).
-    // In the dense loupe it rings the one revealed bead the pick chose, at that bead's drawn size.
-    if (revealing(t) && g.on) { const [hx, hy, hr] = shownAt(t, hot, px, py); ring(c, hot, hx, P.t.ink, GAP_HOVER, hy, hr, true); }
-    else ring(c, hot, seenX(g, hot), P.t.ink);
+    // Then the reticle and its ink ring (in the dense loupe, round the one revealed bead the pick chose,
+    // at that bead's drawn size).
+    const cross = g.on && !(S.f[hot]! & HELD) && (t.mode === 'when' || t.mode === 'plate');
+    if (revealing(t) && g.on) {
+      const [hx, hy, hr] = shownAt(t, hot, px, py);
+      reticle(c, P, t, hot, hx, hy, hr, true, lx, cross);
+      ring(c, hot, hx, P.t.ink, GAP_HOVER, hy, hr, true);
+    } else {
+      reticle(c, P, t, hot, seenX(g, hot), S.y[hot]!, S.r[hot]!, isBead(hot), lx, cross);
+      ring(c, hot, seenX(g, hot), P.t.ink);
+    }
   }
   if (g.slab) {
     // What the fly layer rings under the slab: a hovered row's grain, the selected grain (at its rest point, undistorted).
@@ -1339,8 +1459,6 @@ function drawBead(c: C, P: Paint, i: number, x: number, y: number, r: number) {
 
 /** How far past the reveal's window its glass and what it clips reach at each end. */
 const REVEAL_SOFT = 18;
-/** The glass's inner highlight runs this far in from each edge. */
-const GLASS_SHEEN = 7;
 let jewelsIn = new Int32Array(0);
 
 /**
@@ -1349,7 +1467,7 @@ let jewelsIn = new Int32Array(0);
  * hollow when unpriced) on offset rows (lens.ts `reveal`, the layout the pick reads too); the
  * horizon's own crest runs on through it as a faint hairline, magnified as the beads are, so the
  * smoothed ridge can be read against the real columns; the jewels floating in its span stay crisp
- * over it. Its rim is a fine edge with a soft highlight just inside, not a cut and not a blur.
+ * over it. Its frame is the slab's, drafted: a structural edge held at its corners by pyrite brackets.
  */
 function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, scale: number) {
   const m = magnification(t), r = reveal(t, fx, m);
@@ -1359,18 +1477,6 @@ function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, sc
   // The pane: the page over the window, the horizon under it given way.
   c.fillStyle = P.t.page;
   c.fillRect(r.x0, y0, r.x1 - r.x0, h);
-  // Its soft inner highlight, a few px in from each edge.
-  const sheen = P.dark ? 'rgba(234, 240, 246, ' : 'rgba(255, 255, 255, ';
-  const strong = P.dark ? 0.1 : 0.85;
-  if (typeof c.createLinearGradient === 'function') {
-    for (const [from, to] of [[r.x0, r.x0 + GLASS_SHEEN], [r.x1, r.x1 - GLASS_SHEEN]] as const) {
-      const g = c.createLinearGradient(from, 0, to, 0);
-      if (!g || typeof (g as CanvasGradient).addColorStop !== 'function') break;
-      g.addColorStop(0, `${sheen}${strong})`); g.addColorStop(0.35, `${sheen}${strong * 0.3})`); g.addColorStop(1, `${sheen}0)`);
-      c.fillStyle = g;
-      c.fillRect(Math.min(from, to), y0, GLASS_SHEEN, h);
-    }
-  }
   // The beads, one path a lab and shape.
   for (let col = 0; col < COLOURS; col++) {
     for (let shape = 0; shape < 4; shape++) {
@@ -1419,10 +1525,8 @@ function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, sc
     c.lineWidth = 0.75;
     c.stroke();
   }
-  // The pane's fine edge.
-  c.fillStyle = P.dark ? rgbaOf(P.t['ink.faint'], 1) : rgbaOf(P.t['ink.faint'], 0.9);
-  c.fillRect(Math.round(r.x0 * scale) / scale - 0.5, y0, 1, h);
-  c.fillRect(Math.round(r.x1 * scale) / scale - 0.5, y0, 1, h);
+  // The pane's frame, drafted as the slab's is.
+  glassFrame(c, P, r.x0, y0, r.x1, y1);
   // The jewels floating over the pane's span stay as they are outside it: crisp, at full ore, lit.
   if (jewelsIn.length < t.n) jewelsIn = new Int32Array(t.n);
   let nj = 0;
