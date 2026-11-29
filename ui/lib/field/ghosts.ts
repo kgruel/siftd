@@ -703,11 +703,14 @@ function arcsOf(t: Targets, g: Ghosts): void {
     let sum = 0;
     for (const k of mine) sum += count[k]!;
     const c = mine.length === 0 ? 1 : sum / mine.length;
-    g.w[q] = c <= 1 ? 1 : Math.min(1, (1 - Math.pow(1 - BEAM_CAP, 1 / c)) / ARC_PEAK);
+    const a = c <= 1 ? ARC_PEAK : Math.min(ARC_PEAK, 1 - Math.pow(1 - BEAM_CAP, 1 / c));
+    // A share too faint to draw is thinned instead: a fixed part of the bundle is drawn at the least
+    // visible ink, the rest not at all, so the bundle's sum is the same and some strands still show.
+    g.w[q] = a >= ARC_MIN ? a / ARC_PEAK : hash(g.i[q]!, 13) < a / ARC_MIN ? ARC_MIN / ARC_PEAK : 0;
   }
 }
-/** An arc's ink where it lands, before its share (the draw's light-scheme top; dark is a little higher). */
-const ARC_PEAK = 0.42;
+/** An arc's ink where it lands, before its share (the draw's light-scheme top; dark is a little higher), and the least drawn. */
+const ARC_PEAK = 0.42, ARC_MIN = 0.12;
 
 /** A ghost set's summary for the probe: `pan:142,bay1:237,edge:120`. */
 export function ghostSummary(g: Ghosts | null): string {

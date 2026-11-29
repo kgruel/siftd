@@ -312,6 +312,16 @@ group('the stroke', () => {
       expect(lv[q * ARC_SEGS + k]!).toBeGreaterThanOrEqual(lv[q * ARC_SEGS + k - 1]!);
       expect(lv[q * ARC_SEGS + k]! - lv[q * ARC_SEGS + k - 1]!).toBeLessThanOrEqual(3);
     }
+    // A bundle too crowded to share its ink is thinned, never drawn as nothing: every arc either has ink
+    // enough to show along its landing half, or none at all.
+    const drawnArcs = new Set<number>();
+    for (const j of s.arcAt) drawnArcs.add(Math.floor(j / ARC_SEGS));
+    for (let q = 0; q < g.n; q++) {
+      if (g.w[q] === 0) continue;
+      expect(drawnArcs.has(q)).toBe(true);
+      expect(g.w[q]! * 0.42).toBeGreaterThanOrEqual(0.12 - 1e-6);
+    }
+    expect(drawnArcs.size).toBeGreaterThan(0);
     // Arcs landing in one 4 px cell share their ink: the sum of their alphas there stays near the cap.
     const cells = new Map<string, number[]>();
     for (let q = 0; q < g.n; q++) { const k = `${Math.round(g.bx[q]! / 4)},${Math.round(g.by[q]! / 4)}`; cells.set(k, [...(cells.get(k) ?? []), q]); }
