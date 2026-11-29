@@ -306,6 +306,24 @@ test "a label goes on and comes off"
   clock data
   expect tree missing "label-keep"
 
+// ---- X-Ray (the x-ray builder's section) ------------------------------------------------------------------------
+// The Session X-Ray (xray.contract) stands in the Reader's slot, which only the wide Reader fills. Off, the Reader is
+// exactly as it was.
+
+test "the Reader opens as it did, its X-Ray slot empty while XRAY is off"
+  at "/c/01A"
+  clock data
+  clock settle
+  expect state xrayOpen == false
+  expect tree has "reader"
+  expect tree has "core-here"
+  expect tree missing "xray"
+  type "reader-scroll" key "j"
+  clock data
+  expect state turnAt == 1
+  expect tree missing "xray"
+// ---- end X-Ray
+
 // Exact unsets a computed style a row does not take and says so only in its journal (the core's wash was cut by a
 // computed clip that was refused, so every bed was washed). The probe reads the journal: nothing the views bind is
 // refused on the pan, a sift, a conversation's core stepped through with a layer on, and the assay.

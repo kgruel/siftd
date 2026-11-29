@@ -98,6 +98,8 @@ component Reader
     labelOn: action
     labelOff: action
     moreTurns: action
+  // What only the wide Reader is given (app.contract): the X-Ray's log, laid in the row beside the core's tray.
+  slot
   // A turn pressed low on the core is not on the page yet when the App scrolls to it, so it is gone to
   // (in a glide) when it arrives. Only a press pays for it: an ordinary step mounts and writes nothing,
   // since any action here costs a commit (about 3 ms). (j past the loaded turns has the same fault, from
@@ -122,6 +124,7 @@ component Reader
     column flex=1 min-height=0 min-width=0
       row flex=1 min-height=0 min-width=0 align-items="stretch" flex-direction=(wide ? "row" : "column") gap=(wide ? 20 : 10)
         padding=(wide ? "16px 28px 20px 28px" : "10px 12px 14px 12px")
+        children
         CoreTray(beds=script.beds, total=script.total, turnAt=turnAt, show=show, wide=wide, per=script.perBed, art=script.art, id=script.id, toTurn=seek)
 
         // The slab: plaster by Day, a slate-indigo plate in the bath by Night, lifted 4 px (the sun's shadow by

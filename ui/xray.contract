@@ -1,0 +1,21 @@
+// The Session X-Ray (the Reader, `/c/:id`, XRAY latched): the log of one bore, run down the same hole as
+// its drill core: tracks on the core's own depth axis, each under a log header, formation tops ruled across
+// them, one pyrite cursor crossing them all; and the bore's papers (files, related, the swarm).
+//
+// It stands in the Reader's slot, which only the wide Reader fills (app.contract), so it is compiled once.
+// The foundation's stub: nothing while the X-Ray is off. The x-ray builder draws the rest
+// (ui/target/wave2/direction.md, "The X-Ray").
+use Transcript from "./shapes.contract"
+use Stamp from "./parts.contract"
+
+component XRay
+  props
+    open: bool
+    script: Transcript
+    turnAt: number
+    still: bool
+    toTurn: action
+  view
+    if open
+      column flex="none" min-height=0 testId="xray"
+        text "x-ray" class=Stamp color="ink.soft" aria-hidden=true
