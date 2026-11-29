@@ -156,15 +156,16 @@ function bayTalus(t: Targets, g: Ghosts, env: ArcEnv, m: number, qs: readonly nu
     for (const q of qs) {
       const i = g.i[q]!, lx = g.arc[q * 8]!, ly = g.arc[q * 8 + 1]!;
       let y = plateHeight(t, t.cost[i]!), x = edgeAt(y);
-      // Never under the readout at the bay's top: at its own height just right of it (on the drift, by the
-      // wire) where an arc can come down there; else just over or under the readout, on the side its arc
-      // comes from (the readouts stand in one band: an arc passes over it or under it, never through).
+      // Never under the readout at the bay's top. Its height is its cost, kept wherever it can be: on the
+      // drift's edge below the readout, or just right of it (by the wire), whichever an arc can come down
+      // on (else the first, its arc grazing the readout's corner). Only with no room at its height, just
+      // over or under the readout, on the side its arc comes from.
       if (box && x - 2 * r < box.x1 && y + r > box.y0 && y - r < box.y1 + 12) {
         const beside = box.x1 + 2 * r + 1.5, alt = ly < box.y0 ? box.y0 - r - 2 : Math.max(y, box.y1 + r + 5);
         const tries: [number, number][] = [];
         if (y - r > box.y1 + 1) tries.push([x, y]);
         if (beside + r + 0.5 <= d.base) tries.push([beside, y]);
-        tries.push([edgeAt(alt), alt]);
+        if (tries.length === 0) tries.push([edgeAt(alt), alt]);
         [x, y] = tries.find(([tx, ty]) => reaches(env, lx, ly, tx - r + 0.5, ty, r)) ?? tries[0]!;
       }
       // Off another bead, upstream along its height; never under the readout or just below it, where no
@@ -230,8 +231,8 @@ function bayTalus(t: Targets, g: Ghosts, env: ArcEnv, m: number, qs: readonly nu
       set(q, x, skyAt(b.sky, x, b.floor) - 1, x, y, r);
       return;
     }
-    // Past the last slot: on one of the topmost beads.
-    const tops = chosen.slice().sort((p, z) => p[1] - z[1]).slice(0, 3), [x, y] = tops[j % tops.length]!;
+    // Past the last slot: on the talus's beads in turn, so their arcs still come down along it.
+    const [x, y] = chosen[j % chosen.length]!;
     set(q, x, skyAt(b.sky, x, b.floor) - 1, x, y, r);
     g.own[q] = 0;
   });
@@ -591,10 +592,12 @@ function countLabels(t: Targets, g: Ghosts): void {
     const counted = (l: GhostLabel) => Number(l.text.split(' ')[0]!.replace(/,/g, ''));
     const edgeCap = g.labels.filter((l) => l.to === -1).sort((a, b) => counted(b) - counted(a))[0];
     if (edgeCap && c < 0.1 * drawn) {
-      // (No room above it at the field's top: the caption steps down a line instead.)
-      const minY = t.fieldY + CAPTION_PX + 1, y = Math.max(minY, edgeCap.y - CAPTION_PX - 3);
-      edgeCap.y = Math.max(edgeCap.y, y + CAPTION_PX + 3);
-      g.labels.push({ text, x: edgeCap.x, y, align: edgeCap.align, to: -1 });
+      const minY = t.fieldY + CAPTION_PX + 1, y = edgeCap.y - CAPTION_PX - 3;
+      if (y >= minY) { g.labels.push({ text, x: edgeCap.x, y, align: edgeCap.align, to: -1 }); continue; }
+      // (No room above it at the field's top: beside it, toward the field, clear of what rests there.)
+      const cw = captionW(edgeCap.text), inner = edgeCap.align === 'left' ? edgeCap.x + cw + 6 + w / 2 : edgeCap.x - cw - 6 - w / 2;
+      const [x, yy] = clearSpot(t, g, w, inner, edgeCap.y, boxesOf());
+      g.labels.push({ text, x, y: yy, align: 'center', to: -1 });
       continue;
     }
     // By its landings (R8): the clear spot nearest just over the middle of where they come down, clear
@@ -722,14 +725,17 @@ export function liftFor(dx: number, span: number, room: number, mass: number): n
   return Math.max(4, room * Math.pow(reach, 0.6) * Math.max(0.5, 1 / Math.sqrt(Math.max(1, mass))));
 }
 
-/** The least an arc rises over its higher end (px): a hop, never a slide. */
+/** The least an arc rises over its higher end (px): a hop, never a slide; a long flight a little more, never a skim along a flat top. */
 export const MIN_RISE = 2.5;
+export const minRise = (dx: number) => Math.max(MIN_RISE, Math.min(10, 0.02 * Math.abs(dx)));
 /** The farthest arcs' apexes stay this share of their room under the ceiling: a band, never a run along it. */
 const TOP_SHARE = 0.94;
-/** A bundle to one place fans its apexes by rank over this much (px) per arc, at most FAN_MAX. */
-const FAN_PER = 0.7, FAN_MAX = 30;
+/** A bundle to one place fans its apexes by rank over this much (px) per arc, at most FAN_MAX: a spray of rays, apexes apart. */
+const FAN_PER = 0.8, FAN_MAX = 36;
 /** Arcs landing in the pan in the window are a bundle when their landings are within this many px. */
 const BUNDLE_W = 48;
+/** Two apexes of one bundle stand at least this far apart in height (px), where the room allows. */
+const APEX_GAP = 0.6;
 
 /** The bulge (px, at the chord's middle) of the parabola through two ends that rises `lift` over the higher one. */
 export function bulgeFor(dy: number, lift: number): number {
@@ -798,11 +804,10 @@ function arcEnv(t: Targets, bay: number): ArcEnv {
 
 /**
  * An arc's tilts, tried in order: 0 a parabola with an upright axis (its control point midway across),
- * then its control point moved toward the landing (1: straight over it; past 1, a little beyond it), a
- * parabola still, whose fall is steeper at the end: so an arc can drop past a readout into the slot
- * beside it, or hook back over the wire into it.
+ * then its control point moved toward the landing (1: straight over it), a parabola still, whose fall
+ * is steeper at the end: so an arc can drop past a readout into the slot beside it.
  */
-const TILTS = [0, 0.35, 0.7, 1, 1.3] as const;
+const TILTS = [0, 0.35, 0.7, 1] as const;
 
 /** Where an arc of this tilt is across at u (a quadratic's x, its control `0.5 + tilt / 2` of the way). */
 const acrossAt = (x0: number, D: number, tilt: number, u: number) => x0 + D * (2 * u * (1 - u) * (0.5 + tilt / 2) + u * u);
@@ -824,7 +829,7 @@ function freeBulges(env: ArcEnv, x0: number, y0: number, x3: number, y3: number,
     if (f.grazes) { grazing ??= f; continue; }
     // None clean (a slot no parabola can reach unscathed): of a few arcs at each tilt under the ceiling,
     // the one that meets least, a readout weighed far over a crest (a crest grazed, never a readout's text).
-    const a0 = bulgeFor(y3 - y0, MIN_RISE), a1 = Math.max(a0, f.parts[f.parts.length - 1]![1]);
+    const a0 = bulgeFor(y3 - y0, minRise(x3 - x0)), a1 = Math.max(a0, f.parts[f.parts.length - 1]![1]);
     for (let k = 0; k <= 15; k++) {
       const A = a0 + ((a1 - a0) * k) / 15, met = missesOf(env, x0, y0, x3, y3, end, tilt, A);
       if (met < least) { least = met; best = { parts: [[A, A]], clean: false, tilt }; }
@@ -881,7 +886,7 @@ function freeAt(env: ArcEnv, x0: number, y0: number, x3: number, y3: number, end
       under[k] = Math.min(under[k]!, (lin - bottom) / b);
     }
   }
-  const aMin = bulgeFor(dy, MIN_RISE);
+  const aMin = bulgeFor(dy, minRise(D));
   // What is free: [low, high] less each body's gap (under it ..< over it).
   const cut = (lo: number, hi: number): [number, number][] => {
     let parts: [number, number][] = hi >= lo ? [[lo, hi]] : [];
@@ -925,7 +930,9 @@ function arcsOf(t: Targets, g: Ghosts, env: ArcEnv): void {
   const natural = new Float32Array(g.n), tilts = new Float32Array(g.n);
   for (let q = 0; q < g.n; q++) {
     const i = g.i[q]!, x0 = g.arc[q * 8]!, y0 = g.arc[q * 8 + 1]!;
-    const x3 = g.bx[q]!, y3 = g.by[q]! - g.br[q]!;
+    // (Arcs sharing a capped pile's top bead come down across its top, not on one point.)
+    const dx = g.own[q] ? 0 : ((q % 5) - 2) * Math.min(0.7, g.br[q]! / 2.5);
+    const x3 = g.bx[q]! + dx, y3 = g.by[q]! - Math.sqrt(Math.max(0, g.br[q]! ** 2 - dx * dx));
     g.arc[q * 8 + 6] = x3; g.arc[q * 8 + 7] = y3;
     const { parts, tilt } = freeBulges(env, x0, y0, x3, y3, g.br[q]!);
     tilts[q] = tilt;
@@ -933,8 +940,9 @@ function arcsOf(t: Targets, g: Ghosts, env: ArcEnv): void {
     free.push(parts.flatMap(([a, z]) => [liftOf(y3 - y0, a), liftOf(y3 - y0, z)]));
     natural[q] = Math.pow(Math.min(1, Math.abs(x3 - x0) / env.span), 0.6) * Math.max(0.5, 1 / Math.sqrt(Math.max(1, t.mass[i]!)));
   }
-  // The bundles: arcs bound for one place, ranked by how far they land (then lower first), each given
-  // its share of a fan centred on where its distance puts it.
+  // The bundles: arcs bound for one place, ranked by where their distance and weight put them, each
+  // given its share of a fan centred there; then, apex by apex from the lowest, none within APEX_GAP of
+  // the one under it (raised a little where its room allows).
   const groupOf = (q: number) => {
     const to = g.to[q]!;
     if (to >= 0) return `b${to}`;
@@ -946,31 +954,43 @@ function arcsOf(t: Targets, g: Ghosts, env: ArcEnv): void {
   };
   const groups = new Map<string, number[]>();
   for (let q = 0; q < g.n; q++) { const k = groupOf(q); (groups.get(k) ?? groups.set(k, []).get(k)!).push(q); }
+  const lift = new Float32Array(g.n), top = new Float32Array(g.n);
+  /** A lift from a measure along an arc's free room, across its free intervals in order. */
+  const liftAt = (parts: number[], v: number) => {
+    for (let k = 0; k < parts.length; k += 2) {
+      const w = parts[k + 1]! - parts[k]!;
+      if (v <= w) return parts[k]! + Math.max(0, v);
+      v -= w;
+    }
+    return parts[parts.length - 1]!;
+  };
   for (const qs of groups.values()) {
-    qs.sort((p, q) => Math.abs(g.arc[p * 8 + 6]! - g.arc[p * 8]!) - Math.abs(g.arc[q * 8 + 6]! - g.arc[q * 8]!) || g.arc[q * 8 + 7]! - g.arc[p * 8 + 7]! || p - q);
+    qs.sort((p, q) => natural[p]! - natural[q]! || g.arc[q * 8 + 7]! - g.arc[p * 8 + 7]! || p - q);
     const n = qs.length;
-    const mean = qs.reduce((s, q) => s + natural[q]!, 0) / n;
     qs.forEach((q, j) => {
       const parts = free[q]!;
       let room = 0;
       for (let k = 0; k < parts.length; k += 2) room += parts[k + 1]! - parts[k]!;
-      // The fan: px per arc, never more than the room or (for a hop) much more than the hop itself.
-      const fan = Math.min(FAN_MAX, FAN_PER * (n - 1), 0.9 * room, 0.8 * (parts[0]! + TOP_SHARE * mean * room) + 2);
+      // The fan: px per arc, never more than the room.
+      const fan = Math.min(FAN_MAX, FAN_PER * (n - 1), 0.9 * room);
       const centre = Math.min(room - fan / 2 - 0.1, Math.max(fan / 2 + 0.1, TOP_SHARE * natural[q]! * room));
-      let v = Math.max(0, Math.min(room, (n === 1 ? centre : centre + (j / (n - 1) - 0.5) * fan)));
-      // From the room's measure to a lift, across the free intervals in order.
-      let L = parts[parts.length - 1]!;
-      for (let k = 0; k < parts.length; k += 2) {
-        const w = parts[k + 1]! - parts[k]!;
-        if (v <= w) { L = parts[k]! + v; break; }
-        v -= w;
-      }
-      const o = q * 8, x0 = g.arc[o]!, y0 = g.arc[o + 1]!, x3 = g.arc[o + 6]!, y3 = g.arc[o + 7]!;
-      const A = bulgeFor(y3 - y0, L), xm = x0 + (x3 - x0) * (0.5 + tilts[q]! / 2), ym = (y0 + y3) / 2 - A / 2;
-      g.arc[o + 2] = x0 + (2 / 3) * (xm - x0); g.arc[o + 3] = y0 + (2 / 3) * (ym - y0);
-      g.arc[o + 4] = x3 + (2 / 3) * (xm - x3); g.arc[o + 5] = y3 + (2 / 3) * (ym - y3);
-      g.rise[q] = liftOf(y3 - y0, A);
+      lift[q] = liftAt(parts, Math.max(0, Math.min(room, n === 1 ? centre : centre + (j / (n - 1) - 0.5) * fan)));
+      top[q] = parts[parts.length - 1]!;
     });
+    // Apart: from the lowest apex up, each at least APEX_GAP over the one before (where its room allows).
+    const hi = (q: number) => Math.min(g.arc[q * 8 + 1]!, g.arc[q * 8 + 7]!);
+    const byApex = qs.slice().sort((p, q) => hi(q) - lift[q]! - (hi(p) - lift[p]!));
+    for (let k = 1; k < byApex.length; k++) {
+      const p = byApex[k - 1]!, q = byApex[k]!, want = hi(q) - (hi(p) - lift[p]! - APEX_GAP);
+      if (lift[q]! < want && want <= top[q]!) lift[q] = want;
+    }
+  }
+  for (let q = 0; q < g.n; q++) {
+    const o = q * 8, x0 = g.arc[o]!, y0 = g.arc[o + 1]!, x3 = g.arc[o + 6]!, y3 = g.arc[o + 7]!;
+    const A = bulgeFor(y3 - y0, lift[q]!), xm = x0 + (x3 - x0) * (0.5 + tilts[q]! / 2), ym = (y0 + y3) / 2 - A / 2;
+    g.arc[o + 2] = x0 + (2 / 3) * (xm - x0); g.arc[o + 3] = y0 + (2 / 3) * (ym - y0);
+    g.arc[o + 4] = x3 + (2 / 3) * (xm - x3); g.arc[o + 5] = y3 + (2 / 3) * (ym - y3);
+    g.rise[q] = liftOf(y3 - y0, A);
   }
   // Where arcs run together, each takes a share of the ink, so their sum stays near BEAM_CAP: every arc
   // is laid on a 3 px grid past the first few px it flies (where its ink ramps in), and its share follows

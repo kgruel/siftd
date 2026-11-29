@@ -246,8 +246,9 @@ group('the arcs\' geometry', () => {
           expect(y0).toBeGreaterThanOrEqual(top - 3);
         }
         // The arc ends on its bead's top.
-        expect(g.arc[q * 8 + 6]!).toBeCloseTo(g.bx[q]!, 3);
-        expect(g.arc[q * 8 + 7]!).toBeCloseTo(g.by[q]! - g.br[q]!, 3);
+        // (One sharing a capped pile's top bead comes down across its top, not on one point.)
+        expect(Math.hypot(g.arc[q * 8 + 6]! - g.bx[q]!, g.arc[q * 8 + 7]! - g.by[q]!)).toBeCloseTo(g.br[q]!, 3);
+        if (g.own[q]) expect(g.arc[q * 8 + 6]!).toBeCloseTo(g.bx[q]!, 3);
         for (let s = 1; s < 64; s++) {
           const [x, y] = at(g, q, s / 64);
           samples++;
