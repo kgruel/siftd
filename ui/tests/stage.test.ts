@@ -10,7 +10,7 @@ import { stampWidth } from '../lib/type';
 import { CAPTION_PX, captionW } from '../lib/field/ghosts';
 import { MARK_NAMED, MARK_YEAR, DIAMOND, FIELD, HELD, HOLLOW, JEWEL, MERGED, WEAVE, blankTargets, keepTargets, resetTargets, type Strata, type Targets } from '../lib/field/store';
 import { NODES, resetSim, wires, wiresAwake } from '../lib/field/sim';
-import { LOUPE_R, pick, resetLens } from '../lib/field/lens';
+import { EDGE, LOUPE_R, magnification, pick, resetLens, reveal } from '../lib/field/lens';
 import { drawField } from '../lib/field';
 import { BEDDING, HELD_LINE, drawStrata } from '../lib/field/strata';
 import { APEX_TICK, DASH_PERIOD, RAMP_PX, ARC_SEGS, ghostStrokes, ghostsOf, resetGhosts } from '../lib/field/ghosts';
@@ -468,6 +468,26 @@ group('the loupe: its card, its reticle, its crosshair', () => {
       }
     }
     expect(found).toBeGreaterThan(0);
+  });
+
+  test('the dense pan\'s pane is clamped to the pan\'s own span: near either end it never crosses the gate, and the pick reads the same pane', () => {
+    const t = lay(world(6000, { every: DAY / 100 })).t, k = t.clock!, m = magnification(t);
+    expect(t.horizon).toBe(true);
+    for (const fx of [k.x0 - EDGE, k.x0, k.x0 + 20, k.x0 + LOUPE_R - 1, k.x1 - 20, k.x1 + EDGE]) {
+      resetLens();
+      const r = reveal(t, fx, m);
+      expect(r.x0).toBeGreaterThanOrEqual(k.x0 - EDGE);
+      expect(r.x1).toBeLessThanOrEqual(k.x1 + EDGE);
+      for (let q = 0; q < r.n; q++) { expect(r.x[q]!).toBeGreaterThanOrEqual(r.x0); expect(r.x[q]!).toBeLessThanOrEqual(r.x1); }
+    }
+    // The pane is drawn on that span: its ground and its frame start at the clamped edge.
+    const fx = k.x0 + 20;
+    drawField('fieldStill', [t.seq, true], recorder(false).ctx, frame(0));
+    const { ctx, calls } = recorder(false);
+    drawField('fieldLoupe', [t.seq, true, fx, t.fieldY + t.fieldH - 10, 0, '', '', false], ctx, frame(0));
+    const pane = calls.find((c) => c.k === 'fillRect' && c.style === paint(false).t.page);
+    expect(pane).toBeDefined();
+    expect(pane!.a[0]).toBe(k.x0 - EDGE);
   });
 
   test('the reading stands on the floor\'s own ground, 2 px clear all round, under the ruler\'s minor graduations; a name it touches is hidden whole', () => {

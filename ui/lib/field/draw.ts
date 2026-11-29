@@ -22,7 +22,7 @@ import type { Ctx2D, Frame } from '../../app.contract.d.ts';
 import { ALPHAS, COLOURS, darkFromInk, paint, type Paint } from './palette';
 import { DIAMOND, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, targetsFor, type Strata, type Targets } from './store';
 import { NODES, S, followed, landAll, retarget, step, wires, wiresAwake, type Wire } from './sim';
-import { LOUPE_OMEGA, LOUPE_R, LOUPE_W, LOUPE_ZONE, distort, inBand, magnification, pick, reveal, revealing, shownAt } from './lens';
+import { EDGE, LOUPE_OMEGA, LOUPE_R, LOUPE_W, LOUPE_ZONE, distort, inBand, magnification, pick, reveal, revealing, shownAt } from './lens';
 import { readingOf, snapSpan, xOf } from './clock';
 import { cardFor } from './card';
 import { stampWidth } from '../type';
@@ -1012,8 +1012,11 @@ function glassOf(t: Targets, still: boolean): Glass {
   if (!(lens.loupe > 0 && lens.at >= 0) || !t.clock) return NO_GLASS;
   const fx = lens.at, m = 1 + (magnification(t) - 1) * lens.loupe * (still ? 0 : 1);
   const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH + 2;
-  if (revealing(t)) { const r = reveal(t, fx, magnification(t)); return { on: true, fx, m, slab: true, x0: r.x0 - REVEAL_SOFT, x1: r.x1 + REVEAL_SOFT, y0, y1: t.fieldY + t.fieldH }; }
-  return { on: true, fx, m, slab: m > 1.02 && !!t.grid, x0: Math.max(t.clock.x0 - 6, fx - LOUPE_R), x1: Math.min(t.clock.x1 + 6, fx + LOUPE_R), y0, y1 };
+  if (revealing(t)) {
+    const r = reveal(t, fx, magnification(t));
+    return { on: true, fx, m, slab: true, x0: Math.max(t.clock.x0 - EDGE, r.x0 - REVEAL_SOFT), x1: Math.min(t.clock.x1 + EDGE, r.x1 + REVEAL_SOFT), y0, y1: t.fieldY + t.fieldH };
+  }
+  return { on: true, fx, m, slab: m > 1.02 && !!t.grid, x0: Math.max(t.clock.x0 - EDGE, fx - LOUPE_R), x1: Math.min(t.clock.x1 + EDGE, fx + LOUPE_R), y0, y1 };
 }
 
 /** Clip to a rectangle (unclosed: clip closes it). */
