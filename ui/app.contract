@@ -940,12 +940,17 @@ component App
                           text "Nothing got through." font-family="Newsreader, Georgia, serif" font-size=24
                           text "Lift a mesh, or turn one over to keep what it was holding." class=Fact color="ink.mute"
 
-                  // The plate's scale: each decade a mesh ($10 stands $>10).
+                  // The plate's scale: each decade a mesh ($10 stands $>10). The last entry (no token) is the
+                  // unpriced gutter under the scale: `–`, as unknown cost reads everywhere; plain text, not a mesh.
                   if arrange == "plate" and not reading and not weighing
                     for d in sieve.decades key=d.token
-                      button press=toggle(d.token) appearance="none" position="absolute" left=(geo.width - geo.pad + 3) top=0 translate=`0px ${d.y - 6}px` cursor="pointer" tabindex=-1 z-index=3
-                        aria-label=`Cost over ${d.label}. Sift by it.` title=`over ${d.label}` testId=`decade-${d.token}`
-                        text d.label class=Plate font-size=9 letter-spacing=0 color="ink.mute"
+                      if d.token == ""
+                        view position="absolute" left=(geo.width - geo.pad + 3) top=0 translate=`0px ${d.y - 6}px` z-index=3 title="unpriced" testId="decade-unpriced"
+                          text d.label class=Plate font-size=9 letter-spacing=0 color="ink.mute"
+                      else
+                        button press=toggle(d.token) appearance="none" position="absolute" left=(geo.width - geo.pad + 3) top=0 translate=`0px ${d.y - 6}px` cursor="pointer" tabindex=-1 z-index=3
+                          aria-label=`Cost over ${d.label}. Sift by it.` title=`over ${d.label}` testId=`decade-${d.token}`
+                          text d.label class=Plate font-size=9 letter-spacing=0 color="ink.mute"
 
                   // The grain under the pointer, said in full above the field. It fades in
                   // fresh and never slides; its row washes too. The keys' twin is the row.

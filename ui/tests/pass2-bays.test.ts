@@ -280,8 +280,9 @@ group('the held readout', () => {
     }
   });
 
-  test('it is omitted when nothing held is priced, and an unpriced grain adds nothing', () => {
-    expect(readoutOf(held([null, null, null]), 116, { pan: 3, to: [] }).readout).toBe('');
+  // A5 changed this: a catch that is all unpriced reads `–` (unknown cost is never blank); an empty bay has none.
+  test('it is `–` when nothing held is priced, none when nothing is held, and an unpriced grain adds nothing', () => {
+    expect(figure(readoutOf(held([null, null, null]), 116, { pan: 3, to: [] }).readout)).toBe('–');
     expect(readoutOf(held([]), 116, { pan: 0, to: [] }).readout).toBe('');
     expect(money(2)).toBe('$2.00');
     expect(readoutOf(held([2, null]), 116, { pan: 1, to: [] }).readout).toBe(readoutOf(held([2]), 116, { pan: 0, to: [] }).readout);

@@ -108,8 +108,11 @@ component RowLine
                   text r.model class=Plate
               text r.turns class=Plate flex="none"
               text `${r.sum ? "Σ " : ""}${r.tokens} tokens` class=Plate flex="none"
+              // Unknown cost is `–`, never blank (A5).
               if r.cost != ""
                 text (r.sum ? `Σ ${r.cost}` : r.cost) class=Plate flex="none"
+              else
+                text "–" class=Plate flex="none" color="ink.mute" title="unpriced" testId=`cost-${r.id}`
               if level != "rows"
                 for tag in r.tags key=tag
                   text tag class=Tag flex="none" padding="0 5px" border="1px solid var(--line)" border-radius=2 max-width="12rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -128,7 +131,10 @@ component RowLine
           if room >= 2
             text r.turns class=Fact flex="0 0 4.5rem" text-align="right" color="ink.mute"
             text (r.sum ? `Σ${r.tokens}` : r.tokens) class=Fact flex="0 0 3.25rem" text-align="right"
-          text (r.cost == "" ? "" : r.sum ? `Σ${r.cost}` : r.cost) class=Fact flex="0 0 4rem" text-align="right"
+          if r.cost == ""
+            text "–" class=Fact flex="0 0 4rem" text-align="right" color="ink.mute" title="unpriced" testId=`cost-${r.id}`
+          else
+            text (r.sum ? `Σ${r.cost}` : r.cost) class=Fact flex="0 0 4rem" text-align="right"
         if r.why != "" and r.why != "no mention"
           text r.why class=Fact font-size=11 color="kept" flex="none" white-space="nowrap" max-width="9rem" overflow="hidden" text-overflow="ellipsis"
         text r.when class=Fact color="ink.mute" text-align="right" white-space="nowrap"

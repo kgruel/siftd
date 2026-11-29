@@ -767,6 +767,8 @@ export function layoutTable(input: TableInput): Table {
       t.plate = { top, bottom, lo: scale.lo, hi: scale.hi, gutter: floorY - GUTTER / 2 };
       decades = [];
       for (let e = scale.lo; e <= scale.hi; e++) decades.push({ token: decadeToken(e), y: Math.round(yOf(10 ** e)), label: decadeLabel(e) });
+      // The unpriced gutter's label (A5): unknown cost is `–`, never "under a cent". No token: not a mesh.
+      decades.push({ token: '', y: Math.round(floorY - GUTTER / 2), label: '–' });
       if (!reading) placePlate(t, items, f, isKept, clock, yOf, floorY - GUTTER / 2, sides, keptN, beads);
       pitch = 0; rows = 0;
     }

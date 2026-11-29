@@ -3,7 +3,9 @@ import { describe as group, expect, test } from 'bun:test';
 import { crestAt, smooth } from '../lib/field/strata';
 import { FIELD, JEWEL, MERGED } from '../lib/field/store';
 import { xOf } from '../lib/field/clock';
-import { DAY, targets, world } from './pass2-kit';
+import { readoutOf, wordFits } from '../lib/sift';
+import { conv } from './fixtures';
+import { DAY, lay, targets, world } from './pass2-kit';
 
 group('A1: the horizon does not sink at its ends', () => {
   test('smoothing is normalised at the domain\'s edges: a steady signal stays steady to both ends', () => {
@@ -31,6 +33,42 @@ group('A1: the horizon does not sink at its ends', () => {
       }
     });
   }
+});
+
+group('A5: unknown cost is `–`, never blank', () => {
+  const held = (costs: (number | null)[], vendor = 'google') => costs.map((c) => conv({ cost: c, vendor }));
+  test('a bay holding only unpriced grains reads `–` with its lab marks; an empty bay reads nothing', () => {
+    const r = readoutOf(held([null, null, null]), 116, { pan: 3, to: [] });
+    expect(r.readout.replace(/ held$/, '')).toBe('–');
+    expect(r.readLabs).toEqual(['google']);
+    expect(r.heldSaid).toContain('none of it priced');
+    expect(readoutOf([], 116, { pan: 0, to: [] }).readout).toBe('');
+  });
+
+  test('the plate\'s unpriced gutter has a `–` label after the decades, at the gutter, with no token (not a mesh)', () => {
+    const items = world(300);
+    const { table, t } = lay(items, { arrange: 'plate' });
+    const last = table.decades[table.decades.length - 1]!;
+    expect(last).toEqual({ token: '', y: Math.round(t.plate!.gutter), label: '–' });
+    expect(table.decades.filter((d) => d.token === '')).toHaveLength(1);
+    expect(table.decades.slice(0, -1).every((d) => d.token.startsWith('$>') && d.y < last.y)).toBe(true);
+    expect(lay(items, { arrange: 'when' }).table.decades).toHaveLength(0);
+  });
+});
+
+group('A8: one readout format across a stage\'s bays', () => {
+  const held = (costs: (number | null)[]) => costs.map((c) => conv({ cost: c }));
+  test('`held` only if every bay has room for it', () => {
+    for (const unit of [72, 90, 116]) {
+      const bays = [held([0.5]), held([12_000.5, 900]), held([null])];
+      const word = bays.every((b) => wordFits(b, unit));
+      const reads = bays.map((b) => readoutOf(b, unit, { pan: 0, to: [] }, word).readout);
+      expect(new Set(reads.map((s) => s.endsWith(' held'))).size).toBe(1);
+      for (const s of reads) expect(s.length * 6.9).toBeLessThanOrEqual(unit - 10 - 16 + 1);
+    }
+    // A wide unit with short figures says `held` in every bay.
+    expect([held([0.5]), held([3])].every((b) => wordFits(b, 116))).toBe(true);
+  });
 });
 
 group('A7: the dense pan\'s jewels float just above the ridge and follow it', () => {

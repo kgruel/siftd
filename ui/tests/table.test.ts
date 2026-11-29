@@ -327,9 +327,10 @@ group('the plate', () => {
     const n = targetsFor(narrowed.seq)!;
     const ten = items.findIndex((c, i) => c.cost === 9 && i % 2 === 1);
     expect(n.y[ten]).toBe(g.y[ten]);
-    // The decades are meshes.
-    expect(t.decades.map((d) => d.token)).toEqual(['$>0.01', '$>0.1', '$>1', '$>10']);
-    expect(t.decades.map((d) => d.label)).toEqual(['$.01', '$.1', '$1', '$10']);
+    // The decades are meshes; after them the unpriced gutter's `–` (A5), which has no token: it is not one.
+    expect(t.decades.map((d) => d.token)).toEqual(['$>0.01', '$>0.1', '$>1', '$>10', '']);
+    expect(t.decades.map((d) => d.label)).toEqual(['$.01', '$.1', '$1', '$10', '–']);
+    expect(t.decades[4]!.y).toBeGreaterThan(t.decades[0]!.y);
   });
 
   test('trails run to the end time; a resumed session is a short tail; combs at rest only past a normal count', () => {
