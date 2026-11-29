@@ -1,7 +1,9 @@
 // Ghost arcs (Note 8): where a bay's grains would really go were its mesh lifted.
 // The sift routes each held grain (`Targets.route`): to the next mesh downstream
-// that would hold it too, or to the pan. Here each of a bay's 200 heaviest gets
-// its landing: on that bay's pile or crest; or in the pan as it is arranged now
+// that would hold it too, or to the pan. Up to 200 are drawn, a sample across
+// those destinations in proportion to how many go to each (every destination at
+// least one; within one the heaviest first, its unpriced never left out), and
+// each gets its landing: on that bay's pile or crest; or in the pan as it is arranged now
 // (WHEN at its true time on the surface there, PLATE at its time and cost, the
 // compartments on top of its own, or a new-strata zone). A grain outside the
 // pan's clock lands in the gutter beyond that edge, spread by how far outside it
@@ -10,7 +12,7 @@ import { HELD, type Targets } from './store';
 import { crestAt, skyAt } from './strata';
 import { xOf } from './clock';
 
-/** A bay hovered shows at most this many arcs, the heaviest. */
+/** A bay hovered shows at most this many arcs, sampled across where they go. */
 export const GHOSTS = 200;
 /** The pan's gutter each side of the clock (table.ts's PAD), and how far inside it a landing stays. */
 const GUTTER_W = 28, EDGE_IN = 3, EDGE_OUT = 4;
@@ -60,25 +62,92 @@ function inBay(t: Targets, i: number, m: number): [number, number] {
   return [x, skyAt(b.sky, x, b.floor) - 1];
 }
 
-/** Every held grain of `bay`, its route, and the landings of the heaviest GHOSTS. Memoised per answer. */
+/**
+ * How many of `cap` draws each destination gets: in proportion to its size (largest remainder),
+ * at least one for every destination that has any, never more than it has.
+ */
+export function allocate(sizes: readonly number[], cap: number): number[] {
+  const total = sizes.reduce((s, n) => s + n, 0);
+  if (total <= cap) return sizes.slice();
+  const live = sizes.map((n, d) => [n, d] as const).filter(([n]) => n > 0);
+  const out = sizes.map(() => 0);
+  // More destinations than draws: the largest each get one.
+  if (live.length >= cap) {
+    live.sort((a, b) => b[0] - a[0] || a[1] - b[1]).slice(0, cap).forEach(([, d]) => { out[d] = 1; });
+    return out;
+  }
+  const quota = sizes.map((n) => (cap * n) / total);
+  let left = cap;
+  for (const [n, d] of live) { out[d] = Math.min(n, Math.max(1, Math.floor(quota[d]!))); left -= out[d]!; }
+  // The minimum of one can overshoot: take back from the largest above their quota.
+  while (left < 0) {
+    let d = -1;
+    for (const [, e] of live) if (out[e]! > 1 && (d < 0 || out[e]! - quota[e]! > out[d]! - quota[d]!)) d = e;
+    if (d < 0) break;
+    out[d]!--; left++;
+  }
+  // The rest by largest remainder, ties to the larger destination, then the earlier.
+  while (left > 0) {
+    let d = -1;
+    for (const [n, e] of live) {
+      if (out[e]! >= n) continue;
+      if (d < 0) { d = e; continue; }
+      const re = quota[e]! - out[e]!, rd = quota[d]! - out[d]!;
+      if (re > rd + 1e-9 || (Math.abs(re - rd) <= 1e-9 && sizes[e]! > sizes[d]!)) d = e;
+    }
+    if (d < 0) break;
+    out[d]!++; left--;
+  }
+  return out;
+}
+
+/**
+ * The `k` drawn of one destination's grains: the heaviest first, but its unpriced (the lightest)
+ * get their share too, at least one when it has any and draws two or more.
+ */
+export function pickOf(t: Targets, list: readonly number[], k: number): number[] {
+  if (k >= list.length) return list.slice();
+  const heavy = (a: number, b: number) => t.mass[b]! - t.mass[a]! || a - b;
+  const priced = list.filter((i) => !Number.isNaN(t.cost[i]!)).sort(heavy);
+  const unpriced = list.filter((i) => Number.isNaN(t.cost[i]!)).sort(heavy);
+  if (unpriced.length === 0 || priced.length === 0) return (priced.length > 0 ? priced : unpriced).slice(0, k);
+  const share = unpriced.length / list.length;
+  const u = k >= 2 ? Math.min(unpriced.length, k - 1, Math.max(1, Math.round(k * share))) : Math.round(share);
+  const p = Math.min(priced.length, k - u);
+  return [...priced.slice(0, p), ...unpriced.slice(0, k - p)];
+}
+
+/** Where a held grain goes, for the sample: a bay (its mesh index), or a part of the pan. */
+const PAN_IN = -1, PAN_EARLY = -2, PAN_LATE = -3, PAN_FRESH = -4;
+const boxDest = (box: number) => -10 - box;
+
+/** Every held grain of `bay`, its route, and the landings of a sample of GHOSTS across its destinations. Memoised per answer. */
 export function ghostsOf(t: Targets, bay: number): Ghosts {
   if (memo && memo.seq === t.seq && memo.bay === bay) return memo;
-  const all: number[] = [];
   let pan = 0, edge = 0;
   const bays = new Map<number, number>();
-  const k = t.clock;
+  const k = t.clock, timed = t.mode === 'when' || t.mode === 'plate';
+  const byDest = new Map<number, number[]>();
   for (let i = 0; i < t.n; i++) {
     if (t.bay[i] !== bay || !(t.f[i]! & HELD)) continue;
-    all.push(i);
     const to = t.route[i]!;
+    let dest = to;
     if (to >= 0) bays.set(to, (bays.get(to) ?? 0) + 1);
     else {
       pan++;
-      if (k && (t.mode === 'when' || t.mode === 'plate') && t.at[i]! > 0 && (t.at[i]! < k.t0 || t.at[i]! > k.t1)) edge++;
+      dest = PAN_IN;
+      if (k && timed && t.at[i]! > 0 && (t.at[i]! < k.t0 || t.at[i]! > k.t1)) { edge++; dest = t.at[i]! < k.t0 ? PAN_EARLY : PAN_LATE; }
+      else if (!timed) { const box = t.facet[i]!; dest = box >= 0 && box * 2 + 1 < t.boxes.length ? boxDest(box) : PAN_FRESH; }
     }
+    let list = byDest.get(dest);
+    if (!list) byDest.set(dest, (list = []));
+    list.push(i);
   }
-  all.sort((a, b) => t.mass[b]! - t.mass[a]! || a - b);
-  const pick = all.slice(0, GHOSTS), n = pick.length;
+  const dests = [...byDest.keys()].sort((a, b) => b - a);
+  const shares = allocate(dests.map((d) => byDest.get(d)!.length), GHOSTS);
+  const pick = dests.flatMap((d, j) => pickOf(t, byDest.get(d)!, shares[j]!));
+  pick.sort((a, b) => t.mass[b]! - t.mass[a]! || a - b);
+  const n = pick.length;
   const g: Ghosts = {
     seq: t.seq, bay, n, i: Int32Array.from(pick), x: new Float32Array(n), y: new Float32Array(n), a: new Float32Array(n).fill(1), to: new Int16Array(n), pan, edge, bays,
   };

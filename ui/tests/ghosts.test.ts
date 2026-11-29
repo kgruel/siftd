@@ -30,6 +30,7 @@ function corpus(n: number, every = DAY / 3, name = (i: number) => `ws${i % 5}`):
     };
   });
 }
+const range = (lo: number, hi: number) => Array.from({ length: Math.max(0, hi - lo) }, (_, k) => lo + k);
 const layout = (items: Item[], over: Partial<TableInput>): Targets => targetsFor(layoutTable({
   width: 1440, height: 900, committed: 0, drafting: false, items, band: items.map(() => 0), openId: '', arrange: 'when', offset: 0, epoch: NOW, ...over,
 }).seq)!;
@@ -58,15 +59,21 @@ group('routing', () => {
     seedCorpus(null);
   });
 
-  test('a bay\'s ghosts are its 200 heaviest, landing in the bay downstream or in the pan', () => {
+  test('a bay\'s ghosts are 200 sampled across where they go, landing in the bay downstream or in the pan', () => {
     const items = corpus(3000, DAY / 40);
     const band = items.map((_, i) => (i % 3 === 0 ? 0 : i % 3 === 1 ? 1 : 2));
     const route = items.map((_, i) => (band[i] === 0 ? (i % 2 === 0 ? 1 : 2) : 2));
     const t = layout(items, { committed: 2, band, route, stack: 'a|b' });
     const g = ghostsOf(t, 0);
     expect(g.n).toBe(GHOSTS);
-    const heaviest = Math.min(...Array.from(g.i).map((i) => t.mass[i]!));
-    for (let i = 0; i < t.n; i++) if (band[i] === 0 && !g.i.includes(i)) expect(t.mass[i]!).toBeLessThanOrEqual(heaviest);
+    // Half go to bay 1, half to the pan: so do half the arcs (not the costliest wherever they go).
+    const toBay = Array.from(g.to).filter((to) => to === 1).length;
+    expect(Math.abs(toBay - 100)).toBeLessThanOrEqual(2);
+    // Within bay 1's share the priced drawn are its heaviest priced.
+    const drawn = new Set(g.i);
+    const mine = range(0, t.n).filter((i) => band[i] === 0 && route[i] === 1 && !Number.isNaN(t.cost[i]!));
+    const lightest = Math.min(...mine.filter((i) => drawn.has(i)).map((i) => t.mass[i]!));
+    for (const i of mine) if (!drawn.has(i)) expect(t.mass[i]!).toBeLessThanOrEqual(lightest);
     const b1 = t.bays[1]!;
     for (let q = 0; q < g.n; q++) {
       const i = g.i[q]!;
