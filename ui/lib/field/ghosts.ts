@@ -17,7 +17,7 @@ import { eachIn } from './grid';
 import { BAY_TOP, BEAD_GAP, BEADS, MANY, PAD, SCREEN, SIDES, SIDES_MANY } from '../table';
 import { READ_CHAR, READ_MARK, READ_PAD, money } from '../sift';
 import { rgba, type Paint } from './palette';
-import { MONO, MONO_EM } from '../type';
+import { STAMP, stampWidth } from '../type';
 import type { Ctx2D } from '../../app.contract.d.ts';
 
 /** A bay hovered shows at most this many arcs, sampled across where they go. */
@@ -29,10 +29,10 @@ export const BEAD_R = [2, 2.15, 2.3, 2.5] as const;
 export const GUTTER_R = 1.6, GUTTER_PITCH = 3.4, GUTTER_ROW = 2.95;
 /** The gutter's talus stands at most this share of the field band, its outer column this share of its inner. */
 const TALUS_H = 0.33, TALUS_TOE = 0.3;
-/** The captions' type: counts, so telemetry (Martian Mono, px and tracking px). */
-export const CAPTION_PX = 9, CAPTION_TRACK = 1;
-/** A caption's width as placed: Martian Mono is one advance a letter (lib/type.ts); the draw measures the real one for its halo. */
-export const captionW = (s: string) => s.length * (CAPTION_PX * MONO_EM + CAPTION_TRACK);
+/** The captions' type: counts stamped on the drawing, so the Stamp face (Silkscreen at its 8 px, tracked a whole px). */
+export const CAPTION_PX = 8, CAPTION_TRACK = 1;
+/** A caption's width as placed: Silkscreen's own advances (lib/type.ts); the draw measures the real one for its halo. */
+export const captionW = (s: string) => stampWidth(s, CAPTION_PX, CAPTION_TRACK);
 
 /**
  * A count drawn while the arcs show: its text, where its baseline starts (or ends, or centres), and
@@ -1098,7 +1098,21 @@ export const darkShare = (crowd: number) => (crowd <= 1 ? 1 : Math.min(1, BEAM_C
  * so the whole fan is at most a few dozen strokes. Rings the same, by ore and RING_LEVELS. With many
  * steps and butt ends the grade has no visible joins.
  */
-export interface GhostStrokes { seg: Float32Array; arcAt: Int32Array; arcStart: Int32Array; ringAt: Int32Array; ringStart: Int32Array }
+export interface GhostStrokes {
+  seg: Float32Array; arcAt: Int32Array; arcStart: Int32Array; ringAt: Int32Array; ringStart: Int32Array;
+  /** Per arc its apex (x, y; NaN where its apex is an end or is not drawn), and the apexes bucketed as the pieces are. */
+  apex: Float32Array; apexAt: Int32Array; apexStart: Int32Array;
+}
+
+/**
+ * The arcs are construction lines, drafted: a hairline dash of this on and off (px). Its period is the
+ * ramp's piece (RAMP_PX / RAMP_SEGS), and the pieces past the ramp are cut at whole periods, so the
+ * dash runs on unbroken from one piece to the next.
+ */
+export const DASH = [2.25, 1.75] as const;
+export const DASH_PERIOD = DASH[0] + DASH[1];
+/** The tick across each arc at its apex: this long (px), square to the arc (upright, as the arc is level there). */
+export const APEX_TICK = 4;
 let strokesMemo: { g: Ghosts; dark: boolean; s: GhostStrokes } | null = null;
 
 export function ghostStrokes(t: Targets, g: Ghosts, colours = 4, dark = false): GhostStrokes {
@@ -1109,7 +1123,7 @@ export function ghostStrokes(t: Targets, g: Ghosts, colours = 4, dark = false): 
     const v = 1 - u, a = g.arc;
     return 3 * (v * v * (a[o + d + 2]! - a[o + d]!) + 2 * v * u * (a[o + d + 4]! - a[o + d + 2]!) + u * u * (a[o + d + 6]! - a[o + d + 4]!));
   };
-  const arcB = new Int32Array(g.n * K).fill(-1), ringB = new Int32Array(g.n);
+  const arcB = new Int32Array(g.n * K).fill(-1), ringB = new Int32Array(g.n), apexB = new Int32Array(g.n).fill(-1), apex = new Float32Array(g.n * 2);
   const NS = 64, len = new Float32Array(NS + 1);
   for (let q = 0; q < g.n; q++) {
     const i = g.i[q]!, o = q * 8, col = Math.min(colours - 1, t.c[i]!);
@@ -1124,7 +1138,9 @@ export function ghostStrokes(t: Targets, g: Ghosts, colours = 4, dark = false): 
       while (k < NS && len[k]! < s) k++;
       return (k - 1 + (s - len[k - 1]!) / Math.max(1e-6, len[k]! - len[k - 1]!)) / NS;
     };
-    const cutAt = (k: number) => (total < 2 * RAMP_PX ? (k / K) * total : k <= RAMP_SEGS ? (k / RAMP_SEGS) * RAMP_PX : RAMP_PX + ((k - RAMP_SEGS) / (K - RAMP_SEGS)) * (total - RAMP_PX));
+    // Past the ramp, cut at whole dash periods (the last piece ends where the arc does).
+    const cutAt = (k: number) => (total < 2 * RAMP_PX ? (k / K) * total : k <= RAMP_SEGS ? (k / RAMP_SEGS) * RAMP_PX
+      : k >= K ? total : Math.min(total, RAMP_PX + Math.round((((k - RAMP_SEGS) / (K - RAMP_SEGS)) * (total - RAMP_PX)) / DASH_PERIOD) * DASH_PERIOD));
     // The dear a little stronger; a crowd shares its ink (less in the dark, where it adds); past an edge
     // the older fainter; never under the floor while it is drawn at all.
     const share = g.w[q]! * (dark ? darkShare(g.crowd[q]!) : 1);
@@ -1140,6 +1156,15 @@ export function ghostStrokes(t: Targets, g: Ghosts, colours = 4, dark = false): 
       const lv = Math.min(ARC_LEVELS, Math.round(ink * arcRamp((sa + sb) / 2 / RAMP_PX) * fadeOut((sa + sb) / 2) * ARC_LEVELS));
       if (lv > 0) arcB[q * K + k] = col * ARC_LEVELS + lv - 1;
     }
+    // Its apex: the highest point drawn, ticked where it is not an end (a hop that only climbs or falls has none).
+    let top = 0;
+    for (let k = 1; k <= NS; k++) if (P(o, k / NS, 1) < P(o, top / NS, 1)) top = k;
+    const sTop = len[top]!;
+    apex[q * 2] = NaN; apex[q * 2 + 1] = NaN;
+    if (top > 0 && top < NS && sTop < total - DASH_PERIOD && g.rise[q]! >= 1) {
+      const lv = Math.min(ARC_LEVELS, Math.round(ink * arcRamp(sTop / RAMP_PX) * fadeOut(sTop) * ARC_LEVELS));
+      if (lv > 0) { apex[q * 2] = P(o, top / NS, 0); apex[q * 2 + 1] = P(o, top / NS, 1); apexB[q] = col * ARC_LEVELS + lv - 1; }
+    }
     ringB[q] = g.own[q] ? col * RING_LEVELS + Math.max(1, Math.min(RING_LEVELS, Math.round(g.a[q]! * Math.max(0.45, g.w[q]!) * RING_LEVELS))) - 1 : -1;
   }
   const sort = (keys: Int32Array, buckets: number) => {
@@ -1150,17 +1175,17 @@ export function ghostStrokes(t: Targets, g: Ghosts, colours = 4, dark = false): 
     keys.forEach((b, j) => { if (b >= 0) at[fill[b]!++] = j; });
     return { at, start };
   };
-  const arcs = sort(arcB, colours * ARC_LEVELS), rings = sort(ringB, colours * RING_LEVELS);
-  const s: GhostStrokes = { seg, arcAt: arcs.at, arcStart: arcs.start, ringAt: rings.at, ringStart: rings.start };
+  const arcs = sort(arcB, colours * ARC_LEVELS), rings = sort(ringB, colours * RING_LEVELS), apexes = sort(apexB, colours * ARC_LEVELS);
+  const s: GhostStrokes = { seg, arcAt: arcs.at, arcStart: arcs.start, ringAt: rings.at, ringStart: rings.start, apex, apexAt: apexes.at, apexStart: apexes.start };
   strokesMemo = { g, dark, s };
   return s;
 }
 
-/** The counts while the arcs show, in the field's small tracked telemetry, each on a soft halo of the page. */
+/** The counts while the arcs show, stamped (Silkscreen, 8 px, tracked 1), each on a plate of the page. */
 export function drawGhostLabels(c: Ctx2D, P: Paint, g: Ghosts): void {
   if (g.labels.length === 0 || typeof c.fillText !== 'function') return;
   c.save();
-  c.font = `${CAPTION_PX}px ${MONO}`;
+  c.font = `${CAPTION_PX}px ${STAMP}`;
   (c as { letterSpacing?: string }).letterSpacing = `${CAPTION_TRACK}px`;
   c.textBaseline = 'alphabetic';
   for (const l of g.labels) {

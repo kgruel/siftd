@@ -20,13 +20,13 @@
 // A draw returns true while anything moves; at rest nothing runs.
 import type { Ctx2D, Frame } from '../../app.contract.d.ts';
 import { ALPHAS, COLOURS, darkFromInk, paint, type Paint } from './palette';
-import { DIAMOND, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MERGED, WEAVE, targetsFor, type Strata, type Targets } from './store';
+import { DIAMOND, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, targetsFor, type Strata, type Targets } from './store';
 import { NODES, S, followed, landAll, retarget, step, wires, wiresAwake, type Wire } from './sim';
 import { LOUPE_OMEGA, LOUPE_R, distort, inBand, magnification, pick, reveal, revealing, shownAt } from './lens';
 import { snapSpan } from './clock';
 import { eachIn } from './grid';
 import { crestAt, drawStrata, lerpStrata } from './strata';
-import { ARC_LEVELS, RING_LEVELS, drawGhostLabels, ghostStrokes, ghostSummary, ghostsOf } from './ghosts';
+import { APEX_TICK, ARC_LEVELS, DASH, RING_LEVELS, drawGhostLabels, ghostStrokes, ghostSummary, ghostsOf } from './ghosts';
 import { BAY_JEWEL_SCALE, BEADS } from '../table';
 
 type C = Ctx2D;
@@ -604,8 +604,10 @@ function drawTethers(c: C, style: string, t: Targets, width: number, family = -1
 
 /** A fin's width (the strip's) and how far it stands proud of the wall: its shadow's length by Day. */
 export const FIN_W = 10, FIN_LIFT = 4;
-/** By Day, the fin's shadow on the wall and the ink on its edges. */
+/** By Day, the fin's shadow on the wall. */
 export const FIN_SHADOW = 0.17;
+/** A built fin's footing (px past each side, its thickness) and the datum under it (a ▼: half its width, its gap below the floor). */
+export const DATUM = { foot: 2, plate: 2, half: 3, gap: 4 } as const;
 
 /**
  * The openings of a fin of weave `weave` and pitch `gap`, from y0 to y1, as quads in the fin's own x
@@ -726,6 +728,16 @@ function drawScreens(c: C, P: Paint, t: Targets, height: number) {
       c.strokeStyle = rgbaOf(chalk, gate ? 0.95 : 0.62);
       edges();
     }
+    if (built) {
+      // Where the bay meets its screen: the fin's footing on the floor line, and a datum under it.
+      const fx = x + bend(floor), ink = dark ? rgbaOf(T.ink, 0.7) : T['ink.soft'];
+      c.fillStyle = ink;
+      c.fillRect(Math.round(fx) - DATUM.foot, floor - 1, FIN_W + 2 * DATUM.foot, DATUM.plate);
+      c.beginPath();
+      const cx = Math.round(fx) + FIN_W / 2;
+      c.moveTo(cx - DATUM.half, floor + DATUM.gap); c.lineTo(cx + DATUM.half, floor + DATUM.gap); c.lineTo(cx, floor + DATUM.gap + DATUM.half);
+      c.fill();
+    }
     c.restore();
   }
   // Night: what is kept goes through the gate, and only what is kept emits. The pan's edge is lit.
@@ -745,6 +757,12 @@ function drawScreens(c: C, P: Paint, t: Targets, height: number) {
 
 // ---- The ruler's minor ticks (canvas; the labels are DOM buttons) ---------------------------
 
+/**
+ * The ruler, drafted: a minor graduation each unit the brush snaps to (RULE.minor), each period a longer one
+ * (RULE.span), a named period's beside its name (RULE.named, the name set RULE.inset to its right), and
+ * where a year begins one down the ruler's whole depth (RULE.year), in the ink a step darker.
+ */
+export const RULE = { minor: 2, span: 4, named: 13, year: 19, inset: 4 } as const;
 function drawRuler(c: C, P: Paint, t: Targets) {
   const k = t.clock;
   if (!k || (t.mode !== 'when' && t.mode !== 'plate' && t.mode !== 'strip')) return;
@@ -753,8 +771,23 @@ function drawRuler(c: C, P: Paint, t: Targets) {
   c.lineWidth = 1;
   c.beginPath();
   const step = Math.max(1, Math.ceil(k.ticks.length / 300));
-  for (let j = 0; j < k.ticks.length; j += step) { const x = Math.round(k.ticks[j]!) + 0.5; c.moveTo(x, y + 1); c.lineTo(x, y + 4); }
+  for (let j = 0; j < k.ticks.length; j += step) { const x = Math.round(k.ticks[j]!) + 0.5; c.moveTo(x, y + 1); c.lineTo(x, y + 1 + RULE.minor); }
   c.stroke();
+  const marks = k.marks, kinds = k.markKind;
+  if (marks && kinds && t.mode !== 'strip') {
+    for (const kind of [MARK_SPAN, MARK_NAMED, MARK_YEAR]) {
+      c.strokeStyle = kind === MARK_YEAR ? P.t['ink.soft'] : P.t['ink.mute'];
+      c.beginPath();
+      let any = false;
+      for (let j = 0; j < marks.length; j++) {
+        if (kinds[j] !== kind) continue;
+        const x = Math.round(marks[j]!) + 0.5, len = kind === MARK_YEAR ? RULE.year : kind === MARK_NAMED ? RULE.named : RULE.span;
+        c.moveTo(x, y + 1); c.lineTo(x, y + 1 + len);
+        any = true;
+      }
+      if (any) c.stroke();
+    }
+  }
   if (t.mode === 'plate') {
     // The decades: dashed graticule across the plate.
     c.strokeStyle = P.t['line'];
@@ -1211,15 +1244,31 @@ function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
   c.lineWidth = 0.75;
   c.lineCap = 'butt';
   const arcTop = P.dark ? 0.5 : 0.42;
+  const inkOf = (b: number) => rgbaOf(inks[Math.floor(b / ARC_LEVELS)]!, Math.round((((b % ARC_LEVELS) + 1) / ARC_LEVELS) * arcTop * 1000) / 1000);
+  // Construction lines: dashed hairlines, each piece starting on a whole period (ghosts.ts, DASH).
+  c.setLineDash(DASH as unknown as number[]);
   for (let b = 0; b < COLOURS * ARC_LEVELS; b++) {
     const j0 = s.arcStart[b]!, j1 = s.arcStart[b + 1]!;
     if (j0 === j1) continue;
-    c.strokeStyle = rgbaOf(inks[Math.floor(b / ARC_LEVELS)]!, Math.round((((b % ARC_LEVELS) + 1) / ARC_LEVELS) * arcTop * 1000) / 1000);
+    c.strokeStyle = inkOf(b);
     c.beginPath();
     for (let j = j0; j < j1; j++) {
       const o = s.arcAt[j]! * 8;
       c.moveTo(seg[o]!, seg[o + 1]!);
       c.bezierCurveTo(seg[o + 2]!, seg[o + 3]!, seg[o + 4]!, seg[o + 5]!, seg[o + 6]!, seg[o + 7]!);
+    }
+    c.stroke();
+  }
+  c.setLineDash([]);
+  // A tick across each arc at its apex, as a draughtsman marks a curve's vertex.
+  for (let b = 0; b < COLOURS * ARC_LEVELS; b++) {
+    const j0 = s.apexStart[b]!, j1 = s.apexStart[b + 1]!;
+    if (j0 === j1) continue;
+    c.strokeStyle = inkOf(b);
+    c.beginPath();
+    for (let j = j0; j < j1; j++) {
+      const q = s.apexAt[j]!, x = s.apex[q * 2]!, y = s.apex[q * 2 + 1]!;
+      c.moveTo(x, y - APEX_TICK / 2); c.lineTo(x, y + APEX_TICK / 2);
     }
     c.stroke();
   }

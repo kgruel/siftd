@@ -973,7 +973,9 @@ component App
                         // `other` (no token) and the new-strata zone's `new` (lib/table.ts FRESH_TOKEN) are plain text, not meshes.
                         if b.label != "" or b.mark != ""
                           if b.token != "" and b.token != "+new"
+                            // On the clock a period's name stands just right of its graduation (lib/field/draw.ts, RULE.inset).
                             button press=toggle(b.token) appearance="none" position="absolute" top=4 left=0 translate=`${b.x}px 0px` display="flex" align-items="center" gap=4 cursor="pointer" pointer-events="auto" tabindex=-1
+                              padding-left=(arrange == "when" or arrange == "plate" ? 4 : 0)
                               title=b.title aria-label=`${b.title}. Sift by it.` color=(b.kept > 0 ? "ink.soft" : "ink.mute") testId=`bin-${b.token}`
                               if b.mark != ""
                                 Mark(name=b.mark, size=11)
