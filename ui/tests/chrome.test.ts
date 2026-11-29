@@ -110,7 +110,9 @@ group('the director\'s rulings', () => {
     expect(block(app, 'PanHead')).toContain('role="group" aria-label="Arrange the field" title="Strata: arrange the field"');
     expect(block(app, 'ShareLine')).toContain('text label class=Meta');
     expect(block(app, 'Hints')).toContain('text "or" class=Meta');
-    expect(block(app, 'TrayFront')).toContain('text `held by ${kind}` class=Meta');
+    expect(block(app, 'TrayFront')).toContain('text "held by" class=Stamp color="ink.soft"');
+    expect(block(app, 'TrayFront')).toContain('text of class=Meta color="ink.soft"');
+    expect(block(app, 'TrayFront')).not.toContain('kept.ink');
     const hint = app.slice(app.indexOf('// What the next key does'), app.indexOf('// Sound, off until switched on'));
     expect(hint).not.toContain('class=Stamp');
   });

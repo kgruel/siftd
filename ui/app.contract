@@ -1137,7 +1137,7 @@ component App
                     class=Slab role="region" aria-labelledby="tray-title" testId="tray"
                     animation=(still ? "none" : "slideOut 200ms cubic-bezier(0.32, 0.72, 0, 1) both")
                     -exact-exit-animation=(still ? "none" : "slideBack 140ms ease-out both")
-                    TrayFront(kind=sieve.trayKind, value=sieve.trayValue, held=sieve.trayHeld, still=still, wide=true, keep=keepThese, shut=shut)
+                    TrayFront(of=sieve.trayOf, value=sieve.trayValue, held=sieve.trayHeld, still=still, wide=true, keep=keepThese, shut=shut)
                     scroll flex=1 min-height=0 padding="0 16px 48px 14px"
                       column role="list"
                         for r, i in sieve.tray key=r.id
@@ -1176,7 +1176,7 @@ component App
                       if sieve.trayOf != ""
                         // A chip's tray, as a page: what that mesh is holding.
                         column testId="tray" role="region" aria-labelledby="tray-title"
-                          TrayFront(kind=sieve.trayKind, value=sieve.trayValue, held=sieve.trayHeld, still=still, wide=false, keep=keepThese, shut=shut)
+                          TrayFront(of=sieve.trayOf, value=sieve.trayValue, held=sieve.trayHeld, still=still, wide=false, keep=keepThese, shut=shut)
                           column role="list"
                             for r, i in sieve.tray key=r.id
                               RowLine(r=r, i=(1000 + i), level="rail", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, ""), quoted=false, wide=false, room=0, over=peek(r.id, ""), aim=idle(false))
@@ -1281,7 +1281,7 @@ component HopperKey
 // a key beside the keys.
 component TrayFront
   props
-    kind: string
+    of: string
     value: string
     held: number
     still: bool
@@ -1292,7 +1292,10 @@ component TrayFront
     row box-sizing="border-box" align-items="center" padding=(wide ? "12px 12px 12px 15px" : "14px 0 12px 11px") gap=10 flex="none" box-shadow="inset 3px 0 0 var(--kept)"
       border-bottom=(wide ? "1.5px solid var(--line.strong)" : "none")
       column gap=3 flex=1 min-width=0
-        text `held by ${kind}` class=Meta color="kept.ink" id="tray-title" tabindex=-1 outline="none" role="heading" aria-level=2 testId="tray-title"
+        // `HELD BY`, stamped, then the mesh as it was written (`by:anthropic`): no pyrite here, the rule is the pyrite.
+        row align-items="baseline" gap=8 min-width=0 id="tray-title" tabindex=-1 outline="none" role="heading" aria-level=2 aria-label=`held by ${of}` testId="tray-title"
+          text "held by" class=Stamp color="ink.soft" flex="none" aria-hidden=true
+          text of class=Meta color="ink.soft" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" aria-hidden=true
         row align-items="baseline" column-gap=10 row-gap=2 flex-wrap=(wide ? "nowrap" : "wrap") class=Fact min-width=0
           text value color="ink" font-size=13 font-weight=500 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0 testId="tray-value"
           text plural(held, "conversation", "conversations") flex="none" color="ink.soft" testId="tray-held"

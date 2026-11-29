@@ -509,7 +509,7 @@ component RowLine
             // The cost is the strongest fact on the row.
             text (r.sum ? `Σ${r.cost}` : r.cost) class=Fact flex="0 0 4rem" text-align="right" color="ink" font-weight=500
         if r.why != "" and r.why != "no mention"
-          text r.why class=Fact font-size=11 color="kept.ink" flex="none" white-space="nowrap" max-width="9rem" overflow="hidden" text-overflow="ellipsis"
+          text r.why class=Fact font-size=11 color="ink.soft" flex="none" white-space="nowrap" max-width="9rem" overflow="hidden" text-overflow="ellipsis"
         // On the selected or open row the quiet facts step up to ink.soft: ink.mute on kept.wash is 4.4:1.
         text r.when class=Fact color=(current or selected ? "ink.soft" : "ink.mute") text-align="right" white-space="nowrap"
           flex=(level == "rail" ? "none" : wide ? "0 0 5.25rem" : "none")
