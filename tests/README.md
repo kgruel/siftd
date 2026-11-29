@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 212 | 3715 |
+| `tests/` | 212 | 3717 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 18 | 103 |
 | `tests/cli/` | 31 | 699 |
@@ -273,7 +273,7 @@ docstring so its row is meaningful.
 | [test_safecall.py](test_safecall.py) | 6 | Tests for siftd.safecall — safe operations with structured error handling. |
 | [test_scanner.py](test_scanner.py) | 30 | Tests for siftd.peek.scanner — session discovery utilities. |
 | [test_schema_fixtures.py](test_schema_fixtures.py) | 7 | Parametrized upgrade tests: load every checked-in schema fixture, run open_database(), |
-| [test_search.py](test_search.py) | 31 | Tests for search module. |
+| [test_search.py](test_search.py) | 33 | Tests for search module. |
 | [test_search_element_tags.py](test_search_element_tags.py) | 10 | WS2: filter-only search enumerates tagged elements; ranked hits carry tags. |
 | [test_search_log.py](test_search_log.py) | 14 | Tests for search-log storage: search_events + search_opens side tables. |
 | [test_search_render.py](test_search_render.py) | 12 | Tests for the painted search renderer (painted_bridge.render_search_block). |
