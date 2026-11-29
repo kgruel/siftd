@@ -102,6 +102,17 @@ test "the key to the grammar opens and shuts"
   tap "legend-shut"
   expect tree missing "legend"
 
+// `?` opens the key to the grammar from the well while the draft is empty (it is not typed); with a draft it is a letter.
+test "? opens the key from the well while the draft is empty, and is typed once there is a draft"
+  clock data
+  type "field" key "?"
+  expect tree has "legend"
+  expect state draft == ""
+  tap "legend-shut"
+  type "field" "sq"
+  type "field" key "?"
+  expect tree missing "legend"
+
 // The hopper's key lifts every mesh, so with none standing it sits flush and cannot be pressed.
 test "the hopper sits flush until a mesh stands, and then lifts them all"
   clock data

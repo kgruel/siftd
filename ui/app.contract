@@ -549,7 +549,7 @@ component App
     limit = sieve.openAt + 60
   action scrollRail
     if railAt >= 0
-      scrollIntoView(`row-${railAt}`, block="nearest")
+      scrollIntoView(`row-${railAt}`, block="center")
   // Home is beneath every other face, but its address may hold an older
   // stack: step back to it, then give it the stack as it is now.
   action toPan
@@ -676,7 +676,10 @@ component App
     if k == "/" and not busy
       preventDefault()
       focus("field")
-    if k == "?" and not busy
+    // While the draft is empty `?` opens help even from the well (a sift for a lone `?` means nothing); with a draft it is typed.
+    if k == "?" and (not busy or (typing and not labelling and draft == ""))
+      if busy
+        preventDefault()
       help = not help
     if reading
       if k == "Escape"
@@ -1156,7 +1159,7 @@ component App
                     class=Slab role="region" aria-labelledby="tray-title" testId="tray"
                     animation=(still ? "none" : "slideOut 200ms cubic-bezier(0.32, 0.72, 0, 1) both")
                     -exact-exit-animation=(still ? "none" : "slideBack 140ms ease-out both")
-                    TrayFront(of=sieve.trayOf, value=sieve.trayValue, held=sieve.trayHeld, still=still, wide=true, keep=keepThese, shut=shut)
+                    TrayFront(of=sieve.trayOf, held=sieve.trayHeld, still=still, wide=true, keep=keepThese, shut=shut)
                     scroll flex=1 min-height=0 padding="0 16px 48px 14px"
                       column role="list"
                         for r, i in sieve.tray key=r.id
@@ -1198,7 +1201,7 @@ component App
                       if sieve.trayOf != ""
                         // A chip's tray, as a page: what that mesh is holding.
                         column testId="tray" role="region" aria-labelledby="tray-title"
-                          TrayFront(of=sieve.trayOf, value=sieve.trayValue, held=sieve.trayHeld, still=still, wide=false, keep=keepThese, shut=shut)
+                          TrayFront(of=sieve.trayOf, held=sieve.trayHeld, still=still, wide=false, keep=keepThese, shut=shut)
                           column role="list"
                             for r, i in sieve.tray key=r.id
                               RowLine(r=r, i=(1000 + i), level="rail", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, ""), quoted=false, wide=false, room=0, over=peek(r.id, ""), aim=idle(false))
@@ -1265,7 +1268,10 @@ component Well
           if not typing
             text "press" class=Meta color="ink.soft"
           KeyName(name=(hintAt >= 0 or draft != "" ? "return" : stack != "" and typing ? "backspace" : "/"))
-          text (hintAt >= 0 ? "takes it" : draft != "" ? "stands it up" : stack != "" and typing ? "lifts the last" : "to sift") class=Meta color="ink.soft"
+          // A whole-pixel box: the caption is right-aligned against the keycap before it, and Martian Mono's
+          // fractional width would start that Departure Mono stamp between pixels (blurred at 1x).
+          view flex="none" width=monoW((hintAt >= 0 ? "takes it" : draft != "" ? "stands it up" : stack != "" and typing ? "lifts the last" : "to sift"), 10)
+            text (hintAt >= 0 ? "takes it" : draft != "" ? "stands it up" : stack != "" and typing ? "lifts the last" : "to sift") class=Meta color="ink.soft"
 
 // The hopper's key: every conversation, and the press that lifts every mesh. With nothing standing
 // it cannot act, so it sits flush (down, no shadow, out of the Tab order); the first mesh to stand
@@ -1296,7 +1302,6 @@ component HopperKey
 component TrayFront
   props
     of: string
-    value: string
     held: number
     still: bool
     wide: bool
@@ -1311,8 +1316,7 @@ component TrayFront
           text "held by" class=Stamp color="ink.soft" flex="none" aria-hidden=true
           text of class=Meta color="ink.soft" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" aria-hidden=true
         row align-items="baseline" column-gap=10 row-gap=2 flex-wrap=(wide ? "nowrap" : "wrap") class=Fact min-width=0
-          text value color="ink" font-size=13 font-weight=500 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0 testId="tray-value"
-          text plural(held, "conversation", "conversations") flex="none" color="ink.soft" testId="tray-held"
+          text plural(held, "conversation", "conversations") color="ink" font-size=13 font-weight=500 white-space="nowrap" flex="none" testId="tray-held"
       KeyButton(label="keep these instead", said="Keep these instead", tip="Turn the mesh over: keep what it holds", tid="tray-flip", still=still, press=keep)
       KeyGlyph(glyph="shut", said=(wide ? "Push the tray back" : "Back to what is kept"), tip="", tid="tray-shut", still=still, press=shut)
 
