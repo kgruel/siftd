@@ -31,6 +31,7 @@ the tag" respectively).
 | [_pi_identity_preflight.py](_pi_identity_preflight.py) | Private, fixture-only Pi identity exposure diagnostic (never an apply token). |
 | [_search_log_capture.py](_search_log_capture.py) | Shared search-log capture helpers used by api/search.py and api/conversations.py. |
 | [adapters.py](adapters.py) | Adapter discovery API. |
+| [atlas.py](atlas.py) | The atlas: every indexed conversation set down on one survey sheet by meaning, its places named, its kin known. |
 | [auth.py](auth.py) | Authentication helpers for sync remotes and serve. |
 | [backfill.py](backfill.py) | Backfill API wrappers. |
 | [caveats.py](caveats.py) | Caveats — editorial annotations threaded from execute through render. |

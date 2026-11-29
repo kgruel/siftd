@@ -300,6 +300,8 @@ def index() -> dict:
             {"method": "POST", "path": "/api/v1/tag", "description": "Apply, remove, rename, or delete tags"},
             {"method": "POST", "path": "/api/v1/sessions/{id}/tags", "description": "Queue a pending tag for a live session"},
             {"method": "GET", "path": "/api/v1/events/{id}", "description": "Get a single event by ID"},
+            {"method": "GET", "path": "/api/v1/atlas", "description": "Every conversation on one sheet by meaning, its places named"},
+            {"method": "GET", "path": "/api/v1/conversations/{id}/related", "description": "A conversation's nearest neighbours by meaning"},
         ],
     }
 
@@ -1015,6 +1017,45 @@ def conversation_detail(
          "window_start": window_start, "window_end": window_end},
         "detail", db_path,
         fidelity=fidelity,
+    )
+
+
+@get("/api/v1/atlas", sync_to_thread=True)
+def atlas_route(request: Request, db_path: Path) -> dict | Response:
+    """Every conversation the caller may see, set down on one sheet by meaning, its places named.
+
+    Read-only. A missing, empty or old index is a 200 whose ``status`` says so
+    (``no_index``, ``empty``, ``needs_rebuild``) with a ``hint``; a large cold
+    survey answers ``building`` while it is computed off the request.
+    """
+    from siftd.api.atlas import get_atlas
+
+    owner = _effective_owner(request, None)
+    return _dispatch("/api/v1/atlas", "GET", get_atlas, {"db_path": db_path, "owner": owner}, "atlas", db_path)
+
+
+@get("/api/v1/conversations/{id:str}/related", sync_to_thread=True)
+def conversation_related(
+    request: Request,
+    db_path: Path,
+    id: str,
+    n: int = Parameter(query="n", default=12),
+    kin: str = Parameter(query="kin", default="flag"),
+) -> dict | Response:
+    """A conversation's nearest conversations by meaning, on the atlas's vectors.
+
+    ``n`` (1 to 50, default 12); ``kin=flag`` (default) names each neighbour's
+    relation (``parent``, ``child``, ``fork``, ``sibling``), ``kin=exclude``
+    leaves kin out. 404 for an unknown id; 200 with ``related: []`` and a
+    ``status`` when there are no vectors.
+    """
+    from siftd.api.atlas import related_conversations
+
+    owner = _effective_owner(request, None)
+    return _dispatch(
+        "/api/v1/conversations/{id}/related", "GET", related_conversations,
+        {"id": id, "db_path": db_path, "n": n, "kin": kin, "owner": owner},
+        "related", db_path,
     )
 
 

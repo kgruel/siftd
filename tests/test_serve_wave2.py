@@ -5,8 +5,6 @@ detail without ``visible=metrics`` and the search without ``log`` answer exactly
 as they did.
 """
 
-import json
-
 import pytest
 
 pytest.importorskip("litestar")
@@ -83,5 +81,70 @@ class TestMetrics:
         assert len(body["turn_metrics"]["rows"]) == 2
 
 
-def _dump(payload) -> str:
-    return json.dumps(payload, sort_keys=True)
+@pytest.fixture(autouse=True)
+def _fresh_atlas_memory():
+    from siftd.api.atlas import clear_atlas_cache
+
+    clear_atlas_cache()
+    yield
+    clear_atlas_cache()
+
+
+class TestAtlas:
+    def test_the_sheet_has_the_wires_shape(self, archive, client):
+        r = client.get("/api/v1/atlas")
+        assert r.status_code == 200
+        body = r.json()
+        assert list(body) == ["status", "index", "layout", "points", "clusters", "unplaced"]
+        assert body["status"] == "ready"
+        assert set(body["index"]) == {"built_at", "model", "dimension", "conversations_indexed",
+                                      "conversations_total", "chunks"}
+        assert set(body["layout"]) == {"method", "version", "k", "epochs", "seed", "survey", "surveyed_at",
+                                       "placed_later", "neighbours_kept"}
+        points = body["points"]
+        assert list(points) == ["ids", "x", "y", "cluster", "nn"]
+        n = len(archive.ids)
+        assert [len(points[k]) for k in ("ids", "x", "y", "cluster")] == [n] * 4 and len(points["nn"]) == 3 * n
+        assert all(-1 <= v <= 1 for v in points["x"] + points["y"])
+        place = body["clusters"][0]
+        assert list(place) == ["id", "size", "name", "terms", "workspace", "harness", "centre", "exemplars"]
+        assert set(place["workspace"]) == {"name", "path", "share"} and set(place["harness"]) == {"name", "share"}
+        assert body["unplaced"] == {"count": 0, "ids": []}
+        assert client.get("/api/v1/atlas").content == r.content  # the cached answer, byte for byte
+
+    def test_no_index_is_a_200_with_a_hint(self, archive, client):
+        archive.embed_db.unlink()
+        r = client.get("/api/v1/atlas")
+        assert r.status_code == 200
+        body = r.json()
+        assert (body["status"], body["hint"], body["index"], body["layout"]) == ("no_index", "siftd embed", None, None)
+        assert body["points"] == {"ids": [], "x": [], "y": [], "cluster": [], "nn": []}
+        assert body["clusters"] == [] and body["unplaced"]["count"] == len(archive.ids)
+
+    def test_the_index_lists_the_new_routes(self, client):
+        paths = {e["path"] for e in client.get("/api/v1").json()["endpoints"]}
+        assert {"/api/v1/atlas", "/api/v1/conversations/{id}/related"} <= paths
+
+
+class TestRelated:
+    def test_neighbours_with_kin_flagged_or_left_out(self, archive, client):
+        cid = archive.ids["lighthouse1"]
+        body = client.get(f"/api/v1/conversations/{cid}/related").json()
+        assert list(body) == ["id", "status", "basis", "index", "related", "dropped"]
+        assert body["id"] == cid and body["status"] == "ready" and len(body["related"]) == 12
+        assert body["basis"] == "conversation-mean-centred" and body["dropped"] == {"duplicate": 0}
+        assert all(list(row) == ["id", "score", "kin"] for row in body["related"])
+        assert {row["kin"] for row in body["related"]} - {None} <= {"parent", "sibling"}
+        short = client.get(f"/api/v1/conversations/{cid}/related", params={"n": 3, "kin": "exclude"}).json()
+        assert len(short["related"]) == 3 and all(row["kin"] is None for row in short["related"])
+
+    def test_an_unknown_id_is_404_and_bad_knobs_400(self, archive, client):
+        assert client.get("/api/v1/conversations/NOPE/related").status_code == 404
+        cid = archive.ids["orchard0"]
+        assert client.get(f"/api/v1/conversations/{cid}/related", params={"n": 51}).status_code == 400
+        assert client.get(f"/api/v1/conversations/{cid}/related", params={"kin": "only"}).status_code == 400
+
+    def test_no_vectors_is_a_200_with_a_status(self, archive, client):
+        archive.embed_db.unlink()
+        body = client.get(f"/api/v1/conversations/{archive.ids['orchard0']}/related").json()
+        assert (body["status"], body["related"]) == ("no_index", [])

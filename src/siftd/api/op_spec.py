@@ -104,6 +104,10 @@ SPECS: dict[tuple[str, str], OpSpec] = {
         wire_excludes=frozenset({"db_path"}),
         wire_remaps={"lambda_": "lambda"},
     ),
+    ("/api/v1/conversations/{id}/related", "GET"): OpSpec(
+        wire_excludes=_WIRE_EXCLUDE_COMMON,
+        not_found_on_none=True,
+    ),
     ("/api/v1/stats", "GET"): OpSpec(
         wire_excludes=_WIRE_EXCLUDE_COMMON,
     ),

@@ -10,6 +10,7 @@ place-name may use.
 from __future__ import annotations
 
 import json
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -56,21 +57,24 @@ class Archive:
 
 def _topic_centres() -> dict[str, np.ndarray]:
     rng = np.random.default_rng(7)
-    return {name: rng.normal(size=DIM) for name in TOPICS}
+    return {name: 3.0 * rng.normal(size=DIM) for name in TOPICS}
 
 
 def chunk_vector(centre: np.ndarray, rng: np.random.Generator) -> list[float]:
     """One chunk near ``centre``."""
-    v = centre + rng.normal(scale=0.35, size=DIM)
+    v = centre + rng.normal(scale=1.2, size=DIM)
     return (v / np.linalg.norm(v)).astype(np.float32).tolist()
 
 
-def build_archive(root: Path, *, embed_db: Path | None = None, owners: bool = False) -> Archive:
+def build_archive(
+    root: Path, *, embed_db: Path | None = None, owners: bool = False, indexed: list[str] | None = None,
+) -> Archive:
     """Write the main database and its index under ``root`` (the index at ``embed_db`` if given).
 
     Names: ``<topic><n>`` for n in 0..8. ``lighthouse0`` is a swarm parent with
     sub-agents ``lighthouse1``..``lighthouse3`` and a fork ``lighthouse4``. With
     ``owners``, the glacier conversations belong to ``bob`` and the rest to ``alice``.
+    ``indexed`` names the conversations the index holds (all of them by default).
     """
     db = root / "siftd.db"
     embed_path = embed_db or (root / "embeddings.db")
@@ -129,7 +133,7 @@ def build_archive(root: Path, *, embed_db: Path | None = None, owners: bool = Fa
             conn.execute("INSERT INTO conversation_owners VALUES (?,?,?,?)", (cid, owner, None, "2026-11-01T00:00:00Z"))
     conn.commit()
     conn.close()
-    write_index(embed_path, archive, list(ids))
+    write_index(embed_path, archive, list(ids) if indexed is None else indexed)
     return archive
 
 
@@ -151,13 +155,14 @@ def calls_for(topic: str, n: int, ws_path: str) -> list[tuple[str, dict]]:
 def write_index(path: Path, archive: Archive, names_or_ids: list[str], *, built_at: str = BUILT_AT) -> None:
     """Index the given conversations (names from ``archive.ids``, or ids) with seeded vectors."""
     centres = _topic_centres()
+    name_of = {cid: name for name, cid in archive.ids.items()}
     conn = open_embeddings_db(path)
     try:
         for key in names_or_ids:
             cid = archive.ids.get(key, key)
             topic = archive.topic_of[cid]
             words = TOPICS[topic][2]
-            rng = np.random.default_rng(int(cid[-6:], 36) % (2**32))
+            rng = np.random.default_rng(zlib.crc32(name_of[cid].encode()))
             for k in range(3):
                 text = f"{' '.join(words)} {words[k + 1]} send_message update_goal the work"
                 store_chunk(conn, cid, "exchange", text, chunk_vector(centres[topic], rng))

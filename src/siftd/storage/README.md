@@ -26,6 +26,7 @@ See [Storage](../../../docs/concepts/storage.md) for where data lives, deduplica
 | Module | Summary |
 |--------|---------|
 | [_pi_identity_preflight.py](_pi_identity_preflight.py) | Private fixture-only Pi diagnostic snapshot; no writes or schema repair. |
+| [atlas_vectors.py](atlas_vectors.py) | Per-conversation vectors for the atlas and related conversations, read from the embeddings index. |
 | [attributes.py](attributes.py) | Read/write operations for the polymorphic attributes table (schema v4). |
 | [blobs.py](blobs.py) | Content-addressable blob storage for deduplication. |
 | [conversation_stats.py](conversation_stats.py) | Materialized conversation stats table. |
@@ -43,6 +44,7 @@ See [Storage](../../../docs/concepts/storage.md) for where data lives, deduplica
 | [sessions.py](sessions.py) | Live session tracking and pending tag storage. |
 | [sql_helpers.py](sql_helpers.py) | SQL helper utilities for query building and result processing. |
 | [sqlite.py](sqlite.py) | SQLite storage adapter for siftd. |
+| [survey.py](survey.py) | Main-database reads the atlas survey needs: who may see what, where each conversation ran, its kin, the tool vocabulary. |
 | [tags.py](tags.py) | Tag CRUD operations for siftd storage. |
 | [turn_metrics.py](turn_metrics.py) | Per-response and per-call facts a conversation's turn metrics are summed from: tokens, cost, model, times. |
 | [turns.py](turns.py) | The one fold from stored events to turns, and the one turn ordinal. |
