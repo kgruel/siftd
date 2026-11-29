@@ -325,7 +325,7 @@ function itemsOf(narrative: any[]): Item[] {
 /** What a tool call weighs in the core, in characters of text. */
 export const CALL_CHARS = 40;
 /** The most beds a core lays: past this, neighbouring turns share one, so the tray stays light. */
-export const BEDS_MAX = 96;
+export const BEDS_MAX = 60;
 /** The steps a depth label may take, in turns: every ten, unless that would crowd the scale. */
 const DEPTH_STEPS = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
 
@@ -421,6 +421,48 @@ export function coreOf(weights: Weights[], whens: string[]): Bed[] {
   return beds;
 }
 
+/** A CSS gradient takes at most 64 colour stops, and a background at most four gradients. */
+const ART_STOPS = 60;
+/** What was asked is never thinner than this share of the whole core (about a pixel and a half). */
+const ASKED_FLOOR = 0.0025;
+const at3 = (x: number) => `${Math.round(Math.min(1, Math.max(0, x)) * 100000) / 1000}%`;
+
+/**
+ * The core at rest, painted: every bed's solid and flat bands as the stops of at most four hard-stop
+ * gradients, each a list of `colour from% to%` stops for the view to wrap in `linear-gradient(<down or
+ * along>, …)`. What was asked is ink; a kind the layers hold back is a flat `line` band; what passes,
+ * and what was said, is left clear (a lit kind is laid over by the view in its hatch; said is the core's
+ * own ruled ground). So the beds themselves are bare boxes, and sixty of them cost little to lay.
+ */
+export function coreArt(beds: Bed[], thoughtLit: boolean): string[] {
+  const segs: [string, number, number][] = [];
+  const push = (colour: string, from: number, to: number) => {
+    if (to <= from) return;
+    const last = segs[segs.length - 1];
+    if (last && last[0] === colour && Math.abs(last[2] - from) < 1e-9) last[2] = to;
+    else segs.push([colour, from, to]);
+  };
+  for (const b of beds) {
+    const end = b.top + b.span;
+    const asked = b.asked > 0 ? Math.min(end, b.top + Math.max(b.asked * b.span, ASKED_FLOOR)) : b.top;
+    const thought = Math.min(end, asked + b.thought * b.span);
+    const tools = Math.min(end, thought + b.tools * b.span);
+    push('ink', b.top, asked);
+    push(b.thought > 0 && !thoughtLit ? 'line' : 'transparent', asked, thought);
+    push(b.tools > 0 && !b.toolsOn ? 'line' : 'transparent', thought, tools);
+    push('transparent', tools, end);
+  }
+  const layers: string[] = [];
+  for (let i = 0; i < segs.length && layers.length < 4; i += ART_STOPS) {
+    const chunk = segs.slice(i, i + ART_STOPS);
+    const stops = chunk.map(([c, a, z]) => `${c} ${at3(a)} ${at3(z)}`);
+    if (chunk[0]![1] > 0) stops.unshift(`transparent 0% ${at3(chunk[0]![1])}`);
+    if (chunk[chunk.length - 1]![2] < 1) stops.push(`transparent ${at3(chunk[chunk.length - 1]![2])} 100%`);
+    if (chunk.some(([c]) => c !== 'transparent')) layers.push(stops.join(', '));
+  }
+  return layers;
+}
+
 export function toTranscript(c: any, h: Helpers) {
   const show = parseShow(h.show);
   const all: any[] = Array.isArray(c?.turns) ? c.turns : [];
@@ -508,5 +550,6 @@ export function toTranscript(c: any, h: Helpers) {
     total: all.length,
     beds,
     perBed: coreScale(all.length).per,
+    art: coreArt(beds, show.thought),
   };
 }

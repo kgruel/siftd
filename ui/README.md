@@ -294,9 +294,14 @@ Rules that are easy to break:
   gives `main` room to scroll, and a `scrollIntoView` (j, k) then scrolls the
   bar and the ribbon away. The core's line is framed above the core and moved
   down into it.
-- **A long run of small things to press is views with `press`, not buttons.**
-  Each Exact button brings its button machinery (inline custom properties,
-  `:has()` rules): sixty of them made opening a conversation a third dearer.
+- **A long run of small things to press is views with `press`, not buttons,
+  and is laid when it is first pointed at.** Each Exact button brings its button
+  machinery (inline custom properties, `:has()` rules): sixty of them made
+  opening a conversation a third dearer, and even sixty bare boxes cost the
+  opening frame 5 ms. So the drill core opens painted, every bed's solid and
+  flat bands the stops of at most four gradients on one element
+  (`lib/transcript.ts` `coreArt`), and its beds are laid when a pointer first
+  comes to it.
 
 ## Identity: concrete and the bath
 
@@ -483,14 +488,18 @@ The **drill core** stands in a tray sunk into the floor beside the slab (across
 the top on a narrow window): `CORE` and its turn count stamped on the tray, a
 bed a turn from the top down, each as thick as the root of what it holds and
 never thinner than 0.4 of the average bed, the depth stamped every ten turns
-(wider when beds are shared: past 96 turns neighbours share one), and a pyrite
+(wider when beds are shared: past 60 turns neighbours share one), and a pyrite
 depth line at the turn you are on. Inside a bed its kinds lie in the order a
 turn runs, told apart by ink and hatch, never by a lab's ore: asked is solid
 ink, said is ruled like lines of prose (the core's own ground), thought leans
 in moss hairlines as its italic does, tools stand upright, a failure is a
 cross-hatched notch cut into the core's edge (a failed grain's rim is notched
 too). A kind the layers hold back is a flat matte band, as held dust lies on
-the stage; turning its layer on lights its hatch. A failure is never red.
+the stage; turning its layer on lights its hatch. A failure is never red. At
+rest the core is one painted element (what was asked, what is held back); a
+lit kind, a notch and a depth stamp are laid only where there is one, and the
+beds to press only when a pointer comes to the core, so a conversation opens no
+dearer than before and a step lays nothing out.
 
 **The mark** is P1, the riffled pan: `PanMark(size=, state=)` draws it in the
 text colour with a `kept` fleck; `state` is `kept`, `empty` (nothing got

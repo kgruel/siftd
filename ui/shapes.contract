@@ -346,6 +346,8 @@ shape Transcript
   // The core: every turn of the conversation, a bed each (or `perBed` to a bed).
   beds: Bed[]
   perBed: number
+  // The core at rest, painted: up to four lists of gradient stops (lib/transcript.ts `coreArt`).
+  art: string[]
 
 // A tool call opened up: what it was given and what came back.
 shape Call

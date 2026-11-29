@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { familyOf, summarizeInput, toTranscript, unlinkLocal, coreScale, BEDS_MAX, BED_FLOOR, CALL_CHARS } from '../lib/transcript';
+import { familyOf, summarizeInput, toTranscript, unlinkLocal, coreScale, coreArt, BEDS_MAX, BED_FLOOR, CALL_CHARS } from '../lib/transcript';
 
 const call = (name: string, extra: object = {}) => ({ type: 'tool_call', name, count: 1, status: 'success', ...extra });
 const conv = (turns: object[], extra: object = {}) => ({
@@ -266,8 +266,8 @@ test('the depth is stamped every ten turns, or at a wider step when beds are sha
   expect(ticks(10).every((b) => b.tick === '')).toBe(true); // no depth crossed inside the hole
   expect(coreScale(60)).toEqual({ per: 1, step: 10 });
   expect(coreScale(97)).toEqual({ per: 2, step: 20 });
-  expect(coreScale(240)).toEqual({ per: 3, step: 50 });
-  expect(coreScale(500)).toEqual({ per: 6, step: 50 });
+  expect(coreScale(240)).toEqual({ per: 4, step: 50 });
+  expect(coreScale(500)).toEqual({ per: 9, step: 100 });
   for (const n of [97, 300, 1234, 20000]) {
     const beds = ticks(n);
     const { step } = coreScale(n);
@@ -297,6 +297,54 @@ test('the beds lie end to end by weight, so the pyrite mark can be laid over one
   expect(beds[0]!.weight).toBeCloseTo(Math.max(raw[0]!, BED_FLOOR * mean), 1);
   expect(beds[0]!.weight).toBeGreaterThan(raw[0]!);
   expect(beds[5]!.weight).toBeCloseTo(raw[5]!, 1);
+});
+
+// The core at rest is painted in one element: its stops, read back.
+const stopsOf = (art: string[]) => art.map((layer) => layer.split(', ').map((st) => {
+  const [colour, a, z] = st.split(' ');
+  return { colour: colour!, from: parseFloat(a!) / 100, to: parseFloat(z!) / 100 };
+}));
+const colourAt = (art: string[], y: number) => {
+  for (const layer of stopsOf(art)) for (const s of layer) if (y >= s.from && y < s.to && s.colour !== 'transparent') return s.colour;
+  return 'transparent';
+};
+
+test('the core at rest is painted: at most four gradients of at most 64 stops, each running 0 to 100% in order', () => {
+  const many = (n: number, show = '') => run(conv(Array.from({ length: n }, (_, i) => turnOf(`prompt ${i}`, [
+    ...(i % 3 === 0 ? [{ type: 'thinking', content: 'hmm, let me see' }] : []), call('file.read', { count: 1 + (i % 4) }), { type: 'text', content: 'done '.repeat(i % 7) },
+  ]))), show);
+  for (const n of [1, 7, BEDS_MAX, BEDS_MAX + 1, 300, 2000]) for (const show of ['', 'calls', 'thought', 'calls,thought']) {
+    const t = many(n, show);
+    expect(t.art.length).toBeGreaterThan(0);
+    expect(t.art.length).toBeLessThanOrEqual(4);
+    for (const layer of stopsOf(t.art)) {
+      expect(layer.length).toBeLessThanOrEqual(64);
+      expect(layer[0]!.from).toBe(0);
+      expect(layer.at(-1)!.to).toBeCloseTo(1, 5);
+      for (let k = 1; k < layer.length; k += 1) expect(layer[k]!.from).toBeCloseTo(layer[k - 1]!.to, 5);
+    }
+  }
+});
+
+test('the painting: asked is ink at each bed\'s head; a held kind is flat line; what passes and what was said are clear', () => {
+  const two = (show: string) => run(conv([TURN, turnOf('Next.', [{ type: 'text', content: 'x'.repeat(400) }])]), show);
+  const t = two('');
+  const [a, b] = t.beds;
+  const mid = (from: number, to: number) => (from + to) / 2;
+  // bed 0: asked, thought, tools (held), said; bed 1: asked, said
+  const asked0 = a!.top + Math.max(a!.asked * a!.span, 0.0025);
+  const thought0 = asked0 + a!.thought * a!.span, tools0 = thought0 + a!.tools * a!.span;
+  expect(colourAt(t.art, mid(a!.top, asked0))).toBe('ink');
+  expect(colourAt(t.art, mid(thought0, tools0))).toBe('line');
+  expect(colourAt(t.art, mid(tools0, a!.top + a!.span))).toBe('transparent');
+  expect(colourAt(t.art, b!.top + 0.0005)).toBe('ink');
+  expect(colourAt(t.art, b!.top + b!.span * 0.9)).toBe('transparent');
+  // Lit, a kind is left clear for its hatch.
+  const lit = two('calls,thought');
+  expect(colourAt(lit.art, mid(thought0, tools0))).toBe('transparent');
+  expect(stopsOf(lit.art).flat().some((s) => s.colour === 'line')).toBe(false);
+  // The same, from the exported painter.
+  expect(coreArt(t.beds, false)).toEqual(t.art);
 });
 
 test('each shown turn carries a plug cut from its own bed', () => {

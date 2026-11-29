@@ -106,6 +106,8 @@ group('the core', () => {
     expect(styleImage('CoreGround')).toBe(hatch('saidHatch', 'ink.faint'));
     expect(styleImage('ThoughtLit')).toBe(hatch('thoughtHatch', 'moss'));
     expect(styleImage('ToolsLit')).toBe(hatch('toolsHatch', 'ink.soft'));
+    expect(styleImage('OverThought')).toBe(hatch('thoughtHatch', 'moss'));
+    expect(styleImage('OverTools')).toBe(hatch('toolsHatch', 'ink.soft'));
     // The legend: each key's swatch is its kind's hatch in the same ink (its latched face aside).
     const swatch = fnBody('swatchOf');
     expect(swatch).toContain('saidHatch(on ? "key.on.ink" : "ink.faint")');
@@ -141,14 +143,20 @@ group('the core', () => {
     expect(block(reader, 'style', 'HereV')).toContain('bottom="100%"');
     expect(block(reader, 'style', 'HereH')).toContain('right="100%"');
     // The beds and the line are in separate boxes: a moved sibling would restyle every bed through Exact's :has() rules.
-    expect(tray.indexOf('testId="core"')).toBeLessThan(tray.indexOf('for b in beds'));
+    expect(tray.indexOf('testId="core"')).toBeLessThan(tray.indexOf('for b in beds key=b.key'));
     expect(tray.slice(tray.indexOf('testId="core"'), tray.indexOf('if hereSpan > 0'))).not.toContain('class=(wide ? HereV');
   });
 
-  test('a bed is a plain box that takes a press, not a button, and is no Tab stop', () => {
+  test('a bed is a plain box that takes a press, not a button, laid only when a pointer first comes to the core', () => {
     const tray = block(reader, 'component', 'CoreTray');
-    expect(tray).toMatch(/view press=toTurn\(b\.first\) class=Bed /);
+    expect(tray).toMatch(/view press=toTurn\(b\.first\) class=\(wide \? Bed : BedAcross\) /);
     expect(tray).not.toMatch(/button press=toTurn/);
+    // The core opens painted (one element, the data module's stops), its beds unlaid; a pointer lays them.
+    expect(tray).toContain('background-image=art.map(l => `linear-gradient(${wide ? "180deg" : "90deg"}, ${l})`).join(", ")');
+    expect(tray).toMatch(/hover=arm\n[^\n]*testId="core"\n\s*if armedFor == id\n\s*for b in beds key=b\.key/);
+    // Nothing else is laid a bed: a lit kind, a notch and a depth stamp are laid only where there is one.
+    for (const f of ['beds.filter(x => x.thought > 0 and passes(show, "thought"))', 'beds.filter(x => x.tools > 0 and x.toolsOn)', 'beds.filter(x => x.failed > 0)', 'beds.filter(x => x.tick != "")'])
+      expect([f, tray.includes(`for b in ${f} key=b.key`)]).toEqual([f, true]);
   });
 
   test('the turn readout counts on figure wheels a stamp\'s width apart: a step shows another figure and lays nothing out', () => {
