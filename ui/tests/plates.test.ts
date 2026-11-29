@@ -226,15 +226,27 @@ test('the flow draws ribbons in their lab’s ore, and lights a lineage then res
   expect(resting).toBe(false);
   const fills = calls.filter((c) => c.op === '=fillStyle').map((c) => String(c.args[0]));
   expect(fills.some((f) => f.startsWith('rgba(188, 83, 59'))).toBe(true);
-  expect(calls.some((c) => c.op === '=globalCompositeOperation' && c.args[0] === 'multiply')).toBe(true);
+  // By Day a ribbon is a flat translucent band with an edge in the fuller ore; nothing is blurred.
+  const strokes = calls.filter((c) => c.op === '=strokeStyle').map((c) => String(c.args[0]));
+  expect(fills.some((f) => f === 'rgba(188, 83, 59, 0.300)')).toBe(true);
+  expect(strokes.some((f) => f === 'rgba(188, 83, 59, 0.750)')).toBe(true);
+  expect(calls.some((c) => c.op === '=shadowBlur' && Number(c.args[0]) > 0)).toBe(false);
+  // Nodes are hard bars in ink.
+  expect(fills).toContain(p.ink);
   // Lit: the fade asks for frames for 120 ms, then stops.
   const lit = { geo: { flow, vertical: false }, moving: false, lit: 'harness:codex_cli', still: false, labOf: () => 'openai' };
   expect(drawFlow(fakeCtx().ctx, p, lit, frame(750, 330, 1000), 1)).toBe(true);
   expect(drawFlow(fakeCtx().ctx, p, lit, frame(750, 330, 1200), 1)).toBe(false);
-  // Obsidian screens its ribbons.
+  // By Night a dim fill with lit edges, and still no blur.
+  // (Unlit from 2000, the fade back runs 120 ms: read it once it has rested.)
+  drawFlow(fakeCtx('#eaf0f6').ctx, palette(true, true), { ...lit, lit: '' }, frame(750, 330, 2000), 1);
   const { ctx: d, calls: dc } = fakeCtx('#eaf0f6');
-  drawFlow(d, palette(true, true), { ...lit, lit: '' }, frame(750, 330, 2000), 1);
-  expect(dc.some((c) => c.op === '=globalCompositeOperation' && c.args[0] === 'screen')).toBe(true);
+  expect(drawFlow(d, palette(true, true), { ...lit, lit: '' }, frame(750, 330, 2200), 1)).toBe(false);
+  const nightFill = dc.filter((c) => c.op === '=fillStyle').map((c) => String(c.args[0])).find((f) => f.startsWith('color(display-p3'))!;
+  const nightEdge = dc.filter((c) => c.op === '=strokeStyle').map((c) => String(c.args[0])).find((f) => f.startsWith('color(display-p3'))!;
+  expect(nightFill).toEndWith('/ 0.160)');
+  expect(nightEdge).toEndWith('/ 0.850)');
+  expect(dc.some((c) => c.op === '=shadowBlur' && Number(c.args[0]) > 0)).toBe(false);
 });
 
 // ---- The roster ------------------------------------------------------------------------
@@ -269,4 +281,166 @@ test('the card is 1200 × 675 at any size: drawn once, scaled, and never asks fo
   const off = fakeCtx();
   drawPlate('card', [a.seq, 'paper', false, false], off.ctx, frame(1200, 675));
   expect(off.calls.length).toBe(0);
+});
+
+// ---- The legend is the canvas's ink ----------------------------------------------------------
+
+test('Plate I’s legend swatches name the same token inks the canvas fills and hatches with', () => {
+  const contract = readFileSync(join(import.meta.dir, '..', 'assay.contract'), 'utf8');
+  const color = /fn swatchColor\(h: string\): string = (.+)/.exec(contract)![1]!;
+  const image = /fn swatchImage\(h: string\): string =\n(.+)/.exec(contract)![1]!;
+  // The contract's two functions, read as JavaScript (they are ternaries over strings).
+  const js = (body: string) => new Function('h', `return ${body.replace(/ == /g, ' === ').replace(/ or /g, ' || ')};`) as (h: string) => string;
+  const swatchColor = js(color), swatchImage = js(image);
+  for (const dark of [false, true]) {
+    const p = palette(dark);
+    // A colour's first token (by Day ink, shadow and line.strong are one colour; ink is the name).
+    const name = new Map<string, string>();
+    for (const [k, v] of Object.entries(TOKENS)) if (!name.has(v[dark ? 1 : 0])) name.set(v[dark ? 1 : 0], k);
+    for (const hatch of ['solid', 'mute', 'diagonal', 'vertical', 'cross', 'horizontal'] as const) {
+      const { ctx, calls } = fakeCtx();
+      fillKind(ctx, p, hatch, 0, 0, 40, 12);
+      const fill = name.get(String(calls.find((c) => c.op === '=fillStyle')!.args[0]));
+      expect(fill, hatch).toBe(swatchColor(hatch));
+      const stroke = calls.find((c) => c.op === '=strokeStyle');
+      if (stroke) expect(swatchImage(hatch), hatch).toContain(`${name.get(String(stroke.args[0]))} `);
+      else expect(swatchImage(hatch), hatch).toBe('none');
+    }
+  }
+});
+
+test('the hatches are a section: the stipple is aggregate fixed to the canvas, and a bar has its cut line', () => {
+  const seeds = (x: number) => {
+    const { ctx, calls } = fakeCtx();
+    fillKind(ctx, palette(false), 'stipple', x, 0, 60, 24);
+    return calls.filter((c) => c.op === 'fillRect').map((c) => `${c.args[0]},${c.args[1]}`);
+  };
+  // Shifted, the same seeds lie where they lay (the aggregate is the canvas's, not the region's).
+  const a = new Set(seeds(0)), b = seeds(8);
+  expect(a.size).toBeGreaterThan(10);
+  expect(b.filter((k) => a.has(k)).length).toBeGreaterThan(b.length * 0.8);
+  // The bar's cut line: one rectangle round the priced run, in the ink.
+  const { ctx, calls } = fakeCtx();
+  drawOne(ctx, palette(false), oneGeo(E, 800, 'tokens'), frame(800, 200), 1);
+  const rects = calls.filter((c) => c.op === 'strokeRect');
+  expect(rects.length).toBeGreaterThanOrEqual(2);
+});
+
+// ---- Plates III and IV ------------------------------------------------------------------------
+
+test('the dial is a surveyor’s: a graduated ring, stamped quarters, one pyrite needle on the busiest hour', async () => {
+  const { dialOf, HOUR_ANGLE } = await import('../lib/dial');
+  const { drawDial, dialGeometry } = await import('../lib/plates/time');
+  const hr = (h: number) => ({ start: Date.UTC(2026, 10, 16, h, 10) / 1000, weight: 1, lab: 'anthropic' });
+  const dial = dialOf([hr(9), hr(14), hr(14), hr(14), hr(20)], 0, ['anthropic']);
+  expect(dial.busiest).toBe(14);
+  const { ctx, calls } = fakeCtx();
+  const p = palette(false);
+  drawDial(ctx, p, { dial, oreOf: () => 'ore.clay', px: -1, py: -1, focus: '' }, frame(380, 380));
+  // The graduation: 96 ticks, a quarter hour each, in one stroke.
+  const moves = calls.filter((c) => c.op === 'moveTo').length;
+  expect(moves).toBeGreaterThanOrEqual(96);
+  // The quarters are stamped, not set in the telemetry face.
+  const fonts = calls.filter((c) => c.op === '=font').map((c) => String(c.args[0]));
+  expect(fonts.some((f) => f.includes('Departure Mono'))).toBe(true);
+  const texts = calls.filter((c) => c.op === 'fillText').map((c) => String(c.args[0]));
+  for (const q of ['00', '06', '12', '18']) expect(texts).toContain(q);
+  // One pyrite needle: its tip on the busiest hour's middle, inside the rim.
+  const g = dialGeometry(380);
+  const kept = calls.findIndex((c) => c.op === '=fillStyle' && c.args[0] === p.kept);
+  expect(kept).toBeGreaterThan(-1);
+  const tip = calls.slice(kept).find((c) => c.op === 'moveTo')!.args as number[];
+  const angle = (Math.atan2(tip[0]! - g.cx, -(tip[1]! - g.cy)) + 2 * Math.PI) % (2 * Math.PI);
+  expect(angle / HOUR_ANGLE).toBeCloseTo(14.5, 3);
+  expect(Math.hypot(tip[0]! - g.cx, tip[1]! - g.cy)).toBeLessThan(g.rimInner);
+  // Nothing on the dial blurs.
+  expect(calls.some((c) => c.op === '=shadowBlur' && Number(c.args[0]) > 0)).toBe(false);
+});
+
+test('the calendar drafts a tick for every week, longer where a month begins', async () => {
+  const { daysOf } = await import('../lib/days');
+  const { weekTicks } = await import('../lib/plates/time');
+  const day = (m: number, d: number) => ({ start: Date.UTC(2026, m, d, 12) / 1000, weight: 1, lab: 'a' });
+  const days = daysOf([day(0, 5), day(5, 10), day(10, 20)], { utcOffset: 0, width: 1100 });
+  expect(days.form).toBe('bands');
+  const { ctx, calls } = fakeCtx();
+  weekTicks(ctx, palette(false), days);
+  const ticks = calls.filter((c) => c.op === 'lineTo').map((c, i) => [calls.filter((k) => k.op === 'moveTo')[i]!.args, c.args] as const);
+  const weeks = days.labels.filter((l) => l.kind === 'week').length;
+  expect(ticks.length).toBe(weeks);
+  const lengths = ticks.map(([a, b]) => Math.abs((b[1] as number) - (a[1] as number)));
+  // Twelve months begin in the year's band: twelve long ticks, the rest short.
+  expect(lengths.filter((l) => l === 5).length).toBe(12);
+  expect(lengths.filter((l) => l === 2).length).toBe(weeks - 12);
+});
+
+// ---- The struck certificate --------------------------------------------------------------------
+
+test('the certificate is struck: its hallmark’s figures are the card’s own, an unknown one blank', async () => {
+  const { assayOf } = await import('../lib/assay');
+  const { conv, usageOf } = await import('./fixtures');
+  const { hallmarkOf } = await import('../lib/plates/card');
+  const epoch = Date.UTC(2026, 10, 28, 23, 30);
+  const a = assayOf([conv({}), conv({ harness: 'codex_cli', model: 'gpt-6.2-astra', vendor: 'openai' })], [], { stack: 'by:anthropic|-via:codex_cli', weigh: 'tokens', epoch, offset: 60, width: 1440, stats: null });
+  const card = plates.get(a.seq)!.data.card;
+  // The fineness is the cache share in millesimal; the office, the sift's meshes (the second turned over);
+  // the date, the viewer's own day it was struck (23:30 UTC is the 29th at +01:00).
+  expect(card.fineness).toBe(Math.round(card.hitShare * 1000));
+  expect(card.meshes).toEqual([false, true]);
+  expect(card.struck).toBe('2026-11-29');
+  expect(card.issued).toBe('29 Nov 2026');
+  const punches = hallmarkOf(card);
+  expect(punches.map((x) => x.kind)).toEqual(['maker', 'fineness', 'office', 'date']);
+  expect(punches[1]!.text).toBe(String(card.fineness).padStart(3, '0'));
+  expect(punches[3]!.text).toBe('2026-11-29');
+  // Nothing read from input: the fineness punch is struck blank, never 000.
+  const none = assayOf([conv({ usage: usageOf(0, null) })], [], { stack: '', weigh: 'tokens', epoch, offset: 0, width: 1440, stats: null });
+  const blank = plates.get(none.seq)!.data.card;
+  expect(blank.fineness).toBeNull();
+  expect(hallmarkOf(blank)[1]!.text).toBe('');
+  expect(blank.meshes).toEqual([]);
+});
+
+test('the certificate stands on its ground, lifted 6 px: a solid shadow by Day, a hollow outline by Night', async () => {
+  const { assayOf } = await import('../lib/assay');
+  const { conv } = await import('./fixtures');
+  const { SLAB, LIFT } = await import('../lib/plates/card');
+  const a = assayOf([conv({})], [], { stack: '', weigh: 'tokens', epoch: Date.UTC(2026, 10, 28), offset: 0, width: 1440, stats: null });
+  const card = plates.get(a.seq)!.data.card;
+  const day = fakeCtx(), dp = palette(false);
+  drawCard(day.ctx, dp, card, { names: false, frame: frame(1200, 675) });
+  // By Day the offset is filled with the shadow, at the slab's size, LIFT down and right.
+  const shadowAt = day.calls.findIndex((c) => c.op === '=fillStyle' && c.args[0] === dp.shadow);
+  const offset = day.calls.slice(shadowAt).find((c) => c.op === 'fillRect')!.args;
+  expect(offset).toEqual([SLAB.x + LIFT, SLAB.y + LIFT, SLAB.w, SLAB.h]);
+  // The slab's border is 2 px of ink.
+  expect(day.calls.some((c) => c.op === '=lineWidth' && c.args[0] === 2)).toBe(true);
+  // By Night nothing casts: the displaced slab is a 1.5 px outline in the structural blue, nothing filled.
+  const night = fakeCtx('#eaf0f6'), np = palette(true, true);
+  drawCard(night.ctx, np, card, { names: false, frame: frame(1200, 675) });
+  expect(night.calls.some((c) => c.op === '=fillStyle' && c.args[0] === np.shadow)).toBe(false);
+  const blue = night.calls.findIndex((c) => c.op === '=strokeStyle' && c.args[0] === np.lineStrong);
+  expect(blue).toBeGreaterThan(-1);
+  const outline = night.calls.slice(blue).find((c) => c.op === 'strokeRect')!.args as number[];
+  expect(outline[0]).toBeCloseTo(SLAB.x + LIFT + 0.75, 5);
+  // Struck in the bundled faces: the display numeral, the stamp, the telemetry.
+  const fonts = day.calls.filter((c) => c.op === '=font').map((c) => String(c.args[0]));
+  for (const face of ['Syne', 'Departure Mono', 'Martian Mono', 'Schibsted Grotesk']) expect(fonts.some((f) => f.includes(face)), face).toBe(true);
+});
+
+test('the certificate’s marks never run past its slab, however large their counts', async () => {
+  const { assayOf } = await import('../lib/assay');
+  const { conv } = await import('./fixtures');
+  const { SLAB } = await import('../lib/plates/card');
+  const many = ['claude_code', 'codex_cli', 'antigravity_cli', 'pi', 'aider'].flatMap((h, i) => Array.from({ length: 3 }, () => conv({ harness: h, vendor: ['anthropic', 'openai', 'google', 'xai', 'meta'][i]! })));
+  const a = assayOf(many, [], { stack: '', weigh: 'tokens', epoch: Date.UTC(2026, 10, 28), offset: 0, width: 1440, stats: null });
+  const card = { ...plates.get(a.seq)!.data.card };
+  card.harnesses = card.harnesses.map((h) => ({ ...h, count: 123_456 }));
+  card.labs = card.labs.map((l) => ({ ...l, count: 98_765 }));
+  const { ctx, calls } = fakeCtx();
+  // The recorder's measureText is 6 px a character, about Martian Mono's at 12 px (7.8): the rule is the same.
+  drawCard(ctx, palette(false), card, { names: false, frame: frame(1200, 675) });
+  const counts = calls.filter((c) => c.op === 'fillText' && /^[\d,]+$/.test(String(c.args[0])) && String(c.args[0]).length >= 6);
+  expect(counts.length).toBeGreaterThan(0);
+  for (const c of counts) expect((c.args[1] as number) + String(c.args[0]).length * 6).toBeLessThanOrEqual(SLAB.x + SLAB.w);
 });

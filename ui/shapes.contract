@@ -501,12 +501,20 @@ shape Assay
   heroFigure: string
   heroLine: string
   heroSaid: string
-  // The page's measures, in px: a body column and a margin beside it (twoCols), or one column.
+  // The part of heroLine that is the cache share (set in moss), '' when the line has none.
+  heroCache: string
+  // The hero's four stamped cells: conversations, tokens, days worked, failed calls (a mesh).
+  tiles: Figure[]
+  // The page's measures, in px: a slab's text in a body column and a margin beside it (twoCols),
+  // or one column; `crop` is how far a plate's figure stands inside its canvas (its crop marks' room).
   bodyW: number
   marginW: number
   fullW: number
   twoCols: bool
-  // Plate I, the token ledger.
+  crop: number
+  // Plate I, the token ledger: its canvas.
+  oneW: number
+  oneH: number
   oneCaption: string
   kinds: KindRow[]
   certificate: Figure[]

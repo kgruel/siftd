@@ -127,9 +127,10 @@ below it at the full width of the window.
   workspace, bill); a dot calendar of the days (Plate III; a day's dot stands
   clear of its numeral); a 24-hour dial; tools and failures; and workspace
   floors. Every named line is a mesh. The tables and notes sit behind closed
-  disclosures. `/assay/card` is the same almanac as one specimen card, and
-  `tools/card.mjs` saves it as a PNG; its colophon says what share of tokens is
-  priced and "the rest unpriced".
+  disclosures. Its basis (count, tokens, cost) is three latched keys on the
+  pan's title line. `/assay/card` is the same almanac struck as one
+  certificate, with a hallmark, and `tools/card.mjs` saves it as a PNG; its
+  colophon says what share of tokens is priced and "the rest unpriced".
 
 | You write | It keeps conversations that |
 |---|---|
@@ -196,7 +197,7 @@ field is a short strip of the grains instead of the stage.
 | `lib/reader.ts`, `lib/transcript.ts` | The `transcript`, `callDetail` and `tag` sources; a conversation as events, layers, folds and strata. |
 | `lib/assay.ts` | The `assay` source. |
 | `lib/economy.ts`, `lib/alluvial.ts`, `lib/days.ts`, `lib/dial.ts` | The almanac's numbers, with no clock and no drawing: the cache dividend and token ledger, the five-stage flow, the dot calendar, the 24-hour dial. |
-| `lib/plates/` | The assay's canvases: one file a plate (`one.ts` the ledger, `flow.ts`, `time.ts` the calendar and dial, `swarm.ts` the floors), `card.ts` the specimen card, and what they share (`ink.ts`, `glyphs.ts`, `ease.ts`, `palette.ts`, `store.ts`). |
+| `lib/plates/` | The assay's canvases: one file a plate (`one.ts` the ledger, `flow.ts`, `time.ts` the calendar and dial, `swarm.ts` the floors), `card.ts` the struck certificate and its hallmark, and what they share (`frame.ts` a plate's crop margin, corner marks and scale; `ink.ts` the section hatches and the type; `glyphs.ts`, `ease.ts`, `palette.ts`, `store.ts`). |
 | `lib/opening.ts` | A conversation's title as a person would give it: a harness's wrapping taken off. |
 | `lib/format.ts`, `lib/marks.ts` | Numbers and dates; which mark and name a service or lab goes by. |
 | `lib/type.ts` | The four type roles' font stacks for the canvases, and their advance tables, so the data module can lay out text it cannot measure (`sansWidth`, `monoWidth`, `stampWidth`). |
@@ -279,6 +280,16 @@ Rules that are easy to break:
   (`ink.mute` on `sunk` is Lc 58 by Day).
 - **Do not edit a contract while the journeys run**: each test checks the build
   is fresh, and an edit leaves the run reporting nothing.
+- **A token inside a gradient is named, not `var()`'d.** Exact refuses
+  `var(--ink.soft)` inside `background-image` (the value is dropped to `unset`)
+  and takes `ink.soft` itself; Plate I's legend swatches never drew their hatch
+  until they named their inks so (`tests/plates.test.ts` holds them to the
+  canvas's).
+- **A plate draws nothing when nothing it shows changed.** A pointer move
+  changes a plate's arguments on every event; `lib/plates/index.ts`
+  (`unchanged`) keeps a signature of what each plate last drew and, for a draw
+  asked by arguments alone, leaves the canvas's bitmap as it is. Put anything a
+  plate's picture depends on into its signature.
 
 ## Identity: concrete and the bath
 
@@ -442,6 +453,27 @@ button press=go class=Key aria-pressed=on translate=(on ? "2px 2px" : "0px 0px")
     border-color="kept.ink"
   text "go"
 ```
+
+**The assay** is a drafting table: a ground of tie holes every 14 px with a
+small cross at every fifth crossing (an SVG pattern, painted once), and on it
+one slab a plate (`raised`, a hairline frame, flat), so nothing of the ground
+lies behind text. A plate's figure stands `CROP` (14 px) inside its canvas, and
+the margin carries corner brackets and a drafted scale that measures the
+figure: Plate I a tick every tenth of the bar above, Plate II one over each
+station, the days a tick every week (longer where a month begins), the dial its
+own graduated ring. The billing kinds are an architect's section: poché
+(uncached), a grey poché (output), 45-degree hatching (cache reads), courses
+and cross-hatching (the writes), the concrete stipple of aggregate (reasoning),
+each bar in a cut line; ink by Day, chalk on the bath by Night. The flow's nodes
+are hard ink bars, its ribbons translucent with a 1 px edge by Day and a dim fill
+with lit edges by Night. The dial is a surveyor's, with one pyrite needle on the
+busiest hour. The certificate (`/assay/card`) is struck: a slab in a 2 px ink
+border on its own ground, lifted 6 px with the offset drawn into the picture (by
+Night a hollow outline in `line.strong`, since nothing casts), and a hallmark of
+four punched cartouches: the maker's mark, the fineness (the cache share in
+millesimal), the office (one fin a standing mesh, hollow when turned over) and
+the date struck; a figure that is not known leaves its punch blank. Its themes
+are `day` and `night` (`paper` and `obsidian` still read).
 
 **The mark** is P1, the riffled pan: `PanMark(size=, state=)` draws it in the
 text colour with a `kept` fleck; `state` is `kept`, `empty` (nothing got

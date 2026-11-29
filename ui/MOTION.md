@@ -522,9 +522,10 @@ all. The spine's marked grain carries a kept ring, moved at once.
 | Plate I's bar names and kind labels | Support | 0 | 460 | the old fade out over the first half, the new in over the second; never overprinted | with the morph |
 | A plate scrolled out of view | Static | | | draws nothing; cut to the answer when it comes back | |
 | A sift, a draft, a resize | Static | 0 | 0 | every plate cut to the new answer | |
-| A flow lineage lit (pointer or a focused twin) | Decoration | 0 | 120 `out` | the rest fades to 10%; on obsidian the lit paths glow (8 px, their ore) | opacity only |
+| A flow lineage lit (pointer or a focused twin) | Decoration | 0 | 120 `out` | the rest fades to 10%, its ribbons' edges gone by the time they are at 30%; by Night the lit paths' fill and edges brighten (identity slice: no blur) | opacity only |
 | A floor opening | Support | 0 | 200 `out` | opacity from 0, 6 px down; closing is a cut | |
-| The card | Static | | | drawn once per answer; never moves | |
+| The card | Static | | | drawn once per answer; never moves (its 6 px offset is drawn, not cast) | |
+| A pointer move that lights nothing new on a plate | Static | | | the plate draws nothing; its bitmap stands | |
 
 The basis morph is the page's one performance: switching tokens and cost
 re-proportions Plate I (the bar above trades measures with the bar below: cache

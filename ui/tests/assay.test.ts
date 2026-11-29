@@ -6,6 +6,8 @@ import {
 } from '../lib/assay';
 import { configure, seedCorpus, type Conversation } from '../lib/corpus';
 import { plates } from '../lib/plates';
+import { CROP } from '../lib/plates/frame';
+import { dialGeometry } from '../lib/plates/time';
 import { conv, shapeFields, usageOf } from './fixtures';
 
 const OFFSET = 120; // UTC+2
@@ -82,6 +84,17 @@ test('the hero sets the dividend as the card does, one line of figures, and the 
   expect(a.heroLabel).toBe('Caching kept');
   expect(a.heroFigure).toMatch(/^\$[\d,]+/);
   expect(a.heroLine).toMatch(/^of \$[\d,.]+ full · paid \$[\d,.]+ · [\d.]+% cache hit$/);
+  // The cache share is the line's own words, set apart to be inked in moss.
+  expect(a.heroCache).toMatch(/^[\d.]+% cache hit$/);
+  expect(a.heroLine.endsWith(a.heroCache)).toBe(true);
+  // The four stamped cells: real figures, the failures a mesh.
+  expect(a.tiles.map((t) => t.label)).toEqual(['conversations', 'tokens', 'days worked', 'failed calls']);
+  const cell = Object.fromEntries(a.tiles.map((t) => [t.label, t]));
+  expect(cell.conversations!.value).toBe('8');
+  expect(cell['days worked']!.value).toBe('6');
+  expect(cell['failed calls']!.value).toBe('9†');
+  expect(cell['failed calls']!.token).toBe('has:error');
+  expect(cell.tokens!.value).toMatch(/^[\d.]+[KMB]?$/);
   expect(a.heroSaid).toContain('were served again from cache');
   expect(a.heroSaid).toContain('Caching kept');
   // Caching that cost more than it saved says so, with the numeral.
@@ -92,6 +105,7 @@ test('the hero sets the dividend as the card does, one line of figures, and the 
   // Nothing priced: a dash, never $0.
   const none = run('tokens', '', [conv({ cost: null, usage: usageOf(1000, null) })]);
   expect([none.heroFigure, none.heroLine]).toEqual(['–', 'no price known in the pan']);
+  expect(none.heroCache).toBe('');
   // No cache at all.
   const flat = run('tokens', '', [conv({ usage: { ...usageOf(1000, 2), cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 } })]);
   expect([flat.heroLabel, flat.heroFigure, flat.heroLine]).toEqual(['The pan cost', '$2.00', 'no cache in the pan']);
@@ -228,10 +242,38 @@ test('the pointer on a plate answers its mesh and caption from the kept geometry
 test('the measures: a body and a margin at 1440, one column when narrow', () => {
   const m = measures(1440, '');
   expect(m.twoCols).toBe(true);
-  expect(m.bodyW + m.marginW + 44).toBe(m.fullW);
+  // A slab's text has its figure's inset: body, gap and margin fill the figure's width exactly.
+  expect(m.plateW).toBe(m.fullW - 2);
+  expect(m.figW).toBe(m.plateW - 2 * CROP);
+  expect(m.bodyW + m.marginW + 44).toBe(m.figW);
   const n = measures(390, '');
   expect(n.twoCols).toBe(false);
   expect(n.fullW).toBe(358);
+  expect(n.bodyW).toBe(n.figW);
+});
+
+test('every plate canvas is its figure plus the crop margin, and the pointer is read on the figure', () => {
+  const a = run('tokens');
+  const m = measures(1440, '');
+  expect(a.crop).toBe(CROP);
+  expect([a.oneW, a.flowW]).toEqual([m.plateW, m.plateW]);
+  expect(a.oneH).toBe(200 + 2 * CROP);
+  const k = plates.get(a.seq)!.data;
+  expect(k.one.width).toBe(m.figW);
+  expect(a.dialSize).toBe(k.dialSize + 2 * CROP);
+  expect(a.daysW).toBeGreaterThanOrEqual(k.days.width + 2 * CROP);
+  expect(a.daysH).toBe(Math.max(40, Math.ceil(k.days.height)) + 2 * CROP);
+  // A narrow window's dial fits its slab.
+  const n = run('tokens', '', kept, 390);
+  expect(plates.get(n.seq)!.data.dialSize).toBeLessThanOrEqual(measures(390, '').figW);
+  // The rim's hour under the pointer, read through the crop margin: the same hour as on the figure.
+  const g = dialGeometry(k.dialSize);
+  const r = g.rimInner + g.rimMax / 2, ang = (11.5 / 24) * 2 * Math.PI - Math.PI / 2;
+  const [fx, fy] = [g.cx + r * Math.cos(ang), g.cy + r * Math.sin(ang)];
+  const on = plateAim(['dial', fx + CROP, fy + CROP, -1, -1, false, '', a.seq], {} as any, {} as any) as any;
+  expect(on.token).toBe('at:11');
+  // In the margin, nothing.
+  expect((plateAim(['dial', 4, 4, -1, -1, false, '', a.seq], {} as any, {} as any) as any).key).toBe('');
 });
 
 test('the source sifts, fetches the archive once, and answers', async () => {
