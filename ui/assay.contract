@@ -14,6 +14,10 @@ use Stamp, Meta, Display, PanMark, RowLine, KeySwitch, Key from "./parts.contrac
 use Fact as FactStyle from "./parts.contract"
 use Mark from "./marks.contract"
 
+// The room of `s` in Martian Mono at `px`, in whole pixels (lib/type.ts MONO_EM: 0.65 em a letter), as lib/assay.ts
+// counts the hero's legends (parts.contract `monoW` is the same count; the assay keeps its own).
+fn monoBox(s: string, px: number): number = ceil(s.length * 0.65 * px)
+
 // Whether a plate is on screen (`inView` lists them): one that is not draws nothing until it is.
 fn shown(inView: string, plate: string): bool = inView.split(",").includes(plate)
 
@@ -215,9 +219,30 @@ component AssayBody
                 column gap=6 width=assay.marginW max-width="100%" min-width=0 testId="certificate"
                   for f in assay.certificate.filter(f => not tiled(f.label)) key=f.label
                     Checked(f=f, pick=pick)
-              // The foot: the hallmark, the card's own punches (maker, fineness, office, date), drawn once an answer.
-              row padding=`12px ${max(0, assay.crop - 7)}px 14px ${max(0, assay.crop - 1)}px` border-top="1px solid var(--line)"
+              // The foot, as the card's: the hallmark, the card's own punches (maker, fineness, office, date), drawn
+              // once an answer; and right-aligned beside it (on a row of its own under it, where the two do not fit
+              // 40 px apart: lib/assay.ts `legendsOf` counts them in these boxes), the card's legends: the services
+              // and the labs, each a mark and its count, level with the punches, and what the dollars cover.
+              row flex-wrap="wrap" align-items="flex-start" column-gap=40 row-gap=12 padding=`12px ${max(0, assay.crop - 7)}px 14px ${max(0, assay.crop - 1)}px` border-top="1px solid var(--line)"
                 canvas surface=hallmark(assay.seq) width=assay.hallmarkW height=assay.hallmarkH flex="none" min-height=0 color="ink" color-space="display-p3" aria-hidden=true tabindex=-1 testId="hallmark"
+                if assay.legendPriced != ""
+                  column flex="none" margin-left="auto" align-items="flex-end" gap=4 aria-hidden=true testId="hero-legend"
+                    row flex="none" height=34 align-items="center" class=FactStyle color="ink.soft"
+                      view flex="none" width=monoBox("via", 11) margin-right=7
+                        text "via" font-size=11 color="ink.mute"
+                      for l in assay.legendVia key=l.mark
+                        row flex="none" align-items="center" gap=5 margin-right=16 color=l.ore
+                          Mark(name=l.mark, size=14)
+                          view flex="none" width=monoBox(l.count, 12)
+                            text l.count font-size=12 color="ink.soft"
+                      view flex="none" width=(10 + monoBox("by", 11)) padding-left=10 margin-right=7 box-sizing="border-box"
+                        text "by" font-size=11 color="ink.mute"
+                      for l, i in assay.legendBy key=l.mark
+                        row flex="none" align-items="center" gap=5 margin-right=(i == assay.legendBy.length - 1 ? 0 : 16) color=l.ore
+                          Mark(name=l.mark, size=14)
+                          view flex="none" width=monoBox(l.count, 12)
+                            text l.count font-size=12 color="ink.soft"
+                    text assay.legendPriced class=FactStyle font-size=11 color="ink.soft" testId="hero-priced"
 
             // ---- Plate I: the token ledger, across the table.
             column class=Specimen testId="plate-one-slab"
