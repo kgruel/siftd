@@ -396,7 +396,10 @@ export function fitLabels(
   };
   const lettered = (text: string) => /[a-z]/i.test(text);
   const order = bins.map((_, i) => i).sort((a, b) => bins[b]!.kept - bins[a]!.kept || bins[b]!.total - bins[a]!.total || b - a);
-  for (const i of order) if (lettered(bins[i]!.label)) place(i, bins[i]!.label);
+  // A label that names a year goes first (A6); then the months.
+  const yearOf = (text: string) => /'\d\d$/.test(text);
+  for (const i of order) if (yearOf(bins[i]!.label)) place(i, bins[i]!.label);
+  for (const i of order) if (out[i] === '' && lettered(bins[i]!.label)) place(i, bins[i]!.label);
   for (const i of order) {
     if (out[i] !== '') continue;
     // One that said its month and lost goes by its number.
@@ -622,6 +625,17 @@ function rulerOf(items: readonly Item[], base: Uint8Array, kept: (i: number) => 
     if (at === undefined || (keptN[at] === 0 && keptN[i] > 0)) lead.set(b.month, i);
   });
   bins.forEach((b, i) => { if (b.month >= 0 && lead.get(b.month) === i) b.label = b.lead; });
+  // A clock that crosses a year names it (A6): the first label of each year carries it (`Jan '26`, `1 Jun '25`).
+  if (unit !== 'year' && unit !== 'quarter') {
+    const yearAt = (i: number) => new Date(spans[i]!.start).getUTCFullYear();
+    const years = [...new Set(spans.map((_, i) => yearAt(i)))];
+    // On the year's first label that says a month, else its first label.
+    if (years.length > 1) for (const year of years) {
+      const of = bins.map((_, i) => i).filter((i) => yearAt(i) === year && bins[i]!.label !== '');
+      const at = of.find((i) => /[a-z]/i.test(bins[i]!.label)) ?? of[0];
+      if (at !== undefined) bins[at]!.label = `${bins[at]!.label} '${String(year).slice(2)}`;
+    }
+  }
   return { bins, x: xs, w: ws, kept: keptN };
 }
 

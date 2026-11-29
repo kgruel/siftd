@@ -253,6 +253,28 @@ group('A4: the plate\'s bay', () => {
   });
 });
 
+group('A6: the ruler names the year where the clock crosses one', () => {
+  for (const [label, width] of [['wide', 1440], ['1100', 1100], ['the narrow strip', 700], ['390', 390]] as const) {
+    test(`20,000 over 18 months, ${label}: the years are named; inside one year, none is`, () => {
+      const items = world(20_000, { every: (548 * DAY) / 20_000 });
+      const { table } = lay(items, { width });
+      const said = table.bins.map((b) => b.label).filter((l) => l !== '');
+      expect(said.some((l) => l.endsWith("'26"))).toBe(true);
+      expect(said.filter((l) => /'\d\d$/.test(l)).length).toBeGreaterThanOrEqual(1);
+      // A year is said once.
+      for (const y of ["'25", "'26"]) expect(said.filter((l) => l.endsWith(y)).length).toBeLessThanOrEqual(1);
+      // Inside one year (this clock: 2 Feb to 28 Nov 2026) no label carries a year.
+      const inside = world(3000, { every: (290 * DAY) / 3000 });
+      expect(lay(inside, { width }).table.bins.some((b) => /'\d\d$/.test(b.label))).toBe(false);
+    });
+  }
+
+  test('the plate\'s ruler names them too', () => {
+    const items = world(20_000, { every: (548 * DAY) / 20_000 });
+    expect(lay(items, { arrange: 'plate' }).table.bins.some((b) => b.label.endsWith("'26"))).toBe(true);
+  });
+});
+
 group('A7: the dense pan\'s jewels float just above the ridge and follow it', () => {
   for (const [n, every, width] of [[20_000, DAY / 36, 1440], [6000, DAY / 9, 1440], [20_000, DAY / 36, 700]] as const) {
     test(`${n} kept at ${width} px: each jewel near its time, clear of the crest, and close over it`, () => {
