@@ -44,6 +44,78 @@ export const DARK_P3: readonly string[] = [
 ];
 
 const hex = (h: string): [number, number, number] => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+
+// ---- One colour ramp a lab ----------------------------------------------------------------------
+// Hue is the lab, everywhere: a bead, a stratum and a crest jewel of one lab are drawn from one
+// ramp, its ore token as the base (the list's lab mark is the same colour), a lighter tint (a
+// stratum's top, dark mode's lit rims and crest) and a deeper shade (a stratum's base, light mode's
+// rims and crest). The tint and the shade move the ore's lightness in OKLCH and keep its hue and
+// chroma (chroma only gives way where sRGB runs out), so no step of a ramp whitens toward cream or
+// slides toward another lab. Dark mode's light is added beneath a stone (draw.ts), never on it.
+
+const lin = (u: number) => (u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4);
+const gam = (u: number) => (u <= 0.0031308 ? 12.92 * u : 1.055 * u ** (1 / 2.4) - 0.055);
+
+/** An sRGB hex as OKLCH: [L 0..1, C, H degrees]. */
+export function oklchOf(h: string): [number, number, number] {
+  const [r, g, b] = hex(h).map((v) => lin(v / 255)) as [number, number, number];
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+  const A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  const B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  const H = (Math.atan2(B, A) * 180) / Math.PI;
+  return [L, Math.hypot(A, B), H < 0 ? H + 360 : H];
+}
+
+/** OKLCH to linear sRGB (unclamped). */
+function linearOf(L: number, C: number, H: number): [number, number, number] {
+  const A = C * Math.cos((H * Math.PI) / 180), B = C * Math.sin((H * Math.PI) / 180);
+  const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3;
+  const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
+  const s = (L - 0.0894841775 * A - 1.291485548 * B) ** 3;
+  return [
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+  ];
+}
+const inGamut = (v: readonly number[]) => v.every((x) => x >= -1e-4 && x <= 1 + 1e-4);
+
+/** OKLCH as an sRGB hex: the hue and lightness kept, the chroma reduced only as far as sRGB needs. */
+export function hexOfOklch(L: number, C: number, H: number): string {
+  let c = C;
+  if (!inGamut(linearOf(L, c, H))) {
+    let lo = 0, hi = C;
+    for (let k = 0; k < 24; k++) { const mid = (lo + hi) / 2; if (inGamut(linearOf(L, mid, H))) lo = mid; else hi = mid; }
+    c = lo;
+  }
+  return `#${linearOf(L, c, H).map((x) => Math.round(gam(Math.min(1, Math.max(0, x))) * 255).toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** How far a ramp's tint and shade move from its ore in OKLCH lightness (and the chroma they keep). */
+export const RAMP_STEP = {
+  light: { tint: 0.075, tintC: 0.95, shade: -0.06, shadeC: 1 },
+  dark: { tint: 0.075, tintC: 1.04, shade: -0.2, shadeC: 1 },
+} as const;
+/**
+ * Where a band of sediment reaches its ore, from its top contact (0, the tint) to its base (1, the
+ * shade). On obsidian the bed lies mostly in shadow, so its stones and its lit crest read against
+ * it; on paper it sits nearer the middle of its ramp.
+ */
+export const BAND_BASE_AT = { light: 0.4, dark: 0.14 } as const;
+export interface Ramp { shade: string; base: string; tint: string }
+/** A lab's ramp in one scheme, from its ore token. */
+export function rampOf(base: string, dark: boolean): Ramp {
+  const [L, C, H] = oklchOf(base), k = dark ? RAMP_STEP.dark : RAMP_STEP.light;
+  return { shade: hexOfOklch(L + k.shade, C * k.shadeC, H), base, tint: hexOfOklch(L + k.tint, C * k.tintC, H) };
+}
+/** Every lab's ramp, in grain-colour order, light and dark. */
+export const RAMPS = {
+  light: ORES.map((o) => rampOf(LIGHT[o], false)),
+  dark: ORES.map((o) => rampOf(DARK[o], true)),
+};
 export const rgba = (h: string, a: number) => {
   const [r, g, b] = hex(h);
   return `rgba(${r}, ${g}, ${b}, ${Math.round(a * 1000) / 1000})`;
@@ -60,6 +132,11 @@ export interface Paint {
   /** Per colour: the streak (35%), and the solid ore. */
   streak: string[];
   ore: string[];
+  /** Per colour: the ramp's tint and shade (one ramp a lab: see RAMPS). */
+  tint: string[];
+  shade: string[];
+  /** Per colour * ALPHAS + alpha step: a bead's rim, its ramp's shade on paper and its lit tint on obsidian. */
+  rims: string[];
   /** The tokens by name. */
   t: Record<Token, string>;
   /** Threads, combs, ruler: hairline inks. */
@@ -83,12 +160,14 @@ export function paint(dark: boolean, p3 = false): Paint {
   const hit = cache.get(key);
   if (hit) return hit;
   const t = dark ? DARK : LIGHT;
-  const fills: string[] = [], streak: string[] = [], ore: string[] = [], trail: string[] = [];
+  const fills: string[] = [], streak: string[] = [], ore: string[] = [], trail: string[] = [], rims: string[] = [];
+  const ramps = dark ? RAMPS.dark : RAMPS.light;
   ORES.forEach((o, c) => {
-    const h = t[o];
+    const h = t[o], rim = dark ? ramps[c]!.tint : ramps[c]!.shade;
     for (let s = 0; s < ALPHAS; s++) {
       const a = (s + 1) / ALPHAS;
       fills.push(dark && p3 ? DARK_P3[c]!.replace(')', ` / ${a.toFixed(3)})`) : rgba(h, a));
+      rims.push(rgba(rim, a));
     }
     streak.push(rgba(h, 0.35));
     ore.push(dark && p3 ? DARK_P3[c]! : h);
@@ -96,7 +175,8 @@ export function paint(dark: boolean, p3 = false): Paint {
     for (const a of [0.35, 0.6, 0.85]) trail.push(rgba(h, a));
   });
   const p: Paint = {
-    dark, p3, fills, streak, ore, t, trail,
+    dark, p3, fills, streak, ore, t, trail, rims,
+    tint: ramps.map((r) => r.tint), shade: ramps.map((r) => r.shade),
     thread: rgba(t['ink.faint'], dark ? 0.5 : 0.85),
     comb: rgba(t.line, 1),
     combLit: rgba(t['ink.soft'], 0.9),
