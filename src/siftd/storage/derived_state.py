@@ -27,10 +27,12 @@ delta; see the campaign state doc.)
 **Clearing is a claim about coverage, so only a covering writer may clear.**
 ``mark_clean`` is unconditional, but ``dirty_scope`` exists for the partial
 writers: it snapshots the flag *before* the scope's own writes and ``settle``s
-only when the snapshot was clean. SQLite serializes writers, so a clean flag at
-entry proves that every write after it belongs to this scope — and a partial
-indexer (``index_conversations`` for one conversation, a scoped
-``rebuild_fts_index``) covers exactly what its own scope wrote. A flag that was
+only when the snapshot was clean *and* its own writes were the only flags —
+``mark_dirty`` bumps a generation, and a scope that spans commits (an ingest
+run) compares it against the count it caused. SQLite serializes writers, so
+inside one transaction a clean flag at entry is enough — and a partial indexer
+(``index_conversations`` for one conversation, a scoped ``rebuild_fts_index``)
+covers exactly what its own scope wrote. A flag that was
 already dirty may describe an earlier, unrelated write this indexer did not
 cover, so it stays dirty until something rebuilds the index. Without that rule, a direct
 ``INSERT INTO event_content`` followed by any later ingest would be cleared by
@@ -70,8 +72,9 @@ ROLLUPS = "rollups"
 
 _TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS derived_state (
-    name  TEXT PRIMARY KEY,
-    dirty INTEGER NOT NULL DEFAULT 0
+    name       TEXT PRIMARY KEY,
+    dirty      INTEGER NOT NULL DEFAULT 0,
+    generation INTEGER NOT NULL DEFAULT 0
 )
 """
 
@@ -143,6 +146,7 @@ def ensure_derived_state(conn: sqlite3.Connection) -> bool:
     """
     created = not table_exists(conn, "derived_state")
     conn.execute(_TABLE_DDL)
+    _add_generation_column(conn)
 
     existing = {
         row[0]
@@ -162,6 +166,20 @@ def ensure_derived_state(conn: sqlite3.Connection) -> bool:
     if unrecorded:
         mark_dirty(conn, FTS)
     return bool(missing or unrecorded)
+
+
+def _add_generation_column(conn: sqlite3.Connection) -> None:
+    """Add ``generation`` to a ``derived_state`` table that predates it (create-if-missing).
+
+    A derived-tier shape change, not a stored-row meaning change: no
+    ``SCHEMA_VERSION`` bump, and an existing database starts all generations at
+    0, which is correct — it has recorded no flag events under the new rule yet.
+    """
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(derived_state)")}
+    if "generation" not in columns:
+        conn.execute(
+            "ALTER TABLE derived_state ADD COLUMN generation INTEGER NOT NULL DEFAULT 0"
+        )
 
 
 def _is_missing_table(exc: sqlite3.OperationalError) -> bool:
@@ -193,21 +211,25 @@ def is_dirty(conn: sqlite3.Connection, name: str) -> bool:
 
 
 def mark_dirty(conn: sqlite3.Connection, name: str) -> bool:
-    """Flag ``name`` for verification. Returns False when the table is absent.
+    """Flag ``name`` for verification, bumping its generation. False when the table is absent.
 
-    Writers that change derived inputs *outside* the trigger's reach — a new
-    derived tier, or a propagation that is not a write to ``event_content`` —
-    call this explicitly. Nothing in the FTS path needs it: the triggers own
-    that flag.
+    Writers that change derived inputs *outside* a trigger's reach — a new
+    derived tier, a changed price, or a propagation that is not a write to
+    ``event_content`` — call this explicitly. Nothing in the FTS path needs it:
+    the triggers own that flag.
 
-    The upsert only writes when the flag is not already set, so a batch writer that
-    flags every row it stores (``store_conversation`` does) pays a page write once,
-    not once per conversation.
+    Every call bumps ``generation``, even when the flag is already set. A
+    boolean cannot distinguish "my writes set this" from "someone else's did
+    too", and a scope that spans commits (an ingest run) has to make exactly
+    that distinction before it clears the flag — see ``DirtyScope.settle``. The
+    cost is one row update per call, on a row already dirty; measured as part of
+    ``ingest.cold`` in ``./dev perf``.
     """
     try:
         conn.execute(
-            "INSERT INTO derived_state (name, dirty) VALUES (?, 1)"
-            " ON CONFLICT(name) DO UPDATE SET dirty = 1 WHERE derived_state.dirty != 1",
+            "INSERT INTO derived_state (name, dirty, generation) VALUES (?, 1, 1)"
+            " ON CONFLICT(name) DO UPDATE SET dirty = 1,"
+            " generation = derived_state.generation + 1",
             (name,),
         )
     except sqlite3.OperationalError as exc:
@@ -226,8 +248,8 @@ def mark_clean(conn: sqlite3.Connection, name: str) -> bool:
     """
     try:
         conn.execute(
-            "INSERT INTO derived_state (name, dirty) VALUES (?, 0)"
-            " ON CONFLICT(name) DO UPDATE SET dirty = 0",
+            "INSERT INTO derived_state (name, dirty, generation) VALUES (?, 0, 0)"
+            " ON CONFLICT(name) DO UPDATE SET dirty = 0, generation = 0",
             (name,),
         )
     except sqlite3.OperationalError as exc:
@@ -237,27 +259,64 @@ def mark_clean(conn: sqlite3.Connection, name: str) -> bool:
     return True
 
 
+def generation(conn: sqlite3.Connection, name: str) -> int:
+    """How many times ``name`` has been flagged since it was last clean.
+
+    Absent table or row answers 0; ``settle`` treats that as "nothing to compare
+    against" and refuses to clear (see :class:`DirtyScope`).
+    """
+    try:
+        row = conn.execute(
+            "SELECT generation FROM derived_state WHERE name = ?", (name,)
+        ).fetchone()
+    except sqlite3.OperationalError as exc:
+        if _is_missing_table(exc):
+            return 0
+        raise
+    return int(row[0]) if row else 0
+
+
 @dataclass(frozen=True)
 class DirtyScope:
     """The dirty flag as it stood before one write scope's own writes.
 
     Take it *before* the scope writes content, and settle after the scope's
-    index write. ``settle`` clears only when the snapshot was clean: a flag that
-    was already dirty may describe an earlier write this scope did not cover,
-    and only the verifier (``reconcile_fts_state`` on a write-open, or a full
-    rebuild) may clear that.
+    index write. ``settle`` clears only when it can prove its own writes were
+    the only ones that flagged the product — two conditions:
+
+    * the snapshot was clean: a flag already dirty may describe an earlier write
+      this scope did not cover, and only the verifier (``reconcile_fts_state``
+      on a write-open, or a full rebuild) may clear that;
+    * the generation advanced by exactly the flags this scope caused
+      (``own_bumps``). A boolean flag cannot tell "my writes set it" from
+      "someone else's did too", and a scope can span commits — an ingest run
+      snapshots before its first store and settles after many per-conversation
+      commits, where a price change in another process flags the rollups in
+      between. Clearing that flag would leave the other writer's stale costs in
+      place with nothing to notice.
+
+    A scope that passes no ``own_bumps`` (``None``) is only for a product whose
+    own writes are serialized inside one transaction — the FTS scopes, where
+    SQLite's writer lock makes the clean-at-entry snapshot sufficient. The
+    rollups scope spans commits and must pass the count.
     """
 
     name: str
     was_dirty: bool
+    #: ``generation`` at entry, the baseline ``own_bumps`` is added to.
+    generation: int = 0
 
-    def settle(self, conn: sqlite3.Connection) -> bool:
-        """Clear the flag if this scope started clean. Returns whether it cleared."""
+    def settle(self, conn: sqlite3.Connection, *, own_bumps: int | None = None) -> bool:
+        """Clear the flag if this scope provably covered everything dirty. Returns whether it cleared."""
         if self.was_dirty:
+            return False
+        if own_bumps is not None and generation(conn, self.name) != self.generation + own_bumps:
             return False
         return mark_clean(conn, self.name)
 
 
 def dirty_scope(conn: sqlite3.Connection, name: str) -> DirtyScope:
-    """Snapshot ``name``'s flag for a write scope that will cover its own writes."""
-    return DirtyScope(name=name, was_dirty=is_dirty(conn, name))
+    """Snapshot ``name``'s flag and generation for a scope that will cover its own writes."""
+    return DirtyScope(
+        name=name, was_dirty=is_dirty(conn, name), generation=generation(conn, name)
+    )

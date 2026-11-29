@@ -323,10 +323,17 @@ def reconcile_fts_state(conn: sqlite3.Connection) -> bool:
     """Re-derive the flag from an exact drift count; returns the new dirty state.
 
     The one path that may clear a flag a partial indexer left set, because it
-    verifies the whole product rather than claiming coverage. Called from the
-    write-open when the flag is dirty (creation, a recreated trigger, or a
-    writer that did not index): Θ(event_content) once per such open, not per
-    search. Does not commit; the write-open owns the transaction.
+    verifies the whole product rather than claiming coverage. Two callers, both
+    of which amortize Θ(event_content) over work they already pay for:
+
+    * the write-open, when ``ensure_derived_state`` created or repaired the
+      tripwire — only then is the recorded value known to be meaningless;
+    * the end of an ingest run that *found* the flag dirty, so a stale-but-clean
+      flag (a write later undone, a cascade delete that took its index rows with
+      it) stops charging every search the anti-join.
+
+    A flag the count finds dirty stays dirty: only a rebuild can cover a write no
+    indexer saw. Does not commit; the caller owns the transaction.
     """
     counts = count_fts_drift(conn)
     if counts["orphaned_count"] or counts["missing_count"]:

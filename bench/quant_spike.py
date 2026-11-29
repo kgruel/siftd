@@ -149,14 +149,14 @@ def stream_matrix(emb_db: Path) -> tuple[np.ndarray, list[str]]:
 
 def load_power_matrix() -> tuple[np.ndarray, int]:
     """The S3 baseline exactly as search sees it: a validated memmap, no copy."""
-    from siftd.storage.vector_sidecar import load_matrix
+    from siftd.storage.vector_sidecar import load_sidecar
 
     conn = connect(POWER_DB)
     try:
-        mapped = load_matrix(conn, str(POWER_DB))
+        mapped = load_sidecar(conn, str(POWER_DB))
         if mapped is None:
             raise SystemExit("no usable fp32 sidecar for b-power; run ./dev perf first")
-        matrix, rows = mapped
+        matrix, rows = mapped.matrix, mapped.n
         return matrix, rows
     finally:
         conn.close()
@@ -486,14 +486,14 @@ def _open_mmap(name: str) -> tuple[np.ndarray, int, int]:
 
 
 def _query_vector() -> np.ndarray:
-    from siftd.storage.vector_sidecar import load_matrix as load
+    from siftd.storage.vector_sidecar import load_sidecar as load
 
     conn = connect(POWER_DB)
     try:
         mapped = load(conn, str(POWER_DB))
         if mapped is None:
             raise SystemExit("no fp32 sidecar")
-        matrix, rows = mapped
+        matrix, rows = mapped.matrix, mapped.n
         view = matrix[rows // 3]
         return np.asarray(view, dtype=np.float32).copy()
     finally:

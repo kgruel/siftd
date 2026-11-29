@@ -31,6 +31,7 @@ SiftdError (exit 1, HTTP 500) — errors.py
 │   ├── EmbeddingConfigError — embeddings/contract.py
 │   ├── IncrementalCompatError — embeddings/indexer.py
 │   ├── IndexCompatError — storage/embeddings.py
+│   ├── IndexSchemaTooOld — storage/embeddings.py
 │   └── SchemaUpgradeRequiredError — storage/sqlite.py
 ├── AssemblyError — adapters/assembly.py
 ├── AdapterParseError — adapters/sdk.py
@@ -60,6 +61,7 @@ SiftdError (exit 1, HTTP 500) — errors.py
 | `EmbeddingConfigError` | `embeddings/contract.py` | DriftError | [embed] config is present but unusable — bad backend name, unresolvable key ref, or a preset missing a required model/base_url |
 | `IncrementalCompatError` | `embeddings/indexer.py` | DriftError | Raised when an incremental build cannot proceed against the existing index |
 | `IndexCompatError` | `storage/embeddings.py` | DriftError | Raised when index metadata is incompatible with current backend configuration |
+| `IndexSchemaTooOld` | `storage/embeddings.py` | DriftError | An index version this build cannot upgrade in place (rebuild is the fix) |
 | `SchemaUpgradeRequiredError` | `storage/sqlite.py` | DriftError | Raised on read-only open of a stale-schema DB that cannot be auto-upgraded |
 | `AssemblyError` | `adapters/assembly.py` | SiftdError (root) | A decoder produced records the assembler cannot interpret (a decoder bug) |
 | `AdapterParseError` | `adapters/sdk.py` | SiftdError (root) | Raised when a source matches an adapter but cannot be parsed safely |

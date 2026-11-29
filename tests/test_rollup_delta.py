@@ -43,7 +43,14 @@ from siftd.domain.models import (
     UNALLOCATED_SESSION_USAGE_ATTRIBUTE,
 )
 from siftd.ingestion import ingest_all
-from siftd.storage.derived_state import ROLLUPS, is_dirty, mark_clean, mark_dirty
+from siftd.storage.derived_state import (
+    FTS,
+    ROLLUPS,
+    is_dirty,
+    mark_clean,
+    mark_dirty,
+)
+from siftd.storage.fts import count_fts_drift
 from siftd.storage.sql_helpers import SCOPE_TABLE
 from siftd.storage.sqlite import delete_conversations, open_database
 from siftd.storage.usage_rollup import (
@@ -431,6 +438,14 @@ _SESSION_THREE = """
 Added.
 """
 
+_SESSION_FOUR = """
+# aider chat started at 2025-07-15 16:30:00
+
+#### document the api
+
+Documented.
+"""
+
 
 def _aider_at(project_dir: Path):
     """The real aider parser, discovering only under ``project_dir``."""
@@ -513,6 +528,53 @@ class TestIngestPath:
         ).fetchone() is None
         _assert_matches_rebuild(conn)
 
+    def test_an_entry_dirty_fts_flag_is_reverified_by_the_run(self, tmp_path, project):
+        """A dirty FTS flag with no drift costs every search until something counts it.
+
+        ``mark_dirty`` alone (an out-of-band write later undone, a cascade delete
+        that took its index rows with it) leaves a flag whose anti-join is zero.
+        Ingest already holds the write lock, so it verifies once here instead of
+        leaving every search to pay — the doctor's only advice was a full rebuild.
+        """
+        db = tmp_path / "siftd.db"
+        conn = sq.create_database(db)
+        _append(project, _SESSION_TWO)
+        ingest_all(conn, [_aider_at(project)])
+        assert is_dirty(conn, FTS) is False
+
+        mark_dirty(conn, FTS)  # flagged, but the index is in sync
+        conn.commit()
+        assert count_fts_drift(conn) == {"orphaned_count": 0, "missing_count": 0}
+
+        _append(project, _SESSION_THREE)
+        ingest_all(conn, [_aider_at(project)])
+        assert is_dirty(conn, FTS) is False, "the run verified and cleared it"
+        assert count_fts_drift(conn) == {"orphaned_count": 0, "missing_count": 0}
+
+    def test_the_reconciliation_does_not_clear_real_drift(self, tmp_path, project):
+        """Only a rebuild covers a write no indexer saw; a count must not clear it."""
+        db = tmp_path / "siftd.db"
+        conn = sq.create_database(db)
+        _append(project, _SESSION_TWO)
+        ingest_all(conn, [_aider_at(project)])
+
+        # A row inserted straight into event_content: the trigger flags it, no
+        # indexer has seen it, so the drift is real. (A no-op run afterwards: a
+        # run that stored a conversation could legitimately delete this row with
+        # the conversation that owns it, which is not what this test is about.)
+        conn.execute(
+            "INSERT INTO event_content (id, event_id, block_index, block_type, content)"
+            " SELECT 'raw-1', id, 99, 'text', '{\"text\": \"smuggled\"}' FROM events LIMIT 1"
+        )
+        conn.commit()
+        assert is_dirty(conn, FTS) is True
+        before = count_fts_drift(conn)
+        assert before["missing_count"] >= 1
+
+        ingest_all(conn, [_aider_at(project)])
+        assert is_dirty(conn, FTS) is True
+        assert count_fts_drift(conn) == before
+
     def test_delete_then_ingest_leaves_the_rest_correct(self, tmp_path, project):
         _append(project, _SESSION_TWO)
         conn = sq.create_database(tmp_path / "siftd.db")
@@ -581,6 +643,71 @@ def _merge_source(path: Path, external_ids: list[str]) -> Path:
     db.commit()
     db.close()
     return path
+
+
+class TestConcurrentWriters:
+    """A scope spans commits, so "the flag was clean at entry" is not a proof.
+
+    An ingest run snapshots the rollups flag before its first store and settles it
+    after many per-conversation commits. Any other writer that flags the product
+    in between — a price change on the next ``open_database``, a concurrent merge
+    that found the tier dirty — describes a write this run never covered, and
+    clearing its flag would leave stale costs in place with nothing to notice:
+    ``derived-rollups`` counts rows and response counts, not dollars.
+    """
+
+    def test_a_flag_set_during_the_run_survives_it(self, tmp_path, project):
+        db = tmp_path / "siftd.db"
+        conn = sq.create_database(db)
+        _append(project, _SESSION_TWO + _SESSION_THREE)
+        ingest_all(conn, [_aider_at(project)])
+        assert is_dirty(conn, ROLLUPS) is False
+        _append(project, _SESSION_FOUR)  # one conversation for this run to store
+        # 1 touched of 4 conversations: the delta path, not a rebuild.
+
+        # A second connection (another process, in the real case) flags the tier
+        # while the run is in flight — between its first store and its maintenance.
+        # This is the shape `open_database` produces on a changed price: the flag
+        # plus an input change (here, the rate itself) that reaches conversations
+        # this run never touched.
+        held: list[sqlite3.Connection] = []
+
+        def foreign_flag(source, path):
+            if held:
+                return
+            other = sqlite3.connect(db)
+            other.execute("PRAGMA busy_timeout = 5000")
+            other.execute("UPDATE pricing SET input_per_mtok = input_per_mtok * 2")
+            mark_dirty(other, ROLLUPS)
+            other.commit()
+            held.append(other)
+
+        try:
+            ingest_all(conn, [_aider_at(project)], on_file=foreign_flag)
+        finally:
+            for other in held:
+                other.close()
+
+        assert held, "the interleaving never ran"
+        assert is_dirty(conn, ROLLUPS) is True, (
+            "the other writer's flag describes a write this run did not cover"
+        )
+
+        # The next run sees the flag and rebuilds the tier instead of trusting a
+        # delta over its own scope.
+        ingest_all(conn, [_aider_at(project)])
+        assert is_dirty(conn, ROLLUPS) is False
+        _assert_matches_rebuild(conn)
+
+    def test_an_untouched_scope_still_settles(self, tmp_path, project):
+        """The common case keeps clearing: no other connection, clean at entry."""
+        db = tmp_path / "siftd.db"
+        conn = sq.create_database(db)
+        ingest_all(conn, [_aider_at(project)])
+        _append(project, _SESSION_TWO)
+        ingest_all(conn, [_aider_at(project)])
+        assert is_dirty(conn, ROLLUPS) is False
+        _assert_matches_rebuild(conn)
 
 
 class TestMergePath:

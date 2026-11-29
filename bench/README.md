@@ -55,6 +55,11 @@ plus scan/load/rerank cost. Variants are written under `bench/runs/quant-spike/`
 .venv/bin/python bench/quant_spike.py --only throughput --cold
 ```
 
+`vector.sidecar.growth` and `vector.load.after_growth` are the write-path pair:
+they grow one conversation on a scratch copy of the power anchor (the way a live
+session does) and measure the sidecar refresh and the load after it. Both take an
+untimed pass first, because a fresh copy's 3.9 GB table is cold.
+
 `--cold` evicts the files from the page cache **in the parent**, before each
 child starts: `POSIX_FADV_DONTNEED` from inside a process that has the file
 mapped is a no-op on Linux, which is why an in-child drop silently measures a
