@@ -582,9 +582,15 @@ function notesOf(kept: readonly Conversation[], e: Economy): Notes {
 
 // ---- The specimen card ----------------------------------------------------------------
 
-function cardOf(kept: readonly Conversation[], e: Economy, weigh: Weigh, dial: Dial, number: string, span: string, issued: string, floor: string, offset: number): CardData {
+/**
+ * The certificate. `now` is the viewer's local time of the assay (epoch plus offset): the day it is
+ * struck. The hallmark's figures are the card's own: the fineness is the cache share in millesimal
+ * (null when no input was read), the office the sift's meshes (turned over or not), the date the day
+ * struck.
+ */
+function cardOf(kept: readonly Conversation[], e: Economy, weigh: Weigh, dial: Dial, number: string, span: string, now: Date, stack: string, floor: string, offset: number): CardData {
   const records = flowRecords(kept, weigh);
-  const flow = flowOf(records, { width: 560 - 92, height: 132, maxWorkspaces: 6, maxModels: 6, nodeWidth: 7, gap: 3, minNode: 1.5 }, flowLookups);
+  const flow = flowOf(records, { width: 560 - 92, height: 108, maxWorkspaces: 6, maxModels: 6, nodeWidth: 7, gap: 3, minNode: 1.5 }, flowLookups);
   const wsNames: Record<string, string> = {};
   for (const n of flow.nodes) if (n.stage === 'workspace' && !n.pooled) wsNames[n.key] = n.label;
   let first = Infinity, last = -Infinity;
@@ -614,8 +620,13 @@ function cardOf(kept: readonly Conversation[], e: Economy, weigh: Weigh, dial: D
   };
   const days = new Set(kept.map((c) => localDay(c.at, offset))).size;
   return {
-    number, scope: 'the pan', floorName: floor, conversations: kept.length, span, issued, days,
-    tokens: e.tokens, hitShare: e.hitShare, pricedShare: e.pricedShare, unpricedConversations: e.unpriced.conversations,
+    number, scope: 'the pan', floorName: floor, conversations: kept.length, span, days,
+    struck: `${now.getUTCFullYear()}-${two(now.getUTCMonth() + 1)}-${two(now.getUTCDate())}`,
+    issued: `${now.getUTCDate()} ${MONTHS[now.getUTCMonth()]} ${now.getUTCFullYear()}`,
+    tokens: e.tokens, hitShare: e.hitShare,
+    fineness: e.input > 0 ? Math.round(e.hitShare * 1000) : null,
+    meshes: splitStack(stack).map((t) => t.startsWith('-')),
+    pricedShare: e.pricedShare, unpricedConversations: e.unpriced.conversations,
     paid: e.paid, kept: e.dividend, full: e.full, rule: ledger(e, CARD_W).rule,
     calls: sum(kept.map((c) => sum(Object.values(c.tools ?? {})))), failed: sum(kept.map((c) => c.errors ?? 0)),
     flow, wsNames, dial, strip, stripUnit: weekly ? 'week' : 'day',
@@ -708,7 +719,7 @@ export function assayOf(kept: readonly Conversation[], all: readonly Conversatio
   const { hours, weekdays } = hourSpots(dial, weigh);
   const unpricedDays = weigh === 'cost' && daysP.days.dots.some((d) => d.inSpan && d.count > 0 && d.weight <= 0);
 
-  const card = cardOf(kept, e, weigh, dial, number, span, kept.length > 0 ? dayText(last) : '', floor, offset);
+  const card = cardOf(kept, e, weigh, dial, number, span, now, opts.stack, floor, offset);
   const seq = plates.put(`${opts.stack}\u0000${(opts.draft ?? '').trim()}\u0000${m.fullW}`, weigh, {
     one, flow: { flow, vertical }, days: daysP.days, dial, dialSize, card, cost: weigh === 'cost',
   });

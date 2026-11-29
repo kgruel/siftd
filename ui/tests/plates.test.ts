@@ -373,3 +373,57 @@ test('the calendar drafts a tick for every week, longer where a month begins', a
   expect(lengths.filter((l) => l === 5).length).toBe(12);
   expect(lengths.filter((l) => l === 2).length).toBe(weeks - 12);
 });
+
+// ---- The struck certificate --------------------------------------------------------------------
+
+test('the certificate is struck: its hallmark’s figures are the card’s own, an unknown one blank', async () => {
+  const { assayOf } = await import('../lib/assay');
+  const { conv, usageOf } = await import('./fixtures');
+  const { hallmarkOf } = await import('../lib/plates/card');
+  const epoch = Date.UTC(2026, 10, 28, 23, 30);
+  const a = assayOf([conv({}), conv({ harness: 'codex_cli', model: 'gpt-6.2-astra', vendor: 'openai' })], [], { stack: 'by:anthropic|-via:codex_cli', weigh: 'tokens', epoch, offset: 60, width: 1440, stats: null });
+  const card = plates.get(a.seq)!.data.card;
+  // The fineness is the cache share in millesimal; the office, the sift's meshes (the second turned over);
+  // the date, the viewer's own day it was struck (23:30 UTC is the 29th at +01:00).
+  expect(card.fineness).toBe(Math.round(card.hitShare * 1000));
+  expect(card.meshes).toEqual([false, true]);
+  expect(card.struck).toBe('2026-11-29');
+  expect(card.issued).toBe('29 Nov 2026');
+  const punches = hallmarkOf(card);
+  expect(punches.map((x) => x.kind)).toEqual(['maker', 'fineness', 'office', 'date']);
+  expect(punches[1]!.text).toBe(String(card.fineness).padStart(3, '0'));
+  expect(punches[3]!.text).toBe('2026-11-29');
+  // Nothing read from input: the fineness punch is struck blank, never 000.
+  const none = assayOf([conv({ usage: usageOf(0, null) })], [], { stack: '', weigh: 'tokens', epoch, offset: 0, width: 1440, stats: null });
+  const blank = plates.get(none.seq)!.data.card;
+  expect(blank.fineness).toBeNull();
+  expect(hallmarkOf(blank)[1]!.text).toBe('');
+  expect(blank.meshes).toEqual([]);
+});
+
+test('the certificate stands on its ground, lifted 6 px: a solid shadow by Day, a hollow outline by Night', async () => {
+  const { assayOf } = await import('../lib/assay');
+  const { conv } = await import('./fixtures');
+  const { SLAB, LIFT } = await import('../lib/plates/card');
+  const a = assayOf([conv({})], [], { stack: '', weigh: 'tokens', epoch: Date.UTC(2026, 10, 28), offset: 0, width: 1440, stats: null });
+  const card = plates.get(a.seq)!.data.card;
+  const day = fakeCtx(), dp = palette(false);
+  drawCard(day.ctx, dp, card, { names: false, frame: frame(1200, 675) });
+  // By Day the offset is filled with the shadow, at the slab's size, LIFT down and right.
+  const shadowAt = day.calls.findIndex((c) => c.op === '=fillStyle' && c.args[0] === dp.shadow);
+  const offset = day.calls.slice(shadowAt).find((c) => c.op === 'fillRect')!.args;
+  expect(offset).toEqual([SLAB.x + LIFT, SLAB.y + LIFT, SLAB.w, SLAB.h]);
+  // The slab's border is 2 px of ink.
+  expect(day.calls.some((c) => c.op === '=lineWidth' && c.args[0] === 2)).toBe(true);
+  // By Night nothing casts: the displaced slab is a 1.5 px outline in the structural blue, nothing filled.
+  const night = fakeCtx('#eaf0f6'), np = palette(true, true);
+  drawCard(night.ctx, np, card, { names: false, frame: frame(1200, 675) });
+  expect(night.calls.some((c) => c.op === '=fillStyle' && c.args[0] === np.shadow)).toBe(false);
+  const blue = night.calls.findIndex((c) => c.op === '=strokeStyle' && c.args[0] === np.lineStrong);
+  expect(blue).toBeGreaterThan(-1);
+  const outline = night.calls.slice(blue).find((c) => c.op === 'strokeRect')!.args as number[];
+  expect(outline[0]).toBeCloseTo(SLAB.x + LIFT + 0.75, 5);
+  // Struck in the bundled faces: the display numeral, the stamp, the telemetry.
+  const fonts = day.calls.filter((c) => c.op === '=font').map((c) => String(c.args[0]));
+  for (const face of ['Syne', 'Departure Mono', 'Martian Mono', 'Schibsted Grotesk']) expect(fonts.some((f) => f.includes(face)), face).toBe(true);
+});

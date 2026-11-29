@@ -147,7 +147,8 @@ export function drawPlate(surface: string, args: any[], ctx: Ctx2D, frame: Frame
       if (!seen) return false;
       const kept = plates.get(seq);
       const page = paletteOf(c);
-      const dark = theme === 'obsidian' ? true : theme === 'paper' ? false : page.dark;
+      // `day` or `night`, or the page's own scheme ('' follows it); `paper` and `obsidian` are the old names.
+      const dark = theme === 'night' || theme === 'obsidian' ? true : theme === 'day' || theme === 'paper' ? false : page.dark;
       if (!kept) { c.clearRect(0, 0, frame.width, frame.height); return false; }
       drawCard(c, palette(dark, true), kept.data.card, { names, frame });
       return false;

@@ -10,7 +10,7 @@
 // tables never move. Canvases are hidden from assistive technology and out of the
 // Tab order: each pressable mark on them has a real button as its twin.
 use Assay, Line, Fact, Figure, KindRow, FlowStage, FlowItem, Aim, Spot, WeekRow, ToolRow, ToolNote, FloorRow, FloorSheet, LabelRow, Row, Quote from "./shapes.contract"
-use Stamp, Meta, Display, PanMark, RowLine, KeySwitch from "./parts.contract"
+use Stamp, Meta, Display, PanMark, RowLine, KeySwitch, Key from "./parts.contract"
 use Fact as FactStyle from "./parts.contract"
 use Mark from "./marks.contract"
 
@@ -73,9 +73,10 @@ component AssayPage
   view
     column flex=1 min-height=0 min-width=0
       // On a wide window the basis stands on the pan's title line above the page, at its right edge,
-      // so the head is one level: pulled up by its own height, outside the scroll's clip.
-      if wide and kept > 0
-        BasisKeys(weigh=weigh, wide=true, still=still, setWeigh=setWeigh)
+      // so the head is one level: pulled up by its own height, outside the scroll's clip. On a narrow
+      // one it is the page's first line. (One instance: a key with travel is inlined at every use.)
+      if kept > 0
+        BasisKeys(weigh=weigh, wide=wide, still=still, setWeigh=setWeigh)
       AssayBody(assay=assay, kept=kept, loading=loading, still=still, weigh=weigh, query=query, wide=wide, at=at, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus, sheets=sheets, floorsOpen=floorsOpen,
         pick=pick, setWeigh=setWeigh, idle=idle, move=move, leave=leave, press=press, release=release, aimOn=aimOn, aimOff=aimOff, toggleFloor=toggleFloor)
 
@@ -156,9 +157,6 @@ component AssayBody
             text "Nothing in the pan to weigh." class=Display font-size=20 color="ink"
           text "Lift a mesh, or turn one over to keep what it was holding." class=FactStyle color="ink.mute"
       else
-        // ---- On a narrow window the basis is the page's first line.
-        if not wide
-          BasisKeys(weigh=weigh, wide=false, still=still, setWeigh=setWeigh)
         // ---- The drafting table: every plate a slab laid on it, the ground between them its tie holes.
         view position="relative" width=assay.fullW max-width="100%" flex="none" opacity=(loading and not assay.ready ? 0.4 : 1)
           Ground()
@@ -331,15 +329,15 @@ component AssayBody
                 PlateHead(n=7, title="the specimen card", note="", crop=assay.crop)
                 column gap=10 padding=`10px ${assay.crop}px 14px`
                   text "1200 × 675 · no conversation text" class=Meta testId="plate-7-note"
-                  row gap=12 align-items="baseline" role="group" aria-label="Card theme"
-                    text "theme" class=Stamp aria-hidden=true
-                    Basis(name="follow page", said="Follow the page", on=(cardTheme == ""), press=setCardTheme(""))
-                    text "·" class=FactStyle color="ink.mute" aria-hidden=true
-                    Basis(name="paper", said="Paper", on=(cardTheme == "paper"), press=setCardTheme("paper"))
-                    text "·" class=FactStyle color="ink.mute" aria-hidden=true
-                    Basis(name="obsidian", said="Obsidian", on=(cardTheme == "obsidian"), press=setCardTheme("obsidian"))
-                  button press=toggleCardNames appearance="none" class=Stamp cursor="pointer" padding="6px 0" align-self="flex-start" aria-pressed=cardNames color=(cardNames ? "kept.ink" : "ink.mute") testId="card-names"
-                    text (cardNames ? "workspace names: shown" : "workspace names: hidden")
+                  // The card's ground: the page's own scheme, or Day or Night whatever the page is. A caption,
+                  // then latched keys (no travel: they are pressed once in a while, and each costs nothing).
+                  row gap=6 align-items="center" flex-wrap="wrap" role="group" aria-label="Card theme"
+                    text "theme" class=Meta color="ink.mute" padding="0 4px 0 0" aria-hidden=true
+                    Latch(label="page", said="Follow the page", tid="card-theme-page", on=(cardTheme == ""), press=setCardTheme(""))
+                    Latch(label="day", said="Day: concrete under the sun", tid="card-theme-day", on=(cardTheme == "day"), press=setCardTheme("day"))
+                    Latch(label="night", said="Night: the cyanotype bath", tid="card-theme-night", on=(cardTheme == "night"), press=setCardTheme("night"))
+                  row align-items="center"
+                    Latch(label="workspace names", said="Workspace names on the card", tid="card-names", on=cardNames, press=toggleCardNames)
                   row gap=16 align-items="baseline" flex-wrap="wrap"
                     link href=`/assay/card${query}${query == "" ? "?" : "&"}theme=${cardTheme}&names=${cardNames ? "1" : "0"}` class=Stamp color="kept.ink" text-decoration="none" padding="6px 0" testId="card-open"
                       text "open the card alone"
@@ -414,7 +412,8 @@ component CardPage
     query: string
     back: string
   view
-    column flex=1 min-height=0 overflow="auto" align-items="flex-start" padding="32px" gap=18 background-color="sunk" testId="card-page"
+    // The certificate brings its own ground, the page's colour, so it lies on the page seamlessly.
+    column flex=1 min-height=0 overflow="auto" align-items="flex-start" padding="24px" gap=18 background-color="page" testId="card-page"
       if kept == 0
         row align-items="center" gap=10 color="ink.soft"
           PanMark(size=32, state="empty")
@@ -445,16 +444,20 @@ component BasisKeys
       KeySwitch(label="tokens", said="Weigh by tokens", tip="", tid="basis-tokens", on=(weigh == "tokens"), still=still, press=setWeigh("tokens"))
       KeySwitch(label="cost", said="Weigh by cost", tip="", tid="basis-cost", on=(weigh == "cost"), still=still, press=setWeigh("cost"))
 
-// A one-of-three choice in words (the card's theme), underlined when it is the one.
-component Basis
+// A latched key without travel (ui/README.md, "Keys"): down and inverted while it is on, the latch
+// eased by the key's own 70 ms; for the card's few switches, which cost nothing at rest.
+component Latch
   props
-    name: string
+    label: string
     said: string
+    tid: string
     on: bool
     press: action
   view
-    button press=press appearance="none" class=Stamp cursor="pointer" padding="6px 0" aria-pressed=on aria-label=said color=(on ? "ink" : "ink.mute") text-decoration=(on ? "underline" : "none") testId=`basis-${name}`
-      text name
+    button press=press class=Key flex="none" aria-pressed=on aria-label=said testId=tid
+      translate=(on ? "2px 2px" : "0px 0px")
+      transition="translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)"
+      text label
 
 // A plate's number and name, with a hairline to the trailing edge.
 component PlateHead
