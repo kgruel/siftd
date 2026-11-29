@@ -330,8 +330,8 @@ export const countText = (n: number) => (n > 9999 ? n.toLocaleString('en-US') : 
  * that compartment's own packing (column by column from the floor, `rows` high, at its pitch, the
  * offset rows of beads), continuing its column upward as a bead the size the grain would be there, the
  * heaviest lowest. Where the compartment has no slot left under PILE_AIR the pile is capped: the rest
- * land on its top beads without beads of their own, and the pile carries its own `+N` (all it would
- * take, not only the drawn). The pan is never re-laid.
+ * land on its top beads without beads of their own. Every pile, capped or not, carries its own `+N`
+ * (all it would take, not only the drawn). The pan is never re-laid.
  */
 function pileUp(t: Targets, g: Ghosts, box: number, qs: readonly number[], total: number): void {
   const p = t.pitch, rows = Math.max(1, t.rows || Math.floor(t.fieldH / p)), beads = t.beads;
@@ -360,8 +360,7 @@ function pileUp(t: Targets, g: Ghosts, box: number, qs: readonly number[], total
     mine.push(q);
   }
   const rest = qs.slice(mine.length);
-  if (rest.length === 0) return;
-  if (mine.length === 0) {
+  if (rest.length > 0 && mine.length === 0) {
     // No slot at all: one bead on the compartment's top, over its last column.
     const q = rest.shift()!, r = radius(g.i[q]!), x = x0 + (cols - 0.5) * p, top = t.sky ? skyAt(t.sky, x, floorY) : floorY;
     const y = Math.max(t.fieldY + r + 0.5, top - r - 0.5);
@@ -375,6 +374,7 @@ function pileUp(t: Targets, g: Ghosts, box: number, qs: readonly number[], total
     g.x[q] = g.bx[o]!; g.y[q] = g.by[o]!; g.bx[q] = g.bx[o]!; g.by[q] = g.by[o]!; g.br[q] = g.br[o]!;
     g.own[q] = 0;
   });
+  // Every pile says all it would take (the drawn are a sample of it), over its top, capped or not.
   let top = Infinity, sx = 0;
   for (const q of tops) { top = Math.min(top, g.by[q]! - g.br[q]!); sx += g.bx[q]!; }
   g.labels.push({ text: `+${countText(total)}`, x: sx / tops.length, y: Math.max(t.fieldY + CAPTION_PX + 1, top - 3), align: 'center', to: box >= 0 ? boxDest(box) : PAN_FRESH });
@@ -559,9 +559,9 @@ export function ghostCounts(g: Ghosts): { to: number; n: number }[] {
 
 /**
  * One count per destination while the arcs show, beside where its arcs land: `+237` over a bay
- * downstream (above its beads, clear of its readout), `+142` at the top of the field over the pan's
- * landings. When every one the pan would take lies past one edge of its clock, that edge's caption
- * (`142 EARLIER`) is its count.
+ * downstream (above its beads, clear of its readout), `+142` by the pan's landings. When every one the
+ * pan would take lies past one edge of its clock, that edge's caption (`142 EARLIER`) is its count. On
+ * the compartments the pan's count is its piles' (pileUp), each over its own.
  */
 function countLabels(t: Targets, g: Ghosts): void {
   const k = t.clock;
@@ -584,6 +584,8 @@ function countLabels(t: Targets, g: Ghosts): void {
       continue;
     }
     if (!k) continue;
+    // On the compartments each pile says its own count: a total beside them would read as one's.
+    if (t.mode !== 'when' && t.mode !== 'plate') continue;
     // All past one edge: the caption there says it.
     if ((g.early === g.pan && g.late === 0) || (g.late === g.pan && g.early === 0)) continue;
     let sx = 0, sy = 0, c = 0, drawn = 0;

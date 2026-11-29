@@ -211,6 +211,31 @@ group('R1: WHERE ghosts pile at the compartment\'s own pitch, continuing its col
   }
 });
 
+group('on the compartments every pile says its own count, and the counts make the catch', () => {
+  for (const arrange of ['ws', 'via', 'by']) {
+    test(`${arrange}: a +N over every pile, capped or not, its true count; no pan total; piles, bays and captions sum to what the bay holds`, () => {
+      for (const make of [() => where(1440, 1000, arrange), () => where(1440, 3000, arrange), () => { const t = three(arrange); return t; }]) {
+        resetGhosts();
+        const t = make(), g = ghostsOf(t, 0);
+        const held = range(0, t.n).filter((i) => t.bay[i] === 0 && t.f[i]! & HELD);
+        // Every destination in the pan that drew any ghost has its pile's label, with the whole count.
+        const boxes = new Set(range(0, g.n).filter((q) => g.to[q] === -1).map((q) => t.facet[g.i[q]!]!));
+        for (const box of boxes) {
+          const to = box >= 0 ? -10 - box : -4, labels = g.labels.filter((l) => l.to === to);
+          expect(labels.length).toBe(1);
+          const total = held.filter((i) => t.route[i] === -1 && (box >= 0 ? t.facet[i] === box : t.facet[i] === -1)).length;
+          expect(labels[0]!.text).toBe(`+${countText(total)}`);
+        }
+        // No floating total for the pan.
+        expect(g.labels.filter((l) => l.to === -1).length).toBe(0);
+        // The piles, the bays downstream and the edges' captions sum to the bay's catch.
+        const sum = g.labels.reduce((s, l) => s + Number(l.text.replace(/^\+/, '').split(' ')[0]!.replace(/,/g, '')), 0);
+        expect(sum).toBe(held.length);
+      }
+    });
+  }
+});
+
 group('R2: the new-strata zone is kept at layout time, never over OTHER', () => {
   for (const [width, n, arrange] of [[1440, 1000, 'ws'], [1440, 3000, 'ws'], [900, 1000, 'ws'], [900, 3000, 'ws']] as const) {
     test(`${width} px, ${n} conversations: right of the last compartment by its gap, inside the field, its label whole; arcs into it pass over OTHER`, () => {
