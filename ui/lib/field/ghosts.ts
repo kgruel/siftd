@@ -312,9 +312,10 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
       let lo = x0 + w, hi = x0;
       if (t.sky) for (let x = Math.ceil(x0); x <= x0 + w; x++) if (skyAt(t.sky, x, floorY + 1) < floorY) { lo = Math.min(lo, x); hi = Math.max(hi, x); }
       if (hi < lo) { lo = x0; hi = x0 + w; }
-      // On its top: over the part standing within 2 px of its highest (not down beside a short last column).
+      // On its top: over the part standing within 2 px of its highest (not down beside a short last
+      // column), level with that top (not down in the gaps between its beads' columns).
+      let top = floorY + 1;
       if (t.sky) {
-        let top = floorY;
         for (let x = Math.ceil(lo); x <= hi; x++) top = Math.min(top, skyAt(t.sky, x, floorY + 1));
         let a = hi, z = lo;
         for (let x = Math.ceil(lo); x <= hi; x++) if (skyAt(t.sky, x, floorY + 1) <= top + 2) { a = Math.min(a, x); z = Math.max(z, x); }
@@ -326,7 +327,7 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
       const perRow = Math.max(1, Math.floor((hi - lo + 2) / (2 * GUTTER_R + 0.6))), rowsAll = Math.ceil((boxN.get(box) ?? 1) / perRow);
       const pitch = Math.min(2 * GUTTER_R * 0.9, 14 / Math.max(1, rowsAll - 1)), row = Math.floor(j / perRow);
       const x = Math.min(hi, lo + ((j % perRow) + (row % 2 ? 0.9 : 0.5)) * ((hi - lo) / perRow));
-      const y = (t.sky ? skyAt(t.sky, x, floorY) : floorY) - 1;
+      const y = top - 1;
       land(x, y, x, y - r + 0.5 - row * pitch);
     } else {
       const j = fresh++;

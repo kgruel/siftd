@@ -172,7 +172,11 @@ group('landing in the pan', () => {
         expect(box).toBeGreaterThanOrEqual(0);
         expect(g.x[q]!).toBeGreaterThanOrEqual(t.boxes[box * 2]!);
         expect(g.x[q]!).toBeLessThanOrEqual(t.boxes[box * 2]! + t.boxes[box * 2 + 1]!);
-        expect(g.y[q]!).toBeCloseTo(skyAt(t.sky!, g.x[q]!, 0) - 1, 3);
+        // Level with the compartment's top (its highest within the box), not down between its beads.
+        let top = Infinity;
+        for (let x = Math.ceil(t.boxes[box * 2]!); x <= t.boxes[box * 2]! + t.boxes[box * 2 + 1]!; x++) top = Math.min(top, skyAt(t.sky!, x, Infinity));
+        expect(g.y[q]!).toBeCloseTo(top - 1, 3);
+        expect(g.y[q]!).toBeLessThanOrEqual(skyAt(t.sky!, g.x[q]!, 0) - 1 + 1e-3);
       }
     }
   });
