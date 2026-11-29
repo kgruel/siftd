@@ -119,6 +119,12 @@ fn aliasOf(b: string): string =
 fn canon(token: string): string =
   token.startsWith("-") and token.length > 1 ? `-${aliasOf(canonBody(token.slice(1).trim().toLowerCase()))}` : aliasOf(canonBody(token.trim().toLowerCase()))
 
+// The bar's count (wide): the kept figure's reserved room (Syne, 17.63 px a figure) and the `of N` after it
+// (Martian Mono, 11.5 px) are fractional, and the keys left of them are right-aligned against them, so each
+// stamp there (the well's keycap, `QUIET`, `?`) started a fraction in. `ofRoom` is the width of the `of N` box
+// that brings the whole group to a whole pixel (the text stays at the box's left).
+fn keptRoom(total: number): number = `${total}`.length * 17.63 + (total > 9999 ? floor((`${total}`.length - 1) / 3) * 5.23 : 0)
+fn ofRoom(total: number): number = ceil(keptRoom(total) + 7 + `of ${grouped(total)}`.length * 0.65 * 11.5) - keptRoom(total) - 7
 fn rowSaid(rows: Row[], sel: number): string =
   match rows.at(sel) {
     case some(r) => `${(r.opening == "" ? r.workspace : r.opening).slice(0, 90)}. ${r.viaName}, ${r.workspace}, ${r.when}.${r.said == "" ? "" : ` ${r.said}${r.said.endsWith(".") ? "" : "."}`} Return opens it.`,
@@ -818,6 +824,7 @@ component App
               text grouped(sieve.kept) class=Display font-size=(wide ? 26 : 21) line-height=1.2 letter-spacing="-0.03em" color="kept" font-variant-numeric="tabular-nums" font-feature-settings="'kern' 0"
                 min-width=(`${sieve.total}`.length * (wide ? 17.63 : 14.24) + (sieve.total > 9999 ? floor((`${sieve.total}`.length - 1) / 3) * (wide ? 5.23 : 4.22) : 0)) text-align="right" testId="kept"
               text `of ${grouped(sieve.total)}` class=Fact font-size=(wide ? 11.5 : 9.5) line-height=(wide ? "normal" : "11px") color="ink.mute" white-space="nowrap" testId="total"
+                width=(wide ? ofRoom(sieve.total) : "auto")
         if not wide
           Well(draft=draft, stack=stack, typing=typing, hintAt=hintAt, strikes=strikes, still=still, dark=dark, wide=false, reading=reading, edit=edit, commit=commit, began=began, ended=ended)
         // Said, not shown: the count as a sentence, the row under the arrows.
