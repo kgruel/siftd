@@ -74,31 +74,53 @@ export const revealing = (t: Targets) => t.horizon && t.mode === 'when' && t.clo
 
 let cols: { seq: number; start: Int32Array; items: Int32Array; p: number; count: number } | null = null;
 
-/** The kept by the heap's column, each column in its strata's order (the commonest lab lowest), then start. */
+// The corpus by start, the later index first among equal starts: the order a column keeps within a
+// lab. Start times are the corpus's (`at` is shared by every answer), so it is counted once a corpus,
+// and the corpus comes newest first (lib/corpus.ts), so it is usually the indices reversed, unsorted.
+let byStart: { at: Float64Array; n: number; order: Int32Array } | null = null;
+function startOrder(t: Targets): Int32Array {
+  if (byStart && byStart.at === t.at && byStart.n === t.n) return byStart.order;
+  const n = t.n, at = t.at, order = new Int32Array(n);
+  let newestFirst = true;
+  for (let i = 1; i < n && newestFirst; i++) if (at[i]! > at[i - 1]!) newestFirst = false;
+  for (let i = 0; i < n; i++) order[i] = n - 1 - i;
+  if (!newestFirst) order.sort((a, b) => at[a]! - at[b]! || b - a);
+  byStart = { at, n, order };
+  return order;
+}
+
+/**
+ * The kept by the heap's column, each column in its strata's order (the commonest lab lowest), then
+ * start, then the later index. A lift can bring every grain to the pan while the pointer rests over
+ * the field, so this is counted in the commit that redraws the list: a stable counting sort by
+ * (column, lab) over the corpus's start order (`startOrder`), linear in the grains, not a sort per
+ * column (about 3.5 ms at 20,000).
+ */
 function columnsOf(t: Targets) {
   if (cols && cols.seq === t.seq) return cols;
   const k = t.clock!, p = Math.max(0.5, t.pitch), count = Math.max(1, Math.ceil((k.x1 - k.x0) / p) + 1);
   const pan = t.strata.find((s) => s.key === 'pan');
   const rank = new Int32Array(8).fill(7);
   if (pan) for (let l = 0; l < pan.layers; l++) rank[pan.ore[l]!] = l;
-  const colOf = new Int32Array(t.n).fill(-1), start = new Int32Array(count + 1);
-  const span = k.t1 - k.t0 || 1;
-  for (let i = 0; i < t.n; i++) {
-    const f = t.f[i]!;
+  // A bucket is a column's lab: (column, rank) in that order, eight ranks a column. It runs once an
+  // answer, cold, so the arrays it walks are read into locals.
+  const n = t.n, F = t.f, X = t.x, AT = t.at, OF = t.c, x0 = k.x0, t0 = k.t0, w = k.x1 - k.x0, span = k.t1 - k.t0 || 1, last = count - 1;
+  const bucketOf = new Int32Array(n).fill(-1), start = new Int32Array(count + 1), slot = new Int32Array(count * 8 + 1);
+  for (let i = 0; i < n; i++) {
+    const f = F[i]!;
     if (!(f & FIELD) || f & HELD || !(f & (MERGED | JEWEL))) continue;
     // A jewel is moved off its column to float: it goes back to its time's column here.
-    const x = f & JEWEL ? k.x0 + ((t.at[i]! - k.t0) / span) * (k.x1 - k.x0) : t.x[i]!;
-    const c = Math.max(0, Math.min(count - 1, Math.floor((x - k.x0) / p)));
-    colOf[i] = c; start[c + 1]!++;
+    const x = f & JEWEL ? x0 + ((AT[i]! - t0) / span) * w : X[i]!;
+    const c = Math.max(0, Math.min(last, Math.floor((x - x0) / p)));
+    const b = c * 8 + rank[OF[i]!]!;
+    bucketOf[i] = b; start[c + 1]!++; slot[b + 1]!++;
   }
   for (let c = 0; c < count; c++) start[c + 1]! += start[c]!;
-  const fill = start.slice(0, count), items = new Int32Array(start[count]!);
-  for (let i = 0; i < t.n; i++) if (colOf[i]! >= 0) items[fill[colOf[i]!]!++] = i;
-  for (let c = 0; c < count; c++) {
-    const seg = Array.from(items.subarray(start[c]!, start[c + 1]!));
-    if (seg.length < 2) continue;
-    seg.sort((a, b) => rank[t.c[a]!]! - rank[t.c[b]!]! || t.at[a]! - t.at[b]! || b - a);
-    items.set(seg, start[c]!);
+  for (let b = 0, nb = count * 8; b < nb; b++) slot[b + 1]! += slot[b]!;
+  const items = new Int32Array(start[count]!), order = startOrder(t), m = order.length;
+  for (let q = 0; q < m; q++) {
+    const i = order[q]!, b = bucketOf[i]!;
+    if (b >= 0) items[slot[b]!++] = i;
   }
   cols = { seq: t.seq, start, items, p, count };
   return cols;

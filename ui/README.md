@@ -262,6 +262,10 @@ Rules that are easy to break:
   A conditional class (`class=(c ? A : B)`) is lowered to the same inline rows. A
   tone that follows the selection is set once, on the row's link, and its facts
   take it as `color="currentColor"`.
+- **The loupe's column index is linear.** A lift with the pointer at rest over
+  the field asks the card (`fieldLens`) of the new answer in the same commit that
+  redraws the list, so `lib/field/lens.ts` `columnsOf` counts the columns with a
+  stable counting sort over the corpus's start order, not a sort per column.
 - **The loupe's card is counted, not measured.** `lib/field/card.ts` (`CARD`)
   sets its padding, border, tier line heights and widths, and the view sets
   exactly those (`height=lens.h`): the leader on the loupe's canvas aims at the
