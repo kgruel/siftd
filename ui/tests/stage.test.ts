@@ -48,16 +48,22 @@ function row(n: number, flags: (i: number) => number): Targets {
 }
 
 group('the floor is formwork, surveyed from the pan\'s edge and the floor line', () => {
-  test('a tie hole every 14 px and a joint every 70 (five holes a panel), origin at the floor line, riding in the pan\'s ground', () => {
+  test('a tie hole every 14 px and a fiducial cross every fifth crossing, origin at the floor line, riding in the pan\'s ground', () => {
     const ground = contract.indexOf('testId="pan-ground"'), formwork = contract.indexOf('testId="formwork"');
     expect(ground).toBeGreaterThan(0);
     // The formwork is the pan's ground's own child, so it rides with the pan's edge.
     expect(formwork).toBeGreaterThan(ground);
     expect(contract.slice(ground, formwork)).not.toContain('\n                  view ');
-    expect(contract).toContain('pattern id="ties" x=0 y=(geo.fieldY + geo.fieldH) width=14 height=14 patternUnits="userSpaceOnUse"');
-    expect(contract).toContain('pattern id="joints" x=0 y=(geo.fieldY + geo.fieldH) width=70 height=70 patternUnits="userSpaceOnUse"');
-    // Only above the floor: under it is the ruler.
-    expect(contract).toMatch(/height=\(geo\.fieldY \+ geo\.fieldH\) pointer-events="none" aria-hidden=true testId="formwork"/);
+    expect(contract).toContain('pattern id="ties" x=0 y=geo.fieldH width=14 height=14 patternUnits="userSpaceOnUse"');
+    // Fiducials at x = 70k from the pan's edge and the floor line up, 70 apart: tiles offset half a panel, the cross at their middle.
+    expect(contract).toContain('pattern id="fiducials" x=-35 y=(geo.fieldH - 35) width=70 height=70 patternUnits="userSpaceOnUse"');
+    expect(contract).toContain('rect x=32 y=35 width=7 height=1');
+    expect(contract).toContain('rect x=35 y=32 width=1 height=7');
+    // Quiet: 1 px dots at no more than 0.12 by Day and 0.10 by Night; the crosses about 0.18; no joint lines.
+    expect(contract).toContain('rect x=7 y=7 width=1 height=1 fill=(dark ? "var(--ink)" : "var(--shadow)") fill-opacity=(dark ? 0.1 : 0.12)');
+    expect(contract).not.toContain('pattern id="joints"');
+    // In the field only: from its top to the floor line, nothing under the pan's head or shares.
+    expect(contract).toMatch(/svg position="absolute" top=geo\.fieldY left=0 width=geo\.width height=geo\.fieldH pointer-events="none" aria-hidden=true testId="formwork"/);
   });
 
   test('by Day the aggregate tooth; by Night the bath is clean; the texture stays for the journeys', () => {
