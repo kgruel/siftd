@@ -35,7 +35,7 @@ export const TOKENS = {
   sunk: ['#d8dbd3', '#070e18'],
   ink: ['#131f2e', '#eaf0f6'],
   'ink.soft': ['#3d4b5c', '#becde1'],
-  'ink.mute': ['#586573', '#a8bbd3'],
+  'ink.mute': ['#566270', '#a8bbd3'],
   'ink.faint': ['#8b949e', '#415978'],
   line: ['#bdc3ba', '#213552'],
   'line.soft': ['#cdd2ca', '#17273e'],

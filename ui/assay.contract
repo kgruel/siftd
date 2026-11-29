@@ -10,9 +10,13 @@
 // tables never move. Canvases are hidden from assistive technology and out of the
 // Tab order: each pressable mark on them has a real button as its twin.
 use Assay, Line, Fact, Figure, KindRow, FlowStage, FlowItem, Aim, Spot, WeekRow, ToolRow, ToolNote, FloorRow, FloorSheet, LabelRow, Row, Quote from "./shapes.contract"
-use Stamp, Meta, Display, PanMark, RowLine, KeySwitch, Key from "./parts.contract"
+use Stamp, Tag, Meta, Display, PanMark, RowLine, KeySwitch, Key from "./parts.contract"
 use Fact as FactStyle from "./parts.contract"
 use Mark from "./marks.contract"
+
+// The room of `s` in Martian Mono at `px`, in whole pixels (lib/type.ts MONO_EM: 0.65 em a letter), as lib/assay.ts
+// counts the hero's legends (parts.contract `monoW` is the same count; the assay keeps its own).
+fn monoBox(s: string, px: number): number = ceil(s.length * 0.65 * px)
 
 // Whether a plate is on screen (`inView` lists them): one that is not draws nothing until it is.
 fn shown(inView: string, plate: string): bool = inView.split(",").includes(plate)
@@ -182,7 +186,7 @@ component AssayBody
             // do (the scroll clips past it); inside its 2 px border its text stands over the plates' figures:
             // `crop - 1` in at the left, `crop - 7` at the right.
             column class=Struck margin-right=6 testId="hero-slab"
-              row align-items="center" column-gap=12 row-gap=4 flex-wrap="wrap" padding=`10px ${assay.crop - 7}px 9px ${assay.crop - 1}px` border-bottom="1px solid var(--line)"
+              row align-items="center" column-gap=12 row-gap=4 flex-wrap="wrap" padding=`10px ${max(0, assay.crop - 7)}px 9px ${max(0, assay.crop - 1)}px` border-bottom="1px solid var(--line)"
                 row align-items="center" gap=8 flex="none" color="ink" role="heading" aria-level=2 aria-label=`The certificate, number ${assay.number}` testId="certificate-head"
                   PanMark(size=14, state="kept")
                   text "the certificate" class=Stamp color="ink.soft"
@@ -192,7 +196,7 @@ component AssayBody
                 // The stamp last in the row, so it ends on the slab's whole-pixel edge and stays sharp.
                 text assay.issued class=Meta testId="assay-issued"
                 text `no. ${assay.number}` class=Stamp color="ink.soft" testId="certificate-number"
-              row column-gap=44 row-gap=24 flex-wrap="wrap" align-items="flex-start" padding=`20px ${assay.crop - 7}px 20px ${assay.crop - 1}px`
+              row column-gap=44 row-gap=24 flex-wrap="wrap" align-items="flex-start" padding=`20px ${max(0, assay.crop - 7)}px 20px ${max(0, assay.crop - 1)}px`
                 // The dividend as the card sets it. The sentence it stands for is read, not shown.
                 column gap=0 width=assay.bodyW max-width="100%" min-width=0 testId="hero"
                   text assay.heroSaid role="heading" aria-level=2 position="absolute" width="0.0625rem" height="0.0625rem" overflow="hidden" clip-path="path('M0 0 Z')" white-space="nowrap" testId="headline"
@@ -215,9 +219,30 @@ component AssayBody
                 column gap=6 width=assay.marginW max-width="100%" min-width=0 testId="certificate"
                   for f in assay.certificate.filter(f => not tiled(f.label)) key=f.label
                     Checked(f=f, pick=pick)
-              // The foot: the hallmark, the card's own punches (maker, fineness, office, date), drawn once an answer.
-              row padding=`12px ${assay.crop - 7}px 14px ${assay.crop - 1}px` border-top="1px solid var(--line)"
+              // The foot, as the card's: the hallmark, the card's own punches (maker, fineness, office, date), drawn
+              // once an answer; and right-aligned beside it (on a row of its own under it, where the two do not fit
+              // 40 px apart: lib/assay.ts `legendsOf` counts them in these boxes), the card's legends: the services
+              // and the labs, each a mark and its count, level with the punches, and what the dollars cover.
+              row flex-wrap="wrap" align-items="flex-start" column-gap=40 row-gap=12 padding=`12px ${max(0, assay.crop - 7)}px 14px ${max(0, assay.crop - 1)}px` border-top="1px solid var(--line)"
                 canvas surface=hallmark(assay.seq) width=assay.hallmarkW height=assay.hallmarkH flex="none" min-height=0 color="ink" color-space="display-p3" aria-hidden=true tabindex=-1 testId="hallmark"
+                if assay.legendPriced != ""
+                  column flex="none" margin-left="auto" align-items="flex-end" gap=4 aria-hidden=true testId="hero-legend"
+                    row flex="none" height=34 align-items="center" class=FactStyle color="ink.soft"
+                      view flex="none" width=monoBox("via", 11) margin-right=7
+                        text "via" font-size=11 color="ink.mute"
+                      for l in assay.legendVia key=l.mark
+                        row flex="none" align-items="center" gap=5 margin-right=16 color=l.ore
+                          Mark(name=l.mark, size=14)
+                          view flex="none" width=monoBox(l.count, 12)
+                            text l.count font-size=12 color="ink.soft"
+                      view flex="none" width=(10 + monoBox("by", 11)) padding-left=10 margin-right=7 box-sizing="border-box"
+                        text "by" font-size=11 color="ink.mute"
+                      for l, i in assay.legendBy key=l.mark
+                        row flex="none" align-items="center" gap=5 margin-right=(i == assay.legendBy.length - 1 ? 0 : 16) color=l.ore
+                          Mark(name=l.mark, size=14)
+                          view flex="none" width=monoBox(l.count, 12)
+                            text l.count font-size=12 color="ink.soft"
+                    text assay.legendPriced class=FactStyle font-size=11 color="ink.soft" testId="hero-priced"
 
             // ---- Plate I: the token ledger, across the table.
             column class=Specimen testId="plate-one-slab"
@@ -728,9 +753,10 @@ component FloorLine
                   if sheet.labels.length > 0
                     text "labels" class=Stamp color="ink.soft"
                     row gap=6 flex-wrap="wrap"
+                      // A label is a tag, as in the list: the stamp face in a 1 px box.
                       for l in sheet.labels key=l.label
-                        button press=pick(l.token) appearance="none" cursor="pointer" font-size=11 padding="1px 6px" border="1px solid var(--line)" border-radius=2 color="ink.soft" aria-label=`Label ${l.label}, ${l.value}. Sift by it.`
-                          text `${l.label} ${l.value}`
+                        button press=pick(l.token) appearance="none" cursor="pointer" padding=0 aria-label=`Label ${l.label}, ${l.value}. Sift by it.`
+                          text `${l.label} ${l.value}` class=Tag padding="1px 4px" border="1px solid var(--ink.faint)" border-radius=2 white-space="nowrap"
             column gap=6
               text "swarms" class=Stamp color="ink.soft"
               if sheet.swarm > 0

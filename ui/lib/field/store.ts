@@ -67,8 +67,11 @@ export interface Bay {
   drift: Strata | null;
 }
 
-/** The plate's cost scale, for a ghost's landing height. */
-export interface PlateScale { top: number; bottom: number; lo: number; hi: number; gutter: number }
+/**
+ * The plate's cost scale, for a ghost's landing height; `decades` is each priced decade's y, lo to hi, the y its
+ * label stands on (lib/table.ts), so the drafted graticule lies under its own labels.
+ */
+export interface PlateScale { top: number; bottom: number; lo: number; hi: number; gutter: number; decades: number[] }
 
 /** The weave a screen's strip shows, by what its mesh tests (sieve-A §6). */
 export const WEAVE = { words: 0, near: 1, facet: 2, time: 3, plate: 4, twist: 5, bar: 6, comb: 7 } as const;

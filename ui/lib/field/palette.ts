@@ -19,7 +19,7 @@ export type Token = typeof TOKENS[number];
 
 export const LIGHT: Record<Token, string> = {
   'ore.clay': '#bc533b', 'ore.jade': '#1d716b', 'ore.lapis': '#2658a8', 'ore.slate': '#6f7e8d',
-  ink: '#131f2e', 'ink.soft': '#3d4b5c', 'ink.mute': '#586573', 'ink.faint': '#8b949e',
+  ink: '#131f2e', 'ink.soft': '#3d4b5c', 'ink.mute': '#566270', 'ink.faint': '#8b949e',
   line: '#bdc3ba', 'line.soft': '#cdd2ca', 'line.strong': '#131f2e', kept: '#ad7408', 'kept.ink': '#7d5402', 'kept.wash': '#e8dfc5',
   moss: '#4a6718', shadow: '#131f2e',
   page: '#e3e5df', raised: '#f2f3ee', sunk: '#d8dbd3',

@@ -6,7 +6,7 @@ import { HORIZON_FILL, JEWELS_MAX, JEWELS_MIN, NORMAL, type Item } from '../lib/
 import { FIELD, HELD, JEWEL, MERGED, type Targets } from '../lib/field/store';
 import { crestAt, extentAt, skyAt } from '../lib/field/strata';
 import { xOf } from '../lib/field/clock';
-import { LOUPE_R, magnification, pick, resetLens, reveal } from '../lib/field/lens';
+import { LOUPE_R, PANE_CLEAR, magnification, pick, resetLens, reveal } from '../lib/field/lens';
 import { DAY, HOUR, NOW, dearest, inGrid, lay, range, targets, world } from './pass2-kit';
 
 beforeEach(() => resetLens());
@@ -270,6 +270,8 @@ group('the loupe over the horizon', () => {
         const got = pick(t, px, py), r = reveal(t, px, m);
         let best = -1, bestD = LOUPE_R * LOUPE_R;
         for (let q = 0; q < r.n; q++) {
+          // A bead in the pane's edge strip is shown but not ringed: the reticle would cross the edge (N4).
+          if (r.x[q]! < r.x0 + PANE_CLEAR || r.x[q]! > r.x1 - PANE_CLEAR) continue;
           const d = (r.x[q]! - px) ** 2 + (r.y[q]! - py) ** 2;
           if (d < bestD || (d === bestD && r.i[q]! < best)) { bestD = d; best = r.i[q]!; }
         }

@@ -14,7 +14,7 @@ import { KIND_HATCH, headline, inWords, ledger, percent, tableOfKinds, weigh as 
 import { compact, dollars, shortWhen } from './format';
 import { HARNESS_MARKS, VENDOR_MARKS, harnessMark, vendorMark, vendorOf } from './marks';
 import { plates } from './plates';
-import { CARD_W, hallmarkLayout, type CardData } from './plates/card';
+import { CARD_W, hallmarkLayout, legendOf, pct1, pricedLine, type CardData } from './plates/card';
 import { FLOW_LABELS, FLOW_TOP, flowHitAt } from './plates/flow';
 import { CROP, onFigure } from './plates/frame';
 import { ONE_H, oneGeo } from './plates/one';
@@ -22,6 +22,7 @@ import { keepSwarm, SWARM_FOLD, SWARM_PITCH, SWARM_TOP } from './plates/swarm';
 import { DIAL_SIZE, dialGeometry } from './plates/time';
 import { toRow } from './sift';
 import { HOPPER, PAD, WIDE, unitWidth } from './table';
+import { MONO_EM } from './type';
 
 type Assay = Result<'assay'>;
 type Figure = Assay['certificate'][number];
@@ -30,6 +31,7 @@ type Spot = Assay['hours'][number];
 type ToolRow = Assay['tools'][number];
 type FloorRow = Assay['floors'][number];
 type LabelRow = Assay['labels'][number];
+type Legend = Assay['legendVia'][number];
 
 export type Weigh = 'count' | 'tokens' | 'cost';
 
@@ -191,12 +193,12 @@ function certificateOf(kept: readonly Conversation[], e: Economy, offset: number
     f('days worked', thousands(days)),
     f('workspaces', thousands(workspaces)),
     f('input tokens', compact(e.input)),
-    f('from cache', e.input > 0 ? percent(e.hitShare) : '–'),
+    f('from cache', e.input > 0 ? pct1(e.hitShare) : '–'),
     f('output tokens', compact(e.output)),
     f('of it reasoning', e.reasoning > 0 ? compact(e.reasoning) : '–', '', 'reasoning'),
     f('cost', e.paid === null ? '–' : dollars(e.paid), '', 'hour'),
     f('at full price', e.full === null ? '–' : dollars(e.full), '', 'priced'),
-    f('priced', e.tokens > 0 ? `${percent(e.pricedShare)} of tokens` : '–'),
+    f('priced', e.tokens > 0 ? `${pct1(e.pricedShare)} of tokens` : '–'),
     f('unpriced', e.unpriced.conversations > 0 ? `${noun(e.unpriced.conversations, 'conversation', 'conversations')} · –` : 'none', '', 'unpriced'),
     f('failed calls', failed > 0 ? `${thousands(failed)} †` : '0', failed > 0 ? 'has:error' : '', 'codex'),
   ];
@@ -636,6 +638,27 @@ function cardOf(kept: readonly Conversation[], e: Economy, weigh: Weigh, dial: D
   };
 }
 
+/** The room of a run of Martian Mono at `px` in whole pixels (lib/type.ts MONO_EM): the page boxes each run so. */
+const monoBox = (t: string, px: number) => Math.ceil([...t].length * MONO_EM * px);
+/** Between the hallmark and the legends beside it, as on the card. */
+export const LEGEND_CLEAR = 40;
+
+/**
+ * The hero's foot sets the card's legends (lib/plates/card.ts `legendOf`): right of the hallmark when they fit
+ * there with each kind's heaviest two, else on a row of their own under it. Counted in the whole-pixel boxes the
+ * view lays them in, so the view's wrap and this fit agree.
+ */
+export function legendsOf(card: CardData, figW: number, hallmarkW: number): { via: Legend[]; by: Legend[]; beside: boolean } {
+  const beside = legendOf(card, figW - hallmarkW - LEGEND_CLEAR, monoBox);
+  const fit = beside.w <= figW - hallmarkW - LEGEND_CLEAR ? beside : legendOf(card, figW, monoBox);
+  const item = (ore: (key: string) => string) => (c: { key: string; count: number }): Legend => ({ mark: c.key, ore: ore(c.key), count: c.count.toLocaleString('en-US') });
+  return {
+    via: card.harnesses.slice(0, fit.hs).map(item(() => 'ink')),
+    by: card.labs.slice(0, fit.ls).map(item(oreOf)),
+    beside: fit === beside,
+  };
+}
+
 // ---- The assay ---------------------------------------------------------------------
 
 export interface Hero { label: string; figure: string; line: string; said: string; cache: string }
@@ -651,14 +674,15 @@ export function heroOf(kept: readonly Conversation[], e: Economy, economic: bool
   }
   const said = headline(e).map((p) => p.text).join('');
   const cover = e.paid !== null && e.tokens > 0 && e.pricedShare < 0.5 ? ` · dollars cover ${Math.round(e.pricedShare * 100)}% of tokens` : '';
-  // The cache share is the line's one living figure (set in moss): `cache` is that part of `line`.
-  const cache = e.input > 0 ? `${percent(e.hitShare)} cache hit` : '';
+  // The cache share is the line's one living figure (set in moss): `cache` is that part of `line`. Worded and
+  // rounded as the card says it (lib/plates/card.ts): `at full price`, `97.0% cached`.
+  const cache = e.input > 0 ? `${pct1(e.hitShare)} cached` : '';
   const hit = cache === '' ? '' : ` · ${cache}`;
   if (e.paid === null || e.dividend === null || e.full === null) return { label: 'Caching kept', figure: '–', line: 'no price known in the pan', said, cache: '' };
   const noCache = e.cacheRead === 0 && e.write5m + e.write1h + e.writeOther === 0;
   if (noCache) return { label: 'The pan cost', figure: dollars(e.paid), line: `no cache in the pan${cover}`, said, cache: '' };
   if (e.dividend < -0.005) return { label: 'Caching cost', figure: dollars(-e.dividend), line: `more than it saved · paid ${dollars(e.paid)}${hit}${cover}`, said, cache };
-  return { label: 'Caching kept', figure: dollars(Math.max(0, e.dividend)), line: `of ${dollars(e.full)} full · paid ${dollars(e.paid)}${hit}${cover}`, said, cache };
+  return { label: 'Caching kept', figure: dollars(Math.max(0, e.dividend)), line: `of ${dollars(e.full)} at full price · paid ${dollars(e.paid)}${hit}${cover}`, said, cache };
 }
 
 /** The floor the stack names, when exactly one workspace mesh stands and the pan is all of it. */
@@ -721,6 +745,7 @@ export function assayOf(kept: readonly Conversation[], all: readonly Conversatio
 
   const card = cardOf(kept, e, weigh, dial, number, span, now, opts.stack, floor, offset);
   const mark = hallmarkLayout(card, m.figW);
+  const legend = legendsOf(card, m.figW, Math.ceil(mark.w));
   const seq = plates.put(`${opts.stack}\u0000${(opts.draft ?? '').trim()}\u0000${m.fullW}`, weigh, {
     one, flow: { flow, vertical }, days: daysP.days, dial, dialSize, card, cost: weigh === 'cost',
   });
@@ -742,6 +767,9 @@ export function assayOf(kept: readonly Conversation[], all: readonly Conversatio
     tiles: tilesOf(kept, e, offset, notes),
     hallmarkW: Math.ceil(mark.w),
     hallmarkH: Math.ceil(mark.h),
+    legendVia: legend.via,
+    legendBy: legend.by,
+    legendPriced: pricedLine(card),
     bodyW: m.bodyW,
     marginW: m.marginW,
     fullW: m.fullW,

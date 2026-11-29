@@ -83,9 +83,10 @@ test('the hero sets the dividend as the card does, one line of figures, and the 
   const a = run();
   expect(a.heroLabel).toBe('Caching kept');
   expect(a.heroFigure).toMatch(/^\$[\d,]+/);
-  expect(a.heroLine).toMatch(/^of \$[\d,.]+ full · paid \$[\d,.]+ · [\d.]+% cache hit$/);
+  // Worded and rounded as the card says it: `at full price`, the cache share to a tenth and `cached`.
+  expect(a.heroLine).toMatch(/^of \$[\d,.]+ at full price · paid \$[\d,.]+ · \d+\.\d% cached$/);
   // The cache share is the line's own words, set apart to be inked in moss.
-  expect(a.heroCache).toMatch(/^[\d.]+% cache hit$/);
+  expect(a.heroCache).toMatch(/^\d+\.\d% cached$/);
   expect(a.heroLine.endsWith(a.heroCache)).toBe(true);
   // The four stamped cells: real figures, the failures a mesh.
   expect(a.tiles.map((t) => t.label)).toEqual(['conversations', 'tokens', 'days worked', 'failed calls']);

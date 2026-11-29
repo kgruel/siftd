@@ -364,6 +364,8 @@ test('the assay’s plates are minted specimens: each numeral the rare large sta
   // Hue is the lab's alone: a service's mark is ink, as on the pan's strip.
   const floor = contract.split('\ncomponent FloorLine\n')[1]!.split('\n\n')[0]!;
   expect(floor).toContain('row gap=3 flex="0 0 3.4rem" color="ink.soft" aria-hidden=true');
+  // A floor's labels are tags, as the list's are: the stamp face in a 1 px box of the faint ink.
+  expect(contract).toMatch(/for l in sheet\.labels key=l\.label\n\s*button press=pick\(l\.token\)[^\n]*\n\s*text `\$\{l\.label\} \$\{l\.value\}` class=Tag padding="1px 4px" border="1px solid var\(--ink\.faint\)" border-radius=2/);
   // `ink.faint` is for hairlines and marks, never text (a "–" is the quiet ink).
   for (const l of contract.split('\n').filter((l) => /^\s*text\b/.test(l))) expect([l.trim(), l.includes('"ink.faint"')]).toEqual([l.trim(), false]);
 });
@@ -505,6 +507,50 @@ test('the page’s certificate is struck as the card is: its hallmark in the foo
   expect(hallmarkOf(plates.get(narrow.seq)!.data.card)[2]!.text).toBe('');
   expect(narrow.hallmarkW).toBeLessThanOrEqual(narrow.bodyW);
   expect(narrow.hallmarkH).toBe(2 * PUNCH_H + 8);
+});
+
+test('the page’s hero says its figures as the card does, and its foot carries the card’s legends beside the punches (under them when narrow)', async () => {
+  const { assayOf, legendsOf, LEGEND_CLEAR } = await import('../lib/assay');
+  const { conv } = await import('./fixtures');
+  const { hallmarkLayout, legendOf, pct1, pricedLine } = await import('../lib/plates/card');
+  const { dollars } = await import('../lib/format');
+  const epoch = Date.UTC(2026, 10, 28, 12);
+  const pan = [conv({}), conv({}), conv({ harness: 'codex_cli', model: 'gpt-6.2-astra', vendor: 'openai' }), conv({ harness: 'antigravity_cli', model: 'gemini-3-pro', vendor: 'google' })];
+  for (const width of [1440, 1280, 390]) {
+    const a = assayOf(pan, [], { stack: '', weigh: 'tokens', epoch, offset: 0, width, stats: null });
+    const card = plates.get(a.seq)!.data.card;
+    // One wording and one precision: the card's.
+    if (card.full !== null && card.paid !== null && card.fineness !== null) {
+      expect(a.heroLine).toContain(`of ${dollars(card.full)} at full price · paid ${dollars(card.paid)}`);
+      expect(a.heroCache).toBe(`${pct1(card.hitShare)} cached`);
+    }
+    const figure = Object.fromEntries(a.certificate.map((f) => [f.label, f.value]));
+    expect(figure['from cache']).toBe(card.fineness === null ? '–' : pct1(card.hitShare));
+    expect(figure.priced).toBe(`${pct1(card.pricedShare)} of tokens`);
+    // The legends: the card's marks and counts, services in ink and labs in their ores, and its priced line.
+    expect(a.legendPriced).toBe(pricedLine(card));
+    expect(a.legendVia.map((l) => [l.mark, l.count, l.ore])).toEqual(card.harnesses.slice(0, a.legendVia.length).map((h) => [h.key, h.count.toLocaleString('en-US'), 'ink']));
+    expect(a.legendBy.map((l) => l.mark)).toEqual(card.labs.slice(0, a.legendBy.length).map((l) => l.key));
+    expect(a.legendBy.map((l) => l.ore)).toEqual(a.legendBy.map((l) => (l.mark === 'anthropic' ? 'ore.clay' : l.mark === 'openai' ? 'ore.jade' : l.mark === 'google' ? 'ore.lapis' : 'ore.slate')));
+    // Beside the punches on a wide page, 40 px clear; under them on a narrow one; never wider than the slab's text.
+    const m = { 1440: true, 1280: true, 390: false }[width];
+    const placed = legendsOf(card, a.bodyW + (a.twoCols ? 44 + a.marginW : 0), a.hallmarkW);
+    expect(placed.beside).toBe(m);
+    const box = (t: string, px: number) => Math.ceil(t.length * 0.65 * px);
+    const fit = legendOf(card, placed.beside ? a.bodyW + (a.twoCols ? 44 + a.marginW : 0) - a.hallmarkW - LEGEND_CLEAR : a.bodyW, box);
+    expect([fit.hs, fit.ls]).toEqual([a.legendVia.length, a.legendBy.length]);
+    expect(a.hallmarkW).toBe(Math.ceil(hallmarkLayout(card, a.bodyW + (a.twoCols ? 44 + a.marginW : 0)).w));
+  }
+  // The view lays them in the boxes the fit counts: whole-pixel Martian Mono, a 14 px mark 5 px before its count,
+  // 16 between items, 10 between the kinds.
+  const contract = readFileSync(join(import.meta.dir, '..', 'assay.contract'), 'utf8');
+  expect(contract).toContain('fn monoBox(s: string, px: number): number = ceil(s.length * 0.65 * px)');
+  const foot = contract.slice(contract.indexOf('testId="hallmark"'), contract.indexOf('testId="hero-priced"'));
+  expect(foot).toContain('column flex="none" margin-left="auto" align-items="flex-end" gap=4 aria-hidden=true testId="hero-legend"');
+  expect(foot).toContain('row flex="none" height=34 align-items="center"');
+  expect(foot.match(/row flex="none" align-items="center" gap=5 margin-right=/g)).toHaveLength(2);
+  expect(foot.match(/Mark\(name=l\.mark, size=14\)/g)).toHaveLength(2);
+  expect(foot).toContain('view flex="none" width=(10 + monoBox("by", 11)) padding-left=10 margin-right=7 box-sizing="border-box"');
 });
 
 test('the page’s hero is its one struck slab: a 2 px ink border, lifted 6 px by the slab recipe; the plates lie flat', () => {

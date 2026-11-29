@@ -4,9 +4,9 @@
 // hatch alphabet; a step through the core touching no bed; the text never animated; and the pairs the
 // Reader adds read (APCA). Read from reader.contract, app.tamber and the stamp face's counted advance.
 import { describe as group, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { stampWidth, STAMP_PX } from '../lib/type';
+import { MONO_EM, stampWidth, STAMP_PX } from '../lib/type';
 
 const UI = join(import.meta.dir, '..');
 const read = (p: string) => readFileSync(join(UI, p), 'utf8');
@@ -96,6 +96,42 @@ group('the slab and its keys', () => {
     for (const line of reader.split('\n').filter((l) => /class=Meta\b/.test(l))) expect([line.trim(), /font-size=(1[1-9]|[2-9]\d)/.test(line)]).toEqual([line.trim(), true]);
     expect(STAMP_PX).toBeGreaterThanOrEqual(11);
   });
+
+  test('a stamp after Martian Mono starts on a whole pixel: every run of it that sets a stamp\'s x is in a box of whole pixels', () => {
+    // The box is the face's counted advance, rounded up: 0.65 em a letter (lib/type.ts MONO_EM).
+    expect(reader).toContain('fn monoBox(s: string, px: number): number = ceil(s.length * 0.65 * px)');
+    expect(MONO_EM).toBe(0.65);
+    // A layer key's count, before the next key's stamp (in both groups).
+    expect(reader.match(/view flex="none" width=monoBox\(grouped\(l\.count\), 11\)\n\s*text grouped\(l\.count\) class=Fact font-size=11 /g)).toHaveLength(2);
+    expect(reader).not.toMatch(/\n\s*text l\.name\n\s*text grouped\(l\.count\)/);
+    // The core's total, before `TURNS`.
+    expect(reader).toMatch(/view flex="none" width=monoBox\(`\$\{total\}`, 12\)\n\s*text `\$\{total\}` class=Fact[^\n]*testId="core-total"\n\s*text \(total == 1 \? "turn" : "turns"\) class=Stamp/);
+    // The facts line, before `EXPORT .MD`: every text in it is boxed.
+    const head = block(reader, 'component', 'Reader');
+    const facts = head.slice(head.indexOf('class=Fact font-size=12 color="ink.soft" opacity='), head.indexOf('ExportKey(href=exportHref'));
+    const texts = facts.split('\n').filter((l) => /^\s*text /.test(l));
+    expect(texts.length).toBe(7);
+    for (const t of texts) {
+      const lines = facts.split('\n'), at = lines.indexOf(t);
+      expect([t.trim(), /^\s*view flex="none" width=monoBox\(/.test(lines[at - 1]!)]).toEqual([t.trim(), true]);
+    }
+    // A depth stamp along a narrow core is centred on its tick and rounded to a pixel, not translated by half its width.
+    expect(reader).toContain('left=(wide ? "auto" : `round(nearest, calc(${b.top * 100}% - ${b.tick.length * 3.5}px), 1px)`)');
+    expect(stampWidth('10') / 2).toBe(2 * 3.5);
+  });
+
+  test('no layer key stands alone on a row: what was done wraps with its last two keys together, and on a narrow window the failures close what is read', () => {
+    const head = block(reader, 'component', 'Reader');
+    expect(head).toContain('derive done = script.layers.filter(l => l.key != "thought" and (wide or l.key != "failed"))');
+    expect(head).toContain('for l in script.layers.filter(l => l.key == "thought" or (not wide and l.key == "failed")) key=l.key');
+    expect(head).toMatch(/for k, i in done key=k\.key\n\s*if i < max\(1, done\.length - 1\)\n\s*row gap=4 align-items="center" flex="none"\n\s*for l in done\.slice\(i, i == done\.length - 2 \? done\.length : i \+ 1\) key=l\.key/);
+    // Each layer is drawn once whatever the width: the chunks cover the list, the last two in one.
+    for (const n of [1, 2, 3, 8]) {
+      const done = Array.from({ length: n }, (_, k) => k), seen: number[] = [];
+      done.forEach((_, i) => { if (i < Math.max(1, n - 1)) seen.push(...done.slice(i, i === n - 2 ? n : i + 1)); });
+      expect(seen).toEqual(done);
+    }
+  });
 });
 
 group('the core', () => {
@@ -147,6 +183,19 @@ group('the core', () => {
     // The beds and the line are in separate boxes: a moved sibling would restyle every bed through Exact's :has() rules.
     expect(tray.indexOf('testId="core"')).toBeLessThan(tray.indexOf('for b in beds key=b.key'));
     expect(tray.slice(tray.indexOf('testId="core"'), tray.indexOf('if hereSpan > 0'))).not.toContain('class=(wide ? HereV');
+  });
+
+  test('the bed you are on is washed through a window placed on it, never cut by a computed clip, and the ruled wash keeps the ground\'s phase', () => {
+    const tray = block(reader, 'component', 'CoreTray');
+    const wash = tray.slice(tray.indexOf('testId="core-wash"'), tray.indexOf('// The beds at rest, painted in one'));
+    expect(wash).not.toContain('clip-path');
+    // The window: down an upright core by top and height, along one lying across by left and width.
+    expect(wash).toContain('top=(wide ? pct(hereTop) : 0) height=(wide ? pct(hereSpan) : "100%") left=(wide ? 0 : pct(hereTop)) width=(wide ? "100%" : pct(hereSpan))');
+    expect(wash).toMatch(/view position="absolute" overflow="hidden" testId="core-wash-bed"/);
+    // Inside it the wash is the whole core, set back by the window's top, so its 4 px rules land on the ground's.
+    expect(wash).toContain('top=(wide ? pct(-hereTop / hereSpan) : 0) height=(wide ? pct(1 / hereSpan) : "100%")');
+    expect(wash).toContain('background-image="repeating-linear-gradient(0deg, ink.faint 0 1px, transparent 1px 4px)"');
+    expect(block(reader, 'style', 'CoreGround')).toContain('background-image="repeating-linear-gradient(0deg, ink.faint 0 1px, transparent 1px 4px)"');
   });
 
   test('a bed is a plain box that takes a press, not a button, laid only when a pointer first comes to the core', () => {
@@ -202,5 +251,42 @@ group('the pairs the Reader adds read', () => {
         expect([text, ground, scheme, lc >= floor]).toEqual([text, ground, scheme, true]);
       }
     }
+  });
+});
+
+// Exact unsets a computed style a row does not take and says so only in its journal: the core's wash was cut to its
+// bed by a computed `clip-path: inset(…)`, which was refused, so every bed was washed and no test saw it. The field's
+// probe now reads the journal (a journey expects it empty on every route), and no contract binds a clip but a path.
+group('what Exact refuses is never shipped silently', () => {
+  test('the probe names each refusal the runtime journals, once and without its time, and nothing else', async () => {
+    const { refusedStyles } = await import('../lib/field/sources');
+    expect(refusedStyles(undefined)).toBe('');
+    expect(refusedStyles([])).toBe('');
+    const journal = [
+      't=120 invalid clip-path value "inset(0% 0 94.878% 0)"; unset',
+      't=130 invalid clip-path value "inset(0% 0 94.878% 0)"; unset',
+      't=140 site 296: clip-path trapped Trap(x { pc: 4 }); unset',
+      't=150 unset padding-right: "-7px" is not a value it takes',
+      't=160 canvas2d: a frame was late',
+      't=170 request 4 (sift) answered',
+    ];
+    expect(refusedStyles(journal)).toBe([
+      'invalid clip-path value "inset(0% 0 94.878% 0)"; unset',
+      'site 296: clip-path trapped Trap(x { pc: 4 }); unset',
+      'unset padding-right: "-7px" is not a value it takes',
+    ].join(' | '));
+  });
+
+  test('no contract binds a clip but a path (Exact refuses a computed clip-path that is not `path()`, `url()` or `none`)', () => {
+    for (const f of readdirSync(UI).filter((f) => f.endsWith('.contract') && !f.endsWith('.test.contract'))) {
+      const bad = [...read(f).matchAll(/clip-path=(?!"path\(|"none"|"url\()[^\s]*/g)].map((m) => m[0]);
+      expect([f, bad]).toEqual([f, []]);
+    }
+  });
+
+  test('a journey reads the probe for refusals on the pan, a sift, a conversation\'s core (wide and narrow) and the assay', () => {
+    const journeys = read('app.test.contract');
+    expect(journeys.match(/expect state probed\.refused == ""/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(read('shapes.contract')).toMatch(/shape FieldProbe\n(?:  [^\n]*\n)*  refused: string\n/);
   });
 });

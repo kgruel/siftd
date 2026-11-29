@@ -306,7 +306,33 @@ function tracked(c: C2, text: string, x: number, y: number, colour: string, px: 
 
 export interface CardOptions { names: boolean; frame: Frame }
 
-const pct1 = (s: number) => `${(s * 100).toFixed(1)}%`;
+/** A share as the card says it, always to a tenth: 0.97 is "97.0%" (the page's hero says it the same way). */
+export const pct1 = (s: number) => `${(s * 100).toFixed(1)}%`;
+
+/** What the dollars cover, the line under the card's marks (and the page's hero's foot). */
+export const pricedLine = (d: CardData): string => (d.pricedShare >= 0.9995 ? 'every token priced' : `priced ${pct1(d.pricedShare)} of tokens · the rest unpriced`);
+
+/**
+ * The foot's marks with their counts: `via` and the services, then `by` and the labs, Martian Mono (captions
+ * at 11 in the quiet ink, counts at 12), a 14 px mark 5 px before its count, 16 px between items and 10 more
+ * between the kinds.
+ */
+export const LEGEND = { caption: 11, captionGap: 7, count: 12, mark: 14, markGap: 5, itemGap: 16, kindsGap: 10 } as const;
+
+/**
+ * How many of each kind the foot shows in `room` px, and how wide that is: as many as the row holds whole,
+ * each kind keeping at least its heaviest two (a lab is never dropped for a fourth harness). `measure` is the
+ * width of a run of Martian Mono at a size: the card's canvas measures it, the page counts it in whole pixels.
+ */
+export function legendOf(d: CardData, room: number, measure: (text: string, px: number) => number): { hs: number; ls: number; w: number } {
+  const captionW = (t: string) => measure(t, LEGEND.caption) + LEGEND.captionGap;
+  const captions = captionW('via') + captionW('by');
+  const item = (n: number) => LEGEND.mark + LEGEND.markGap + measure(n.toLocaleString('en-US'), LEGEND.count) + LEGEND.itemGap;
+  let hs = Math.min(4, d.harnesses.length), ls = Math.min(4, d.labs.length);
+  const width = () => captions + d.harnesses.slice(0, hs).reduce((a, h) => a + item(h.count), 0) + LEGEND.kindsGap + d.labs.slice(0, ls).reduce((a, l) => a + item(l.count), 0) - LEGEND.itemGap;
+  while (width() > room && (hs > 2 || ls > 2)) { if (hs >= ls && hs > 2) hs--; else ls--; }
+  return { hs, ls, w: width() };
+}
 
 export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
   const f = o.frame;
@@ -414,42 +440,35 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
   // The marks with their counts, harnesses then labs, each legend after its caption as the pan's strip
   // says it (`via` a service, `by` a lab, telemetry in the quiet ink), ending on the slab's right margin
   // over the colophon, as many of each as the row holds whole and 40 px clear of the hallmark (a lab is
-  // never dropped for a fourth harness: each kind keeps at least its heaviest two).
-  const CAPTION_PX = 11, CAPTION_GAP = 7, KINDS_GAP = 10;
-  c.font = mono(CAPTION_PX);
-  const captionW = (t: string) => c.measureText(t).width + CAPTION_GAP;
-  const captions = captionW('via') + captionW('by');
-  c.font = mono(12);
-  const item = (n: number) => 19 + c.measureText(n.toLocaleString('en-US')).width + 16;
-  const room = R - struck - 40;
-  let hs = Math.min(4, d.harnesses.length), ls = Math.min(4, d.labs.length);
-  const width = () => captions + d.harnesses.slice(0, hs).reduce((a, h) => a + item(h.count), 0) + KINDS_GAP + d.labs.slice(0, ls).reduce((a, l) => a + item(l.count), 0) - 16;
-  while (width() > room && (hs > 2 || ls > 2)) { if (hs >= ls && hs > 2) hs--; else ls--; }
-  let x = R - width();
+  // never dropped for a fourth harness: each kind keeps at least its heaviest two). The assay page's hero
+  // sets the same legends in its foot (lib/assay.ts, assay.contract).
+  const measure = (t: string, px: number) => { c.font = mono(px); return c.measureText(t).width; };
+  const { hs, ls, w } = legendOf(d, R - struck - 40, measure);
+  let x = R - w;
   const caption = (t: string) => {
-    c.font = mono(CAPTION_PX);
+    c.font = mono(LEGEND.caption);
     c.fillStyle = p.inkMute;
     c.textAlign = 'left';
     c.textBaseline = 'middle';
     c.fillText(t, x, T + 531.5);
-    x += captionW(t);
+    x += measure(t, LEGEND.caption) + LEGEND.captionGap;
   };
   const mark = (glyph: ReturnType<typeof harnessGlyph>, colour: string, n: number) => {
-    drawGlyph(c, glyph, x, T + 524, 14, colour);
-    c.font = mono(12);
+    drawGlyph(c, glyph, x, T + 524, LEGEND.mark, colour);
+    const t = n.toLocaleString('en-US');
+    const tw = measure(t, LEGEND.count);
     c.fillStyle = p.inkSoft;
     c.textAlign = 'left';
     c.textBaseline = 'middle';
-    const t = n.toLocaleString('en-US');
-    c.fillText(t, x + 19, T + 531.5);
-    x += item(n);
+    c.fillText(t, x + LEGEND.mark + LEGEND.markGap, T + 531.5);
+    x += LEGEND.mark + LEGEND.markGap + tw + LEGEND.itemGap;
   };
   caption('via');
   for (const h of d.harnesses.slice(0, hs)) mark(harnessGlyph(h.key), p.ink, h.count);
-  x += KINDS_GAP;
+  x += LEGEND.kindsGap;
   caption('by');
   for (const l of d.labs.slice(0, ls)) mark(vendorGlyph(l.key), oreColour(p, labOre(l.key)), l.count);
-  tracked(c, d.pricedShare >= 0.9995 ? 'every token priced' : `priced ${pct1(d.pricedShare)} of tokens · the rest unpriced`, R, T + 562, p.inkSoft, 11, 0, 'right');
+  tracked(c, pricedLine(d), R, T + 562, p.inkSoft, 11, 0, 'right');
 
   c.restore();
 }

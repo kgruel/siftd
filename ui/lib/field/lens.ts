@@ -18,6 +18,13 @@ export const HOLD = 4;
 export const REACH = 10;
 /** The loupe's band, its slab and the dense pan's pane reach this far past the field's ends: the pan's own span, never over its gate. */
 export const EDGE = 6;
+/**
+ * The dense pan's pane rings a bead only this far in from its edges: the target ring's radius (draw.ts
+ * `RETICLE.r`, 15), its ticks' reach past it (`gap` 2.5 and `tick` 4) and 1.5 to spare, so the pane's edge
+ * never runs through the reticle (at least the radius and 4, as ruled). A bead nearer an edge is shown, and is
+ * ringed once the pointer brings it further in.
+ */
+export const PANE_CLEAR = 23;
 
 /** How strongly the loupe magnifies at its focus: more where grains are dense. */
 export function magnification(t: Targets): number {
@@ -195,7 +202,9 @@ function find(t: Targets, x: number, y: number): number {
   if (inBand(t, x, y) && revealing(t)) {
     const r = reveal(t, x, magnification(t));
     let best = -1, bestD = LOUPE_R * LOUPE_R;
+    const in0 = r.x0 + PANE_CLEAR, in1 = r.x1 - PANE_CLEAR;
     for (let q = 0; q < r.n; q++) {
+      if (r.x[q]! < in0 || r.x[q]! > in1) continue;
       const dx = r.x[q]! - x, dy = r.y[q]! - y, d = dx * dx + dy * dy;
       if (held.seq === t.seq && r.i[q] === held.i && d <= HOLD * HOLD) return held.i;
       if (d < bestD || (d === bestD && r.i[q]! < best)) { bestD = d; best = r.i[q]!; }
