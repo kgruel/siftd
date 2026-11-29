@@ -539,9 +539,11 @@ dearer than before and a step lays nothing out.
 **The assay** is a drafting table: a ground of tie holes every 14 px with a
 small cross at every fifth crossing (an SVG pattern, painted once), and on it
 one slab a plate (`raised`, a hairline frame, flat), so nothing of the ground
-lies behind text. A plate's figure stands `CROP` (14 px) inside its canvas, and
-the margin carries corner brackets and a drafted scale that measures the
-figure: Plate I a tick every tenth of the bar above, Plate II one over each
+lies behind text. A plate's header is its numeral as the rare large stamp
+(`PLATE I`, 22 px on a 24 px line) and its name at 11 px beside it. A plate's
+figure stands `CROP` (14 px) inside its canvas, and the margin carries corner
+brackets (5 px out, so 4 px clear of the figure's text) and a drafted scale
+that measures the figure: Plate I a tick every tenth of the bar above, Plate II one over each
 station, the days a tick every week (longer where a month begins), the dial its
 own graduated ring. The billing kinds are an architect's section: poché
 (uncached), a grey poché (output), 45-degree hatching (cache reads), courses
@@ -553,15 +555,30 @@ busiest hour. The certificate (`/assay/card`) is struck: a slab in a 2 px ink
 border on its own ground, lifted 6 px with the offset drawn into the picture (by
 Night a hollow outline in `line.strong`, since nothing casts), and a hallmark of
 four punched cartouches: the maker's mark, the fineness (the cache share in
-millesimal), the office (one fin a standing mesh, hollow when turned over) and
-the date struck; a figure that is not known leaves its punch blank. Its themes
-are `day` and `night` (`paper` and `obsidian` still read).
+millesimal), the office (one fin a standing mesh, hollow when turned over;
+`ALL` when none stands) and the date struck; a figure that is not known leaves
+its punch blank. Its legends carry `via` and `by`. Its themes are `day` and
+`night` (`paper` and `obsidian` still read). The page's hero is the same
+certificate struck (`Struck`: the 2 px ink border, the 6 px offset in the slab
+recipe's tokens, the hallmark in its foot from `hallmarkLayout`, in rows on a
+narrow window), the page's one lifted slab; it stands 6 px short of the table's
+edge, where the scroll would clip its offset. Every control on the assay is a
+key, never a stamp: a table, the notes or a floor opens as a key latched in
+pyrite while open, the hours and weekdays are switches latched while their mesh
+stands, and none of them travels or eases: the press darkens the face and the
+latch is a cut. They are pressed once in a while, and a component is inlined at
+every use: measured here, a transition gated on reduced motion
+(`transition=(still ? …)`) is about 13 KB of `app.js` a copy, the latch's
+conditional colours and translate about 2 KB. At rest a figure's label is whole
+or absent; only a morph fades one.
 
 **The mark** is P1, the riffled pan: `PanMark(size=, state=)` draws it in the
 text colour with a `kept` fleck; `state` is `kept`, `empty` (nothing got
 through: no fleck) or `dashed` (siftd is not answering). The favicon is
 `app.json`'s first `icons` entry: Exact's web build writes the page's
-`<link rel="icon">` from it (and refuses one in `host.web.head`).
+`<link rel="icon">` from it, one link without `sizes` (and refuses one in
+`host.web.head`), so a tab at 32 px and up draws the 16 px snap too; the second
+entry, the 64 px master, reaches only `manifest.json`.
 
 ## Sanity checks (November 28, 2026)
 

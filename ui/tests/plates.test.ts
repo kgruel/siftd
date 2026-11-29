@@ -140,6 +140,52 @@ const E = weigh([
   usage({ input: 200_000, cacheRead: 0, output: 10_000 }),
 ]);
 
+test('Plate I at rest draws a label whole or not at all, and its small pyrite text in the deeper brass', () => {
+  // The alpha each text is drawn at, the recorder's globalAlpha carried across saves as set.
+  const alphas = (labels: number, width: number, basis: string) => {
+    const { ctx, calls } = fakeCtx();
+    drawOne(ctx, palette(false), oneGeo(E, width, basis), frame(width, 200), labels);
+    let a = 1;
+    const out: [string, number][] = [];
+    for (const c of calls) {
+      if (c.op === '=globalAlpha') a = Number(c.args[0]);
+      else if (c.op === 'restore') a = 1;
+      else if (c.op === 'fillText') out.push([String(c.args[0]), a]);
+    }
+    return { out, calls };
+  };
+  let partial = 0;
+  for (let w = 300; w <= 1400; w += 9) {
+    for (const basis of ['tokens', 'cost']) {
+      for (const [text, a] of alphas(1, w, basis).out) expect([w, basis, text, a]).toEqual([w, basis, text, 1]);
+    }
+    // Mid-morph the names may fade with it (and only then).
+    partial += alphas(0.5, w, 'tokens').out.filter(([, a]) => a > 0 && a < 1).length;
+  }
+  expect(partial).toBeGreaterThan(0);
+  // "caching kept $…" is 10.5 px: kept.ink, never the fill pyrite.
+  const p = palette(false);
+  const { calls } = alphas(1, 900, 'tokens');
+  const at = calls.findIndex((c) => c.op === 'fillText' && String(c.args[0]).startsWith('caching kept'));
+  expect(at).toBeGreaterThan(-1);
+  expect(calls.slice(0, at).filter((c) => c.op === '=fillStyle').at(-1)!.args[0]).toBe(p.keptInk);
+});
+
+test('a plate’s corner marks stand at least 4 px clear of the figure they frame', async () => {
+  const { cropMarks, CROP, OUT } = await import('../lib/plates/frame');
+  const { ctx, calls } = fakeCtx();
+  const w = 600, h = 200;
+  cropMarks(ctx, palette(false), w, h);
+  const xs = calls.filter((c) => c.op === 'moveTo' || c.op === 'lineTo').map((c) => c.args as number[]);
+  // Every point of a mark lies in the crop margin, its 1 px line 4 px or more outside the trim on one axis.
+  for (const [x, y] of xs) {
+    const clearX = Math.max(CROP - (x! + 0.5), x! - 0.5 - (CROP + w));
+    const clearY = Math.max(CROP - (y! + 0.5), y! - 0.5 - (CROP + h));
+    expect([x, y, Math.max(clearX, clearY) >= 4]).toEqual([x, y, true]);
+  }
+  expect(OUT).toBeLessThan(CROP);
+});
+
 test('Plate I stands on the basis: tokens above for tokens and count, dollars above for cost', () => {
   const t = oneGeo(E, 800, 'tokens');
   const c = oneGeo(E, 800, 'cost');
@@ -309,6 +355,43 @@ test('Plate I’s legend swatches name the same token inks the canvas fills and 
   }
 });
 
+test('the assay’s plates are minted specimens: each numeral the rare large stamp; a floor’s marks in ink; no text in the faint ink', () => {
+  const contract = readFileSync(join(import.meta.dir, '..', 'assay.contract'), 'utf8');
+  const head = contract.split('\ncomponent PlateHead\n')[1]!.split('\n\n')[0]!;
+  expect(head).toContain('${roman(n)}` class=Stamp font-size=22 line-height="24px"');
+  expect(head).toContain('text title class=Stamp color="ink.soft"');
+  expect(contract).toContain('text "section VI" class=Stamp font-size=22 line-height="24px"');
+  // Hue is the lab's alone: a service's mark is ink, as on the pan's strip.
+  const floor = contract.split('\ncomponent FloorLine\n')[1]!.split('\n\n')[0]!;
+  expect(floor).toContain('row gap=3 flex="0 0 3.4rem" color="ink.soft" aria-hidden=true');
+  // `ink.faint` is for hairlines and marks, never text (a "–" is the quiet ink).
+  for (const l of contract.split('\n').filter((l) => /^\s*text\b/.test(l))) expect([l.trim(), l.includes('"ink.faint"')]).toEqual([l.trim(), false]);
+});
+
+test('on the assay a control is a key, never a caption: no pressable stamp, no resting pyrite, no glyph in a stamp', () => {
+  const contract = readFileSync(join(import.meta.dir, '..', 'assay.contract'), 'utf8');
+  const controls = contract.split('\n').filter((l) => /^\s*(button|link)\b/.test(l)).map((l) => l.trim());
+  expect(controls.length).toBeGreaterThan(20);
+  for (const l of controls) {
+    // A pressable thing set in the stamp face reads as a caption: a stamp that presses is a boxed key.
+    expect([l, /class=Stamp\b/.test(l)]).toEqual([l, false]);
+    // Pyrite on a control only while it is open or latched, never as its resting colour.
+    expect([l, /color="kept(\.ink)?"/.test(l)]).toEqual([l, false]);
+  }
+  // The disclosures, a floor's open and the notes open as keys, latched in pyrite while open.
+  const disclose = contract.split('\ncomponent Disclose\n')[1]!.split('\n\n')[0]!;
+  expect(disclose).toContain('class=Key');
+  expect(disclose).toContain('border-color=(open ? "kept" : "line.strong") background-color=(open ? "kept.wash" : "raised") color=(open ? "kept.ink" : "ink.soft")');
+  // The hours and the weekdays are switches for their meshes, latched while the mesh stands.
+  for (const v of ['h', 'd']) expect(contract).toContain(`aria-pressed=standing(query, ${v}.token)`);
+  const body = /fn standing\(query: string, token: string\): bool = (.+)/.exec(contract)![1]!;
+  const standing = new Function('query', 'token', `return ${body.replace(/ and /g, ' && ').replace(/ != /g, ' !== ')};`) as (q: string, t: string) => boolean;
+  const query = `?m=${encodeURIComponent('at:09|dow:tue|-in:siftd')}`;
+  expect([standing(query, 'at:09'), standing(query, 'dow:tue'), standing(query, '-in:siftd'), standing(query, 'at:1'), standing('', 'at:09')]).toEqual([true, true, true, false, false]);
+  // A stamp's face is ASCII: no drawn triangle says open or shut (the latch does).
+  expect(contract).not.toMatch(/[▾▴]/);
+});
+
 test('the hatches are a section: the stipple is aggregate fixed to the canvas, and a bar has its cut line', () => {
   const seeds = (x: number) => {
     const { ctx, calls } = fakeCtx();
@@ -401,6 +484,42 @@ test('the certificate is struck: its hallmark’s figures are the card’s own, 
   expect(blank.meshes).toEqual([]);
 });
 
+test('the page’s certificate is struck as the card is: its hallmark in the foot, the office stamped ALL with no mesh standing', async () => {
+  const { assayOf } = await import('../lib/assay');
+  const { conv } = await import('./fixtures');
+  const { hallmarkLayout, hallmarkOf, PUNCH_H } = await import('../lib/plates/card');
+  const epoch = Date.UTC(2026, 10, 28, 12);
+  const a = assayOf([conv({})], [], { stack: '', weigh: 'tokens', epoch, offset: 0, width: 1440, stats: null });
+  const card = plates.get(a.seq)!.data.card;
+  // No mesh standing: the whole pan was assayed, and the office says so in its stamp.
+  expect(hallmarkOf(card)[2]!.text).toBe('ALL');
+  // The view sizes the canvas by the layout: one row on a wide page.
+  expect([a.hallmarkW, a.hallmarkH]).toEqual([Math.ceil(hallmarkLayout(card).w), PUNCH_H]);
+  // The surface strikes the four punches with their figures, and asks for no frame.
+  const { ctx, calls } = fakeCtx();
+  expect(drawPlate('hallmark', [a.seq], ctx, frame(a.hallmarkW, a.hallmarkH))).toBe(false);
+  const texts = calls.filter((c) => c.op === 'fillText').map((c) => String(c.args[0]));
+  for (const t of [String(card.fineness).padStart(3, '0'), 'ALL', card.struck]) expect(texts).toContain(t);
+  // With meshes standing, one fin a mesh; on a narrow page the punches break into rows the slab holds.
+  const narrow = assayOf([conv({})], [], { stack: 'by:anthropic|-via:codex_cli|tool:edit', weigh: 'tokens', epoch, offset: 0, width: 390, stats: null });
+  expect(hallmarkOf(plates.get(narrow.seq)!.data.card)[2]!.text).toBe('');
+  expect(narrow.hallmarkW).toBeLessThanOrEqual(narrow.bodyW);
+  expect(narrow.hallmarkH).toBe(2 * PUNCH_H + 8);
+});
+
+test('the page’s hero is its one struck slab: a 2 px ink border, lifted 6 px by the slab recipe; the plates lie flat', () => {
+  const contract = readFileSync(join(import.meta.dir, '..', 'assay.contract'), 'utf8');
+  const style = (name: string) => contract.split(`\nstyle ${name}\n`)[1]!.split('\n\n')[0]!;
+  expect(style('Struck')).toContain('border="2px solid var(--ink)"');
+  expect(style('Struck')).toContain('box-shadow="6px 6px 0 -1px var(--slab.fill), 6px 6px 0 0 var(--slab.edge)"');
+  expect(style('Specimen')).not.toContain('box-shadow');
+  expect(contract.match(/class=Struck\b/g)!.length).toBe(1);
+  expect(contract).toMatch(/class=Struck[^\n]*testId="hero-slab"/);
+  expect(contract).toContain('canvas surface=hallmark(assay.seq)');
+  // Its line of figures never ends on a separator: each `·` is bound to the figure after it.
+  expect(contract).toContain('for part, i in assay.heroLine.split(" · ") key=i');
+});
+
 test('the certificate stands on its ground, lifted 6 px: a solid shadow by Day, a hollow outline by Night', async () => {
   const { assayOf } = await import('../lib/assay');
   const { conv } = await import('./fixtures');
@@ -426,6 +545,32 @@ test('the certificate stands on its ground, lifted 6 px: a solid shadow by Day, 
   // Struck in the bundled faces: the display numeral, the stamp, the telemetry.
   const fonts = day.calls.filter((c) => c.op === '=font').map((c) => String(c.args[0]));
   for (const face of ['Syne', 'Departure Mono', 'Martian Mono', 'Schibsted Grotesk']) expect(fonts.some((f) => f.includes(face)), face).toBe(true);
+});
+
+test('the certificate’s legends carry their captions: `via` before the services, `by` before the labs, in the quiet ink', async () => {
+  const { assayOf } = await import('../lib/assay');
+  const { conv } = await import('./fixtures');
+  const a = assayOf([conv({}), conv({ harness: 'codex_cli', model: 'gpt-6.2-astra', vendor: 'openai' })], [], { stack: '', weigh: 'tokens', epoch: Date.UTC(2026, 10, 28), offset: 0, width: 1440, stats: null });
+  const card = plates.get(a.seq)!.data.card;
+  for (const dark of [false, true]) {
+    const p = palette(dark, true);
+    const { ctx, calls } = fakeCtx(dark ? '#eaf0f6' : '#131f2e');
+    drawCard(ctx, p, card, { names: false, frame: frame(1200, 675) });
+    const at = (t: string) => calls.findIndex((c) => c.op === 'fillText' && c.args[0] === t);
+    const via = at('via'), by = at('by');
+    expect([via > -1, by > via]).toEqual([true, true]);
+    for (const i of [via, by]) {
+      const before = calls.slice(0, i);
+      expect(before.filter((c) => c.op === '=fillStyle').at(-1)!.args[0]).toBe(p.inkMute);
+      expect(String(before.filter((c) => c.op === '=font').at(-1)!.args[0])).toContain('Martian Mono');
+    }
+    // Each caption stands before its own kind's counts, on the same line.
+    const x = (i: number) => calls[i]!.args[1] as number;
+    const count = (n: number) => calls.findIndex((c, k) => k > via && c.op === 'fillText' && c.args[0] === String(n));
+    expect(x(via)).toBeLessThan(x(count(card.harnesses[0]!.count)));
+    expect(x(by)).toBeGreaterThan(x(count(card.harnesses.at(-1)!.count)));
+    expect(calls[via]!.args[2]).toBe(calls[by]!.args[2]);
+  }
 });
 
 test('the certificate’s marks never run past its slab, however large their counts', async () => {

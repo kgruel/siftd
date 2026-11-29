@@ -236,8 +236,9 @@ group('the four type roles', () => {
       expect([name, style.includes('font-family="Departure Mono, Martian Mono, monospace"')]).toEqual([name, true]);
       expect([name, style.includes(`font-size=${STAMP_PX}\n`), style.includes(`letter-spacing=${STAMP_TRACK}\n`), style.includes('line-height="12px"')]).toEqual([name, true, true, true]);
     }
-    // Off 11 (or 22) px the bitmap blurs: no use sets a stamp's size of its own.
-    for (const f of ['app.contract', 'parts.contract', 'reader.contract', 'assay.contract']) expect([f, /class=(Stamp|Tag|Key)\b[^\n]*\bfont-size=/.test(read(f))]).toEqual([f, false]);
+    // Off 11 (or 22) px the bitmap blurs: no use sets a stamp's size of its own, but for the rare large
+    // stamp, 22 px on a 24 px line (an assay plate's numeral).
+    for (const f of ['app.contract', 'parts.contract', 'reader.contract', 'assay.contract']) expect([f, /class=(Stamp|Tag|Key)\b[^\n]*\bfont-size=(?!22 line-height="24px")/.test(read(f))]).toEqual([f, false]);
   });
 
   test('the metrics the data module lays text out by are the bundled cuts\' own advances', () => {
@@ -293,9 +294,7 @@ group('the stamp is ASCII', () => {
   // Departure Mono's face holds printable ASCII (lib/type.ts CHARS); a glyph beyond it falls to Martian Mono
   // and breaks the pixel grid, so a stamp never carries one (a drawn glyph is `Glyph` or `Arrow`).
   // A stamp is a `class=Stamp` line and, when it is a box (a button), the lines nested under it.
-  // assay.contract is left out until the assay's fix round lands: its `Disclose` and floor keys still
-  // set `▾` / `▴` in a stamp, and they become `KeyOpen`s there. Remove the skip then.
-  const SKIP = ['assay.contract'];
+  const SKIP: string[] = [];
   test('no `Stamp` text, in any contract, has a character the stamp face lacks', () => {
     const bad: string[] = [];
     for (const file of readdirSync(UI).filter((f) => f.endsWith('.contract') && !f.endsWith('.test.contract') && !SKIP.includes(f))) {

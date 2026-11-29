@@ -192,17 +192,41 @@ const PUNCH_PX = 2 * STAMP_PX;
 /** A large stamp's advance: Departure Mono is one advance, 7/11 em. */
 const stampAdvance = (px: number) => (px * 7) / 11;
 
-/** The hallmark's punches from the card's own figures: unknown ones are blank, never invented. */
+/**
+ * The hallmark's punches from the card's own figures: unknown ones are blank, never invented. The
+ * office is one fin a mesh standing; with none standing the whole pan was assayed, stamped `ALL`;
+ * past eight meshes, their count.
+ */
 export function hallmarkOf(d: CardData): Punch[] {
   const pad = 12, adv = stampAdvance(PUNCH_PX);
   const fine = d.fineness === null ? '' : String(Math.max(0, Math.min(1000, d.fineness))).padStart(3, '0');
   const fins = d.meshes.length;
+  const office = fins === 0 ? 'ALL' : fins > 8 ? String(fins) : '';
   return [
     { kind: 'maker', text: '', w: PUNCH_H + 4 },
     { kind: 'fineness', text: fine, w: Math.round(2 * pad + 3 * adv) },
-    { kind: 'office', text: fins > 8 ? String(fins) : '', w: fins > 8 ? Math.round(2 * pad + String(fins).length * adv) : Math.max(PUNCH_H, 2 * pad + fins * 7 - 3) },
+    { kind: 'office', text: office, w: office !== '' ? Math.round(2 * pad + office.length * adv) : Math.max(PUNCH_H, 2 * pad + fins * 7 - 3) },
     { kind: 'date', text: d.struck, w: Math.round(2 * pad + Math.max(10, d.struck.length) * adv) },
   ];
+}
+
+/** Where each punch is struck, in rows no wider than the room, and the whole hallmark's size. */
+export interface HallmarkLayout { at: { punch: Punch; x: number; y: number }[]; w: number; h: number }
+
+/**
+ * The hallmark laid out: its punches in a row `gap` apart, breaking to a new row only where the next
+ * punch would run past `room` (the assay page's narrow certificate; the card has room for one row).
+ */
+export function hallmarkLayout(d: CardData, room = Infinity, gap = 8): HallmarkLayout {
+  const at: HallmarkLayout['at'] = [];
+  let x = 0, y = 0, w = 0;
+  for (const punch of hallmarkOf(d)) {
+    if (x > 0 && x + punch.w > room) { x = 0; y += PUNCH_H + gap; }
+    at.push({ punch, x, y });
+    w = Math.max(w, x + punch.w);
+    x += punch.w + gap;
+  }
+  return { at, w, h: y + PUNCH_H };
 }
 
 /** A clipped-corner rectangle's path. */
@@ -238,23 +262,22 @@ function cartouche(c: C2, p: Palette, x: number, y: number, w: number, h: number
   c.stroke();
 }
 
-/** The hallmark at (x, y): its punches in a row, `gap` apart. Returns its width. */
-export function hallmark(c: C2, p: Palette, d: CardData, x: number, y: number, gap = 8): number {
+/**
+ * The hallmark at (x, y): its punches in a row `gap` apart, or in rows no wider than `room` (the
+ * assay page's certificate on a narrow window). Returns its width.
+ */
+export function hallmark(c: C2, p: Palette, d: CardData, x: number, y: number, gap = 8, room = Infinity): number {
   const ink = p.dark ? p.kept : p.keptInk;
-  let at = x;
-  for (const punch of hallmarkOf(d)) {
-    cartouche(c, p, at, y, punch.w, PUNCH_H);
-    const cx = at + punch.w / 2, base = y + PUNCH_H / 2 + Math.round(PUNCH_PX * 0.36);
+  const laid = hallmarkLayout(d, room, gap);
+  for (const { punch, x: px, y: py } of laid.at) {
+    const at = x + px, top = y + py;
+    cartouche(c, p, at, top, punch.w, PUNCH_H);
+    const cx = at + punch.w / 2, base = top + PUNCH_H / 2 + Math.round(PUNCH_PX * 0.36);
     if (punch.kind === 'maker') {
-      panMark(c, cx - 13, y + PUNCH_H / 2 - 13, 26, ink, p.kept);
+      panMark(c, cx - 13, top + PUNCH_H / 2 - 13, 26, ink, p.kept);
     } else if (punch.kind === 'office' && punch.text === '') {
-      // One fin a mesh standing, as the stage's screens stand; a turned one is hollow. None standing:
-      // the stage's empty slot, a dashed wire where the next mesh would stand.
-      const n = d.meshes.length, fy = y + 9, fh = PUNCH_H - 18;
-      if (n === 0) {
-        c.fillStyle = ink;
-        for (let k = 0; k < fh; k += 4) c.fillRect(Math.round(cx - 1), fy + k, 2, 2);
-      }
+      // One fin a mesh standing, as the stage's screens stand; a turned one is hollow.
+      const n = d.meshes.length, fy = top + 9, fh = PUNCH_H - 18;
       d.meshes.forEach((turned, i) => {
         const fx = Math.round(cx - (n * 7 - 3) / 2 + i * 7);
         if (turned) { c.strokeStyle = ink; c.lineWidth = 1; c.strokeRect(fx + 0.5, fy + 0.5, 3, fh - 1); }
@@ -263,9 +286,8 @@ export function hallmark(c: C2, p: Palette, d: CardData, x: number, y: number, g
     } else if (punch.text !== '') {
       stampText(c, punch.text, cx, base, ink, PUNCH_PX, 'center');
     }
-    at += punch.w + gap;
   }
-  return at - gap - x;
+  return laid.w;
 }
 
 // ---- The card ------------------------------------------------------------------------------
@@ -388,16 +410,30 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
   // The foot: the hallmark, the marks with their counts, and what the dollars cover.
   c.fillStyle = alpha(p.ink, 0.35);
   c.fillRect(L, T + 500, R - L, 1);
-  hallmark(c, p, d, L, T + 514);
-  // The marks with their counts, harnesses then labs, as many of each as the row holds whole (a
-  // lab is never dropped for a fourth harness: each kind keeps at least its heaviest two).
+  const struck = L + hallmark(c, p, d, L, T + 514);
+  // The marks with their counts, harnesses then labs, each legend after its caption as the pan's strip
+  // says it (`via` a service, `by` a lab, telemetry in the quiet ink), ending on the slab's right margin
+  // over the colophon, as many of each as the row holds whole and 40 px clear of the hallmark (a lab is
+  // never dropped for a fourth harness: each kind keeps at least its heaviest two).
+  const CAPTION_PX = 11, CAPTION_GAP = 7, KINDS_GAP = 10;
+  c.font = mono(CAPTION_PX);
+  const captionW = (t: string) => c.measureText(t).width + CAPTION_GAP;
+  const captions = captionW('via') + captionW('by');
   c.font = mono(12);
   const item = (n: number) => 19 + c.measureText(n.toLocaleString('en-US')).width + 16;
-  const room = R - RIGHT_X - 10;
+  const room = R - struck - 40;
   let hs = Math.min(4, d.harnesses.length), ls = Math.min(4, d.labs.length);
-  const width = () => d.harnesses.slice(0, hs).reduce((a, h) => a + item(h.count), 0) + d.labs.slice(0, ls).reduce((a, l) => a + item(l.count), 0) - 16;
+  const width = () => captions + d.harnesses.slice(0, hs).reduce((a, h) => a + item(h.count), 0) + KINDS_GAP + d.labs.slice(0, ls).reduce((a, l) => a + item(l.count), 0) - 16;
   while (width() > room && (hs > 2 || ls > 2)) { if (hs >= ls && hs > 2) hs--; else ls--; }
-  let x = RIGHT_X;
+  let x = R - width();
+  const caption = (t: string) => {
+    c.font = mono(CAPTION_PX);
+    c.fillStyle = p.inkMute;
+    c.textAlign = 'left';
+    c.textBaseline = 'middle';
+    c.fillText(t, x, T + 531.5);
+    x += captionW(t);
+  };
   const mark = (glyph: ReturnType<typeof harnessGlyph>, colour: string, n: number) => {
     drawGlyph(c, glyph, x, T + 524, 14, colour);
     c.font = mono(12);
@@ -408,8 +444,10 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
     c.fillText(t, x + 19, T + 531.5);
     x += item(n);
   };
+  caption('via');
   for (const h of d.harnesses.slice(0, hs)) mark(harnessGlyph(h.key), p.ink, h.count);
-  x += 10;
+  x += KINDS_GAP;
+  caption('by');
   for (const l of d.labs.slice(0, ls)) mark(vendorGlyph(l.key), oreColour(p, labOre(l.key)), l.count);
   tracked(c, d.pricedShare >= 0.9995 ? 'every token priced' : `priced ${pct1(d.pricedShare)} of tokens · the rest unpriced`, R, T + 562, p.inkSoft, 11, 0, 'right');
 

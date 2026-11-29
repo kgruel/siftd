@@ -12,7 +12,7 @@ import { hitDays } from '../days';
 import type { Dial } from '../dial';
 import { vendorOf } from '../marks';
 import { oreOf } from '../corpus';
-import { drawCard, type CardData } from './card';
+import { drawCard, hallmark, type CardData } from './card';
 import { drawFlow, flowHitAt, flowLighting, flowMorph, FLOW_TOP, type FlowGeo } from './flow';
 import { drawOne, oneMorph, type OneGeo } from './one';
 import { darkFromInk, palette, type Palette } from './palette';
@@ -45,6 +45,7 @@ export const plateSurfaces: Record<string, number> = {
   plateDays: 8,
   plateDial: 6,
   card: 4,
+  hallmark: 1,
   swarm: 2,
 };
 
@@ -174,6 +175,15 @@ export function drawPlate(surface: string, args: any[], ctx: Ctx2D, frame: Frame
       const dark = theme === 'night' || theme === 'obsidian' ? true : theme === 'day' || theme === 'paper' ? false : page.dark;
       if (!kept) { c.clearRect(0, 0, frame.width, frame.height); return false; }
       drawCard(c, palette(dark, true), kept.data.card, { names, frame });
+      return false;
+    }
+    case 'hallmark': {
+      // The page's certificate is struck as the card is: its hallmark in the foot, in rows as wide as
+      // the canvas (the view sizes it by `hallmarkLayout`). Drawn once an answer; nothing at rest.
+      const [seq] = args as [number];
+      const kept = plates.get(seq);
+      c.clearRect(0, 0, frame.width, frame.height);
+      if (kept) hallmark(c, paletteOf(c), kept.data.card, 0, 0, 8, frame.width);
       return false;
     }
     case 'swarm': {
