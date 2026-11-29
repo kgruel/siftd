@@ -906,17 +906,38 @@ component App
                   // The pan's ground on the stage, under the grains. It rides to where the pan now stands.
                   view position="absolute" top=0 height=geo.stageH left=0 right=0 translate=`${geo.panX}px 0px` background-color="page" aria-hidden=true testId="pan-ground"
                     transition=(still ? "none" : "translate 240ms cubic-bezier(0.32, 0.72, 0, 1)") cursor=grainCursor
+                    // The formwork the pan was poured against: a tie hole every 14 px and a panel joint every fifth,
+                    // surveyed from the pan's left edge and the floor line (the field's foot), so a panel is five holes
+                    // by five and the grid rides with the pan. Above the floor only: under it is the ruler. Day: each
+                    // hole recessed, dark, its lower-right rim lit by the sun; each joint a sunk line with a lit lip.
+                    // Night: a chalk point; the joints blueprint line. Painted once, never per frame.
+                    svg position="absolute" top=0 left=0 width=geo.width height=(geo.fieldY + geo.fieldH) pointer-events="none" aria-hidden=true testId="formwork"
+                      defs
+                        pattern id="ties" x=0 y=(geo.fieldY + geo.fieldH) width=14 height=14 patternUnits="userSpaceOnUse"
+                          rect x=8 y=6 width=1 height=3 fill="var(--raised)" fill-opacity=(dark ? 0 : 0.95)
+                          rect x=6 y=8 width=2 height=1 fill="var(--raised)" fill-opacity=(dark ? 0 : 0.95)
+                          rect x=6 y=6 width=2 height=2 fill=(dark ? "var(--ink)" : "var(--shadow)") fill-opacity=(dark ? 0.2 : 0.34)
+                        pattern id="joints" x=0 y=(geo.fieldY + geo.fieldH) width=70 height=70 patternUnits="userSpaceOnUse"
+                          rect x=0 y=0 width=70 height=1 fill=(dark ? "var(--line.strong)" : "var(--shadow)") fill-opacity=(dark ? 0.34 : 0.1)
+                          rect x=0 y=0 width=1 height=70 fill=(dark ? "var(--line.strong)" : "var(--shadow)") fill-opacity=(dark ? 0.34 : 0.1)
+                          rect x=1 y=1 width=69 height=1 fill="var(--raised)" fill-opacity=(dark ? 0 : 0.9)
+                          rect x=1 y=1 width=1 height=69 fill="var(--raised)" fill-opacity=(dark ? 0 : 0.9)
+                      rect x=0 y=0 width="100%" height="100%" fill="url(#joints)"
+                      rect x=0 y=0 width="100%" height="100%" fill="url(#ties)"
                   // The stage's floor runs under the bays and the pan alike.
                   view position="absolute" top=geo.stageH left=0 right=0 height=1 background-color="line" aria-hidden=true
 
-                  // Concrete by Day (a fine aggregate in the slate ink, multiplied), the bath by Night (a
-                  // sparse chalk grain, screened): a static turbulence, rasterised once. Texture never carries data.
+                  // Concrete by Day: a fine aggregate tooth in the slate ink, multiplied, rasterised once. The bath by
+                  // Night is clean. Texture never carries data. Registration marks hold the stage's four corners.
                   svg position="absolute" top=0 left=0 width=geo.width height=geo.stageH pointer-events="none" aria-hidden=true testId="texture"
                     defs
                       filter id="fibre" x=0 y=0 width=1 height=1 color-interpolation-filters="sRGB"
-                        feTurbulence type="fractalNoise" baseFrequency=(dark ? "1.4" : "1.1") numOctaves=(dark ? 2 : 2) seed=7
-                        feColorMatrix type="matrix" values=(dark ? "0 0 0 0 0.92  0 0 0 0 0.94  0 0 0 0 0.96  0 0 0 1.4 -0.45" : "0 0 0 0 0.07  0 0 0 0 0.12  0 0 0 0 0.18  0 0 0 1.2 -0.1")
-                    rect x=0 y=0 width="100%" height="100%" filter="url(#fibre)" mix-blend-mode=(dark ? "screen" : "multiply") opacity=(dark ? 0.05 : 0.07)
+                        feTurbulence type="fractalNoise" baseFrequency="1.15" numOctaves=2 seed=7
+                        feColorMatrix type="matrix" values="0 0 0 0 0.07  0 0 0 0 0.12  0 0 0 0 0.18  0 0 0 1.25 -0.1"
+                    if not dark
+                      rect x=0 y=0 width="100%" height="100%" filter="url(#fibre)" mix-blend-mode="multiply" opacity=0.075
+                    path d=`M4.5 12V4.5H12M${geo.width - 12} 4.5H${geo.width - 4.5}V12M4.5 ${geo.stageH - 12}V${geo.stageH - 4.5}H12M${geo.width - 12} ${geo.stageH - 4.5}H${geo.width - 4.5}V${geo.stageH - 12}`
+                      fill="none" stroke=(dark ? "var(--ink.soft)" : "var(--ink.mute)") stroke-width=1 stroke-opacity=0.6
 
                   // Every grain, on the stage: held in the bays, the heap or the plate in the pan's
                   // field, all on one floor (lib/field). What rests is one bitmap; what flies, the
