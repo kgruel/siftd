@@ -231,6 +231,43 @@ test "a conversation is a sieve of its own: tools and thinking are folded until 
   expect tree has "fold-t0-0"
   expect tree missing "call-t0-1"
 
+// The core is the whole conversation edge on, a bed a turn, whatever is shown: a press on a bed goes to
+// its turn, the pyrite depth line stands at the turn you are on, and the keys step through it.
+test "a conversation's core is the whole of it, a bed a turn, and a press on a bed goes to its turn"
+  at "/c/01A"
+  clock data
+  clock settle
+  expect text "core-total" == "3"
+  expect tree has "bed-0"
+  expect tree has "bed-2"
+  expect tree missing "bed-3"
+  expect tree has "core-here"
+  tap "bed-2"
+  clock data
+  expect state turnAt == 2
+  expect tree has "turn-2"
+  type "reader-scroll" key "k"
+  clock data
+  expect state turnAt == 1
+
+// The layer keys are the core's legend and its sieve: each latches while its layer passes, and one with
+// nothing in it sits flush, pressed in and out of reach.
+test "a layer key latches while its layer passes, and one with nothing to pass sits flush"
+  at "/c/01C"
+  clock data
+  clock settle
+  expect disabled "layer-failed"
+  expect disabled "layer-thought"
+  expect enabled "layer-calls"
+  tap "layer-calls"
+  clock data
+  expect state show == "calls"
+  expect tree has "call-t0-0"
+  tap "layer-words"
+  clock data
+  expect state show == ""
+  expect tree missing "call-t0-0"
+
 // A label is a mesh too: press one and the pan behind the conversation is sifted by it.
 test "a label sifts by itself"
   at "/c/01A"

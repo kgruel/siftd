@@ -37,7 +37,8 @@ fn drum(): string = " \n0\n1\n2\n3\n4\n5\n6\n7\n8\n9"
 // One alphabet, in the core, in every plug and on the layer keys that are its legend: what was asked
 // is solid ink; what was said is ruled like lines of prose; what was thought leans, as its italic
 // does, in moss hairlines; a tool's calls stand upright; a failure is cross-hatched. Held back by the
-// layers, a hatch is drawn in `line`, so what passes reads darker. `on` is a latched key's face.
+// layers, a kind is a flat band (`ThoughtHeld`, `ToolsHeld`), so what passes is what shows its hatch.
+// `on` is a latched key's face.
 fn saidHatch(ink: string): string = `repeating-linear-gradient(0deg, ${ink} 0 1px, transparent 1px 4px)`
 fn thoughtHatch(ink: string): string = `repeating-linear-gradient(45deg, ${ink} 0 1px, transparent 1px 3.5px)`
 fn toolsHatch(ink: string): string = `repeating-linear-gradient(90deg, ${ink} 0 1px, transparent 1px 3px)`
@@ -439,7 +440,7 @@ component CoreTray
           box-sizing="border-box" border="1px solid var(--line.strong)"
           view position="absolute" top=0 left=0 right=0 bottom=0 display="flex" flex-direction=(wide ? "column" : "row") role="group" aria-label=`Core: ${total} ${total == 1 ? "turn" : "turns"}` testId="core"
             for b in beds key=b.key
-              view press=toTurn(b.first) class=Bed flex-grow=b.weight title=b.label
+              view press=toTurn(b.first) class=Bed flex-grow=b.weight title=b.label testId=`bed-${b.first}`
                 if b.asked > 0
                   view class=(wide ? AskedV : AskedH) height=(wide ? pct(b.asked) : "auto") width=(wide ? "auto" : pct(b.asked))
                 if b.thought > 0
