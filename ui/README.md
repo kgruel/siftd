@@ -939,6 +939,112 @@ machine: compare medians of interleaved runs. A typed word searches, and against
 a real archive each search writes the owner's search log: measure on the
 stand-in or a copy.
 
+## Sanity checks: the identity slice (November 29, 2026)
+
+The identity ("Identity: concrete and the bath", above) was built on a slice
+branch off `ui/sieve` at `74836551`: a foundation (tokens, the four faces, the
+mark), four builders in parallel (the stage, the chrome, the Reader, the assay),
+then a swap of the stamp face, a polish pass and two rounds of fixes. The
+builders' reports, the critics' verdicts, the director's rulings and every
+capture are in `ui/target/identity/` on the machine that built it (not in the
+repository).
+
+**Suites.** `./dev ui --test`: 841 unit tests and 53 journeys, all passing (712
+and 44 before the slice). `./dev check --serve` passes. New with the slice:
+`tests/identity.test.ts` (APCA 0.0.98G-4g for every text pair on every ground it
+sits on, the stage's Day floor included; the ores and moss apart in OKLab; the
+bundled faces' advances read back from the TTFs; no stamp carries a glyph
+outside ASCII), and a journey check that fails when Exact journals a style it
+refused (`invalid ...; unset`): a refused `clip-path` once washed every bed of
+the Reader's core and nothing noticed.
+
+**What the owner said from the live build, and what it changed.** The pan's
+first floor was "busy and hard on the eyes": the panel joints became a small
+cross at every fifth intersection, the tie holes dropped to about a tenth of
+their ink, and nothing is drawn behind the head's text. The 8 px Silkscreen
+stamps were "tiny as hell": the stamp face is Departure Mono at 11 px, its own
+bitmap size. On the assay the way back "drops down a level": `PAN` and `ASSAY`
+are a latched pair in the bar on every route. "No difference between 'strata'
+and the things you click": whatever is pressed is a boxed key, and a caption is
+never boxed. He loved `PLATE`, the motion and the sound; none of the three was
+changed, except that `PLATE`'s dashed lines now sit on its cost decades (they
+were evenly spaced, and only `$1k` and `$.01` met their labels).
+
+**The judgment.** Agents that built nothing judged captures, Day and Night, at
+1440, 1280 and 390, and from the second round at device scale 1 as well as 2.
+
+| Round | Judges | Verdict |
+|---|---|---|
+| r1 | two critics: material and craft; truth and use | one `yes` from each (the certificate PNG; the mark and favicon); the sifted pan by Night `no` (its bays could not say which labs they held); the assay `no` (captions and controls looked alike); the rest `nearly` |
+| r2 | a third critic, rechecking every ruling | 26 of 29 accepted rulings fixed, 2 partly, 1 not; loupe and certificate PNG `yes`; the rest `nearly`; twelve new findings, the Reader's core gone backwards |
+| r3 | the director's own look, after the last fixes | no fourth independent pass was run |
+
+Every finding was ruled on, and all but these were fixed. Declined: moving
+Night's moss toward yellow-green (the owner asked for seafoam by name, and it
+passes its distance from jade); printing Night's stage on a brighter Prussian
+sheet (offered to the owner instead); moving the loupe's card off the stage
+head's count (the card is taller than the field under the head, so it covers
+either that text or the grains beside the one hovered, as it did in Wave 1).
+One rule came out of round one and is now in the drawing code: **what is held
+is a flat body, and its lab is in the line.** A bay's sediment is one flat fill
+a stratum; by Night the fill is the unexposed paper and each band's crest, each
+contact and each held bead's rim is 1 px in its lab's ore.
+
+**The profile** (20,000-row stand-in, headless software raster, Wave 1 and the
+slice interleaved on a quiet machine; medians; `reports/profile-final.md`):
+
+| | Wave 1 | The slice | |
+|---|---|---|---|
+| Idle draws and callbacks | 0 and 0 | 0 and 0 | |
+| A pointer move, Night, scale 1 / 2 | 8.88 / 12.34 ms | 9.16 / 12.42 ms | within the spread |
+| A pointer move, Day, scale 1 / 2 | 7.89 / 10.74 ms | 8.19 / 11.01 ms | within the spread |
+| Commit: callback median, scale 1 / 2 | 0.6 / 0.6 ms | 0.7 / 0.6 ms | within the spread |
+| Commit: callback p95, scale 1 / 2 | 9.6 / 9.9 ms | 12.4 / 11.8 ms | beyond it at scale 2 (+1.9 ms) |
+| Commit: frames over 34 ms, scale 1 / 2 | 1% / 5% | 1% / 5% | |
+| Commit: the list's first redraw, scale 1 / 2 | 23.4 / 24.0 ms | 24.0 / 24.7 ms | within the spread |
+| Commit: the list's last change, scale 1 / 2 | 129.4 / 124.5 ms | 129.4 / 133.5 ms | beyond it at scale 2 (+9.0 ms) |
+| Heap to plate: callback median, scale 1 / 2 | 14.0 / 15.8 ms | 15.4 / 16.7 ms | beyond it at scale 1 (+1.4 ms) |
+| Heap to plate: frames over 34 ms | 3% / 3% | 3% / 3% | |
+
+The fins, the grains' shadows and the drafted lines are what the commit's and
+the plate's extra milliseconds buy. Wave 1's two missed aims are still missed
+and for the same reasons (a pointer move over 4 ms: the list is not virtual;
+heap to plate at 20,000 over 8 ms a callback: dense `PLATE` is small squares).
+
+**A lift from the pointer was slower, and is nearly back.** The first profile
+found the list redrawing 18 ms later than Wave 1 after a press on a mesh's lift
+key (40.6 against 58.3 ms to the first redraw; a typed commit was not slower).
+Three causes, found by bisecting and by splitting the click's task: every boxed
+key set state on pointerdown and again on pointerup (about 11 ms before the
+action ran); each row mounted by a lift wrote about 14 more inline styles than
+Wave 1's (its selected tone was computed on eleven facts, and its title's
+weight); and the loupe sorted all 20,000 grains for its column index in the same
+commit. All three are gone: the keys that start a heavy redraw (lift, turn
+over, the hopper, the ribbon's chips) press with `:active` paint only
+(`KeyHeavy`), a row computes its tone once, the index is a counting sort. Over
+three interleaved sessions the lift's first redraw is now 1 to 5 ms behind Wave
+1 and its last change between 3 ms ahead and 13 ms behind, at the edge of the
+run-to-run spread (about 5 ms): not zero. What remains is what a lift unmounts
+(a riveted nameplate and its keys); closing it means drawing less.
+
+**What that cost.** The bar's keys travel 2 px and their shadow collapses when
+pressed; the stage's keys (lift, turn over, the hopper, the chips) only shrink
+under the pointer, because any pointer handler on a key forces style reads at
+pointerup (3 to 16 ms on the lift at 20,000). The assay's keys latch without
+the 70 ms ease the bar's have (a key with an ease is inlined at every use: 126
+KB against 32). `app.js` is 346 KB gzipped against 281 (1.70 MB against 1.11),
+most of it the key family inlined at each use; the fonts are 728 KB against 928.
+
+**Left as found, and said.** A stamp that follows proportional text on one line
+(a tag after a title) can start between pixels and look soft at device scale 1;
+counts before stamps have whole-pixel boxes, titles cannot. The favicon's two
+drawings (two riffles at 16 px, the master's three from 24 px) were checked as
+images, not in a browser's tab. Code inside a reply is the system's monospace
+(Exact's markdown sets it inline). `/assay/card` opened cold can draw with
+fallback faces until the next answer (`font-display: optional`); the saved PNG
+waits for the faces. Syne's tabular zero is a ring, so a count of 0 reads near
+an O.
+
 ## Exact
 
 Exact is pre-1.0 and has no packaged release: this app runs from a checkout,
@@ -1052,3 +1158,15 @@ main thread):
   a pointer move about 1.5 ms more at device scale 2.
 - **Isolated preview services.** The preview services share the project's
   `.venv`, so a dependency change under one shows in the others.
+- **`j` past the loaded turns.** In a long conversation `j` beyond what has
+  loaded leaves its turn low on the page with the focus behind it, as before
+  the identity slice; the fix is a task in the App after the transcript lands.
+- **The core on touch.** The first tap on the drill core lays its beds; the
+  second goes to a turn.
+- **Press travel on the stage's keys.** They shrink under the pointer instead
+  of travelling ("Sanity checks: the identity slice"); travel there needs a
+  press state Exact can paint without a handler.
+- **Night on a Prussian sheet.** A critic's boldest move, not taken: the stage
+  and the certificate printed on a true Prussian ground (about `#173a6b`) lying
+  in the deep bath. It would need every ore, the chalk and the pyrite proved
+  again on that ground, and lapis kept from sinking into it.
