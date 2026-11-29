@@ -139,20 +139,14 @@ function trace(c: C, s: Strata, l: number, fromBase: boolean) {
 /** A band thinner than this (px) holds no contour of its own. */
 export const CONTOUR_MIN = 5;
 /**
- * A bay's bedding line along each contact (a deep earth on paper, black on obsidian) and its contour
- * (the same earth on paper, the band's lit tint on obsidian): their alphas and widths, set so each
- * reads at 1x, about 9% and 5 to 6% against the band (measured on the bays), sediment, never stripes.
+ * A bay's bedding line along each contact and its contour, read as a section's lines: the slate ink by
+ * Day, blueprint chalk by Night. Their alphas and widths are set so each reads at 1x (the bedding about
+ * 9% against its band, the contour about half that), sediment, never stripes.
  */
-export const BEDDING = { light: 0.25, dark: 0.22, width: 1.1, lightInk: '40, 28, 16', darkInk: '0, 0, 0' } as const;
-export const CONTOUR = { light: 0.09, dark: 0.36, width: 0.95 } as const;
-/** A bay's sediment on obsidian (R9): where its band reaches its ore, and how far its bed's shade is lifted toward that ore. */
-export const BAY_BASE_AT_DARK = 0.24, BAY_SHADE_LIFT = 0.3;
-
-/** Two ramp colours (both sRGB hex, or both P3) mixed, `p` of the way to the second, in their own space. */
-function mixOf(x: string, y: string, p: number): string {
-  const a = channelsOf(x), b = channelsOf(y), m = [0, 1, 2].map((k) => lerp(a[k]!, b[k]!, p));
-  return x.startsWith('#') ? `#${m.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0')).join('')}` : `color(display-p3 ${m.map((v) => v.toFixed(4)).join(' ')})`;
-}
+export const BEDDING = { light: 0.3, dark: 0.34, width: 1.1, lightInk: '19, 31, 46', darkInk: '234, 240, 246' } as const;
+export const CONTOUR = { light: 0.12, dark: 0.16, width: 0.95 } as const;
+/** By Night the horizon's crest is drawn again as a chalk line this far above it (px), at this alpha. */
+export const CHALK_CREST = { lift: 1.5, alpha: 0.5, width: 0.75 } as const;
 
 /** A band's contour: midway between its own top and the band under it (the floor for the lowest), where it is CONTOUR_MIN thick. Whether any was traced. */
 function traceMid(c: C, s: Strata, l: number): boolean {
@@ -185,13 +179,25 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
   if (crestMax < 0.25) return;
   drewStrata.bodies++;
   const ground = s.ground === 1 ? P.t.sunk : P.t.page;
-  // One ramp a lab (palette.ts, rampsOf): a band is its ore, a little lighter at its top contact and
-  // deeper at its base, the same ore its beads and jewels are drawn in.
-  const ramps = rampsOf(P);
   const a = s.alpha, bay = s.bay >= 0;
+  // One ramp a lab (palette.ts, rampsOf): a band is its ore, a little lighter at its top contact and
+  // deeper at its base, the same ore its beads and jewels are drawn in. A bay's catch is held: by
+  // Night its bands are silhouettes on the print (palette.ts, PALE_DARK), matte by Day.
+  const ramps = bay ? P.heldRamps : rampsOf(P);
   c.save();
   c.globalAlpha = 1;
   c.globalCompositeOperation = 'source-over';
+  // By Day the pan's horizon is kept and stands a px proud of the floor: the one sun lays its hard
+  // under-edge down-right (on the floor beside each slope that faces away from it). Held dust casts nothing.
+  if (!bay && P.cast !== '' && s.side === 0 && texture) {
+    c.save();
+    c.translate(1, 1);
+    c.beginPath();
+    trace(c, s, L - 1, true);
+    c.fillStyle = P.cast;
+    c.fill();
+    c.restore();
+  }
   for (let l = L - 1; l >= 0; l--) {
     let top = 0;
     for (let k = 0; k < n; k++) top = Math.max(top, s.tops[l * n + k]!);
@@ -202,14 +208,11 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
     const g = typeof c.createLinearGradient === 'function'
       ? (s.side === 0 ? c.createLinearGradient(0, s.base - top, 0, s.base) : c.createLinearGradient(s.base - top, 0, s.base, 0))
       : null;
-    // A bay's sediment in the dark is lifted a step toward its jewels (R9): more of the band in its ore,
-    // its bed less deep in shadow.
-    const lifted = P.dark && bay;
     if (g && typeof (g as CanvasGradient).addColorStop === 'function') {
       // Side 0's top is its smaller y, side 1's its smaller x.
       g.addColorStop(0, over(ramp.tint, ground, a));
-      g.addColorStop(lifted ? BAY_BASE_AT_DARK : P.dark ? BAND_BASE_AT.dark : BAND_BASE_AT.light, over(ramp.base, ground, a));
-      g.addColorStop(1, over(lifted ? mixOf(ramp.shade, ramp.base, BAY_SHADE_LIFT) : ramp.shade, ground, a));
+      g.addColorStop(P.dark && !bay ? BAND_BASE_AT.dark : BAND_BASE_AT.light, over(ramp.base, ground, a));
+      g.addColorStop(1, over(ramp.shade, ground, a));
       c.fillStyle = g;
     } else c.fillStyle = over(ramp.base, ground, a);
     c.beginPath();
@@ -240,15 +243,16 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
       // following the crest, where the band is thick enough to hold one.
       c.beginPath();
       if (traceMid(c, s, l)) {
-        c.strokeStyle = P.dark ? rgbaHex(ramp.tint, CONTOUR.dark * a) : `rgba(${BEDDING.lightInk}, ${Math.round(CONTOUR.light * a * 1000) / 1000})`;
+        c.strokeStyle = `rgba(${P.dark ? BEDDING.darkInk : BEDDING.lightInk}, ${Math.round((P.dark ? CONTOUR.dark : CONTOUR.light) * a * 1000) / 1000})`;
         c.lineWidth = CONTOUR.width;
         c.stroke();
       }
     }
   }
   // Grain: fine, sparse flecks laid along the bedding (twice as long as tall), clipped inside, at a
-  // few per cent of contrast: a material, never salt and pepper. Texture never carries data.
-  if (texture) {
+  // few per cent of contrast: a material, never salt and pepper. Texture never carries data. A
+  // silhouette on the print (a bay by Night) is flat: it has none.
+  if (texture && !(bay && P.dark)) {
     const along = s.ds * (n - 1), area = along * crestMax * 0.5;
     const count = Math.min(220, Math.floor(area / 120));
     if (count > 8) {
@@ -295,27 +299,43 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
     c.beginPath();
     trace(c, s, L - 1, false);
     if (P.dark) {
-      c.globalCompositeOperation = 'lighter';
-      c.strokeStyle = rgbaHex(ramp.base, 0.06 * a);
-      c.lineWidth = 4.5;
-      c.stroke();
-      c.strokeStyle = rgbaHex(ramp.base, 0.12 * a);
-      c.lineWidth = 2.25;
-      c.stroke();
-      c.globalCompositeOperation = 'source-over';
-      c.strokeStyle = rgbaHex(ramp.tint, 0.95 * a);
+      // Only what is kept emits: the pan's crest is lit; a bay's (held) is its silhouette's edge.
+      if (!bay) {
+        c.globalCompositeOperation = 'lighter';
+        c.strokeStyle = rgbaHex(ramp.base, 0.06 * a);
+        c.lineWidth = 4.5;
+        c.stroke();
+        c.strokeStyle = rgbaHex(ramp.base, 0.12 * a);
+        c.lineWidth = 2.25;
+        c.stroke();
+        c.globalCompositeOperation = 'source-over';
+      }
+      c.strokeStyle = rgbaHex(ramp.tint, (bay ? 0.8 : 0.95) * a);
       c.lineWidth = 1;
       c.stroke();
     } else {
       c.strokeStyle = rgbaHex(ramp.shade, 0.9 * a);
       c.lineWidth = 1;
       c.stroke();
-      // The sheen: a paler lip a px inside the line.
-      c.translate(s.side === 0 ? 0 : 1, s.side === 0 ? 1 : 0);
-      c.strokeStyle = rgbaHex(ramp.tint, 0.55 * a);
-      c.lineWidth = 0.75;
-      c.stroke();
+      // The sheen: a paler lip a px inside the line. Held dust is matte: none.
+      if (!bay) {
+        c.translate(s.side === 0 ? 0 : 1, s.side === 0 ? 1 : 0);
+        c.strokeStyle = rgbaHex(ramp.tint, 0.55 * a);
+        c.lineWidth = 0.75;
+        c.stroke();
+      }
     }
+    c.restore();
+  }
+  // By Night the horizon is drawn as the print draws it: a chalk line along its crest, just above it.
+  if (P.dark && !bay && s.side === 0 && texture) {
+    c.save();
+    c.translate(0, -CHALK_CREST.lift);
+    c.beginPath();
+    trace(c, s, L - 1, false);
+    c.strokeStyle = `rgba(${BEDDING.darkInk}, ${Math.round(CHALK_CREST.alpha * a * 1000) / 1000})`;
+    c.lineWidth = CHALK_CREST.width;
+    c.stroke();
     c.restore();
   }
   c.restore();

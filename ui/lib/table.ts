@@ -19,7 +19,7 @@ import type { Result } from '../app.contract.d.ts';
 import { HARNESS_MARKS, vendorMark } from './marks';
 import { PERIODS, spanAt, type MeshSpec, type Period, type Span } from './mesh';
 import { buildGrid } from './field/grid';
-import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Screen, type Sky, type Solid, type Strata, type Targets } from './field/store';
+import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Screen, type Sky, type Solid, type Strata, type Targets } from './field/store';
 import { crestAt, extentAt, skyOf, smooth } from './field/strata';
 import { minorFor, ticksOf } from './field/clock';
 import { oreIndex } from './field/palette';
@@ -880,6 +880,15 @@ export function layoutTable(input: TableInput): Table {
   const fitted = fitLabels(bins, arrange, Math.max(1, pitch));
   // A label never runs past the table's edge.
   bins.forEach((b, i) => { b.label = clipLabel(b.x, fitted[i]!, fieldX, fieldX1); });
+  // The ruler's graduations (lib/field/draw.ts, drawRuler): each period's start on the clock, longer where
+  // it is named, longest where a year begins (its token's year differs from the period before it).
+  if (arrange === 'when' || arrange === 'plate') {
+    const time = bins.map((b, i) => [b, i] as const).filter(([b]) => b.token !== FRESH_TOKEN);
+    const yearOf = (k: number) => bins[k]!.token.slice(3, 7);
+    const shown = time.filter(([b]) => b.x > clock.x0 + 0.5);
+    clock.marks = Float32Array.from(shown.map(([b]) => b.x));
+    clock.markKind = Uint8Array.from(shown.map(([b, i]) => (i > 0 && yearOf(i) !== yearOf(i - 1) ? MARK_YEAR : b.label !== '' ? MARK_NAMED : MARK_SPAN)));
+  }
   // The new-strata zone's label gives way to the last compartment's name (at the field's edge they can meet).
   const freshAt = bins.findIndex((b) => b.token === FRESH_TOKEN);
   if (freshAt > 0) {

@@ -7,7 +7,8 @@ import { GAP_HOVER, GAP_KEPT, NOTCH_MIN, RING_CIRCLE, RING_DIAMOND, RING_SQUARE,
 import { ALPHAS, DARK, LIGHT, ORES, RAMPS, RAMPS_P3_DARK, oklchOf, oklchOfP3, paint, rampsOf } from '../lib/field/palette';
 import { CREST_OWN, crestRuns } from '../lib/field/strata';
 import type { Strata } from '../lib/field/store';
-import { CARD, FACTS_DROP, META_DROP, fitCard, type CardFacts } from '../lib/field/sources';
+import { CARD, EYEBROW_DROP, FACTS_DROP, META_DROP, fitCard, type CardFacts } from '../lib/field/sources';
+import { eyebrowWidth, figuresWidth, lineageWidth, metaWidth, roomOf, titleLines } from '../lib/field/card';
 import { magnification, pick, resetLens, reveal, revealSlot, rowPitch, shownAt } from '../lib/field/lens';
 import { DAY, lay, world } from './pass2-kit';
 
@@ -182,42 +183,65 @@ group('one colour ramp a lab', () => {
 
 group('the hover card never cuts its own text', () => {
   const facts = (over: Partial<CardFacts> = {}): CardFacts => ({
-    title: 'Draw the reading room for the portal.', workspace: 'siftd', model: 'claude-opus-5-5', when: 'FRI 13 NOV 2026, 14:32', took: '47 h 57 min',
-    tokens: '77.7M tokens', cost: '$22.00', agents: '◆3 sub-agents', errors: '8† failed calls', branch: 'main', ...over,
+    title: 'Draw the reading room for the portal.', via: 'Claude Code', model: 'claude-opus-5-5',
+    workspace: 'siftd', when: 'FRI 13 NOV 2026, 14:32', took: '47 h 57 min',
+    tokens: '77.7M tokens', cost: '$22.00', cache: '96% cache', agents: '◆3 sub-agents', errors: '8† failed calls', branch: 'main', ...over,
   });
-  const plate = (s: string) => s.length * CARD.meta, fact = (s: string) => s.length * CARD.fact;
-  const metaW = (f: CardFacts) => { const p = [f.workspace, f.model, f.when, f.took].filter((s) => s !== ''); return p.reduce((w, s) => w + plate(s) + (s === f.model ? CARD.model : 0), 0) + CARD.gapMeta * (p.length - 1); };
-  const factsW = (f: CardFacts) => { const p = [f.tokens, f.cost, f.agents, f.errors, f.branch !== '' ? `⑂ ${f.branch}` : ''].filter((s) => s !== ''); return p.reduce((w, s) => w + fact(s), 0) + CARD.gapFacts * (p.length - 1); };
+  // Counted independently of card.ts: Martian Mono is one advance a letter (0.65 em) at 10 px.
+  const mono = (s: string) => [...s].length * 6.5;
+  const line = (parts: string[]) => { const p = parts.filter((s) => s !== ''); return p.reduce((w, s) => w + mono(s), 0) + 10 * Math.max(0, p.length - 1); };
 
-  test('it grows to its longest fact line, within its least and most', () => {
-    const short = fitCard(facts({ title: 'Hi', workspace: 'a', model: '', took: '', agents: '', errors: '', branch: '' }));
+  test('it takes the narrowest of its widths that holds every line whole and the title on one line, within its least and most', () => {
+    const short = fitCard(facts({ title: 'Hi', via: '', workspace: 'a', took: '', agents: '', errors: '', branch: '' }));
     expect(short.w).toBe(CARD.min);
     const f = facts();
     const fit = fitCard(f);
-    // Every fact fits, so none is dropped, and the card is wide enough for both lines.
+    // Every fact fits, so none is dropped, and the card is wide enough for each of its lines.
     expect(fit.facts).toEqual(f);
-    expect(fit.w).toBeGreaterThanOrEqual(Math.min(CARD.max, metaW(f) + CARD.pad));
-    expect(fit.w).toBeGreaterThanOrEqual(Math.min(CARD.max, factsW(f) + CARD.pad));
+    expect(CARD.widths as readonly number[]).toContain(fit.w);
+    for (const w of [line([f.workspace, f.when, f.took]), line([f.tokens, f.cost, f.cache]), line([f.agents, f.errors, `⑂ ${f.branch}`]), eyebrowWidth(f)]) {
+      expect(w).toBeLessThanOrEqual(roomOf(fit.w));
+    }
+    // A narrower width would not have held them (or the title on one line).
+    const narrower = CARD.widths.filter((w) => w < fit.w);
+    for (const w of narrower) expect([metaWidth(f), figuresWidth(f), lineageWidth(f), eyebrowWidth(f)].some((x) => x > roomOf(w)) || titleLines(f.title, roomOf(w)) > 1).toBe(true);
     expect(fit.w).toBeLessThanOrEqual(CARD.max);
+    expect(CARD.max).toBeLessThanOrEqual(320);
   });
 
-  test('past its most it drops whole facts in a set order, and never `when`, the tokens or the cost', () => {
-    const long = facts({ workspace: 'worktree-agent-a4af97f3ba1772690', model: 'gemini-4-hydrogen-medium-preview', branch: 'claude/fix-the-card-that-clips-its-own-text-at-the-edge', errors: '12† failed calls', agents: '◆14 sub-agents' });
+  test('past its most it drops whole facts in a set order, and never `when`, the model, the tokens or the cost', () => {
+    const long = facts({ workspace: 'worktree-agent-a4af97f3ba1772690', via: 'Antigravity CLI', model: 'gemini-4-hydrogen-medium-preview', branch: 'claude/fix-the-card-that-clips-its-own-text-at-the-edge', errors: '12† failed calls', agents: '◆14 sub-agents' });
     const { facts: got, w } = fitCard(long);
-    expect(w).toBeLessThanOrEqual(CARD.max);
-    expect(metaW(got)).toBeLessThanOrEqual(CARD.max - CARD.pad);
-    expect(factsW(got)).toBeLessThanOrEqual(CARD.max - CARD.pad);
-    expect([got.when, got.tokens, got.cost]).toEqual([long.when, long.tokens, long.cost]);
-    // Dropped in order: took before the model before the workspace; the branch before errors before agents.
-    const meta = META_DROP.map((k) => got[k] === '');
-    for (let q = 1; q < meta.length; q++) if (meta[q]) expect(meta[q - 1]).toBe(true);
-    const figs = FACTS_DROP.map((k) => got[k] === '');
-    for (let q = 1; q < figs.length; q++) if (figs[q]) expect(figs[q - 1]).toBe(true);
+    expect(w).toBe(CARD.max);
+    const room = roomOf(w);
+    expect(line([got.workspace, got.when, got.took])).toBeLessThanOrEqual(room);
+    expect(line([got.tokens, got.cost, got.cache])).toBeLessThanOrEqual(room);
+    expect(line([got.agents, got.errors, got.branch !== '' ? `⑂ ${got.branch}` : ''])).toBeLessThanOrEqual(room);
+    expect(eyebrowWidth(got)).toBeLessThanOrEqual(room);
+    expect([got.when, got.model, got.tokens, got.cost, got.cache]).toEqual([long.when, long.model, long.tokens, long.cost, long.cache]);
+    // Dropped in order: the duration before the workspace; the branch before failures before sub-agents; the harness first of the eyebrow.
+    for (const order of [META_DROP, FACTS_DROP, EYEBROW_DROP] as readonly (readonly (keyof CardFacts)[])[]) {
+      const gone = order.map((k) => got[k] === '');
+      for (let q = 1; q < gone.length; q++) if (gone[q]) expect(gone[q - 1]).toBe(true);
+    }
     // A fact is kept whole or dropped whole.
     for (const k of Object.keys(long) as (keyof CardFacts)[]) expect([long[k], '']).toContain(got[k]);
-    // And no more than needed: the branch went, the agents stayed.
+    // And no more than needed: the branch went, the sub-agents stayed.
     expect(got.branch).toBe('');
     expect(got.agents).toBe(long.agents);
+  });
+
+  test('a long title takes a second line, never a third; its height is its lines\'', () => {
+    const one = fitCard(facts({ agents: '', errors: '', branch: '' }));
+    const two = fitCard(facts({ title: 'Walk me through the memory leak in the session exporter and what the fix would cost us to ship this week', agents: '', errors: '', branch: '' }));
+    expect(one.lines).toBe(1);
+    expect(two.lines).toBe(2);
+    expect(two.w).toBe(CARD.max);
+    expect(two.h - one.h).toBe(CARD.title);
+    // The third telemetry row only when it has something to say.
+    expect(one.lineage).toBe(false);
+    expect(fitCard(facts()).lineage).toBe(true);
+    expect(fitCard(facts()).h - one.h).toBe(CARD.row + CARD.gapRow);
   });
 });
 

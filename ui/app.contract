@@ -906,17 +906,35 @@ component App
                   // The pan's ground on the stage, under the grains. It rides to where the pan now stands.
                   view position="absolute" top=0 height=geo.stageH left=0 right=0 translate=`${geo.panX}px 0px` background-color="page" aria-hidden=true testId="pan-ground"
                     transition=(still ? "none" : "translate 240ms cubic-bezier(0.32, 0.72, 0, 1)") cursor=grainCursor
+                    // The formwork the pan was poured against, found only when looked for: a tie hole every 14 px and,
+                    // at every fifth crossing, a drafted fiducial cross (a reseau plate's), surveyed from the pan's left
+                    // edge and the floor line (the field's foot), so the grid rides with the pan. In the field only:
+                    // nothing under the pan's head or its shares, nor under the ruler. Day: a recessed dot in the
+                    // slate; Night: a chalk point. Painted once, never per frame.
+                    svg position="absolute" top=geo.fieldY left=0 width=geo.width height=geo.fieldH pointer-events="none" aria-hidden=true testId="formwork"
+                      defs
+                        pattern id="ties" x=0 y=geo.fieldH width=14 height=14 patternUnits="userSpaceOnUse"
+                          rect x=7 y=7 width=1 height=1 fill=(dark ? "var(--ink)" : "var(--shadow)") fill-opacity=(dark ? 0.1 : 0.12)
+                        pattern id="fiducials" x=-35 y=(geo.fieldH - 35) width=70 height=70 patternUnits="userSpaceOnUse"
+                          rect x=32 y=35 width=7 height=1 fill=(dark ? "var(--ink)" : "var(--shadow)") fill-opacity=0.18
+                          rect x=35 y=32 width=1 height=7 fill=(dark ? "var(--ink)" : "var(--shadow)") fill-opacity=0.18
+                      rect x=0 y=0 width="100%" height="100%" fill="url(#ties)"
+                      // Whole crosses only: none on the pan's edge, the floor line or the field's top edge.
+                      rect x=4 y=4 width=max(0, geo.width - 4) height=max(0, geo.fieldH - 8) fill="url(#fiducials)"
                   // The stage's floor runs under the bays and the pan alike.
                   view position="absolute" top=geo.stageH left=0 right=0 height=1 background-color="line" aria-hidden=true
 
-                  // Concrete by Day (a fine aggregate in the slate ink, multiplied), the bath by Night (a
-                  // sparse chalk grain, screened): a static turbulence, rasterised once. Texture never carries data.
+                  // Concrete by Day: a fine aggregate tooth in the slate ink, multiplied, rasterised once. The bath by
+                  // Night is clean. Texture never carries data. Registration marks hold the stage's four corners.
                   svg position="absolute" top=0 left=0 width=geo.width height=geo.stageH pointer-events="none" aria-hidden=true testId="texture"
                     defs
                       filter id="fibre" x=0 y=0 width=1 height=1 color-interpolation-filters="sRGB"
-                        feTurbulence type="fractalNoise" baseFrequency=(dark ? "1.4" : "1.1") numOctaves=(dark ? 2 : 2) seed=7
-                        feColorMatrix type="matrix" values=(dark ? "0 0 0 0 0.92  0 0 0 0 0.94  0 0 0 0 0.96  0 0 0 1.4 -0.45" : "0 0 0 0 0.07  0 0 0 0 0.12  0 0 0 0 0.18  0 0 0 1.2 -0.1")
-                    rect x=0 y=0 width="100%" height="100%" filter="url(#fibre)" mix-blend-mode=(dark ? "screen" : "multiply") opacity=(dark ? 0.05 : 0.07)
+                        feTurbulence type="fractalNoise" baseFrequency="1.15" numOctaves=2 seed=7
+                        feColorMatrix type="matrix" values="0 0 0 0 0.07  0 0 0 0 0.12  0 0 0 0 0.18  0 0 0 1.25 -0.1"
+                    if not dark
+                      rect x=0 y=0 width="100%" height="100%" filter="url(#fibre)" mix-blend-mode="multiply" opacity=0.075
+                    path d=`M4.5 12V4.5H12M${geo.width - 12} 4.5H${geo.width - 4.5}V12M4.5 ${geo.stageH - 12}V${geo.stageH - 4.5}H12M${geo.width - 12} ${geo.stageH - 4.5}H${geo.width - 4.5}V${geo.stageH - 12}`
+                      fill="none" stroke=(dark ? "var(--ink.soft)" : "var(--ink.mute)") stroke-width=1 stroke-opacity=0.6
 
                   // Every grain, on the stage: held in the bays, the heap or the plate in the pan's
                   // field, all on one floor (lib/field). What rests is one bitmap; what flies, the
@@ -927,10 +945,11 @@ component App
                     position="absolute" top=0 left=0 width=geo.width height=geo.stageH min-height=0 pointer-events="none" aria-hidden=true color="ink"
                   canvas surface=fieldFly(sieve.fieldSeq, still, flyX, flyY, down, bx, selId, hot, ghost, openId, flyHover) testId="grains-fly"
                     position="absolute" top=0 left=0 width=geo.width height=geo.stageH min-height=0 pointer-events="none" aria-hidden=true color="ink"
-                  // The loupe, the hovered grain's ring and its lit swarm: a small canvas that stands round the
-                  // pointer (`standLoupe`), so a move redraws 480 px of bitmap, not the stage's width.
+                  // The loupe, the hovered grain's reticle, leader, crosshair and lit swarm: a small canvas that stands
+                  // round the pointer (`standLoupe`), so a move redraws 480 px of bitmap, not the stage's width. It
+                  // stands over the ruler's names, so the crosshair's reading is stamped over them.
                   canvas surface=fieldLoupe(sieve.fieldSeq, still, px, py, loupeX, selId, hot, down) testId="grains-loupe"
-                    position="absolute" top=0 left=0 width=480 height=geo.stageH min-height=0 translate=`${loupeX}px 0px` pointer-events="none" aria-hidden=true color="ink"
+                    position="absolute" top=0 left=0 width=480 height=geo.stageH min-height=0 translate=`${loupeX}px 0px` pointer-events="none" aria-hidden=true color="ink" z-index=1
 
                   // The pan's head on the stage: its tally and its controls on one line, or the
                   // suggestions for a draft in the same place, so nothing moves.
@@ -952,7 +971,9 @@ component App
                         // `other` (no token) and the new-strata zone's `new` (lib/table.ts FRESH_TOKEN) are plain text, not meshes.
                         if b.label != "" or b.mark != ""
                           if b.token != "" and b.token != "+new"
+                            // On the clock a period's name stands just right of its graduation (lib/field/draw.ts, RULE.inset).
                             button press=toggle(b.token) appearance="none" position="absolute" top=4 left=0 translate=`${b.x}px 0px` display="flex" align-items="center" gap=4 cursor="pointer" pointer-events="auto" tabindex=-1
+                              padding-left=(arrange == "when" or arrange == "plate" ? 4 : 0)
                               title=b.title aria-label=`${b.title}. Sift by it.` color=(b.kept > 0 ? "ink.soft" : "ink.mute") testId=`bin-${b.token}`
                               if b.mark != ""
                                 Mark(name=b.mark, size=11)
@@ -990,38 +1011,53 @@ component App
                           aria-label=`Cost over ${d.label}. Sift by it.` title=`over ${d.label}` testId=`decade-${d.token}`
                           text d.label class=Meta font-size=9 color="ink.mute"
 
-                  // The grain under the pointer, said in full above the field. It fades in
-                  // fresh and never slides; its row washes too. The keys' twin is the row.
+                  // The grain under the pointer, said in full on the loupe's card. It fades in fresh and never
+                  // slides; its row washes too. The keys' twin is the row.
                   // It stays mounted from grain to grain (each new grain restarts its fade), inside a
                   // wrapper that is always there: an element mounted among the table's own children
                   // restyles the whole table (Exact's sibling `:has()` rules: about 11 ms at 20,000),
                   // one mounted in the wrapper only itself.
                   view position="absolute" left=0 top=0 width=0 height=0 z-index=5 pointer-events="none" aria-hidden=true
                     if lens.id != "" and not reading and not weighing and not down
-                      // As wide as its longest line (lens.w); past its most it drops whole facts, in a set order, and
-                      // a line that still does not fit wraps a whole fact: it never cuts a word or a number.
-                      column position="absolute" left=0 top=0 width=lens.w z-index=5 pointer-events="none" aria-hidden=true testId="loupe-card"
-                        translate=`${min(max(lens.x - 28, geo.panX + geo.pad), geo.width - geo.pad - lens.w)}px ${lens.y >= geo.fieldY - 8 and lens.y <= geo.fieldY + geo.fieldH + 8 ? geo.fieldY - 70 : max(4, lens.y - 80)}px`
-                        background-color="raised" border="1px solid var(--line)" border-radius=3 box-shadow="0 12px 28px -18px rgba(0, 0, 0, 0.5)" padding="7px 11px 8px" gap=3
+                      // The card (lib/field/card.ts): opaque plaster, a 1.5 px pyrite edge, the sun's hard 4 px shadow;
+                      // three tiers (the stamped eyebrow, the title on up to two lines, telemetry). Its size and place
+                      // are counted (lens.w, lens.h, lens.cx, lens.cy), so the leader on the loupe's canvas meets its
+                      // corner. A fact is shown whole or dropped whole: it never cuts a word or a number.
+                      column position="absolute" left=0 top=0 width=lens.w height=lens.h box-sizing="border-box" z-index=5 pointer-events="none" aria-hidden=true testId="loupe-card"
+                        translate=`${lens.cx}px ${lens.cy}px`
+                        background-color="raised" border="1.5px solid var(--kept)" border-radius=3 box-shadow="4px 4px 0 var(--shadow)" padding="12px 14px" overflow="hidden"
                         animation=(still ? "none" : `${lens.fresh % 2 == 0 ? "appear" : "appearAgain"} 120ms cubic-bezier(0.23, 1, 0.32, 1) both`)
-                        row align-items="center" gap=7 min-width=0
-                          row color=lens.ore flex="none"
-                            Mark(name=lens.via, size=13)
-                          text lens.title font-size=14 font-weight=600 line-height=1.3 color="ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0 testId="loupe-title"
-                        row align-items="center" column-gap=10 row-gap=2 flex-wrap="wrap" class=Meta white-space="nowrap" min-width=0
-                          text lens.workspace color="ink.soft" flex="none" display=(lens.workspace != "" ? "block" : "none")
+                        row align-items="center" gap=6 height=lens.eh flex="none" white-space="nowrap" min-width=0
+                          text "loupe" class=Stamp color="kept.ink" flex="none"
+                          text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" display=(lens.viaName != "" ? "block" : "none")
+                          text lens.viaName class=Stamp color="kept.ink" flex="none" display=(lens.viaName != "" ? "block" : "none")
+                          text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" display=(lens.model != "" ? "block" : "none")
                           row align-items="center" gap=4 flex="none" display=(lens.model != "" ? "flex" : "none")
                             row color=lens.ore flex="none"
                               Mark(name=lens.by, size=10)
-                            text lens.model
-                          text lens.when flex="none"
-                          text lens.took flex="none" display=(lens.took != "" ? "block" : "none")
-                        row align-items="baseline" column-gap=12 row-gap=2 flex-wrap="wrap" class=Fact font-size=11 white-space="nowrap" min-width=0
-                          text lens.tokens color="ink" flex="none"
-                          text lens.cost color="ink" flex="none" testId="loupe-cost"
-                          text lens.agents color="ink.soft" flex="none" display=(lens.agents != "" ? "block" : "none")
-                          text lens.errors color="ink.soft" flex="none" display=(lens.errors != "" ? "block" : "none")
-                          text `⑂ ${lens.branch}` color="ink.mute" flex="none" display=(lens.branch != "" ? "block" : "none")
+                            text lens.model class=Stamp color="kept.ink"
+                        text lens.title font-size=14 font-weight=600 line-height="18px" height=(18 * lens.lines) flex="none" margin-top=6 color="ink" line-clamp=lens.lines overflow="hidden" testId="loupe-title"
+                        column gap=2 margin-top=5 flex="none" class=Meta
+                          row align-items="center" column-gap=10 height=13 white-space="nowrap" min-width=0
+                            text lens.workspace color="ink.soft" flex="none" display=(lens.workspace != "" ? "block" : "none")
+                            text lens.when color="ink.mute" flex="none"
+                            text lens.took color="ink.mute" flex="none" display=(lens.took != "" ? "block" : "none")
+                          row align-items="center" column-gap=10 height=13 white-space="nowrap" min-width=0
+                            text lens.tokens color="ink" flex="none"
+                            text lens.cost color="ink" flex="none" testId="loupe-cost"
+                            text lens.cache color="moss" flex="none" display=(lens.cache != "" ? "block" : "none")
+                          row align-items="center" column-gap=10 height=13 white-space="nowrap" min-width=0 display=(lens.lineage ? "flex" : "none")
+                            text lens.agents color="ink.soft" flex="none" display=(lens.agents != "" ? "block" : "none")
+                            text lens.errors color="ink.soft" flex="none" display=(lens.errors != "" ? "block" : "none")
+                            text `⑂ ${lens.branch}` color="ink.mute" flex="none" display=(lens.branch != "" ? "block" : "none")
+                      // On the plate the crosshair runs on to the cost scale: past the loupe's canvas (which draws it as far
+                      // as it reaches) a hairline, and where it meets the scale the cost, stamped. They move with the grain only.
+                      if lens.cross and arrange == "plate"
+                        view position="absolute" left=0 top=0 height=1 width=max(0, geo.width - geo.pad - loupeX - 480) background-color="kept" opacity=0.7
+                          translate=`${loupeX + 480}px ${lens.y}px` testId="loupe-cross"
+                        // Centred on the grain's height whatever the face's size; as wide as its text and padding.
+                        row position="absolute" left=0 top=0 width=120 height=24 align-items="center" justify-content="flex-end" translate=`${geo.width - 124}px ${lens.y - 12}px`
+                          text lens.cost class=Stamp padding="1px 3px" white-space="nowrap" color="ink" background-color="raised" border="1px solid var(--kept)" testId="loupe-cost-reading"
 
                   // A brush being dragged: the span it has written, and how many it holds. It hangs
                   // inside the field's top edge from the brush's first dam, clear of the shares above
@@ -1030,8 +1066,9 @@ component App
                   if down and dragged and brush.token != ""
                     row position="absolute" top=geo.fieldY left=(geo.panX + geo.pad) right=geo.pad z-index=5 pointer-events="none"
                       view flex-grow=0 flex-shrink=1 flex-basis=max(0, brush.x0 - geo.panX - geo.pad) min-width=0
+                      // A reading, as the crosshair's is: on plaster, edged in pyrite.
                       text `${brush.label} · ${plural(brush.count, "conversation", "conversations")}` class=Fact font-size=10.5 color="kept.ink" flex="none" max-width="100%" overflow="hidden" text-overflow="ellipsis"
-                        background-color="page" padding="1px 4px 2px" white-space="nowrap" testId="brush-span"
+                        background-color="raised" border="1px solid var(--kept)" padding="1px 4px 2px" white-space="nowrap" testId="brush-span"
 
                   // The pan's edge, riding with its ground.
                   view position="absolute" top=0 height=geo.stageH left=0 width=2 background-color="kept" translate=`${geo.panX}px 0px` pointer-events="none" aria-hidden=true z-index=4 testId="pan-edge"

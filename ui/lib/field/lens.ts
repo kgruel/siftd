@@ -7,6 +7,8 @@ import { FIELD, HELD, JEWEL, MERGED, type Targets } from './store';
 import { eachIn, nearest } from './grid';
 
 export const LOUPE_R = 90;
+/** The loupe's own canvas (draw.ts): this wide, moved only when the pointer leaves its middle, LOUPE_ZONE in from each edge. */
+export const LOUPE_W = 480, LOUPE_ZONE = 120;
 export const LOUPE_MAX = 6;
 /** The loupe's ease: a critically damped spring, K 900. */
 export const LOUPE_OMEGA = 30;

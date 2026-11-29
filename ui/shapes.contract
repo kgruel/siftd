@@ -88,6 +88,8 @@ shape Lens
   took: string
   tokens: string
   cost: string
+  // The share of its input read from the cache (`96% cache`), or ''.
+  cache: string
   agents: string
   errors: string
   branch: string
@@ -98,8 +100,19 @@ shape Lens
   fresh: number
   // Its lit swarm reaches past the loupe's canvas: the fly layer is handed the pointer to draw the rest.
   spill: bool
-  // The card's width: its longest line, within its least and most (lib/field/sources.ts, fitCard).
+  // The card's width and height, counted from its lines (lib/field/card.ts, fitCard), and where it
+  // stands (placeCard: its left and top, table px); its title's lines (1 or 2); whether its third
+  // telemetry row (sub-agents, failures, branch) shows.
   w: number
+  h: number
+  // The eyebrow's height: the Stamp face's size and room about it (card.ts), so the count holds if the face changes.
+  eh: number
+  cx: number
+  cy: number
+  lines: number
+  lineage: bool
+  // A grain of the pan under the loupe: it drops its crosshair to the ruler, and on the plate to the cost scale.
+  cross: bool
 
 // A drag on the field or its ruler: the snapped span as the draft it writes.
 shape Brush

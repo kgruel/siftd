@@ -82,3 +82,10 @@ export function spanToken(c: Clock, span: Span): string {
   const last = b - MIN;
   return dayOf(a) === dayOf(last) ? `on:${dayOf(a)}T${hm(a)}..${hm(last)}` : `on:${dayOf(a)}T${hm(a)}..${dayOf(last)}T${hm(last)}`;
 }
+
+const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'] as const;
+/** The crosshair's reading of instant t on this clock, to the minute in the viewer's calendar, as stamped: `13 FEB 26 14:06`. */
+export function readingOf(c: Clock, t: number): string {
+  const d = new Date(shift(c, t));
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${String(d.getUTCFullYear()).slice(2)} ${hm(shift(c, t))}`;
+}

@@ -102,7 +102,14 @@ export interface Clock {
   days: boolean;
   /** Minor tick positions, for the canvas ruler. */
   ticks: Float32Array;
+  /**
+   * The ruler's graduations past the minor ticks: where each of its periods starts (x), and what it is
+   * (MARK_SPAN a period; MARK_NAMED one whose label shows beside it; MARK_YEAR the first of a year).
+   */
+  marks?: Float32Array;
+  markKind?: Uint8Array;
 }
+export const MARK_SPAN = 0, MARK_NAMED = 1, MARK_YEAR = 2;
 
 export interface Targets {
   seq: number;
