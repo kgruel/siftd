@@ -172,11 +172,11 @@ group('landing in the pan', () => {
         expect(box).toBeGreaterThanOrEqual(0);
         expect(g.x[q]!).toBeGreaterThanOrEqual(t.boxes[box * 2]!);
         expect(g.x[q]!).toBeLessThanOrEqual(t.boxes[box * 2]! + t.boxes[box * 2 + 1]!);
-        // Level with the compartment's top (its highest within the box), not down between its beads.
-        let top = Infinity;
-        for (let x = Math.ceil(t.boxes[box * 2]!); x <= t.boxes[box * 2]! + t.boxes[box * 2 + 1]!; x++) top = Math.min(top, skyAt(t.sky!, x, Infinity));
-        expect(g.y[q]!).toBeCloseTo(top - 1, 3);
-        expect(g.y[q]!).toBeLessThanOrEqual(skyAt(t.sky!, g.x[q]!, 0) - 1 + 1e-3);
+        // (R1, which replaced "level with the compartment's top": a slot of the compartment's own
+        // packing, continuing its column upward, at its pitch; tests/arcs3.test.ts holds the rest.)
+        const p = t.pitch, py = t.beads ? 0.9 * p : p, row = (t.fieldY + t.fieldH - p / 2 - g.y[q]!) / py;
+        expect(Math.abs(row - Math.round(row))).toBeLessThan(1e-3);
+        expect(Math.round(row)).toBeGreaterThanOrEqual(0);
       }
     }
   });
@@ -201,7 +201,8 @@ group('the draw', () => {
     expect(calls.filter((c) => c === 'stroke').length).toBeLessThanOrEqual(4 * ARC_LEVELS + 4 * RING_LEVELS + 8);
     const g = ghostsOf(t, 0), s = ghostStrokes(t, g);
     expect(calls.filter((c) => c === 'bezierCurveTo').length).toBe(s.arcAt.length);
-    expect(s.arcAt.length).toBeGreaterThan(g.n * (ARC_SEGS - 1));
+    // (Every arc drawn is drawn nearly whole; a crowd's thinned strands are not drawn at all, R4.)
+    expect(s.arcAt.length).toBeGreaterThan(Array.from(g.w).filter((w) => w > 0).length * (ARC_SEGS - 1));
     expect(calls.filter((c) => c === 'arc').length).toBeGreaterThanOrEqual(g.n);
     expect(calls).not.toContain('closePath');
     expect(seen.ghosts).toBe(ghostSummary(ghostsOf(t, 0)));

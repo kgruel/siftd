@@ -446,18 +446,28 @@ export function rowsToFit(counts: readonly number[], minw: number, avail: number
   return lo;
 }
 
-/** A compartment arrangement: the finest grouping with the largest pitch that fits the band. */
-function chooseFacet(groupings: readonly Grouping[], fieldW: number, band: number): { pick: number; pitch: number; rows: number } {
+/**
+ * A compartment arrangement: the finest grouping with the largest pitch that fits the band, in the
+ * field's width less `reserve(pitch)` (the new-strata zone's, when held grains would open one).
+ */
+function chooseFacet(groupings: readonly Grouping[], fieldW: number, band: number, reserve: (p: number) => number = () => 0): { pick: number; pitch: number; rows: number } {
   for (let g = 0; g < groupings.length; g++) {
     const counts = groupings[g]!.bins.map((b) => b.count);
     for (const p of PITCHES) {
-      const rows = Math.max(1, Math.floor(band / p)), avail = Math.floor(fieldW / p);
+      const rows = Math.max(1, Math.floor(band / p)), avail = Math.floor((fieldW - reserve(p)) / p);
       if (columnsAt(counts, 2, rows) <= avail) return { pick: g, pitch: p, rows };
     }
   }
   const last = groupings.length - 1, p = PITCHES[PITCHES.length - 1]!;
   return { pick: last, pitch: p, rows: Math.max(1, Math.floor(band / p)) };
 }
+
+/**
+ * The new-strata zone at a pitch: its gap from the last compartment (A10) and its own width, room
+ * for its label `new` and two columns of the pile a lifted mesh would start there (R2).
+ */
+export const freshGap = (pitch: number) => Math.max(3 * pitch, FRESH_GAP);
+export const freshWidth = (pitch: number) => Math.ceil(Math.max(2 * pitch, 3 * LABEL_CHAR + LABEL_GAP) / pitch) * pitch;
 
 // ---- The heap ---------------------------------------------------------------------
 // A unit is a root of the base set and its descendants in it (a swarm), placed
@@ -801,10 +811,19 @@ export function layoutTable(input: TableInput): Table {
   } else {
     const groupings = groupingsFor(items, base, arrange, input.offset);
     const fieldW = fieldX1 - fieldX;
-    const choice = chooseFacet(groupings, fieldW, bandH);
+    const keyOf = arrange === 'ws' ? (c: Item) => c.name : arrange === 'via' ? (c: Item) => c.harness : (c: Item) => c.vendor;
+    const present = new Set<string>();
+    for (let i = 0; i < N; i++) if (base[i]) present.add(keyOf(items[i]!));
+    // A held grain whose value the pan has none of would open a compartment there were its mesh
+    // lifted: the new-strata zone's room (its gap, its pile, its label) is then kept at layout time,
+    // the compartments compressed for it, so it is never laid over the last of them (R2).
+    let opens = false;
+    for (let i = 0; i < N && !opens; i++) if (band[i]! < meshCount && !present.has(keyOf(items[i]!))) opens = true;
+    const reserve = (p: number) => (opens && !reading ? freshGap(p) + freshWidth(p) : 0);
+    const choice = chooseFacet(groupings, fieldW, bandH, reserve);
     const grouping = groupings[choice.pick]!;
     pitch = choice.pitch; rows = choice.rows;
-    const avail = Math.floor(fieldW / pitch);
+    const avail = Math.floor((fieldW - reserve(pitch)) / pitch);
     const kept = new Int32Array(grouping.bins.length);
     for (let i = 0; i < N; i++) if (isKept(i) && grouping.of[i]! >= 0) kept[grouping.of[i]!]!++;
     const binCols = grouping.bins.map((b) => Math.max(2, Math.ceil(b.count / rows)));
@@ -821,16 +840,16 @@ export function layoutTable(input: TableInput): Table {
     // Where a held grain would land were its mesh lifted: its own compartment, the `other`
     // that took its value, or a new-strata zone right of the last one (Note 8).
     t.boxes = Float32Array.from(bins.flatMap((b) => [b.x, b.w]));
+    t.boxFill = Int32Array.from(kept);
+    t.rows = rows;
     const last = bins[bins.length - 1];
-    // The new-strata zone stands a clear gutter right of the last compartment (A10).
-    t.freshX = Math.min(fieldX1 - 24, last ? last.x + last.w + Math.max(3 * pitch, FRESH_GAP) : fieldX);
-    const keyOf = arrange === 'ws' ? (c: Item) => c.name : arrange === 'via' ? (c: Item) => c.harness : (c: Item) => c.vendor;
+    // The new-strata zone stands a clear gutter right of the last compartment (A10), in the room kept for it.
+    t.freshX = Math.min(opens ? fieldX1 - freshWidth(pitch) : fieldX1 - 24, last ? last.x + last.w + freshGap(pitch) : fieldX);
+    t.freshW = opens ? freshWidth(pitch) : 0;
     const prefix = `${arrange}:`;
     const named = new Map<string, number>();
     grouping.bins.forEach((b, k) => { if (b.token.startsWith(prefix)) named.set(b.token.slice(prefix.length), k); });
     const otherAt = grouping.bins.findIndex((b) => b.token === '');
-    const present = new Set<string>();
-    for (let i = 0; i < N; i++) if (base[i]) present.add(keyOf(items[i]!));
     for (let i = 0; i < N; i++) {
       if (grouping.of[i]! >= 0) { t.facet[i] = grouping.of[i]!; continue; }
       const key = keyOf(items[i]!), at = named.get(key);
@@ -855,7 +874,7 @@ export function layoutTable(input: TableInput): Table {
     // The new-strata zone's quiet label (A10), while a bay holds grains that would start a stratum there.
     let fresh = 0;
     for (let i = 0; i < N; i++) if (band[i]! < meshCount && t.facet[i] === -1) fresh++;
-    if (fresh > 0 && !reading) bins.push({ token: FRESH_TOKEN, x: t.freshX, w: 3 * LABEL_CHAR + LABEL_GAP, label: 'new', mark: '', kept: 0, total: fresh, title: `new: ${fresh} held would start a stratum here` });
+    if (fresh > 0 && !reading) bins.push({ token: FRESH_TOKEN, x: t.freshX, w: t.freshW, label: 'new', mark: '', kept: 0, total: fresh, title: `new: ${fresh} held would start a stratum here` });
   }
   const fitted = fitLabels(bins, arrange, Math.max(1, pitch));
   // A label never runs past the table's edge.

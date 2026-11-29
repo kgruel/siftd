@@ -136,6 +136,30 @@ function trace(c: C, s: Strata, l: number, fromBase: boolean) {
   if (fromBase) c.lineTo(px(s, pos(n - 1) + s.ds, 0), py(s, pos(n - 1) + s.ds, 0));
 }
 
+/** A band thinner than this (px) holds no contour of its own. */
+export const CONTOUR_MIN = 5;
+/** A bay's sediment on obsidian (R9): where its band reaches its ore, and how far its bed's shade is lifted toward that ore. */
+export const BAY_BASE_AT_DARK = 0.24, BAY_SHADE_LIFT = 0.3;
+
+/** Two ramp colours (both sRGB hex, or both P3) mixed, `p` of the way to the second, in their own space. */
+function mixOf(x: string, y: string, p: number): string {
+  const a = channelsOf(x), b = channelsOf(y), m = [0, 1, 2].map((k) => lerp(a[k]!, b[k]!, p));
+  return x.startsWith('#') ? `#${m.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0')).join('')}` : `color(display-p3 ${m.map((v) => v.toFixed(4)).join(' ')})`;
+}
+
+/** A band's contour: midway between its own top and the band under it (the floor for the lowest), where it is CONTOUR_MIN thick. Whether any was traced. */
+function traceMid(c: C, s: Strata, l: number): boolean {
+  const n = s.n, row = l * n, under = l > 0 ? (l - 1) * n : -1;
+  let open = false, any = false;
+  for (let k = 0; k < n; k++) {
+    const top = s.tops[row + k]!, low = under >= 0 ? s.tops[under + k]! : 0;
+    if (top - low < CONTOUR_MIN) { open = false; continue; }
+    const e = (top + low) / 2, pos = s.s0 + k * s.ds;
+    if (!open) { c.moveTo(px(s, pos, e), py(s, pos, e)); open = true; } else { c.lineTo(px(s, pos, e), py(s, pos, e)); any = true; }
+  }
+  return any;
+}
+
 const fract = (v: number) => v - Math.floor(v);
 const hashOf = (k: string) => { let h = 7; for (let q = 0; q < k.length; q++) h = (h * 31 + k.charCodeAt(q)) | 0; return (h >>> 0) / 4294967296; };
 
@@ -157,7 +181,7 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
   // One ramp a lab (palette.ts, rampsOf): a band is its ore, a little lighter at its top contact and
   // deeper at its base, the same ore its beads and jewels are drawn in.
   const ramps = rampsOf(P);
-  const a = s.alpha;
+  const a = s.alpha, bay = s.bay >= 0;
   c.save();
   c.globalAlpha = 1;
   c.globalCompositeOperation = 'source-over';
@@ -171,11 +195,14 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
     const g = typeof c.createLinearGradient === 'function'
       ? (s.side === 0 ? c.createLinearGradient(0, s.base - top, 0, s.base) : c.createLinearGradient(s.base - top, 0, s.base, 0))
       : null;
+    // A bay's sediment in the dark is lifted a step toward its jewels (R9): more of the band in its ore,
+    // its bed less deep in shadow.
+    const lifted = P.dark && bay;
     if (g && typeof (g as CanvasGradient).addColorStop === 'function') {
       // Side 0's top is its smaller y, side 1's its smaller x.
       g.addColorStop(0, over(ramp.tint, ground, a));
-      g.addColorStop(P.dark ? BAND_BASE_AT.dark : BAND_BASE_AT.light, over(ramp.base, ground, a));
-      g.addColorStop(1, over(ramp.shade, ground, a));
+      g.addColorStop(lifted ? BAY_BASE_AT_DARK : P.dark ? BAND_BASE_AT.dark : BAND_BASE_AT.light, over(ramp.base, ground, a));
+      g.addColorStop(1, over(lifted ? mixOf(ramp.shade, ramp.base, BAY_SHADE_LIFT) : ramp.shade, ground, a));
       c.fillStyle = g;
     } else c.fillStyle = over(ramp.base, ground, a);
     c.beginPath();
@@ -192,6 +219,24 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
       c.lineWidth = 2.5;
       c.stroke();
       c.restore();
+      if (bay) {
+        // The bedding: a faint darker line along the contact with the band above.
+        c.beginPath();
+        trace(c, s, l, false);
+        c.strokeStyle = rgbaHex(ramp.shade, (P.dark ? 0.55 : 0.32) * a);
+        c.lineWidth = 0.7;
+        c.stroke();
+      }
+    }
+    if (bay && texture) {
+      // Sediment, not stripes (R9): one faint contour inside the band, midway through it and so
+      // following the crest, where the band is thick enough to hold one.
+      c.beginPath();
+      if (traceMid(c, s, l)) {
+        c.strokeStyle = rgbaHex(P.dark ? ramp.tint : ramp.shade, (P.dark ? 0.16 : 0.2) * a);
+        c.lineWidth = 0.6;
+        c.stroke();
+      }
     }
   }
   // Grain: fine, sparse flecks laid along the bedding (twice as long as tall), clipped inside, at a

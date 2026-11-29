@@ -13,7 +13,8 @@
 import { FIELD, HELD, JEWEL, MERGED, type Targets } from './store';
 import { crestAt, skyAt } from './strata';
 import { xOf } from './clock';
-import { BAY_TOP, PAD, SCREEN } from '../table';
+import { eachIn } from './grid';
+import { BAY_TOP, BEAD_GAP, BEADS, MANY, PAD, SCREEN, SIDES, SIDES_MANY } from '../table';
 import { READ_CHAR, READ_MARK, READ_PAD, money } from '../sift';
 import { rgba, type Paint } from './palette';
 import type { Ctx2D } from '../../app.contract.d.ts';
@@ -32,7 +33,11 @@ export const CAPTION_PX = 9, CAPTION_TRACK = 1;
 /** A caption's width as placed (the draw measures the real one for its halo). */
 export const captionW = (s: string) => s.length * (CAPTION_PX * 0.6 + CAPTION_TRACK);
 
-/** A count drawn while the arcs show: its text, where its baseline starts (or ends, or centres), and whose it is (-1 the pan). */
+/**
+ * A count drawn while the arcs show: its text, where its baseline starts (or ends, or centres), and
+ * whose it is (-1 the pan; a bay's mesh index; -4 the new-strata zone's capped pile, -10 - box a
+ * compartment's).
+ */
 export interface GhostLabel { text: string; x: number; y: number; align: 'left' | 'right' | 'center'; to: number }
 
 export interface Ghosts {
@@ -50,6 +55,8 @@ export interface Ghosts {
   bx: Float32Array;
   by: Float32Array;
   br: Float32Array;
+  /** 1: a bead of its own; 0: it lands on another's, at the top of a capped pile (no ring of its own). */
+  own: Uint8Array;
   /**
    * Its arc: a cubic from the crest (a crest jewel's top, or the crest above a merged grain's place)
    * to its bead's top, `arc[q * 8 .. q * 8 + 8]` = x0 y0 x1 y1 x2 y2 x3 y3; and how high its apex
@@ -59,6 +66,8 @@ export interface Ghosts {
   rise: Float32Array;
   /** Per arc, a share of its ink (1, or less where many arcs land together, so a crowd stays a beam, never a ribbon). */
   w: Float32Array;
+  /** Per arc, how many arcs share its cells on average (its share's reason; dark mode adds light, so shares less). */
+  crowd: Float32Array;
   /** Of all the bay holds (not only the drawn), how many go to the pan, past its clock's edges (before, after), and to each bay. */
   pan: number;
   edge: number;
@@ -124,38 +133,124 @@ function readoutWidths(t: Targets): number[] {
   return out;
 }
 
+/** A downstream bay's talus of ghost beads stands at most this many rows on its crest. */
+const BAY_TALUS_ROWS = 4;
+
 /**
- * A landing in a bay: on the plate its drift's edge at the grain's height, else on its pile's
- * surface (clear of its readout where the pile allows). Returns the landing and the bead's centre.
+ * The ghosts bound for a bay downstream (R5): a short talus of ghost beads along its crest, in their
+ * labs' colours, never one ring at its corner. Slots run along the crest at the gutter's pitch, each row
+ * a half pitch over and a pitch shorter at each end than the one under it, clear of the readout and
+ * under the nameplate, and only where an arc from this bay can come down on them; they are filled row by
+ * row from the crest up (a row not filled spread evenly along it), the heaviest first. Past the last
+ * slot the rest land on the topmost beads. On the plate each keeps its cost height against the drift's
+ * edge, stepping upstream off another. `x, y` is where it lands on the pile, `bx, by` its bead's centre.
  */
-function inBay(t: Targets, i: number, m: number, r: number): [number, number, number, number] {
+function bayTalus(t: Targets, g: Ghosts, env: ArcEnv, m: number, qs: readonly number[]): void {
   const b = t.bays[m];
-  if (!b) return [t.x[i]!, t.y[i]!, t.x[i]!, t.y[i]!];
+  const set = (q: number, x: number, y: number, bx: number, by: number, r: number) => { g.x[q] = x; g.y[q] = y; g.bx[q] = bx; g.by[q] = by; g.br[q] = r; };
+  if (!b) { for (const q of qs) { const i = g.i[q]!; set(q, t.x[i]!, t.y[i]!, t.x[i]!, t.y[i]!, g.br[q]!); } return; }
+  const r = GUTTER_R, box = readoutBox(t, m);
   if (b.drift) {
-    let y = plateHeight(t, t.cost[i]!), x = b.drift.base - crestAt(b.drift, y) - 1.5;
-    // Never under the readout at the bay's top: at its own height just right of it (on the drift, by the
-    // wire), so an arc can come down past the readout; where there is no room, just below it.
-    const box = readoutBox(t, m);
-    if (box && x - 2 * r < box.x1 && y + r > box.y0 && y - r < box.y1 + 12) {
-      if (box.x1 + 2 * r + 2 <= b.drift.base) { x = box.x1 + 2 * r + 1.5; return [x, y, x - r + 0.5, y]; }
-      y = box.y1 + r + 1; x = b.drift.base - crestAt(b.drift, y) - 1.5;
+    const placed: [number, number][] = [];
+    const d = b.drift, edgeAt = (y: number) => d.base - crestAt(d, y) - 1.5;
+    for (const q of qs) {
+      const i = g.i[q]!, lx = g.arc[q * 8]!, ly = g.arc[q * 8 + 1]!;
+      let y = plateHeight(t, t.cost[i]!), x = edgeAt(y);
+      // Never under the readout at the bay's top. Its height is its cost, kept wherever it can be: on the
+      // drift's edge below the readout, or just right of it (by the wire), whichever an arc can come down
+      // on (else the first, its arc grazing the readout's corner). Only with no room at its height, just
+      // over or under the readout, on the side its arc comes from.
+      if (box && x - 2 * r < box.x1 && y + r > box.y0 && y - r < box.y1 + 12) {
+        const beside = box.x1 + 2 * r + 1.5, alt = ly < box.y0 ? box.y0 - r - 2 : Math.max(y, box.y1 + r + 5);
+        const tries: [number, number][] = [];
+        if (y - r > box.y1 + 1) tries.push([x, y]);
+        if (beside + r + 0.5 <= d.base) tries.push([beside, y]);
+        if (tries.length === 0) tries.push([edgeAt(alt), alt]);
+        [x, y] = tries.find(([tx, ty]) => reaches(env, lx, ly, tx - r + 0.5, ty, r)) ?? tries[0]!;
+      }
+      // Off another bead, upstream along its height; never under the readout or just below it, where no
+      // arc from over it could come down (there it shares the bead it met).
+      let bx = x - r + 0.5;
+      const near = () => placed.find(([px, py]) => (px - bx) ** 2 + (py - y) ** 2 < (2 * r + 0.4) ** 2);
+      const shadowed = box !== null && ly < box.y0 && y + r > box.y0 - 1 && y - r < box.y1 + 12;
+      for (let k = 0; k < 12 && near(); k++) {
+        const next = bx - GUTTER_PITCH;
+        if (box && next - r < box.x1 + 1 && next + r > box.x0 - 1 && (shadowed || (y + r > box.y0 - 1 && y - r < box.y1 + 1))) break;
+        bx = next;
+      }
+      const met = near();
+      if (met) { set(q, x, y, met[0], met[1], r); g.own[q] = 0; continue; }
+      placed.push([bx, y]);
+      set(q, x, y, bx, y, r);
     }
-    return [x, y, x - r + 0.5, y];
+    return;
   }
-  // On the pile itself: where its surface stands above the floor, right of the readout if any of it is.
+  // The crest seen from above, jewels included: a bead rests on the highest point under it.
+  const restOn = (x: number) => {
+    let top = Infinity;
+    for (let p = Math.floor(x - r); p <= Math.ceil(x + r); p++) top = Math.min(top, p >= 0 && p < env.W ? env.surf[p]! : Infinity);
+    return Math.min(top, skyAt(b.sky, x, b.floor));
+  };
   let lo = -1, hi = -1;
   for (let k = 0; k < b.sky.top.length; k++) if (b.sky.top[k]! < b.floor - 0.5) { if (lo < 0) lo = k; hi = k; }
-  let a = lo < 0 ? b.x0 : b.sky.x0 + lo;
-  const z = lo < 0 ? b.x1 : b.sky.x0 + hi, box = readoutBox(t, m);
-  if (box && box.x1 + 2 < z - 2 && skyAt(b.sky, box.x1, b.floor) > box.y0) {
-    // Right of it, far enough out that an arc passing over it has room to come down (about 3 px across for 5 down).
-    let x = Math.ceil(box.x1 + 3);
-    while (x < z - 1 && x - box.x1 < 0.6 * (skyAt(b.sky, x, b.floor) - 1 - box.y0)) x++;
-    a = Math.max(a, x);
+  const xa = (lo < 0 ? b.x0 : b.sky.x0 + lo) + r, xb = (lo < 0 ? b.x1 : b.sky.x0 + hi) - r;
+  // The launch an arc to here typically leaves from (the middle of these).
+  const mid = qs[Math.floor(qs.length / 2)]!, lx = g.arc[mid * 8]!, ly = g.arc[mid * 8 + 1]!;
+  const all: [number, number, number][] = [];
+  for (let row = 0; row < BAY_TALUS_ROWS; row++) {
+    for (let x = xa + row * GUTTER_PITCH + (row % 2) * GUTTER_PITCH / 2; x <= xb - row * GUTTER_PITCH + 1e-6; x += GUTTER_PITCH) {
+      const y = restOn(x) - 0.5 - r - row * GUTTER_ROW;
+      if (y - r < BAY_TOP + 1) continue;
+      if (box && x + r > box.x0 - 1 && x - r < box.x1 + 1 && y + r > box.y0 - 1 && y - r < box.y1 + 1) continue;
+      all.push([x, y, row]);
+    }
   }
-  const x = a + (0.08 + 0.84 * hash(i, 5)) * (z - a), y = skyAt(b.sky, x, b.floor) - 1;
-  return [x, y, x, y - r + 0.5];
+  let slots = all.filter(([x, y]) => reaches(env, lx, ly, x, y, r));
+  if (slots.length === 0) slots = all;
+  if (slots.length === 0) {
+    // No crest to speak of: on the floor in the middle of the bay.
+    const x = (b.x0 + b.x1) / 2, y = skyAt(b.sky, x, b.floor) - 1;
+    qs.forEach((q, j) => { set(q, x, y, x, y - r - (j % 4) * GUTTER_ROW, r); if (j >= 4) g.own[q] = 0; });
+    return;
+  }
+  // Row by row from the crest up; the last row filled spread evenly along it.
+  const chosen: [number, number][] = [];
+  const rows = [...new Set(slots.map((s) => s[2]))].sort((a, z) => a - z);
+  let left = qs.length;
+  for (const row of rows) {
+    if (left <= 0) break;
+    const these = slots.filter((s) => s[2] === row);
+    const take = Math.min(left, these.length);
+    for (let j = 0; j < take; j++) { const s = these[Math.floor(((j + 0.5) * these.length) / take)]!; chosen.push([s[0], s[1]]); }
+    left -= take;
+  }
+  chosen.sort((p, z) => p[0] - z[0]);
+  qs.forEach((q, j) => {
+    if (j < chosen.length) {
+      const [x, y] = chosen[j]!;
+      set(q, x, skyAt(b.sky, x, b.floor) - 1, x, y, r);
+      return;
+    }
+    // Past the last slot: on the talus's beads in turn, so their arcs still come down along it.
+    const [x, y] = chosen[j % chosen.length]!;
+    set(q, x, skyAt(b.sky, x, b.floor) - 1, x, y, r);
+    g.own[q] = 0;
+  });
 }
+
+/** The top of whatever rests in the pan between x0 and x1: its surface, and every grain drawn there (the dense pan's jewels too). */
+function topUnder(t: Targets, x0: number, x1: number): number {
+  let top = Infinity;
+  if (t.sky) for (let x = Math.floor(x0); x <= Math.ceil(x1); x++) top = Math.min(top, skyAt(t.sky, x, Infinity));
+  for (let i = 0; i < t.n; i++) {
+    if (!(t.f[i]! & FIELD) || t.f[i]! & (HELD | MERGED)) continue;
+    if (t.x[i]! + t.r[i]! >= x0 && t.x[i]! - t.r[i]! <= x1) top = Math.min(top, t.y[i]! - t.r[i]!);
+  }
+  return top;
+}
+
+/** An edge's caption stands this far in from the slot's line (R8). */
+const CAPTION_INSET = 4;
 
 /** The gutter's columns, and how many beads its talus holds (on the plate, where they keep their heights, a third more). */
 function gutterOf(t: Targets): { cols: number; rows: number; cap: number } {
@@ -222,6 +317,67 @@ function gutterTalus(t: Targets, g: Ghosts, qs: number[], side: number): void {
     // The further out in time, the fainter.
     g.a[q] = 1 - 0.62 * (n === 1 ? 0 : r / (n - 1));
   }
+}
+
+/** A compartment's pile keeps this much air under the field's top: room for its count above it, and for the arcs coming in. */
+export const PILE_AIR = CAPTION_PX + 5;
+
+/** A count as the canvas writes it: grouped by thousands past 9,999 (`11,935`). */
+export const countText = (n: number) => (n > 9999 ? n.toLocaleString('en-US') : String(n));
+
+/**
+ * A compartment's pile of ghosts (`box` -1: the new-strata zone's), R1: each lands in the next slot of
+ * that compartment's own packing (column by column from the floor, `rows` high, at its pitch, the
+ * offset rows of beads), continuing its column upward as a bead the size the grain would be there, the
+ * heaviest lowest. Where the compartment has no slot left under PILE_AIR the pile is capped: the rest
+ * land on its top beads without beads of their own, and the pile carries its own `+N` (all it would
+ * take, not only the drawn). The pan is never re-laid.
+ */
+function pileUp(t: Targets, g: Ghosts, box: number, qs: readonly number[], total: number): void {
+  const p = t.pitch, rows = Math.max(1, t.rows || Math.floor(t.fieldH / p)), beads = t.beads;
+  const py = beads ? p * 0.9 : p, floorY = t.fieldY + t.fieldH;
+  const x0 = box >= 0 ? t.boxes[box * 2]! : t.freshX, w = box >= 0 ? t.boxes[box * 2 + 1]! : t.freshW || 2 * p;
+  const cols = Math.max(1, Math.round(w / p)), fill = box >= 0 ? (t.boxFill[box] ?? 0) : 0;
+  const sides = t.kept > MANY ? SIDES_MANY : SIDES;
+  const radius = (i: number) => {
+    const own = beads ? Math.max(1, Math.min(BEADS[t.size[i]! & 3]!, p - BEAD_GAP)) / 2 : sides[t.size[i]! & 3]! / 2;
+    return Math.max(0.8, Math.min(own * (beads ? 0.92 : 1), p / 2 - 0.45));
+  };
+  const slot = (k: number): [number, number] | null => {
+    const c = Math.floor(k / rows), r = k % rows;
+    return c >= cols ? null : [x0 + c * p + p / 2 + (beads ? (r % 2 === 0 ? -p / 4 : p / 4) : 0), floorY - r * py - p / 2];
+  };
+  let k = fill;
+  const mine: number[] = [];
+  for (const q of qs) {
+    const r = radius(g.i[q]!);
+    let s = slot(k);
+    // (A slot up in the air kept under the field's top is skipped: the next column starts at the floor.)
+    while (s && s[1] - r < t.fieldY + PILE_AIR) s = slot(++k);
+    if (!s) break;
+    k++;
+    g.x[q] = s[0]; g.y[q] = s[1]; g.bx[q] = s[0]; g.by[q] = s[1]; g.br[q] = r;
+    mine.push(q);
+  }
+  const rest = qs.slice(mine.length);
+  if (rest.length === 0) return;
+  if (mine.length === 0) {
+    // No slot at all: one bead on the compartment's top, over its last column.
+    const q = rest.shift()!, r = radius(g.i[q]!), x = x0 + (cols - 0.5) * p, top = t.sky ? skyAt(t.sky, x, floorY) : floorY;
+    const y = Math.max(t.fieldY + r + 0.5, top - r - 0.5);
+    g.x[q] = x; g.y[q] = y; g.bx[q] = x; g.by[q] = y; g.br[q] = r;
+    mine.push(q);
+  }
+  // Capped: the rest land on its topmost few beads (their arcs still fly, the sample's proportions hold).
+  const tops = mine.slice().sort((a, b) => g.by[a]! - g.br[a]! - (g.by[b]! - g.br[b]!)).slice(0, 3);
+  rest.forEach((q, j) => {
+    const o = tops[j % tops.length]!;
+    g.x[q] = g.bx[o]!; g.y[q] = g.by[o]!; g.bx[q] = g.bx[o]!; g.by[q] = g.by[o]!; g.br[q] = g.br[o]!;
+    g.own[q] = 0;
+  });
+  let top = Infinity, sx = 0;
+  for (const q of tops) { top = Math.min(top, g.by[q]! - g.br[q]!); sx += g.bx[q]!; }
+  g.labels.push({ text: `+${countText(total)}`, x: sx / tops.length, y: Math.max(t.fieldY + CAPTION_PX + 1, top - 3), align: 'center', to: box >= 0 ? boxDest(box) : PAN_FRESH });
 }
 
 /**
@@ -332,21 +488,25 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
   const f32 = () => new Float32Array(n);
   const g: Ghosts = {
     seq: t.seq, bay, n, i: Int32Array.from(pick), x: f32(), y: f32(), a: new Float32Array(n).fill(1), to: new Int16Array(n),
-    bx: f32(), by: f32(), br: f32(), arc: new Float32Array(n * 8), rise: f32(), w: new Float32Array(n).fill(1), pan, edge, early: 0, late: 0, bays, labels: [],
+    bx: f32(), by: f32(), br: f32(), own: new Uint8Array(n).fill(1), arc: new Float32Array(n * 8), rise: f32(), w: new Float32Array(n).fill(1), crowd: new Float32Array(n).fill(1), pan, edge, early: 0, late: 0, bays, labels: [],
   };
   for (const [d, list] of byDest) { if (d === PAN_EARLY) g.early = list.length; else if (d === PAN_LATE) g.late = list.length; }
+  if (n === 0 || !t.bays[bay]) { memo = g; return g; }
   const floorY = t.fieldY + t.fieldH - 1;
+  // What every arc keeps clear of, and where each leaves (before any lands: a landing in a bay is chosen where an arc can reach it).
+  const env = arcEnv(t, bay);
+  for (let q = 0; q < n; q++) { const [x0, y0] = launchOf(t, pick[q]!, bay, env.own); g.arc[q * 8] = x0; g.arc[q * 8 + 1] = y0; }
   // Past an edge: to the gutter's talus, in order of how far outside.
   const out: { q: number; d: number; side: number }[] = [];
-  let fresh = 0;
-  const onTop = new Map<number, number>(), boxN = new Map<number, number>();
-  if (!timed) for (const i of pick) if (t.route[i]! < 0) boxN.set(t.facet[i]!, (boxN.get(t.facet[i]!) ?? 0) + 1);
+  // The compartments' piles (-1 the new-strata zone's), each in its drawn order: the heaviest lowest; a bay's talus the same.
+  const piles = new Map<number, number[]>(), taluses = new Map<number, number[]>();
+  const sizeOf = (d: number) => byDest.get(d)?.length ?? 0;
   for (let q = 0; q < n; q++) {
     const i = pick[q]!, to = t.route[i]!, r = BEAD_R[t.size[i]! & 3]!;
     g.to[q] = to;
     g.br[q] = r;
     const land = (x: number, y: number, bx = x, by = y - r + 0.5) => { g.x[q] = x; g.y[q] = y; g.bx[q] = bx; g.by[q] = by; };
-    if (to >= 0) { const [x, y, bx, by] = inBay(t, i, to, r); land(x, y, bx, by); continue; }
+    if (to >= 0) { (taluses.get(to) ?? taluses.set(to, []).get(to)!).push(q); continue; }
     if (!k) { land(t.x[i]!, floorY); continue; }
     if (timed) {
       const at = t.at[i]! > 0 ? t.at[i]! : k.t0;
@@ -357,59 +517,31 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
       else land(x, t.sky ? skyAt(t.sky, x, floorY) - 1 : floorY);
       continue;
     }
-    // The compartments: on top of its own column, the beads a small cap on it; or in a tidy zone of new strata right of the last.
+    // The compartments: the pile it would join, continuing its column upward at its own pitch; or the
+    // new-strata zone's, right of the last (laid below, once every landing of a pile is known).
     const box = t.facet[i]!;
-    if (box >= 0 && box * 2 + 1 < t.boxes.length) {
-      const x0 = t.boxes[box * 2]!, w = t.boxes[box * 2 + 1]!;
-      // Over the part of the box its grains stand in (a column can be wider than its grains).
-      let lo = x0 + w, hi = x0;
-      if (t.sky) for (let x = Math.ceil(x0); x <= x0 + w; x++) if (skyAt(t.sky, x, floorY + 1) < floorY) { lo = Math.min(lo, x); hi = Math.max(hi, x); }
-      if (hi < lo) { lo = x0; hi = x0 + w; }
-      // On its top: over the part standing within 2 px of its highest (not down beside a short last
-      // column), level with that top (not down in the gaps between its beads' columns).
-      let top = floorY + 1;
-      if (t.sky) {
-        for (let x = Math.ceil(lo); x <= hi; x++) top = Math.min(top, skyAt(t.sky, x, floorY + 1));
-        let a = hi, z = lo;
-        for (let x = Math.ceil(lo); x <= hi; x++) if (skyAt(t.sky, x, floorY + 1) <= top + 2) { a = Math.min(a, x); z = Math.max(z, x); }
-        if (z >= a) { lo = a; hi = z; }
-      }
-      // In rows across the column's top, the heaviest lowest; a crowd overlaps rather than towers (a cap of 14 px at most).
-      const j = onTop.get(box) ?? 0;
-      onTop.set(box, j + 1);
-      const perRow = Math.max(1, Math.floor((hi - lo + 2) / (2 * GUTTER_R + 0.6))), rowsAll = Math.ceil((boxN.get(box) ?? 1) / perRow);
-      // (Never above the field: under a column that fills it the cap packs into what room there is.)
-      const y = top - 1, room = Math.max(0, y - r + 0.5 - (t.fieldY + r + 0.5));
-      const pitch = Math.min(2 * GUTTER_R * 0.9, 14 / Math.max(1, rowsAll - 1), room / Math.max(1, rowsAll - 1)), row = Math.floor(j / perRow);
-      const x = Math.min(hi, lo + ((j % perRow) + (row % 2 ? 0.9 : 0.5)) * ((hi - lo) / perRow));
-      land(x, y, x, Math.max(t.fieldY + r + 0.5, y - r + 0.5 - row * pitch));
-    } else {
-      const j = fresh++;
-      const x = t.freshX + GUTTER_R + (j % 5) * GUTTER_PITCH, y = floorY - GUTTER_R - Math.floor(j / 5) * GUTTER_ROW;
-      land(x, y, x, y);
-    }
+    const key = box >= 0 && box * 2 + 1 < t.boxes.length ? box : -1;
+    (piles.get(key) ?? piles.set(key, []).get(key)!).push(q);
   }
+  for (const [m, qs] of taluses) bayTalus(t, g, env, m, qs);
+  for (const [box, qs] of piles) pileUp(t, g, box, qs, sizeOf(box < 0 ? PAN_FRESH : boxDest(box)));
   if (out.length > 0 && k) {
     for (const side of [-1, 1]) {
       const these = out.filter((o) => o.side === side).sort((a, b) => a.d - b.d || a.q - b.q);
       gutterTalus(t, g, these.map((o) => o.q), side);
       const count = side < 0 ? g.early : g.late;
       if (these.length === 0 || count === 0) continue;
-      // The caption over the talus: at the gutter's outer edge, reading into the field.
+      // The caption over the talus, reading into the field: inset CAPTION_INSET from the slot's line (the
+      // window's edge on the right), lifted clear of the highest grain under it (R8).
+      const text = `${countText(count)} ${side < 0 ? 'earlier' : 'later'}`.toUpperCase();
+      const w = captionW(text), x = side < 0 ? k.x0 - PAD + CAPTION_INSET + 2 : k.x1 + PAD - CAPTION_INSET - 2, x0 = side < 0 ? x : x - w;
       let top = Infinity;
       for (const o of these) top = Math.min(top, g.by[o.q]! - g.br[o.q]!);
-      const text = `${count} ${side < 0 ? 'earlier' : 'later'}`.toUpperCase();
-      // Over the talus, and clear of what lies in the pan beside it (it reads into the field).
-      const w = captionW(text), x0 = side < 0 ? k.x0 - PAD + 2 : k.x1 + PAD - 2 - w;
-      if (t.sky) for (let x = Math.floor(x0) - 2; x <= x0 + w + 2; x++) top = Math.min(top, skyAt(t.sky, x, Infinity));
-      if (t.mode === 'plate') for (let i = 0; i < t.n; i++) if (t.f[i]! & FIELD && !(t.f[i]! & HELD) && t.x[i]! + t.r[i]! >= x0 - 2 && t.x[i]! - t.r[i]! <= x0 + w + 2) top = Math.min(top, t.y[i]! - t.r[i]!);
-      const y = Math.max(t.fieldY + CAPTION_PX + 1, top - 4);
-      g.labels.push(side < 0
-        ? { text, x: k.x0 - PAD + 2, y, align: 'left', to: -1 }
-        : { text, x: k.x1 + PAD - 2, y, align: 'right', to: -1 });
+      top = Math.min(top, topUnder(t, x0 - 2, x0 + w + 2));
+      g.labels.push({ text, x, y: Math.max(t.fieldY + CAPTION_PX + 1, top - 4), align: side < 0 ? 'left' : 'right', to: -1 });
     }
   }
-  arcsOf(t, g);
+  arcsOf(t, g, env);
   countLabels(t, g);
   memo = g;
   return g;
@@ -435,7 +567,7 @@ function countLabels(t: Targets, g: Ghosts): void {
   const k = t.clock;
   const boxesOf = () => g.labels.map((l) => { const w = captionW(l.text), x = l.align === 'left' ? l.x : l.align === 'right' ? l.x - w : l.x - w / 2; return { x0: x - 2, x1: x + w + 2, y0: l.y - CAPTION_PX - 1, y1: l.y + 2 }; });
   for (const { to, n } of ghostCounts(g)) {
-    const text = `+${n}`, w = captionW(text);
+    const text = `+${countText(n)}`, w = captionW(text);
     if (to >= 0) {
       const b = t.bays[to];
       if (!b) continue;
@@ -454,35 +586,76 @@ function countLabels(t: Targets, g: Ghosts): void {
     if (!k) continue;
     // All past one edge: the caption there says it.
     if ((g.early === g.pan && g.late === 0) || (g.late === g.pan && g.early === 0)) continue;
-    let sx = 0, c = 0, drawn = 0;
-    for (let q = 0; q < g.n; q++) if (g.to[q] === -1) { drawn++; if (g.bx[q]! >= k.x0 && g.bx[q]! <= k.x1) { sx += g.bx[q]!; c++; } }
+    let sx = 0, sy = 0, c = 0, drawn = 0;
+    for (let q = 0; q < g.n; q++) if (g.to[q] === -1) { drawn++; if (g.bx[q]! >= k.x0 && g.bx[q]! <= k.x1) { sx += g.bx[q]!; sy += g.by[q]! - g.br[q]!; c++; } }
     // Nearly all past an edge: over that edge's caption, the two read as one note.
-    const edgeCap = g.labels.filter((l) => l.to === -1).sort((a, b) => Number(b.text.split(' ')[0]) - Number(a.text.split(' ')[0]))[0];
+    const counted = (l: GhostLabel) => Number(l.text.split(' ')[0]!.replace(/,/g, ''));
+    const edgeCap = g.labels.filter((l) => l.to === -1).sort((a, b) => counted(b) - counted(a))[0];
     if (edgeCap && c < 0.1 * drawn) {
-      // (No room above it at the field's top: the caption steps down a line instead.)
-      const minY = t.fieldY + CAPTION_PX + 1, y = Math.max(minY, edgeCap.y - CAPTION_PX - 3);
-      edgeCap.y = Math.max(edgeCap.y, y + CAPTION_PX + 3);
-      g.labels.push({ text, x: edgeCap.x, y, align: edgeCap.align, to: -1 });
+      const minY = t.fieldY + CAPTION_PX + 1, y = edgeCap.y - CAPTION_PX - 3;
+      if (y >= minY) { g.labels.push({ text, x: edgeCap.x, y, align: edgeCap.align, to: -1 }); continue; }
+      // (No room above it at the field's top: beside it, toward the field, clear of what rests there.)
+      const cw = captionW(edgeCap.text), inner = edgeCap.align === 'left' ? edgeCap.x + cw + 6 + w / 2 : edgeCap.x - cw - 6 - w / 2;
+      const [x, yy] = clearSpot(t, g, w, inner, edgeCap.y, boxesOf());
+      g.labels.push({ text, x, y: yy, align: 'center', to: -1 });
       continue;
     }
-    let x = c > 0 ? sx / c : k.x0 + w / 2;
-    x = Math.min(k.x1 - w / 2, Math.max(k.x0 + w / 2, x));
-    const y = t.fieldY + CAPTION_PX + 1;
-    // Clear of a caption already there, and of the grains standing up there (the dense pan's jewels).
-    for (const o of boxesOf()) if (x + w / 2 + 2 > o.x0 && x - w / 2 - 2 < o.x1 && y + 2 > o.y0 && y - CAPTION_PX - 1 < o.y1) x = o.x1 + w / 2 + 4;
-    const hits = (cx: number) => {
-      for (let i = 0; i < t.n; i++) {
-        if (!(t.f[i]! & FIELD) || t.f[i]! & (HELD | MERGED)) continue;
-        if (t.x[i]! + t.r[i]! > cx - w / 2 - 2 && t.x[i]! - t.r[i]! < cx + w / 2 + 2 && t.y[i]! + t.r[i]! > y - CAPTION_PX - 1 && t.y[i]! - t.r[i]! < y + 2) return true;
-      }
-      return false;
-    };
-    for (let d = 0; d <= 240 && hits(x); d += 6) {
-      const l = Math.max(k.x0 + w / 2, x - d), r = Math.min(k.x1 - w / 2, x + d);
-      if (!hits(l)) { x = l; break; }
-      if (!hits(r)) { x = r; break; }
-    }
+    // By its landings (R8): the clear spot nearest just over the middle of where they come down, clear
+    // of every grain, ghost bead and count, never adrift at the ceiling.
+    const [x, y] = clearSpot(t, g, w, c > 0 ? sx / c : (k.x0 + k.x1) / 2, c > 0 ? sy / c - 6 : t.fieldY + CAPTION_PX + 1, boxesOf());
     g.labels.push({ text, x, y, align: 'center', to: -1 });
+  }
+  spread(t, g);
+}
+
+/**
+ * Where a count `w` wide stands nearest (cx, cy) (its baseline's middle) inside the pan's field, clear
+ * of every grain resting there (the surface of a dense heap included), every ghost bead and every
+ * count already placed. Tried on a 6 by 4 px lattice outward from there; the field's top if none is.
+ */
+function clearSpot(t: Targets, g: Ghosts, w: number, cx: number, cy: number, taken: { x0: number; x1: number; y0: number; y1: number }[]): [number, number] {
+  const k = t.clock!, minY = t.fieldY + CAPTION_PX + 1, maxY = t.fieldY + t.fieldH - 4;
+  const xLo = k.x0 + w / 2 + 2, xHi = k.x1 - w / 2 - 2;
+  const clear = (x: number, y: number) => {
+    const x0 = x - w / 2 - 2, x1 = x + w / 2 + 2, y0 = y - CAPTION_PX - 1, y1 = y + 3;
+    if (taken.some((o) => x1 > o.x0 && x0 < o.x1 && y1 > o.y0 && y0 < o.y1)) return false;
+    if (t.sky && t.mode !== 'plate') for (let px = Math.floor(x0); px <= Math.ceil(x1); px++) if (skyAt(t.sky, px, Infinity) < y1) return false;
+    for (let q = 0; q < g.n; q++) if (g.bx[q]! + g.br[q]! > x0 && g.bx[q]! - g.br[q]! < x1 && g.by[q]! + g.br[q]! > y0 && g.by[q]! - g.br[q]! < y1) return false;
+    let hit = false;
+    const visit = (i: number) => { if (!hit && t.f[i]! & FIELD && !(t.f[i]! & (HELD | MERGED)) && t.x[i]! + t.r[i]! > x0 && t.x[i]! - t.r[i]! < x1 && t.y[i]! + t.r[i]! > y0 && t.y[i]! - t.r[i]! < y1) hit = true; };
+    if (t.grid) eachIn(t.grid, x0 - 8, y0 - 8, x1 + 8, y1 + 8, visit);
+    else for (let i = 0; i < t.n && !hit; i++) visit(i);
+    return !hit;
+  };
+  const x0 = Math.min(xHi, Math.max(xLo, cx)), y0 = Math.min(maxY, Math.max(minY, cy));
+  for (let ring = 0; ring <= 60; ring++) {
+    // The ring of lattice points `ring` steps out, nearest first.
+    const pts: [number, number, number][] = [];
+    for (let a = -ring; a <= ring; a++) for (const b of [-ring, ring]) { pts.push([a, b, 0]); if (Math.abs(a) !== ring) pts.push([b, a, 0]); }
+    for (const p of pts) p[2] = (p[0] * 6) ** 2 + (p[1] * 4) ** 2;
+    pts.sort((p, q) => p[2] - q[2] || p[1] - q[1]);
+    for (const [a, b] of pts) {
+      const x = x0 + a * 6, y = y0 + b * 4;
+      if (x < xLo || x > xHi || y < minY || y > maxY) continue;
+      if (clear(x, y)) return [x, y];
+    }
+  }
+  return [x0, minY];
+}
+
+/** Counts that would overlap step apart: a later one up a line where there is room, else along. */
+function spread(t: Targets, g: Ghosts): void {
+  const minY = t.fieldY + CAPTION_PX + 1;
+  const boxOf = (l: GhostLabel) => { const w = captionW(l.text), x = l.align === 'left' ? l.x : l.align === 'right' ? l.x - w : l.x - w / 2; return { x0: x - 2, x1: x + w + 2, y0: l.y - CAPTION_PX - 1, y1: l.y + 2 }; };
+  const meets = (a: ReturnType<typeof boxOf>, b: ReturnType<typeof boxOf>) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+  for (let j = 1; j < g.labels.length; j++) {
+    const l = g.labels[j]!;
+    for (let tries = 0; tries < 12; tries++) {
+      const me = boxOf(l), other = g.labels.slice(0, j).map(boxOf).find((o) => meets(me, o));
+      if (!other) break;
+      if (other.y0 - 3 >= minY && l.to !== -1) l.y = other.y0 - 3;
+      else l.x += other.x1 - me.x0 + 1;
+    }
   }
 }
 
@@ -552,157 +725,301 @@ export function liftFor(dx: number, span: number, room: number, mass: number): n
   return Math.max(4, room * Math.pow(reach, 0.6) * Math.max(0.5, 1 / Math.sqrt(Math.max(1, mass))));
 }
 
-/**
- * Every drawn ghost's arc: from its launch on the crest to its bead's top, a ballistic parabola whose
- * apex rises with the horizontal distance (lower for the dear), raised only as far as it must to clear
- * every surface on its way (the bays' crests, the pan's heap and columns) and the readouts, and never
- * above the ceiling: where a parabola cannot clear under it, a cubic whose shoulders steepen and whose
- * top flattens instead.
- */
-function arcsOf(t: Targets, g: Ghosts): void {
-  if (g.n === 0 || !t.bays[g.bay]) return;
+/** The least an arc rises over its higher end (px): a hop, never a slide; a long flight a little more, never a skim along a flat top. */
+export const MIN_RISE = 2.5;
+export const minRise = (dx: number) => Math.max(MIN_RISE, Math.min(10, 0.02 * Math.abs(dx)));
+/** The farthest arcs' apexes stay this share of their room under the ceiling: a band, never a run along it. */
+const TOP_SHARE = 0.94;
+/** A bundle to one place fans its apexes by rank over this much (px) per arc, at most FAN_MAX: a spray of rays, apexes apart. */
+const FAN_PER = 0.8, FAN_MAX = 36;
+/** Arcs landing in the pan in the window are a bundle when their landings are within this many px. */
+const BUNDLE_W = 48;
+/** Two apexes of one bundle stand at least this far apart in height (px), where the room allows. */
+const APEX_GAP = 0.6;
+
+/** The bulge (px, at the chord's middle) of the parabola through two ends that rises `lift` over the higher one. */
+export function bulgeFor(dy: number, lift: number): number {
+  const s = Math.abs(dy) / 2 + Math.max(0, lift);
+  return 2 * s + Math.sqrt(Math.max(0, 4 * s * s - dy * dy));
+}
+/** How far a parabola of bulge `A` rises over its higher end (0 when its apex is that end). */
+export function liftOf(dy: number, A: number): number {
+  if (A <= Math.abs(dy)) return 0;
+  return -Math.abs(dy) / 2 + A / 4 + (dy * dy) / (4 * A);
+}
+
+
+/** What an arc must keep clear of, for one hovered bay: built once, asked of every arc and every landing tried. */
+interface ArcEnv {
+  W: number;
+  /** The surfaces seen from above (bays' crests and jewels, the pan's heap or columns), at each px. */
+  surf: Float32Array;
+  /** Bodies to pass over or under: readouts (a box) and drifts on their side (a span at each px). */
+  bodies: { x0: number; x1: number; y0: number; y1: number; span?: Float32Array }[];
+  panLeft: number;
+  ceil0: (x: number) => number;
+  span: number;
+  /** The launching bay's surface. */
+  own: { x0: number; top: Float32Array };
+  /** Where along an arc it is tested: half crowd toward both ends, where it meets the crest it leaves and what it lands on. */
+  U: number[];
+}
+
+function arcEnv(t: Targets, bay: number): ArcEnv {
   const W = Math.max(1, Math.ceil(t.width)) + 2;
   const surf = new Float32Array(W).fill(Infinity);
   const put = (x0: number, top: ArrayLike<number>) => { for (let k = 0; k < top.length; k++) { const x = x0 + k; if (x >= 0 && x < W) surf[x] = Math.min(surf[x]!, top[k]!); } };
   const tops = t.bays.map((b, m) => (b.mode === 'none' ? null : bayTop(t, m)));
-  // A drift on its side is no surface seen from above: an arc may pass beside it at any height its
-  // reach leaves clear, so each is tested as the body it is. (A drift's own arcs leave from its foot on
-  // the wire, rightwards: its body is behind them.)
   tops.forEach((s, m) => { if (s && !t.bays[m]!.drift) put(s.x0, s.top); });
-  const drifts = t.bays.filter((b, m) => b.drift && m !== g.bay).map((b) => b.drift!);
-  const inDrift = (x: number, y: number) => {
-    for (const d of drifts) {
-      if (x > d.base + CLEAR || y < d.s0 || y > d.s0 + d.ds * (d.n - 1)) continue;
-      const reach = crestAt(d, y);
-      if (reach >= 2.5 && x >= d.base - reach - CLEAR) return true;
-    }
-    return false;
-  };
   // The pan's heap or columns (not the plate's scatter, which arcs fly through like the sky).
   if (t.sky && t.mode !== 'plate') put(Math.round(t.sky.x0), t.sky.top);
-  const boxes = t.bays.map((_, m) => readoutBox(t, m)).filter((b): b is NonNullable<typeof b> => b !== null);
+  // A drift on its side is no surface seen from above: an arc may pass beside it at any height its
+  // reach leaves clear, so each is a body, its span at each px (a drift's own arcs leave from its foot
+  // on the wire, rightwards: its body is behind them).
+  const bodies: ArcEnv['bodies'] = [];
+  for (const [m, b] of t.bays.entries()) {
+    if (!b.drift || m === bay) continue;
+    const d = b.drift, xa = Math.floor(b.x0) - 2, xb = Math.ceil(d.base) + 2, span = new Float32Array((xb - xa + 1) * 2).fill(NaN);
+    for (let k = 0; k < d.n; k++) {
+      const reach = crestAt(d, d.s0 + k * d.ds);
+      if (reach < 2.5) continue;
+      const y = d.s0 + k * d.ds;
+      for (let x = Math.max(xa, Math.floor(d.base - reach - CLEAR)); x <= Math.min(xb, Math.ceil(d.base + CLEAR)); x++) {
+        const o = (x - xa) * 2;
+        span[o] = Number.isNaN(span[o]!) ? y : Math.min(span[o]!, y);
+        span[o + 1] = Number.isNaN(span[o + 1]!) ? y : Math.max(span[o + 1]!, y);
+      }
+    }
+    bodies.push({ x0: xa, x1: xb, y0: 0, y1: 0, span });
+  }
+  for (const box of t.bays.map((_, m) => readoutBox(t, m))) if (box) bodies.push({ x0: box.x0 - 1, x1: box.x1 + 1, y0: box.y0 - 1, y1: box.y1 + 1 });
   const panLeft = t.clock ? t.clock.x0 - PAD : t.width;
   // (On the plate every readout stands at its bay's top, under the nameplate: there the arcs may use the
   // field band up to its top over the bays too, or nothing high could pass a bay.)
   const ceil0 = (x: number) => (x < panLeft && t.mode !== 'plate' ? BAY_TOP - NAMEPLATE_GAP : t.fieldY + FIELD_GAP);
+  const S = 32, U: number[] = [];
+  for (let s = 1; s < 2 * S - 1; s++) U.push(s < S ? (1 - Math.cos((Math.PI * s) / S)) / 2 : (s - S + 0.5) / (S - 1));
+  return { W, surf, bodies, panLeft, ceil0, span: Math.max(1, t.width - t.bays[0]!.x0), own: tops[bay] ?? { x0: 0, top: new Float32Array(1) }, U };
+}
+
+/**
+ * An arc's tilts, tried in order: 0 a parabola with an upright axis (its control point midway across),
+ * then its control point moved toward the landing (1: straight over it) or toward the launch (-1), a
+ * parabola still, whose fall is steeper at the end, or whose climb is steeper at the start: so an arc
+ * can drop past a readout into the slot beside it, or leave a crest steeply over a readout beside it.
+ */
+const TILTS = [0, 0.35, -0.35, 0.7, -0.7, 1, -1] as const;
+
+/** Where an arc of this tilt is across at u (a quadratic's x, its control `0.5 + tilt / 2` of the way). */
+const acrossAt = (x0: number, D: number, tilt: number, u: number) => x0 + D * (2 * u * (1 - u) * (0.5 + tilt / 2) + u * u);
+
+type Free = { parts: [number, number][]; clean: boolean; tilt: number; grazes?: boolean };
+
+/**
+ * The bulges of the parabolas from (x0, y0) to (x3, y3) that keep clear of everything (`clean`), at
+ * the first tilt that has any; or, when none does, the upper part of those at no tilt that cross no
+ * readout under the ceiling (a graze of a surface is better than a readout: a pan with no headroom
+ * over its columns is flown over, high, as a fan); or else the one that meets least; as intervals of
+ * A, lowest first.
+ */
+function freeBulges(env: ArcEnv, x0: number, y0: number, x3: number, y3: number, end: number): Free {
+  let best: Free | null = null, least = Infinity, grazing: Free | null = null;
+  for (const tilt of TILTS) {
+    const f = freeAt(env, x0, y0, x3, y3, end, tilt);
+    if (f.clean) return f;
+    if (f.grazes) { grazing ??= f; continue; }
+    // None clean (a slot no parabola can reach unscathed): of a few arcs at each tilt under the ceiling,
+    // the one that meets least, a readout weighed far over a crest (a crest grazed, never a readout's text).
+    const a0 = bulgeFor(y3 - y0, minRise(x3 - x0)), a1 = Math.max(a0, f.parts[f.parts.length - 1]![1]);
+    for (let k = 0; k <= 15; k++) {
+      const A = a0 + ((a1 - a0) * k) / 15, met = missesOf(env, x0, y0, x3, y3, end, tilt, A);
+      if (met < least) { least = met; best = { parts: [[A, A]], clean: false, tilt }; }
+    }
+  }
+  return grazing ?? best!;
+}
+
+/** How much an arc meets on its way: its samples inside a surface or a drift, and inside a readout (forty each). */
+function missesOf(env: ArcEnv, x0: number, y0: number, x3: number, y3: number, end: number, tilt: number, A: number): number {
+  let n = 0;
+  for (const u of env.U) {
+    const x = acrossAt(x0, x3 - x0, tilt, u), y = y0 + (y3 - y0) * u - A * u * (1 - u);
+    const ends = Math.abs(x - x0) < END_FREE || Math.abs(x - x3) < end + END_FREE, xi = Math.round(x);
+    if (!ends && xi >= 0 && xi < env.W && y > env.surf[xi]! - CLEAR) n++;
+    for (const o of env.bodies) {
+      if (x < o.x0 || x > o.x1) continue;
+      if (!o.span) { if (y > o.y0 && y < o.y1) n += 40; continue; }
+      const at = (xi - o.x0) * 2;
+      if (!ends && !Number.isNaN(o.span[at]!) && y > o.span[at]! - CLEAR && y < o.span[at + 1]! + CLEAR) n++;
+    }
+  }
+  return n;
+}
+
+function freeAt(env: ArcEnv, x0: number, y0: number, x3: number, y3: number, end: number, tilt: number): Free {
+  const { W, surf, bodies, panLeft, ceil0, U } = env;
+  const D = x3 - x0, dy = y3 - y0;
   // (On the plate a bay's dearest can rest above its nameplate's foot: an arc from one may start up there.)
-  let reach = Infinity;
+  const reach = Math.min(ceil0(x0) <= y0 ? Infinity : y0 - 6, ceil0(x3) <= y3 ? Infinity : y3 - 6);
   const ceil = (x: number) => (x < panLeft ? Math.min(ceil0(x), reach) : ceil0(x));
-  const span = Math.max(1, t.width - t.bays[0]!.x0);
-  const own = tops[g.bay]!;
-  const S = 32;
+  let aCeil = Infinity, aSurf = 0;
+  const over = new Float64Array(bodies.length).fill(-Infinity), under = new Float64Array(bodies.length).fill(Infinity), met = new Uint8Array(bodies.length);
+  for (const u of U) {
+    const x = acrossAt(x0, D, tilt, u), lin = y0 + dy * u, b = u * (1 - u);
+    aCeil = Math.min(aCeil, (lin - ceil(x) - CEIL_MARGIN) / b);
+    // (Where it leaves and lands it touches a surface, or a drift's edge: those are not met there. A
+    // readout is, right up to the landing.)
+    const ends = Math.abs(x - x0) < END_FREE || Math.abs(x - x3) < end + END_FREE;
+    const xi = Math.round(x);
+    if (!ends && xi >= 0 && xi < W && surf[xi]! < Infinity) aSurf = Math.max(aSurf, (lin - surf[xi]! + CLEAR) / b);
+    for (let k = 0; k < bodies.length; k++) {
+      const o = bodies[k]!;
+      if (x < o.x0 || x > o.x1 || (ends && o.span)) continue;
+      let top = o.y0, bottom = o.y1;
+      if (o.span) {
+        const at = (Math.round(x) - o.x0) * 2;
+        top = o.span[at]!; bottom = o.span[at + 1]!;
+        if (Number.isNaN(top)) continue;
+        top -= CLEAR; bottom += CLEAR;
+      }
+      met[k] = 1;
+      over[k] = Math.max(over[k]!, (lin - top) / b);
+      under[k] = Math.min(under[k]!, (lin - bottom) / b);
+    }
+  }
+  const aMin = bulgeFor(dy, minRise(D));
+  // What is free: [low, high] less each body's gap (under it ..< over it).
+  const cut = (lo: number, hi: number): [number, number][] => {
+    let parts: [number, number][] = hi >= lo ? [[lo, hi]] : [];
+    for (let k = 0; k < bodies.length; k++) {
+      if (!met[k] || under[k]! >= over[k]!) continue;
+      parts = parts.flatMap(([a, z]): [number, number][] => [...(a < under[k]! ? [[a, Math.min(z, under[k]!)] as [number, number]] : []), ...(z > over[k]! ? [[Math.max(a, over[k]!), z] as [number, number]] : [])]);
+    }
+    return parts.filter(([a, z]) => z >= a);
+  };
+  const parts = cut(Math.max(aMin, aSurf), aCeil);
+  if (parts.length > 0) return { parts, clean: true, tilt };
+  // Nothing clears every surface under the ceiling: the highest free arcs (a graze is better than a readout).
+  const all = cut(aMin, aCeil);
+  if (all.length > 0) { const [a, z] = all[all.length - 1]!; return { parts: [[a + 0.5 * (z - a), z]], clean: false, tilt, grazes: true }; }
+  // Not even that: the highest under the ceiling, which clips a readout's corner by its landing rather
+  // than running through it.
+  return { parts: aCeil > aMin ? [[aMin + 0.9 * (aCeil - aMin), aCeil]] : [[aMin, aMin]], clean: false, tilt };
+}
+
+/** Whether an arc from (x0, y0) can come down cleanly on a bead at (x, y) of radius r. */
+const reaches = (env: ArcEnv, x0: number, y0: number, x: number, y: number, r: number) => freeBulges(env, x0, y0, x, y - r, r).clean;
+
+/**
+ * Every drawn ghost's arc (R3): from its launch on the crest to its bead's top, one parabola (a single
+ * apex, no flat run), chosen among those that clear every surface on its way (the bays' crests, the
+ * pan's heap and columns, a drift on its side) and never cross a readout or the ceiling. Within what is
+ * free its apex height follows the distance it sails (a hop low, a sail across the pan high, lower for
+ * the dear), the farthest kept a band under the ceiling, never on it: a curve that would rise past
+ * the ceiling is scaled down whole, not clipped. Arcs bound for one place (a bay, a gutter, a
+ * compartment, a stretch of the pan) fan their apexes by rank, the nearer landing lower, so a bundle is
+ * a spread of rays, not a rope.
+ *
+ * A parabola through both ends is `y(u) = lin(u) - A·u(1-u)`, x linear in u: every constraint at a
+ * sample is a bound on its bulge A (the ceiling an upper one, a surface a lower one, a readout or a
+ * drift a gap: over it or under it), so what is free is a few intervals, found exactly at the samples.
+ */
+function arcsOf(t: Targets, g: Ghosts, env: ArcEnv): void {
+  if (g.n === 0 || !t.bays[g.bay]) return;
+  const W = env.W;
+  const free: number[][] = [];
+  const natural = new Float32Array(g.n), tilts = new Float32Array(g.n);
   for (let q = 0; q < g.n; q++) {
-    const i = g.i[q]!;
-    const [x0, y0] = launchOf(t, i, g.bay, own);
-    const x3 = g.bx[q]!, y3 = g.by[q]! - g.br[q]!;
-    const D = x3 - x0, hi = Math.min(y0, y3);
-    reach = Infinity;
-    reach = Math.min(ceil(x0) <= y0 ? Infinity : y0 - 6, ceil(x3) <= y3 ? Infinity : y3 - 6);
-    const room = Math.max(4, hi - ceil((x0 + x3) / 2) - 2);
-    const want = hi - liftFor(D, span, room, t.mass[i]!);
-    // Misses of a cubic's controls: samples inside a surface, inside a readout (weighed as four, and
-    // never a graze), or above the ceiling. The samples crowd toward both ends, where the arc meets
-    // the crest it leaves and the surface it lands on.
-    let boxHits = 0;
-    const misses = (c: readonly number[]): [number, number] => {
-      let hit = 0, over = 0;
-      boxHits = 0;
-      for (let s = 1; s < 2 * S - 1; s++) {
-        // The first S - 1 crowd toward the ends; the rest are even.
-        const u = s < S ? (1 - Math.cos((Math.PI * s) / S)) / 2 : (s - S + 0.5) / (S - 1), x = cub(x0, c[0]!, c[2]!, x3, u), y = cub(y0, c[1]!, c[3]!, y3, u);
-        if (y < ceil(x) + CEIL_MARGIN) over++;
-        if (Math.abs(x - x0) < END_FREE || Math.abs(x - x3) < g.br[q]! + END_FREE) continue;
-        const xi = Math.round(x);
-        if ((xi >= 0 && xi < W && y > surf[xi]! - CLEAR) || (drifts.length > 0 && inDrift(x, y))) hit++;
-        for (const b of boxes) if (x >= b.x0 - 1 && x <= b.x1 + 1 && y >= b.y0 - 1 && y <= b.y1 + 1) { hit += 4; boxHits++; break; }
-      }
-      return [hit, over];
-    };
-    // First a ballistic path: the parabola through both ends whose apex is at `Ya` (its apex sits
-    // nearer the higher end, so a grain leaving high falls away to a low landing, never runs flat).
-    const ballistic = (Ya: number): number[] => {
-      if (Math.abs(D) < 1) return [x0, Ya, x3, Ya];
-      const s = Math.sqrt(Math.max(1e-6, y0 - Ya) / Math.max(1e-6, y3 - Ya)), xa = (x0 + s * x3) / (1 + s);
-      const a = (y0 - Ya) / Math.max(1e-6, (x0 - xa) ** 2), xm = (x0 + x3) / 2, ym = y0 + 2 * a * (x0 - xa) * (xm - x0);
-      return [x0 + (2 / 3) * (xm - x0), y0 + (2 / 3) * (ym - y0), x3 + (2 / 3) * (xm - x3), y3 + (2 / 3) * (ym - y3)];
-    };
-    // Then, where a parabola cannot clear (a shoulder at the start, a readout over the landing), a cubic
-    // whose shoulders steepen and top flattens: controls at one height H, `alpha` of the way in.
-    const flat = (alpha: number, H: number) => [x0 + alpha * D, H, x3 - alpha * D, H];
-    let best: { c: number[]; hit: number; box: number } = { c: ballistic(want), hit: Infinity, box: 0 };
-    search: {
-      for (let Ya = want; ; Ya -= 3) {
-        const c = ballistic(Ya), [hit, over] = misses(c);
-        if (over > 0) break;
-        if (hit < best.hit) best = { c, hit, box: boxHits };
-        if (hit === 0) break search;
-      }
-      // A graze of a crest or two is better than a run along the ceiling with every other arc (a readout never).
-      if (best.hit <= 2 && best.box === 0) break search;
-      // (Down to vertical: the end controls straight over the ends, for a landing in a narrow slot.)
-      for (const alpha of [0.2, 0.1, 0.03, 0]) {
-        for (let H = Math.min(y0, y3); H > t.fieldY - 200; H -= 3) {
-          const c = flat(alpha, H), [hit, over] = misses(c);
-          if (over > 0) break;
-          if (hit < best.hit) best = { c, hit, box: boxHits };
-          if (hit === 0) break search;
-        }
-      }
-      // Still in the way of something: a lower arc, under it.
-      for (let Ya = want + 3; Ya < hi; Ya += 3) {
-        const c = ballistic(Ya), [hit, over] = misses(c);
-        if (over === 0 && hit === 0) { best = { c, hit, box: 0 }; break search; }
-      }
-      for (const alpha of [0.1, 0]) {
-        for (let H = Math.min(y0, y3) + 3; H < Math.max(y0, y3); H += 3) {
-          const c = flat(alpha, H), [hit, over] = misses(c);
-          if (over === 0 && hit < best.hit) best = { c, hit, box: boxHits };
-          if (over === 0 && hit === 0) break search;
-        }
-      }
-      // A lob: over to above its landing, then straight down into it (a slot beside a readout).
-      for (let H = Math.min(y0, y3) - 3; H > t.fieldY - 200; H -= 3) {
-        const c = [x0 + 0.85 * D, H, x3, H], [hit, over] = misses(c);
-        if (over > 0) break;
-        if (hit < best.hit) best = { c, hit, box: boxHits };
-        if (hit === 0) break search;
-      }
+    const i = g.i[q]!, x0 = g.arc[q * 8]!, y0 = g.arc[q * 8 + 1]!;
+    // (Arcs sharing a capped pile's top bead come down across its top, not on one point.)
+    const dx = g.own[q] ? 0 : ((q % 5) - 2) * Math.min(0.7, g.br[q]! / 2.5);
+    const x3 = g.bx[q]! + dx, y3 = g.by[q]! - Math.sqrt(Math.max(0, g.br[q]! ** 2 - dx * dx));
+    g.arc[q * 8 + 6] = x3; g.arc[q * 8 + 7] = y3;
+    const { parts, tilt } = freeBulges(env, x0, y0, x3, y3, g.br[q]!);
+    tilts[q] = tilt;
+    // As lifts over the higher end (monotone in the bulge).
+    free.push(parts.flatMap(([a, z]) => [liftOf(y3 - y0, a), liftOf(y3 - y0, z)]));
+    natural[q] = Math.pow(Math.min(1, Math.abs(x3 - x0) / env.span), 0.6) * Math.max(0.5, 1 / Math.sqrt(Math.max(1, t.mass[i]!)));
+  }
+  // The bundles: arcs bound for one place, ranked by where their distance and weight put them, each
+  // given its share of a fan centred there; then, apex by apex from the lowest, none within APEX_GAP of
+  // the one under it (raised a little where its room allows).
+  const groupOf = (q: number) => {
+    const to = g.to[q]!;
+    if (to >= 0) return `b${to}`;
+    const x = g.bx[q]!, k = t.clock;
+    if (k && x < k.x0) return 'early';
+    if (k && x > k.x1) return 'late';
+    if (t.mode !== 'when' && t.mode !== 'plate') return `c${t.facet[g.i[q]!]}`;
+    return `p${Math.floor(x / BUNDLE_W)}`;
+  };
+  const groups = new Map<string, number[]>();
+  for (let q = 0; q < g.n; q++) { const k = groupOf(q); (groups.get(k) ?? groups.set(k, []).get(k)!).push(q); }
+  const lift = new Float32Array(g.n), top = new Float32Array(g.n);
+  /** A lift from a measure along an arc's free room, across its free intervals in order. */
+  const liftAt = (parts: number[], v: number) => {
+    for (let k = 0; k < parts.length; k += 2) {
+      const w = parts[k + 1]! - parts[k]!;
+      if (v <= w) return parts[k]! + Math.max(0, v);
+      v -= w;
     }
-    // Nothing within the ceiling at all: the highest parabola that stays under it.
-    if (best.hit === Infinity) {
-      let Ya = hi - 1;
-      while (Ya > want && misses(ballistic(Ya - 1))[1] === 0) Ya -= 1;
-      best = { c: ballistic(Ya), hit: 0, box: 0 };
+    return parts[parts.length - 1]!;
+  };
+  for (const qs of groups.values()) {
+    qs.sort((p, q) => natural[p]! - natural[q]! || g.arc[q * 8 + 7]! - g.arc[p * 8 + 7]! || p - q);
+    const n = qs.length;
+    qs.forEach((q, j) => {
+      const parts = free[q]!;
+      let room = 0;
+      for (let k = 0; k < parts.length; k += 2) room += parts[k + 1]! - parts[k]!;
+      // The fan: px per arc, never more than the room.
+      const fan = Math.min(FAN_MAX, FAN_PER * (n - 1), 0.9 * room);
+      const centre = Math.min(room - fan / 2 - 0.1, Math.max(fan / 2 + 0.1, TOP_SHARE * natural[q]! * room));
+      lift[q] = liftAt(parts, Math.max(0, Math.min(room, n === 1 ? centre : centre + (j / (n - 1) - 0.5) * fan)));
+      top[q] = parts[parts.length - 1]!;
+    });
+    // Apart: from the lowest apex up, each at least APEX_GAP over the one before (where its room allows).
+    const hi = (q: number) => Math.min(g.arc[q * 8 + 1]!, g.arc[q * 8 + 7]!);
+    const byApex = qs.slice().sort((p, q) => hi(q) - lift[q]! - (hi(p) - lift[p]!));
+    for (let k = 1; k < byApex.length; k++) {
+      const p = byApex[k - 1]!, q = byApex[k]!, want = hi(q) - (hi(p) - lift[p]! - APEX_GAP);
+      if (lift[q]! < want && want <= top[q]!) lift[q] = want;
     }
-    const o = q * 8, c = best.c;
-    g.arc[o] = x0; g.arc[o + 1] = y0; g.arc[o + 2] = c[0]!; g.arc[o + 3] = c[1]!;
-    g.arc[o + 4] = c[2]!; g.arc[o + 5] = c[3]!; g.arc[o + 6] = x3; g.arc[o + 7] = y3;
-    let apex = Infinity;
-    for (let s = 0; s <= S; s++) apex = Math.min(apex, cub(y0, c[1]!, c[3]!, y3, s / S));
-    g.rise[q] = hi - apex;
+  }
+  for (let q = 0; q < g.n; q++) {
+    const o = q * 8, x0 = g.arc[o]!, y0 = g.arc[o + 1]!, x3 = g.arc[o + 6]!, y3 = g.arc[o + 7]!;
+    const A = bulgeFor(y3 - y0, lift[q]!), xm = x0 + (x3 - x0) * (0.5 + tilts[q]! / 2), ym = (y0 + y3) / 2 - A / 2;
+    g.arc[o + 2] = x0 + (2 / 3) * (xm - x0); g.arc[o + 3] = y0 + (2 / 3) * (ym - y0);
+    g.arc[o + 4] = x3 + (2 / 3) * (xm - x3); g.arc[o + 5] = y3 + (2 / 3) * (ym - y3);
+    g.rise[q] = liftOf(y3 - y0, A);
   }
   // Where arcs run together, each takes a share of the ink, so their sum stays near BEAM_CAP: every arc
-  // is laid on a 3 px grid, and its share follows how many others share its cells over its inked half.
+  // is laid on a 3 px grid past the first few px it flies (where its ink ramps in), and its share follows
+  // how many others share its cells.
   const C = 3, cols = Math.ceil(W / C) + 1, rows = Math.ceil((t.fieldY + t.fieldH + 40) / C) + 1;
   const count = new Uint16Array(cols * rows), mark = new Int32Array(cols * rows).fill(-1), cells: number[][] = [];
-  const NS = 40;
+  const NS = 48;
   for (let q = 0; q < g.n; q++) {
     const mine: number[] = [], o = q * 8;
-    for (let s = Math.floor(NS / 2); s <= NS; s++) {
-      const u = s / NS, x = cub(g.arc[o]!, g.arc[o + 2]!, g.arc[o + 4]!, g.arc[o + 6]!, u), y = cub(g.arc[o + 1]!, g.arc[o + 3]!, g.arc[o + 5]!, g.arc[o + 7]!, u);
+    let s = 0, px = g.arc[o]!, py = g.arc[o + 1]!;
+    for (let k = 1; k <= NS; k++) {
+      const u = k / NS, x = cub(g.arc[o]!, g.arc[o + 2]!, g.arc[o + 4]!, g.arc[o + 6]!, u), y = cub(g.arc[o + 1]!, g.arc[o + 3]!, g.arc[o + 5]!, g.arc[o + 7]!, u);
+      s += Math.hypot(x - px, y - py); px = x; py = y;
+      if (s < RAMP_PX / 2) continue;
       const cx = Math.floor(x / C), cy = Math.floor(y / C);
       if (cx < 0 || cy < 0 || cx >= cols || cy >= rows) continue;
-      const k = cy * cols + cx;
-      if (mark[k] === q) continue;
-      mark[k] = q; count[k]!++; mine.push(k);
+      const c = cy * cols + cx;
+      if (mark[c] === q) continue;
+      mark[c] = q; count[c]!++; mine.push(c);
     }
     cells.push(mine);
   }
   for (let q = 0; q < g.n; q++) {
     const mine = cells[q]!;
     let sum = 0;
-    for (const k of mine) sum += count[k]!;
+    for (const c of mine) sum += count[c]!;
     const c = mine.length === 0 ? 1 : sum / mine.length;
+    g.crowd[q] = c;
     const a = c <= 1 ? ARC_PEAK : Math.min(ARC_PEAK, 1 - Math.pow(1 - BEAM_CAP, 1 / c));
     // A share too faint to draw is thinned instead: a fixed part of the bundle is drawn at the least
     // visible ink, the rest not at all, so the bundle's sum is the same and some strands still show.
@@ -711,6 +1028,8 @@ function arcsOf(t: Targets, g: Ghosts): void {
 }
 /** An arc's ink where it lands, before its share (the draw's light-scheme top; dark is a little higher), and the least drawn. */
 const ARC_PEAK = 0.42, ARC_MIN = 0.12;
+/** An arc's ink ramps in over this much of its length from the crest (px), R4: a short hop is as visible as a long sail. */
+export const RAMP_PX = 24;
 
 /** A ghost set's summary for the probe: `pan:142,bay1:237,edge:120`. */
 export function ghostSummary(g: Ghosts | null): string {
@@ -725,47 +1044,71 @@ export function resetGhosts(): void { memo = null; strokesMemo = null; }
 
 // ---- The stroke -----------------------------------------------------------------------------------
 
-/** Each arc is drawn as this many pieces, its ink in this many steps; a bead's ring in RING_LEVELS. */
-export const ARC_SEGS = 8, ARC_LEVELS = 16, RING_LEVELS = 8;
+/** Each arc is drawn as this many pieces (RAMP_SEGS of them over its first RAMP_PX), its ink in this many steps; a bead's ring in RING_LEVELS. */
+export const ARC_SEGS = 10, RAMP_SEGS = 6, ARC_LEVELS = 16, RING_LEVELS = 8;
 
-/** Along an arc its ink grows: faint where it leaves the crest, strongest where it lands. */
-export const arcRamp = (u: number) => 0.1 + 0.9 * Math.pow(u, 1.25);
+/** An arc's ink by how far along its ramp it is (0 at the crest, 1 at RAMP_PX and beyond): faint where it leaves, full soon after. */
+export const arcRamp = (f: number) => 0.1 + 0.9 * Math.min(1, Math.max(0, f));
+
+/** The least ink a drawn arc carries at full ramp (a share of ARC_PEAK), R4: a thinned bundle's strands still show. */
+export const ARC_FLOOR = ARC_MIN / ARC_PEAK;
 
 /**
- * The fan as strokes: every arc cut into ARC_SEGS cubic pieces (`seg`, 8 numbers each), each piece's
- * ink a step of ARC_LEVELS, and the pieces bucketed by ore and step (`arcAt[arcStart[b]..arcStart[b+1]]`,
- * b = ore * ARC_LEVELS + step - 1), so the whole fan is at most a few dozen strokes. Rings the same, by
- * ore and RING_LEVELS. With many steps and butt ends the grade has no visible joins.
+ * Dark mode adds the arcs' light (`lighter`), so a crowd's sum grows with each one: an arc's share
+ * there is the cap split evenly (BEAM_CAP / crowd), against the paper's share of the same crowd.
+ */
+export const darkShare = (crowd: number) => (crowd <= 1 ? 1 : Math.min(1, BEAM_CAP / crowd / (1 - Math.pow(1 - BEAM_CAP, 1 / crowd))));
+
+/**
+ * The fan as strokes: every arc cut into ARC_SEGS cubic pieces (`seg`, 8 numbers each), the first
+ * RAMP_SEGS over its first RAMP_PX of length and the rest evenly over what is left (a hop shorter than
+ * twice that is cut evenly), each piece's ink a step of ARC_LEVELS by the length it has flown, and the
+ * pieces bucketed by ore and step (`arcAt[arcStart[b]..arcStart[b+1]]`, b = ore * ARC_LEVELS + step - 1),
+ * so the whole fan is at most a few dozen strokes. Rings the same, by ore and RING_LEVELS. With many
+ * steps and butt ends the grade has no visible joins.
  */
 export interface GhostStrokes { seg: Float32Array; arcAt: Int32Array; arcStart: Int32Array; ringAt: Int32Array; ringStart: Int32Array }
-let strokesMemo: { g: Ghosts; s: GhostStrokes } | null = null;
+let strokesMemo: { g: Ghosts; dark: boolean; s: GhostStrokes } | null = null;
 
-export function ghostStrokes(t: Targets, g: Ghosts, colours = 4): GhostStrokes {
-  if (strokesMemo && strokesMemo.g === g) return strokesMemo.s;
-  const K = ARC_SEGS, seg = new Float32Array(g.n * K * 8), lvl = new Int16Array(g.n * K);
+export function ghostStrokes(t: Targets, g: Ghosts, colours = 4, dark = false): GhostStrokes {
+  if (strokesMemo && strokesMemo.g === g && strokesMemo.dark === dark) return strokesMemo.s;
+  const K = ARC_SEGS, seg = new Float32Array(g.n * K * 8);
   const P = (o: number, u: number, d: number) => cub(g.arc[o + d]!, g.arc[o + d + 2]!, g.arc[o + d + 4]!, g.arc[o + d + 6]!, u);
   const dP = (o: number, u: number, d: number) => {
     const v = 1 - u, a = g.arc;
     return 3 * (v * v * (a[o + d + 2]! - a[o + d]!) + 2 * v * u * (a[o + d + 4]! - a[o + d + 2]!) + u * u * (a[o + d + 6]! - a[o + d + 4]!));
   };
   const arcB = new Int32Array(g.n * K).fill(-1), ringB = new Int32Array(g.n);
+  const NS = 64, len = new Float32Array(NS + 1);
   for (let q = 0; q < g.n; q++) {
     const i = g.i[q]!, o = q * 8, col = Math.min(colours - 1, t.c[i]!);
-    // The dear a little stronger; a crowd shares its ink; past an edge the older fainter.
-    const ink = g.w[q]! * g.a[q]! * (0.72 + 0.28 * Math.min(1, (t.mass[i]! - 1) / 3));
+    // Its length along u, to cut it by length.
+    for (let k = 1; k <= NS; k++) len[k] = len[k - 1]! + Math.hypot(P(o, k / NS, 0) - P(o, (k - 1) / NS, 0), P(o, k / NS, 1) - P(o, (k - 1) / NS, 1));
+    const total = len[NS]!;
+    const uAt = (s: number) => {
+      if (s <= 0) return 0;
+      if (s >= total) return 1;
+      let k = 1;
+      while (k < NS && len[k]! < s) k++;
+      return (k - 1 + (s - len[k - 1]!) / Math.max(1e-6, len[k]! - len[k - 1]!)) / NS;
+    };
+    const cutAt = (k: number) => (total < 2 * RAMP_PX ? (k / K) * total : k <= RAMP_SEGS ? (k / RAMP_SEGS) * RAMP_PX : RAMP_PX + ((k - RAMP_SEGS) / (K - RAMP_SEGS)) * (total - RAMP_PX));
+    // The dear a little stronger; a crowd shares its ink (less in the dark, where it adds); past an edge
+    // the older fainter; never under the floor while it is drawn at all.
+    const share = g.w[q]! * (dark ? darkShare(g.crowd[q]!) : 1);
+    const ink = share <= 0 ? 0 : Math.max(ARC_FLOOR, share * g.a[q]! * (0.72 + 0.28 * Math.min(1, (t.mass[i]! - 1) / 3)));
     for (let k = 0; k < K; k++) {
-      const ua = k / K, ub = (k + 1) / K, h = (ub - ua) / 3, s = (q * K + k) * 8;
+      const sa = cutAt(k), sb = cutAt(k + 1), ua = uAt(sa), ub = uAt(sb), h = (ub - ua) / 3, s = (q * K + k) * 8;
       for (let d = 0; d < 2; d++) {
         seg[s + d] = P(o, ua, d);
         seg[s + 2 + d] = P(o, ua, d) + h * dP(o, ua, d);
         seg[s + 4 + d] = P(o, ub, d) - h * dP(o, ub, d);
         seg[s + 6 + d] = P(o, ub, d);
       }
-      const lv = Math.min(ARC_LEVELS, Math.round(ink * arcRamp((ua + ub) / 2) * ARC_LEVELS));
-      lvl[q * K + k] = lv;
+      const lv = Math.min(ARC_LEVELS, Math.round(ink * arcRamp((sa + sb) / 2 / RAMP_PX) * ARC_LEVELS));
       if (lv > 0) arcB[q * K + k] = col * ARC_LEVELS + lv - 1;
     }
-    ringB[q] = col * RING_LEVELS + Math.max(1, Math.min(RING_LEVELS, Math.round(g.a[q]! * Math.max(0.45, g.w[q]!) * RING_LEVELS))) - 1;
+    ringB[q] = g.own[q] ? col * RING_LEVELS + Math.max(1, Math.min(RING_LEVELS, Math.round(g.a[q]! * Math.max(0.45, g.w[q]!) * RING_LEVELS))) - 1 : -1;
   }
   const sort = (keys: Int32Array, buckets: number) => {
     const start = new Int32Array(buckets + 1);
@@ -777,7 +1120,7 @@ export function ghostStrokes(t: Targets, g: Ghosts, colours = 4): GhostStrokes {
   };
   const arcs = sort(arcB, colours * ARC_LEVELS), rings = sort(ringB, colours * RING_LEVELS);
   const s: GhostStrokes = { seg, arcAt: arcs.at, arcStart: arcs.start, ringAt: rings.at, ringStart: rings.start };
-  strokesMemo = { g, s };
+  strokesMemo = { g, dark, s };
   return s;
 }
 

@@ -173,7 +173,12 @@ export interface Targets {
   /** The compartments (x, w pairs) and, per grain, the one it belongs to (-1 none: the new-strata zone at `freshX`). */
   boxes: Float32Array;
   facet: Int16Array;
+  /** Per compartment, how many kept fill it (its packing: column by column, `rows` high, from the floor); and those rows. */
+  boxFill: Int32Array;
+  rows: number;
+  /** The new-strata zone's left edge, and its width when it is kept for held grains that would open it (0: none). */
   freshX: number;
+  freshW: number;
   plate: PlateScale | null;
   /** The stage's height: the screens' wires run its height. */
   stageH: number;
@@ -194,7 +199,7 @@ export function blankTargets(n: number): Targets {
     stack: '', draft: '', arrange: 'when', openId: '', width: 0, height: 0, wide: true,
     hopperX: 0, hopperY: 0, fieldY: 0, fieldH: 0, pitch: 12,
     bay: new Int16Array(n).fill(-1), ids: [], at: new Float64Array(n), mass: new Float32Array(n), parentOf: new Int32Array(n).fill(-1), grid: null, kept: 0, beads: false, horizon: false, strata: [], bays: [], sky: null,
-    route: new Int16Array(n).fill(-1), cost: new Float32Array(n), size: new Uint8Array(n), boxes: new Float32Array(0), facet: new Int16Array(n).fill(-1), freshX: 0, plate: null, stageH: 0,
+    route: new Int16Array(n).fill(-1), cost: new Float32Array(n), size: new Uint8Array(n), boxes: new Float32Array(0), facet: new Int16Array(n).fill(-1), boxFill: new Int32Array(0), rows: 0, freshX: 0, freshW: 0, plate: null, stageH: 0,
   };
 }
 

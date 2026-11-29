@@ -246,8 +246,9 @@ group('the arcs\' geometry', () => {
           expect(y0).toBeGreaterThanOrEqual(top - 3);
         }
         // The arc ends on its bead's top.
-        expect(g.arc[q * 8 + 6]!).toBeCloseTo(g.bx[q]!, 3);
-        expect(g.arc[q * 8 + 7]!).toBeCloseTo(g.by[q]! - g.br[q]!, 3);
+        // (One sharing a capped pile's top bead comes down across its top, not on one point.)
+        expect(Math.hypot(g.arc[q * 8 + 6]! - g.bx[q]!, g.arc[q * 8 + 7]! - g.by[q]!)).toBeCloseTo(g.br[q]!, 3);
+        if (g.own[q]) expect(g.arc[q * 8 + 6]!).toBeCloseTo(g.bx[q]!, 3);
         for (let s = 1; s < 64; s++) {
           const [x, y] = at(g, q, s / 64);
           samples++;
@@ -387,11 +388,22 @@ group('how many: a count at each destination', () => {
               const texts = mine.map((l) => l.text);
               expect(texts.includes(`+${n}`) || texts.includes(`${n} EARLIER`) || texts.includes(`${n} LATER`)).toBe(true);
               const plus = mine.find((l) => l.text === `+${n}`);
-              // At the field's top over the pan's landings, or over its edge's caption when nearly all lie past it.
+              // By the pan's landings (R8, which replaced "at the field's top"): near the middle of where
+              // they come down, clear of every grain; or over its edge's caption when nearly all lie past it.
               if (plus) {
                 expect(plus.y).toBeGreaterThan(t.fieldY);
                 const cap = mine.find((l) => / (EARLIER|LATER)$/.test(l.text));
-                if (cap && plus.align !== 'center') { expect(plus.x).toBe(cap.x); expect(plus.y).toBeLessThan(cap.y); } else expect(plus.y).toBeLessThan(t.fieldY + 20);
+                if (cap && plus.align !== 'center') { expect(plus.x).toBe(cap.x); expect(plus.y).toBeLessThan(cap.y); } else {
+                  const k = t.clock!, inside = range(0, g.n).filter((q) => g.to[q] === -1 && g.bx[q]! >= k.x0 && g.bx[q]! <= k.x1);
+                  const cx = inside.reduce((s, q) => s + g.bx[q]!, 0) / inside.length;
+                  expect([stack, arrange, Math.abs(plus.x - cx) < 240]).toEqual([stack, arrange, true]);
+                  const w = captionW(plus.text);
+                  for (let i = 0; i < t.n; i++) {
+                    if (!(t.f[i]! & FIELD) || t.f[i]! & (HELD | MERGED)) continue;
+                    const hit = t.x[i]! + t.r[i]! > plus.x - w / 2 && t.x[i]! - t.r[i]! < plus.x + w / 2 && t.y[i]! + t.r[i]! > plus.y - CAPTION_PX && t.y[i]! - t.r[i]! < plus.y;
+                    expect([stack, arrange, hit]).toEqual([stack, arrange, false]);
+                  }
+                }
               }
             }
           }

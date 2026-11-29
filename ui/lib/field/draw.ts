@@ -1068,16 +1068,23 @@ function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
   const g = ghostsOf(t, bay);
   seen.ghosts = ghostSummary(g);
   if (g.n === 0) return;
-  const s = ghostStrokes(t, g, COLOURS), seg = s.seg;
+  const s = ghostStrokes(t, g, COLOURS, P.dark), seg = s.seg;
   c.save();
-  c.globalCompositeOperation = 'source-over';
+  // On paper the arcs are ink in each lab's ore; on obsidian they are light (R6): each lab's lit tint,
+  // the jewels' rim, added (`lighter`), the crowd's sum held under the same cap by its darker share.
+  c.globalCompositeOperation = P.dark ? 'lighter' : 'source-over';
+  const inks = P.dark ? P.tint : P.ore;
+  // On the compartments an arc passes behind a column it cannot clear (a dense one fills the band to its
+  // top): drawn above the kept grains and in the gaps between columns, never over them (R2).
+  const behind = t.mode !== 'when' && t.mode !== 'plate' && t.sky !== null;
+  if (behind) { c.save(); c.beginPath(); traceOpen(c, t); c.clip(); }
   c.lineWidth = 0.75;
   c.lineCap = 'butt';
   const arcTop = P.dark ? 0.5 : 0.42;
   for (let b = 0; b < COLOURS * ARC_LEVELS; b++) {
     const j0 = s.arcStart[b]!, j1 = s.arcStart[b + 1]!;
     if (j0 === j1) continue;
-    c.strokeStyle = rgbaOf(P.ore[Math.floor(b / ARC_LEVELS)]!, Math.round((((b % ARC_LEVELS) + 1) / ARC_LEVELS) * arcTop * 1000) / 1000);
+    c.strokeStyle = rgbaOf(inks[Math.floor(b / ARC_LEVELS)]!, Math.round((((b % ARC_LEVELS) + 1) / ARC_LEVELS) * arcTop * 1000) / 1000);
     c.beginPath();
     for (let j = j0; j < j1; j++) {
       const o = s.arcAt[j]! * 8;
@@ -1086,13 +1093,14 @@ function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
     }
     c.stroke();
   }
+  if (behind) c.restore();
   // Where each lands: a small ghost bead, an open ring in its ore (fainter the older past an edge).
   c.lineWidth = 0.9;
   const ringTop = P.dark ? 0.9 : 0.8;
   for (let b = 0; b < COLOURS * RING_LEVELS; b++) {
     const j0 = s.ringStart[b]!, j1 = s.ringStart[b + 1]!;
     if (j0 === j1) continue;
-    c.strokeStyle = rgbaOf(P.ore[Math.floor(b / RING_LEVELS)]!, Math.round((((b % RING_LEVELS) + 1) / RING_LEVELS) * ringTop * 1000) / 1000);
+    c.strokeStyle = rgbaOf(inks[Math.floor(b / RING_LEVELS)]!, Math.round((((b % RING_LEVELS) + 1) / RING_LEVELS) * ringTop * 1000) / 1000);
     c.beginPath();
     for (let j = j0; j < j1; j++) {
       const q = s.ringAt[j]!, x = g.bx[q]!, y = g.by[q]!, r = g.br[q]!;
@@ -1100,9 +1108,27 @@ function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
     }
     c.stroke();
   }
+  c.globalCompositeOperation = 'source-over';
   drawGhostLabels(c, P, g);
   c.restore();
 }
+
+/**
+ * Where a ghost arc may show over the compartments: everything above the kept grains' surface (a
+ * slit narrower than OPEN_SLIT inside a column closed), the gaps between columns open to the floor.
+ */
+export function traceOpen(c: C, t: Targets): void {
+  const sky = t.sky!, W = t.width, H = (t.stageH || t.height) + 40, floor = t.fieldY + t.fieldH, n = sky.top.length;
+  const topAt = (k: number) => {
+    let top = Infinity;
+    for (let d = -OPEN_SLIT; d <= OPEN_SLIT; d++) if (k + d >= 0 && k + d < n) top = Math.min(top, sky.top[k + d]!);
+    return top < floor - 0.5 ? top - 0.5 : H;
+  };
+  c.moveTo(-10, -10); c.lineTo(W + 10, -10); c.lineTo(W + 10, H); c.lineTo(sky.x0 + n, H);
+  for (let k = n - 1; k >= 0; k--) c.lineTo(sky.x0 + k, topAt(k));
+  c.lineTo(sky.x0, H); c.lineTo(-10, H); c.lineTo(-10, -10);
+}
+const OPEN_SLIT = 2;
 
 /** A merged grain surfaced: where it shows as a bead, just above its strata's crest, to carry a ring. */
 function surfaced(t: Targets, i: number): [number, number, number] | null {
