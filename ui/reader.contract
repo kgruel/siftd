@@ -328,6 +328,9 @@ style CoreGround
   background-color="raised"
   background-image="repeating-linear-gradient(0deg, ink.faint 0 1px, transparent 1px 4px)"
 
+style CoreEmpty
+  background-color="sunk"
+
 // What was asked: solid ink at a bed's head, never under a pixel.
 style Asked
   flex-grow=0
@@ -441,8 +444,9 @@ component CoreTray
               text `${total}` class=Stamp color="ink.soft" margin="0 0 -6px"
         // The core: its beds in a box of their own, and the pyrite line over them in another, so moving
         // the line never touches a bed (Exact's sibling :has() rules would restyle every one).
-        view flex="none" position="relative" width=(wide ? 26 : "auto") height=(wide ? "auto" : 20) class=CoreGround
-          box-sizing="border-box" border="1px solid var(--line.strong)"
+        // With no turns (loading, or not in the archive) the core's place is an empty slot, a dashed wire.
+        view flex="none" position="relative" width=(wide ? 26 : "auto") height=(wide ? "auto" : 20) class=(total > 0 ? CoreGround : CoreEmpty)
+          box-sizing="border-box" border=(total > 0 ? "1px solid var(--line.strong)" : "1px dashed var(--ink.faint)")
           view position="absolute" top=0 left=0 right=0 bottom=0 display="flex" flex-direction=(wide ? "column" : "row") role="group" aria-label=`Core: ${total} ${total == 1 ? "turn" : "turns"}` testId="core"
             for b in beds key=b.key
               view press=toTurn(b.first) class=Bed flex-grow=b.weight flex-direction=(wide ? "column" : "row") title=b.label testId=`bed-${b.first}`
