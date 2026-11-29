@@ -228,8 +228,6 @@ component App
   // Where the cost is stamped at the plate's scale while a grain is under the loupe (its height), or nowhere:
   // the scale's label it lands on gives way. It changes with the grain, not the move.
   derive costAt = lens.cross and arrange == "plate" ? lens.y : -1000
-  // The ruler names the crosshair's time reading lands on (`|token|`), hidden whole while it is there.
-  derive readingHides = lens.cross ? lens.hide : ""
   derive grainCursor = down ? "col-resize" : lens.near ? "pointer" : "auto"
   // The fly layer is handed the pointer only for a brush, or a hovered swarm that reaches past
   // the loupe's canvas (lib/field/draw.ts).
@@ -1022,9 +1020,8 @@ component App
                         if b.label != "" or b.mark != ""
                           if b.token != "" and b.token != "+new"
                             // On the clock a period's name stands just right of its graduation (lib/field/draw.ts, RULE.inset).
-                            // A name the crosshair's reading lands on is hidden whole while it is there (lib/field/draw.ts).
                             button press=toggle(b.token) appearance="none" position="absolute" top=4 left=0 translate=`${b.x}px 0px` display="flex" align-items="center" gap=4 cursor="pointer" pointer-events="auto" tabindex=-1
-                              padding-left=(arrange == "when" or arrange == "plate" ? 4 : 0) visibility=(readingHides.includes(`|${b.token}|`) ? "hidden" : "visible")
+                              padding-left=(arrange == "when" or arrange == "plate" ? 4 : 0)
                               title=b.title aria-label=`${b.title}. Sift by it.` color=(b.kept > 0 ? "ink.soft" : "ink.mute") testId=`bin-${b.token}`
                               if b.mark != ""
                                 Mark(name=b.mark, size=11)
@@ -1111,9 +1108,10 @@ component App
                         view position="absolute" left=0 top=0 height=1 width=max(0, geo.width - geo.pad - loupeX - 480) background-color="kept" opacity=0.7
                           translate=`${loupeX + 480}px ${lens.y}px` testId="loupe-cross"
                         // Centred on the grain's height whatever the face's size; as wide as its text and padding. It stands
-                        // on the floor's own ground, 2 px clear all round, as the crosshair's time reading does.
+                        // on the floor's own ground, 2 px clear all round, as the crosshair's time reading does: the bath by
+                        // Night, by Day the concrete at its aggregate's mean (4% slate in `page`; lib/field/palette.ts floorOf).
                         row position="absolute" left=0 top=0 width=120 height=24 align-items="center" justify-content="flex-end" translate=`${geo.width - 124}px ${lens.y - 12}px`
-                          row padding=2 background-color="page" flex="none"
+                          row padding=2 background-color=(dark ? "page" : "color-mix(in srgb, var(--page) 96%, var(--shadow))") flex="none"
                             text lens.cost class=Stamp padding="1px 3px" white-space="nowrap" color="ink" background-color="raised" border="1px solid var(--kept)" testId="loupe-cost-reading"
 
                   // A brush being dragged: the span it has written, and how many it holds. It hangs

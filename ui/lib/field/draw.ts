@@ -1100,14 +1100,13 @@ export const RETICLE = { r: 15, width: 1.3, gap: 2.5, tick: 4, halo: 11, glow: 2
  * 11 (`STAMP_PX - 3`), so the baseline 4 px up a 16 px tag leaves 3 px clear of its 1 px edge above and below.
  * It stands on the floor's own ground, `clear` px clear all round: its top is that far under the ruler's
  * minor graduations (`RULE.minor`, which stay whole), and a ruler name it would touch is hidden whole
- * (`namesUnderReading`).
+ * (`groundOfReading`).
  */
 export const READING = { top: 1 + RULE.minor + 2, pad: 4, h: STAMP_PX + 5, under: 4, clear: 2 } as const;
 
 function reticle(c: C, P: Paint, t: Targets, hot: number, x: number, y: number, r: number, bead: boolean, lx: number, cross: boolean) {
   const R = RETICLE.r;
   // The reading's ground goes down first, so the light, the ring and the hairline draw over it and only the tag covers them.
-  // (A ruler name it would touch is hidden by the view, not painted over: by Day the floor is textured concrete.)
   const tag = cross && t.clock ? readingGround(c, P, t, hot, lx) : null;
   // The light beneath the stone, then the stone again over it.
   if (P.dark) {
@@ -1179,8 +1178,7 @@ let reading = { seq: -1, i: -1, text: '', w: 0 };
 /**
  * Where the crosshair's reading stands at the ruler for grain `i` under the loupe at `lx`: its tag's left
  * and top and its size (table px). Right of the grain's graduation, as the ruler's own names stand; left of
- * it near the loupe canvas's right edge. The draw stamps it here; the lens source (sources.ts) says which
- * ruler names it lands on, and the view hides those whole while it is there.
+ * it near the loupe canvas's right edge.
  */
 export function readingAt(t: Targets, i: number, lx: number): { left: number; top: number; w: number; h: number } {
   const k = t.clock!, floor = t.fieldY + t.fieldH, tx = Math.round(xOf(k, t.at[i]!)) + 0.5;
@@ -1191,29 +1189,35 @@ export function readingAt(t: Targets, i: number, lx: number): { left: number; to
 }
 
 /**
- * The ruler names the reading of grain `i` would touch (its tag and its `READING.clear`), as `|token|token|`,
- * or ''. The names are the view's, counted in lib/table.ts (`clock.names`), each from its graduation and
- * `RULE.inset` in.
+ * The ground the reading of grain `i` stands on, as [left, right] (table px): `READING.clear` px round its tag,
+ * widened over any ruler name it would touch, so the name is hidden whole and never cut to a letter beside the
+ * tag. The names are the view's, counted in lib/table.ts (`clock.names`), each from its graduation and
+ * `RULE.inset` in, and 1 px round.
  */
-export function namesUnderReading(t: Targets, i: number, lx: number): string {
-  const k = t.clock, names = k?.names, tokens = k?.nameTokens;
-  if (!names || !tokens) return '';
-  const { left, w } = readingAt(t, i, lx), k0 = left - READING.clear, k1 = left + w + READING.clear;
-  let out = '';
-  for (let j = 0; j < tokens.length; j++) {
-    const n0 = names[2 * j]! + RULE.inset, n1 = n0 + names[2 * j + 1]!;
-    if (n1 > k0 && n0 < k1) out += `|${tokens[j]}`;
+export function groundOfReading(t: Targets, i: number, lx: number): [number, number] {
+  const at = readingAt(t, i, lx), names = t.clock?.names;
+  let k0 = at.left - READING.clear, k1 = at.left + at.w + READING.clear;
+  if (names) {
+    for (let j = 0; j < names.length; j += 2) {
+      const n0 = Math.floor(names[j]! + RULE.inset) - 1, n1 = Math.ceil(names[j]! + RULE.inset + names[j + 1]!) + 1;
+      if (n1 > k0 && n0 < k1) { k0 = Math.min(k0, n0); k1 = Math.max(k1, n1); }
+    }
   }
-  return out === '' ? '' : `${out}|`;
+  return [k0, k1];
 }
 
-/** The reading's ground: the floor's own colour, `READING.clear` px round the tag, under the light, the ring and the hairline. */
+/**
+ * The reading's ground, laid under the light, the ring and the hairline: the floor as it reads (`P.floor`: the
+ * bath by Night, the concrete at its aggregate's mean by Day), from just under the ruler's minor graduations.
+ * Painted here, not hidden in the view, so a pointer move restyles nothing.
+ */
 function readingGround(c: C, P: Paint, t: Targets, hot: number, lx: number): { left: number; top: number; w: number; h: number } {
-  const at = readingAt(t, hot, lx), e = READING.clear;
-  c.fillStyle = P.t.page;
-  c.fillRect(at.left - e, at.top - e, at.w + 2 * e, at.h + 2 * e);
+  const at = readingAt(t, hot, lx), [k0, k1] = groundOfReading(t, hot, lx), e = READING.clear;
+  c.fillStyle = P.floor;
+  c.fillRect(k0, at.top - e, k1 - k0, at.h + 2 * e);
   return at;
 }
+
 /** The crosshair's jog along the ruler runs this far under the floor line. */
 export const CROSS_JOG = 2;
 /** On the plate the crosshair's hairline stops this far past the field's right edge, where the cost scale stands. */

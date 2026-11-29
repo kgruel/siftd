@@ -113,8 +113,6 @@ shape Lens
   lineage: bool
   // A grain of the pan under the loupe: it drops its crosshair to the ruler, and on the plate to the cost scale.
   cross: bool
-  // The ruler names (bin tokens, `|a|b|`) its crosshair's reading lands on: the view hides them while it is there.
-  hide: string
 
 // A drag on the field or its ruler: the snapped span as the draft it writes.
 shape Brush

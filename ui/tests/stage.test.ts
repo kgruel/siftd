@@ -3,8 +3,8 @@
 // (ui/target/identity/shots/stage/).
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { CAST_ALPHA, DARK, LIGHT, ORES, PALE_DARK, oklchOf, paint } from '../lib/field/palette';
-import { DATUM, FIN_LIFT, FIN_W, LIFT_PX, LIFT_STEPS, READING, RETICLE, RULE, castOffset, finOpenings, namesUnderReading, readingAt, resetDraw } from '../lib/field/draw';
+import { AGGREGATE, CAST_ALPHA, DARK, LIGHT, ORES, PALE_DARK, floorOf, oklchOf, paint } from '../lib/field/palette';
+import { DATUM, FIN_LIFT, FIN_W, LIFT_PX, LIFT_STEPS, READING, RETICLE, RULE, castOffset, finOpenings, groundOfReading, readingAt, resetDraw } from '../lib/field/draw';
 import { STAMP_PX } from '../lib/plates/ink';
 import { stampWidth } from '../lib/type';
 import { CAPTION_PX, captionW } from '../lib/field/ghosts';
@@ -379,41 +379,59 @@ group('the loupe: its card, its reticle, its crosshair', () => {
     // The ground starts under the minor graduations, so they stay whole along the ruler.
     expect(READING.top - READING.clear).toBeGreaterThan(RULE.minor);
     const { t } = lay(world(120, { every: DAY / 2 }));
-    const k = t.clock!;
-    expect(k.names!.length).toBe(2 * k.nameTokens!.length);
-    expect(k.nameTokens!.length).toBeGreaterThan(3);
+    const names = t.clock!.names!;
+    expect(names.length).toBeGreaterThan(6);
     for (let i = 0; i < t.n; i++) {
       if (!((t.f[i]! & FIELD) !== 0)) continue;
       const lx = Math.max(0, Math.floor(t.x[i]!) - LOUPE_W / 2);
-      const at = readingAt(t, i, lx), hide = namesUnderReading(t, i, lx);
-      const k0 = at.left - READING.clear, k1 = at.left + at.w + READING.clear;
-      // Every name whose text would touch the tag or its clearance is hidden; no other is.
-      for (let j = 0; j < k.nameTokens!.length; j++) {
-        const n0 = k.names![2 * j]! + RULE.inset, n1 = n0 + k.names![2 * j + 1]!;
-        expect([k.nameTokens![j], hide.includes(`|${k.nameTokens![j]}|`)]).toEqual([k.nameTokens![j], n1 > k0 && n0 < k1]);
+      const at = readingAt(t, i, lx), [k0, k1] = groundOfReading(t, i, lx);
+      // At least the tag and its clearance; every name is either wholly under the ground or wholly clear of the tag's.
+      expect(k0).toBeLessThanOrEqual(at.left - READING.clear);
+      expect(k1).toBeGreaterThanOrEqual(at.left + at.w + READING.clear);
+      for (let j = 0; j < names.length; j += 2) {
+        const n0 = names[j]! + RULE.inset, n1 = n0 + names[j + 1]!;
+        const touches = n1 > at.left - READING.clear && n0 < at.left + at.w + READING.clear;
+        if (touches) { expect(k0).toBeLessThan(n0); expect(k1).toBeGreaterThan(n1); }
       }
       // The tag stays on the loupe's canvas.
       expect(at.left).toBeGreaterThanOrEqual(lx);
       expect(at.left + at.w).toBeLessThanOrEqual(lx + LOUPE_W);
     }
-    // The canvas lays the ground in the floor's colour before the ring, and the view hides the names it is told.
+    // The canvas lays the ground, in the floor's tone, before the ring (so the ring and the hairline draw over it).
     const i = Array.from({ length: t.n }, (_, q) => q).find((q) => (t.f[q]! & FIELD) !== 0 && t.x[q]! > 400)!;
     const gx = t.x[i]!, gy = t.y[i]!, lx = Math.max(0, Math.floor(gx) - LOUPE_W / 2);
     const { ctx, calls } = recorder(false);
     drawField('fieldLoupe', [t.seq, true, gx, gy, lx, '', '', false], ctx, frame(0));
-    const at = readingAt(t, i, lx);
-    const ground = calls.findIndex((c) => c.k === 'fillRect' && c.style === LIGHT.page && c.a[0] === at.left - 2 && c.a[1] === at.top - 2 && c.a[2] === at.w + 4 && c.a[3] === at.h + 4);
+    const at = readingAt(t, i, lx), [k0, k1] = groundOfReading(t, i, lx);
+    const ground = calls.findIndex((c) => c.k === 'fillRect' && c.style === floorOf(false) && c.a[0] === k0 && c.a[1] === at.top - 2 && c.a[2] === k1 - k0 && c.a[3] === at.h + 4);
     expect(ground).toBeGreaterThanOrEqual(0);
     expect(ground).toBeLessThan(calls.findIndex((c) => c.k === 'arc' && c.a[2] === RETICLE.r));
-    expect(contract).toContain('visibility=(readingHides.includes(`|${b.token}|`) ? "hidden" : "visible")');
-    expect(contract).toContain('derive readingHides = lens.cross ? lens.hide : ""');
+    // A pointer move restyles nothing in the view for it: the ruler's names are never hidden there.
+    expect(contract).not.toMatch(/testId=`bin-\$\{b\.token\}`[^\n]*visibility|visibility[^\n]*\n[^\n]*testId=`bin-/);
+  });
+
+  test('the floor a canvas stands in for is the bath by Night and the concrete at its aggregate\'s mean by Day', () => {
+    expect(floorOf(true)).toBe(DARK.page);
+    expect(paint(false).floor).toBe(floorOf(false));
+    // The aggregate is the contract's texture filter, exactly.
+    const [r, g, b] = AGGREGATE.rgb;
+    expect(contract).toContain(`values="0 0 0 0 ${r}  0 0 0 0 ${g}  0 0 0 0 ${b}  0 0 0 ${AGGREGATE.gain} ${AGGREGATE.bias}"`);
+    expect(contract).toMatch(new RegExp(`filter="url\\(#fibre\\)" mix-blend-mode="multiply" opacity=${AGGREGATE.opacity}`));
+    // A few levels under the plain concrete, never lighter, the same cool cast.
+    const [L0] = oklchOf(LIGHT.page), [L1] = oklchOf(floorOf(false));
+    expect(L0 - L1).toBeGreaterThan(0.01);
+    expect(L0 - L1).toBeLessThan(0.03);
   });
 
   test('on the plate the cost reading stands on the floor\'s ground, 2 px clear, and the scale\'s label it lands on is hidden', () => {
-    expect(contract).toContain('row padding=2 background-color="page" flex="none"\n                            text lens.cost class=Stamp');
+    expect(contract).toContain('row padding=2 background-color=(dark ? "page" : "color-mix(in srgb, var(--page) 96%, var(--shadow))") flex="none"\n                            text lens.cost class=Stamp');
     expect(contract).toContain('derive costAt = lens.cross and arrange == "plate" ? lens.y : -1000');
     // Both the decades and the unpriced gutter give way, 17 px either side (the tag's 8 and its 2 of ground, the label's 7).
     expect(contract.match(/visibility=\(max\(d\.y - costAt, costAt - d\.y\) < 17 \? "hidden" : "visible"\)/g)?.length).toBe(2);
+    // 4% of the Day shadow in page is the aggregate's mean within a level.
+    const mix = [1, 3, 5].map((k) => Math.round(0.96 * parseInt(LIGHT.page.slice(k, k + 2), 16) + 0.04 * parseInt(LIGHT.shadow.slice(k, k + 2), 16)));
+    const mean = [1, 3, 5].map((k) => parseInt(floorOf(false).slice(k, k + 2), 16));
+    mix.forEach((v, k) => expect(Math.abs(v - mean[k]!)).toBeLessThanOrEqual(1));
   });
 
   test('the card is the brief\'s construction, its size and place counted, and on the plate the crosshair runs on to the scale', () => {

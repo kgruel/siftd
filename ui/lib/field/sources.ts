@@ -15,11 +15,11 @@ import { DRAFT, FIELD, HELD, JEWEL, targetsFor, type Targets } from './store';
 import { H, J, KX, KY, S, TOSS, ZX, ZY, followed, transition, triggerOf } from './sim';
 import { inBand, pick, shownAt } from './lens';
 import { snapSpan, spanToken } from './clock';
-import { fitsLoupe, namesUnderReading, seen } from './draw';
+import { fitsLoupe, seen } from './draw';
 import { fitCard, placeCard, showCard, CARD, type FittedCard, type Placed } from './card';
 
 type Lens = Result<'fieldLens'>;
-const NONE: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', cache: '', agents: '', errors: '', branch: '', kin: '', near: false, fresh: 0, spill: false, w: 0, h: 0, eh: CARD.eyebrow, cx: 0, cy: 0, lines: 1, lineage: false, cross: false, hide: '' };
+const NONE: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', cache: '', agents: '', errors: '', branch: '', kin: '', near: false, fresh: 0, spill: false, w: 0, h: 0, eh: CARD.eyebrow, cx: 0, cy: 0, lines: 1, lineage: false, cross: false };
 /** A press this close to a grain (in the loupe's space) opens it; farther, it brushes. */
 export const ON_GRAIN = 6;
 
@@ -89,7 +89,6 @@ function lensOf([px, py, seq, offset, lx]: [number, number, number, number, numb
     showCard(t.seq, i, card.place);
   }
   const f = card.facts;
-  const cross = inBand(t, px, py) && (t.mode === 'when' || t.mode === 'plate') && !(t.f[i]! & HELD);
   return {
     id: c.id,
     x: shown.x,
@@ -121,9 +120,7 @@ function lensOf([px, py, seq, offset, lx]: [number, number, number, number, numb
     lines: card.lines,
     lineage: card.lineage,
     // Under the loupe, a grain of the pan drops its crosshair to the ruler (and on the plate to the cost scale).
-    cross,
-    // The ruler names its reading lands on, which the view hides while it is there.
-    hide: cross && t.clock ? namesUnderReading(t, i, lx ?? 0) : '',
+    cross: inBand(t, px, py) && (t.mode === 'when' || t.mode === 'plate') && !(t.f[i]! & HELD),
   };
 }
 

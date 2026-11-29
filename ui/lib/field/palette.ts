@@ -241,6 +241,26 @@ export interface Paint {
   heldRamps: Ramp[];
   /** By Day, a kept grain's 1 px cast shadow (Night casts nothing: ''). */
   cast: string;
+  /** The stage's floor as it reads: the bath by Night; by Day the concrete at its aggregate's mean (`floorOf`). */
+  floor: string;
+}
+
+/**
+ * The aggregate the stage's concrete is cast with by Day (app.contract, the `texture` SVG's `fibre`): a slate
+ * fibre whose alpha is the turbulence's x `gain` + `bias`, multiplied in at `opacity`. tests/stage.test.ts holds
+ * these to the contract's filter.
+ */
+export const AGGREGATE = { rgb: [0.07, 0.12, 0.18], gain: 1.25, bias: -0.1, opacity: 0.075 } as const;
+
+/**
+ * The floor's colour where a canvas must stand in for it (the crosshair's reading's ground): the bath by Night;
+ * by Day the concrete at its aggregate's mean (fractal noise averages one half), so the patch is not a lighter
+ * flat square on the cast concrete.
+ */
+export function floorOf(dark: boolean): string {
+  if (dark) return DARK.page;
+  const a = AGGREGATE.opacity * (AGGREGATE.gain * 0.5 + AGGREGATE.bias);
+  return `#${hex(LIGHT.page).map((v, i) => Math.round(v * (1 - a * (1 - AGGREGATE.rgb[i]!))).toString(16).padStart(2, '0')).join('')}`;
 }
 
 const cache = new Map<string, Paint>();
@@ -286,6 +306,7 @@ export function paint(dark: boolean, p3 = false): Paint {
       : { fills, rims, ore },
     heldRamps: dark ? PALE_DARK.map(({ shade, base, tint }) => ({ shade, base, tint })) : ramps,
     cast: dark ? '' : rgba(t.shadow, CAST_ALPHA),
+    floor: floorOf(dark),
   };
   cache.set(key, p);
   return p;
