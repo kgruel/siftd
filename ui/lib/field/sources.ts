@@ -15,10 +15,10 @@ import { DRAFT, FIELD, HELD, JEWEL, targetsFor, type Targets } from './store';
 import { H, J, KX, KY, S, TOSS, ZX, ZY, followed, transition, triggerOf } from './sim';
 import { pick, shownAt } from './lens';
 import { snapSpan, spanToken } from './clock';
-import { seen } from './draw';
+import { fitsLoupe, seen } from './draw';
 
 type Lens = Result<'fieldLens'>;
-const NONE: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', agents: '', errors: '', branch: '', kin: '', near: false, fresh: 0 };
+const NONE: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', agents: '', errors: '', branch: '', kin: '', near: false, fresh: 0, spill: false };
 /** A press this close to a grain (in the loupe's space) opens it; farther, it brushes. */
 export const ON_GRAIN = 6;
 
@@ -48,7 +48,7 @@ let shown = { seq: -1, i: -1, x: 0, y: 0, fresh: 0 };
 export const fieldLens: Sources['fieldLens'] = (args) =>
   known ? lensOf(args, known) : loadCorpus().then((all) => { known = all; return lensOf(args, all); });
 
-function lensOf([px, py, seq, offset]: [number, number, number, number], all: readonly Conversation[]): Lens {
+function lensOf([px, py, seq, offset, lx]: [number, number, number, number, number], all: readonly Conversation[]): Lens {
   const t = targetsFor(seq);
   if (!t || px < 0 || S.awakeN > 0) return NONE;
   const i = pick(t, px, py);
@@ -79,6 +79,7 @@ function lensOf([px, py, seq, offset]: [number, number, number, number], all: re
     kin: c.kin,
     near: Math.hypot(x - px, y - py) <= Math.max(ON_GRAIN, r + 3),
     fresh: shown.fresh,
+    spill: !fitsLoupe(t, i, lx ?? 0),
   };
 }
 

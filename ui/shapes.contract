@@ -96,6 +96,8 @@ shape Lens
   near: bool
   // Counts the grains picked: the card fades in again when it changes (it is not remounted).
   fresh: number
+  // Its lit swarm reaches past the loupe's canvas: the fly layer is handed the pointer to draw the rest.
+  spill: bool
 
 // A drag on the field or its ruler: the snapped span as the draft it writes.
 shape Brush

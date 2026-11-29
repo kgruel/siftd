@@ -62,7 +62,7 @@ component RowLine
   // swarm is open is said by its caret (a button) and by the link's name.
   slot
   view
-    row align-items="stretch" role="listitem" aria-level=(r.child ? 2 : 1) testId=`line-${r.id}`
+    row align-items="stretch" role="listitem" aria-level=(r.child ? 2 : 1) testId=`line-${r.id}` position="relative"
       border-top="1px solid var(--line.soft)"
       background-color=(current ? "kept.wash" : selected ? "kept.wash" : hot ? "raised" : "transparent")
       box-shadow=(current or selected ? "inset 2px 0 0 var(--kept)" : "none")

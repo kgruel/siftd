@@ -148,6 +148,8 @@ component App
   state grabbed = ""
   state tapping = false
   state ghost = -1
+  // Where the loupe's canvas stands (its left edge, table px).
+  state loupeX = 0
   state soundOn = false persist
   state brushSoundAt = -1000
   state probeTick = 0
@@ -189,13 +191,19 @@ component App
   derive dark = viewport.prefersColorScheme == "dark"
   // The field's card for the grain under the pointer, the span a brush has written,
   // a flight's landings for the sound, and what the draw knows (lib/field/sources.ts).
-  resource lens = fieldLens(px, py, sieve.fieldSeq, time.utcOffset) when not down and px >= 0 as shape Lens else empty()
+  resource lens = fieldLens(px, py, sieve.fieldSeq, time.utcOffset, loupeX) when not down and px >= 0 as shape Lens else empty()
   resource brush = fieldBrush(bx, px, sieve.fieldSeq) when down and dragged as shape Brush else empty()
   resource landing = fieldLandings(sieve.fieldSeq) when soundOn and not still as shape Landings else empty()
   resource probed = fieldProbe(probeTick) as shape FieldProbe else empty()
   // What the rows and the cursor read of the card: they change when the grain does, not on every move.
   derive lensId = lens.id
   derive grainCursor = down ? "col-resize" : lens.near ? "pointer" : "auto"
+  // The fly layer is handed the pointer only for a brush, or a hovered swarm that reaches past
+  // the loupe's canvas (lib/field/draw.ts).
+  derive flyX = down or lens.spill ? px : -1
+  derive flyY = down or lens.spill ? py : -1
+  // Only the plate's selected comb gives way to a hovered one: elsewhere the fly layer is not told.
+  derive flyHover = arrange == "plate" and sel >= 0 and lensId != ""
   // The selected row's grain, ringed at once from the keys.
   derive selId = sel < 0 ? "" : match sieve.rows.at(sel) {
     case some(r) => r.id,
@@ -336,12 +344,14 @@ component App
   action aim(e: PointerEvent)
     px = e.offsetX
     py = e.offsetY
+    standLoupe(e.offsetX)
     if down and max(e.offsetX - bx, bx - e.offsetX) > 3
       dragged = true
   // A press on empty field, or on its ruler, starts a brush; a press on a grain opens it on release.
   action grab(e: PointerEvent)
     px = e.offsetX
     py = e.offsetY
+    standLoupe(e.offsetX)
     by = e.offsetY
     grabbed = lens.near ? lens.id : ""
     tapping = false
@@ -380,6 +390,11 @@ component App
     sel = at
     if at >= 0
       scrollIntoView(`row-${at}`, block="nearest")
+  // The loupe's canvas (480 px) is moved only when the pointer leaves its middle 240 px: moving
+  // it costs a restyle and a layer update, so it stands still for most moves (lib/field/draw.ts `loupeLeft`).
+  action standLoupe(x: number)
+    if x < loupeX + 120 or x > loupeX + 360
+      loupeX = min(max(floor(x) - 240, 0), max(0, geo.width - 480))
   action overTable(on: bool)
     if not on and not down
       px = -1
@@ -893,9 +908,13 @@ component App
                   // field, all on one floor (lib/field). What rests is one bitmap; what flies, the
                   // screens' wire and the loupe are drawn over it.
                   canvas surface=fieldStill(sieve.fieldSeq, still) testId="grains"
-                    position="absolute" top=0 left=0 width=geo.width height=geo.stageH pointer-events="none" aria-hidden=true color="ink"
-                  canvas surface=fieldFly(sieve.fieldSeq, still, px, py, down, bx, selId, hot, ghost, openId) testId="grains-fly"
-                    position="absolute" top=0 left=0 width=geo.width height=geo.stageH pointer-events="none" aria-hidden=true color="ink"
+                    position="absolute" top=0 left=0 width=geo.width height=geo.stageH min-height=0 pointer-events="none" aria-hidden=true color="ink"
+                  canvas surface=fieldFly(sieve.fieldSeq, still, flyX, flyY, down, bx, selId, hot, ghost, openId, flyHover) testId="grains-fly"
+                    position="absolute" top=0 left=0 width=geo.width height=geo.stageH min-height=0 pointer-events="none" aria-hidden=true color="ink"
+                  // The loupe, the hovered grain's ring and its lit swarm: a small canvas that stands round the
+                  // pointer (`standLoupe`), so a move redraws 480 px of bitmap, not the stage's width.
+                  canvas surface=fieldLoupe(sieve.fieldSeq, still, px, py, loupeX, selId, hot, down) testId="grains-loupe"
+                    position="absolute" top=0 left=0 width=480 height=geo.stageH min-height=0 translate=`${loupeX}px 0px` pointer-events="none" aria-hidden=true color="ink"
 
                   // The pan's head on the stage: its tally and its controls on one line, or the
                   // suggestions for a draft in the same place, so nothing moves.
@@ -965,23 +984,18 @@ component App
                           text lens.title font-family="Newsreader, Georgia, serif" font-size=15 line-height=1.25 color="ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0 testId="loupe-title"
                         row align-items="center" gap=10 class=Plate white-space="nowrap" overflow="hidden" min-width=0
                           text lens.workspace color="ink.soft" flex="none"
-                          if lens.model != ""
-                            row align-items="center" gap=4 flex="none"
-                              row color=lens.ore flex="none"
-                                Mark(name=lens.by, size=10)
-                              text lens.model
+                          row align-items="center" gap=4 flex="none" display=(lens.model != "" ? "flex" : "none")
+                            row color=lens.ore flex="none"
+                              Mark(name=lens.by, size=10)
+                            text lens.model
                           text lens.when flex="none"
-                          if lens.took != ""
-                            text lens.took flex="none"
+                          text lens.took flex="none" display=(lens.took != "" ? "block" : "none")
                         row align-items="baseline" gap=12 class=Fact font-size=11.5 white-space="nowrap" overflow="hidden" min-width=0
                           text lens.tokens color="ink" flex="none"
                           text lens.cost color="ink" flex="none" testId="loupe-cost"
-                          if lens.agents != ""
-                            text lens.agents color="ink.soft" flex="none"
-                          if lens.errors != ""
-                            text lens.errors color="ink.soft" flex="none"
-                          if lens.branch != ""
-                            text `⑂ ${lens.branch}` color="ink.mute" overflow="hidden" text-overflow="ellipsis" min-width=0
+                          text lens.agents color="ink.soft" flex="none" display=(lens.agents != "" ? "block" : "none")
+                          text lens.errors color="ink.soft" flex="none" display=(lens.errors != "" ? "block" : "none")
+                          text `⑂ ${lens.branch}` color="ink.mute" overflow="hidden" text-overflow="ellipsis" min-width=0 display=(lens.branch != "" ? "block" : "none")
 
                   // A brush being dragged: the span it has written, and how many it holds. It hangs
                   // inside the field's top edge from the brush's first dam, clear of the shares above

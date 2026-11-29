@@ -30,7 +30,7 @@ import { BAY_JEWEL_SCALE, BEADS } from '../table';
 type C = Ctx2D;
 
 /** What the draws did, for the probe. */
-export const seen = { draws: 0, stillWhole: 0, stillAdds: 0, flyRenders: 0, flyIdle: 0, shed: 0, hot: -1, loupe: 0, error: '', ghosts: '', morphs: 0 };
+export const seen = { draws: 0, stillWhole: 0, stillAdds: 0, flyRenders: 0, flyIdle: 0, loupeRenders: 0, shed: 0, hot: -1, loupe: 0, error: '', ghosts: '', morphs: 0 };
 
 // ---- Following the committed answer -------------------------------------------------
 
@@ -654,9 +654,33 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
   return S.awakeN > 0 || shaping;
 }
 
-// ---- The fly layer --------------------------------------------------------------------------
+// ---- The fly layer and the loupe's own layer -----------------------------------------------
+// The fly layer draws what moves and what a sift, a selection, a row or a bay hovered changes;
+// under a pointer moving at rest it does not repaint. The loupe has a canvas of its own,
+// LOUPE_W wide at the stage's height, standing round the pointer (`loupeLeft`, the view's
+// `standLoupe`): a move clears and redraws that small bitmap only (a software canvas is
+// cleared, rastered and copied to the compositor whole on every paint, and the fly layer is
+// the stage's width). It draws the loupe, the hovered grain's ring and its lit swarm, and,
+// clipped to the loupe's slab, what the fly layer shows under the slab (the selected swarm and
+// its ring, a hovered row's ring) seen through the loupe. A hovered swarm that reaches past the
+// loupe's canvas (a long comb on the plate) is drawn by the fly layer outside the slab and by
+// the loupe's canvas inside it.
 
-const flyLast = { drew: false, key: '', loupe: 0, loupeV: 0, loupeAt: -1, time: -1, motion: false, easing: false };
+/** The loupe's canvas: this wide, moved only when the pointer leaves its middle (LOUPE_ZONE in from each edge). */
+export const LOUPE_W = 480, LOUPE_ZONE = 120;
+/**
+ * Where the loupe's canvas stands after a pointer move to x, from where it stood (the view's
+ * `standLoupe`, which this mirrors for the tests): moving it restyles it and updates its layer,
+ * so it stays put while the pointer is in its middle, and then centres on the pointer, in whole
+ * px (the bitmap is never resampled). The loupe (its focus ± LOUPE_R and the reveal's soft ends)
+ * always lies inside it.
+ */
+export const loupeLeft = (prev: number, px: number, width: number): number =>
+  px >= prev + LOUPE_ZONE && px <= prev + LOUPE_W - LOUPE_ZONE ? prev : Math.min(Math.max(Math.floor(px) - LOUPE_W / 2, 0), Math.max(0, width - LOUPE_W));
+
+const flyLast = { drew: false, key: '', motion: false };
+/** The loupe's eased strength and focus: its canvas steps them; the fly layer reads them for a swarm that spills. */
+const lens = { loupe: 0, v: 0, at: -1, time: -1, key: '', easing: false };
 let ids: { of: readonly string[]; map: Map<string, number> } | null = null;
 const indexOf = (t: Targets, id: string): number => {
   if (id === '') return -1;
@@ -675,8 +699,170 @@ function ring(c: C, i: number, x: number, style: string, grow = 2, y = S.y[i]!, 
   } else c.strokeRect(Math.round(x - s) + 0.5, Math.round(y - s) + 0.5, Math.round(2 * s), Math.round(2 * s));
 }
 
+/** The loupe as it stands: on (eased in at all), its focus and magnification now, and its slab's rectangle. */
+interface Glass { on: boolean; fx: number; m: number; slab: boolean; x0: number; x1: number; y0: number; y1: number }
+const NO_GLASS: Glass = { on: false, fx: 0, m: 1, slab: false, x0: 0, x1: 0, y0: 0, y1: 0 };
+function glassOf(t: Targets, still: boolean): Glass {
+  if (!(lens.loupe > 0 && lens.at >= 0) || !t.clock) return NO_GLASS;
+  const fx = lens.at, m = 1 + (magnification(t) - 1) * lens.loupe * (still ? 0 : 1);
+  const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH + 2;
+  if (revealing(t)) { const r = reveal(t, fx, magnification(t)); return { on: true, fx, m, slab: true, x0: r.x0 - REVEAL_SOFT, x1: r.x1 + REVEAL_SOFT, y0, y1: t.fieldY + t.fieldH }; }
+  return { on: true, fx, m, slab: m > 1.02 && !!t.grid, x0: Math.max(t.clock.x0 - 6, fx - LOUPE_R), x1: Math.min(t.clock.x1 + 6, fx + LOUPE_R), y0, y1 };
+}
+
+/** Clip to a rectangle (unclosed: clip closes it). */
+function clipTo(c: C, x0: number, y0: number, x1: number, y1: number) {
+  c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y0); c.lineTo(x1, y1); c.lineTo(x0, y1); c.clip();
+}
+/** Clip to everything but the slab: four rectangles round it. */
+function clipOutside(c: C, g: Glass, w: number, h: number) {
+  c.beginPath();
+  const box = (x0: number, y0: number, x1: number, y1: number) => { c.moveTo(x0, y0); c.lineTo(x1, y0); c.lineTo(x1, y1); c.lineTo(x0, y1); };
+  box(0, 0, g.x0, h); box(g.x1, 0, w, h); box(g.x0, 0, g.x1, g.y0); box(g.x0, g.y1, g.x1, h);
+  c.clip();
+}
+
+/** x seen through the loupe (the fisheye on a field grain; anything else as it is). */
+const seenX = (g: Glass, i: number) => (g.on && S.f[i]! & FIELD ? distort(S.x[i]!, g.fx, g.m) : S.x[i]!);
+
+/** The loupe: a raised slab over the band, the grains under it seen through a 1D fisheye (the dense pan's: its reveal), and the minute's hairline. */
+function paintGlass(c: C, P: Paint, t: Targets, g: Glass, still: boolean, scale: number) {
+  seen.loupe++;
+  const { fx, m, x0, x1, y0, y1 } = g;
+  if (revealing(t)) drawReveal(c, P, t, fx, still ? 1 : lens.loupe, scale);
+  else if (g.slab) {
+    c.globalAlpha = Math.min(1, lens.loupe * 1.4);
+    c.fillStyle = P.t.raised;
+    c.fillRect(x0, y0, x1 - x0, y1 - y0);
+    c.strokeStyle = P.t.line;
+    c.lineWidth = 1;
+    c.strokeRect(Math.round(x0) + 0.5, Math.round(y0) + 0.5, Math.round(x1 - x0) - 1, Math.round(y1 - y0) - 1);
+    c.globalAlpha = 1;
+    if (near.length < t.n) near = new Int32Array(t.n);
+    let m2 = 0;
+    eachIn(t.grid!, fx - LOUPE_R, y0, fx + LOUPE_R, y1, (i) => { if (S.f[i]! & FIELD) near[m2++] = i; });
+    c.save();
+    clipTo(c, x0, y0, x1, y1);
+    if (t.mode === 'plate') { drawTrails(c, P, t, near, m2, fx, m); drawTethers(c, P.comb, t, 0.5, -1, fx, m); }
+    else drawStrands(c, P, t, () => true, P.thread, fx, m);
+    drawGrains(c, P, near, m2, scale, fx, m);
+    c.restore();
+  }
+  // A kept hairline reads the minute.
+  const ly0 = t.fieldY - 2, ly1 = t.fieldY + t.fieldH + 2;
+  c.strokeStyle = P.t.kept;
+  c.lineWidth = 1;
+  c.beginPath(); c.moveTo(Math.round(fx) + 0.5, ly0); c.lineTo(Math.round(fx) + 0.5, ly1); c.stroke();
+}
+
+/** The hovered grain's swarm, lit: on the plate its comb, at a normal count its thread in hops, dense its strand. */
+function paintSwarm(c: C, P: Paint, t: Targets, hot: number, g: Glass, scale: number) {
+  const k = t.strandOf[hot]!;
+  if (t.mode === 'plate') drawTethers(c, P.combLit, t, 1, hot, g.fx, g.m);
+  else if (k >= 0 && t.beads) litStrand(c, P, t, k, scale, g.on ? g.fx : 0, g.on ? g.m : 1);
+  // Past a normal count the threads are drawn at rest: the hovered one is drawn again, lit.
+  else if (k >= 0) drawStrands(c, P, t, (q) => q === k, P.combLit, g.on ? g.fx : 0, g.on ? g.m : 1);
+}
+
+let reachMemo = { seq: -1, hot: -1, x0: 0, x1: 0 };
+/** How far the hovered grain's lit swarm reaches across the table at rest (its comb, its thread), and the grain itself. */
+export function swarmReach(t: Targets, hot: number): [number, number] {
+  if (reachMemo.seq === t.seq && reachMemo.hot === hot) return [reachMemo.x0, reachMemo.x1];
+  let x0 = t.x[hot]!, x1 = x0;
+  const take = (i: number) => { if (t.x[i]! < x0) x0 = t.x[i]!; if (t.x[i]! > x1) x1 = t.x[i]!; };
+  const k = t.strandOf[hot]!;
+  if (t.mode === 'plate') {
+    const root = t.parentOf[hot]! >= 0 ? t.parentOf[hot]! : hot;
+    take(root);
+    for (let i = 0; i < t.n; i++) if (t.parentOf[i] === root && !(t.f[i]! & HELD) && t.f[i]! & FIELD) take(i);
+  } else if (k >= 0) for (let j = t.strandStart[k]!; j < t.strandStart[k + 1]!; j++) take(t.strand[j]!);
+  reachMemo = { seq: t.seq, hot, x0, x1 };
+  return [x0, x1];
+}
+/** Whether the hovered grain's ring and lit swarm fit the loupe's canvas standing at lx (a bead's reach and a ring to spare). */
+export function fitsLoupe(t: Targets, hot: number, lx: number): boolean {
+  const [x0, x1] = swarmReach(t, hot);
+  return x0 - 16 >= lx && x1 + 16 <= lx + LOUPE_W;
+}
+
+/**
+ * The loupe's own canvas (see above): the loupe, the hovered grain's ring and lit swarm,
+ * and under the slab what the fly layer shows there. Every move redraws it whole; it asks
+ * for frames only while the loupe eases in or out. Drawn in table coordinates, shifted by lx.
+ */
+export function drawLoupe(c: C, args: any[], frame: Frame): boolean {
+  const [seq, still, px, py, lx, selId, hotId, down] = args as [number, boolean, number, number, number, string, string, boolean];
+  const fresh = seq !== followedSeq;
+  const t = follow(seq, still, frame.time);
+  if (fresh && argsOnly(frame)) { lens.key = ''; return true; }
+  step(frame.time);
+  if (!t) return false;
+  const moving = S.awakeN > 0 || wiresAwake() || morphing(frame.time);
+  // The loupe's strength eases on a critically damped spring (none under reduced motion).
+  const lensOn = !moving && !down && px >= 0 && inBand(t, px, py);
+  const want = lensOn ? 1 : 0;
+  const dt = lens.time < 0 ? 0 : Math.max(0, Math.min(0.1, (frame.time - lens.time) / 1000));
+  lens.time = frame.time;
+  if (still) { lens.loupe = want; lens.v = 0; }
+  else {
+    const d0 = lens.loupe - want, c0 = lens.v + LOUPE_OMEGA * d0, p = d0 + c0 * dt, e = Math.exp(-LOUPE_OMEGA * dt);
+    lens.loupe = want + p * e; lens.v = (c0 - LOUPE_OMEGA * p) * e;
+    if (Math.abs(lens.loupe - want) < 0.01 && Math.abs(lens.v) < 0.1) { lens.loupe = want; lens.v = 0; }
+  }
+  if (lensOn) lens.at = px;
+  lens.easing = lens.loupe !== want;
+  const hot = moving || down ? -1 : pick(t, px, py);
+  seen.hot = hot;
+  const key = `${t.seq}|${px}|${py}|${lx}|${down}|${selId}|${hotId}|${hot}|${lens.loupe.toFixed(3)}`;
+  if (!lens.easing && key === lens.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) return false;
+  lens.key = key;
+  seen.loupeRenders++;
+  c.globalCompositeOperation = 'source-over';
+  c.clearRect(0, 0, frame.width, frame.height);
+  const g = glassOf(t, still);
+  if (!g.on && hot < 0) return lens.easing;
+  const P = paint(schemeOf(c));
+  c.save();
+  c.translate(-lx, 0);
+  if (g.on) paintGlass(c, P, t, g, still, frame.scale);
+  const sel = indexOf(t, selId), rowHot = indexOf(t, hotId);
+  const selStrand = sel >= 0 && sel < t.n ? t.strandOf[sel]! : -1, hotStrand = hot >= 0 ? t.strandOf[hot]! : -1;
+  const selLit = selStrand >= 0 && t.beads && t.mode !== 'plate' && S.awakeN === 0;
+  // The selected swarm, seen through the slab (the fly layer draws it everywhere else).
+  if (g.slab && selLit && selStrand !== hotStrand) { c.save(); clipTo(c, g.x0, g.y0, g.x1, g.y1); litStrand(c, P, t, selStrand, frame.scale, g.fx, g.m); c.restore(); }
+  if (hot >= 0) {
+    // Its swarm here, whole; or only under the slab when the fly layer draws the rest (it spills
+    // past this canvas, or it is the selected swarm, which the fly layer already lights).
+    const shared = !fitsLoupe(t, hot, lx) || (selLit && selStrand === hotStrand);
+    if (!shared) paintSwarm(c, P, t, hot, g, frame.scale);
+    else if (g.slab) { c.save(); clipTo(c, g.x0, g.y0, g.x1, g.y1); paintSwarm(c, P, t, hot, g, frame.scale); c.restore(); }
+    // Then its ink ring (in the dense loupe, around its revealed bead).
+    if (revealing(t) && g.on) { const [hx, hy, hr] = shownAt(t, hot, px, py); ring(c, hot, hx, P.t.ink, 2, hy, hr); }
+    else ring(c, hot, seenX(g, hot), P.t.ink);
+  }
+  if (g.slab) {
+    // What the fly layer rings under the slab: a hovered row's grain, the selected grain (at its rest point, undistorted).
+    c.save();
+    clipTo(c, g.x0, g.y0, g.x1, g.y1);
+    if (rowHot >= 0 && rowHot !== hot && !S.isAwake[rowHot]) marked(c, P, t, rowHot, P.t.ink, 2, false, g);
+    if (sel >= 0 && t.mode === 'plate' && t.beads && hot < 0) drawTethers(c, P.combLit, t, 1, sel);
+    if (sel >= 0 && sel < t.n) marked(c, P, t, sel, P.t.kept, 3, true, g);
+    c.restore();
+  }
+  c.restore();
+  return lens.easing;
+}
+
+/** A grain ringed: a merged one surfaces as a bead just above its strata's crest to carry it; `rest`, at its rest point. */
+function marked(c: C, P: Paint, t: Targets, i: number, style: string, grow: number, rest: boolean, g: Glass) {
+  const up = surfaced(t, i);
+  if (up) { drawBead(c, P, i, up[0], up[1], up[2]); ring(c, i, up[0], style, grow, up[1], up[2]); }
+  else if (rest) ring(c, i, S.tx[i]!, style, grow, S.ty[i]!);
+  else ring(c, i, seenX(g, i), style, grow);
+}
+
 export function drawFly(c: C, args: any[], frame: Frame): boolean {
-  const [seq, still, px, py, down, bx, selId, hotId, ghost, openId] = args as [number, boolean, number, number, boolean, number, string, string, number, string];
+  const [seq, still, px, py, down, bx, selId, hotId, ghost, openId, hovering] = args as [number, boolean, number, number, boolean, number, string, string, number, string, boolean | undefined];
   const fresh = seq !== followedSeq;
   const t = follow(seq, still, frame.time);
   if (fresh && argsOnly(frame)) { flyLast.key = ''; return true; }
@@ -685,32 +871,18 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   if (!t) return false;
   const shaping = morphing(frame.time);
   const moving = S.awakeN > 0 || wiresAwake() || shaping;
-  // Paint once a frame: while grains move, the strata morph or the loupe eases, a pointer's args
-  // draw waits for the frame's (which reads the newest arguments): the frame draw comes first in
-  // a frame, so painting both drew the loupe twice and showed one.
-  if ((moving || flyLast.easing) && argsOnly(frame)) return true;
+  // Paint once a frame: while grains move or the strata morph, an args draw waits for the frame's
+  // (which reads the newest arguments): the frame draw comes first in a frame.
+  if (moving && argsOnly(frame)) return true;
 
-  // The loupe's strength eases on a critically damped spring (none under reduced motion).
-  const lensOn = !moving && !down && px >= 0 && inBand(t, px, py);
-  const want = lensOn ? 1 : 0;
-  const dt = flyLast.time < 0 ? 0 : Math.max(0, Math.min(0.1, (frame.time - flyLast.time) / 1000));
-  flyLast.time = frame.time;
-  if (still) { flyLast.loupe = want; flyLast.loupeV = 0; }
-  else {
-    const d0 = flyLast.loupe - want, c0 = flyLast.loupeV + LOUPE_OMEGA * d0, p = d0 + c0 * dt, e = Math.exp(-LOUPE_OMEGA * dt);
-    flyLast.loupe = want + p * e; flyLast.loupeV = (c0 - LOUPE_OMEGA * p) * e;
-    if (Math.abs(flyLast.loupe - want) < 0.01 && Math.abs(flyLast.loupeV) < 0.1) { flyLast.loupe = want; flyLast.loupeV = 0; }
-  }
-  if (lensOn) flyLast.loupeAt = px;
-  const lensing = flyLast.loupe > 0 && flyLast.loupeAt >= 0;
-  const easing = flyLast.loupe !== want;
-
-  const hot = moving || down ? -1 : pick(t, px, py);
-  seen.hot = hot;
-  const key = `${t.seq}|${px}|${py}|${down}|${bx}|${selId}|${hotId}|${ghost}|${openId}|${hot}|${flyLast.loupe.toFixed(3)}`;
-  flyLast.easing = easing;
+  // The view hands the pointer here only for a brush, or for a hovered swarm that spills past the
+  // loupe's canvas (the card's source says so): then its lit swarm is drawn here outside the slab.
+  const hot = moving || down || px < 0 ? -1 : pick(t, px, py);
+  const spill = hot >= 0;
+  const g = spill ? glassOf(t, still) : NO_GLASS;
+  const key = `${t.seq}|${down}|${down ? `${px}|${py}` : ''}|${bx}|${selId}|${hotId}|${ghost}|${openId}|${hovering === true}|${spill ? `${hot}|${px}|${g.m.toFixed(3)}` : ''}`;
   // Once more after motion ends, so nothing that flew (or morphed) is left on the layer.
-  if (!moving && !easing && !flyLast.motion && key === flyLast.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) { seen.flyIdle++; return false; }
+  if (!moving && !flyLast.motion && key === flyLast.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) { seen.flyIdle++; return false; }
   flyLast.key = key;
   flyLast.motion = moving;
   seen.flyRenders++;
@@ -754,70 +926,21 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
     c.globalCompositeOperation = 'source-over';
   } else shed = 0;
 
-  // The loupe: a raised slab over the band, the grains under it seen through a 1D fisheye.
-  if (lensing && t.clock) {
-    seen.loupe++;
-    const fx = flyLast.loupeAt, m = 1 + (magnification(t) - 1) * flyLast.loupe * (still ? 0 : 1);
-    const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH + 2;
-    const x0 = Math.max(t.clock.x0 - 6, fx - LOUPE_R), x1 = Math.min(t.clock.x1 + 6, fx + LOUPE_R);
-    if (revealing(t)) drawReveal(c, P, t, fx, still ? 1 : flyLast.loupe, frame.scale);
-    else if (m > 1.02 && t.grid) {
-      c.globalAlpha = Math.min(1, flyLast.loupe * 1.4);
-      c.fillStyle = P.t.raised;
-      c.fillRect(x0, y0, x1 - x0, y1 - y0);
-      c.strokeStyle = P.t.line;
-      c.lineWidth = 1;
-      c.strokeRect(Math.round(x0) + 0.5, Math.round(y0) + 0.5, Math.round(x1 - x0) - 1, Math.round(y1 - y0) - 1);
-      c.globalAlpha = 1;
-      if (near.length < t.n) near = new Int32Array(t.n);
-      let m2 = 0;
-      eachIn(t.grid, fx - LOUPE_R, y0, fx + LOUPE_R, y1, (i) => { if (S.f[i]! & FIELD) near[m2++] = i; });
-      c.save();
-      c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y0); c.lineTo(x1, y1); c.lineTo(x0, y1); c.clip();
-      if (t.mode === 'plate') { drawTrails(c, P, t, near, m2, fx, m); drawTethers(c, P.comb, t, 0.5, -1, fx, m); }
-      else drawStrands(c, P, t, () => true, P.thread, fx, m);
-      drawGrains(c, P, near, m2, frame.scale, fx, m);
-      c.restore();
-    }
-    // A kept hairline reads the minute.
-    c.strokeStyle = P.t.kept;
-    c.lineWidth = 1;
-    c.beginPath(); c.moveTo(Math.round(fx) + 0.5, y0); c.lineTo(Math.round(fx) + 0.5, y1); c.stroke();
-  }
-  const mNow = lensing ? 1 + (magnification(t) - 1) * flyLast.loupe * (still ? 0 : 1) : 1;
-  const fxNow = flyLast.loupeAt;
-  const xAt = (i: number) => (lensing && S.f[i]! & FIELD ? distort(S.x[i]!, fxNow, mNow) : S.x[i]!);
-
-  // The selected row's swarm and the hovered grain's are lit: the thread, its beads over it
-  // (on the plate the comb instead). Then the hovered grain's ink ring (in the dense loupe, around its revealed bead).
+  // The selected row's swarm is lit: its thread, its beads over it (on the plate the comb instead).
+  // Under the loupe's slab the loupe's canvas draws it again, seen through the loupe.
   const sel = indexOf(t, selId);
-  const litFx = lensing ? fxNow : 0, litM = lensing ? mNow : 1;
-  const hotStrand = hot >= 0 ? t.strandOf[hot]! : -1, selStrand = sel >= 0 && sel < t.n ? t.strandOf[sel]! : -1;
-  if (selStrand >= 0 && selStrand !== hotStrand && t.beads && t.mode !== 'plate' && S.awakeN === 0) litStrand(c, P, t, selStrand, frame.scale, litFx, litM);
-  if (hot >= 0) {
-    if (t.mode === 'plate') drawTethers(c, P.combLit, t, 1, hot, fxNow, mNow);
-    else if (hotStrand >= 0 && t.beads) litStrand(c, P, t, hotStrand, frame.scale, litFx, litM);
-    // Past a normal count the threads are drawn at rest: the hovered one is drawn again, lit.
-    else if (hotStrand >= 0) drawStrands(c, P, t, (k) => k === hotStrand, P.combLit, litFx, litM);
-    if (revealing(t) && lensing) { const [hx, hy, hr] = shownAt(t, hot, px, py); ring(c, hot, hx, P.t.ink, 2, hy, hr); }
-    else ring(c, hot, xAt(hot), P.t.ink);
-  }
-  // A grain merged into its strata surfaces as a bead just above the crest to carry its ring.
-  const marked = (i: number, style: string, grow: number, rest: boolean) => {
-    const up = surfaced(t, i);
-    if (up) { drawBead(c, P, i, up[0], up[1], up[2]); ring(c, i, up[0], style, grow, up[1], up[2]); }
-    else if (rest) ring(c, i, S.tx[i]!, style, grow, S.ty[i]!);
-    else ring(c, i, xAt(i), style, grow);
-  };
+  const selStrand = sel >= 0 && sel < t.n ? t.strandOf[sel]! : -1;
+  if (selStrand >= 0 && t.beads && t.mode !== 'plate' && S.awakeN === 0) litStrand(c, P, t, selStrand, frame.scale);
+  if (spill) { c.save(); if (g.slab) clipOutside(c, g, frame.width, frame.height); paintSwarm(c, P, t, hot, g, frame.scale); c.restore(); }
   // A row under the pointer rings its grain; the selected row's grain carries a kept ring, at once.
   const rowHot = indexOf(t, hotId);
-  if (rowHot >= 0 && rowHot !== hot && !S.isAwake[rowHot]) marked(rowHot, P.t.ink, 2, false);
+  if (rowHot >= 0 && !S.isAwake[rowHot]) marked(c, P, t, rowHot, P.t.ink, 2, false, NO_GLASS);
   // At a normal count the plate's combs are drawn only for the hovered swarm, and the selected one.
-  if (sel >= 0 && t.mode === 'plate' && t.beads && hot < 0) drawTethers(c, P.combLit, t, 1, sel);
+  if (sel >= 0 && t.mode === 'plate' && t.beads && hovering !== true) drawTethers(c, P.combLit, t, 1, sel);
   // The keys' ring sits on the selected grain's rest point, undistorted, at once.
-  if (sel >= 0 && sel < t.n) marked(sel, P.t.kept, 3, true);
+  if (sel >= 0 && sel < t.n) marked(c, P, t, sel, P.t.kept, 3, true, NO_GLASS);
   const open = indexOf(t, openId);
-  if (open >= 0 && open < t.n) marked(open, P.t.kept, 3, true);
+  if (open >= 0 && open < t.n) marked(c, P, t, open, P.t.kept, 3, true, NO_GLASS);
 
   // The brush: two dams, the kept wash between, snapped to the ruler's minor unit.
   if (down && bx >= 0 && px >= 0 && t.clock) {
@@ -834,7 +957,7 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   if (ghost >= 0 && t.clock && S.awakeN === 0 && t.mode !== 'spine') drawGhosts(c, P, t, ghost);
 
   flyLast.drew = true;
-  return moving || easing;
+  return moving;
 }
 
 /** A ghost arc's ink along its length: faint where it leaves the bay, strongest where it lands. */
@@ -920,10 +1043,12 @@ function drawBead(c: C, P: Paint, i: number, x: number, y: number, r: number) {
   c.stroke();
 }
 
+/** The reveal's slab fades in over this many px at each end. */
+const REVEAL_SOFT = 18;
 /** The dense pan's loupe: the horizon gives way under a page-coloured slab with soft ends, and every real grain shows as a bead. */
 function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, scale: number) {
   const r = reveal(t, fx, magnification(t));
-  const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH, soft = 18, w = r.x1 - r.x0 + 2 * soft;
+  const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH, soft = REVEAL_SOFT, w = r.x1 - r.x0 + 2 * soft;
   c.save();
   c.globalAlpha = Math.min(1, strength * 1.3);
   const page = P.t.page;
@@ -1028,6 +1153,7 @@ export function drawStrip(c: C, args: any[], frame: Frame): boolean {
 export function resetDraw() {
   followedSeq = -1; shed = 0; strikes = 0; lastFrame = -1;
   morph.active = false; morph.from = []; morph.to = []; morph.shown = []; morph.dirty = false; seen.ghosts = '';
-  stillLast.seq = -1; flyLast.key = ''; flyLast.motion = false; flyLast.easing = false; flyLast.loupe = 0; flyLast.loupeV = 0; flyLast.loupeAt = -1; flyLast.time = -1; stripLast.key = '';
+  stillLast.seq = -1; flyLast.key = ''; flyLast.motion = false; stripLast.key = '';
+  lens.loupe = 0; lens.v = 0; lens.at = -1; lens.time = -1; lens.key = ''; lens.easing = false; reachMemo = { seq: -1, hot: -1, x0: 0, x1: 0 };
   void landAll;
 }
