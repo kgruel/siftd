@@ -18,6 +18,7 @@ import sqlite3
 import struct
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -119,6 +120,79 @@ def _create_schema(conn: sqlite3.Connection) -> None:
             ON chunk_events(event_id);
     """)
     conn.commit()
+
+
+#: In-place schema upgrades, keyed by the version they start from. Only v2 → v3
+#: exists: it adds the `chunk_events` bridge, which is *derivable* from each
+#: chunk's own `source_ids`, so the upgrade needs no embedding model and no
+#: re-indexing. Anything older (a v1/version-less index) has no per-chunk event
+#: identity to derive from — the validators send it to `--rebuild`.
+_MIGRATION_STEPS: dict[int, "Callable[[sqlite3.Connection, int], None]"] = {}
+
+
+class IndexSchemaTooOld(DriftError):
+    """An index version this build cannot upgrade in place (rebuild is the fix)."""
+
+
+def migrate_schema(conn: sqlite3.Connection, *, current: int) -> str | None:
+    """Upgrade an older index in place. Returns ``"2→3"``-style text, or None when current.
+
+    Transactions: one ``BEGIN IMMEDIATE`` per step, so an interrupted upgrade
+    leaves the old version stamped and every step re-runnable (each is idempotent:
+    ``INSERT OR IGNORE`` into a bridge derived from rows that do not change).
+
+    Raises :class:`IndexSchemaTooOld` when the stored version has no step — a v1 or
+    version-less index, whose remediation is ``siftd embed --rebuild``.
+    """
+    if chunk_count(conn) == 0:
+        return None
+    raw = get_meta(conn, "schema_version")
+    if raw is None:
+        return None  # v1: validators explain the rebuild
+    version = int(raw)
+    if version >= current:
+        return None
+    started = version
+    while version < current:
+        step = _MIGRATION_STEPS.get(version)
+        if step is None:
+            raise IndexSchemaTooOld(
+                f"No in-place upgrade from index schema v{version}; "
+                f"run `siftd embed --rebuild`."
+            )
+        step(conn, version + 1)
+        version += 1
+    return f"{started}\u2192{version}"
+
+
+def _upgrade_v2_to_v3(conn: sqlite3.Connection, to_version: int) -> None:
+    """v2 → v3: fill ``chunk_events`` from ``source_ids`` and stamp the version.
+
+    The bridge is the only thing v3 adds, and every row of it already exists in
+    the chunks table — 348,788 rows on the 12,708-chunk real anchor, derived in
+    one `json_each` pass rather than 12.9M Python tuples at 460k chunks.
+    """
+    _create_schema(conn)  # chunk_events + its event index; IF NOT EXISTS
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("""
+            INSERT OR IGNORE INTO chunk_events (chunk_id, event_id)
+            SELECT c.id, j.value FROM chunks c JOIN json_each(c.source_ids) j
+            WHERE c.source_ids IS NOT NULL
+              AND json_valid(c.source_ids)
+              AND json_type(c.source_ids) = 'array'
+        """)
+        conn.execute(
+            "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('schema_version', ?)",
+            (str(to_version),),
+        )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+_MIGRATION_STEPS[2] = _upgrade_v2_to_v3
 
 
 def store_chunk(
@@ -329,15 +403,29 @@ class _CacheSnapshot:
     When the last in-flight search drops its snapshot the memory goes.
     """
 
-    matrix: np.ndarray  # (n, dim) float32, L2-normalized
+    matrix: np.ndarray  # (rows, dim) float32, L2-normalized; `rows` may exceed n
     chunk_ids: list[str]
     conversation_ids: list[str]
     chunk_types: list[str]
     conv_id_to_indices: dict[str, list[int]]
+    #: Live row index -> row in ``matrix``, when the sidecar's dead rows make them
+    #: differ (``None`` = the identity, the ordinary case). Tombstoned rows are
+    #: never selected; scores are computed over the file and gathered to live order.
+    positions: np.ndarray | None = None
 
     @property
     def n(self) -> int:
         return len(self.chunk_ids)
+
+    def file_row(self, live_index: int) -> int:
+        if self.positions is None:
+            return int(live_index)
+        return int(self.positions[int(live_index)])
+
+    def file_rows(self, live_indices: np.ndarray) -> np.ndarray:
+        if self.positions is None:
+            return live_indices
+        return self.positions[live_indices]
 
 
 class _EmbeddingCache:
@@ -455,12 +543,11 @@ class _EmbeddingCache:
             self._load_locked(conn, db_path_hint)
 
     def _load_locked(self, conn: sqlite3.Connection, db_path_hint: str) -> _CacheSnapshot:
-        from siftd.storage.vector_sidecar import load_matrix
+        from siftd.storage.vector_sidecar import load_sidecar
 
-        mapped = load_matrix(conn, db_path_hint) if db_path_hint else None
-        if mapped is not None:
-            matrix, rows = mapped
-            snap = self._identity_snapshot(conn, matrix, rows)
+        side = load_sidecar(conn, db_path_hint) if db_path_hint else None
+        if side is not None:
+            snap = self._identity_snapshot(conn, side)
             if snap is not None:
                 self._publish(snap, db_path_hint)
                 return snap
@@ -524,37 +611,57 @@ class _EmbeddingCache:
         return snap
 
     def _identity_snapshot(
-        self, conn: sqlite3.Connection, matrix: np.ndarray, rows: int
+        self, conn: sqlite3.Connection, side
     ) -> _CacheSnapshot | None:
-        """Adopt a sidecar matrix, reading only the per-row identity from SQLite.
+        """Adopt a sidecar, reading its identity from SQLite and mapping every live row.
 
-        The sidecar's row order is the loader's (``ORDER BY rowid``), so the
-        identity scan is the cheap half of a load. ``None`` means the two cannot
-        line up — the caller then streams from SQLite, never serving a matrix
-        offset from its identities.
+        The file's rows belong to chunks (append order), not to the corpus order,
+        so the identity scan carries each chunk's ``rowid`` and the map is a
+        ``searchsorted`` into the file's own rowid index. Every live chunk must
+        have a row whose chunk id matches it; if any does not, ``None`` makes the
+        caller stream from SQLite — a matrix is never served offset from its
+        identities.
         """
         chunk_ids: list[str] = []
         conversation_ids: list[str] = []
         chunk_types: list[str] = []
+        rowids: list[int] = []
         cur = conn.execute(
-            "SELECT id, conversation_id, chunk_type FROM chunks"
+            "SELECT rowid, id, conversation_id, chunk_type FROM chunks"
             " WHERE embedding IS NOT NULL ORDER BY rowid"
         )
         while True:
             block = cur.fetchmany(self._LOAD_BLOCK)
             if not block:
                 break
-            chunk_ids.extend(row[0] for row in block)
-            conversation_ids.extend(row[1] for row in block)
-            chunk_types.extend(row[2] for row in block)
-        if len(chunk_ids) != rows or matrix.shape[0] != rows:
+            for rowid, chunk_id, cid, ctype in block:
+                rowids.append(int(rowid))
+                chunk_ids.append(chunk_id)
+                conversation_ids.append(cid)
+                chunk_types.append(ctype)
+        n = len(chunk_ids)
+        if n == 0 or side.matrix.shape[0] < n:
             return None
+
+        live = np.asarray(rowids, dtype=np.int64)
+        file_rowids = np.asarray(side.rows["rowid"], dtype=np.int64)
+        pos = np.searchsorted(file_rowids, live)
+        if pos.size and int(pos[-1]) >= len(file_rowids):
+            return None
+        if not np.array_equal(file_rowids[pos], live):
+            return None  # a live chunk with no row: stream from SQLite
+        if not np.array_equal(
+            np.asarray(side.rows["id"])[pos], _encode_chunk_ids(chunk_ids)
+        ):
+            return None  # the row belongs to a chunk that was replaced under us
+        identity = np.arange(n, dtype=np.intp)
         return _CacheSnapshot(
-            matrix=matrix,
+            matrix=side.matrix,
             chunk_ids=chunk_ids,
             conversation_ids=conversation_ids,
             chunk_types=chunk_types,
             conv_id_to_indices=_conversation_index(conversation_ids),
+            positions=None if pos.size == 0 or np.array_equal(pos, identity) else pos,
         )
 
     def _publish(self, snap: _CacheSnapshot, db_path_hint: str) -> None:
@@ -564,6 +671,10 @@ class _EmbeddingCache:
             self._db_mtime = Path(db_path_hint).stat().st_mtime
         except OSError:
             self._db_mtime = 0.0
+
+
+def _encode_chunk_ids(chunk_ids: list[str]) -> np.ndarray:
+    return np.array([c.encode("utf-8") for c in chunk_ids], dtype="S32")
 
 
 def _conversation_index(conversation_ids: list[str]) -> dict[str, list[int]]:
@@ -774,7 +885,7 @@ def search_similar(
 
     # Choose the cheaper way to serve a positive scope, then the mask.
     indices_arr: np.ndarray | None = None
-    candidate_norm = snap.matrix
+    candidate_norm = snap.matrix  # the *file* matrix; tombstones included
     mask: np.ndarray | None = None  # True = excluded
     total = snap.n
 
@@ -784,7 +895,7 @@ def search_similar(
             return []
         if scope_rows <= _MASK_SCOPE_SHARE * total:
             indices_arr = _sorted_indices(snap, conversation_ids)
-            candidate_norm = snap.matrix[indices_arr]
+            candidate_norm = snap.matrix[snap.file_rows(indices_arr)]
         else:
             mask = _mask_excluding(snap, conversation_ids, total)
 
@@ -799,6 +910,9 @@ def search_similar(
         scores = np.zeros(candidate_norm.shape[0], dtype=np.float32)
     else:
         scores = candidate_norm @ (query_array / query_norm)
+    if indices_arr is None and snap.positions is not None:
+        # Dead rows were scored too, in place; keep the live ones in live order.
+        scores = scores[snap.positions]
 
     if mask is not None:
         # Mask in the scored array's own coordinates: with a gather, ``mask`` is
@@ -833,7 +947,7 @@ def search_similar(
             "breakdown": ScoreBreakdown(embedding_sim=score_val),
         }
         if include_embeddings:
-            result["embedding"] = snap.matrix[global_i]
+            result["embedding"] = snap.matrix[snap.file_row(global_i)]
         results.append(result)
 
     return results
@@ -947,16 +1061,28 @@ def validate_index_compat(
     stored_dimension = get_meta(conn, "dimension")
     stored_schema = get_meta(conn, "schema_version")
 
-    # Schema version mismatch — a v1 (or version-less) index is derived data with no
-    # migration path; rebuild is the only remediation.
+    # Schema version mismatch. A *described* older index (v2 → v3 adds the
+    # `chunk_events` bridge, derived from data already in the file) is upgraded in
+    # place by `siftd embed` — no re-embedding, no model needed. A v1 (or
+    # version-less) index has no per-chunk event identity to derive from, so
+    # rebuild is its only remediation. This is the read path and cannot write, so
+    # it names the command rather than upgrading.
     if stored_schema is None or int(stored_schema) != current_schema_version:
         stored_ver = stored_schema or "1 (pre-versioning)"
+        upgradable = stored_schema is not None and int(stored_schema) in _MIGRATION_STEPS
+        remedy = (
+            "The index format changed; this database can upgrade it in place, keeping "
+            "every vector:\n  siftd embed\n\n"
+            "Rebuild only if that reports the index is too old:\n  siftd embed --rebuild"
+            if upgradable
+            else "The index format changed and is too old to upgrade in place:\n"
+                 "  siftd embed --rebuild"
+        )
         raise IndexCompatError(
-            f"Embeddings index needs rebuilding.\n\n"
+            f"Embeddings index needs upgrading.\n\n"
             f"  Index schema version:   {stored_ver}\n"
             f"  Current schema version: {current_schema_version}\n\n"
-            f"The index format changed; embeddings are derived data (no migration):\n"
-            f"  siftd embed --rebuild"
+            f"{remedy}"
         )
 
     # Backend mismatch — the active backend is config, so the fix is a config change

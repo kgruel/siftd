@@ -52,6 +52,9 @@ BENCH_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BENCH_DIR.parent
 RUNS_DIR = BENCH_DIR / "runs"
 ANCHORS_DIR = RUNS_DIR / "anchors"
+#: A mutable copy of the power anchor's embeddings DB, for the scenarios that
+#: need to write (a growing conversation, its sidecar refresh).
+GROWTH_DIR = RUNS_DIR / "scratch" / "vector-growth"
 CORPUS_ROOT = RUNS_DIR / "corpora"
 CONFIG_DIR = RUNS_DIR / "config"
 
@@ -92,6 +95,10 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("vector.scan.excluding", "b-power",
              "search_similar(limit=10, all but 1% of conversations: the default scope)"),
     Scenario("vector.bridge", "b-power", "chunks_for_events(300 event ids)"),
+    Scenario("vector.sidecar.growth", "b-power",
+             "refresh() after one conversation grew (append + tombstones)"),
+    Scenario("vector.load.after_growth", "b-power",
+             "_EmbeddingCache.load() after that growth (mmap over dead rows)"),
 )
 
 
@@ -273,52 +280,98 @@ def build_corpus(*, scale: str, lines: int, rebuild: bool) -> Path:
     return corpus
 
 
+def growth_scratch(emb_db: Path) -> Path:
+    """A writable copy of the power anchor's embeddings DB (+ its sidecar files).
+
+    Copied once per anchor shape (stamped by the anchor's size/mtime), because a
+    growth scenario mutates it: appending tombstones on every rep would otherwise
+    let one run's state decide the next run's measurement.
+    """
+    dest = GROWTH_DIR / "embeddings.db"
+    stamp = GROWTH_DIR / ".source"
+    want = f"{emb_db}:{emb_db.stat().st_size}:{emb_db.stat().st_mtime_ns}"
+    if dest.exists() and stamp.exists() and stamp.read_text().strip() == want:
+        return dest
+    if GROWTH_DIR.exists():
+        shutil.rmtree(GROWTH_DIR)
+    GROWTH_DIR.mkdir(parents=True)
+    for suffix in (".db", ".db-wal", ".db-shm"):
+        src = emb_db.with_suffix(suffix) if suffix != ".db" else emb_db
+        if src.exists():
+            shutil.copyfile(src, dest.with_suffix(suffix) if suffix != ".db" else dest)
+    from siftd.storage.vector_sidecar import rows_path, sidecar_path
+
+    for src in (sidecar_path(emb_db), rows_path(emb_db)):
+        if src.exists():
+            shutil.copyfile(src, GROWTH_DIR / src.name)
+    stamp.write_text(want + "\n")
+    # The copy's pages are dirty; quiesce them now (untimed) so the scenario
+    # measures a refresh, not the kernel flushing 1.2 GB of fresh copy.
+    os.sync()
+    print(f"  growth: copied {emb_db} -> {dest}", file=sys.stderr)
+    return dest
+
+
+def grow_one_conversation(db: Path) -> tuple[str, int]:
+    """Apply one incremental-embed write to a copy: replace the newest conversation.
+
+    The shape a live session makes: its chunks are deleted and re-stored, so the
+    delete leaves dead rows in the sidecar file and the new chunks append past
+    its tail. Uses the real storage calls, so the scenario exercises the code a
+    user runs (no model: the vectors are synthetic, which the sidecar does not
+    care about).
+    """
+    import numpy as np
+
+    from siftd.storage import embeddings as estore
+    from siftd.storage.vector_sidecar import refresh as refresh_vector_sidecar
+
+    conn = estore.open_embeddings_db(db)
+    try:
+        conv = conn.execute(
+            "SELECT conversation_id FROM chunks ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()[0]
+        n_removed = estore.delete_indexed_conversations(conn, {conv})
+        rng = np.random.default_rng(7)
+        dim = conn.execute(
+            "SELECT LENGTH(embedding) FROM chunks LIMIT 1"
+        ).fetchone()[0] // 4
+        for i in range(3):
+            estore.store_chunk(
+                conn, conv, "exchange", f"grown chunk {i}",
+                rng.standard_normal(dim).astype(np.float32).tolist(),
+                token_count=40, source_ids=[f"grown-{i}"],
+            )
+        conn.commit()
+        outcome = refresh_vector_sidecar(conn, db)
+    finally:
+        conn.close()
+    return outcome, n_removed
+
+
 def ensure_anchor_bridge(emb_db: Path) -> None:
     """Bring a bench anchor's derived index up to the current schema, in place.
 
-    Anchors are derived data, and a real user remedies a schema change with
-    ``siftd embed --rebuild`` — which needs the embedding model. The harness must
-    run without one (the search scenarios inject stub query vectors), so the two
-    derived artefacts a schema bump adds are written here directly: the
-    ``chunk_events`` bridge (from each chunk's ``source_ids``) and the
-    ``schema_version`` stamp. The *vectors* are untouched, so a scenario measures
-    the same corpus it measured before.
+    Anchors are derived data, and a real database remedies a schema bump the same
+    way now: ``siftd embed`` upgrades a described older index in place (the
+    ``chunk_events`` bridge is derived from each chunk's ``source_ids``; no model,
+    no re-embedding). This calls that same migration so the harness exercises the
+    product path rather than a copy of it — it must run without the embedding
+    model, which the search scenarios replace with a stub query vector.
 
-    Idempotent: does nothing when the bridge is already populated and the stamp
-    is current.
+    Idempotent: the migration is a no-op on a current index.
     """
     if not emb_db.exists():
         return
     from siftd.embeddings.indexer import SCHEMA_VERSION
-    from siftd.storage.embeddings import open_embeddings_db, table_exists
+    from siftd.storage.embeddings import migrate_schema, open_embeddings_db
 
     conn = open_embeddings_db(emb_db)
     try:
-        chunks = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
-        bridged = (
-            conn.execute("SELECT COUNT(*) FROM chunk_events").fetchone()[0]
-            if table_exists(conn, "chunk_events")
-            else 0
-        )
-        stored = conn.execute(
-            "SELECT value FROM index_meta WHERE key = 'schema_version'"
-        ).fetchone()
-        if not chunks or (bridged and stored and int(stored[0]) == SCHEMA_VERSION):
-            return
-        if not bridged:
-            rows = conn.execute(
-                "SELECT id, source_ids FROM chunks WHERE source_ids IS NOT NULL"
-            ).fetchall()
-            conn.executemany(
-                "INSERT OR IGNORE INTO chunk_events (chunk_id, event_id) VALUES (?,?)",
-                [(r[0], eid) for r in rows for eid in json.loads(r[1] or "[]")],
-            )
-        conn.execute(
-            "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('schema_version', ?)",
-            (str(SCHEMA_VERSION),),
-        )
-        conn.commit()
-        print(f"  embeddings: bridged {emb_db} (schema v{SCHEMA_VERSION})", file=sys.stderr)
+        upgraded = migrate_schema(conn, current=SCHEMA_VERSION)
+        if upgraded:
+            print(f"  embeddings: upgraded {emb_db} in place (schema {upgraded})",
+                  file=sys.stderr)
     finally:
         conn.close()
 
@@ -369,12 +422,19 @@ def build_synthetic_embeddings(path: Path, *, chunks: int, dim: int, rebuild: bo
                 [(r[0], eid) for r in rows for eid in json.loads(r[6])],
             )
         conn.commit()
+        # A built index is a v3 index: stamp it, or the upgrade path (and the
+        # schema validators) would treat this file as a version-less v1.
+        conn.execute(
+            "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('schema_version', ?)",
+            (str(__import__("siftd.embeddings.indexer", fromlist=["x"]).SCHEMA_VERSION),),
+        )
+        conn.commit()
         # The vector sidecar is part of a built index, so the synthetic anchor has
         # one too (SIFTD_VECTOR_SIDECAR=off, or `vector.load.stream`, exercises the
         # SQLite path).
         from siftd.storage.vector_sidecar import refresh as refresh_vector_sidecar
 
-        refresh_vector_sidecar(conn, path, force=True)
+        refresh_vector_sidecar(conn, path)
     finally:
         conn.close()
     shape_file.write_text(want + "\n")
@@ -647,11 +707,17 @@ def _vector_op(name: str, emb_db: Path, *, cold_io: bool = False):
 
     from siftd.storage import embeddings as estore
 
+    if name.startswith("vector.sidecar.growth") or name == "vector.load.after_growth":
+        # These measure a *write* path on a scratch copy, so they must not pay the
+        # anchor's matrix load first: resident 1.2 GB evicts the scratch DB's pages
+        # and turns the next scan into a disk read (measured 3x slower).
+        return _growth_op(name, emb_db)
+
     conn = estore.open_embeddings_db(emb_db, read_only=True)
     cache = estore._embedding_cache
     if not cache.is_valid(str(emb_db)):
         cache.load(conn, str(emb_db))
-    n, dim = cache.embeddings_normalized.shape
+    n, dim = len(cache.chunk_ids), cache.embeddings_normalized.shape[1]
     query = np.random.default_rng(1).standard_normal(dim).astype(np.float32).tolist()
 
     if name == "vector.load":
@@ -721,6 +787,43 @@ def _vector_op(name: str, emb_db: Path, *, cold_io: bool = False):
         return op, f"events={len(event_ids)}"
 
     raise SystemExit(f"unknown vector scenario {name}")  # pragma: no cover
+
+
+def _growth_op(name: str, emb_db: Path):
+    """The write-path scenarios: a scratch copy, mutated the way an embed run does."""
+    from siftd.storage import embeddings as estore
+
+    scratch = growth_scratch(emb_db)
+    read = estore.open_embeddings_db(scratch, read_only=True)
+    n = read.execute(
+        "SELECT COUNT(*) FROM chunks WHERE embedding IS NOT NULL"
+    ).fetchone()[0]
+    dim = read.execute(
+        "SELECT LENGTH(embedding) FROM chunks WHERE embedding IS NOT NULL LIMIT 1"
+    ).fetchone()[0] // 4
+
+    # One untimed pass first: the scratch copy is fresh, so the first scan of its
+    # 2.8 GB chunks table reads from disk (~10 s). What a push costs on a server is
+    # the steady-state refresh, once the file is in cache — same convention as
+    # `ingest.noop`'s warm-up pass.
+    grow_one_conversation(scratch)
+
+    if name == "vector.sidecar.growth":
+        def op() -> None:
+            grow_one_conversation(scratch)
+
+        return op, f"N={n} D={dim} (one conversation grew, warm)"
+
+    outcome, _removed = grow_one_conversation(scratch)
+    cache = estore._embedding_cache
+    cache.invalidate()
+    cache.load(read, str(scratch))  # untimed warm-up of the mapped matrix
+
+    def op() -> None:
+        cache.invalidate()
+        cache.load(read, str(scratch))
+
+    return op, f"N={n} D={dim} sidecar={outcome} (warm)"
 
 
 # ---------------------------------------------------------------------------

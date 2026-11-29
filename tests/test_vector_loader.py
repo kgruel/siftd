@@ -315,7 +315,7 @@ class TestLoader:
         conn = open_embeddings_db(db)
         try:
             _stack(conn, 40)
-            assert refresh_sidecar(conn, db, force=True) == "rewritten"
+            assert refresh_sidecar(conn, db) == "rewritten"
 
             cache = estore._embedding_cache
             cache.invalidate()
@@ -474,7 +474,7 @@ class TestSidecar:
         conn = open_embeddings_db(db)
         try:
             _stack(conn, 12)
-            refresh_sidecar(conn, db, force=True)
+            refresh_sidecar(conn, db)
             assert sidecar.read_manifest(conn)[sidecar._STATE] == "ok"
 
             store_chunk(conn, "cnew", "exchange", "added later", [1.0] * DIM, commit=True)
@@ -492,12 +492,12 @@ class TestSidecar:
         conn = open_embeddings_db(db)
         try:
             _stack(conn, 20)
-            refresh_sidecar(conn, db, force=True)
+            refresh_sidecar(conn, db)
             before = db.parent / "embeddings.vectors.f32"
             size_before = before.stat().st_size
 
             _stack(conn, 6, seed=1, prefix="n")  # new conversations only: no deletes
-            assert refresh_sidecar(conn, db, rebuilt_corpus=0) == "appended"
+            assert refresh_sidecar(conn, db) == "appended"
             assert before.stat().st_size == size_before + 6 * DIM * 4
 
             estore._embedding_cache.invalidate()
@@ -510,20 +510,143 @@ class TestSidecar:
         finally:
             conn.close()
 
-    def test_a_replaced_conversation_leaves_it_stale_unless_forced(self, tmp_path):
+    def test_a_replaced_conversation_appends_over_its_dead_rows(self, tmp_path):
+        """The steady state of a live session: replace one conversation, stay current.
+
+        The replacement's chunks are new rowids, so the refresh appends them and
+        the replaced chunks' rows stay behind as tombstones; the loader maps the
+        live rows and ignores the dead ones. Cost: the delta, not the corpus.
+        """
         db = tmp_path / "embeddings.db"
         conn = open_embeddings_db(db)
         try:
             _stack(conn, 60)
-            refresh_sidecar(conn, db, force=True)
+            refresh_sidecar(conn, db)
+            replaced = [r[0] for r in conn.execute(
+                "SELECT id FROM chunks WHERE conversation_id = 'c0001' ORDER BY rowid"
+            )]
+            assert len(replaced) == 2
             delete_indexed_conversations(conn, {"c0001"}, commit=True)
             _stack(conn, 2, seed=2, prefix="r")  # replacement chunks (2/60 = 3%)
-            # Small change, append impossible (a delete shifted the prefix).
-            assert refresh_sidecar(conn, db, rebuilt_corpus=2) == "stale"
-            assert sidecar.read_manifest(conn)[sidecar._STATE] == "stale"
-            # Forced (a rebuild) → rewritten and trustworthy again.
-            assert refresh_sidecar(conn, db, force=True) == "rewritten"
+
+            assert refresh_sidecar(conn, db) == "appended"
             assert sidecar.read_manifest(conn)[sidecar._STATE] == "ok"
+
+            estore._embedding_cache.invalidate()
+            mapped = estore._embedding_cache.snapshot(conn, str(db))
+            expected = _streamed(conn, db)
+            assert isinstance(mapped.matrix, np.memmap)
+            assert mapped.n == expected.n == 60
+            assert mapped.matrix.shape[0] == 62, "the two dead rows stay in the file"
+            assert mapped.positions is not None
+            assert np.array_equal(mapped.matrix[mapped.positions], expected.matrix)
+            assert mapped.chunk_ids == expected.chunk_ids
+            assert not set(replaced) & set(mapped.chunk_ids)
+
+            # Scores are bit-identical to the streaming path: the file's dead rows
+            # are scored and then dropped, they never enter the ranking.
+            q = _vectors(1, seed=99)[0]
+            mapped_hits = search_similar(conn, q, limit=52)
+            os.environ[SIDECAR_ENV] = "off"
+            try:
+                estore._embedding_cache.invalidate()
+                streamed_hits = search_similar(conn, q, limit=52)
+            finally:
+                os.environ.pop(SIDECAR_ENV, None)
+            assert [(h["chunk_id"], h["score"]) for h in mapped_hits] == [
+                (h["chunk_id"], h["score"]) for h in streamed_hits
+            ]
+        finally:
+            conn.close()
+
+    def test_a_reused_rowid_patches_the_dead_row(self, tmp_path):
+        """SQLite reuses the max rowid after a tail delete; the row's chunk id tells us.
+
+        The reused row's vector must be replaced in place — appending a second row
+        for the same rowid would leave the mapping pointing at the dead vector.
+        """
+        db = tmp_path / "embeddings.db"
+        conn = open_embeddings_db(db)
+        try:
+            _stack(conn, 6)
+            refresh_sidecar(conn, db)
+            tail = conn.execute("SELECT MAX(rowid) FROM chunks").fetchone()[0]
+            conn.execute("DELETE FROM chunks WHERE rowid = ?", (tail,))
+            conn.commit()
+            new_id = store_chunk(conn, "cnew", "exchange", "reused slot",
+                                 [0.5] * DIM, token_count=3, source_ids=["e-new"])
+            assert conn.execute(
+                "SELECT rowid FROM chunks WHERE id = ?", (new_id,)
+            ).fetchone()[0] == tail, "the test needs rowid reuse, not an append"
+
+            assert refresh_sidecar(conn, db) == "patched"
+            estore._embedding_cache.invalidate()
+            snap = estore._embedding_cache.snapshot(conn, str(db))
+            # The patched row became live again, so there are no dead rows left.
+            assert snap.positions is None
+            row = np.asarray(snap.matrix[snap.file_row(snap.chunk_ids.index(new_id))])
+            assert np.allclose(row, np.asarray([0.5] * DIM) / np.linalg.norm([0.5] * DIM))
+            hits = search_similar(conn, [0.5] * DIM, limit=1)
+            assert hits[0]["chunk_id"] == new_id, "the live chunk owns the row now"
+        finally:
+            conn.close()
+
+    def test_a_gap_in_the_position_index_forces_a_rewrite(self, tmp_path):
+        """A live rowid below the file's tail with no row must not be appended."""
+        db = tmp_path / "embeddings.db"
+        conn = open_embeddings_db(db)
+        try:
+            _stack(conn, 8)
+            refresh_sidecar(conn, db)
+            # Rowid 9 is created and dropped before any refresh records it; rowid 10
+            # survives, so the refresh advances the file to 10 and leaves a hole at 9.
+            scratch = store_chunk(conn, "tmp", "exchange", "scratch", [1.0] * DIM,
+                                  source_ids=["e-scratch"])
+            keeper = store_chunk(conn, "keep", "exchange", "keeper", [1.0] * DIM,
+                                 source_ids=["e-keep"])
+            assert conn.execute(
+                "SELECT rowid FROM chunks WHERE id = ?", (scratch,)
+            ).fetchone()[0] == 9
+            assert conn.execute(
+                "SELECT rowid FROM chunks WHERE id = ?", (keeper,)
+            ).fetchone()[0] == 10
+            conn.execute("DELETE FROM chunks WHERE id = ?", (scratch,))
+            conn.commit()
+            refresh_sidecar(conn, db)
+            conn.execute("DELETE FROM chunks WHERE id = ?", (keeper,))
+            conn.commit()
+            # Rowid 9 comes back to life; the file has no row for it, and it sits
+            # below the file's tail, so the position index cannot stay ordered.
+            reused = store_chunk(conn, "cnew", "exchange", "into the gap", [0.5] * DIM,
+                                 source_ids=["e-gap"])
+            assert conn.execute(
+                "SELECT rowid FROM chunks WHERE id = ?", (reused,)
+            ).fetchone()[0] == 9
+
+            assert refresh_sidecar(conn, db) == "rewritten"
+            estore._embedding_cache.invalidate()
+            snap = estore._embedding_cache.snapshot(conn, str(db))
+            assert snap.positions is None
+            assert snap.n == 9
+            assert np.array_equal(snap.matrix, _streamed(conn, db).matrix)
+        finally:
+            conn.close()
+
+    def test_dead_rows_are_compacted_at_the_threshold(self, tmp_path):
+        db = tmp_path / "embeddings.db"
+        conn = open_embeddings_db(db)
+        try:
+            _stack(conn, 4000, per_conv=100)  # 40 conversations of 100 chunks
+            refresh_sidecar(conn, db)
+            assert sidecar.read_manifest(conn)[sidecar._ROWS] == "4000"
+            delete_indexed_conversations(conn, {f"c{i:04d}" for i in range(21)}, commit=True)
+            # 2100 dead rows > _COMPACT_FLOOR and > 25% of the file.
+            assert refresh_sidecar(conn, db) == "rewritten"
+            assert sidecar.read_manifest(conn)[sidecar._ROWS] == "1900"
+            estore._embedding_cache.invalidate()
+            snap = estore._embedding_cache.snapshot(conn, str(db))
+            assert snap.positions is None
+            assert snap.n == 1900
         finally:
             conn.close()
 
@@ -532,7 +655,7 @@ class TestSidecar:
         conn = open_embeddings_db(db)
         try:
             _stack(conn, 16)
-            refresh_sidecar(conn, db, force=True)
+            refresh_sidecar(conn, db)
             path = db.parent / "embeddings.vectors.f32"
             path.write_bytes(path.read_bytes()[:-DIM * 4])
             estore._embedding_cache.invalidate()
@@ -550,9 +673,9 @@ class TestSidecar:
         cb = open_embeddings_db(db_b)
         try:
             _stack(ca, 10)
-            refresh_sidecar(ca, db_a, force=True)
+            refresh_sidecar(ca, db_a)
             _stack(cb, 10, seed=9)
-            refresh_sidecar(cb, db_b, force=True)
+            refresh_sidecar(cb, db_b)
             path_a = db_a.parent / "embeddings.vectors.f32"
             path_b = db_b.parent / "embeddings.vectors.f32"
             assert path_a.stat().st_size == path_b.stat().st_size
@@ -578,7 +701,7 @@ class TestSidecar:
         conn = open_embeddings_db(db)
         try:
             _stack(conn, 8)
-            refresh_sidecar(conn, db, force=True)
+            refresh_sidecar(conn, db)
             path = db.parent / "embeddings.vectors.f32"
             assert path.exists()
             clear_all(conn)
@@ -593,7 +716,7 @@ class TestSidecar:
         try:
             _stack(conn, 8)
             monkeypatch.setenv(SIDECAR_ENV, "off")
-            assert refresh_sidecar(conn, db, force=True) == "skipped"
+            assert refresh_sidecar(conn, db) == "skipped"
             assert not (db.parent / "embeddings.vectors.f32").exists()
             estore._embedding_cache.invalidate()
             assert not isinstance(estore._embedding_cache.snapshot(conn, str(db)).matrix, np.memmap)
@@ -604,7 +727,7 @@ class TestSidecar:
         db = tmp_path / "embeddings.db"
         writer = open_embeddings_db(db)
         _stack(writer, 12)
-        refresh_sidecar(writer, db, force=True)
+        refresh_sidecar(writer, db)
         writer.close()
         reader = open_embeddings_db(db, read_only=True)
         try:
@@ -619,9 +742,9 @@ class TestSidecar:
         conn = open_embeddings_db(db)
         try:
             _stack(conn, 6)
-            refresh_sidecar(conn, db, force=True)
+            refresh_sidecar(conn, db)
             delete_indexed_conversations(conn, {f"c{i:04d}" for i in range(3)}, commit=True)
-            assert refresh_sidecar(conn, db, force=True) == "skipped"
+            assert refresh_sidecar(conn, db) == "skipped"
             assert not (db.parent / "embeddings.vectors.f32").exists()
         finally:
             conn.close()
@@ -733,7 +856,7 @@ class TestMutationClosure:
                         source_ids=["e-keep"], commit=False)
             store_chunk(conn, "gone", "exchange", "orphan", [1.0] * DIM,
                         source_ids=["e-gone"], commit=True)
-            refresh_sidecar(conn, tmp_path / "embeddings.db", force=True)
+            refresh_sidecar(conn, tmp_path / "embeddings.db")
 
             assert prune_orphaned_chunks(main_conn, conn) == 1
             assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 1
@@ -745,13 +868,59 @@ class TestMutationClosure:
             conn.close()
             main_conn.close()
 
-    def test_a_v2_index_is_refused_by_both_validators(self, tmp_path):
+    def test_a_described_v2_index_upgrades_in_place(self, tmp_path):
+        """v2 → v3 derives the bridge from `source_ids`: no model, no re-embedding."""
+        db = tmp_path / "embeddings.db"
+        conn = open_embeddings_db(db)
+        try:
+            _stack(conn, 4)
+            vectors = [r[0] for r in conn.execute(
+                "SELECT embedding FROM chunks ORDER BY rowid"
+            )]
+            # Faithful v2 shape: no bridge table, no v3 stamp, full identity meta.
+            conn.execute("DROP TABLE chunk_events")
+            conn.executemany(
+                "INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)",
+                [("schema_version", "2"), ("backend", "fastembed"),
+                 ("model", "m"), ("dimension", str(DIM))],
+            )
+            conn.commit()
+
+            # The read path cannot write, so it names the command.
+            with pytest.raises(estore.IndexCompatError, match="siftd embed"):
+                estore.validate_index_compat(
+                    conn, "fastembed", "m", DIM, current_schema_version=3
+                )
+
+            from siftd.embeddings.indexer import _validate_incremental_compat
+
+            class _Backend:
+                name = "fastembed"
+                model = "m"
+                dimension = DIM
+
+            assert _validate_incremental_compat(conn, _Backend()) == "2\u21923"
+            assert estore.get_meta(conn, "schema_version") == "3"
+            assert [r[0] for r in conn.execute(
+                "SELECT embedding FROM chunks ORDER BY rowid"
+            )] == vectors, "the upgrade must not touch a single vector"
+
+            expected = sum(
+                len(json.loads(r[0]))
+                for r in conn.execute("SELECT source_ids FROM chunks")
+            )
+            assert conn.execute("SELECT COUNT(*) FROM chunk_events").fetchone()[0] == expected
+            # Idempotent: a second run has nothing to do.
+            assert _validate_incremental_compat(conn, _Backend()) is None
+        finally:
+            conn.close()
+
+    def test_a_version_less_index_still_needs_a_rebuild(self, tmp_path):
+        """v1 has no per-chunk event identity to derive the bridge from."""
         conn = open_embeddings_db(tmp_path / "embeddings.db")
         try:
             _stack(conn, 4)
-            conn.execute(
-                "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('schema_version', '2')"
-            )
+            conn.execute("DELETE FROM index_meta WHERE key = 'schema_version'")
             conn.commit()
             with pytest.raises(estore.IndexCompatError, match="rebuild"):
                 estore.validate_index_compat(
@@ -763,6 +932,7 @@ class TestMutationClosure:
             class _Backend:
                 name = "fastembed"
                 model = "m"
+                dimension = DIM
 
             with pytest.raises(Exception, match="rebuild"):
                 _validate_incremental_compat(conn, _Backend())

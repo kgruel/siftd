@@ -58,7 +58,8 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S2a | FTS dirty tripwire (`storage/derived_state.py`, doctor, tests) | **merged** (`4a9aa3da`) |
 | S2b | delta-maintained rollups | **merged** (`d438c4ed`) |
 | S3 | vector loader: stream, `chunk_events`, mmap sidecar, masking, determinism | **merged** (`9f5ae5e4`) |
-| S4 | quantization spike → decision | **landed**: spike + **DEFER** (`perf/s4-quant-spike`) |
+| S4 | quantization spike → decision | **merged** (`060447c5`): spike + **DEFER** (quantization) |
+| S3b | review follow-ups: sidecar tombstones, rollup flag generation, in-place v2→v3 | **landed** (`perf/s3b-review`) |
 | S5 | ingest batching + `orjson` codec shim | not started |
 | S6 | merge scoping + `asyncio.to_thread` | not started |
 
@@ -350,6 +351,201 @@ in this worktree (onnxruntime has no cp314 wheel); the embeddings-marked tests
 artifacts needed by `bench/stage1/fidelity_gate.py` are not present here, so the
 determinism checks above stand in for it.
 
+### S3b — review follow-ups: the sidecar in steady state, a flag that outlives its writer, and a migration that needs no model
+
+Three review findings, one deployment fact, and one requirement that changed the
+design of the first. Landed as one slice because they share a theme: **derived
+data must be cheap to keep current, and cheap to trust.**
+
+#### 1. The sidecar was stale in a real user's steady state (the biggest finding)
+
+`embeddings/indexer.py` re-embeds a changed conversation by deleting its prior
+chunks and inserting new ones. A live session grows between ingests, so nearly
+every incremental `siftd embed` replaces at least one conversation — which broke
+the old design in two ways:
+
+* a delete in the middle shifts every later row, so the old *positional* file
+  could not append;
+* the rewrite was gated on this run's churn being ≥10% of the corpus, and a
+  grown session is a few hundred rows of 200k. So `refresh` marked the file
+  `stale` and left it — and the next run did the same. Nothing short of
+  `--rebuild` brought it back.
+
+Reproduced first, at small scale, with the real calls (`delete_indexed_conversations`
++ `store_chunk` + `refresh`): one grown conversation → `vectors_state = stale`,
+`load_matrix` unusable, and a second no-change run still stale. Then as a
+permanent bench scenario (`vector.sidecar.growth`, `vector.load.after_growth`,
+see *Measuring*).
+
+**The fix: append-only with tombstones** (the review's option (c)), because the
+deployment that matters pushes continually: `siftd.gruel.network` runs `serve`
+with 20k+ conversations (~460k chunks) and takes pushes from two machines, and
+almost every push replaces a growing session. Always rewriting (option (b)) is
+O(corpus) *per push* there — 30 s of writes at 460k, measured below.
+
+How it works now (`storage/vector_sidecar.py`):
+
+* a file row belongs to the **chunk** (`rowid`), never to the corpus position:
+  new chunks append past the tail, and a replaced conversation's old rows stay
+  in place as dead rows;
+* `<stem>.vectors.rows` holds one record per row — the chunk `rowid` and the
+  chunk id it was written for. The loader maps each live chunk to its row with a
+  `searchsorted` on the rowid column, and scores *all* rows then gathers to live
+  order (bit-identical to the compact matrix — asserted in the tombstone test).
+  Dead rows are never selected, so `.rows` is the only thing that knows the file
+  is sparse;
+* `rowid` reuse (SQLite hands back the max rowid after a tail delete) is caught
+  by that recorded chunk id: the dead row is *patched* in place. A live rowid
+  below the tail with no row at all (a chunk created and deleted between two
+  refreshes, then reused) cannot keep the id map ordered, so it forces a rewrite;
+* dead rows are compacted when they pass 25% of the file (floor 2048 rows), or on
+  a rebuild. `.rows` records are 40 bytes: 18 MB at 460k, 1.5% of the matrix.
+
+Measured (200k × 1536, warm, min of 3; `bench/runs/perf-s3b-200k.json`):
+
+| scenario | before (S3 policy) | after |
+|---|---|---|
+| `vector.sidecar.growth` — one conversation grew, refresh | n/a (left stale) | **309.4 ms** / 208 MB |
+| `vector.load` — mmap load, no dead rows | 363–452 ms / 113 MB | 382.3 ms / 208 MB |
+| `vector.load.after_growth` — mmap load over dead rows | **1 949 ms** (streamed: stale file) | **371.5 ms** / 208 MB |
+| `vector.load.stream` — SQLite fallback | 1 949 ms / 1 316 MB | unchanged |
+| one search after one push | 1.95 s | **0.37 s** |
+
+(Peak RSS is a high-water mark that includes the child's untimed `prepare` load,
+so it reads higher than the isolated load in S3's table; `RssAnon` is ~90 MB.)
+
+At the server's size (`--scale power --chunks 460000`, i.e. 2.8 GB of vectors,
+min of 3; `bench/runs/perf-s3b-460k.json`):
+
+| scenario | ms | peak MB |
+|---|---|---|
+| `vector.load` (mmap, warm) | **919.8** | 253 |
+| `vector.load.stream` (SQLite, warm) | 6 396.4 | 2 902 |
+| `vector.scan` / `.pool` / `.excluding` | 64.9 / 68.7 / 72.1 | 2 908 (mapped pages) |
+| `vector.scan.filtered` (5% scope) | 35.8 | 480 |
+| `vector.bridge` (300 events) | 1.3 | 245 |
+| `vector.sidecar.growth` (warm) | ~750 | — |
+| sidecar rewrite / compaction (460k) | 30 460 | — |
+| v2 → v3 index migration (460k chunks, 1.84M bridge rows) | 7 416 | — |
+
+**The remaining O(corpus) cost is a read, and it is the identity scan.**
+`refresh` (and every load) reads `rowid, id` for every live chunk — 0.73 s at
+460k warm, 11.0 s when the table is cold. It is 82% of a warm push refresh and
+100% of a no-op refresh. That is the price of knowing exactly which chunks the
+file must cover, and it is paid once per embed run instead of once per search
+(where the same scan is part of the 0.92 s load). It also means a *cold* load at
+460k costs ~11 s already before the mmap: the streamed path pays the same scan
+*plus* 2.8 GB of blob decode (6.4 s warm / 26.9 s cold). Two ways to remove it,
+both deferred:
+
+* store the identity (id, conversation id, type) in the `.rows` record, so a load
+  needs no SQLite scan at all and a refresh is O(delta) end to end — the loader
+  would then trust the file for identity, guarded by the manifest state plus a
+  count/`MAX(rowid)` witness;
+* a covering index over `(id, conversation_id, chunk_type)` — 28 MB, scanned
+  instead of a 3.9 GB table (100× fewer bytes, at the cost of one more index on
+  the embed hot path).
+
+**Disk cost, now in the CHANGELOG**: the sidecar doubles the embeddings
+footprint — ~0.7 GB at 20k conversations × 384 dims, ~2.8 GB at 1536 — plus
+`.rows` (18 MB at 460k). `SIFTD_VECTOR_SIDECAR=off` keeps only `embeddings.db`.
+Dead rows transiently add up to 25% until compaction.
+
+#### 2. The rollups flag was cleared by a run that did not cover it
+
+`DirtyScope`'s argument was "SQLite serializes writers, so a clean flag at entry
+proves every later write is ours". True *inside one transaction*; false for the
+ingest run, which snapshots `rollups` once at the start and settles after many
+per-conversation commits. A price change (`mark_dirty` in `open_database`) or a
+concurrent merge landing mid-run was cleared by a scope that only refreshed its
+own conversations — stale costs, and `derived-rollups` counts rows and response
+counts, not dollars, so nothing would notice.
+
+Confirmed with a test that interleaves a second connection's pricing change +
+`mark_dirty(ROLLUPS)` between the run's first store and its maintenance
+(`TestConcurrentWriters`): the pre-slice code clears the flag, the fixed code
+keeps it and the next run rebuilds.
+
+**The fix: a generation counter, not a boolean.** `mark_dirty` bumps
+`derived_state.generation` on *every* call (creating the column where a table
+predates it, create-if-missing — no `SCHEMA_VERSION` bump), and `settle` takes
+`own_bumps` and clears only when `generation == entry + own_bumps`. Calling it
+with no count (`None`) keeps the old clean-at-entry rule, which is correct for
+the FTS scopes: their own writes are serialized inside one transaction
+(`store_conversation` holds the write lock, merge runs under its own `BEGIN`).
+A `PRAGMA data_version` witness was tried first and rejected on evidence: it is
+a cached value that does not move while a transaction is open, so it cannot see
+a commit that landed before the settling transaction began (measured: 2 → 2
+across a real foreign commit inside the ingest run).
+
+Cost of bumping per call, measured: `ingest.cold` **1 647.8 ms / 143 111
+statements** vs 1 773 ms / 142 705 before (+406 statements = one guarded upsert
+per stored conversation, wall time inside the run-to-run noise);
+`ingest.noop` 443.8 ms / 1 026.
+
+#### 3. v2 → v3 upgrades in place, so no server re-embeds 460k chunks
+
+The v3 bump (the `chunk_events` bridge) required `siftd embed --rebuild`, which
+re-embeds every chunk — pointless work for a table that is *derivable*: the
+bridge comes from each chunk's own `source_ids`, and the vectors do not change.
+The bench had already proved it with `ensure_anchor_bridge`; that logic now lives
+in the product.
+
+`storage/embeddings.py::migrate_schema(conn, current=...)` applies a chain of
+per-version steps, each in one `BEGIN IMMEDIATE`, each idempotent; v2 → v3 fills
+`chunk_events` with a single `json_each` pass (348,788 rows on the 12,708-chunk
+real anchor; 1.84M rows in 7.4 s on the 460k one) and stamps the version. The
+indexer runs it on the write path before the fingerprint diff, so an incremental
+`embed` adds zero chunks:: `test_a_v2_index_upgrades_in_place_without_reembedding`
+asserts the backend is never called. A v1/version-less index has no per-chunk
+event identity, so it still needs `--rebuild` — the read path
+(`validate_index_compat`) cannot write and now names `siftd embed` for a v2
+index instead of claiming a rebuild is required. `bench/latency.py` calls
+`migrate_schema` rather than keeping its own copy.
+
+#### 4. Small items, and one judgment call
+
+* `reconcile_fts_state`'s docstring said it runs "when the flag is dirty"; it
+  runs when `ensure_derived_state` created or repaired the tripwire. Fixed.
+* The sidecar module docstring cited `tests/test_vector_sidecar.py`, which never
+  existed; the tests live in `tests/test_vector_loader.py`. Fixed (and the
+  docstring rewritten for the tombstone design, keeping the invariants).
+* **A dirty FTS flag with zero drift now clears itself.** Judgment: it is worth a
+  cheap path, because the flag is read on *every search* (the anti-joins run
+  whenever it is dirty) and the doctor's only advice was `ingest --rebuild-fts`.
+  `run_ingest` records whether the flag was dirty at entry and, if so, runs
+  `reconcile_fts_state` once at the end — one exact count, on a run that already
+  holds the write lock and pays far more per file. A flag that the count finds
+  dirty stays dirty (real drift is still a rebuild's job), and a run that starts
+  clean never pays for the count. Tests:
+  `test_an_entry_dirty_fts_flag_is_reverified_by_the_run` and
+  `test_the_reconciliation_does_not_clear_real_drift`.
+
+#### Invariants, and where each now holds
+
+| invariant | held by |
+|---|---|
+| lossless: bit-identical scores to the SQLite path | `test_a_replaced_conversation_appends_over_its_dead_rows` compares scores *and* order through the tombstone mapping; `_write_vectors` and the loader share `_normalize_rows_in_place`'s arithmetic |
+| a file that is not this database's is never read | 48-byte header token in both files, distinct file kinds (`_KIND_MATRIX` / `_KIND_ROWS`), `test_sidecar_from_a_different_database_is_rejected` |
+| every live chunk has a row, or the file is not used | `_identity_snapshot` checks rowid *and* chunk id per row; a missing row falls back to SQLite (`test_a_gap_in_the_position_index_forces_a_rewrite` exercises the writer side) |
+| deterministic ranking | live rows are gathered in live rowid order, so the candidate array is exactly what the compact matrix produced; `TestScopePathsAgree` + the 3-seed subprocess test still pass unchanged |
+| a stale file is never read | `mark_stale` on every mutation, `load_sidecar` requires `state = ok`; the writer maps without the state check so it can append to a stale file |
+| a flag is only cleared by a run that covered it | `DirtyScope.settle(own_bumps=...)` for rollups, unchanged clean-at-entry for FTS (one transaction), `reconcile_fts_state` for exact verification |
+
+#### Not done (named, not hidden)
+
+* identity in the sidecar (or the covering index) to remove the O(corpus) scan —
+  see above; this is the next real win at 460k and it would also make `refresh`
+  O(delta) in the strict sense.
+* compaction thresholds (`25%`, floor 2048) are reasoned, not tuned against a
+  real server's dead-row ratio; the scenario that would tune them is
+  `vector.sidecar.growth` with a long-lived scratch copy.
+* `.rows` is a second file to keep in step with `.f32`; the writer patches both
+  under one review, and a torn patch self-heals (the loader keys on rowid, the
+  writer re-patches on a chunk-id mismatch) — but a crash mid-append leaves an
+  over-long `.f32` with no `.rows` record, which the loader rejects as
+  size-mismatched (streams) and the next refresh rewrites.
+
 ### S4 — quantization spike: measured, deferred (spike only; `src/` untouched)
 
 `bench/quant_spike.py` (new; ~870 lines, `ruff`/`ty` clean) plus `bench/README.md`.
@@ -538,8 +734,18 @@ statement count drops, and the two mutation-outsider tests above pass.
 
 Anchors: `a` = copy of the real DB (skip if absent), `b` = synthetic main DB
 built by real ingest, `b-power` = 200k×1536 vectors. `--scale power --lines 200`
-reproduces the audit's ~440k-event anchor. Record before/after in the commit
-message; the JSON baselines are local-only.
+reproduces the audit's ~440k-event anchor; `--scale power --chunks 460000` builds
+the server's shape (2.8 GB of vectors), which replaces the 200k anchor, so record
+both rather than switching sizes mid-comparison. Record before/after in the
+commit message; the JSON baselines are local-only.
+
+Write-path scenarios: `vector.sidecar.growth` (one conversation grew, then
+`refresh`) and `vector.load.after_growth` (the load right after) mutate a scratch
+copy of `b-power`'s embeddings DB, under `bench/runs/scratch/vector-growth/`.
+Both take one untimed pass first — a fresh copy's 3.9 GB chunks table is cold, so
+the first scan reads from disk (~11 s at 460k) and would otherwise be reported as
+the refresh cost. They also bypass `_vector_op`'s preamble on purpose: loading the
+anchor's matrix first evicts the copy's pages and tripled the measured refresh.
 
 Gate rules: bit-identical changes → `bench/stage1/fidelity_gate.py` only.
 Candidate-selection or score changes → gate + determinism check. Quantization →
@@ -557,6 +763,26 @@ Candidate-selection or score changes → gate + determinism check. Quantization 
 - `./dev perf` scenarios are isolated on purpose: corpora are keyed by
   `(scale, lines)` and `ingest.noop` runs against a throwaway copy. Both were
   bugs that made early numbers lie (silent full re-ingest; mutated anchor).
+- Two 460k anchors in one page cache is one too many. Running the `vector.*`
+  scenarios at `--chunks 460000` *after* building that anchor made
+  `vector.sidecar.growth` report 10.7 s instead of ~0.75 s: the scratch copy's
+  pages were evicted by the anchor's own 6.7 GB of files, so the identity scan
+  went to disk every pass (measured identically cold and warm in-process). The
+  warm number comes from scanning the *anchor* (0.73 s at 460k). Check
+  `uptime`/`free` before believing a 460k number, and prefer measuring one
+  anchor's worth of files at a time.
+- The identity scan (`SELECT rowid, id … WHERE embedding IS NOT NULL ORDER BY
+  rowid`) reads the whole chunks table: 0.73 s warm, **11 s cold** at 460k ×
+  1536. It is in every load *and* every `refresh`, so it is the number to attack
+  next (see S3b "Not done").
+- `read_manifest` must use positional row access: the bench builds a synthetic
+  index on a plain `sqlite3.connect`, and `row["key"]` raises `TypeError` there
+  (the indexer's connections set `row_factory`).
+- `_ROW_DTYPE` is 40 bytes/row (rowid + 32-byte chunk id). A `S32` field means
+  ids are compared as bytes: ids differing only past 32 bytes would look equal —
+  chunk ids are 26-char ULIDs, so this is a documented bound, not a live risk.
+- `./dev perf --only 'a,b'` does not split on commas: it is a glob/regex-ish
+  match per argument. Use two `--only` flags or a wildcard.
 - `ingest.noop` now takes one **untimed** pass over its copy before measuring.
   A copy of the anchor has never recorded its derived-tier state, so the first
   pass pays the one-time upgrade rebuild; measuring that as "no-op" made the

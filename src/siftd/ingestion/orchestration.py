@@ -43,7 +43,7 @@ from siftd.dateparse import to_utc
 from siftd.domain import Conversation, Source
 from siftd.storage.attributes import get_attribute
 from siftd.storage.blobs import reset_blob_batch
-from siftd.storage.derived_state import ROLLUPS, DirtyScope, dirty_scope
+from siftd.storage.derived_state import FTS, ROLLUPS, DirtyScope, dirty_scope, is_dirty
 from siftd.storage.replacement import (
     ConversationCarryover,
     merged_external_ids,
@@ -825,6 +825,10 @@ def ingest_all(
         reparse=reparse,
         force=force,
         rollups=dirty_scope(conn, ROLLUPS),
+        # An FTS flag already set when the run starts may describe drift that no
+        # longer exists; the run re-verifies it once at the end (see below) rather
+        # than leaving every search to pay the exact anti-join until a rebuild.
+        fts_was_dirty=is_dirty(conn, FTS),
     )
 
     for source, adapter in sources:
@@ -1055,6 +1059,20 @@ def ingest_all(
     # this run touched unless the flag says the tier is not current.
     _maintain_rollups(conn, run.touched, run.rollups)
 
+    # An FTS flag that was already dirty when the run began may now describe
+    # nothing: our stores indexed their own rows, and whatever it was recording
+    # can have been cleaned out of band (a rebuild, a cascade delete that took its
+    # index rows with it, a block with no indexable text). A dirty flag that no
+    # longer matches drift costs every *search* the exact anti-join, so spend one
+    # count here instead — ingest holds the write lock and pays far more per file.
+    # If the count finds real drift the flag stays set: only a rebuild can cover a
+    # write no indexer saw.
+    if run.fts_was_dirty:
+        from siftd.storage.fts import reconcile_fts_state
+
+        reconcile_fts_state(conn)
+        conn.commit()
+
     # Restore normal settings after bulk ingest
     conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute("PRAGMA defer_foreign_keys = OFF")
@@ -1216,6 +1234,8 @@ class _Run:
     # not the live flag: dirty-at-entry means someone else's uncovered write and only
     # a rebuild can cover it.
     rollups: DirtyScope
+    #: Whether the FTS flag was already dirty when the run began (see ``run_ingest``).
+    fts_was_dirty: bool = False
     # Conversation ids this run stored; deleted ones are not listed because their
     # rollup and stats rows cascade away with them.
     touched: set[str] = field(default_factory=set)
@@ -1683,9 +1703,12 @@ def _maintain_rollups(conn: sqlite3.Connection, touched: set[str], scope: DirtyS
         rebuild_rollups(conn)
     elif touched:
         refresh_rollups(conn, touched)
-        # The delta covers exactly the conversations this run stored, and the flag
-        # was clean before them, so this scope may clear it (see ``DirtyScope``).
-        scope.settle(conn)
+        # The delta covers exactly the conversations this run stored, so it may
+        # clear the flag it caused — and only if nothing else flagged the tier in
+        # between (`own_bumps`, see ``DirtyScope``): the scope spans every commit
+        # of this run, and another process's price change or merge lands inside
+        # that window.
+        scope.settle(conn, own_bumps=len(touched))
     # Commit in every branch, including the no-op one: the pricing projection above
     # may have written, and the caller restores its pragmas next, which SQLite
     # refuses inside an open transaction.
