@@ -453,19 +453,19 @@ component RowLine
           if level == "tall" or level == "slabs" or (level == "rows" and not wide)
             row align-items="center" gap=10 min-width=0 flex-wrap="wrap"
               text r.workspace class=Meta flex="none" color="ink.soft"
-              text r.viaName class=Meta flex="none"
+              text r.viaName class=Meta flex="none" color=(current or selected ? "ink.soft" : "ink.mute")
               if r.model != "unknown"
-                row align-items="center" gap=5 flex="none" color="ink.mute"
+                row align-items="center" gap=5 flex="none" color=(current or selected ? "ink.soft" : "ink.mute")
                   Mark(name=r.by, size=11)
-                  text r.model class=Meta
-              text r.turns class=Meta flex="none"
-              text `${r.sum ? "Σ " : ""}${r.tokens} tokens` class=Meta flex="none"
+                  text r.model class=Meta color=(current or selected ? "ink.soft" : "ink.mute")
+              text r.turns class=Meta flex="none" color=(current or selected ? "ink.soft" : "ink.mute")
+              text `${r.sum ? "Σ " : ""}${r.tokens} tokens` class=Meta flex="none" color=(current or selected ? "ink.soft" : "ink.mute")
               // Unknown cost is `–`, never blank (A5).
               // The cost is the strongest fact on the line.
               if r.cost != ""
                 text (r.sum ? `Σ ${r.cost}` : r.cost) class=Meta flex="none" color="ink" font-weight=500
               else
-                text "–" class=Meta flex="none" color="ink.mute" title="unpriced" testId=`cost-${r.id}`
+                text "–" class=Meta flex="none" color=(current or selected ? "ink.soft" : "ink.mute") title="unpriced" testId=`cost-${r.id}`
               if level != "rows"
                 for tag in r.tags key=tag
                   text tag class=Tag flex="none" padding="1px 4px" border="1px solid var(--ink.faint)" border-radius=2 max-width="12rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -477,21 +477,22 @@ component RowLine
         if wide and level == "rows" and room >= 0
           text r.workspace class=Meta flex="0 0 7rem" color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
           if room >= 1
-            row align-items="center" gap=5 flex="0 0 10.5rem" min-width=0 color="ink.mute"
+            row align-items="center" gap=5 flex="0 0 10.5rem" min-width=0 color=(current or selected ? "ink.soft" : "ink.mute")
               if r.model != "unknown"
                 Mark(name=r.by, size=11)
-                text r.model class=Meta white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
+                text r.model class=Meta color=(current or selected ? "ink.soft" : "ink.mute") white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
           if room >= 2
-            text r.turns class=Fact flex="0 0 4.5rem" text-align="right" color="ink.mute"
+            text r.turns class=Fact flex="0 0 4.5rem" text-align="right" color=(current or selected ? "ink.soft" : "ink.mute")
             text (r.sum ? `Σ${r.tokens}` : r.tokens) class=Fact flex="0 0 3.25rem" text-align="right"
           if r.cost == ""
-            text "–" class=Fact flex="0 0 4rem" text-align="right" color="ink.mute" title="unpriced" testId=`cost-${r.id}`
+            text "–" class=Fact flex="0 0 4rem" text-align="right" color=(current or selected ? "ink.soft" : "ink.mute") title="unpriced" testId=`cost-${r.id}`
           else
             // The cost is the strongest fact on the row.
             text (r.sum ? `Σ${r.cost}` : r.cost) class=Fact flex="0 0 4rem" text-align="right" color="ink" font-weight=500
         if r.why != "" and r.why != "no mention"
           text r.why class=Fact font-size=11 color="kept.ink" flex="none" white-space="nowrap" max-width="9rem" overflow="hidden" text-overflow="ellipsis"
-        text r.when class=Fact color="ink.mute" text-align="right" white-space="nowrap"
+        // On the selected or open row the quiet facts step up to ink.soft: ink.mute on kept.wash is 4.4:1.
+        text r.when class=Fact color=(current or selected ? "ink.soft" : "ink.mute") text-align="right" white-space="nowrap"
           flex=(level == "rail" ? "none" : wide ? "0 0 5.25rem" : "none")
           padding=(level == "tall" ? "5px 0 0" : level == "slabs" ? "10px 0 0" : "0")
 
