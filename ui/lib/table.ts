@@ -1105,37 +1105,58 @@ function pour(
   const X = new Float32Array(seq.length), H = new Float32Array(seq.length);
   const air = SWARM_AIR * Math.max(0.6, scale);
   let wanted = 0;
-  /** Raise every class's resting heights in `view` round a bead at cell cx, height h, bulk R (plus `pad`). */
-  const stamp = (view: Float32Array, cx: number, h: number, R: number, pad: number) => {
+  // Which class rows a view still needs: after the last unit that reads a row, raising it changes nothing.
+  // `single` is read by single beads (their class); `swarm` by every bead of a swarm (dropped, or under it as it is set down).
+  const units = unitAt.length - 1;
+  const lastSingle = new Int32Array(4).fill(-1), lastSwarm = new Int32Array(4).fill(-1);
+  for (let u = 0; u < units; u++) {
+    const from = unitAt[u]!, to = unitAt[u + 1]!;
+    if (to - from === 1) lastSingle[sizeOf(seq[from]!)] = u;
+    else for (let j = from; j < to; j++) lastSwarm[sizeOf(seq[j]!)] = u;
+  }
+  /** The rows (a bit a class) a view is still read in after unit u. */
+  const rowsAfter = (last: Int32Array, u: number) => (last[0]! > u ? 1 : 0) | (last[1]! > u ? 2 : 0) | (last[2]! > u ? 4 : 0) | (last[3]! > u ? 8 : 0);
+  // The swarm being built, as each class would rest on it (0 where it would not touch it), and the cells it covers.
+  const own = new Float32Array(4 * cells);
+  let ownLo = cells, ownHi = -1;
+  /**
+   * Raise the class rows `rows` of `view` round a bead at cell cx, height h, bulk R (plus `pad`):
+   * each cell to `h + √(D² − u²)` at u cells from cx (D = R + pad + the class's bulk), never lower.
+   */
+  const stamp = (view: Float32Array, cx: number, h: number, R: number, pad: number, rows = 15) => {
     for (let s = 0; s < 4; s++) {
-      const D = R + pad + bulkOf[s]!, K = Math.floor(D / CELL), base = s * cells;
-      for (let u = -K; u <= K; u++) {
-        const j = cx + u;
-        if (j < 0 || j >= cells) continue;
-        const v = h + Math.sqrt(Math.max(0, D * D - u * CELL * u * CELL));
-        if (v > view[base + j]!) view[base + j] = v;
+      if (!(rows & (1 << s))) continue;
+      const D = R + pad + bulkOf[s]!, K = Math.floor(D / CELL), base = s * cells, DD = D * D;
+      if (view === own) { if (cx - K < ownLo) ownLo = Math.max(0, cx - K); if (cx + K > ownHi) ownHi = Math.min(cells - 1, cx + K); }
+      // Symmetric about cx: one root for u and -u (CELL is 1, so u·CELL·u·CELL is u·u, never over D², since u ≤ ⌊D⌋).
+      // To the right, cx + u for u in aLo..aHi; to the left, cx − u for u in bLo..bHi: only cells on the field.
+      const aLo = Math.max(0, -cx), aHi = Math.min(K, cells - 1 - cx), bLo = Math.max(1, cx - (cells - 1)), bHi = Math.min(K, cx);
+      for (let u = Math.min(aLo, bLo), end = Math.max(aHi, bHi); u <= end; u++) {
+        const v = h + Math.sqrt(DD - u * u);
+        if (u >= aLo && u <= aHi) { const p = base + cx + u; if (v > view[p]!) view[p] = v; }
+        if (u >= bLo && u <= bHi) { const p = base + cx - u; if (v > view[p]!) view[p] = v; }
       }
     }
   };
-  const rest = new Float32Array(cells), clings = new Uint8Array(cells);
-  // The swarm being built, as each class would rest on it (0 where it would not touch it).
-  const own = new Float32Array(4 * cells);
-  /** Resting heights over cells k0..k1 for class row `base` of `view` (and the swarm being built, for a child). */
-  const fill = (k0: number, k1: number, base: number, view: Float32Array, child: boolean) => {
-    for (let k = k0; k <= k1; k++) {
-      const v = view[base + k]!;
-      if (!child) { rest[k] = v; continue; }
-      const o = own[base + k]!;
-      clings[k] = o >= v - 0.75 ? 1 : 0;
-      rest[k] = o > v ? o : v;
-    }
+  /** The height bead class row `base` would rest at in cell k: on `view`, or on the swarm being built when it stands higher. */
+  const restOf = (view: Float32Array, base: number, k: number, child: boolean) => {
+    const v = view[base + k]!;
+    if (!child) return v;
+    const o = own[base + k]!;
+    return o > v ? o : v;
   };
   let dropH = 0;
   /**
    * Where bead i dropped at x0 comes to rest (its cell; its centre's height in dropH): the
    * pocket that costs least, a pocket's cost its height plus `slope · d + CURVE · d²` for
    * its distance d from x0. A swarm's child rests only where it touches its swarm
-   * (`clings`), so a bunch grows as one lump, not a coat.
+   * (clings: its swarm stands there within 0.75 px of the ground), so a bunch grows as one
+   * lump, not a coat.
+   *
+   * Searched outward from x0, one distance at a time: nothing at distance d can cost less
+   * than resting on the floor there (R + slope · d + CURVE · d²), so the search stops when
+   * that passes the best fit. Equal costs go to the nearer of the windows of 24, 48, 96 …
+   * cells round x0, then to the left (the order the pocket search has always kept).
    */
   const drop = (i: number, x0: number, slope: number, view: Float32Array, child: boolean, least = 0): number => {
     const s = sizeOf(i), R = bulkOf[s]!, top = topAt(i), base = s * cells;
@@ -1143,36 +1164,55 @@ function pour(
     dropH = R;
     if (lo > hi) return Math.floor(cells / 2);
     const x0c = clamp(lo, Math.round(x0 / CELL), hi);
-    let ca = x0c, cb = x0c - 1, sa = x0c, sb = x0c - 1, reach = 24;
-    let fit = -1, fitCost = Infinity, free = -1, freeCost = Infinity, loose = -1, looseCost = Infinity;
-    for (;;) {
-      const a0 = Math.max(lo, x0c - reach), b0 = Math.min(hi, x0c + reach);
-      const ea = Math.max(lo, a0 - 1), eb = Math.min(hi, b0 + 1);
-      fill(ea, ca - 1, base, view, child);
-      fill(Math.max(cb + 1, ea), eb, base, view, child);
-      ca = Math.min(ca, ea); cb = Math.max(cb, eb);
-      for (let k = a0; k <= b0; k++) {
-        if (k === sa && sb >= sa) { k = sb; continue; }
+    let fit = -1, fitCost = Infinity, fitJ = 0, free = -1, freeCost = Infinity, freeJ = 0, loose = -1, looseCost = Infinity, looseJ = 0;
+    // A child clings only where its swarm is (own is 0 elsewhere, and the ground is never under 0.75).
+    const c0 = child ? ownLo : lo, c1 = child ? ownHi : hi;
+    // Two walkers, out to the left (kl = x0c − d) and to the right (kr = x0c + d), each carrying the
+    // resting height of its cell (Lh, Rh) and of the cell inside it (Lin, Rin).
+    let Lh = restOf(view, base, x0c, child), Lin = x0c < hi ? restOf(view, base, x0c + 1, child) : 0;
+    let Rin = Lh, Rh = Lin;
+    const span = Math.max(x0c - lo, hi - x0c);
+    for (let d = 0, j = 0, jr = 24; d <= span; d++) {
+      if (d > jr) { j++; jr *= 2; }
+      const sd = slope * d, cd = CURVE * d * d;
+      const floor = R + sd + cd;
+      if (floor > fitCost) break;
+      // Past the swarm's cells only `loose` can still change.
+      if (floor > looseCost && x0c - d < c0 && x0c + d > c1) break;
+      const kl = x0c - d;
+      if (kl >= lo) {
+        const out = kl > lo ? restOf(view, base, kl - 1, child) : 0, h = Lh;
         // Only a pocket holds a bead: nothing lower beside it.
-        const h = rest[k]!;
-        if ((k > lo && rest[k - 1]! < h) || (k < hi && rest[k + 1]! < h)) continue;
-        const d = Math.abs(k - x0c) * CELL, cost = h + slope * d + CURVE * d * d;
-        if (cost < looseCost) { looseCost = cost; loose = k; }
-        if (child && (!clings[k] || h < least)) continue;
-        if (cost < freeCost) { freeCost = cost; free = k; }
-        if (h + top <= ceiling && cost < fitCost) { fitCost = cost; fit = k; }
+        if (!((kl > lo && out < h) || (kl < hi && Lin < h))) {
+          // Of two equals in one window, the left was always found first.
+          const cost = h + sd + cd;
+          if (cost < looseCost || (cost === looseCost && j === looseJ)) { looseCost = cost; loose = kl; looseJ = j; }
+          if (!child || (own[base + kl]! >= view[base + kl]! - 0.75 && !(h < least))) {
+            if (cost < freeCost || (cost === freeCost && j === freeJ)) { freeCost = cost; free = kl; freeJ = j; }
+            if (h + top <= ceiling && (cost < fitCost || (cost === fitCost && j === fitJ))) { fitCost = cost; fit = kl; fitJ = j; }
+          }
+        }
+        Lin = h; Lh = out;
       }
-      sa = a0; sb = b0;
-      // Nothing farther out can cost less than resting on the floor that far away.
-      const d = reach * CELL;
-      if ((a0 === lo && b0 === hi) || fitCost <= R + slope * d + CURVE * d * d) break;
-      reach *= 2;
+      const kr = x0c + d;
+      if (d > 0 && kr <= hi) {
+        const out = kr < hi ? restOf(view, base, kr + 1, child) : 0, h = Rh;
+        if (!((kr > lo && Rin < h) || (kr < hi && out < h))) {
+          const cost = h + sd + cd;
+          if (cost < looseCost) { looseCost = cost; loose = kr; looseJ = j; }
+          if (!child || (own[base + kr]! >= view[base + kr]! - 0.75 && !(h < least))) {
+            if (cost < freeCost) { freeCost = cost; free = kr; freeJ = j; }
+            if (h + top <= ceiling && cost < fitCost) { fitCost = cost; fit = kr; fitJ = j; }
+          }
+        }
+        Rin = h; Rh = out;
+      }
     }
     if (free < 0) { free = loose; freeCost = looseCost; }
     if (free < 0) return x0c;
-    if (freeCost < fitCost) wanted = Math.max(wanted, rest[free]! + top);
+    if (freeCost < fitCost) wanted = Math.max(wanted, restOf(view, base, free, child) + top);
     const k = fit >= 0 ? fit : free;
-    dropH = rest[k]!;
+    dropH = restOf(view, base, k, child);
     return k;
   };
   // A swarm is built on level ground first (its parent at the foot, its children clinging onto
@@ -1184,7 +1224,9 @@ function pour(
   /** Clear the swarm being built from `own`, over cells a..b and the reach of a bead beyond. */
   const forget = (a: number, b: number) => {
     const pad = 2 * Math.ceil((bulkOf[3]! + GAP_JITTER) / CELL) + 2;
-    for (let s = 0; s < 4; s++) own.fill(0, s * cells + Math.max(0, a - pad), s * cells + Math.min(cells, b + pad + 1));
+    const c0 = Math.max(0, a - pad), c1 = Math.min(cells, b + pad + 1);
+    for (let s = 0; s < 4; s++) own.fill(0, s * cells + c0, s * cells + c1);
+    if (c0 <= ownLo && c1 - 1 >= ownHi) { ownLo = cells; ownHi = -1; }
   };
   const setDown = (from: number, to: number) => {
     const n = to - from;
@@ -1212,29 +1254,41 @@ function pour(
     let feet = 0;
     for (let q = 0; q < n; q++) if (hOf[q]! < bulkOf[sizeOf(seq[from + q]!)]! + 0.5) feet++;
     let hang = 0;
-    const liftAt = (k: number) => {
+    /** The lift at origin k, or -1 as soon as it passes `cut` (then that origin cannot win). */
+    const liftAt = (k: number, cut: number) => {
       let z = 0, under = 0;
       for (let q = 0; q < n; q++) {
         const s = sizeOf(seq[from + q]!), v = swarm[s * cells + k + dxOf[q]!]! - hOf[q]!;
-        if (v > z) z = v;
+        if (v > z) { z = v; if (z > cut) return -1; }
         if (hOf[q]! < bulkOf[s]! + 0.5) under += v;
       }
       hang = z - under / Math.max(1, feet);
       return z;
     };
-    let best = -1, bestCost = Infinity, bestZ = 0, loose = x0c, looseCost = Infinity, reach = 24, done = x0c, doneHi = x0c - 1;
-    for (;;) {
-      const a0 = Math.max(lo, x0c - reach), b0 = Math.min(hi, x0c + reach);
-      for (let k = a0; k <= b0; k++) {
-        if (k >= done && k <= doneHi) continue;
-        const z = liftAt(k), d = Math.abs(k - x0c) * CELL, cost = z + HANG * hang + REPOSE_BUNCH * d;
-        if (cost < looseCost) { looseCost = cost; loose = k; }
-        if (z + top <= ceiling && cost < bestCost) { bestCost = cost; best = k; bestZ = z; }
+    // Searched outward from x0c, a distance at a time, in the windows of 24, 48, 96 … cells the search has
+    // always kept (equal costs to the nearer window, then the left). A cost is never under its lift plus
+    // REPOSE_BUNCH · d (hang is never negative), so what cannot pass the best so far is not lifted whole.
+    const EPS = 1e-6;
+    let best = -1, bestCost = Infinity, bestZ = 0, bestJ = 0, loose = x0c, looseCost = Infinity, looseJ = 0;
+    const span = hi >= lo ? Math.max(x0c - lo, hi - x0c) : -1;
+    for (let d = 0, j = 0, jr = 24; d <= span; d++) {
+      if (d > jr) {
+        // A window is enough when its cheapest costs no more than its reach.
+        if (Math.min(looseCost, bestCost) <= REPOSE_BUNCH * (jr * CELL)) break;
+        j++; jr *= 2;
       }
-      done = a0; doneHi = b0;
-      const d = reach * CELL;
-      if ((a0 === lo && b0 === hi) || Math.min(looseCost, bestCost) <= REPOSE_BUNCH * d) break;
-      reach *= 2;
+      const near = REPOSE_BUNCH * d - EPS;
+      if (near > bestCost) break;
+      for (let side = 0; side < 2; side++) {
+        if (side === 1 && d === 0) break;
+        const k = side === 0 ? x0c - d : x0c + d;
+        if (k < lo || k > hi) continue;
+        const z = liftAt(k, Math.min(bestCost - near, Math.max(looseCost - near, ceiling - top + EPS)));
+        if (z < 0) continue;
+        const cost = z + HANG * hang + REPOSE_BUNCH * d, tie = side === 0;
+        if (cost < looseCost || (tie && cost === looseCost && j === looseJ)) { looseCost = cost; loose = k; looseJ = j; }
+        if (z + top <= ceiling && (cost < bestCost || (tie && cost === bestCost && j === bestJ))) { bestCost = cost; best = k; bestZ = z; bestJ = j; }
+      }
     }
     // There it is poured for real: the parent first, each child aimed at its place in the bunch.
     const was = wanted;
@@ -1268,21 +1322,22 @@ function pour(
   const placeWhole = (from: number, n: number, k0: number, z0: number) => {
     for (let q = 0; q < n; q++) { X[from + q] = (k0 + dxOf[q]!) * CELL; H[from + q] = hOf[q]! + z0; }
   };
-  for (let u = 0; u + 1 < unitAt.length; u++) {
+  for (let u = 0; u < units; u++) {
     const from = unitAt[u]!, to = unitAt[u + 1]!;
+    const singleRows = rowsAfter(lastSingle, u), swarmRows = rowsAfter(lastSwarm, u);
     if (to - from === 1) {
       const i = seq[from]!;
       const k = drop(i, timeX[from]!, REPOSE, single, false), h = dropH;
       X[from] = k * CELL; H[from] = h;
-      stamp(single, k, h, bulkAt(i), 0);
-      stamp(swarm, k, h, bulkAt(i), air);
+      if (singleRows) stamp(single, k, h, bulkAt(i), 0, singleRows);
+      if (swarmRows) stamp(swarm, k, h, bulkAt(i), air, swarmRows);
       continue;
     }
     setDown(from, to);
     for (let j = from; j < to; j++) {
       const k = Math.round(X[j]! / CELL), R = bulkAt(seq[j]!);
-      stamp(single, k, H[j]!, R, air);
-      stamp(swarm, k, H[j]!, R, air);
+      if (singleRows) stamp(single, k, H[j]!, R, air, singleRows);
+      if (swarmRows) stamp(swarm, k, H[j]!, R, air, swarmRows);
     }
   }
   return { x: X, h: H, wanted };
