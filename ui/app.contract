@@ -12,7 +12,7 @@
 // the columns drawn here and the grains flying over them land on the same
 // numbers. MOTION.md is the timing sheet for everything that moves.
 use Time, Viewport, Geo, Mesh, Share, Bin, Decade, Row, Hint, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Quote, Transcript, Call, Reply, Assay, Aim, FloorSheet from "./shapes.contract"
-use Stamp, Fact, Meta, Display, Key, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, RowLine, Caret from "./parts.contract"
+use Stamp, Fact, Meta, Display, Key, Slab, SlabKept, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, RowLine, Caret from "./parts.contract"
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
 use AssayPage, CardPage from "./assay.contract"
@@ -1082,13 +1082,13 @@ component App
                   // one mounted in the wrapper only itself.
                   view position="absolute" left=0 top=0 width=0 height=0 z-index=5 pointer-events="none" aria-hidden=true
                     if lens.id != "" and not reading and not weighing and not down
-                      // The card (lib/field/card.ts): opaque plaster, a 1.5 px pyrite edge, the sun's hard 4 px shadow;
+                      // The card (lib/field/card.ts): opaque plaster, a 1.5 px pyrite edge, a lifted slab's 4 px offset (SlabKept);
                       // three tiers (the stamped eyebrow, the title on up to two lines, telemetry). Its size and place
                       // are counted (lens.w, lens.h, lens.cx, lens.cy), so the leader on the loupe's canvas meets its
                       // corner. A fact is shown whole or dropped whole: it never cuts a word or a number.
                       column position="absolute" left=0 top=0 width=lens.w height=lens.h box-sizing="border-box" z-index=5 pointer-events="none" aria-hidden=true testId="loupe-card"
                         translate=`${lens.cx}px ${lens.cy}px`
-                        background-color="raised" border="1.5px solid var(--kept)" border-radius=3 box-shadow="4px 4px 0 var(--shadow)" padding="12px 14px" overflow="hidden"
+                        class=SlabKept background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="12px 14px" overflow="hidden"
                         animation=(still ? "none" : `${lens.fresh % 2 == 0 ? "appear" : "appearAgain"} 120ms cubic-bezier(0.23, 1, 0.32, 1) both`)
                         row align-items="center" gap=5 height=lens.eh flex="none" white-space="nowrap" min-width=0
                           text "loupe" class=Stamp color="kept.ink" flex="none"
@@ -1138,11 +1138,11 @@ component App
                     transition=(still ? "none" : "translate 240ms cubic-bezier(0.32, 0.72, 0, 1)")
 
                 // A bay's tray, pulled out under the stage beside the list: what that mesh is holding.
-                // It is a drawer: one lifted slab (the sun's 4 px), its front carrying the bay's nameplate
+                // It is a drawer: one lifted slab (`Slab`), its front carrying the bay's nameplate
                 // again, in pyrite while it is out, and its two keys.
                 if sieve.trayOf != ""
                   column position="absolute" top=(reading or weighing ? geo.ribbonH : geo.listY) bottom=0 left=geo.pad width=trayWide z-index=3 box-sizing="border-box" background-color="raised" border="1.5px solid var(--line.strong)" border-bottom="none" border-radius="2px 2px 0 0"
-                    box-shadow="4px 4px 0 var(--shadow)" role="region" aria-labelledby="tray-title" testId="tray"
+                    class=Slab role="region" aria-labelledby="tray-title" testId="tray"
                     animation=(still ? "none" : "slideOut 200ms cubic-bezier(0.32, 0.72, 0, 1) both")
                     -exact-exit-animation=(still ? "none" : "slideBack 140ms ease-out both")
                     TrayFront(kind=sieve.trayKind, value=sieve.trayValue, held=sieve.trayHeld, still=still, wide=true, keep=keepThese, shut=shut)
@@ -1233,7 +1233,7 @@ component HopperKey
       flex-direction="column" gap=(tall ? 4 : 2) width=44 height=(tall ? 38 : 34) padding=0 flex="none"
       cursor=(live ? "pointer" : "default")
       translate=(down or not live ? "2px 2px" : "0px 0px")
-      box-shadow=(down or not live ? "0px 0px 0 var(--shadow)" : "2px 2px 0 var(--shadow)")
+      box-shadow=(down or not live ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       border-color=(live ? "line.strong" : "line") background-color=(live ? "raised" : "sunk")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       text "all" color="ink.soft"
@@ -1468,7 +1468,7 @@ component Hints
           if wide and i == next and i != at
             KeyName(name="tab")
 
-// What you can write in the field, and the keys: a lifted card (the sun's 4 px), the grammar first,
+// What you can write in the field, and the keys: a lifted slab (`Slab`), the grammar first,
 // then the keys drawn as keycaps.
 component Legend
   props
@@ -1476,7 +1476,7 @@ component Legend
     wide: bool
     still: bool
   view
-    column position="absolute" top=58 right=(wide ? 28 : 8) left=(wide ? "auto" : 8) width=(wide ? 560 : "auto") max-height="calc(100% - 70px)" overflow-y="auto" z-index=6 box-sizing="border-box" background-color="raised" border="1.5px solid var(--line.strong)" border-radius=3 box-shadow="4px 4px 0 var(--shadow)" padding="12px 18px 16px" gap=12 role="region" aria-label="What you can write, and the keys" testId="legend"
+    column position="absolute" top=58 right=(wide ? 28 : 8) left=(wide ? "auto" : 8) width=(wide ? 560 : "auto") max-height="calc(100% - 70px)" overflow-y="auto" z-index=6 box-sizing="border-box" background-color="raised" border="1.5px solid var(--line.strong)" border-radius=3 class=Slab padding="12px 18px 16px" gap=12 role="region" aria-label="What you can write, and the keys" testId="legend"
       row align-items="center" gap=12
         text "a mesh is one test" class=Stamp color="kept.ink" flex=1
         KeyButton(label="esc", said="Close", tip="", tid="legend-shut", still=still, press=shut)

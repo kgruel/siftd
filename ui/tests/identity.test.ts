@@ -121,6 +121,43 @@ group('the tokens, proved', () => {
     expect(T.shadow).toEqual([T.ink![0], '#040810']);
     expect(T['line.strong']![0]).toBe(T.ink![0]);
   });
+
+  test('a lifted slab\'s offset is the sun\'s solid shadow by Day and a wireframe of blueprint line on the bath by Night', () => {
+    // Day: fill and edge are the cast colour, so the two-layer offset is one solid shadow.
+    for (const k of ['slab.fill', 'slab.edge', 'slab.edge.kept']) expect([k, T[k]![0]]).toEqual([k, T.shadow![0]]);
+    // Night: the bath inside the outline, the outline in the structural line (a muted pyrite round the loupe).
+    expect(T['slab.fill']![1]).toBe(T.page![1]);
+    expect(T['slab.edge']![1]).toBe(T['line.strong']![1]);
+    const [Lk, , Hk] = oklchOf(T.kept![1]), [Le, Ce, He] = oklchOf(T['slab.edge.kept']![1]), [Ls] = oklchOf(T['line.strong']![1]);
+    expect(Math.abs(He - Hk)).toBeLessThan(4);
+    expect(Le).toBeLessThan(Lk - 0.15);
+    expect(Math.abs(Le - Ls)).toBeLessThan(0.1);
+    expect(Ce).toBeGreaterThan(0.06);
+    // Each outline reads on the bath as a hairline, not a glow: well clear of it, well short of the pyrite and the chalk.
+    for (const k of ['slab.edge', 'slab.edge.kept']) {
+      const lc = Math.abs(apcaLc(T[k]![1], T.page![1]));
+      expect([k, lc >= 15 && lc <= 45]).toEqual([k, true]);
+    }
+  });
+
+  test('a key\'s 2 px offset is the sun\'s shadow by Day and a solid deep cobalt edge by Night, between the bath and the key\'s own border', () => {
+    expect(T['key.edge']![0]).toBe(T.shadow![0]);
+    const [Lb] = oklchOf(T.page![1]), [Le, , He] = oklchOf(T['key.edge']![1]), [Ls, , Hs] = oklchOf(T['line.strong']![1]);
+    expect(Le).toBeGreaterThan(Lb + 0.1);
+    expect(Le).toBeLessThan(Ls - 0.1);
+    expect(Math.abs(He - Hs)).toBeLessThan(4);
+  });
+
+  test('every lifted slab takes the one recipe, and no 4 px offset is written by hand', () => {
+    const parts = read('parts.contract');
+    expect(parts).toContain('style Slab\n  box-shadow="4px 4px 0 -1px var(--slab.fill), 4px 4px 0 0 var(--slab.edge)"');
+    expect(parts).toContain('style SlabKept\n  box-shadow="4px 4px 0 -1px var(--slab.fill), 4px 4px 0 0 var(--slab.edge.kept)"');
+    const app = read('app.contract');
+    expect(app).toMatch(/class=SlabKept[^\n]*border="1\.5px solid var\(--kept\)"/);
+    expect(app).toMatch(/testId="legend"/);
+    expect(app.match(/class=Slab\b/g)?.length).toBe(2);
+    for (const f of ['app.contract', 'parts.contract']) expect([f, /4px 4px 0 var\(--shadow\)/.test(read(f))]).toEqual([f, false]);
+  });
 });
 
 // ---- The four type roles ---------------------------------------------------------------------------------

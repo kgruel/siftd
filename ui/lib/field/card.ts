@@ -4,7 +4,8 @@
 // the hover card), so the card is the size the leader on the loupe's canvas aims at.
 //
 // Its construction (the director's brief): opaque `raised`, a 1.5 px `kept` border, radius 3, the
-// sun's `4px 4px 0` in `shadow`, padding 12 by 14, at most 320 wide, in three tiers: a stamped
+// lifted slab's 4 px offset (`SlabKept`: the sun's solid shadow by Day, a muted pyrite wireframe by
+// Night), padding 12 by 14, at most 320 wide, in three tiers: a stamped
 // eyebrow (`LOUPE`, the harness, the model) in kept.ink; the title in Schibsted Grotesk 600 at
 // 14 px, up to two lines; telemetry in Martian Mono at 10 px (cost in ink, cache share in moss).
 // It never cuts a word or a number: a fact is shown whole or dropped whole, in a set order.
