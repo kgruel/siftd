@@ -1662,14 +1662,16 @@ function drape(cnt: Float32Array, held: number, v: number, seed: number, out: Fl
 
 /**
  * The drift's profile at v (0 at the wire, 1 at the toe), as a share of its height (A3):
- * a concave toe meeting the floor tangentially, a full convex shoulder, the crest `vc`
- * back from the wire, and a short slip face falling `drop` (a share of the height) to it.
+ * a concave toe meeting the floor tangentially, a convex shoulder that keeps rising, gently,
+ * to a rounded crest `vc` back from the wire (it falls away from the crest as the square of
+ * the distance, so there is no plateau), and a short slip face falling `drop` (a share of
+ * the height) to the wire.
  */
 function driftProfile(v: number, vc: number, drop: number): number {
   if (v >= 1) return 0;
   if (v < vc) return 1 - drop * Math.pow(1 - v / vc, 1.5);
-  const u = (1 - v) / (1 - vc), s = 1 - Math.pow(1 - u, 1.7);
-  return s * s * (3 - 2 * s);
+  const u = (1 - v) / (1 - vc), w = 1 - (1 - u) * (1 - u);
+  return Math.pow(w, 1.5);
 }
 
 /** A sediment bay's height (A2): from the tallest bead pile at 36 held up to its maximum at everything, on a log of the count. */
@@ -1680,8 +1682,8 @@ export function moundHeight(held: number, total: number, cap: number, hmax: numb
 
 /**
  * A large catch (Note 7): a silky sediment drift the bay's full width, its crest a
- * few px back from the wire over a short slip face, falling away upstream over a
- * full shoulder to a concave toe (`driftProfile`). Its height (`moundHeight`) is never
+ * few px back from the wire over a short slip face, rounded, falling away upstream
+ * over a shoulder to a concave toe (`driftProfile`). Its height (`moundHeight`) is never
  * lower than the tallest bead pile and grows with what it holds. Stacked by lab, the
  * commonest lowest, the layers draping with the dune and thinning toward its toe.
  * Its 8 to 12 costliest rest along the crest as jewels; the rest are MERGED inside
@@ -1701,8 +1703,10 @@ function mound(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: Bay
   for (let k = 0; k < n; k++) {
     const pos = s0 + k * ds, v = (a.x1 - pos) / len;
     const prof = driftProfile(v, vc, drop);
-    // The crest's character: a long swell and a fine ripple, fading toward the toe.
-    const ripple = Math.min(1, H / 28) * Math.sqrt(prof) * (0.9 * Math.sin(pos * 0.21 + seed * 9) + 0.45 * Math.sin(pos * 0.73 + seed * 17));
+    // The crest's character: a long swell and a fine ripple, fading toward the toe, and calm over the
+    // crown (the last 40% of the height), so the rise to the peak is never broken.
+    const calm = Math.min(1, Math.max(0, (1 - prof) / 0.4)) ** 2;
+    const ripple = Math.min(1, H / 28) * Math.sqrt(prof) * calm * (0.9 * Math.sin(pos * 0.21 + seed * 9) + 0.45 * Math.sin(pos * 0.73 + seed * 17));
     const crest = Math.max(0, H * prof + ripple);
     drape(cnt, held, v, seed, th);
     let cum = 0;

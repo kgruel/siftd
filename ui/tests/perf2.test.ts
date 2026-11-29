@@ -3,7 +3,8 @@
 // speed work (lib/table.ts: placeMounds, pour). A changed hash is a moved bead.
 import { describe as group, expect, test } from 'bun:test';
 import { NORMAL, type Item, type TableInput } from '../lib/table';
-import type { Targets } from '../lib/field/store';
+import { JEWEL, type Targets } from '../lib/field/store';
+import { crestAt } from '../lib/field/strata';
 import { DAY, HOUR, NOW, ORES, lay, world } from './pass2-kit';
 
 /** FNV-1a over the bytes of every typed array that says where a grain rests and how it is drawn. */
@@ -107,11 +108,11 @@ const BEFORE: Record<string, string> = {
   "a swarm of 21 alone": 'd779c83a', // A9: its swarms' beads moved
   "a swarm of 8 alone": 'a15f38ab', // A9: its swarms' beads moved
   "the archive's shape": 'd426687b', // A9: its swarms' beads moved
-  "the archive's shape, a draft holding a third": '7d7ae3d3', // A9: its swarms' beads moved
-  "the archive's shape, a bay of 20 and a draft": '26b1b99f', // A9: its swarms' beads moved
+  "the archive's shape, a draft holding a third": 'e14f85e1', // A9 (its swarms), then the crown (its drafted bay)
+  "the archive's shape, a bay of 20 and a draft": '9e08dd21', // A9 (its swarms), then the crown (its drafted bay)
   "the archive's shape at 1,000 px": '79773cfc', // A9: its swarms' beads moved
   "the archive's shape at 2,400 px": '89675f75', // A9: its swarms' beads moved
-  "1,200 in 5 bursts, a bay of 30 and a draft": '356a9e81',
+  "1,200 in 5 bursts, a bay of 30 and a draft": '3e3918f1', // the crown: its drafted bay's mound and merged grains moved
 };
 
 group('the mounds are placed exactly as before', () => {
@@ -122,6 +123,40 @@ group('the mounds are placed exactly as before', () => {
       const h = hashOf(t);
       if (process.env.PRINT_HASHES) console.log(`  ${JSON.stringify(label)}: '${h}',`);
       expect([label, h]).toEqual([label, BEFORE[label] ?? '(none)']);
+    });
+  }
+});
+
+// Touch-up (a): past 35 held a bay's mound has no plateau. Its crest rises, gently and all the way, to a
+// rounded peak a few px back from the wire, then the slip face falls to the wire.
+group('the mound\'s crown', () => {
+  const oneBay = (n: number, held: number) => {
+    const items = world(n);
+    return lay(items, { committed: 1, band: items.map((_, i) => (i < held ? 0 : 1)), stack: 'q' }).t;
+  };
+  for (const held of [36, 120, 400]) {
+    test(`${held} held: it keeps rising over the last third before the wire, to a rounded peak, its jewels on it`, () => {
+      const t = oneBay(2400, held), body = t.strata.find((s) => s.bay === 0)!, L = body.layers, n = body.n;
+      const crest = (k: number) => body.tops[(L - 1) * n + k]!;
+      let top = 0;
+      for (let k = 0; k < n; k++) if (crest(k) > crest(top)) top = k;
+      const H = crest(top), third = Math.round((n - 1) * 2 / 3);
+      // Rising every px from two thirds of the way to the peak, never level for long.
+      for (let k = third; k < top; k++) expect([held, k, crest(k + 1) > crest(k)]).toEqual([held, k, true]);
+      // A gentle rise, not a plateau: the last third climbs a tenth of the height or more, and 16 px short
+      // of the peak the crest stands 2% of the height lower (a rounded peak; the plateau was within 0.6%).
+      expect(H - crest(third)).toBeGreaterThan(0.1 * H);
+      expect(H - crest(Math.max(0, top - Math.round(16 / body.ds)))).toBeGreaterThan(0.02 * H);
+      // The slip face at the wire stays: the wire is lower than the peak, not by more than a fifth.
+      expect(crest(n - 1)).toBeLessThan(H);
+      expect(crest(n - 1)).toBeGreaterThan(0.8 * H);
+      // The crest jewels are seated on the new crest.
+      for (let i = 0; i < held; i++) {
+        if (!(t.f[i]! & JEWEL)) continue;
+        const sink = t.y[i]! + t.r[i]! - (body.base - crestAt(body, t.x[i]!));
+        expect(sink).toBeGreaterThan(0.2);
+        expect(sink).toBeLessThan(1.01);
+      }
     });
   }
 });
