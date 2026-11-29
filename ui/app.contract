@@ -907,14 +907,15 @@ component App
                   // Every grain, on the stage: held in the bays, the heap or the plate in the pan's
                   // field, all on one floor (lib/field). What rests is one bitmap; what flies, the
                   // screens' wire and the loupe are drawn over it.
-                  // Their bitmaps are Display-P3, so dark mode's ores are drawn past sRGB (lib/field/palette.ts).
-                  canvas surface=fieldStill(sieve.fieldSeq, still) testId="grains" color-space="display-p3"
+                  // Their bitmaps stay sRGB: `color-space="display-p3"` here would draw dark mode's ores past sRGB
+                  // (lib/field/palette.ts) but cost a pointer move about 1.5 ms at device scale 2 (README, "Exact").
+                  canvas surface=fieldStill(sieve.fieldSeq, still) testId="grains"
                     position="absolute" top=0 left=0 width=geo.width height=geo.stageH min-height=0 pointer-events="none" aria-hidden=true color="ink"
-                  canvas surface=fieldFly(sieve.fieldSeq, still, flyX, flyY, down, bx, selId, hot, ghost, openId, flyHover) testId="grains-fly" color-space="display-p3"
+                  canvas surface=fieldFly(sieve.fieldSeq, still, flyX, flyY, down, bx, selId, hot, ghost, openId, flyHover) testId="grains-fly"
                     position="absolute" top=0 left=0 width=geo.width height=geo.stageH min-height=0 pointer-events="none" aria-hidden=true color="ink"
                   // The loupe, the hovered grain's ring and its lit swarm: a small canvas that stands round the
                   // pointer (`standLoupe`), so a move redraws 480 px of bitmap, not the stage's width.
-                  canvas surface=fieldLoupe(sieve.fieldSeq, still, px, py, loupeX, selId, hot, down) testId="grains-loupe" color-space="display-p3"
+                  canvas surface=fieldLoupe(sieve.fieldSeq, still, px, py, loupeX, selId, hot, down) testId="grains-loupe"
                     position="absolute" top=0 left=0 width=480 height=geo.stageH min-height=0 translate=`${loupeX}px 0px` pointer-events="none" aria-hidden=true color="ink"
 
                   // The pan's head on the stage: its tally and its controls on one line, or the
@@ -1070,7 +1071,7 @@ component App
                   // Dragging brushes the span into the field; a tap selects the row.
                   if not weighing and sieve.trayOf == ""
                     view height=geo.stripH flex="none" margin="8px 16px 0" overflow="hidden" aria-hidden=true
-                      canvas surface=fieldStrip(sieve.fieldSeq, still, px, down, bx, selId) testId="field-strip" color-space="display-p3"
+                      canvas surface=fieldStrip(sieve.fieldSeq, still, px, down, bx, selId) testId="field-strip"
                         width=(geo.width - 32) height=geo.stripH max-height=geo.stripH display="block" aria-hidden=true color="ink" touch-action="pan-y"
                         pointermove=aim pointerdown=grab pointerup=drop
                   scroll flex=1 min-height=0 padding="0 16px 48px" role="region" aria-label=(weighing ? "The assay" : "Kept conversations") testId="list"

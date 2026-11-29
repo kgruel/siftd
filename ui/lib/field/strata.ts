@@ -1,11 +1,12 @@
 // Mineral strata: the one grammar of the dense pan's horizon, a bay's sediment
 // and the plate's drift. Smooth stacked areas by lab (the commonest lowest),
-// each in its ore with a gentle gradient (lighter at its top), a few hundred
-// flecks of grain clipped inside (texture never carries data) and a crisp crest.
+// each from its lab's one ramp (palette.ts: tint where it stands highest and at
+// its top contact, its ore, its shade at the floor), fine flecks laid along the
+// bedding (texture never carries data) and a crest coloured by the band under it.
 //
 // Each layer is filled from the base to its own cumulative top, the highest
 // first, so a lower layer covers the one above it exactly: no seams. The colours
-// are the ore laid over the ground at the layer's alpha, mixed here to opaque, so
+// are the ramp laid over the ground at the layer's alpha, mixed here to opaque, so
 // overlap cannot darken. A body is a few paths whatever its count: drawing the
 // horizon of 20,000 conversations costs about what forty beads do.
 import type { Ctx2D } from '../../app.contract.d.ts';

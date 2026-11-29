@@ -9,12 +9,14 @@
 //
 // Squares are `fillRect`; diamonds are unclosed quads in one path per style;
 // never `rect()` or `closePath` in a long path (Chrome's closePath is linear in
-// the path's length), never a per-grain shadow, gradient or sprite. Grains
+// the path's length), never a per-grain shadow, gradient or sprite (the one
+// exception is the capped glow: one radial fill a glowing stone). Grains
 // are bucketed by shape, colour and alpha step (a counting sort per draw), so a
 // frame sets at most a few dozen styles. Grains are drawn source-over in both
 // schemes, so the ores stay distinct at 20,000 (multiply charred a dense heap to
 // black and `lighter` burnt dark mode's peaks white); added light is kept for the
-// capped glow, dark mode's trails and the streaks, at modest alpha.
+// capped glow (laid beneath its stone, never on it), dark mode's trails and the
+// streaks, at modest alpha.
 // A draw returns true while anything moves; at rest nothing runs.
 import type { Ctx2D, Frame } from '../../app.contract.d.ts';
 import { ALPHAS, COLOURS, darkFromInk, paint, type Paint } from './palette';
