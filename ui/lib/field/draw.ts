@@ -17,7 +17,7 @@
 // capped glow, dark mode's trails and the streaks, at modest alpha.
 // A draw returns true while anything moves; at rest nothing runs.
 import type { Ctx2D, Frame } from '../../app.contract.d.ts';
-import { ALPHAS, COLOURS, ORES, darkFromInk, paint, type Paint } from './palette';
+import { ALPHAS, COLOURS, darkFromInk, paint, type Paint } from './palette';
 import { DIAMOND, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MERGED, WEAVE, targetsFor, type Strata, type Targets } from './store';
 import { NODES, S, followed, landAll, retarget, step, wires, wiresAwake } from './sim';
 import { LOUPE_OMEGA, LOUPE_R, distort, inBand, magnification, pick, reveal, revealing, shownAt } from './lens';
@@ -137,6 +137,17 @@ function budget(frame: Frame) {
 function schemeOf(c: C): boolean {
   (c as any).fillStyle = 'currentColor';
   return darkFromInk(String((c as any).fillStyle));
+}
+
+/**
+ * Whether the canvas's bitmap is Display-P3 (it declares `color-space="display-p3"` in
+ * app.contract): its image data is made in the canvas's own space. Then dark mode's ores are drawn
+ * past sRGB (palette.ts, RAMPS_P3_DARK).
+ */
+function p3Of(c: C): boolean {
+  const make = (c as any).createImageData;
+  if (typeof make !== 'function') return false;
+  try { return (c as any).createImageData(1, 1)?.colorSpace === 'display-p3'; } catch { return false; }
 }
 
 // ---- Grains ---------------------------------------------------------------------------
@@ -323,7 +334,7 @@ function drawGlow(c: C, P: Paint, t: Targets, only: Uint8Array | null) {
 
 /** One stone's halo where it rests: its ore, added light, from its edge out HALO px. */
 function halo(c: C, P: Paint, i: number) {
-  const col = S.c[i]!, ore = P.t[ORES[col]!], x = S.x[i]!, y = S.y[i]!;
+  const col = S.c[i]!, ore = P.ore[col]!, x = S.x[i]!, y = S.y[i]!;
   const r = S.r[i]! * (S.f[i]! & DIAMOND ? 1.1 : 1), R = r + HALO;
   const g = typeof c.createRadialGradient === 'function' ? c.createRadialGradient(x, y, r, x, y, R) : null;
   const op = c.globalCompositeOperation, alpha = c.globalAlpha;
@@ -646,7 +657,7 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
   const dark = schemeOf(c);
   step(frame.time);
   if (!t) { c.clearRect(0, 0, frame.width, frame.height); return false; }
-  const P = paint(dark);
+  const P = paint(dark, p3Of(c));
   const shaping = morphing(frame.time);
   const whole = frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style') || t.seq !== stillLast.seq || dark !== stillLast.dark || (morph.dirty && !shaping);
   c.globalCompositeOperation = 'source-over';
@@ -898,7 +909,7 @@ export function drawLoupe(c: C, args: any[], frame: Frame): boolean {
   c.clearRect(0, 0, frame.width, frame.height);
   const g = glassOf(t, still);
   if (!g.on && hot < 0) return lens.easing;
-  const P = paint(schemeOf(c));
+  const P = paint(schemeOf(c), p3Of(c));
   c.save();
   c.translate(-lx, 0);
   if (g.on) paintGlass(c, P, t, g, still, frame.scale);
@@ -969,7 +980,7 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   seen.flyRenders++;
 
   const dark = schemeOf(c);
-  const P = paint(dark);
+  const P = paint(dark, p3Of(c));
   c.globalCompositeOperation = 'source-over';
   c.clearRect(0, 0, frame.width, frame.height);
   // The strata while they morph (at rest they are in the still bitmap).
@@ -1260,7 +1271,7 @@ export function drawStrip(c: C, args: any[], frame: Frame): boolean {
   if (!moving && key === stripLast.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) return false;
   stripLast.key = key;
   const dark = schemeOf(c);
-  const P = paint(dark);
+  const P = paint(dark, p3Of(c));
   c.globalCompositeOperation = 'source-over';
   c.clearRect(0, 0, frame.width, frame.height);
   drawRuler(c, P, t);

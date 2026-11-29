@@ -2,10 +2,11 @@
 // only its own `currentColor`), so the tokens the field paints with are copied
 // here from app.tamber, and tests/field.test.ts holds the two equal.
 //
-// Grain colours are the lab's ore. Dark mode also carries a Display-P3 form of
-// each ore ("minerals under ultraviolet"): the same hue pushed past sRGB. It is
-// used only when the canvas's bitmap is P3 (see draw.ts); otherwise the sRGB
-// hex is drawn.
+// Grain colours are the lab's ore, one ramp a lab (RAMPS). Dark mode also carries
+// a Display-P3 form of each ramp ("minerals under ultraviolet"): the same
+// lightness and hue, its chroma pushed past sRGB (RAMPS_P3_DARK). It is drawn
+// only when the canvas's bitmap is P3 (draw.ts asks the canvas); otherwise the
+// sRGB ramp is drawn.
 
 /** The tokens the field draws with, in this order in LIGHT and DARK. */
 export const TOKENS = [
@@ -34,14 +35,6 @@ export const oreIndex = (ore: string): number => {
   const i = (ORES as readonly string[]).indexOf(ore);
   return i < 0 ? 3 : i;
 };
-
-/** Dark ores in Display-P3: each sRGB ore, its chroma pushed past the sRGB gamut, the hue kept. */
-export const DARK_P3: readonly string[] = [
-  'color(display-p3 0.92 0.53 0.40)',
-  'color(display-p3 0.36 0.82 0.62)',
-  'color(display-p3 0.50 0.65 0.98)',
-  'color(display-p3 0.64 0.61 0.55)',
-];
 
 const hex = (h: string): [number, number, number] => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
 
@@ -116,6 +109,61 @@ export const RAMPS = {
   light: ORES.map((o) => rampOf(LIGHT[o], false)),
   dark: ORES.map((o) => rampOf(DARK[o], true)),
 };
+
+// ---- Display-P3: dark mode's ores past sRGB, on a canvas whose bitmap is P3 -----------------------
+// The field's canvases declare `color-space="display-p3"` (app.contract). On obsidian each ramp is
+// then drawn with its chroma pushed by P3_CHROMA, as far as P3 allows: the same lightness and the
+// same hue as the token (so still the list's lab), more saturated than sRGB can hold, "minerals
+// under ultraviolet". Light mode's ores sit inside sRGB and are drawn as they are.
+
+/** How much more chroma dark mode's ores carry on a P3 canvas. */
+export const P3_CHROMA = 1.2;
+const P3_FROM_SRGB = [[0.8224621, 0.177538, 0], [0.0331941, 0.9668058, 0], [0.0170827, 0.0723974, 0.9105199]] as const;
+const toP3 = (v: readonly number[]) => P3_FROM_SRGB.map((row) => row[0] * v[0]! + row[1] * v[1]! + row[2] * v[2]!);
+const p3String = (v: readonly number[], a = 1) => `color(display-p3 ${v.map((x) => (Math.round(x * 10000) / 10000).toString()).join(' ')}${a < 1 ? ` / ${Math.round(a * 1000) / 1000}` : ''})`;
+/** OKLCH as a Display-P3 colour's gamma-encoded channels, the chroma reduced only as far as P3 needs. */
+export function p3OfOklch(L: number, C: number, H: number): [number, number, number] {
+  const at = (c: number) => toP3(linearOf(L, c, H));
+  let c = C;
+  if (!inGamut(at(c))) {
+    let lo = 0, hi = C;
+    for (let k = 0; k < 24; k++) { const mid = (lo + hi) / 2; if (inGamut(at(mid))) lo = mid; else hi = mid; }
+    c = lo;
+  }
+  return at(c).map((x) => gam(Math.min(1, Math.max(0, x)))) as [number, number, number];
+}
+/** An sRGB hex in Display-P3's channels (the same colour). */
+export const p3OfHex = (h: string): [number, number, number] => toP3(hex(h).map((v) => lin(v / 255))).map((x) => gam(Math.min(1, Math.max(0, x)))) as [number, number, number];
+/** A ramp colour (an sRGB hex or a `color(display-p3 …)`) at alpha a. */
+export function withAlpha(colour: string, a: number): string {
+  if (colour.startsWith('#')) return rgba(colour, a);
+  return colour.replace(/( \/ [\d.]+)?\)$/, a < 1 ? ` / ${Math.round(a * 1000) / 1000})` : ')');
+}
+/** A ramp colour's channels in the space it is written in (sRGB for a hex, P3 for a `color(display-p3 …)`), 0..1. */
+export function channelsOf(colour: string): [number, number, number] {
+  if (colour.startsWith('#')) return hex(colour).map((v) => v / 255) as [number, number, number];
+  return colour.replace(/^color\(display-p3 /, '').replace(/( \/ [\d.]+)?\)$/, '').split(' ').slice(0, 3).map(Number) as [number, number, number];
+}
+const SRGB_FROM_P3 = [[1.2249401, -0.2249404, 0], [-0.0420569, 1.0420571, 0], [-0.0196376, -0.0786361, 1.0982735]] as const;
+/** A `color(display-p3 …)` as OKLCH (for the tests: its hue and lightness against the token's). */
+export function oklchOfP3(colour: string): [number, number, number] {
+  const v = channelsOf(colour).map(lin), s = SRGB_FROM_P3.map((row) => row[0] * v[0]! + row[1] * v[1]! + row[2] * v[2]!);
+  const l = Math.cbrt(0.4122214708 * s[0]! + 0.5363325363 * s[1]! + 0.0514459929 * s[2]!);
+  const m = Math.cbrt(0.2119034982 * s[0]! + 0.6806995451 * s[1]! + 0.1073969566 * s[2]!);
+  const q = Math.cbrt(0.0883024619 * s[0]! + 0.2817188376 * s[1]! + 0.6299787005 * s[2]!);
+  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * q;
+  const A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * q;
+  const B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * q;
+  const H = (Math.atan2(B, A) * 180) / Math.PI;
+  return [L, Math.hypot(A, B), H < 0 ? H + 360 : H];
+}
+/** Dark mode's ramps on a P3 canvas: each token's ramp with its chroma pushed past sRGB, its lightness and hue kept. */
+export const RAMPS_P3_DARK: Ramp[] = ORES.map((o) => {
+  const [L, C, H] = oklchOf(DARK[o]), k = RAMP_STEP.dark, x = P3_CHROMA;
+  return { shade: p3String(p3OfOklch(L + k.shade, C * k.shadeC * x, H)), base: p3String(p3OfOklch(L, C * x, H)), tint: p3String(p3OfOklch(L + k.tint, C * k.tintC * x, H)) };
+});
+/** The ramps a paint draws with: dark mode's P3 ramps on a P3 canvas, else the sRGB ones. */
+export const rampsOf = (P: { dark: boolean; p3: boolean }): Ramp[] => (P.dark ? (P.p3 ? RAMPS_P3_DARK : RAMPS.dark) : RAMPS.light);
 export const rgba = (h: string, a: number) => {
   const [r, g, b] = hex(h);
   return `rgba(${r}, ${g}, ${b}, ${Math.round(a * 1000) / 1000})`;
@@ -161,18 +209,19 @@ export function paint(dark: boolean, p3 = false): Paint {
   if (hit) return hit;
   const t = dark ? DARK : LIGHT;
   const fills: string[] = [], streak: string[] = [], ore: string[] = [], trail: string[] = [], rims: string[] = [];
-  const ramps = dark ? RAMPS.dark : RAMPS.light;
-  ORES.forEach((o, c) => {
-    const h = t[o], rim = dark ? ramps[c]!.tint : ramps[c]!.shade;
+  const ramps = rampsOf({ dark, p3 });
+  ORES.forEach((_, c) => {
+    // The ore is its ramp's base: the token, or on a P3 canvas in the dark the token pushed past sRGB.
+    const h = ramps[c]!.base, rim = dark ? ramps[c]!.tint : ramps[c]!.shade;
     for (let s = 0; s < ALPHAS; s++) {
       const a = (s + 1) / ALPHAS;
-      fills.push(dark && p3 ? DARK_P3[c]!.replace(')', ` / ${a.toFixed(3)})`) : rgba(h, a));
-      rims.push(rgba(rim, a));
+      fills.push(withAlpha(h, a));
+      rims.push(withAlpha(rim, a));
     }
-    streak.push(rgba(h, 0.35));
-    ore.push(dark && p3 ? DARK_P3[c]! : h);
+    streak.push(withAlpha(h, 0.35));
+    ore.push(h);
     // Trails: alpha 0.3 + 0.6 * sqrt(share), in three steps.
-    for (const a of [0.35, 0.6, 0.85]) trail.push(rgba(h, a));
+    for (const a of [0.35, 0.6, 0.85]) trail.push(withAlpha(h, a));
   });
   const p: Paint = {
     dark, p3, fills, streak, ore, t, trail, rims,

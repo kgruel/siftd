@@ -9,7 +9,7 @@
 // overlap cannot darken. A body is a few paths whatever its count: drawing the
 // horizon of 20,000 conversations costs about what forty beads do.
 import type { Ctx2D } from '../../app.contract.d.ts';
-import { BAND_BASE_AT, RAMPS, type Paint } from './palette';
+import { BAND_BASE_AT, channelsOf, p3OfHex, rampsOf, withAlpha, type Paint } from './palette';
 import type { Sky, Strata } from './store';
 
 type C = Ctx2D;
@@ -91,19 +91,22 @@ function sampleAt(s: Strata, l: number, u: number): number {
 
 // ---- Colour ---------------------------------------------------------------------------------
 
-const hex3 = (h: string): [number, number, number] => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
 const mixes = new Map<string, string>();
-/** A ramp colour (sRGB hex) laid over the ground at alpha a, as one opaque colour, so overlap cannot darken. */
+/**
+ * A ramp colour (an sRGB hex, or a `color(display-p3 …)` on a P3 canvas) laid over the ground (an
+ * sRGB hex) at alpha a, as one opaque colour in the colour's own space, so overlap cannot darken.
+ */
 function over(colour: string, ground: string, a: number): string {
   const key = `${colour}|${ground}|${a.toFixed(3)}`;
   let v = mixes.get(key);
   if (v) return v;
-  const g = hex3(ground), o = hex3(colour);
-  v = `rgb(${[0, 1, 2].map((c) => Math.round(lerp(g[c]!, o[c]!, a) * 255)).join(', ')})`;
+  const p3 = !colour.startsWith('#'), g = p3 ? p3OfHex(ground) : channelsOf(ground), o = channelsOf(colour);
+  const m = [0, 1, 2].map((c) => lerp(g[c]!, o[c]!, a));
+  v = p3 ? `color(display-p3 ${m.map((x) => x.toFixed(4)).join(' ')})` : `rgb(${m.map((x) => Math.round(x * 255)).join(', ')})`;
   mixes.set(key, v);
   return v;
 }
-const rgbaHex = (h: string, a: number) => { const [r, g, b] = hex3(h); return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${a.toFixed(3)})`; };
+const rgbaHex = (colour: string, a: number) => withAlpha(colour, Math.round(a * 1000) / 1000);
 
 // ---- Drawing --------------------------------------------------------------------------------
 
@@ -144,9 +147,9 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
   if (crestMax < 0.25) return;
   drewStrata.bodies++;
   const ground = s.ground === 1 ? P.t.sunk : P.t.page;
-  // One ramp a lab (palette.ts, RAMPS): a band is its ore, a little lighter at its top contact and
+  // One ramp a lab (palette.ts, rampsOf): a band is its ore, a little lighter at its top contact and
   // deeper at its base, the same ore its beads and jewels are drawn in.
-  const ramps = P.dark ? RAMPS.dark : RAMPS.light;
+  const ramps = rampsOf(P);
   const a = s.alpha;
   c.save();
   c.globalAlpha = 1;

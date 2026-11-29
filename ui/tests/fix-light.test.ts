@@ -4,7 +4,7 @@
 import { describe as group, expect, test } from 'bun:test';
 import { DIAMOND, FIELD, HOLLOW, JEWEL } from '../lib/field/store';
 import { GAP_HOVER, GAP_KEPT, NOTCH_MIN, RING_CIRCLE, RING_DIAMOND, RING_SQUARE, notchAt, ringExtent, ringShape } from '../lib/field/draw';
-import { ALPHAS, DARK, LIGHT, ORES, RAMPS, oklchOf, paint } from '../lib/field/palette';
+import { ALPHAS, DARK, LIGHT, ORES, RAMPS, RAMPS_P3_DARK, oklchOf, oklchOfP3, paint, rampsOf } from '../lib/field/palette';
 import { CREST_OWN, crestRuns } from '../lib/field/strata';
 import type { Strata } from '../lib/field/store';
 import { CARD, FACTS_DROP, META_DROP, fitCard, type CardFacts } from '../lib/field/sources';
@@ -145,6 +145,27 @@ group('one colour ramp a lab', () => {
         for (let a = 0; a < 3; a++) for (let b = a + 1; b < 3; b++) expect(hueGap(hues[a]!, hues[b]!)).toBeGreaterThan(60);
       }
     }
+  });
+
+  test('on a P3 canvas dark mode\'s ramps are the same ores past sRGB: the token\'s lightness and hue, more chroma', () => {
+    const dark = paint(true, true);
+    ORES.forEach((o, c) => {
+      const [L, C, H] = oklchOf(DARK[o]), r = RAMPS_P3_DARK[c]!;
+      const [Lb, Cb, Hb] = oklchOfP3(r.base), [Lt, , Ht] = oklchOfP3(r.tint), [Ls, , Hs] = oklchOfP3(r.shade);
+      expect(Lb).toBeCloseTo(L, 2);
+      expect(hueGap(Hb, H)).toBeLessThan(c === 3 ? 6 : 2.5);
+      expect(hueGap(Ht, H)).toBeLessThan(c === 3 ? 6 : 2.5);
+      expect(hueGap(Hs, H)).toBeLessThan(c === 3 ? 6 : 2.5);
+      expect(Cb).toBeGreaterThan(C * 1.1);
+      expect(Lt).toBeGreaterThan(Lb + 0.05);
+      expect(Ls).toBeLessThan(Lb - 0.05);
+      // Beads, rims and strata draw from this one ramp there.
+      expect(dark.ore[c]).toBe(r.base);
+      expect(dark.fills[c * ALPHAS + ALPHAS - 1]).toBe(r.base);
+      expect(rampsOf({ dark: true, p3: true })[c]).toBe(r);
+    });
+    // Light mode's ores sit inside sRGB: a P3 canvas draws them as they are.
+    expect(paint(false, true).ore).toEqual(paint(false, false).ore);
   });
 
   test('a bead\'s rim is its ramp\'s: the shade on paper, the lit tint on obsidian', () => {
