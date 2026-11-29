@@ -140,6 +140,52 @@ const E = weigh([
   usage({ input: 200_000, cacheRead: 0, output: 10_000 }),
 ]);
 
+test('Plate I at rest draws a label whole or not at all, and its small pyrite text in the deeper brass', () => {
+  // The alpha each text is drawn at, the recorder's globalAlpha carried across saves as set.
+  const alphas = (labels: number, width: number, basis: string) => {
+    const { ctx, calls } = fakeCtx();
+    drawOne(ctx, palette(false), oneGeo(E, width, basis), frame(width, 200), labels);
+    let a = 1;
+    const out: [string, number][] = [];
+    for (const c of calls) {
+      if (c.op === '=globalAlpha') a = Number(c.args[0]);
+      else if (c.op === 'restore') a = 1;
+      else if (c.op === 'fillText') out.push([String(c.args[0]), a]);
+    }
+    return { out, calls };
+  };
+  let partial = 0;
+  for (let w = 300; w <= 1400; w += 9) {
+    for (const basis of ['tokens', 'cost']) {
+      for (const [text, a] of alphas(1, w, basis).out) expect([w, basis, text, a]).toEqual([w, basis, text, 1]);
+    }
+    // Mid-morph the names may fade with it (and only then).
+    partial += alphas(0.5, w, 'tokens').out.filter(([, a]) => a > 0 && a < 1).length;
+  }
+  expect(partial).toBeGreaterThan(0);
+  // "caching kept $…" is 10.5 px: kept.ink, never the fill pyrite.
+  const p = palette(false);
+  const { calls } = alphas(1, 900, 'tokens');
+  const at = calls.findIndex((c) => c.op === 'fillText' && String(c.args[0]).startsWith('caching kept'));
+  expect(at).toBeGreaterThan(-1);
+  expect(calls.slice(0, at).filter((c) => c.op === '=fillStyle').at(-1)!.args[0]).toBe(p.keptInk);
+});
+
+test('a plate’s corner marks stand at least 4 px clear of the figure they frame', async () => {
+  const { cropMarks, CROP, OUT } = await import('../lib/plates/frame');
+  const { ctx, calls } = fakeCtx();
+  const w = 600, h = 200;
+  cropMarks(ctx, palette(false), w, h);
+  const xs = calls.filter((c) => c.op === 'moveTo' || c.op === 'lineTo').map((c) => c.args as number[]);
+  // Every point of a mark lies in the crop margin, its 1 px line 4 px or more outside the trim on one axis.
+  for (const [x, y] of xs) {
+    const clearX = Math.max(CROP - (x! + 0.5), x! - 0.5 - (CROP + w));
+    const clearY = Math.max(CROP - (y! + 0.5), y! - 0.5 - (CROP + h));
+    expect([x, y, Math.max(clearX, clearY) >= 4]).toEqual([x, y, true]);
+  }
+  expect(OUT).toBeLessThan(CROP);
+});
+
 test('Plate I stands on the basis: tokens above for tokens and count, dollars above for cost', () => {
   const t = oneGeo(E, 800, 'tokens');
   const c = oneGeo(E, 800, 'cost');

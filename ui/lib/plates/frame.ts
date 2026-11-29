@@ -8,8 +8,11 @@ import type { C2 } from './ink';
 
 /** The figure's margin inside its canvas: one tie-hole pitch of the page's ground. */
 export const CROP = 14;
-/** How far a corner mark stands outside the trim, and how long its arms run. */
-const OUT = 4, ARM = 8;
+/**
+ * How far a corner mark stands outside the trim, and how long its arms run. A figure's text starts on
+ * the trim, so a mark 5 px out (its 1 px line on the fifth) stands 4 px clear of it.
+ */
+export const OUT = 5, ARM = 8;
 
 /** The ink of the frame: drafted, quieter than the figure. */
 export const frameInk = (p: Palette) => (p.dark ? alpha(p.inkSoft, 0.55) : alpha(p.ink, 0.5));

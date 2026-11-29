@@ -151,14 +151,16 @@ function bar(c: C2, p: Palette, segs: Seg[], reason: Span, stub: Span, y: number
   c.fillText('–', stub.x + stub.w + 6, y + h / 2 + 0.5);
   c.restore();
   if (labels <= 0) return;
-  // Each kind's name under its own segment (inside it, on the bar above), when it is wide enough to say so.
+  // Each kind's name under its own segment (inside it, on the bar above), when it is wide enough to say
+  // so. At rest a name is whole or absent: it is drawn only where it fits (below, with a word's room
+  // before the next name), and faded only by the morph (`labels`).
   c.save();
   c.font = mono(10);
   for (const s of segs) {
-    const room = s.w - (below ? 4 : 14);
+    const room = s.w - (below ? 10 : 14);
     const text = `${LABELS[s.key]} ${pct(s.share)}`;
-    const wanted = c.measureText(text).width;
-    const a = Math.max(0, Math.min(1, (room - wanted) / 24)) * labels;
+    if (c.measureText(text).width > room) continue;
+    const a = labels;
     if (a <= 0.02) continue;
     const ink = s.key === 'uncached' || s.key === 'output' ? p.inkSoft : p.inkMute;
     if (below) {
@@ -266,7 +268,8 @@ export function drawOne(c: C2, p: Palette, g: OneGeo, f: Frame, labels: number):
   if (g.full !== null) c.fillText(`${dollars(g.full)} at full price`, tx - 1, RULE_TEXT_Y);
   if (g.kept !== null && r.kept.w > 140 && g.width >= 600) {
     c.textAlign = 'center';
-    c.fillStyle = p.kept;
+    // Small pyrite text is the deeper brass (`kept` is for fills and large numerals).
+    c.fillStyle = p.keptInk;
     c.font = mono(10.5, 500);
     c.fillText(`caching kept ${dollars(g.kept)}`, r.kept.x + r.kept.w / 2, RULE_TEXT_Y);
   } else if (g.kept !== null && g.kept < 0) {
