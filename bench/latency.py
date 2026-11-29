@@ -99,7 +99,37 @@ SCENARIOS: tuple[Scenario, ...] = (
              "refresh() after one conversation grew (append + tombstones)"),
     Scenario("vector.load.after_growth", "b-power",
              "_EmbeddingCache.load() after that growth (mmap over dead rows)"),
+    # The production shape. `server` is a local pull of siftd.gruel.network's
+    # database (21k conversations, 1.8M events, 7.8 GB); the anchor is read-only,
+    # so every scenario that writes works on a copy. These run the same bodies as
+    # their small-anchor twins, at real scale — the sizes where JSON parsing,
+    # Python loops and per-push fixed costs stop being invisible.
+    Scenario("server.query.list", "server", "list_conversations(n=20) on the production copy"),
+    Scenario("server.query.list.cli", "server", "`siftd query -n 20` end to end"),
+    Scenario("server.show.detail", "server", "get_conversation() for the newest id"),
+    Scenario("server.show.cli", "server", "`siftd show <id>` end to end"),
+    Scenario("server.stats", "server", "get_stats() sweep (the audit's sql.stats)"),
+    Scenario("server.search.fts", "server", "search_view(mode=fts, n=10)"),
+    Scenario("server.search.fts.cli", "server", "`siftd search --mode fts` end to end"),
+    Scenario("server.ingest.noop", "server", "ingest a copy with nothing to read"),
+    Scenario("server.ingest.one", "server", "ingest one new conversation into a copy"),
+    # A push is measured by `bench/server_scale.py push`, not here: this runner
+    # repeats one prepared operation, and a second merge of the same slice into
+    # the same target is a no-op that measures nothing.
 )
+
+#: Production-shape twins of an existing scenario: (body, anchor). `prepare` swaps
+#: the anchor's databases in and runs the body unchanged, so the two cannot drift.
+SERVER_ALIASES: dict[str, tuple[str, str]] = {
+    "server.query.list": ("query.list", "server"),
+    "server.query.list.cli": ("query.list.cli", "server"),
+    "server.show.detail": ("show.detail", "server"),
+    "server.show.cli": ("show.cli", "server"),
+    "server.stats": ("stats", "server"),
+    "server.search.fts": ("search.fts", "server"),
+    "server.search.fts.cli": ("search.fts.cli", "server"),
+    "server.ingest.noop": ("ingest.noop", "server"),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -107,24 +137,39 @@ SCENARIOS: tuple[Scenario, ...] = (
 # ---------------------------------------------------------------------------
 
 def anchor_root(anchor: str) -> Path:
+    """The anchor's directory (synthetic anchors only; see `anchor_data_home`)."""
     return ANCHORS_DIR / anchor
 
 
+def anchor_data_home(anchor: str) -> Path:
+    """The anchor's XDG data root. The server copy keeps the production layout."""
+    if anchor == "server":
+        return RUNS_DIR / "anchor-server" / "data"
+    return anchor_root(anchor)
+
+
+def anchor_config_home(anchor: str) -> Path:
+    if anchor == "server":
+        return RUNS_DIR / "anchor-server" / "config"
+    return CONFIG_DIR
+
+
 def anchor_db(anchor: str) -> Path:
-    return anchor_root(anchor) / "siftd" / "siftd.db"
+    return anchor_data_home(anchor) / "siftd" / "siftd.db"
 
 
 def anchor_embed_db(anchor: str) -> Path:
-    return anchor_root(anchor) / "siftd" / "embeddings.db"
+    return anchor_data_home(anchor) / "siftd" / "embeddings.db"
 
 
 def isolated_env(anchor: str) -> dict[str, str]:
     """Environment for a child process pinned to one anchor, config-free."""
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    config = anchor_config_home(anchor)
+    config.mkdir(parents=True, exist_ok=True)
     return {
         **os.environ,
-        "XDG_DATA_HOME": str(anchor_root(anchor)),
-        "XDG_CONFIG_HOME": str(CONFIG_DIR),
+        "XDG_DATA_HOME": str(anchor_data_home(anchor)),
+        "XDG_CONFIG_HOME": str(config),
         "SIFTD_EMBED_BACKEND": "off",
         "NO_COLOR": "1",
     }
@@ -202,6 +247,95 @@ def build_anchor_a(*, rebuild: bool) -> bool:
             shutil.copy2(src / name, dest / name)
     print(f"  anchor a: copied {src} -> {dest}", file=sys.stderr)
     return True
+
+
+#: One Claude Code session file, for the server-scale scenarios: an ingest source
+#: and the push slice's payload. Deterministic, so a rerun pushes the same bytes.
+_ONE_SESSION_ID = "sess-bench-one"
+
+
+def server_ingest_source(args: argparse.Namespace, session_id: str = "") -> Path:
+    """A one-file corpus (a Claude Code *directory*) the server has never ingested.
+
+    Returns the directory, not the file: `discover_files` globs each location, so
+    a file path finds nothing and the "ingest one conversation" scenario would
+    measure an empty scan.
+    """
+    session_id = session_id or _ONE_SESSION_ID
+    corpus = RUNS_DIR / "scratch" / f"one-session-{session_id}"
+    target = corpus / "projects" / "p0"
+    path = target / f"{session_id}.jsonl"
+    if path.exists():
+        return corpus
+    target.mkdir(parents=True, exist_ok=True)
+    words = "alpha beta gamma delta epsilon zeta eta theta iota kappa".split()
+    with path.open("w") as fh:
+        for i in range(args.lines // 4 or 10):
+            ts = f"2026-02-01T10:{i % 60:02d}:00Z"
+            user = {"type": "user", "sessionId": session_id, "cwd": "/proj/bench",
+                    "timestamp": ts, "uuid": f"{session_id}-u{i}",
+                    "message": {"role": "user",
+                                "content": [{"type": "text", "text": " ".join(words)}]}}
+            assistant = {"type": "assistant", "sessionId": session_id,
+                         "cwd": "/proj/bench", "timestamp": ts,
+                         "uuid": f"{session_id}-a{i}",
+                         "message": {"role": "assistant",
+                                     "model": "claude-3-opus-20240229",
+                                     "content": [{"type": "text", "text": " ".join(words)}],
+                                     "usage": {"input_tokens": 120, "output_tokens": 60}}}
+            fh.write(json.dumps(user) + "\n" + json.dumps(assistant) + "\n")
+    return corpus
+
+
+def push_slice(db: Path, *, replace: bool, tag: str = "0") -> Path:
+    """A one-conversation slice database, the shape a push delivers.
+
+    ``replace=False`` pushes a brand-new conversation; ``replace=True`` pushes a
+    grown version of one the target already has (same harness and external id, a
+    later ``ended_at``), which is what a live session sends on every push. Cached
+    per target shape, because building it means a real ingest.
+    """
+    import sqlite3 as _sqlite3
+
+    label = "replace" if replace else "new"
+    dest = RUNS_DIR / "scratch" / "push" / f"{label}-{tag}.db"
+    stamp = RUNS_DIR / "scratch" / "push" / f"{label}-{tag}.stamp"
+    want = f"{db}:{db.stat().st_size}:{db.stat().st_mtime_ns}"
+    if dest.exists() and stamp.exists() and stamp.read_text().strip() == want:
+        return dest
+    if dest.exists():
+        dest.unlink()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    class _Args:
+        lines = 40
+
+    from siftd.api.ingest import run_ingest
+
+    run_ingest(db_path=dest, adapter_names=["claude_code"],
+               scan_paths=[str(server_ingest_source(_Args, f"push-{label}-{tag}"))],
+               no_fetch=True)
+    if replace:
+        conn = _sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            row = conn.execute(
+                "SELECT harness_id, external_id, ended_at FROM conversations"
+                " ORDER BY ended_at DESC LIMIT 1"
+            ).fetchone()
+        finally:
+            conn.close()
+        harness_id, external_id, ended_at = row
+        conn = _sqlite3.connect(dest)
+        try:
+            conn.execute(
+                "UPDATE conversations SET harness_id = ?, external_id = ?, ended_at = ?",
+                (harness_id, external_id, "2099-01-01T00:00:00Z"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    stamp.write_text(want + "\n")
+    return dest
 
 
 def corpus_shape(scale: str) -> tuple[int, int]:
@@ -464,6 +598,21 @@ def build_anchor_b(*, scale: str, lines: int, chunks: int, dim: int, rebuild: bo
     build_synthetic_embeddings(anchor_embed_db("b"), chunks=2000, dim=384, rebuild=rebuild)
 
 
+def build_anchor_server(*, rebuild: bool) -> bool:
+    """The production database, pulled locally. False when absent.
+
+    Never rebuilt and never written: it is the only copy of a 7.8 GB pull, and a
+    benchmark that mutates its anchor measures the next run's leftovers. Every
+    writing scenario copies it first.
+    """
+    if not anchor_db("server").exists():
+        return False
+    if rebuild:
+        print("  anchor server: left as-is (a pull of the production database)",
+              file=sys.stderr)
+    return True
+
+
 def ensure_anchors(args: argparse.Namespace) -> dict[str, bool]:
     wanted = {s.anchor for s in selected_scenarios(args)}
     ready: dict[str, bool] = {}
@@ -478,6 +627,11 @@ def ensure_anchors(args: argparse.Namespace) -> dict[str, bool]:
         build_anchor_b(scale=args.scale, lines=args.lines, chunks=args.chunks,
                        dim=args.dim, rebuild=args.rebuild)
         ready["b"] = True
+    if "server" in wanted:
+        ready["server"] = build_anchor_server(rebuild=args.rebuild)
+        if not ready["server"]:
+            print("  anchor server: skipped (no bench/runs/anchor-server pull)",
+                  file=sys.stderr)
     if "b-power" in wanted:
         build_corpus(scale=args.scale, lines=args.lines, rebuild=args.rebuild)
         build_synthetic_embeddings(anchor_embed_db("b-power"), chunks=args.chunks,
@@ -557,6 +711,14 @@ def prepare(name: str, args: argparse.Namespace):
     db_b = anchor_db("b")
     emb_power = anchor_embed_db("b-power")
 
+    cli_anchor = "a"  # the anchor the `.cli` bodies run the installed command against
+    alias = SERVER_ALIASES.get(name)
+    if alias is not None:
+        body, cli_anchor = alias
+        name = body
+        db_a, emb_a = anchor_db(cli_anchor), anchor_embed_db(cli_anchor)
+        db_b = anchor_db(cli_anchor)
+
     if name == "import":
         def op() -> None:
             import siftd.cli  # noqa: F401
@@ -572,7 +734,7 @@ def prepare(name: str, args: argparse.Namespace):
         return op, ""
 
     if name == "query.list.cli":
-        return _cli_op(["query", "-n", "20"], anchor="a"), "cli"
+        return _cli_op(["query", "-n", "20"], anchor=cli_anchor), "cli"
 
     if name == "show.detail":
         from siftd.api.conversations import get_conversation
@@ -584,7 +746,7 @@ def prepare(name: str, args: argparse.Namespace):
         return op, ""
 
     if name == "show.cli":
-        return _cli_op(["show", newest_conversation_id(db_a)], anchor="a"), "cli"
+        return _cli_op(["show", newest_conversation_id(db_a)], anchor=cli_anchor), "cli"
 
     if name in ("stats", "sql.stats"):
         from siftd.api.stats import get_stats
@@ -616,7 +778,7 @@ def prepare(name: str, args: argparse.Namespace):
 
     if name == "search.fts.cli":
         return _cli_op(["search", "--mode", "fts", "-n", "10", "error handling"],
-                       anchor="a"), "cli"
+                       anchor=cli_anchor), "cli"
 
     if name == "search.hybrid":
         from siftd.api.search import search_view
@@ -646,7 +808,9 @@ def prepare(name: str, args: argparse.Namespace):
     if name == "ingest.noop":
         from siftd.api.ingest import run_ingest
 
-        scratch = RUNS_DIR / "ingest-noop.db"
+        # One scratch file per anchor: the server copy is 7.8 GB and must not be
+        # confused with (or overwritten by) the synthetic one.
+        scratch = RUNS_DIR / f"ingest-noop-{db_b.parent.parent.name}.db"
         corpus = corpus_dir(args.scale, args.lines)
         # Copy outside the timed region: this scenario measures the unchanged-file
         # pass, not the page copy that gives it a pristine DB to run against.
@@ -669,7 +833,39 @@ def prepare(name: str, args: argparse.Namespace):
         # the change does not move the pre-slice baseline.
         ingest_once()
 
-        return ingest_once, "copy of anchor b, warm (steady-state no-op)"
+        return ingest_once, f"copy of {db_b.parent.parent.name} (steady-state no-op)"
+
+    if name.startswith("server.ingest."):
+        from siftd.api.ingest import run_ingest
+
+        scratch = RUNS_DIR / f"server-{name.split('.')[-1]}-scratch.db"
+        for suffix in ("", "-wal", "-shm"):
+            stale = Path(str(scratch) + suffix)
+            if stale.exists():
+                stale.unlink()
+        # Outside the timed region: the copy is the pristine target, not the work.
+        for suffix in ("", "-wal", "-shm"):
+            src = Path(str(db_b) + suffix) if suffix else db_b
+            if src.exists():
+                shutil.copy2(src, Path(str(scratch) + suffix))
+
+        scan: list[str] = []
+        if name == "server.ingest.one":
+            # One new conversation, shaped like any other ingest source: a real
+            # Claude Code session file the corpus builder produces.
+            scan = [str(server_ingest_source(args))]
+
+        def ingest_scanned() -> None:
+            run_ingest(db_path=scratch, adapter_names=["claude_code"],
+                       scan_paths=scan, no_fetch=True)
+
+        # Warm pass first, for the same reason `ingest.noop` takes one: the first
+        # run over a database that has never recorded its derived-tier state pays
+        # the one-time upgrade, and that belongs to `bench/server_scale.py upgrade`.
+        ingest_scanned()
+        note = ("copy of the server DB, nothing to read" if name == "server.ingest.noop"
+                else "copy of the server DB, one new conversation")
+        return ingest_scanned, note
 
     if name.startswith("vector."):
         return _vector_op(name, emb_power, cold_io=args.cold_io)
@@ -711,7 +907,7 @@ def _vector_op(name: str, emb_db: Path, *, cold_io: bool = False):
         # These measure a *write* path on a scratch copy, so they must not pay the
         # anchor's matrix load first: resident 1.2 GB evicts the scratch DB's pages
         # and turns the next scan into a disk read (measured 3x slower).
-        return _growth_op(name, emb_db)
+        return _growth_op(name, emb_db, cold_io=cold_io)
 
     conn = estore.open_embeddings_db(emb_db, read_only=True)
     cache = estore._embedding_cache
@@ -789,7 +985,7 @@ def _vector_op(name: str, emb_db: Path, *, cold_io: bool = False):
     raise SystemExit(f"unknown vector scenario {name}")  # pragma: no cover
 
 
-def _growth_op(name: str, emb_db: Path):
+def _growth_op(name: str, emb_db: Path, *, cold_io: bool = False):
     """The write-path scenarios: a scratch copy, mutated the way an embed run does."""
     from siftd.storage import embeddings as estore
 
@@ -808,11 +1004,16 @@ def _growth_op(name: str, emb_db: Path):
     # `ingest.noop`'s warm-up pass.
     grow_one_conversation(scratch)
 
-    if name == "vector.sidecar.growth":
-        def op() -> None:
-            grow_one_conversation(scratch)
+    def grow() -> None:
+        if cold_io:
+            # The identity scan is the refresh's O(corpus) read; cold it is the
+            # whole difference between 0.7 s and 11 s at 460k. SQLite's own page
+            # cache is 2 MB, so evicting the file's pages is what makes it cold.
+            drop_page_cache(scratch)
+        grow_one_conversation(scratch)
 
-        return op, f"N={n} D={dim} (one conversation grew, warm)"
+    if name == "vector.sidecar.growth":
+        return grow, f"N={n} D={dim} (one conversation grew, {'cold-io' if cold_io else 'warm'})"
 
     outcome, _removed = grow_one_conversation(scratch)
     cache = estore._embedding_cache
@@ -821,9 +1022,11 @@ def _growth_op(name: str, emb_db: Path):
 
     def op() -> None:
         cache.invalidate()
+        if cold_io:
+            drop_page_cache(scratch)
         cache.load(read, str(scratch))
 
-    return op, f"N={n} D={dim} sidecar={outcome} (warm)"
+    return op, f"N={n} D={dim} sidecar={outcome} ({'cold-io' if cold_io else 'warm'})"
 
 
 # ---------------------------------------------------------------------------

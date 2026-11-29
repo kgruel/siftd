@@ -14,6 +14,7 @@ Two derived shapes live here besides the chunk rows themselves:
 """
 
 import json
+import os
 import sqlite3
 import struct
 import threading
@@ -62,13 +63,11 @@ def open_embeddings_db(db_path: Path, *, read_only: bool = False) -> sqlite3.Con
 
 
 def _create_schema(conn: sqlite3.Connection) -> None:
-    """Create the embeddings schema (v3).
+    """Create the embeddings schema (v3), converging the shape of an older one.
 
-    Derived data: there is no ALTER migration. A v1/v2 index is detected on
-    read/build and rebuilt from scratch — see
-    ``embeddings.indexer._validate_incremental_compat`` and ``validate_index_compat``.
-    ``CREATE TABLE IF NOT EXISTS`` on an older file only adds the missing tables
-    (empty); the version check still forces the rebuild.
+    ``CREATE … IF NOT EXISTS`` throughout, so this both creates a new index and
+    adds what an existing v3 one lacks (the identity covering index) — the
+    version stamp alone does not describe every index the loader wants.
     """
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS chunks (
@@ -119,7 +118,45 @@ def _create_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_chunk_events_event
             ON chunk_events(event_id);
     """)
+    _ensure_identity_index(conn)
     conn.commit()
+
+
+#: Covering index behind every "which chunks are live, and in what order" scan
+#: (the loader's identity check and the sidecar's refresh). It holds exactly the
+#: columns those scans need, so they read index pages — ~32 MB at 460k chunks —
+#: instead of every chunk row, whose text and 1.5 KB embedding blob make that a
+#: 3.9 GB read (measured: 11 s cold, and 4× slower warm than the index).
+IDENTITY_INDEX = "idx_chunks_identity"
+
+#: The loader's identity scan. No ``ORDER BY``: the covering index is what keeps
+#: this off the row payloads, and SQLite can only use it unordered (an index
+#: cannot be keyed on ``rowid``), so rowid order is restored in numpy
+#: (:func:`siftd.storage.vector_sidecar.in_rowid_order`). Asking for the order in
+#: SQL makes the planner choose the table scan instead — pinned by
+#: ``tests/test_vector_loader.py::TestIdentityScanPlans``.
+_IDENTITY_SQL = (
+    "SELECT rowid, id, conversation_id, chunk_type FROM chunks"
+    " WHERE embedding IS NOT NULL"
+)
+
+
+def _ensure_identity_index(conn: sqlite3.Connection) -> None:
+    """Add the identity covering index to an index that predates it.
+
+    Create-if-missing rather than a schema bump: an index changes no stored row's
+    meaning, and the build is one table pass that the first post-upgrade embed
+    pays once. Called from :func:`_create_schema`, so both a new index and
+    :func:`migrate_schema`'s convergence path reach it.
+    """
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (IDENTITY_INDEX,)
+    ).fetchone():
+        return
+    conn.execute(
+        f"CREATE INDEX {IDENTITY_INDEX} ON chunks(id, conversation_id, chunk_type)"
+        " WHERE embedding IS NOT NULL"
+    )
 
 
 #: In-place schema upgrades, keyed by the version they start from. Only v2 → v3
@@ -143,26 +180,37 @@ def migrate_schema(conn: sqlite3.Connection, *, current: int) -> str | None:
 
     Raises :class:`IndexSchemaTooOld` when the stored version has no step — a v1 or
     version-less index, whose remediation is ``siftd embed --rebuild``.
+
+    Called on every incremental build, not only on an upgrade: the version stamp
+    does not describe indexes, so this is also where an existing index gains the
+    identity covering index (create-if-missing). A current index therefore costs
+    one catalog lookup.
     """
-    if chunk_count(conn) == 0:
-        return None
     raw = get_meta(conn, "schema_version")
     if raw is None:
         return None  # v1: validators explain the rebuild
     version = int(raw)
-    if version >= current:
-        return None
+    if version > current:
+        return None  # newer than this build: the validators refuse it
     started = version
-    while version < current:
-        step = _MIGRATION_STEPS.get(version)
-        if step is None:
-            raise IndexSchemaTooOld(
-                f"No in-place upgrade from index schema v{version}; "
-                f"run `siftd embed --rebuild`."
-            )
-        step(conn, version + 1)
-        version += 1
-    return f"{started}\u2192{version}"
+    if version < current:
+        if chunk_count(conn) == 0:
+            return None
+        while version < current:
+            step = _MIGRATION_STEPS.get(version)
+            if step is None:
+                raise IndexSchemaTooOld(
+                    f"No in-place upgrade from index schema v{version}; "
+                    f"run `siftd embed --rebuild`."
+                )
+            step(conn, version + 1)
+            version += 1
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (IDENTITY_INDEX,)
+    ).fetchone() is None:
+        _ensure_identity_index(conn)
+        conn.commit()
+    return None if started == version else f"{started}\u2192{version}"
 
 
 def _upgrade_v2_to_v3(conn: sqlite3.Connection, to_version: int) -> None:
@@ -460,7 +508,7 @@ class _EmbeddingCache:
         self._lock = threading.RLock()
         self._snapshot: _CacheSnapshot | None = None
         self._db_path: str | None = None
-        self._db_mtime: float = 0.0
+        self._witness: tuple | None = None
 
     # -- read-only views, for callers that just want the state (bench, tests) --
     @property
@@ -494,21 +542,15 @@ class _EmbeddingCache:
         return snap.n if snap is not None else 0
 
     def is_valid(self, db_path_hint: str) -> bool:
-        """Check if cache is loaded and current for this DB path.
+        """Is the snapshot loaded, and does it still describe the files on disk?
 
-        Uses path identity + file mtime to detect external updates
-        (e.g., another process rebuilding the index). A single stat()
-        call (~0.01ms) instead of a SQL COUNT(*) query.
+        Path identity plus :func:`_write_witness` — four ``stat`` calls (~10 µs),
+        no SQL. See that function for why the main file's mtime alone is not
+        enough in WAL mode.
         """
-        if self._snapshot is None or self._db_path != db_path_hint:
+        if not db_path_hint or self._snapshot is None or self._db_path != db_path_hint:
             return False
-        return self._mtime_matches(db_path_hint)
-
-    def _mtime_matches(self, db_path_hint: str) -> bool:
-        try:
-            return Path(db_path_hint).stat().st_mtime == self._db_mtime
-        except OSError:
-            return False
+        return self._witness == _write_witness(db_path_hint)
 
     def snapshot(self, conn: sqlite3.Connection, db_path_hint: str) -> _CacheSnapshot:
         """Return a loaded snapshot, (re)loading only when it is missing or stale.
@@ -519,7 +561,7 @@ class _EmbeddingCache:
         """
         with self._lock:
             snap = self._snapshot
-            if snap is not None and self._db_path == db_path_hint and self._mtime_matches(db_path_hint):
+            if snap is not None and self._db_path == db_path_hint and self._witness == _write_witness(db_path_hint):
                 return snap
             return self._load_locked(conn, db_path_hint)
 
@@ -535,7 +577,7 @@ class _EmbeddingCache:
         with self._lock:
             self._snapshot = None
             self._db_path = None
-            self._db_mtime = 0.0
+            self._witness = None
 
     def load(self, conn: sqlite3.Connection, db_path_hint: str) -> None:
         """Load unconditionally (the bench's cold-load entrypoint)."""
@@ -545,11 +587,15 @@ class _EmbeddingCache:
     def _load_locked(self, conn: sqlite3.Connection, db_path_hint: str) -> _CacheSnapshot:
         from siftd.storage.vector_sidecar import load_sidecar
 
+        # Witness *before* reading, never after: a write landing mid-load then
+        # leaves the published witness older than the disk, so the next call
+        # reloads. Witnessing after would certify a half-old matrix as current.
+        witness = _write_witness(db_path_hint)
         side = load_sidecar(conn, db_path_hint) if db_path_hint else None
         if side is not None:
             snap = self._identity_snapshot(conn, side)
             if snap is not None:
-                self._publish(snap, db_path_hint)
+                self._publish(snap, db_path_hint, witness)
                 return snap
 
         n_expected, dim, empty = _chunk_shape(conn)
@@ -559,7 +605,7 @@ class _EmbeddingCache:
                 chunk_ids=[], conversation_ids=[], chunk_types=[],
                 conv_id_to_indices={},
             )
-            self._publish(snap, db_path_hint)
+            self._publish(snap, db_path_hint, witness)
             return snap
 
         # Allocate once, at final size: the matrix is the only large object.
@@ -607,7 +653,7 @@ class _EmbeddingCache:
             chunk_types=chunk_types,
             conv_id_to_indices=_conversation_index(conversation_ids),
         )
-        self._publish(snap, db_path_hint)
+        self._publish(snap, db_path_hint, witness)
         return snap
 
     def _identity_snapshot(
@@ -622,14 +668,13 @@ class _EmbeddingCache:
         caller stream from SQLite — a matrix is never served offset from its
         identities.
         """
+        from siftd.storage.vector_sidecar import in_rowid_order
+
         chunk_ids: list[str] = []
         conversation_ids: list[str] = []
         chunk_types: list[str] = []
         rowids: list[int] = []
-        cur = conn.execute(
-            "SELECT rowid, id, conversation_id, chunk_type FROM chunks"
-            " WHERE embedding IS NOT NULL ORDER BY rowid"
-        )
+        cur = conn.execute(_IDENTITY_SQL)
         while True:
             block = cur.fetchmany(self._LOAD_BLOCK)
             if not block:
@@ -639,11 +684,14 @@ class _EmbeddingCache:
                 chunk_ids.append(chunk_id)
                 conversation_ids.append(cid)
                 chunk_types.append(ctype)
+        live, chunk_ids, conversation_ids, chunk_types = in_rowid_order(
+            rowids, chunk_ids, conversation_ids, chunk_types
+        )
         n = len(chunk_ids)
         if n == 0 or side.matrix.shape[0] < n:
             return None
 
-        live = np.asarray(rowids, dtype=np.int64)
+        live = live.astype(np.int64, copy=False)
         file_rowids = np.asarray(side.rows["rowid"], dtype=np.int64)
         pos = np.searchsorted(file_rowids, live)
         if pos.size and int(pos[-1]) >= len(file_rowids):
@@ -664,13 +712,46 @@ class _EmbeddingCache:
             positions=None if pos.size == 0 or np.array_equal(pos, identity) else pos,
         )
 
-    def _publish(self, snap: _CacheSnapshot, db_path_hint: str) -> None:
+    def _publish(self, snap: _CacheSnapshot, db_path_hint: str, witness: tuple) -> None:
         self._snapshot = snap
         self._db_path = db_path_hint
-        try:
-            self._db_mtime = Path(db_path_hint).stat().st_mtime
-        except OSError:
-            self._db_mtime = 0.0
+        self._witness = witness
+
+
+def _file_witness(path: str) -> tuple[int, int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+def _write_witness(db_path: str) -> tuple:
+    """What a writer to this index changes: 4 ``stat`` calls, no SQL, no lock.
+
+    The main database file's mtime is not a write witness. The embeddings index
+    is WAL-journaled, so a commit appends to ``-wal`` and the main file moves
+    only when a checkpoint folds it in — which SQLite skips while another
+    connection (``serve``) has the database open. A long-lived reader that
+    trusted the main file's mtime therefore kept serving a pre-commit snapshot,
+    and since S3b an ``siftd embed`` in another process *patches* tombstoned rows
+    of the sidecar in place: the stale snapshot scored a live chunk id against a
+    vector that now belonged to a different chunk, and the text lookup for the
+    replaced id returned nothing — a strong hit with empty text.
+
+    So witness every file a write touches: the database, its WAL, and both
+    sidecar files (a refresh rewrites ``.rows`` always and the matrix on a
+    patch/rewrite). ``-shm`` is deliberately absent: it changes on every reader's
+    read mark, so including it would invalidate the cache on every search.
+    """
+    from siftd.storage.vector_sidecar import rows_path, sidecar_path
+
+    return (
+        _file_witness(db_path),
+        _file_witness(db_path + "-wal"),
+        _file_witness(str(sidecar_path(db_path))),
+        _file_witness(str(rows_path(db_path))),
+    )
 
 
 def _encode_chunk_ids(chunk_ids: list[str]) -> np.ndarray:

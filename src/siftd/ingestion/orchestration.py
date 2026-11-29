@@ -1236,8 +1236,13 @@ class _Run:
     rollups: DirtyScope
     #: Whether the FTS flag was already dirty when the run began (see ``run_ingest``).
     fts_was_dirty: bool = False
-    # Conversation ids this run stored; deleted ones are not listed because their
-    # rollup and stats rows cascade away with them.
+    # Conversation ids this run *committed*; deleted ones are not listed because
+    # their rollup and stats rows cascade away with them. Only committed ids may
+    # appear: ``_maintain_rollups`` passes ``len(touched)`` as the number of flags
+    # this run raised, so a source that rolls back after storing one conversation
+    # would leave a claim whose flag no longer exists — the generation check then
+    # never matches, the rollups flag stays dirty, and every run rebuilds the
+    # whole rollup.
     touched: set[str] = field(default_factory=set)
     workspace_cache: dict[str, tuple[str | None, str]] = field(default_factory=dict)
     # harness -> resolved path -> the recorded absolute paths that resolve to it
@@ -1437,7 +1442,8 @@ def _execute(conn, adapter, conversation, plan: _Plan, *, file_path: str, run: _
 
     Returns the stored conversation's id, or None when nothing was stored (a
     settled copy, a link, or a parse that yielded nothing). The caller writes the
-    bookkeeping row and commits.
+    bookkeeping row, commits, and only then records the id in ``run.touched`` —
+    a rollback must not leave a claim behind (see ``_Run.touched``).
     """
     if plan.action in (_Action.SETTLE, _Action.LINK, _Action.DECLINE):
         return None
@@ -1461,7 +1467,6 @@ def _execute(conn, adapter, conversation, plan: _Plan, *, file_path: str, run: _
     conv_id = store_conversation(
         conn, conversation, filter_binary=run.filter_binary, _workspace_cache=run.workspace_cache
     )
-    run.touched.add(conv_id)
     _restore_carryover_after_replacement(conn, conv_id, carryover, conversation.external_id)
     _apply_pending_tags(conn, adapter, conversation, conv_id)
     return conv_id
@@ -1575,6 +1580,8 @@ def _ingest_file(
     else:
         record_ingested_file(conn, file_path, file_hash, conv_id, file_mtime=file_stat.st_mtime, file_size=file_stat.st_size)
     conn.commit()
+    if conv_id is not None:
+        run.touched.add(conv_id)  # after the commit: a rollback keeps it out
     # Counted after the commit, so a rolled-back replacement is not reported.
     if conversation is not None:
         _count_stored(run.stats, harness_name, file_path, conversation, plan)
@@ -1616,8 +1623,9 @@ def _ingest_session_source(
     harness_id = None
     declined = False
     # Counted once the container commits: it is one transaction, so a failure on
-    # a later session rolls back every earlier one and their counts go with it.
-    stored: list[tuple[Conversation, _Plan]] = []
+    # a later session rolls back every earlier one and their counts (and their
+    # `run.touched` claims) go with it.
+    stored: list[tuple[Conversation, _Plan, str]] = []
     for conversation in conversations:
         harness_id = harness_id_for_conversation(conn, conversation)
         target = _find_target(conn, conversation, pointer=None, recorded=False)
@@ -1635,22 +1643,24 @@ def _ingest_session_source(
                 "its change was not ingested"
             )
             continue
-        if _execute(conn, adapter, conversation, plan, file_path=file_path, run=run) is not None:
-            stored.append((conversation, plan))
+        conv_id = _execute(conn, adapter, conversation, plan, file_path=file_path, run=run)
+        if conv_id is not None:
+            stored.append((conversation, plan, conv_id))
 
     assert harness_id is not None  # conversations is non-empty
     record_session_file(
         conn, file_path, file_hash, harness_id, file_mtime=file_stat.st_mtime, file_size=file_stat.st_size,
     )
     conn.commit()
-    for conversation, plan in stored:
+    run.touched.update(conv_id for _conversation, _plan, conv_id in stored)
+    for conversation, plan, _conv_id in stored:
         _count_stored(run.stats, harness_name, file_path, conversation, plan)
         if plan.action is _Action.REPLACE:
             run.stats.by_harness[harness_name]["replaced"] += 1
 
     # Ingested if any new session arrived, else replaced if any moved.
     last = stored[-1][0] if stored else None
-    if any(plan.action is not _Action.REPLACE for _, plan in stored):
+    if any(plan.action is not _Action.REPLACE for _, plan, _ in stored):
         run.stats.files_ingested += 1
         return "ingested", last
     if stored:
