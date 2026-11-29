@@ -185,7 +185,7 @@ group('the hover card never cuts its own text', () => {
     title: 'Draw the reading room for the portal.', workspace: 'siftd', model: 'claude-opus-5-5', when: 'FRI 13 NOV 2026, 14:32', took: '47 h 57 min',
     tokens: '77.7M tokens', cost: '$22.00', agents: '◆3 sub-agents', errors: '8† failed calls', branch: 'main', ...over,
   });
-  const plate = (s: string) => s.length * CARD.plate, fact = (s: string) => s.length * CARD.fact;
+  const plate = (s: string) => s.length * CARD.meta, fact = (s: string) => s.length * CARD.fact;
   const metaW = (f: CardFacts) => { const p = [f.workspace, f.model, f.when, f.took].filter((s) => s !== ''); return p.reduce((w, s) => w + plate(s) + (s === f.model ? CARD.model : 0), 0) + CARD.gapMeta * (p.length - 1); };
   const factsW = (f: CardFacts) => { const p = [f.tokens, f.cost, f.agents, f.errors, f.branch !== '' ? `⑂ ${f.branch}` : ''].filter((s) => s !== ''); return p.reduce((w, s) => w + fact(s), 0) + CARD.gapFacts * (p.length - 1); };
 

@@ -8,7 +8,7 @@ import type { Frame } from '../../app.contract.d.ts';
 import { KIND_HATCH, ledger, type Economy, type Hatch, type KindKey, type Rule } from '../economy';
 import { compact, dollars } from '../format';
 import { Morph } from './ease';
-import { fillKind, haloText, mono, plateText, raggedEdge, type C2 } from './ink';
+import { fillKind, haloText, mono, raggedEdge, stampText, type C2 } from './ink';
 import { alpha, type Palette } from './palette';
 
 export type Basis = 'count' | 'tokens' | 'cost';
@@ -209,7 +209,7 @@ export function drawOne(c: C2, p: Palette, g: OneGeo, f: Frame, labels: number):
     if (a <= 0.01) return;
     c.save();
     c.globalAlpha = a;
-    plateText(c, text, x, y, p.inkMute, 10);
+    stampText(c, text, x, y, p.inkMute);
     c.restore();
   };
   // One name gives way before the other arrives, so the two never overprint.
@@ -221,7 +221,7 @@ export function drawOne(c: C2, p: Palette, g: OneGeo, f: Frame, labels: number):
 
   // The dividend rule, on the full-price scale: paid, then what caching kept, to the tick.
   const r = g.rule;
-  plateText(c, 'the dividend, on the full-price scale', 0, RULE_LABEL_Y, p.inkMute, 10);
+  stampText(c, 'the dividend, on the full-price scale', 0, RULE_LABEL_Y, p.inkMute);
   if (!r.present) {
     c.save();
     c.font = mono(11);

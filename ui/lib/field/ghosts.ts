@@ -17,6 +17,7 @@ import { eachIn } from './grid';
 import { BAY_TOP, BEAD_GAP, BEADS, MANY, PAD, SCREEN, SIDES, SIDES_MANY } from '../table';
 import { READ_CHAR, READ_MARK, READ_PAD, money } from '../sift';
 import { rgba, type Paint } from './palette';
+import { MONO, MONO_EM } from '../type';
 import type { Ctx2D } from '../../app.contract.d.ts';
 
 /** A bay hovered shows at most this many arcs, sampled across where they go. */
@@ -28,10 +29,10 @@ export const BEAD_R = [2, 2.15, 2.3, 2.5] as const;
 export const GUTTER_R = 1.6, GUTTER_PITCH = 3.4, GUTTER_ROW = 2.95;
 /** The gutter's talus stands at most this share of the field band, its outer column this share of its inner. */
 const TALUS_H = 0.33, TALUS_TOE = 0.3;
-/** The captions' type: the field's small tracked capitals (px, tracking px). */
+/** The captions' type: counts, so telemetry (Martian Mono, px and tracking px). */
 export const CAPTION_PX = 9, CAPTION_TRACK = 1;
-/** A caption's width as placed (the draw measures the real one for its halo). */
-export const captionW = (s: string) => s.length * (CAPTION_PX * 0.6 + CAPTION_TRACK);
+/** A caption's width as placed: Martian Mono is one advance a letter (lib/type.ts); the draw measures the real one for its halo. */
+export const captionW = (s: string) => s.length * (CAPTION_PX * MONO_EM + CAPTION_TRACK);
 
 /**
  * A count drawn while the arcs show: its text, where its baseline starts (or ends, or centres), and
@@ -1155,11 +1156,11 @@ export function ghostStrokes(t: Targets, g: Ghosts, colours = 4, dark = false): 
   return s;
 }
 
-/** The counts while the arcs show, in the field's small tracked capitals, each on a soft halo of the page. */
+/** The counts while the arcs show, in the field's small tracked telemetry, each on a soft halo of the page. */
 export function drawGhostLabels(c: Ctx2D, P: Paint, g: Ghosts): void {
   if (g.labels.length === 0 || typeof c.fillText !== 'function') return;
   c.save();
-  c.font = `${CAPTION_PX}px 'Ioskeley Mono', ui-monospace, monospace`;
+  c.font = `${CAPTION_PX}px ${MONO}`;
   (c as { letterSpacing?: string }).letterSpacing = `${CAPTION_TRACK}px`;
   c.textBaseline = 'alphabetic';
   for (const l of g.labels) {

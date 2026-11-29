@@ -24,6 +24,7 @@ import { crestAt, extentAt, skyOf, smooth } from './field/strata';
 import { minorFor, ticksOf } from './field/clock';
 import { oreIndex } from './field/palette';
 import { massOf } from './field/sim';
+import { MONO_EM } from './type';
 
 type Sieve = Result<'sift'>;
 export type Geo = Sieve['geo'];
@@ -362,8 +363,8 @@ function facetGroupings(items: readonly Item[], base: Uint8Array, arrange: 'ws' 
   });
 }
 
-/** A stratum's name is engraved in `Plate`: this wide a letter, with its tracking. */
-export const LABEL_CHAR = 7.5;
+/** A stratum's name is set in `Meta` (Martian Mono 10 px, untracked): this wide a letter (lib/type.ts). */
+export const LABEL_CHAR = MONO_EM * 10;
 const LABEL_GAP = 10;
 /** A mark before a name, with its gap. */
 const MARK_W = 15;

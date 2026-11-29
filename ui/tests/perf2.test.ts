@@ -3,7 +3,7 @@
 // speed work (lib/table.ts: placeMounds, pour). A changed hash is a moved bead.
 import { describe as group, expect, test } from 'bun:test';
 import { NORMAL, READ_H, type Item, type TableInput } from '../lib/table';
-import { readoutOf, readoutWidth } from '../lib/sift';
+import { READ_CHAR, readoutOf, readoutWidth } from '../lib/sift';
 import { JEWEL, type Targets } from '../lib/field/store';
 import { crestAt } from '../lib/field/strata';
 import { DAY, HOUR, NOW, ORES, lay, world } from './pass2-kit';
@@ -167,7 +167,7 @@ group('the mound\'s crown', () => {
 group('the plate\'s readout', () => {
   test('a readout is as wide as its letters and its marks', () => {
     const r = { readout: '$31K HELD', readLabs: ['anthropic', 'openai'] };
-    expect(readoutWidth(r)).toBeCloseTo(9 * 6.9 + 2 * 14, 6);
+    expect(readoutWidth(r)).toBeCloseTo(9 * READ_CHAR + 2 * 14, 6);
     expect(readoutWidth({ readout: '', readLabs: [] })).toBe(0);
     expect(readoutOf([], 116, { pan: 0, to: [] }).readout).toBe('');
   });

@@ -9,7 +9,7 @@ import { hitFlow, mixFlow, ribbonPath, trace, type Flow, type FlowNode, type Hit
 import { KIND_HATCH, type Hatch, type KindKey } from '../economy';
 import { LIGHT_MS, Morph, OUT } from './ease';
 import { drawGlyph, harnessGlyph, vendorGlyph } from './glyphs';
-import { fillKind, haloText, mono, plateText, type C2 } from './ink';
+import { fillKind, haloText, mono, stampText, type C2 } from './ink';
 import { alpha, oreColour, type Palette } from './palette';
 
 /** The strip above the figure that holds the stage names. */
@@ -98,8 +98,8 @@ export function drawFlow(c: C2, p: Palette, d: FlowDraw, f: Frame, seq: number):
 
   // The stage names, over their columns (turned, down the left).
   for (const s of flow.stages) {
-    if (vertical) plateText(c, s.title, 0, FLOW_TOP + s.x - 4, p.inkMute, 10);
-    else plateText(c, s.title, s.x, 12, p.inkMute, 10);
+    if (vertical) stampText(c, s.title, 0, FLOW_TOP + s.x - 4, p.inkMute);
+    else stampText(c, s.title, s.x, 12, p.inkMute);
   }
 
   c.save();

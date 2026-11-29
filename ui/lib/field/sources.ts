@@ -16,6 +16,7 @@ import { H, J, KX, KY, S, TOSS, ZX, ZY, followed, transition, triggerOf } from '
 import { pick, shownAt } from './lens';
 import { snapSpan, spanToken } from './clock';
 import { fitsLoupe, seen } from './draw';
+import { MONO_EM } from '../type';
 
 type Lens = Result<'fieldLens'>;
 const NONE: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', agents: '', errors: '', branch: '', kin: '', near: false, fresh: 0, spill: false, w: 0 };
@@ -35,12 +36,11 @@ export function took(ms: number): string {
 }
 
 // ---- The card's room: it grows to its facts and then drops whole facts, never cuts one ----------
-// The card's two fact lines are monospaced (Ioskeley Mono: 0.6 em a character), so their widths
-// are known here without measuring: the meta line is `Plate` (10.5 px, uppercase, 1.1 px tracked:
-// 7.42 px a character, measured), the figures line is 11.5 px (6.93 px). The title is set in
-// Newsreader and is the one line that may end in an ellipsis. The card is never narrower than it
-// was (440 px), so a title has the room it had.
-export const CARD = { min: 440, max: 560, step: 40, pad: 24, plate: 7.45, fact: 6.95, model: 14, gapMeta: 10, gapFacts: 12 } as const;
+// The card's two fact lines are telemetry, in Martian Mono (one advance a letter: 0.65 em, lib/type.ts),
+// so their widths are known here without measuring: the meta line is `Meta` (10 px, 6.5 px a letter),
+// the figures line 11 px (7.15 px). The title is set in Schibsted Grotesk and is the one line that may
+// end in an ellipsis. The card is never narrower than it was (440 px), so a title has the room it had.
+export const CARD = { min: 440, max: 560, step: 40, pad: 24, meta: MONO_EM * 10, fact: MONO_EM * 11, model: 14, gapMeta: 10, gapFacts: 12 } as const;
 
 /** The meta line's facts, in the order they are dropped when it is too long (`when` always stays). */
 export const META_DROP = ['took', 'model', 'workspace'] as const;
@@ -51,7 +51,7 @@ export interface CardFacts { workspace: string; model: string; when: string; too
 
 const metaWidth = (f: CardFacts) => {
   // The model carries its lab's mark before it.
-  const parts = [f.workspace, f.model, f.when, f.took].filter((s) => s !== '').map((s) => s.length * CARD.plate + (s === f.model ? CARD.model : 0));
+  const parts = [f.workspace, f.model, f.when, f.took].filter((s) => s !== '').map((s) => s.length * CARD.meta + (s === f.model ? CARD.model : 0));
   return parts.reduce((s, w) => s + w, 0) + CARD.gapMeta * Math.max(0, parts.length - 1);
 };
 const factsWidth = (f: CardFacts) => {
@@ -68,7 +68,7 @@ export function fitCard(f: CardFacts): { facts: CardFacts; w: number } {
   const room = CARD.max - CARD.pad, out = { ...f };
   for (const k of META_DROP) { if (metaWidth(out) <= room) break; out[k] = ''; }
   for (const k of FACTS_DROP) { if (factsWidth(out) <= room) break; out[k] = ''; }
-  // The fact lines set the width (the title, set in Newsreader, ends in an ellipsis where it must);
+  // The fact lines set the width (the title, set in Schibsted Grotesk, ends in an ellipsis where it must);
   // in steps of CARD.step, so the card keeps its size, and its layer, from grain to grain.
   const want = Math.max(metaWidth(out), factsWidth(out)) + CARD.pad;
   const w = Math.min(CARD.max, Math.max(CARD.min, Math.ceil(want / CARD.step) * CARD.step));

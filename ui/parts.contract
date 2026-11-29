@@ -1,28 +1,73 @@
-// What every face of the instrument shares: the two type styles, and a
+// What every face of the instrument shares: the type roles, the mark, and a
 // conversation as one line of a list at each size the pan shows it.
 use Row, Quote from "./shapes.contract"
 use Mark from "./marks.contract"
 
-// Small tracked capitals: the instrument's engraving.
-style Plate
-  font-family="Ioskeley Mono, ui-monospace, monospace"
-  font-size=10.5
-  letter-spacing=1.1
+// ---- Type: four roles, one class each, so a face is swapped in one line -----------------------
+// UI and prose is Schibsted Grotesk, the root's face (app.contract): it needs no class. Telemetry
+// is Martian Mono, stamps are Silkscreen, display is Syne. Canvases use the same four through
+// lib/type.ts, and lib/type.ts measures them for the data module.
+
+// An engraving: badges, bay headers, eyebrows, plate headers, toggles. Silkscreen is an 8 px bitmap
+// (one design pixel is 1/8 em), so it is set at 8 px (16 for a rare large stamp) and tracked in
+// whole pixels: it lands on the device grid at 1x, 2x and 3x. Capitals and ASCII only: a separator
+// beside a stamp is `Fact`'s `·`, and "and" is `+`.
+style Stamp
+  font-family="Silkscreen, Martian Mono, monospace"
+  font-size=8
+  line-height="10px"
+  letter-spacing=1
   text-transform="uppercase"
   color="ink.mute"
 
+// Telemetry: counts, figures, row metadata, the query, code. Martian Mono, one advance a letter,
+// so every figure is tabular.
 style Fact
-  font-family="Ioskeley Mono, ui-monospace, monospace"
-  font-size=12
+  font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace"
+  font-size=11.5
   color="ink.soft"
   font-variant-numeric="tabular-nums"
 
-// A label, as it was written: labels are names, so they keep their case.
+// Small telemetry that names something (a workspace, a model, a day): Martian Mono, as written.
+// lib/table.ts and lib/field/sources.ts count on its 10 px (6.5 px a letter).
+style Meta
+  font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace"
+  font-size=10
+  color="ink.mute"
+  font-variant-numeric="tabular-nums"
+
+// A label, stamped: 8 px Silkscreen in a bordered box (the caller draws the box).
 style Tag
-  font-family="Ioskeley Mono, ui-monospace, monospace"
-  font-size=10.5
-  letter-spacing=0.3
+  font-family="Silkscreen, Martian Mono, monospace"
+  font-size=8
+  line-height="10px"
+  letter-spacing=1
+  text-transform="uppercase"
   color="ink.soft"
+
+// Display: Syne 700 for the wordmark, the hero numerals and page and Reader titles. Never
+// italic, never 800. The use sets its own tracking (+0.01em the wordmark, -0.03em a numeral).
+style Display
+  font-family="Syne, Schibsted Grotesk, sans-serif"
+  font-weight=700
+  font-style="normal"
+
+// ---- The mark: P1, the riffled pan ---------------------------------------------------------------
+// Three open eccentric arcs (the riffles) cradling one pyrite fleck at the lower-left focus, from the
+// 64 px master (assets/brand/siftd-mark.svg). Its states are the pan's: `kept` (the fleck: something
+// got through), `empty` (the arcs alone: nothing got through) and `dashed` (the arcs dashed: siftd
+// is not answering). The arcs are the text colour; the fleck is `kept`.
+component PanMark
+  props
+    size: number
+    state: string
+  view
+    svg width=size height=size viewBox="0 0 64 64" flex="none" fill="none" aria-hidden=true
+      path d="M54 32A24 24 0 1 1 32 8" stroke="currentColor" stroke-width=5.6 stroke-linecap="butt" stroke-dasharray=(state == "dashed" ? "7 5" : "none")
+      path d="M44 35A16 16 0 1 1 28 19" stroke="currentColor" stroke-width=5 stroke-linecap="butt" opacity=0.72 stroke-dasharray=(state == "dashed" ? "6 4.5" : "none")
+      path d="M34 38A8.5 8.5 0 1 1 25.5 29.5" stroke="currentColor" stroke-width=4.4 stroke-linecap="butt" opacity=0.45 stroke-dasharray=(state == "dashed" ? "5 4" : "none")
+      if state == "kept"
+        circle cx=24 cy=40 r=6.2 fill="var(--kept)"
 
 fn plural(n: number, one: string, many: string): string = `${n} ${n == 1 ? one : many}`
 
@@ -65,7 +110,7 @@ component RowLine
     row align-items="stretch" role="listitem" aria-level=(r.child ? 2 : 1) testId=`line-${r.id}` position="relative"
       border-top="1px solid var(--line.soft)"
       background-color=(current ? "kept.wash" : selected ? "kept.wash" : hot ? "raised" : "transparent")
-      box-shadow=(current or selected ? "inset 2px 0 0 var(--kept)" : "none")
+      box-shadow=(current or selected ? "inset 3px 0 0 var(--kept)" : "none")
       children
       if r.child
         view flex="none" width=22 margin="0 0 0 0" aria-hidden=true
@@ -83,51 +128,53 @@ component RowLine
         column flex="1 1 12rem" min-width=0 gap=(level == "slabs" ? 10 : level == "tall" ? 6 : 3)
           row align-items="baseline" gap=10 min-width=0
             if r.child and r.agent != ""
-              text r.agent class=Plate flex="none" padding="0 5px" border="1px solid var(--line)" border-radius=2 max-width="9rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`agent-${r.id}`
-            text (r.opening == "" ? r.workspace : r.opening) font-family="Newsreader, Georgia, serif" testId=`title-${i}`
-              font-size=(level == "rail" ? 14 : level == "rows" ? 16.5 : level == "tall" ? 20 : 27)
+              text r.agent class=Tag flex="none" padding="1px 4px" border="1px solid var(--line)" border-radius=2 max-width="9rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`agent-${r.id}`
+            // Schibsted Grotesk 500; a ghost or a title it has to borrow is its true italic (400).
+            text (r.opening == "" ? r.workspace : r.opening) testId=`title-${i}`
+              font-size=(level == "rail" ? 13.5 : level == "rows" ? 15 : level == "tall" ? 18 : 23)
               line-height=(level == "slabs" ? 1.22 : 1.3)
-              letter-spacing=(level == "slabs" ? -0.3 : 0)
+              letter-spacing=(level == "slabs" ? -0.2 : 0)
+              font-weight=(r.opening == "" or r.ghost ? 400 : 500)
               font-style=(r.opening == "" or r.ghost ? "italic" : "normal") color=(r.ghost ? "ink.mute" : r.opening == "" ? "ink.soft" : "ink")
               overflow="hidden" text-overflow="ellipsis" min-width=0
               line-clamp=(level == "rows" or level == "rail" ? 1 : level == "slabs" ? 3 : 2)
             if r.swarm > 0
               text (r.swarmOf != r.swarm ? `◆${r.swarm}/${r.swarmOf}` : `◆${r.swarm}`) class=Fact flex="none" color=(r.ghost ? "ink.mute" : "ink.soft") title=r.said testId=`swarm-${r.id}`
             if r.ghost
-              text "held" class=Plate flex="none" testId=`ghost-${r.id}`
+              text "held" class=Stamp flex="none" testId=`ghost-${r.id}`
             if level == "rows"
               for tag in r.tags key=tag
-                text tag class=Tag flex="none" padding="0 5px" border="1px solid var(--line)" border-radius=2 max-width="12rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                text tag class=Tag flex="none" padding="1px 4px" border="1px solid var(--line)" border-radius=2 max-width="12rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
           if level == "tall" or level == "slabs" or (level == "rows" and not wide)
             row align-items="center" gap=10 min-width=0 flex-wrap="wrap"
-              text r.workspace class=Plate flex="none" color="ink.soft"
-              text r.viaName class=Plate flex="none"
+              text r.workspace class=Meta flex="none" color="ink.soft"
+              text r.viaName class=Meta flex="none"
               if r.model != "unknown"
                 row align-items="center" gap=5 flex="none" color="ink.mute"
                   Mark(name=r.by, size=11)
-                  text r.model class=Plate
-              text r.turns class=Plate flex="none"
-              text `${r.sum ? "Σ " : ""}${r.tokens} tokens` class=Plate flex="none"
+                  text r.model class=Meta
+              text r.turns class=Meta flex="none"
+              text `${r.sum ? "Σ " : ""}${r.tokens} tokens` class=Meta flex="none"
               // Unknown cost is `–`, never blank (A5).
               if r.cost != ""
-                text (r.sum ? `Σ ${r.cost}` : r.cost) class=Plate flex="none"
+                text (r.sum ? `Σ ${r.cost}` : r.cost) class=Meta flex="none"
               else
-                text "–" class=Plate flex="none" color="ink.mute" title="unpriced" testId=`cost-${r.id}`
+                text "–" class=Meta flex="none" color="ink.mute" title="unpriced" testId=`cost-${r.id}`
               if level != "rows"
                 for tag in r.tags key=tag
-                  text tag class=Tag flex="none" padding="0 5px" border="1px solid var(--line)" border-radius=2 max-width="12rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                  text tag class=Tag flex="none" padding="1px 4px" border="1px solid var(--line)" border-radius=2 max-width="12rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
           if (quote.id != "" or quoted) and level != "rail"
             text font-size=12 line-height="16px" min-height=16 color="ink.mute" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
               text quote.before
-              text quote.hit color="kept" font-weight=500
+              text quote.hit color="kept.ink" font-weight=500
               text quote.after
         if wide and level == "rows" and room >= 0
-          text r.workspace class=Plate flex="0 0 7rem" color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+          text r.workspace class=Meta flex="0 0 7rem" color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
           if room >= 1
             row align-items="center" gap=5 flex="0 0 10.5rem" min-width=0 color="ink.mute"
               if r.model != "unknown"
                 Mark(name=r.by, size=11)
-                text r.model class=Plate white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
+                text r.model class=Meta white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
           if room >= 2
             text r.turns class=Fact flex="0 0 4.5rem" text-align="right" color="ink.mute"
             text (r.sum ? `Σ${r.tokens}` : r.tokens) class=Fact flex="0 0 3.25rem" text-align="right"
@@ -136,7 +183,7 @@ component RowLine
           else
             text (r.sum ? `Σ${r.cost}` : r.cost) class=Fact flex="0 0 4rem" text-align="right"
         if r.why != "" and r.why != "no mention"
-          text r.why class=Fact font-size=11 color="kept" flex="none" white-space="nowrap" max-width="9rem" overflow="hidden" text-overflow="ellipsis"
+          text r.why class=Fact font-size=11 color="kept.ink" flex="none" white-space="nowrap" max-width="9rem" overflow="hidden" text-overflow="ellipsis"
         text r.when class=Fact color="ink.mute" text-align="right" white-space="nowrap"
           flex=(level == "rail" ? "none" : wide ? "0 0 5.25rem" : "none")
           padding=(level == "tall" ? "5px 0 0" : level == "slabs" ? "10px 0 0" : "0")
@@ -154,6 +201,6 @@ component Caret
       button press=toggle appearance="none" cursor="pointer" flex="none" width=22 align-self=(level == "rail" ? "center" : "flex-start") display="flex" align-items="center" justify-content="flex-start" color="ink.soft" font-size=13 tabindex=-1 -exact-hit-slop="2px"
         height=(level == "slabs" ? 32 : level == "tall" ? 26 : 20) margin=(level == "rail" ? "0" : level == "rows" ? "8px 0 0" : level == "tall" ? "14px 0 0" : "22px 0 0")
         aria-expanded=(r.fold == "open") aria-label=`${r.fold == "open" ? "Fold" : "Unfold"} ${plural(r.swarm, "sub-agent", "sub-agents")}` testId=`fold-${r.id}`
-        text (r.fold == "open" ? "▾" : "▸")
+        text (r.fold == "open" ? "▾" : "▸") class=Fact font-size=12 color="ink.soft"
     else
       view flex="none" width=22

@@ -10,7 +10,7 @@ import type { Dial } from '../dial';
 import { KIND_HATCH, type Hatch, type KindKey, type Rule } from '../economy';
 import { compact, dollars } from '../format';
 import { drawGlyph, harnessGlyph, vendorGlyph } from './glyphs';
-import { fillKind, mono, serif, type C2 } from './ink';
+import { display, fillKind, mono, sans, stampText, type C2 } from './ink';
 import { alpha, oreColour, type Palette } from './palette';
 import { drawDial } from './time';
 
@@ -99,6 +99,7 @@ const seedOf = (s: string) => {
   return h;
 };
 
+/** Telemetry set small and tracked: Martian Mono, as written (figures keep their case). */
 function tracked(c: C2, text: string, x: number, y: number, colour: string, px: number, track: number, align: CanvasTextAlign = 'left', weight = 400) {
   c.save();
   c.font = mono(px, weight);
@@ -106,7 +107,7 @@ function tracked(c: C2, text: string, x: number, y: number, colour: string, px: 
   c.textAlign = align;
   c.textBaseline = 'alphabetic';
   (c as { letterSpacing?: string }).letterSpacing = `${track}px`;
-  c.fillText(text.toUpperCase(), x, y);
+  c.fillText(text, x, y);
   c.restore();
 }
 
@@ -136,25 +137,28 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
   c.strokeRect(30.25, 30.25, CARD_W - 60.5, CARD_H - 60.5);
 
   // The head: what it is, and which.
-  tracked(c, 'siftd · assay certificate', M, 68, p.ink, 12, 2.6, 'left', 500);
-  tracked(c, `no. ${d.number}  ·  issued ${d.issued}`, CARD_W - M, 68, p.inkMute, 12, 2.2, 'right');
+  // A large stamp (16 px: two device pixels a design pixel on the 1200 px card).
+  stampText(c, 'siftd · assay certificate', M, 68, p.ink, 16, 'left', 2);
+  stampText(c, `no. ${d.number} · issued ${d.issued}`, CARD_W - M, 68, p.inkMute, 16, 'right', 2);
   c.fillStyle = alpha(p.ink, 0.4);
   c.fillRect(M, 84, CARD_W - 2 * M, 1);
 
   const scope = o.names && d.floorName !== '' ? d.floorName : d.scope;
-  tracked(c, `${scope}  ·  ${d.conversations.toLocaleString('en-US')} conversation${d.conversations === 1 ? '' : 's'}  ·  ${d.span}`, M, 122, p.inkSoft, 12.5, 1.8);
+  tracked(c, `${scope}  ·  ${d.conversations.toLocaleString('en-US')} conversation${d.conversations === 1 ? '' : 's'}  ·  ${d.span}`, M, 122, p.inkSoft, 12.5, 0.4);
 
   // The dividend: the one number the card is for.
   c.save();
   c.textBaseline = 'alphabetic';
   c.textAlign = 'left';
   const negative = d.kept !== null && d.kept < -0.005;
-  c.font = serif(42, true);
+  c.font = sans(42, true);
   c.fillStyle = p.ink;
   c.fillText(d.kept === null ? 'No known price' : negative ? 'Caching cost' : 'Caching kept', M - 2, 160);
-  c.font = serif(152);
+  // The hero numeral: Syne 700, tabular, tracked in by 0.03 em.
+  c.font = display(140);
+  (c as { fontVariantNumeric?: string }).fontVariantNumeric = 'tabular-nums';
   c.fillStyle = d.kept === null ? p.inkMute : negative ? p.inkSoft : p.kept;
-  (c as { letterSpacing?: string }).letterSpacing = '-3px';
+  (c as { letterSpacing?: string }).letterSpacing = '-4px';
   const numeral = d.kept === null ? '–' : dollars(Math.abs(d.kept));
   c.fillText(numeral, M - 6, 296);
   c.restore();
@@ -222,7 +226,7 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
   for (const h of d.harnesses.slice(0, 5)) mark(harnessGlyph(h.key), p.ink, h.count);
   x += 14;
   for (const l of d.labs.slice(0, 5)) mark(vendorGlyph(l.key), oreColour(p, labOre(l.key)), l.count);
-  tracked(c, d.pricedShare >= 0.9995 ? 'every token priced' : `priced ${(d.pricedShare * 100).toFixed(1)}% of tokens · the rest unpriced`, CARD_W - M, 640, p.inkMute, 10.5, 1.4, 'right');
+  tracked(c, d.pricedShare >= 0.9995 ? 'every token priced' : `priced ${(d.pricedShare * 100).toFixed(1)}% of tokens · the rest unpriced`, CARD_W - M, 640, p.inkMute, 10.5, 0, 'right');
 
   c.restore();
 }
@@ -244,7 +248,7 @@ function figures(c: C2, p: Palette, d: CardData, x: number, y: number) {
   rows.forEach(([label, value], i) => {
     const col = i % 2, row = Math.floor(i / 2);
     const lx = x + col * (colW + gapX), ly = y + row * 30;
-    tracked(c, label, lx, ly, p.inkMute, 10, 1.4);
+    stampText(c, label, lx, ly, p.inkMute, 8, 'left', 1);
     c.save();
     c.font = mono(14);
     c.fillStyle = p.ink;
@@ -262,7 +266,7 @@ function drawMiniFlow(c: C2, p: Palette, d: CardData, names: boolean, x: number,
   if (flow.nodes.length === 0) return;
   c.save();
   c.translate(x, y);
-  for (const s of flow.stages) tracked(c, s.title, s.x, -8, p.inkMute, 9, 1.4);
+  for (const s of flow.stages) stampText(c, s.title, s.x, -8, p.inkMute, 8, 'left', 1);
   c.globalCompositeOperation = p.dark ? 'screen' : 'multiply';
   for (const rb of flow.ribbons) {
     const top = ribbonPath(rb, 'top'), bottom = ribbonPath(rb, 'bottom');
