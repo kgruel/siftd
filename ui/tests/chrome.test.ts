@@ -166,8 +166,9 @@ group('the chrome\'s material', () => {
     for (const i of [0, 1]) {
       // A stamp a person must read on `sunk` (the well's hints, the flush hopper) is ink.soft (direction.md rulings).
       expect(Math.abs(apcaLc(T['ink.soft']![i], T.sunk![i]))).toBeGreaterThanOrEqual(60);
-      // The die: page letters on ink at rest, on kept.ink while a draft is live.
-      expect(Math.abs(apcaLc(T.page![i], T.ink![i]))).toBeGreaterThanOrEqual(75);
+      // The die: key.on.ink letters on key.on at rest (page on ink by Day, chalk on the structural blue by
+      // Night), page letters on kept.ink while a draft is live.
+      expect(Math.abs(apcaLc(T['key.on.ink']![i], T['key.on']![i]))).toBeGreaterThanOrEqual(i === 0 ? 75 : 60);
       expect(Math.abs(apcaLc(T.page![i], T['kept.ink']![i]))).toBeGreaterThanOrEqual(60);
       // The open plate and the picked hint: kept.ink stamps and ink values on kept.wash.
       expect(Math.abs(apcaLc(T['kept.ink']![i], T['kept.wash']![i]))).toBeGreaterThanOrEqual(60);
@@ -197,8 +198,12 @@ group('the bar', () => {
     expect(count).toContain(`min-width=(\`\${sieve.total}\`.length * (wide ? ${+(26 * em).toFixed(2)} : ${+(21 * em).toFixed(2)}))`);
   });
 
-  test('the die is ink at rest and pyrite while a draft is live; a strike drives it 1 px and restarts on the next', () => {
-    expect(app).toContain('background-color=(draft != "" ? "kept.ink" : "ink") color="page" testId="die"');
+  test('the die is a latched key\'s ground at rest (never chalk-white at Night) and pyrite while a draft is live; a strike drives it 1 px and restarts on the next', () => {
+    expect(app).toContain('background-color=(draft != "" ? "kept.ink" : "key.on") color=(draft != "" ? "page" : "key.on.ink") testId="die"');
+    const T = tokens();
+    expect(T['key.on']![0]).toBe(T.ink![0]);
+    expect(T['key.on.ink']![0]).toBe(T.page![0]);
+    expect(T['key.on']![1]).not.toBe(T.ink![1]);
     expect(app).toContain('animation=(still or strikes == 0 ? "none" : `${strikes % 2 == 0 ? "strike" : "strikeAgain"} 170ms');
     for (const k of ['strike', 'strikeAgain']) expect(app).toMatch(new RegExp(`keyframes ${k}\\n  35% translate="1px 1px" background-color="kept"`));
     for (const k of ['cool', 'coolAgain']) expect(app).toMatch(new RegExp(`keyframes ${k}\\n  from border-color="kept" background-color="kept.wash"`));

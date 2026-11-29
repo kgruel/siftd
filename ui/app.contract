@@ -786,9 +786,10 @@ component App
           background-color="sunk" border-radius=2
           border=(typing ? "1.5px solid var(--kept.ink)" : "1.5px solid var(--line.strong)")
           box-shadow=(dark ? "none" : "inset 2px 2px 0 color-mix(in srgb, var(--shadow) 14%, transparent)")
-          // The field's die: a solid stamp, ink at rest and pyrite while a draft is live. A mesh stood up
-          // strikes it (`strike`).
-          text "sift" class=Stamp aria-hidden=true flex="none" padding="3px 5px 2px" border-radius=1 background-color=(draft != "" ? "kept.ink" : "ink") color="page" testId="die"
+          // The field's die: a solid stamp, at rest a latched key's ground (`key.on`: ink by Day, the structural
+          // blue by Night, never a chalk-white block in the bath) and pyrite while a draft is live. A mesh
+          // stood up strikes it (`strike`).
+          text "sift" class=Stamp aria-hidden=true flex="none" padding="3px 5px 2px" border-radius=1 background-color=(draft != "" ? "kept.ink" : "key.on") color=(draft != "" ? "page" : "key.on.ink") testId="die"
             animation=(still or strikes == 0 ? "none" : `${strikes % 2 == 0 ? "strike" : "strikeAgain"} 170ms cubic-bezier(0.23, 1, 0.32, 1)`)
           input id="field" value=draft input=edit submit=commit focus=began blur=ended autofocus=(not reading)
             placeholder="a word, in:name, via:service, by:lab, #label, 7d, $>5" aria-label="Add a mesh" testId="field"

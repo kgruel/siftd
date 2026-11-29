@@ -401,7 +401,8 @@ from the App's `provide` instead of a prop.
 latched one and is Escape's way back); on a phone the mark alone stands for the
 wordmark, so the well keeps its room. The bar's well is sunk into it (`sunk`, a 1.5 px rim, the sun's
 2 px cast into it by Day), its rim pyrite while it has the focus; at its head
-the `SIFT` die, a solid stamp, ink at rest and pyrite while a draft is live.
+the `SIFT` die, a solid stamp on a latched key's ground at rest (`key.on`: ink by
+Day, the structural blue by Night) and pyrite while a draft is live.
 The count is the bar's one loud number, in Syne's tabular figures with its room
 kept for the most it can be (on a narrow window `of N` stands under it, as on a
 gauge). A bay's nameplate is a riveted plate bolted over the bay (a draft's is a
