@@ -6,7 +6,7 @@
 import { describe as group, expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { KEPT_P3_DARK, oklchOf, oklchOfP3 } from '../lib/field/palette';
+import { KEPT_P3_DARK, LIGHT, floorOf, oklchOf, oklchOfP3 } from '../lib/field/palette';
 import { P3_DARK } from '../lib/plates/palette';
 import { CHARS, MONO_EM, SANS_ADVANCE, SANS_UNITS, STAMP_ADVANCE, STAMP_PX, STAMP_TRACK, STAMP_UNITS, stampWidth } from '../lib/type';
 
@@ -68,6 +68,21 @@ group('the tokens, proved', () => {
     }
   });
 
+  test('small text on the stage\'s own ground: ink.soft, kept.ink and moss on the floor as it reads (the Day concrete at its aggregate\'s mean, the bath by Night), |Lc| >= 60', () => {
+    // The floor the canvas stands in for is app.tamber's page with the aggregate laid over it by Day.
+    expect(LIGHT.page).toBe(T.page![0]);
+    for (const [scheme, i] of SCHEMES) {
+      const ground = floorOf(i === 1);
+      for (const t of ['ink.soft', 'kept.ink', 'moss']) expect([scheme, t, Math.abs(apcaLc(T[t]![i], ground)) >= 60]).toEqual([scheme, t, true]);
+    }
+    // `ink.mute` falls just under the bar on the Day concrete, so the stage's readings are set in ink.soft:
+    // the plate's cost scale (and the via/by strip's counts, parts.contract ShareLine).
+    expect(Math.abs(apcaLc(T['ink.mute']![0], floorOf(false)))).toBeLessThan(60);
+    const app = read('app.contract');
+    expect(app.match(/text d\.label class=Meta font-size=9 color="ink\.soft"/g)?.length).toBe(2);
+    expect(app).not.toMatch(/text d\.label class=Meta[^\n]*color="ink\.mute"/);
+  });
+
   test('large display numerals: kept on page and raised, |Lc| >= 45', () => {
     for (const [scheme, i] of SCHEMES) for (const g of ['page', 'raised']) expect([scheme, g, Math.abs(apcaLc(T.kept![i], T[g]![i])) >= 45]).toEqual([scheme, g, true]);
   });
@@ -124,20 +139,15 @@ group('the tokens, proved', () => {
 
   test('a lifted slab\'s offset is the sun\'s solid shadow by Day and a wireframe of blueprint line on the bath by Night', () => {
     // Day: fill and edge are the cast colour, so the two-layer offset is one solid shadow.
-    for (const k of ['slab.fill', 'slab.edge', 'slab.edge.kept']) expect([k, T[k]![0]]).toEqual([k, T.shadow![0]]);
-    // Night: the bath inside the outline, the outline in the structural line (a muted pyrite round the loupe).
+    for (const k of ['slab.fill', 'slab.edge']) expect([k, T[k]![0]]).toEqual([k, T.shadow![0]]);
+    // Night: the bath inside the outline, the outline in the structural line, round the pyrite-edged loupe too
+    // (a second gold outline 4 px behind its rim read as misregistration): no slab has an edge of its own.
     expect(T['slab.fill']![1]).toBe(T.page![1]);
     expect(T['slab.edge']![1]).toBe(T['line.strong']![1]);
-    const [Lk, , Hk] = oklchOf(T.kept![1]), [Le, Ce, He] = oklchOf(T['slab.edge.kept']![1]), [Ls] = oklchOf(T['line.strong']![1]);
-    expect(Math.abs(He - Hk)).toBeLessThan(4);
-    expect(Le).toBeLessThan(Lk - 0.15);
-    expect(Math.abs(Le - Ls)).toBeLessThan(0.1);
-    expect(Ce).toBeGreaterThan(0.06);
-    // Each outline reads on the bath as a hairline, not a glow: well clear of it, well short of the pyrite and the chalk.
-    for (const k of ['slab.edge', 'slab.edge.kept']) {
-      const lc = Math.abs(apcaLc(T[k]![1], T.page![1]));
-      expect([k, lc >= 15 && lc <= 45]).toEqual([k, true]);
-    }
+    expect(Object.keys(T).filter((k) => k.startsWith('slab.')).sort()).toEqual(['slab.edge', 'slab.fill']);
+    // The outline reads on the bath as a hairline, not a glow: well clear of it, well short of the pyrite and the chalk.
+    const lc = Math.abs(apcaLc(T['slab.edge']![1], T.page![1]));
+    expect(lc >= 15 && lc <= 45).toBe(true);
   });
 
   test('a key\'s 2 px offset is the sun\'s shadow by Day and a solid deep cobalt edge by Night, between the bath and the key\'s own border', () => {
@@ -151,11 +161,12 @@ group('the tokens, proved', () => {
   test('every lifted slab takes the one recipe, and no 4 px offset is written by hand', () => {
     const parts = read('parts.contract');
     expect(parts).toContain('style Slab\n  box-shadow="4px 4px 0 -1px var(--slab.fill), 4px 4px 0 0 var(--slab.edge)"');
-    expect(parts).toContain('style SlabKept\n  box-shadow="4px 4px 0 -1px var(--slab.fill), 4px 4px 0 0 var(--slab.edge.kept)"');
+    // Two offset recipes in all, the slab's and the key's: the pyrite-edged loupe is a slab like the rest.
+    expect(parts).not.toMatch(/style SlabKept|slab\.edge\.kept/);
     const app = read('app.contract');
-    expect(app).toMatch(/class=SlabKept[^\n]*border="1\.5px solid var\(--kept\)"/);
+    expect(app).toMatch(/class=Slab [^\n]*border="1\.5px solid var\(--kept\)"/);
     expect(app).toMatch(/testId="legend"/);
-    expect(app.match(/class=Slab\b/g)?.length).toBe(2);
+    expect(app.match(/class=Slab\b/g)?.length).toBe(3);
     for (const f of ['app.contract', 'parts.contract']) expect([f, /4px 4px 0 var\(--shadow\)/.test(read(f))]).toEqual([f, false]);
   });
 });

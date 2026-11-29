@@ -3,16 +3,16 @@
 // (ui/target/identity/shots/stage/).
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { AGGREGATE, CAST_ALPHA, DARK, LIGHT, ORES, PALE_DARK, floorOf, oklchOf, paint } from '../lib/field/palette';
-import { DATUM, FIN_LIFT, FIN_W, LIFT_PX, LIFT_STEPS, READING, RETICLE, RULE, castOffset, finOpenings, groundOfReading, readingAt, resetDraw } from '../lib/field/draw';
+import { AGGREGATE, ALPHAS, CAST_ALPHA, DARK, LIGHT, ORES, PAPER, PAPER_ALPHA, floorOf, oklchOf, paint, withAlpha } from '../lib/field/palette';
+import { BAR_TIES, DATUM, FIN_FOOT, FIN_HEAD, FIN_LIFT, FIN_W, LIFT_PX, LIFT_STEPS, READING, RETICLE, RULE, castOffset, finOpenings, groundOfReading, readingAt, resetDraw } from '../lib/field/draw';
 import { STAMP_PX } from '../lib/plates/ink';
 import { stampWidth } from '../lib/type';
 import { CAPTION_PX, captionW } from '../lib/field/ghosts';
-import { MARK_NAMED, MARK_YEAR, DIAMOND, FIELD, HELD, HOLLOW, JEWEL, WEAVE, blankTargets, keepTargets, resetTargets, type Strata, type Targets } from '../lib/field/store';
-import { resetSim } from '../lib/field/sim';
-import { resetLens } from '../lib/field/lens';
+import { MARK_NAMED, MARK_YEAR, DIAMOND, FIELD, HELD, HOLLOW, JEWEL, MERGED, WEAVE, blankTargets, keepTargets, resetTargets, type Strata, type Targets } from '../lib/field/store';
+import { NODES, resetSim, wires, wiresAwake } from '../lib/field/sim';
+import { EDGE, LOUPE_R, magnification, pick, resetLens, reveal } from '../lib/field/lens';
 import { drawField } from '../lib/field';
-import { drawStrata } from '../lib/field/strata';
+import { BEDDING, HELD_LINE, drawStrata } from '../lib/field/strata';
 import { APEX_TICK, DASH_PERIOD, RAMP_PX, ARC_SEGS, ghostStrokes, ghostsOf, resetGhosts } from '../lib/field/ghosts';
 import { CARD, CARD_REACH, CARD_TOP, cardFor, hideCard, placeCard, showCard } from '../lib/field/card';
 import { readingOf } from '../lib/field/clock';
@@ -38,6 +38,12 @@ function recorder(dark = false) {
   });
   return { ctx, calls };
 }
+/** Two sRGB colours' distance in OKLab. */
+const oklabDistance = (a: string, b: string) => {
+  const ab = (h: string) => { const [L, C, H] = oklchOf(h); return [L, C * Math.cos((H * Math.PI) / 180), C * Math.sin((H * Math.PI) / 180)]; };
+  const x = ab(a), y = ab(b);
+  return Math.hypot(x[0]! - y[0]!, x[1]! - y[1]!, x[2]! - y[2]!);
+};
 const frame = (time: number, cause = 'mount') => ({ time, mounted: 0, cause, causes: [cause], width: 1440, height: 238, pixelWidth: 1440, pixelHeight: 238, scale: 1 }) as any;
 
 /** Grains resting in a row at the floor: kept beads, or held by the first mesh. */
@@ -69,6 +75,16 @@ group('the floor is formwork, surveyed from the pan\'s edge and the floor line',
     expect(contract).toMatch(/svg position="absolute" top=geo\.fieldY left=0 width=geo\.width height=geo\.fieldH pointer-events="none" aria-hidden=true testId="formwork"/);
   });
 
+  test('registration marks hold the stage\'s corners in the crop margin, 4 px clear of any box: none in the top-left, where the hopper\'s key stands', () => {
+    const marks = /path d=`(M[^`]*)`\n\s+fill="none" stroke=\(dark \? "var\(--ink\.soft\)" : "var\(--ink\.mute\)"\)/.exec(contract);
+    expect(marks).not.toBeNull();
+    const starts = marks![1]!.match(/M[^MHV]*/g)!;
+    expect(starts.length).toBe(3);
+    // No arm near the top-left corner (the risen hopper key's box starts at 5.5, 6).
+    expect(starts).not.toContain('M4.5 12');
+    expect(marks![1]).not.toMatch(/M4\.5 (4\.5|12)[VH]/);
+  });
+
   test('by Day the aggregate tooth; by Night the bath is clean; the texture stays for the journeys', () => {
     expect(contract).toContain('testId="texture"');
     expect(contract).toMatch(/if not dark\n\s+rect x=0 y=0 width="100%" height="100%" filter="url\(#fibre\)"/);
@@ -84,14 +100,28 @@ group('each screen is a weir fin whose openings are its weave', () => {
     });
     return a;
   };
-  test('every opening lies within the fin, and a coarse fin is more open than a fine one', () => {
+  test('every opening lies within the fin, under its solid head and over its solid footing, and a coarse fin is more open than a fine one', () => {
+    expect(FIN_HEAD).toBe(4);
+    expect(FIN_FOOT).toBe(4 + FIN_LIFT);
     for (const weave of Object.values(WEAVE)) {
-      finOpenings(weave, 6, 0, 200, (...p) => {
-        for (let q = 0; q < 8; q += 2) { expect(p[q]!).toBeGreaterThanOrEqual(0); expect(p[q]!).toBeLessThanOrEqual(FIN_W); expect(p[q + 1]!).toBeGreaterThanOrEqual(0); expect(p[q + 1]!).toBeLessThanOrEqual(200); }
-      });
+      for (const gap of [3, 6, 12]) {
+        finOpenings(weave, gap, 0, 200, (...p) => {
+          for (let q = 0; q < 8; q += 2) { expect(p[q]!).toBeGreaterThanOrEqual(0); expect(p[q]!).toBeLessThanOrEqual(FIN_W); expect(p[q + 1]!).toBeGreaterThanOrEqual(FIN_HEAD); expect(p[q + 1]!).toBeLessThanOrEqual(200 - FIN_FOOT); }
+        });
+      }
       if (weave === WEAVE.bar) continue; // one gate, whatever it holds
       expect(area(weave, 12)).toBeGreaterThan(area(weave, 3));
     }
+  });
+
+  test('a bar screen is tied across, closer the finer: two bar screens differ in rhythm, not only in slot width', () => {
+    const rows = (gap: number) => { const tops = new Set<number>(); finOpenings(WEAVE.facet, gap, 0, 200, () => {}, (_x0, y0) => { tops.add(y0); }); return [...tops].sort((a, b) => a - b); };
+    const coarse = rows(12), medium = rows(6), fine = rows(3);
+    expect(coarse.length).toBeGreaterThanOrEqual(2);
+    expect(medium.length).toBeGreaterThan(coarse.length);
+    expect(fine.length).toBeGreaterThan(medium.length);
+    expect(coarse[1]! - coarse[0]!).toBe(BAR_TIES * 12);
+    expect(fine[1]! - fine[0]!).toBe(BAR_TIES * 3);
   });
 
   function screens(dark: boolean) {
@@ -122,6 +152,13 @@ group('each screen is a weir fin whose openings are its weave', () => {
     const covered = runs.reduce((h, r) => h + (r.a[2] as number) * (r.a[3] as number), 0);
     expect(covered).toBeLessThan(0.8 * FIN_LIFT * (74 + 140 - FIN_LIFT));
     expect(covered).toBeGreaterThan(0.2 * FIN_LIFT * (74 + 140 - FIN_LIFT));
+    // Closed ends: under the head and over the floor line the cast is solid across the band, so it meets the fin's foot.
+    const shaded = (x: number, y: number) => runs.some((r) => x >= (r.a[0] as number) - 1e-6 && x <= (r.a[0] as number) + (r.a[2] as number) + 1e-6 && y >= (r.a[1] as number) - 1e-6 && y <= (r.a[1] as number) + (r.a[3] as number) + 1e-6);
+    const floor = 74 + 140;
+    for (let x = 100 + FIN_W + 0.25; x < 100 + FIN_W + FIN_LIFT; x += 0.5) {
+      for (let y = FIN_LIFT + 0.25; y < FIN_LIFT + FIN_HEAD; y += 0.5) expect([x, y, shaded(x, y)]).toEqual([x, y, true]);
+      for (let y = floor - FIN_HEAD + 0.25; y < floor; y += 0.5) expect([x, y, shaded(x, y)]).toEqual([x, y, true]);
+    }
     expect(night.calls.filter((k) => k.k === 'fillRect' && k.style.startsWith(ink(night.P))).length).toBe(0);
     expect(FIN_LIFT).toBe(4);
   });
@@ -174,36 +211,46 @@ group('one sun on the grains', () => {
     expect(calls.some((k) => k.style.startsWith('rgba(4, 8, 16') || k.stroke.startsWith('rgba(4, 8, 16'))).toBe(false);
   });
 
-  test('by Night what is held is a pale silhouette: low chroma, cool, lighter than the bath, its lab only whispered; the kept keep their ores', () => {
-    const bath = oklchOf(DARK.sunk)[0];
-    PALE_DARK.forEach((p, c) => {
-      for (const h of [p.bead, p.rim, p.tint, p.base, p.shade]) {
-        const [L, C, H] = oklchOf(h);
-        expect(C).toBeLessThan(0.05);
-        expect(L).toBeGreaterThan(bath + 0.15);
-        // Cool: toward the bath's blue.
-        expect(H).toBeGreaterThan(180);
-        expect(H).toBeLessThan(300);
-      }
-      // Far quieter than its ore, which is what the kept are drawn in (slate is a quiet ore already).
-      const ore = oklchOf(DARK[ORES[c]!])[1];
-      if (ore > 0.08) expect(oklchOf(p.bead)[1]).toBeLessThan(ore / 2);
-    });
-    // Each lab still tells from the others, a little.
-    const hues = new Set(PALE_DARK.map((p) => p.bead));
-    expect(hues.size).toBe(ORES.length);
-    // Night's held paint is the silhouettes; Day's is the ores themselves (matte, but their own).
-    expect(paint(true).held.ore).toEqual(PALE_DARK.map((p) => p.bead));
-    expect(paint(false).held.ore).toEqual(paint(false).ore);
-    expect(paint(true).ore[0]).toBe(DARK['ore.clay']);
+  test('held is a flat body, the lab in the line: by Night the paper (one tone for every lab) with a 1 px rim in its ore; by Day the ore itself', () => {
+    // The paper is the chalk at PAPER_ALPHA over the bays' ground: lighter than the bath, of almost no chroma.
+    expect(PAPER).toBe(`#${[1, 3, 5].map((k) => Math.round(0.16 * parseInt(DARK.ink.slice(k, k + 2), 16) + 0.84 * parseInt(DARK.sunk.slice(k, k + 2), 16)).toString(16).padStart(2, '0')).join('')}`);
+    expect(PAPER_ALPHA).toBe(0.16);
+    const [L, C] = oklchOf(PAPER);
+    expect(L).toBeGreaterThan(oklchOf(DARK.sunk)[0] + 0.1);
+    expect(C).toBeLessThan(0.03);
+    const N = paint(true), D = paint(false);
+    // One body for every lab; the rims and the hollow beads' strokes are the ores, which are what tell the labs apart.
+    expect(new Set(N.held.fills.filter((_, k) => k % ALPHAS === ALPHAS - 1)).size).toBe(1);
+    expect(N.held.fills[ALPHAS - 1]).toBe(withAlpha(PAPER, 1));
+    expect(N.held.ore).toEqual(ORES.map((o) => DARK[o]));
+    expect(N.held.rims).toEqual(N.fills);
+    expect(N.held.rimW).toBe(1);
+    for (let a = 0; a < ORES.length; a++) for (let b = a + 1; b < ORES.length; b++) expect(oklabDistance(N.held.ore[a]!, N.held.ore[b]!)).toBeGreaterThanOrEqual(0.1);
+    // Day's held paint is the ores themselves (matte, but their own).
+    expect(D.held.ore).toEqual(D.ore);
+    expect(D.held.fills).toEqual(D.fills);
+    expect(N.ore[0]).toBe(DARK['ore.clay']);
+    // Nothing is shifted toward the bath's blue any more: the paper is the chalk itself, laid thin.
+    expect(readFileSync(new URL('../lib/field/palette.ts', import.meta.url), 'utf8')).not.toMatch(/COOL_H|paleOf|PALE_DARK/);
   });
 
-  test('by Night a held grain is drawn in its silhouette, and a kept one in its ore', () => {
+  test('by Night a held bead is drawn in the paper with a 1 px rim of its ore, and a kept one in its ore', () => {
     const held = still(row(3, () => FIELD | HELD), true), kept = (resetTargets(), resetDraw(), still(row(3, () => FIELD), true));
     const P = paint(true);
     expect(held.some((k) => k.k === 'fill' && k.style === P.held.fills[7])).toBe(true);
     expect(held.some((k) => k.k === 'fill' && k.style === P.fills[7])).toBe(false);
+    expect(held.some((k) => k.k === 'stroke' && k.stroke === P.fills[7] && k.width === 1)).toBe(true);
     expect(kept.some((k) => k.k === 'fill' && k.style === P.fills[7])).toBe(true);
+  });
+
+  test('no stone carries a glint, in either scheme: the lit ore is the fill itself', () => {
+    for (const dark of [false, true]) {
+      resetTargets(); resetDraw();
+      const calls = still(row(6, () => FIELD | JEWEL), dark);
+      // A glint was a 1x1 fillRect in plaster white or chalk.
+      expect(calls.filter((k) => k.k === 'fillRect' && k.a[2] === 1 && k.a[3] === 1).length).toBe(0);
+    }
+    expect('glint' in paint(true)).toBe(false);
   });
 
   test('only what is kept emits: a bay\'s crest jewels do not glow, the heaviest kept do', () => {
@@ -233,6 +280,30 @@ group('one sun on the grains', () => {
     expect(pan.filter((k) => k.k === 'stroke' && k.width === 0.75).length).toBeGreaterThan(0);
     expect(bay.filter((k) => k.k === 'stroke' && k.width === 0.75).length).toBe(0);
   });
+  test('a bay\'s band is one flat fill in both schemes (its ore by Day, the paper by Night); the pan\'s horizon keeps its ramp', () => {
+    const rgb = (h: string) => `rgb(${[1, 3, 5].map((k) => parseInt(h.slice(k, k + 2), 16)).join(', ')})`;
+    const fills = (bay: number, dark: boolean) => { const r = recorder(dark); drawStrata(r.ctx, paint(dark), body(bay), 1); return r.calls.filter((k) => k.k === 'fill').map((k) => k.style); };
+    // By Day each band is its lab's ore, flat: no gradient.
+    expect(new Set(fills(0, false))).toEqual(new Set([rgb(LIGHT['ore.clay']), rgb(LIGHT['ore.jade'])]));
+    // By Night every band is the paper, the same for every lab.
+    expect(new Set(fills(0, true))).toEqual(new Set([rgb(PAPER)]));
+    // The kept horizon keeps its ramp (a gradient a band).
+    for (const dark of [false, true]) expect(fills(-1, dark).some((s) => s === '[object Object]')).toBe(true);
+  });
+
+  test('by Night a bay\'s lab is in its lines: each band\'s crest and contact 1 px in its ore, no light added, no chalk bedding over them', () => {
+    const r = recorder(true);
+    drawStrata(r.ctx, paint(true), body(0), 1);
+    const ore = (o: string) => `rgba(${[1, 3, 5].map((k) => parseInt(DARK[o as 'ore.clay'].slice(k, k + 2), 16)).join(', ')}, `;
+    const strokes = r.calls.filter((k) => k.k === 'stroke');
+    // The crest in both bands' ores (each where its band is the top one), 1 px.
+    for (const o of ['ore.clay', 'ore.jade']) expect(strokes.some((k) => k.stroke === `${ore(o)}${HELD_LINE.crest})` && k.width === HELD_LINE.width)).toBe(true);
+    // The lower band's contact with the band above, its ore, clipped to its inside (twice as wide as it shows).
+    expect(strokes.some((k) => k.stroke === `${ore('ore.clay')}${HELD_LINE.contact})` && k.width === 2 * HELD_LINE.width)).toBe(true);
+    expect(strokes.some((k) => k.op === 'lighter')).toBe(false);
+    expect(strokes.some((k) => k.width === BEDDING.width)).toBe(false);
+  });
+
   test('by Night the horizon\'s crest is drawn again in chalk; a bay\'s crest adds no light', () => {
     const draw = (bay: number) => { const r = recorder(true); drawStrata(r.ctx, paint(true), body(bay), 1); return r.calls; };
     const pan = draw(-1), bay = draw(0);
@@ -308,6 +379,32 @@ group('drafted lines', () => {
     expect(MARK_NAMED).toBe(1);
   });
 
+  test('with nothing kept the ruler draws no dates: a plain floor line and its ticks', () => {
+    // The view names no period on a time ruler while nothing is kept...
+    expect(contract).toContain('for b in (sieve.kept > 0 or (arrange != "when" and arrange != "plate") ? sieve.bins : []) key=b.token');
+    // ...and the canvas lays no named or year graduation, only the minor ticks.
+    const items = world(200, { every: DAY });
+    const graduations = (band: number) => {
+      resetTargets(); resetDraw(); resetSim();
+      const { t } = lay(items, { committed: 1, band: items.map(() => band), stack: 'm0' });
+      const { ctx, calls } = recorder(false);
+      drawField('fieldStill', [t.seq, true], ctx, frame(0));
+      const P = paint(false);
+      return { kept: t.kept, long: calls.filter((k) => k.k === 'stroke' && (k.stroke === P.t['ink.mute'] || k.stroke === P.t['ink.soft'])).length, minor: calls.filter((k) => k.k === 'stroke' && k.stroke === P.t['ink.faint']).length };
+    };
+    const none = graduations(0), all = graduations(1);
+    expect(none.kept).toBe(0);
+    expect(none.long).toBe(0);
+    expect(none.minor).toBeGreaterThan(0);
+    expect(all.kept).toBe(200);
+    expect(all.long).toBeGreaterThan(0);
+  });
+
+  test('the wide list\'s `N more` is grouped above 9,999, as every count is (T10)', () => {
+    expect(contract).not.toContain('text `${sieve.more} more`');
+    expect(contract.match(/text `\$\{grouped\(sieve\.more\)\} more`/g)?.length).toBe(3);
+  });
+
   test('the period names stand right of their graduation on the clock', () => {
     expect(contract).toContain('padding-left=(arrange == "when" or arrange == "plate" ? 4 : 0)');
   });
@@ -374,6 +471,61 @@ group('the loupe: its card, its reticle, its crosshair', () => {
     expect(calls.some((k) => k.k === 'fillText' && k.a[0] === readingOf(t.clock!, t.at[i]!))).toBe(true);
   });
 
+  test('a card never stands without its ring: while the fins still bow after the grains land, the loupe rings the grain the card is of, and asks to draw again until they rest', () => {
+    const { t } = lay(world(120, { every: DAY / 2 }));
+    const i = Array.from({ length: t.n }, (_, k) => k).find((k) => (t.f[k]! & FIELD) !== 0 && t.x[k]! > 400)!;
+    const gx = t.x[i]!, gy = t.y[i]!, lx = Math.max(0, Math.floor(gx) - LOUPE_W / 2);
+    drawField('fieldStill', [t.seq, true], recorder(false).ctx, frame(0));
+    // The grains have landed (none awake), and a fin still rides to its place: the card's source answers now.
+    wires.set('bowing', { key: 'bowing', x: 0, v: 0, tx: 300, d: new Float32Array(NODES), dv: new Float32Array(NODES), screen: { key: 'bowing', x: 300, weave: WEAVE.time, spacing: 6, negate: false, draft: false, empty: false }, seen: -1 });
+    expect(wiresAwake()).toBe(true);
+    const { ctx, calls } = recorder(false);
+    const again = drawField('fieldLoupe', [t.seq, false, gx, gy, lx, '', '', false], ctx, frame(16));
+    expect(calls.some((k) => k.k === 'arc' && k.a[2] === RETICLE.r && Math.abs((k.a[0] as number) - gx) < 1e-3)).toBe(true);
+    // Its glass opens once the fins rest: until then the loupe asks for frames.
+    expect(again).toBe(true);
+  });
+
+  test('over the pan\'s band the loupe finds a grain of the pan, never one a bay holds', () => {
+    const items = world(300, { every: DAY / 4 });
+    const { t } = lay(items, { committed: 1, band: items.map((_, k) => (k % 3 === 0 ? 0 : 1)), stack: 'm0' });
+    const k = t.clock!;
+    // A bay's crest jewel within the loupe's reach of the field's left edge, as the old rule would have found.
+    const jewels = Array.from({ length: t.n }, (_, q) => q).filter((q) => (t.f[q]! & (HELD | JEWEL)) === (HELD | JEWEL) && !(t.f[q]! & MERGED));
+    expect(jewels.some((q) => k.x0 - t.x[q]! < LOUPE_R)).toBe(true);
+    let found = 0;
+    for (let x = k.x0 - 6; x < k.x0 + 60; x += 3) {
+      for (let y = t.fieldY; y <= t.fieldY + t.fieldH; y += 4) {
+        resetLens();
+        const q = pick(t, x, y);
+        if (q < 0) continue;
+        found++;
+        expect(t.f[q]! & FIELD).toBe(FIELD);
+      }
+    }
+    expect(found).toBeGreaterThan(0);
+  });
+
+  test('the dense pan\'s pane is clamped to the pan\'s own span: near either end it never crosses the gate, and the pick reads the same pane', () => {
+    const t = lay(world(6000, { every: DAY / 100 })).t, k = t.clock!, m = magnification(t);
+    expect(t.horizon).toBe(true);
+    for (const fx of [k.x0 - EDGE, k.x0, k.x0 + 20, k.x0 + LOUPE_R - 1, k.x1 - 20, k.x1 + EDGE]) {
+      resetLens();
+      const r = reveal(t, fx, m);
+      expect(r.x0).toBeGreaterThanOrEqual(k.x0 - EDGE);
+      expect(r.x1).toBeLessThanOrEqual(k.x1 + EDGE);
+      for (let q = 0; q < r.n; q++) { expect(r.x[q]!).toBeGreaterThanOrEqual(r.x0); expect(r.x[q]!).toBeLessThanOrEqual(r.x1); }
+    }
+    // The pane is drawn on that span: its ground and its frame start at the clamped edge.
+    const fx = k.x0 + 20;
+    drawField('fieldStill', [t.seq, true], recorder(false).ctx, frame(0));
+    const { ctx, calls } = recorder(false);
+    drawField('fieldLoupe', [t.seq, true, fx, t.fieldY + t.fieldH - 10, 0, '', '', false], ctx, frame(0));
+    const pane = calls.find((c) => c.k === 'fillRect' && c.style === paint(false).t.page);
+    expect(pane).toBeDefined();
+    expect(pane!.a[0]).toBe(k.x0 - EDGE);
+  });
+
   test('the reading stands on the floor\'s own ground, 2 px clear all round, under the ruler\'s minor graduations; a name it touches is hidden whole', () => {
     expect(READING.clear).toBe(2);
     // The ground starts under the minor graduations, so they stay whole along the ruler.
@@ -435,7 +587,7 @@ group('the loupe: its card, its reticle, its crosshair', () => {
   });
 
   test('the card is the brief\'s construction, its size and place counted, and on the plate the crosshair runs on to the scale', () => {
-    expect(contract).toContain('class=SlabKept background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="12px 14px"');
+    expect(contract).toContain('class=Slab background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="12px 14px"');
     expect(contract).toContain('width=lens.w height=lens.h box-sizing="border-box"');
     expect(contract).toContain('translate=`${lens.cx}px ${lens.cy}px`');
     expect(contract).toContain('text lens.cache color="moss"');

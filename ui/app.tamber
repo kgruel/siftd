@@ -23,10 +23,9 @@ theme
   shadow = light-dark(#131f2e, #040810)
   // A lifted slab's 4 px offset (parts.contract `Slab`): by Day the sun's solid shadow (fill and edge are
   // both `shadow`); by Night nothing casts, so the offset is the displaced slab's outline, 1 px of
-  // blueprint line (`line.strong`; a muted pyrite round the pyrite-edged loupe) with the bath inside it.
+  // blueprint line (`line.strong`, round the pyrite-edged loupe too) with the bath inside it.
   slab.fill = light-dark(#131f2e, #0b1421)
   slab.edge = light-dark(#131f2e, #406291)
-  slab.edge.kept = light-dark(#131f2e, #8d7030)
   // A key latched down: ink with page letters by Day; by Night the structural blue with chalk letters,
   // pressed in, so a latched key never outshines the pyrite.
   key.on = light-dark(#131f2e, #406291)

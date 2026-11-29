@@ -180,31 +180,20 @@ export const rgba = (h: string, a: number) => {
 /** Alpha is drawn in this many steps, so a frame sets at most COLOURS * ALPHAS fill styles per shape. */
 export const ALPHAS = 8;
 
-// ---- Night: what is held is an unexposed silhouette --------------------------------------------
-// On a cyanotype what blocked the light stays pale. By Night a grain a mesh holds back, its bay's
-// sediment and that sediment's crest jewels are such silhouettes: cool, pale, of low chroma, each
-// keeping only a whisper of its lab's hue, so the kept, drawn in their full ores, are what is lit.
-// By Day the held keep their ores (matte: no glint, no cast shadow).
+// ---- Held is a flat body; the lab is in the line ------------------------------------------------
+// What a mesh holds lies flat and matte: one flat fill a stratum, no tone ramp (the pan's horizon is
+// kept matter, lit, and keeps its ramp). By Day that fill is the lab's ore. By Night it is the
+// unexposed paper of the print, the same for every lab (blueprint chalk at PAPER_ALPHA over the bath),
+// and the lab is drawn as line: each band's crest and contact, a held bead's rim, 1 px in its Night ore,
+// added light none. So a held bead is a pale body with an ore rim, and a bay says which labs it holds
+// in both schemes. Lines drawn source-over emit nothing: only the kept glow.
 
-/**
- * The held silhouettes' lightness (a bead and its rim; a band's tint, base and shade), the whisper of
- * their lab's hue they keep (OKLab chroma) and the bath's cool cast laid over it (chroma at COOL_H).
- */
-export const HELD_PALE = { bead: 0.64, rim: 0.74, tint: 0.52, base: 0.45, shade: 0.35, chroma: 0.016, cool: 0.024 } as const;
-const COOL_H = 250;
-/** One lab's silhouette ramp, from its Night ore's hue: pale, cool, its lab only whispered. */
-export function paleOf(ore: string): Ramp & { bead: string; rim: string } {
-  const [, , H] = oklchOf(ore), r = Math.PI / 180;
-  const A = HELD_PALE.chroma * Math.cos(H * r) + HELD_PALE.cool * Math.cos(COOL_H * r);
-  const B = HELD_PALE.chroma * Math.sin(H * r) + HELD_PALE.cool * Math.sin(COOL_H * r);
-  const c = Math.hypot(A, B), h = ((Math.atan2(B, A) / r) + 360) % 360;
-  return {
-    shade: hexOfOklch(HELD_PALE.shade, c, h), base: hexOfOklch(HELD_PALE.base, c, h), tint: hexOfOklch(HELD_PALE.tint, c, h),
-    bead: hexOfOklch(HELD_PALE.bead, c, h), rim: hexOfOklch(HELD_PALE.rim, c, h),
-  };
-}
-/** Every lab's silhouette by Night, in grain-colour order. */
-export const PALE_DARK = ORES.map((o) => paleOf(DARK[o]));
+/** By Night, the unexposed paper: the chalk (`ink`) laid over the bath at this alpha. */
+export const PAPER_ALPHA = 0.16;
+/** The paper over the bays' ground (`sunk`), as one opaque colour: a held bead's body by Night. */
+export const PAPER = `#${[1, 3, 5].map((k) => Math.round(parseInt(DARK.ink.slice(k, k + 2), 16) * PAPER_ALPHA + parseInt(DARK.sunk.slice(k, k + 2), 16) * (1 - PAPER_ALPHA)).toString(16).padStart(2, '0')).join('')}`;
+/** A held bead's rim by Night (the lab in the line), and the width of a bead's rim otherwise. */
+export const HELD_RIM = 1, BEAD_RIM = 0.75;
 
 /** By Day a kept grain stands 1 px proud of the floor: its hard shadow, down-right, in `shadow` at this alpha. */
 export const CAST_ALPHA = 0.3;
@@ -222,6 +211,8 @@ export interface Paint {
   shade: string[];
   /** Per colour * ALPHAS + alpha step: a bead's rim, its ramp's shade on paper and its lit tint on obsidian. */
   rims: string[];
+  /** A filled bead's rim width. */
+  rimW: number;
   /** The tokens by name. */
   t: Record<Token, string>;
   /** Threads, combs, ruler: hairline inks. */
@@ -229,16 +220,16 @@ export interface Paint {
   comb: string;
   combLit: string;
   wash: string;
-  glint: string;
   /** A bead's thin darker rim in light mode. */
   rim: string;
   tick: string;
   /** Plate trails by colour and weight step (3 steps): `trail[c * 3 + w]`. */
   trail: string[];
-  /** What a mesh holds, drawn as `fills`, `rims` and `ore` are: their ores by Day, pale silhouettes by Night. */
-  held: { fills: string[]; rims: string[]; ore: string[] };
-  /** A bay's sediment's ramps: the labs' by Day, the silhouettes' by Night. */
-  heldRamps: Ramp[];
+  /**
+   * What a mesh holds, drawn as `fills`, `rims` and `ore` are: their ores by Day; by Night the paper's
+   * body (the same for every lab) with its lab in the line, a 1 px rim in its ore.
+   */
+  held: { fills: string[]; rims: string[]; ore: string[]; rimW: number };
   /** By Day, a kept grain's 1 px cast shadow (Night casts nothing: ''). */
   cast: string;
   /** The stage's floor as it reads: the bath by Night; by Day the concrete at its aggregate's mean (`floorOf`). */
@@ -287,24 +278,18 @@ export function paint(dark: boolean, p3 = false): Paint {
     for (const a of [0.35, 0.6, 0.85]) trail.push(withAlpha(h, a));
   });
   const p: Paint = {
-    dark, p3, fills, streak, ore, t, trail, rims,
+    dark, p3, fills, streak, ore, t, trail, rims, rimW: BEAD_RIM,
     tint: ramps.map((r) => r.tint), shade: ramps.map((r) => r.shade),
     thread: rgba(t['ink.faint'], dark ? 0.5 : 0.85),
     comb: rgba(t.line, 1),
     combLit: rgba(t['ink.soft'], 0.9),
     wash: rgba(t.kept, dark ? 0.16 : 0.12),
-    // A bead's catch-light: plaster white under the sun, blueprint chalk in the bath.
-    glint: dark ? 'rgba(234, 240, 246, 0.55)' : 'rgba(255, 255, 255, 0.5)',
     rim: rgba(LIGHT.ink, 0.28),
     tick: rgba(t['ink.soft'], 1),
+    // By Night the held body is the paper, one tone for every lab; its rim is its lab's ore (the kept fill).
     held: dark
-      ? {
-        fills: PALE_DARK.flatMap((p) => Array.from({ length: ALPHAS }, (_, s) => withAlpha(p.bead, (s + 1) / ALPHAS))),
-        rims: PALE_DARK.flatMap((p) => Array.from({ length: ALPHAS }, (_, s) => withAlpha(p.rim, (s + 1) / ALPHAS))),
-        ore: PALE_DARK.map((p) => p.bead),
-      }
-      : { fills, rims, ore },
-    heldRamps: dark ? PALE_DARK.map(({ shade, base, tint }) => ({ shade, base, tint })) : ramps,
+      ? { fills: ORES.flatMap(() => Array.from({ length: ALPHAS }, (_, s) => withAlpha(PAPER, (s + 1) / ALPHAS))), rims: fills, ore, rimW: HELD_RIM }
+      : { fills, rims, ore, rimW: BEAD_RIM },
     cast: dark ? '' : rgba(t.shadow, CAST_ALPHA),
     floor: floorOf(dark),
   };

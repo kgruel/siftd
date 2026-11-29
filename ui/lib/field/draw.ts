@@ -19,10 +19,10 @@
 // streaks, at modest alpha.
 // A draw returns true while anything moves; at rest nothing runs.
 import type { Ctx2D, Frame } from '../../app.contract.d.ts';
-import { ALPHAS, COLOURS, darkFromInk, paint, type Paint } from './palette';
+import { ALPHAS, CAST_ALPHA, COLOURS, darkFromInk, paint, type Paint } from './palette';
 import { DIAMOND, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, targetsFor, type Strata, type Targets } from './store';
 import { NODES, S, followed, landAll, retarget, step, wires, wiresAwake, type Wire } from './sim';
-import { LOUPE_OMEGA, LOUPE_R, LOUPE_W, LOUPE_ZONE, distort, inBand, magnification, pick, reveal, revealing, shownAt } from './lens';
+import { EDGE, LOUPE_OMEGA, LOUPE_R, LOUPE_W, LOUPE_ZONE, distort, inBand, magnification, pick, reveal, revealing, shownAt } from './lens';
 import { readingOf, snapSpan, xOf } from './clock';
 import { cardFor } from './card';
 import { stampWidth } from '../type';
@@ -164,7 +164,7 @@ const TAU = Math.PI * 2;
 /** Beads are drawn at normal counts (Targets.beads); the plate's are translucent discs with a full rim. */
 let beadMode = false, plateMode = false;
 export function setBeads(on: boolean, plate: boolean) { beadMode = on; plateMode = plate; }
-/** A grain's colour in the buckets: its ore, or by Night (when held) its silhouette, COLOURS further on. */
+/** A grain's colour in the buckets: its ore, or by Night (when held) the paper with its ore as rim, COLOURS further on. */
 const TONES = COLOURS * 2;
 const KEYS = SHAPES * TONES * ALPHAS;
 let order = new Int32Array(0), keyOf = new Int16Array(0);
@@ -260,7 +260,7 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
     if (step < 0) { keyOf[k] = -1; continue; }
     // A big flight's diamonds fly as squares (`squares`): one fillRect each, not a path of thousands of quads.
     const shape = ((beadMode && fl & FIELD) || fl & JEWEL ? 4 : 0) + (fl & HOLLOW ? 2 : 0) + (fl & DIAMOND && !squares ? 1 : 0);
-    // By Night a held grain is its silhouette (palette.ts, PALE_DARK): its own tone in the buckets.
+    // By Night a held grain is the paper, its lab in its rim (palette.ts, PAPER): its own tone in the buckets.
     const tone = S.c[i]! + (P.dark && fl & HELD ? COLOURS : 0);
     const key = (shape * TONES + tone) * ALPHAS + Math.min(ALPHAS - 1, step);
     keyOf[k] = key; counts[key + 1]!++;
@@ -335,9 +335,10 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
 /**
  * Beads: one path a style, circles (`arc`) or diamonds, filled, then a rim: a thin
  * darker one in light, the ore itself on the plate's translucent discs. Unpriced
- * beads are rims alone. Dark mode's glint is drawn after, by drawGlints.
+ * beads are rims alone. By Night a held bead is the paper with its lab's ore as a 1 px
+ * rim (palette.ts, PAPER). No bead carries a glint: the lit ore is the fill itself.
  */
-function drawBeads(c: C, P: Pick<Paint, 'fills' | 'rims' | 'ore'>, shape: number, style: number, from: number, to: number, fx: number, m: number) {
+function drawBeads(c: C, P: Pick<Paint, 'fills' | 'rims' | 'ore' | 'rimW'>, shape: number, style: number, from: number, to: number, fx: number, m: number) {
   const { x, y, r } = S;
   const diamond = shape === 5 || shape === 7, hollow = shape >= 6;
   const colour = Math.floor(style / ALPHAS), step = style % ALPHAS;
@@ -352,25 +353,11 @@ function drawBeads(c: C, P: Pick<Paint, 'fills' | 'rims' | 'ore'>, shape: number
     c.fillStyle = plateMode ? P.fills[colour * ALPHAS + Math.max(0, Math.round((step + 1) * 0.55) - 1)]! : P.fills[style]!;
     c.fill();
   }
-  c.lineWidth = hollow || plateMode ? 1 : 0.75;
-  // The rim is the ramp's: its shade on paper, its lit tint on obsidian (the plate's discs, the full ore).
+  c.lineWidth = hollow || plateMode ? 1 : P.rimW;
+  // The rim is the ramp's: its shade on paper, its lit tint on obsidian (the plate's discs, the full ore;
+  // a held bead by Night, its ore).
   c.strokeStyle = hollow || plateMode ? P.ore[colour]! : P.rims[style]!;
   c.stroke();
-}
-
-/** Dark mode's 1 px glint on a stone's lit corner (the light is at the hopper, upper left). */
-function drawGlints(c: C, P: Paint, pick: Int32Array, count: number, scale: number) {
-  c.fillStyle = P.glint;
-  const { x, y, r, f, a } = S;
-  for (let k = 0; k < count; k++) {
-    const i = pick[k]!, bead = (beadMode && (f[i]! & FIELD) !== 0) || (f[i]! & JEWEL) !== 0;
-    // What a mesh holds is matte (an unexposed silhouette): it catches no light.
-    if (r[i]! < 1.5 || a[i]! < 0.8 || f[i]! & (HOLLOW | MERGED | HELD) || (f[i]! & DIAMOND && !bead)) continue;
-    // On a round bead the glint sits inside its upper left, not at its box's corner; on a bead
-    // diamond, on its upper-left facet.
-    const off = f[i]! & DIAMOND ? r[i]! * 0.32 : bead ? r[i]! * 0.45 : r[i]!;
-    c.fillRect(Math.round((x[i]! - off) * scale) / scale, Math.round((y[i]! - off) * scale) / scale, 1, 1);
-  }
 }
 
 /** A glowing stone's halo reaches this far past its edge, and adds this much of its ore's light at the edge. */
@@ -380,7 +367,7 @@ const HALO_STOPS = [[0, 1], [0.3, 0.42], [0.65, 0.12], [1, 0]] as const;
 
 /**
  * The heaviest few of the kept glow (dark only): minerals under ultraviolet. Only what is kept
- * emits; a bay's crest jewels are held, silhouettes on the print, and do not.
+ * emits; a bay's crest jewels are held, the paper of the print, and do not.
  * The glow is a soft halo of the stone's own ore, added light (`lighter` at HALO_ALPHA) laid
  * down BENEATH the stone, which is then drawn over it source-over: no added light reaches the
  * stone's own pixels, so its hue stays its lab's and it never whitens. One radial fill a glowing
@@ -494,7 +481,6 @@ function litStrand(c: C, P: Paint, t: Targets, k: number, scale: number, fx = 0,
   }
   c.stroke();
   drawGrains(c, P, path, path.length, scale, fx, m);
-  if (P.dark && m <= 1) drawGlints(c, P, path, path.length, scale);
 }
 
 /** The plate's exposure trails: start to end at the grain's height, bowed like a star trail, with an end tick. */
@@ -611,57 +597,74 @@ function drawTethers(c: C, style: string, t: Targets, width: number, family = -1
 
 /** A fin's width (the strip's) and how far it stands proud of the wall: its shadow's length by Day. */
 export const FIN_W = 10, FIN_LIFT = 4;
-/** By Day, the fin's shadow on the wall; and how deep the wall seen through an opening is in it. */
-export const FIN_SHADOW = 0.17, FIN_VOID = 0.24;
+/**
+ * Every fin's solid head and footing, which no opening cuts: the head 4 px; the footing 4 px and as much
+ * again as its cast drops (FIN_LIFT), so its slatted shadow has closed ends, 4 px of solid cast at each, and
+ * stands on the floor line where the fin's foot does.
+ */
+export const FIN_HEAD = 4, FIN_FOOT = 4 + FIN_LIFT;
+/** A bar screen's spacers: a tie across its bars every this many pitches, so a coarse screen and a fine one differ in rhythm, not only in slot width. */
+export const BAR_TIES = 6;
+/**
+ * By Day, the fin's shadow on the wall, and how deep in it the wall seen through an opening is: what lies on the
+ * floor casts `shadow` at one density, a bead's (CAST_ALPHA); what stands in the chrome (a key, a slab) casts it solid.
+ */
+export const FIN_SHADOW = CAST_ALPHA, FIN_VOID = CAST_ALPHA;
 /** A built fin's footing (px past each side, its thickness) and the datum under it (a ▼: half its width, its gap below the floor). */
 export const DATUM = { foot: 2, plate: 2, half: 3, gap: 4 } as const;
 
 type Quad = (xa: number, ya: number, xb: number, yb: number, xc: number, yc: number, xd: number, yd: number) => void;
 type Box = (x0: number, y0: number, x1: number, y1: number) => void;
 /**
- * The openings of a fin of weave `weave` and pitch `gap`, from y0 to y1, in the fin's own x (0 at its
- * left edge, FIN_W at its right): an upright one is passed to `box` (its corners), a slanted one to
- * `quad` (its four corners' x and y); with no `box`, every opening goes to `quad`.
+ * The openings of a fin of weave `weave` and pitch `gap`, standing from `top` to `bottom`, in the fin's own
+ * x (0 at its left edge, FIN_W at its right): an upright one is passed to `box` (its corners), a slanted
+ * one to `quad` (its four corners' x and y); with no `box`, every opening goes to `quad`. None cuts the
+ * fin's head (FIN_HEAD) or its footing (FIN_FOOT).
  * Exported for the tests: a coarse fin is more open than a fine one of the same weave.
  */
-export function finOpenings(weave: number, gap: number, y0: number, y1: number, quad: Quad, box?: Box): void {
+export function finOpenings(weave: number, gap: number, top: number, bottom: number, quad: Quad, box?: Box): void {
   const rect: Box = box ?? ((xa, ya, xb, yb) => quad(xa, ya, xb, ya, xb, yb, xa, yb));
   const bar = 1.5, open = Math.max(1, gap - bar);
+  // Only between the head and the footing.
+  const y0 = top + FIN_HEAD, y1 = bottom - FIN_FOOT;
   switch (weave) {
     case WEAVE.words: // a square weave: two columns of square openings
-      for (let y = y0 + bar; y + open <= y1; y += gap) { rect(1.5, y, 4.5, y + open); rect(5.5, y, 8.5, y + open); }
+      for (let y = y0; y + open <= y1; y += gap) { rect(1.5, y, 4.5, y + open); rect(5.5, y, 8.5, y + open); }
       break;
     case WEAVE.near: { // riffles: chevrons, as a sluice's riffle bars, deeper the coarser
       const h = Math.max(1, open * 0.5);
-      for (let y = y0 + bar; y + 2 + h <= y1; y += gap) {
+      for (let y = y0; y + 2 + h <= y1; y += gap) {
         quad(1.5, y + 2, 5, y, 5, y + h, 1.5, y + 2 + h);
         quad(5, y, 8.5, y + 2, 8.5, y + 2 + h, 5, y + h);
       }
       break;
     }
     case WEAVE.time: // a ladder: one rung's opening a pitch
-      for (let y = y0 + bar; y + open <= y1; y += gap) rect(1.5, y, 8.5, y + open);
+      for (let y = y0; y + open <= y1; y += gap) rect(1.5, y, 8.5, y + open);
       break;
     case WEAVE.plate: { // a perforated plate: staggered holes, larger the coarser
       const s = gap >= 12 ? 3 : gap >= 6 ? 2 : 1.25, p = Math.max(3, gap / 2);
-      for (let y = y0 + 2, k = 0; y + s <= y1; y += p, k++) { const a = k % 2 ? 5.75 : 1.75; rect(a, y, a + s, y + s); }
+      for (let y = y0, k = 0; y + s <= y1; y += p, k++) { const a = k % 2 ? 5.75 : 1.75; rect(a, y, a + s, y + s); }
       break;
     }
     case WEAVE.twist: // twisted wire: slanted slots, alternating
-      for (let y = y0 + bar, k = 0; y + 2 + open * 0.6 <= y1; y += gap, k++) {
+      for (let y = y0, k = 0; y + 2 + open * 0.6 <= y1; y += gap, k++) {
         const h = open * 0.6, s = k % 2 ? 2 : -2;
         quad(1.5, y + Math.max(0, s), 8.5, y + Math.max(0, -s), 8.5, y + Math.max(0, -s) + h, 1.5, y + Math.max(0, s) + h);
       }
       break;
     case WEAVE.comb: // a comb: teeth hang off the left spine, open to the right
-      for (let y = y0 + bar; y + open <= y1; y += gap) rect(3.5, y, FIN_W, y + open);
+      for (let y = y0; y + open <= y1; y += gap) rect(3.5, y, FIN_W, y + open);
       break;
     case WEAVE.bar: // one gate down the middle
-      rect(4, y0 + 3, 6, y1 - 3);
+      rect(4, y0, 6, y1);
       break;
-    default: { // bars: a bar screen, more bars the finer
-      const n = gap >= 12 ? 2 : gap >= 6 ? 3 : 4, w = (FIN_W - 3 - (n - 1) * bar) / n;
-      for (let k = 0; k < n; k++) { const a = 1.5 + k * (w + bar); rect(a, y0 + 3, a + w, y1 - 3); }
+    default: { // bars: a bar screen, more bars the finer, tied across every BAR_TIES pitches (closer the finer)
+      const n = gap >= 12 ? 2 : gap >= 6 ? 3 : 4, w = (FIN_W - 3 - (n - 1) * bar) / n, tie = BAR_TIES * gap;
+      for (let y = y0; y + tie / 2 <= y1; y += tie) {
+        const end = Math.min(y1, y + tie - bar);
+        for (let k = 0; k < n; k++) { const a = 1.5 + k * (w + bar); rect(a, y, a + w, end); }
+      }
     }
   }
 }
@@ -829,7 +832,9 @@ function drawRuler(c: C, P: Paint, t: Targets) {
   for (let j = 0; j < k.ticks.length; j += step) { const x = Math.round(k.ticks[j]!) + 0.5; c.moveTo(x, y + 1); c.lineTo(x, y + 1 + RULE.minor); }
   c.stroke();
   const marks = k.marks, kinds = k.markKind;
-  if (marks && kinds && t.mode !== 'strip') {
+  // With nothing kept the clock has no extent: the ruler is a plain floor line and its ticks, no dates and no
+  // graduations that would stand beside one.
+  if (marks && kinds && t.mode !== 'strip' && t.kept > 0) {
     for (const kind of [MARK_SPAN, MARK_NAMED, MARK_YEAR]) {
       c.strokeStyle = kind === MARK_YEAR ? P.t['ink.soft'] : P.t['ink.mute'];
       c.beginPath();
@@ -902,7 +907,6 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
     // Dark mode's glow goes down first: the stones are laid over their own halos.
     if (dark) drawGlow(c, P, t, null);
     drawGrains(c, P, rest, m, frame.scale, 0, 1, true, null, false, true);
-    if (dark) drawGlints(c, P, rest, m, frame.scale);
     S.landedN = 0;
     stillLast.seq = t.seq; stillLast.dark = dark; stillLast.mode = t.mode;
   } else if (S.landedN > 0) {
@@ -924,7 +928,6 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
       drawGlow(c, P, t, landedMark);
     }
     drawGrains(c, P, S.landed, n, frame.scale, 0, 1, true, null, false, true);
-    if (dark) drawGlints(c, P, S.landed, n, frame.scale);
     if (t.mode === 'plate' && S.awakeN === 0) drawTethers(c, P.comb, t, 0.5);
     S.landedN = 0;
   }
@@ -1014,8 +1017,11 @@ function glassOf(t: Targets, still: boolean): Glass {
   if (!(lens.loupe > 0 && lens.at >= 0) || !t.clock) return NO_GLASS;
   const fx = lens.at, m = 1 + (magnification(t) - 1) * lens.loupe * (still ? 0 : 1);
   const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH + 2;
-  if (revealing(t)) { const r = reveal(t, fx, magnification(t)); return { on: true, fx, m, slab: true, x0: r.x0 - REVEAL_SOFT, x1: r.x1 + REVEAL_SOFT, y0, y1: t.fieldY + t.fieldH }; }
-  return { on: true, fx, m, slab: m > 1.02 && !!t.grid, x0: Math.max(t.clock.x0 - 6, fx - LOUPE_R), x1: Math.min(t.clock.x1 + 6, fx + LOUPE_R), y0, y1 };
+  if (revealing(t)) {
+    const r = reveal(t, fx, magnification(t));
+    return { on: true, fx, m, slab: true, x0: Math.max(t.clock.x0 - EDGE, r.x0 - REVEAL_SOFT), x1: Math.min(t.clock.x1 + EDGE, r.x1 + REVEAL_SOFT), y0, y1: t.fieldY + t.fieldH };
+  }
+  return { on: true, fx, m, slab: m > 1.02 && !!t.grid, x0: Math.max(t.clock.x0 - EDGE, fx - LOUPE_R), x1: Math.min(t.clock.x1 + EDGE, fx + LOUPE_R), y0, y1 };
 }
 
 /** Clip to a rectangle (unclosed: clip closes it). */
@@ -1266,8 +1272,11 @@ export function drawLoupe(c: C, args: any[], frame: Frame): boolean {
   step(frame.time);
   if (!t) return false;
   const moving = S.awakeN > 0 || wiresAwake() || morphing(frame.time);
-  // The loupe's strength eases on a critically damped spring (none under reduced motion).
+  // The loupe's strength eases on a critically damped spring (none under reduced motion). Its glass
+  // waits for everything to rest; while only the fins still bow or the strata still morph (the grains
+  // have landed) and the pointer is over the band, it asks for frames, so it opens when they rest.
   const lensOn = !moving && !down && px >= 0 && inBand(t, px, py);
+  const settling = moving && S.awakeN === 0 && !down && px >= 0 && inBand(t, px, py);
   const want = lensOn ? 1 : 0;
   const dt = lens.time < 0 ? 0 : Math.max(0, Math.min(0.1, (frame.time - lens.time) / 1000));
   lens.time = frame.time;
@@ -1279,16 +1288,18 @@ export function drawLoupe(c: C, args: any[], frame: Frame): boolean {
   }
   if (lensOn) lens.at = px;
   lens.easing = lens.loupe !== want;
-  const hot = moving || down ? -1 : pick(t, px, py);
+  // The hovered grain by the card's own rule (sources.ts: any grain once none flies), so a card never
+  // stands without its ring and leader: not by whether the fins have stopped bowing.
+  const hot = S.awakeN > 0 || down ? -1 : pick(t, px, py);
   seen.hot = hot;
   const key = `${t.seq}|${px}|${py}|${lx}|${down}|${selId}|${hotId}|${hot}|${lens.loupe.toFixed(3)}`;
-  if (!lens.easing && key === lens.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) return false;
+  if (!lens.easing && key === lens.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) return settling;
   lens.key = key;
   seen.loupeRenders++;
   c.globalCompositeOperation = 'source-over';
   c.clearRect(0, 0, frame.width, frame.height);
   const g = glassOf(t, still);
-  if (!g.on && hot < 0) return lens.easing;
+  if (!g.on && hot < 0) return lens.easing || settling;
   const P = paint(schemeOf(c), p3Of(c));
   c.save();
   c.translate(-lx, 0);
@@ -1326,7 +1337,7 @@ export function drawLoupe(c: C, args: any[], frame: Frame): boolean {
     c.restore();
   }
   c.restore();
-  return lens.easing;
+  return lens.easing || settling;
 }
 
 /** A grain ringed: a merged one surfaces as a bead just above its strata's crest to carry it; `rest`, at its rest point. */
@@ -1554,7 +1565,7 @@ function drawBead(c: C, P: Paint, i: number, x: number, y: number, r: number) {
   if (P.cast !== '' && !(f & HELD)) { shape(1); if (f & HOLLOW) { c.strokeStyle = P.cast; c.lineWidth = 1; c.stroke(); } else { c.fillStyle = P.cast; c.fill(); } }
   shape(0);
   if (!(f & HOLLOW)) { c.fillStyle = Q.fills[col * ALPHAS + ALPHAS - 1]!; c.fill(); }
-  c.lineWidth = f & HOLLOW ? 1 : 0.75;
+  c.lineWidth = f & HOLLOW ? 1 : Q.rimW;
   c.strokeStyle = f & HOLLOW ? Q.ore[col]! : Q.rims[col * ALPHAS + ALPHAS - 1]!;
   c.stroke();
 }
@@ -1637,7 +1648,6 @@ function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, sc
     c.globalAlpha = 1;
     if (P.dark) for (let k = 0; k < nj; k++) halo(c, P, jewelsIn[k]!);
     drawGrains(c, P, jewelsIn, nj, scale);
-    if (P.dark) drawGlints(c, P, jewelsIn, nj, scale);
   }
   c.restore();
 }

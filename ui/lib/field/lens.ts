@@ -16,6 +16,8 @@ export const LOUPE_OMEGA = 30;
 export const HOLD = 4;
 /** Outside the loupe (a bay, the spine) a grain is found this close. */
 export const REACH = 10;
+/** The loupe's band, its slab and the dense pan's pane reach this far past the field's ends: the pan's own span, never over its gate. */
+export const EDGE = 6;
 
 /** How strongly the loupe magnifies at its focus: more where grains are dense. */
 export function magnification(t: Targets): number {
@@ -36,7 +38,7 @@ export function distort(x: number, fx: number, m: number): number {
 export function inBand(t: Targets, x: number, y: number): boolean {
   const c = t.clock;
   if (!c || (t.mode !== 'when' && t.mode !== 'plate' && t.mode !== 'strip')) return false;
-  return x >= c.x0 - 6 && x <= c.x1 + 6 && y >= t.fieldY - 8 && y <= t.fieldY + t.fieldH + 6;
+  return x >= c.x0 - EDGE && x <= c.x1 + EDGE && y >= t.fieldY - 8 && y <= t.fieldY + t.fieldH + 6;
 }
 
 // ---- The dense pan's loupe: every real grain of its span, as a bead (Note 4) ----------------
@@ -120,7 +122,9 @@ export function reveal(t: Targets, fx: number, m: number): Reveal {
     if ((Math.ceil(tallest / pr) - 1) * lift + q <= room) { bp = q; per = pr; rp = lift; break; }
     if (q === REVEAL_PITCHES[REVEAL_PITCHES.length - 1]) { bp = q; per = pr; rp = lift; }
   }
-  const floorY = t.fieldY + t.fieldH, gap = bp >= 4 ? 1.2 : 0.5, x0 = fx - LOUPE_R, x1 = fx + LOUPE_R;
+  // The pane is clamped to the pan's own span (EDGE past the field's ends): near an end the magnified
+  // columns that would lie past it are not shown there, and come into view as the pointer nears them.
+  const floorY = t.fieldY + t.fieldH, gap = bp >= 4 ? 1.2 : 0.5, x0 = Math.max(fx - LOUPE_R, k.x0 - EDGE), x1 = Math.min(fx + LOUPE_R, k.x1 + EDGE);
   let n = 0;
   for (let c = c0; c <= c1; c++) n += C.start[c + 1]! - C.start[c]!;
   const out: Reveal = { seq: t.seq, fx, m, x0, x1, pitch: bp, n: 0, i: new Int32Array(n), x: new Float32Array(n), y: new Float32Array(n), r: new Float32Array(n) };
@@ -201,12 +205,15 @@ function find(t: Targets, x: number, y: number): number {
   if (inBand(t, x, y)) {
     const m = magnification(t);
     // The last grain stays while the pointer is within HOLD px of where the loupe shows it.
-    if (held.seq === t.seq && held.i >= 0 && held.i < t.n) {
+    if (held.seq === t.seq && held.i >= 0 && held.i < t.n && t.f[held.i]! & FIELD) {
       const dx = distort(t.x[held.i]!, x, m) - x, dy = t.y[held.i]! - y;
       if (dx * dx + dy * dy <= HOLD * HOLD) return held.i;
     }
+    // The loupe is the pan's: over its band it finds a grain of the pan's field, never one a bay holds
+    // (a bay's crest jewel can lie within LOUPE_R of the field's left edge; it is found over its bay).
     let best = -1, bestD = LOUPE_R * LOUPE_R;
     eachIn(g, x - LOUPE_R, t.fieldY - 8, x + LOUPE_R, t.fieldY + t.fieldH + 8, (i) => {
+      if (!(t.f[i]! & FIELD)) return;
       const dx = distort(t.x[i]!, x, m) - x, dy = t.y[i]! - y, d = dx * dx + dy * dy;
       if (d < bestD || (d === bestD && i < best)) { bestD = d; best = i; }
     });

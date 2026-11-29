@@ -12,7 +12,7 @@
 // the columns drawn here and the grains flying over them land on the same
 // numbers. MOTION.md is the timing sheet for everything that moves.
 use Time, Viewport, Geo, Mesh, Share, Bin, Decade, Row, Hint, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Quote, Transcript, Call, Reply, Assay, Aim, FloorSheet from "./shapes.contract"
-use Stamp, Fact, Meta, Display, Key, Slab, SlabKept, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, monoW, RowLine, Caret from "./parts.contract"
+use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, monoW, RowLine, Caret from "./parts.contract"
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
 use AssayPage, CardPage from "./assay.contract"
@@ -987,7 +987,9 @@ component App
                   view position="absolute" top=geo.stageH left=0 right=0 height=1 background-color="line" aria-hidden=true
 
                   // Concrete by Day: a fine aggregate tooth in the slate ink, multiplied, rasterised once. The bath by
-                  // Night is clean. Texture never carries data. Registration marks hold the stage's four corners.
+                  // Night is clean. Texture never carries data. Registration marks hold the stage's corners, each in the
+                  // 14 px crop margin and at least 4 px clear of any glyph or box: three of them, since the hopper's key
+                  // stands in the top-left corner's margin (5.5 px in when it has risen), where no mark fits clear of it.
                   svg position="absolute" top=0 left=0 width=geo.width height=geo.stageH pointer-events="none" aria-hidden=true testId="texture"
                     defs
                       filter id="fibre" x=0 y=0 width=1 height=1 color-interpolation-filters="sRGB"
@@ -995,7 +997,7 @@ component App
                         feColorMatrix type="matrix" values="0 0 0 0 0.07  0 0 0 0 0.12  0 0 0 0 0.18  0 0 0 1.25 -0.1"
                     if not dark
                       rect x=0 y=0 width="100%" height="100%" filter="url(#fibre)" mix-blend-mode="multiply" opacity=0.075
-                    path d=`M4.5 12V4.5H12M${geo.width - 12} 4.5H${geo.width - 4.5}V12M4.5 ${geo.stageH - 12}V${geo.stageH - 4.5}H12M${geo.width - 12} ${geo.stageH - 4.5}H${geo.width - 4.5}V${geo.stageH - 12}`
+                    path d=`M${geo.width - 12} 4.5H${geo.width - 4.5}V12M4.5 ${geo.stageH - 12}V${geo.stageH - 4.5}H12M${geo.width - 12} ${geo.stageH - 4.5}H${geo.width - 4.5}V${geo.stageH - 12}`
                       fill="none" stroke=(dark ? "var(--ink.soft)" : "var(--ink.mute)") stroke-width=1 stroke-opacity=0.6
 
                   // Every grain, on the stage: held in the bays, the heap or the plate in the pan's
@@ -1028,8 +1030,9 @@ component App
                       ShareLine(label="by", shares=sieve.by, shown=sieve.byShown, more=sieve.byMore, bar=sieve.shareBar, still=still, pick=toggle)
                   // The field: the grains lie over this. Under it, the strata's names.
                   view position="absolute" top=geo.fieldY left=(geo.panX + geo.pad) right=geo.pad height=geo.fieldH border-bottom="1px solid var(--line)" pointer-events="none" testId="field-band"
+                  // With nothing kept the clock has no extent: the ruler is a plain floor line and its ticks, no dates.
                   view position="absolute" top=(geo.fieldY + geo.fieldH) left=0 right=0 height=geo.axisH overflow="hidden" pointer-events="none"
-                      for b in sieve.bins key=b.token
+                      for b in (sieve.kept > 0 or (arrange != "when" and arrange != "plate") ? sieve.bins : []) key=b.token
                         // `other` (no token) and the new-strata zone's `new` (lib/table.ts FRESH_TOKEN) are plain text, not meshes.
                         if b.label != "" or b.mark != ""
                           if b.token != "" and b.token != "+new"
@@ -1053,7 +1056,7 @@ component App
                               Caret(r=r, level=sieve.level, toggle=setFold(r.id, r.fold == "closed"))
                       if sieve.more > 0
                         button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Stamp color="ink.soft" cursor="pointer" testId="more"
-                          text `${sieve.more} more`
+                          text `${grouped(sieve.more)} more`
                       if sieve.rows.length == 0
                         column gap=6 padding="40px 0" align-items="flex-start" testId="nothing"
                           row align-items="center" gap=10 color="ink.soft"
@@ -1063,6 +1066,7 @@ component App
 
                   // The plate's scale: each decade a mesh ($10 stands $>10). The last entry (no token) is the
                   // unpriced gutter under the scale: `–`, as unknown cost reads everywhere; plain text, not a mesh.
+                  // A reading on the concrete: `ink.soft` (Lc 70 on the Day floor; `ink.mute` is 59, under the bar).
                   if arrange == "plate" and not reading and not weighing
                     for d in sieve.decades key=d.token
                       // A label the loupe's cost reading lands on (its tag and its 2 px of ground, 20 px tall on the
@@ -1070,12 +1074,12 @@ component App
                       if d.token == ""
                         view position="absolute" left=(geo.width - geo.pad + 3) top=0 translate=`0px ${d.y - 6}px` z-index=3 title="unpriced" testId="decade-unpriced"
                           visibility=(max(d.y - costAt, costAt - d.y) < 17 ? "hidden" : "visible")
-                          text d.label class=Meta font-size=9 color="ink.mute"
+                          text d.label class=Meta font-size=9 color="ink.soft"
                       else
                         button press=toggle(d.token) appearance="none" position="absolute" left=(geo.width - geo.pad + 3) top=0 translate=`0px ${d.y - 6}px` cursor="pointer" tabindex=-1 z-index=3
                           visibility=(max(d.y - costAt, costAt - d.y) < 17 ? "hidden" : "visible")
                           aria-label=`Cost over ${d.label}. Sift by it.` title=`over ${d.label}` testId=`decade-${d.token}`
-                          text d.label class=Meta font-size=9 color="ink.mute"
+                          text d.label class=Meta font-size=9 color="ink.soft"
 
                   // The grain under the pointer, said in full on the loupe's card. It fades in fresh and never
                   // slides; its row washes too. The keys' twin is the row.
@@ -1085,13 +1089,14 @@ component App
                   // one mounted in the wrapper only itself.
                   view position="absolute" left=0 top=0 width=0 height=0 z-index=5 pointer-events="none" aria-hidden=true
                     if lens.id != "" and not reading and not weighing and not down
-                      // The card (lib/field/card.ts): opaque plaster, a 1.5 px pyrite edge, a lifted slab's 4 px offset (SlabKept);
+                      // The card (lib/field/card.ts): opaque plaster, a 1.5 px pyrite edge, a lifted slab's 4 px offset (Slab: by Night
+                      // `line.strong`, as every slab's, so the pyrite is the rim alone);
                       // three tiers (the stamped eyebrow, the title on up to two lines, telemetry). Its size and place
                       // are counted (lens.w, lens.h, lens.cx, lens.cy), so the leader on the loupe's canvas meets its
                       // corner. A fact is shown whole or dropped whole: it never cuts a word or a number.
                       column position="absolute" left=0 top=0 width=lens.w height=lens.h box-sizing="border-box" z-index=5 pointer-events="none" aria-hidden=true testId="loupe-card"
                         translate=`${lens.cx}px ${lens.cy}px`
-                        class=SlabKept background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="12px 14px" overflow="hidden"
+                        class=Slab background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="12px 14px" overflow="hidden"
                         animation=(still ? "none" : `${lens.fresh % 2 == 0 ? "appear" : "appearAgain"} 120ms cubic-bezier(0.23, 1, 0.32, 1) both`)
                         row align-items="center" gap=5 height=lens.eh flex="none" white-space="nowrap" min-width=0
                           text "loupe" class=Stamp color="kept.ink" flex="none"
