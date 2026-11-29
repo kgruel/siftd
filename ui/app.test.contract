@@ -943,3 +943,65 @@ test "the stand-in is put back to its five rows"
   clock data
   expect state probed.n == 5
   expect state probed.bays == ""
+
+// ---- Atlas (the atlas builder's section) ------------------------------------------------------------------------
+// The survey sheet at /atlas (atlas.contract), a third face in the bar, wide only. Until the stand-ins answer
+// /api/v1/atlas the sheet is its neatline and says nothing is surveyed.
+
+test "the atlas is a third face in the bar: it latches, the sheet stands under the ribbon, and Escape returns to the pan"
+  clock data
+  clock settle
+  expect tree has "face-atlas"
+  tap "face-atlas"
+  clock data
+  clock settle
+  expect state mapping == true
+  expect tree has "atlas-page"
+  expect tree has "ribbon"
+  expect tree missing "list"
+  expect text "atlas-kept" == "5"
+  expect text "atlas-sift" == "everything"
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+  type "field" key "Escape"
+  clock data
+  clock settle
+  expect state mapping == false
+  expect tree has "list"
+  expect tree missing "atlas-page"
+
+test "a conversation opened from the atlas keeps ATLAS latched, and Escape returns to the sheet"
+  at "/atlas?m=ws%3Aportal"
+  clock data
+  clock settle
+  expect text "atlas-kept" == "2"
+  tap "mesh-1-look"
+  clock data
+  clock settle
+  expect tree has "tray"
+  tap "row-01A"
+  clock data
+  clock settle
+  expect tree has "reader"
+  expect state fromAtlas == true
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect state mapping == true
+  expect tree has "atlas-page"
+  expect tree missing "reader"
+  expect text "kept" == "2"
+  tap "face-pan"
+  clock data
+  clock settle
+  expect state mapping == false
+  expect tree has "list"
+
+test "on a narrow window the atlas says it is drawn on a wide one, and the bar has no ATLAS key"
+  size 390x844
+  at "/atlas"
+  clock data
+  expect tree has "atlas-narrow"
+  expect tree missing "face-atlas"
+  expect tree missing "atlas-page"

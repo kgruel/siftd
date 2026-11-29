@@ -16,6 +16,7 @@ use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpe
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
 use AssayPage, CardPage from "./assay.contract"
+use AtlasPage from "./atlas.contract"
 
 // Four type roles, all SIL OFL 1.1, static cuts (assets/fonts, with their licences). UI and prose
 // is Schibsted Grotesk, the root's face; telemetry Martian Mono; stamps Departure Mono; display Syne.
@@ -57,6 +58,7 @@ routes nav
     conv "/c/:id"
     card "/assay/card"
     assay "/assay"
+    atlas "/atlas"
   notfound
 
 fn quoteOf(quotes: Quote[], id: string): Quote =
@@ -157,6 +159,10 @@ component App
   // The specimen card at its own address (/assay/card?m=…&theme=&names=): the same drawing, alone.
   derive carding = top(nav).name == "card"
   derive lost = top(nav).name == "notfound"
+  // The survey sheet of the whole claim (atlas.contract), wide windows only. A conversation opened from it
+  // stands on it in the stack: ATLAS stays latched in the bar, and Escape or the close key returns to the sheet.
+  derive mapping = top(nav).name == "atlas"
+  derive fromAtlas = reading and stack(nav).filter(e => e.name == "atlas").length > 0
 
   state draft = ""
   state live = ""
@@ -253,7 +259,7 @@ component App
   derive busy = typing or labelling
   // A tray pulled out beside the list takes this much of the pan's room.
   derive trayWide = min(460, geo.width - 2 * geo.pad - 340)
-  derive trayW = sieve.trayOf != "" and not reading and not weighing ? trayWide : 0
+  derive trayW = sieve.trayOf != "" and not reading and not weighing and not mapping ? trayWide : 0
   // The list's columns give way as meshes (or a tray) take the pan's room; the title never does.
   derive room = trayW > 0 ? -1 : geo.width - 2 * geo.pad >= 1100 ? 2 : geo.width - 2 * geo.pad >= 880 ? 1 : 0
   // The stage's head shares the pan's width with its controls: facts give way as bays take the room.
@@ -288,7 +294,7 @@ component App
     limit = 120
     sel = -1
     let q = next == "" ? "" : `?m=${encodeURIComponent(next)}`
-    nav = replace(nav, (reading ? path("conv", openId) : weighing ? path("assay") : carding ? path("card") : path("home")) + q)
+    nav = replace(nav, (reading ? path("conv", openId) : weighing ? path("assay") : mapping ? path("atlas") : carding ? path("card") : path("home")) + q)
   // Return in the field: the selected row opens, or the picked suggestion
   // stands, or what was typed does.
   action commit
@@ -393,47 +399,52 @@ component App
     arrange = v
 
   // ---- The field: pointer, brush, ghost arcs, sound (lib/field) ----------------------
+  // On the atlas the field is not mounted and the sheet has its own pointer (atlas.contract): the table's
+  // moves, presses and releases do nothing there.
   action aim(e: PointerEvent)
-    px = e.offsetX
-    py = e.offsetY
-    standLoupe(e.offsetX)
-    if down and max(e.offsetX - bx, bx - e.offsetX) > 3
-      dragged = true
+    if not mapping
+      px = e.offsetX
+      py = e.offsetY
+      standLoupe(e.offsetX)
+      if down and max(e.offsetX - bx, bx - e.offsetX) > 3
+        dragged = true
   // A press on empty field, or on its ruler, starts a brush; a press on a grain opens it on release.
   action grab(e: PointerEvent)
-    px = e.offsetX
-    py = e.offsetY
-    standLoupe(e.offsetX)
-    by = e.offsetY
-    grabbed = lens.near ? lens.id : ""
-    tapping = false
-    if not lens.near and not reading and not weighing and (arrange == "when" or arrange == "plate" or not wide) and e.offsetX >= (wide ? geo.panX + geo.pad - 6 : 0) and (not wide or (e.offsetY >= geo.fieldY - 4 and e.offsetY <= geo.fieldY + geo.fieldH + geo.axisH))
-      down = true
-      dragged = false
-      bx = e.offsetX
-  action drop(e: PointerEvent)
-    if down
-      down = false
-      bx = -1
-      if dragged
+    if not mapping
+      px = e.offsetX
+      py = e.offsetY
+      standLoupe(e.offsetX)
+      by = e.offsetY
+      grabbed = lens.near ? lens.id : ""
+      tapping = false
+      if not lens.near and not reading and not weighing and (arrange == "when" or arrange == "plate" or not wide) and e.offsetX >= (wide ? geo.panX + geo.pad - 6 : 0) and (not wide or (e.offsetY >= geo.fieldY - 4 and e.offsetY <= geo.fieldY + geo.fieldH + geo.axisH))
+        down = true
         dragged = false
-        // The span as last snapped, should the drag end before its task wrote it.
-        if brush.token != ""
-          draft = brush.token
-        focus("field")
-      else
-        // A tap on the strip (a finger has no hover): its grain's row is selected once the card's source has found it.
-        tapping = not wide
-    else
-      if grabbed != "" and grabbed == lens.id and max(e.offsetY - by, by - e.offsetY) < 5
-        if wide
-          follow(path("conv", grabbed) + query)
+        bx = e.offsetX
+  action drop(e: PointerEvent)
+    if not mapping
+      if down
+        down = false
+        bx = -1
+        if dragged
+          dragged = false
+          // The span as last snapped, should the drag end before its task wrote it.
+          if brush.token != ""
+            draft = brush.token
+          focus("field")
         else
-          let at = sieve.rows.map(r => r.id).indexOf(grabbed)
-          sel = at
-          if at >= 0
-            scrollIntoView(`row-${at}`, block="nearest")
-    grabbed = ""
+          // A tap on the strip (a finger has no hover): its grain's row is selected once the card's source has found it.
+          tapping = not wide
+      else
+        if grabbed != "" and grabbed == lens.id and max(e.offsetY - by, by - e.offsetY) < 5
+          if wide
+            follow(path("conv", grabbed) + query)
+          else
+            let at = sieve.rows.map(r => r.id).indexOf(grabbed)
+            sel = at
+            if at >= 0
+              scrollIntoView(`row-${at}`, block="nearest")
+      grabbed = ""
   task tapped when tapping and lens.id != "" key=lens.id
     after(1, selectTapped)
   action selectTapped
@@ -492,8 +503,10 @@ component App
 
   // Every link in the instrument comes through here, so the stack is never
   // lost on the way to a conversation or to the assay.
+  // A conversation opened from the atlas is stacked on it ([home, atlas, conv]), so Escape returns to the
+  // sheet; a face (the assay, the atlas) from there replaces both.
   action follow(url: string)
-    if url.startsWith("/c/") or url.startsWith("/assay")
+    if url.startsWith("/c/") or url.startsWith("/assay") or url.startsWith("/atlas")
       if soundOn and not still and url.startsWith("/c/")
         playSound("assets/sounds/open.wav", gain=0.2)
       turnsShown = 6
@@ -501,7 +514,8 @@ component App
       callOpen = ""
       tray = ""
       struck = ""
-      nav = depth(nav) > 1 ? replace(nav, url) : go(nav, url)
+      let conv = url.startsWith("/c/")
+      nav = conv and mapping ? go(nav, url) : not conv and depth(nav) > 2 ? replace(back(nav), url) : depth(nav) > 1 ? replace(nav, url) : go(nav, url)
     else
       if url == "/" or url.startsWith("/?")
         // From a conversation this is Escape's way back: the row that was open is the selected one.
@@ -528,9 +542,12 @@ component App
   // field has the keys again.
   action leave
     callOpen = ""
-    sel = sieve.openAt
-    toPan()
-    focus("field")
+    if fromAtlas
+      toAtlas()
+    else
+      sel = sieve.openAt
+      toPan()
+      focus("field")
   // A conversation that opens takes the focus to its text, so a screen
   // reader says where it is, Space and Page Down scroll it, and the keys
   // (j, k, the arrows, Escape) are its own. It waits for the transcript, so a
@@ -540,6 +557,11 @@ component App
   // The assay takes the focus to its heading; back at the pan, the field has it.
   task weighed when weighing and sieve.ready key="assay"
     after(40, focusTally)
+  // The atlas takes the focus to its title block's heading (atlas.contract `id="atlas"`).
+  task mapped when mapping and sieve.ready key="atlas"
+    after(40, focusAtlas)
+  action focusAtlas
+    focus("atlas")
   action focusTally
     focus("tally")
   action focusReader
@@ -559,7 +581,11 @@ component App
   // Home is beneath every other face, but its address may hold an older
   // stack: step back to it, then give it the stack as it is now.
   action toPan
-    nav = depth(nav) > 1 ? replace(back(nav), path("home") + query) : replace(nav, path("home") + query)
+    nav = depth(nav) > 2 ? replace(back(back(nav)), path("home") + query) : depth(nav) > 1 ? replace(back(nav), path("home") + query) : replace(nav, path("home") + query)
+  // From a conversation opened on the atlas back to the sheet, with the stack as it is now. The sheet's view
+  // (its centre and zoom) is the App's state, so it is as it was left.
+  action toAtlas
+    nav = replace(back(nav), path("atlas") + query)
   action retry
     refresh sieve
   action setWeigh(v: string)
@@ -711,14 +737,14 @@ component App
           preventDefault()
           step(sieve.prevId)
     else
-      if k == "ArrowDown" and not weighing and not lost
+      if k == "ArrowDown" and not weighing and not mapping and not lost
         preventDefault()
         let next = min(sel + 1, sieve.rows.length - 1)
         sel = next
         scrollIntoView(`row-${next}`, block="nearest")
         if not typing
           focus(`row-${next}`)
-      if k == "ArrowUp" and not weighing and not lost
+      if k == "ArrowUp" and not weighing and not mapping and not lost
         preventDefault()
         let next = max(sel - 1, -1)
         sel = next
@@ -730,7 +756,7 @@ component App
           focus("field")
       // With a row selected and the field empty, Right unfolds its swarm and Left folds it;
       // on a child, Left goes to its parent.
-      if k == "ArrowRight" and draft == "" and sel >= 0 and not weighing and not lost
+      if k == "ArrowRight" and draft == "" and sel >= 0 and not weighing and not mapping and not lost
         match sieve.rows.at(sel)
           case some(r)
             if r.fold == "closed"
@@ -738,7 +764,7 @@ component App
               setFold(r.id, true)
           case none
             sel = -1
-      if k == "ArrowLeft" and draft == "" and sel >= 0 and not weighing and not lost
+      if k == "ArrowLeft" and draft == "" and sel >= 0 and not weighing and not mapping and not lost
         match sieve.rows.at(sel)
           case some(r)
             if r.fold == "open"
@@ -780,7 +806,7 @@ component App
                     sel = -1
                     focus("field")
                   else
-                    if weighing
+                    if weighing or mapping
                       toPan()
                       focus("field")
     if k == "Backspace" and typing and draft == "" and stack != ""
@@ -791,7 +817,7 @@ component App
       display="flex" flex-direction="column" overflow="hidden" position="relative"
       background-color="page" color="ink" font-family="Schibsted Grotesk, Martian Mono, system-ui, sans-serif" font-size=13
       if not lost
-        head title=(reading and script.title != "" ? `${script.title} · siftd` : weighing ? "The assay · siftd" : carding ? "The specimen card · siftd" : "siftd")
+        head title=(reading and script.title != "" ? `${script.title} · siftd` : weighing ? "The assay · siftd" : mapping ? "The atlas · siftd" : carding ? "The specimen card · siftd" : "siftd")
       // The bar: the mark, the field you pour into, and the count. On a narrow window it is two rows (the
       // mark, the faces, help and the count; then the well at full width), so the well keeps its room.
       // Its heights are lib/table.ts's `BAR` and `BAR_NARROW`.
@@ -800,11 +826,14 @@ component App
           link href=(path("home") + query) display="flex" align-items="center" gap=8 flex="none" color="ink" text-decoration="none" aria-label="siftd: the sieve" testId="wordmark"
             PanMark(size=(wide ? 25 : 24), state=(failed(sieve) ? "dashed" : sieve.ready and sieve.kept == 0 ? "empty" : "kept"))
             text "siftd" class=Display font-size=(wide ? 21 : 19) line-height=1.2 letter-spacing="0.01em"
-          // Where you are, on every route and in the same place: the pan or the assay, a latched pair. In a
-          // conversation the pan is the latched one, and pressing it returns to the pan as Escape does.
+          // Where you are, on every route and in the same place: the pan, the assay or (on a wide window) the
+          // atlas, latched while it is the face you are on. In a conversation the face it was opened from is the
+          // latched one (the pan, or the atlas), and pressing it returns there as Escape does.
           nav appearance="none" display="flex" gap=4 flex="none" align-items="center" padding="2px 2px 2px 0" margin=(wide ? "0 0 0 -6px" : "0") aria-label="Faces of the pan"
-            KeyLink(label="pan", href=(path("home") + query), tid="face-pan", current=(not weighing and not carding and not lost), still=still)
+            KeyLink(label="pan", href=(path("home") + query), tid="face-pan", current=(not weighing and not carding and not lost and not mapping and not fromAtlas), still=still)
             KeyLink(label="assay", href=(path("assay") + query), tid="face-assay", current=(weighing or carding), still=still)
+            if wide
+              KeyLink(label="atlas", href=(path("atlas") + query), tid="face-atlas", current=(mapping or fromAtlas), still=still)
           if wide
             Well(draft=draft, stack=stack, typing=typing, hintAt=hintAt, strikes=strikes, still=still, dark=dark, wide=true, reading=reading, edit=edit, commit=commit, began=began, ended=ended)
           else
@@ -872,7 +901,7 @@ component App
               main position="relative" flex=1 min-height=0 overflow="hidden" testId="table"
                 pointermove=aim pointerdown=grab pointerup=drop hover=overTable
                 cursor=(down ? "col-resize" : "auto")
-                if reading or weighing
+                if reading or weighing or mapping
                   MeshRibbon(meshes=sieve.meshes, total=sieve.total, stack=stack, tray=tray, h=geo.ribbonH, still=still, liftAll=liftAll, pull=pull, turnOver=turnOver, lift=lift)
                   if reading
                     row position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 testId="pan"
@@ -895,7 +924,7 @@ component App
                               text "Lift a mesh, or turn one over to keep what it was holding." class=Fact color="ink.mute"
                       column flex="1 1 0px" min-width=0 min-height=0 background-color="page" role="region" aria-labelledby="reader-title" testId="reader"
                         animation=(still ? "none" : "arrive 220ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                        Reader(script=script, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnAt, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, exportHref=`/export?id=${openId}&format=md`, show=show, stack=stack,
+                        Reader(script=script, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnAt, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, exportHref=`/export?id=${openId}&format=md`, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"),
                           leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, labelOn=labelOn, labelOff=labelOff, moreTurns=moreTurns)
                   if weighing
                     column position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 padding=`0 ${geo.pad}px` background-color="page" testId="assay"
@@ -903,6 +932,12 @@ component App
                       PanTally(sieve=sieve, wide=true, room=room, reading=false, weighing=true, tid="pan-head")
                       AssayPage(assay=assay, kept=sieve.kept, loading=(not current(assay)), still=still, weigh=weigh, query=query, wide=true, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus, sheets=floorSheets, floorsOpen=floorsOpen,
                         pick=toggle, setWeigh=setWeigh, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff, toggleFloor=toggleFloor)
+                  // ---- Atlas (the atlas builder's): the sheet and its margin, under the ribbon. The list is not mounted.
+                  if mapping
+                    view position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 display="flex" background-color="page" testId="atlas"
+                      animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
+                      AtlasPage(sieve=sieve, stack=stack, still=still)
+                  // ---- end Atlas
                 else
                   // The hopper: where everything comes from. Its key lifts every mesh, so it sits flush
                   // until one stands and rises when there is something to lift.
@@ -1162,7 +1197,7 @@ component App
                 // It is a drawer: one lifted slab (`Slab`), its front carrying the bay's nameplate
                 // again, in pyrite while it is out, and its two keys.
                 if sieve.trayOf != ""
-                  column position="absolute" top=(reading or weighing ? geo.ribbonH : geo.listY) bottom=0 left=geo.pad width=trayWide z-index=3 box-sizing="border-box" background-color="raised" border="1.5px solid var(--line.strong)" border-bottom="none" border-radius="2px 2px 0 0"
+                  column position="absolute" top=(reading or weighing or mapping ? geo.ribbonH : geo.listY) bottom=0 left=geo.pad width=trayWide z-index=3 box-sizing="border-box" background-color="raised" border="1.5px solid var(--line.strong)" border-bottom="none" border-radius="2px 2px 0 0"
                     class=Slab role="region" aria-labelledby="tray-title" testId="tray"
                     animation=(still ? "none" : "slideOut 200ms cubic-bezier(0.32, 0.72, 0, 1) both")
                     -exact-exit-animation=(still ? "none" : "slideBack 140ms ease-out both")
@@ -1181,8 +1216,12 @@ component App
               main flex=1 min-height=0 display="flex" flex-direction="column" testId="table"
                 if reading
                   column flex=1 min-height=0 role="region" aria-labelledby="reader-title"
-                    Reader(script=script, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnAt, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, exportHref=`/export?id=${openId}&format=md`, show=show, stack=stack,
+                    Reader(script=script, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnAt, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, exportHref=`/export?id=${openId}&format=md`, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"),
                           leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, labelOn=labelOn, labelOff=labelOff, moreTurns=moreTurns)
+                else if mapping
+                  // The atlas is wide only: here it says so, and nothing else stands in for it.
+                  column padding="32px 16px" flex=1 testId="atlas-narrow"
+                    text "The atlas is drawn on a window 900 px wide or wider." font-size=13.5 color="ink.soft" id="atlas" tabindex=-1 outline="none"
                 else
                   if stack != ""
                     column flex="none" border-bottom="1px solid var(--line)" background-color="sunk"

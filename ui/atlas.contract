@@ -1,0 +1,50 @@
+// The atlas (`/atlas`): the survey sheet of the whole claim. Every conversation is a grain set down where
+// its meaning puts it; where many lie together the ground rises. A drafted sheet in a double neatline,
+// and beside it the margin: the title block reading the sift, the legend, the gazetteer.
+//
+// The foundation's stub: the neatline, the margin's title block, and the sheet with nothing surveyed on
+// it. The atlas builder draws the rest (ui/target/wave2/direction.md, "The Atlas").
+use Sieve from "./shapes.contract"
+use Stamp, Fact, Display, PanMark, grouped, plural from "./parts.contract"
+use Mark from "./marks.contract"
+
+component AtlasPage
+  props
+    sieve: Sieve
+    stack: string
+    still: bool
+  view
+    row flex=1 min-height=0 min-width=0 align-items="stretch" gap=20 padding="16px 28px 20px 28px" box-sizing="border-box" testId="atlas-page"
+      // The sheet: a hairline inside a 2 px rule, the double neatline, on the floor's own ground.
+      view flex="1 1 0px" min-width=0 min-height=0 display="flex" box-sizing="border-box" padding=3 border="2px solid var(--line.strong)" background-color="page" testId="atlas-sheet"
+        column flex=1 min-width=0 min-height=0 position="relative" align-items="center" justify-content="center" border="1px solid var(--line.strong)" testId="atlas-neatline"
+          // Nothing surveyed: the neatline, the empty pan, and what to run. No relief is faked.
+          row align-items="center" gap=12 color="ink.soft" testId="atlas-empty"
+            PanMark(size=32, state="empty")
+            row align-items="baseline" gap=6
+              text "Nothing is surveyed: run" font-size=13.5 color="ink.soft"
+              text "siftd embed" class=Fact font-size=13 color="ink" testId="atlas-hint"
+      // The margin: the title block (the sift as written, kept of total, the priced cost, the labs).
+      column flex="none" width=304 min-height=0 gap=14 box-sizing="border-box" testId="atlas-margin"
+        column flex="none" box-sizing="border-box" border="1.5px solid var(--line.strong)" background-color="raised" testId="atlas-title-block"
+          row align-items="center" justify-content="space-between" padding="7px 10px 6px" border-bottom="1px solid var(--line.strong)"
+            text "the atlas" class=Stamp color="kept.ink" role="heading" aria-level=1 id="atlas" tabindex=-1 outline="none"
+              aria-label=`The atlas of ${plural(sieve.kept, "conversation", "conversations")}`
+            text "sheet 1" class=Stamp color="ink.soft" aria-hidden=true
+          column gap=5 padding="9px 10px 10px" border-bottom="1px solid var(--line)"
+            text "the sift" class=Stamp color="ink.soft"
+            if stack == ""
+              text "everything" class=Stamp color="ink" testId="atlas-sift"
+            else
+              text stack.split("|").join("  ") class=Fact font-size=12 line-height=1.45 color="ink" overflow-wrap="anywhere" testId="atlas-sift"
+          column gap=3 padding="9px 10px 10px" border-bottom="1px solid var(--line)"
+            row align-items="baseline" gap=7
+              text grouped(sieve.kept) class=Display font-size=26 line-height=1.2 letter-spacing="-0.03em" color="kept" font-variant-numeric="tabular-nums" testId="atlas-kept"
+              text `of ${grouped(sieve.total)}` class=Fact font-size=11.5 color="ink.mute" white-space="nowrap"
+            text (sieve.kept > 0 ? `${sieve.tallyCost} priced` : "–") class=Fact font-size=11.5 color="ink.soft"
+          row align-items="center" column-gap=12 row-gap=6 flex-wrap="wrap" padding="9px 10px 10px" min-height=18
+            for s in sieve.by.filter(s => s.token != "") key=s.token
+              row align-items="center" gap=5 flex="none" title=s.name
+                row color=s.ore flex="none"
+                  Mark(name=s.mark, size=12)
+                text grouped(s.count) class=Fact font-size=11 color="ink.soft"

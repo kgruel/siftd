@@ -105,12 +105,15 @@ group('the boxed keys', () => {
 });
 
 group('the director\'s rulings', () => {
-  test('the pan and the assay are a latched pair in the bar, beside the wordmark, on every route; the stage\'s head has none', () => {
+  test('the pan, the assay and (wide) the atlas are latched faces in the bar, beside the wordmark, on every route; the stage\'s head has none', () => {
     const bar = app.slice(app.indexOf('testId="wordmark"'), app.indexOf('// The well you pour into'));
-    expect(bar).toContain('KeyLink(label="pan", href=(path("home") + query), tid="face-pan", current=(not weighing and not carding and not lost)');
+    expect(bar).toContain('KeyLink(label="pan", href=(path("home") + query), tid="face-pan", current=(not weighing and not carding and not lost and not mapping and not fromAtlas)');
     expect(bar).toContain('KeyLink(label="assay", href=(path("assay") + query), tid="face-assay", current=(weighing or carding)');
+    // The atlas is wide only, and latched in a conversation opened from it.
+    expect(bar).toMatch(/if wide\n\s+KeyLink\(label="atlas", href=\(path\("atlas"\) \+ query\), tid="face-atlas", current=\(mapping or fromAtlas\)/);
     // Once, in the bar (which every route draws), and nowhere else.
     expect(app.match(/tid="face-pan"/g)?.length).toBe(1);
+    expect(app.match(/tid="face-atlas"/g)?.length).toBe(1);
     expect(block(app, 'PanTally')).not.toContain('KeyLink');
     expect(block(app, 'PanHead')).not.toContain('KeyLink');
     // From a conversation the pan is Escape's way back: the row that was open is selected.

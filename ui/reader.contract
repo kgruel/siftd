@@ -81,6 +81,8 @@ component Reader
     exportHref: string
     show: string
     stack: string
+    // Where the close key (and Escape) returns: "the pan", or "the atlas" for a conversation opened from it.
+    backTo: string
     leave: action
     words: action
     layer: action
@@ -153,7 +155,7 @@ component Reader
               row flex="none" gap=6 align-items="center"
                 StepKey(glyph="up", said="The kept conversation before this one", tip="Before (up)", tid="reader-prev", off=(prevId == ""), still=still, press=prev)
                 StepKey(glyph="down", said="The kept conversation after this one", tip="After (down)", tid="reader-next", off=(nextId == ""), still=still, press=next)
-                KeyGlyph(glyph="shut", said="Back to the pan", tip="Back to the pan (esc)", tid="back", still=still, press=leave)
+                KeyGlyph(glyph="shut", said=`Back to ${backTo}`, tip=`Back to ${backTo} (esc)`, tid="back", still=still, press=leave)
             text (missing ? "Not in the archive" : script.title) class=Display font-size=(wide ? 25 : 20) line-height=1.2 letter-spacing="-0.01em"
               line-clamp=2 overflow="hidden" overflow-wrap="anywhere" role="heading" aria-level=1 id="reader-title" testId="reader-title"
             if not missing
