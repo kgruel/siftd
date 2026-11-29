@@ -171,8 +171,9 @@ component AssayBody
                 if assay.title != "The assay of the pan"
                   text assay.title class=Stamp color="kept.ink" testId="assay-title"
                 view flex=1 aria-hidden=true
-                text `no. ${assay.number}` class=Stamp color="ink.soft" testId="certificate-number"
+                // The stamp last in the row, so it ends on the slab's whole-pixel edge and stays sharp.
                 text assay.issued class=Meta testId="assay-issued"
+                text `no. ${assay.number}` class=Stamp color="ink.soft" testId="certificate-number"
               row column-gap=44 row-gap=24 flex-wrap="wrap" align-items="flex-start" padding=`20px ${assay.crop}px 20px`
                 // The dividend as the card sets it. The sentence it stands for is read, not shown.
                 column gap=0 width=assay.bodyW max-width="100%" min-width=0 testId="hero"
@@ -191,7 +192,7 @@ component AssayBody
                   // Four stamped cells, flat, in one ruled row: a stamp for the label, telemetry for the figure.
                   row margin="22px 0 0" border-top="1px solid var(--line.strong)" border-bottom="1px solid var(--line)" flex-wrap="wrap" testId="tiles"
                     for f, i in assay.tiles key=f.label
-                      Tile(f=f, first=(i == 0), pick=pick)
+                      Tile(f=f, first=(i == 0 or (not wide and i == 2)), w=(wide ? floor(assay.bodyW / 4) : floor(assay.bodyW / 2)), pick=pick)
                 column gap=6 width=assay.marginW max-width="100%" min-width=0 testId="certificate"
                   for f in assay.certificate.filter(f => not tiled(f.label)) key=f.label
                     Checked(f=f, pick=pick)
@@ -312,7 +313,7 @@ component AssayBody
               row align-items="center" column-gap=12 row-gap=4 flex-wrap="wrap" padding=`12px ${assay.crop}px 10px`
                 row align-items="baseline" gap=6 flex="none" role="heading" aria-level=2 aria-label="Section VI: the floors" id="floors-head" tabindex=-1 outline="none"
                   text "section VI" class=Stamp color="ink.soft"
-                  text "·" class=FactStyle color="ink.mute" aria-hidden=true
+                  text "·" class=FactStyle color="ink.mute" width=8 flex="none" text-align="center" aria-hidden=true
                   text "the floors" class=Stamp color="ink.soft"
                 view flex="1 1 24px" height=1 background-color="line" aria-hidden=true
                 text `${assay.floors.length} ${assay.floors.length == 1 ? "workspace" : "workspaces"} · by ${weigh == "count" ? "conversations" : weigh}` class=Meta flex="0 1 auto"
@@ -332,7 +333,7 @@ component AssayBody
                   // The card's ground: the page's own scheme, or Day or Night whatever the page is. A caption,
                   // then latched keys (no travel: they are pressed once in a while, and each costs nothing).
                   row gap=6 align-items="center" flex-wrap="wrap" role="group" aria-label="Card theme"
-                    text "theme" class=Meta color="ink.mute" padding="0 4px 0 0" aria-hidden=true
+                    text "theme" class=Meta color="ink.mute" width=44 flex="none" aria-hidden=true
                     Latch(label="page", said="Follow the page", tid="card-theme-page", on=(cardTheme == ""), press=setCardTheme(""))
                     Latch(label="day", said="Day: concrete under the sun", tid="card-theme-day", on=(cardTheme == "day"), press=setCardTheme("day"))
                     Latch(label="night", said="Night: the cyanotype bath", tid="card-theme-night", on=(cardTheme == "night"), press=setCardTheme("night"))
@@ -351,19 +352,20 @@ component AssayBody
               row align-items="center" gap=12
                 row align-items="baseline" gap=6 flex="none" role="heading" aria-level=2 aria-label="Colophon: the whole archive"
                   text "colophon" class=Stamp color="ink.soft"
-                  text "·" class=FactStyle color="ink.mute" aria-hidden=true
+                  text "·" class=FactStyle color="ink.mute" width=8 flex="none" text-align="center" aria-hidden=true
                   text "the whole archive" class=Stamp color="ink.soft"
                 view flex=1 height=1 background-color="line" aria-hidden=true
-              row column-gap=32 row-gap=12 flex-wrap="wrap"
+              row column-gap=24 row-gap=12 flex-wrap="wrap"
                 for f in assay.archive key=f.label
-                  column gap=3
+                  // Whole-pixel columns, so each stamped label starts on a whole pixel.
+                  column gap=3 width=112 flex="none"
                     text f.value class=FactStyle color="ink" font-size=13
                     text f.label class=Stamp
               if assay.labels.length > 0
                 column gap=4
                   row align-items="baseline" gap=6
                     text "labels" class=Stamp color="ink.soft"
-                    text "·" class=FactStyle color="ink.mute" aria-hidden=true
+                    text "·" class=FactStyle color="ink.mute" width=8 flex="none" text-align="center" aria-hidden=true
                     text "12 weeks" class=Stamp color="ink.soft"
                   for l in assay.labels key=l.name
                     button press=pick(l.token) appearance="none" cursor="pointer" display="flex" align-items="center" gap=12 min-height=24 text-align="left" aria-label=`Label ${l.name}: ${l.count} conversations. Sift by it.` testId=`label-${l.name}`
@@ -439,7 +441,8 @@ component BasisKeys
   view
     row align-items="center" gap=6 height=40 flex="none" align-self=(wide ? "flex-end" : "flex-start") margin-top=(wide ? -40 : 0)
       role="group" aria-label="Weigh the page by"
-      text "basis" class=Meta color="ink.mute" padding="0 4px 0 0" aria-hidden=true
+      // A whole-pixel box, so the keys after it start on whole pixels and their stamps stay sharp.
+      text "basis" class=Meta color="ink.mute" width=44 flex="none" aria-hidden=true
       KeySwitch(label="count", said="Weigh by conversations", tip="", tid="basis-count", on=(weigh == "count"), still=still, press=setWeigh("count"))
       KeySwitch(label="tokens", said="Weigh by tokens", tip="", tid="basis-tokens", on=(weigh == "tokens"), still=still, press=setWeigh("tokens"))
       KeySwitch(label="cost", said="Weigh by cost", tip="", tid="basis-cost", on=(weigh == "cost"), still=still, press=setWeigh("cost"))
@@ -472,7 +475,7 @@ component PlateHead
       // A stamped plate header; its separator is telemetry's `·` (a stamp is ASCII only).
       row align-items="baseline" gap=6 flex="none" role="heading" aria-level=2 aria-label=`${n == 5 ? "Table" : n == 6 or n == 7 ? "Section" : "Plate"} ${roman(n)}: ${title}`
         text `${n == 5 ? "table" : n == 6 or n == 7 ? "section" : "plate"} ${roman(n)}` class=Stamp color="ink.soft"
-        text "·" class=FactStyle color="ink.mute" aria-hidden=true
+        text "·" class=FactStyle color="ink.mute" width=8 flex="none" text-align="center" aria-hidden=true
         text title class=Stamp color="ink.soft"
       view flex="1 1 24px" height=1 background-color="line" aria-hidden=true
       if note != ""
@@ -520,9 +523,11 @@ component Tile
   props
     f: Figure
     first: bool
+    // A whole number of px, so the cell's stamp starts on a whole pixel and stays sharp.
+    w: number
     pick: action
   view
-    column gap=6 flex="1 1 7.5rem" min-width=0 padding="9px 12px 10px" border-left=(first ? "none" : "1px solid var(--line)") testId=`tile-${f.label}`
+    column gap=6 width=w flex="none" min-width=0 box-sizing="border-box" padding="9px 12px 10px" border-left=(first ? "none" : "1px solid var(--line)") testId=`tile-${f.label}`
       row align-items="baseline" gap=2
         text f.label class=Stamp color="ink.soft" white-space="nowrap"
         if f.note != ""
