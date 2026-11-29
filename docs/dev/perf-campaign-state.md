@@ -57,7 +57,7 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S1 | Tier 0 removals, six items | **merged** (`426c24d8`) |
 | S2a | FTS dirty tripwire (`storage/derived_state.py`, doctor, tests) | **landed** (`perf/s2a-tripwire`) |
 | S2b | delta-maintained rollups | **landed** (`perf/s2b-delta-rollups`) |
-| S3 | vector loader: stream, packed `source_ids`, mmap | not started |
+| S3 | vector loader: stream, `chunk_events`, mmap sidecar, masking, determinism | **landed** (`perf/s3-vector-loader`) |
 | S4 | quantization spike → decision (needs bench sweep) | not started |
 | S5 | ingest batching + `orjson` codec shim | not started |
 | S6 | merge scoping + `asyncio.to_thread` | not started |
@@ -243,6 +243,113 @@ probe per event row on the hot ingest path — the exact cost this slice removes
 The doctor check is the tripwire for that class, and the search/listing reads
 never consult the flag.
 
+### S3 — landed, with the four things measurement and review changed
+
+`storage/embeddings.py` (streamed loader, `_CacheSnapshot`, mask-or-gather scopes,
+`_top_k`, `chunk_events` bridge), new `storage/vector_sidecar.py`,
+`embeddings/indexer.py` (`SCHEMA_VERSION` 3, sidecar refresh), `api/search.py`
+(`exclude_conversation_ids` passthrough), `tests/test_vector_loader.py` (37 tests),
+plus `bench/latency.py` (`vector.load.stream`, `vector.bridge`,
+`ensure_anchor_bridge`) and an indexer-level bridge/sidecar test.
+
+**Warm, `--scale power` (200k × 1536, 1.7 GB embeddings.db), 5 runs each, min of
+runs; the box carried a load average of ~11–15, so treat ±20% as noise:**
+
+| scenario | before | after | |
+|---|---|---|---|
+| `vector.load` | 4,670 ms / **5,025 MB** | **363–452 ms / 111–187 MB** | −92% wall, −96% peak |
+| `vector.load.stream` (new: SQLite path) | — | 1,615–2,010 ms / 1,301 MB | the fallback, still −60% / −74% vs before |
+| `vector.scan` (k=10, 26 ms matmul) | 25.0 ms | 30–39 ms | +4 ms: file-backed page faults on the map |
+| `vector.scan.filtered` (5% of conversations) | 14.2 ms | 16–21 ms | gather path, unchanged shape |
+| `vector.scan.excluding` (99% of conversations) | **245.6 ms** | **39–43 ms** | the 1.2 GB candidate copy is gone |
+| `vector.eventmap` → `vector.bridge` | 679.5 ms / +206 MB | **1.5 ms / ~0 MB** | bridge is now an index lookup |
+
+`search.*` at small scale: `search.fts` 63–66 ms (was 64), `search.fts.cli`
+267–301 ms (was 270), `search.hybrid` 152 ms / 111 MB (stub query vectors).
+Statement counts: `vector.scan` 1 → 2 (the payload query), `vector.load` 4–5.
+
+Design, in the order the measurements forced it:
+
+1. **The loader streams into one preallocated matrix.** `fetchall` → `b"".join` →
+   `.copy()` held three full copies (5.0 GB peak for a 1.2 GB matrix). Now: size
+   from `COUNT(*)` + `LENGTH(embedding)`, fill in 1024-row blocks, normalize each
+   block in place while it is hot, grow once if a concurrent writer appended
+   between the count and the scan. `text` and `source_ids` left the cache
+   entirely (~0.36 GB at 200k) and are read for the winning rows only
+   (`_chunk_payload`, one batched statement per search).
+2. **`chunk_events` replaces the per-process JSON decode.** `ensure_event_map`
+   was 0.68 s and +206 MB *retained*, rebuilt after every ingest. A
+   `WITHOUT ROWID (chunk_id, event_id)` table plus an index on `event_id` (schema
+   v3, `siftd embed --rebuild` is the migration) turns the FTS→vector bridge into
+   a few hundred index seeks with the text joined in the same query. Rejected
+   alternative: packed binary `source_ids` speeds the full scan by ~4× but keeps
+   the O(Σ ids) retained map, and the bridge is the only reader that ever wants
+   the reverse direction.
+3. **The sidecar is worth a file.** `embeddings.vectors.f32` holds the same
+   normalized float32 matrix in loader row order; `np.memmap` makes a load a
+   `stat` + two identity queries + the identity scan (**363 ms / 113 MB** vs
+   1,615 ms / 1,301 MB for the streamed path). It is refreshed by the indexer
+   after a build: append when the file's prefix survived (pure new
+   conversations), rewrite on a rebuild or when the run changed ≥10% of the
+   corpus, otherwise leave it stale — a stale file is ignored, never read, and a
+   1.2 GB rewrite per ingest is not a trade worth making.
+4. **Scope handling follows the measured break-even.** Below 15% of the corpus a
+   positive scope gathers the in-scope rows (copy is memory-bandwidth bound
+   at ~250·s ms); above it, scores are masked instead, built from the *smaller* of
+   the scope and its complement. `exclude_conversation_ids` is now wired through
+   `api/search.py`, and the default `exclude_active=True` shape — a positive scope
+   covering everything but one live session — takes the mask path instead of the
+   245 ms / 1.2 GB copy.
+
+Four things review caught that the plan did not:
+
+1. **`_top_k` dropped every result when unmasked < limit.** `kth == -inf` is the
+   *mask* boundary, not a ranking boundary: with 46 unmasked rows and
+   `limit=48` the old shape returned `[]` (RRF asks for 300 against any corpus).
+   Now the boundary case keeps every unmasked row, canonically ordered.
+2. **Ties were not canonical across scope paths.** A gathered candidate array was
+   ordered by conversation id and a masked one by rowid, and both `argsort` and
+   `argpartition` are unstable at the k-th value — so the same query could keep
+   different members of a tie group depending on how the scope was served. The
+   gather now sorts row indices ascending, and selection is defined as
+   "top k by `(-score, ascending row)`" with the boundary tie group expanded and
+   stably re-sorted. `tests/test_vector_loader.py::TestScopePathsAgree` pins
+   gather ≡ mask on an interleaved corpus where conversation order ≠ rowid order
+   (without that shape the sort looks like a no-op), and a subprocess test pins
+   identical output across `PYTHONHASHSEED` values.
+3. **The cache could free the matrix under a running search, and could load it
+   twice.** Readers now take a frozen `_CacheSnapshot`; `invalidate()` clears the
+   cache's reference so the reload is a replacement, in-flight searches keep
+   theirs (no `NoneType` crash, memory released when the last one finishes), and
+   the validity check happens inside the lock so a stampede loads once
+   (`test_concurrent_cold_searches_load_the_matrix_once`).
+4. **A sidecar must not describe another database.** Row counts and rowids can
+   coincide across corpora; the file header carries a per-database token (stamped
+   in `index_meta` on first write), so a sidecar copied from elsewhere is rejected
+   after a 48-byte read. Also fixed: `prune_orphaned_chunks` had its own
+   `DELETE FROM chunks`, which left `chunk_events`, `indexed_state` and a
+   still-"ok" manifest behind; it now delegates to `delete_indexed_conversations`,
+   the one deletion closure.
+
+Invariants, and where they are held: losslessness (sidecar ≡ SQLite matrix, bit
+for bit, `test_sidecar_and_sqlite_paths_are_bit_identical`), fallbacks (stale,
+truncated, foreign, absent, `SIFTD_VECTOR_SIDECAR=off`, read-only open), one
+bridge equality against a `source_ids` scan, v2→v3 rejection by both validators,
+and the schema upgrade path (create-if-missing adds `chunk_events` to an old
+file; the version gate still refuses to *use* it).
+
+Known trade-offs: a full-matrix scan pays ~4 ms (27–33 ms memmap vs 24–25 ms
+anonymous, measured in one process) for the 4.2 s / 4.9 GB it saves on load;
+peak RSS after a scan reports the file-backed pages it touched (they are
+evictable, so the number is honest but not anonymous memory — `vector.load`'s
+111–187 MB is the real resident cost).
+
+Not done here: quantization (S4), and the `./dev check --embed` lane cannot run
+in this worktree (onnxruntime has no cp314 wheel); the embeddings-marked tests
+(~80, all fake-backend) run in the base venv instead, and `bench/runs/stage1-*`
+artifacts needed by `bench/stage1/fidelity_gate.py` are not present here, so the
+determinism checks above stand in for it.
+
 ### S2 pre-flight — invariants to design around (from review)
 
 The dirty layer replaces "recompute from scratch" with "apply the write delta".
@@ -325,9 +432,13 @@ Candidate-selection or score changes → gate + determinism check. Quantization 
 
 ## Gotchas learned the hard way
 
-- `_EmbeddingCache.invalidate()` does **not** free the matrix: a reload keeps the
-  old 1.2 GB array referenced, which is why peak RSS measured 5.0–6.4 GB for a
-  1.2 GB matrix. Fix belongs with S3.
+- `_EmbeddingCache.invalidate()` did **not** free the matrix: a reload kept the old
+  1.2 GB array referenced, which is why peak RSS measured 5.0–6.4 GB for a
+  1.2 GB matrix. **Fixed by S3** (snapshot + real invalidation): 111–187 MB.
+- `./dev perf --only 'search.*'` measures a peak RSS that can leak across scenarios
+  when the *parent* has just touched a big anchor (one run reported 117.8 MB for
+  every search scenario, including an fts search that peaks at 43 MB on its own).
+  When a number looks wrong, run the single scenario.
 - `./dev perf` scenarios are isolated on purpose: corpora are keyed by
   `(scale, lines)` and `ingest.noop` runs against a throwaway copy. Both were
   bugs that made early numbers lie (silent full re-ingest; mutated anchor).

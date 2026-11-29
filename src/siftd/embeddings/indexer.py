@@ -50,7 +50,10 @@ from siftd.storage.sqlite import open_database
 # Bump when index_meta keys or chunk/state table structure changes incompatibly.
 # Version 1: initial (chunks + index_meta; broken append detection).
 # Version 2: indexed_state fingerprints + widened source_ids (rebuild-only, no migration).
-SCHEMA_VERSION = 2
+# Version 3: chunk_events (event→chunk bridge as an index instead of a per-process
+#            JSON decode). Derived data: the version gate forces a rebuild, which is
+#            the migration.
+SCHEMA_VERSION = 3
 
 _BATCH_SIZE = 64
 
@@ -205,6 +208,13 @@ def build_embeddings_index(
             embed_conn.commit()
 
             if not to_index:
+                if n_removed or rebuild:
+                    from siftd.storage.vector_sidecar import refresh as refresh_vector_sidecar
+
+                    refresh_vector_sidecar(
+                        embed_conn, embed_db, rebuilt_corpus=1 << 62, force=True,
+                        verbose=verbose,
+                    )
                 total = chunk_count(embed_conn)
                 if verbose and n_removed:
                     print(f"Pruned {n_removed} chunk(s) from {len(to_prune)} removed conversation(s).")
@@ -300,9 +310,23 @@ def build_embeddings_index(
                 upserted.add(cid)
         set_meta(embed_conn, "built_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
 
+        # The float32 vector sidecar (see storage/vector_sidecar.py): a rebuild
+        # always refreshes it, an incremental run appends when the file's prefix
+        # survived and otherwise refreshes it only if this run rewrote a material
+        # share of the corpus. A stale file is never read, only replaced.
+        from siftd.storage.vector_sidecar import refresh as refresh_vector_sidecar
+
+        sidecar = refresh_vector_sidecar(
+            embed_conn, embed_db,
+            rebuilt_corpus=n_added + n_removed if not rebuild else 1 << 62,
+            force=rebuild,
+            verbose=verbose,
+        )
+
         total = chunk_count(embed_conn)
         if verbose:
-            print(f"Done. Index has {total} chunks ({backend.name}, dim={backend.dimension}).")
+            print(f"Done. Index has {total} chunks ({backend.name}, dim={backend.dimension})."
+                  + ("" if sidecar in ("skipped",) else f" Vector sidecar: {sidecar}."))
 
         return IndexStats(
             chunks_added=n_added,

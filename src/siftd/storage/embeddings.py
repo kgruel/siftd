@@ -2,19 +2,30 @@
 
 Separate SQLite DB from the main siftd.db — embeddings are derived data
 that can be rebuilt from the main DB at any time.
+
+Two derived shapes live here besides the chunk rows themselves:
+
+* ``chunk_events`` maps an event id to the chunk(s) whose ``source_ids`` cover
+  it, so the FTS→vector bridge is an indexed lookup instead of a per-process
+  decode of every chunk's JSON (schema v3).
+* The in-memory matrix is the only thing a search needs resident: ids, types
+  and the conversation index are cheap lists, while ``text``/``source_ids`` are
+  read from SQLite for the handful of rows a query actually returns.
 """
 
 import json
 import sqlite3
 import struct
+import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 from siftd.errors import DriftError
 from siftd.ids import ulid as _ulid
-from siftd.storage.sql_helpers import batched_execute, table_exists
+from siftd.storage.sql_helpers import batched_execute, batched_in_query, table_exists
 from siftd.storage.sqlite import connect_read_only
 
 
@@ -50,13 +61,13 @@ def open_embeddings_db(db_path: Path, *, read_only: bool = False) -> sqlite3.Con
 
 
 def _create_schema(conn: sqlite3.Connection) -> None:
-    """Create the embeddings schema (v2).
+    """Create the embeddings schema (v3).
 
-    Derived data: there is no ALTER migration. A v1 (or version-less) index is
-    detected on read/build and rebuilt from scratch — see
+    Derived data: there is no ALTER migration. A v1/v2 index is detected on
+    read/build and rebuilt from scratch — see
     ``embeddings.indexer._validate_incremental_compat`` and ``validate_index_compat``.
-    ``CREATE TABLE IF NOT EXISTS`` on a v1 file only adds the missing ``indexed_state``
-    table (empty); the version check still forces the rebuild.
+    ``CREATE TABLE IF NOT EXISTS`` on an older file only adds the missing tables
+    (empty); the version check still forces the rebuild.
     """
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS chunks (
@@ -90,6 +101,22 @@ def _create_schema(conn: sqlite3.Connection) -> None:
             chunk_count INTEGER,
             indexed_at TEXT
         );
+
+        -- Event → covering chunk (schema v3). The bridge from an FTS hit to the
+        -- chunk(s) whose source_ids contain its event id. One row per (chunk,
+        -- source id) instead of decoding every chunk's JSON per process: 200k
+        -- chunks × ~28 ids is a 5.6M-row index, and the lookup is an index seek
+        -- on a few hundred ids. WITHOUT ROWID keyed by chunk first because rows
+        -- are written one chunk at a time (append-friendly) and deleted by
+        -- chunk; idx_chunk_events_event serves the only read direction.
+        CREATE TABLE IF NOT EXISTS chunk_events (
+            chunk_id TEXT NOT NULL,
+            event_id TEXT NOT NULL,
+            PRIMARY KEY (chunk_id, event_id)
+        ) WITHOUT ROWID;
+
+        CREATE INDEX IF NOT EXISTS idx_chunk_events_event
+            ON chunk_events(event_id);
     """)
     conn.commit()
 
@@ -118,10 +145,31 @@ def store_chunk(
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
         (chunk_id, conversation_id, chunk_type, text, embedding_blob, actual_token_count, source_ids_json, created_at),
     )
+    if source_ids:
+        conn.executemany(
+            "INSERT OR IGNORE INTO chunk_events (chunk_id, event_id) VALUES (?, ?)",
+            [(chunk_id, eid) for eid in source_ids],
+        )
+    _invalidate_vectors_meta(conn)
     if commit:
         conn.commit()
     _embedding_cache.invalidate()
     return chunk_id
+
+
+def _invalidate_vectors_meta(conn: sqlite3.Connection) -> None:
+    """Drop the sidecar manifest so no reader trusts a matrix older than this write.
+
+    Called from every function that mutates ``chunks``. The manifest lives in
+    ``index_meta`` rather than in a file next to the database: a sidecar then can
+    never describe a different database, and there is no second artifact to keep
+    in sync. ``stale`` (not deleted) keeps the row-count/tail identity the
+    writer needs to append instead of rewriting the whole file; absence is the
+    safe state, and the loader simply streams from SQLite.
+    """
+    from siftd.storage.vector_sidecar import mark_stale
+
+    mark_stale(conn)
 
 
 def get_indexed_conversation_ids(conn: sqlite3.Connection) -> set[str]:
@@ -197,9 +245,18 @@ def delete_indexed_conversations(
     """
     if not conversation_ids:
         return 0
+    # chunk_events first (it has no FK to chunks — cross-file derived data is not
+    # under FK enforcement here), and by chunk_id range so both deletes use a btree.
+    batched_execute(
+        conn,
+        "DELETE FROM chunk_events WHERE chunk_id IN "
+        "(SELECT id FROM chunks WHERE conversation_id IN ({placeholders}))",
+        conversation_ids,
+    )
     deleted = batched_execute(
         conn, "DELETE FROM chunks WHERE conversation_id IN ({placeholders})", conversation_ids
     )
+    _invalidate_vectors_meta(conn)
     if table_exists(conn, "indexed_state"):
         batched_execute(
             conn,
@@ -230,11 +287,19 @@ def clear_all(conn: sqlite3.Connection) -> None:
     state must not survive, or an interrupted rebuild could leave the index describing
     a backend it no longer holds.
     """
+    db_path = conn.execute("PRAGMA database_list").fetchone()[2]
+    conn.execute("DROP TABLE IF EXISTS chunk_events")
     conn.execute("DROP TABLE IF EXISTS chunks")
     conn.execute("DROP TABLE IF EXISTS index_meta")
     conn.execute("DROP TABLE IF EXISTS indexed_state")
     _create_schema(conn)
     conn.commit()
+    if db_path:
+        # Dropping index_meta already makes the sidecar untrusted; this also stops a
+        # standalone `clear_all` from leaving a matrix-sized orphan file behind.
+        from siftd.storage.vector_sidecar import discard
+
+        discard(db_path)
     _embedding_cache.invalidate()
 
 
@@ -254,32 +319,91 @@ def get_meta(conn: sqlite3.Connection, key: str) -> str | None:
     return row["value"] if row else None
 
 
-class _EmbeddingCache:
-    """In-memory cache of all embedding data for fast repeated searches.
+@dataclass(frozen=True)
+class _CacheSnapshot:
+    """One loaded generation of the index, handed to a caller as a unit.
 
-    Holds a pre-decoded, L2-normalized numpy matrix and row metadata so
-    search_similar() can skip SQLite fetch + blob decode on repeated calls.
+    A search holds this for its whole duration, so a concurrent ``invalidate()``
+    (any ``store_chunk`` in the same process — ``serve`` writes while it serves)
+    cannot free the matrix out from under a scan or half-clear the id lists.
+    When the last in-flight search drops its snapshot the memory goes.
     """
 
+    matrix: np.ndarray  # (n, dim) float32, L2-normalized
+    chunk_ids: list[str]
+    conversation_ids: list[str]
+    chunk_types: list[str]
+    conv_id_to_indices: dict[str, list[int]]
+
+    @property
+    def n(self) -> int:
+        return len(self.chunk_ids)
+
+
+class _EmbeddingCache:
+    """Process-global cache of the embedding matrix and its per-row identity.
+
+    What is resident: the ``(N, D)`` float32 matrix plus three lists of small
+    strings (chunk id, conversation id, chunk type). What is *not*: ``text`` and
+    ``source_ids``, which are read from SQLite for the rows a query actually
+    returns (:func:`_chunk_payload`) — at 200k chunks the text alone is ~0.36 GB,
+    and every search threw it away except for the ~300 rows it kept.
+
+    ``load()`` streams: the matrix is allocated once at its final size and filled
+    in blocks of ``_LOAD_BLOCK`` rows, each block normalized in place while it is
+    still hot in cache. The previous shape — ``fetchall()``, then a
+    ``b"".join`` of every blob, then ``.copy()`` — held three full copies at once
+    (measured 5.0 GB peak for a 1.2 GB matrix). When a trustworthy vector sidecar
+    exists the matrix is memory-mapped instead and only the identity is read.
+
+    Concurrency: one lock guards loading and invalidation, and readers take a
+    :class:`_CacheSnapshot` rather than the mutable fields. ``serve`` runs sync
+    route handlers on a thread pool, so (a) N concurrent cold searches must not
+    each load the matrix, and (b) ``invalidate()`` must not free the matrix while
+    a scan is using it. The lock is never held across BLAS.
+    """
+
+    # Rows per streamed block. 1024 × 6 KB at D=1536 is ~6 MB: big enough that the
+    # per-block join/reshape is amortized, small enough to stay in L2/L3 while it
+    # is normalized.
+    _LOAD_BLOCK = 1024
+
     def __init__(self):
+        self._lock = threading.RLock()
+        self._snapshot: _CacheSnapshot | None = None
         self._db_path: str | None = None
         self._db_mtime: float = 0.0
-        self._chunk_count: int = 0
-        # Keep only the normalized matrix to avoid doubling resident memory.
-        # (MMR reranking normalizes again, so returning normalized vectors is fine.)
-        self.embeddings: np.ndarray | None = None  # legacy / unused (kept for compatibility)
-        self.embeddings_normalized: np.ndarray | None = None  # (n, dim) float32, L2-normalized
-        self.chunk_ids: list[str] = []
-        self.conversation_ids: list[str] = []
-        self.chunk_types: list[str] = []
-        self.texts: list[str] = []
-        self.source_ids_raw: list[str | None] = []
-        # Lookup: conversation_id -> list of row indices
-        self.conv_id_to_indices: dict[str, list[int]] = {}
-        # Lazy lookup: event_id -> row indices of chunks whose source_ids cover it.
-        # Built on first bridge (chunks_for_events) so pure semantic/fts searches
-        # never pay the per-chunk source_ids JSON decode. None ⇒ not yet built.
-        self.event_id_to_indices: dict[str, list[int]] | None = None
+
+    # -- read-only views, for callers that just want the state (bench, tests) --
+    @property
+    def embeddings_normalized(self) -> np.ndarray | None:
+        snap = self._snapshot
+        return snap.matrix if snap is not None else None
+
+    @property
+    def chunk_ids(self) -> list[str]:
+        snap = self._snapshot
+        return snap.chunk_ids if snap is not None else []
+
+    @property
+    def conversation_ids(self) -> list[str]:
+        snap = self._snapshot
+        return snap.conversation_ids if snap is not None else []
+
+    @property
+    def chunk_types(self) -> list[str]:
+        snap = self._snapshot
+        return snap.chunk_types if snap is not None else []
+
+    @property
+    def conv_id_to_indices(self) -> dict[str, list[int]]:
+        snap = self._snapshot
+        return snap.conv_id_to_indices if snap is not None else {}
+
+    @property
+    def _chunk_count(self) -> int:
+        snap = self._snapshot
+        return snap.n if snap is not None else 0
 
     def is_valid(self, db_path_hint: str) -> bool:
         """Check if cache is loaded and current for this DB path.
@@ -288,95 +412,196 @@ class _EmbeddingCache:
         (e.g., another process rebuilding the index). A single stat()
         call (~0.01ms) instead of a SQL COUNT(*) query.
         """
-        if self._db_path != db_path_hint or self.embeddings_normalized is None:
+        if self._snapshot is None or self._db_path != db_path_hint:
             return False
+        return self._mtime_matches(db_path_hint)
+
+    def _mtime_matches(self, db_path_hint: str) -> bool:
         try:
-            current_mtime = Path(db_path_hint).stat().st_mtime
-            return current_mtime == self._db_mtime
+            return Path(db_path_hint).stat().st_mtime == self._db_mtime
         except OSError:
             return False
 
+    def snapshot(self, conn: sqlite3.Connection, db_path_hint: str) -> _CacheSnapshot:
+        """Return a loaded snapshot, (re)loading only when it is missing or stale.
+
+        The validity check happens under the lock, so concurrent cold callers
+        serialize on one load and the losers adopt the winner's matrix instead of
+        each allocating their own.
+        """
+        with self._lock:
+            snap = self._snapshot
+            if snap is not None and self._db_path == db_path_hint and self._mtime_matches(db_path_hint):
+                return snap
+            return self._load_locked(conn, db_path_hint)
+
     def invalidate(self) -> None:
-        """Force cache reload on next access (e.g., after ingest)."""
-        self._db_path = None
+        """Drop everything so the next access reloads (e.g., after ingest).
+
+        Clearing the snapshot — rather than only ``_db_path = None``, the old
+        behaviour — releases the matrix for real: in-flight searches keep their
+        own reference (so they cannot crash), and the next ``load()`` allocates
+        one matrix rather than adding a second to a leaked first. That leak is
+        why peak RSS measured ~5 GB for a 1.2 GB matrix.
+        """
+        with self._lock:
+            self._snapshot = None
+            self._db_path = None
+            self._db_mtime = 0.0
 
     def load(self, conn: sqlite3.Connection, db_path_hint: str) -> None:
-        """Load all chunk data from DB into memory."""
-        rows = conn.execute(
-            "SELECT id, conversation_id, chunk_type, text, embedding, source_ids FROM chunks"
-        ).fetchall()
+        """Load unconditionally (the bench's cold-load entrypoint)."""
+        with self._lock:
+            self._load_locked(conn, db_path_hint)
 
-        if not rows:
-            self._db_path = db_path_hint
-            self._chunk_count = 0
-            try:
-                self._db_mtime = Path(db_path_hint).stat().st_mtime
-            except OSError:
-                self._db_mtime = 0.0
-            self.embeddings = None
-            self.embeddings_normalized = np.empty((0, 0), dtype=np.float32)
-            self.chunk_ids = []
-            self.conversation_ids = []
-            self.chunk_types = []
-            self.texts = []
-            self.source_ids_raw = []
-            self.conv_id_to_indices = {}
-            self.event_id_to_indices = None
-            return
+    def _load_locked(self, conn: sqlite3.Connection, db_path_hint: str) -> _CacheSnapshot:
+        from siftd.storage.vector_sidecar import load_matrix
 
-        embedding_dim = len(rows[0]["embedding"]) // 4
-        blob_buffer = b"".join(row["embedding"] for row in rows)
-        embeddings = np.frombuffer(blob_buffer, dtype=np.float32).reshape(
-            len(rows), embedding_dim
-        ).copy()  # copy to own the memory after blob_buffer is freed
+        mapped = load_matrix(conn, db_path_hint) if db_path_hint else None
+        if mapped is not None:
+            matrix, rows = mapped
+            snap = self._identity_snapshot(conn, matrix, rows)
+            if snap is not None:
+                self._publish(snap, db_path_hint)
+                return snap
 
-        # Pre-normalize for fast cosine similarity (skip per-query normalization).
-        # Do this in-place to avoid keeping both raw + normalized matrices.
-        norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
-        norms = np.where(norms == 0, 1, norms)
-        embeddings /= norms
-        self.embeddings_normalized = embeddings
-        self.embeddings = None
+        n_expected, dim, empty = _chunk_shape(conn)
+        if empty:
+            snap = _CacheSnapshot(
+                matrix=np.empty((0, 0), dtype=np.float32),
+                chunk_ids=[], conversation_ids=[], chunk_types=[],
+                conv_id_to_indices={},
+            )
+            self._publish(snap, db_path_hint)
+            return snap
 
-        self.chunk_ids = [row["id"] for row in rows]
-        self.conversation_ids = [row["conversation_id"] for row in rows]
-        self.chunk_types = [row["chunk_type"] for row in rows]
-        self.texts = [row["text"] for row in rows]
-        self.source_ids_raw = [row["source_ids"] for row in rows]
+        # Allocate once, at final size: the matrix is the only large object.
+        capacity = n_expected
+        matrix = np.empty((capacity, dim), dtype=np.float32)
+        chunk_ids: list[str] = []
+        conversation_ids: list[str] = []
+        chunk_types: list[str] = []
+        filled = 0
 
-        self.conv_id_to_indices = {}
-        for i, cid in enumerate(self.conversation_ids):
-            self.conv_id_to_indices.setdefault(cid, []).append(i)
-        self.event_id_to_indices = None
+        cur = conn.execute(
+            "SELECT id, conversation_id, chunk_type, embedding FROM chunks"
+            " WHERE embedding IS NOT NULL ORDER BY rowid"
+        )
+        while True:
+            rows = cur.fetchmany(self._LOAD_BLOCK)
+            if not rows:
+                break
+            block_n = len(rows)
+            if filled + block_n > capacity:
+                # A concurrent writer appended between the count and the scan (the
+                # cache is a process-global; another process may commit). Grow once
+                # — bounded by the extra rows, not the matrix.
+                capacity = max(filled + block_n, int(capacity * 1.5) or 1)
+                grown = np.empty((capacity, dim), dtype=np.float32)
+                grown[:filled] = matrix[:filled]
+                matrix = grown
+            # One decode for the whole block: a block-local join costs ~6 MB of
+            # transient memory instead of a full second copy of the matrix.
+            blob = b"".join(row[3] for row in rows)
+            view = matrix[filled:filled + block_n]
+            view[:] = np.frombuffer(blob, dtype=np.float32).reshape(block_n, dim)
+            _normalize_rows_in_place(view)
+            chunk_ids.extend(row[0] for row in rows)
+            conversation_ids.extend(row[1] for row in rows)
+            chunk_types.extend(row[2] for row in rows)
+            filled += block_n
 
+        if filled != capacity:
+            matrix = matrix[:filled]
+        snap = _CacheSnapshot(
+            matrix=matrix,
+            chunk_ids=chunk_ids,
+            conversation_ids=conversation_ids,
+            chunk_types=chunk_types,
+            conv_id_to_indices=_conversation_index(conversation_ids),
+        )
+        self._publish(snap, db_path_hint)
+        return snap
+
+    def _identity_snapshot(
+        self, conn: sqlite3.Connection, matrix: np.ndarray, rows: int
+    ) -> _CacheSnapshot | None:
+        """Adopt a sidecar matrix, reading only the per-row identity from SQLite.
+
+        The sidecar's row order is the loader's (``ORDER BY rowid``), so the
+        identity scan is the cheap half of a load. ``None`` means the two cannot
+        line up — the caller then streams from SQLite, never serving a matrix
+        offset from its identities.
+        """
+        chunk_ids: list[str] = []
+        conversation_ids: list[str] = []
+        chunk_types: list[str] = []
+        cur = conn.execute(
+            "SELECT id, conversation_id, chunk_type FROM chunks"
+            " WHERE embedding IS NOT NULL ORDER BY rowid"
+        )
+        while True:
+            block = cur.fetchmany(self._LOAD_BLOCK)
+            if not block:
+                break
+            chunk_ids.extend(row[0] for row in block)
+            conversation_ids.extend(row[1] for row in block)
+            chunk_types.extend(row[2] for row in block)
+        if len(chunk_ids) != rows or matrix.shape[0] != rows:
+            return None
+        return _CacheSnapshot(
+            matrix=matrix,
+            chunk_ids=chunk_ids,
+            conversation_ids=conversation_ids,
+            chunk_types=chunk_types,
+            conv_id_to_indices=_conversation_index(conversation_ids),
+        )
+
+    def _publish(self, snap: _CacheSnapshot, db_path_hint: str) -> None:
+        self._snapshot = snap
         self._db_path = db_path_hint
-        self._chunk_count = len(rows)
         try:
             self._db_mtime = Path(db_path_hint).stat().st_mtime
         except OSError:
             self._db_mtime = 0.0
 
-    def ensure_event_map(self) -> dict[str, list[int]]:
-        """Build (once) and return the event_id -> covering-chunk-index map.
 
-        Decodes every chunk's ``source_ids`` — deferred to the first bridge so
-        pure semantic/fts searches don't pay it. Rebuilt on cache reload.
-        """
-        if self.event_id_to_indices is None:
-            event_map: dict[str, list[int]] = {}
-            for i, raw in enumerate(self.source_ids_raw):
-                if not raw:
-                    continue
-                for eid in json.loads(raw):
-                    event_map.setdefault(eid, []).append(i)
-            self.event_id_to_indices = event_map
-        return self.event_id_to_indices
+def _conversation_index(conversation_ids: list[str]) -> dict[str, list[int]]:
+    index: dict[str, list[int]] = {}
+    for i, cid in enumerate(conversation_ids):
+        index.setdefault(cid, []).append(i)
+    return index
+
+
+def _normalize_rows_in_place(block: np.ndarray) -> None:
+    """L2-normalize each row of ``block`` in place (zero rows stay zero)."""
+    norms = np.linalg.norm(block, axis=1, keepdims=True)
+    np.divide(block, np.where(norms == 0, 1, norms), out=block)
+
+
+def _chunk_shape(conn: sqlite3.Connection) -> tuple[int, int, bool]:
+    """``(row count, dimension, is_empty)`` for the chunk matrix.
+
+    Two cheap statements rather than one expensive one: ``COUNT(*)`` walks the
+    rowid btree (~5 ms at 200k) and ``LENGTH(blob)`` reads a record header, so the
+    dimension comes from one row without touching a blob.
+    """
+    n = conn.execute("SELECT COUNT(*) FROM chunks WHERE embedding IS NOT NULL").fetchone()[0]
+    if not n:
+        return 0, 0, True
+    dim_raw = conn.execute(
+        "SELECT LENGTH(embedding) FROM chunks WHERE embedding IS NOT NULL LIMIT 1"
+    ).fetchone()[0]
+    dim = int(dim_raw or 0) // 4
+    if dim <= 0:  # pragma: no cover — malformed blob (not float32-aligned)
+        return 0, 0, True
+    return int(n), dim, False
 
 
 _embedding_cache = _EmbeddingCache()
 
 
-def _ensure_cache_loaded(conn: sqlite3.Connection) -> None:
+def _ensure_cache_loaded(conn: sqlite3.Connection) -> "_CacheSnapshot":
     """Load (or reuse) the in-memory embedding cache for ``conn``'s DB.
 
     The caller's connection is always the one read from: read-only opens
@@ -391,9 +616,119 @@ def _ensure_cache_loaded(conn: sqlite3.Connection) -> None:
     no longer exists: an immutable open over a *writable* file.
     """
     db_path_hint = conn.execute("PRAGMA database_list").fetchone()[2] or ""
-    cache = _embedding_cache
-    if not cache.is_valid(db_path_hint):
-        cache.load(conn, db_path_hint)
+    return _embedding_cache.snapshot(conn, db_path_hint)
+
+
+# Above this share of the corpus, a positive scope is applied by masking the
+# full-matrix scores instead of gathering the in-scope rows into a second matrix.
+# Measured at N=200k, D=1536 (warm): a gather of s·N rows costs ~250·s ms (the
+# copy is memory-bandwidth bound) + ~25·s ms of BLAS, while scoring everything and
+# masking costs a flat ~25 ms + ~5 ms. Break-even is s ≈ 0.12; 0.15 keeps the
+# gather for genuinely selective scopes (a workspace, a tag: a few percent).
+_MASK_SCOPE_SHARE = 0.15
+
+
+def _scope_row_count(snap: "_CacheSnapshot", conversation_ids) -> int:
+    """Rows covered by ``conversation_ids`` without building the index array."""
+    conv_index = snap.conv_id_to_indices
+    return sum(len(conv_index.get(cid, ())) for cid in conversation_ids)
+
+
+def _mask_excluding(
+    snap: "_CacheSnapshot", conversation_ids: set[str] | frozenset[str], total: int
+) -> np.ndarray:
+    """``True`` for every row NOT covered by ``conversation_ids``.
+
+    Builds the index array from the *smaller* side (the scope or its complement),
+    so masking a scope that covers 99% of the corpus costs the 1% — the row-index
+    list is the only Python-level loop left in the scope path.
+    """
+    conv_index = snap.conv_id_to_indices
+    scope_rows = _scope_row_count(snap, conversation_ids)
+    if scope_rows <= total - scope_rows:
+        mask = np.ones(total, dtype=bool)
+        mask[_sorted_indices(snap, conversation_ids)] = False
+    else:
+        mask = np.zeros(total, dtype=bool)
+        mask[_sorted_indices(snap, set(conv_index) - set(conversation_ids))] = True
+    return mask
+
+
+def _sorted_indices(snap: "_CacheSnapshot", conversation_ids) -> np.ndarray:
+    """Row indices for ``conversation_ids``, ascending — the matrix's own order.
+
+    Two properties, both required for determinism: the caller's ``set`` is never
+    iterated directly (that made row order depend on ``PYTHONHASHSEED``), and the
+    result is *sorted by row index*, so a gathered candidate array is the same
+    ascending sequence a full-matrix scan would produce. Without that, a tie
+    between two equal scores could resolve in one order on the gather path and
+    the other on the mask path.
+    """
+    conv_index = snap.conv_id_to_indices
+    out: list[int] = []
+    for cid in sorted(conversation_ids):
+        out.extend(conv_index.get(cid, ()))
+    if len(out) > 1:
+        out.sort()
+    return np.array(out, dtype=np.intp)
+
+
+def _chunk_payload(
+    conn: sqlite3.Connection, chunk_ids: list[str]
+) -> dict[str, tuple[str, list[str]]]:
+    """Read ``text`` + decoded ``source_ids`` for the given chunk ids.
+
+    Deferred out of the cache on purpose: a search keeps ~300 of 200k rows, and
+    the text is the single largest column in the chunks table. One batched
+    statement over the winners costs well under a millisecond from the page cache.
+    """
+    if not chunk_ids:
+        return {}
+    out: dict[str, tuple[str, list[str]]] = {}
+    rows = batched_in_query(
+        conn,
+        "SELECT id, text, source_ids FROM chunks WHERE id IN ({placeholders})",
+        chunk_ids,
+    )
+    for row in rows:
+        raw = row["source_ids"]
+        out[row["id"]] = (row["text"] or "", json.loads(raw) if raw else [])
+    return out
+
+
+def _top_k(scores: np.ndarray, limit: int) -> np.ndarray:
+    """Indices of the top ``limit`` scored rows, ordered ``(-score, row index)``.
+
+    Canonical so that every scope path agrees: the winners are exactly "the
+    ``limit`` highest scores, ties broken by ascending row index". ``argpartition``
+    alone does not give that — it is unstable at the k-th value, so two candidate
+    arrays holding the same scores in different order (a gather and a full-matrix
+    mask) could keep different members of a tie group. The partition still does
+    the O(n) work; only the boundary group is expanded and stably re-sorted.
+
+    Masked rows (``-inf``; a cosine never is) are never returned, in either
+    branch: a limit larger than the number of unmasked rows means *all* unmasked
+    rows, not "the k-th value is a mask boundary" (that bug returned nothing).
+    """
+    n = len(scores)
+    k = min(limit, n)
+    if k <= 0:
+        return np.empty(0, dtype=np.intp)
+    if n <= k:
+        order = np.argsort(-scores, kind="stable")
+        return order[scores[order] > float("-inf")]
+    partitioned = np.argpartition(-scores, k)[:k]
+    kth = scores[partitioned].min()
+    if kth == float("-inf"):
+        # Fewer than k unmasked rows: keep every one of them, canonically.
+        pool = np.flatnonzero(scores > float("-inf"))
+    else:
+        # Rows above the boundary (all must be kept) plus the whole tie group at
+        # it, in ascending row order; the stable sort then decides only within the
+        # group.
+        pool = np.concatenate([np.flatnonzero(scores > kth), np.flatnonzero(scores == kth)])
+        pool.sort()
+    return pool[np.argsort(-scores[pool], kind="stable")][:k]
 
 
 def search_similar(
@@ -413,17 +748,22 @@ def search_similar(
     If include_embeddings is True, each result dict includes an 'embedding' key
     with the decoded float list (used by MMR reranking).
     Returns list of dicts: conversation_id, chunk_type, text, score, source_ids.
+
+    ``conversation_ids`` is applied by *masking* when the scope covers more than
+    :data:`_MASK_SCOPE_SHARE` of the corpus and by *gathering* below it: the
+    gather allocates a second copy of every in-scope row, which at 200k rows made
+    the default ``exclude_active=True`` search (one live session ⇒ a scope of
+    everything but it) pay ~250 ms and +1.2 GB per query for a 25 ms scan.
     """
     if conversation_ids is not None and not conversation_ids:
         return []
 
-    _ensure_cache_loaded(conn)
-    cache = _embedding_cache
+    snap = _ensure_cache_loaded(conn)
 
-    if cache.embeddings_normalized is None or cache._chunk_count == 0:
+    if snap.n == 0:
         return []
 
-    embedding_dim = cache.embeddings_normalized.shape[1]
+    embedding_dim = snap.matrix.shape[1]
 
     # Validate query embedding dimension matches index
     if len(query_embedding) != embedding_dim:
@@ -432,20 +772,27 @@ def search_similar(
             f"Rebuild the index with 'siftd embed --rebuild' using the same embedding backend."
         )
 
-    # Filter to candidate conversation IDs if provided
-    if conversation_ids is not None:
-        indices = []
-        for cid in conversation_ids:
-            indices.extend(cache.conv_id_to_indices.get(cid, []))
-        if not indices:
-            return []
-        indices_arr = np.array(indices, dtype=np.intp)
-        candidate_norm = cache.embeddings_normalized[indices_arr]
-    else:
-        indices_arr = None
-        candidate_norm = cache.embeddings_normalized
+    # Choose the cheaper way to serve a positive scope, then the mask.
+    indices_arr: np.ndarray | None = None
+    candidate_norm = snap.matrix
+    mask: np.ndarray | None = None  # True = excluded
+    total = snap.n
 
-    # Compute similarities using pre-normalized embeddings (only normalize query)
+    if conversation_ids is not None:
+        scope_rows = _scope_row_count(snap, conversation_ids)
+        if scope_rows == 0:
+            return []
+        if scope_rows <= _MASK_SCOPE_SHARE * total:
+            indices_arr = _sorted_indices(snap, conversation_ids)
+            candidate_norm = snap.matrix[indices_arr]
+        else:
+            mask = _mask_excluding(snap, conversation_ids, total)
+
+    if exclude_conversation_ids:
+        if mask is None:
+            mask = np.zeros(total, dtype=bool)
+        mask[_sorted_indices(snap, exclude_conversation_ids)] = True
+
     query_array = np.asarray(query_embedding, dtype=np.float32)
     query_norm = np.linalg.norm(query_array)
     if query_norm == 0:
@@ -453,49 +800,40 @@ def search_similar(
     else:
         scores = candidate_norm @ (query_array / query_norm)
 
-    # Mask excluded conversations so they never appear in results
-    if exclude_conversation_ids:
-        for local_i in range(len(scores)):
-            global_i = int(indices_arr[local_i]) if indices_arr is not None else local_i
-            if cache.conversation_ids[global_i] in exclude_conversation_ids:
-                scores[local_i] = -np.inf
+    if mask is not None:
+        # Mask in the scored array's own coordinates: with a gather, ``mask`` is
+        # indexed by global row, so select through ``indices_arr``.
+        if indices_arr is not None:
+            scores[mask[indices_arr]] = -np.inf
+        else:
+            scores[mask] = -np.inf
 
-    # Find top-k using argpartition (O(n) vs O(n log n) for full sort)
-    n = len(scores)
-    k = min(limit, n)
-    if n <= limit:
-        top_local = np.argsort(-scores)
-    else:
-        partitioned = np.argpartition(-scores, k)[:k]
-        top_local = partitioned[np.argsort(-scores[partitioned])]
+    top_local = _top_k(scores, limit)
 
-    # Build results only for top-k, skipping any masked (-inf) scores
+    # Map the winners back to global rows, then read the payload for those only.
     from siftd.domain.search_types import ScoreBreakdown
 
+    winners: list[tuple[float, int]] = [
+        (float(scores[int(local_idx)]),
+         int(indices_arr[int(local_idx)]) if indices_arr is not None else int(local_idx))
+        for local_idx in top_local  # already mask-free and canonically ordered
+    ]
+    payload = _chunk_payload(conn, [snap.chunk_ids[g] for _score, g in winners])
+
     results = []
-    for local_idx in top_local:
-        local_i = int(local_idx)
-        score_val = float(scores[local_i])
-        if score_val == float("-inf"):
-            continue  # excluded conversation leaked through argpartition
-
-        # Map back to global index
-        global_i = int(indices_arr[local_i]) if indices_arr is not None else local_i
-
-        raw_source = cache.source_ids_raw[global_i]
-        source_ids_val = json.loads(raw_source) if raw_source else []
-        embedding_sim = score_val
+    for score_val, global_i in winners:
+        text, source_ids_val = payload.get(snap.chunk_ids[global_i], ("", []))
         result = {
-            "chunk_id": cache.chunk_ids[global_i],
-            "conversation_id": cache.conversation_ids[global_i],
-            "chunk_type": cache.chunk_types[global_i],
-            "text": cache.texts[global_i],
-            "score": embedding_sim,
+            "chunk_id": snap.chunk_ids[global_i],
+            "conversation_id": snap.conversation_ids[global_i],
+            "chunk_type": snap.chunk_types[global_i],
+            "text": text,
+            "score": score_val,
             "source_ids": source_ids_val,
-            "breakdown": ScoreBreakdown(embedding_sim=embedding_sim),
+            "breakdown": ScoreBreakdown(embedding_sim=score_val),
         }
         if include_embeddings:
-            result["embedding"] = cache.embeddings_normalized[global_i]
+            result["embedding"] = snap.matrix[global_i]
         results.append(result)
 
     return results
@@ -515,32 +853,34 @@ def chunks_for_events(
     ``source_ids`` — no cosine (these chunks were not scored against the query); the
     engine leaves their ``embedding_sim`` absent, exempting them from the
     similarity threshold.
+
+    Served by the ``chunk_events`` index (schema v3): a few hundred index seeks
+    instead of decoding every chunk's ``source_ids`` JSON, which measured 0.68 s
+    and +206 MB retained at 200k chunks. Text/source_ids come along in the same
+    join, so nothing is ever cached for this path.
     """
-    if not event_ids:
+    unique = list(dict.fromkeys(eid for eid in event_ids if eid))
+    if not unique:
         return {}
 
-    _ensure_cache_loaded(conn)
-    cache = _embedding_cache
-    if cache._chunk_count == 0:
-        return {}
-
-    event_map = cache.ensure_event_map()
+    rows = batched_in_query(
+        conn,
+        "SELECT ce.event_id, c.id, c.conversation_id, c.chunk_type, c.text, c.source_ids"
+        " FROM chunk_events ce JOIN chunks c ON c.id = ce.chunk_id"
+        " WHERE ce.event_id IN ({placeholders})"
+        " ORDER BY ce.event_id, ce.chunk_id",
+        unique,
+    )
     out: dict[str, list[dict]] = {}
-    for eid in dict.fromkeys(event_ids):  # de-dup, preserve order
-        indices = event_map.get(eid)
-        if not indices:
-            continue
-        chunks: list[dict] = []
-        for i in indices:
-            raw_source = cache.source_ids_raw[i]
-            chunks.append({
-                "chunk_id": cache.chunk_ids[i],
-                "conversation_id": cache.conversation_ids[i],
-                "chunk_type": cache.chunk_types[i],
-                "text": cache.texts[i],
-                "source_ids": json.loads(raw_source) if raw_source else [],
-            })
-        out[eid] = chunks
+    for row in rows:
+        raw = row["source_ids"]
+        out.setdefault(row["event_id"], []).append({
+            "chunk_id": row["id"],
+            "conversation_id": row["conversation_id"],
+            "chunk_type": row["chunk_type"],
+            "text": row["text"] or "",
+            "source_ids": json.loads(raw) if raw else [],
+        })
     return out
 
 
@@ -694,13 +1034,7 @@ def prune_orphaned_chunks(
     orphaned_ids = embed_ids - main_ids
     if not orphaned_ids:
         return 0
-
-    deleted = batched_execute(
-        embeddings_conn,
-        "DELETE FROM chunks WHERE conversation_id IN ({placeholders})",
-        orphaned_ids,
-    )
-    embeddings_conn.commit()
-    if deleted:
-        _embedding_cache.invalidate()
-    return deleted
+    # One deletion closure, not a second hand-rolled DELETE: the same sweep has to
+    # drop the chunk_events rows, the indexed_state marker, and the sidecar
+    # manifest (a direct DELETE FROM chunks left all three behind).
+    return delete_indexed_conversations(embeddings_conn, orphaned_ids, commit=True)
