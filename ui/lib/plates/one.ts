@@ -18,6 +18,8 @@ export interface Span { x: number; w: number }
 
 export interface OneGeo {
   width: number;
+  /** The priced part of either bar (the unpriced stub follows a gap): the plate's scale spans it. */
+  pricedW: number;
   /** 0 with tokens above, 1 with dollars above; the morph moves it, the labels cross-fade by it. */
   up: number;
   top: Seg[];
@@ -68,6 +70,7 @@ export function oneGeo(e: Economy, width: number, basis: string): OneGeo {
   const none = { x: L.pricedWidth + L.gap, w: 0 };
   return {
     width: L.width,
+    pricedW: L.pricedWidth,
     up: tokensUp ? 0 : 1,
     top: tokensUp ? tokenSegs : dollarSegs,
     bottom: tokensUp ? dollarSegs : tokenSegs,
@@ -130,7 +133,7 @@ function band(c: C2, x0: number, x1: number, b0: number, b1: number, y0: number,
 function bar(c: C2, p: Palette, segs: Seg[], reason: Span, stub: Span, y: number, h: number, labels: number, below: boolean) {
   for (const s of segs) fillKind(c, p, s.hatch, s.x, y, s.w, h);
   // A hairline between neighbours, so equal hatches still read as two kinds.
-  c.fillStyle = p.page;
+  c.fillStyle = p.raised;
   for (const s of segs) if (s.w > 2 && s.x > 0.5) c.fillRect(s.x - 0.5, y, 1, h);
   fillKind(c, p, 'stipple', reason.x, y, reason.w, h);
   if (stub.w > 0.5) {

@@ -69,27 +69,27 @@ export function fillKind(c: C2, p: Palette, hatch: Hatch, x: number, y: number, 
       lines(c, x, y, w, h, 1, pitch + 0.6);
       break;
     case 'vertical':
-      c.fillStyle = p.page; c.fillRect(x, y, w, h);
+      c.fillStyle = p.raised; c.fillRect(x, y, w, h);
       clipRect(c, x, y, w, h);
       c.strokeStyle = p.inkSoft; c.lineWidth = width;
       lines(c, x, y, w, h, 0, pitch);
       break;
     case 'cross':
-      c.fillStyle = p.page; c.fillRect(x, y, w, h);
+      c.fillStyle = p.raised; c.fillRect(x, y, w, h);
       clipRect(c, x, y, w, h);
       c.strokeStyle = p.inkSoft; c.lineWidth = width * 0.8;
       lines(c, x, y, w, h, 1, pitch * 1.25);
       lines(c, x, y, w, h, -1, pitch * 1.25);
       break;
     case 'horizontal':
-      c.fillStyle = p.page; c.fillRect(x, y, w, h);
+      c.fillStyle = p.raised; c.fillRect(x, y, w, h);
       clipRect(c, x, y, w, h);
       c.strokeStyle = p.inkSoft; c.lineWidth = width;
       lines(c, x, y, w, h, 2, pitch);
       break;
     case 'stipple': {
-      // Page-coloured seeds over whatever is under (reasoning inside output).
-      c.fillStyle = p.dark ? alpha(p.page, 0.85) : alpha(p.page, 0.9);
+      // Seeds of the slab's ground over whatever is under (reasoning inside output).
+      c.fillStyle = p.dark ? alpha(p.raised, 0.85) : alpha(p.raised, 0.9);
       const s = 3;
       for (let gy = Math.ceil(y / s) * s; gy < y + h; gy += s) {
         const off = (Math.round(gy / s) % 2) * 1.5;
@@ -117,7 +117,7 @@ export function fillKind(c: C2, p: Palette, hatch: Hatch, x: number, y: number, 
 export function raggedEdge(c: C2, p: Palette, x: number, y: number, h: number, a = 1): void {
   c.save();
   c.globalAlpha = a;
-  c.fillStyle = p.page;
+  c.fillStyle = p.raised;
   c.beginPath();
   const teeth = Math.max(2, Math.round(h / 4));
   c.moveTo(x, y - 1);
@@ -131,7 +131,7 @@ export function raggedEdge(c: C2, p: Palette, x: number, y: number, h: number, a
   c.restore();
 }
 
-/** Text with a page-coloured plate behind it, so it reads over ribbons and hatches. */
+/** Text with a plate of the slab's own ground behind it, so it reads over ribbons and hatches. */
 export function haloText(c: C2, p: Palette, text: string, x: number, y: number, colour: string, font: string, align: CanvasTextAlign = 'left', a = 1): number {
   c.save();
   c.globalAlpha = a;
@@ -140,7 +140,7 @@ export function haloText(c: C2, p: Palette, text: string, x: number, y: number, 
   c.textBaseline = 'middle';
   const w = c.measureText(text).width;
   const left = align === 'left' ? x : align === 'right' ? x - w : x - w / 2;
-  c.fillStyle = alpha(p.page, p.dark ? 0.82 : 0.86);
+  c.fillStyle = alpha(p.raised, p.dark ? 0.82 : 0.86);
   c.fillRect(left - 3, y - 7, w + 6, 14);
   c.fillStyle = colour;
   c.fillText(text, x, y + 0.5);

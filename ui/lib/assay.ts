@@ -16,7 +16,8 @@ import { HARNESS_MARKS, VENDOR_MARKS, harnessMark, vendorMark, vendorOf } from '
 import { plates } from './plates';
 import { CARD_W, type CardData } from './plates/card';
 import { FLOW_LABELS, FLOW_TOP, flowHitAt } from './plates/flow';
-import { oneGeo } from './plates/one';
+import { CROP, onFigure } from './plates/frame';
+import { ONE_H, oneGeo } from './plates/one';
 import { keepSwarm, SWARM_FOLD, SWARM_PITCH, SWARM_TOP } from './plates/swarm';
 import { DIAL_SIZE, dialGeometry } from './plates/time';
 import { toRow } from './sift';
@@ -134,15 +135,26 @@ function contentWidth(width: number, stack: string): number {
   return width - 2 * PAD;
 }
 
-export interface Measures { wide: boolean; fullW: number; bodyW: number; marginW: number; twoCols: boolean }
+/** A plate's slab: a hairline frame this wide round the canvas, whose figure stands CROP inside it. */
+export const SLAB_BORDER = 1;
+
+/**
+ * The page's measures. `fullW` is the page's width; a full-width plate is a slab that wide, its
+ * canvas `plateW` (inside the hairline) and its figure `figW` (inside the crop marks). Everything a
+ * slab sets in text has the figure's inset, so a header stands over its figure's left edge; the
+ * hero's and the tools' slabs split that width into a body and a margin beside it (`twoCols`).
+ */
+export interface Measures { wide: boolean; fullW: number; plateW: number; figW: number; bodyW: number; marginW: number; twoCols: boolean }
 
 export function measures(width: number, stack: string): Measures {
   const wide = width >= WIDE;
   const fullW = Math.floor(contentWidth(width, stack));
+  const plateW = fullW - 2 * SLAB_BORDER;
+  const figW = plateW - 2 * CROP;
   const twoCols = wide && fullW >= 940;
   const gap = 44;
-  const bodyW = twoCols ? Math.floor((fullW - gap) * 0.68) : fullW;
-  return { wide, fullW, bodyW, marginW: twoCols ? fullW - gap - bodyW : fullW, twoCols };
+  const bodyW = twoCols ? Math.floor((figW - gap) * 0.66) : figW;
+  return { wide, fullW, plateW, figW, bodyW, marginW: twoCols ? figW - gap - bodyW : figW, twoCols };
 }
 
 // ---- The economy -------------------------------------------------------------------
@@ -276,6 +288,7 @@ function heaviestPaths(flow: Flow, weigh: Weigh): string {
 export const PAGE_GRID = 36 + 7 * 44;
 export const PAGE_W = PAGE_GRID + 64;
 
+/** Plate III's figure for `fullW` px of room (its canvas adds the crop margin). */
 function daysPlate(kept: readonly Conversation[], weigh: Weigh, offset: number, fullW: number): { days: Days; width: number } {
   const records = kept.map((c) => ({ start: c.at / 1000, weight: measureOf(c, weigh), lab: c.vendor, priced: c.cost !== null }));
   let first = Infinity, last = -Infinity;
@@ -654,35 +667,35 @@ export function assayOf(kept: readonly Conversation[], all: readonly Conversatio
   const notes = notesOf(kept, e);
   const hero = heroOf(kept, e, economic);
 
-  // Plate I.
-  const one = oneGeo(e, m.bodyW, weigh);
+  // Plate I: the figure across the slab, inside its crop marks.
+  const one = oneGeo(e, m.figW, weigh);
   const up = weigh === 'cost' ? 'dollars' : 'tokens';
   const down = weigh === 'cost' ? 'tokens' : 'dollars';
   const oneCaption = `Plate I. ${weigh === 'count' ? 'Counted by conversations, which have no kinds, so the plate reads in tokens' : `Weighed by ${basisNoun(weigh)}`}: ${up} above, ${down} below, each kind of token joined to itself by a band. Tokens are of every conversation; dollars of the ${thousands(e.pricedConversations)} priced ones.${e.unpriced.tokens > 0 ? ` ${compact(e.unpriced.tokens)} unpriced tokens sit after the gap and end in “–”: in the ledger, in no dollar.` : ''} Reasoning is stippled inside output where it is reported.`;
 
   // Plate II.
   const vertical = !m.wide;
-  const flowW = m.fullW;
   const flowH = vertical ? FLOW_H_TURNED : FLOW_H;
   const flow = flowOf(
     flowRecords(kept, weigh),
     vertical
-      ? { width: flowH - FLOW_TOP - 24, height: flowW, maxWorkspaces: 7, maxModels: 8, nodeWidth: 14, gap: 4 }
-      : { width: flowW - FLOW_LABELS, height: flowH - FLOW_TOP },
+      ? { width: flowH - FLOW_TOP - 24, height: m.figW, maxWorkspaces: 7, maxModels: 8, nodeWidth: 14, gap: 4 }
+      : { width: m.figW - FLOW_LABELS, height: flowH - FLOW_TOP },
     flowLookups,
   );
   const pooledWs = flow.nodes.find((n) => n.stage === 'workspace' && n.pooled);
   const flowNote = weigh === 'cost' && e.unpriced.tokens > 0 ? `${compact(e.unpriced.tokens)} unpriced not drawn` : weigh === 'count' ? 'bill: priced or not' : '';
 
   // Plates III and IV.
-  const daysP = daysPlate(kept, weigh, offset, m.fullW);
+  const daysP = daysPlate(kept, weigh, offset, m.figW);
+  const dialSize = Math.min(DIAL_SIZE, m.figW);
   const dial = dialPlate(kept, weigh, offset);
   const { hours, weekdays } = hourSpots(dial, weigh);
   const unpricedDays = weigh === 'cost' && daysP.days.dots.some((d) => d.inSpan && d.count > 0 && d.weight <= 0);
 
   const card = cardOf(kept, e, weigh, dial, number, span, kept.length > 0 ? dayText(last) : '', floor, offset);
   const seq = plates.put(`${opts.stack}\u0000${(opts.draft ?? '').trim()}\u0000${m.fullW}`, weigh, {
-    one, flow: { flow, vertical }, days: daysP.days, dial, card, cost: weigh === 'cost',
+    one, flow: { flow, vertical }, days: daysP.days, dial, dialSize, card, cost: weigh === 'cost',
   });
 
   return {
@@ -702,25 +715,28 @@ export function assayOf(kept: readonly Conversation[], all: readonly Conversatio
     marginW: m.marginW,
     fullW: m.fullW,
     twoCols: m.twoCols,
+    crop: CROP,
+    oneW: m.plateW,
+    oneH: ONE_H + 2 * CROP,
     oneCaption,
     kinds: tableOfKinds(e).map((k) => ({
       key: k.key, label: KIND_ROW_LABEL[k.key], hatch: KIND_HATCH[k.key], tokens: k.tokensText, share: k.shareText,
       dollars: k.dollarsText, dollarShare: e.kinds.find((x) => x.key === k.key)?.dollarShare == null ? '–' : percent(e.kinds.find((x) => x.key === k.key)!.dollarShare!),
     })),
     certificate: certificateOf(kept, e, offset, notes),
-    flowW,
-    flowH,
+    flowW: m.plateW,
+    flowH: flowH + 2 * CROP,
     vertical,
     flowCaption: heaviestPaths(flow, weigh),
     flowNote,
     stages: stagesOf(flow, weigh),
     daysForm: daysP.days.form,
-    daysW: daysP.width,
-    daysH: Math.max(40, Math.ceil(daysP.days.height)),
+    daysW: daysP.width + 2 * CROP,
+    daysH: Math.max(40, Math.ceil(daysP.days.height)) + 2 * CROP,
     daysSentence: `${daysP.days.sentence}. Area is ${basisNoun(weigh)}; colour is the lab that holds two thirds of the day.${unpricedDays ? ' A hollow ring was worked but has no known price.' : ''}`,
     daySpots: daySpots(daysP.days),
     weeks: weeksOf(daysP.days, weigh),
-    dialSize: DIAL_SIZE,
+    dialSize: dialSize + 2 * CROP,
     dialSentence: `${dial.sentence} The rim is ${basisNoun(weigh)} by hour, stacked by lab; the rings are the week, Monday innermost.`,
     dialFacts: dialFacts(dial),
     hours,
@@ -816,7 +832,7 @@ export function dialAim(px: number, py: number, focus: string, seq: number): Aim
   }
   const dial = kept.data.dial;
   const weigh = normal(kept.basis);
-  const hit = hitDial(px, py, dialGeometry(DIAL_SIZE));
+  const hit = hitDial(px, py, dialGeometry(kept.data.dialSize));
   if (!hit) return nothing;
   if (hit.kind === 'rim') {
     const bar = dial.rim[hit.hour]!;
@@ -827,8 +843,12 @@ export function dialAim(px: number, py: number, focus: string, seq: number): Aim
 }
 
 /** What the pointer is on, on whichever plate it is over: the flow, the days or the dial. */
-export const plateAim: Sources['plateAim'] = ([plate, x, y, x0, y0, down, focus, seq]) =>
-  plate === 'flow' ? flowAim(x, y, focus, seq) : plate === 'days' ? dayAim(x, y, x0, y0, down, seq) : plate === 'dial' ? dialAim(x, y, focus, seq) : nothing;
+/** What the pointer is on, on whichever plate it is over: the flow, the days or the dial. The pointer's
+ * offsets are the canvas's; each figure stands CROP inside it. */
+export const plateAim: Sources['plateAim'] = ([plate, cx, cy, cx0, cy0, down, focus, seq]) => {
+  const [x, y, x0, y0] = [onFigure(cx), onFigure(cy), onFigure(cx0), onFigure(cy0)];
+  return plate === 'flow' ? flowAim(x, y, focus, seq) : plate === 'days' ? dayAim(x, y, x0, y0, down, seq) : plate === 'dial' ? dialAim(x, y, focus, seq) : nothing;
+};
 
 // ---- A floor, opened ------------------------------------------------------------------
 

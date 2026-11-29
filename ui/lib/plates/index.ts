@@ -13,12 +13,13 @@ import type { Dial } from '../dial';
 import { vendorOf } from '../marks';
 import { oreOf } from '../corpus';
 import { drawCard, type CardData } from './card';
-import { drawFlow, flowHitAt, flowMorph, type FlowGeo } from './flow';
+import { drawFlow, flowHitAt, flowMorph, FLOW_TOP, type FlowGeo } from './flow';
 import { drawOne, oneMorph, type OneGeo } from './one';
 import { darkFromInk, palette, type Palette } from './palette';
 import { Ring, morphs, type Kept } from './store';
 import { daysMorph, dialMorph, drawDays, drawDial } from './time';
 import { drawSwarm, swarms } from './swarm';
+import { CROP, cropMarks, onFigure, percentTicks, scale } from './frame';
 import type { Morph } from './ease';
 
 export interface Plates {
@@ -26,6 +27,8 @@ export interface Plates {
   flow: FlowGeo;
   days: Days;
   dial: Dial;
+  /** The dial's figure, px square (its canvas adds the crop margin). */
+  dialSize: number;
   card: CardData;
   /** The basis is cost: unpriced days are hollow. */
   cost: boolean;
@@ -66,6 +69,27 @@ function follow<G>(surface: string, seq: number, still: boolean, now: number, mo
   return kept;
 }
 
+/**
+ * A plate's canvas as a specimen: cleared whole, its crop marks in the margin, then `draw` given the
+ * figure's frame (CROP in from every edge) with the context translated there, and put back after.
+ */
+function specimen<T>(c: Ctx2D, p: Palette, f: Frame, draw: (inner: Frame) => T, margin?: (inner: Frame) => void): T {
+  c.clearRect(0, 0, f.width, f.height);
+  const inner = { ...f, width: Math.max(0, f.width - 2 * CROP), height: Math.max(0, f.height - 2 * CROP) } as Frame;
+  cropMarks(c, p, inner.width, inner.height);
+  margin?.(inner);
+  c.save();
+  c.translate(CROP, CROP);
+  const out = draw(inner);
+  c.restore();
+  return out;
+}
+
+/** Plate II's stations: a registration tick over each of the five stages' columns. */
+function stationTicks(g: FlowGeo) {
+  return g.flow.stages.map((s) => ({ at: (g.vertical ? FLOW_TOP : 0) + s.x + g.flow.nodeWidth / 2, len: 6 }));
+}
+
 /** Labels fade out over the morph's first half and in, with the new figures, over its second. */
 const labelAlpha = (moving: boolean, t: number) => (moving ? Math.abs(1 - 2 * t) : 1);
 
@@ -79,7 +103,8 @@ export function drawPlate(surface: string, args: any[], ctx: Ctx2D, frame: Frame
       if (!follow(surface, seq, still || !seen, frame.time, oneMorph, (d) => d.one)) { c.clearRect(0, 0, frame.width, frame.height); return false; }
       if (!seen) return false;
       const at = oneMorph.at(frame.time)!;
-      drawOne(c, p, at.geo, frame, labelAlpha(at.moving, at.t));
+      // Its scale is the bar above's: a tick every tenth of what it weighs, the ends as long as a crop mark.
+      specimen(c, p, frame, (f) => drawOne(c, p, at.geo, f, labelAlpha(at.moving, at.t)), () => scale(c, p, percentTicks(at.geo.pricedW), 'top'));
       return at.moving;
     }
     case 'plateFlow': {
@@ -88,8 +113,12 @@ export function drawPlate(surface: string, args: any[], ctx: Ctx2D, frame: Frame
       if (!follow(surface, seq, still || !seen, frame.time, flowMorph, (d) => d.flow)) { c.clearRect(0, 0, frame.width, frame.height); return false; }
       if (!seen) return false;
       const at = flowMorph.at(frame.time)!;
-      const hit = !at.moving && px >= 0 ? flowHitAt(at.geo, px, py) : null;
-      return drawFlow(c, p, { geo: at.geo, moving: at.moving, lit: focus !== '' ? focus : hit?.key ?? '', still, labOf: vendorOf }, frame, seq);
+      const [fx, fy] = [onFigure(px), onFigure(py)];
+      const hit = !at.moving && fx >= 0 ? flowHitAt(at.geo, fx, fy) : null;
+      // Its registration marks stand at the five stations, harness to bill.
+      return specimen(c, p, frame,
+        (f) => drawFlow(c, p, { geo: at.geo, moving: at.moving, lit: focus !== '' ? focus : hit?.key ?? '', still, labOf: vendorOf }, f, seq),
+        (f) => scale(c, p, stationTicks(at.geo), at.geo.vertical ? 'left' : 'top', f.height));
     }
     case 'plateDays': {
       const [seq, still, seen, px, py, x0, y0, down] = args as [number, boolean, boolean, number, number, number, number, boolean];
@@ -98,9 +127,10 @@ export function drawPlate(surface: string, args: any[], ctx: Ctx2D, frame: Frame
       if (!kept) { c.clearRect(0, 0, frame.width, frame.height); return false; }
       if (!seen) return false;
       const at = daysMorph.at(frame.time)!;
-      const hot = px >= 0 ? hitDays(at.geo, px, py) ?? '' : '';
-      const from = down && x0 >= 0 ? hitDays(at.geo, x0, y0) ?? '' : '';
-      drawDays(c, p, { days: at.geo, cost: kept.data.cost, hot, from, to: from === '' ? '' : hot === '' ? from : hot }, frame);
+      const [fx, fy, fx0, fy0] = [onFigure(px), onFigure(py), onFigure(x0), onFigure(y0)];
+      const hot = fx >= 0 ? hitDays(at.geo, fx, fy) ?? '' : '';
+      const from = down && fx0 >= 0 ? hitDays(at.geo, fx0, fy0) ?? '' : '';
+      specimen(c, p, frame, (f) => drawDays(c, p, { days: at.geo, cost: kept.data.cost, hot, from, to: from === '' ? '' : hot === '' ? from : hot }, f));
       return at.moving;
     }
     case 'plateDial': {
@@ -109,7 +139,7 @@ export function drawPlate(surface: string, args: any[], ctx: Ctx2D, frame: Frame
       if (!follow(surface, seq, still || !seen, frame.time, dialMorph, (d) => d.dial)) { c.clearRect(0, 0, frame.width, frame.height); return false; }
       if (!seen) return false;
       const at = dialMorph.at(frame.time)!;
-      drawDial(c, p, { dial: at.geo, oreOf, px, py, focus }, frame);
+      specimen(c, p, frame, (f) => drawDial(c, p, { dial: at.geo, oreOf, px: onFigure(px), py: onFigure(py), focus }, f));
       return at.moving;
     }
     case 'card': {

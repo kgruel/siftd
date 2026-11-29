@@ -176,7 +176,7 @@ export function drawFlow(c: C2, p: Palette, d: FlowDraw, f: Frame, seq: number):
     if (g) {
       c.save();
       c.globalAlpha = a;
-      c.fillStyle = alpha(p.page, 0.86);
+      c.fillStyle = alpha(p.raised, 0.86);
       c.fillRect(x - 3, y - 7, 16, 14);
       c.restore();
       drawGlyph(c, g, x, y - 6, 12, n.stage === 'harness' ? alpha(p.ink, a) : alpha(oreColour(p, n.ore), a));
