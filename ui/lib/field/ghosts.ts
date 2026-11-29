@@ -804,10 +804,11 @@ function arcEnv(t: Targets, bay: number): ArcEnv {
 
 /**
  * An arc's tilts, tried in order: 0 a parabola with an upright axis (its control point midway across),
- * then its control point moved toward the landing (1: straight over it), a parabola still, whose fall
- * is steeper at the end: so an arc can drop past a readout into the slot beside it.
+ * then its control point moved toward the landing (1: straight over it) or toward the launch (-1), a
+ * parabola still, whose fall is steeper at the end, or whose climb is steeper at the start: so an arc
+ * can drop past a readout into the slot beside it, or leave a crest steeply over a readout beside it.
  */
-const TILTS = [0, 0.35, 0.7, 1] as const;
+const TILTS = [0, 0.35, -0.35, 0.7, -0.7, 1, -1] as const;
 
 /** Where an arc of this tilt is across at u (a quadratic's x, its control `0.5 + tilt / 2` of the way). */
 const acrossAt = (x0: number, D: number, tilt: number, u: number) => x0 + D * (2 * u * (1 - u) * (0.5 + tilt / 2) + u * u);

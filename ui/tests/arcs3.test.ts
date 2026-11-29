@@ -97,13 +97,15 @@ group('R3: one smooth curve each, a single apex, no flat run, no shared ceiling'
   }
 
   test('no two arcs bound for one place share an apex within half a px; a bundle to one place is a spread of rays', () => {
-    // (Among arcs to beads of their own: those sharing a capped pile's bead are one bundle into it.)
+    // (Among arcs to beads of their own: those sharing a capped pile's bead are one bundle into it. And an
+    // apex within 6 px of its launch is the aperture they all leave by, kept: a hop that dives at once.)
     for (const make of [() => split(0, 600), () => split(500, 0), () => where(), () => three()]) {
       resetGhosts();
       const t = make(), g = ghostsOf(t, 0);
       const groups = new Map<string, number[]>();
       for (let q = 0; q < g.n; q++) { if (!g.own[q]) continue; const k = placeOf(t, g, q); groups.set(k, [...(groups.get(k) ?? []), q]); }
-      for (const [k, qs] of groups) {
+      for (const [k, all] of groups) {
+        const qs = all.filter((q) => { const [x, y] = apexOf(g, q); return Math.hypot(x - g.arc[q * 8]!, y - g.arc[q * 8 + 1]!) > 6; });
         const apexes = qs.map((q) => apexOf(g, q));
         for (let p = 0; p < qs.length; p++) for (let r = p + 1; r < qs.length; r++) {
           expect([k, Math.hypot(apexes[p]![0] - apexes[r]![0], apexes[p]![1] - apexes[r]![1]) >= 0.5]).toEqual([k, true]);
