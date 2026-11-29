@@ -77,10 +77,13 @@ group('the dense horizon', () => {
         expect(t.y[i]! - t.r[i]!).toBeGreaterThanOrEqual(t.fieldY);
         for (const j of jewels) if (j > i) expect(Math.hypot(t.x[i]! - t.x[j]!, t.y[i]! - t.y[j]!)).toBeGreaterThanOrEqual(t.r[i]! + t.r[j]! - 1e-3);
       }
-      // The dearer float higher, give or take the settling.
+      // The dearer float higher over the ridge under them, give or take the settling (A7: they follow the
+      // ridge, so it is their clearance over the crest that grows with cost, not their height on the page).
       const priced = jewels.filter((i) => costOf(items[i]!) !== null).sort((a, b) => costOf(items[b]!)! - costOf(items[a]!)!);
-      const top = priced.slice(0, 5).reduce((m, i) => m + t.y[i]!, 0) / 5, low = priced.slice(-5).reduce((m, i) => m + t.y[i]!, 0) / 5;
-      expect(top).toBeLessThan(low);
+      const air = (i: number) => body.base - crestAt(body, t.x[i]!) - t.y[i]!;
+      const top = priced.slice(0, 5).reduce((m, i) => m + air(i), 0) / 5, low = priced.slice(-5).reduce((m, i) => m + air(i), 0) / 5;
+      // This corpus repeats its costs: equal costs float alike, so the comparison holds only where they differ.
+      if (costOf(items[priced[4]!]!)! > costOf(items[priced[priced.length - 5]!]!)!) expect(top).toBeGreaterThan(low);
     }
   });
 

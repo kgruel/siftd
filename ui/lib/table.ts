@@ -117,6 +117,8 @@ export const HORIZON_FILL = 0.7;
 export const JEWEL_SHARE = 0.006, JEWELS_MIN = 60, JEWELS_MAX = 120, HORIZON_SIGMA = 5;
 /** The dense pan's jewels against a normal count's beads; a smoothed horizon is raised to its line by at most this. */
 export const JEWEL_SCALE = 0.82, HORIZON_LIFT = 3;
+/** A dense pan's jewel floats JEWEL_CLEAR px over the crest under it, lifted up to JEWEL_LIFT more by cost rank (A7). */
+export const JEWEL_CLEAR = 3, JEWEL_LIFT = 16;
 /** A bay holding more than this is sediment; this many or fewer are beads. */
 export const BAY_BEADS = 35;
 /** A sediment bay's crest jewels: this share of its catch, within these bounds. */
@@ -1325,13 +1327,6 @@ export const jewelCount = (kept: number) => Math.min(kept, clamp(JEWELS_MIN, Mat
 /** How many crest jewels a sediment bay of `held` carries (at most). */
 export const bayJewelCount = (held: number) => Math.min(held, clamp(BAY_JEWELS_MIN, Math.round(held * BAY_JEWEL_SHARE), BAY_JEWELS_MAX));
 
-/** Candidate offsets for settling a bead where another already is, the nearest first. */
-const OFFSETS: readonly (readonly [number, number])[] = (() => {
-  const o: [number, number][] = [];
-  for (let dy = -44; dy <= 44; dy++) for (let dx = -12; dx <= 12; dx++) o.push([dx, dy]);
-  return o.sort((a, b) => Math.abs(a[1]) + 1.6 * Math.abs(a[0]) - (Math.abs(b[1]) + 1.6 * Math.abs(b[0])) || a[1] - b[1] || a[0] - b[0]);
-})();
-
 interface Placed { x: number; y: number; r: number }
 const clear = (placed: readonly Placed[], x: number, y: number, r: number, gap: number) => {
   for (const p of placed) {
@@ -1365,10 +1360,26 @@ function horizonOf(t: Targets, f: Facts, isKept: (i: number) => boolean, clock: 
     count[f.labRank[i]! * n + c]!++;
   }
   // Cumulative by layer, then smoothed: a kernel over the columns, so it reads as terrain and keeps its valleys.
+  // The kernel is normalised over the span the kept grains cover (the oldest to the newest), so a steady
+  // rate stands as high at "now" as in the middle; past the newest it is cut, not tapered into the empty.
+  let tlo = Infinity, thi = -Infinity;
+  for (const i of kept) { const at = f.at[i]!; if (at > 0) { if (at < tlo) tlo = at; if (at > thi) thi = at; } }
+  // In columns, as the heap binned them (`heapOf`: cols across the clock).
+  const uAt = (ms: number) => ((ms - clock.t0) / (clock.t1 - clock.t0 || 1)) * cols;
+  const ulo = tlo === Infinity ? 0 : uAt(tlo), uhi = tlo === Infinity ? cols : uAt(thi);
+  const cover = new Float32Array(n);
+  for (let k = pad; k < pad + cols; k++) {
+    const a = k - pad, b = a + 1;
+    if (b <= ulo || a > uhi) continue;
+    // A column the span only partly covers weighs as much as it covers (never under a quarter: it holds a grain).
+    cover[k] = clamp(0.25, Math.min(b, uhi) - Math.max(a, ulo), 1);
+  }
+  // A column the heap folded a grain into is in the domain, wherever its time is.
+  for (let k = pad; k < pad + cols; k++) if (cover[k] === 0) for (let l = 0; l < L; l++) if (count[l * n + k]! > 0) { cover[k] = 1; break; }
   const tops = new Float32Array(L * n), run = new Float32Array(n);
   for (let l = 0; l < L; l++) {
     for (let k = 0; k < n; k++) run[k]! += count[l * n + k]! * py;
-    tops.set(smooth(run, HORIZON_SIGMA / p), l * n);
+    tops.set(smooth(run, HORIZON_SIGMA / p, cover), l * n);
   }
   // Smoothing lowers the peaks: the horizon is raised (never more than HORIZON_LIFT times) until its
   // highest crest meets the line the heap was fitted to, so it fills its 70% and the jewels keep the rest.
@@ -1386,31 +1397,58 @@ function horizonOf(t: Targets, f: Facts, isKept: (i: number) => boolean, clock: 
     t.y[i] = floorY - (lo + ((j + 0.5) / Math.max(1, cnt)) * Math.max(0, hi - lo));
     t.f[i]! |= MERGED;
   }
-  // The jewels: at their true time x, above the crest, the dearer the higher, settled so none overlap.
-  let crestMax = 0;
-  for (let k = 0; k < n; k++) crestMax = Math.max(crestMax, tops[(L - 1) * n + k]!);
-  const headTop = topY + 2, headBottom = floorY - crestMax - 3;
-  let lmin = Infinity, lmax = -Infinity;
-  for (const i of jewels) if (!Number.isNaN(f.cost[i]!) && f.cost[i]! > 0) { const v = Math.log10(f.cost[i]!); lmin = Math.min(lmin, v); lmax = Math.max(lmax, v); }
-  const span = clock.t1 - clock.t0 || 1;
+  // The jewels (A7): motes just above the ridge, following it. Each wants to float a small clearance over
+  // the crest under it at its true time, lifted a little more the dearer it is (by rank among the jewels,
+  // the whole lift within JEWEL_LIFT), then is relaxed into the nearest free place: up or down, or up to
+  // 12 px sideways, never into the crest or above the field.
+  const span = clock.t1 - clock.t0 || 1, J = jewels.length;
+  const liftMax = Math.min(JEWEL_LIFT, (floorY - topY) * 0.12);
   const placed: Placed[] = [];
-  for (const i of jewels) {
+  /** The highest crest under a jewel's footprint. */
+  const crestUnder = (X: number, r: number) => { let m = 0; for (let x = X - r; x <= X + r + 1e-6; x += Math.max(0.5, r / 3)) m = Math.max(m, crestAt(body, x)); return m; };
+  const blocked: [number, number][] = [];
+  // Rank: how many jewels are cheaper (the dearest first; ties share a rank; the unpriced below the priced, by tokens).
+  const below = new Int32Array(J);
+  for (let q = J - 2; q >= 0; q--) {
+    const a = jewels[q]!, b = jewels[q + 1]!;
+    const tie = Number.isNaN(f.cost[a]!) ? Number.isNaN(f.cost[b]!) && f.tokens[a] === f.tokens[b] : f.cost[a] === f.cost[b];
+    below[q] = tie ? below[q + 1]! : J - 1 - q;
+  }
+  jewels.forEach((i, q) => {
     const r = (BEADS[f.size[i]!]! * beadScale) / 2;
     const at = f.at[i]! > 0 ? f.at[i]! : clock.t0;
     const x = clock.x0 + ((at - clock.t0) / span) * (clock.x1 - clock.x0);
-    const c = f.cost[i]!;
-    const u = Number.isNaN(c) || !(c > 0) || lmax <= lmin ? (Number.isNaN(c) ? 0 : 1) : (Math.log10(c) - lmin) / (lmax - lmin);
-    const y = headBottom - r - u * Math.max(0, headBottom - headTop - 2 * r);
-    let best: [number, number] = [x, y];
-    for (const [dx, dy] of OFFSETS) {
-      const X = x + dx, Y = y + dy;
-      if (Y - r < headTop || Y + r > floorY - crestAt(body, X) - 1.5 || X < clock.x0 - 4 || X > clock.x1 + 4) continue;
-      if (clear(placed, X, Y, r, 1)) { best = [X, Y]; break; }
+    const lift = J > 1 ? (liftMax * below[q]!) / (J - 1) : liftMax;
+    let best: [number, number] | null = null, bestCost = Infinity;
+    for (let dx = 0; dx <= 24; dx++) {
+      const X = x + (dx % 2 === 0 ? dx / 2 : -(dx + 1) / 2), side = Math.abs(X - x) * 1.5;
+      if (side >= bestCost || X < clock.x0 - 4 || X > clock.x1 + 4) continue;
+      const lo = topY + r, hi = floorY - crestUnder(X, r) - r - 1;
+      if (hi < lo) continue;
+      const want = clamp(lo, hi - JEWEL_CLEAR - lift, hi);
+      // The heights the placed jewels block at X, then the free height nearest the wanted one.
+      blocked.length = 0;
+      for (const p of placed) {
+        const d = p.r + r + 1, ex = p.x - X;
+        if (ex >= d || ex <= -d) continue;
+        const h = Math.sqrt(d * d - ex * ex);
+        blocked.push([p.y - h, p.y + h]);
+      }
+      const free = (Y: number) => Y >= lo - 1e-6 && Y <= hi + 1e-6 && blocked.every(([a, b]) => Y <= a || Y >= b);
+      let Y = free(want) ? want : NaN;
+      if (Number.isNaN(Y)) {
+        let near = Infinity;
+        for (const [a, b] of blocked) for (const c of [a - 1e-3, b + 1e-3]) if (Math.abs(c - want) < near && free(c)) { near = Math.abs(c - want); Y = c; }
+      }
+      if (Number.isNaN(Y)) continue;
+      const cost = Math.abs(Y - want) + side;
+      if (cost < bestCost) { bestCost = cost; best = [X, Y]; }
     }
-    placed.push({ x: best[0], y: best[1], r });
-    t.x[i] = best[0]; t.y[i] = best[1]; t.r[i] = r; t.a[i] = 1;
+    const [X, Y] = best ?? [x, topY + r];
+    placed.push({ x: X, y: Y, r });
+    t.x[i] = X; t.y[i] = Y; t.r[i] = r; t.a[i] = 1;
     t.f[i] = (t.f[i]! & ~MERGED) | JEWEL | FIELD;
-  }
+  });
   // Threads would run through grains that are not drawn: the dense pan has none at rest.
   t.strandStart = new Int32Array(1); t.strand = new Int32Array(0); t.strandOf.fill(-1);
   t.strata.push(body);
