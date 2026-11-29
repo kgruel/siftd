@@ -161,7 +161,9 @@ const TAU = Math.PI * 2;
 /** Beads are drawn at normal counts (Targets.beads); the plate's are translucent discs with a full rim. */
 let beadMode = false, plateMode = false;
 export function setBeads(on: boolean, plate: boolean) { beadMode = on; plateMode = plate; }
-const KEYS = SHAPES * COLOURS * ALPHAS;
+/** A grain's colour in the buckets: its ore, or by Night (when held) its silhouette, COLOURS further on. */
+const TONES = COLOURS * 2;
+const KEYS = SHAPES * TONES * ALPHAS;
 let order = new Int32Array(0), keyOf = new Int16Array(0);
 const counts = new Int32Array(KEYS + 1), fillAt = new Int32Array(KEYS);
 
@@ -187,13 +189,61 @@ function notch(c: C, x: number, y: number, r: number, diamond: boolean) {
   c.moveTo(x0, y0); c.lineTo(x1, y1);
 }
 
+/** By Day a grain in flight is lifted off the plane: its shadow is 1 px more for every LIFT_PX it has still to travel, to LIFT_STEPS more. */
+export const LIFT_PX = 36, LIFT_STEPS = 3;
+/** The cast shadow's offset (px, down and right) for a grain `dist` px from where it will rest; at rest, 1. */
+export const castOffset = (dist: number): number => 1 + Math.min(LIFT_STEPS, Math.floor(dist / LIFT_PX));
+let castAt = new Uint8Array(0);
+
+/**
+ * By Day, the one sun: every kept bead (a bead diamond, a hollow unpriced bead) stands a px proud of the
+ * floor and casts a hard shadow down-right in `shadow`, laid before any stone so it falls on the floor and
+ * the strata, never on another stone. In flight it is lifted (`lift`): the shadow lengthens with the way it
+ * still has to go and settles to 1 px as it lands. What a mesh holds is dust on the floor: it casts nothing.
+ * Squares (the dense field) cast nothing either: above a normal count no grain is given work per grain.
+ */
+function castShadows(c: C, P: Paint, pick: Int32Array, count: number, fx: number, m: number, lift: boolean, squares: boolean) {
+  if (P.cast === '' || squares) return;
+  const { x, y, r, a, f } = S;
+  if (castAt.length < count) castAt = new Uint8Array(count);
+  let any = 0;
+  for (let k = 0; k < count; k++) {
+    const i = pick[k]!, fl = f[i]!;
+    castAt[k] = 0;
+    if (fl & (HELD | MERGED) || a[i]! < 0.6 || !((beadMode && fl & FIELD) || fl & JEWEL)) continue;
+    castAt[k] = lift && S.isAwake[i] ? castOffset(Math.hypot(x[i]! - S.tx[i]!, y[i]! - S.ty[i]!)) : 1;
+    any++;
+  }
+  if (any === 0) return;
+  for (let o = 1; o <= 1 + LIFT_STEPS; o++) {
+    for (const hollow of [false, true]) {
+      c.beginPath();
+      let n = 0;
+      for (let k = 0; k < count; k++) {
+        if (castAt[k] !== o) continue;
+        const i = pick[k]!, fl = f[i]!;
+        if (Boolean(fl & HOLLOW) !== hollow) continue;
+        const gx = (m > 1 ? distort(x[i]!, fx, m) : x[i]!) + o, gy = y[i]! + o, s = r[i]!;
+        if (fl & DIAMOND) { const d = s * 1.2; c.moveTo(gx, gy - d); c.lineTo(gx + d, gy); c.lineTo(gx, gy + d); c.lineTo(gx - d, gy); c.lineTo(gx, gy - d); }
+        else { c.moveTo(gx + s, gy); c.arc(gx, gy, s, 0, TAU); }
+        n++;
+      }
+      if (n === 0) continue;
+      if (hollow) { c.strokeStyle = P.cast; c.lineWidth = 1; c.stroke(); } else { c.fillStyle = P.cast; c.fill(); }
+    }
+  }
+}
+
 /**
  * Draw the grains in `pick` (count of them), bucketed. `fx`/`m`: a loupe at fx
- * of magnification m (m 1: none). `snap`: pixel-snap squares (at rest).
+ * of magnification m (m 1: none). `snap`: pixel-snap squares (at rest). `cast`: lay the
+ * kept beads' Day shadows first (not through the loupe's glass, which shows an image; not
+ * when a swarm is drawn again over a shadow already laid). `lift`: a flight's shadows lengthen.
  */
-function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: number, fx = 0, m = 1, snap = false, fade: Float32Array | null = null, squares = false): number {
+function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: number, fx = 0, m = 1, snap = false, fade: Float32Array | null = null, squares = false, cast = false, lift = false): number {
   room(count);
   counts.fill(0);
+  if (cast) castShadows(c, P, pick, count, fx, m, lift, squares);
   const { x, y, r, a, f } = S;
   for (let k = 0; k < count; k++) {
     const i = pick[k]!, fl = f[i]!;
@@ -205,7 +255,9 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
     if (step < 0) { keyOf[k] = -1; continue; }
     // A big flight's diamonds fly as squares (`squares`): one fillRect each, not a path of thousands of quads.
     const shape = ((beadMode && fl & FIELD) || fl & JEWEL ? 4 : 0) + (fl & HOLLOW ? 2 : 0) + (fl & DIAMOND && !squares ? 1 : 0);
-    const key = (shape * COLOURS + S.c[i]!) * ALPHAS + Math.min(ALPHAS - 1, step);
+    // By Night a held grain is its silhouette (palette.ts, PALE_DARK): its own tone in the buckets.
+    const tone = S.c[i]! + (P.dark && fl & HELD ? COLOURS : 0);
+    const key = (shape * TONES + tone) * ALPHAS + Math.min(ALPHAS - 1, step);
     keyOf[k] = key; counts[key + 1]!++;
   }
   for (let q = 0; q < KEYS; q++) { fillAt[q] = counts[q]!; counts[q + 1]! += counts[q]!; }
@@ -215,16 +267,18 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
   for (let key = 0; key < KEYS; key++) {
     const from = counts[key]!, to = counts[key + 1]!;
     if (from === to) continue;
-    const shape = Math.floor(key / (COLOURS * ALPHAS)), style = key % (COLOURS * ALPHAS);
+    const shape = Math.floor(key / (TONES * ALPHAS)), toned = key % (TONES * ALPHAS);
+    const tone = Math.floor(toned / ALPHAS), style = (tone % COLOURS) * ALPHAS + (toned % ALPHAS);
+    const Q = tone >= COLOURS ? P.held : P;
     if (shape === 0) {
-      c.fillStyle = P.fills[style]!;
+      c.fillStyle = Q.fills[style]!;
       for (let k = from; k < to; k++) {
         const i = order[k]!, s = r[i]!, gx = m > 1 ? distort(x[i]!, fx, m) : x[i]!;
         c.fillRect(px(gx - s), px(y[i]! - s), 2 * s, 2 * s);
       }
     } else if (shape === 1) {
       // Diamonds: unclosed quads, one path a style; fill closes each.
-      c.fillStyle = P.fills[style]!;
+      c.fillStyle = Q.fills[style]!;
       c.beginPath();
       for (let k = from; k < to; k++) {
         const i = order[k]!, s = r[i]! * 1.25, gx = m > 1 ? distort(x[i]!, fx, m) : x[i]!, gy = y[i]!;
@@ -233,14 +287,14 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
       c.fill();
     } else if (shape === 2) {
       // Unpriced: hollow.
-      c.strokeStyle = P.fills[style]!;
+      c.strokeStyle = Q.fills[style]!;
       c.lineWidth = 1;
       for (let k = from; k < to; k++) {
         const i = order[k]!, s = Math.max(1, r[i]!), gx = m > 1 ? distort(x[i]!, fx, m) : x[i]!;
         c.strokeRect(px(gx - s) + 0.5, px(y[i]! - s) + 0.5, 2 * s - 1, 2 * s - 1);
       }
     } else if (shape === 3) {
-      c.strokeStyle = P.fills[style]!;
+      c.strokeStyle = Q.fills[style]!;
       c.lineWidth = 1;
       c.beginPath();
       for (let k = from; k < to; k++) {
@@ -249,7 +303,7 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
       }
       c.stroke();
     } else {
-      drawBeads(c, P, shape, style, from, to, fx, m);
+      drawBeads(c, Q, shape, style, from, to, fx, m);
     }
   }
   // An errored grain is cracked, never red. A bead big enough to show it has a notch cut into its
@@ -278,7 +332,7 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
  * darker one in light, the ore itself on the plate's translucent discs. Unpriced
  * beads are rims alone. Dark mode's glint is drawn after, by drawGlints.
  */
-function drawBeads(c: C, P: Paint, shape: number, style: number, from: number, to: number, fx: number, m: number) {
+function drawBeads(c: C, P: Pick<Paint, 'fills' | 'rims' | 'ore'>, shape: number, style: number, from: number, to: number, fx: number, m: number) {
   const { x, y, r } = S;
   const diamond = shape === 5 || shape === 7, hollow = shape >= 6;
   const colour = Math.floor(style / ALPHAS), step = style % ALPHAS;
@@ -305,7 +359,8 @@ function drawGlints(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
   const { x, y, r, f, a } = S;
   for (let k = 0; k < count; k++) {
     const i = pick[k]!, bead = (beadMode && (f[i]! & FIELD) !== 0) || (f[i]! & JEWEL) !== 0;
-    if (r[i]! < 1.5 || a[i]! < 0.8 || f[i]! & (HOLLOW | MERGED) || (f[i]! & DIAMOND && !bead) || (f[i]! & HELD && !(f[i]! & JEWEL))) continue;
+    // What a mesh holds is matte (an unexposed silhouette): it catches no light.
+    if (r[i]! < 1.5 || a[i]! < 0.8 || f[i]! & (HOLLOW | MERGED | HELD) || (f[i]! & DIAMOND && !bead)) continue;
     // On a round bead the glint sits inside its upper left, not at its box's corner; on a bead
     // diamond, on its upper-left facet.
     const off = f[i]! & DIAMOND ? r[i]! * 0.32 : bead ? r[i]! * 0.45 : r[i]!;
@@ -319,17 +374,17 @@ export const HALO = 7, HALO_ALPHA = 0.3;
 const HALO_STOPS = [[0, 1], [0.3, 0.42], [0.65, 0.12], [1, 0]] as const;
 
 /**
- * The heaviest few glow (dark only), and every crest jewel of a bay: minerals under ultraviolet.
+ * The heaviest few of the kept glow (dark only): minerals under ultraviolet. Only what is kept
+ * emits; a bay's crest jewels are held, silhouettes on the print, and do not.
  * The glow is a soft halo of the stone's own ore, added light (`lighter` at HALO_ALPHA) laid
  * down BENEATH the stone, which is then drawn over it source-over: no added light reaches the
  * stone's own pixels, so its hue stays its lab's and it never whitens. One radial fill a glowing
- * stone, capped (GLOW_MAX and the bays' jewels); laid down as the lit ones land, never shed, or a
+ * stone, capped (GLOW_MAX); laid down as the lit ones land, never shed, or a
  * jewel that landed during a heavy flight would stay unlit until the next answer.
  */
 function drawGlow(c: C, P: Paint, t: Targets, only: Uint8Array | null) {
   const lit: number[] = [];
-  for (let k = 0; k < t.glow.length; k++) lit.push(t.glow[k]!);
-  for (let i = 0; i < t.n; i++) if (t.f[i]! & JEWEL && t.f[i]! & HELD && t.a[i]! > 0.5) lit.push(i);
+  for (let k = 0; k < t.glow.length; k++) if (!(t.f[t.glow[k]!]! & HELD)) lit.push(t.glow[k]!);
   if (lit.length === 0) return;
   for (const i of lit) if (!(S.isAwake[i] || (only && !only[i]) || S.f[i]! & MERGED)) halo(c, P, i);
 }
@@ -758,7 +813,7 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
     }
     // Dark mode's glow goes down first: the stones are laid over their own halos.
     if (dark) drawGlow(c, P, t, null);
-    drawGrains(c, P, rest, m, frame.scale, 0, 1, true);
+    drawGrains(c, P, rest, m, frame.scale, 0, 1, true, null, false, true);
     if (dark) drawGlints(c, P, rest, m, frame.scale);
     S.landedN = 0;
     stillLast.seq = t.seq; stillLast.dark = dark; stillLast.mode = t.mode;
@@ -780,7 +835,7 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
       for (let k = 0; k < n; k++) landedMark[S.landed[k]!] = 1;
       drawGlow(c, P, t, landedMark);
     }
-    drawGrains(c, P, S.landed, n, frame.scale, 0, 1, true);
+    drawGrains(c, P, S.landed, n, frame.scale, 0, 1, true, null, false, true);
     if (dark) drawGlints(c, P, S.landed, n, frame.scale);
     if (t.mode === 'plate' && S.awakeN === 0) drawTethers(c, P.comb, t, 0.5);
     S.landedN = 0;
@@ -1092,7 +1147,7 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
     if (t.mode === 'plate' && shed < 3 && !many) drawTrails(c, P, t, awake, awakeN);
     c.globalCompositeOperation = 'source-over';
     if (t.strandStart.length > 1 && !many) drawStrands(c, P, t, (k) => !strandAsleep(t, k), P.thread);
-    drawGrains(c, P, awake, awakeN, frame.scale, 0, 1, false, fades(t), many);
+    drawGrains(c, P, awake, awakeN, frame.scale, 0, 1, false, fades(t), many, !many, true);
     c.globalCompositeOperation = 'source-over';
   } else shed = 0;
 
@@ -1218,13 +1273,18 @@ function surfaced(t: Targets, i: number): [number, number, number] | null {
 
 /** One bead, as the field draws a jewel: its ore, a hairline rim (hollow when unpriced, a diamond for a sub-agent). */
 function drawBead(c: C, P: Paint, i: number, x: number, y: number, r: number) {
-  const col = S.c[i]!, f = S.f[i]!;
-  c.beginPath();
-  if (f & DIAMOND) { const d = r * 1.2; c.moveTo(x, y - d); c.lineTo(x + d, y); c.lineTo(x, y + d); c.lineTo(x - d, y); c.lineTo(x, y - d); }
-  else { c.moveTo(x + r, y); c.arc(x, y, r, 0, TAU); }
-  if (!(f & HOLLOW)) { c.fillStyle = P.fills[col * ALPHAS + ALPHAS - 1]!; c.fill(); }
+  const col = S.c[i]!, f = S.f[i]!, Q = P.dark && f & HELD ? P.held : P;
+  const shape = (o: number) => {
+    c.beginPath();
+    if (f & DIAMOND) { const d = r * 1.2; c.moveTo(x + o, y + o - d); c.lineTo(x + o + d, y + o); c.lineTo(x + o, y + o + d); c.lineTo(x + o - d, y + o); c.lineTo(x + o, y + o - d); }
+    else { c.moveTo(x + o + r, y + o); c.arc(x + o, y + o, r, 0, TAU); }
+  };
+  // Surfaced from its strata to carry a ring, a kept stone casts by Day as it does at rest.
+  if (P.cast !== '' && !(f & HELD)) { shape(1); if (f & HOLLOW) { c.strokeStyle = P.cast; c.lineWidth = 1; c.stroke(); } else { c.fillStyle = P.cast; c.fill(); } }
+  shape(0);
+  if (!(f & HOLLOW)) { c.fillStyle = Q.fills[col * ALPHAS + ALPHAS - 1]!; c.fill(); }
   c.lineWidth = f & HOLLOW ? 1 : 0.75;
-  c.strokeStyle = f & HOLLOW ? P.ore[col]! : P.rims[col * ALPHAS + ALPHAS - 1]!;
+  c.strokeStyle = f & HOLLOW ? Q.ore[col]! : Q.rims[col * ALPHAS + ALPHAS - 1]!;
   c.stroke();
 }
 

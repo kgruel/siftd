@@ -180,6 +180,35 @@ export const rgba = (h: string, a: number) => {
 /** Alpha is drawn in this many steps, so a frame sets at most COLOURS * ALPHAS fill styles per shape. */
 export const ALPHAS = 8;
 
+// ---- Night: what is held is an unexposed silhouette --------------------------------------------
+// On a cyanotype what blocked the light stays pale. By Night a grain a mesh holds back, its bay's
+// sediment and that sediment's crest jewels are such silhouettes: cool, pale, of low chroma, each
+// keeping only a whisper of its lab's hue, so the kept, drawn in their full ores, are what is lit.
+// By Day the held keep their ores (matte: no glint, no cast shadow).
+
+/**
+ * The held silhouettes' lightness (a bead and its rim; a band's tint, base and shade), the whisper of
+ * their lab's hue they keep (OKLab chroma) and the bath's cool cast laid over it (chroma at COOL_H).
+ */
+export const HELD_PALE = { bead: 0.64, rim: 0.74, tint: 0.52, base: 0.45, shade: 0.35, chroma: 0.016, cool: 0.024 } as const;
+const COOL_H = 250;
+/** One lab's silhouette ramp, from its Night ore's hue: pale, cool, its lab only whispered. */
+export function paleOf(ore: string): Ramp & { bead: string; rim: string } {
+  const [, , H] = oklchOf(ore), r = Math.PI / 180;
+  const A = HELD_PALE.chroma * Math.cos(H * r) + HELD_PALE.cool * Math.cos(COOL_H * r);
+  const B = HELD_PALE.chroma * Math.sin(H * r) + HELD_PALE.cool * Math.sin(COOL_H * r);
+  const c = Math.hypot(A, B), h = ((Math.atan2(B, A) / r) + 360) % 360;
+  return {
+    shade: hexOfOklch(HELD_PALE.shade, c, h), base: hexOfOklch(HELD_PALE.base, c, h), tint: hexOfOklch(HELD_PALE.tint, c, h),
+    bead: hexOfOklch(HELD_PALE.bead, c, h), rim: hexOfOklch(HELD_PALE.rim, c, h),
+  };
+}
+/** Every lab's silhouette by Night, in grain-colour order. */
+export const PALE_DARK = ORES.map((o) => paleOf(DARK[o]));
+
+/** By Day a kept grain stands 1 px proud of the floor: its hard shadow, down-right, in `shadow` at this alpha. */
+export const CAST_ALPHA = 0.3;
+
 export interface Paint {
   dark: boolean;
   p3: boolean;
@@ -206,6 +235,12 @@ export interface Paint {
   tick: string;
   /** Plate trails by colour and weight step (3 steps): `trail[c * 3 + w]`. */
   trail: string[];
+  /** What a mesh holds, drawn as `fills`, `rims` and `ore` are: their ores by Day, pale silhouettes by Night. */
+  held: { fills: string[]; rims: string[]; ore: string[] };
+  /** A bay's sediment's ramps: the labs' by Day, the silhouettes' by Night. */
+  heldRamps: Ramp[];
+  /** By Day, a kept grain's 1 px cast shadow (Night casts nothing: ''). */
+  cast: string;
 }
 
 const cache = new Map<string, Paint>();
@@ -242,6 +277,15 @@ export function paint(dark: boolean, p3 = false): Paint {
     glint: dark ? 'rgba(234, 240, 246, 0.55)' : 'rgba(255, 255, 255, 0.5)',
     rim: rgba(LIGHT.ink, 0.28),
     tick: rgba(t['ink.soft'], 1),
+    held: dark
+      ? {
+        fills: PALE_DARK.flatMap((p) => Array.from({ length: ALPHAS }, (_, s) => withAlpha(p.bead, (s + 1) / ALPHAS))),
+        rims: PALE_DARK.flatMap((p) => Array.from({ length: ALPHAS }, (_, s) => withAlpha(p.rim, (s + 1) / ALPHAS))),
+        ore: PALE_DARK.map((p) => p.bead),
+      }
+      : { fills, rims, ore },
+    heldRamps: dark ? PALE_DARK.map(({ shade, base, tint }) => ({ shade, base, tint })) : ramps,
+    cast: dark ? '' : rgba(t.shadow, CAST_ALPHA),
   };
   cache.set(key, p);
   return p;
