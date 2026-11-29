@@ -158,7 +158,8 @@ group('landing in the pan: WHEN', () => {
       const { t } = split(2400, 300, 400, { arrange });
       const k = t.clock!, g = ghostsOf(t, 0);
       const out = range(0, g.n).filter((q) => outside(t, g.i[q]!));
-      expect(out.length).toBeGreaterThan(100);
+      // Each gutter holds a talus of a few dozen (the caption carries the whole count).
+      expect(out.length).toBeGreaterThan(60);
       const px = new Set<string>();
       for (const side of [-1, 1]) {
         const mine = out.filter((q) => (t.at[g.i[q]!]! < k.t0 ? -1 : 1) === side)
@@ -197,7 +198,8 @@ group('landing in the pan: WHEN', () => {
       expect(want - g.y[q]!).toBeLessThanOrEqual(2.5 * 20);
       checked++;
     }
-    expect(checked).toBeGreaterThan(100);
+    // (The gutter on each side holds a few dozen.)
+    expect(checked).toBeGreaterThan(60);
   });
 
   test('the summary\'s edge counts only what the pan would take past its clock; routed-elsewhere grains and other arrangements add none', () => {
@@ -317,7 +319,7 @@ group('landing in a bay', () => {
 });
 
 group('the cap and the order', () => {
-  test('a bay\'s ghosts are its heaviest 200, heaviest first, ties by corpus order; the counts cover all it holds', () => {
+  test('a bay\'s ghosts are 200 of it, the heaviest of one destination first with its unpriced in their share; drawn heaviest first, ties by corpus order; the counts cover all it holds', () => {
     const items = world(2500, { every: DAY / 30 });
     const band = items.map((_, i) => (i % 5 === 0 ? 0 : 1));
     const { t } = lay(items, { committed: 1, band, route: items.map(() => 1), stack: 'q' });
@@ -325,8 +327,14 @@ group('the cap and the order', () => {
     expect(mine.length).toBe(500);
     expect(g.n).toBe(GHOSTS);
     const drawn = new Set(Array.from(g.i));
-    const lightestDrawn = Math.min(...Array.from(g.i).map((i) => t.mass[i]!));
-    for (const i of mine) if (!drawn.has(i)) expect(t.mass[i]!).toBeLessThanOrEqual(lightestDrawn);
+    // One destination (the pan, in its window): the priced drawn are its heaviest priced, and its unpriced
+    // (one in nine) are drawn in about their share, not left out because they weigh least.
+    const priced = mine.filter((i) => !Number.isNaN(t.cost[i]!)), unpriced = mine.filter((i) => Number.isNaN(t.cost[i]!));
+    expect(unpriced.length).toBeGreaterThan(30);
+    const lightestDrawn = Math.min(...priced.filter((i) => drawn.has(i)).map((i) => t.mass[i]!));
+    for (const i of priced) if (!drawn.has(i)) expect(t.mass[i]!).toBeLessThanOrEqual(lightestDrawn);
+    const u = unpriced.filter((i) => drawn.has(i)).length;
+    expect(Math.abs(u - Math.round((GHOSTS * unpriced.length) / mine.length))).toBeLessThanOrEqual(1);
     for (let q = 1; q < g.n; q++) {
       const a = g.i[q - 1]!, b = g.i[q]!;
       expect(t.mass[a]!).toBeGreaterThanOrEqual(t.mass[b]!);

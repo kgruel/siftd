@@ -4,7 +4,7 @@
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { layoutTable, PAD, type Item, type TableInput } from '../lib/table';
 import { HELD, targetsFor, type Targets } from '../lib/field/store';
-import { GHOSTS, ghostSummary, ghostsOf, plateHeight, resetGhosts } from '../lib/field/ghosts';
+import { ARC_LEVELS, ARC_SEGS, GHOSTS, RING_LEVELS, ghostStrokes, ghostSummary, ghostsOf, plateHeight, resetGhosts } from '../lib/field/ghosts';
 import { xOf } from '../lib/field/clock';
 import { skyAt } from '../lib/field/strata';
 import { drawField } from '../lib/field';
@@ -30,6 +30,7 @@ function corpus(n: number, every = DAY / 3, name = (i: number) => `ws${i % 5}`):
     };
   });
 }
+const range = (lo: number, hi: number) => Array.from({ length: Math.max(0, hi - lo) }, (_, k) => lo + k);
 const layout = (items: Item[], over: Partial<TableInput>): Targets => targetsFor(layoutTable({
   width: 1440, height: 900, committed: 0, drafting: false, items, band: items.map(() => 0), openId: '', arrange: 'when', offset: 0, epoch: NOW, ...over,
 }).seq)!;
@@ -58,15 +59,21 @@ group('routing', () => {
     seedCorpus(null);
   });
 
-  test('a bay\'s ghosts are its 200 heaviest, landing in the bay downstream or in the pan', () => {
+  test('a bay\'s ghosts are 200 sampled across where they go, landing in the bay downstream or in the pan', () => {
     const items = corpus(3000, DAY / 40);
     const band = items.map((_, i) => (i % 3 === 0 ? 0 : i % 3 === 1 ? 1 : 2));
     const route = items.map((_, i) => (band[i] === 0 ? (i % 2 === 0 ? 1 : 2) : 2));
     const t = layout(items, { committed: 2, band, route, stack: 'a|b' });
     const g = ghostsOf(t, 0);
     expect(g.n).toBe(GHOSTS);
-    const heaviest = Math.min(...Array.from(g.i).map((i) => t.mass[i]!));
-    for (let i = 0; i < t.n; i++) if (band[i] === 0 && !g.i.includes(i)) expect(t.mass[i]!).toBeLessThanOrEqual(heaviest);
+    // Half go to bay 1, half to the pan: so do half the arcs (not the costliest wherever they go).
+    const toBay = Array.from(g.to).filter((to) => to === 1).length;
+    expect(Math.abs(toBay - 100)).toBeLessThanOrEqual(2);
+    // Within bay 1's share the priced drawn are its heaviest priced.
+    const drawn = new Set(g.i);
+    const mine = range(0, t.n).filter((i) => band[i] === 0 && route[i] === 1 && !Number.isNaN(t.cost[i]!));
+    const lightest = Math.min(...mine.filter((i) => drawn.has(i)).map((i) => t.mass[i]!));
+    for (const i of mine) if (!drawn.has(i)) expect(t.mass[i]!).toBeLessThanOrEqual(lightest);
     const b1 = t.bays[1]!;
     for (let q = 0; q < g.n; q++) {
       const i = g.i[q]!;
@@ -104,7 +111,8 @@ group('landing in the pan', () => {
       const seenAt = new Set<string>();
       const order = Array.from({ length: g.n }, (_, q) => q).filter((q) => outside(g.i[q]!))
         .sort((a, b) => (older ? t.at[g.i[b]!]! - t.at[g.i[a]!]! : t.at[g.i[a]!]! - t.at[g.i[b]!]!));
-      expect(order.length).toBeGreaterThan(150);
+      // The gutter's talus holds a few dozen: the caption carries the count.
+      expect(order.length).toBeGreaterThan(30);
       let last = older ? Infinity : -Infinity;
       for (const q of order) {
         const x = g.x[q]!;
@@ -164,14 +172,18 @@ group('landing in the pan', () => {
         expect(box).toBeGreaterThanOrEqual(0);
         expect(g.x[q]!).toBeGreaterThanOrEqual(t.boxes[box * 2]!);
         expect(g.x[q]!).toBeLessThanOrEqual(t.boxes[box * 2]! + t.boxes[box * 2 + 1]!);
-        expect(g.y[q]!).toBeCloseTo(skyAt(t.sky!, g.x[q]!, 0) - 1, 3);
+        // Level with the compartment's top (its highest within the box), not down between its beads.
+        let top = Infinity;
+        for (let x = Math.ceil(t.boxes[box * 2]!); x <= t.boxes[box * 2]! + t.boxes[box * 2 + 1]!; x++) top = Math.min(top, skyAt(t.sky!, x, Infinity));
+        expect(g.y[q]!).toBeCloseTo(top - 1, 3);
+        expect(g.y[q]!).toBeLessThanOrEqual(skyAt(t.sky!, g.x[q]!, 0) - 1 + 1e-3);
       }
     }
   });
 });
 
 group('the draw', () => {
-  test('a hovered bay draws its arcs as a few bucketed strokes and a mark where each lands; the probe says where they went', () => {
+  test('a hovered bay draws its arcs as a few bucketed strokes and a ring where each lands; the probe says where they went', () => {
     const calls: string[] = [];
     const ctx: any = new Proxy({ fillStyle: '#1c1a16', strokeStyle: '', lineWidth: 1, globalAlpha: 1, globalCompositeOperation: 'source-over', shadowBlur: 0, shadowColor: '', lineCap: 'butt', lineJoin: 'miter' }, {
       get(target, k) { if (k in target) return (target as any)[k]; return (...a: unknown[]) => { calls.push(String(k)); void a; }; },
@@ -185,8 +197,12 @@ group('the draw', () => {
     drawField('fieldFly', [t.seq, true, -1, -1, false, -1, '', '', -1, ''], ctx, frame(0, 'mount'));
     calls.length = 0;
     drawField('fieldFly', [t.seq, true, -1, -1, false, -1, '', '', 0, ''], ctx, frame(16));
-    expect(calls.filter((c) => c === 'stroke').length).toBeLessThanOrEqual(4 * 8 + 4);
-    expect(calls.filter((c) => c === 'quadraticCurveTo').length).toBe(ghostsOf(t, 0).n * 4);
+    // Bucketed by ore and ink step: at most one stroke per ore and step, arcs and rings (and the screens' few).
+    expect(calls.filter((c) => c === 'stroke').length).toBeLessThanOrEqual(4 * ARC_LEVELS + 4 * RING_LEVELS + 8);
+    const g = ghostsOf(t, 0), s = ghostStrokes(t, g);
+    expect(calls.filter((c) => c === 'bezierCurveTo').length).toBe(s.arcAt.length);
+    expect(s.arcAt.length).toBeGreaterThan(g.n * (ARC_SEGS - 1));
+    expect(calls.filter((c) => c === 'arc').length).toBeGreaterThanOrEqual(g.n);
     expect(calls).not.toContain('closePath');
     expect(seen.ghosts).toBe(ghostSummary(ghostsOf(t, 0)));
     expect(seen.ghosts.startsWith('pan:')).toBe(true);
