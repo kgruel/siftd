@@ -1149,12 +1149,13 @@ function reticle(c: C, P: Paint, t: Targets, hot: number, x: number, y: number, 
     if (to > x + b) { c.moveTo(x + b, hy); c.lineTo(to, hy); }
   }
   c.stroke();
-  const text = readingOf(k, t.at[hot]!);
+  // The reading changes with the grain, not the move: kept for the grain, its width counted (lib/type.ts), never measured.
+  if (reading.seq !== t.seq || reading.i !== hot) { const text = readingOf(k, t.at[hot]!); reading = { seq: t.seq, i: hot, text, w: Math.ceil(stampWidth(text)) }; }
+  const text = reading.text;
   c.save();
   c.font = `8px ${STAMP}`;
   (c as { letterSpacing?: string }).letterSpacing = '1px';
-  const tw = typeof c.measureText === 'function' ? Math.ceil(c.measureText(text).width) : stampWidth(text);
-  const w = tw + 2 * READING.pad, h = READING.h, top = floor + READING.top;
+  const w = reading.w + 2 * READING.pad, h = READING.h, top = floor + READING.top;
   // Right of the graduation, as the ruler's own names stand; left of it near this canvas's right edge.
   const left = tx + 3 + w > lx + LOUPE_W - 2 ? tx - 3 - w : tx + 3;
   c.fillStyle = P.t.raised;
@@ -1167,6 +1168,7 @@ function reticle(c: C, P: Paint, t: Targets, hot: number, x: number, y: number, 
   c.fillText(text, Math.round(left) + READING.pad, top + h - 3);
   c.restore();
 }
+let reading = { seq: -1, i: -1, text: '', w: 0 };
 /** The crosshair's jog along the ruler runs this far under the floor line. */
 export const CROSS_JOG = 2;
 /** On the plate the crosshair's hairline stops this far past the field's right edge, where the cost scale stands. */
@@ -1660,5 +1662,6 @@ export function resetDraw() {
   morph.active = false; morph.from = []; morph.to = []; morph.shown = []; morph.dirty = false; seen.ghosts = '';
   stillLast.seq = -1; flyLast.key = ''; flyLast.motion = false; stripLast.key = '';
   lens.loupe = 0; lens.v = 0; lens.at = -1; lens.time = -1; lens.key = ''; lens.easing = false; reachMemo = { seq: -1, hot: -1, x0: 0, x1: 0 };
+  reading = { seq: -1, i: -1, text: '', w: 0 };
   void landAll;
 }
