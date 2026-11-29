@@ -125,11 +125,13 @@ group('out of the window: a talus of ghost beads in the gutter, and a caption', 
       const col = Math.round(x * 10);
       cols.set(col, [...(cols.get(col) ?? []), y]);
     }
-    // A talus, not a ladder: several columns, the one at the clock's edge the tallest, each resting on the floor.
-    expect(cols.size).toBeGreaterThanOrEqual(3);
-    const heights = [...cols.entries()].sort((p, q) => q[0] - p[0]).map(([, ys]) => ys.length);
-    expect(heights[0]).toBe(Math.max(...heights));
-    for (const [, ys] of cols) expect(Math.max(...ys) + 2).toBeGreaterThan(floor - 1.5);
+    // A talus, not a ladder: several columns, staggered, tallest at the clock's edge and lower outward, standing on the floor.
+    expect(cols.size).toBeGreaterThanOrEqual(5);
+    const byOut = [...cols.entries()].sort((p, q) => q[0] - p[0]);
+    const tops = byOut.map(([, ys]) => Math.min(...ys));
+    expect(Math.min(tops[0]!, tops[1]!)).toBe(Math.min(...tops));
+    expect(tops[tops.length - 1]!).toBeGreaterThan(tops[0]! + 10);
+    expect(Math.max(...out.map((q) => g.by[q]! + g.br[q]!))).toBeGreaterThan(floor - 1.5);
     // The oldest is fainter than the nearest, but still there.
     expect(g.a[out[out.length - 1]!]!).toBeLessThan(0.5);
     expect(g.a[out[out.length - 1]!]!).toBeGreaterThan(0.3);
@@ -158,7 +160,7 @@ group('out of the window: a talus of ghost beads in the gutter, and a caption', 
 
   test('PLATE: they keep their cost height, ordered across the gutter by time, as a column', () => {
     const t = split(0, 600, 'plate'), g = ghostsOf(t, 0), k = t.clock!;
-    expect(g.n).toBeGreaterThan(60);
+    expect(g.n).toBeGreaterThan(40);
     const ys = Array.from(g.by);
     expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(30);
     for (let q = 0; q < g.n; q++) {
@@ -326,7 +328,12 @@ group('how many: a count at each destination', () => {
               const texts = mine.map((l) => l.text);
               expect(texts.includes(`+${n}`) || texts.includes(`${n} EARLIER`) || texts.includes(`${n} LATER`)).toBe(true);
               const plus = mine.find((l) => l.text === `+${n}`);
-              if (plus) { expect(plus.y).toBeGreaterThan(t.fieldY); expect(plus.y).toBeLessThan(t.fieldY + 20); }
+              // At the field's top over the pan's landings, or over its edge's caption when nearly all lie past it.
+              if (plus) {
+                expect(plus.y).toBeGreaterThan(t.fieldY);
+                const cap = mine.find((l) => / (EARLIER|LATER)$/.test(l.text));
+                if (cap && plus.align !== 'center') { expect(plus.x).toBe(cap.x); expect(plus.y).toBeLessThan(cap.y); } else expect(plus.y).toBeLessThan(t.fieldY + 20);
+              }
             }
           }
         }

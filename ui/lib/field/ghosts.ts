@@ -23,9 +23,9 @@ export const GHOSTS = 200;
 const EDGE_IN = 3, EDGE_OUT = 4;
 /** A ghost bead's radius by token size class; the gutter's beads, their pitch across and up. */
 export const BEAD_R = [2, 2.15, 2.3, 2.5] as const;
-export const GUTTER_R = 2, GUTTER_PITCH = 4.2, GUTTER_ROW = 3.8;
+export const GUTTER_R = 2, GUTTER_PITCH = 4.4, GUTTER_ROW = 3.7;
 /** The gutter's talus stands at most this share of the field band, its outer column this share of its inner. */
-const TALUS_H = 0.5, TALUS_TOE = 0.4;
+const TALUS_H = 0.5, TALUS_TOE = 0.2;
 /** The captions' type: the field's small tracked capitals (px, tracking px). */
 export const CAPTION_PX = 9, CAPTION_TRACK = 1;
 /** A caption's width as placed (the draw measures the real one for its halo). */
@@ -117,17 +117,32 @@ function gutterOf(t: Targets): { cols: number; rows: number; cap: number } {
   const usable = PAD - EDGE_IN - EDGE_OUT;
   const cols = Math.max(1, Math.floor((usable - 2 * GUTTER_R) / GUTTER_PITCH) + 1);
   const rows = Math.max(2, Math.floor((TALUS_H * t.fieldH) / GUTTER_ROW));
-  let cap = 0;
-  for (let c = 0; c < cols; c++) cap += talusRows(rows, c, cols);
+  const cap = talusSlots(rows, cols).length;
   return { cols, rows, cap: t.mode === 'plate' ? Math.round(1.3 * cap) : cap };
 }
-const talusRows = (rows: number, c: number, cols: number) => Math.max(1, Math.round(rows * (1 - (1 - TALUS_TOE) * (cols === 1 ? 0 : c / (cols - 1)))));
+
+/**
+ * A talus `rows` high at the clock's edge, sloping to TALUS_TOE of that at its outer column: its
+ * slots as (how far out, row), each odd row half a pitch out in the hollows of the row under it
+ * (a pile, not a lattice), nearest the edge first, then lowest.
+ */
+function talusSlots(rows: number, cols: number): [number, number][] {
+  const slots: [number, number][] = [];
+  for (let col = 0; col < cols; col++) {
+    const h = Math.max(1, Math.round(rows * (1 - (1 - TALUS_TOE) * (cols === 1 ? 0 : col / (cols - 1)))));
+    for (let row = 0; row < h; row++) {
+      const out = col * GUTTER_PITCH + (row % 2) * 0.5 * GUTTER_PITCH;
+      if (out <= (cols - 1) * GUTTER_PITCH + 1e-6) slots.push([out, row]);
+    }
+  }
+  return slots.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+}
 
 /**
  * Beyond a clock's edge (side -1 before it, 1 after): the drawn landings there, nearest in time
- * first, as a talus of beads leaning on the edge. Column by column outward, each from the floor up,
- * so the order in time runs outward; the older fainter. On the plate each keeps its cost height
- * (moving up only to clear another in its column), so the gutter shows a faint column.
+ * first, as a talus of beads leaning on the edge, the order in time running outward, the older
+ * fainter. On the plate each keeps its cost height (moving up only to clear another), ordered across
+ * the gutter by time, so the gutter shows a faint column.
  */
 function gutterTalus(t: Targets, g: Ghosts, qs: number[], side: number): void {
   const k = t.clock!, n = qs.length;
@@ -135,16 +150,13 @@ function gutterTalus(t: Targets, g: Ghosts, qs: number[], side: number): void {
   const { cols, rows } = gutterOf(t);
   const floorY = t.fieldY + t.fieldH;
   const edge = side < 0 ? k.x0 - EDGE_IN - GUTTER_R : k.x1 + EDGE_IN + GUTTER_R;
-  const colX = (c: number) => edge + side * c * GUTTER_PITCH;
-  // The talus: the lowest height whose columns hold them all.
+  // The lowest talus that holds them all.
   let h = 1;
-  const heights = (H: number) => Array.from({ length: cols }, (_, c) => talusRows(H, c, cols));
-  while (h < rows && heights(h).reduce((s, v) => s + v, 0) < n) h++;
-  const per = heights(h);
+  while (h < rows && talusSlots(h, cols).length < n) h++;
+  const slots = talusSlots(h, cols);
   const plate = t.mode === 'plate' && t.plate;
   // On the plate the rings may overlap a little where costs crowd (centres 2.2 px apart, never one pixel).
   const placed: [number, number][] = [], span = (cols - 1) * GUTTER_PITCH, near = 2.2;
-  let c = 0, row = 0;
   for (let r = 0; r < n; r++) {
     const q = qs[r]!;
     let x: number, y: number;
@@ -157,11 +169,10 @@ function gutterTalus(t: Targets, g: Ghosts, qs: number[], side: number): void {
       for (let tries = 0; tries < 46 && y - 1 >= ceil && placed.some(([px, py]) => (px - x) ** 2 + (py - y) ** 2 < near * near); tries++) y -= 1;
       placed.push([x, y]);
     } else {
-      if (row >= per[c]! && c < cols - 1) { c++; row = 0; }
-      x = colX(c);
-      y = floorY - GUTTER_R - 0.5 - row * GUTTER_ROW;
+      const [out, rw] = slots[Math.min(r, slots.length - 1)]!;
+      x = edge + side * out;
+      y = floorY - GUTTER_R - 0.5 - rw * GUTTER_ROW - (r >= slots.length ? (r - slots.length + 1) * GUTTER_ROW : 0);
     }
-    row++;
     g.x[q] = x; g.y[q] = y; g.bx[q] = x; g.by[q] = y; g.br[q] = GUTTER_R;
     // The further out in time, the fainter.
     g.a[q] = 1 - 0.62 * (n === 1 ? 0 : r / (n - 1));
@@ -372,8 +383,14 @@ function countLabels(t: Targets, g: Ghosts): void {
     if (!k) continue;
     // All past one edge: the caption there says it.
     if ((g.early === g.pan && g.late === 0) || (g.late === g.pan && g.early === 0)) continue;
-    let sx = 0, c = 0;
-    for (let q = 0; q < g.n; q++) if (g.to[q] === -1 && g.bx[q]! >= k.x0 && g.bx[q]! <= k.x1) { sx += g.bx[q]!; c++; }
+    let sx = 0, c = 0, drawn = 0;
+    for (let q = 0; q < g.n; q++) if (g.to[q] === -1) { drawn++; if (g.bx[q]! >= k.x0 && g.bx[q]! <= k.x1) { sx += g.bx[q]!; c++; } }
+    // Nearly all past an edge: over that edge's caption, the two read as one note.
+    const edgeCap = g.labels.filter((l) => l.to === -1).sort((a, b) => Number(b.text.split(' ')[0]) - Number(a.text.split(' ')[0]))[0];
+    if (edgeCap && c < 0.1 * drawn) {
+      g.labels.push({ text, x: edgeCap.x, y: Math.max(t.fieldY + CAPTION_PX + 1, edgeCap.y - CAPTION_PX - 3), align: edgeCap.align, to: -1 });
+      continue;
+    }
     let x = c > 0 ? sx / c : k.x0 + w / 2;
     x = Math.min(k.x1 - w / 2, Math.max(k.x0 + w / 2, x));
     const y = t.fieldY + CAPTION_PX + 1;
@@ -513,14 +530,33 @@ function arcsOf(t: Targets, g: Ghosts): void {
     g.arc[o + 4] = x3 - alpha * D; g.arc[o + 5] = H; g.arc[o + 6] = x3; g.arc[o + 7] = y3;
     g.rise[q] = hi - apexOf(H);
   }
-  // Where many land together, each takes a share of the ink, so their sum stays near BEAM_CAP.
-  const cell = new Map<string, number>(), keyOf = (q: number) => `${Math.round(g.bx[q]! / 4)},${Math.round(g.by[q]! / 4)}`;
-  for (let q = 0; q < g.n; q++) cell.set(keyOf(q), (cell.get(keyOf(q)) ?? 0) + 1);
+  // Where arcs run together, each takes a share of the ink, so their sum stays near BEAM_CAP: every arc
+  // is laid on a 3 px grid, and its share follows how many others share its cells over its inked half.
+  const C = 3, cols = Math.ceil(W / C) + 1, rows = Math.ceil((t.fieldY + t.fieldH + 40) / C) + 1;
+  const count = new Uint16Array(cols * rows), mark = new Int32Array(cols * rows).fill(-1), cells: number[][] = [];
+  const NS = 40;
   for (let q = 0; q < g.n; q++) {
-    const c = cell.get(keyOf(q))!;
-    g.w[q] = c <= 1 ? 1 : Math.min(1, (1 - Math.pow(1 - BEAM_CAP, 1 / c)) / BEAM_CAP);
+    const mine: number[] = [], o = q * 8;
+    for (let s = Math.floor(NS / 2); s <= NS; s++) {
+      const u = s / NS, x = cub(g.arc[o]!, g.arc[o + 2]!, g.arc[o + 4]!, g.arc[o + 6]!, u), y = cub(g.arc[o + 1]!, g.arc[o + 3]!, g.arc[o + 5]!, g.arc[o + 7]!, u);
+      const cx = Math.floor(x / C), cy = Math.floor(y / C);
+      if (cx < 0 || cy < 0 || cx >= cols || cy >= rows) continue;
+      const k = cy * cols + cx;
+      if (mark[k] === q) continue;
+      mark[k] = q; count[k]!++; mine.push(k);
+    }
+    cells.push(mine);
+  }
+  for (let q = 0; q < g.n; q++) {
+    const mine = cells[q]!;
+    let sum = 0;
+    for (const k of mine) sum += count[k]!;
+    const c = mine.length === 0 ? 1 : sum / mine.length;
+    g.w[q] = c <= 1 ? 1 : Math.min(1, (1 - Math.pow(1 - BEAM_CAP, 1 / c)) / ARC_PEAK);
   }
 }
+/** An arc's ink where it lands, before its share (the draw's light-scheme top; dark is a little higher). */
+const ARC_PEAK = 0.42;
 
 /** A ghost set's summary for the probe: `pan:142,bay1:237,edge:120`. */
 export function ghostSummary(g: Ghosts | null): string {

@@ -158,7 +158,8 @@ group('landing in the pan: WHEN', () => {
       const { t } = split(2400, 300, 400, { arrange });
       const k = t.clock!, g = ghostsOf(t, 0);
       const out = range(0, g.n).filter((q) => outside(t, g.i[q]!));
-      expect(out.length).toBeGreaterThan(100);
+      // Each gutter holds a talus of a few dozen (the caption carries the whole count).
+      expect(out.length).toBeGreaterThan(60);
       const px = new Set<string>();
       for (const side of [-1, 1]) {
         const mine = out.filter((q) => (t.at[g.i[q]!]! < k.t0 ? -1 : 1) === side)
@@ -197,7 +198,8 @@ group('landing in the pan: WHEN', () => {
       expect(want - g.y[q]!).toBeLessThanOrEqual(2.5 * 20);
       checked++;
     }
-    expect(checked).toBeGreaterThan(100);
+    // (The gutter on each side holds a few dozen.)
+    expect(checked).toBeGreaterThan(60);
   });
 
   test('the summary\'s edge counts only what the pan would take past its clock; routed-elsewhere grains and other arrangements add none', () => {
