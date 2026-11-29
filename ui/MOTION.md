@@ -267,7 +267,7 @@ only from the crest to 6 px short of it, fading out over the last 60% of that
 
 *The ink.* A construction line (identity slice): dashed 2.25 on, 1.75 off, the
 pieces past its ramp cut at whole periods so the dash runs on, with a 4 px tick
-across it at its apex; the counts are stamped (Silkscreen at 8 px). 0.75 px, its ink ramping in from a tenth to full over the first
+across it at its apex; the counts are stamped (the Stamp face at its own 11 px). 0.75 px, its ink ramping in from a tenth to full over the first
 24 px it flies, so a short hop is as visible as a long sail, and never under a
 floor while it is drawn. Arcs that run together share their ink, so a crowd's
 sum stays near a cap, and a crowd too thick to share is thinned rather than
