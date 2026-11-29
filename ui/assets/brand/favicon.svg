@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none">
+  <!-- The riffled pan at 16 px: two riffles and the fleck, snapped to the pixel grid (integer
+       centres; the outer riffle 2 px on an integer radius, so its edges fall on pixel lines at its
+       quarters; the fleck a 4 px disc on a pixel corner, a clear 0.75 px inside the inner riffle).
+       Light tabs: Prussian slate arcs, brass fleck; dark tabs: chalk arcs, pyrite fleck. -->
+  <style>
+    .arc { stroke: #131f2e; }
+    .fleck { fill: #ad7408; }
+    @media (prefers-color-scheme: dark) { .arc { stroke: #eaf0f6; } .fleck { fill: #f4be42; } }
+  </style>
+  <path class="arc" d="M14 8A6 6 0 1 1 8 2" stroke-width="2" stroke-linecap="butt"/>
+  <path class="arc" d="M10.5 9A3.5 3.5 0 1 1 7 5.5" stroke-width="1.5" stroke-linecap="butt" opacity="0.75"/>
+  <circle class="fleck" cx="7" cy="9" r="2"/>
+</svg>
