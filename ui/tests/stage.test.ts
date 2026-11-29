@@ -4,7 +4,7 @@
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { AGGREGATE, ALPHAS, CAST_ALPHA, DARK, LIGHT, ORES, PAPER, PAPER_ALPHA, floorOf, oklchOf, paint, withAlpha } from '../lib/field/palette';
-import { DATUM, FIN_LIFT, FIN_W, LIFT_PX, LIFT_STEPS, READING, RETICLE, RULE, castOffset, finOpenings, groundOfReading, readingAt, resetDraw } from '../lib/field/draw';
+import { BAR_TIES, DATUM, FIN_FOOT, FIN_HEAD, FIN_LIFT, FIN_W, LIFT_PX, LIFT_STEPS, READING, RETICLE, RULE, castOffset, finOpenings, groundOfReading, readingAt, resetDraw } from '../lib/field/draw';
 import { STAMP_PX } from '../lib/plates/ink';
 import { stampWidth } from '../lib/type';
 import { CAPTION_PX, captionW } from '../lib/field/ghosts';
@@ -90,14 +90,28 @@ group('each screen is a weir fin whose openings are its weave', () => {
     });
     return a;
   };
-  test('every opening lies within the fin, and a coarse fin is more open than a fine one', () => {
+  test('every opening lies within the fin, under its solid head and over its solid footing, and a coarse fin is more open than a fine one', () => {
+    expect(FIN_HEAD).toBe(4);
+    expect(FIN_FOOT).toBe(4 + FIN_LIFT);
     for (const weave of Object.values(WEAVE)) {
-      finOpenings(weave, 6, 0, 200, (...p) => {
-        for (let q = 0; q < 8; q += 2) { expect(p[q]!).toBeGreaterThanOrEqual(0); expect(p[q]!).toBeLessThanOrEqual(FIN_W); expect(p[q + 1]!).toBeGreaterThanOrEqual(0); expect(p[q + 1]!).toBeLessThanOrEqual(200); }
-      });
+      for (const gap of [3, 6, 12]) {
+        finOpenings(weave, gap, 0, 200, (...p) => {
+          for (let q = 0; q < 8; q += 2) { expect(p[q]!).toBeGreaterThanOrEqual(0); expect(p[q]!).toBeLessThanOrEqual(FIN_W); expect(p[q + 1]!).toBeGreaterThanOrEqual(FIN_HEAD); expect(p[q + 1]!).toBeLessThanOrEqual(200 - FIN_FOOT); }
+        });
+      }
       if (weave === WEAVE.bar) continue; // one gate, whatever it holds
       expect(area(weave, 12)).toBeGreaterThan(area(weave, 3));
     }
+  });
+
+  test('a bar screen is tied across, closer the finer: two bar screens differ in rhythm, not only in slot width', () => {
+    const rows = (gap: number) => { const tops = new Set<number>(); finOpenings(WEAVE.facet, gap, 0, 200, () => {}, (_x0, y0) => { tops.add(y0); }); return [...tops].sort((a, b) => a - b); };
+    const coarse = rows(12), medium = rows(6), fine = rows(3);
+    expect(coarse.length).toBeGreaterThanOrEqual(2);
+    expect(medium.length).toBeGreaterThan(coarse.length);
+    expect(fine.length).toBeGreaterThan(medium.length);
+    expect(coarse[1]! - coarse[0]!).toBe(BAR_TIES * 12);
+    expect(fine[1]! - fine[0]!).toBe(BAR_TIES * 3);
   });
 
   function screens(dark: boolean) {
@@ -128,6 +142,13 @@ group('each screen is a weir fin whose openings are its weave', () => {
     const covered = runs.reduce((h, r) => h + (r.a[2] as number) * (r.a[3] as number), 0);
     expect(covered).toBeLessThan(0.8 * FIN_LIFT * (74 + 140 - FIN_LIFT));
     expect(covered).toBeGreaterThan(0.2 * FIN_LIFT * (74 + 140 - FIN_LIFT));
+    // Closed ends: under the head and over the floor line the cast is solid across the band, so it meets the fin's foot.
+    const shaded = (x: number, y: number) => runs.some((r) => x >= (r.a[0] as number) - 1e-6 && x <= (r.a[0] as number) + (r.a[2] as number) + 1e-6 && y >= (r.a[1] as number) - 1e-6 && y <= (r.a[1] as number) + (r.a[3] as number) + 1e-6);
+    const floor = 74 + 140;
+    for (let x = 100 + FIN_W + 0.25; x < 100 + FIN_W + FIN_LIFT; x += 0.5) {
+      for (let y = FIN_LIFT + 0.25; y < FIN_LIFT + FIN_HEAD; y += 0.5) expect([x, y, shaded(x, y)]).toEqual([x, y, true]);
+      for (let y = floor - FIN_HEAD + 0.25; y < floor; y += 0.5) expect([x, y, shaded(x, y)]).toEqual([x, y, true]);
+    }
     expect(night.calls.filter((k) => k.k === 'fillRect' && k.style.startsWith(ink(night.P))).length).toBe(0);
     expect(FIN_LIFT).toBe(4);
   });

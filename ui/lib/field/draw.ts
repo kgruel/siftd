@@ -597,6 +597,14 @@ function drawTethers(c: C, style: string, t: Targets, width: number, family = -1
 
 /** A fin's width (the strip's) and how far it stands proud of the wall: its shadow's length by Day. */
 export const FIN_W = 10, FIN_LIFT = 4;
+/**
+ * Every fin's solid head and footing, which no opening cuts: the head 4 px; the footing 4 px and as much
+ * again as its cast drops (FIN_LIFT), so its slatted shadow has closed ends, 4 px of solid cast at each, and
+ * stands on the floor line where the fin's foot does.
+ */
+export const FIN_HEAD = 4, FIN_FOOT = 4 + FIN_LIFT;
+/** A bar screen's spacers: a tie across its bars every this many pitches, so a coarse screen and a fine one differ in rhythm, not only in slot width. */
+export const BAR_TIES = 6;
 /** By Day, the fin's shadow on the wall; and how deep the wall seen through an opening is in it. */
 export const FIN_SHADOW = 0.17, FIN_VOID = 0.24;
 /** A built fin's footing (px past each side, its thickness) and the datum under it (a ▼: half its width, its gap below the floor). */
@@ -605,49 +613,55 @@ export const DATUM = { foot: 2, plate: 2, half: 3, gap: 4 } as const;
 type Quad = (xa: number, ya: number, xb: number, yb: number, xc: number, yc: number, xd: number, yd: number) => void;
 type Box = (x0: number, y0: number, x1: number, y1: number) => void;
 /**
- * The openings of a fin of weave `weave` and pitch `gap`, from y0 to y1, in the fin's own x (0 at its
- * left edge, FIN_W at its right): an upright one is passed to `box` (its corners), a slanted one to
- * `quad` (its four corners' x and y); with no `box`, every opening goes to `quad`.
+ * The openings of a fin of weave `weave` and pitch `gap`, standing from `top` to `bottom`, in the fin's own
+ * x (0 at its left edge, FIN_W at its right): an upright one is passed to `box` (its corners), a slanted
+ * one to `quad` (its four corners' x and y); with no `box`, every opening goes to `quad`. None cuts the
+ * fin's head (FIN_HEAD) or its footing (FIN_FOOT).
  * Exported for the tests: a coarse fin is more open than a fine one of the same weave.
  */
-export function finOpenings(weave: number, gap: number, y0: number, y1: number, quad: Quad, box?: Box): void {
+export function finOpenings(weave: number, gap: number, top: number, bottom: number, quad: Quad, box?: Box): void {
   const rect: Box = box ?? ((xa, ya, xb, yb) => quad(xa, ya, xb, ya, xb, yb, xa, yb));
   const bar = 1.5, open = Math.max(1, gap - bar);
+  // Only between the head and the footing.
+  const y0 = top + FIN_HEAD, y1 = bottom - FIN_FOOT;
   switch (weave) {
     case WEAVE.words: // a square weave: two columns of square openings
-      for (let y = y0 + bar; y + open <= y1; y += gap) { rect(1.5, y, 4.5, y + open); rect(5.5, y, 8.5, y + open); }
+      for (let y = y0; y + open <= y1; y += gap) { rect(1.5, y, 4.5, y + open); rect(5.5, y, 8.5, y + open); }
       break;
     case WEAVE.near: { // riffles: chevrons, as a sluice's riffle bars, deeper the coarser
       const h = Math.max(1, open * 0.5);
-      for (let y = y0 + bar; y + 2 + h <= y1; y += gap) {
+      for (let y = y0; y + 2 + h <= y1; y += gap) {
         quad(1.5, y + 2, 5, y, 5, y + h, 1.5, y + 2 + h);
         quad(5, y, 8.5, y + 2, 8.5, y + 2 + h, 5, y + h);
       }
       break;
     }
     case WEAVE.time: // a ladder: one rung's opening a pitch
-      for (let y = y0 + bar; y + open <= y1; y += gap) rect(1.5, y, 8.5, y + open);
+      for (let y = y0; y + open <= y1; y += gap) rect(1.5, y, 8.5, y + open);
       break;
     case WEAVE.plate: { // a perforated plate: staggered holes, larger the coarser
       const s = gap >= 12 ? 3 : gap >= 6 ? 2 : 1.25, p = Math.max(3, gap / 2);
-      for (let y = y0 + 2, k = 0; y + s <= y1; y += p, k++) { const a = k % 2 ? 5.75 : 1.75; rect(a, y, a + s, y + s); }
+      for (let y = y0, k = 0; y + s <= y1; y += p, k++) { const a = k % 2 ? 5.75 : 1.75; rect(a, y, a + s, y + s); }
       break;
     }
     case WEAVE.twist: // twisted wire: slanted slots, alternating
-      for (let y = y0 + bar, k = 0; y + 2 + open * 0.6 <= y1; y += gap, k++) {
+      for (let y = y0, k = 0; y + 2 + open * 0.6 <= y1; y += gap, k++) {
         const h = open * 0.6, s = k % 2 ? 2 : -2;
         quad(1.5, y + Math.max(0, s), 8.5, y + Math.max(0, -s), 8.5, y + Math.max(0, -s) + h, 1.5, y + Math.max(0, s) + h);
       }
       break;
     case WEAVE.comb: // a comb: teeth hang off the left spine, open to the right
-      for (let y = y0 + bar; y + open <= y1; y += gap) rect(3.5, y, FIN_W, y + open);
+      for (let y = y0; y + open <= y1; y += gap) rect(3.5, y, FIN_W, y + open);
       break;
     case WEAVE.bar: // one gate down the middle
-      rect(4, y0 + 3, 6, y1 - 3);
+      rect(4, y0, 6, y1);
       break;
-    default: { // bars: a bar screen, more bars the finer
-      const n = gap >= 12 ? 2 : gap >= 6 ? 3 : 4, w = (FIN_W - 3 - (n - 1) * bar) / n;
-      for (let k = 0; k < n; k++) { const a = 1.5 + k * (w + bar); rect(a, y0 + 3, a + w, y1 - 3); }
+    default: { // bars: a bar screen, more bars the finer, tied across every BAR_TIES pitches (closer the finer)
+      const n = gap >= 12 ? 2 : gap >= 6 ? 3 : 4, w = (FIN_W - 3 - (n - 1) * bar) / n, tie = BAR_TIES * gap;
+      for (let y = y0; y + tie / 2 <= y1; y += tie) {
+        const end = Math.min(y1, y + tie - bar);
+        for (let k = 0; k < n; k++) { const a = 1.5 + k * (w + bar); rect(a, y, a + w, end); }
+      }
     }
   }
 }
