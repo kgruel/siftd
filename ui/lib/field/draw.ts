@@ -701,14 +701,44 @@ const indexOf = (t: Targets, id: string): number => {
 };
 let near = new Int32Array(0);
 
-function ring(c: C, i: number, x: number, style: string, grow = 2, y = S.y[i]!, r = S.r[i]!) {
-  const s = Math.max(2, r) + grow;
+// ---- Rings: the grain's own shape, concentric, a constant gap outside it -----------------------
+// A circle round a bead, a diamond round a diamond, a square only round the small squares of a
+// dense field. 1 px of stroke, its inner edge `gap` px clear of the grain's edge whatever its size.
+
+export const RING_SQUARE = 0, RING_CIRCLE = 1, RING_DIAMOND = 2;
+/** The hovered grain's ink ring and the kept ring of the selected (or open) one stand this far clear of it. */
+export const GAP_HOVER = 1.5, GAP_KEPT = 2;
+/** A ring's shape for a grain with flags `f`, drawn as a bead (`bead`) or as the dense field's square or diamond. */
+export const ringShape = (f: number, bead: boolean): number => (f & DIAMOND ? RING_DIAMOND : bead ? RING_CIRCLE : RING_SQUARE);
+/**
+ * Where a ring's 1 px stroke is centred, as the half-extent of its shape (a circle's radius, a
+ * diamond's half-diagonal, a square's half-side) round a grain of radius r: the grain's own edge
+ * as the draw makes it (a bead diamond's half-diagonal is 1.2 r, a dense one's 1.25 r), then the
+ * gap and half the stroke, measured square to the edge (a diamond's edge is at 45°).
+ */
+export function ringExtent(shape: number, r: number, bead: boolean, gap: number): number {
+  if (shape === RING_DIAMOND) return Math.max(1, r * (bead ? 1.2 : 1.25)) + (gap + 0.5) * Math.SQRT2;
+  return Math.max(shape === RING_SQUARE ? 1.5 : 1, r) + gap + 0.5;
+}
+/** Whether grain i is drawn as a bead (a circle, or a bead diamond) where it rests. */
+const isBead = (i: number) => (beadMode && (S.f[i]! & FIELD) !== 0) || (S.f[i]! & JEWEL) !== 0;
+
+function ring(c: C, i: number, x: number, style: string, gap = GAP_HOVER, y = S.y[i]!, r = S.r[i]!, bead = isBead(i)) {
+  const shape = ringShape(S.f[i]!, bead), e = ringExtent(shape, r, bead, gap);
   c.strokeStyle = style;
   c.lineWidth = 1;
-  if (S.f[i]! & DIAMOND) {
-    const d = s * 1.35;
-    c.beginPath(); c.moveTo(x, y - d); c.lineTo(x + d, y); c.lineTo(x, y + d); c.lineTo(x - d, y); c.lineTo(x, y - d); c.stroke();
-  } else c.strokeRect(Math.round(x - s) + 0.5, Math.round(y - s) + 0.5, Math.round(2 * s), Math.round(2 * s));
+  c.beginPath();
+  if (shape === RING_DIAMOND) { c.moveTo(x, y - e); c.lineTo(x + e, y); c.lineTo(x, y + e); c.lineTo(x - e, y); c.lineTo(x, y - e); }
+  else if (shape === RING_CIRCLE) { c.moveTo(x + e, y); c.arc(x, y, e, 0, TAU); }
+  else { c.strokeRect(Math.round(x - e) + 0.5, Math.round(y - e) + 0.5, Math.round(2 * e) - 1, Math.round(2 * e) - 1); return; }
+  c.stroke();
+}
+
+/** Where the dense loupe at fx shows grain i as a bead, or null when its window does not reveal it. */
+function revealedAt(t: Targets, i: number, fx: number): [number, number, number] | null {
+  const r = reveal(t, fx, magnification(t));
+  for (let q = 0; q < r.n; q++) if (r.i[q] === i) return [r.x[q]!, r.y[q]!, r.r[q]!];
+  return null;
 }
 
 /** The loupe as it stands: on (eased in at all), its focus and magnification now, and its slab's rectangle. */
@@ -849,16 +879,17 @@ export function drawLoupe(c: C, args: any[], frame: Frame): boolean {
     if (!shared) paintSwarm(c, P, t, hot, g, frame.scale);
     else if (g.slab) { c.save(); clipTo(c, g.x0, g.y0, g.x1, g.y1); paintSwarm(c, P, t, hot, g, frame.scale); c.restore(); }
     // Then its ink ring (in the dense loupe, around its revealed bead).
-    if (revealing(t) && g.on) { const [hx, hy, hr] = shownAt(t, hot, px, py); ring(c, hot, hx, P.t.ink, 2, hy, hr); }
+    // In the dense loupe it rings the one revealed bead the pick chose, at that bead's drawn size.
+    if (revealing(t) && g.on) { const [hx, hy, hr] = shownAt(t, hot, px, py); ring(c, hot, hx, P.t.ink, GAP_HOVER, hy, hr, true); }
     else ring(c, hot, seenX(g, hot), P.t.ink);
   }
   if (g.slab) {
     // What the fly layer rings under the slab: a hovered row's grain, the selected grain (at its rest point, undistorted).
     c.save();
     clipTo(c, g.x0, g.y0, g.x1, g.y1);
-    if (rowHot >= 0 && rowHot !== hot && !S.isAwake[rowHot]) marked(c, P, t, rowHot, P.t.ink, 2, false, g);
+    if (rowHot >= 0 && rowHot !== hot && !S.isAwake[rowHot]) marked(c, P, t, rowHot, P.t.ink, GAP_HOVER, false, g);
     if (sel >= 0 && t.mode === 'plate' && t.beads && hot < 0) drawTethers(c, P.combLit, t, 1, sel);
-    if (sel >= 0 && sel < t.n) marked(c, P, t, sel, P.t.kept, 3, true, g);
+    if (sel >= 0 && sel < t.n) marked(c, P, t, sel, P.t.kept, GAP_KEPT, true, g);
     c.restore();
   }
   c.restore();
@@ -866,11 +897,14 @@ export function drawLoupe(c: C, args: any[], frame: Frame): boolean {
 }
 
 /** A grain ringed: a merged one surfaces as a bead just above its strata's crest to carry it; `rest`, at its rest point. */
-function marked(c: C, P: Paint, t: Targets, i: number, style: string, grow: number, rest: boolean, g: Glass) {
+function marked(c: C, P: Paint, t: Targets, i: number, style: string, gap: number, rest: boolean, g: Glass) {
+  // Under the dense loupe's slab a grain it reveals is ringed where it shows it, as a bead.
+  const shown = g.slab && revealing(t) ? revealedAt(t, i, g.fx) : null;
+  if (shown) { ring(c, i, shown[0], style, gap, shown[1], shown[2], true); return; }
   const up = surfaced(t, i);
-  if (up) { drawBead(c, P, i, up[0], up[1], up[2]); ring(c, i, up[0], style, grow, up[1], up[2]); }
-  else if (rest) ring(c, i, S.tx[i]!, style, grow, S.ty[i]!);
-  else ring(c, i, seenX(g, i), style, grow);
+  if (up) { drawBead(c, P, i, up[0], up[1], up[2]); ring(c, i, up[0], style, gap, up[1], up[2], true); }
+  else if (rest) ring(c, i, S.tx[i]!, style, gap, S.ty[i]!);
+  else ring(c, i, seenX(g, i), style, gap);
 }
 
 export function drawFly(c: C, args: any[], frame: Frame): boolean {
@@ -947,13 +981,13 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   if (spill) { c.save(); if (g.slab) clipOutside(c, g, frame.width, frame.height); paintSwarm(c, P, t, hot, g, frame.scale); c.restore(); }
   // A row under the pointer rings its grain; the selected row's grain carries a kept ring, at once.
   const rowHot = indexOf(t, hotId);
-  if (rowHot >= 0 && !S.isAwake[rowHot]) marked(c, P, t, rowHot, P.t.ink, 2, false, NO_GLASS);
+  if (rowHot >= 0 && !S.isAwake[rowHot]) marked(c, P, t, rowHot, P.t.ink, GAP_HOVER, false, NO_GLASS);
   // At a normal count the plate's combs are drawn only for the hovered swarm, and the selected one.
   if (sel >= 0 && t.mode === 'plate' && t.beads && hovering !== true) drawTethers(c, P.combLit, t, 1, sel);
   // The keys' ring sits on the selected grain's rest point, undistorted, at once.
-  if (sel >= 0 && sel < t.n) marked(c, P, t, sel, P.t.kept, 3, true, NO_GLASS);
+  if (sel >= 0 && sel < t.n) marked(c, P, t, sel, P.t.kept, GAP_KEPT, true, NO_GLASS);
   const open = indexOf(t, openId);
-  if (open >= 0 && open < t.n) marked(c, P, t, open, P.t.kept, 3, true, NO_GLASS);
+  if (open >= 0 && open < t.n) marked(c, P, t, open, P.t.kept, GAP_KEPT, true, NO_GLASS);
 
   // The brush: two dams, the kept wash between, snapped to the ruler's minor unit.
   if (down && bx >= 0 && px >= 0 && t.clock) {
@@ -1149,8 +1183,8 @@ export function drawStrip(c: C, args: any[], frame: Frame): boolean {
   const sel = indexOf(t, selId);
   if (sel >= 0 && sel < t.n) {
     const up = surfaced(t, sel);
-    if (up) { drawBead(c, P, sel, up[0], up[1], up[2]); ring(c, sel, up[0], P.t.kept, 2, up[1], up[2]); }
-    else ring(c, sel, S.tx[sel]!, P.t.kept, 2, S.ty[sel]!);
+    if (up) { drawBead(c, P, sel, up[0], up[1], up[2]); ring(c, sel, up[0], P.t.kept, GAP_KEPT, up[1], up[2], true); }
+    else ring(c, sel, S.tx[sel]!, P.t.kept, GAP_KEPT, S.ty[sel]!);
   }
   if (down && bx >= 0 && px >= 0 && t.clock) {
     const span = snapSpan(t.clock, bx, px);
