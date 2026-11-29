@@ -5,7 +5,7 @@ import type { Result, Sources } from '../app.contract.d.ts';
 import { agentParents, kinOf, quoting, sifted, splitStack, oreOf, type Conversation, type Near } from './corpus';
 import { describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, type MeshSpec } from './mesh';
 import { SCREEN, harnessKey, harnessName, layoutTable, sizer, unitWidth } from './table';
-import { compact, dollars, shortWhen } from './format';
+import { compact, dollars, group, shortWhen } from './format';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
 import { MONO_EM, monoWidth, sansWidth } from './type';
 
@@ -279,7 +279,7 @@ export interface StripFit { viaShown: number; viaMore: number; byShown: number; 
 
 /** One share's width on the strip: a button (mark, name, count), or the unpressable `other` and its count. */
 export const shareWidth = (s: Share) => {
-  const count = monoWidth(String(s.count), STRIP.count);
+  const count = monoWidth(group(s.count), STRIP.count);
   return s.token === '' ? sansWidth('other', STRIP.name) + STRIP.inner + count : STRIP.mark + STRIP.inner + sansWidth(s.name, STRIP.name) + STRIP.inner + count;
 };
 /** The `+N` for the names not shown. */

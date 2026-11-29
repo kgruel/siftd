@@ -278,3 +278,31 @@ group('the mark', () => {
     expect(parts).toContain('circle cx=24 cy=40 r=6.2');
   });
 });
+
+group('the stamp is ASCII', () => {
+  // Departure Mono's face holds printable ASCII (lib/type.ts CHARS); a glyph beyond it falls to Martian Mono
+  // and breaks the pixel grid, so a stamp never carries one (a drawn glyph is `Glyph` or `Arrow`).
+  // A stamp is a `class=Stamp` line and, when it is a box (a button), the lines nested under it.
+  // assay.contract is left out until the assay's fix round lands: its `Disclose` and floor keys still
+  // set `▾` / `▴` in a stamp, and they become `KeyOpen`s there. Remove the skip then.
+  const SKIP = ['assay.contract'];
+  test('no `Stamp` text, in any contract, has a character the stamp face lacks', () => {
+    const bad: string[] = [];
+    for (const file of readdirSync(UI).filter((f) => f.endsWith('.contract') && !f.endsWith('.test.contract') && !SKIP.includes(f))) {
+      const lines = read(file).split('\n');
+      const indent = (l: string) => l.length - l.trimStart().length;
+      lines.forEach((line, i) => {
+        if (!/class=Stamp\b/.test(line)) return;
+        const span = [i];
+        for (let j = i + 1; j < lines.length && (lines[j]!.trim() === '' || indent(lines[j]!) > indent(line)); j++) span.push(j);
+        for (const k of span) {
+          for (const lit of lines[k]!.matchAll(/"([^"\n]*)"|`([^`\n]*)`/g)) {
+            const text = (lit[1] ?? lit[2] ?? '').replace(/\$\{[^}]*\}/g, '');
+            for (const c of text) if (!/^[\x20-\x7e]$/.test(c)) bad.push(`${file}:${k + 1} ${JSON.stringify(c)}`);
+          }
+        }
+      });
+    }
+    expect(bad).toEqual([]);
+  });
+});

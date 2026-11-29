@@ -109,11 +109,11 @@ const BEFORE: Record<string, string> = {
   "a swarm of 21 alone": 'd779c83a', // A9: its swarms' beads moved
   "a swarm of 8 alone": 'a15f38ab', // A9: its swarms' beads moved
   "the archive's shape": 'd426687b', // A9: its swarms' beads moved
-  "the archive's shape, a draft holding a third": 'e14f85e1', // A9 (its swarms), then the crown (its drafted bay)
-  "the archive's shape, a bay of 20 and a draft": '9e08dd21', // A9 (its swarms), then the crown (its drafted bay)
+  "the archive's shape, a draft holding a third": '6408e698', // A9 (its swarms), then the crown (its drafted bay); then the bays' unit max 116 -> 124 (a nameplate that holds `not used tool`)
+  "the archive's shape, a bay of 20 and a draft": '01688782', // A9 (its swarms), then the crown (its drafted bay); then the bays' unit max 116 -> 124
   "the archive's shape at 1,000 px": '79773cfc', // A9: its swarms' beads moved
   "the archive's shape at 2,400 px": '89675f75', // A9: its swarms' beads moved
-  "1,200 in 5 bursts, a bay of 30 and a draft": '3e3918f1', // the crown: its drafted bay's mound and merged grains moved
+  "1,200 in 5 bursts, a bay of 30 and a draft": '5cc92d30', // the crown: its drafted bay's mound and merged grains moved; then the bays' unit max 116 -> 124
 };
 
 group('the mounds are placed exactly as before', () => {
