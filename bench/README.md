@@ -6,6 +6,7 @@ Two harnesses live here, and they answer different questions:
 |---|---|---|
 | search quality (`stage1/`, `ab_rrf.py`, `strategies/`) | *did ranking change, and is it better?* | `bench/stage1/fidelity_gate.py`, `sweep.py` |
 | cost (`latency.py`) | *what does a path cost in wall time, memory, and SQL statements?* | `./dev perf` |
+| quantization spike (`quant_spike.py`) | *would a smaller vector dtype be faster, and at what accuracy?* | `bench/quant_spike.py` |
 
 Cost numbers are inputs to `docs/dev/perf-audit-2026-11-29.md` and its fix plan.
 They are **never** asserted in CI: wall time is machine-dependent. The harness
@@ -39,6 +40,27 @@ vectors from a hash of the query. It measures cost only — never ranking.
 Disk footprint: `bench/runs/` is gitignored and fully rebuildable — the real-DB
 copy is ~0.85 GB, the power vector anchor ~1.65 GB, and the audit-scale corpus
 ~0.5 GB. Delete the directory (or `--rebuild`) to reclaim it.
+
+## Running the quantization spike
+
+Answers a dtype question, not a code-path question: it loads the real anchor
+matrix, quantizes it in memory, and reports accuracy against exact fp32 cosine
+plus scan/load/rerank cost. Variants are written under `bench/runs/quant-spike/`
+(gitignored, ~1.1 GB) and are regenerable from the fp32 sidecar:
+
+```console
+.venv/bin/python bench/quant_spike.py --only prepare      # build variant files
+.venv/bin/python bench/quant_spike.py --only accuracy     # 200 real queries, K=10 and K=300
+.venv/bin/python bench/quant_spike.py --only throughput --reps 3
+.venv/bin/python bench/quant_spike.py --only throughput --cold
+```
+
+`--cold` evicts the files from the page cache **in the parent**, before each
+child starts: `POSIX_FADV_DONTNEED` from inside a process that has the file
+mapped is a no-op on Linux, which is why an in-child drop silently measures a
+warm cache. Peak RSS is reported alongside `RssAnon` because a mapped matrix
+inflates RSS with clean, reclaimable pages. Results and the decision they fed
+are recorded in `docs/dev/perf-campaign-state.md` (S4).
 
 ## Standing policy: no search-behavior change ships without a bench re-gate
 

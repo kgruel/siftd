@@ -55,10 +55,10 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 |---|---|---|
 | S0 | `./dev perf` cost harness (`bench/latency.py`, `scripts/perf.sh`) | **merged** (`da0c10ef`) |
 | S1 | Tier 0 removals, six items | **merged** (`426c24d8`) |
-| S2a | FTS dirty tripwire (`storage/derived_state.py`, doctor, tests) | **landed** (`perf/s2a-tripwire`) |
-| S2b | delta-maintained rollups | **landed** (`perf/s2b-delta-rollups`) |
-| S3 | vector loader: stream, `chunk_events`, mmap sidecar, masking, determinism | **landed** (`perf/s3-vector-loader`) |
-| S4 | quantization spike → decision (needs bench sweep) | not started |
+| S2a | FTS dirty tripwire (`storage/derived_state.py`, doctor, tests) | **merged** (`4a9aa3da`) |
+| S2b | delta-maintained rollups | **merged** (`d438c4ed`) |
+| S3 | vector loader: stream, `chunk_events`, mmap sidecar, masking, determinism | **merged** (`9f5ae5e4`) |
+| S4 | quantization spike → decision | **landed**: spike + **DEFER** (`perf/s4-quant-spike`) |
 | S5 | ingest batching + `orjson` codec shim | not started |
 | S6 | merge scoping + `asyncio.to_thread` | not started |
 
@@ -350,6 +350,121 @@ in this worktree (onnxruntime has no cp314 wheel); the embeddings-marked tests
 artifacts needed by `bench/stage1/fidelity_gate.py` are not present here, so the
 determinism checks above stand in for it.
 
+### S4 — quantization spike: measured, deferred (spike only; `src/` untouched)
+
+`bench/quant_spike.py` (new; ~870 lines, `ruff`/`ty` clean) plus `bench/README.md`.
+No production code changed, so no fidelity gate or sweep applies — the gate rule
+gates *shipping* a score change, and the decision is not to ship one.
+
+What it does: real anchor-A embeddings (12,708 × 384 `bge-small-en-v1.5`, cosine)
+with 200 deterministic query rows (self-match masked), exact fp32 top-K as truth
+for `K=10` (narrow) and `K=300` (the RRF pool), then variants — fp16, int8 per-row
+symmetric, int8 with one global scale, and a ~70-line pure-NumPy 4-bit probe
+(RHT + Lloyd-Max, data-oblivious codebook) — each alone and with exact fp32
+rerank of the top 64/256 (K=10) and 600 (K=300). Throughput on anchor `b-power`
+(200k × 1536, 1.2 GB fp32) measures scan, decode-only, rerank and whole-search
+cost per dtype, in a fresh child per variant, warm and cold.
+
+**Accuracy (anchor A, 200 queries).** R@K is recall of the fp32 top-K; order is the
+fraction of queries whose *ordered* list matches exactly; error is cosine error
+against the fp32 score.
+
+| variant | B/vec | R@10 | order@10 | R@300 | order@300 | max err | p99 err |
+|---|---|---|---|---|---|---|---|
+| fp32 (S3, shipped) | 1536 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | — | — |
+| fp16 | 768 | 0.8995 | 0.0000 | 0.9963 | 0.0000 | 0.0002 | 0.0001 |
+| fp16 + rerank 64 / 600 | 768 | **1.0000** | **1.0000** | **1.0000** | 0.9500 | exact | exact |
+| int8 per-row | 384 | 0.8925 | 0.0000 | 0.9807 | 0.0000 | 0.0057 | 0.0027 |
+| int8 per-row + rerank 64 / 600 | 384 | **1.0000** | **1.0000** | **1.0000** | 0.9500 | exact | exact |
+| int8 global scale | 384 | 0.8900 | 0.0000 | 0.9731 | 0.0000 | 0.0084 | 0.0040 |
+| int8 global + rerank 64 / 600 | 384 | **1.0000** | **1.0000** | **1.0000** | 0.9600 | exact | exact |
+| 4-bit (RHT+Lloyd-Max) | 192 | 0.8430 | 0.0000 | 0.9165 | 0.0000 | 0.0355 | 0.0176 |
+| 4-bit + rerank 64 / 600 | 192 | **1.0000** | **1.0000** | 0.9998 | 0.9150 | exact | exact |
+
+Reading it: **coarse-only quantization is not accurate enough, and exact rerank
+fixes it completely.** A top-10 that lost 9–16 % of its members becomes
+bit-identical to fp32 (recall and order both 1.0000) when 64 candidates are
+rescored exactly — even for 4-bit. The RRF pool is the harder half: cutting 300
+from 600 candidates restores int8's set but not 4-bit's. `order@300 = 0.95` with
+`R@300 = 1.0000` is *not* quantization error: anchor A contains 12,079 distinct
+vectors among 12,708 rows, 154 of 200 queries have an exact score tie inside the
+fp32 top-300, and two rows with identical scores are interchangeable — the set
+matches, the boundary representative differs.
+
+**Throughput (anchor B, warm page cache, min of 3 runs in one sweep, load 4.8).**
+`anon` is `RssAnon` — the process's own memory; peak RSS is dominated by clean,
+reclaimable mapped pages and is reported in the JSON.
+
+| variant | ms | anon MB | of which decode |
+|---|---|---|---|
+| **fp32 mmap GEMM (S3, shipped)** | **23.6** | 57 | — |
+| fp32 mmap, BLAS 4 threads / 1 thread | 25.6 / 45.9 | 45 / 39 | — |
+| fp16 native matmul | 719.2 | 39 | — |
+| fp16 cast+GEMM (b2048) | 664.0 | 81 | 339.8 |
+| int8 per-row cast+GEMM (b2048) | 485.2 | 73 | 162.8 |
+| int8 global scale cast+GEMM (b2048) | **95.8** | 69 | 111.8 |
+| int8 → int32 GEMM (b2048) | 178.9 | 51 | — |
+| 4-bit unpack+GEMM (b2048) | 2233.5 | 120 | 1203.7 |
+| whole search, int8 per-row + rerank 256 | 318.5 | 118 | |
+| whole search, fp16 + rerank 256 | 395.7 | 88 | |
+| whole search, 4-bit + rerank 256 | 1180.2 | 163 | |
+| load fp32 sidecar (S3 `vector.load` shape) | 125.2 | 36 | — |
+| rerank 64 / 256 / 600 rows from SQLite | 0.2 / 0.7 / 4.3 | — | — |
+| rerank 64 / 256 / 600 rows from the fp32 file | 0.0 / 0.2 / 3.7 | — | — |
+
+**Cold page cache** (files evicted in the parent before each child — an in-child
+`fadvise` is a no-op on a file that process has mapped, which is why an earlier
+attempt silently measured warm). Three runs, minima, box under load 6–14, so read
+these as ranges: fp32 scan **407–560 ms**, int8 global **631 ms** (one outlier at
+1189), int8 per-row **822–1030**, 4-bit **2104–3049**, `load.fp32` 270–380,
+whole-search int8 global + rerank 600 451–1434.
+
+The numbers say one thing four ways:
+
+1. **Decode costs more than the GEMM it feeds.** The fp32 path hands 1.2 GB of
+   mapped pages straight to a 10-thread BLAS GEMM (47 GB/s effective). Every
+   quantized path must first *materialize* that same 1.2 GB of float32 in
+   anonymous memory — 10–24 GB/s single-threaded, 112–170 ms for int8 alone. The
+   smallest, cheapest int8 decode (one cast, no per-row multiply) is already 4.7×
+   the entire fp32 scan, so no amount of smaller-read can pay for it. Cutting the
+   matrix 4× cuts the *read* by 0.9 GB (~50 ms of bandwidth) and adds ~150 ms of
+   write+read.
+2. **There is no integer/fp16 GEMM to save you.** NumPy has no int8 BLAS: the
+   int32 path is a scalar-ish loop (179 ms) and native fp16 matmul is slower than
+   casting (719 vs 664 ms). A real win needs a fused C/SIMD kernel — that is the
+   `sqlite-vec`-class dependency the audit put in Tier 2 for a reason.
+3. **4-bit is not viable in pure NumPy at any size.** Unpacking a 154 MB file into
+   float32 costs 1.2 s warm and 2.1–3.0 s cold — a fancy-index gather running at
+   ~3 GB/s while the fp32 GEMM streams bytes 17× faster.
+4. **Cold IO does not rescue it.** A cold fp32 scan (407–560 ms) still beats a cold
+   int8 scan, because the decode's 1.2 GB materialization recurs in every
+   process that runs a query; the page cache cannot hold it. Quantization would
+   only win where the fp32 file's cold read exceeds that ~0.5 s materialization —
+   `0.75·S/bw > 0.5 s`, i.e. > 2 GB at the measured 3 GB/s, or ~0.35 GB on a
+   500 MB/s disk — and then only for the first query after the cache goes cold.
+
+**Decision: DEFER quantization.** S3's lossless fp32 mmap is simultaneously exact
+and the fastest scan on this hardware; quantization would trade a 4× smaller
+*file* for a 4× slower *query* and more anonymous memory (69–120 MB vs 57 MB).
+Nothing in `src/` changes, so nothing needs the gate or a sweep.
+
+Revisit when either becomes true:
+
+- **A native SIMD kernel exists** (sqlite-vec, a small C extension, or numpy with
+  a fused int8 GEMM). Then the accuracy half is already solved: this spike proves
+  int8 + exact rerank of 256 rows — 0.7 ms from SQLite — is bit-identical to fp32
+  in R@10 *and* order, and that the RRF pool needs a 2× oversample (600 → 300).
+  Ship it with `bench/stage1/sweep.py`, per the gate rule.
+- **The corpus stops fitting in RAM on a slow disk.** The audit's own Tier-2
+  trigger — `N·D` bytes > ~2 GB, i.e. ~1.3 M chunks at D=1536 — is also where
+  brute-force scan itself must be replaced (filtered ANN), so quantization alone
+  would not be the fix.
+
+What this slice leaves behind: `bench/quant_spike.py` (deterministic, re-runnable
+against any anchor; `--cold` implements the parent-side eviction), the result
+JSONs under `bench/runs/quant-spike/` (gitignored), and the accuracy recipe above.
+No `CHANGELOG.md` entry: user-visible behaviour is unchanged.
+
 ### S2 pre-flight — invariants to design around (from review)
 
 The dirty layer replaces "recompute from scratch" with "apply the write delta".
@@ -456,5 +571,17 @@ Candidate-selection or score changes → gate + determinism check. Quantization 
   open (any `ingest`, `tag`, or a `search` that captures a search-log row) and
   re-derives the flag once there. Until then every search runs the old audit —
   decision 5's "first search after upgrade pays one reindex", on the lazy path.
+- `POSIX_FADV_DONTNEED` from inside a process that has the file mapped is a no-op
+  on Linux: a "cold" scan measures warm unless the *parent* evicts before the
+  child opens its map. `bench/quant_spike.py --cold` does it in the parent for
+  exactly that reason; an earlier in-child version reported cold fp32 at 25 ms,
+  identical to warm.
+- Bench anchors carry an embeddings schema too. After S3 bumped it to v3, every
+  `search.*` scenario failed with "needs rebuilding" because the anchor's derived
+  index predated `chunk_events` — and the migration a user runs
+  (`siftd embed --rebuild`) needs the embedding model, which a bench box does not
+  have. `ensure_anchor_bridge()` in `bench/latency.py` fixes the anchor in place
+  (bridge rows from `source_ids` + the version stamp; vectors untouched) so the
+  scenarios keep measuring the corpus they measured before.
 - Cold page cache roughly doubles-to-quintuples every number here. State whether
   a measurement was warm; the 440k baseline records both.
