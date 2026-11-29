@@ -94,7 +94,9 @@ below it at the full width of the window.
   Hovering the field opens a **time loupe** and a card for the grain under it,
   ringed in its own shape inside a pyrite reticle, a leader from the reticle to
   the card's corner; under the loupe the grain drops a crosshair to the ruler
-  (and on `PLATE` to the cost scale) with its reading stamped there. The card's
+  (and on `PLATE` to the cost scale) with its reading stamped there, on the
+  floor's own ground 2 px clear all round; a ruler or scale label it lands on is
+  hidden whole while it is there (the lens source names it), never cut. The card's
   size is counted from its lines and it never cuts its own text. Over the dense horizon the loupe is a
   pane of glass that shows every real conversation under it as a bead, with the
   horizon's crest running on through it. Dragging on the field is a **brush**:

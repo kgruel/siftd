@@ -225,6 +225,11 @@ component App
   resource probed = fieldProbe(probeTick) as shape FieldProbe else empty()
   // What the rows and the cursor read of the card: they change when the grain does, not on every move.
   derive lensId = lens.id
+  // Where the cost is stamped at the plate's scale while a grain is under the loupe (its height), or nowhere:
+  // the scale's label it lands on gives way. It changes with the grain, not the move.
+  derive costAt = lens.cross and arrange == "plate" ? lens.y : -1000
+  // The ruler names the crosshair's time reading lands on (`|token|`), hidden whole while it is there.
+  derive readingHides = lens.cross ? lens.hide : ""
   derive grainCursor = down ? "col-resize" : lens.near ? "pointer" : "auto"
   // The fly layer is handed the pointer only for a brush, or a hovered swarm that reaches past
   // the loupe's canvas (lib/field/draw.ts).
@@ -1017,8 +1022,9 @@ component App
                         if b.label != "" or b.mark != ""
                           if b.token != "" and b.token != "+new"
                             // On the clock a period's name stands just right of its graduation (lib/field/draw.ts, RULE.inset).
+                            // A name the crosshair's reading lands on is hidden whole while it is there (lib/field/draw.ts).
                             button press=toggle(b.token) appearance="none" position="absolute" top=4 left=0 translate=`${b.x}px 0px` display="flex" align-items="center" gap=4 cursor="pointer" pointer-events="auto" tabindex=-1
-                              padding-left=(arrange == "when" or arrange == "plate" ? 4 : 0)
+                              padding-left=(arrange == "when" or arrange == "plate" ? 4 : 0) visibility=(readingHides.includes(`|${b.token}|`) ? "hidden" : "visible")
                               title=b.title aria-label=`${b.title}. Sift by it.` color=(b.kept > 0 ? "ink.soft" : "ink.mute") testId=`bin-${b.token}`
                               if b.mark != ""
                                 Mark(name=b.mark, size=11)
@@ -1048,11 +1054,15 @@ component App
                   // unpriced gutter under the scale: `–`, as unknown cost reads everywhere; plain text, not a mesh.
                   if arrange == "plate" and not reading and not weighing
                     for d in sieve.decades key=d.token
+                      // A label the loupe's cost reading lands on (its tag and its 2 px of ground, 20 px tall on the
+                      // grain's height) is hidden whole while it is there, never shown cut beside it.
                       if d.token == ""
                         view position="absolute" left=(geo.width - geo.pad + 3) top=0 translate=`0px ${d.y - 6}px` z-index=3 title="unpriced" testId="decade-unpriced"
+                          visibility=(max(d.y - costAt, costAt - d.y) < 17 ? "hidden" : "visible")
                           text d.label class=Meta font-size=9 color="ink.mute"
                       else
                         button press=toggle(d.token) appearance="none" position="absolute" left=(geo.width - geo.pad + 3) top=0 translate=`0px ${d.y - 6}px` cursor="pointer" tabindex=-1 z-index=3
+                          visibility=(max(d.y - costAt, costAt - d.y) < 17 ? "hidden" : "visible")
                           aria-label=`Cost over ${d.label}. Sift by it.` title=`over ${d.label}` testId=`decade-${d.token}`
                           text d.label class=Meta font-size=9 color="ink.mute"
 
@@ -1100,9 +1110,11 @@ component App
                       if lens.cross and arrange == "plate"
                         view position="absolute" left=0 top=0 height=1 width=max(0, geo.width - geo.pad - loupeX - 480) background-color="kept" opacity=0.7
                           translate=`${loupeX + 480}px ${lens.y}px` testId="loupe-cross"
-                        // Centred on the grain's height whatever the face's size; as wide as its text and padding.
+                        // Centred on the grain's height whatever the face's size; as wide as its text and padding. It stands
+                        // on the floor's own ground, 2 px clear all round, as the crosshair's time reading does.
                         row position="absolute" left=0 top=0 width=120 height=24 align-items="center" justify-content="flex-end" translate=`${geo.width - 124}px ${lens.y - 12}px`
-                          text lens.cost class=Stamp padding="1px 3px" white-space="nowrap" color="ink" background-color="raised" border="1px solid var(--kept)" testId="loupe-cost-reading"
+                          row padding=2 background-color="page" flex="none"
+                            text lens.cost class=Stamp padding="1px 3px" white-space="nowrap" color="ink" background-color="raised" border="1px solid var(--kept)" testId="loupe-cost-reading"
 
                   // A brush being dragged: the span it has written, and how many it holds. It hangs
                   // inside the field's top edge from the brush's first dam, clear of the shares above

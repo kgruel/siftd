@@ -888,6 +888,10 @@ export function layoutTable(input: TableInput): Table {
     const shown = time.filter(([b]) => b.x > clock.x0 + 0.5);
     clock.marks = Float32Array.from(shown.map(([b]) => b.x));
     clock.markKind = Uint8Array.from(shown.map(([b, i]) => (i > 0 && yearOf(i) !== yearOf(i - 1) ? MARK_YEAR : b.label !== '' ? MARK_NAMED : MARK_SPAN)));
+    // Each name the ruler shows (the first period's too, though it has no graduation), counted as the view sets it.
+    const named = time.filter(([b]) => b.label !== '' && b.token !== '');
+    clock.names = Float32Array.from(named.flatMap(([b]) => [b.x, b.label.length * LABEL_CHAR]));
+    clock.nameTokens = named.map(([b]) => b.token);
   }
   // The new-strata zone's label gives way to the last compartment's name (at the field's edge they can meet).
   const freshAt = bins.findIndex((b) => b.token === FRESH_TOKEN);

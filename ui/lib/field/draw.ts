@@ -1098,11 +1098,17 @@ export const RETICLE = { r: 15, width: 1.3, gap: 2.5, tick: 4, halo: 11, glow: 2
  * The reading's tag at the ruler: its top below the floor line, its text inset, and its height: the Stamp
  * face's own size (`STAMP_PX`) and room about it, so the tag grows with the face. A capital is 8 px at
  * 11 (`STAMP_PX - 3`), so the baseline 4 px up a 16 px tag leaves 3 px clear of its 1 px edge above and below.
+ * It stands on the floor's own ground, `clear` px clear all round: its top is that far under the ruler's
+ * minor graduations (`RULE.minor`, which stay whole), and a ruler name it would touch is hidden whole
+ * (`namesUnderReading`).
  */
-export const READING = { top: 4, pad: 4, h: STAMP_PX + 5, under: 4 } as const;
+export const READING = { top: 1 + RULE.minor + 2, pad: 4, h: STAMP_PX + 5, under: 4, clear: 2 } as const;
 
 function reticle(c: C, P: Paint, t: Targets, hot: number, x: number, y: number, r: number, bead: boolean, lx: number, cross: boolean) {
   const R = RETICLE.r;
+  // The reading's ground goes down first, so the light, the ring and the hairline draw over it and only the tag covers them.
+  // (A ruler name it would touch is hidden by the view, not painted over: by Day the floor is textured concrete.)
+  const tag = cross && t.clock ? readingGround(c, P, t, hot, lx) : null;
   // The light beneath the stone, then the stone again over it.
   if (P.dark) {
     const g = typeof c.createRadialGradient === 'function' ? c.createRadialGradient(x, y, r, x, y, RETICLE.glow) : null;
@@ -1145,6 +1151,7 @@ function reticle(c: C, P: Paint, t: Targets, hot: number, x: number, y: number, 
   // reading beside it.
   const k = t.clock, floor = t.fieldY + t.fieldH, tx = Math.round(xOf(k, t.at[hot]!)) + 0.5, foot = floor + RULE.year + 1;
   const sx = Math.round(x) + 0.5, jog = floor + CROSS_JOG + 0.5;
+  const { left, top, w, h } = tag!;
   c.strokeStyle = rgbaOf(P.t.kept, 0.75);
   c.beginPath();
   c.moveTo(sx, Math.min(y + b, jog)); c.lineTo(sx, jog); c.lineTo(tx, jog); c.lineTo(tx, foot);
@@ -1154,26 +1161,59 @@ function reticle(c: C, P: Paint, t: Targets, hot: number, x: number, y: number, 
     if (to > x + b) { c.moveTo(x + b, hy); c.lineTo(to, hy); }
   }
   c.stroke();
-  // The reading changes with the grain, not the move: kept for the grain, its width counted (lib/type.ts), never measured.
-  if (reading.seq !== t.seq || reading.i !== hot) { const text = readingOf(k, t.at[hot]!); reading = { seq: t.seq, i: hot, text, w: Math.ceil(stampWidth(text)) }; }
   const text = reading.text;
   c.save();
   c.font = `${STAMP_PX}px ${STAMP}`;
   (c as { letterSpacing?: string }).letterSpacing = `${STAMP_TRACK}px`;
-  const w = reading.w + 2 * READING.pad, h = READING.h, top = floor + READING.top;
-  // Right of the graduation, as the ruler's own names stand; left of it near this canvas's right edge.
-  const left = tx + 3 + w > lx + LOUPE_W - 2 ? tx - 3 - w : tx + 3;
   c.fillStyle = P.t.raised;
-  c.fillRect(Math.round(left), top, w, h);
+  c.fillRect(left, top, w, h);
   c.strokeStyle = P.t.kept;
-  c.strokeRect(Math.round(left) + 0.5, top + 0.5, w - 1, h - 1);
+  c.strokeRect(left + 0.5, top + 0.5, w - 1, h - 1);
   c.fillStyle = P.t.ink;
   c.textAlign = 'left';
   c.textBaseline = 'alphabetic';
-  c.fillText(text, Math.round(left) + READING.pad, top + h - READING.under);
+  c.fillText(text, left + READING.pad, top + h - READING.under);
   c.restore();
 }
 let reading = { seq: -1, i: -1, text: '', w: 0 };
+/**
+ * Where the crosshair's reading stands at the ruler for grain `i` under the loupe at `lx`: its tag's left
+ * and top and its size (table px). Right of the grain's graduation, as the ruler's own names stand; left of
+ * it near the loupe canvas's right edge. The draw stamps it here; the lens source (sources.ts) says which
+ * ruler names it lands on, and the view hides those whole while it is there.
+ */
+export function readingAt(t: Targets, i: number, lx: number): { left: number; top: number; w: number; h: number } {
+  const k = t.clock!, floor = t.fieldY + t.fieldH, tx = Math.round(xOf(k, t.at[i]!)) + 0.5;
+  // The reading changes with the grain, not the move: kept for the grain, its width counted (lib/type.ts), never measured.
+  if (reading.seq !== t.seq || reading.i !== i) { const text = readingOf(k, t.at[i]!); reading = { seq: t.seq, i, text, w: Math.ceil(stampWidth(text)) }; }
+  const w = reading.w + 2 * READING.pad, h = READING.h, top = floor + READING.top;
+  return { left: Math.round(tx + 3 + w > lx + LOUPE_W - 2 ? tx - 3 - w : tx + 3), top, w, h };
+}
+
+/**
+ * The ruler names the reading of grain `i` would touch (its tag and its `READING.clear`), as `|token|token|`,
+ * or ''. The names are the view's, counted in lib/table.ts (`clock.names`), each from its graduation and
+ * `RULE.inset` in.
+ */
+export function namesUnderReading(t: Targets, i: number, lx: number): string {
+  const k = t.clock, names = k?.names, tokens = k?.nameTokens;
+  if (!names || !tokens) return '';
+  const { left, w } = readingAt(t, i, lx), k0 = left - READING.clear, k1 = left + w + READING.clear;
+  let out = '';
+  for (let j = 0; j < tokens.length; j++) {
+    const n0 = names[2 * j]! + RULE.inset, n1 = n0 + names[2 * j + 1]!;
+    if (n1 > k0 && n0 < k1) out += `|${tokens[j]}`;
+  }
+  return out === '' ? '' : `${out}|`;
+}
+
+/** The reading's ground: the floor's own colour, `READING.clear` px round the tag, under the light, the ring and the hairline. */
+function readingGround(c: C, P: Paint, t: Targets, hot: number, lx: number): { left: number; top: number; w: number; h: number } {
+  const at = readingAt(t, hot, lx), e = READING.clear;
+  c.fillStyle = P.t.page;
+  c.fillRect(at.left - e, at.top - e, at.w + 2 * e, at.h + 2 * e);
+  return at;
+}
 /** The crosshair's jog along the ruler runs this far under the floor line. */
 export const CROSS_JOG = 2;
 /** On the plate the crosshair's hairline stops this far past the field's right edge, where the cost scale stands. */

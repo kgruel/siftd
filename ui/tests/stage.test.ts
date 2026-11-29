@@ -4,7 +4,7 @@
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { CAST_ALPHA, DARK, LIGHT, ORES, PALE_DARK, oklchOf, paint } from '../lib/field/palette';
-import { DATUM, FIN_LIFT, FIN_W, LIFT_PX, LIFT_STEPS, READING, RETICLE, castOffset, finOpenings, resetDraw } from '../lib/field/draw';
+import { DATUM, FIN_LIFT, FIN_W, LIFT_PX, LIFT_STEPS, READING, RETICLE, RULE, castOffset, finOpenings, namesUnderReading, readingAt, resetDraw } from '../lib/field/draw';
 import { STAMP_PX } from '../lib/plates/ink';
 import { stampWidth } from '../lib/type';
 import { CAPTION_PX, captionW } from '../lib/field/ghosts';
@@ -372,6 +372,48 @@ group('the loupe: its card, its reticle, its crosshair', () => {
     }
     // The crosshair's reading, stamped at the ruler: the grain's start to the minute.
     expect(calls.some((k) => k.k === 'fillText' && k.a[0] === readingOf(t.clock!, t.at[i]!))).toBe(true);
+  });
+
+  test('the reading stands on the floor\'s own ground, 2 px clear all round, under the ruler\'s minor graduations; a name it touches is hidden whole', () => {
+    expect(READING.clear).toBe(2);
+    // The ground starts under the minor graduations, so they stay whole along the ruler.
+    expect(READING.top - READING.clear).toBeGreaterThan(RULE.minor);
+    const { t } = lay(world(120, { every: DAY / 2 }));
+    const k = t.clock!;
+    expect(k.names!.length).toBe(2 * k.nameTokens!.length);
+    expect(k.nameTokens!.length).toBeGreaterThan(3);
+    for (let i = 0; i < t.n; i++) {
+      if (!((t.f[i]! & FIELD) !== 0)) continue;
+      const lx = Math.max(0, Math.floor(t.x[i]!) - LOUPE_W / 2);
+      const at = readingAt(t, i, lx), hide = namesUnderReading(t, i, lx);
+      const k0 = at.left - READING.clear, k1 = at.left + at.w + READING.clear;
+      // Every name whose text would touch the tag or its clearance is hidden; no other is.
+      for (let j = 0; j < k.nameTokens!.length; j++) {
+        const n0 = k.names![2 * j]! + RULE.inset, n1 = n0 + k.names![2 * j + 1]!;
+        expect([k.nameTokens![j], hide.includes(`|${k.nameTokens![j]}|`)]).toEqual([k.nameTokens![j], n1 > k0 && n0 < k1]);
+      }
+      // The tag stays on the loupe's canvas.
+      expect(at.left).toBeGreaterThanOrEqual(lx);
+      expect(at.left + at.w).toBeLessThanOrEqual(lx + LOUPE_W);
+    }
+    // The canvas lays the ground in the floor's colour before the ring, and the view hides the names it is told.
+    const i = Array.from({ length: t.n }, (_, q) => q).find((q) => (t.f[q]! & FIELD) !== 0 && t.x[q]! > 400)!;
+    const gx = t.x[i]!, gy = t.y[i]!, lx = Math.max(0, Math.floor(gx) - LOUPE_W / 2);
+    const { ctx, calls } = recorder(false);
+    drawField('fieldLoupe', [t.seq, true, gx, gy, lx, '', '', false], ctx, frame(0));
+    const at = readingAt(t, i, lx);
+    const ground = calls.findIndex((c) => c.k === 'fillRect' && c.style === LIGHT.page && c.a[0] === at.left - 2 && c.a[1] === at.top - 2 && c.a[2] === at.w + 4 && c.a[3] === at.h + 4);
+    expect(ground).toBeGreaterThanOrEqual(0);
+    expect(ground).toBeLessThan(calls.findIndex((c) => c.k === 'arc' && c.a[2] === RETICLE.r));
+    expect(contract).toContain('visibility=(readingHides.includes(`|${b.token}|`) ? "hidden" : "visible")');
+    expect(contract).toContain('derive readingHides = lens.cross ? lens.hide : ""');
+  });
+
+  test('on the plate the cost reading stands on the floor\'s ground, 2 px clear, and the scale\'s label it lands on is hidden', () => {
+    expect(contract).toContain('row padding=2 background-color="page" flex="none"\n                            text lens.cost class=Stamp');
+    expect(contract).toContain('derive costAt = lens.cross and arrange == "plate" ? lens.y : -1000');
+    // Both the decades and the unpriced gutter give way, 17 px either side (the tag's 8 and its 2 of ground, the label's 7).
+    expect(contract.match(/visibility=\(max\(d\.y - costAt, costAt - d\.y\) < 17 \? "hidden" : "visible"\)/g)?.length).toBe(2);
   });
 
   test('the card is the brief\'s construction, its size and place counted, and on the plate the crosshair runs on to the scale', () => {
