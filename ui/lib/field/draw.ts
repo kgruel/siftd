@@ -164,7 +164,7 @@ const TAU = Math.PI * 2;
 /** Beads are drawn at normal counts (Targets.beads); the plate's are translucent discs with a full rim. */
 let beadMode = false, plateMode = false;
 export function setBeads(on: boolean, plate: boolean) { beadMode = on; plateMode = plate; }
-/** A grain's colour in the buckets: its ore, or by Night (when held) its silhouette, COLOURS further on. */
+/** A grain's colour in the buckets: its ore, or by Night (when held) the paper with its ore as rim, COLOURS further on. */
 const TONES = COLOURS * 2;
 const KEYS = SHAPES * TONES * ALPHAS;
 let order = new Int32Array(0), keyOf = new Int16Array(0);
@@ -260,7 +260,7 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
     if (step < 0) { keyOf[k] = -1; continue; }
     // A big flight's diamonds fly as squares (`squares`): one fillRect each, not a path of thousands of quads.
     const shape = ((beadMode && fl & FIELD) || fl & JEWEL ? 4 : 0) + (fl & HOLLOW ? 2 : 0) + (fl & DIAMOND && !squares ? 1 : 0);
-    // By Night a held grain is its silhouette (palette.ts, PALE_DARK): its own tone in the buckets.
+    // By Night a held grain is the paper, its lab in its rim (palette.ts, PAPER): its own tone in the buckets.
     const tone = S.c[i]! + (P.dark && fl & HELD ? COLOURS : 0);
     const key = (shape * TONES + tone) * ALPHAS + Math.min(ALPHAS - 1, step);
     keyOf[k] = key; counts[key + 1]!++;
@@ -335,9 +335,10 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
 /**
  * Beads: one path a style, circles (`arc`) or diamonds, filled, then a rim: a thin
  * darker one in light, the ore itself on the plate's translucent discs. Unpriced
- * beads are rims alone. Dark mode's glint is drawn after, by drawGlints.
+ * beads are rims alone. By Night a held bead is the paper with its lab's ore as a 1 px
+ * rim (palette.ts, PAPER). No bead carries a glint: the lit ore is the fill itself.
  */
-function drawBeads(c: C, P: Pick<Paint, 'fills' | 'rims' | 'ore'>, shape: number, style: number, from: number, to: number, fx: number, m: number) {
+function drawBeads(c: C, P: Pick<Paint, 'fills' | 'rims' | 'ore' | 'rimW'>, shape: number, style: number, from: number, to: number, fx: number, m: number) {
   const { x, y, r } = S;
   const diamond = shape === 5 || shape === 7, hollow = shape >= 6;
   const colour = Math.floor(style / ALPHAS), step = style % ALPHAS;
@@ -352,25 +353,11 @@ function drawBeads(c: C, P: Pick<Paint, 'fills' | 'rims' | 'ore'>, shape: number
     c.fillStyle = plateMode ? P.fills[colour * ALPHAS + Math.max(0, Math.round((step + 1) * 0.55) - 1)]! : P.fills[style]!;
     c.fill();
   }
-  c.lineWidth = hollow || plateMode ? 1 : 0.75;
-  // The rim is the ramp's: its shade on paper, its lit tint on obsidian (the plate's discs, the full ore).
+  c.lineWidth = hollow || plateMode ? 1 : P.rimW;
+  // The rim is the ramp's: its shade on paper, its lit tint on obsidian (the plate's discs, the full ore;
+  // a held bead by Night, its ore).
   c.strokeStyle = hollow || plateMode ? P.ore[colour]! : P.rims[style]!;
   c.stroke();
-}
-
-/** Dark mode's 1 px glint on a stone's lit corner (the light is at the hopper, upper left). */
-function drawGlints(c: C, P: Paint, pick: Int32Array, count: number, scale: number) {
-  c.fillStyle = P.glint;
-  const { x, y, r, f, a } = S;
-  for (let k = 0; k < count; k++) {
-    const i = pick[k]!, bead = (beadMode && (f[i]! & FIELD) !== 0) || (f[i]! & JEWEL) !== 0;
-    // What a mesh holds is matte (an unexposed silhouette): it catches no light.
-    if (r[i]! < 1.5 || a[i]! < 0.8 || f[i]! & (HOLLOW | MERGED | HELD) || (f[i]! & DIAMOND && !bead)) continue;
-    // On a round bead the glint sits inside its upper left, not at its box's corner; on a bead
-    // diamond, on its upper-left facet.
-    const off = f[i]! & DIAMOND ? r[i]! * 0.32 : bead ? r[i]! * 0.45 : r[i]!;
-    c.fillRect(Math.round((x[i]! - off) * scale) / scale, Math.round((y[i]! - off) * scale) / scale, 1, 1);
-  }
 }
 
 /** A glowing stone's halo reaches this far past its edge, and adds this much of its ore's light at the edge. */
@@ -380,7 +367,7 @@ const HALO_STOPS = [[0, 1], [0.3, 0.42], [0.65, 0.12], [1, 0]] as const;
 
 /**
  * The heaviest few of the kept glow (dark only): minerals under ultraviolet. Only what is kept
- * emits; a bay's crest jewels are held, silhouettes on the print, and do not.
+ * emits; a bay's crest jewels are held, the paper of the print, and do not.
  * The glow is a soft halo of the stone's own ore, added light (`lighter` at HALO_ALPHA) laid
  * down BENEATH the stone, which is then drawn over it source-over: no added light reaches the
  * stone's own pixels, so its hue stays its lab's and it never whitens. One radial fill a glowing
@@ -494,7 +481,6 @@ function litStrand(c: C, P: Paint, t: Targets, k: number, scale: number, fx = 0,
   }
   c.stroke();
   drawGrains(c, P, path, path.length, scale, fx, m);
-  if (P.dark && m <= 1) drawGlints(c, P, path, path.length, scale);
 }
 
 /** The plate's exposure trails: start to end at the grain's height, bowed like a star trail, with an end tick. */
@@ -902,7 +888,6 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
     // Dark mode's glow goes down first: the stones are laid over their own halos.
     if (dark) drawGlow(c, P, t, null);
     drawGrains(c, P, rest, m, frame.scale, 0, 1, true, null, false, true);
-    if (dark) drawGlints(c, P, rest, m, frame.scale);
     S.landedN = 0;
     stillLast.seq = t.seq; stillLast.dark = dark; stillLast.mode = t.mode;
   } else if (S.landedN > 0) {
@@ -924,7 +909,6 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
       drawGlow(c, P, t, landedMark);
     }
     drawGrains(c, P, S.landed, n, frame.scale, 0, 1, true, null, false, true);
-    if (dark) drawGlints(c, P, S.landed, n, frame.scale);
     if (t.mode === 'plate' && S.awakeN === 0) drawTethers(c, P.comb, t, 0.5);
     S.landedN = 0;
   }
@@ -1554,7 +1538,7 @@ function drawBead(c: C, P: Paint, i: number, x: number, y: number, r: number) {
   if (P.cast !== '' && !(f & HELD)) { shape(1); if (f & HOLLOW) { c.strokeStyle = P.cast; c.lineWidth = 1; c.stroke(); } else { c.fillStyle = P.cast; c.fill(); } }
   shape(0);
   if (!(f & HOLLOW)) { c.fillStyle = Q.fills[col * ALPHAS + ALPHAS - 1]!; c.fill(); }
-  c.lineWidth = f & HOLLOW ? 1 : 0.75;
+  c.lineWidth = f & HOLLOW ? 1 : Q.rimW;
   c.strokeStyle = f & HOLLOW ? Q.ore[col]! : Q.rims[col * ALPHAS + ALPHAS - 1]!;
   c.stroke();
 }
@@ -1637,7 +1621,6 @@ function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, sc
     c.globalAlpha = 1;
     if (P.dark) for (let k = 0; k < nj; k++) halo(c, P, jewelsIn[k]!);
     drawGrains(c, P, jewelsIn, nj, scale);
-    if (P.dark) drawGlints(c, P, jewelsIn, nj, scale);
   }
   c.restore();
 }

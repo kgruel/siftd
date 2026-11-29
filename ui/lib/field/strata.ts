@@ -3,6 +3,7 @@
 // each from its lab's one ramp (palette.ts: tint where it stands highest and at
 // its top contact, its ore, its shade at the floor), fine flecks laid along the
 // bedding (texture never carries data) and a crest coloured by the band under it.
+// What a bay holds is a flat body with its lab in the line (palette.ts, PAPER).
 //
 // Each layer is filled from the base to its own cumulative top, the highest
 // first, so a lower layer covers the one above it exactly: no seams. The colours
@@ -10,7 +11,7 @@
 // overlap cannot darken. A body is a few paths whatever its count: drawing the
 // horizon of 20,000 conversations costs about what forty beads do.
 import type { Ctx2D } from '../../app.contract.d.ts';
-import { BAND_BASE_AT, channelsOf, p3OfHex, rampsOf, withAlpha, type Paint } from './palette';
+import { BAND_BASE_AT, PAPER_ALPHA, channelsOf, p3OfHex, rampsOf, withAlpha, type Paint, type Ramp } from './palette';
 import type { Sky, Strata } from './store';
 
 type C = Ctx2D;
@@ -139,12 +140,15 @@ function trace(c: C, s: Strata, l: number, fromBase: boolean) {
 /** A band thinner than this (px) holds no contour of its own. */
 export const CONTOUR_MIN = 5;
 /**
- * A bay's bedding line along each contact and its contour, read as a section's lines: the slate ink by
- * Day, blueprint chalk by Night. Their alphas and widths are set so each reads at 1x (the bedding about
- * 9% against its band, the contour about half that), sediment, never stripes.
+ * A bay's bedding line along each contact (by Day) and its contour, read as a section's lines: the slate
+ * ink by Day, blueprint chalk by Night. Their alphas and widths are set so each reads at 1x (the bedding
+ * about 9% against its band, the contour about half that), sediment, never stripes. By Night a contact is
+ * its band's ore instead (HELD_LINE).
  */
-export const BEDDING = { light: 0.3, dark: 0.34, width: 1.1, lightInk: '19, 31, 46', darkInk: '234, 240, 246' } as const;
+export const BEDDING = { light: 0.3, width: 1.1, lightInk: '19, 31, 46', darkInk: '234, 240, 246' } as const;
 export const CONTOUR = { light: 0.12, dark: 0.16, width: 0.95 } as const;
+/** By Night a bay's lab is in its lines: each band's crest and its top contact, this wide, in its ore at these alphas. */
+export const HELD_LINE = { width: 1, crest: 0.9, contact: 0.7 } as const;
 /** By Night the horizon's crest is drawn again as a chalk line this far above it (px), at this alpha. */
 export const CHALK_CREST = { lift: 1.5, alpha: 0.5, width: 0.75 } as const;
 
@@ -180,10 +184,13 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
   drewStrata.bodies++;
   const ground = s.ground === 1 ? P.t.sunk : P.t.page;
   const a = s.alpha, bay = s.bay >= 0;
-  // One ramp a lab (palette.ts, rampsOf): a band is its ore, a little lighter at its top contact and
-  // deeper at its base, the same ore its beads and jewels are drawn in. A bay's catch is held: by
-  // Night its bands are silhouettes on the print (palette.ts, PALE_DARK), matte by Day.
-  const ramps = bay ? P.heldRamps : rampsOf(P);
+  // One ramp a lab (palette.ts, rampsOf): a band of the pan's horizon is its ore, a little lighter at
+  // its top contact and deeper at its base, the same ore its beads and jewels are drawn in. A bay's
+  // catch is held, and held is a flat body with its lab in the line (palette.ts, PAPER): one flat fill
+  // a band, its lab's ore by Day, by Night the paper (one tone for every lab), its crest and each
+  // contact drawn 1 px in its ore.
+  const ramps = rampsOf(P), paper = bay && P.dark;
+  const flat = (ramp: Ramp) => (paper ? over(P.t.ink, ground, PAPER_ALPHA * a) : over(ramp.base, ground, a));
   c.save();
   c.globalAlpha = 1;
   c.globalCompositeOperation = 'source-over';
@@ -203,37 +210,40 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
     for (let k = 0; k < n; k++) top = Math.max(top, s.tops[l * n + k]!);
     if (top < 0.25) continue;
     const ramp = ramps[s.ore[l]!] ?? ramps[3]!;
-    // The layer's fill: its tint where it stands highest, its base a little lower, its shade at the
-    // floor; light falls on the crests and the bed sinks into shadow.
-    const g = typeof c.createLinearGradient === 'function'
+    // The horizon's fill: its tint where it stands highest, its base a little lower, its shade at the
+    // floor; light falls on the crests and the bed sinks into shadow. A bay's band is one flat fill.
+    const g = !bay && typeof c.createLinearGradient === 'function'
       ? (s.side === 0 ? c.createLinearGradient(0, s.base - top, 0, s.base) : c.createLinearGradient(s.base - top, 0, s.base, 0))
       : null;
     if (g && typeof (g as CanvasGradient).addColorStop === 'function') {
       // Side 0's top is its smaller y, side 1's its smaller x.
       g.addColorStop(0, over(ramp.tint, ground, a));
-      g.addColorStop(P.dark && !bay ? BAND_BASE_AT.dark : BAND_BASE_AT.light, over(ramp.base, ground, a));
+      g.addColorStop(P.dark ? BAND_BASE_AT.dark : BAND_BASE_AT.light, over(ramp.base, ground, a));
       g.addColorStop(1, over(ramp.shade, ground, a));
       c.fillStyle = g;
-    } else c.fillStyle = over(ramp.base, ground, a);
+    } else c.fillStyle = flat(ramp);
     c.beginPath();
     trace(c, s, l, true);
     c.fill();
-    // Each band lighter at its own top contact: its tint along its top edge, inside it only (the
-    // band under it covers the rest when it is drawn next). Not while a morph redraws it each frame.
+    // Not while a morph redraws it each frame: the horizon's band lighter at its own top contact (its
+    // tint along its top edge, inside it only: the band under it covers the rest when it is drawn
+    // next); a bay's contact a section line, the slate ink by Day, by Night the band's ore, 1 px.
     if (texture && l < L - 1) {
-      c.save();
-      c.clip();
-      c.beginPath();
-      trace(c, s, l, false);
-      c.strokeStyle = rgbaHex(ramp.tint, (P.dark ? 0.5 : 0.45) * a);
-      c.lineWidth = 2.5;
-      c.stroke();
-      c.restore();
-      if (bay) {
+      if (!bay || paper) {
+        c.save();
+        c.clip();
+        c.beginPath();
+        trace(c, s, l, false);
+        // Twice as wide as it shows: the clip keeps the half inside the band.
+        c.strokeStyle = paper ? rgbaHex(ramp.base, HELD_LINE.contact * a) : rgbaHex(ramp.tint, (P.dark ? 0.5 : 0.45) * a);
+        c.lineWidth = paper ? 2 * HELD_LINE.width : 2.5;
+        c.stroke();
+        c.restore();
+      } else {
         // The bedding: a faint darker line along the contact with the band above.
         c.beginPath();
         trace(c, s, l, false);
-        c.strokeStyle = `rgba(${P.dark ? BEDDING.darkInk : BEDDING.lightInk}, ${Math.round((P.dark ? BEDDING.dark : BEDDING.light) * a * 1000) / 1000})`;
+        c.strokeStyle = `rgba(${BEDDING.lightInk}, ${Math.round(BEDDING.light * a * 1000) / 1000})`;
         c.lineWidth = BEDDING.width;
         c.stroke();
       }
@@ -251,7 +261,7 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
   }
   // Grain: fine, sparse flecks laid along the bedding (twice as long as tall), clipped inside, at a
   // few per cent of contrast: a material, never salt and pepper. Texture never carries data. A
-  // silhouette on the print (a bay by Night) is flat: it has none.
+  // body on the print (a bay by Night, the paper) is flat: it has none.
   if (texture && !(bay && P.dark)) {
     const along = s.ds * (n - 1), area = along * crestMax * 0.5;
     const count = Math.min(220, Math.floor(area / 120));
@@ -279,7 +289,8 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
     }
   }
   // The crest, coloured by the band under it: a lit rim of its tint with a soft added glow above
-  // it on obsidian; on paper a fine line of its shade with a paler lip just inside (a sheen). The
+  // it on obsidian; on paper a fine line of its shade with a paler lip just inside (a sheen); a bay's
+  // by Day its shade without the lip (matte), by Night 1 px of its ore on the paper's edge. The
   // crest is the one curve the top layer traces, stroked once a lab, clipped to the runs where
   // that lab's band is the top one; on an empty floor it is not drawn (the ruler is the floor).
   c.lineJoin = 'round';
@@ -298,19 +309,22 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
     c.clip();
     c.beginPath();
     trace(c, s, L - 1, false);
-    if (P.dark) {
-      // Only what is kept emits: the pan's crest is lit; a bay's (held) is its silhouette's edge.
-      if (!bay) {
-        c.globalCompositeOperation = 'lighter';
-        c.strokeStyle = rgbaHex(ramp.base, 0.06 * a);
-        c.lineWidth = 4.5;
-        c.stroke();
-        c.strokeStyle = rgbaHex(ramp.base, 0.12 * a);
-        c.lineWidth = 2.25;
-        c.stroke();
-        c.globalCompositeOperation = 'source-over';
-      }
-      c.strokeStyle = rgbaHex(ramp.tint, (bay ? 0.8 : 0.95) * a);
+    if (paper) {
+      // Held: the paper's edge, its lab in the line, 1 px in its ore, no light added.
+      c.strokeStyle = rgbaHex(ramp.base, HELD_LINE.crest * a);
+      c.lineWidth = HELD_LINE.width;
+      c.stroke();
+    } else if (P.dark) {
+      // Only what is kept emits: the pan's crest is lit.
+      c.globalCompositeOperation = 'lighter';
+      c.strokeStyle = rgbaHex(ramp.base, 0.06 * a);
+      c.lineWidth = 4.5;
+      c.stroke();
+      c.strokeStyle = rgbaHex(ramp.base, 0.12 * a);
+      c.lineWidth = 2.25;
+      c.stroke();
+      c.globalCompositeOperation = 'source-over';
+      c.strokeStyle = rgbaHex(ramp.tint, 0.95 * a);
       c.lineWidth = 1;
       c.stroke();
     } else {
