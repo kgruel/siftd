@@ -127,7 +127,13 @@ component PanMark
       if state == "kept"
         circle cx=24 cy=40 r=6.2 fill="var(--kept)"
 
-fn plural(n: number, one: string, many: string): string = `${n} ${n == 1 ? one : many}`
+// A count as it is written everywhere: whole to 9,999, grouped by thousands above (lib/format.ts `group` is
+// the same, for the widths the data module counts). Written to 999,999: no archive here is larger.
+fn grouped(n: number): string = n < 10000 ? `${n}` : n < 1000000 ? `${floor(n / 1000)},${n % 1000 < 10 ? "00" : n % 1000 < 100 ? "0" : ""}${n % 1000}` : `${n}`
+// The room of `s` in Martian Mono at `px`, in whole pixels (lib/type.ts MONO_EM, 0.65 em a letter), so a stamp set
+// after a count starts on a pixel: Departure Mono is a bitmap face and a fractional start blurs it at 1x.
+fn monoW(s: string, px: number): number = ceil(s.length * 0.65 * px)
+fn plural(n: number, one: string, many: string): string = `${grouped(n)} ${n == 1 ? one : many}`
 
 // A boxed key that travels: pressed, it goes down its shadow's length (2 px right, 2 px down) and
 // the shadow closes, in 70 ms; let go, it comes back. The travel is drawn from the pointer's own
@@ -508,7 +514,7 @@ component RowLine
             // The cost is the strongest fact on the row.
             text (r.sum ? `Σ${r.cost}` : r.cost) class=Fact flex="0 0 4rem" text-align="right" color="ink" font-weight=500
         if r.why != "" and r.why != "no mention"
-          text r.why class=Fact font-size=11 color="kept.ink" flex="none" white-space="nowrap" max-width="9rem" overflow="hidden" text-overflow="ellipsis"
+          text r.why class=Fact font-size=11 color="ink.soft" flex="none" white-space="nowrap" max-width="9rem" overflow="hidden" text-overflow="ellipsis"
         // On the selected or open row the quiet facts step up to ink.soft: ink.mute on kept.wash is 4.4:1.
         text r.when class=Fact color=(current or selected ? "ink.soft" : "ink.mute") text-align="right" white-space="nowrap"
           flex=(level == "rail" ? "none" : wide ? "0 0 5.25rem" : "none")

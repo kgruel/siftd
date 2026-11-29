@@ -226,6 +226,16 @@ Rules that are easy to break:
   has the reasons.
 - **Grains are drawn only in the stage.** The list sits below it at the full
   width of the window, so no grain crosses a row.
+- **A count is written one way.** Whole to 9,999, grouped by thousands above:
+  `grouped` in `parts.contract` (and `plural`, which uses it) in the view,
+  `group` in `lib/format.ts` for a width the data module counts. The bar's room
+  adds a comma's advance for each, read from the font. A count before a stamp
+  (`monoW`) has a whole-pixel room so the stamp starts on a pixel at 1x. A
+  nameplate holds its widest kind (`not used tool`, 13 stamped letters) whole:
+  that is why a bay stands 124 px at most (`UNIT_MAX`).
+- **A build's exit code is the check, not a grep for "error".** Exact's
+  `lower-attr-value` failures print without that word (a `calc()` in a gradient
+  stop is one) and leave the old build in place.
 - **Every control leaves the focus somewhere.** An action that removes the
   thing it was pressed on says where the focus goes next.
 - **Squares are `fillRect`.** Never build one long path of closed subpaths (a

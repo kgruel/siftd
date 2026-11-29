@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { compact, dayKey, dollars, longWhen, shortWhen } from '../lib/format';
+import { compact, dayKey, dollars, group, longWhen, shortWhen } from '../lib/format';
 
 const at = (iso: string) => Date.parse(iso);
 const NOW = at('2026-11-28T08:00:00Z');
@@ -27,4 +27,8 @@ test('a time reads by how far back it is, in the viewer’s zone', () => {
   expect(shortWhen(at('2026-11-28T06:17:00Z'), NOW, -480)).toBe('Fri 22:17');
   expect(dayKey(at('2026-11-28T06:17:00Z'), -480)).toBe('2026-11-27');
   expect(longWhen(at('2026-11-27T23:48:00Z'), 0)).toBe('Fri 27 Nov 2026, 23:48');
+});
+
+test('group: whole to 9,999, grouped by thousands above', () => {
+  expect([0, 9999, 10000, 12279, 20000, 100005, 999999].map(group)).toEqual(['0', '9999', '10,000', '12,279', '20,000', '100,005', '999,999']);
 });

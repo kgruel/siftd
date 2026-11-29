@@ -19,6 +19,9 @@ export function compact(n: number): string {
   return `${n}`;
 }
 
+/** A count as the page writes it: whole to 9,999, grouped by thousands above (parts.contract `grouped`). */
+export const group = (n: number): string => (n < 10000 ? `${n}` : n.toLocaleString('en-US'));
+
 export function dollars(n: number): string {
   if (n >= 1000) return `$${Math.round(n).toLocaleString('en-US')}`;
   return `$${n.toFixed(2)}`;
