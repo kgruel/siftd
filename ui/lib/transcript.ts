@@ -329,12 +329,17 @@ export const BEDS_MAX = 96;
 /** The steps a depth label may take, in turns: every ten, unless that would crowd the scale. */
 const DEPTH_STEPS = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
 
+/** No bed is thinner than this share of the average one, so a one-line turn still shows among heavy ones. */
+export const BED_FLOOR = 0.4;
+
 /** One bed of the core: a turn, or (in a long conversation) a run of neighbouring turns. */
 export interface Bed {
   key: string;
   first: number;     // its first turn (0-based): a press goes there
   last: number;      // its last turn
   weight: number;    // its thickness, against the other beds
+  top: number;       // where it starts down the core, and how much of it it is (0 to 1): the
+  span: number;      //   beds lie exactly by weight, so the pyrite mark can be laid over one by these
   asked: number;     // shares of the bed, 0 to 1; what was said is the rest
   thought: number;
   tools: number;
@@ -369,7 +374,7 @@ function bedOf(w: Weights, first: number, last: number, tick: string, label: str
   return {
     key: `bed-${first}`, first, last,
     // A bed stands as √ of what it holds, so a one-call turn still shows beside a 200-call one.
-    weight: Math.max(1, Math.round(Math.sqrt(all / CALL_CHARS) * 100) / 100),
+    weight: Math.max(1, Math.round(Math.sqrt(all / CALL_CHARS) * 100) / 100), top: 0, span: 1,
     asked: share(w.asked, all), thought: share(w.thought, all), tools: share(w.tools, all),
     toolsOn: w.toolsOn > 0, calls: w.calls, failed: w.failed, tick, label,
   };
@@ -402,6 +407,16 @@ export function coreOf(weights: Weights[], whens: string[]): Bed[] {
     const what = bedWords(sum);
     const name = first === last ? `Turn ${first + 1}${whens[first] ? `, ${whens[first]}` : ''}` : `Turns ${first + 1} to ${last + 1}`;
     beds.push(bedOf(sum, first, last, tick, what ? `${name}: ${what}` : name));
+  }
+  // Floored against the average bed, then laid end to end: each bed's place and share of the core.
+  const floor = (BED_FLOOR * beds.reduce((s, b) => s + b.weight, 0)) / Math.max(1, beds.length);
+  for (const b of beds) b.weight = Math.round(Math.max(b.weight, floor) * 100) / 100;
+  const all = beds.reduce((s, b) => s + b.weight, 0);
+  let at = 0;
+  for (const b of beds) {
+    b.top = Math.round((at / all) * 100000) / 100000;
+    at += b.weight;
+    b.span = Math.round((at / all) * 100000) / 100000 - b.top;
   }
   return beds;
 }

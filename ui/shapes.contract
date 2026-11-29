@@ -289,13 +289,16 @@ shape Event
   callId: string
 
 // One bed of a conversation's drill core: a turn, or in a long conversation a run
-// of neighbouring turns (`first` to `last`). Its kinds lie in the order a turn
-// runs, as shares of the bed: asked, thought, tools; what was said is the rest.
+// of neighbouring turns (`first` to `last`). `top` and `span` are its place down
+// the core and its share of it. Its kinds lie in the order a turn runs, as shares
+// of the bed: asked, thought, tools; what was said is the rest.
 shape Bed
   key: string
   first: number
   last: number
   weight: number
+  top: number
+  span: number
   asked: number
   thought: number
   tools: number

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { familyOf, summarizeInput, toTranscript, unlinkLocal, coreScale, BEDS_MAX, CALL_CHARS } from '../lib/transcript';
+import { familyOf, summarizeInput, toTranscript, unlinkLocal, coreScale, BEDS_MAX, BED_FLOOR, CALL_CHARS } from '../lib/transcript';
 
 const call = (name: string, extra: object = {}) => ({ type: 'tool_call', name, count: 1, status: 'success', ...extra });
 const conv = (turns: object[], extra: object = {}) => ({
@@ -281,13 +281,31 @@ test('the depth is stamped every ten turns, or at a wider step when beds are sha
   }
 });
 
+test('the beds lie end to end by weight, so the pyrite mark can be laid over one by its place', () => {
+  // One heavy turn among light ones: the light ones keep a floor against the average.
+  const turns = Array.from({ length: 12 }, (_, i) => turnOf('p', [call('shell.execute', { count: i === 5 ? 400 : 1 })]));
+  const beds = run(conv(turns)).beds;
+  expect(beds[0]!.top).toBe(0);
+  for (let j = 1; j < beds.length; j += 1) expect(beds[j]!.top).toBeCloseTo(beds[j - 1]!.top + beds[j - 1]!.span, 4);
+  expect(beds.at(-1)!.top + beds.at(-1)!.span).toBeCloseTo(1, 4);
+  const all = beds.reduce((s, b) => s + b.weight, 0);
+  for (const b of beds) expect(b.span).toBeCloseTo(b.weight / all, 3);
+  // Before the floor a one-call bed was √(41/40) against the heavy one's √(400): now it is at least the floor.
+  const raw = turns.map((_, i) => Math.max(1, Math.sqrt((1 + (i === 5 ? 400 : 1) * CALL_CHARS) / CALL_CHARS)));
+  const mean = raw.reduce((s, x) => s + x, 0) / raw.length;
+  expect(beds[0]!.weight).toBeCloseTo(Math.max(raw[0]!, BED_FLOOR * mean), 1);
+  expect(beds[0]!.weight).toBeGreaterThan(raw[0]!);
+  expect(beds[5]!.weight).toBeCloseTo(raw[5]!, 1);
+});
+
 test('each shown turn carries a plug cut from its own bed', () => {
   const t = run(conv([TURN, turnOf('Next.', [{ type: 'text', content: 'Done.' }])]), 'calls');
   t.turns.forEach((turn, i) => {
-    const { tick: _t, label: _l, ...bed } = t.beds[i]!;
-    const { tick, label, ...plug } = turn.plug;
+    // Its place down the core is the core's; the plug is the whole of its own bed.
+    const { tick: _t, label: _l, top: _p, span: _s, ...bed } = t.beds[i]!;
+    const { tick, label, top, span, ...plug } = turn.plug;
     expect(plug).toEqual(bed);
-    expect([tick, label]).toEqual(['', '']);
+    expect([tick, label, top, span]).toEqual(['', '', 0, 1]);
   });
   expect([t.turns[0]!.calls, t.turns[0]!.failed]).toEqual([5, 1]);
 });

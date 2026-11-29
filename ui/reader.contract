@@ -35,7 +35,7 @@ fn passes(show: string, key: string): bool = show.split(",").includes(key)
 // is solid ink; what was said is ruled like lines of prose; what was thought leans, as its italic
 // does, in moss hairlines; a tool's calls stand upright; a failure is cross-hatched. Held back by the
 // layers, a hatch is drawn in `line`, so what passes reads darker. `on` is a latched key's face.
-fn saidHatch(ink: string): string = `repeating-linear-gradient(0deg, ${ink} 0 1px, transparent 1px 3px)`
+fn saidHatch(ink: string): string = `repeating-linear-gradient(0deg, ${ink} 0 1px, transparent 1px 4px)`
 fn thoughtHatch(ink: string): string = `repeating-linear-gradient(45deg, ${ink} 0 1px, transparent 1px 3.5px)`
 fn toolsHatch(ink: string): string = `repeating-linear-gradient(90deg, ${ink} 0 1px, transparent 1px 3px)`
 fn failHatch(ink: string): string = `repeating-linear-gradient(45deg, ${ink} 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ${ink} 0 1px, transparent 1px 3px)`
@@ -85,12 +85,22 @@ component Reader
     labelOn: action
     labelOff: action
     moreTurns: action
+  // A turn pressed on the core that is not on the page yet: it is gone to when it arrives.
+  state sought = -1
+  action seek(i: number)
+    if i >= script.turns.length
+      sought = i
+    toTurn(i)
+  action arrived(entry: IntersectionObserverEntry)
+    if sought >= 0
+      scrollIntoView(`turn-${sought}`)
+      sought = -1
   view
     // A core log: the core in its tray beside the slab (above it on a narrow window).
     column flex=1 min-height=0 min-width=0
       row flex=1 min-height=0 min-width=0 align-items="stretch" flex-direction=(wide ? "row" : "column") gap=(wide ? 20 : 10)
         padding=(wide ? "16px 28px 20px 28px" : "10px 12px 14px 12px")
-        CoreTray(beds=script.beds, total=script.total, turnAt=turnAt, show=show, wide=wide, toTurn=toTurn)
+        CoreTray(beds=script.beds, total=script.total, turnAt=turnAt, show=show, wide=wide, per=script.perBed, toTurn=seek)
 
         // The slab: plaster by Day, a slate-indigo plate in the bath by Night; the sun's 4 px.
         column flex="1 1 0px" min-width=0 min-height=0 max-width=(wide ? 920 : "none") box-sizing="border-box"
@@ -98,16 +108,14 @@ component Reader
           // Its head: where you are, stamped; the title; the facts as one telemetry line.
           column flex="none" gap=8 padding=(wide ? "14px 16px 14px 24px" : "12px 12px 12px 16px")
             row align-items="flex-start" gap=12 min-width=0
-              row flex=1 min-width=0 align-items="center" column-gap=8 row-gap=4 flex-wrap="wrap" padding="5px 0 0"
+              row flex=1 min-width=0 align-items="center" column-gap=14 row-gap=4 flex-wrap="wrap" padding="5px 0 0"
                 text (at >= 0 ? `${at + 1} of ${kept} in the pan` : "not in the pan") class=Stamp color="kept.ink" white-space="nowrap" testId="reader-place"
                 if not missing and script.total > 0
-                  text "·" class=Fact color="ink.faint" aria-hidden=true
-                  text `turn ${turnAt + 1} of ${script.total}` class=Stamp color="ink.soft" white-space="nowrap" testId="reader-turn"
-                  text "·" class=Fact color="ink.faint" aria-hidden=true
+                  // Its room is kept for the most it can say (a stamp is 7 px a letter), so a step moves nothing.
+                  text `turn ${turnAt + 1} of ${script.total}` class=Stamp color="ink.soft" white-space="nowrap" min-width=`${(9 + 2 * `${script.total}`.length) * 7}px` testId="reader-turn"
                   row align-items="center" gap=5 color=script.ore
                     Mark(name=script.via, size=12)
                     text script.viaName class=Stamp color="ink.soft" white-space="nowrap"
-                  text "·" class=Fact color="ink.faint" aria-hidden=true
                   row align-items="center" gap=5 color="ink.soft" min-width=0
                     Mark(name=script.by, size=11)
                     text script.model class=Stamp color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -121,13 +129,16 @@ component Reader
             if not missing
               row align-items="baseline" column-gap=10 row-gap=6 flex-wrap="wrap" class=Fact font-size=12 color="ink.soft" opacity=(loading ? 0.45 : 1)
                 text script.workspace color="ink" title=script.path
-                text "·" color="ink.faint" aria-hidden=true
+                if wide
+                  text "·" color="ink.faint" aria-hidden=true
                 text `${script.tokens} tokens`
                 if script.cost != ""
-                  text "·" color="ink.faint" aria-hidden=true
+                  if wide
+                    text "·" color="ink.faint" aria-hidden=true
                   // The cost is the strongest fact on the line, as on the list.
                   text script.cost color="ink" font-weight=500
-                text "·" color="ink.faint" aria-hidden=true
+                if wide
+                  text "·" color="ink.faint" aria-hidden=true
                 text script.started
                 ExportKey(href=exportHref, still=still)
 
@@ -149,7 +160,7 @@ component Reader
                   text l.name
                   text `${l.count}` class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
 
-            scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0
+            scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0 background-color="raised"
               border-top="1px solid var(--line)" padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") testId="reader-scroll"
               column gap=36 opacity=(loading ? 0.45 : 1)
                 // Its labels: each a key that sifts the pan by it, beside the key that takes it off.
@@ -172,7 +183,9 @@ component Reader
 
                 for t, i in script.turns.slice(0, turnsShown) key=t.key
                   if t.prompt != "" or t.events.length > 0
-                    column id=`turn-${i}` gap=14 testId=t.key
+                    column id=`turn-${i}` gap=14 scroll-margin-top=18 testId=t.key
+                      if sought == i
+                        view intersect=arrived height=0 aria-hidden=true
                       // Its heading: the plug cut from its bed, its depth, its time; a section line; its weight.
                       row align-items="center" gap=8 min-width=0
                         Plug(b=t.plug, show=show, here=(turnAt == i))
@@ -266,6 +279,81 @@ keyframes labelIn
 // stamped every ten turns on the scale to its left, and the turn you are on marked in pyrite to its
 // right. A press on a bed goes to its turn; the keys (j, k) are the way through it from the keyboard,
 // so the beds are not Tab stops. On a narrow window the tray lies across the top, depth running right.
+//
+// It is built to cost nothing to step through: a bed's look is fixed when it is laid (what was asked
+// and its tools are its own background, what was thought and said lie over it), nothing in a bed reads
+// the turn you are on, and the one pyrite mark is laid over the bed by its place (`top`, `span`).
+
+// A bed's own background: what was asked, solid at its head (never under a pixel), over its tools'
+// upright hatch. What was thought and what was said are laid over it.
+fn bedBack(asked: number, tools: number, lit: bool, wide: bool): string =
+  asked <= 0 and tools <= 0 ? "none" : (asked > 0 ? `linear-gradient(${wide ? "180deg" : "90deg"}, ink 0, ink 1px, ink ${asked * 100}%, transparent ${asked * 100}%)` : "") + (asked > 0 and tools > 0 ? ", " : "") + (tools > 0 ? toolsHatch(lit ? "ink.soft" : "line") : "")
+
+style Bed
+  appearance="none"
+  position="relative"
+  flex-shrink=1
+  flex-basis=0
+  min-width=0
+  min-height=0
+  padding=0
+  cursor="pointer"
+  background-color="raised"
+  :hover
+    box-shadow="inset 0 0 0 1px kept"
+
+// What was said: ruled like lines of prose, from where the tools end to the bed's foot.
+style Said
+  position="absolute"
+  right=0
+  bottom=0
+  background-color="raised"
+  background-image="repeating-linear-gradient(0deg, ink.faint 0 1px, transparent 1px 4px)"
+
+style ThoughtLit
+  position="absolute"
+  background-color="raised"
+  background-image="repeating-linear-gradient(45deg, moss 0 1px, transparent 1px 3.5px)"
+
+style ThoughtHeld
+  position="absolute"
+  background-color="raised"
+  background-image="repeating-linear-gradient(45deg, line 0 1px, transparent 1px 3.5px)"
+
+// The pyrite depth line at the bed you are on: across an upright core and on past its right edge to a
+// tab; down a core lying across, and up past its top to a tab.
+style HereLineV
+  position="absolute"
+  top=-1
+  left=-3
+  width="calc(100% + 8px)"
+  height=2
+  background-color="kept"
+
+style HereTabV
+  position="absolute"
+  top=-3
+  left="calc(100% + 4px)"
+  width=7
+  height=6
+  background-color="kept"
+
+style HereLineH
+  position="absolute"
+  left=-1
+  top=-3
+  width=2
+  height="calc(100% + 6px)"
+  background-color="kept"
+
+style HereTabH
+  position="absolute"
+  left=-3
+  top=-9
+  width=6
+  height=6
+  background-color="kept"
+
 component CoreTray
   props
     beds: Bed[]
@@ -273,41 +361,41 @@ component CoreTray
     turnAt: number
     show: string
     wide: bool
+    per: number
     toTurn: action
+  // The bed the turn you are on lies in: where it starts down the core, and how much of it it is.
+  derive hereTop = match beds.at(floor(turnAt / max(1, per))) { case some(b) => b.top, case none => 0 }
+  derive hereSpan = match beds.at(floor(turnAt / max(1, per))) { case some(b) => b.span, case none => 0 }
   view
-    column flex="none" box-sizing="border-box" background-color="sunk" border="1.5px solid var(--line.strong)" border-radius=2
-      width=(wide ? 78 : "auto") padding=(wide ? "10px 0 12px" : "8px 12px 6px 10px") gap=(wide ? 12 : 6)
+    // Its own layer (a 1 px lift in z), so a step or a scroll never paints the beds again.
+    column flex="none" box-sizing="border-box" background-color="sunk" border="1.5px solid var(--line.strong)" border-radius=2 translate="0px 0px 1px"
+      width=(wide ? 82 : "auto") padding=(wide ? "10px 0 12px" : "8px 12px 6px 10px") gap=(wide ? 12 : 6)
       // What it is and how long: a header stamped on the tray.
       row align-items="baseline" column-gap=6 row-gap=2 flex-wrap="wrap" padding=(wide ? "0 8px 0 10px" : "0")
         text "core" class=Stamp color="ink.soft"
-        row align-items="baseline" gap=5
-          text `${total}` class=Fact font-size=12 font-weight=500 color="ink" testId="core-total"
-          text (total == 1 ? "turn" : "turns") class=Stamp color="ink.soft"
+        if total > 0
+          row align-items="baseline" gap=5
+            text `${total}` class=Fact font-size=12 font-weight=500 color="ink" testId="core-total"
+            text (total == 1 ? "turn" : "turns") class=Stamp color="ink.soft"
       row flex=1 min-height=0 align-items="stretch" flex-direction=(wide ? "row" : "column") padding=(wide ? "0" : "7px 2px 20px")
         // The depth scale (its labels hang from the beds); on a wide tray its foot is the hole's full depth.
         if wide
           column flex="none" width=34 justify-content="flex-end" align-items="flex-end" padding="0 9px 0 0" aria-hidden=true
-            text `${total}` class=Stamp color="ink.soft" margin="0 0 -6px"
-        column flex="none" width=(wide ? 22 : "auto") height=(wide ? "auto" : 18) display="flex" flex-direction=(wide ? "column" : "row")
+            if total > 0
+              text `${total}` class=Stamp color="ink.soft" margin="0 0 -6px"
+        column flex="none" position="relative" width=(wide ? 26 : "auto") height=(wide ? "auto" : 20) display="flex" flex-direction=(wide ? "column" : "row")
           box-sizing="border-box" border="1px solid var(--line.strong)" background-color="raised" role="group" aria-label=`Core: ${total} ${total == 1 ? "turn" : "turns"}` testId="core"
           for b in beds key=b.key
-            button press=toTurn(b.first) appearance="none" tabindex=-1 cursor="pointer" position="relative" display="flex" flex-direction=(wide ? "column" : "row")
-              flex-grow=b.weight flex-shrink=1 flex-basis=0 min-height=(wide ? 3 : 0) min-width=(wide ? 0 : 3) padding=0
-              background-color="raised" background-image=saidHatch("ink.faint")
-              aria-label=b.label title=b.label aria-current=(turnAt >= b.first and turnAt <= b.last ? "true" : "false")
-              :hover
-                box-shadow="inset 0 0 0 1px var(--kept)"
-              if b.asked > 0
-                view flex-grow=0 flex-shrink=1 flex-basis=pct(b.asked) min-height=(wide ? 1 : 0) min-width=(wide ? 0 : 1) background-color="ink"
+            button press=toTurn(b.first) class=Bed tabindex=-1 flex-grow=b.weight background-image=bedBack(b.asked, b.tools, b.toolsOn, wide) title=b.label
               if b.thought > 0
-                view flex-grow=0 flex-shrink=1 flex-basis=pct(b.thought) min-height=(wide ? 1 : 0) min-width=(wide ? 0 : 1) background-color="raised"
-                  background-image=thoughtHatch(passes(show, "thought") ? "moss" : "line")
-              if b.tools > 0
-                view flex-grow=0 flex-shrink=1 flex-basis=pct(b.tools) min-height=(wide ? 1 : 0) min-width=(wide ? 0 : 1) background-color="raised"
-                  background-image=toolsHatch(b.toolsOn ? "ink.soft" : "line")
+                view class=(passes(show, "thought") ? ThoughtLit : ThoughtHeld)
+                  top=(wide ? `${b.asked * 100}%` : 0) left=(wide ? 0 : `${b.asked * 100}%`)
+                  height=(wide ? `max(1px, ${b.thought * 100}%)` : "100%") width=(wide ? "100%" : `max(1px, ${b.thought * 100}%)`)
+              if b.asked + b.thought + b.tools < 0.999
+                view class=Said top=(wide ? `${(b.asked + b.thought + b.tools) * 100}%` : 0) left=(wide ? 0 : `${(b.asked + b.thought + b.tools) * 100}%`)
               // A failure is a notch cut into the core's edge, cross-hatched, as a failed grain's rim is notched.
               if b.failed > 0
-                view position="absolute" right=(wide ? 0 : "auto") bottom=0 left=(wide ? "auto" : 0) top=(wide ? 0 : "auto")
+                view position="absolute" right=0 bottom=0 left=(wide ? "auto" : 0) top=(wide ? 0 : "auto")
                   width=(wide ? 6 : "100%") height=(wide ? "100%" : 6) min-height=(wide ? 3 : 0) min-width=(wide ? 0 : 3)
                   background-color="sunk" background-image=failHatch("ink") border-left=(wide ? "1px solid var(--line.strong)" : "none") border-top=(wide ? "none" : "1px solid var(--line.strong)")
               // The depth, stamped where the bed crosses a tenth turn (or the scale's step).
@@ -316,12 +404,13 @@ component CoreTray
                   width=(wide ? 6 : 1) height=(wide ? 1 : 5) background-color="ink.soft" aria-hidden=true
                 text b.tick class=Stamp color="ink.soft" position="absolute" white-space="nowrap" aria-hidden=true
                   top=(wide ? -6 : "calc(100% + 6px)") right=(wide ? "calc(100% + 10px)" : "auto") left=(wide ? "auto" : 0) translate=(wide ? "0px 0px" : "-50% 0px")
-              // The turn you are on: a pyrite mark beside its bed, and the bed lit.
-              if turnAt >= b.first and turnAt <= b.last
-                view position="absolute" top=0 left=0 right=0 bottom=0 background-color="kept" opacity=0.35 aria-hidden=true
-                view position="absolute" aria-hidden=true background-color="kept"
-                  top=(wide ? "50%" : "auto") bottom=(wide ? "auto" : "calc(100% + 3px)") left=(wide ? "calc(100% + 3px)" : "50%")
-                  width=(wide ? 7 : "max(100%, 5px)") height=(wide ? "max(100%, 5px)" : 5) translate=(wide ? "0px -50%" : "-50% 0px")
+          // The turn you are on: a pyrite depth line across the core at its bed, ending in a tab beside it.
+          // It is laid over the whole core and moved to the bed by a translate, so a step lays nothing out.
+          if hereSpan > 0
+            view position="absolute" top=0 left=0 right=0 bottom=0 pointer-events="none" aria-hidden=true
+              translate=(wide ? `0px ${(hereTop + hereSpan / 2) * 100}%` : `${(hereTop + hereSpan / 2) * 100}% 0px`)
+              view class=(wide ? HereLineV : HereLineH) testId="core-here"
+              view class=(wide ? HereTabV : HereTabH)
         if wide
           view flex="none" width=12 aria-hidden=true
 
@@ -333,14 +422,12 @@ component Plug
     show: string
     here: bool
   view
-    column flex="none" width=10 height=18 box-sizing="border-box" overflow="hidden" aria-hidden=true
-      border=(here ? "1.5px solid var(--kept)" : "1px solid var(--line.strong)") background-color="raised" background-image=saidHatch("ink.faint")
-      if b.asked > 0
-        view flex-grow=0 flex-shrink=1 flex-basis=pct(b.asked) min-height=1 background-color="ink"
+    view flex="none" position="relative" width=10 height=18 box-sizing="border-box" overflow="hidden" aria-hidden=true
+      border=(here ? "1.5px solid var(--kept)" : "1px solid var(--line.strong)") background-color="raised" background-image=bedBack(b.asked, b.tools, b.toolsOn, true)
       if b.thought > 0
-        view flex-grow=0 flex-shrink=1 flex-basis=pct(b.thought) min-height=1 background-color="raised" background-image=thoughtHatch(passes(show, "thought") ? "moss" : "line")
-      if b.tools > 0
-        view flex-grow=0 flex-shrink=1 flex-basis=pct(b.tools) min-height=1 background-color="raised" background-image=toolsHatch(b.toolsOn ? "ink.soft" : "line")
+        view class=(passes(show, "thought") ? ThoughtLit : ThoughtHeld) top=`${b.asked * 100}%` left=0 width="100%" height=`max(1px, ${b.thought * 100}%)`
+      if b.asked + b.thought + b.tools < 0.999
+        view class=Said top=`${(b.asked + b.thought + b.tools) * 100}%` left=0
 
 // ---- The Reader's own keys --------------------------------------------------------------------------
 // The shared key family has no key that says it is disabled, none that holds a face with an id for the
