@@ -131,6 +131,9 @@ component PanMark
 // A count as it is written everywhere: whole to 9,999, grouped by thousands above (lib/format.ts `group` is
 // the same, for the widths the data module counts). Written to 999,999: no archive here is larger.
 fn grouped(n: number): string = n < 10000 ? `${n}` : n < 1000000 ? `${floor(n / 1000)},${n % 1000 < 10 ? "00" : n % 1000 < 100 ? "0" : ""}${n % 1000}` : `${n}`
+// The room of `s` in Martian Mono at `px`, in whole pixels (lib/type.ts MONO_EM, 0.65 em a letter), so a stamp set
+// after a count starts on a pixel: Departure Mono is a bitmap face and a fractional start blurs it at 1x.
+fn monoW(s: string, px: number): number = ceil(s.length * 0.65 * px)
 fn plural(n: number, one: string, many: string): string = `${grouped(n)} ${n == 1 ? one : many}`
 
 // A boxed key that travels: pressed, it goes down its shadow's length (2 px right, 2 px down) and
