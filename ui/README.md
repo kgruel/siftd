@@ -351,7 +351,7 @@ proves the pairs with APCA 0.0.98G-4g and the ores apart in OKLab):
 | Token | Day | Night | For |
 |---|---|---|---|
 | `page` / `raised` / `sunk` | `#e3e5df` / `#f2f3ee` / `#d8dbd3` | `#0b1421` / `#121f31` / `#070e18` | the floor, a slab, a recess |
-| `ink` / `ink.soft` / `ink.mute` | `#131f2e` / `#3d4b5c` / `#586573` | `#eaf0f6` / `#becde1` / `#a8bbd3` | text: body, secondary, quiet (all >= Lc 60) |
+| `ink` / `ink.soft` / `ink.mute` | `#131f2e` / `#3d4b5c` / `#566270` | `#eaf0f6` / `#becde1` / `#a8bbd3` | text: body, secondary, quiet (all >= Lc 60) |
 | `ink.faint` | `#8b949e` | `#415978` | hairlines and marks, never text |
 | `line` / `line.soft` | `#bdc3ba` / `#cdd2ca` | `#213552` / `#17273e` | rules |
 | `line.strong` | `#131f2e` | `#406291` | structural borders: a slab's edge, a key's |

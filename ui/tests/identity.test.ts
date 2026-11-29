@@ -68,16 +68,17 @@ group('the tokens, proved', () => {
     }
   });
 
-  test('small text on the stage\'s own ground: ink.soft, kept.ink and moss on the floor as it reads (the Day concrete at its aggregate\'s mean, the bath by Night), |Lc| >= 60', () => {
+  test('small text on the stage\'s own ground: ink.soft, ink.mute, kept.ink and moss on the floor as it reads (the Day concrete at its aggregate\'s mean, the bath by Night), |Lc| >= 60', () => {
     // The floor the canvas stands in for is app.tamber's page with the aggregate laid over it by Day.
     expect(LIGHT.page).toBe(T.page![0]);
     for (const [scheme, i] of SCHEMES) {
       const ground = floorOf(i === 1);
-      for (const t of ['ink.soft', 'kept.ink', 'moss']) expect([scheme, t, Math.abs(apcaLc(T[t]![i], ground)) >= 60]).toEqual([scheme, t, true]);
+      for (const t of ['ink.soft', 'ink.mute', 'kept.ink', 'moss']) expect([scheme, t, Math.abs(apcaLc(T[t]![i], ground)) >= 60]).toEqual([scheme, t, true]);
     }
-    // `ink.mute` falls just under the bar on the Day concrete, so the stage's readings are set in ink.soft:
-    // the plate's cost scale (and the via/by strip's counts, parts.contract ShareLine).
-    expect(Math.abs(apcaLc(T['ink.mute']![0], floorOf(false)))).toBeLessThan(60);
+    // Day's `ink.mute` is darkened to clear the concrete with room (Lc 60.5 and more: the ruler's names of empty
+    // periods and the `other` and `new` captions read on it), never to the bar exactly.
+    expect(Math.abs(apcaLc(T['ink.mute']![0], floorOf(false)))).toBeGreaterThanOrEqual(60.5);
+    // The plate's cost scale stays in ink.soft, the stage's readings (and the via/by strip's counts, ShareLine).
     const app = read('app.contract');
     expect(app.match(/text d\.label class=Meta font-size=9 color="ink\.soft"/g)?.length).toBe(2);
     expect(app).not.toMatch(/text d\.label class=Meta[^\n]*color="ink\.mute"/);

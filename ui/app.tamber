@@ -11,7 +11,7 @@ theme
   sunk = light-dark(#d8dbd3, #070e18)
   ink = light-dark(#131f2e, #eaf0f6)
   ink.soft = light-dark(#3d4b5c, #becde1)
-  ink.mute = light-dark(#586573, #a8bbd3)
+  ink.mute = light-dark(#566270, #a8bbd3)
   ink.faint = light-dark(#8b949e, #415978)
   line = light-dark(#bdc3ba, #213552)
   line.soft = light-dark(#cdd2ca, #17273e)
