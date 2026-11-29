@@ -331,8 +331,56 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
     }
   }
   arcsOf(t, g);
+  countLabels(t, g);
   memo = g;
   return g;
+}
+
+/**
+ * Where the whole catch would go, in the lift button's order (`Lift it out: 142 to the pan, 237 to
+ * BY Anthropic`): the pan, then each bay downstream. The counts on the canvas are these numbers.
+ */
+export function ghostCounts(g: Ghosts): { to: number; n: number }[] {
+  const out = g.pan > 0 ? [{ to: -1, n: g.pan }] : [];
+  for (const [m, n] of [...g.bays].sort((a, b) => a[0] - b[0])) out.push({ to: m, n });
+  return out;
+}
+
+/**
+ * One count per destination while the arcs show, beside where its arcs land: `+237` over a bay
+ * downstream (above its beads, clear of its readout), `+142` at the top of the field over the pan's
+ * landings. When every one the pan would take lies past one edge of its clock, that edge's caption
+ * (`142 EARLIER`) is its count.
+ */
+function countLabels(t: Targets, g: Ghosts): void {
+  const k = t.clock;
+  const boxesOf = () => g.labels.map((l) => { const w = captionW(l.text), x = l.align === 'left' ? l.x : l.align === 'right' ? l.x - w : l.x - w / 2; return { x0: x - 2, x1: x + w + 2, y0: l.y - CAPTION_PX - 1, y1: l.y + 2 }; });
+  for (const { to, n } of ghostCounts(g)) {
+    const text = `+${n}`, w = captionW(text);
+    if (to >= 0) {
+      const b = t.bays[to];
+      if (!b) continue;
+      let sx = 0, c = 0, top = b.floor;
+      for (let q = 0; q < g.n; q++) if (g.to[q] === to) { sx += g.bx[q]!; c++; top = Math.min(top, g.by[q]! - g.br[q]!); }
+      const x = Math.min(b.x1 - w / 2 - 1, Math.max(b.x0 + w / 2 + 1, c > 0 ? sx / c : (b.x0 + b.x1) / 2));
+      let y = top - 5;
+      const box = readoutBox(t, to);
+      if (box && x + w / 2 > box.x0 && x - w / 2 < box.x1 && y > box.y0 - 1 && y - CAPTION_PX < box.y1) y = box.y0 - 3;
+      g.labels.push({ text, x, y: Math.max(BAY_TOP + CAPTION_PX, y), align: 'center', to });
+      continue;
+    }
+    if (!k) continue;
+    // All past one edge: the caption there says it.
+    if ((g.early === g.pan && g.late === 0) || (g.late === g.pan && g.early === 0)) continue;
+    let sx = 0, c = 0;
+    for (let q = 0; q < g.n; q++) if (g.to[q] === -1 && g.bx[q]! >= k.x0 && g.bx[q]! <= k.x1) { sx += g.bx[q]!; c++; }
+    let x = c > 0 ? sx / c : k.x0 + w / 2;
+    x = Math.min(k.x1 - w / 2, Math.max(k.x0 + w / 2, x));
+    const y = t.fieldY + CAPTION_PX + 1;
+    // Clear of a caption already there.
+    for (const o of boxesOf()) if (x + w / 2 + 2 > o.x0 && x - w / 2 - 2 < o.x1 && y + 2 > o.y0 && y - CAPTION_PX - 1 < o.y1) x = o.x1 + w / 2 + 4;
+    g.labels.push({ text, x, y, align: 'center', to: -1 });
+  }
 }
 
 // ---- The arcs -----------------------------------------------------------------------------------

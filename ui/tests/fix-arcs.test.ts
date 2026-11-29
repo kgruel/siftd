@@ -3,9 +3,14 @@
 // with the distance they sail, and a count at every destination.
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { HELD, MERGED, resetTargets } from '../lib/field/store';
-import { ARC_LEVELS, ARC_SEGS, BEAM_CAP, GHOSTS, allocate, arcRamp, ghostStrokes, ghostSummary, ghostsOf, liftFor, readoutBox, resetGhosts } from '../lib/field/ghosts';
+import { ARC_LEVELS, ARC_SEGS, BEAM_CAP, CAPTION_PX, GHOSTS, allocate, arcRamp, captionW, ghostCounts, ghostStrokes, ghostSummary, ghostsOf, liftFor, readoutBox, resetGhosts } from '../lib/field/ghosts';
 import { skyAt } from '../lib/field/strata';
 import { BAY_TOP } from '../lib/table';
+import { targetsFor } from '../lib/field/store';
+import { seedCorpus } from '../lib/corpus';
+import { sift } from '../lib/sift';
+import { conv } from './fixtures';
+import { HOUR, NOW } from './pass2-kit';
 import { resetLens } from '../lib/field/lens';
 import { resetSim } from '../lib/field/sim';
 import { resetDraw } from '../lib/field/draw';
@@ -281,6 +286,63 @@ group('the stroke', () => {
     const top = 0.5;
     const sum = 1 - crowd.reduce((p, q) => p * (1 - top * g.w[q]! * g.a[q]!), 1);
     expect(sum).toBeLessThanOrEqual(BEAM_CAP + 0.02);
+  });
+});
+
+group('how many: a count at each destination', () => {
+  test('the canvas\'s counts are the lift button\'s, one per destination, beside where its arcs land', async () => {
+    const VENDORS = ['anthropic', 'openai', 'google'], WS = ['alpha', 'beta', 'gamma'];
+    const all = Array.from({ length: 300 }, (_, i) => conv({
+      vendor: VENDORS[i % 3]!, name: WS[Math.floor(i / 3) % 3]!, workspace: `/w/${WS[Math.floor(i / 3) % 3]}`,
+      at: NOW - i * 3 * HOUR, tokens: 1000 + i * 37, cost: i % 7 === 0 ? null : 0.5 + i * 0.31,
+    }));
+    seedCorpus(all);
+    try {
+      for (const [stack, arrange] of [['by:anthropic|in:alpha', 'when'], ['by:anthropic|in:alpha', 'ws'], ['7d|by:anthropic', 'when'], ['7d|by:anthropic', 'plate']] as const) {
+        const sieve = await sift([stack, '', '', 120, arrange, '', 1440, 900, 0, '', NOW], {} as never, {} as never) as Awaited<ReturnType<typeof sift>>;
+        const t = targetsFor(sieve.fieldSeq)!;
+        for (const mesh of sieve.meshes.filter((m) => !m.slot)) {
+          resetGhosts();
+          const g = ghostsOf(t, mesh.n - 1);
+          // The lift note's numbers, in its order, are ghostCounts'.
+          const said = [...mesh.liftNote.matchAll(/(\d+) to /g)].map((m) => Number(m[1]));
+          expect([stack, mesh.n, ghostCounts(g).map((c) => c.n)]).toEqual([stack, mesh.n, said]);
+          // Each is on the canvas: `+N` over a bay downstream; the pan's as `+N`, or as its edge's caption when all lie past it.
+          for (const { to, n } of ghostCounts(g)) {
+            const mine = g.labels.filter((l) => l.to === to);
+            if (to >= 0) {
+              expect(mine.map((l) => l.text)).toEqual([`+${n}`]);
+              const b = t.bays[to]!;
+              expect(mine[0]!.x).toBeGreaterThanOrEqual(b.x0);
+              expect(mine[0]!.x).toBeLessThanOrEqual(b.x1);
+              expect(mine[0]!.y).toBeGreaterThanOrEqual(BAY_TOP);
+              const box = readoutBox(t, to);
+              if (box) {
+                const w = captionW(mine[0]!.text), l = mine[0]!;
+                const overlap = l.x + w / 2 > box.x0 && l.x - w / 2 < box.x1 && l.y > box.y0 && l.y - CAPTION_PX < box.y1;
+                expect(overlap).toBe(false);
+              }
+            } else {
+              const texts = mine.map((l) => l.text);
+              expect(texts.includes(`+${n}`) || texts.includes(`${n} EARLIER`) || texts.includes(`${n} LATER`)).toBe(true);
+              const plus = mine.find((l) => l.text === `+${n}`);
+              if (plus) { expect(plus.y).toBeGreaterThan(t.fieldY); expect(plus.y).toBeLessThan(t.fieldY + 20); }
+            }
+          }
+        }
+      }
+    } finally { seedCorpus(null); }
+  });
+
+  test('ghostCounts covers the whole bay: the pan and every bay downstream, summing to what it holds', () => {
+    const items = world(4000, { every: DAY / 40 });
+    const band = items.map((_, i) => (i % 4 === 0 ? 0 : i % 4 === 1 ? 1 : i % 4 === 2 ? 2 : 3));
+    const route = items.map((_, i) => (i % 4 === 0 ? [1, 2, 3][(i / 4) % 3]! : 3));
+    const { t } = lay(items, { committed: 3, band, route, stack: 'a|b|c' });
+    const g = ghostsOf(t, 0), counts = ghostCounts(g);
+    expect(counts.map((c) => c.to)).toEqual([-1, 1, 2]);
+    expect(counts.reduce((s, c) => s + c.n, 0)).toBe(1000);
+    expect(g.labels.map((l) => l.text).filter((s) => s.startsWith('+')).sort()).toEqual(counts.map((c) => `+${c.n}`).sort());
   });
 });
 
