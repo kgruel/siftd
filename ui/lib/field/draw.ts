@@ -111,6 +111,17 @@ function bodiesAt(now: number): Strata[] {
   return out;
 }
 
+// ---- Shedding by count: past SHED_AWAKE grains in flight the decoration is given up -----
+// Measured at 20,000 in software raster: one stroked path a lab with a segment a flying grain
+// (the streaks), the in-flight threads (700 strands, 10,000 segments) and one filled path a
+// style of diamonds were 100 to 500 ms of raster in an arrangement's first frames. So above this
+// many awake grains a flight draws no streaks, no threads or trails in flight, and its diamonds
+// as squares (`fillRect`); every grain is still drawn. At a normal count (1,200 or fewer) nothing
+// changes.
+export const SHED_AWAKE = 2000;
+/** Whether a flight of `awake` grains sheds its streaks, threads, trails and diamonds' paths. */
+export const shedsByCount = (awake: number) => awake > SHED_AWAKE;
+
 // ---- Shedding: two long frames in a row give up the decoration, in order -------------
 // 1 the glow, 2 streaks, 3 trails, threads' lighting and tethers in flight, 4 the toss.
 let shed = 0, strikes = 0, lastFrame = -1;
@@ -149,7 +160,7 @@ function room(n: number) {
  * Draw the grains in `pick` (count of them), bucketed. `fx`/`m`: a loupe at fx
  * of magnification m (m 1: none). `snap`: pixel-snap squares (at rest).
  */
-function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: number, fx = 0, m = 1, snap = false, fade: Float32Array | null = null): number {
+function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: number, fx = 0, m = 1, snap = false, fade: Float32Array | null = null, squares = false): number {
   room(count);
   counts.fill(0);
   const { x, y, r, a, f } = S;
@@ -159,7 +170,8 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
     if (fl & MERGED && !fade) { keyOf[k] = -1; continue; }
     const step = Math.round(a[i]! * (fade ? fade[i]! : 1) * ALPHAS) - 1;
     if (step < 0) { keyOf[k] = -1; continue; }
-    const shape = ((beadMode && fl & FIELD) || fl & JEWEL ? 4 : 0) + (fl & HOLLOW ? 2 : 0) + (fl & DIAMOND ? 1 : 0);
+    // A big flight's diamonds fly as squares (`squares`): one fillRect each, not a path of thousands of quads.
+    const shape = ((beadMode && fl & FIELD) || fl & JEWEL ? 4 : 0) + (fl & HOLLOW ? 2 : 0) + (fl & DIAMOND && !squares ? 1 : 0);
     const key = (shape * COLOURS + S.c[i]!) * ALPHAS + Math.min(ALPHAS - 1, step);
     keyOf[k] = key; counts[key + 1]!++;
   }
@@ -900,7 +912,8 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
     const { awake, awakeN } = S;
     // Streaks: each flying grain trails its last 80 ms, 1 px, its tint at 35%. A swarm streaks once,
     // behind its first grain; the rest ride the thread as beads.
-    if (shed < 2 && !still) {
+    const many = shedsByCount(awakeN);
+    if (shed < 2 && !still && !many) {
       c.lineWidth = 1;
       for (let col = 0; col < COLOURS; col++) {
         c.strokeStyle = P.streak[col]!;
@@ -919,10 +932,10 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
       }
     }
     c.globalCompositeOperation = dark ? 'lighter' : 'source-over';
-    if (t.mode === 'plate' && shed < 3) drawTrails(c, P, t, awake, awakeN);
+    if (t.mode === 'plate' && shed < 3 && !many) drawTrails(c, P, t, awake, awakeN);
     c.globalCompositeOperation = 'source-over';
-    if (t.strandStart.length > 1) drawStrands(c, P, t, (k) => !strandAsleep(t, k), P.thread);
-    drawGrains(c, P, awake, awakeN, frame.scale, 0, 1, false, fades(t));
+    if (t.strandStart.length > 1 && !many) drawStrands(c, P, t, (k) => !strandAsleep(t, k), P.thread);
+    drawGrains(c, P, awake, awakeN, frame.scale, 0, 1, false, fades(t), many);
     c.globalCompositeOperation = 'source-over';
   } else shed = 0;
 

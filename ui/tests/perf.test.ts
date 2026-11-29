@@ -1,9 +1,14 @@
 // What keeps a pointer move and a flight inside the frame budget (MOTION.md, "Painting"):
 // the loupe's own small canvas, the rule that moves it, and the stage canvases' true size.
-import { describe as group, expect, test } from 'bun:test';
+import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { LOUPE_W, LOUPE_ZONE, loupeLeft } from '../lib/field/draw';
-import { LOUPE_R } from '../lib/field/lens';
+import { LOUPE_W, LOUPE_ZONE, SHED_AWAKE, loupeLeft, resetDraw, shedsByCount } from '../lib/field/draw';
+import { LOUPE_R, resetLens } from '../lib/field/lens';
+import { DIAMOND, FIELD, blankTargets, keepTargets, resetTargets, type Targets } from '../lib/field/store';
+import { resetSim } from '../lib/field/sim';
+import { drawField } from '../lib/field';
+
+beforeEach(() => { resetSim(); resetTargets(); resetLens(); resetDraw(); });
 
 const contract = readFileSync(new URL('../app.contract', import.meta.url), 'utf8');
 
@@ -56,5 +61,59 @@ group('the stage canvases are the stage\'s height', () => {
   test('the fly layer is handed the pointer only for a brush or a swarm that spills past the loupe', () => {
     expect(contract).toContain('canvas surface=fieldFly(sieve.fieldSeq, still, flyX, flyY,');
     expect(contract).toContain('derive flyX = down or lens.spill ? px : -1');
+  });
+});
+
+/** n diamonds (sub-agents) resting in a row at y; a second answer moves the first `moved` of them. */
+function diamonds(n: number, y: (i: number) => number, draft = ''): Targets {
+  const t = blankTargets(n);
+  for (let i = 0; i < n; i++) { t.x[i] = 100 + (i % 1200); t.y[i] = y(i); t.r[i] = 2; t.a[i] = 1; t.mass[i] = 1; t.f[i] = FIELD | DIAMOND; }
+  t.ids = Array.from({ length: n }, (_, i) => `d${i}`);
+  t.width = 1440; t.height = 900; t.fieldY = 74; t.fieldH = 140; t.stageH = 238; t.draft = draft;
+  keepTargets(t);
+  return t;
+}
+function recorder() {
+  const calls: string[] = [];
+  const ctx: any = new Proxy({ fillStyle: '#1c1a16', strokeStyle: '', lineWidth: 1, globalAlpha: 1, globalCompositeOperation: 'source-over' }, {
+    get(target, k) { if (k in target) return (target as any)[k]; return (...a: unknown[]) => { calls.push(String(k)); void a; }; },
+    set(target, k, v) { if (k === 'fillStyle' && v === 'currentColor') v = '#1c1a16'; (target as any)[k] = v; return true; },
+  });
+  return { ctx, calls };
+}
+const frame = (time: number, cause = 'args') => ({ time, mounted: 0, cause, causes: [cause], width: 1440, height: 238, pixelWidth: 1440, pixelHeight: 238, scale: 1 }) as any;
+/** Fly `n` diamonds, `moved` of them tossed; the fly layer's calls in its second frame. */
+function flight(n: number, moved: number) {
+  const a = diamonds(n, () => 200);
+  const fly = recorder();
+  // The first answer lands at once (as under reduced motion), so the second is a flight, not the pour.
+  drawField('fieldStill', [a.seq, true], recorder().ctx, frame(0, 'mount'));
+  drawField('fieldFly', [a.seq, true, -1, -1, false, -1, '', '', -1, ''], fly.ctx, frame(0, 'mount'));
+  const b = diamonds(n, (i) => (i < moved ? 120 : 200), 'x');
+  drawField('fieldFly', [b.seq, false, -1, -1, false, -1, '', '', -1, ''], fly.ctx, frame(16));
+  fly.calls.length = 0;
+  drawField('fieldFly', [b.seq, false, -1, -1, false, -1, '', '', -1, ''], fly.ctx, frame(40, 'frame'));
+  return fly.calls;
+}
+
+group('a big flight sheds by count, never a grain', () => {
+  test('the threshold is about 2,000 awake grains, far above a normal count', () => {
+    expect(SHED_AWAKE).toBe(2000);
+    expect(shedsByCount(1200)).toBe(false);
+    expect(shedsByCount(SHED_AWAKE)).toBe(false);
+    expect(shedsByCount(SHED_AWAKE + 1)).toBe(true);
+  });
+
+  test('past it, flying diamonds are squares (one fillRect each) and no streak is stroked; every grain is drawn', () => {
+    const calls = flight(3000, 2600);
+    expect(calls.filter((c) => c === 'fillRect').length).toBeGreaterThanOrEqual(2600);
+    expect(calls.filter((c) => c === 'moveTo').length).toBeLessThan(200);
+    expect(calls).not.toContain('closePath');
+  });
+
+  test('under it, a flight keeps its diamonds and its streaks', () => {
+    const calls = flight(1000, 600);
+    expect(calls.filter((c) => c === 'moveTo').length).toBeGreaterThanOrEqual(600);
+    expect(calls).toContain('stroke');
   });
 });
