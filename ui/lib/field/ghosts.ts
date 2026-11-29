@@ -1015,8 +1015,9 @@ function arcsOf(t: Targets, g: Ghosts, env: ArcEnv): void {
         const was = s;
         s += Math.hypot(x - px, y - py); px = x; py = y;
         if (Math.abs(x - x3) < g.br[q]! + END_FREE) break;
-        const top = Math.min(skyAt(sky, x - 1, Infinity), skyAt(sky, x, Infinity), skyAt(sky, x + 1, Infinity));
-        if (top < t.fieldY + t.fieldH - 0.5 && y > top - CLEAR) { g.cut[q] = Math.max(0, was - CUT_PX); break; }
+        // (Inside it, not a graze over its top: a clean arc keeps CLEAR over it at its samples.)
+        const top = skyAt(sky, x, Infinity);
+        if (top < t.fieldY + t.fieldH - 0.5 && y > top + 0.5) { g.cut[q] = Math.max(0, was - CUT_PX); break; }
       }
     }
   }

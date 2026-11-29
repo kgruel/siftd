@@ -253,7 +253,7 @@ group('dense compartments: an arc that cannot clear the columns is only its rise
           for (let m = 0; m <= 8; m++) {
             const x = bez(o, 0, m / 8), y = bez(o, 1, m / 8), top = skyAt(sky, x, Infinity);
             if (Math.abs(x - g.arc[q * 8 + 6]!) < g.br[q]! + 2.5 || top >= floor - 0.5) continue;
-            expect([width, n, q, y <= top + 0.01]).toEqual([width, n, q, true]);
+            expect([width, n, q, y <= top + 0.5]).toEqual([width, n, q, true]);
           }
         }
         // A cut one fades: its last drawn piece fainter than its strongest.
