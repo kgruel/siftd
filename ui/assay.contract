@@ -10,7 +10,7 @@
 // tables never move. Canvases are hidden from assistive technology and out of the
 // Tab order: each pressable mark on them has a real button as its twin.
 use Assay, Line, Fact, Figure, KindRow, FlowStage, FlowItem, Aim, Spot, WeekRow, ToolRow, ToolNote, FloorRow, FloorSheet, LabelRow, Row, Quote from "./shapes.contract"
-use Stamp, Meta, Display, PanMark, RowLine from "./parts.contract"
+use Stamp, Meta, Display, PanMark, RowLine, KeySwitch, Key from "./parts.contract"
 use Fact as FactStyle from "./parts.contract"
 use Mark from "./marks.contract"
 
@@ -18,11 +18,23 @@ use Mark from "./marks.contract"
 fn shown(inView: string, plate: string): bool = inView.split(",").includes(plate)
 
 fn roman(n: number): string = n == 1 ? "I" : n == 2 ? "II" : n == 3 ? "III" : n == 4 ? "IV" : n == 5 ? "V" : n == 6 ? "VI" : n == 7 ? "VII" : ""
+// A checked figure the hero's cells already show (the margin does not repeat it).
+fn tiled(label: string): bool = label == "conversations" or label == "days worked" or label == "failed calls"
 fn dotSize(level: number): number = level == 0 ? 2 : level == 1 ? 3 : level == 2 ? 4.5 : level == 3 ? 6 : 7.5
-// Plate I's hatches, for the table's swatches: the same kinds the canvas draws.
-fn swatchColor(h: string): string = h == "solid" ? "ink" : h == "mute" ? "ink.mute" : h == "diagonal" ? "line.soft" : "page"
+// Plate I's section hatches, for the table's swatches: the same token inks the canvas draws (lib/plates/ink.ts
+// `fillKind`): poché in ink, a grey poché, 45-degree hatching in the faint ink, courses and cross-hatching in
+// the soft ink, on the slab's ground.
+fn swatchColor(h: string): string = h == "solid" ? "ink" : h == "mute" ? "ink.mute" : "raised"
 fn swatchImage(h: string): string =
-  h == "solid" or h == "mute" ? "none" : h == "diagonal" ? "repeating-linear-gradient(45deg, var(--ink.faint) 0 1px, transparent 1px 4px)" : h == "vertical" ? "repeating-linear-gradient(90deg, var(--ink.soft) 0 1px, transparent 1px 3.6px)" : h == "cross" ? "repeating-linear-gradient(45deg, var(--ink.soft) 0 1px, transparent 1px 4.5px), repeating-linear-gradient(-45deg, var(--ink.soft) 0 1px, transparent 1px 4.5px)" : "repeating-linear-gradient(0deg, var(--ink.soft) 0 1px, transparent 1px 3.6px)"
+  h == "solid" or h == "mute" ? "none" : h == "diagonal" ? "repeating-linear-gradient(-45deg, ink.faint 0 1px, transparent 1px 4px)" : h == "vertical" ? "repeating-linear-gradient(90deg, ink.soft 0 1px, transparent 1px 3px)" : h == "cross" ? "repeating-linear-gradient(45deg, ink.soft 0 0.8px, transparent 0.8px 5px), repeating-linear-gradient(-45deg, ink.soft 0 0.8px, transparent 0.8px 5px)" : "repeating-linear-gradient(0deg, ink.soft 0 1px, transparent 1px 3px)"
+
+// A plate laid on the drafting table: a plaster slab by Day, a slate plate in the bath by Night, in a
+// hairline frame. It lies flat (only the struck card casts), and nothing in it is another slab.
+style Specimen
+  background-color="raised"
+  border="1px solid var(--line)"
+  border-radius=2
+  min-width=0
 
 // A floor opens in place: 200 ms in, nothing else moves.
 keyframes floorIn
@@ -38,6 +50,45 @@ component AssayPage
     query: string
     wide: bool
     // What the pointer is on (App's `plateAt`), where, a drag's start, the focused twin.
+    at: Aim
+    aimPlate: string
+    aimX: number
+    aimY: number
+    aimX0: number
+    aimY0: number
+    aimDown: bool
+    aimFocus: string
+    sheets: FloorSheet[]
+    floorsOpen: string
+    pick: action
+    setWeigh: action
+    idle: action
+    move: action
+    leave: action
+    press: action
+    release: action
+    aimOn: action
+    aimOff: action
+    toggleFloor: action
+  view
+    column flex=1 min-height=0 min-width=0
+      // On a wide window the basis stands on the pan's title line above the page, at its right edge,
+      // so the head is one level: pulled up by its own height, outside the scroll's clip. On a narrow
+      // one it is the page's first line. (One instance: a key with travel is inlined at every use.)
+      if kept > 0
+        BasisKeys(weigh=weigh, wide=wide, still=still, setWeigh=setWeigh)
+      AssayBody(assay=assay, kept=kept, loading=loading, still=still, weigh=weigh, query=query, wide=wide, at=at, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus, sheets=sheets, floorsOpen=floorsOpen,
+        pick=pick, setWeigh=setWeigh, idle=idle, move=move, leave=leave, press=press, release=release, aimOn=aimOn, aimOff=aimOff, toggleFloor=toggleFloor)
+
+component AssayBody
+  props
+    assay: Assay
+    kept: number
+    loading: bool
+    still: bool
+    weigh: string
+    query: string
+    wide: bool
     at: Aim
     aimPlate: string
     aimX: number
@@ -106,226 +157,252 @@ component AssayPage
             text "Nothing in the pan to weigh." class=Display font-size=20 color="ink"
           text "Lift a mesh, or turn one over to keep what it was holding." class=FactStyle color="ink.mute"
       else
-        column gap=56 width=assay.fullW max-width="100%" opacity=(loading and not assay.ready ? 0.4 : 1)
-          // ---- The masthead: which certificate, what was weighed, and on what basis.
-          column gap=10 padding="6px 0 0"
-            row align-items="baseline" gap=18 flex-wrap="wrap"
-              row align-items="baseline" gap=10 flex=1 min-width=0
+        // ---- The drafting table: every plate a slab laid on it, the ground between them its tie holes.
+        view position="relative" width=assay.fullW max-width="100%" flex="none" opacity=(loading and not assay.ready ? 0.4 : 1)
+          Ground()
+          column position="relative" gap=42 padding="14px 0 0" min-width=0
+
+            // ---- The certificate: the dividend, its stamped cells, and the checked figures beside it.
+            column class=Specimen testId="hero-slab"
+              row align-items="center" column-gap=12 row-gap=4 flex-wrap="wrap" padding=`10px ${assay.crop}px 9px` border-bottom="1px solid var(--line)"
+                row align-items="center" gap=8 flex="none" color="ink" role="heading" aria-level=2 aria-label=`The certificate, number ${assay.number}` testId="certificate-head"
+                  PanMark(size=14, state="kept")
+                  text "the certificate" class=Stamp color="ink.soft"
                 if assay.title != "The assay of the pan"
                   text assay.title class=Stamp color="kept.ink" testId="assay-title"
-                text `certificate no. ${assay.number}` class=Stamp color="ink.soft" testId="certificate-number"
-              row gap=14 align-items="baseline" role="group" aria-label="Weigh the page by"
-                text "basis" class=Stamp aria-hidden=true
-                Basis(name="count", said="Weigh by conversations", on=(weigh == "count"), press=setWeigh("count"))
-                Basis(name="tokens", said="Weigh by tokens", on=(weigh == "tokens"), press=setWeigh("tokens"))
-                Basis(name="cost", said="Weigh by cost", on=(weigh == "cost"), press=setWeigh("cost"))
-            view height=3 border-top="1.5px solid var(--ink)" border-bottom="0.5px solid var(--ink)" aria-hidden=true
-            row gap=8 flex-wrap="wrap" class=FactStyle font-size=12 color="ink.mute"
-              text assay.weighed color="ink.soft" testId="weighed"
-              text "·" aria-hidden=true
-              text assay.span testId="assay-span"
-              text "·" aria-hidden=true
-              text assay.issued
+                view flex=1 aria-hidden=true
+                // The stamp last in the row, so it ends on the slab's whole-pixel edge and stays sharp.
+                text assay.issued class=Meta testId="assay-issued"
+                text `no. ${assay.number}` class=Stamp color="ink.soft" testId="certificate-number"
+              row column-gap=44 row-gap=24 flex-wrap="wrap" align-items="flex-start" padding=`20px ${assay.crop}px 20px`
+                // The dividend as the card sets it. The sentence it stands for is read, not shown.
+                column gap=0 width=assay.bodyW max-width="100%" min-width=0 testId="hero"
+                  text assay.heroSaid role="heading" aria-level=2 position="absolute" width="0.0625rem" height="0.0625rem" overflow="hidden" clip-path="path('M0 0 Z')" white-space="nowrap" testId="headline"
+                  text assay.heroLabel font-style="italic" font-size=(wide ? 26 : 21) line-height=1.2 color="ink" aria-hidden=true
+                  text assay.heroFigure class=Display font-size=(wide ? 96 : 60) line-height=1.08 letter-spacing="-0.03em" font-variant-numeric="tabular-nums" aria-hidden=true testId="hero-figure"
+                    color=(assay.heroFigure == "–" ? "ink.mute" : assay.heroLabel == "Caching kept" ? "kept" : "ink")
+                  // One line of figures, its cache share the page's one living figure, in moss.
+                  row flex-wrap="wrap" class=FactStyle font-size=13 color="ink.soft" padding="8px 0 0" aria-hidden=true testId="hero-line"
+                    if assay.heroCache == ""
+                      text assay.heroLine
+                    else
+                      text assay.heroLine.slice(0, assay.heroLine.indexOf(assay.heroCache)) white-space="pre"
+                      text assay.heroCache color="moss" white-space="pre"
+                      text assay.heroLine.slice(assay.heroLine.indexOf(assay.heroCache) + assay.heroCache.length) white-space="pre"
+                  // Four stamped cells, flat, in one ruled row: a stamp for the label, telemetry for the figure.
+                  row margin="22px 0 0" border-top="1px solid var(--line.strong)" border-bottom="1px solid var(--line)" flex-wrap="wrap" testId="tiles"
+                    for f, i in assay.tiles key=f.label
+                      Tile(f=f, first=(i == 0 or (not wide and i == 2)), w=(wide ? floor(assay.bodyW / 4) : floor(assay.bodyW / 2)), pick=pick)
+                column gap=6 width=assay.marginW max-width="100%" min-width=0 testId="certificate"
+                  for f in assay.certificate.filter(f => not tiled(f.label)) key=f.label
+                    Checked(f=f, pick=pick)
 
-          // ---- The hero and Plate I, with the certificate in the margin.
-          row column-gap=44 row-gap=40 flex-wrap="wrap" align-items="flex-start"
-            column gap=32 width=assay.bodyW max-width="100%" min-width=0
-              // The dividend as the card sets it. The sentence it stands for is read, not shown.
-              column gap=0 testId="hero"
-                text assay.heroSaid role="heading" aria-level=2 position="absolute" width="0.0625rem" height="0.0625rem" overflow="hidden" clip-path="path('M0 0 Z')" white-space="nowrap" testId="headline"
-                text assay.heroLabel font-style="italic" font-size=(wide ? 26 : 21) line-height=1.2 color="ink" aria-hidden=true
-                text assay.heroFigure class=Display font-size=(wide ? 96 : 60) line-height=1.08 letter-spacing="-0.03em" font-variant-numeric="tabular-nums" aria-hidden=true testId="hero-figure"
-                  color=(assay.heroFigure == "–" ? "ink.mute" : assay.heroLabel == "Caching kept" ? "kept" : "ink")
-                text assay.heroLine class=FactStyle font-size=13 color="ink.soft" padding="8px 0 0" aria-hidden=true testId="hero-line"
-              column gap=10
-                PlateHead(n=1, title="the token ledger", note=(weigh == "cost" ? "dollars above · tokens below" : "tokens above · dollars below"))
-                canvas surface=plateOne(assay.seq, still, shown(inView, "one")) width=assay.bodyW height=200 min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.oneCaption tabindex=-1 intersect=seen("one") testId="plate-one"
+            // ---- Plate I: the token ledger, across the table.
+            column class=Specimen testId="plate-one-slab"
+              PlateHead(n=1, title="the token ledger", note=(weigh == "cost" ? "dollars above · tokens below" : "tokens above · dollars below"), crop=assay.crop)
+              canvas surface=plateOne(assay.seq, still, shown(inView, "one")) width=assay.oneW height=assay.oneH flex="none" min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.oneCaption tabindex=-1 intersect=seen("one") testId="plate-one"
+              column gap=6 padding=`0 ${assay.crop}px 10px`
                 Disclose(open=oneTable, press=toggleOneTable, id="plate-one-table")
                 if oneTable
                   KindTable(kinds=assay.kinds)
-            column gap=6 width=assay.marginW max-width="100%" min-width=0 padding=(assay.twoCols ? "40px 0 0" : "0") testId="certificate"
-              text "the certificate" class=Stamp color="ink.soft" role="heading" aria-level=2
-              view height=1 background-color="ink.mute" aria-hidden=true
-              for f in assay.certificate key=f.label
-                Checked(f=f, pick=pick)
 
-          // ---- Plate II: the course of the weight, harness to bill.
-          column gap=12 testId="plate-flow"
-            PlateHead(n=2, title="the course of the weight", note=`by ${weigh == "count" ? "conversations" : weigh}${assay.flowNote == "" ? "" : ` · ${assay.flowNote}`}`)
-            canvas surface=plateFlow(assay.seq, still, shown(inView, "flow"), (aimPlate == "flow" ? aimX : -1), (aimPlate == "flow" ? aimY : -1), (aimPlate == "flow" ? aimFocus : "")) width=assay.flowW height=assay.flowH min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.flowCaption tabindex=-1 intersect=seen("flow") testId="flow"
-              cursor=(aimPlate == "flow" and (at.token != "" or at.pooled) ? "pointer" : "default")
-              pointermove=move("flow") pointerdown=press("flow") pointerup=release("flow") hover=leave("flow")
-            // The running caption: the lineage under the pointer (or the focused twin), one line.
-            Running(text=(aimPlate == "flow" ? at.caption : ""), id="flow-caption")
-            Disclose(open=flowTable, press=toggleFlowTable, id="flow-table")
-            // The keyboard's way through the flow: a list a stage, a button a node.
-            if flowTable
-              row column-gap=22 row-gap=18 flex-wrap="wrap" align-items="flex-start" role="group" aria-label="The flow as five lists" testId="flow-lists"
-                for s in assay.stages key=s.stage
-                  column gap=2 flex="1 1 10rem" min-width=0 role="group" aria-label=s.title testId=`stage-${s.stage}`
-                    text s.title class=Stamp color="ink.soft" padding="0 0 5px" border-bottom="1px solid var(--line)" aria-hidden=true
-                    for it in s.items key=it.key
-                      StageButton(it=it, lit=(aimPlate == "flow" and (aimFocus == it.key or at.key == it.key)), press=twin(it.token, it.pooled), aim=aimOn("flow", it.key), unaim=aimOff)
+            // ---- Plate II: the course of the weight, harness to bill.
+            column class=Specimen testId="plate-flow"
+              PlateHead(n=2, title="the course of the weight", note=`by ${weigh == "count" ? "conversations" : weigh}${assay.flowNote == "" ? "" : ` · ${assay.flowNote}`}`, crop=assay.crop)
+              canvas surface=plateFlow(assay.seq, still, shown(inView, "flow"), (aimPlate == "flow" ? aimX : -1), (aimPlate == "flow" ? aimY : -1), (aimPlate == "flow" ? aimFocus : "")) width=assay.flowW height=assay.flowH flex="none" min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.flowCaption tabindex=-1 intersect=seen("flow") testId="flow"
+                cursor=(aimPlate == "flow" and (at.token != "" or at.pooled) ? "pointer" : "default")
+                pointermove=move("flow") pointerdown=press("flow") pointerup=release("flow") hover=leave("flow")
+              column gap=6 padding=`0 ${assay.crop}px 10px`
+                // The running caption: the lineage under the pointer (or the focused twin), one line.
+                Running(text=(aimPlate == "flow" ? at.caption : ""), id="flow-caption")
+                Disclose(open=flowTable, press=toggleFlowTable, id="flow-table")
+                // The keyboard's way through the flow: a list a stage, a button a node.
+                if flowTable
+                  row column-gap=22 row-gap=18 flex-wrap="wrap" align-items="flex-start" padding="6px 0 6px" role="group" aria-label="The flow as five lists" testId="flow-lists"
+                    for s in assay.stages key=s.stage
+                      column gap=2 flex="1 1 10rem" min-width=0 role="group" aria-label=s.title testId=`stage-${s.stage}`
+                        text s.title class=Stamp color="ink.soft" padding="0 0 5px" border-bottom="1px solid var(--line)" aria-hidden=true
+                        for it in s.items key=it.key
+                          StageButton(it=it, lit=(aimPlate == "flow" and (aimFocus == it.key or at.key == it.key)), press=twin(it.token, it.pooled), aim=aimOn("flow", it.key), unaim=aimOff)
 
-          // ---- Plates III and IV: the days and the hours.
-          row column-gap=56 row-gap=48 flex-wrap="wrap" align-items="flex-start"
-            column gap=12 min-width=0 flex=(assay.daysForm == "page" ? "0 1 auto" : "1 1 100%") testId="plate-days"
-              PlateHead(n=3, title="the days", note=`area ${weigh == "count" ? "conversations" : weigh} · colour the lab`)
-              view position="relative" width=assay.daysW height=assay.daysH max-width="100%" flex="none"
-                canvas surface=plateDays(assay.seq, still, shown(inView, "days"), (aimPlate == "days" ? aimX : -1), (aimPlate == "days" ? aimY : -1), aimX0, aimY0, (aimPlate == "days" and aimDown)) width=assay.daysW height=assay.daysH min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.daysSentence tabindex=-1 intersect=seen("days") testId="days"
-                  position="absolute" top=0 left=0 touch-action="none"
-                  cursor=(aimPlate == "days" and at.token != "" ? "pointer" : "default")
-                  pointermove=move("days") pointerdown=press("days") pointerup=release("days") hover=leave("days")
-                for s in assay.daySpots key=s.key
-                  SpotButton(s=s, press=pick(s.token))
-              Running(text=(aimPlate == "days" ? at.caption : ""), id="days-caption")
-              Disclose(open=daysTable, press=toggleDaysTable, id="days-table")
-              if daysTable
-                column gap=0 role="list" aria-label="The days, by week" testId="weeks"
-                  for w in assay.weeks key=w.key
-                    row gap=10 align-items="center" min-height=28 border-top="1px solid var(--line.soft)" role="listitem" flex-wrap="wrap"
-                      button press=pick(w.token) appearance="none" cursor="pointer" class=Meta color="ink" flex="0 0 8.5rem" text-align="left" padding="4px 0" aria-label=`Week ${w.label}: ${w.value}. Sift by it.`
-                        text w.label
-                      text w.value class=FactStyle font-size=11 flex="0 0 13rem"
-                      row gap=4 flex-wrap="wrap"
-                        for d in w.days key=d.key
-                          button press=pick(d.token) appearance="none" cursor="pointer" min-width=26 height=22 class=FactStyle font-size=11 color="ink" border="1px solid var(--line)" border-radius=2 aria-label=d.said
-                            text d.text
-            column gap=12 min-width=0 flex="0 1 auto" testId="plate-dial"
-              PlateHead(n=4, title="the hours", note=`rim ${weigh == "count" ? "conversations" : weigh} · rings mon to sun`)
-              row column-gap=28 row-gap=16 flex-wrap="wrap" align-items="flex-start"
-                canvas surface=plateDial(assay.seq, still, shown(inView, "dial"), (aimPlate == "dial" ? aimX : -1), (aimPlate == "dial" ? aimY : -1), (aimPlate == "dial" ? aimFocus : "")) width=assay.dialSize height=assay.dialSize flex="none" min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.dialSentence tabindex=-1 intersect=seen("dial") testId="dial"
-                  cursor=(aimPlate == "dial" and at.token != "" ? "pointer" : "default")
-                  pointermove=move("dial") pointerdown=press("dial") pointerup=release("dial") hover=leave("dial")
-                column gap=6 width=200 padding="18px 0 0"
-                  for f in assay.dialFacts key=f.label
-                    Checked(f=f, pick=pick)
-              Running(text=(aimPlate == "dial" ? at.caption : ""), id="dial-caption")
-              // The dial's twin: an hour a button, a weekday a button.
-              row gap=2 flex-wrap="wrap" max-width=620 role="group" aria-label="Sift by an hour" testId="hours"
-                for h in assay.hours key=h.key
-                  button press=pick(h.token) appearance="none" cursor="pointer" width=23 height=34 display="flex" flex-direction="column" justify-content="flex-end" align-items="center" gap=2 aria-label=h.said focus=aimOn("dial", h.key) blur=aimOff testId=`hour-${h.text}`
-                    view width=10 height=(2 + h.y * 14) background-color=(aimPlate == "dial" and aimFocus == h.key ? "kept" : "ink.soft") aria-hidden=true
-                    text h.text class=FactStyle font-size=9.5 color="ink.mute"
-              row gap=6 flex-wrap="wrap" role="group" aria-label="Sift by a weekday" testId="weekdays"
-                for d in assay.weekdays key=d.key
-                  button press=pick(d.token) appearance="none" cursor="pointer" class=Stamp padding="5px 7px" border="1px solid var(--line)" border-radius=2 color=(aimPlate == "dial" and aimFocus == d.key ? "kept.ink" : "ink.soft") aria-label=d.said focus=aimOn("dial", d.key) blur=aimOff testId=`weekday-${d.text}`
-                    text d.text
+            // ---- Plates III and IV and Table V: the days, the hours and the tools, side by side as they fit
+            // (a long span's calendar takes the table's width; the dial and the tools then share a row).
+            row column-gap=42 row-gap=42 flex-wrap="wrap" align-items="flex-start"
+              column class=Specimen flex=(assay.daysForm == "page" ? "0 1 auto" : "1 1 100%") testId="plate-days"
+                PlateHead(n=3, title="the days", note=`area ${weigh == "count" ? "conversations" : weigh} · colour the lab`, crop=assay.crop)
+                view position="relative" width=assay.daysW height=assay.daysH max-width="100%" flex="none"
+                  canvas surface=plateDays(assay.seq, still, shown(inView, "days"), (aimPlate == "days" ? aimX : -1), (aimPlate == "days" ? aimY : -1), aimX0, aimY0, (aimPlate == "days" and aimDown)) width=assay.daysW height=assay.daysH min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.daysSentence tabindex=-1 intersect=seen("days") testId="days"
+                    position="absolute" top=0 left=0 touch-action="none"
+                    cursor=(aimPlate == "days" and at.token != "" ? "pointer" : "default")
+                    pointermove=move("days") pointerdown=press("days") pointerup=release("days") hover=leave("days")
+                  for s in assay.daySpots key=s.key
+                    SpotButton(s=s, crop=assay.crop, press=pick(s.token))
+                column gap=6 padding=`0 ${assay.crop}px 10px`
+                  Running(text=(aimPlate == "days" ? at.caption : ""), id="days-caption")
+                  Disclose(open=daysTable, press=toggleDaysTable, id="days-table")
+                  if daysTable
+                    column gap=0 role="list" aria-label="The days, by week" testId="weeks"
+                      for w in assay.weeks key=w.key
+                        row gap=10 align-items="center" min-height=28 border-top="1px solid var(--line.soft)" role="listitem" flex-wrap="wrap"
+                          button press=pick(w.token) appearance="none" cursor="pointer" class=Meta color="ink" flex="0 0 8.5rem" text-align="left" padding="4px 0" aria-label=`Week ${w.label}: ${w.value}. Sift by it.`
+                            text w.label
+                          text w.value class=FactStyle font-size=11 flex="0 0 13rem"
+                          row gap=4 flex-wrap="wrap"
+                            for d in w.days key=d.key
+                              button press=pick(d.token) appearance="none" cursor="pointer" min-width=26 height=22 class=FactStyle font-size=11 color="ink" border="1px solid var(--line)" border-radius=2 aria-label=d.said
+                                text d.text
+              column class=Specimen flex="0 1 auto" testId="plate-dial"
+                PlateHead(n=4, title="the hours", note=`rim ${weigh == "count" ? "conversations" : weigh} · rings mon to sun`, crop=assay.crop)
+                row column-gap=28 row-gap=8 flex-wrap="wrap" align-items="flex-start"
+                  canvas surface=plateDial(assay.seq, still, shown(inView, "dial"), (aimPlate == "dial" ? aimX : -1), (aimPlate == "dial" ? aimY : -1), (aimPlate == "dial" ? aimFocus : "")) width=assay.dialSize height=assay.dialSize flex="none" min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.dialSentence tabindex=-1 intersect=seen("dial") testId="dial"
+                    cursor=(aimPlate == "dial" and at.token != "" ? "pointer" : "default")
+                    pointermove=move("dial") pointerdown=press("dial") pointerup=release("dial") hover=leave("dial")
+                  column gap=6 width=200 max-width="100%" padding=`${assay.crop + 4}px ${assay.crop}px 0`
+                    for f in assay.dialFacts key=f.label
+                      Checked(f=f, pick=pick)
+                column gap=10 padding=`0 ${assay.crop}px 14px`
+                  Running(text=(aimPlate == "dial" ? at.caption : ""), id="dial-caption")
+                  // The dial's twin: an hour a button, a weekday a button.
+                  row gap=2 flex-wrap="wrap" max-width=620 role="group" aria-label="Sift by an hour" testId="hours"
+                    for h in assay.hours key=h.key
+                      button press=pick(h.token) appearance="none" cursor="pointer" width=23 height=34 display="flex" flex-direction="column" justify-content="flex-end" align-items="center" gap=2 aria-label=h.said focus=aimOn("dial", h.key) blur=aimOff testId=`hour-${h.text}`
+                        view width=10 height=(2 + h.y * 14) background-color=(aimPlate == "dial" and aimFocus == h.key ? "kept" : "ink.soft") aria-hidden=true
+                        text h.text class=FactStyle font-size=9.5 color="ink.mute"
+                  row gap=6 flex-wrap="wrap" role="group" aria-label="Sift by a weekday" testId="weekdays"
+                    for d in assay.weekdays key=d.key
+                      button press=pick(d.token) appearance="none" cursor="pointer" class=Stamp padding="5px 7px" border="1px solid var(--line)" border-radius=2 color=(aimPlate == "dial" and aimFocus == d.key ? "kept.ink" : "ink.soft") aria-label=d.said focus=aimOn("dial", d.key) blur=aimOff testId=`weekday-${d.text}`
+                        text d.text
 
-          // ---- Table V: the tools, and where they failed.
-          column gap=12 testId="table-tools"
-            PlateHead(n=5, title="the tools, and where they failed", note="calls · † failed")
-            row column-gap=44 row-gap=24 flex-wrap="wrap" align-items="flex-start"
-              column gap=0 width=assay.bodyW max-width="100%" min-width=0
-                row gap=10 align-items="baseline" padding="0 0 10px" flex-wrap="wrap"
-                  button press=pick("has:error") appearance="none" cursor="pointer" class=Display font-size=28 color="ink" aria-label=`${assay.failedTotal} failed calls. Sift by them.` testId="failed-total"
-                    text `${assay.failedTotal}†`
-                  text `of ${assay.callsTotal} calls · ${assay.failRate}` class=FactStyle font-size=12.5
-                row gap=10 class=Stamp padding="0 0 4px" border-bottom="1px solid var(--line)" aria-hidden=true
-                  text "tool" flex="0 0 10rem"
-                  text "calls" flex=1
-                  text "failed" flex="0 0 4.5rem" text-align="right"
-                  text "rate" flex="0 0 3.5rem" text-align="right"
-                  text "conv." flex="0 0 3.5rem" text-align="right"
-                for t in assay.tools key=t.name
-                  ToolLine(t=t, pick=pick)
-                if assay.shells.length > 0
-                  text "shell, by family" class=Stamp color="ink.soft" padding="18px 0 4px" border-bottom="1px solid var(--line)"
-                  for t in assay.shells key=t.name
-                    ToolLine(t=t, pick=pick)
-              // Margin notes: the tools that fail more than twice as often as the pan.
-              column gap=8 width=assay.marginW max-width="100%" min-width=0 padding=(assay.twoCols ? "52px 0 0" : "0")
-                if assay.toolNotes.length > 0
-                  text "over twice the pan's rate" class=Stamp color="ink.soft"
-                for n in assay.toolNotes key=n.tool
-                  row gap=6 flex-wrap="wrap" align-items="baseline" class=FactStyle font-size=11.5
-                    text "†" color="ink"
-                    button press=pick(n.token) appearance="none" cursor="pointer" color="ink" text-decoration="underline" aria-label=`${n.tool} failed ${n.failed} times. Sift by those failures.`
-                      text n.tool
-                    text `${n.failed} · ${n.rate} · ${n.conv} conv` color="ink.soft"
-                    if n.model != ""
-                      button press=pick(n.modelToken) appearance="none" cursor="pointer" color="ink.mute" text-decoration="underline" aria-label=`${n.model}. Sift by the model.`
-                        text n.model
+              // ---- Table V: the tools, and where they failed.
+              column class=Specimen flex="1 1 560px" testId="table-tools"
+                PlateHead(n=5, title="the tools, and where they failed", note="calls · † failed", crop=assay.crop)
+                row column-gap=44 row-gap=24 flex-wrap="wrap" align-items="flex-start" padding=`12px ${assay.crop}px 18px`
+                  column gap=0 flex="2 1 26rem" min-width=0
+                    row gap=10 align-items="baseline" padding="0 0 10px" flex-wrap="wrap"
+                      button press=pick("has:error") appearance="none" cursor="pointer" class=Display font-size=28 color="ink" aria-label=`${assay.failedTotal} failed calls. Sift by them.` testId="failed-total"
+                        text `${assay.failedTotal}†`
+                      text `of ${assay.callsTotal} calls · ${assay.failRate}` class=FactStyle font-size=12.5
+                    row gap=10 class=Stamp padding="0 0 4px" border-bottom="1px solid var(--line)" aria-hidden=true
+                      text "tool" flex="0 1 10rem" min-width=0
+                      text "calls" flex="1 1 40px"
+                      text "failed" flex="0 0 3.25rem" text-align="right"
+                      text "rate" flex="0 0 3rem" text-align="right"
+                      text "conv." flex="0 0 2.75rem" text-align="right"
+                    for t in assay.tools key=t.name
+                      ToolLine(t=t, pick=pick)
+                    if assay.shells.length > 0
+                      text "shell, by family" class=Stamp color="ink.soft" padding="18px 0 4px" border-bottom="1px solid var(--line)"
+                      for t in assay.shells key=t.name
+                        ToolLine(t=t, pick=pick)
+                  // Margin notes: the tools that fail more than twice as often as the pan.
+                  column gap=8 flex="1 1 14rem" min-width=0 padding="6px 0 0"
+                    if assay.toolNotes.length > 0
+                      text "over twice the pan's rate" class=Stamp color="ink.soft"
+                    for n in assay.toolNotes key=n.tool
+                      row gap=6 flex-wrap="wrap" align-items="baseline" class=FactStyle font-size=11.5
+                        text "†" color="ink"
+                        button press=pick(n.token) appearance="none" cursor="pointer" color="ink" text-decoration="underline" aria-label=`${n.tool} failed ${n.failed} times. Sift by those failures.`
+                          text n.tool
+                        text `${n.failed} · ${n.rate} · ${n.conv} conv` color="ink.soft"
+                        if n.model != ""
+                          button press=pick(n.modelToken) appearance="none" cursor="pointer" color="ink.mute" text-decoration="underline" aria-label=`${n.model}. Sift by the model.`
+                            text n.model
 
-          // ---- Section VI: the floors.
-          column gap=0 id="floors" testId="floors"
-            column gap=10 padding="0 0 8px"
-              row align-items="baseline" gap=12
-                row align-items="baseline" gap=6 role="heading" aria-level=2 aria-label="Section VI: the floors" id="floors-head" tabindex=-1 outline="none"
+            // ---- Section VI: the floors.
+            column class=Specimen id="floors" testId="floors"
+              row align-items="center" column-gap=12 row-gap=4 flex-wrap="wrap" padding=`12px ${assay.crop}px 10px`
+                row align-items="baseline" gap=6 flex="none" role="heading" aria-level=2 aria-label="Section VI: the floors" id="floors-head" tabindex=-1 outline="none"
                   text "section VI" class=Stamp color="ink.soft"
-                  text "·" class=FactStyle color="ink.mute" aria-hidden=true
+                  text "·" class=FactStyle color="ink.mute" width=8 flex="none" text-align="center" aria-hidden=true
                   text "the floors" class=Stamp color="ink.soft"
-                view flex=1 height=1 background-color="line" align-self="center"
-                text `${assay.floors.length} ${assay.floors.length == 1 ? "workspace" : "workspaces"} · by ${weigh == "count" ? "conversations" : weigh}` class=Meta
-            for f in (allFloors ? assay.floors : assay.floors.slice(0, 12)) key=f.name
-              FloorLine(f=f, open=floorsOpen.split("|").includes(f.name), sheets=sheets.filter(x => x.name == f.name), pick=pick, toggle=toggleFloor(f.name), width=assay.fullW, still=still)
-            if not allFloors and assay.floors.length > 12
-              button press=showAllFloors appearance="none" class=Stamp cursor="pointer" padding="12px 0" align-self="flex-start" color="kept.ink" testId="floors-all"
-                text `all ${assay.floors.length}`
+                view flex="1 1 24px" height=1 background-color="line" aria-hidden=true
+                text `${assay.floors.length} ${assay.floors.length == 1 ? "workspace" : "workspaces"} · by ${weigh == "count" ? "conversations" : weigh}` class=Meta flex="0 1 auto"
+              column gap=0 padding=`0 ${assay.crop}px 6px`
+                for f in (allFloors ? assay.floors : assay.floors.slice(0, 12)) key=f.name
+                  FloorLine(f=f, open=floorsOpen.split("|").includes(f.name), sheets=sheets.filter(x => x.name == f.name), pick=pick, toggle=toggleFloor(f.name), width=(assay.fullW - 2 - 2 * assay.crop), still=still)
+                if not allFloors and assay.floors.length > 12
+                  button press=showAllFloors appearance="none" class=Stamp cursor="pointer" padding="12px 0" align-self="flex-start" color="kept.ink" testId="floors-all"
+                    text `all ${assay.floors.length}`
 
-          // ---- Section VII: the specimen card.
-          column gap=12 testId="card-section"
-            PlateHead(n=7, title="the specimen card", note="1200 × 675 · no conversation text")
-            row column-gap=36 row-gap=16 flex-wrap="wrap" align-items="flex-start"
-              canvas surface=card(assay.seq, cardTheme, cardNames, shown(inView, "card")) width=(wide ? 600 : 358) height=(wide ? 338 : 201) flex="none" min-height=0 color="ink" color-space="display-p3" role="img" aria-label=`The specimen card: ${assay.weighed}, ${assay.span}.` tabindex=-1 intersect=seen("card") testId="card-preview"
-                border="1px solid var(--line)"
-              column gap=8 width=(wide ? 320 : 358) max-width="100%"
-                row gap=12 align-items="baseline" role="group" aria-label="Card theme"
-                  text "theme" class=Stamp aria-hidden=true
-                  Basis(name="follow page", said="Follow the page", on=(cardTheme == ""), press=setCardTheme(""))
-                  text "·" class=FactStyle color="ink.mute" aria-hidden=true
-                  Basis(name="paper", said="Paper", on=(cardTheme == "paper"), press=setCardTheme("paper"))
-                  text "·" class=FactStyle color="ink.mute" aria-hidden=true
-                  Basis(name="obsidian", said="Obsidian", on=(cardTheme == "obsidian"), press=setCardTheme("obsidian"))
-                button press=toggleCardNames appearance="none" class=Stamp cursor="pointer" padding="6px 0" align-self="flex-start" aria-pressed=cardNames color=(cardNames ? "kept.ink" : "ink.mute") testId="card-names"
-                  text (cardNames ? "workspace names: shown" : "workspace names: hidden")
-                row gap=16 align-items="baseline" flex-wrap="wrap"
-                  link href=`/assay/card${query}${query == "" ? "?" : "&"}theme=${cardTheme}&names=${cardNames ? "1" : "0"}` class=Stamp color="kept.ink" text-decoration="none" padding="6px 0" testId="card-open"
-                    text "open the card alone"
-                  button press=copyCard appearance="none" class=Stamp cursor="pointer" padding="6px 0" color="kept.ink" aria-label="Copy the card's address" testId="card-copy"
-                    text "copy link"
-                text "png: ui/tools/card.mjs" class=Meta color="ink.mute"
+            // ---- Section VII: the specimen card, struck, lying on the table beside its slab.
+            row column-gap=42 row-gap=24 flex-wrap="wrap" align-items="flex-start" testId="card-section"
+              column class=Specimen gap=0 width=(wide ? 380 : "100%") max-width="100%"
+                PlateHead(n=7, title="the specimen card", note="", crop=assay.crop)
+                column gap=10 padding=`10px ${assay.crop}px 14px`
+                  text "1200 × 675 · no conversation text" class=Meta testId="plate-7-note"
+                  // The card's ground: the page's own scheme, or Day or Night whatever the page is. A caption,
+                  // then latched keys (no travel: they are pressed once in a while, and each costs nothing).
+                  row gap=6 align-items="center" flex-wrap="wrap" role="group" aria-label="Card theme"
+                    text "theme" class=Meta color="ink.mute" width=44 flex="none" aria-hidden=true
+                    Latch(label="page", said="Follow the page", tid="card-theme-page", on=(cardTheme == ""), press=setCardTheme(""))
+                    Latch(label="day", said="Day: concrete under the sun", tid="card-theme-day", on=(cardTheme == "day"), press=setCardTheme("day"))
+                    Latch(label="night", said="Night: the cyanotype bath", tid="card-theme-night", on=(cardTheme == "night"), press=setCardTheme("night"))
+                  row align-items="center"
+                    Latch(label="workspace names", said="Workspace names on the card", tid="card-names", on=cardNames, press=toggleCardNames)
+                  row gap=16 align-items="baseline" flex-wrap="wrap"
+                    link href=`/assay/card${query}${query == "" ? "?" : "&"}theme=${cardTheme}&names=${cardNames ? "1" : "0"}` class=Stamp color="kept.ink" text-decoration="none" padding="6px 0" testId="card-open"
+                      text "open the card alone"
+                    button press=copyCard appearance="none" class=Stamp cursor="pointer" padding="6px 0" color="kept.ink" aria-label="Copy the card's address" testId="card-copy"
+                      text "copy link"
+                  text "png: ui/tools/card.mjs" class=Meta color="ink.mute"
+              canvas surface=card(assay.seq, cardTheme, cardNames, shown(inView, "card")) width=(wide ? 600 : 358) height=(wide ? 338 : 201) max-width="100%" flex="none" min-height=0 color="ink" color-space="display-p3" role="img" aria-label=`The specimen card: ${assay.weighed}, ${assay.span}.` tabindex=-1 intersect=seen("card") testId="card-preview"
 
-          // ---- The colophon: figures, the labels, the heaviest six, and the notes.
-          column gap=22 testId="colophon"
-            row align-items="baseline" gap=12
-              row align-items="baseline" gap=6 role="heading" aria-level=2 aria-label="Colophon: the whole archive"
-                text "colophon" class=Stamp color="ink.soft"
-                text "·" class=FactStyle color="ink.mute" aria-hidden=true
-                text "the whole archive" class=Stamp color="ink.soft"
-              view flex=1 height=1 background-color="line" align-self="center"
-            row column-gap=32 row-gap=12 flex-wrap="wrap"
-              for f in assay.archive key=f.label
-                column gap=3
-                  text f.value class=FactStyle color="ink" font-size=13
-                  text f.label class=Stamp
-            if assay.labels.length > 0
+            // ---- The colophon: figures, the labels, the heaviest six, and the notes.
+            column class=Specimen gap=22 padding=`12px ${assay.crop}px 16px` testId="colophon"
+              row align-items="center" gap=12
+                row align-items="baseline" gap=6 flex="none" role="heading" aria-level=2 aria-label="Colophon: the whole archive"
+                  text "colophon" class=Stamp color="ink.soft"
+                  text "·" class=FactStyle color="ink.mute" width=8 flex="none" text-align="center" aria-hidden=true
+                  text "the whole archive" class=Stamp color="ink.soft"
+                view flex=1 height=1 background-color="line" aria-hidden=true
+              row column-gap=24 row-gap=12 flex-wrap="wrap"
+                for f in assay.archive key=f.label
+                  // Whole-pixel columns, so each stamped label starts on a whole pixel.
+                  column gap=3 width=112 flex="none"
+                    text f.value class=FactStyle color="ink" font-size=13
+                    text f.label class=Stamp
+              if assay.labels.length > 0
+                column gap=4
+                  row align-items="baseline" gap=6
+                    text "labels" class=Stamp color="ink.soft"
+                    text "·" class=FactStyle color="ink.mute" width=8 flex="none" text-align="center" aria-hidden=true
+                    text "12 weeks" class=Stamp color="ink.soft"
+                  for l in assay.labels key=l.name
+                    button press=pick(l.token) appearance="none" cursor="pointer" display="flex" align-items="center" gap=12 min-height=24 text-align="left" aria-label=`Label ${l.name}: ${l.count} conversations. Sift by it.` testId=`label-${l.name}`
+                      text l.name font-size=12 color="ink" flex="0 0 10rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                      row gap=2 align-items="flex-end" height=14 aria-hidden=true
+                        for w, i in l.weeks key=i
+                          view width=5 height=(1 + w * 13) background-color="ink.soft"
+                      text l.count class=FactStyle font-size=11
               column gap=4
-                row align-items="baseline" gap=6
-                  text "labels" class=Stamp color="ink.soft"
-                  text "·" class=FactStyle color="ink.mute" aria-hidden=true
-                  text "12 weeks" class=Stamp color="ink.soft"
-                for l in assay.labels key=l.name
-                  button press=pick(l.token) appearance="none" cursor="pointer" display="flex" align-items="center" gap=12 min-height=24 text-align="left" aria-label=`Label ${l.name}: ${l.count} conversations. Sift by it.` testId=`label-${l.name}`
-                    text l.name font-size=12 color="ink" flex="0 0 10rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                    row gap=2 align-items="flex-end" height=14 aria-hidden=true
-                      for w, i in l.weeks key=i
-                        view width=5 height=(1 + w * 13) background-color="ink.soft"
-                    text l.count class=FactStyle font-size=11
-            column gap=4
-              text "the heaviest six" class=Stamp color="ink.soft"
-              column gap=4 role="list" aria-label="The heaviest six"
-                for r, i in assay.heaviest key=r.id
-                  RowLine(r=r, i=(2000 + i), level="rows", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), quote=Quote(id="", before="", hit="", after=""), quoted=false, wide=wide, room=(wide ? 2 : 0), over=idle, aim=idle(false))
-            column gap=6
-              button press=toggleNotes appearance="none" class=Stamp cursor="pointer" padding="6px 0" align-self="flex-start" color="kept.ink" aria-expanded=notesOpen aria-controls="notes" testId="notes-toggle"
-                text (notesOpen ? `notes (${assay.footnotes.length}) ▴` : `notes (${assay.footnotes.length}) ▾`)
-              if notesOpen
-                column id="notes" gap=4 max-width=760 role="list" aria-label="Notes" testId="notes"
-                  for n, i in assay.footnotes key=i
-                    row gap=10 align-items="baseline" role="listitem"
-                      text `${i + 1}` class=FactStyle font-size=10.5 color="ink.mute" flex="0 0 1rem"
-                      text n class=FactStyle font-size=11.5 line-height="17px" color="ink.soft"
+                text "the heaviest six" class=Stamp color="ink.soft"
+                column gap=4 role="list" aria-label="The heaviest six"
+                  for r, i in assay.heaviest key=r.id
+                    RowLine(r=r, i=(2000 + i), level="rows", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), quote=Quote(id="", before="", hit="", after=""), quoted=false, wide=wide, room=(wide ? 2 : 0), over=idle, aim=idle(false))
+              column gap=6
+                button press=toggleNotes appearance="none" class=Stamp cursor="pointer" padding="6px 0" align-self="flex-start" color="kept.ink" aria-expanded=notesOpen aria-controls="notes" testId="notes-toggle"
+                  text (notesOpen ? `notes (${assay.footnotes.length}) ▴` : `notes (${assay.footnotes.length}) ▾`)
+                if notesOpen
+                  column id="notes" gap=4 max-width=760 role="list" aria-label="Notes" testId="notes"
+                    for n, i in assay.footnotes key=i
+                      row gap=10 align-items="baseline" role="listitem"
+                        text `${i + 1}` class=FactStyle font-size=10.5 color="ink.mute" flex="0 0 1rem"
+                        text n class=FactStyle font-size=11.5 line-height="17px" color="ink.soft"
+
+// The drafting table's ground, behind the slabs: a tie hole every 14 px and, at every fifth crossing,
+// a small drafted cross, in the ink at a tenth (chalk by Night). Painted once, never per frame; the
+// slabs are opaque, so nothing of it lies behind text.
+component Ground
+  view
+    svg position="absolute" top=0 left=0 width="100%" height="100%" pointer-events="none" aria-hidden=true testId="assay-ground"
+      defs
+        pattern id="assay-ties" x=0 y=0 width=14 height=14 patternUnits="userSpaceOnUse"
+          rect x=7 y=7 width=1 height=1 fill="var(--ink)" fill-opacity=0.1
+        pattern id="assay-crosses" x=0 y=0 width=70 height=70 patternUnits="userSpaceOnUse"
+          rect x=4 y=7 width=7 height=1 fill="var(--ink)" fill-opacity=0.16
+          rect x=7 y=4 width=1 height=7 fill="var(--ink)" fill-opacity=0.16
+      rect x=0 y=0 width="100%" height="100%" fill="url(#assay-ties)"
+      rect x=0 y=0 width="100%" height="100%" fill="url(#assay-crosses)"
 
 // The specimen card at its own address: the same drawing, 1200 × 675, alone.
 component CardPage
@@ -337,7 +414,8 @@ component CardPage
     query: string
     back: string
   view
-    column flex=1 min-height=0 overflow="auto" align-items="flex-start" padding="32px" gap=18 background-color="sunk" testId="card-page"
+    // The certificate brings its own ground, the page's colour, so it lies on the page seamlessly.
+    column flex=1 min-height=0 overflow="auto" align-items="flex-start" padding="24px" gap=18 background-color="page" testId="card-page"
       if kept == 0
         row align-items="center" gap=10 color="ink.soft"
           PanMark(size=32, state="empty")
@@ -351,16 +429,38 @@ component CardPage
           text assay.weighed color="ink.mute" testId="card-weighed"
           text assay.span color="ink.mute"
 
-// The basis, and any other one-of-three choice: a word, underlined when it is the one.
-component Basis
+// The basis: three latched keys under an unboxed caption (a caption in the keys' stamp would read as
+// one more key). On a wide window they stand on the pan's title line, at its right edge, so the head
+// is one level; on a narrow one they are the page's first line.
+component BasisKeys
   props
-    name: string
+    weigh: string
+    wide: bool
+    still: bool
+    setWeigh: action
+  view
+    row align-items="center" gap=6 height=40 flex="none" align-self=(wide ? "flex-end" : "flex-start") margin-top=(wide ? -40 : 0)
+      role="group" aria-label="Weigh the page by"
+      // A whole-pixel box, so the keys after it start on whole pixels and their stamps stay sharp.
+      text "basis" class=Meta color="ink.mute" width=44 flex="none" aria-hidden=true
+      KeySwitch(label="count", said="Weigh by conversations", tip="", tid="basis-count", on=(weigh == "count"), still=still, press=setWeigh("count"))
+      KeySwitch(label="tokens", said="Weigh by tokens", tip="", tid="basis-tokens", on=(weigh == "tokens"), still=still, press=setWeigh("tokens"))
+      KeySwitch(label="cost", said="Weigh by cost", tip="", tid="basis-cost", on=(weigh == "cost"), still=still, press=setWeigh("cost"))
+
+// A latched key without travel (ui/README.md, "Keys"): down and inverted while it is on, the latch
+// eased by the key's own 70 ms; for the card's few switches, which cost nothing at rest.
+component Latch
+  props
+    label: string
     said: string
+    tid: string
     on: bool
     press: action
   view
-    button press=press appearance="none" class=Stamp cursor="pointer" padding="6px 0" aria-pressed=on aria-label=said color=(on ? "ink" : "ink.mute") text-decoration=(on ? "underline" : "none") testId=`basis-${name}`
-      text name
+    button press=press class=Key flex="none" aria-pressed=on aria-label=said testId=tid
+      translate=(on ? "2px 2px" : "0px 0px")
+      transition="translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)"
+      text label
 
 // A plate's number and name, with a hairline to the trailing edge.
 component PlateHead
@@ -368,15 +468,18 @@ component PlateHead
     n: number
     title: string
     note: string
+    crop: number
   view
-    row align-items="baseline" gap=12
+    // On a narrow slab the note wraps under the plate's name; the hairline keeps the first line's end.
+    row align-items="center" column-gap=12 row-gap=4 flex-wrap="wrap" padding=`12px ${crop}px 0`
       // A stamped plate header; its separator is telemetry's `·` (a stamp is ASCII only).
       row align-items="baseline" gap=6 flex="none" role="heading" aria-level=2 aria-label=`${n == 5 ? "Table" : n == 6 or n == 7 ? "Section" : "Plate"} ${roman(n)}: ${title}`
         text `${n == 5 ? "table" : n == 6 or n == 7 ? "section" : "plate"} ${roman(n)}` class=Stamp color="ink.soft"
-        text "·" class=FactStyle color="ink.mute" aria-hidden=true
+        text "·" class=FactStyle color="ink.mute" width=8 flex="none" text-align="center" aria-hidden=true
         text title class=Stamp color="ink.soft"
-      view flex=1 height=1 background-color="line" align-self="center"
-      text note class=Meta testId=`plate-${n}-note`
+      view flex="1 1 24px" height=1 background-color="line" aria-hidden=true
+      if note != ""
+        text note class=Meta flex="0 1 auto" min-width=0 testId=`plate-${n}-note`
 
 // "read as a table": a disclosure, closed until it is pressed.
 component Disclose
@@ -414,6 +517,27 @@ component Checked
       else
         text f.value color="ink" flex="none" testId=`checked-${f.label}`
 
+// One of the hero's stamped cells: a stamp for its label, its figure in telemetry; one that is a mesh is
+// a button. Flat: a ruled cell, never a card.
+component Tile
+  props
+    f: Figure
+    first: bool
+    // A whole number of px, so the cell's stamp starts on a whole pixel and stays sharp.
+    w: number
+    pick: action
+  view
+    column gap=6 width=w flex="none" min-width=0 box-sizing="border-box" padding="9px 12px 10px" border-left=(first ? "none" : "1px solid var(--line)") testId=`tile-${f.label}`
+      row align-items="baseline" gap=2
+        text f.label class=Stamp color="ink.soft" white-space="nowrap"
+        if f.note != ""
+          text f.note class=FactStyle font-size=8.5 color="ink.mute" position="relative" top=-4 aria-label=`note ${f.note}`
+      if f.token != ""
+        button press=pick(f.token) appearance="none" cursor="pointer" align-self="flex-start" class=FactStyle font-size=19 font-weight=500 color="ink" text-decoration="underline" aria-label=`${f.label}: ${f.value}. Sift by it.` testId=`tile-${f.label}-sift`
+          text f.value
+      else
+        text f.value class=FactStyle font-size=19 font-weight=500 color="ink"
+
 // Plate I as a table: every kind, its tokens over every conversation, its dollars over the priced.
 component KindTable
   props
@@ -429,7 +553,7 @@ component KindTable
       for k in kinds key=k.key
         row gap=10 align-items="center" min-height=24 border-bottom="1px solid var(--line.soft)" class=FactStyle font-size=12 role="row"
           row gap=8 align-items="center" flex=1 role="cell"
-            view width=18 height=10 flex="none" background-color=swatchColor(k.hatch) background-image=swatchImage(k.hatch) border="1px solid var(--line)" aria-hidden=true
+            view width=22 height=12 flex="none" box-sizing="border-box" background-color=swatchColor(k.hatch) background-image=swatchImage(k.hatch) border="1px solid var(--ink)" aria-hidden=true
             text k.label color="ink"
           text k.tokens flex="0 0 5rem" text-align="right" role="cell"
           text k.share flex="0 0 5rem" text-align="right" role="cell"
@@ -461,10 +585,11 @@ component StageButton
 component SpotButton
   props
     s: Spot
+    crop: number
     press: action
   view
     button press=press appearance="none" cursor="pointer" position="absolute" class=Meta text-transform="uppercase" font-size=(s.kind == "year" ? 13 : 9.5) color=(s.kind == "year" ? "ink" : "ink.mute") padding="2px 3px" border-radius=2
-      left=(s.kind == "weekday" ? s.x - 13 : s.kind == "week" ? s.x - 20 : s.x) top=(s.kind == "year" ? s.y - 18 : s.y - 11) width=(s.kind == "weekday" ? 20 : s.kind == "week" ? 34 : "auto") height=18 text-align="center"
+      left=(crop + (s.kind == "weekday" ? s.x - 13 : s.kind == "week" ? s.x - 20 : s.x)) top=(crop + (s.kind == "year" ? s.y - 18 : s.y - 11)) width=(s.kind == "weekday" ? 20 : s.kind == "week" ? 34 : "auto") height=18 text-align="center"
       aria-label=s.said testId=`spot-${s.token}`
       text s.text
 
@@ -475,21 +600,21 @@ component ToolLine
     pick: action
   view
     row gap=10 align-items="center" min-height=26 border-bottom="1px solid var(--line.soft)" class=FactStyle font-size=12
-      button press=pick(t.token) appearance="none" cursor="pointer" flex="0 0 10rem" min-width=0 text-align="left" color="ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" aria-label=`${t.name}: ${t.calls} calls${t.failed == "" ? "" : `, ${t.failed} failed`}. Sift by it.` title=t.name testId=`tool-${t.name}`
+      button press=pick(t.token) appearance="none" cursor="pointer" flex="0 1 10rem" min-width=0 text-align="left" color="ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" aria-label=`${t.name}: ${t.calls} calls${t.failed == "" ? "" : `, ${t.failed} failed`}. Sift by it.` title=t.name testId=`tool-${t.name}`
         text t.name
-      row flex=1 height=8 min-width=40 align-items="center" aria-hidden=true
+      row flex="1 1 40px" height=8 min-width=40 align-items="center" aria-hidden=true
         row height=8 width=`${t.share * 100}%` min-width=2
           view flex=1 height=8 background-color="ink.soft"
           if t.failShare > 0
-            view height=8 width=`${t.failShare * 100}%` min-width=3 flex="none" background-color="page" background-image="repeating-linear-gradient(45deg, var(--ink) 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, var(--ink) 0 1px, transparent 1px 3px)" border-left="1px solid var(--page)"
+            view height=8 width=`${t.failShare * 100}%` min-width=3 flex="none" background-color="raised" background-image="repeating-linear-gradient(45deg, ink 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ink 0 1px, transparent 1px 3px)" border-left="1px solid var(--raised)"
         text t.calls font-size=10.5 color="ink.mute" padding="0 0 0 8px" white-space="nowrap"
       if t.failToken != ""
-        button press=pick(t.failToken) appearance="none" cursor="pointer" flex="0 0 4.5rem" text-align="right" color="ink" font-weight=(t.loud ? 700 : 400) aria-label=`${t.name} failed ${t.failed}. Sift by those failures.` testId=`failed-${t.name}`
+        button press=pick(t.failToken) appearance="none" cursor="pointer" flex="0 0 3.25rem" text-align="right" color="ink" font-weight=(t.loud ? 700 : 400) aria-label=`${t.name} failed ${t.failed}. Sift by those failures.` testId=`failed-${t.name}`
           text t.failed
       else
-        text "" flex="0 0 4.5rem"
-      text t.rate flex="0 0 3.5rem" text-align="right" color=(t.loud ? "ink" : "ink.mute") font-weight=(t.loud ? 700 : 400)
-      text t.conv flex="0 0 3.5rem" text-align="right" color="ink.mute"
+        text "" flex="0 0 3.25rem"
+      text t.rate flex="0 0 3rem" text-align="right" color=(t.loud ? "ink" : "ink.mute") font-weight=(t.loud ? 700 : 400)
+      text t.conv flex="0 0 2.75rem" text-align="right" color="ink.mute"
 
 // A line of the gazetteer, and the floor it opens in place (opening never re-sifts).
 component FloorLine
@@ -518,7 +643,7 @@ component FloorLine
         text f.cost class=FactStyle font-size=11.5 flex="0 0 5rem" text-align="right" color=(f.cost == "–" ? "ink.faint" : "ink")
         text f.cache class=FactStyle font-size=11 flex="0 0 5.5rem" text-align="right" color="ink.mute"
         text f.fail class=FactStyle font-size=11 flex="0 0 3.5rem" text-align="right" color="ink.mute"
-        button press=toggle appearance="none" cursor="pointer" class=Stamp color=(open ? "kept.ink" : "ink.mute") flex="0 0 4.5rem" text-align="right" padding="6px 0" aria-expanded=open aria-label=(open ? `Close the floor ${f.name}` : `Open the floor ${f.name}`) id=`floor-open-${f.n}` testId=`floor-open-${f.name}`
+        button press=toggle appearance="none" cursor="pointer" class=Stamp color=(open ? "kept.ink" : "ink.soft") flex="0 0 4.5rem" text-align="right" padding="6px 0" aria-expanded=open aria-label=(open ? `Close the floor ${f.name}` : `Open the floor ${f.name}`) id=`floor-open-${f.n}` testId=`floor-open-${f.name}`
           text (open ? "close ▴" : "open ▾")
       if open
         column gap=14 padding="8px 0 22px 2.6rem" border-left="2px solid var(--kept)" margin="0 0 8px 0.6rem" testId=`floor-sheet-${f.name}`
@@ -532,7 +657,7 @@ component FloorLine
             text "reading the floor" class=Stamp
           for sheet in sheets key=sheet.name
             text sheet.sentence font-size=18 line-height="26px" color="ink" testId=`floor-sentence-${f.name}`
-            row gap=1 align-items="center" height=12 aria-hidden=true
+            row gap=1 align-items="center" height=12 max-width="100%" overflow="hidden" aria-hidden=true
               for d, i in sheet.days key=i
                 view width=dotSize(d) height=dotSize(d) flex="none" border-radius=4 background-color=(d == 0 ? "line" : f.ore) margin="0 1.5px"
             row column-gap=40 row-gap=16 flex-wrap="wrap" align-items="flex-start"
@@ -566,5 +691,6 @@ component FloorLine
             column gap=6
               text "swarms" class=Stamp color="ink.soft"
               if sheet.swarm > 0
-                canvas surface=swarm(sheet.swarm, still) width=(width - 48) height=sheet.swarmH min-height=0 color="ink" aria-hidden=true tabindex=-1 testId=`swarm-${f.name}`
+                // The swarm's width is the floors' figure less the sheet's inset (lib/assay.ts FLOOR_W_PAD).
+                canvas surface=swarm(sheet.swarm, still) width=(width - 56) height=sheet.swarmH min-height=0 color="ink" aria-hidden=true tabindex=-1 testId=`swarm-${f.name}`
               text sheet.swarmNote class=FactStyle font-size=11 color="ink.mute"

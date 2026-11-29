@@ -67,7 +67,7 @@ export function drawSwarm(c: C2, p: Palette, g: SwarmGeo, f: Frame): void {
     c.arc(s.x, base, s.r, 0, Math.PI * 2);
     c.fillStyle = oreColour(p, s.ore);
     c.fill();
-    c.strokeStyle = p.page;
+    c.strokeStyle = p.raised;
     c.lineWidth = 1;
     c.stroke();
   }
