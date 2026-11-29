@@ -139,6 +139,15 @@ group('the director\'s rulings', () => {
     expect(app).not.toMatch(/text `\$\{(total|s\.count|m\.held|sieve\.kept)\}`/);
   });
 
+  test('the well\'s rim and its hint tell the same truth: both read `typing`, which the field\'s own focus and blur set', () => {
+    const well = block(app, 'Well');
+    expect(well).toContain('border=(typing ? "1.5px solid var(--kept.ink)" : "1.5px solid var(--line.strong)")');
+    expect(well).toMatch(/if not typing\n\s+text "press"/);
+    expect(well).toContain('focus=began blur=ended autofocus=(not reading)');
+    expect(app).toMatch(/action began\n\s+typing = true/);
+    expect(app).toMatch(/action ended\n\s+typing = false/);
+  });
+
   test('an empty ribbon shows the slot\'s dashed wire and says no mesh is standing', () => {
     const r = block(app, 'MeshRibbon');
     expect(r).toContain('if meshes.filter(x => not x.slot or x.key != "").length == 0');
