@@ -98,6 +98,8 @@ shape Lens
   fresh: number
   // Its lit swarm reaches past the loupe's canvas: the fly layer is handed the pointer to draw the rest.
   spill: bool
+  // The card's width: its longest line, within its least and most (lib/field/sources.ts, fitCard).
+  w: number
 
 // A drag on the field or its ruler: the snapped span as the draft it writes.
 shape Brush
