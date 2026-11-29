@@ -3,7 +3,7 @@
 // plate's drift, the readout's place, and what the hit grid admits.
 import { describe as group, expect, test } from 'bun:test';
 import {
-  BAY_BEADS, BAY_JEWELS_MAX, BAY_JEWELS_MIN, BAY_TOP, BEAD_HELD_ALPHA, HOPPER, HORIZON_FILL, JEWELS_MAX, JEWELS_MIN, MOUND_ROOM, NORMAL, READ_H, SCREEN, TALUS_FILL,
+  BAY_BEADS, BAY_JEWELS_MAX, BAY_JEWELS_MIN, BAY_TOP, BEAD_HELD_ALPHA, HOPPER, HORIZON_FILL, JEWELS_MAX, JEWELS_MIN, MOUND_ROOM, NORMAL, PLATE_SLIDE, READ_H, SCREEN, TALUS_FILL,
   bayJewelCount, costliest, jewelCount, layoutTable, type Item, type TableInput,
 } from '../lib/table';
 import { FIELD, HELD, JEWEL, MERGED, targetsFor, type Targets } from '../lib/field/store';
@@ -259,7 +259,8 @@ group('a bay\'s catch', () => {
     const yOf = (c: number | null) => (c === null ? p.gutter : p.bottom - ((Math.log10(Math.max(0.01, c)) - p.lo) / (p.hi - p.lo)) * (p.bottom - p.top));
     for (let i = 0; i < 300; i++) {
       if (t.f[i]! & JEWEL) {
-        expect(t.y[i]!).toBeCloseTo(yOf(items[i]!.cost), 3);
+        // A4: at its cost height, or slid along the outline (at most PLATE_SLIDE) where several share it.
+        expect(Math.abs(t.y[i]! - yOf(items[i]!.cost))).toBeLessThanOrEqual(PLATE_SLIDE + 1e-3);
         expect(t.x[i]! + t.r[i]!).toBeLessThanOrEqual(body.base - crestAt(body, t.y[i]!) + 1e-3);
       } else {
         expect(t.f[i]! & MERGED).toBeTruthy();

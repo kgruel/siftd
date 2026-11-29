@@ -1,7 +1,7 @@
 // Note 7, from the requirements: a bay holding 35 or fewer is beads, 36 or more is sediment
 // (strata) with 8 to 12 crest jewels; the readout; the draft's bay; the plate; many bays; a narrow bay.
 import { describe as group, expect, test } from 'bun:test';
-import { BAY_BEADS, BAY_TOP, HOPPER, MOUND_ROOM, READ_H, SCREEN, TALUS_FILL, type Item } from '../lib/table';
+import { BAY_BEADS, BAY_TOP, HOPPER, MOUND_ROOM, PLATE_SLIDE, READ_H, SCREEN, TALUS_FILL, type Item } from '../lib/table';
 import { DRAFT, FIELD, HELD, JEWEL, MERGED, type Targets } from '../lib/field/store';
 import { crestAt, extentAt } from '../lib/field/strata';
 import { money, readoutOf } from '../lib/sift';
@@ -305,7 +305,6 @@ group('the held readout', () => {
         expect(y).toBeGreaterThanOrEqual(BAY_TOP + 2);
         expect(y + READ_H).toBeLessThanOrEqual(bay.floor);
         if (arrange === 'plate' && heldN > BAY_BEADS) continue; // the drift's readout is a best effort in a bay this narrow
-        if (arrange === 'plate' && heldN > 20) continue; // see the skipped test below
         const span = arrange === 'plate' ? Math.min(bay.x1 - bay.x0, 78) : (bay.x1 - bay.x0) * 0.72;
         for (let i = 0; i < heldN; i++) {
           if (t.f[i]! & MERGED || !(t.f[i]! & JEWEL)) continue;
@@ -318,10 +317,9 @@ group('the held readout', () => {
   });
 });
 
-// DEFECT (table.ts, pileBays/plateBeads/readAbove): on the plate a catch of 35 beads sits at its cost heights (y 103 to 111
-// here), and the readout is clamped to its minimum top (BAY_TOP + 2 = 94), so its box (94 to 108) covers 12 of the 35 beads.
-// Expected: a readout that overlaps no bead.
-test.skip('on the plate a full small catch\'s readout covers no bead', () => {
+// Was a defect (fixed, A4): on the plate a catch of 35 beads sat at its cost heights (y 103 to 111 here) under the
+// readout's box (94 to 108). Now the readout is at the bay's top and the beads are seated clear of its box.
+test('on the plate a full small catch\'s readout covers no bead', () => {
   const { t, table } = one(900, 35, { arrange: 'plate' });
   const bay = t.bays[0]!, y = table.readY[0]!, span = Math.min(bay.x1 - bay.x0, 78);
   for (let i = 0; i < 35; i++) {
@@ -393,7 +391,8 @@ group('the plate', () => {
       expect(new Set(jewels)).toEqual(new Set(dearest(items, mine, jewels.length)));
       for (const i of jewels) {
         expect(grid.has(i)).toBe(true);
-        expect(t.y[i]!).toBeCloseTo(costHeight(t, items[i]!.cost === null ? null : Math.fround(items[i]!.cost!)), 2);
+        // A4: seated on the drift at its cost height, or slid along the outline (at most PLATE_SLIDE) where several share it.
+        expect(Math.abs(t.y[i]! - costHeight(t, items[i]!.cost === null ? null : Math.fround(items[i]!.cost!)))).toBeLessThanOrEqual(PLATE_SLIDE + 1e-3);
       }
       for (const i of mine) if (!(t.f[i]! & JEWEL)) { expect(t.f[i]! & MERGED).toBeTruthy(); expect(grid.has(i)).toBe(false); }
       // Jewels do not overlap one another.
@@ -401,9 +400,9 @@ group('the plate', () => {
     }
   });
 
-  // DEFECT (table.ts, plateDrift()): a jewel that does not fit left of the wire (`x - r < a.x0`) is dropped to MERGED, so
-  // the drift has fewer than 8 jewels (5 with 36 held of 500, 1,500 corpus, 1440 px). Expected 8 to 12.
-  test.skip('a large catch on the plate has 8 to 12 jewels', () => {
+  // Was a defect (fixed, A4): plateDrift() dropped a jewel that did not fit left of the wire to MERGED, so
+  // the drift had fewer than 8 (5 with 36 held of 1,500 at 1440 px). Now every jewel is seated, shrunk to fit if need be.
+  test('a large catch on the plate has 8 to 12 jewels', () => {
     for (const heldN of [36, 120, 600]) {
       const { t } = one(1500, heldN, { arrange: 'plate' });
       const n = range(0, heldN).filter((i) => t.f[i]! & JEWEL).length;

@@ -131,6 +131,8 @@ export const READ_H = 14, MOUND_ROOM = 34;
  * never lower than that. A mound's lab layers waver at most DRAPE_WAVER before normalising (±8% after).
  */
 export const TALUS_FILL = 0.55, TALUS_MIN_SCALE = 0.35, DRAPE_WAVER = 0.035;
+/** On the plate a drift jewel whose seat at its cost height is taken slides along the outline at most this far (px, A4). */
+export const PLATE_SLIDE = 14;
 /** A bay's beads and jewels against the pan's (smaller: the bay is narrow); a held bead's alpha. */
 export const BAY_BEAD_SCALE = 0.78, BAY_JEWEL_SCALE = 0.72, BEAD_HELD_ALPHA = 0.85;
 /** The strip below 900 px. */
@@ -1649,19 +1651,61 @@ function mound(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: Bay
   return { body, sky, jewels: isJewel.size };
 }
 
-/** The plate's small catch: beads at their cost's height, packed from the wire. */
-function plateBeads(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: BayGrains, yOf: (i: number) => number): void {
-  const used = new Map<number, number>(), p = 8;
-  for (const i of list) {
-    const y = yOf(i), key = Math.round(y / p), k = used.get(key) ?? 0;
-    used.set(key, k + 1);
-    const per = Math.max(1, Math.floor((a.x1 - a.x0) / p));
-    t.x[i] = a.x1 - (k % per + 0.5) * p;
-    t.y[i] = y;
-    t.r[i] = Math.min(3.5, (BEADS[f.size[i]!]! * BAY_BEAD_SCALE) / 2);
-    t.a[i] = g.beadAlpha;
-    t.f[i]! |= JEWEL;
+/** On the plate a bay's readout sits at its top, under the nameplate (A4): its box, which beads keep clear of. */
+const plateRead = (a: BayArea) => ({ y: a.y0 + 2, x1: a.x0 + Math.min(a.x1 - a.x0, 78) });
+
+/**
+ * Seat each grain of `order` at its own height `y`, as near the wire as it fits (`reach(y)`: how far
+ * from the wire something there already stands, the drift's outline): touching the outline, or a
+ * neighbour outward of it, never over another or under the readout's box. When a grain finds no
+ * room inside the bay, every radius shrinks a step and all are seated again (never below `rMin`;
+ * at that, the last falls back to the free place that overlaps least).
+ */
+function seatAtHeights(
+  t: Targets, order: readonly number[], a: BayArea, ys: Map<number, number>, r0: Map<number, number>,
+  reach: (y: number) => number, rMin: number, sink: number, softBox = false, slide = 0,
+): void {
+  const box = plateRead(a);
+  for (let k = 1; ; k *= 0.9) {
+    const placed: Placed[] = [];
+    let fits = true;
+    for (const i of order) {
+      const r = Math.max(rMin, r0.get(i)! * k);
+      let y = ys.get(i)!;
+      const under = (yy: number) => yy + r > box.y - 1 && yy - r < box.y + READ_H + 1;
+      const seatAt = (yy: number) => Math.min(a.x1 - r, a.x1 - reach(yy) - r + sink * r);
+      const ok = (xx: number, yy: number) => clear(placed, xx, yy, r, 1) && (softBox || !under(yy) || xx - r >= box.x1);
+      // Taken: slide along the outline (up or down, the nearest first, within `slide`) before stacking outward.
+      if (!ok(seatAt(y), y)) for (let d = 0.5; d <= slide; d += 0.5) {
+        if (ok(seatAt(y - d), y - d)) { y -= d; break; }
+        if (ok(seatAt(y + d), y + d)) { y += d; break; }
+      }
+      const underBox = under(y);
+      const seat = seatAt(y);
+      let x = seat;
+      while (x - r >= a.x0 && (!clear(placed, x, y, r, 1) || (underBox && x - r < box.x1))) x -= 0.5;
+      // A soft box (the drift's jewels): rather under the readout than shrunk or over another.
+      if (x - r < a.x0 && softBox && underBox) { x = seat; while (x - r >= a.x0 && !clear(placed, x, y, r, 1)) x -= 0.5; }
+      if (x - r < a.x0) {
+        fits = false;
+        if (k * Math.max(...r0.values()) > rMin + 1e-6) break;
+        // At the least size: the free place nearest its seat, else its seat itself (inside the bay).
+        x = Math.max(a.x0 + r, seat);
+        for (let X = seat; X - r >= a.x0; X -= 0.5) if (clear(placed, X, y, r, 0)) { x = X; break; }
+      }
+      placed.push({ x, y, r });
+      t.x[i] = x; t.y[i] = y; t.r[i] = r;
+    }
+    if (fits || k * Math.max(...r0.values()) <= rMin + 1e-6) return;
   }
+}
+
+/** The plate's small catch: beads at their cost's height, seated from the wire, clear of each other and the readout. */
+function plateBeads(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: BayGrains, yOf: (i: number) => number): void {
+  const ys = new Map<number, number>(), r0 = new Map<number, number>();
+  for (const i of list) { ys.set(i, yOf(i)); r0.set(i, Math.min(3.5, (BEADS[f.size[i]!]! * BAY_BEAD_SCALE) / 2)); }
+  seatAtHeights(t, costliest(list, f.cost, f.tokens, list.length), a, ys, r0, () => 0, 0.8, 0);
+  for (const i of list) { t.a[i] = g.beadAlpha; t.f[i]! |= JEWEL; }
 }
 
 /**
@@ -1685,21 +1729,24 @@ function plateDrift(t: Targets, f: Facts, list: readonly number[], a: BayArea, g
   }
   let most = 0;
   for (let k = 0; k < n; k++) most = Math.max(most, tops[(L - 1) * n + k]!);
-  const kx = Math.min(2.2, (w - 10) / Math.max(1e-6, most));
+  // Its widest reach leaves the bay a margin outward, where its jewels are seated against it.
+  const kx = Math.min(2.2, (w - 10) * 0.72 / Math.max(1e-6, most));
   for (let q = 0; q < tops.length; q++) tops[q]! *= kx;
-  const body: Strata = { key: a.key, side: 1, base: a.x1, s0, ds, n, layers: L, ore: f.rankOre.slice(), tops, alpha: g.alpha, bay: b, ground: 1 };
+  // Only where the drift reaches (A4): no crest runs up the wire past its ends.
+  let first = 0, last = n - 1;
+  while (first < n && tops[(L - 1) * n + first]! < 0.25) first++;
+  while (last > first && tops[(L - 1) * n + last]! < 0.25) last--;
+  const k0 = Math.max(0, first - 1), k1 = Math.min(n - 1, last + 1), m = Math.max(3, k1 - k0 + 1);
+  const cut = new Float32Array(L * m);
+  for (let l = 0; l < L; l++) for (let k = 0; k < m; k++) cut[l * m + k] = k0 + k < n ? tops[l * n + k0 + k]! : 0;
+  const body: Strata = { key: a.key, side: 1, base: a.x1, s0: s0 + k0 * ds, ds, n: m, layers: L, ore: f.rankOre.slice(), tops: cut, alpha: g.alpha, bay: b, ground: 1 };
+  // The costliest (A4): every one seated on the drift's outline at its true cost height (stacked outward
+  // against a neighbour where several share a height, shrunk to fit before any is left out), never demoted.
   const want = costliest(list, f.cost, f.tokens, bayJewelCount(list.length));
-  const placed: Placed[] = [], isJewel = new Set<number>();
-  for (const i of want) {
-    const r = (BEADS[f.size[i]!]! * BAY_JEWEL_SCALE) / 2, y = yOf(i);
-    let x = a.x1 - crestAt(body, y) - r - 1.5;
-    while (x - r >= a.x0 && !clear(placed, x, y, r, 1)) x -= 1;
-    if (x - r < a.x0) continue;
-    placed.push({ x, y, r });
-    t.x[i] = x; t.y[i] = y; t.r[i] = r; t.a[i] = g.beadAlpha;
-    t.f[i]! |= JEWEL;
-    isJewel.add(i);
-  }
+  const isJewel = new Set(want), ys = new Map<number, number>(), r0 = new Map<number, number>();
+  for (const i of want) { ys.set(i, yOf(i)); r0.set(i, (BEADS[f.size[i]!]! * BAY_JEWEL_SCALE) / 2); }
+  seatAtHeights(t, want, a, ys, r0, (y) => crestAt(body, y), (BEADS[0] * BAY_JEWEL_SCALE) / 2, 0, true, PLATE_SLIDE);
+  for (const i of want) { t.a[i] = g.beadAlpha; t.f[i]! |= JEWEL; }
   for (const i of list) {
     if (isJewel.has(i)) continue;
     const l = f.labRank[i]!, y = s0 + kOf.get(i)! * ds + (hash01(i, 2) - 0.5) * ds;
@@ -1710,20 +1757,8 @@ function plateDrift(t: Targets, f: Facts, list: readonly number[], a: BayArea, g
     t.a[i] = g.heldAlpha;
     t.f[i]! |= MERGED;
   }
-  // The readout where the drift and its jewels leave the bay's left side clear, as high as it can be.
-  const span = Math.min(w, 78), reach = (y: number) => {
-    let m = crestAt(body, y);
-    for (const p of placed) if (Math.abs(p.y - y) <= p.r + 1) m = Math.max(m, a.x1 - (p.x - p.r));
-    return m;
-  };
-  let readY = a.y0 + 2, best = Infinity;
-  for (let y = a.y0 + 2; y <= a.y1 - READ_H - 2; y += 2) {
-    let m = 0;
-    for (let yy = y - 2; yy <= y + READ_H + 2; yy += 1.5) m = Math.max(m, reach(yy));
-    if (m <= w - span) { readY = y; best = -1; break; }
-    if (m < best) { best = m; readY = y; }
-  }
-  return { body, jewels: isJewel.size, readY };
+  // The readout at the bay's top, under the nameplate (A4): never at a height on the shared cost scale.
+  return { body, jewels: isJewel.size, readY: plateRead(a).y };
 }
 
 /**
@@ -1757,7 +1792,7 @@ function pileBays(
         plateBeads(t, f, list, a, g, plate.yOf);
         bay.mode = 'beads'; bay.jewels = list.length;
         bay.sky = skyFromGrains(t, a.x0, a.x1, a.y1, (i) => band[i] === b);
-        bay.readY = readAbove(bay.sky, a.x0, Math.min(a.x1 - a.x0, 78), a.y0, a.y1);
+        bay.readY = plateRead(a).y;
       } else {
         const d = plateDrift(t, f, list, a, g, plate.yOf, plate.top, plate.gutterY, b);
         t.strata.push(d.body);

@@ -3,7 +3,7 @@ import { describe as group, expect, test } from 'bun:test';
 import { crestAt, smooth } from '../lib/field/strata';
 import { FIELD, JEWEL, MERGED, type Targets } from '../lib/field/store';
 import { xOf } from '../lib/field/clock';
-import { BAY_BEAD_SCALE, BAY_JEWEL_SCALE, BEADS, bayJewelCount, costliest } from '../lib/table';
+import { BAY_BEAD_SCALE, BAY_JEWEL_SCALE, BAY_TOP, BEADS, bayJewelCount, costliest } from '../lib/table';
 import { readoutOf, wordFits } from '../lib/sift';
 import { conv } from './fixtures';
 import { DAY, lay, range, stackOf, targets, world } from './pass2-kit';
@@ -205,6 +205,51 @@ group('A3: crest jewels and the drift\'s profile', () => {
         else expect(Math.abs(off)).toBeLessThanOrEqual(0.08 + 1e-6);
       }
     }
+  });
+});
+
+group('A4: the plate\'s bay', () => {
+  for (const [label, width, meshes] of [['wide', 1440, 1], ['six meshes at 900', 900, 6]] as const) {
+    test(`${label}: every jewel seated against the drift or a neighbour, none demoted, none over another`, () => {
+      for (const heldN of [36, 120, 600]) {
+        const items = world(4000);
+        const band = items.map((_, i) => { const m = Math.floor(i / heldN); return i < heldN * meshes ? m : meshes; });
+        const { t } = lay(items, { width, committed: meshes, band, stack: stackOf(meshes), arrange: 'plate' });
+        for (let m = 0; m < meshes; m++) {
+          const mine = range(m * heldN, (m + 1) * heldN), body = t.strata.find((s) => s.bay === m)!, bay = t.bays[m]!;
+          const jewels = mine.filter((i) => t.f[i]! & JEWEL);
+          expect([heldN, m, jewels.length]).toEqual([heldN, m, bayJewelCount(heldN)]);
+          for (const a of jewels) {
+            expect(t.x[a]! - t.r[a]!).toBeGreaterThanOrEqual(bay.x0 - 1e-3);
+            const outline = body.base - crestAt(body, t.y[a]!);
+            expect(t.x[a]! + t.r[a]!).toBeLessThanOrEqual(outline + 1e-3);
+            // Touching: the outline (or the wire), or a neighbour within a pixel and a half.
+            const onDrift = outline - (t.x[a]! + t.r[a]!) <= 0.6;
+            const onMate = jewels.some((b) => b !== a && Math.hypot(t.x[a]! - t.x[b]!, t.y[a]! - t.y[b]!) <= t.r[a]! + t.r[b]! + 1.6);
+            expect([heldN, m, a, onDrift || onMate]).toEqual([heldN, m, a, true]);
+            for (const b of jewels) if (b > a) expect(Math.hypot(t.x[a]! - t.x[b]!, t.y[a]! - t.y[b]!)).toBeGreaterThanOrEqual(t.r[a]! + t.r[b]! - 1e-3);
+          }
+        }
+      }
+    });
+  }
+
+  test('the readout sits at the bay\'s top, under the nameplate, for beads and drift alike', () => {
+    for (const heldN of [4, 35, 36, 600]) {
+      const items = world(1500);
+      const { table } = lay(items, { committed: 1, band: items.map((_, i) => (i < heldN ? 0 : 1)), stack: 'q', arrange: 'plate' });
+      expect(table.readY[0]).toBe(BAY_TOP + 2);
+    }
+  });
+
+  test('the drift ends where it reaches: no crest runs up the wire past it', () => {
+    const items = world(1500);
+    const { t } = lay(items, { committed: 1, band: items.map((_, i) => (i < 300 ? 0 : 1)), stack: 'q', arrange: 'plate' });
+    const body = t.strata.find((s) => s.bay === 0)!, crest = (k: number) => body.tops[(body.layers - 1) * body.n + k]!;
+    expect(crest(1)).toBeGreaterThanOrEqual(0.25);
+    expect(crest(body.n - 2)).toBeGreaterThanOrEqual(0.25);
+    // It spans less than the plate's whole height (the old body ran from the plate's top to below its gutter).
+    expect(body.ds * (body.n - 1)).toBeLessThan(t.plate!.gutter + 6 - (t.plate!.top - 6));
   });
 });
 
