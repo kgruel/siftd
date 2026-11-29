@@ -10,7 +10,7 @@
 // a small talus of beads ordered by time (the nearest in time at the clock's
 // edge, the older further out and fainter; on PLATE at its cost height), with a
 // caption beside it: `379 EARLIER`. Computed once per answer and bay, when hovered.
-import { HELD, JEWEL, type Targets } from './store';
+import { FIELD, HELD, JEWEL, type Targets } from './store';
 import { crestAt, skyAt } from './strata';
 import { xOf } from './clock';
 import { BAY_TOP, PAD } from '../table';
@@ -345,7 +345,11 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
       let top = Infinity;
       for (const o of these) top = Math.min(top, g.by[o.q]! - g.br[o.q]!);
       const text = `${count} ${side < 0 ? 'earlier' : 'later'}`.toUpperCase();
-      const y = Math.max(t.fieldY + CAPTION_PX + 1, top - 5);
+      // Over the talus, and clear of what lies in the pan beside it (it reads into the field).
+      const w = captionW(text), x0 = side < 0 ? k.x0 - PAD + 2 : k.x1 + PAD - 2 - w;
+      if (t.sky) for (let x = Math.floor(x0) - 2; x <= x0 + w + 2; x++) top = Math.min(top, skyAt(t.sky, x, Infinity));
+      if (t.mode === 'plate') for (let i = 0; i < t.n; i++) if (t.f[i]! & FIELD && !(t.f[i]! & HELD) && t.x[i]! + t.r[i]! >= x0 - 2 && t.x[i]! - t.r[i]! <= x0 + w + 2) top = Math.min(top, t.y[i]! - t.r[i]!);
+      const y = Math.max(t.fieldY + CAPTION_PX + 1, top - 4);
       g.labels.push(side < 0
         ? { text, x: k.x0 - PAD + 2, y, align: 'left', to: -1 }
         : { text, x: k.x1 + PAD - 2, y, align: 'right', to: -1 });

@@ -2,7 +2,7 @@
 // landings as a talus of ghost beads in the gutter, arcs that leave from the crest and rise
 // with the distance they sail, and a count at every destination.
 import { beforeEach, describe as group, expect, test } from 'bun:test';
-import { HELD, MERGED, resetTargets } from '../lib/field/store';
+import { FIELD, HELD, MERGED, resetTargets } from '../lib/field/store';
 import { ARC_LEVELS, ARC_SEGS, BEAM_CAP, CAPTION_PX, GHOSTS, allocate, arcRamp, captionW, ghostCounts, ghostStrokes, ghostSummary, ghostsOf, liftFor, readoutBox, resetGhosts } from '../lib/field/ghosts';
 import { skyAt } from '../lib/field/strata';
 import { BAY_TOP } from '../lib/table';
@@ -310,9 +310,18 @@ group('how many: a count at each destination', () => {
           resetGhosts();
           const g = ghostsOf(t, mesh.n - 1);
           // The lift note's numbers, in its order, are ghostCounts'.
-          // No two counts overlap.
+          // No two counts overlap, and an edge's caption stands clear of the pan's grains beside it.
           const boxes = g.labels.map((l) => { const w = captionW(l.text), x = l.align === 'left' ? l.x : l.align === 'right' ? l.x - w : l.x - w / 2; return [x, l.y - CAPTION_PX, x + w, l.y] as const; });
           boxes.forEach((a, p) => boxes.forEach((b, q) => { if (p < q) expect([stack, arrange, a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]]).toEqual([stack, arrange, false]); }));
+          g.labels.forEach((l, p) => {
+            if (!/ (EARLIER|LATER)$/.test(l.text)) return;
+            const [x0, y0, x1, y1] = boxes[p]!;
+            for (let i = 0; i < t.n; i++) {
+              if (!(t.f[i]! & FIELD) || t.f[i]! & HELD || t.f[i]! & MERGED) continue;
+              const hit = t.x[i]! + t.r[i]! > x0 && t.x[i]! - t.r[i]! < x1 && t.y[i]! + t.r[i]! > y0 && t.y[i]! - t.r[i]! < y1;
+              expect([stack, arrange, l.text, hit]).toEqual([stack, arrange, l.text, false]);
+            }
+          });
           const said = [...mesh.liftNote.matchAll(/(\d+) to /g)].map((m) => Number(m[1]));
           expect([stack, mesh.n, ghostCounts(g).map((c) => c.n)]).toEqual([stack, mesh.n, said]);
           // Each is on the canvas: `+N` over a bay downstream; the pan's as `+N`, or as its edge's caption when all lie past it.
