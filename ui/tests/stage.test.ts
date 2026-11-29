@@ -10,7 +10,7 @@ import { stampWidth } from '../lib/type';
 import { CAPTION_PX, captionW } from '../lib/field/ghosts';
 import { MARK_NAMED, MARK_YEAR, DIAMOND, FIELD, HELD, HOLLOW, JEWEL, MERGED, WEAVE, blankTargets, keepTargets, resetTargets, type Strata, type Targets } from '../lib/field/store';
 import { NODES, resetSim, wires, wiresAwake } from '../lib/field/sim';
-import { EDGE, LOUPE_R, magnification, pick, resetLens, reveal } from '../lib/field/lens';
+import { EDGE, LOUPE_R, PANE_CLEAR, magnification, pick, resetLens, reveal } from '../lib/field/lens';
 import { drawField } from '../lib/field';
 import { BEDDING, HELD_LINE, drawStrata } from '../lib/field/strata';
 import { APEX_TICK, DASH_PERIOD, RAMP_PX, ARC_SEGS, ghostStrokes, ghostsOf, resetGhosts } from '../lib/field/ghosts';
@@ -550,6 +550,31 @@ group('the loupe: its card, its reticle, its crosshair', () => {
     const pane = calls.find((c) => c.k === 'fillRect' && c.style === paint(false).t.page);
     expect(pane).toBeDefined();
     expect(pane!.a[0]).toBe(k.x0 - EDGE);
+  });
+
+  test('the dense pane\'s edge never runs through the target ring: a ringed bead stands at least the ring\'s radius and 4 px (and the reach of its ticks) in from either edge', () => {
+    expect(PANE_CLEAR).toBeGreaterThanOrEqual(RETICLE.r + 4);
+    expect(PANE_CLEAR).toBeGreaterThan(RETICLE.r + RETICLE.gap + RETICLE.tick);
+    const t = lay(world(6000, { every: DAY / 100 })).t, k = t.clock!, m = magnification(t);
+    expect(t.horizon).toBe(true);
+    let ringed = 0, edged = 0;
+    // Across the band, the clamped ends (the gate, the far end) included, low and high.
+    for (let px = k.x0 - EDGE; px <= k.x1 + EDGE; px += 7) {
+      for (const py of [t.fieldY + t.fieldH - 4, t.fieldY + t.fieldH * 0.6]) {
+        resetLens();
+        const hot = pick(t, px, py), r = reveal(t, px, m);
+        if (hot < 0) continue;
+        let x = NaN;
+        for (let q = 0; q < r.n; q++) if (r.i[q] === hot) x = r.x[q]!;
+        expect(Number.isNaN(x)).toBe(false);
+        expect([px, x - r.x0 >= RETICLE.r + 4, r.x1 - x >= RETICLE.r + 4]).toEqual([px, true, true]);
+        ringed++;
+        for (let q = 0; q < r.n; q++) if (r.x[q]! < r.x0 + PANE_CLEAR || r.x[q]! > r.x1 - PANE_CLEAR) { edged++; break; }
+      }
+    }
+    // It rings beads everywhere, and the strips it leaves alone do hold beads (so the rule is exercised).
+    expect(ringed).toBeGreaterThan(200);
+    expect(edged).toBeGreaterThan(50);
   });
 
   test('the reading stands on the floor\'s own ground, 2 px clear all round, under the ruler\'s minor graduations; a name it touches is hidden whole', () => {
