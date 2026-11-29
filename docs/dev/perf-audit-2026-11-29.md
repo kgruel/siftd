@@ -8,8 +8,14 @@ Method: static reading of the real code at `72e640a7` (v0.14.0) for every claim
 (`file:line` cited), plus measurement. Nothing in this document is estimated unless it
 says so. Four parallel sub-audits (vector, SQL/FTS, ingest, write/render/serve) produced
 per-domain inventories; their full reports are in the four `perf-audit-domain-*.md`
-siblings. Reproduction scripts live under `/tmp/perf-research`, `/tmp/perf_b`,
-`/tmp/dbench`, `/tmp/bench`, `/tmp/dom_a_*`.
+siblings.
+
+The numbers are reproducible from the worktree: `./dev perf` (`bench/latency.py`) builds
+both anchors, runs each scenario in a fresh child process, and reports wall time, peak
+RSS and SQL statement counts (`./dev perf --scale power` for the anchor-B shape; see
+`bench/README.md`). Baselines captured at audit time: `bench/runs/perf-baseline-small.json`
+and `perf-baseline-power.json` (gitignored). The original per-domain probe scripts also
+remain under `/tmp/perf-research`, `/tmp/perf_b`, `/tmp/dbench`, `/tmp/bench`, `/tmp/dom_a_*`.
 
 ---
 
@@ -33,6 +39,30 @@ N=200,000, D=1536, F=20,000 raw log files, K=10. Synthetic DBs were built from t
 `schema.sql` / embeddings schema at this shape (449 MB main DB, 1.65 GB embeddings DB).
 
 Every measured constant below is labelled with its anchor; projections are marked *(proj.)*.
+
+**Harness cross-check** (`./dev perf`, power anchor = 91 MB corpus / 80k events / 200k×1536
+vectors, warm page cache unless noted — these are the regression numbers later slices are
+measured against):
+
+| scenario | wall | peak RSS | statements |
+|---|---|---|---|
+| `import` (cold `siftd.cli`) | 154 ms | — | — |
+| `query.list` / `.cli` | 9.5 ms / 288 ms | — | 14 |
+| `show.detail` / `.cli` | 21 ms / 283 ms | — | **340** (write-open capture) |
+| `stats` | 49 ms | — | 25 |
+| `search.fts` / `.cli` | 759 ms / 1,155 ms | — | 825 |
+| `search.hybrid` (stub vectors) | 797 ms | — | 973 |
+| `ingest.cold` (91 MB, 80k events) | 7.24 s | — | **586,523** |
+| `ingest.noop` | 509 ms | — | 2,649 |
+| `vector.load` (200k×1536) | 3.06 s | **5,036 MB** | 1 |
+| `vector.scan` (k=10) / `.excluding` (default scope) | 22.5 ms / 237 ms | — | 1 / 1 |
+| `vector.eventmap` | 607 ms | — | 0 |
+
+At audit scale (`--scale power --lines 200`: 2020 files, ~440k events) the same harness
+gives `ingest.cold` 32.3 s / **3,053,095** statements, `ingest.noop` **6.6 s**, and on a
+cold page cache `search.fts.cli` **3.85 s** (the live-session scan re-reading 163 MB) and
+`stats` 1.16 s. The spread between runs is page-cache state, not measurement noise — and
+it is the point: every hot path here is I/O-bound once the cache is cold.
 
 ---
 
@@ -154,11 +184,11 @@ I5/W1's per-item full-index scans).
 
 | resource | bound | measured (anchor B unless noted) |
 |---|---|---|
-| compute | load Θ(N·D) ×3 + Θ(N); query Θ(N·D) BLAS, filtered Θ(C′·chunks·D) copy | **load 3.85 s warm / 6.3–7.2 s / 24.4 s cold**; matmul **26 ms** (27 GFLOP/s); copy **439–528 ms** |
-| memory | load Θ(3·N·D·4 + N·text); query Θ(C′·chunks·D·4) | **peak RSS 5,202 MB**, 3,014 MB resident after return; copy +**1,229 MB/query**; `ensure_event_map` +206 MB |
+| compute | load Θ(N·D) ×3 + Θ(N); query Θ(N·D) BLAS, filtered Θ(C′·chunks·D) copy | `./dev perf`: **load 2.4–5.8 s** with the file warm, **24–33 s** when the 1.65 GB build has just left the page cache cold; matmul **22–31 ms** (27 GFLOP/s); default-scope copy **237–243 ms** |
+| memory | load Θ(3·N·D·4 + N·text); query Θ(C′·chunks·D·4) | **peak RSS 5.0–6.4 GB** for a 1,229 MB matrix (3.7–4.1× amplification; the higher figure is `invalidate()` leaving the old matrix referenced while the new one loads); copy +**1,229 MB/query**; `ensure_event_map` +206 MB |
 | disk I/O | Θ(N·D·4 + N·(text+src)) | 1.15 GB vectors + 0.36 GB text/src; ~68 MB/s cold |
 | network | only on rebuild (indexer): Θ(⌈N/64⌉) sequential embed calls | 3,125 round trips ⇒ ~10 min at 200 ms RTT |
-| metadata | Θ(N) strings + `source_ids` JSON at 28 ids/chunk | `ensure_event_map` **1.33–1.41 s** |
+| metadata | Θ(N) strings + `source_ids` JSON at 28 ids/chunk | `ensure_event_map` **1.33–1.41 s** at 28 ids/chunk; **0.61 s** at the harness's 4 ids/chunk |
 
   Anchor A (the real DB): load 163 ms, warm query 0.43 ms — i.e. the cliff starts around
   N·D·4 ≈ 0.5–1 GB.
@@ -266,7 +296,7 @@ Ranked; all measured, none dominant enough to be in the top 5.
 | rk | path | cost | note |
 |---|---|---|---|
 | 6 | `search.py:200-206` MMR penalty loop | 57 ms/query on RRF; 292–310 ms at M=1000,K=300 | **provably dead work** at the shipped `_RRF_LAMBDA = 1.0`: `(1-λ)·penalty` is zero, and `search.py:209-220` rebuilds `set(selected[:rank])` per rank (Θ(K²)) |
-| 7 | CLI import graph | 202 ms import time / 313 ms process; **83 ms is `siftd.api.sync` → asyncssh**, 55 ms `siftd.api.caveats` | 88 % of `query -n 20` (398 ms total) |
+| 7 | CLI import graph (`siftd.cli`, the console-script entry) | 226 ms import time / ~290 ms process; **80 ms is `siftd.api.sync` → asyncssh**, 57 ms `siftd.api.caveats` | ~75 % of `query -n 20` (287 ms end to end in `./dev perf`) |
 | 8 | `api/conversations.py:1012 _capture_open` | +12 ms, **+320 statements**, `BEGIN IMMEDIATE` on a read command | 17 → 337 statements for `show`; `report` (`:1700`) and captured `search` pay the same write-open |
 | 9 | read-only connections skip tuning | 2 MB page cache, `mmap_size=0`, `temp_store=FILE` (`sqlite.py:368-378` vs `:362-366`) | every query/search/serve read runs on defaults; write opens get 64 MB |
 | 10 | `api/conversations.py:399` `--model` filter | 172 ms no-match at C=5k | per-conversation correlated probe + unindexable `LIKE '%x%'` on model names |
@@ -385,7 +415,7 @@ dependencies}. Tiers are ordered by benefit ÷ cost.
 | # | change | expected effect (measured basis) | cost | risk |
 |---|---|---|---|---|
 | T0-1 | Add a metadata-only path to live-session discovery: `active_session_paths()` returns `(path, mtime)` from `_discover_files()` and `get_active_conversation_ids` uses it (it only needs paths); keep the 5 s TTL but key it on `PRAGMA data_version` | **−0.5 s/search (anchor A), −5…−9.8 s on large live corpora**; removes 94 % of keyword-search latency | ~40 LOC + test; `list_active_sessions` stays for `peek` | low — same file selection, only skips projection it never reads |
-| T0-2 | Lazy-import `asyncssh` (module `__getattr__` in `api/sync.py`) and `api/caveats` producers | **−83 ms and −55 ms per CLI invocation** (202 ms import → ~65 ms); `query -n 20` 398 → ~260 ms | ~30 LOC | low — import-graph test already exists in the architecture suite |
+| T0-2 | Lazy-import `asyncssh` (module `__getattr__` in `api/sync.py`) and `api/caveats` producers | **−80 ms and −57 ms per CLI invocation** (226 ms import → ~90 ms); `query -n 20` 287 → ~150 ms | ~30 LOC | low — import-graph test already exists in the architecture suite |
 | T0-3 | Apply `cache_size=-64000`, `mmap_size=256 MB`, `temp_store=MEMORY` on **read-only** opens too | removes 2 MB cache thrash and file-backed temp B-trees from every read path (all FTS group-bys, tag unions, rollups) | ~4 LOC in `connect_read_only` | low; `mmap_size` on a read-only WAL DB is safe (docs) |
 | T0-4 | Skip the MMR penalty loop when `λ == 1.0`; replace the remaining loop with one GEMM over the candidate matrix + lazy-greedy selection; drop the Θ(K²) `set(selected[:rank])` rebuild | **−57 ms/search on RRF**, −10 ms at M=1000/K=10, same ranking at λ=1 (it is provably zero-weighted) | ~60 LOC | low at λ==1 (exact); at λ<1 lazy greedy is exact for greedy MMR (submodular) — verify with the fidelity gate |
 | T0-5 | Stop write-opening for capture: reuse the caller's connection / defer the open-signal to a cheap append, and stop `open_database(read_only=False)` in `run_query_file` | **`show` 337 → ~17 statements, −12 ms, no write lock**; `report` −12 ms | ~80 LOC | medium-low; assert capture still records |

@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Documented an algorithmic complexity audit of the search, ingest, write and serve paths: per-resource big-O, five measured offenders, current SOTA options, and a Pareto-ordered fix plan (`docs/dev/perf-audit-2026-11-29.md`).
+- Added `./dev perf`, a cost harness for the heavy paths (wall time, peak RSS, SQL statement counts) with cached real and synthetic anchors, so every performance slice lands against a reproducible number.
+
 
 ## [0.14.0] - 2026-11-28
 
