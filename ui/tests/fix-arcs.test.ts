@@ -3,7 +3,7 @@
 // with the distance they sail, and a count at every destination.
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { HELD, MERGED, resetTargets } from '../lib/field/store';
-import { GHOSTS, allocate, ghostSummary, ghostsOf, liftFor, readoutBox, resetGhosts } from '../lib/field/ghosts';
+import { ARC_LEVELS, ARC_SEGS, BEAM_CAP, GHOSTS, allocate, arcRamp, ghostStrokes, ghostSummary, ghostsOf, liftFor, readoutBox, resetGhosts } from '../lib/field/ghosts';
 import { skyAt } from '../lib/field/strata';
 import { BAY_TOP } from '../lib/table';
 import { resetLens } from '../lib/field/lens';
@@ -252,6 +252,35 @@ group('the arcs\' geometry', () => {
     expect(mean(far)).toBeGreaterThan(mean(near) * 1.5);
     // Nothing flies out of the field band.
     for (let q = 0; q < g.n; q++) for (let s = 0; s <= 32; s++) expect(at(g, q, s / 32)[1]).toBeGreaterThanOrEqual(t.fieldY - 0.5);
+  });
+});
+
+group('the stroke', () => {
+  test('one smooth grade per arc (faint at the crest, strongest at the landing), and a crowd landing together stays under the beam cap', () => {
+    const items = world(3000, { every: DAY / 25 });
+    // Bay 0 holds 600; a third of them land in one day of the pan (a crowd).
+    const band = items.map((_, i) => (i % 5 === 0 ? 0 : 1));
+    const { t } = lay(items, { committed: 1, band, route: items.map(() => 1), stack: 'q' });
+    const g = ghostsOf(t, 0);
+    expect(arcRamp(0)).toBeLessThan(0.15);
+    expect(arcRamp(1)).toBeCloseTo(1, 6);
+    for (let u = 0; u < 1; u += 0.05) expect(arcRamp(u + 0.05)).toBeGreaterThan(arcRamp(u));
+    // Pieces of one arc step up by at most a few of ARC_LEVELS at a time: no visible jumps.
+    const s = ghostStrokes(t, g);
+    const lv = new Int16Array(g.n * ARC_SEGS);
+    for (let b = 0; b < s.arcStart.length - 1; b++) for (let j = s.arcStart[b]!; j < s.arcStart[b + 1]!; j++) lv[s.arcAt[j]!] = (b % ARC_LEVELS) + 1;
+    for (let q = 0; q < g.n; q++) for (let k = 1; k < ARC_SEGS; k++) {
+      expect(lv[q * ARC_SEGS + k]!).toBeGreaterThanOrEqual(lv[q * ARC_SEGS + k - 1]!);
+      expect(lv[q * ARC_SEGS + k]! - lv[q * ARC_SEGS + k - 1]!).toBeLessThanOrEqual(3);
+    }
+    // Arcs landing in one 4 px cell share their ink: the sum of their alphas there stays near the cap.
+    const cells = new Map<string, number[]>();
+    for (let q = 0; q < g.n; q++) { const k = `${Math.round(g.bx[q]! / 4)},${Math.round(g.by[q]! / 4)}`; cells.set(k, [...(cells.get(k) ?? []), q]); }
+    const crowd = [...cells.values()].sort((a, b) => b.length - a.length)[0]!;
+    expect(crowd.length).toBeGreaterThan(1);
+    const top = 0.5;
+    const sum = 1 - crowd.reduce((p, q) => p * (1 - top * g.w[q]! * g.a[q]!), 1);
+    expect(sum).toBeLessThanOrEqual(BEAM_CAP + 0.02);
   });
 });
 

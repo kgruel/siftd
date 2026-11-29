@@ -483,7 +483,65 @@ export function ghostSummary(g: Ghosts | null): string {
   return parts.join(',');
 }
 
-export function resetGhosts(): void { memo = null; }
+export function resetGhosts(): void { memo = null; strokesMemo = null; }
+
+// ---- The stroke -----------------------------------------------------------------------------------
+
+/** Each arc is drawn as this many pieces, its ink in this many steps; a bead's ring in RING_LEVELS. */
+export const ARC_SEGS = 8, ARC_LEVELS = 16, RING_LEVELS = 8;
+
+/** Along an arc its ink grows: faint where it leaves the crest, strongest where it lands. */
+export const arcRamp = (u: number) => 0.1 + 0.9 * Math.pow(u, 1.25);
+
+/**
+ * The fan as strokes: every arc cut into ARC_SEGS cubic pieces (`seg`, 8 numbers each), each piece's
+ * ink a step of ARC_LEVELS, and the pieces bucketed by ore and step (`arcAt[arcStart[b]..arcStart[b+1]]`,
+ * b = ore * ARC_LEVELS + step - 1), so the whole fan is at most a few dozen strokes. Rings the same, by
+ * ore and RING_LEVELS. With many steps and butt ends the grade has no visible joins.
+ */
+export interface GhostStrokes { seg: Float32Array; arcAt: Int32Array; arcStart: Int32Array; ringAt: Int32Array; ringStart: Int32Array }
+let strokesMemo: { g: Ghosts; s: GhostStrokes } | null = null;
+
+export function ghostStrokes(t: Targets, g: Ghosts, colours = 4): GhostStrokes {
+  if (strokesMemo && strokesMemo.g === g) return strokesMemo.s;
+  const K = ARC_SEGS, seg = new Float32Array(g.n * K * 8), lvl = new Int16Array(g.n * K);
+  const P = (o: number, u: number, d: number) => cub(g.arc[o + d]!, g.arc[o + d + 2]!, g.arc[o + d + 4]!, g.arc[o + d + 6]!, u);
+  const dP = (o: number, u: number, d: number) => {
+    const v = 1 - u, a = g.arc;
+    return 3 * (v * v * (a[o + d + 2]! - a[o + d]!) + 2 * v * u * (a[o + d + 4]! - a[o + d + 2]!) + u * u * (a[o + d + 6]! - a[o + d + 4]!));
+  };
+  const arcB = new Int32Array(g.n * K).fill(-1), ringB = new Int32Array(g.n);
+  for (let q = 0; q < g.n; q++) {
+    const i = g.i[q]!, o = q * 8, col = Math.min(colours - 1, t.c[i]!);
+    // The dear a little stronger; a crowd shares its ink; past an edge the older fainter.
+    const ink = g.w[q]! * g.a[q]! * (0.72 + 0.28 * Math.min(1, (t.mass[i]! - 1) / 3));
+    for (let k = 0; k < K; k++) {
+      const ua = k / K, ub = (k + 1) / K, h = (ub - ua) / 3, s = (q * K + k) * 8;
+      for (let d = 0; d < 2; d++) {
+        seg[s + d] = P(o, ua, d);
+        seg[s + 2 + d] = P(o, ua, d) + h * dP(o, ua, d);
+        seg[s + 4 + d] = P(o, ub, d) - h * dP(o, ub, d);
+        seg[s + 6 + d] = P(o, ub, d);
+      }
+      const lv = Math.min(ARC_LEVELS, Math.round(ink * arcRamp((ua + ub) / 2) * ARC_LEVELS));
+      lvl[q * K + k] = lv;
+      if (lv > 0) arcB[q * K + k] = col * ARC_LEVELS + lv - 1;
+    }
+    ringB[q] = col * RING_LEVELS + Math.max(1, Math.min(RING_LEVELS, Math.round(g.a[q]! * Math.max(0.45, g.w[q]!) * RING_LEVELS))) - 1;
+  }
+  const sort = (keys: Int32Array, buckets: number) => {
+    const start = new Int32Array(buckets + 1);
+    for (const b of keys) if (b >= 0) start[b + 1]!++;
+    for (let b = 0; b < buckets; b++) start[b + 1]! += start[b]!;
+    const at = new Int32Array(start[buckets]!), fill = start.slice();
+    keys.forEach((b, j) => { if (b >= 0) at[fill[b]!++] = j; });
+    return { at, start };
+  };
+  const arcs = sort(arcB, colours * ARC_LEVELS), rings = sort(ringB, colours * RING_LEVELS);
+  const s: GhostStrokes = { seg, arcAt: arcs.at, arcStart: arcs.start, ringAt: rings.at, ringStart: rings.start };
+  strokesMemo = { g, s };
+  return s;
+}
 
 /** The counts while the arcs show, in the field's small tracked capitals, each on a soft halo of the page. */
 export function drawGhostLabels(c: Ctx2D, P: Paint, g: Ghosts): void {

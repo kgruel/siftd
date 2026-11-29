@@ -24,7 +24,7 @@ import { LOUPE_OMEGA, LOUPE_R, distort, inBand, magnification, pick, reveal, rev
 import { snapSpan } from './clock';
 import { eachIn } from './grid';
 import { crestAt, drawStrata, lerpStrata } from './strata';
-import { drawGhostLabels, ghostSummary, ghostsOf } from './ghosts';
+import { ARC_LEVELS, RING_LEVELS, drawGhostLabels, ghostStrokes, ghostSummary, ghostsOf } from './ghosts';
 import { BAY_JEWEL_SCALE, BEADS } from '../table';
 
 type C = Ctx2D;
@@ -830,77 +830,57 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
     c.fillRect(Math.round(span.x1) - 0.75, y0, 1.5, y1 - y0);
   }
 
-  // Ghost arcs: hovering a bay (or focusing its lift) shows where its 200 heaviest would land.
+  // Ghost arcs: hovering a bay (or focusing its lift) shows where up to 200 of its catch would land, and how many.
   if (ghost >= 0 && t.clock && S.awakeN === 0 && t.mode !== 'spine') drawGhosts(c, P, t, ghost);
 
   flyLast.drew = true;
   return moving || easing;
 }
 
-/** A ghost arc's ink along its length: faint where it leaves the bay, strongest where it lands. */
-const GHOST_RAMP = [0.16, 0.28, 0.44, 0.66] as const;
-const GHOST_LEVELS = 8;
-
 /**
- * Ghost arcs (Note 8): hovering a bay (or focusing its lift) shows where its 200
- * heaviest would truly go were it lifted: a downstream bay that would hold them
- * too, or the pan as it is arranged now. Gossamer: 0.75 px in each grain's ore,
- * graded along the arc, the dearer lower; a tiny mark where each lands. Strokes
- * are bucketed by ore and ink step, so the whole fan is a few dozen calls.
+ * Ghost arcs (Note 8): hovering a bay (or focusing its lift) shows where a sample
+ * of up to 200 of its catch would truly go were it lifted (lib/field/ghosts.ts
+ * decides every landing and curve, once per answer and bay). Gossamer: 0.75 px in
+ * each grain's ore, one smooth grade from faint at the crest to strongest at the
+ * landing, a crowd sharing its ink; a small open ring where each lands; a count
+ * at each destination. The pieces are bucketed by ore and ink step, so a pointer
+ * move inside a bay costs a few dozen strokes over precomputed curves.
  */
 function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
   const g = ghostsOf(t, bay);
   seen.ghosts = ghostSummary(g);
   if (g.n === 0) return;
-  const ax = new Float32Array(g.n), ay = new Float32Array(g.n), boost = new Float32Array(g.n);
-  for (let q = 0; q < g.n; q++) {
-    const i = g.i[q]!, x0 = S.x[i]!, y0 = S.y[i]!, x1 = g.bx[q]!, y1 = g.by[q]! - g.br[q]!, m = t.mass[i]!;
-    // The apex a toss of J/m would reach, lower for the dear; a short hop lofts less, and none leaves the stage.
-    const loft = (120 / Math.sqrt(m)) * Math.max(0.45, Math.min(1, Math.abs(x1 - x0) / 300));
-    ax[q] = (x0 + x1) / 2; ay[q] = Math.max(6, Math.min(y0, y1) - loft);
-    boost[q] = (0.78 + 0.22 * Math.min(1, (m - 1) / 3)) * g.a[q]!;
-  }
+  const s = ghostStrokes(t, g, COLOURS), seg = s.seg;
   c.save();
+  c.globalCompositeOperation = 'source-over';
   c.lineWidth = 0.75;
-  c.lineCap = 'round';
-  for (let col = 0; col < COLOURS; col++) {
-    for (let lv = 1; lv <= GHOST_LEVELS; lv++) {
-      c.strokeStyle = rgbaOf(P.ore[col]!, (lv / GHOST_LEVELS) * (P.dark ? 0.72 : 0.6));
-      c.beginPath();
-      let any = false;
-      for (let q = 0; q < g.n; q++) {
-        const i = g.i[q]!;
-        if (S.c[i] !== col) continue;
-        const x0 = S.x[i]!, y0 = S.y[i]!, x1 = g.bx[q]!, y1 = g.by[q]! - g.br[q]!, cx = ax[q]!, cy = ay[q]!;
-        for (let k = 0; k < GHOST_RAMP.length; k++) {
-          if (Math.max(1, Math.round(GHOST_RAMP[k]! * boost[q]! * GHOST_LEVELS / 0.66)) !== lv) continue;
-          // The k-th quarter of the quadratic, as its own quadratic (its blossom).
-          const a = k / GHOST_RAMP.length, b = (k + 1) / GHOST_RAMP.length;
-          const bx = (u: number) => (1 - u) * (1 - u) * x0 + 2 * u * (1 - u) * cx + u * u * x1;
-          const by = (u: number) => (1 - u) * (1 - u) * y0 + 2 * u * (1 - u) * cy + u * u * y1;
-          const qx = (1 - a) * (1 - b) * x0 + ((1 - a) * b + a * (1 - b)) * cx + a * b * x1;
-          const qy = (1 - a) * (1 - b) * y0 + ((1 - a) * b + a * (1 - b)) * cy + a * b * y1;
-          c.moveTo(bx(a), by(a)); c.quadraticCurveTo(qx, qy, bx(b), by(b));
-          any = true;
-        }
-      }
-      if (any) c.stroke();
+  c.lineCap = 'butt';
+  const arcTop = P.dark ? 0.5 : 0.42;
+  for (let b = 0; b < COLOURS * ARC_LEVELS; b++) {
+    const j0 = s.arcStart[b]!, j1 = s.arcStart[b + 1]!;
+    if (j0 === j1) continue;
+    c.strokeStyle = rgbaOf(P.ore[Math.floor(b / ARC_LEVELS)]!, Math.round((((b % ARC_LEVELS) + 1) / ARC_LEVELS) * arcTop * 1000) / 1000);
+    c.beginPath();
+    for (let j = j0; j < j1; j++) {
+      const o = s.arcAt[j]! * 8;
+      c.moveTo(seg[o]!, seg[o + 1]!);
+      c.bezierCurveTo(seg[o + 2]!, seg[o + 3]!, seg[o + 4]!, seg[o + 5]!, seg[o + 6]!, seg[o + 7]!);
     }
-    // Where each lands: a small ghost bead, an open ring in its ore (fainter the older past an edge).
-    c.lineWidth = 0.9;
-    for (let lv = 1; lv <= GHOST_LEVELS; lv++) {
-      c.strokeStyle = rgbaOf(P.ore[col]!, (lv / GHOST_LEVELS) * (P.dark ? 0.9 : 0.82));
-      c.beginPath();
-      let any = false;
-      for (let q = 0; q < g.n; q++) {
-        if (S.c[g.i[q]!] !== col || Math.max(1, Math.round(g.a[q]! * GHOST_LEVELS)) !== lv) continue;
-        const x = g.bx[q]!, y = g.by[q]!, r = g.br[q]!;
-        c.moveTo(x + r, y); c.arc(x, y, r, 0, TAU);
-        any = true;
-      }
-      if (any) c.stroke();
+    c.stroke();
+  }
+  // Where each lands: a small ghost bead, an open ring in its ore (fainter the older past an edge).
+  c.lineWidth = 0.9;
+  const ringTop = P.dark ? 0.9 : 0.8;
+  for (let b = 0; b < COLOURS * RING_LEVELS; b++) {
+    const j0 = s.ringStart[b]!, j1 = s.ringStart[b + 1]!;
+    if (j0 === j1) continue;
+    c.strokeStyle = rgbaOf(P.ore[Math.floor(b / RING_LEVELS)]!, Math.round((((b % RING_LEVELS) + 1) / RING_LEVELS) * ringTop * 1000) / 1000);
+    c.beginPath();
+    for (let j = j0; j < j1; j++) {
+      const q = s.ringAt[j]!, x = g.bx[q]!, y = g.by[q]!, r = g.br[q]!;
+      c.moveTo(x + r, y); c.arc(x, y, r, 0, TAU);
     }
-    c.lineWidth = 0.75;
+    c.stroke();
   }
   drawGhostLabels(c, P, g);
   c.restore();
