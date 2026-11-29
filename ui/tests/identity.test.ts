@@ -283,9 +283,7 @@ group('the stamp is ASCII', () => {
   // Departure Mono's face holds printable ASCII (lib/type.ts CHARS); a glyph beyond it falls to Martian Mono
   // and breaks the pixel grid, so a stamp never carries one (a drawn glyph is `Glyph` or `Arrow`).
   // A stamp is a `class=Stamp` line and, when it is a box (a button), the lines nested under it.
-  // assay.contract is left out until the assay's fix round lands: its `Disclose` and floor keys still
-  // set `▾` / `▴` in a stamp, and they become `KeyOpen`s there. Remove the skip then.
-  const SKIP = ['assay.contract'];
+  const SKIP: string[] = [];
   test('no `Stamp` text, in any contract, has a character the stamp face lacks', () => {
     const bad: string[] = [];
     for (const file of readdirSync(UI).filter((f) => f.endsWith('.contract') && !f.endsWith('.test.contract') && !SKIP.includes(f))) {
