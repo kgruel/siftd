@@ -1078,8 +1078,8 @@ export const ARC_SEGS = 10, RAMP_SEGS = 6, ARC_LEVELS = 16, RING_LEVELS = 8;
 /** An arc's ink by how far along its ramp it is (0 at the crest, 1 at RAMP_PX and beyond): faint where it leaves, full soon after. */
 export const arcRamp = (f: number) => 0.1 + 0.9 * Math.min(1, Math.max(0, f));
 
-/** A cut arc fades out over this share of what is drawn of it. */
-const FADE_SHARE = 0.6;
+/** A cut arc fades out over this share of what is drawn of it, at most FADE_PX: its rise shows, then it is gone before the column. */
+const FADE_SHARE = 0.6, FADE_PX = 48;
 /** The least ink a drawn arc carries at full ramp (a share of ARC_PEAK), R4: a thinned bundle's strands still show. */
 export const ARC_FLOOR = ARC_MIN / ARC_PEAK;
 
@@ -1114,8 +1114,8 @@ export function ghostStrokes(t: Targets, g: Ghosts, colours = 4, dark = false): 
     const i = g.i[q]!, o = q * 8, col = Math.min(colours - 1, t.c[i]!);
     // Its length along u, to cut it by length.
     for (let k = 1; k <= NS; k++) len[k] = len[k - 1]! + Math.hypot(P(o, k / NS, 0) - P(o, (k - 1) / NS, 0), P(o, k / NS, 1) - P(o, (k - 1) / NS, 1));
-    // (A cut arc is drawn only so far, and fades out over the last FADE_SHARE of that.)
-    const cut = g.cut[q]!, total = Math.min(len[NS]!, cut), fadeOut = (sv: number) => (cut === Infinity ? 1 : Math.max(0, Math.min(1, (cut - sv) / Math.max(1, FADE_SHARE * cut))));
+    // (A cut arc is drawn only so far, and fades out over the last of that.)
+    const cut = g.cut[q]!, total = Math.min(len[NS]!, cut), fadeOut = (sv: number) => (cut === Infinity ? 1 : Math.max(0, Math.min(1, (cut - sv) / Math.max(1, Math.min(FADE_PX, FADE_SHARE * cut)))));
     const uAt = (s: number) => {
       if (s <= 0) return 0;
       if (s >= len[NS]!) return 1;
