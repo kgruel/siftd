@@ -389,6 +389,14 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
   c.fillStyle = alpha(p.ink, 0.35);
   c.fillRect(L, T + 500, R - L, 1);
   hallmark(c, p, d, L, T + 514);
+  // The marks with their counts, harnesses then labs, as many of each as the row holds whole (a
+  // lab is never dropped for a fourth harness: each kind keeps at least its heaviest two).
+  c.font = mono(12);
+  const item = (n: number) => 19 + c.measureText(n.toLocaleString('en-US')).width + 16;
+  const room = R - RIGHT_X - 10;
+  let hs = Math.min(4, d.harnesses.length), ls = Math.min(4, d.labs.length);
+  const width = () => d.harnesses.slice(0, hs).reduce((a, h) => a + item(h.count), 0) + d.labs.slice(0, ls).reduce((a, l) => a + item(l.count), 0) - 16;
+  while (width() > room && (hs > 2 || ls > 2)) { if (hs >= ls && hs > 2) hs--; else ls--; }
   let x = RIGHT_X;
   const mark = (glyph: ReturnType<typeof harnessGlyph>, colour: string, n: number) => {
     drawGlyph(c, glyph, x, T + 524, 14, colour);
@@ -398,11 +406,11 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
     c.textBaseline = 'middle';
     const t = n.toLocaleString('en-US');
     c.fillText(t, x + 19, T + 531.5);
-    x += 19 + c.measureText(t).width + 16;
+    x += item(n);
   };
-  for (const h of d.harnesses.slice(0, 4)) mark(harnessGlyph(h.key), p.ink, h.count);
+  for (const h of d.harnesses.slice(0, hs)) mark(harnessGlyph(h.key), p.ink, h.count);
   x += 10;
-  for (const l of d.labs.slice(0, 4)) mark(vendorGlyph(l.key), oreColour(p, labOre(l.key)), l.count);
+  for (const l of d.labs.slice(0, ls)) mark(vendorGlyph(l.key), oreColour(p, labOre(l.key)), l.count);
   tracked(c, d.pricedShare >= 0.9995 ? 'every token priced' : `priced ${pct1(d.pricedShare)} of tokens · the rest unpriced`, R, T + 562, p.inkSoft, 11, 0, 'right');
 
   c.restore();

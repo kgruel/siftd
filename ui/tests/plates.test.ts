@@ -427,3 +427,20 @@ test('the certificate stands on its ground, lifted 6 px: a solid shadow by Day, 
   const fonts = day.calls.filter((c) => c.op === '=font').map((c) => String(c.args[0]));
   for (const face of ['Syne', 'Departure Mono', 'Martian Mono', 'Schibsted Grotesk']) expect(fonts.some((f) => f.includes(face)), face).toBe(true);
 });
+
+test('the certificate’s marks never run past its slab, however large their counts', async () => {
+  const { assayOf } = await import('../lib/assay');
+  const { conv } = await import('./fixtures');
+  const { SLAB } = await import('../lib/plates/card');
+  const many = ['claude_code', 'codex_cli', 'antigravity_cli', 'pi', 'aider'].flatMap((h, i) => Array.from({ length: 3 }, () => conv({ harness: h, vendor: ['anthropic', 'openai', 'google', 'xai', 'meta'][i]! })));
+  const a = assayOf(many, [], { stack: '', weigh: 'tokens', epoch: Date.UTC(2026, 10, 28), offset: 0, width: 1440, stats: null });
+  const card = { ...plates.get(a.seq)!.data.card };
+  card.harnesses = card.harnesses.map((h) => ({ ...h, count: 123_456 }));
+  card.labs = card.labs.map((l) => ({ ...l, count: 98_765 }));
+  const { ctx, calls } = fakeCtx();
+  // The recorder's measureText is 6 px a character, about Martian Mono's at 12 px (7.8): the rule is the same.
+  drawCard(ctx, palette(false), card, { names: false, frame: frame(1200, 675) });
+  const counts = calls.filter((c) => c.op === 'fillText' && /^[\d,]+$/.test(String(c.args[0])) && String(c.args[0]).length >= 6);
+  expect(counts.length).toBeGreaterThan(0);
+  for (const c of counts) expect((c.args[1] as number) + String(c.args[0]).length * 6).toBeLessThanOrEqual(SLAB.x + SLAB.w);
+});
