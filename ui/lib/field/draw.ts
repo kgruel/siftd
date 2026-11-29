@@ -829,7 +829,9 @@ function drawRuler(c: C, P: Paint, t: Targets) {
   for (let j = 0; j < k.ticks.length; j += step) { const x = Math.round(k.ticks[j]!) + 0.5; c.moveTo(x, y + 1); c.lineTo(x, y + 1 + RULE.minor); }
   c.stroke();
   const marks = k.marks, kinds = k.markKind;
-  if (marks && kinds && t.mode !== 'strip') {
+  // With nothing kept the clock has no extent: the ruler is a plain floor line and its ticks, no dates and no
+  // graduations that would stand beside one.
+  if (marks && kinds && t.mode !== 'strip' && t.kept > 0) {
     for (const kind of [MARK_SPAN, MARK_NAMED, MARK_YEAR]) {
       c.strokeStyle = kind === MARK_YEAR ? P.t['ink.soft'] : P.t['ink.mute'];
       c.beginPath();

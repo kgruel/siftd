@@ -369,6 +369,27 @@ group('drafted lines', () => {
     expect(MARK_NAMED).toBe(1);
   });
 
+  test('with nothing kept the ruler draws no dates: a plain floor line and its ticks', () => {
+    // The view names no period on a time ruler while nothing is kept...
+    expect(contract).toContain('for b in (sieve.kept > 0 or (arrange != "when" and arrange != "plate") ? sieve.bins : []) key=b.token');
+    // ...and the canvas lays no named or year graduation, only the minor ticks.
+    const items = world(200, { every: DAY });
+    const graduations = (band: number) => {
+      resetTargets(); resetDraw(); resetSim();
+      const { t } = lay(items, { committed: 1, band: items.map(() => band), stack: 'm0' });
+      const { ctx, calls } = recorder(false);
+      drawField('fieldStill', [t.seq, true], ctx, frame(0));
+      const P = paint(false);
+      return { kept: t.kept, long: calls.filter((k) => k.k === 'stroke' && (k.stroke === P.t['ink.mute'] || k.stroke === P.t['ink.soft'])).length, minor: calls.filter((k) => k.k === 'stroke' && k.stroke === P.t['ink.faint']).length };
+    };
+    const none = graduations(0), all = graduations(1);
+    expect(none.kept).toBe(0);
+    expect(none.long).toBe(0);
+    expect(none.minor).toBeGreaterThan(0);
+    expect(all.kept).toBe(200);
+    expect(all.long).toBeGreaterThan(0);
+  });
+
   test('the period names stand right of their graduation on the clock', () => {
     expect(contract).toContain('padding-left=(arrange == "when" or arrange == "plate" ? 4 : 0)');
   });

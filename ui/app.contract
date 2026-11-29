@@ -1014,8 +1014,9 @@ component App
                       ShareLine(label="by", shares=sieve.by, shown=sieve.byShown, more=sieve.byMore, bar=sieve.shareBar, still=still, pick=toggle)
                   // The field: the grains lie over this. Under it, the strata's names.
                   view position="absolute" top=geo.fieldY left=(geo.panX + geo.pad) right=geo.pad height=geo.fieldH border-bottom="1px solid var(--line)" pointer-events="none" testId="field-band"
+                  // With nothing kept the clock has no extent: the ruler is a plain floor line and its ticks, no dates.
                   view position="absolute" top=(geo.fieldY + geo.fieldH) left=0 right=0 height=geo.axisH overflow="hidden" pointer-events="none"
-                      for b in sieve.bins key=b.token
+                      for b in (sieve.kept > 0 or (arrange != "when" and arrange != "plate") ? sieve.bins : []) key=b.token
                         // `other` (no token) and the new-strata zone's `new` (lib/table.ts FRESH_TOKEN) are plain text, not meshes.
                         if b.label != "" or b.mark != ""
                           if b.token != "" and b.token != "+new"
