@@ -147,6 +147,7 @@ def search_similar(
     limit: int = 10,
     conversation_ids: set[str] | None = None,
     include_embeddings: bool = False,
+    exclude_conversation_ids: set[str] | None = None,
 ) -> list[dict]:
     """Search for similar chunks in the embeddings database.
 
@@ -156,6 +157,10 @@ def search_similar(
         limit: Maximum results to return.
         conversation_ids: Optional set of conversation IDs to filter by.
         include_embeddings: If True, include embedding vectors in results.
+        exclude_conversation_ids: Optional set of conversation IDs to mask out.
+            Cheaper than subtracting them from ``conversation_ids`` when the
+            positive scope would then cover most of the corpus: storage masks
+            scores instead of gathering rows into a second matrix.
 
     Returns:
         List of result dicts with score, chunk_id, conversation_id, text, etc.
@@ -168,6 +173,7 @@ def search_similar(
         limit=limit,
         conversation_ids=conversation_ids,
         include_embeddings=include_embeddings,
+        exclude_conversation_ids=exclude_conversation_ids,
     )
 
 

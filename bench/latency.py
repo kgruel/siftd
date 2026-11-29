@@ -84,13 +84,14 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("sql.top_tools", "b", "fetch_top_tools() on synthetic main DB"),
     Scenario("ingest.cold", "b", "ingest the seeded corpus into a fresh DB"),
     Scenario("ingest.noop", "b", "re-ingest the seeded corpus (no changes)"),
-    Scenario("vector.load", "b-power", "_EmbeddingCache.load()"),
+    Scenario("vector.load", "b-power", "_EmbeddingCache.load() (mmap sidecar)"),
+    Scenario("vector.load.stream", "b-power", "_EmbeddingCache.load() (SQLite stream)"),
     Scenario("vector.scan", "b-power", "search_similar(limit=10)"),
     Scenario("vector.scan.pool", "b-power", "search_similar(limit=200)"),
     Scenario("vector.scan.filtered", "b-power", "search_similar(limit=10, 5% of conversations)"),
     Scenario("vector.scan.excluding", "b-power",
              "search_similar(limit=10, all but 1% of conversations: the default scope)"),
-    Scenario("vector.eventmap", "b-power", "ensure_event_map()"),
+    Scenario("vector.bridge", "b-power", "chunks_for_events(300 event ids)"),
 )
 
 
@@ -272,6 +273,56 @@ def build_corpus(*, scale: str, lines: int, rebuild: bool) -> Path:
     return corpus
 
 
+def ensure_anchor_bridge(emb_db: Path) -> None:
+    """Bring a bench anchor's derived index up to the current schema, in place.
+
+    Anchors are derived data, and a real user remedies a schema change with
+    ``siftd embed --rebuild`` — which needs the embedding model. The harness must
+    run without one (the search scenarios inject stub query vectors), so the two
+    derived artefacts a schema bump adds are written here directly: the
+    ``chunk_events`` bridge (from each chunk's ``source_ids``) and the
+    ``schema_version`` stamp. The *vectors* are untouched, so a scenario measures
+    the same corpus it measured before.
+
+    Idempotent: does nothing when the bridge is already populated and the stamp
+    is current.
+    """
+    if not emb_db.exists():
+        return
+    from siftd.embeddings.indexer import SCHEMA_VERSION
+    from siftd.storage.embeddings import open_embeddings_db, table_exists
+
+    conn = open_embeddings_db(emb_db)
+    try:
+        chunks = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        bridged = (
+            conn.execute("SELECT COUNT(*) FROM chunk_events").fetchone()[0]
+            if table_exists(conn, "chunk_events")
+            else 0
+        )
+        stored = conn.execute(
+            "SELECT value FROM index_meta WHERE key = 'schema_version'"
+        ).fetchone()
+        if not chunks or (bridged and stored and int(stored[0]) == SCHEMA_VERSION):
+            return
+        if not bridged:
+            rows = conn.execute(
+                "SELECT id, source_ids FROM chunks WHERE source_ids IS NOT NULL"
+            ).fetchall()
+            conn.executemany(
+                "INSERT OR IGNORE INTO chunk_events (chunk_id, event_id) VALUES (?,?)",
+                [(r[0], eid) for r in rows for eid in json.loads(r[1] or "[]")],
+            )
+        conn.execute(
+            "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('schema_version', ?)",
+            (str(SCHEMA_VERSION),),
+        )
+        conn.commit()
+        print(f"  embeddings: bridged {emb_db} (schema v{SCHEMA_VERSION})", file=sys.stderr)
+    finally:
+        conn.close()
+
+
 def build_synthetic_embeddings(path: Path, *, chunks: int, dim: int, rebuild: bool) -> None:
     """Seeded vectors with realistic text/source_ids sizes: no model, no network."""
     import numpy as np
@@ -311,7 +362,19 @@ def build_synthetic_embeddings(path: Path, *, chunks: int, dim: int, rebuild: bo
                 " token_count, source_ids, created_at) VALUES (?,?,?,?,?,?,?,?)",
                 rows,
             )
+            # The v3 bridge index, so `vector.bridge` measures the real lookup
+            # rather than an empty table.
+            conn.executemany(
+                "INSERT INTO chunk_events (chunk_id, event_id) VALUES (?,?)",
+                [(r[0], eid) for r in rows for eid in json.loads(r[6])],
+            )
         conn.commit()
+        # The vector sidecar is part of a built index, so the synthetic anchor has
+        # one too (SIFTD_VECTOR_SIDECAR=off, or `vector.load.stream`, exercises the
+        # SQLite path).
+        from siftd.storage.vector_sidecar import refresh as refresh_vector_sidecar
+
+        refresh_vector_sidecar(conn, path, force=True)
     finally:
         conn.close()
     shape_file.write_text(want + "\n")
@@ -346,6 +409,8 @@ def ensure_anchors(args: argparse.Namespace) -> dict[str, bool]:
     ready: dict[str, bool] = {}
     if "a" in wanted:
         ready["a"] = build_anchor_a(rebuild=args.rebuild)
+        if ready["a"]:
+            ensure_anchor_bridge(anchor_embed_db("a"))
         if not ready["a"]:
             print("  anchor a: skipped (no real DB under ~/.local/share/siftd)",
                   file=sys.stderr)
@@ -593,19 +658,28 @@ def _vector_op(name: str, emb_db: Path, *, cold_io: bool = False):
         # True cold load: free the warmed matrix first so the measurement is one
         # load, not two resident matrices (which is itself a real memory bug).
         def op() -> None:
-            cache.embeddings_normalized = None
-            cache.chunk_ids = []
-            cache.conversation_ids = []
-            cache.chunk_types = []
-            cache.texts = []
-            cache.source_ids_raw = []
-            cache.conv_id_to_indices = {}
-            cache.event_id_to_indices = None
             cache.invalidate()
             if cold_io:
                 drop_page_cache(emb_db)
             cache.load(conn, str(emb_db))
         return op, f"N={n} D={dim}" + (" cold-io" if cold_io else "")
+
+    if name == "vector.load.stream":
+        # The SQLite path, i.e. the fallback a read-only medium (or a stale
+        # sidecar) takes. The child process owns its environment, so opting out
+        # here cannot leak into another scenario.
+        import os
+
+        from siftd.storage.vector_sidecar import SIDECAR_ENV
+
+        def op() -> None:
+            cache.invalidate()
+            os.environ[SIDECAR_ENV] = "off"
+            try:
+                cache.load(conn, str(emb_db))
+            finally:
+                os.environ.pop(SIDECAR_ENV, None)
+        return op, f"N={n} D={dim} (SQLite stream)"
 
     if name == "vector.scan":
         def op() -> None:
@@ -633,10 +707,18 @@ def _vector_op(name: str, emb_db: Path, *, cold_io: bool = False):
             estore.search_similar(conn, query, limit=10, conversation_ids=scope)
         return op, f"N={n} D={dim} scope={len(scope)}/{len(convs)} convs"
 
-    if name == "vector.eventmap":
+    if name == "vector.bridge":
+        # The RRF FTS→vector bridge: ~300 keyword-hit events per search.
+        event_ids = [
+            r[0]
+            for r in conn.execute(
+                "SELECT DISTINCT event_id FROM chunk_events LIMIT 300"
+            ).fetchall()
+        ]
+
         def op() -> None:
-            cache.ensure_event_map()
-        return op, f"N={n}"
+            estore.chunks_for_events(conn, event_ids)
+        return op, f"events={len(event_ids)}"
 
     raise SystemExit(f"unknown vector scenario {name}")  # pragma: no cover
 

@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 214 | 3789 |
+| `tests/` | 215 | 3827 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 18 | 103 |
 | `tests/cli/` | 31 | 699 |
@@ -185,7 +185,7 @@ docstring so its row is meaningful.
 | [test_embeddings_availability.py](test_embeddings_availability.py) | 14 | Embedding availability — status-driven (config/installed), not reachability. |
 | [test_embeddings_base_edges.py](test_embeddings_base_edges.py) | 21 | Deterministic, config-driven backend resolution (base lane — no fastembed). |
 | [test_embeddings_fastembed_backend_edges.py](test_embeddings_fastembed_backend_edges.py) | 3 | — |
-| [test_embeddings_indexer_edges.py](test_embeddings_indexer_edges.py) | 21 | Edge tests for the schema-v2 index lifecycle (base lane — fake backend, no fastembed). |
+| [test_embeddings_indexer_edges.py](test_embeddings_indexer_edges.py) | 22 | Edge tests for the schema-v2 index lifecycle (base lane — fake backend, no fastembed). |
 | [test_embeddings_presets.py](test_embeddings_presets.py) | 10 | Embedding preset reference data — loading, per-provider fields, validation. |
 | [test_embeddings_remote_edges.py](test_embeddings_remote_edges.py) | 19 | RemoteBackend edge cases — fake httpx transport, no network (base lane). |
 | [test_embeddings_storage.py](test_embeddings_storage.py) | 15 | Tests for embeddings storage. |
@@ -335,6 +335,7 @@ docstring so its row is meaningful.
 | [test_usage_rollup.py](test_usage_rollup.py) | 10 | Tests for the usage_by_conv_model rollup — the keystone derived tier. |
 | [test_usage_rollup_cache.py](test_usage_rollup_cache.py) | 6 | v10 cache-coherence: the rollup folds Anthropic cache tokens into the usage |
 | [test_usage_tool_lifecycle.py](test_usage_tool_lifecycle.py) | 12 | Raw harness fixture answers through the CLI's storage lifecycle. |
+| [test_vector_loader.py](test_vector_loader.py) | 37 | S3 — vector loader, candidate masking, cache safety, determinism. |
 | [test_wire_form_roundtrip.py](test_wire_form_roundtrip.py) | 32 | Round-trip tests for the wire-form deserializers. |
 | [test_workspace_detail.py](test_workspace_detail.py) | 7 | Behavioral tests for the workspace-detail Operation (api.stats.workspace_detail). |
 | [test_workspace_detail_idor.py](test_workspace_detail_idor.py) | 4 | COMMIT-A correctness/security tests for workspace_detail. |

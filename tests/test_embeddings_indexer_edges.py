@@ -143,6 +143,42 @@ def test_append_reindexes_conversation(tmp_path, fake_backend):
     assert s.chunks_added >= 1 and s.chunks_removed >= 1 and s.conversations_indexed == 1
 
 
+def test_build_populates_the_bridge_and_writes_the_sidecar(tmp_path, fake_backend):
+    """A real build fills chunk_events and leaves a trustworthy vector sidecar."""
+    from siftd.storage.embeddings import chunks_for_events
+    from siftd.storage.vector_sidecar import read_manifest, sidecar_path
+
+    db = tmp_path / "main.db"
+    edb = tmp_path / "e.db"
+    _make_main_db(db, [("c1", [("bridge one", "bridge reply")]), ("c2", [("two", "three")])])
+    ix.build_embeddings_index(db_path=db, embed_db_path=edb)
+
+    assert sidecar_path(edb).exists()
+    conn = open_embeddings_db(edb, read_only=True)
+    try:
+        assert read_manifest(conn)["vectors_state"] == "ok"
+        event_ids = [r[0] for r in conn.execute(
+            "SELECT DISTINCT event_id FROM chunk_events LIMIT 5"
+        )]
+        assert event_ids  # the build indexed source ids
+        covering = chunks_for_events(conn, event_ids)
+        assert set(covering) == set(event_ids)
+        for chunks in covering.values():
+            for chunk in chunks:
+                assert chunk["text"]
+    finally:
+        conn.close()
+
+    # An incremental rebuild refreshes it too (replacement shifts the prefix, so
+    # this is a rewrite rather than an append — either way it must end current).
+    ix.build_embeddings_index(db_path=db, embed_db_path=edb, rebuild=True)
+    conn = open_embeddings_db(edb, read_only=True)
+    try:
+        assert read_manifest(conn)["vectors_state"] == "ok"
+    finally:
+        conn.close()
+
+
 def test_prune_removed_conversation(tmp_path, fake_backend):
     db = tmp_path / "main.db"
     edb = tmp_path / "e.db"
