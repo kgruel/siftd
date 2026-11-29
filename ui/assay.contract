@@ -282,11 +282,11 @@ component AssayBody
                         text `${assay.failedTotal}†`
                       text `of ${assay.callsTotal} calls · ${assay.failRate}` class=FactStyle font-size=12.5
                     row gap=10 class=Stamp padding="0 0 4px" border-bottom="1px solid var(--line)" aria-hidden=true
-                      text "tool" flex="0 0 10rem"
-                      text "calls" flex=1
-                      text "failed" flex="0 0 4.5rem" text-align="right"
-                      text "rate" flex="0 0 3.5rem" text-align="right"
-                      text "conv." flex="0 0 3.5rem" text-align="right"
+                      text "tool" flex="0 1 10rem" min-width=0
+                      text "calls" flex="1 1 40px"
+                      text "failed" flex="0 0 3.25rem" text-align="right"
+                      text "rate" flex="0 0 3rem" text-align="right"
+                      text "conv." flex="0 0 2.75rem" text-align="right"
                     for t in assay.tools key=t.name
                       ToolLine(t=t, pick=pick)
                     if assay.shells.length > 0
@@ -309,13 +309,13 @@ component AssayBody
 
             // ---- Section VI: the floors.
             column class=Slab id="floors" testId="floors"
-              row align-items="center" gap=12 padding=`12px ${assay.crop}px 10px`
+              row align-items="center" column-gap=12 row-gap=4 flex-wrap="wrap" padding=`12px ${assay.crop}px 10px`
                 row align-items="baseline" gap=6 flex="none" role="heading" aria-level=2 aria-label="Section VI: the floors" id="floors-head" tabindex=-1 outline="none"
                   text "section VI" class=Stamp color="ink.soft"
                   text "·" class=FactStyle color="ink.mute" aria-hidden=true
                   text "the floors" class=Stamp color="ink.soft"
-                view flex=1 height=1 background-color="line" aria-hidden=true
-                text `${assay.floors.length} ${assay.floors.length == 1 ? "workspace" : "workspaces"} · by ${weigh == "count" ? "conversations" : weigh}` class=Meta flex="none"
+                view flex="1 1 24px" height=1 background-color="line" aria-hidden=true
+                text `${assay.floors.length} ${assay.floors.length == 1 ? "workspace" : "workspaces"} · by ${weigh == "count" ? "conversations" : weigh}` class=Meta flex="0 1 auto"
               column gap=0 padding=`0 ${assay.crop}px 6px`
                 for f in (allFloors ? assay.floors : assay.floors.slice(0, 12)) key=f.name
                   FloorLine(f=f, open=floorsOpen.split("|").includes(f.name), sheets=sheets.filter(x => x.name == f.name), pick=pick, toggle=toggleFloor(f.name), width=(assay.fullW - 2 - 2 * assay.crop), still=still)
@@ -467,15 +467,16 @@ component PlateHead
     note: string
     crop: number
   view
-    row align-items="center" gap=12 padding=`12px ${crop}px 0`
+    // On a narrow slab the note wraps under the plate's name; the hairline keeps the first line's end.
+    row align-items="center" column-gap=12 row-gap=4 flex-wrap="wrap" padding=`12px ${crop}px 0`
       // A stamped plate header; its separator is telemetry's `·` (a stamp is ASCII only).
       row align-items="baseline" gap=6 flex="none" role="heading" aria-level=2 aria-label=`${n == 5 ? "Table" : n == 6 or n == 7 ? "Section" : "Plate"} ${roman(n)}: ${title}`
         text `${n == 5 ? "table" : n == 6 or n == 7 ? "section" : "plate"} ${roman(n)}` class=Stamp color="ink.soft"
         text "·" class=FactStyle color="ink.mute" aria-hidden=true
         text title class=Stamp color="ink.soft"
-      view flex=1 height=1 background-color="line" aria-hidden=true
+      view flex="1 1 24px" height=1 background-color="line" aria-hidden=true
       if note != ""
-        text note class=Meta flex="none" testId=`plate-${n}-note`
+        text note class=Meta flex="0 1 auto" min-width=0 testId=`plate-${n}-note`
 
 // "read as a table": a disclosure, closed until it is pressed.
 component Disclose
@@ -594,21 +595,21 @@ component ToolLine
     pick: action
   view
     row gap=10 align-items="center" min-height=26 border-bottom="1px solid var(--line.soft)" class=FactStyle font-size=12
-      button press=pick(t.token) appearance="none" cursor="pointer" flex="0 0 10rem" min-width=0 text-align="left" color="ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" aria-label=`${t.name}: ${t.calls} calls${t.failed == "" ? "" : `, ${t.failed} failed`}. Sift by it.` title=t.name testId=`tool-${t.name}`
+      button press=pick(t.token) appearance="none" cursor="pointer" flex="0 1 10rem" min-width=0 text-align="left" color="ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" aria-label=`${t.name}: ${t.calls} calls${t.failed == "" ? "" : `, ${t.failed} failed`}. Sift by it.` title=t.name testId=`tool-${t.name}`
         text t.name
-      row flex=1 height=8 min-width=40 align-items="center" aria-hidden=true
+      row flex="1 1 40px" height=8 min-width=40 align-items="center" aria-hidden=true
         row height=8 width=`${t.share * 100}%` min-width=2
           view flex=1 height=8 background-color="ink.soft"
           if t.failShare > 0
             view height=8 width=`${t.failShare * 100}%` min-width=3 flex="none" background-color="raised" background-image="repeating-linear-gradient(45deg, ink 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ink 0 1px, transparent 1px 3px)" border-left="1px solid var(--raised)"
         text t.calls font-size=10.5 color="ink.mute" padding="0 0 0 8px" white-space="nowrap"
       if t.failToken != ""
-        button press=pick(t.failToken) appearance="none" cursor="pointer" flex="0 0 4.5rem" text-align="right" color="ink" font-weight=(t.loud ? 700 : 400) aria-label=`${t.name} failed ${t.failed}. Sift by those failures.` testId=`failed-${t.name}`
+        button press=pick(t.failToken) appearance="none" cursor="pointer" flex="0 0 3.25rem" text-align="right" color="ink" font-weight=(t.loud ? 700 : 400) aria-label=`${t.name} failed ${t.failed}. Sift by those failures.` testId=`failed-${t.name}`
           text t.failed
       else
-        text "" flex="0 0 4.5rem"
-      text t.rate flex="0 0 3.5rem" text-align="right" color=(t.loud ? "ink" : "ink.mute") font-weight=(t.loud ? 700 : 400)
-      text t.conv flex="0 0 3.5rem" text-align="right" color="ink.mute"
+        text "" flex="0 0 3.25rem"
+      text t.rate flex="0 0 3rem" text-align="right" color=(t.loud ? "ink" : "ink.mute") font-weight=(t.loud ? 700 : 400)
+      text t.conv flex="0 0 2.75rem" text-align="right" color="ink.mute"
 
 // A line of the gazetteer, and the floor it opens in place (opening never re-sifts).
 component FloorLine
@@ -637,7 +638,7 @@ component FloorLine
         text f.cost class=FactStyle font-size=11.5 flex="0 0 5rem" text-align="right" color=(f.cost == "–" ? "ink.faint" : "ink")
         text f.cache class=FactStyle font-size=11 flex="0 0 5.5rem" text-align="right" color="ink.mute"
         text f.fail class=FactStyle font-size=11 flex="0 0 3.5rem" text-align="right" color="ink.mute"
-        button press=toggle appearance="none" cursor="pointer" class=Stamp color=(open ? "kept.ink" : "ink.mute") flex="0 0 4.5rem" text-align="right" padding="6px 0" aria-expanded=open aria-label=(open ? `Close the floor ${f.name}` : `Open the floor ${f.name}`) id=`floor-open-${f.n}` testId=`floor-open-${f.name}`
+        button press=toggle appearance="none" cursor="pointer" class=Stamp color=(open ? "kept.ink" : "ink.soft") flex="0 0 4.5rem" text-align="right" padding="6px 0" aria-expanded=open aria-label=(open ? `Close the floor ${f.name}` : `Open the floor ${f.name}`) id=`floor-open-${f.n}` testId=`floor-open-${f.name}`
           text (open ? "close ▴" : "open ▾")
       if open
         column gap=14 padding="8px 0 22px 2.6rem" border-left="2px solid var(--kept)" margin="0 0 8px 0.6rem" testId=`floor-sheet-${f.name}`
@@ -651,7 +652,7 @@ component FloorLine
             text "reading the floor" class=Stamp
           for sheet in sheets key=sheet.name
             text sheet.sentence font-size=18 line-height="26px" color="ink" testId=`floor-sentence-${f.name}`
-            row gap=1 align-items="center" height=12 aria-hidden=true
+            row gap=1 align-items="center" height=12 max-width="100%" overflow="hidden" aria-hidden=true
               for d, i in sheet.days key=i
                 view width=dotSize(d) height=dotSize(d) flex="none" border-radius=4 background-color=(d == 0 ? "line" : f.ore) margin="0 1.5px"
             row column-gap=40 row-gap=16 flex-wrap="wrap" align-items="flex-start"
@@ -685,5 +686,6 @@ component FloorLine
             column gap=6
               text "swarms" class=Stamp color="ink.soft"
               if sheet.swarm > 0
-                canvas surface=swarm(sheet.swarm, still) width=(width - 48) height=sheet.swarmH min-height=0 color="ink" aria-hidden=true tabindex=-1 testId=`swarm-${f.name}`
+                // The swarm's width is the floors' figure less the sheet's inset (lib/assay.ts FLOOR_W_PAD).
+                canvas surface=swarm(sheet.swarm, still) width=(width - 56) height=sheet.swarmH min-height=0 color="ink" aria-hidden=true tabindex=-1 testId=`swarm-${f.name}`
               text sheet.swarmNote class=FactStyle font-size=11 color="ink.mute"

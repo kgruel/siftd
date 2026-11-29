@@ -902,7 +902,8 @@ async function detailOf(path: string): Promise<WorkspaceDetail | null> {
   return d;
 }
 
-export const FLOOR_W_PAD = 48;
+/** A floor's sheet is inset this much inside the floors' slab (its 2 px rule, margin and padding), so its swarm is the figure's width less this. */
+export const FLOOR_W_PAD = 56;
 
 /** A floor's sheet: the pan's conversations there, and what only the server holds (its models over all time, labels, remote). */
 export function floorSheetOf(name: string, path: string, kept: readonly Conversation[], all: readonly Conversation[], detail: WorkspaceDetail | null, weigh: Weigh, offset: number, width: number): Result<'floors'>[number] {
@@ -977,7 +978,7 @@ export const floors: Sources['floors'] = async ([open, stack, draft, weigh, widt
   return Promise.all(names.map(async (name) => {
     const path = pathOf(name);
     const detail = path === '' ? null : await detailOf(path).catch(() => null);
-    return floorSheetOf(name, path, sift.kept, sift.all, detail, normal(weigh), offset, measures(width, stack).fullW);
+    return floorSheetOf(name, path, sift.kept, sift.all, detail, normal(weigh), offset, measures(width, stack).figW);
   }));
 };
 

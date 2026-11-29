@@ -43,15 +43,6 @@ function nodeFill(c: C2, p: Palette, n: FlowNode, x: number, y: number, w: numbe
   c.restore();
 }
 
-/** A ribbon's two long edges, as one stroke (its ends are the nodes'). */
-function ribbonEdges(c: C2, top: readonly number[], bottom: readonly number[]) {
-  c.beginPath();
-  c.moveTo(top[0]!, top[1]!);
-  c.bezierCurveTo(top[2]!, top[3]!, top[4]!, top[5]!, top[6]!, top[7]!);
-  c.moveTo(bottom[0]!, bottom[1]!);
-  c.bezierCurveTo(bottom[2]!, bottom[3]!, bottom[4]!, bottom[5]!, bottom[6]!, bottom[7]!);
-}
-
 /** The mark a node wears beside its name: the harness's own, or its lab's. */
 function glyphFor(n: FlowNode, labOf: (model: string) => string) {
   if (n.pooled) return null;
@@ -101,10 +92,19 @@ export interface FlowDraw {
   labOf: (model: string) => string;
 }
 
+/**
+ * Where the lighting stands at `now` for what is lit: the trace and how far the rest has faded. The
+ * plate's draw reads it before it draws, so a pointer move that lights nothing new draws nothing.
+ */
+export function flowLighting(d: FlowDraw, now: number, seq: number): { key: string; dim: number; fading: boolean } {
+  aim(d.moving ? '' : d.lit, d.geo.flow, seq, now, d.still);
+  const { dim, moving } = lighting(now, d.still);
+  return { key: light.key, dim, fading: moving };
+}
+
 export function drawFlow(c: C2, p: Palette, d: FlowDraw, f: Frame, seq: number): boolean {
   const { flow, vertical } = d.geo;
-  aim(d.moving ? '' : d.lit, flow, seq, f.time, d.still);
-  const { dim, moving: fading } = lighting(f.time, d.still);
+  const { dim, fading } = flowLighting(d, f.time, seq);
   const lit = light.trace;
   c.clearRect(0, 0, f.width, f.height);
 
@@ -122,6 +122,9 @@ export function drawFlow(c: C2, p: Palette, d: FlowDraw, f: Frame, seq: number):
   // Night a dim fill with lit edges, chalk pulled along a curve. No blur: a lit lineage by Night
   // brightens its fill and its edges, and the rest fade as by Day.
   const fillA = p.dark ? 0.16 : 0.3, edgeA = p.dark ? 0.85 : 0.75;
+  // Edges are gathered by their ink and stroked once an ink, after the fills: a stroke a ribbon
+  // was the plate's dearest call on a pointer move.
+  const edges = new Map<string, (readonly number[])[]>();
   for (const r of flow.ribbons) {
     const on = lit !== null && lit.ribbons.has(r.key);
     const k = (on ? 1 : dim) * (r.pooled ? 0.7 : 1);
@@ -139,9 +142,15 @@ export function drawFlow(c: C2, p: Palette, d: FlowDraw, f: Frame, seq: number):
     c.fillStyle = alpha(ore, (thin ? edgeA * 0.8 : p.dark && on && dim < 0.99 ? fillA * 1.9 : fillA) * k);
     c.fill();
     if (thin) continue;
-    ribbonEdges(c, top, bottom);
-    c.strokeStyle = alpha(ore, edgeA * k);
-    c.lineWidth = 1;
+    const ink = alpha(ore, edgeA * k);
+    const list = edges.get(ink);
+    if (list) list.push(top, bottom); else edges.set(ink, [top, bottom]);
+  }
+  c.lineWidth = 1;
+  for (const [ink, curves] of edges) {
+    c.beginPath();
+    for (const e of curves) { c.moveTo(e[0]!, e[1]!); c.bezierCurveTo(e[2]!, e[3]!, e[4]!, e[5]!, e[6]!, e[7]!); }
+    c.strokeStyle = ink;
     c.stroke();
   }
 
