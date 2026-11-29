@@ -321,6 +321,13 @@ in one line; `lib/type.ts` gives the canvases the same stacks.
   `STAMP_PX` and `STAMP_TRACK` in `lib/type.ts` are the canvases' and the
   counts'; `tests/identity.test.ts` holds the classes to them. A `·` between
   stamped words is `Fact`'s: split the text, as `PlateHead` does; "and" is `+`.
+- A stamp is sharp only where its text starts on a whole pixel: first in its
+  box, or after things of whole-pixel width (a key, a mark, a stamp, a fixed
+  box; the loupe's `·` is a 6 px box for this). After proportional or Martian
+  Mono text it starts on a fraction and the browser draws it soft (a tag after
+  a title, `held` after a count). Contract has no way to round a box to a
+  pixel (`calc-size()` is refused), so place a stamp first where it matters.
+  The canvases round their stamps' origins (`stampText`, the reading's tag).
 - The data module cannot measure text, so `lib/type.ts` carries each face's
   advances (`tests/identity.test.ts` reads them back from the font files).
   What counts on a class's size or tracking: `READ_CHAR` and `READ_TRACK` (a
