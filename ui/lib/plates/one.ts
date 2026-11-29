@@ -8,7 +8,7 @@ import type { Frame } from '../../app.contract.d.ts';
 import { KIND_HATCH, ledger, type Economy, type Hatch, type KindKey, type Rule } from '../economy';
 import { compact, dollars } from '../format';
 import { Morph } from './ease';
-import { fillKind, haloText, mono, raggedEdge, stampText, type C2 } from './ink';
+import { fillKind, haloText, mono, raggedEdge, sectionLines, stampText, type C2 } from './ink';
 import { alpha, type Palette } from './palette';
 
 export type Basis = 'count' | 'tokens' | 'cost';
@@ -132,10 +132,12 @@ function band(c: C2, x0: number, x1: number, b0: number, b1: number, y0: number,
 
 function bar(c: C2, p: Palette, segs: Seg[], reason: Span, stub: Span, y: number, h: number, labels: number, below: boolean) {
   for (const s of segs) fillKind(c, p, s.hatch, s.x, y, s.w, h);
-  // A hairline between neighbours, so equal hatches still read as two kinds.
-  c.fillStyle = p.raised;
-  for (const s of segs) if (s.w > 2 && s.x > 0.5) c.fillRect(s.x - 0.5, y, 1, h);
   fillKind(c, p, 'stipple', reason.x, y, reason.w, h);
+  // A section through a wall of materials: its cut line round the priced run, a joint between kinds.
+  const shown = segs.filter((s) => s.w > 0.05);
+  const joints: number[] = [];
+  for (let i = 1; i < shown.length; i++) if (shown[i - 1]!.w >= 3 && shown[i]!.w >= 3) joints.push(shown[i]!.x);
+  if (shown.length > 0) sectionLines(c, p, joints, shown[0]!.x, shown[shown.length - 1]!.x + shown[shown.length - 1]!.w, y, h);
   if (stub.w > 0.5) {
     fillKind(c, p, 'dashed', stub.x, y, stub.w, h);
     raggedEdge(c, p, stub.x + stub.w, y, h);
@@ -234,6 +236,7 @@ export function drawOne(c: C2, p: Palette, g: OneGeo, f: Frame, labels: number):
     return;
   }
   for (const s of r.paid) fillKind(c, p, s.hatch, s.x, RULE_Y, s.w, RULE_H);
+  if (r.paidWidth > 0.5) sectionLines(c, p, [], 0, r.paidWidth, RULE_Y, RULE_H);
   if (r.kept.w > 0) {
     fillKind(c, p, 'kept', r.kept.x, RULE_Y, r.kept.w, RULE_H);
     c.strokeStyle = alpha(p.kept, p.dark ? 0.9 : 0.55);

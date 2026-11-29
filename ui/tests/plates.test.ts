@@ -270,3 +270,46 @@ test('the card is 1200 × 675 at any size: drawn once, scaled, and never asks fo
   drawPlate('card', [a.seq, 'paper', false, false], off.ctx, frame(1200, 675));
   expect(off.calls.length).toBe(0);
 });
+
+// ---- The legend is the canvas's ink ----------------------------------------------------------
+
+test('Plate I’s legend swatches name the same token inks the canvas fills and hatches with', () => {
+  const contract = readFileSync(join(import.meta.dir, '..', 'assay.contract'), 'utf8');
+  const color = /fn swatchColor\(h: string\): string = (.+)/.exec(contract)![1]!;
+  const image = /fn swatchImage\(h: string\): string =\n(.+)/.exec(contract)![1]!;
+  // The contract's two functions, read as JavaScript (they are ternaries over strings).
+  const js = (body: string) => new Function('h', `return ${body.replace(/ == /g, ' === ').replace(/ or /g, ' || ')};`) as (h: string) => string;
+  const swatchColor = js(color), swatchImage = js(image);
+  for (const dark of [false, true]) {
+    const p = palette(dark);
+    // A colour's first token (by Day ink, shadow and line.strong are one colour; ink is the name).
+    const name = new Map<string, string>();
+    for (const [k, v] of Object.entries(TOKENS)) if (!name.has(v[dark ? 1 : 0])) name.set(v[dark ? 1 : 0], k);
+    for (const hatch of ['solid', 'mute', 'diagonal', 'vertical', 'cross', 'horizontal'] as const) {
+      const { ctx, calls } = fakeCtx();
+      fillKind(ctx, p, hatch, 0, 0, 40, 12);
+      const fill = name.get(String(calls.find((c) => c.op === '=fillStyle')!.args[0]));
+      expect(fill, hatch).toBe(swatchColor(hatch));
+      const stroke = calls.find((c) => c.op === '=strokeStyle');
+      if (stroke) expect(swatchImage(hatch), hatch).toContain(`${name.get(String(stroke.args[0]))} `);
+      else expect(swatchImage(hatch), hatch).toBe('none');
+    }
+  }
+});
+
+test('the hatches are a section: the stipple is aggregate fixed to the canvas, and a bar has its cut line', () => {
+  const seeds = (x: number) => {
+    const { ctx, calls } = fakeCtx();
+    fillKind(ctx, palette(false), 'stipple', x, 0, 60, 24);
+    return calls.filter((c) => c.op === 'fillRect').map((c) => `${c.args[0]},${c.args[1]}`);
+  };
+  // Shifted, the same seeds lie where they lay (the aggregate is the canvas's, not the region's).
+  const a = new Set(seeds(0)), b = seeds(8);
+  expect(a.size).toBeGreaterThan(10);
+  expect(b.filter((k) => a.has(k)).length).toBeGreaterThan(b.length * 0.8);
+  // The bar's cut line: one rectangle round the priced run, in the ink.
+  const { ctx, calls } = fakeCtx();
+  drawOne(ctx, palette(false), oneGeo(E, 800, 'tokens'), frame(800, 200), 1);
+  const rects = calls.filter((c) => c.op === 'strokeRect');
+  expect(rects.length).toBeGreaterThanOrEqual(2);
+});

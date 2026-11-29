@@ -21,10 +21,12 @@ fn roman(n: number): string = n == 1 ? "I" : n == 2 ? "II" : n == 3 ? "III" : n 
 // A checked figure the hero's cells already show (the margin does not repeat it).
 fn tiled(label: string): bool = label == "conversations" or label == "days worked" or label == "failed calls"
 fn dotSize(level: number): number = level == 0 ? 2 : level == 1 ? 3 : level == 2 ? 4.5 : level == 3 ? 6 : 7.5
-// Plate I's hatches, for the table's swatches: the same kinds the canvas draws.
-fn swatchColor(h: string): string = h == "solid" ? "ink" : h == "mute" ? "ink.mute" : h == "diagonal" ? "line.soft" : "page"
+// Plate I's section hatches, for the table's swatches: the same token inks the canvas draws (lib/plates/ink.ts
+// `fillKind`): poché in ink, a grey poché, 45-degree hatching in the faint ink, courses and cross-hatching in
+// the soft ink, on the slab's ground.
+fn swatchColor(h: string): string = h == "solid" ? "ink" : h == "mute" ? "ink.mute" : "raised"
 fn swatchImage(h: string): string =
-  h == "solid" or h == "mute" ? "none" : h == "diagonal" ? "repeating-linear-gradient(45deg, var(--ink.faint) 0 1px, transparent 1px 4px)" : h == "vertical" ? "repeating-linear-gradient(90deg, var(--ink.soft) 0 1px, transparent 1px 3.6px)" : h == "cross" ? "repeating-linear-gradient(45deg, var(--ink.soft) 0 1px, transparent 1px 4.5px), repeating-linear-gradient(-45deg, var(--ink.soft) 0 1px, transparent 1px 4.5px)" : "repeating-linear-gradient(0deg, var(--ink.soft) 0 1px, transparent 1px 3.6px)"
+  h == "solid" or h == "mute" ? "none" : h == "diagonal" ? "repeating-linear-gradient(-45deg, ink.faint 0 1px, transparent 1px 4px)" : h == "vertical" ? "repeating-linear-gradient(90deg, ink.soft 0 1px, transparent 1px 3px)" : h == "cross" ? "repeating-linear-gradient(45deg, ink.soft 0 0.8px, transparent 0.8px 5px), repeating-linear-gradient(-45deg, ink.soft 0 0.8px, transparent 0.8px 5px)" : "repeating-linear-gradient(0deg, ink.soft 0 1px, transparent 1px 3px)"
 
 // A plate laid on the drafting table: a plaster slab by Day, a slate plate in the bath by Night, in a
 // hairline frame. It lies flat (only the struck card casts), and nothing in it is another slab.
@@ -541,7 +543,7 @@ component KindTable
       for k in kinds key=k.key
         row gap=10 align-items="center" min-height=24 border-bottom="1px solid var(--line.soft)" class=FactStyle font-size=12 role="row"
           row gap=8 align-items="center" flex=1 role="cell"
-            view width=18 height=10 flex="none" background-color=swatchColor(k.hatch) background-image=swatchImage(k.hatch) border="1px solid var(--line)" aria-hidden=true
+            view width=22 height=12 flex="none" box-sizing="border-box" background-color=swatchColor(k.hatch) background-image=swatchImage(k.hatch) border="1px solid var(--ink)" aria-hidden=true
             text k.label color="ink"
           text k.tokens flex="0 0 5rem" text-align="right" role="cell"
           text k.share flex="0 0 5rem" text-align="right" role="cell"
@@ -594,7 +596,7 @@ component ToolLine
         row height=8 width=`${t.share * 100}%` min-width=2
           view flex=1 height=8 background-color="ink.soft"
           if t.failShare > 0
-            view height=8 width=`${t.failShare * 100}%` min-width=3 flex="none" background-color="page" background-image="repeating-linear-gradient(45deg, var(--ink) 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, var(--ink) 0 1px, transparent 1px 3px)" border-left="1px solid var(--page)"
+            view height=8 width=`${t.failShare * 100}%` min-width=3 flex="none" background-color="raised" background-image="repeating-linear-gradient(45deg, ink 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ink 0 1px, transparent 1px 3px)" border-left="1px solid var(--raised)"
         text t.calls font-size=10.5 color="ink.mute" padding="0 0 0 8px" white-space="nowrap"
       if t.failToken != ""
         button press=pick(t.failToken) appearance="none" cursor="pointer" flex="0 0 4.5rem" text-align="right" color="ink" font-weight=(t.loud ? 700 : 400) aria-label=`${t.name} failed ${t.failed}. Sift by those failures.` testId=`failed-${t.name}`
