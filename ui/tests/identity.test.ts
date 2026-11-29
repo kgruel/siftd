@@ -8,7 +8,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { KEPT_P3_DARK, oklchOf, oklchOfP3 } from '../lib/field/palette';
 import { P3_DARK } from '../lib/plates/palette';
-import { CHARS, MONO_EM, SANS_ADVANCE, SANS_UNITS, STAMP_ADVANCE } from '../lib/type';
+import { CHARS, MONO_EM, SANS_ADVANCE, SANS_UNITS, STAMP_ADVANCE, STAMP_PX, STAMP_TRACK, STAMP_UNITS, stampWidth } from '../lib/type';
 
 const UI = join(import.meta.dir, '..');
 const read = (p: string) => readFileSync(join(UI, p), 'utf8');
@@ -162,11 +162,11 @@ group('the four type roles', () => {
   test('every face the app declares is bundled, and nothing is bundled that it does not declare', () => {
     const bundled = readdirSync(fonts).filter((f) => f.endsWith('.ttf')).sort();
     expect(bundled).toEqual([...new Set(declared)].sort());
-    expect([...app.matchAll(/^font "([^"]+)"/gm)].map((m) => m[1]).sort()).toEqual(['Martian Mono', 'Schibsted Grotesk', 'Silkscreen', 'Syne']);
+    expect([...app.matchAll(/^font "([^"]+)"/gm)].map((m) => m[1]).sort()).toEqual(['Departure Mono', 'Martian Mono', 'Schibsted Grotesk', 'Syne']);
   });
 
   test('each family carries its SIL Open Font License 1.1 beside it', () => {
-    for (const family of ['Syne', 'SchibstedGrotesk', 'MartianMono', 'Silkscreen']) {
+    for (const family of ['Syne', 'SchibstedGrotesk', 'MartianMono', 'DepartureMono']) {
       const licence = readFileSync(join(fonts, `${family}-OFL.txt`), 'utf8');
       expect(licence).toContain('SIL OPEN FONT LICENSE Version 1.1');
       expect(licence).toContain('This Font Software is licensed under the SIL Open Font License, Version 1.1.');
@@ -181,17 +181,31 @@ group('the four type roles', () => {
     for (const f of files) expect([f, retired.test(read(f))]).toEqual([f, false]);
   });
 
+  test('the stamp classes set the face lib/type.ts counts: Departure Mono at STAMP_PX, tracked STAMP_TRACK, on a 12 px line, never resized', () => {
+    const parts = read('parts.contract');
+    for (const name of ['Stamp', 'Tag', 'Key']) {
+      const style = parts.split(`\nstyle ${name}\n`)[1]!.split('\n\n')[0]!;
+      expect([name, style.includes('font-family="Departure Mono, Martian Mono, monospace"')]).toEqual([name, true]);
+      expect([name, style.includes(`font-size=${STAMP_PX}\n`), style.includes(`letter-spacing=${STAMP_TRACK}\n`), style.includes('line-height="12px"')]).toEqual([name, true, true, true]);
+    }
+    // Off 11 (or 22) px the bitmap blurs: no use sets a stamp's size of its own.
+    for (const f of ['app.contract', 'parts.contract', 'reader.contract', 'assay.contract']) expect([f, /class=(Stamp|Tag|Key)\b[^\n]*\bfont-size=/.test(read(f))]).toEqual([f, false]);
+  });
+
   test('the metrics the data module lays text out by are the bundled cuts\' own advances', () => {
     for (const [weight, file] of [[400, 'SchibstedGrotesk-Regular.ttf'], [500, 'SchibstedGrotesk-Medium.ttf'], [600, 'SchibstedGrotesk-SemiBold.ttf']] as const) {
       const { upm, adv } = advances(join(fonts, file), CHARS);
       expect(upm).toBe(SANS_UNITS);
       expect(SANS_ADVANCE[weight]).toEqual(adv);
     }
-    const stamp = advances(join(fonts, 'Silkscreen-Regular.ttf'), CHARS);
-    expect(stamp.upm).toBe(1000);
-    expect(STAMP_ADVANCE).toEqual(stamp.adv);
-    // Silkscreen is an 8 px bitmap: every advance is a whole number of its 125-unit pixels.
-    expect(STAMP_ADVANCE.every((a) => a % 125 === 0)).toBe(true);
+    // Departure Mono is a bitmap face drawn for 11 px: one advance for every character the tables cover,
+    // a whole number of its design pixels (550 units an em, 50 a pixel at 11 px), so a letter is 7 px.
+    const stamp = advances(join(fonts, 'DepartureMono-Regular.ttf'), CHARS);
+    expect(stamp.upm).toBe(STAMP_UNITS);
+    expect(new Set(stamp.adv)).toEqual(new Set([STAMP_ADVANCE]));
+    expect(STAMP_UNITS % STAMP_PX).toBe(0);
+    expect(STAMP_ADVANCE % (STAMP_UNITS / STAMP_PX)).toBe(0);
+    expect(stampWidth('LOUPE')).toBe(5 * 7);
     // Martian Mono is one advance, 0.65 em at the width its static cuts are instanced at (87.5).
     for (const file of ['MartianMono-Regular.ttf', 'MartianMono-Medium.ttf', 'MartianMono-SemiBold.ttf']) {
       const mono = advances(join(fonts, file), `${CHARS.slice(0, 95)}◆▾▴▸⑂`);

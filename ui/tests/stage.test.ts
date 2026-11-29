@@ -392,10 +392,13 @@ group('a stamp on the stage takes the Stamp face\'s own size, so the face can ch
     expect(captionW('+237')).toBe(stampWidth('+237'));
     expect(READING.h).toBeGreaterThanOrEqual(STAMP_PX + 4);
     expect(CARD.eyebrow).toBe(STAMP_PX + 2);
-    expect(contract).toContain('row align-items="center" gap=6 height=lens.eh');
+    // The view's eyebrow row is spaced as the card counts it.
+    expect(contract).toContain(`row align-items="center" gap=${CARD.gapDot} height=lens.eh`);
+    // The reading's tracking is the face's, as its width is counted (stampWidth's default).
+    expect(readFileSync(new URL('../lib/field/draw.ts', import.meta.url), 'utf8')).toContain('letterSpacing = `${STAMP_TRACK}px`');
     for (const f of ['draw.ts', 'ghosts.ts', 'card.ts']) {
       const src = readFileSync(new URL(`../lib/field/${f}`, import.meta.url), 'utf8');
-      expect(src).not.toMatch(/['`]8px \$\{STAMP\}|stampWidth\([^)]*, 8\b/);
+      expect(src).not.toMatch(/['`](8|11)px \$\{STAMP\}|stampWidth\([^)]*, (8|11)\b|letterSpacing = '\d+px'/);
     }
   });
 });

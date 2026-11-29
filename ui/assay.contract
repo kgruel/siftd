@@ -462,7 +462,7 @@ component PlateHead
     crop: number
   view
     row align-items="center" gap=12 padding=`12px ${crop}px 0`
-      // A stamped plate header; its separator is telemetry's `·` (Silkscreen is ASCII only).
+      // A stamped plate header; its separator is telemetry's `·` (a stamp is ASCII only).
       row align-items="baseline" gap=6 flex="none" role="heading" aria-level=2 aria-label=`${n == 5 ? "Table" : n == 6 or n == 7 ? "Section" : "Plate"} ${roman(n)}: ${title}`
         text `${n == 5 ? "table" : n == 6 or n == 7 ? "section" : "plate"} ${roman(n)}` class=Stamp color="ink.soft"
         text "·" class=FactStyle color="ink.mute" aria-hidden=true

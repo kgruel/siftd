@@ -18,7 +18,7 @@ import { BAY_TOP, BEAD_GAP, BEADS, MANY, PAD, SCREEN, SIDES, SIDES_MANY } from '
 import { READ_CHAR, READ_MARK, READ_PAD, money } from '../sift';
 import { rgba, type Paint } from './palette';
 import { stampWidth } from '../type';
-import { STAMP, STAMP_PX, stampText } from '../plates/ink';
+import { STAMP, STAMP_PX, STAMP_TRACK, stampText } from '../plates/ink';
 import type { Ctx2D } from '../../app.contract.d.ts';
 
 /** A bay hovered shows at most this many arcs, sampled across where they go. */
@@ -31,10 +31,11 @@ export const GUTTER_R = 1.6, GUTTER_PITCH = 3.4, GUTTER_ROW = 2.95;
 /** The gutter's talus stands at most this share of the field band, its outer column this share of its inner. */
 const TALUS_H = 0.33, TALUS_TOE = 0.3;
 /**
- * The captions' type: counts stamped on the drawing, so the Stamp face at its own size (`STAMP_PX`, the
- * size `stampText` sets; never a number of its own here, so the face can change in one place).
+ * The captions' type: counts stamped on the drawing, so the Stamp face at its own size and tracking
+ * (`STAMP_PX`, `STAMP_TRACK`, what `stampText` sets; never a number of its own here, so the face can
+ * change in one place).
  */
-export const CAPTION_PX = STAMP_PX, CAPTION_TRACK = 1;
+export const CAPTION_PX = STAMP_PX, CAPTION_TRACK = STAMP_TRACK;
 /** A caption's width as placed: the face's own advances (lib/type.ts, `stampWidth` at its default size); the draw measures the real one for its plate. */
 export const captionW = (s: string) => stampWidth(s);
 

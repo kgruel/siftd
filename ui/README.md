@@ -312,23 +312,29 @@ in one line; `lib/type.ts` gives the canvases the same stacks.
 |---|---|---|---|
 | UI and prose | Schibsted Grotesk 400, 400 italic, 500, 600, 700 | the root's face (no class) | `sans()` |
 | Telemetry | Martian Mono 400, 500, 600 | `Fact` (11.5 px), `Meta` (10 px, names as written) | `mono()` |
-| Stamps | Silkscreen 400 | `Stamp`, `Tag` (8 px) | `stampText()` |
+| Stamps | Departure Mono 400 | `Stamp`, `Tag`, `Key` (11 px on a 12 px line, untracked) | `stampText()` |
 | Display | Syne 700 | `Display` | `display()` |
 
-- A stamp is 8 px (16 for a rare large one), tracked in whole pixels, capitals
-  and ASCII only. A `·` between stamped words is `Fact`'s: split the text, as
-  `PlateHead` does; "and" is `+`.
+- A stamp is 11 px (22 for a rare large one, never between: the face is a
+  bitmap drawn for 11 px, a capital 8 px tall in a 7 px cell), untracked (the
+  face keeps 2 px between letters), on a 12 px line, capitals and ASCII only.
+  `STAMP_PX` and `STAMP_TRACK` in `lib/type.ts` are the canvases' and the
+  counts'; `tests/identity.test.ts` holds the classes to them. A `·` between
+  stamped words is `Fact`'s: split the text, as `PlateHead` does; "and" is `+`.
 - The data module cannot measure text, so `lib/type.ts` carries each face's
   advances (`tests/identity.test.ts` reads them back from the font files).
   What counts on a class's size or tracking: `READ_CHAR` and `READ_TRACK` (a
   bay's readout), `LABEL_CHAR` (the strata's names, `Meta`), `STRIP` (the share
   strip: names in Schibsted at 12 px, counts in Martian Mono at 11), `CARD`
-  (the loupe's card, `Meta` and `Fact`) and `captionW` (the arcs' counts).
-  Change a size and change its constant.
+  (the loupe's card, `Meta` and `Fact`; its eyebrow `STAMP_PX + 2`),
+  `captionW` (the arcs' counts) and `READING` (the crosshair's tag,
+  `STAMP_PX + 5`). Change a size and change its constant.
 - Exact's markdown sets inline `code` in `ui-monospace, monospace` itself, so
   code in the Reader's prose is the system's mono, not Martian Mono.
 - The cuts: from google/fonts (`ofl/syne`, `ofl/schibstedgrotesk`,
-  `ofl/martianmono`, `ofl/silkscreen`, November 2026), instanced to static
+  `ofl/martianmono`, November 2026) and Departure Mono 1.500's release
+  (github.com/rektdeckard/departure-mono; its OTF's outlines converted to
+  TrueType, exactly, since every point is a whole design pixel), instanced to static
   weights with fontTools (Martian Mono at width 87.5, where every dense row's
   figures still fit their columns at 12 px; 100 overflows them), subset to
   Latin with the punctuation, currency, arrows, mathematical, box-drawing and
@@ -354,7 +360,7 @@ be left out conditionally, so there is one key a semantics:
 | `KeyOpen(name, said, tip, tid, open, still, press)` + face | opens something; down in pyrite while open; `name` is its id, so the focus can come back | the help, a ribbon or strip chip's tray |
 | `KeyLink(label, href, tid, current, still)` | a link in a box, latched while it is the page you are on | `pan` and `assay` in the bar, back to the sieve |
 | `KeyGlyph(glyph, …)`, `KeyGlyphSwitch(glyph, …, on, …)`, `KeyAim(glyph, …, aim, unaim)` | 24 square, a pixel glyph for a face; the switch latches; `KeyAim` says when it has the focus | lift, push back; turn over (latched while turned over); a bay's lift, whose focus shows its arcs |
-| `Glyph(name)` | `turn` (two opposed arrows), `lift`/`shut` (an X): whole-pixel rects in an 8 by 8 box, Silkscreen's own grid | inside a glyph key |
+| `Glyph(name)` | `turn` (two opposed arrows), `lift`/`shut` (an X): whole-pixel rects in an 8 by 8 box (a capital's height), the stamp face's own grid | inside a glyph key |
 | `KeyName(name)` | a key drawn, never pressed: a stamp in a 1 px box with a 2 px skirt, no shadow | the bar's hint, the help's keys, `tab` on a suggestion |
 | `Rivets(tone)` | four 2 px squares 2 px in from a plate's corners | a bay's nameplate, a tray's front |
 
@@ -384,7 +390,7 @@ chrome wears a lab's ore; a note that a mesh is odd or failed is set in italic
 `ink.soft`. A caption beside keys is never in the keys' stamp or boxed: the
 strata bank has none (its group is named and titled), and `via`, `by`, `or`,
 the bar's hint and a tray's `held by` are telemetry (`Meta`). Nothing a person
-reads to act sits on a fixed 8 px line: keys are 24 high with the stamp inside,
+reads to act sits on a fixed stamp line: keys are 24 high with the stamp inside,
 tags and plates are sized by their padding, so the stamp face can grow.
 
 ```contract

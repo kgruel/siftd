@@ -5,7 +5,7 @@
 import type { Ctx2D } from '../../app.contract.d.ts';
 import type { Hatch } from '../economy';
 import { alpha, type Palette } from './palette';
-import { DISPLAY, MONO, SANS, STAMP } from '../type';
+import { DISPLAY, MONO, SANS, STAMP, STAMP_PX, STAMP_TRACK } from '../type';
 
 export type C2 = Ctx2D;
 
@@ -150,8 +150,8 @@ export function haloText(c: C2, p: Palette, text: string, x: number, y: number, 
 
 // The four type roles (ui/README.md, "Type"), as a canvas's `font` strings (stacks in lib/type.ts).
 export { DISPLAY, MONO, SANS, STAMP };
-/** Silkscreen is an 8 px bitmap: one design pixel is 1/8 em, so it is set at 8 (or 16) px and tracked in whole pixels. */
-export const STAMP_PX = 8;
+/** Departure Mono is drawn for 11 px (one design pixel is 1/11 em), so it is set at 11 (or 22) px, untracked (lib/type.ts). */
+export { STAMP_PX, STAMP_TRACK };
 const weighted = (weight: number) => (weight === 400 ? '' : `${weight} `);
 /** Telemetry: counts, figures, code. Martian Mono is one advance (0.65 em at the width the cuts are instanced at). */
 export const mono = (px: number, weight = 400) => `${weighted(weight)}${px}px ${MONO}`;
@@ -161,13 +161,14 @@ export const sans = (px: number, italic = false, weight = 400) => `${italic ? 'i
 export const display = (px: number, weight = 700) => `${weight} ${px}px ${DISPLAY}`;
 
 /**
- * An engraving: Silkscreen capitals at 8 px (16 for a large stamp), tracked in whole pixels, as the
- * `Stamp` style sets them. Silkscreen is ASCII: a `·` in the text is drawn in Martian Mono between
- * the stamped words, never in the stamp's own face. Returns the width drawn.
+ * An engraving: Departure Mono capitals at 11 px (22 for a large stamp), tracked in whole pixels, as
+ * the `Stamp` style sets them. A stamp is ASCII: a `·` in the text is drawn in Martian Mono between
+ * the stamped words (6 px either side at 11, as the DOM's), never in the stamp's own face, and the
+ * room it takes is whole pixels, so every word after it still starts on one. Returns the width drawn.
  */
-export function stampText(c: C2, text: string, x: number, y: number, colour: string, px = STAMP_PX, align: CanvasTextAlign = 'left', tracking = 1): number {
+export function stampText(c: C2, text: string, x: number, y: number, colour: string, px = STAMP_PX, align: CanvasTextAlign = 'left', tracking = STAMP_TRACK): number {
   const parts = text.toUpperCase().split(/\s*·\s*/);
-  const sepFont = mono(Math.round(px * 1.1)), sep = '·', gap = Math.round(px * 0.75);
+  const sepFont = mono(px), sep = '·', gap = Math.round(px * 0.55);
   c.save();
   c.fillStyle = colour;
   c.textAlign = 'left';
@@ -175,11 +176,11 @@ export function stampText(c: C2, text: string, x: number, y: number, colour: str
   const ls = c as { letterSpacing?: string };
   const widths = parts.map((t) => { c.font = `${px}px ${STAMP}`; ls.letterSpacing = `${tracking}px`; return c.measureText(t).width; });
   c.font = sepFont; ls.letterSpacing = '0px';
-  const sepW = c.measureText(sep).width;
-  const total = widths.reduce((a, w) => a + w, 0) + (parts.length - 1) * (sepW + 2 * gap);
+  const sepW = c.measureText(sep).width, sepRoom = Math.round(sepW) + 2 * gap;
+  const total = widths.reduce((a, w) => a + w, 0) + (parts.length - 1) * sepRoom;
   let at = Math.round(align === 'left' || align === 'start' ? x : align === 'right' || align === 'end' ? x - total : x - total / 2);
   parts.forEach((t, i) => {
-    if (i > 0) { c.font = sepFont; ls.letterSpacing = '0px'; c.fillText(sep, at + gap, y); at += sepW + 2 * gap; }
+    if (i > 0) { c.font = sepFont; ls.letterSpacing = '0px'; c.fillText(sep, at + gap, y); at += sepRoom; }
     c.font = `${px}px ${STAMP}`; ls.letterSpacing = `${tracking}px`;
     c.fillText(t, at, Math.round(y));
     at += widths[i]!;
