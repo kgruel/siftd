@@ -123,8 +123,14 @@ export const JEWEL_CLEAR = 3, JEWEL_LIFT = 16;
 export const BAY_BEADS = 35;
 /** A sediment bay's crest jewels: this share of its catch, within these bounds. */
 export const BAY_JEWEL_SHARE = 0.03, BAY_JEWELS_MIN = 8, BAY_JEWELS_MAX = 12;
-/** A mound's least height; its readout's height; the room a mound leaves above it for the readout and its jewels. */
-export const MOUND_MIN = 10, READ_H = 14, MOUND_ROOM = 34;
+/** A readout's height; the room a mound leaves above it for the readout and its jewels. */
+export const READ_H = 14, MOUND_ROOM = 34;
+/**
+ * A bay's height is monotone in what it holds (A2): a bead pile stands at most TALUS_FILL of the
+ * bay's maximum (its beads shrink, to TALUS_MIN_SCALE, before it would stand higher), and a mound
+ * never lower than that. A mound's lab layers waver at most DRAPE_WAVER before normalising (±8% after).
+ */
+export const TALUS_FILL = 0.55, TALUS_MIN_SCALE = 0.35, DRAPE_WAVER = 0.035;
 /** A bay's beads and jewels against the pan's (smaller: the bay is narrow); a held bead's alpha. */
 export const BAY_BEAD_SCALE = 0.78, BAY_JEWEL_SCALE = 0.72, BEAD_HELD_ALPHA = 0.85;
 /** The strip below 900 px. */
@@ -1480,26 +1486,51 @@ function readAbove(sky: Sky, x0: number, span: number, y0: number, y1: number): 
 interface BayArea { x0: number; x1: number; y0: number; y1: number; key: string }
 interface BayGrains { alpha: number; beadAlpha: number; heldAlpha: number }
 
-/** A small catch: full-size beads piled against the wire at an angle of repose, with air between. */
-function beadPile(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: BayGrains): Sky {
-  const w = a.x1 - a.x0, room = a.y1 - a.y0 - MOUND_ROOM + 8;
-  let scale = BAY_BEAD_SCALE, p = 0, cols = 1;
-  const h = new Int32Array(64);
-  for (; ; scale *= 0.9) {
-    p = BEADS[3] * scale + 2.5;
-    cols = Math.max(1, Math.min(64, Math.floor(w / p)));
-    h.fill(0);
-    let tallest = 0;
-    for (let q = 0; q < list.length; q++) { let c = 0; while (c + 1 < cols && h[c]! > h[c + 1]!) c++; tallest = Math.max(tallest, ++h[c]!); }
-    if (tallest * p <= room || scale < 0.3) break;
-  }
-  h.fill(0);
+/** The tallest a bay's bead pile may stand: TALUS_FILL of the bay's maximum (A2). A mound never stands lower. */
+const talusCap = (a: BayArea) => TALUS_FILL * Math.max(1, a.y1 - a.y0 - MOUND_ROOM);
+
+/** Per grain, its id hashed (FNV-1a), as the pour wants it for its gap jitter. */
+function bayKeys(f: Facts, list: readonly number[]): Uint32Array {
+  const keys = new Uint32Array(f.ids.length);
   for (const i of list) {
-    let c = 0;
-    while (c + 1 < cols && h[c]! > h[c + 1]!) c++;
-    const row = h[c]!++;
-    t.x[i] = a.x1 - (c + 0.5) * p;
-    t.y[i] = a.y1 - (row + 0.5) * p;
+    const id = f.ids[i]!;
+    let h = 2166136261;
+    for (let k = 0; k < id.length; k++) { h ^= id.charCodeAt(k); h = Math.imul(h, 16777619); }
+    keys[i] = h >>> 0;
+  }
+  return keys;
+}
+
+/**
+ * A small catch (A2): a talus poured against the wire with the mounds' own packer
+ * (`pour`), the dearest first so they lie at the foot against the screen. Every bead
+ * is dropped at the wire and rolls to the cheapest pocket, so the pile leans on the
+ * wire at its angle of repose in offset rows and grows with the count. Full size
+ * (BAY_BEAD_SCALE) while the pile stands under `talusCap`; past that the beads shrink.
+ */
+function beadPile(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: BayGrains): Sky {
+  const fieldW = Math.max(4, Math.floor(a.x1 - a.x0)), ceiling = talusCap(a);
+  const seq = Int32Array.from(costliest(list, f.cost, f.tokens, list.length));
+  const unitAt = Int32Array.from({ length: seq.length + 1 }, (_, k) => k);
+  const timeX = new Float32Array(seq.length).fill(fieldW);
+  const keys = bayKeys(f, list);
+  // Under the cap a bead that would stand too high rolls sideways (the pour's own rule); only when one
+  // still stands above it do the beads shrink.
+  const topOf = (p: { h: Float32Array }, s: number) => {
+    let m = 0;
+    for (let k = 0; k < seq.length; k++) m = Math.max(m, p.h[k]! + (BEADS[f.size[seq[k]!]!]! * s) / 2 * (f.flags[seq[k]!]! & DIAMOND ? 1.2 : 1));
+    return m;
+  };
+  let scale = BAY_BEAD_SCALE, poured = pour(seq, unitAt, f, keys, timeX, fieldW, ceiling, scale), top = topOf(poured, scale);
+  for (let tries = 0; top > ceiling && scale > TALUS_MIN_SCALE && tries < 12; tries++) {
+    scale = Math.max(TALUS_MIN_SCALE, scale * Math.min(0.95, Math.sqrt(ceiling / top)));
+    poured = pour(seq, unitAt, f, keys, timeX, fieldW, ceiling, scale);
+    top = topOf(poured, scale);
+  }
+  for (let k = 0; k < seq.length; k++) {
+    const i = seq[k]!;
+    t.x[i] = a.x0 + poured.x[k]!;
+    t.y[i] = a.y1 - poured.h[k]!;
     t.r[i] = (BEADS[f.size[i]!]! * scale) / 2;
     t.a[i] = g.beadAlpha;
     t.f[i]! |= JEWEL;
@@ -1508,38 +1539,64 @@ function beadPile(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: 
   return skyFromGrains(t, a.x0, a.x1, a.y1, (i) => mine.has(i));
 }
 
-/** Per layer and sample, each layer's thickness wavers a little, like sediment; normalised so the layers fill the crest. */
+/**
+ * Per layer and sample, each layer's thickness wavers a little along the dune, like
+ * sediment (A3): exact at the wire (v = 0), never more than ±8% of its share elsewhere
+ * (an amplitude of 3.5% before the layers are normalised to fill the crest).
+ */
 function drape(cnt: Float32Array, held: number, v: number, seed: number, out: Float32Array): void {
   let sum = 0;
+  const fade = Math.min(1, v / 0.15);
   for (let l = 0; l < cnt.length; l++) {
     const ph = seed * 6.283 + l * 1.7;
     const noise = 0.6 * Math.sin(6.283 * (1.3 * v) + ph) + 0.4 * Math.sin(6.283 * (2.9 * v) + ph * 2.3);
-    out[l] = cnt[l]! === 0 ? 0 : (cnt[l]! / held) * (1 + 0.24 * noise);
+    out[l] = cnt[l]! === 0 ? 0 : (cnt[l]! / held) * (1 + DRAPE_WAVER * fade * noise);
     sum += out[l]!;
   }
   for (let l = 0; l < cnt.length; l++) out[l] = sum > 0 ? out[l]! / sum : 0;
 }
 
 /**
- * A large catch (Note 7): a silky sediment mound against the wire, highest there,
- * falling away upstream on a smooth dune profile; its height is the bay's share of
- * the corpus. Stacked by lab, the commonest lowest, the layers draping with the
- * dune and thinning toward its toe. Its costliest rest along the crest as jewels;
- * the rest are MERGED inside their own layer.
+ * The drift's profile at v (0 at the wire, 1 at the toe), as a share of its height (A3):
+ * a concave toe meeting the floor tangentially, a full convex shoulder, the crest `vc`
+ * back from the wire, and a short slip face falling `drop` (a share of the height) to it.
  */
-function mound(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: BayGrains, share: number, b: number): { body: Strata; sky: Sky; jewels: number } {
+function driftProfile(v: number, vc: number, drop: number): number {
+  if (v >= 1) return 0;
+  if (v < vc) return 1 - drop * Math.pow(1 - v / vc, 1.5);
+  const u = (1 - v) / (1 - vc), s = 1 - Math.pow(1 - u, 1.7);
+  return s * s * (3 - 2 * s);
+}
+
+/** A sediment bay's height (A2): from the tallest bead pile at 36 held up to its maximum at everything, on a log of the count. */
+export function moundHeight(held: number, total: number, cap: number, hmax: number): number {
+  const lo = BAY_BEADS, g = total <= lo + 1 ? 1 : clamp(0, Math.log(held / lo) / Math.log(total / lo), 1);
+  return Math.max(cap, cap + (hmax - cap) * g);
+}
+
+/**
+ * A large catch (Note 7): a silky sediment drift the bay's full width, its crest a
+ * few px back from the wire over a short slip face, falling away upstream over a
+ * full shoulder to a concave toe (`driftProfile`). Its height (`moundHeight`) is never
+ * lower than the tallest bead pile and grows with what it holds. Stacked by lab, the
+ * commonest lowest, the layers draping with the dune and thinning toward its toe.
+ * Its 8 to 12 costliest rest along the crest as jewels; the rest are MERGED inside
+ * their own layer.
+ */
+function mound(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: BayGrains, total: number, b: number): { body: Strata; sky: Sky; jewels: number } {
   const L = f.rankOre.length, w = a.x1 - a.x0, held = list.length;
-  const hmax = Math.max(MOUND_MIN, a.y1 - a.y0 - MOUND_ROOM);
-  const H = clamp(MOUND_MIN, share * hmax, hmax);
-  const len = clamp(w * 0.5, H / 0.42, w);
+  const hmax = Math.max(1, a.y1 - a.y0 - MOUND_ROOM);
+  const H = moundHeight(held, total, talusCap(a), hmax);
+  // The full bay wide, so its area goes as its height; the crest a few px back from the wire, then the slip face.
+  const len = w;
   const n = Math.max(3, Math.round(len) + 1), ds = len / (n - 1), s0 = a.x1 - len;
+  const back = clamp(3, len * 0.05, 6), vc = back / len, drop = Math.min(0.15, (0.67 * back) / Math.max(1, H));
   const cnt = new Float32Array(L);
   for (const i of list) cnt[f.labRank[i]!]!++;
   const seed = hashKey(a.key), th = new Float32Array(L), tops = new Float32Array(L * n);
   for (let k = 0; k < n; k++) {
     const pos = s0 + k * ds, v = (a.x1 - pos) / len;
-    // A full shoulder at the wire, a long slope, a toe that meets the floor tangentially.
-    const prof = Math.pow(Math.cos((Math.PI / 2) * Math.min(1, v)), 1.4);
+    const prof = driftProfile(v, vc, drop);
     // The crest's character: a long swell and a fine ripple, fading toward the toe.
     const ripple = Math.min(1, H / 28) * Math.sqrt(prof) * (0.9 * Math.sin(pos * 0.21 + seed * 9) + 0.45 * Math.sin(pos * 0.73 + seed * 17));
     const crest = Math.max(0, H * prof + ripple);
@@ -1549,21 +1606,34 @@ function mound(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: Bay
   }
   const body: Strata = { key: a.key, side: 0, base: a.y1, s0, ds, n, layers: L, ore: f.rankOre.slice(), tops, alpha: g.alpha, bay: b, ground: 1 };
   const sky = skyOf(body, a.x0, a.x1);
-  // The costliest along the crest, the dearest at the wire.
+  // The costliest along the crest (A3), the dearest at the wire: always 8 to 12 (shrunk to fit a narrow bay,
+  // down to the smallest bead), at uneven spacing (a hash per jewel), each settled a little into the crest.
   const want = costliest(list, f.cost, f.tokens, bayJewelCount(held));
   const isJewel = new Set<number>();
-  let x = a.x1 - 1.5;
-  for (const i of want) {
-    const r = (BEADS[f.size[i]!]! * BAY_JEWEL_SCALE) / 2;
+  const xR = a.x1 - 1, xL = s0 + len * 0.05, avail = xR - xL, J = want.length;
+  const rMin = (BEADS[0] * BAY_JEWEL_SCALE) / 2;
+  const r0 = want.map((i) => (BEADS[f.size[i]!]! * BAY_JEWEL_SCALE) / 2);
+  let gap = 0.5, sum = r0.reduce((s, r) => s + 2 * r, 0);
+  // Shrink the larger jewels toward the smallest bead until the row fits.
+  let k = 1;
+  for (; sum + (J - 1) * gap > avail && k > 0.2; k -= 0.02) sum = r0.reduce((s, r) => s + 2 * Math.max(rMin, Math.min(r, r * k)), 0);
+  const rs = r0.map((r) => Math.max(rMin, r * Math.min(1, k)));
+  sum = rs.reduce((s, r) => s + 2 * r, 0);
+  if (sum + (J - 1) * gap > avail) gap = Math.max(0, (avail - sum) / Math.max(1, J - 1));
+  const spare = Math.max(0, avail - sum - (J - 1) * gap), spread = Math.min(spare, sum * 0.6);
+  const wts = want.map((i) => 0.25 + 1.5 * hash01(i, 11) ** 2), wsum = wts.slice(1).reduce((s, v) => s + v, 0) || 1;
+  let x = xR;
+  want.forEach((i, q) => {
+    const r = rs[q]!;
+    if (q > 0) x -= gap + (spread * wts[q]!) / wsum;
     const cx = x - r;
-    if (cx - r < s0 + len * 0.1) break;
-    const y = a.y1 - crestAt(body, cx) - r + 0.8;
+    x = cx - r;
+    const y = a.y1 - crestAt(body, cx) - r + Math.min(0.9, 0.35 * r);
     t.x[i] = cx; t.y[i] = y; t.r[i] = r; t.a[i] = g.beadAlpha;
     t.f[i]! |= JEWEL;
     isJewel.add(i);
-    x = cx - r - 1.5;
-    for (let q = Math.floor(cx - r - a.x0); q <= Math.ceil(cx + r - a.x0); q++) if (q >= 0 && q < sky.top.length) sky.top[q] = Math.min(sky.top[q]!, y - r);
-  }
+    for (let p = Math.floor(cx - r - a.x0); p <= Math.ceil(cx + r - a.x0); p++) if (p >= 0 && p < sky.top.length) sky.top[p] = Math.min(sky.top[p]!, y - r);
+  });
   for (const i of list) {
     if (isJewel.has(i)) continue;
     const l = f.labRank[i]!;
@@ -1698,7 +1768,7 @@ function pileBays(
       bay.mode = 'beads'; bay.jewels = list.length;
       bay.readY = readAbove(bay.sky, a.x0, (a.x1 - a.x0) * 0.72, a.y0, a.y1);
     } else if (list.length > 0) {
-      const m = mound(t, f, list, a, g, list.length / Math.max(1, N), b);
+      const m = mound(t, f, list, a, g, N, b);
       t.strata.push(m.body);
       bay.mode = 'strata'; bay.jewels = m.jewels; bay.sky = m.sky;
       bay.readY = readAbove(m.sky, a.x0, (a.x1 - a.x0) * 0.72, a.y0, a.y1);

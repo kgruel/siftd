@@ -1,11 +1,12 @@
 // Fix round, lane A ("truth and bays"): the director's rulings A1 to A10 as tests.
 import { describe as group, expect, test } from 'bun:test';
 import { crestAt, smooth } from '../lib/field/strata';
-import { FIELD, JEWEL, MERGED } from '../lib/field/store';
+import { FIELD, JEWEL, MERGED, type Targets } from '../lib/field/store';
 import { xOf } from '../lib/field/clock';
+import { BAY_BEAD_SCALE, BAY_JEWEL_SCALE, BEADS, bayJewelCount, costliest } from '../lib/table';
 import { readoutOf, wordFits } from '../lib/sift';
 import { conv } from './fixtures';
-import { DAY, lay, targets, world } from './pass2-kit';
+import { DAY, lay, range, stackOf, targets, world } from './pass2-kit';
 
 group('A1: the horizon does not sink at its ends', () => {
   test('smoothing is normalised at the domain\'s edges: a steady signal stays steady to both ends', () => {
@@ -68,6 +69,142 @@ group('A8: one readout format across a stage\'s bays', () => {
     }
     // A wide unit with short figures says `held` in every bay.
     expect([held([0.5]), held([3])].every((b) => wordFits(b, 116))).toBe(true);
+  });
+});
+
+/** How high a bay's catch stands: the floor to the top of its sky (beads, or the mound with its jewels). */
+const standing = (t: Targets, b: number) => t.bays[b]!.floor - Math.min(...Array.from(t.bays[b]!.sky.top));
+const oneBay = (n: number, held: number, over: Record<string, unknown> = {}) => {
+  const items = world(n);
+  return lay(items, { committed: 1, band: items.map((_, i) => (i < held ? 0 : 1)), stack: 'q', ...over }).t;
+};
+
+group('A2: a bay\'s height is monotone in what it holds', () => {
+  test('5, 19, 35, 36, 68, 379 of 521 and 283 of 20,000: the crest never falls as the count grows', () => {
+    for (const width of [1440, 900]) {
+      const cases: [number, number][] = [[5, 521], [19, 521], [35, 521], [36, 521], [68, 521], [283, 20_000], [379, 521]];
+      const hs = cases.map(([held, n]) => standing(oneBay(n, held, { width }), 0));
+      for (let k = 1; k < hs.length; k++) expect([width, cases[k]![0], hs[k]! >= hs[k - 1]! - 1e-6]).toEqual([width, cases[k]![0], true]);
+      // 283 of 20,000 (1.4%) stands clear of the tallest bead pile, not at a floor of 10 px.
+      expect(hs[5]!).toBeGreaterThan(hs[2]!);
+    }
+  });
+
+  test('across the bays of one stage, ordered by what they hold', () => {
+    const items = world(3000), sizes = [5, 19, 35, 36, 68, 379];
+    const band = items.map(() => sizes.length);
+    let at = 0;
+    sizes.forEach((s, m) => { for (let i = at; i < at + s; i++) band[i] = m; at += s; });
+    for (const width of [1440, 1100]) {
+      const { t } = lay(items, { width, committed: sizes.length, band, stack: stackOf(sizes.length) });
+      const hs = sizes.map((_, m) => standing(t, m));
+      for (let k = 1; k < hs.length; k++) expect(hs[k]!).toBeGreaterThanOrEqual(hs[k - 1]! - 1e-6);
+    }
+  });
+
+  test('a small catch is a poured talus: offset rows, the dearest at the wire\'s foot, no bead outside the bay', () => {
+    for (const held of [7, 19, 35]) {
+      const t = oneBay(600, held), bay = t.bays[0]!, mine = range(0, held);
+      const ys = new Set(mine.map((i) => Math.round(t.y[i]! * 2) / 2));
+      // Not a square lattice: the bead centres do not share a handful of rows and columns.
+      const xs = new Set(mine.map((i) => Math.round(t.x[i]! * 2) / 2));
+      expect(xs.size + ys.size).toBeGreaterThan(Math.min(held, 8));
+      for (const i of mine) {
+        expect(t.x[i]! - t.r[i]!).toBeGreaterThanOrEqual(bay.x0 - 1e-3);
+        expect(t.x[i]! + t.r[i]!).toBeLessThanOrEqual(bay.x1 + 1e-3);
+        expect(t.y[i]! + t.r[i]!).toBeLessThanOrEqual(bay.floor + 1e-3);
+      }
+      // The dearest rests on the floor against the wire.
+      const dear = costliest(mine, t.cost, Float64Array.from(mine.map(() => 0)), 1)[0]!;
+      expect(t.x[dear]!).toBeGreaterThan(bay.x1 - 2 * t.r[dear]! - 3);
+      expect(t.y[dear]! + t.r[dear]!).toBeGreaterThan(bay.floor - 3);
+      // The pile leans on the wire: the right half holds more beads than the left.
+      const midX = (bay.x0 + bay.x1) / 2;
+      expect(mine.filter((i) => t.x[i]! > midX).length).toBeGreaterThanOrEqual(mine.filter((i) => t.x[i]! <= midX).length);
+    }
+  });
+
+  test('full-size beads when there is room', () => {
+    const t = oneBay(600, 12);
+    for (let i = 0; i < 12; i++) expect(t.r[i]!).toBeCloseTo((BEADS[t.size[i]!]! * BAY_BEAD_SCALE) / 2, 5);
+  });
+});
+
+group('A3: crest jewels and the drift\'s profile', () => {
+  test('8 to 12 jewels for every mound, never fewer as the catch grows, six meshes at 900 px included', () => {
+    let last = 0;
+    for (const held of [36, 50, 90, 150, 300, 400, 800, 1500]) {
+      const t = oneBay(2400, held);
+      const n = range(0, held).filter((i) => t.f[i]! & JEWEL).length;
+      expect([held, n >= 8 && n <= 12, n >= last]).toEqual([held, true, true]);
+      last = n;
+    }
+    const items = world(3000), sizes = [400, 380, 360, 340, 320, 300];
+    const band = items.map(() => 6);
+    let at = 0;
+    sizes.forEach((s, m) => { for (let i = at; i < at + s; i++) band[i] = m; at += s; });
+    const { t } = lay(items, { width: 900, committed: 6, band, stack: stackOf(6) });
+    at = 0;
+    for (let m = 0; m < 6; m++) {
+      const mine = range(at, at + sizes[m]!); at += sizes[m]!;
+      const jewels = mine.filter((i) => t.f[i]! & JEWEL), bay = t.bays[m]!;
+      expect([m, jewels.length]).toEqual([m, bayJewelCount(sizes[m]!)]);
+      for (const a of jewels) {
+        expect(t.x[a]! - t.r[a]!).toBeGreaterThanOrEqual(bay.x0 - 1e-3);
+        expect(t.x[a]! + t.r[a]!).toBeLessThanOrEqual(bay.x1 + 1e-3);
+        expect(t.r[a]!).toBeGreaterThanOrEqual((BEADS[0] * BAY_JEWEL_SCALE) / 2 - 1e-6);
+        for (const b of jewels) if (b > a) expect(Math.hypot(t.x[a]! - t.x[b]!, t.y[a]! - t.y[b]!)).toBeGreaterThanOrEqual(t.r[a]! + t.r[b]! - 1e-3);
+      }
+    }
+  });
+
+  test('settled into the crest at uneven spacing', () => {
+    const t = oneBay(2400, 400), body = t.strata.find((s) => s.bay === 0)!;
+    const jewels = range(0, 400).filter((i) => t.f[i]! & JEWEL).sort((a, b) => t.x[b]! - t.x[a]!);
+    const gaps: number[] = [];
+    for (let k = 1; k < jewels.length; k++) gaps.push(t.x[jewels[k - 1]!]! - t.r[jewels[k - 1]!]! - (t.x[jewels[k]!]! + t.r[jewels[k]!]!));
+    for (const i of jewels) {
+      const sink = t.y[i]! + t.r[i]! - (body.base - crestAt(body, t.x[i]!));
+      expect(sink).toBeGreaterThan(0.2);
+      expect(sink).toBeLessThan(1.01);
+    }
+    expect(Math.max(...gaps) - Math.min(...gaps)).toBeGreaterThan(1);
+  });
+
+  test('a rounded shoulder and a slip face at the wire: the crest stands a few px back, then falls to the wire', () => {
+    for (const held of [36, 400]) {
+      const t = oneBay(2400, held), body = t.strata.find((s) => s.bay === 0)!, L = body.layers;
+      const crest = (k: number) => body.tops[(L - 1) * body.n + k]!;
+      let top = 0;
+      for (let k = 0; k < body.n; k++) if (crest(k) > crest(top)) top = k;
+      const back = body.s0 + (body.n - 1) * body.ds - (body.s0 + top * body.ds);
+      expect(back).toBeGreaterThanOrEqual(1.5);
+      expect(back).toBeLessThanOrEqual(8);
+      expect(crest(body.n - 1)).toBeLessThan(crest(top));
+      expect(crest(body.n - 1)).toBeGreaterThan(crest(top) * 0.8);
+      // Not a straight ramp: the crest's slope changes along the dune (concave toe, convex shoulder).
+      const q = (u: number) => crest(Math.round(u * (body.n - 1)));
+      expect(q(0.1) - q(0)).toBeLessThan(q(0.2) - q(0.1));
+      expect(q(0.8) - q(0.7)).toBeLessThan(q(0.6) - q(0.5));
+    }
+  });
+
+  test('each lab layer is exactly its share at the wire, and wavers within ±8% along the dune', () => {
+    const items = world(2400);
+    const t = lay(items, { committed: 1, band: items.map((_, i) => (i < 600 ? 0 : 1)), stack: 'q' }).t;
+    const body = t.strata.find((s) => s.bay === 0)!, L = body.layers, n = body.n;
+    const share = Array.from({ length: L }, (_, l) => range(0, 600).filter((i) => Array.from(body.ore).indexOf(t.c[i]!) === l).length / 600);
+    for (let k = 0; k < n; k++) {
+      const crest = body.tops[(L - 1) * n + k]!;
+      if (crest < 4) continue;
+      for (let l = 0; l < L; l++) {
+        if (share[l]! === 0) continue;
+        const thick = (body.tops[l * n + k]! - (l > 0 ? body.tops[(l - 1) * n + k]! : 0)) / crest;
+        const off = thick / share[l]! - 1;
+        if (k === n - 1) expect(Math.abs(off)).toBeLessThan(1e-3);
+        else expect(Math.abs(off)).toBeLessThanOrEqual(0.08 + 1e-6);
+      }
+    }
   });
 });
 

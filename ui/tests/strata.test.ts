@@ -3,7 +3,7 @@
 // plate's drift, the readout's place, and what the hit grid admits.
 import { describe as group, expect, test } from 'bun:test';
 import {
-  BAY_BEADS, BAY_JEWELS_MAX, BAY_JEWELS_MIN, BAY_TOP, BEAD_HELD_ALPHA, HOPPER, HORIZON_FILL, JEWELS_MAX, JEWELS_MIN, MOUND_MIN, NORMAL, READ_H, SCREEN,
+  BAY_BEADS, BAY_JEWELS_MAX, BAY_JEWELS_MIN, BAY_TOP, BEAD_HELD_ALPHA, HOPPER, HORIZON_FILL, JEWELS_MAX, JEWELS_MIN, MOUND_ROOM, NORMAL, READ_H, SCREEN, TALUS_FILL,
   bayJewelCount, costliest, jewelCount, layoutTable, type Item, type TableInput,
 } from '../lib/table';
 import { FIELD, HELD, JEWEL, MERGED, targetsFor, type Targets } from '../lib/field/store';
@@ -209,16 +209,19 @@ group('a bay\'s catch', () => {
     expect(flat).toBeLessThan(body.n * 0.2);
   });
 
-  test('a mound\'s height follows its share of the corpus, from a floor of ten px', () => {
+  // A2 changed the floor: a mound never stands lower than the tallest bead pile (TALUS_FILL of its maximum), not 10 px.
+  test('a mound\'s height follows its share of the corpus, from a floor of the tallest bead pile', () => {
+    let floor = 0;
     const peaks = [40, 120, 400, 700].map((held) => {
       const { t } = one(800, held);
       const body = t.strata.find((s) => s.bay === 0)!;
+      floor = TALUS_FILL * (t.bays[0]!.floor - BAY_TOP - MOUND_ROOM);
       let peak = 0;
       for (let k = 0; k < body.n; k++) peak = Math.max(peak, body.tops[(body.layers - 1) * body.n + k]!);
       return peak;
     });
     for (let k = 1; k < peaks.length; k++) expect(peaks[k]!).toBeGreaterThan(peaks[k - 1]!);
-    expect(peaks[0]!).toBeGreaterThanOrEqual(MOUND_MIN - 1.5);
+    expect(peaks[0]!).toBeGreaterThanOrEqual(floor - 1.5);
   });
 
   test('the readout sits above the low side of the pile, under the nameplate, clear of the crest and its jewels', () => {
