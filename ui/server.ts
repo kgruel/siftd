@@ -76,7 +76,10 @@ function turnsOf(c: Fixture): Turn[] {
 
 const stamp = (c: Fixture, t: number) => new Date(Date.parse(c.started_at) + t * 3_600_000).toISOString().replace('.000Z', 'Z');
 
-// Consecutive same-name calls collapse into one block with a count, unless tool content is asked for.
+// With tool content each call is its own `tool_call` block. Without it, as the real route sends it (measured on a
+// copy of an archive): a run of calls of one name and one status is one `tool_call` block with its count, its id
+// only when it is one call, and no input or result (api/conversations.py `_collapse_tool_details`; the route's
+// `render_detail` serializes with every layer shown, so its walker never folds them into a `tool_calls` summary).
 function narrativeOf(c: Fixture, turn: Turn, t: number, thinking: boolean, content: boolean) {
   const out: object[] = [];
   const block = (type: string, body: object) => out.push({ type, ...body, event_id: `${c.id}R${t}`, block_id: `${c.id}B${t}-${out.length}` });
@@ -86,9 +89,9 @@ function narrativeOf(c: Fixture, turn: Turn, t: number, thinking: boolean, conte
   } else {
     for (let i = 0; i < turn.calls.length;) {
       let j = i;
-      while (j + 1 < turn.calls.length && turn.calls[j + 1]!.name === turn.calls[i]!.name) j++;
+      while (j + 1 < turn.calls.length && turn.calls[j + 1]!.name === turn.calls[i]!.name && turn.calls[j + 1]!.status === turn.calls[i]!.status) j++;
       const run = turn.calls.slice(i, j + 1);
-      block('tool_call', { name: run[0]!.name, count: run.length, status: run.some((k) => k.status !== 'success') ? 'error' : 'success', tool_call_id: run[0]!.id });
+      out.push({ type: 'tool_call', name: run[0]!.name, count: run.length, status: run[0]!.status, ...(run.length === 1 ? { tool_call_id: run[0]!.id } : {}), event_id: `${c.id}R${t}` });
       i = j + 1;
     }
   }

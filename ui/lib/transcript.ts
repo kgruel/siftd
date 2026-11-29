@@ -223,8 +223,9 @@ export function summarizeInput(input: unknown): string {
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-interface Item {
+export interface Item {
   index: number;           // position in the turn's narrative: the stable part of a key
+  part: number;            // its place inside a `tool_calls` summary (0 for any other block)
   kind: 'said' | 'thought' | 'call';
   name: string;
   family: string;
@@ -296,20 +297,36 @@ export function unlinkLocal(markdown: string): string {
   return markdown.replace(/\[([^\]\n]+)\]\((?!https?:|mailto:|tel:|#)[^)\s]*\)/g, (_, label: string) => (label.includes('`') ? label : `\`${label}\``));
 }
 
-function itemsOf(narrative: any[]): Item[] {
+/** An item's place in its turn, for its key: `3`, or `3.1` for the second tool of a summary. */
+const placeOf = (it: Item) => (it.part === 0 ? `${it.index}` : `${it.index}.${it.part}`);
+
+export function itemsOf(narrative: any[]): Item[] {
   const items: Item[] = [];
   narrative.forEach((block, index) => {
     if (block?.type === 'text' && String(block.content ?? '').trim() !== '') {
-      items.push({ index, kind: 'said', name: '', family: '', body: unlinkLocal(String(block.content)), count: 0, failed: 0, callId: '' });
+      items.push({ index, part: 0, kind: 'said', name: '', family: '', body: unlinkLocal(String(block.content)), count: 0, failed: 0, callId: '' });
     } else if (block?.type === 'thinking' && String(block.content ?? '').trim() !== '') {
-      items.push({ index, kind: 'thought', name: '', family: '', body: String(block.content), count: 0, failed: 0, callId: '' });
+      items.push({ index, part: 0, kind: 'thought', name: '', family: '', body: String(block.content), count: 0, failed: 0, callId: '' });
     } else if (block?.type === 'tool_call') {
       const name = String(block.name ?? 'tool');
       const count = Math.max(1, Number(block.count ?? 1) || 1);
       items.push({
-        index, kind: 'call', name, family: familyOf(name), body: summarizeInput(block.input), count,
+        index, part: 0, kind: 'call', name, family: familyOf(name), body: summarizeInput(block.input), count,
         failed: isFailure(block.status) ? count : 0,
         callId: count === 1 && block.tool_call_id ? String(block.tool_call_id) : '',
+      });
+    } else if (block?.type === 'tool_calls' && Array.isArray(block.tools)) {
+      // The narrative walker's summary when tools are not shown (serialization/narrative.py `tool_summary`):
+      // each run of calls between two texts as one block, a line a tool name in the order first seen, its
+      // count, and a status that is the first call's unless one of them failed. The detail route does not
+      // send it today (its `render_detail` walks with every layer shown, so the base fetch has a `tool_call`
+      // block per run of one name and status, with no input), but a walker given the route's fidelity
+      // would. It says a name failed, not how often: that counts as one failure, the least it can be.
+      // No input and no id: a summary is weighed and counted, never opened.
+      block.tools.forEach((tool: any, part: number) => {
+        const name = String(tool?.name ?? 'tool');
+        const count = Math.max(1, Number(tool?.count ?? 1) || 1);
+        items.push({ index, part, kind: 'call', name, family: familyOf(name), body: '', count, failed: isFailure(tool?.status) ? 1 : 0, callId: '' });
       });
     }
   });
@@ -500,14 +517,14 @@ export function toTranscript(c: any, h: Helpers) {
     const flush = () => {
       if (held.length === 0) return;
       const f = foldSummary(held);
-      events.push({ key: `t${index}-${held[0]!.index}`, kind: 'fold', family: '', name: '', body: f.body, count: f.count, failed: f.failed, callId: '' });
+      events.push({ key: `t${index}-${placeOf(held[0]!)}`, kind: 'fold', family: '', name: '', body: f.body, count: f.count, failed: f.failed, callId: '' });
       held = [];
     };
     for (const it of items) {
       const passes = it.kind === 'said' || (it.kind === 'thought' ? show.thought : callPasses(show, it.family, it.failed > 0));
       if (!passes) { held.push(it); continue; }
       flush();
-      events.push({ key: `t${index}-${it.index}`, kind: it.kind, family: it.family, name: it.name, body: it.body, count: it.count, failed: it.failed, callId: it.callId });
+      events.push({ key: `t${index}-${placeOf(it)}`, kind: it.kind, family: it.family, name: it.name, body: it.body, count: it.count, failed: it.failed, callId: it.callId });
     }
     flush();
 

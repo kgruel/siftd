@@ -83,6 +83,72 @@ test('calls passes every call; failed passes only failures', () => {
   expect(shape(readFailed).map((e) => e[1])).toEqual(['fold', 'call', 'said', 'fold']);
 });
 
+// The narrative walker's summary when tools are not shown: each run of calls between texts is one `tool_calls`
+// block, a line a name in the order first seen, its count, and the first call's status unless one of them
+// failed (src/siftd/serialization/narrative.py `tool_summary`). The detail route does not send it today (its
+// base fetch has a `tool_call` block per run of one name and status), but a walker given the route's
+// fidelity would. TURN as a summary:
+const SUMMARY = {
+  timestamp: TURN.timestamp, prompt: TURN.prompt,
+  narrative: [
+    { type: 'thinking', content: 'hmm' },
+    { type: 'tool_calls', tools: [{ name: 'shell.execute', count: 2, status: 'success' }, { name: 'file.read', count: 1, status: 'error' }] },
+    { type: 'text', content: 'Read it.' },
+    { type: 'text', content: '   ' },
+    // A status is left out when the call has none.
+    { type: 'tool_calls', tools: [{ name: 'search.grep', count: 1 }, { name: 'file.edit', count: 1, status: 'success' }] },
+  ],
+};
+
+test('a tool_calls summary counts as the calls it stands for: the layers, the folds and the core', () => {
+  const rich = run(conv([TURN]), 'ran,thought'), sum = run(conv([SUMMARY]), 'ran,thought');
+  expect(sum.layers).toEqual(rich.layers);
+  expect(sum.beds).toEqual(rich.beds);
+  expect(sum.art).toEqual(rich.art);
+  expect(sum.turns[0]!.plug).toEqual(rich.turns[0]!.plug);
+  expect([sum.turns[0]!.calls, sum.turns[0]!.failed]).toEqual([5, 1]);
+  expect(shape(run(conv([SUMMARY])))).toEqual([
+    ['t0-0', 'fold', 4, 1, '3 tool calls · shell.execute ×2 · file.read · 1 thought'],
+    ['t0-2', 'said', 0, 0, 'Read it.'],
+    ['t0-4', 'fold', 2, 0, '2 tool calls · search.grep · file.edit'],
+  ]);
+  // A layer on lights them with their families, but a summary has nothing to open: a line each, keyed by its place in the block.
+  const lit = run(conv([SUMMARY]), 'calls').turns[0]!.events;
+  expect(lit.filter((e) => e.kind === 'call').map((e) => [e.key, e.family, e.name, e.body, e.count, e.failed, e.callId])).toEqual([
+    ['t0-1', 'ran', 'shell.execute', '', 2, 0, ''],
+    ['t0-1.1', 'read', 'file.read', '', 1, 1, ''],
+    ['t0-4', 'searched', 'search.grep', '', 1, 0, ''],
+    ['t0-4.1', 'edited', 'file.edit', '', 1, 0, ''],
+  ]);
+  for (const l of ['ran', 'read', 'searched', 'edited', 'calls']) expect(run(conv([SUMMARY])).layers.find((x) => x.key === l)!.count).toBeGreaterThan(0);
+});
+
+// What the detail route really sends without `include_tool_content` (measured on a copy of an archive, every
+// harness): a `tool_call` block per run of calls of one name and status, its id only when it is one call, no input.
+test('the detail route\'s base: a run of one name and status is one call line, its id only when it is one call', () => {
+  const t = run(conv([turnOf('p', [
+    { type: 'tool_call', name: 'shell.execute', count: 3, status: 'success', event_id: 'R1' },
+    { type: 'tool_call', name: 'shell.execute', count: 1, status: 'error', tool_call_id: 'K4', event_id: 'R1' },
+    { type: 'tool_call', name: 'file.read', count: 1, status: 'success', tool_call_id: 'K5', event_id: 'R1' },
+  ])]), 'calls');
+  expect(t.turns[0]!.events.map((e) => [e.key, e.family, e.body, e.count, e.failed, e.callId])).toEqual([
+    ['t0-0', 'ran', '', 3, 0, ''],
+    ['t0-1', 'ran', '', 1, 1, 'K4'],
+    ['t0-2', 'read', '', 1, 0, 'K5'],
+  ]);
+  expect(t.layers.map((l) => [l.key, l.count])).toEqual([['thought', 0], ['calls', 5], ['ran', 4], ['read', 1], ['failed', 1]]);
+});
+
+test('a summary says a name failed, not how often: it counts as one failure, the least it can be', () => {
+  const t = run(conv([turnOf('p', [{ type: 'tool_calls', tools: [{ name: 'shell.execute', count: 3, status: 'error' }, { name: 'file.read', count: 2, status: 'success' }] }])]));
+  expect(t.layers.find((l) => l.key === 'failed')!.count).toBe(1);
+  expect(t.layers.find((l) => l.key === 'calls')!.count).toBe(5);
+  expect([t.beds[0]!.calls, t.beds[0]!.failed]).toEqual([5, 1]);
+  // Nothing in it, or not a list: nothing counted.
+  const empty = run(conv([turnOf('p', [{ type: 'tool_calls', tools: [] }, { type: 'tool_calls' }])]));
+  expect(empty.layers.find((l) => l.key === 'calls')!.count).toBe(0);
+});
+
 test('a call carries its input summary and id when known', () => {
   const rich = conv([{ timestamp: '', prompt: 'p', narrative: [
     call('shell.execute', { input: JSON.stringify({ command: 'ls   -la\n/tmp', description: 'list' }), tool_call_id: 'K1' }),
