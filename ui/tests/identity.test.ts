@@ -1,0 +1,220 @@
+// The identity slice's proofs ("Sunlit Concrete x Cyanotype", ui/README.md "Identity"): the tokens
+// read as the brief says (APCA Lc for text, OKLab distance between the lab ores and the moss), Night's
+// pyrite glows past sRGB on a P3 canvas at its own hue, the four type roles are bundled, licensed and
+// measured truly, and the mark is the page's favicon. Everything is read from app.tamber, app.json,
+// the contracts and the font files themselves, not from the mirrors.
+import { describe as group, expect, test } from 'bun:test';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { KEPT_P3_DARK, oklchOf, oklchOfP3 } from '../lib/field/palette';
+import { P3_DARK } from '../lib/plates/palette';
+import { CHARS, MONO_EM, SANS_ADVANCE, SANS_UNITS, STAMP_ADVANCE } from '../lib/type';
+
+const UI = join(import.meta.dir, '..');
+const read = (p: string) => readFileSync(join(UI, p), 'utf8');
+
+/** app.tamber's tokens: name to [Day, Night]. */
+function tokens(): Record<string, [string, string]> {
+  const out: Record<string, [string, string]> = {};
+  for (const m of read('app.tamber').matchAll(/^\s*([\w.]+) = light-dark\((#[0-9a-f]{6}), (#[0-9a-f]{6})\)/gm)) out[m[1]!] = [m[2]!, m[3]!];
+  return out;
+}
+
+// ---- APCA 0.0.98G-4g (Myndex's SAPC-APCA, the WCAG 3 working draft's), from its published constants --------
+const sRGBtoY = (hex: string) => {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) as [number, number, number];
+  return 0.2126729 * r ** 2.4 + 0.7151522 * g ** 2.4 + 0.072175 * b ** 2.4;
+};
+/** APCA's Lc of text on a background: positive dark on light, negative light on dark. */
+export function apcaLc(text: string, background: string): number {
+  const blkThrs = 0.022, blkClmp = 1.414, deltaYmin = 0.0005, loClip = 0.1;
+  const clamp = (y: number) => (y > blkThrs ? y : y + (blkThrs - y) ** blkClmp);
+  const t = clamp(sRGBtoY(text)), b = clamp(sRGBtoY(background));
+  if (Math.abs(b - t) < deltaYmin) return 0;
+  if (b > t) {
+    const sapc = (b ** 0.56 - t ** 0.57) * 1.14;
+    return sapc < loClip ? 0 : (sapc - 0.027) * 100;
+  }
+  const sapc = (b ** 0.65 - t ** 0.62) * 1.14;
+  return sapc > -loClip ? 0 : (sapc + 0.027) * 100;
+}
+
+const oklab = (hex: string) => {
+  const [L, C, H] = oklchOf(hex);
+  return [L, C * Math.cos((H * Math.PI) / 180), C * Math.sin((H * Math.PI) / 180)] as const;
+};
+const distance = (a: string, b: string) => { const x = oklab(a), y = oklab(b); return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]); };
+
+group('the tokens, proved', () => {
+  const T = tokens();
+  const SCHEMES = [['Day', 0], ['Night', 1]] as const;
+
+  test('APCA\'s reference pairs come out as published (the implementation is APCA\'s)', () => {
+    // Myndex's own examples for 0.0.98G-4g: #888 on #fff is 63.06, #fff on #888 is -68.54, #000 on #aaa 58.15.
+    expect(apcaLc('#888888', '#ffffff')).toBeCloseTo(63.06, 1);
+    expect(apcaLc('#ffffff', '#888888')).toBeCloseTo(-68.54, 1);
+    expect(apcaLc('#000000', '#aaaaaa')).toBeCloseTo(58.15, 1);
+  });
+
+  test('body text: ink on page and raised, |Lc| >= 75', () => {
+    for (const [, i] of SCHEMES) for (const g of ['page', 'raised']) expect([g, Math.abs(apcaLc(T.ink![i], T[g]![i])) >= 75]).toEqual([g, true]);
+  });
+
+  test('small labels and telemetry: ink.soft, ink.mute, kept.ink and moss on page, raised and the selected row\'s kept.wash, |Lc| >= 60', () => {
+    for (const [scheme, i] of SCHEMES) {
+      for (const t of ['ink.soft', 'ink.mute', 'kept.ink', 'moss']) {
+        for (const g of ['page', 'raised', 'kept.wash']) expect([scheme, t, g, Math.abs(apcaLc(T[t]![i], T[g]![i])) >= 60]).toEqual([scheme, t, g, true]);
+      }
+    }
+  });
+
+  test('large display numerals: kept on page and raised, |Lc| >= 45', () => {
+    for (const [scheme, i] of SCHEMES) for (const g of ['page', 'raised']) expect([scheme, g, Math.abs(apcaLc(T.kept![i], T[g]![i])) >= 45]).toEqual([scheme, g, true]);
+  });
+
+  test('a latched key\'s inverted stamp reads: page letters on ink, |Lc| >= 75', () => {
+    for (const [, i] of SCHEMES) expect(Math.abs(apcaLc(T.page![i], T.ink![i]))).toBeGreaterThanOrEqual(75);
+  });
+
+  test('moss is never mistaken for jade: OKLab distance >= 0.07 in both schemes', () => {
+    for (const [scheme, i] of SCHEMES) expect([scheme, distance(T.moss![i], T['ore.jade']![i]) >= 0.07]).toEqual([scheme, true]);
+  });
+
+  test('the four ores are four minerals: pairwise OKLab distance >= 0.10 in both schemes', () => {
+    const ores = ['ore.clay', 'ore.jade', 'ore.lapis', 'ore.slate'];
+    for (const [scheme, i] of SCHEMES) {
+      for (let a = 0; a < 4; a++) for (let b = a + 1; b < 4; b++) {
+        expect([scheme, ores[a], ores[b], distance(T[ores[a]!]![i], T[ores[b]!]![i]) >= 0.1]).toEqual([scheme, ores[a], ores[b], true]);
+      }
+    }
+  });
+
+  test('no ore doubles as chrome: each lies >= 0.05 from every ink', () => {
+    for (const [scheme, i] of SCHEMES) {
+      for (const o of ['ore.clay', 'ore.jade', 'ore.lapis', 'ore.slate']) {
+        for (const k of ['ink', 'ink.soft', 'ink.mute', 'ink.faint']) expect([scheme, o, k, distance(T[o]![i], T[k]![i]) >= 0.05]).toEqual([scheme, o, k, true]);
+      }
+    }
+  });
+
+  test('Night\'s pyrite on a P3 canvas is luminous: past sRGB, at its own lightness and hue', () => {
+    const [L, C, H] = oklchOf(T.kept![1]);
+    for (const p3 of [KEPT_P3_DARK, P3_DARK.kept!]) {
+      const [Lp, Cp, Hp] = oklchOfP3(p3);
+      expect(Lp).toBeCloseTo(L, 2);
+      expect(Math.abs(Hp - H)).toBeLessThan(2);
+      expect(Cp).toBeGreaterThan(C * 1.1);
+    }
+    // The plates and the field push it by the same rule.
+    expect(P3_DARK.kept).toBe(KEPT_P3_DARK);
+  });
+
+  test('the cast colour is the ink by Day and a near-black plate edge by Night', () => {
+    expect(T.shadow).toEqual([T.ink![0], '#040810']);
+    expect(T['line.strong']![0]).toBe(T.ink![0]);
+  });
+});
+
+// ---- The four type roles ---------------------------------------------------------------------------------
+/** A TrueType file's unitsPerEm, and its advance width for each character in `chars` (0 where it has none). */
+function advances(file: string, chars: string): { upm: number; adv: number[] } {
+  const buf = readFileSync(file), v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const tables = new Map<string, number>();
+  for (let i = 0, n = v.getUint16(4); i < n; i++) tables.set(buf.toString('latin1', 12 + 16 * i, 16 + 16 * i), v.getUint32(12 + 16 * i + 8));
+  const upm = v.getUint16(tables.get('head')! + 18), metrics = v.getUint16(tables.get('hhea')! + 34), hmtx = tables.get('hmtx')!;
+  const advance = (gid: number) => v.getUint16(hmtx + 4 * Math.min(gid, metrics - 1));
+  const cmap = tables.get('cmap')!;
+  let sub = -1;
+  for (let i = 0, n = v.getUint16(cmap + 2); i < n; i++) {
+    const at = cmap + 4 + 8 * i, platform = v.getUint16(at), encoding = v.getUint16(at + 2);
+    if (platform === 3 && encoding === 1) sub = cmap + v.getUint32(at + 4);
+  }
+  expect(v.getUint16(sub)).toBe(4);
+  const segs = v.getUint16(sub + 6) / 2, ends = sub + 14, starts = ends + 2 * segs + 2, deltas = starts + 2 * segs, offsets = deltas + 2 * segs;
+  const glyph = (cp: number) => {
+    for (let s = 0; s < segs; s++) {
+      if (cp > v.getUint16(ends + 2 * s)) continue;
+      const start = v.getUint16(starts + 2 * s);
+      if (cp < start) return 0;
+      const delta = v.getInt16(deltas + 2 * s), ro = v.getUint16(offsets + 2 * s);
+      if (ro === 0) return (cp + delta) & 0xffff;
+      const g = v.getUint16(offsets + 2 * s + ro + 2 * (cp - start));
+      return g === 0 ? 0 : (g + delta) & 0xffff;
+    }
+    return 0;
+  };
+  return { upm, adv: [...chars].map((c) => { const g = glyph(c.codePointAt(0)!); return g === 0 ? 0 : advance(g); }) };
+}
+
+group('the four type roles', () => {
+  const fonts = join(UI, 'assets', 'fonts');
+  const app = read('app.contract');
+  const declared = [...app.matchAll(/^\s+\d+(?: italic)? = "assets\/fonts\/([\w-]+\.ttf)"/gm)].map((m) => m[1]!);
+
+  test('every face the app declares is bundled, and nothing is bundled that it does not declare', () => {
+    const bundled = readdirSync(fonts).filter((f) => f.endsWith('.ttf')).sort();
+    expect(bundled).toEqual([...new Set(declared)].sort());
+    expect([...app.matchAll(/^font "([^"]+)"/gm)].map((m) => m[1]).sort()).toEqual(['Martian Mono', 'Schibsted Grotesk', 'Silkscreen', 'Syne']);
+  });
+
+  test('each family carries its SIL Open Font License 1.1 beside it', () => {
+    for (const family of ['Syne', 'SchibstedGrotesk', 'MartianMono', 'Silkscreen']) {
+      const licence = readFileSync(join(fonts, `${family}-OFL.txt`), 'utf8');
+      expect(licence).toContain('SIL OPEN FONT LICENSE Version 1.1');
+      expect(licence).toContain('This Font Software is licensed under the SIL Open Font License, Version 1.1.');
+    }
+  });
+
+  test('the retired faces are gone from every source', () => {
+    const files = ['app.contract', 'parts.contract', 'reader.contract', 'assay.contract', 'README.md', ...readdirSync(join(UI, 'lib')).filter((f) => f.endsWith('.ts')).map((f) => `lib/${f}`),
+      ...readdirSync(join(UI, 'lib', 'field')).map((f) => `lib/field/${f}`), ...readdirSync(join(UI, 'lib', 'plates')).map((f) => `lib/plates/${f}`)];
+    // (Spelt in halves, so a search of the repository for them finds nothing, this file included.)
+    const retired = new RegExp(`${'News'}${'reader'}|${'Ioske'}${'ley'}`, 'i');
+    for (const f of files) expect([f, retired.test(read(f))]).toEqual([f, false]);
+  });
+
+  test('the metrics the data module lays text out by are the bundled cuts\' own advances', () => {
+    for (const [weight, file] of [[400, 'SchibstedGrotesk-Regular.ttf'], [500, 'SchibstedGrotesk-Medium.ttf'], [600, 'SchibstedGrotesk-SemiBold.ttf']] as const) {
+      const { upm, adv } = advances(join(fonts, file), CHARS);
+      expect(upm).toBe(SANS_UNITS);
+      expect(SANS_ADVANCE[weight]).toEqual(adv);
+    }
+    const stamp = advances(join(fonts, 'Silkscreen-Regular.ttf'), CHARS);
+    expect(stamp.upm).toBe(1000);
+    expect(STAMP_ADVANCE).toEqual(stamp.adv);
+    // Silkscreen is an 8 px bitmap: every advance is a whole number of its 125-unit pixels.
+    expect(STAMP_ADVANCE.every((a) => a % 125 === 0)).toBe(true);
+    // Martian Mono is one advance, 0.65 em at the width its static cuts are instanced at (87.5).
+    for (const file of ['MartianMono-Regular.ttf', 'MartianMono-Medium.ttf', 'MartianMono-SemiBold.ttf']) {
+      const mono = advances(join(fonts, file), `${CHARS.slice(0, 95)}◆▾▴▸⑂`);
+      expect(new Set(mono.adv.filter((a) => a > 0))).toEqual(new Set([MONO_EM * mono.upm]));
+      // It carries the symbols the app writes that no bundled face had (drawn into these cuts: ui/README.md "Identity").
+      expect(mono.adv.slice(-5).every((a) => a > 0)).toBe(true);
+    }
+  });
+});
+
+group('the mark', () => {
+  test('the favicon is the adaptive 16 px pan, the manifest\'s first icon, so the page links it', () => {
+    const manifest = JSON.parse(read('app.json'));
+    expect(manifest.icons[0]).toEqual({ src: 'assets/brand/favicon.svg', sizes: 'any', type: 'image/svg+xml' });
+    const svg = read('assets/brand/favicon.svg');
+    expect(svg).toContain('viewBox="0 0 16 16"');
+    expect(svg).toContain('@media (prefers-color-scheme: dark)');
+    // Its colours are the tokens': ink and kept, Day and Night.
+    const T = tokens();
+    for (const hex of [T.ink![0], T.ink![1], T.kept![0], T.kept![1]]) expect(svg).toContain(hex);
+    expect(manifest.background_color).toBe(T.page![0]);
+    expect(manifest.background_color_dark).toBe(T.page![1]);
+  });
+
+  test('the master and the header draw one geometry: three riffles and the fleck', () => {
+    const master = read('assets/brand/siftd-mark.svg'), parts = read('parts.contract');
+    for (const d of ['M54 32A24 24 0 1 1 32 8', 'M44 35A16 16 0 1 1 28 19', 'M34 38A8.5 8.5 0 1 1 25.5 29.5']) {
+      expect(master).toContain(`d="${d}"`);
+      expect(parts).toContain(`d="${d}"`);
+    }
+    expect(master).toContain('cx="24" cy="40" r="6.2"');
+    expect(parts).toContain('circle cx=24 cy=40 r=6.2');
+  });
+});
