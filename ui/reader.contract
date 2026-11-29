@@ -86,16 +86,25 @@ component Reader
     labelOn: action
     labelOff: action
     moreTurns: action
-  // A turn pressed on the core that is not on the page yet: it is gone to when it arrives.
-  state sought = -1
+  // The turn you are on is gone to when it is first seen, if it is not at the top: a turn reached by j
+  // past the loaded turns, or pressed low on the core, is not on the page when the App scrolls to it, and
+  // used to go nowhere (or stayed low, with the focus left behind). A key's turn is jumped to and takes
+  // the focus, as a key's step does; a pressed one glides, as the press's own scroll does.
+  state landed = ""
+  state glide = -1
   action seek(i: number)
-    if i >= script.turns.length
-      sought = i
+    glide = i
     toTurn(i)
-  action arrived(entry: IntersectionObserverEntry)
-    if sought >= 0
-      scrollIntoView(`turn-${sought}`)
-      sought = -1
+  action arrived(i: number, entry: IntersectionObserverEntry)
+    if landed != `${script.id}:${i}`
+      landed = `${script.id}:${i}`
+      if not entry.isIntersecting
+        if glide == i and not still
+          scrollIntoView(`turn-${i}`, behavior="smooth")
+        else
+          scrollIntoView(`turn-${i}`)
+          focus(`turn-${i}-n`)
+      glide = -1
   view
     // A core log: the core in its tray beside the slab (above it on a narrow window).
     column flex=1 min-height=0 min-width=0
@@ -194,8 +203,9 @@ component Reader
                 for t, i in script.turns.slice(0, turnsShown) key=t.key
                   if t.prompt != "" or t.events.length > 0
                     column id=`turn-${i}` gap=14 scroll-margin-top=18 testId=t.key
-                      if sought == i
-                        view intersect=arrived height=0 aria-hidden=true
+                      // Seen only in the top sixth of the scroller: a turn the keys left lower is not where it belongs.
+                      if turnAt == i
+                        view intersect=arrived(i) intersect-margin="0px 0px -84% 0px" height=0 aria-hidden=true
                       // Its heading: the plug cut from its bed, its depth, its time; a section line; its weight.
                       row align-items="center" gap=8 min-width=0
                         Plug(b=t.plug, show=show)
