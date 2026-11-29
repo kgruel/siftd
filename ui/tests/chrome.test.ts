@@ -7,6 +7,7 @@
 import { describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { BAR, BAR_NARROW } from '../lib/table';
 
 const UI = join(import.meta.dir, '..');
 const read = (p: string) => readFileSync(join(UI, p), 'utf8');
@@ -51,7 +52,7 @@ group('the boxed keys', () => {
       expect([name, /class=Key\b/.test(b)]).toEqual([name, true]);
       expect([name, b.includes('pointerdown=sink pointerup=rise hover=leave')]).toEqual([name, true]);
       expect([name, /translate=\(down[^)]*\? "2px 2px" : "0px 0px"\)/.test(b)]).toEqual([name, true]);
-      expect([name, /box-shadow=\(down[^)]*\? "0px 0px 0 var\(--shadow\)" : "2px 2px 0 var\(--shadow\)"\)/.test(b)]).toEqual([name, true]);
+      expect([name, /box-shadow=\(down[^)]*\? "0px 0px 0 var\(--key\.edge\)" : "2px 2px 0 var\(--key\.edge\)"\)/.test(b)]).toEqual([name, true]);
       expect([name, b.includes('transition=(still ? "none" : "translate 70ms')]).toEqual([name, true]);
     }
   });
@@ -126,7 +127,7 @@ group('the director\'s rulings', () => {
     expect(app).not.toMatch(/class=(Stamp|Tag)[^\n]*\bheight=\d/);
     expect(parts).not.toMatch(/class=(Stamp|Tag)[^\n]*\bheight=\d/);
     // The plate and its keys end above BAY_TOP with room for a 12 px stamp line.
-    expect(app).toContain('column padding="4px 14px 0 6px" gap=4 align-items="stretch"');
+    expect(app).toContain('column padding="4px 14px 0 5px" gap=4 align-items="stretch"');
   });
 
   test('an empty ribbon shows the slot\'s dashed wire and says no mesh is standing', () => {
@@ -166,8 +167,9 @@ group('the chrome\'s material', () => {
     for (const i of [0, 1]) {
       // A stamp a person must read on `sunk` (the well's hints, the flush hopper) is ink.soft (direction.md rulings).
       expect(Math.abs(apcaLc(T['ink.soft']![i], T.sunk![i]))).toBeGreaterThanOrEqual(60);
-      // The die: page letters on ink at rest, on kept.ink while a draft is live.
-      expect(Math.abs(apcaLc(T.page![i], T.ink![i]))).toBeGreaterThanOrEqual(75);
+      // The die: key.on.ink letters on key.on at rest (page on ink by Day, chalk on the structural blue by
+      // Night), page letters on kept.ink while a draft is live.
+      expect(Math.abs(apcaLc(T['key.on.ink']![i], T['key.on']![i]))).toBeGreaterThanOrEqual(i === 0 ? 75 : 60);
       expect(Math.abs(apcaLc(T.page![i], T['kept.ink']![i]))).toBeGreaterThanOrEqual(60);
       // The open plate and the picked hint: kept.ink stamps and ink values on kept.wash.
       expect(Math.abs(apcaLc(T['kept.ink']![i], T['kept.wash']![i]))).toBeGreaterThanOrEqual(60);
@@ -177,12 +179,52 @@ group('the chrome\'s material', () => {
     }
     // A stamp on sunk in the chrome is never ink.mute (Lc 58 by Day).
     expect(Math.abs(apcaLc(T['ink.mute']![0], T.sunk![0]))).toBeLessThan(60);
-    const well = app.slice(app.indexOf('// The well you pour into'), app.indexOf('// Sound, off until switched on'));
+    const well = block(app, 'Well');
+    expect(well).toContain('testId="field"');
     expect(well).not.toContain('"ink.mute"');
   });
 });
 
+group('the list\'s edges', () => {
+  test('"N more" is read to act, so it is ink.soft wherever the list ends (wide, the rail, a phone)', () => {
+    const more = [...app.matchAll(/button press=more[^\n]*testId="more"/g)].map((m) => m[0]);
+    expect(more.length).toBe(3);
+    for (const m of more) expect(m).toContain('class=Stamp color="ink.soft"');
+  });
+
+  test('"Nothing got through." is the empty pan beside Syne wherever the list is empty, one construction', () => {
+    const nothing = [...app.matchAll(/testId="nothing"\n(?:[^\n]*\n){4}/g)].map((m) => m[0].replace(/^ +/gm, ''));
+    expect(nothing.length).toBe(3);
+    expect(new Set(nothing).size).toBe(1);
+    expect(nothing[0]).toContain('PanMark(size=32, state="empty")');
+    expect(nothing[0]).toContain('text "Nothing got through." class=Display');
+  });
+
+  test('the pan\'s head takes only what it uses (the faces are the bar\'s)', () => {
+    expect(block(app, 'PanHead')).not.toMatch(/panHref|assayHref/);
+    expect(app).not.toMatch(/PanHead\([^\n]*Href=/);
+  });
+});
+
 group('the bar', () => {
+  test('below 900 px the bar is two rows, so the well keeps its room: the mark, the faces, help and the count; then the well at full width', () => {
+    const bar = app.slice(app.indexOf('      header appearance="none"'), app.indexOf('// Said, not shown'));
+    // Its heights are the ones lib/table.ts lays the table under.
+    expect(bar).toContain(`height=(wide ? ${BAR} : ${BAR_NARROW})`);
+    expect(bar).toContain('flex-direction=(wide ? "row" : "column")');
+    // One well, written once (a component), in the row on a wide window and as the second row on a narrow one.
+    const wells = [...bar.matchAll(/Well\(([^\n]*)\)/g)].map((m) => m[1]!);
+    expect(wells.length).toBe(2);
+    expect(wells[0]).toContain('wide=true');
+    expect(wells[1]).toContain('wide=false');
+    // The wordmark, the faces, help and the count stand in the first row on every window.
+    const second = bar.indexOf('if not wide\n          Well(');
+    for (const tid of ['testId="wordmark"', 'tid="face-pan"', 'tid="face-assay"', 'tid="help"', 'testId="kept"']) expect([tid, bar.indexOf(tid) > 0 && bar.indexOf(tid) < second]).toEqual([tid, true]);
+    expect(bar).toContain('text "siftd" class=Display font-size=(wide ? 21 : 19)');
+    // The help card opens under the bar, whichever it is.
+    expect(block(app, 'Legend')).toContain(`top=(wide ? ${BAR + 6} : ${BAR_NARROW + 6})`);
+  });
+
   test('the count keeps the room of the most it can be: Syne\'s tabular figures, kerning off, less 0.03 em tracking', () => {
     // Syne's own figures are proportional (a 1 is 0.39 em, a 0 0.738) and some pairs kern; its `tnum` figures
     // share one advance, read here from its GSUB and hmtx, so the room is digits x (advance - 0.03 em).
@@ -197,8 +239,12 @@ group('the bar', () => {
     expect(count).toContain(`min-width=(\`\${sieve.total}\`.length * (wide ? ${+(26 * em).toFixed(2)} : ${+(21 * em).toFixed(2)}))`);
   });
 
-  test('the die is ink at rest and pyrite while a draft is live; a strike drives it 1 px and restarts on the next', () => {
-    expect(app).toContain('background-color=(draft != "" ? "kept.ink" : "ink") color="page" testId="die"');
+  test('the die is a latched key\'s ground at rest (never chalk-white at Night) and pyrite while a draft is live; a strike drives it 1 px and restarts on the next', () => {
+    expect(app).toContain('background-color=(draft != "" ? "kept.ink" : "key.on") color=(draft != "" ? "page" : "key.on.ink") testId="die"');
+    const T = tokens();
+    expect(T['key.on']![0]).toBe(T.ink![0]);
+    expect(T['key.on.ink']![0]).toBe(T.page![0]);
+    expect(T['key.on']![1]).not.toBe(T.ink![1]);
     expect(app).toContain('animation=(still or strikes == 0 ? "none" : `${strikes % 2 == 0 ? "strike" : "strikeAgain"} 170ms');
     for (const k of ['strike', 'strikeAgain']) expect(app).toMatch(new RegExp(`keyframes ${k}\\n  35% translate="1px 1px" background-color="kept"`));
     for (const k of ['cool', 'coolAgain']) expect(app).toMatch(new RegExp(`keyframes ${k}\\n  from border-color="kept" background-color="kept.wash"`));

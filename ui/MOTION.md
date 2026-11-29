@@ -232,7 +232,8 @@ squares; 1.5 px clear) inside a pyrite reticle (a light beneath the stone, a
 1.3 px target ring of 15 px, four ticks) with a 1 px leader to the card's
 nearest corner; its strand or comb lit, its row washed; in the pan it drops a
 crosshair, square, to its true start on the ruler (on the plate also to the cost
-scale) with the reading stamped where it meets the axis. All of it is drawn at
+scale) with the reading stamped where it meets the axis (a label it lands on is
+hidden for as long as it is there, in the same move). All of it is drawn at
 once with the move, on the loupe's canvas: nothing in the reticle eases. The
 card at the stage's top, beside the grain, fades in fresh (120 ms) and never
 slides. Its width is the narrowest of 256, 288 or 320 px that holds its lines,

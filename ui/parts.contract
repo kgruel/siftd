@@ -58,7 +58,8 @@ style Display
 
 // ---- The boxed key ----------------------------------------------------------------------------
 // A control in a box: a 1.5 px structural border, radius 2, the one sun's 2 px hard shadow, a stamp
-// for its label. On (`aria-pressed` true) it is latched: `key.on` ground and `key.on.ink` letters (ink and
+// for its label. The offset is `key.edge`: by Day the sun's `shadow`; by Night, where nothing casts, a
+// solid deep cobalt edge (a slab's 1 px wireframe doubles a 2 px key's edge at 1x). On (`aria-pressed` true) it is latched: `key.on` ground and `key.on.ink` letters (ink and
 // page by Day; by Night the structural blue and chalk, so a latched key never outshines the pyrite) and its
 // shadow closed, and the caller sets `translate="2px 2px"` while it is on, so it stays down (a
 // primary key's latch is pyrite: a `:checked` block on the node, ui/README.md "Identity"). Focused
@@ -81,7 +82,7 @@ style Key
   border-radius=2
   background-color="raised"
   color="ink.soft"
-  box-shadow="2px 2px 0 var(--shadow)"
+  box-shadow="2px 2px 0 var(--key.edge)"
   font-family="Departure Mono, Martian Mono, monospace"
   font-size=11
   line-height="12px"
@@ -94,7 +95,21 @@ style Key
     background-color="key.on"
     color="key.on.ink"
     border-color="key.on"
-    box-shadow="0px 0px 0 var(--shadow)"
+    box-shadow="0px 0px 0 var(--key.edge)"
+
+// ---- The lifted slab ----------------------------------------------------------------------------
+// A slab stands 4 px above the floor (the loupe's card, a tray, the help card). By Day the one sun
+// casts its hard 4 px shadow down-right. By Night nothing casts: the same offset is the displaced
+// slab drawn as a blueprint wireframe, its outline 1 px in line with the bath showing inside it. One
+// declaration for both schemes, nothing branching on them: a copy of the slab 4 px down-right in the
+// edge, and over it a copy 1 px smaller in the fill (`slab.fill`, `slab.edge` in app.tamber; by Day
+// both are `shadow`, so the offset is solid). The pyrite-edged loupe takes `SlabKept`, outlined in a
+// muted pyrite. A slab's own border, radius and ground are the caller's.
+style Slab
+  box-shadow="4px 4px 0 -1px var(--slab.fill), 4px 4px 0 0 var(--slab.edge)"
+
+style SlabKept
+  box-shadow="4px 4px 0 -1px var(--slab.fill), 4px 4px 0 0 var(--slab.edge.kept)"
 
 // ---- The mark: P1, the riffled pan ---------------------------------------------------------------
 // Three open eccentric arcs (the riffles) cradling one pyrite fleck at the lower-left focus, from the
@@ -139,7 +154,7 @@ component KeyButton
   view
     button press=press class=Key pointerdown=sink pointerup=rise hover=leave aria-label=said title=tip testId=tid
       translate=(down ? "2px 2px" : "0px 0px")
-      box-shadow=(down ? "0px 0px 0 var(--shadow)" : "2px 2px 0 var(--shadow)")
+      box-shadow=(down ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       text label
 
@@ -165,7 +180,7 @@ component KeySwitch
   view
     button press=press class=Key pointerdown=sink pointerup=rise hover=leave aria-pressed=on aria-label=said title=tip testId=tid
       translate=(down or on ? "2px 2px" : "0px 0px")
-      box-shadow=(down or on ? "0px 0px 0 var(--shadow)" : "2px 2px 0 var(--shadow)")
+      box-shadow=(down or on ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       text label
 
@@ -199,7 +214,7 @@ component KeyPick
   view
     button id=name press=press class=Key flex="none" pointerdown=sink pointerup=rise hover=leave aria-pressed=on aria-label=said testId=tid
       translate=(down or on ? "2px 2px" : "0px 0px")
-      box-shadow=(down or on ? "0px 0px 0 var(--shadow)" : "2px 2px 0 var(--shadow)")
+      box-shadow=(down or on ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       :checked
         background-color="kept.wash"
@@ -230,7 +245,7 @@ component KeyOpen
   view
     button id=name press=press class=Key flex="none" pointerdown=sink pointerup=rise hover=leave aria-expanded=open aria-label=said title=tip testId=tid
       translate=(down or open ? "2px 2px" : "0px 0px")
-      box-shadow=(down or open ? "0px 0px 0 var(--shadow)" : "2px 2px 0 var(--shadow)")
+      box-shadow=(down or open ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       border-color=(open ? "kept" : "line.strong") background-color=(open ? "kept.wash" : "raised") color=(open ? "kept.ink" : "ink.soft")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       children
@@ -258,7 +273,7 @@ component KeyAim
   view
     button press=press focus=aim blur=unaim class=Key width=24 padding=0 flex="none" pointerdown=sink pointerup=rise hover=leave aria-label=said title=tip testId=tid
       translate=(down ? "2px 2px" : "0px 0px")
-      box-shadow=(down ? "0px 0px 0 var(--shadow)" : "2px 2px 0 var(--shadow)")
+      box-shadow=(down ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       Glyph(name=glyph)
 
@@ -282,7 +297,7 @@ component KeyLink
   view
     link href=href class=Key flex="none" text-decoration="none" pointerdown=sink pointerup=rise hover=leave aria-current=(current ? "page" : "false") testId=tid
       translate=(down or current ? "2px 2px" : "0px 0px")
-      box-shadow=(down or current ? "0px 0px 0 var(--shadow)" : "2px 2px 0 var(--shadow)")
+      box-shadow=(down or current ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       background-color=(current ? "key.on" : "raised") color=(current ? "key.on.ink" : "ink.soft") border-color=(current ? "key.on" : "line.strong")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       text label
@@ -326,7 +341,7 @@ component KeyGlyph
   view
     button press=press class=Key width=24 padding=0 flex="none" pointerdown=sink pointerup=rise hover=leave aria-label=said title=tip testId=tid
       translate=(down ? "2px 2px" : "0px 0px")
-      box-shadow=(down ? "0px 0px 0 var(--shadow)" : "2px 2px 0 var(--shadow)")
+      box-shadow=(down ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       Glyph(name=glyph)
 
@@ -352,7 +367,7 @@ component KeyGlyphSwitch
   view
     button press=press class=Key width=24 padding=0 flex="none" pointerdown=sink pointerup=rise hover=leave aria-pressed=on aria-label=said title=tip testId=tid
       translate=(down or on ? "2px 2px" : "0px 0px")
-      box-shadow=(down or on ? "0px 0px 0 var(--shadow)" : "2px 2px 0 var(--shadow)")
+      box-shadow=(down or on ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       Glyph(name=glyph)
 

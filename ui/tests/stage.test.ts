@@ -3,8 +3,8 @@
 // (ui/target/identity/shots/stage/).
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { CAST_ALPHA, DARK, LIGHT, ORES, PALE_DARK, oklchOf, paint } from '../lib/field/palette';
-import { DATUM, FIN_LIFT, FIN_W, LIFT_PX, LIFT_STEPS, READING, RETICLE, castOffset, finOpenings, resetDraw } from '../lib/field/draw';
+import { AGGREGATE, CAST_ALPHA, DARK, LIGHT, ORES, PALE_DARK, floorOf, oklchOf, paint } from '../lib/field/palette';
+import { DATUM, FIN_LIFT, FIN_W, LIFT_PX, LIFT_STEPS, READING, RETICLE, RULE, castOffset, finOpenings, groundOfReading, readingAt, resetDraw } from '../lib/field/draw';
 import { STAMP_PX } from '../lib/plates/ink';
 import { stampWidth } from '../lib/type';
 import { CAPTION_PX, captionW } from '../lib/field/ghosts';
@@ -374,8 +374,68 @@ group('the loupe: its card, its reticle, its crosshair', () => {
     expect(calls.some((k) => k.k === 'fillText' && k.a[0] === readingOf(t.clock!, t.at[i]!))).toBe(true);
   });
 
+  test('the reading stands on the floor\'s own ground, 2 px clear all round, under the ruler\'s minor graduations; a name it touches is hidden whole', () => {
+    expect(READING.clear).toBe(2);
+    // The ground starts under the minor graduations, so they stay whole along the ruler.
+    expect(READING.top - READING.clear).toBeGreaterThan(RULE.minor);
+    const { t } = lay(world(120, { every: DAY / 2 }));
+    const names = t.clock!.names!;
+    expect(names.length).toBeGreaterThan(6);
+    for (let i = 0; i < t.n; i++) {
+      if (!((t.f[i]! & FIELD) !== 0)) continue;
+      const lx = Math.max(0, Math.floor(t.x[i]!) - LOUPE_W / 2);
+      const at = readingAt(t, i, lx), [k0, k1] = groundOfReading(t, i, lx);
+      // At least the tag and its clearance; every name is either wholly under the ground or wholly clear of the tag's.
+      expect(k0).toBeLessThanOrEqual(at.left - READING.clear);
+      expect(k1).toBeGreaterThanOrEqual(at.left + at.w + READING.clear);
+      for (let j = 0; j < names.length; j += 2) {
+        const n0 = names[j]! + RULE.inset, n1 = n0 + names[j + 1]!;
+        const touches = n1 > at.left - READING.clear && n0 < at.left + at.w + READING.clear;
+        if (touches) { expect(k0).toBeLessThan(n0); expect(k1).toBeGreaterThan(n1); }
+      }
+      // The tag stays on the loupe's canvas.
+      expect(at.left).toBeGreaterThanOrEqual(lx);
+      expect(at.left + at.w).toBeLessThanOrEqual(lx + LOUPE_W);
+    }
+    // The canvas lays the ground, in the floor's tone, before the ring (so the ring and the hairline draw over it).
+    const i = Array.from({ length: t.n }, (_, q) => q).find((q) => (t.f[q]! & FIELD) !== 0 && t.x[q]! > 400)!;
+    const gx = t.x[i]!, gy = t.y[i]!, lx = Math.max(0, Math.floor(gx) - LOUPE_W / 2);
+    const { ctx, calls } = recorder(false);
+    drawField('fieldLoupe', [t.seq, true, gx, gy, lx, '', '', false], ctx, frame(0));
+    const at = readingAt(t, i, lx), [k0, k1] = groundOfReading(t, i, lx);
+    const ground = calls.findIndex((c) => c.k === 'fillRect' && c.style === floorOf(false) && c.a[0] === k0 && c.a[1] === at.top - 2 && c.a[2] === k1 - k0 && c.a[3] === at.h + 4);
+    expect(ground).toBeGreaterThanOrEqual(0);
+    expect(ground).toBeLessThan(calls.findIndex((c) => c.k === 'arc' && c.a[2] === RETICLE.r));
+    // A pointer move restyles nothing in the view for it: the ruler's names are never hidden there.
+    expect(contract).not.toMatch(/testId=`bin-\$\{b\.token\}`[^\n]*visibility|visibility[^\n]*\n[^\n]*testId=`bin-/);
+  });
+
+  test('the floor a canvas stands in for is the bath by Night and the concrete at its aggregate\'s mean by Day', () => {
+    expect(floorOf(true)).toBe(DARK.page);
+    expect(paint(false).floor).toBe(floorOf(false));
+    // The aggregate is the contract's texture filter, exactly.
+    const [r, g, b] = AGGREGATE.rgb;
+    expect(contract).toContain(`values="0 0 0 0 ${r}  0 0 0 0 ${g}  0 0 0 0 ${b}  0 0 0 ${AGGREGATE.gain} ${AGGREGATE.bias}"`);
+    expect(contract).toMatch(new RegExp(`filter="url\\(#fibre\\)" mix-blend-mode="multiply" opacity=${AGGREGATE.opacity}`));
+    // A few levels under the plain concrete, never lighter, the same cool cast.
+    const [L0] = oklchOf(LIGHT.page), [L1] = oklchOf(floorOf(false));
+    expect(L0 - L1).toBeGreaterThan(0.01);
+    expect(L0 - L1).toBeLessThan(0.03);
+  });
+
+  test('on the plate the cost reading stands on the floor\'s ground, 2 px clear, and the scale\'s label it lands on is hidden', () => {
+    expect(contract).toContain('row padding=2 background-color=(dark ? "page" : "color-mix(in srgb, var(--page) 96%, var(--shadow))") flex="none"\n                            text lens.cost class=Stamp');
+    expect(contract).toContain('derive costAt = lens.cross and arrange == "plate" ? lens.y : -1000');
+    // Both the decades and the unpriced gutter give way, 17 px either side (the tag's 8 and its 2 of ground, the label's 7).
+    expect(contract.match(/visibility=\(max\(d\.y - costAt, costAt - d\.y\) < 17 \? "hidden" : "visible"\)/g)?.length).toBe(2);
+    // 4% of the Day shadow in page is the aggregate's mean within a level.
+    const mix = [1, 3, 5].map((k) => Math.round(0.96 * parseInt(LIGHT.page.slice(k, k + 2), 16) + 0.04 * parseInt(LIGHT.shadow.slice(k, k + 2), 16)));
+    const mean = [1, 3, 5].map((k) => parseInt(floorOf(false).slice(k, k + 2), 16));
+    mix.forEach((v, k) => expect(Math.abs(v - mean[k]!)).toBeLessThanOrEqual(1));
+  });
+
   test('the card is the brief\'s construction, its size and place counted, and on the plate the crosshair runs on to the scale', () => {
-    expect(contract).toContain('border="1.5px solid var(--kept)" border-radius=3 box-shadow="4px 4px 0 var(--shadow)" padding="12px 14px"');
+    expect(contract).toContain('class=SlabKept background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="12px 14px"');
     expect(contract).toContain('width=lens.w height=lens.h box-sizing="border-box"');
     expect(contract).toContain('translate=`${lens.cx}px ${lens.cy}px`');
     expect(contract).toContain('text lens.cache color="moss"');
@@ -394,6 +454,9 @@ group('a stamp on the stage takes the Stamp face\'s own size, so the face can ch
     expect(CARD.eyebrow).toBe(STAMP_PX + 2);
     // The view's eyebrow row is spaced as the card counts it.
     expect(contract).toContain(`row align-items="center" gap=${CARD.gapDot} height=lens.eh`);
+    // Its `·` is a whole-pixel box, as the card counts it, so the stamps after it stay on the pixel grid.
+    expect(Number.isInteger(CARD.dot)).toBe(true);
+    expect(contract.match(new RegExp(`text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" width=${CARD.dot} text-align="center"`, 'g'))?.length).toBe(2);
     // The reading's tracking is the face's, as its width is counted (stampWidth's default).
     expect(readFileSync(new URL('../lib/field/draw.ts', import.meta.url), 'utf8')).toContain('letterSpacing = `${STAMP_TRACK}px`');
     for (const f of ['draw.ts', 'ghosts.ts', 'card.ts']) {

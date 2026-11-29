@@ -108,6 +108,11 @@ export interface Clock {
    */
   marks?: Float32Array;
   markKind?: Uint8Array;
+  /**
+   * The ruler's names as the view sets them: for each, where its box starts (its graduation, x) and its
+   * text's width, in pairs. The crosshair's reading hides a name it lands on whole (draw.ts, `groundOfReading`).
+   */
+  names?: Float32Array;
 }
 export const MARK_SPAN = 0, MARK_NAMED = 1, MARK_YEAR = 2;
 

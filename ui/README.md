@@ -94,7 +94,11 @@ below it at the full width of the window.
   Hovering the field opens a **time loupe** and a card for the grain under it,
   ringed in its own shape inside a pyrite reticle, a leader from the reticle to
   the card's corner; under the loupe the grain drops a crosshair to the ruler
-  (and on `PLATE` to the cost scale) with its reading stamped there. The card's
+  (and on `PLATE` to the cost scale) with its reading stamped there, on the
+  floor's own ground 2 px clear all round; a ruler or scale label it lands on is
+  hidden whole while it is there, never cut (the ruler's names are painted over
+  on the loupe's canvas in the floor's tone, `floorOf`, so a pointer move
+  restyles nothing; the plate's few scale labels are hidden by the view). The card's
   size is counted from its lines and it never cuts its own text. Over the dense horizon the loupe is a
   pane of glass that shows every real conversation under it as a bead, with the
   horizon's crest running on through it. Dragging on the field is a **brush**:
@@ -315,8 +319,10 @@ proves the pairs with APCA 0.0.98G-4g and the ores apart in OKLab):
 | `line.strong` | `#131f2e` | `#406291` | structural borders: a slab's edge, a key's |
 | `kept` / `kept.ink` / `kept.wash` | `#ad7408` / `#7d5402` / `#e8dfc5` | `#f4be42` / `#f4be42` / `#2a2715` | pyrite: fills and large numerals / small text / the selected row |
 | `moss` | `#4a6718` | `#9edcae` | the one living accent: text and hairlines, never a data fill |
-| `shadow` | `#131f2e` | `#040810` | the one cast colour (Night: a plate's edge) |
+| `shadow` | `#131f2e` | `#040810` | the one cast colour (a slab's and a key's offsets are `slab.*` and `key.edge`, equal to it by Day) |
 | `key.on` / `key.on.ink` | `#131f2e` / `#e3e5df` | `#406291` / `#eaf0f6` | a latched key: ink and page by Day; the structural blue and chalk by Night, so a latch never outshines the pyrite (no canvas draws it, so it has no mirror) |
+| `key.edge` | `#131f2e` | `#243b5c` | a key's 2 px offset: the sun's shadow by Day, a solid deep cobalt edge by Night |
+| `slab.fill` / `slab.edge` / `slab.edge.kept` | `#131f2e` ×3 | `#0b1421` / `#406291` / `#8d7030` | a lifted slab's 4 px offset (`Slab`, `SlabKept`): solid shadow by Day; by Night the displaced slab's 1 px outline (blueprint line; a muted pyrite round the loupe) with the bath inside |
 | `ore.clay` / `ore.jade` / `ore.lapis` / `ore.slate` | `#bc533b` / `#1d716b` / `#2658a8` / `#6f7e8d` | `#e6836b` / `#54c6bd` / `#61a2ea` / `#77889b` | a lab, everywhere; never chrome |
 
 Small text in pyrite is `kept.ink`; `kept` is for fills, borders and numerals
@@ -339,6 +345,13 @@ in one line; `lib/type.ts` gives the canvases the same stacks.
   `STAMP_PX` and `STAMP_TRACK` in `lib/type.ts` are the canvases' and the
   counts'; `tests/identity.test.ts` holds the classes to them. A `·` between
   stamped words is `Fact`'s: split the text, as `PlateHead` does; "and" is `+`.
+- A stamp is sharp only where its text starts on a whole pixel: first in its
+  box, or after things of whole-pixel width (a key, a mark, a stamp, a fixed
+  box; the loupe's `·` is a 6 px box for this). After proportional or Martian
+  Mono text it starts on a fraction and the browser draws it soft (a tag after
+  a title, `held` after a count). Contract has no way to round a box to a
+  pixel (`calc-size()` is refused), so place a stamp first where it matters.
+  The canvases round their stamps' origins (`stampText`, the reading's tag).
 - The data module cannot measure text, so `lib/type.ts` carries each face's
   advances (`tests/identity.test.ts` reads them back from the font files).
   What counts on a class's size or tracking: `READ_CHAR` and `READ_TRACK` (a
@@ -361,8 +374,24 @@ in one line; `lib/type.ts` gives the canvases the same stacks.
   cuts have five glyphs drawn for siftd on its advance, the symbols the app
   writes that no face had: `◆ ▾ ▴ ▸ ⑂`.
 
+**Slabs.** What stands 4 px above the floor (the loupe's card, a tray, the help
+card) takes `class=Slab` (`SlabKept` for the pyrite-edged loupe), one
+declaration that never branches on the scheme:
+
+```contract
+style Slab
+  box-shadow="4px 4px 0 -1px var(--slab.fill), 4px 4px 0 0 var(--slab.edge)"
+```
+
+A copy of the slab 4 px down-right in the edge, and over it a copy 1 px smaller
+in the fill. By Day both are `shadow`, so it is the sun's solid offset; by Night
+nothing casts, so it is the displaced slab drawn as a wireframe: its outline,
+1 px of blueprint line, with the bath inside it. The slab's border, radius and
+ground stay its own. Write no `4px 4px 0` by hand (`tests/identity.test.ts`).
+
 **Keys.** A control in a box is the `Key` style: a 1.5 px `line.strong`
-border, radius 2, the sun's `2px 2px 0` shadow, a stamp for its label. Exact's
+border, radius 2, the sun's `2px 2px 0` offset in `key.edge` (solid deep cobalt
+by Night: a 1 px wireframe at 2 px doubles every key's edge at 1x), a stamp for its label. Exact's
 `:active` takes paint only (no translate, no shadow), so the travel down the
 shadow is each key's own pointer state (about 4 ms an edge at 20,000, measured;
 the action is the button's `press` and never waits on it). Focus is Exact's own
@@ -392,10 +421,14 @@ from the App's `provide` instead of a prop.
 
 **The chrome.** Right of the wordmark, on every route and in the same place,
 `pan` and `assay` are a latched pair of keys (in a conversation `pan` is the
-latched one and is Escape's way back); on a phone the mark alone stands for the
-wordmark, so the well keeps its room. The bar's well is sunk into it (`sunk`, a 1.5 px rim, the sun's
+latched one and is Escape's way back). Below 900 px the bar is two rows
+(`BAR_NARROW`): the mark and wordmark, the faces, help and the count (and the
+sound key from 440 px, since a phone plays nothing), then the well at full
+width, so the query keeps its room. The well is one component (`Well`) used in
+either place. The bar's well is sunk into it (`sunk`, a 1.5 px rim, the sun's
 2 px cast into it by Day), its rim pyrite while it has the focus; at its head
-the `SIFT` die, a solid stamp, ink at rest and pyrite while a draft is live.
+the `SIFT` die, a solid stamp on a latched key's ground at rest (`key.on`: ink by
+Day, the structural blue by Night) and pyrite while a draft is live.
 The count is the bar's one loud number, in Syne's tabular figures with its room
 kept for the most it can be (on a narrow window `of N` stands under it, as on a
 gauge). A bay's nameplate is a riveted plate bolted over the bay (a draft's is a

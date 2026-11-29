@@ -31,8 +31,9 @@ export type Geo = Sieve['geo'];
 export type Bin = Sieve['bins'][number];
 export type Decade = Sieve['decades'][number];
 
-/** The bar above the table. */
+/** The bar above the table; below 900 px it is two rows (the mark, the faces and the count; then the well). */
 export const BAR = 52;
+export const BAR_NARROW = 94;
 /** Below this the table is a strip. */
 export const WIDE = 900;
 export const HOPPER = 56;
@@ -684,8 +685,7 @@ function weaveOf(spec: MeshSpec | undefined): number {
 // ---- The layout ---------------------------------------------------------------------
 
 export function layoutTable(input: TableInput): Table {
-  const W = input.width, tableH = input.height - BAR;
-  const wide = W >= WIDE;
+  const W = input.width, wide = W >= WIDE, tableH = input.height - (wide ? BAR : BAR_NARROW);
   const reading = input.openId !== '';
   const arrange = normaliseArrange(input.arrange);
   const n = input.committed + 1;
@@ -888,6 +888,8 @@ export function layoutTable(input: TableInput): Table {
     const shown = time.filter(([b]) => b.x > clock.x0 + 0.5);
     clock.marks = Float32Array.from(shown.map(([b]) => b.x));
     clock.markKind = Uint8Array.from(shown.map(([b, i]) => (i > 0 && yearOf(i) !== yearOf(i - 1) ? MARK_YEAR : b.label !== '' ? MARK_NAMED : MARK_SPAN)));
+    // Each name the ruler shows (the first period's too, though it has no graduation), counted as the view sets it.
+    clock.names = Float32Array.from(time.filter(([b]) => b.label !== '').flatMap(([b]) => [b.x, b.label.length * LABEL_CHAR]));
   }
   // The new-strata zone's label gives way to the last compartment's name (at the field's edge they can meet).
   const freshAt = bins.findIndex((b) => b.token === FRESH_TOKEN);
