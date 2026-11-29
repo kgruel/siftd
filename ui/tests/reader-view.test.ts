@@ -45,13 +45,13 @@ function apcaLc(text: string, background: string): number {
 const OWN_KEYS = ['LayerKey', 'StepKey', 'ExportKey'];
 
 group('the slab and its keys', () => {
-  test('the conversation is one slab, and its 4 px is the only shadow in the Reader', () => {
-    const shadows = [...reader.matchAll(/box-shadow=("[^"]*"|\([^\n]*\))/g)].map((m) => m[1]!);
-    expect(shadows.filter((s) => s === '"4px 4px 0 var(--shadow)"')).toHaveLength(1);
-    for (const s of shadows) {
-      if (s === '"4px 4px 0 var(--shadow)"') continue;
-      // the rest: a key's travel down its own 2 px, the open call's pyrite rule, a bed's hover ring
-      const ok = /^\(down[^)]*\? "0px 0px 0 var\(--shadow\)" : "2px 2px 0 var\(--shadow\)"\)$/.test(s)
+  test('the conversation is one slab, lifted by the shared recipe, and that is the only offset in the Reader', () => {
+    expect(reader.match(/class=Slab\b/g)).toHaveLength(1);
+    expect(reader).toMatch(/column flex="1 1 0px"[^\n]*\n\s*class=Slab background-color="raised" border="1\.5px solid var\(--line\.strong\)" border-radius=3/);
+    for (const m of reader.matchAll(/box-shadow=("[^"]*"|\([^\n]*\))/g)) {
+      const s = m[1]!;
+      // the rest: a key's travel down its own 2 px edge, the open call's pyrite rule, a bed's hover ring
+      const ok = /^\(down[^)]*\? "0px 0px 0 var\(--key\.edge\)" : "2px 2px 0 var\(--key\.edge\)"\)$/.test(s)
         || s.includes('inset 3px 0 0 var(--kept)') || s === '"inset 0 0 0 1px kept"';
       expect([s, ok]).toEqual([s, true]);
     }
@@ -63,7 +63,7 @@ group('the slab and its keys', () => {
       expect([name, /class=Key\b/.test(b)]).toEqual([name, true]);
       expect([name, b.includes('pointerdown=sink pointerup=rise hover=leave')]).toEqual([name, true]);
       expect([name, /translate=\(down[^)]*\? "2px 2px" : "0px 0px"\)/.test(b)]).toEqual([name, true]);
-      expect([name, /box-shadow=\(down[^)]*\? "0px 0px 0 var\(--shadow\)" : "2px 2px 0 var\(--shadow\)"\)/.test(b)]).toEqual([name, true]);
+      expect([name, /box-shadow=\(down[^)]*\? "0px 0px 0 var\(--key\.edge\)" : "2px 2px 0 var\(--key\.edge\)"\)/.test(b)]).toEqual([name, true]);
       expect([name, b.includes('transition=(still ? "none" : "translate 70ms')]).toEqual([name, true]);
     }
     // A layer key and a step key with nothing to do sit flush: pressed in, out of reach.

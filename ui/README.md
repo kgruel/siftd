@@ -463,8 +463,9 @@ button press=go class=Key aria-pressed=on translate=(on ? "2px 2px" : "0px 0px")
 ```
 
 **The Reader** is a core log. The conversation is one lifted slab on the
-concrete (plaster by Day, a slate-indigo plate in the bath by Night), and its
-4 px is the Reader's only shadow; nothing inside it is a card. Its head stamps
+concrete (plaster by Day, a slate-indigo plate in the bath by Night), lifted
+4 px by the shared `Slab` recipe (the sun's shadow by Day, the displaced slab's
+blueprint outline by Night), the Reader's only offset; nothing inside it is a card. Its head stamps
 where you are (`242 OF 600 IN THE PAN`, the turn you are on counted on drums,
 the service and the model with their marks), then the title in Syne and the
 facts as one Martian Mono line. Its keys are boxed: before, after and back;

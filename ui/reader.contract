@@ -13,7 +13,7 @@
 // carries the hatch it lights. Every turn's heading carries a plug cut from its
 // own bed, so the text and the core read against each other.
 use Transcript, Turn, Event, Layer, Call, Bed from "./shapes.contract"
-use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph from "./parts.contract"
+use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, Slab from "./parts.contract"
 use Mark from "./marks.contract"
 
 fn familyWord(family: string): string =
@@ -112,9 +112,10 @@ component Reader
         padding=(wide ? "16px 28px 20px 28px" : "10px 12px 14px 12px")
         CoreTray(beds=script.beds, total=script.total, turnAt=turnAt, show=show, wide=wide, per=script.perBed, toTurn=seek)
 
-        // The slab: plaster by Day, a slate-indigo plate in the bath by Night; the sun's 4 px.
+        // The slab: plaster by Day, a slate-indigo plate in the bath by Night, lifted 4 px (the sun's shadow by
+        // Day, the displaced slab's blueprint outline by Night: parts.contract `Slab`).
         column flex="1 1 0px" min-width=0 min-height=0 max-width=(wide ? 920 : "none") box-sizing="border-box"
-          background-color="raised" border="1.5px solid var(--line.strong)" border-radius=3 box-shadow="4px 4px 0 var(--shadow)"
+          class=Slab background-color="raised" border="1.5px solid var(--line.strong)" border-radius=3
           // Its head: where you are, stamped; the title; the facts as one telemetry line.
           column flex="none" gap=8 padding=(wide ? "14px 16px 14px 24px" : "12px 12px 12px 16px")
             row align-items="flex-start" gap=12 min-width=0
@@ -521,7 +522,7 @@ component LayerKey
   view
     button id=name press=press class=Key flex="none" disabled=off pointerdown=sink pointerup=rise hover=leave aria-pressed=on aria-label=said testId=tid
       translate=(down or on or off ? "2px 2px" : "0px 0px")
-      box-shadow=(down or on or off ? "0px 0px 0 var(--shadow)" : "2px 2px 0 var(--shadow)")
+      box-shadow=(down or on or off ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       :disabled
         background-color="page"
@@ -550,7 +551,7 @@ component StepKey
   view
     button press=press class=Key width=24 padding=0 flex="none" disabled=off pointerdown=sink pointerup=rise hover=leave aria-label=said title=tip testId=tid
       translate=(down or off ? "2px 2px" : "0px 0px")
-      box-shadow=(down or off ? "0px 0px 0 var(--shadow)" : "2px 2px 0 var(--shadow)")
+      box-shadow=(down or off ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       :disabled
         background-color="page"
@@ -574,7 +575,7 @@ component ExportKey
   view
     link href=href target="_blank" class=Key flex="none" text-decoration="none" pointerdown=sink pointerup=rise hover=leave aria-label="Export as Markdown" testId="export"
       translate=(down ? "2px 2px" : "0px 0px")
-      box-shadow=(down ? "0px 0px 0 var(--shadow)" : "2px 2px 0 var(--shadow)")
+      box-shadow=(down ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       text "export .md"
 
