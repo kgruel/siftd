@@ -2,8 +2,10 @@
 // landings as a talus of ghost beads in the gutter, arcs that leave from the crest and rise
 // with the distance they sail, and a count at every destination.
 import { beforeEach, describe as group, expect, test } from 'bun:test';
-import { HELD, resetTargets } from '../lib/field/store';
-import { GHOSTS, allocate, ghostSummary, ghostsOf, resetGhosts } from '../lib/field/ghosts';
+import { HELD, MERGED, resetTargets } from '../lib/field/store';
+import { GHOSTS, allocate, ghostSummary, ghostsOf, liftFor, readoutBox, resetGhosts } from '../lib/field/ghosts';
+import { skyAt } from '../lib/field/strata';
+import { BAY_TOP } from '../lib/table';
 import { resetLens } from '../lib/field/lens';
 import { resetSim } from '../lib/field/sim';
 import { resetDraw } from '../lib/field/draw';
@@ -165,6 +167,91 @@ group('out of the window: a talus of ghost beads in the gutter, and a caption', 
     const t = split(0, 600, 'ws'), g = ghostsOf(t, 0);
     expect(g.edge).toBe(0);
     expect(g.labels.some((l) => /EARLIER|LATER/.test(l.text))).toBe(false);
+  });
+});
+
+group('the arcs\' geometry', () => {
+  /** A point of arc q at u. */
+  const at = (g: ReturnType<typeof ghostsOf>, q: number, u: number): [number, number] => {
+    const a = g.arc, o = q * 8, v = 1 - u;
+    const f = (k: number) => v * v * v * a[o + k]! + 3 * v * v * u * a[o + k + 2]! + 3 * v * u * u * a[o + k + 4]! + u * u * u * a[o + k + 6]!;
+    return [f(0), f(1)];
+  };
+  /** Three bays (a mound of 600, 20 beads, a mound of 200) then the pan; bay 0 sends to each. */
+  const three = (arrange = 'when') => {
+    const items = world(3000, { every: DAY / 25 });
+    const band = items.map((_, i) => (i % 5 === 0 ? 0 : i < 400 && i % 5 === 1 ? 1 : i < 1000 && i % 5 === 2 ? 2 : 3));
+    const route = items.map((_, i) => (i % 5 === 0 ? [1, 2, 3, 3][(i / 5) % 4]! : 3));
+    return lay(items, { committed: 3, band, route, stack: 'a|b|c', arrange }).t;
+  };
+
+  test('liftFor: higher the further it sails, lower for the dear', () => {
+    let last = 0;
+    for (const dx of [20, 80, 200, 500, 900, 1300]) { const h = liftFor(dx, 1300, 100, 1); expect(h).toBeGreaterThanOrEqual(last); last = h; }
+    expect(liftFor(1300, 1300, 100, 1)).toBeCloseTo(100, 3);
+    expect(liftFor(600, 1300, 100, 4)).toBeLessThan(liftFor(600, 1300, 100, 1));
+    expect(liftFor(600, 1300, 100, 4)).toBeGreaterThanOrEqual(liftFor(600, 1300, 100, 1) / 2 - 1e-6);
+  });
+
+  for (const arrange of ['when', 'plate', 'ws']) {
+    test(`${arrange}: every arc leaves from the crest (never inside the mound), never crosses a surface on its way, a readout, or the ceiling`, () => {
+      const t = three(arrange), g = ghostsOf(t, 0), b = t.bays[0]!;
+      expect(b.mode).toBe('strata');
+      expect(g.n).toBe(GHOSTS);
+      const boxes = t.bays.map((_, m) => readoutBox(t, m)).filter((x) => x !== null);
+      let misses = 0, samples = 0;
+      for (let q = 0; q < g.n; q++) {
+        const x0 = g.arc[q * 8]!, y0 = g.arc[q * 8 + 1]!;
+        expect(x0).toBeGreaterThanOrEqual(b.x0);
+        expect(x0).toBeLessThanOrEqual(b.x1);
+        // On the surface there (not inside the body, not floating above it).
+        if (!b.drift) {
+          const top = Math.min(skyAt(b.sky, x0, b.floor), ...[-1, 0, 1].map((d) => skyAt(b.sky, x0 + d, b.floor)));
+          expect(y0).toBeLessThanOrEqual(skyAt(b.sky, x0, b.floor));
+          expect(y0).toBeGreaterThanOrEqual(top - 3);
+        }
+        // The arc ends on its bead's top.
+        expect(g.arc[q * 8 + 6]!).toBeCloseTo(g.bx[q]!, 3);
+        expect(g.arc[q * 8 + 7]!).toBeCloseTo(g.by[q]! - g.br[q]!, 3);
+        for (let s = 1; s < 64; s++) {
+          const [x, y] = at(g, q, s / 64);
+          samples++;
+          // The ceiling: under the nameplates over the bays, the field's top over the pan.
+          const ceil = x < t.clock!.x0 - 28 ? BAY_TOP - 3 : t.fieldY + 1;
+          if (y < ceil - 0.5 && y0 >= ceil) misses++;
+          for (const r of boxes) if (x > r!.x0 + 1 && x < r!.x1 - 1 && y > r!.y0 + 1 && y < r!.y1 - 1) misses++;
+          // Over the launching bay, clear of its body once it has left the crest.
+          if (!b.drift && x > x0 + 4 && x <= b.x1 && x >= b.x0) { if (y > skyAt(b.sky, x, b.floor) + 0.5) misses++; }
+        }
+      }
+      // A handful may graze (on the plate an arc from a bay's top to the floor of the next, right of its
+      // readout, has no smooth path clear of it); none in bulk.
+      expect(misses / samples).toBeLessThan(arrange === 'plate' ? 0.01 : 0.005);
+    });
+  }
+
+  test('a merged grain leaves from the crest above its own place, unless its readout is overhead', () => {
+    const t = three(), g = ghostsOf(t, 0), b = t.bays[0]!, box = readoutBox(t, 0)!;
+    let own = 0;
+    for (let q = 0; q < g.n; q++) {
+      const i = g.i[q]!, x0 = g.arc[q * 8]!;
+      if (!(t.f[i]! & MERGED)) continue;
+      const under = t.x[i]! >= box.x0 - 2 && t.x[i]! <= box.x1 + 2;
+      if (!under) { expect(x0).toBeCloseTo(t.x[i]!, 3); own++; } else expect(x0).toBeGreaterThan(box.x1);
+      expect(x0).toBeLessThanOrEqual(b.x1);
+    }
+    expect(own).toBeGreaterThan(0);
+  });
+
+  test('the apex rises with the distance sailed: the far sails high, the short hops low', () => {
+    const t = three(), g = ghostsOf(t, 0);
+    const rows = range(0, g.n).map((q) => ({ d: Math.abs(g.arc[q * 8 + 6]! - g.arc[q * 8]!), rise: g.rise[q]! })).sort((a, b) => a.d - b.d);
+    const quarter = Math.floor(rows.length / 4);
+    const mean = (xs: typeof rows) => xs.reduce((s, r) => s + r.rise, 0) / xs.length;
+    const near = rows.slice(0, quarter), far = rows.slice(-quarter);
+    expect(mean(far)).toBeGreaterThan(mean(near) * 1.5);
+    // Nothing flies out of the field band.
+    for (let q = 0; q < g.n; q++) for (let s = 0; s <= 32; s++) expect(at(g, q, s / 32)[1]).toBeGreaterThanOrEqual(t.fieldY - 0.5);
   });
 });
 

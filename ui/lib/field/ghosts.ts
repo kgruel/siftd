@@ -10,10 +10,10 @@
 // a small talus of beads ordered by time (the nearest in time at the clock's
 // edge, the older further out and fainter; on PLATE at its cost height), with a
 // caption beside it: `379 EARLIER`. Computed once per answer and bay, when hovered.
-import { HELD, type Targets } from './store';
+import { HELD, JEWEL, type Targets } from './store';
 import { crestAt, skyAt } from './strata';
 import { xOf } from './clock';
-import { PAD } from '../table';
+import { BAY_TOP, PAD } from '../table';
 import { rgba, type Paint } from './palette';
 import type { Ctx2D } from '../../app.contract.d.ts';
 
@@ -49,6 +49,15 @@ export interface Ghosts {
   bx: Float32Array;
   by: Float32Array;
   br: Float32Array;
+  /**
+   * Its arc: a cubic from the crest (a crest jewel's top, or the crest above a merged grain's place)
+   * to its bead's top, `arc[q * 8 .. q * 8 + 8]` = x0 y0 x1 y1 x2 y2 x3 y3; and how high its apex
+   * rises above the higher end (px).
+   */
+  arc: Float32Array;
+  rise: Float32Array;
+  /** Per arc, a share of its ink (1, or less where many arcs land together, so a crowd stays a beam, never a ribbon). */
+  w: Float32Array;
   /** Of all the bay holds (not only the drawn), how many go to the pan, past its clock's edges (before, after), and to each bay. */
   pan: number;
   edge: number;
@@ -258,7 +267,7 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
   const f32 = () => new Float32Array(n);
   const g: Ghosts = {
     seq: t.seq, bay, n, i: Int32Array.from(pick), x: f32(), y: f32(), a: new Float32Array(n).fill(1), to: new Int16Array(n),
-    bx: f32(), by: f32(), br: f32(), pan, edge, early: 0, late: 0, bays, labels: [],
+    bx: f32(), by: f32(), br: f32(), arc: new Float32Array(n * 8), rise: f32(), w: new Float32Array(n).fill(1), pan, edge, early: 0, late: 0, bays, labels: [],
   };
   for (const [d, list] of byDest) { if (d === PAN_EARLY) g.early = list.length; else if (d === PAN_LATE) g.late = list.length; }
   const floorY = t.fieldY + t.fieldH - 1;
@@ -321,8 +330,148 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
         : { text, x: k.x1 + PAD - 2, y, align: 'right', to: -1 });
     }
   }
+  arcsOf(t, g);
   memo = g;
   return g;
+}
+
+// ---- The arcs -----------------------------------------------------------------------------------
+
+/** The arcs' ceiling: under the nameplates over the bays, the field band's top over the pan. */
+const NAMEPLATE_GAP = 3, FIELD_GAP = 1;
+/** Clearance over a surface, and how close to an end a surface may come (it is where the arc starts or lands). */
+const CLEAR = 1.5, END_FREE = 2.5;
+/** The sum of coincident arcs' ink is capped near this alpha. */
+export const BEAM_CAP = 0.5;
+
+/** A bay's surface seen from above at each whole px from x0 (its crest, its jewels; on the plate its drift's silhouette). */
+function bayTop(t: Targets, m: number): { x0: number; top: Float32Array } {
+  const b = t.bays[m]!, x0 = Math.floor(b.x0), top = new Float32Array(Math.ceil(b.x1) - x0 + 2).fill(b.floor + 1);
+  if (b.drift) {
+    const s = b.drift;
+    for (let k = 0; k < s.n; k++) {
+      const reach = s.tops[(s.layers - 1) * s.n + k]!;
+      if (reach < 0.75) continue;
+      const y = s.s0 + k * s.ds;
+      for (let x = Math.max(x0, Math.ceil(s.base - reach)); x <= Math.min(x0 + top.length - 1, s.base); x++) top[x - x0] = Math.min(top[x - x0]!, y);
+    }
+  } else for (let k = 0; k < top.length; k++) top[k] = Math.min(top[k]!, skyAt(b.sky, x0 + k, b.floor + 1));
+  // Its beads (a small catch's, the crest's and the plate's jewels) by their tops.
+  for (let i = 0; i < t.n; i++) {
+    if (t.bay[i] !== m || !(t.f[i]! & JEWEL)) continue;
+    const r = t.r[i]!;
+    for (let x = Math.ceil(t.x[i]! - r); x <= Math.floor(t.x[i]! + r); x++) if (x >= x0 && x < x0 + top.length) top[x - x0] = Math.min(top[x - x0]!, t.y[i]! - r);
+  }
+  return { x0, top };
+}
+
+/** Where an arc leaves: the crest above the grain's place (a crest jewel's own top), or just right of the readout if that is above it. */
+function launchOf(t: Targets, i: number, m: number, surf: { x0: number; top: Float32Array }): [number, number] {
+  const b = t.bays[m]!, at = (x: number) => surf.top[Math.round(x) - surf.x0] ?? b.floor;
+  let x = Math.min(b.x1 - 0.5, Math.max(b.x0 + 0.5, t.x[i]!));
+  const box = readoutBox(t, m);
+  if (box && x >= box.x0 - 2 && x <= box.x1 + 2 && at(x) > box.y0 && box.x1 + 3 < b.x1 - 1) {
+    x = box.x1 + 3 + hash(i, 11) * (b.x1 - 1 - box.x1 - 3);
+  }
+  return [x, Math.min(at(x), b.floor) - 0.5];
+}
+
+/** A cubic's point at u (one coordinate). */
+const cub = (a: number, b: number, c: number, d: number, u: number) => { const v = 1 - u; return v * v * v * a + 3 * v * v * u * b + 3 * v * u * u * c + u * u * u * d; };
+
+/** How high an arc rises above its higher end: with the distance it sails (a hop low, a sail across the pan high), lower for the dear. */
+export function liftFor(dx: number, span: number, room: number, mass: number): number {
+  const reach = Math.min(1, Math.max(0, Math.abs(dx) / Math.max(1, span)));
+  return Math.max(4, room * Math.pow(reach, 0.6) * Math.max(0.5, 1 / Math.sqrt(Math.max(1, mass))));
+}
+
+/**
+ * Every drawn ghost's arc: from its launch on the crest to its bead's top, a cubic whose apex rises
+ * with the horizontal distance (lower for the dear), raised only as far as it must to clear every
+ * surface on its way (the bays' crests, the pan's heap and columns) and the readouts, and never above
+ * the ceiling: where clearing would cross it, the curve's shoulders steepen and its top flattens instead.
+ */
+function arcsOf(t: Targets, g: Ghosts): void {
+  if (g.n === 0 || !t.bays[g.bay]) return;
+  const W = Math.max(1, Math.ceil(t.width)) + 2;
+  const surf = new Float32Array(W).fill(Infinity);
+  const put = (x0: number, top: ArrayLike<number>) => { for (let k = 0; k < top.length; k++) { const x = x0 + k; if (x >= 0 && x < W) surf[x] = Math.min(surf[x]!, top[k]!); } };
+  const tops = t.bays.map((b, m) => (b.mode === 'none' ? null : bayTop(t, m)));
+  tops.forEach((s) => { if (s) put(s.x0, s.top); });
+  // The pan's heap or columns (not the plate's scatter, which arcs fly through like the sky).
+  if (t.sky && t.mode !== 'plate') put(Math.round(t.sky.x0), t.sky.top);
+  const boxes = t.bays.map((_, m) => readoutBox(t, m)).filter((b): b is NonNullable<typeof b> => b !== null);
+  const panLeft = t.clock ? t.clock.x0 - PAD : t.width;
+  const ceil0 = (x: number) => (x < panLeft ? BAY_TOP - NAMEPLATE_GAP : t.fieldY + FIELD_GAP);
+  // (On the plate a bay's dearest can rest above its nameplate's foot: an arc from one may start up there.)
+  let reach = Infinity;
+  const ceil = (x: number) => Math.min(ceil0(x), reach);
+  const span = Math.max(1, t.width - t.bays[0]!.x0);
+  const own = tops[g.bay]!;
+  const S = 24;
+  for (let q = 0; q < g.n; q++) {
+    const i = g.i[q]!;
+    const [x0, y0] = launchOf(t, i, g.bay, own);
+    const x3 = g.bx[q]!, y3 = g.by[q]! - g.br[q]!;
+    const D = x3 - x0, hi = Math.min(y0, y3);
+    reach = Infinity;
+    reach = Math.min(ceil(x0) <= y0 ? Infinity : y0 - 6, ceil(x3) <= y3 ? Infinity : y3 - 6);
+    const room = Math.max(4, hi - ceil((x0 + x3) / 2) - 2);
+    const want = hi - liftFor(D, span, room, t.mass[i]!);
+    // Misses: samples inside a surface or a readout, or above the ceiling.
+    const misses = (alpha: number, H: number): [number, number] => {
+      let hit = 0, over = 0;
+      for (let s = 1; s < S; s++) {
+        const u = s / S, x = cub(x0, x0 + alpha * D, x3 - alpha * D, x3, u), y = cub(y0, H, H, y3, u);
+        if (y < ceil(x) - 0.01) over++;
+        if (Math.abs(x - x0) < END_FREE || Math.abs(x - x3) < g.br[q]! + END_FREE) continue;
+        const xi = Math.round(x);
+        if (xi >= 0 && xi < W && y > surf[xi]! - CLEAR) hit++;
+        for (const b of boxes) if (x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1) { hit++; break; }
+      }
+      return [hit, over];
+    };
+    const apexOf = (H: number) => { let m = Infinity; for (let s = 1; s < S; s++) m = Math.min(m, cub(y0, H, H, y3, s / S)); return m; };
+    let best = { alpha: 1 / 3, H: hi, hit: Infinity };
+    // The control height whose apex is the wanted one (the apex falls monotonically with H).
+    let lo = hi - 4 * (hi - want) - 40, up = hi;
+    for (let it = 0; it < 18; it++) { const mid = (lo + up) / 2; if (apexOf(mid) < want) lo = mid; else up = mid; }
+    const ALPHAS = [1 / 3, 0.2, 0.1, 0.03];
+    search: for (const alpha of ALPHAS) {
+      for (let H = up; ; H -= 3) {
+        const [hit, over] = misses(alpha, H);
+        if (over > 0) break;
+        if (hit < best.hit) best = { alpha, H, hit };
+        if (hit === 0) break search;
+      }
+    }
+    // Still in the way of something (a readout over its landing): a lower arc, under it.
+    if (best.hit > 0) {
+      lower: for (const alpha of ALPHAS) {
+        for (let H = up + 3; H <= Math.max(y0, y3); H += 3) {
+          const [hit, over] = misses(alpha, H);
+          if (over === 0 && hit === 0) { best = { alpha, H, hit }; break lower; }
+        }
+      }
+    }
+    // Nothing within the ceiling: the flattest that stays under it.
+    if (best.hit === Infinity) {
+      let H = hi;
+      while (misses(0.1, H - 1)[1] === 0 && H > t.fieldY - 200) H -= 1;
+      best = { alpha: 0.1, H, hit: 0 };
+    }
+    const o = q * 8, { alpha, H } = best;
+    g.arc[o] = x0; g.arc[o + 1] = y0; g.arc[o + 2] = x0 + alpha * D; g.arc[o + 3] = H;
+    g.arc[o + 4] = x3 - alpha * D; g.arc[o + 5] = H; g.arc[o + 6] = x3; g.arc[o + 7] = y3;
+    g.rise[q] = hi - apexOf(H);
+  }
+  // Where many land together, each takes a share of the ink, so their sum stays near BEAM_CAP.
+  const cell = new Map<string, number>(), keyOf = (q: number) => `${Math.round(g.bx[q]! / 4)},${Math.round(g.by[q]! / 4)}`;
+  for (let q = 0; q < g.n; q++) cell.set(keyOf(q), (cell.get(keyOf(q)) ?? 0) + 1);
+  for (let q = 0; q < g.n; q++) {
+    const c = cell.get(keyOf(q))!;
+    g.w[q] = c <= 1 ? 1 : Math.min(1, (1 - Math.pow(1 - BEAM_CAP, 1 / c)) / BEAM_CAP);
+  }
 }
 
 /** A ghost set's summary for the probe: `pan:142,bay1:237,edge:120`. */
