@@ -21,7 +21,7 @@
 import type { Ctx2D, Frame } from '../../app.contract.d.ts';
 import { ALPHAS, COLOURS, darkFromInk, paint, type Paint } from './palette';
 import { DIAMOND, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MERGED, WEAVE, targetsFor, type Strata, type Targets } from './store';
-import { NODES, S, followed, landAll, retarget, step, wires, wiresAwake } from './sim';
+import { NODES, S, followed, landAll, retarget, step, wires, wiresAwake, type Wire } from './sim';
 import { LOUPE_OMEGA, LOUPE_R, distort, inBand, magnification, pick, reveal, revealing, shownAt } from './lens';
 import { snapSpan } from './clock';
 import { eachIn } from './grid';
@@ -531,84 +531,159 @@ function drawTethers(c: C, style: string, t: Targets, width: number, family = -1
   if (any) c.stroke();
 }
 
-// ---- Screens: the wire, drawn on the fly layer ---------------------------------------------
+// ---- Screens: weir fins, drawn on the fly layer ---------------------------------------------------
+// Each mesh's screen is a slotted fin standing on the floor line, its strip's width (FIN_W). Its
+// openings are the weave of what it tests (sieve-A §6: a square weave for words, riffles for a
+// meaning, a ladder for time, a perforated plate for a measure, twisted slots for tools, bars for a
+// name, a comb for a kind, one gate for `has:`), and their pitch is how much it holds back (12 px
+// coarse, 6 medium, 3 fine), so a fin that lets most through is mostly open.
+//
+// Day: a plaster fin, its edges inked, standing FIN_LIFT px proud of the formwork, so the one sun
+// lays its shadow down-right on the wall behind it, as far as the floor line. The fin and its shadow
+// are one silhouette less its openings (even-odd), so the shadow is slatted wherever the fin is open
+// and what shows through an opening is the wall, half in the fin's own shadow: true by construction.
+// Night: nothing casts; the fin is chalk line work on the bath (its solid parts a faint chalk wash,
+// its edges a chalk line), and the pan's gate, the last screen where the kept go through, is drawn in
+// pyrite and lit. A turned-over fin is reversed out of ink; a draft or the empty slot is a dashed
+// outline, not yet built, and casts nothing. Every fin still bows where grains strike (sim.ts).
 
-function drawScreens(c: C, P: Paint, height: number) {
+/** A fin's width (the strip's) and how far it stands proud of the wall: its shadow's length by Day. */
+export const FIN_W = 10, FIN_LIFT = 4;
+/** By Day, the fin's shadow on the wall and the ink on its edges. */
+export const FIN_SHADOW = 0.17;
+
+/**
+ * The openings of a fin of weave `weave` and pitch `gap`, from y0 to y1, as quads in the fin's own x
+ * (0 at its left edge, FIN_W at its right), each passed to `quad` as its four corners' x and y.
+ * Exported for the tests: a coarse fin is more open than a fine one of the same weave.
+ */
+export function finOpenings(weave: number, gap: number, y0: number, y1: number, quad: (xa: number, ya: number, xb: number, yb: number, xc: number, yc: number, xd: number, yd: number) => void): void {
+  const box = (xa: number, ya: number, xb: number, yb: number) => quad(xa, ya, xb, ya, xb, yb, xa, yb);
+  const bar = 1.5, open = Math.max(1, gap - bar);
+  switch (weave) {
+    case WEAVE.words: // a square weave: two columns of square openings
+      for (let y = y0 + bar; y + open <= y1; y += gap) { box(1.5, y, 4.5, y + open); box(5.5, y, 8.5, y + open); }
+      break;
+    case WEAVE.near: // riffles: chevrons, as a sluice's riffle bars
+      for (let y = y0 + bar + 2; y + open <= y1; y += gap) {
+        const h = Math.min(open, 3);
+        quad(1.5, y + 2, 5, y, 5, y + h, 1.5, y + 2 + h);
+        quad(5, y, 8.5, y + 2, 8.5, y + 2 + h, 5, y + h);
+      }
+      break;
+    case WEAVE.time: // a ladder: one rung's opening a pitch
+      for (let y = y0 + bar; y + open <= y1; y += gap) box(1.5, y, 8.5, y + open);
+      break;
+    case WEAVE.plate: { // a perforated plate: staggered holes, larger the coarser
+      const s = gap >= 12 ? 3 : gap >= 6 ? 2 : 1.25, p = Math.max(3, gap / 2);
+      for (let y = y0 + 2, k = 0; y + s <= y1; y += p, k++) { const a = k % 2 ? 5.75 : 1.75; box(a, y, a + s, y + s); }
+      break;
+    }
+    case WEAVE.twist: // twisted wire: slanted slots, alternating
+      for (let y = y0 + bar, k = 0; y + open <= y1; y += gap, k++) {
+        const h = Math.min(open, 4), s = k % 2 ? 2 : -2;
+        quad(1.5, y + Math.max(0, s), 8.5, y + Math.max(0, -s), 8.5, y + Math.max(0, -s) + h, 1.5, y + Math.max(0, s) + h);
+      }
+      break;
+    case WEAVE.comb: // a comb: teeth hang off the left spine, open to the right
+      for (let y = y0 + bar; y + open <= y1; y += gap) box(3.5, y, FIN_W, y + open);
+      break;
+    case WEAVE.bar: // one gate down the middle
+      box(4, y0 + 3, 6, y1 - 3);
+      break;
+    default: { // bars: a bar screen, more bars the finer
+      const n = gap >= 12 ? 2 : gap >= 6 ? 3 : 4, w = (FIN_W - 3 - (n - 1) * bar) / n;
+      for (let k = 0; k < n; k++) { const a = 1.5 + k * (w + bar); box(a, y0 + 3, a + w, y1 - 3); }
+    }
+  }
+}
+
+function drawScreens(c: C, P: Paint, t: Targets, height: number) {
   if (wires.size === 0) return;
-  const T = P.t;
+  const T = P.t, dark = P.dark;
+  // The fins stand on the floor line (the field's foot); under it is ground.
+  const floor = t.fieldH > 0 ? Math.min(height, t.fieldY + t.fieldH) : height;
   const nodeY = (j: number) => (j / (NODES - 1)) * height;
+  let last: Wire | null = null;
+  for (const w of wires.values()) if (!last || w.tx > last.tx) last = w;
   for (const w of wires.values()) {
     const s = w.screen, x = w.x, d = w.d;
     const bend = (y: number) => {
       const u = (y / height) * (NODES - 1), j = Math.min(NODES - 2, Math.max(0, Math.floor(u))), f = u - j;
       return d[j]! * (1 - f) + d[j + 1]! * f;
     };
-    c.save();
-    if (s.empty) c.globalAlpha = 0.55;
-    // Turned over: the strip is reversed out of ink.
-    const ink = s.negate ? T['ink.soft'] : T['ink.mute'];
-    if (s.negate) {
-      c.fillStyle = T['ink.soft'];
+    // The fin's outline, offset by (ox, oy), its openings as holes; `fill` it even-odd.
+    const silhouette = (ox: number, oy: number, holes: boolean) => {
       c.beginPath();
-      c.moveTo(x + d[0]!, 0);
-      for (let j = 1; j < NODES; j++) c.lineTo(x + d[j]!, nodeY(j));
-      for (let j = NODES - 1; j >= 0; j--) c.lineTo(x + 10 + d[j]!, nodeY(j));
-      c.fill();
-    }
-    const weave = s.negate ? T.page : T['ink.faint'];
-    // The rails.
-    c.strokeStyle = s.empty ? T['ink.faint'] : ink;
-    c.lineWidth = 1;
-    if (s.draft || s.empty) c.setLineDash([3, 3]);
-    c.beginPath();
-    for (const off of [0.5, 9.5]) {
-      c.moveTo(x + off + d[0]!, 0);
-      for (let j = 1; j < NODES; j++) c.lineTo(x + off + d[j]!, nodeY(j));
-    }
-    c.stroke();
-    c.setLineDash([]);
-    if (s.empty) { c.restore(); continue; }
-    const gap = s.spacing;
-    c.strokeStyle = weave;
-    c.fillStyle = weave;
-    c.beginPath();
-    switch (s.weave) {
-      case WEAVE.words: // square weave
-        for (let y = 2; y < height; y += gap) { const b = bend(y); c.moveTo(x + 1 + b, y + 0.5); c.lineTo(x + 9 + b, y + 0.5); }
-        c.moveTo(x + 5 + d[0]!, 0);
-        for (let j = 1; j < NODES; j++) c.lineTo(x + 5 + d[j]!, nodeY(j));
-        break;
-      case WEAVE.near: // riffles
-        for (let y = 2; y < height; y += gap) { const b = bend(y); c.moveTo(x + 1 + b, y + 2); c.quadraticCurveTo(x + 5 + b, y - 1, x + 9 + b, y + 2); }
-        break;
-      case WEAVE.facet: { // parallel wires
-        const wiresN = gap >= 12 ? 1 : gap >= 6 ? 2 : 3;
-        for (let k = 1; k <= wiresN; k++) {
-          const off = (10 * k) / (wiresN + 1);
-          c.moveTo(x + off + d[0]!, 0);
-          for (let j = 1; j < NODES; j++) c.lineTo(x + off + d[j]!, nodeY(j));
-        }
-        break;
+      c.moveTo(x + ox + bend(0), oy);
+      for (let j = 1; j < NODES && nodeY(j) < floor; j++) c.lineTo(x + ox + d[j]!, nodeY(j) + oy);
+      c.lineTo(x + ox + bend(floor), floor + oy);
+      c.lineTo(x + ox + FIN_W + bend(floor), floor + oy);
+      for (let j = NODES - 1; j >= 1; j--) if (nodeY(j) < floor) c.lineTo(x + ox + FIN_W + d[j]!, nodeY(j) + oy);
+      c.lineTo(x + ox + FIN_W + bend(0), oy);
+      if (holes) finOpenings(s.weave, s.spacing, 0, floor, (xa, ya, xb, yb, xc, yc, xd, yd) => {
+        c.moveTo(x + ox + xa + bend(ya), ya + oy); c.lineTo(x + ox + xb + bend(yb), yb + oy);
+        c.lineTo(x + ox + xc + bend(yc), yc + oy); c.lineTo(x + ox + xd + bend(yd), yd + oy);
+      });
+    };
+    const edges = () => {
+      c.beginPath();
+      for (const off of [0.5, FIN_W - 0.5]) {
+        c.moveTo(x + off + d[0]!, 0);
+        for (let j = 1; j < NODES && nodeY(j) < floor; j++) c.lineTo(x + off + d[j]!, nodeY(j));
+        c.lineTo(x + off + bend(floor), floor);
       }
-      case WEAVE.time: // ruled wires
-        for (let y = 2; y < height; y += gap) { const b = bend(y); c.moveTo(x + 1 + b, y + 0.5); c.lineTo(x + 9 + b, y + 0.5); }
-        break;
-      case WEAVE.twist: // twisted wire
-        for (let y = 0, k = 0; y < height; y += gap / 2, k++) { const b = bend(y); if (k === 0) c.moveTo(x + 2 + b, y); else c.lineTo(x + (k % 2 ? 8 : 2) + b, y); }
-        break;
-      case WEAVE.comb: // a comb: teeth off the left rail
-        for (let y = 2; y < height; y += gap) { const b = bend(y); c.moveTo(x + 1 + b, y + 0.5); c.lineTo(x + 6 + b, y + 0.5); }
-        break;
-      default: break;
+      c.stroke();
+    };
+    const gate = w === last;
+    const built = !s.empty && !s.draft;
+    c.save();
+    c.lineWidth = 1;
+    if (!built) {
+      // Not yet built: a dashed outline (and a draft's openings, faint). The empty slot at the pan's edge is
+      // the gate: pyrite by Night.
+      c.globalAlpha = s.empty ? 0.6 : 0.85;
+      if (s.draft) { c.fillStyle = rgbaOf(dark ? T.ink : T['ink.soft'], dark ? 0.1 : 0.12); silhouette(0, 0, true); c.fill('evenodd'); }
+      c.strokeStyle = dark && gate ? T.kept : s.empty ? T['ink.faint'] : T['ink.mute'];
+      c.setLineDash([3, 3]);
+      edges();
+      c.setLineDash([]);
+    } else if (!dark) {
+      // The sun's shadow on the wall behind, slatted where the fin is open, cut at the floor line.
+      c.save();
+      clipTo(c, x - 20, -20, x + FIN_W + FIN_LIFT + 20, floor);
+      c.fillStyle = rgbaOf(T.shadow, FIN_SHADOW);
+      silhouette(FIN_LIFT, FIN_LIFT, true);
+      c.fill('evenodd');
+      c.restore();
+      // The fin's face, its openings cut through; turned over, it is reversed out of ink.
+      c.fillStyle = s.negate ? T['ink.soft'] : T.raised;
+      silhouette(0, 0, true);
+      c.fill('evenodd');
+      c.strokeStyle = s.negate ? T.ink : T['ink.mute'];
+      edges();
+    } else {
+      // Chalk on the bath; the gate in pyrite.
+      const chalk = gate ? T.kept : T.ink;
+      c.fillStyle = rgbaOf(chalk, s.negate ? 0.42 : gate ? 0.2 : 0.13);
+      silhouette(0, 0, true);
+      c.fill('evenodd');
+      c.strokeStyle = rgbaOf(chalk, gate ? 0.95 : 0.62);
+      edges();
     }
+    c.restore();
+  }
+  // Night: what is kept goes through the gate, and only what is kept emits. The pan's edge is lit.
+  if (dark && last) {
+    const gx = last.x + FIN_W;
+    c.save();
+    c.globalCompositeOperation = 'lighter';
+    c.strokeStyle = rgbaOf(T.kept, 0.07);
+    c.lineWidth = 7;
+    c.beginPath(); c.moveTo(gx, 0); c.lineTo(gx, floor); c.stroke();
+    c.strokeStyle = rgbaOf(T.kept, 0.14);
+    c.lineWidth = 3;
     c.stroke();
-    if (s.weave === WEAVE.plate) {
-      // A perforated plate: holes in a sheet.
-      for (let y = 2; y < height; y += Math.max(3, gap / 2)) { const b = bend(y); c.fillRect(x + 2 + b, y, 1.5, 1.5); c.fillRect(x + 6.5 + b, y + gap / 4, 1.5, 1.5); }
-    } else if (s.weave === WEAVE.bar) {
-      c.fillStyle = s.negate ? T.page : T['ink.mute'];
-      c.fillRect(x + 3 + bend(height / 2), 0, 4, height);
-    }
     c.restore();
   }
 }
@@ -988,7 +1063,7 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   // The strata while they morph (at rest they are in the still bitmap).
   if (shaping) for (const body of bodiesAt(frame.time)) drawStrata(c, P, body, frame.scale, false);
   // The wires run the stage's height (the answer's, not the bitmap's: Exact can report a stale box).
-  drawScreens(c, P, t.stageH || frame.height);
+  drawScreens(c, P, t, t.stageH || frame.height);
 
   if (S.awakeN > 0) {
     const { awake, awakeN } = S;
@@ -1293,7 +1368,7 @@ export function drawStrip(c: C, args: any[], frame: Frame): boolean {
   c.clearRect(0, 0, frame.width, frame.height);
   drawRuler(c, P, t);
   for (const body of shaping ? bodiesAt(frame.time) : t.strata) drawStrata(c, P, body, frame.scale, !shaping);
-  drawScreens(c, P, Math.min(frame.height, t.fieldY + t.fieldH + 4));
+  drawScreens(c, P, t, Math.min(frame.height, t.fieldY + t.fieldH + 4));
   if (all.length < t.n) all = new Int32Array(t.n);
   for (let i = 0; i < t.n; i++) all[i] = i;
   drawStrands(c, P, t, () => true, P.thread);
