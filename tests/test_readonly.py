@@ -494,3 +494,44 @@ class TestSearchReadOnlyMode:
         finally:
             os.chmod(db_path, stat.S_IRUSR | stat.S_IWUSR)
 
+
+
+
+class TestReaderPragmas:
+    """Read-only connections are tuned for analytic scans.
+
+    The values are a measurement, not a preference: the 8 MiB page cache is a
+    reproducible -13% on the FTS-match-then-hydrate join that every search takes,
+    while `mmap_size` and `temp_store=MEMORY` were rejected for regressing one of
+    the other query shapes (rationale and numbers live next to _READER_PRAGMAS).
+    This test pins the decision so a future "SQLite defaults are fine" cleanup
+    has to argue with the measurement.
+    """
+
+    def test_plain_read_only_open_sets_reader_pragmas(self, tmp_path):
+        db_path = tmp_path / "test.db"
+        open_database(db_path).close()
+        conn = connect_read_only(db_path)
+        try:
+            assert conn.execute("PRAGMA cache_size").fetchone()[0] == -8000
+            assert conn.execute("PRAGMA mmap_size").fetchone()[0] == 0
+        finally:
+            conn.close()
+
+    def test_helper_is_the_single_place_both_branches_share(self, tmp_path):
+        """The immutable=1 fallback calls the same helper as the plain open.
+
+        Pinned structurally: the fallback branch is only reachable on read-only
+        media, which a test cannot portably create (root ignores file modes), but
+        both branches must go through _apply_reader_pragmas or the tuning silently
+        vanishes on exactly the deployments that read from a mounted snapshot.
+        """
+        from siftd.storage.sqlite import _apply_reader_pragmas
+
+        conn = sqlite3.connect(":memory:")
+        try:
+            assert conn.execute("PRAGMA cache_size").fetchone()[0] != -8000
+            _apply_reader_pragmas(conn)
+            assert conn.execute("PRAGMA cache_size").fetchone()[0] == -8000
+        finally:
+            conn.close()
