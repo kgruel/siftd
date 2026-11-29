@@ -224,7 +224,7 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
         c.beginPath();
         trace(c, s, l, false);
         c.strokeStyle = rgbaHex(ramp.shade, (P.dark ? 0.55 : 0.32) * a);
-        c.lineWidth = 0.75;
+        c.lineWidth = 0.7;
         c.stroke();
       }
     }
