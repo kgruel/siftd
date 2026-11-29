@@ -212,13 +212,40 @@ class TestGetActiveConversationIds:
         db = tmp_path / "test.db"
         conn = open_database(db)
         conn.close()
-        # Mock scanner to return no sessions
+        # Mock scanner to return no live paths
         monkeypatch.setattr(
-            "siftd.peek.scanner.list_active_sessions",
+            "siftd.peek.scanner.list_active_session_paths",
             lambda **kw: [],
         )
         result = get_active_conversation_ids(db)
         assert result == set()
+
+    def test_never_assembles_live_sessions(self, tmp_path, monkeypatch):
+        """The active-set needs file identity only: assembling is discarded work.
+
+        Discovery answers "which paths are live" from one stat each; building a
+        SessionInfo additionally parses every file (94% of a keyword search's
+        wall time before this seam existed). Assert the parse path is unreachable
+        from here, so a future edit cannot silently reintroduce it.
+        """
+        import siftd.search
+        from siftd.peek import scanner
+        from siftd.search import get_active_conversation_ids
+        from siftd.storage.sqlite import open_database
+
+        siftd.search._active_ids_cache = None
+        db = tmp_path / "test.db"
+        conn = open_database(db)
+        conn.close()
+
+        def boom(*_args, **_kwargs):
+            raise AssertionError("search must not assemble live session files")
+
+        monkeypatch.setattr(scanner, "list_active_sessions", boom)
+        monkeypatch.setattr(scanner, "_scan_session_file", boom)
+        monkeypatch.setattr(scanner, "list_active_session_paths", lambda **kw: [])
+        assert get_active_conversation_ids(db) == set()
+        siftd.search._active_ids_cache = None
 
     def test_cache_hit(self, tmp_path, monkeypatch):
         import time as _time

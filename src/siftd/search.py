@@ -350,8 +350,10 @@ _ACTIVE_IDS_TTL = 5.0  # seconds — short enough to track session changes, long
 def get_active_conversation_ids(db: Path) -> set[str]:
     """Get conversation IDs that originated from currently-active session files.
 
-    Uses list_active_sessions() from the peek module to find active JSONL files,
-    then looks up which ingested conversations came from those file paths.
+    Asks the peek module *which paths* are live (discovery only, one stat per
+    candidate), then resolves them to conversations through ``ingested_files``.
+    It deliberately does not build SessionInfo records: that assembles every live
+    file, and only ``file_path`` would be read here.
 
     Results are cached for 5 seconds to avoid repeated filesystem scans
     when called in tight loops (e.g., batch search).
@@ -372,23 +374,25 @@ def get_active_conversation_ids(db: Path) -> set[str]:
             return cached_ids
 
     try:
-        from siftd.peek.scanner import list_active_sessions
+        from siftd.peek.scanner import list_active_session_paths
     except ImportError:
         _active_ids_cache = (now, db, set())
         return set()
 
     try:
-        sessions = list_active_sessions(include_inactive=False)
+        # Paths only: this call site resolves the ids through `ingested_files`,
+        # so assembling each live session into a SessionInfo (a full parse of
+        # every file) would be work whose result is discarded. See
+        # list_active_session_paths' docstring for the cost difference.
+        file_paths = [str(path) for path in list_active_session_paths()]
     except Exception:
         # Filesystem scan failed — don't block search
         _active_ids_cache = (now, db, set())
         return set()
 
-    if not sessions:
+    if not file_paths:
         _active_ids_cache = (now, db, set())
         return set()
-
-    file_paths = [str(s.file_path) for s in sessions]
 
     conn = open_database(db, read_only=True)
     try:
