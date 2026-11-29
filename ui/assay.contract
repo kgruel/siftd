@@ -10,7 +10,7 @@
 // tables never move. Canvases are hidden from assistive technology and out of the
 // Tab order: each pressable mark on them has a real button as its twin.
 use Assay, Line, Fact, Figure, KindRow, FlowStage, FlowItem, Aim, Spot, WeekRow, ToolRow, ToolNote, FloorRow, FloorSheet, LabelRow, Row, Quote from "./shapes.contract"
-use Stamp, Meta, Display, PanMark, RowLine from "./parts.contract"
+use Stamp, Meta, Display, PanMark, RowLine, KeySwitch from "./parts.contract"
 use Fact as FactStyle from "./parts.contract"
 use Mark from "./marks.contract"
 
@@ -38,6 +38,44 @@ component AssayPage
     query: string
     wide: bool
     // What the pointer is on (App's `plateAt`), where, a drag's start, the focused twin.
+    at: Aim
+    aimPlate: string
+    aimX: number
+    aimY: number
+    aimX0: number
+    aimY0: number
+    aimDown: bool
+    aimFocus: string
+    sheets: FloorSheet[]
+    floorsOpen: string
+    pick: action
+    setWeigh: action
+    idle: action
+    move: action
+    leave: action
+    press: action
+    release: action
+    aimOn: action
+    aimOff: action
+    toggleFloor: action
+  view
+    column flex=1 min-height=0 min-width=0
+      // On a wide window the basis stands on the pan's title line above the page, at its right edge,
+      // so the head is one level: pulled up by its own height, outside the scroll's clip.
+      if wide and kept > 0
+        BasisKeys(weigh=weigh, wide=true, still=still, setWeigh=setWeigh)
+      AssayBody(assay=assay, kept=kept, loading=loading, still=still, weigh=weigh, query=query, wide=wide, at=at, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus, sheets=sheets, floorsOpen=floorsOpen,
+        pick=pick, setWeigh=setWeigh, idle=idle, move=move, leave=leave, press=press, release=release, aimOn=aimOn, aimOff=aimOff, toggleFloor=toggleFloor)
+
+component AssayBody
+  props
+    assay: Assay
+    kept: number
+    loading: bool
+    still: bool
+    weigh: string
+    query: string
+    wide: bool
     at: Aim
     aimPlate: string
     aimX: number
@@ -107,31 +145,21 @@ component AssayPage
           text "Lift a mesh, or turn one over to keep what it was holding." class=FactStyle color="ink.mute"
       else
         column gap=56 width=assay.fullW max-width="100%" opacity=(loading and not assay.ready ? 0.4 : 1)
-          // ---- The masthead: which certificate, what was weighed, and on what basis.
-          column gap=10 padding="6px 0 0"
-            row align-items="baseline" gap=18 flex-wrap="wrap"
-              row align-items="baseline" gap=10 flex=1 min-width=0
-                if assay.title != "The assay of the pan"
-                  text assay.title class=Stamp color="kept.ink" testId="assay-title"
-                text `certificate no. ${assay.number}` class=Stamp color="ink.soft" testId="certificate-number"
-              row gap=14 align-items="baseline" role="group" aria-label="Weigh the page by"
-                text "basis" class=Stamp aria-hidden=true
-                Basis(name="count", said="Weigh by conversations", on=(weigh == "count"), press=setWeigh("count"))
-                Basis(name="tokens", said="Weigh by tokens", on=(weigh == "tokens"), press=setWeigh("tokens"))
-                Basis(name="cost", said="Weigh by cost", on=(weigh == "cost"), press=setWeigh("cost"))
-            view height=3 border-top="1.5px solid var(--ink)" border-bottom="0.5px solid var(--ink)" aria-hidden=true
-            row gap=8 flex-wrap="wrap" class=FactStyle font-size=12 color="ink.mute"
-              text assay.weighed color="ink.soft" testId="weighed"
-              text "·" aria-hidden=true
-              text assay.span testId="assay-span"
-              text "·" aria-hidden=true
-              text assay.issued
+          // ---- On a narrow window the basis is the page's first line.
+          if not wide
+            BasisKeys(weigh=weigh, wide=false, still=still, setWeigh=setWeigh)
 
           // ---- The hero and Plate I, with the certificate in the margin.
           row column-gap=44 row-gap=40 flex-wrap="wrap" align-items="flex-start"
             column gap=32 width=assay.bodyW max-width="100%" min-width=0
               // The dividend as the card sets it. The sentence it stands for is read, not shown.
               column gap=0 testId="hero"
+                // Which certificate, and when it was issued (the pan's title line above says what was weighed).
+                row align-items="baseline" column-gap=12 row-gap=4 flex-wrap="wrap" padding="0 0 14px"
+                  if assay.title != "The assay of the pan"
+                    text assay.title class=Stamp color="kept.ink" testId="assay-title"
+                  text `certificate no. ${assay.number}` class=Stamp color="ink.soft" testId="certificate-number"
+                  text assay.issued class=Meta testId="assay-issued"
                 text assay.heroSaid role="heading" aria-level=2 position="absolute" width="0.0625rem" height="0.0625rem" overflow="hidden" clip-path="path('M0 0 Z')" white-space="nowrap" testId="headline"
                 text assay.heroLabel font-style="italic" font-size=(wide ? 26 : 21) line-height=1.2 color="ink" aria-hidden=true
                 text assay.heroFigure class=Display font-size=(wide ? 96 : 60) line-height=1.08 letter-spacing="-0.03em" font-variant-numeric="tabular-nums" aria-hidden=true testId="hero-figure"
@@ -351,7 +379,24 @@ component CardPage
           text assay.weighed color="ink.mute" testId="card-weighed"
           text assay.span color="ink.mute"
 
-// The basis, and any other one-of-three choice: a word, underlined when it is the one.
+// The basis: three latched keys under an unboxed caption (a caption in the keys' stamp would read as
+// one more key). On a wide window they stand on the pan's title line, at its right edge, so the head
+// is one level; on a narrow one they are the page's first line.
+component BasisKeys
+  props
+    weigh: string
+    wide: bool
+    still: bool
+    setWeigh: action
+  view
+    row align-items="center" gap=6 height=40 flex="none" align-self=(wide ? "flex-end" : "flex-start") margin-top=(wide ? -40 : 0)
+      role="group" aria-label="Weigh the page by"
+      text "basis" class=Meta color="ink.mute" padding="0 4px 0 0" aria-hidden=true
+      KeySwitch(label="count", said="Weigh by conversations", tip="", tid="basis-count", on=(weigh == "count"), still=still, press=setWeigh("count"))
+      KeySwitch(label="tokens", said="Weigh by tokens", tip="", tid="basis-tokens", on=(weigh == "tokens"), still=still, press=setWeigh("tokens"))
+      KeySwitch(label="cost", said="Weigh by cost", tip="", tid="basis-cost", on=(weigh == "cost"), still=still, press=setWeigh("cost"))
+
+// A one-of-three choice in words (the card's theme), underlined when it is the one.
 component Basis
   props
     name: string
