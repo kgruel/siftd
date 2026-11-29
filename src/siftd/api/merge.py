@@ -13,6 +13,7 @@ import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 
+from siftd.storage.derived_state import FTS, dirty_scope
 from siftd.storage.fts import rebuild_fts_index
 from siftd.storage.replacement import (
     ConversationCarryover,
@@ -141,6 +142,13 @@ def merge_database(
             conn.execute("BEGIN")
         conn.execute("PRAGMA defer_foreign_keys = ON")
 
+        # Snapshot the FTS dirty flag before the merge's own content writes, so
+        # the scoped rebuild below can clear it: the scope is derived from the
+        # content the merge just inserted, so it covers exactly that. Clean at
+        # entry is the precondition (see storage/derived_state.py) — a merge
+        # cannot vouch for writes it did not make.
+        fts_scope = dirty_scope(conn, FTS)
+
         stats = _merge_attached(conn, replace=replace, user_id=user_id)
 
         # Index what this merge wrote, in the merge's own transaction —
@@ -164,6 +172,7 @@ def merge_database(
                     WHERE e.id IN (SELECT event_id FROM src.event_content)
                 """).fetchall()
             ])
+            fts_scope.settle(conn)
 
         # Validate FK integrity before committing (so failures are atomic), on
         # the dry run too. A dry run's whole job is to say what the real run

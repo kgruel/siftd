@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `siftd show` and user SQL reports no longer open the database for writing: the opened-signal capture probes read-only and writes only when a search link exists (341 statements down to 26), and query files run on a read-only connection.
 - Embedding MMR at λ=1.0 (the shipped hybrid list) is a pure relevance sort: 48-55 ms to 0.2 ms at the candidate cap, with identical ranking.
 - Read-only connections use an 8 MiB page cache, chosen by measurement (`bench/reader_pragmas.py`): it halves the conversation rollup and trims hydration at ~6 MB RSS, while `mmap_size` and `temp_store=MEMORY` were measured and rejected for regressing selective queries.
+- Keyword search no longer audits the whole FTS index on every query. Triggers on `event_content` record in a one-row `derived_state` flag whether a write has landed that no indexer covered, the indexers clear it in their own transaction, and the `fts-stale` caveat reads the flag — falling back to the exact anti-joins only when the flag is dirty or absent. End-to-end keyword search drops from ~510 ms to ~260-310 ms and 7.5 MB of peak RSS on the reference corpus; ingest wall time is unchanged. The table is created on the first write-open of an existing database (no schema-version bump), and `siftd doctor` gains an `fts-tripwire` check that counts drift without trusting the flag, so a dropped trigger or a raw `content_fts` delete still surfaces.
 
 
 ## [0.14.0] - 2026-11-28

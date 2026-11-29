@@ -55,7 +55,8 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 |---|---|---|
 | S0 | `./dev perf` cost harness (`bench/latency.py`, `scripts/perf.sh`) | **merged** (`da0c10ef`) |
 | S1 | Tier 0 removals, six items | **merged** (`426c24d8`) |
-| S2 | dirty layer: FTS drift tripwire, delta rollups | next |
+| S2a | FTS dirty tripwire (`storage/derived_state.py`, doctor, tests) | **landed** (`perf/s2a-tripwire`) |
+| S2b | delta-maintained rollups | next |
 | S3 | vector loader: stream, packed `source_ids`, mmap | not started |
 | S4 | quantization spike → decision (needs bench sweep) | not started |
 | S5 | ingest batching + `orjson` codec shim | not started |
@@ -95,6 +96,68 @@ values move with page-cache state, so compare like with like.
 - [x] **T0-6** `load_presets()` parses once per process (returns a copy, so a
       caller cannot poison the cache).
 
+### S2a — landed, with the two design changes measurement and review forced
+
+`storage/derived_state.py` (`derived_state` + three `event_content` triggers),
+`storage/fts.py` (`count_fts_drift`, flag-aware `get_fts_sync_status`,
+`fts_flag_and_drift`, `reconcile_fts_state`), `storage/sqlite.py` (write-open
+ensure, `store_conversation` / `delete_conversations` scopes), `api/merge.py`,
+and doctor's `fts-tripwire` check. Create-if-missing on write-open; no
+`SCHEMA_VERSION` bump (decision 5).
+
+**Warm, 5 runs each, back-to-back on the same anchors (small scale):**
+
+| scenario | before | after |
+|---|---|---|
+| `search.fts.cli` | 492-523 ms | 260-310 ms (**-40 to -49%**) |
+| `search.fts` | 63-73 ms | 59-76 ms (no change; range) |
+| `search.fts.cli` peak RSS | 52.4 MB | 44.9 MB |
+| `ingest.cold` | 2274.6 ms / 117,075 stmts | 2235.5 ms / **142,299** stmts |
+| `ingest.noop` | 2154-2487 ms | 2190 ms / 3,866 stmts |
+
+The gap the audit measured (CLI search paying the drift audit, finding #3) is
+gone: the caveat now reads a one-row flag. The first measurement of the day
+(1761.8 ms `ingest.cold`) was **not** comparable to the after-run; A/B was
+re-run back-to-back in both directions, which is the only way these numbers mean
+anything.
+
+Two things the plan got wrong, both found by review/measurement:
+
+1. **The `WHERE` guard does not remove the per-row cost — it removes the
+   per-row *write*.** SQLite reports trigger *invocations* to a trace callback,
+   so `ingest.cold`'s statement count rises by one per content row (24,000 rows
+   ≈ +22%) even though the body runs once per clean period (~1.0 µs/row). Wall
+time did *not* regress, so the plan's fallback (a single `mark_dirty` in
+   `store_conversation`, triggers only for indirect writers) was **not** taken:
+   it would move INSERT coverage out of the trigger, where a new writer cannot
+   forget it, into a call site. Recorded as the trade it is, not a win.
+2. **Reconciling on every dirty write-open was wrong.** The first cut re-ran the
+   anti-joins inside `BEGIN IMMEDIATE` whenever the flag was dirty — including
+   `search`'s capture open — so a drifted database paid the audit twice per
+   search and every write command stalled on it. Now only `ensure_derived_state`
+   creating or repairing something asks for a count (`created`, a recreated
+   trigger, a deleted flag row): those are the states where the recorded value
+   stopped describing the database. Measured on a 24k-block DB: dirty write-open
+   7.7 ms vs the audit's 43.8 ms. A dirty flag that survives is a write nobody
+   indexed, which only a rebuild resolves.
+
+**Deviation from the S2a test list:** `delete_conversations` *clears* the flag
+rather than leaving it set. Its closure deletes the content **and** the
+`content_fts` rows, so afterwards the index is a function of what remains — a
+stale finding would be a false positive, and a flag a read-only connection cannot
+clear would keep every search auditing forever. The outsider case the list was
+reaching for is the *cascade* delete from raw SQL, which leaves orphaned index
+rows and is tested (`test_cascade_delete_of_a_conversation_marks_dirty`). The
+clearing rule everywhere else is "covered, and clean entering":
+`DirtyScope` snapshots the flag before a scope's own writes and settles only if
+it was clean, so a direct `INSERT INTO event_content` cannot be cleared by a
+later ingest that never indexed it (`test_partial_indexer_leaves_an_inherited_dirty_flag_alone`).
+
+Known blind spot, by construction: FTS5 virtual tables carry no triggers, so a
+raw `DELETE FROM content_fts` leaves the flag clean. `fts-tripwire` counts drift
+*without* consulting the flag precisely for that case; the search-path caveat
+trusts it.
+
 ### S2 pre-flight — invariants to design around (from review)
 
 The dirty layer replaces "recompute from scratch" with "apply the write delta".
@@ -122,7 +185,7 @@ Two failure modes have to be closed by construction, not by discipline:
 Both land as `S2a` (tripwire) and `S2b` (delta rollups), each with its own
 `perf/s2-*` branch off `perf/campaign`.
 
-### S2a kickoff plan (next session)
+### S2a plan (executed — the landed section above records what measurement changed)
 
 Branch `perf/s2a-tripwire` off `perf/campaign`. Read
 `src/siftd/storage/fts.py` (`get_fts_sync_status`, the incremental indexer) and
@@ -183,8 +246,14 @@ Candidate-selection or score changes → gate + determinism check. Quantization 
 - `./dev perf` scenarios are isolated on purpose: corpora are keyed by
   `(scale, lines)` and `ingest.noop` runs against a throwaway copy. Both were
   bugs that made early numbers lie (silent full re-ingest; mutated anchor).
-- The CLI `search` path pays the `fts-stale` drift audit (dispatch runs caveat
-  producers); the in-process `search_view` does not. That is the remaining
-  `search.fts.cli` vs `search.fts` gap, and it is audit finding #3 → S2.
+- The CLI `search` path used to pay the `fts-stale` drift audit (dispatch runs
+  caveat producers) while the in-process `search_view` did not — audit finding
+  #3. **Fixed by S2a**: the caveat reads the one-row `derived_state` flag and
+  runs the anti-joins only when it is dirty or absent. The remaining
+  `search.fts.cli` vs `search.fts` gap is CLI process start, not the audit.
+- Upgrading an existing database installs the tripwire on the first **write**
+  open (any `ingest`, `tag`, or a `search` that captures a search-log row) and
+  re-derives the flag once there. Until then every search runs the old audit —
+  decision 5's "first search after upgrade pays one reindex", on the lazy path.
 - Cold page cache roughly doubles-to-quintuples every number here. State whether
   a measurement was warm; the 440k baseline records both.

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from siftd.domain.search_types import MATCH_CLOSE, MATCH_ELLIPSIS, MATCH_OPEN
+from siftd.storage.derived_state import FTS, is_dirty, mark_clean, mark_dirty
 from siftd.storage.sql_helpers import table_exists
 
 log = logging.getLogger(__name__)
@@ -224,6 +225,12 @@ def rebuild_fts_index(
     if conversation_ids is None:
         conn.execute("DELETE FROM content_fts")
         _insert_index_rows(conn)
+        # A full rebuild covers every row the flag could describe, so it alone
+        # may clear unconditionally. The scoped branch below does not: it covers
+        # the conversations it names, and its caller settles through a
+        # ``DirtyScope`` taken before the caller's own writes (see
+        # ``api/merge.py``).
+        mark_clean(conn, FTS)
     elif conversation_ids:
         with _staged_scope(conn, conversation_ids) as scope:
             conn.execute(f"DELETE FROM content_fts WHERE conversation_id IN {scope}")
@@ -233,30 +240,100 @@ def rebuild_fts_index(
         conn.commit()
 
 
-def get_fts_sync_status(conn: sqlite3.Connection) -> dict:
-    """Detect FTS5 index sync issues with event_content.
+def count_fts_drift(conn: sqlite3.Connection) -> dict:
+    """Exact FTS5 drift counts: the two anti-joins the dirty flag stands in for.
 
-    Returns dict with keys: orphaned_count, missing_count.
-    All zeros if FTS table doesn't exist.
+    Θ(event_content + content_fts), in one statement so both counts come from one
+    snapshot. This is the authority; ``get_fts_sync_status`` pays for it only
+    when the flag says the answer may be non-zero.
     """
     if not table_exists(conn, "content_fts"):
         return {"orphaned_count": 0, "missing_count": 0}
 
-    orphaned_count = conn.execute("""
-        SELECT COUNT(*) FROM content_fts
-        WHERE event_content_id NOT IN (SELECT id FROM event_content)
-    """).fetchone()[0]
+    row = conn.execute(f"""
+        SELECT
+            (SELECT COUNT(*) FROM content_fts
+              WHERE event_content_id NOT IN (SELECT id FROM event_content)),
+            (SELECT COUNT(*) FROM event_content ec
+              WHERE {_INDEXABLE}
+                AND ec.id NOT IN (SELECT event_content_id FROM content_fts))
+    """).fetchone()
+    return {"orphaned_count": row[0], "missing_count": row[1]}
 
-    missing_count = conn.execute(f"""
-        SELECT COUNT(*) FROM event_content ec
-        WHERE {_INDEXABLE}
-          AND ec.id NOT IN (SELECT event_content_id FROM content_fts)
-    """).fetchone()[0]
 
+def get_fts_sync_status(conn: sqlite3.Connection) -> dict:
+    """Detect FTS5 index sync issues with event_content.
+
+    Returns dict with keys: orphaned_count, missing_count.
+    All zeros if FTS table doesn't exist or the dirty flag says the index is
+    current — which is the ordinary case, and the reason this is O(1) on the
+    search path instead of two Θ(event_content) anti-joins (#3).
+
+    A clean flag is the fast path only; it is not the whole answer. An absent
+    ``derived_state`` (a database that predates the tripwire, or one no write
+    has opened yet) means nothing recorded the writes, and a dirty flag means a
+    write did — in both cases the anti-join runs, so the exact counts survive.
+
+    A raw ``DELETE FROM content_fts`` sets no flag: FTS5 virtual tables cannot
+    carry triggers. That write is invisible here by construction, which is why
+    ``doctor``'s ``fts-tripwire`` check counts drift *without* consulting the
+    flag instead of asking this function.
+    """
+    if not table_exists(conn, "content_fts"):
+        return {"orphaned_count": 0, "missing_count": 0}
+    if not is_dirty(conn, FTS):
+        return {"orphaned_count": 0, "missing_count": 0}
+    return count_fts_drift(conn)
+
+
+def fts_flag_and_drift(conn: sqlite3.Connection) -> dict:
+    """The dirty flag and the exact drift counts, read in one statement.
+
+    One statement, not three: this backs a doctor check that runs against a live
+    database, and a writer committing between two reads would let a clean flag
+    sit next to non-zero drift — a false accusation of a broken tripwire. Returns
+    ``dirty=None`` when the ``derived_state`` table is absent (no tripwire to
+    compare against); the check reports that separately.
+    """
+    if not table_exists(conn, "content_fts"):
+        return {"dirty": None, "orphaned_count": 0, "missing_count": 0}
+    has_flag_table = table_exists(conn, "derived_state")
+    flag = (
+        "(SELECT dirty FROM derived_state WHERE name = 'fts')"
+        if has_flag_table
+        else "NULL"
+    )
+    row = conn.execute(f"""
+        SELECT
+            {flag},
+            (SELECT COUNT(*) FROM content_fts
+              WHERE event_content_id NOT IN (SELECT id FROM event_content)),
+            (SELECT COUNT(*) FROM event_content ec
+              WHERE {_INDEXABLE}
+                AND ec.id NOT IN (SELECT event_content_id FROM content_fts))
+    """).fetchone()
     return {
-        "orphaned_count": orphaned_count,
-        "missing_count": missing_count,
+        "dirty": None if row[0] is None else bool(row[0]),
+        "orphaned_count": row[1],
+        "missing_count": row[2],
     }
+
+
+def reconcile_fts_state(conn: sqlite3.Connection) -> bool:
+    """Re-derive the flag from an exact drift count; returns the new dirty state.
+
+    The one path that may clear a flag a partial indexer left set, because it
+    verifies the whole product rather than claiming coverage. Called from the
+    write-open when the flag is dirty (creation, a recreated trigger, or a
+    writer that did not index): Θ(event_content) once per such open, not per
+    search. Does not commit; the write-open owns the transaction.
+    """
+    counts = count_fts_drift(conn)
+    if counts["orphaned_count"] or counts["missing_count"]:
+        mark_dirty(conn, FTS)
+        return True
+    mark_clean(conn, FTS)
+    return False
 
 
 # SQLite caps bound parameters (SQLITE_MAX_VARIABLE_NUMBER). Below this many

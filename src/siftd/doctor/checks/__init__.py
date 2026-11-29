@@ -15,6 +15,7 @@ from siftd.doctor.checks.embeddings_stale import EmbeddingsStaleCheck
 from siftd.doctor.checks.freelist import FreelistCheck
 from siftd.doctor.checks.fts_integrity import FtsIntegrityCheck
 from siftd.doctor.checks.fts_stale import FtsStaleCheck
+from siftd.doctor.checks.fts_tripwire import FtsTripwireCheck
 from siftd.doctor.checks.ingest_errors import IngestErrorsCheck
 from siftd.doctor.checks.ingest_pending import IngestPendingCheck
 from siftd.doctor.checks.orphaned_chunks import OrphanedChunksCheck
@@ -48,6 +49,7 @@ BUILTIN_CHECKS: list[Check] = [
     SchemaCurrentCheck(),
     PendingTagsCheck(),
     FtsStaleCheck(),
+    FtsTripwireCheck(),
     FtsIntegrityCheck(),
     ConfigValidCheck(),
     WorkspaceIdentityCheck(),
