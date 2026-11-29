@@ -54,7 +54,8 @@ style Display
 
 // ---- The boxed key ----------------------------------------------------------------------------
 // A control in a box: a 1.5 px structural border, radius 2, the one sun's 2 px hard shadow, a stamp
-// for its label. On (`aria-pressed` true) it is latched: inverted (ink ground, page letters) and its
+// for its label. On (`aria-pressed` true) it is latched: `key.on` ground and `key.on.ink` letters (ink and
+// page by Day; by Night the structural blue and chalk, so a latched key never outshines the pyrite) and its
 // shadow closed, and the caller sets `translate="2px 2px"` while it is on, so it stays down (a
 // primary key's latch is pyrite: a `:checked` block on the node, ui/README.md "Identity"). Focused
 // from the keys it wears Exact's own ring: a solid 2 px line in AccentColor (`kept.ink`), 2 px out.
@@ -86,9 +87,9 @@ style Key
   :active
     background-color="sunk"
   :checked
-    background-color="ink"
-    color="page"
-    border-color="ink"
+    background-color="key.on"
+    color="key.on.ink"
+    border-color="key.on"
     box-shadow="0px 0px 0 var(--shadow)"
 
 // ---- The mark: P1, the riffled pan ---------------------------------------------------------------
@@ -278,7 +279,7 @@ component KeyLink
     link href=href class=Key flex="none" text-decoration="none" pointerdown=sink pointerup=rise hover=leave aria-current=(current ? "page" : "false") testId=tid
       translate=(down or current ? "2px 2px" : "0px 0px")
       box-shadow=(down or current ? "0px 0px 0 var(--shadow)" : "2px 2px 0 var(--shadow)")
-      background-color=(current ? "ink" : "raised") color=(current ? "page" : "ink.soft") border-color=(current ? "ink" : "line.strong")
+      background-color=(current ? "key.on" : "raised") color=(current ? "key.on.ink" : "ink.soft") border-color=(current ? "key.on" : "line.strong")
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       text label
 

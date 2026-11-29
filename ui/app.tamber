@@ -21,6 +21,10 @@ theme
   kept.wash = light-dark(#e8dfc5, #2a2715)
   moss = light-dark(#4a6718, #9edcae)
   shadow = light-dark(#131f2e, #040810)
+  // A key latched down: ink with page letters by Day; by Night the structural blue with chalk letters,
+  // pressed in, so a latched key never outshines the pyrite.
+  key.on = light-dark(#131f2e, #406291)
+  key.on.ink = light-dark(#e3e5df, #eaf0f6)
   ore.clay = light-dark(#bc533b, #e6836b)
   ore.jade = light-dark(#1d716b, #54c6bd)
   ore.lapis = light-dark(#2658a8, #61a2ea)

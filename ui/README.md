@@ -289,6 +289,7 @@ proves the pairs with APCA 0.0.98G-4g and the ores apart in OKLab):
 | `kept` / `kept.ink` / `kept.wash` | `#ad7408` / `#7d5402` / `#e8dfc5` | `#f4be42` / `#f4be42` / `#2a2715` | pyrite: fills and large numerals / small text / the selected row |
 | `moss` | `#4a6718` | `#9edcae` | the one living accent: text and hairlines, never a data fill |
 | `shadow` | `#131f2e` | `#040810` | the one cast colour (Night: a plate's edge) |
+| `key.on` / `key.on.ink` | `#131f2e` / `#e3e5df` | `#406291` / `#eaf0f6` | a latched key: ink and page by Day; the structural blue and chalk by Night, so a latch never outshines the pyrite (no canvas draws it, so it has no mirror) |
 | `ore.clay` / `ore.jade` / `ore.lapis` / `ore.slate` | `#bc533b` / `#1d716b` / `#2658a8` / `#6f7e8d` | `#e6836b` / `#54c6bd` / `#61a2ea` / `#77889b` | a lab, everywhere; never chrome |
 
 Small text in pyrite is `kept.ink`; `kept` is for fills, borders and numerals
@@ -342,7 +343,7 @@ be left out conditionally, so there is one key a semantics:
 | `KeySwitch(label, said, tip, tid, on, still, press)` | a switch, latched down and inverted while on | sound, the strata bank |
 | `KeyPick(name, said, tid, on, still, press)` + face | one of a bank, latched down in pyrite while picked (`name` is its id) | the suggestions: Tab moves the latch, Return takes it |
 | `KeyOpen(name, said, tip, tid, open, still, press)` + face | opens something; down in pyrite while open; `name` is its id, so the focus can come back | the help, a ribbon or strip chip's tray |
-| `KeyLink(label, href, tid, current, still)` | a link in a box, latched while it is the page you are on | the pan's two faces, back to the sieve |
+| `KeyLink(label, href, tid, current, still)` | a link in a box, latched while it is the page you are on | `pan` and `assay` in the bar, back to the sieve |
 | `KeyGlyph(glyph, …)`, `KeyGlyphSwitch(glyph, …, on, …)`, `KeyAim(glyph, …, aim, unaim)` | 24 square, a pixel glyph for a face; the switch latches; `KeyAim` says when it has the focus | lift, push back; turn over (latched while turned over); a bay's lift, whose focus shows its arcs |
 | `Glyph(name)` | `turn` (two opposed arrows), `lift`/`shut` (an X): whole-pixel rects in an 8 by 8 box, Silkscreen's own grid | inside a glyph key |
 | `KeyName(name)` | a key drawn, never pressed: a stamp in a 1 px box with a 2 px skirt, no shadow | the bar's hint, the help's keys, `tab` on a suggestion |
@@ -355,18 +356,27 @@ window) are two components so the bank is compiled once, not four times.
 `PanHead` and `Hints` are used inside the stage's lines, so they read `still`
 from the App's `provide` instead of a prop.
 
-**The chrome.** The bar's well is sunk into it (`sunk`, a 1.5 px rim, the sun's
+**The chrome.** Right of the wordmark, on every route and in the same place,
+`pan` and `assay` are a latched pair of keys (in a conversation `pan` is the
+latched one and is Escape's way back); on a phone the mark alone stands for the
+wordmark, so the well keeps its room. The bar's well is sunk into it (`sunk`, a 1.5 px rim, the sun's
 2 px cast into it by Day), its rim pyrite while it has the focus; at its head
 the `SIFT` die, a solid stamp, ink at rest and pyrite while a draft is live.
 The count is the bar's one loud number, in Syne's tabular figures with its room
 kept for the most it can be (on a narrow window `of N` stands under it, as on a
 gauge). A bay's nameplate is a riveted plate bolted over the bay (a draft's is a
 dashed outline, not bolted yet); while its tray is out it is the pyrite one, and
-the tray, a drawer and one lifted slab, carries the same plate on its front. The
+the tray, a drawer and one lifted slab, has a pyrite rule down its front. The
 hopper's key sits flush until there is a mesh to lift. A mesh stood up or turned
 over is struck: the die is driven 1 px into the plate and the nameplate comes
-off it hot and cools (`MOTION.md`, "The strike"). Nothing in the chrome wears a
-lab's ore; a note that a mesh is odd or failed is set in italic `ink.soft`.
+off it hot and cools (`MOTION.md`, "The strike"). With no mesh standing the
+ribbon shows the slot's dashed wire and `no mesh standing`. Nothing in the
+chrome wears a lab's ore; a note that a mesh is odd or failed is set in italic
+`ink.soft`. A caption beside keys is never in the keys' stamp or boxed: the
+strata bank has none (its group is named and titled), and `via`, `by`, `or`,
+the bar's hint and a tray's `held by` are telemetry (`Meta`). Nothing a person
+reads to act sits on a fixed 8 px line: keys are 24 high with the stamp inside,
+tags and plates are sized by their padding, so the stamp face can grow.
 
 ```contract
 // A plain key that travels.

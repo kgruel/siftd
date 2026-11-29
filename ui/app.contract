@@ -495,6 +495,9 @@ component App
       nav = depth(nav) > 1 ? replace(nav, url) : go(nav, url)
     else
       if url == "/" or url.startsWith("/?")
+        // From a conversation this is Escape's way back: the row that was open is the selected one.
+        if reading
+          sel = sieve.openAt
         callOpen = ""
         tray = ""
         toPan()
@@ -769,7 +772,14 @@ component App
       header appearance="none" display="flex" align-items="center" gap=(wide ? 20 : 10) padding=(wide ? "0 28px 0 16px" : "0 16px") height=52 box-sizing="border-box" flex="none" border-bottom="1px solid var(--line)"
         link href=(path("home") + query) display="flex" align-items="center" gap=8 flex="none" color="ink" text-decoration="none" aria-label="siftd: the sieve" testId="wordmark"
           PanMark(size=(wide ? 25 : 24), state=(failed(sieve) ? "dashed" : sieve.ready and sieve.kept == 0 ? "empty" : "kept"))
-          text "siftd" class=Display font-size=(wide ? 21 : 19) line-height=1 letter-spacing="0.01em"
+          // On a phone the mark alone is the brand: the switch beside it and the well need the room.
+          if wide
+            text "siftd" class=Display font-size=21 line-height=1.2 letter-spacing="0.01em"
+        // Where you are, on every route and in the same place: the pan or the assay, a latched pair. In a
+        // conversation the pan is the latched one, and pressing it returns to the pan as Escape does.
+        nav appearance="none" display="flex" gap=4 flex="none" align-items="center" padding="2px 2px 2px 0" margin=(wide ? "0 0 0 -6px" : "0") aria-label="Faces of the pan"
+          KeyLink(label="pan", href=(path("home") + query), tid="face-pan", current=(not weighing and not carding and not lost), still=still)
+          KeyLink(label="assay", href=(path("assay") + query), tid="face-assay", current=(weighing or carding), still=still)
         // The well you pour into: sunk into the bar, its lip casting the sun's 2 px into it by Day (in
         // the bath nothing casts). Its rim is pyrite while it has the focus: the live place on the page.
         row align-items="center" gap=(wide ? 10 : 7) flex=1 min-width=0 height=34 box-sizing="border-box" padding=(wide ? "0 10px 0 6px" : "0 6px")
@@ -792,9 +802,9 @@ component App
           if wide and (hintAt >= 0 or draft != "" or (stack != "" and typing) or not typing)
             row align-items="center" gap=5 flex="none" aria-hidden=true
               if not typing
-                text "press" class=Stamp color="ink.soft"
+                text "press" class=Meta color="ink.soft"
               KeyName(name=(hintAt >= 0 or draft != "" ? "return" : stack != "" and typing ? "backspace" : "/"))
-              text (hintAt >= 0 ? "takes it" : draft != "" ? "stands it up" : stack != "" and typing ? "lifts the last" : "to sift") class=Stamp color="ink.soft"
+              text (hintAt >= 0 ? "takes it" : draft != "" ? "stands it up" : stack != "" and typing ? "lifts the last" : "to sift") class=Meta color="ink.soft"
         // Sound, off until switched on; remembered. (Silent on a phone: touch plays nothing.)
         // A boxed key, latched down while it is on (parts.contract `KeySwitch`).
         if wide
@@ -868,7 +878,7 @@ component App
                                 if swarmed
                                   Caret(r=r, level=sieve.level, toggle=setFold(r.id, r.fold == "closed"))
                           if sieve.more > 0
-                            button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Stamp cursor="pointer" testId="more"
+                            button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Stamp color="ink.soft" cursor="pointer" testId="more"
                               text `${sieve.more} more`
                           if sieve.rows.length == 0
                             column gap=6 padding="40px 0" align-items="flex-start" testId="nothing"
@@ -883,7 +893,7 @@ component App
                   if weighing
                     column position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 padding=`0 ${geo.pad}px` background-color="page" testId="assay"
                       animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                      PanTally(sieve=sieve, wide=true, room=room, reading=false, weighing=true, panHref=(path("home") + query), assayHref=(path("assay") + query), tid="pan-head")
+                      PanTally(sieve=sieve, wide=true, room=room, reading=false, weighing=true, tid="pan-head")
                       AssayPage(assay=assay, kept=sieve.kept, loading=(not current(assay)), still=still, weigh=weigh, query=query, wide=true, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus, sheets=floorSheets, floorsOpen=floorsOpen,
                         pick=toggle, setWeigh=setWeigh, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff, toggleFloor=toggleFloor)
                 else
@@ -908,8 +918,8 @@ component App
                       // A draft's plate is not bolted on yet: a dashed pyrite outline, no rivets. Return
                       // strikes it (`strike`) and it comes back solid, riveted and hot.
                       if m.slot and m.key != ""
-                        column padding="6px 14px 0 6px" align-items="stretch"
-                          button press=focusField appearance="none" display="flex" flex-direction="column" gap=2 align-items="flex-start" box-sizing="border-box" padding="4px 6px 5px" cursor="text" text-align="left"
+                        column padding="4px 14px 0 6px" align-items="stretch"
+                          button press=focusField appearance="none" display="flex" flex-direction="column" gap=2 align-items="flex-start" box-sizing="border-box" padding="3px 6px 4px" cursor="text" text-align="left"
                             border="1.5px dashed var(--kept.ink)" border-radius=2 aria-label="Add a mesh" testId="slot-plate"
                             text (m.key == "" ? "next" : m.kind) class=Stamp color="kept.ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" max-width="100%"
                             text (m.key == "" ? "…" : m.value) class=Fact font-size=12 line-height=1.3 color="ink" overflow-wrap="anywhere" line-clamp=1 max-width="100%" testId="slot-value"
@@ -919,11 +929,12 @@ component App
                                 text "held" class=Stamp color="ink.soft"
                           if m.state == "odd"
                             text "not a filter: read as words" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft" padding="4px 0 0" testId="slot-odd"
+                      // Its plate and keys end above BAY_TOP (92) with room for a stamp face of 11 px (a 12 px line).
                       if not m.slot
-                        column padding="6px 14px 0 6px" gap=5 align-items="stretch"
+                        column padding="4px 14px 0 6px" gap=4 align-items="stretch"
                           // The nameplate, bolted over its bay: what the mesh tests, and how many it holds.
                           // Press it and the bay pulls out as a tray; while it is out, this is the pyrite plate.
-                          button press=pull(m.key, m.n) id=`mesh-${m.n}-look` appearance="none" position="relative" display="flex" flex-direction="column" gap=2 align-items="flex-start" box-sizing="border-box" padding="4px 6px 5px" cursor="pointer" text-align="left"
+                          button press=pull(m.key, m.n) id=`mesh-${m.n}-look` appearance="none" position="relative" display="flex" flex-direction="column" gap=2 align-items="flex-start" box-sizing="border-box" padding="3px 6px 4px" cursor="pointer" text-align="left"
                             border=(tray == m.key ? "1.5px solid var(--kept)" : "1.5px solid var(--line.strong)") border-radius=2 background-color=(tray == m.key ? "kept.wash" : "raised")
                             animation=(still or struck != m.key ? "none" : `${strikes % 2 == 0 ? "cool" : "coolAgain"} 900ms cubic-bezier(0.23, 1, 0.32, 1) both`)
                             aria-label=`${m.kind} ${m.value}: holding ${m.held}${m.heldSaid}. Show them.` aria-expanded=(tray == m.key) testId=`mesh-${m.n}-look`
@@ -1128,7 +1139,7 @@ component App
                         pointermove=aim pointerdown=grab pointerup=drop
                   scroll flex=1 min-height=0 padding="0 16px 48px" role="region" aria-label=(weighing ? "The assay" : "Kept conversations") testId="list"
                     if weighing
-                      PanTally(sieve=sieve, wide=false, room=2, reading=false, weighing=true, panHref=(path("home") + query), assayHref=(path("assay") + query), tid="pan-head")
+                      PanTally(sieve=sieve, wide=false, room=2, reading=false, weighing=true, tid="pan-head")
                       AssayPage(assay=assay, kept=sieve.kept, loading=(not current(assay)), still=still, weigh=weigh, query=query, wide=false, at=plateAt, aimPlate=aimPlate, aimX=aimX, aimY=aimY, aimX0=aimX0, aimY0=aimY0, aimDown=aimDown, aimFocus=aimFocus, sheets=floorSheets, floorsOpen=floorsOpen,
                         pick=toggle, setWeigh=setWeigh, idle=idle, move=aimMove, leave=aimLeave, press=aimPress, release=aimRelease, aimOn=aimOn, aimOff=aimOff, toggleFloor=toggleFloor)
                     else
@@ -1144,14 +1155,14 @@ component App
                           if sieve.tray.length == 0
                             text "This mesh holds nothing: everything that reached it passed." font-size=12.5 color="ink.soft" padding="24px 0"
                       else
-                        PanTally(sieve=sieve, wide=false, room=2, reading=false, weighing=false, panHref=(path("home") + query), assayHref=(path("assay") + query), tid="pan-head")
+                        PanTally(sieve=sieve, wide=false, room=2, reading=false, weighing=false, tid="pan-head")
                         column role="list"
                           for r, i in sieve.rows key=r.id
                             RowLine(r=r, i=i, level=(sieve.level == "rows" ? "tall" : sieve.level), selected=(sel == i), hot=false, current=false, href=(path("conv", r.id) + query), quote=quoteOf(quotes, r.id), quoted=sieve.quoted, wide=false, room=0, over=peek(r.id, ""), aim=aimAt(i))
                               if swarmed
                                 Caret(r=r, level=(sieve.level == "rows" ? "tall" : sieve.level), toggle=setFold(r.id, r.fold == "closed"))
                         if sieve.more > 0
-                          button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Stamp cursor="pointer" testId="more"
+                          button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Stamp color="ink.soft" cursor="pointer" testId="more"
                             text `${sieve.more} more`
                         if sieve.rows.length == 0
                           column gap=6 padding="40px 0" align-items="flex-start" testId="nothing"
@@ -1190,9 +1201,10 @@ component HopperKey
       text "all" color="ink.soft"
       text `${total}` class=Fact font-size=12 line-height="15px" color="ink" letter-spacing=0 testId="hopper-total"
 
-// A tray's front: the bay's nameplate again, in its label holder (pyrite while the drawer is out:
-// this is the mesh you are looking into), what it holds, and two keys: keep these instead (the mesh
-// turned over) and push it back.
+// A tray's front: what the mesh it belongs to holds, under a pyrite rule (this is the mesh you are
+// looking into; its nameplate on the stage is the pyrite one), and two keys: keep these instead (the
+// mesh turned over) and push it back. Its caption is telemetry, never boxed, so it cannot be taken for
+// a key beside the keys.
 component TrayFront
   props
     kind: string
@@ -1203,12 +1215,12 @@ component TrayFront
     keep: action
     shut: action
   view
-    row box-sizing="border-box" align-items="center" padding=(wide ? "12px 12px 12px 12px" : "14px 0 12px") gap=10 flex="none" border-bottom=(wide ? "1.5px solid var(--line.strong)" : "none")
-      column position="relative" gap=2 flex=1 min-width=0 box-sizing="border-box" padding="5px 9px 6px" border="1.5px solid var(--kept)" border-radius=2 background-color="kept.wash"
-        Rivets(tone="kept")
-        text `held by ${kind}` class=Stamp color="kept.ink" id="tray-title" tabindex=-1 outline="none" role="heading" aria-level=2 testId="tray-title"
+    row box-sizing="border-box" align-items="center" padding=(wide ? "12px 12px 12px 15px" : "14px 0 12px 11px") gap=10 flex="none" box-shadow="inset 3px 0 0 var(--kept)"
+      border-bottom=(wide ? "1.5px solid var(--line.strong)" : "none")
+      column gap=3 flex=1 min-width=0
+        text `held by ${kind}` class=Meta color="kept.ink" id="tray-title" tabindex=-1 outline="none" role="heading" aria-level=2 testId="tray-title"
         row align-items="baseline" column-gap=10 row-gap=2 flex-wrap=(wide ? "nowrap" : "wrap") class=Fact min-width=0
-          text value color="ink" font-size=13 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0 testId="tray-value"
+          text value color="ink" font-size=13 font-weight=500 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0 testId="tray-value"
           text plural(held, "conversation", "conversations") flex="none" color="ink.soft" testId="tray-held"
       KeyButton(label="keep these instead", said="Keep these instead", tip="Turn the mesh over: keep what it holds", tid="tray-flip", still=still, press=keep)
       KeyGlyph(glyph="shut", said=(wide ? "Push the tray back" : "Back to what is kept"), tip="", tid="tray-shut", still=still, press=shut)
@@ -1232,6 +1244,12 @@ component MeshRibbon
     row position="absolute" top=0 left=0 right=0 height=h box-sizing="border-box" align-items="center" gap=16 padding="0 28px 0 0" background-color="sunk" border-bottom="1px solid var(--line)" overflow-x="auto" testId="ribbon"
       column flex="none" width=56 height=h box-sizing="border-box" align-items="center" justify-content="center" padding="0 2px 2px 0" border-right="1px solid var(--line)"
         HopperKey(total=total, live=(stack != ""), still=still, tall=false, press=liftAll)
+      // With no mesh standing and none being written, the ribbon says so: the slot's dashed wire, where the
+      // next mesh will stand, and a stamp for the state. Not a key, so not boxed.
+      if meshes.filter(x => not x.slot or x.key != "").length == 0
+        row align-items="center" gap=10 flex="none" height=h testId="ribbon-empty"
+          view width=0 height=28 border-left="1.5px dashed var(--ink.faint)" aria-hidden=true
+          text "no mesh standing" class=Stamp color="ink.soft"
       for m in meshes.filter(x => not x.slot or x.key != "") key=(m.slot ? " slot" : m.key.startsWith("-") ? m.key.slice(1) : m.key)
         MeshChip(m=m, tray=tray, still=still, word=false, flipSaid=`Turn mesh ${m.n} over`, pull=pull, turnOver=turnOver, lift=lift)
 
@@ -1306,18 +1324,19 @@ component PanHead
   view
     row height=40 box-sizing="border-box" align-items="center" gap=18 flex="none" pointer-events="auto" testId="pan-head"
       view display="flex" flex=1 min-width=0
-        PanTally(sieve=sieve, wide=wide, room=room, reading=reading, weighing=weighing, panHref=panHref, assayHref=assayHref, tid="pan-tally")
+        PanTally(sieve=sieve, wide=wide, room=room, reading=reading, weighing=weighing, tid="pan-tally")
       // The strata: a bank of five like a tape deck's, the arrangement latched down until another is pressed.
       if arrange != "" and not reading
-        row gap=4 align-items="center" flex="none" padding="2px 2px 2px 0" role="group" aria-label="Arrange the field"
-          text "strata" class=Stamp color="ink.soft" margin="0 4px 0 0" aria-hidden=true
+        // No caption sits beside the keys (a caption in the keys' face reads as one more key): the group is
+        // named for a screen reader and titled for the pointer.
+        row gap=4 align-items="center" flex="none" padding="2px 2px 2px 0" role="group" aria-label="Arrange the field" title="Strata: arrange the field"
           KeySwitch(label="when", said="Arrange the field by when", tip="", tid="arrange-when", on=(arrange == "when"), still=still, press=byWhen)
           KeySwitch(label="plate", said="Arrange the field as a plate: start time across, cost up", tip="", tid="arrange-plate", on=(arrange == "plate"), still=still, press=byPlate)
           KeySwitch(label="where", said="Arrange the field by workspace", tip="", tid="arrange-ws", on=(arrange == "ws"), still=still, press=byWhere)
           KeySwitch(label="via", said="Arrange the field by service", tip="", tid="arrange-via", on=(arrange == "via"), still=still, press=byVia)
           KeySwitch(label="by", said="Arrange the field by lab", tip="", tid="arrange-by", on=(arrange == "by"), still=still, press=byLab)
 
-// What is in the pan, and its two faces: a pair of keys, the one you are on latched down.
+// What is in the pan. (Its two faces are a latched pair in the bar, on every route.)
 component PanTally
   props
     sieve: Sieve
@@ -1325,11 +1344,7 @@ component PanTally
     room: number
     reading: bool
     weighing: bool
-    panHref: string
-    assayHref: string
     tid: string
-  inject
-    still: bool
   view
     row height=(wide ? 40 : "auto") box-sizing="border-box" align-items=(wide ? "center" : "flex-start") padding=(wide ? "0" : "14px 0 12px") gap=18 flex="none" width="100%" min-width=0 pointer-events="auto" testId=tid
       view display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "baseline" : "flex-start") gap=(wide ? 14 : 3) flex=1 min-width=0 overflow="hidden"
@@ -1347,10 +1362,6 @@ component PanTally
               text plural(sieve.tallyWorkspaces, "workspace", "workspaces")
           if not reading and (room >= 2 or weighing)
             text sieve.span color="ink.mute"
-      if not reading
-        nav appearance="none" display="flex" gap=4 flex="none" align-items="center" padding=(wide ? "2px 2px 2px 0" : "1px 2px 2px 0") aria-label="Faces of the pan"
-          KeyLink(label="the pan", href=panHref, tid="face-pan", current=(not weighing), still=still)
-          KeyLink(label="the assay", href=assayHref, tid="face-assay", current=weighing, still=still)
 
 // One line of the assay strip: a proportional bar, then each part with its
 // mark and its count. A part is a button: press it and that mesh stands up.
@@ -1367,7 +1378,8 @@ component ShareLine
     pick: action
   view
     row align-items="center" gap=12 height=24 min-width=0 flex="none" testId=`share-${label}` role="group" aria-label=(label == "via" ? "By service" : "By lab")
-      text label class=Stamp color="ink.soft" flex="none" width=20 aria-hidden=true
+      // A caption, so not the keys' stamp: Martian Mono, as written (STRIP.label counts its 20 px).
+      text label class=Meta color="ink.soft" flex="none" width=20 aria-hidden=true
       // The bar keeps every share, shown as a button or not.
       row flex="none" width=bar height=7 gap=1 aria-hidden=true
         for s in shares key=s.token
@@ -1406,7 +1418,7 @@ component Hints
   // the latched one. The next one Tab would land on carries a drawn `tab` keycap.
   view
     row gap=6 align-items="center" min-width=0 overflow-x="auto" padding="0 2px 2px 0" role="group" aria-label="Suggestions"
-      text "or" class=Stamp flex="none" color="ink.soft" aria-hidden=true
+      text "or" class=Meta flex="none" color="ink.soft" aria-hidden=true
       for h, i in hints key=h.token
         KeyPick(name=`hint-${i}`, said=`${h.kind} ${h.value}: keeps ${h.count}`, tid=`hint-${h.token}`, on=(i == at), still=still, press=pick(h.token))
           if h.mark != ""

@@ -90,6 +90,53 @@ group('the boxed keys', () => {
   });
 });
 
+group('the director\'s rulings', () => {
+  test('the pan and the assay are a latched pair in the bar, beside the wordmark, on every route; the stage\'s head has none', () => {
+    const bar = app.slice(app.indexOf('testId="wordmark"'), app.indexOf('// The well you pour into'));
+    expect(bar).toContain('KeyLink(label="pan", href=(path("home") + query), tid="face-pan", current=(not weighing and not carding and not lost)');
+    expect(bar).toContain('KeyLink(label="assay", href=(path("assay") + query), tid="face-assay", current=(weighing or carding)');
+    // Once, in the bar (which every route draws), and nowhere else.
+    expect(app.match(/tid="face-pan"/g)?.length).toBe(1);
+    expect(block(app, 'PanTally')).not.toContain('KeyLink');
+    expect(block(app, 'PanHead')).not.toContain('KeyLink');
+    // From a conversation the pan is Escape's way back: the row that was open is selected.
+    const follow = app.slice(app.indexOf('  action follow(url: string)'), app.indexOf('  action openSelected'));
+    expect(follow).toMatch(/if reading\n\s+sel = sieve\.openAt/);
+  });
+
+  test('a caption beside keys is never in the keys\' stamp: the strata bank has none, and via, by, or and the bar\'s hint are telemetry', () => {
+    expect(block(app, 'PanHead')).not.toContain('text "strata"');
+    expect(block(app, 'PanHead')).toContain('role="group" aria-label="Arrange the field" title="Strata: arrange the field"');
+    expect(block(app, 'ShareLine')).toContain('text label class=Meta');
+    expect(block(app, 'Hints')).toContain('text "or" class=Meta');
+    expect(block(app, 'TrayFront')).toContain('text `held by ${kind}` class=Meta');
+    const hint = app.slice(app.indexOf('// What the next key does'), app.indexOf('// Sound, off until switched on'));
+    expect(hint).not.toContain('class=Stamp');
+  });
+
+  test('a latched key wears key.on, never a chalk-white slab at Night', () => {
+    const style = parts.slice(parts.indexOf('style Key\n'), parts.indexOf('\n\n', parts.indexOf('style Key\n')));
+    expect(style).toContain('background-color="key.on"');
+    expect(style).toContain('color="key.on.ink"');
+    expect(block(parts, 'KeyLink')).toContain('background-color=(current ? "key.on" : "raised") color=(current ? "key.on.ink" : "ink.soft")');
+  });
+
+  test('nothing a person reads to act depends on an 8 px stamp: keys are 24 high, a stamp face sits in padding, never a fixed line', () => {
+    // A key's face grows with its stamp inside a 24 px box (the hopper's 34 to 38); a nameplate is sized by padding.
+    expect(app).not.toMatch(/class=(Stamp|Tag)[^\n]*\bheight=\d/);
+    expect(parts).not.toMatch(/class=(Stamp|Tag)[^\n]*\bheight=\d/);
+    // The plate and its keys end above BAY_TOP with room for a 12 px stamp line.
+    expect(app).toContain('column padding="4px 14px 0 6px" gap=4 align-items="stretch"');
+  });
+
+  test('an empty ribbon shows the slot\'s dashed wire and says no mesh is standing', () => {
+    const r = block(app, 'MeshRibbon');
+    expect(r).toContain('if meshes.filter(x => not x.slot or x.key != "").length == 0');
+    expect(r).toContain('border-left="1.5px dashed var(--ink.faint)"');
+    expect(r).toContain('text "no mesh standing" class=Stamp color="ink.soft"');
+  });
+});
+
 group('the chrome\'s material', () => {
   test('no ore is chrome: a lab\'s colour comes from the data (r.ore, s.ore, lens.ore), never a literal in the chrome', () => {
     for (const [name, src] of [['app.contract', app], ['parts.contract', parts]] as const) expect([name, /"ore\.(clay|jade|lapis|slate)"/.test(src)]).toEqual([name, false]);
@@ -105,11 +152,13 @@ group('the chrome\'s material', () => {
     }
   });
 
-  test('a nameplate is a riveted plate; a draft\'s is dashed and has no rivets yet; a tray\'s front carries it again in pyrite', () => {
+  test('a nameplate is a riveted plate, pyrite while its tray is out; a draft\'s is dashed and has no rivets yet; the tray\'s front is under a pyrite rule', () => {
     expect(block(parts, 'Rivets').match(/width=2 height=2/g)?.length).toBe(4);
     expect(app).toContain('Rivets(tone=(tray == m.key ? "kept" : "ink.faint"))');
     expect(app).toContain('border="1.5px dashed var(--kept.ink)" border-radius=2 aria-label="Add a mesh" testId="slot-plate"');
-    expect(block(app, 'TrayFront')).toContain('Rivets(tone="kept")');
+    // Not boxed (a box beside keys reads as one more key): a 3 px pyrite rule says it is the open one.
+    expect(block(app, 'TrayFront')).toContain('box-shadow="inset 3px 0 0 var(--kept)"');
+    expect(block(app, 'TrayFront')).not.toContain('Rivets(');
   });
 
   test('the pairs the chrome adds read: stamps on a recess and on pyrite, the die\'s letters, and the open plate', () => {
