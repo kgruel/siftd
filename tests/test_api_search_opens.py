@@ -173,3 +173,27 @@ class TestCaptureDoesNotWriteOnTheReadPath:
         get_conversation(conv, db_path=test_db, fidelity=Fidelity(), search_event_id=sid)
         assert seen.count(False) == 1, f"expected exactly one write open, got {seen}"
         assert len(_opens(test_db)) == 1
+
+
+class TestRunQueryFileStaysReadOnly:
+    def test_never_opens_for_write(self, test_db, monkeypatch):
+        """A user query file is arbitrary SQL; mode=ro enforces that, query_only
+        only asked. It is also cheaper: no migration/pricing bootstrap."""
+        import siftd.api.conversations as conv_api
+
+        seen = []
+        real = conv_api.open_database
+
+        def spy(path, **kwargs):
+            seen.append(bool(kwargs.get("read_only")))
+            return real(path, **kwargs)
+
+        monkeypatch.setattr(conv_api, "open_database", spy)
+        from siftd.api.conversations import run_query_file
+        monkeypatch.setattr(
+            "siftd.api.conversations._read_builtin_query",
+            lambda name: "SELECT count(*) FROM conversations",
+        )
+        result = run_query_file("count-all", db_path=test_db)
+        assert seen == [True], f"query file took a write connection: {seen}"
+        assert result.rows == [[2]]

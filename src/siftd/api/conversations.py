@@ -1017,6 +1017,11 @@ def _capture_open(
         # nothing to write made the opened-signal instrumentation a tax on the
         # read path it is supposed to observe (audit finding: show opened 341
         # statements, 17 of them the actual read).
+        # resolve inside this read-only scope, then write after it closes: the
+        # capture must not hold a read connection open across the write, which
+        # matters on a non-WAL database (and keeps the two phases disjoint even
+        # though WAL would tolerate the overlap).
+        pending: tuple[str, int | None, str] | None = None
         conn = open_database(db, read_only=True)
         try:
             if not has_search_log_table(conn):
@@ -1057,30 +1062,27 @@ def _capture_open(
                         return
                     ids = json.loads(row["result_ids"])
                     rank = ids.index(conversation_id) + 1 if conversation_id in ids else None
-                _record_open_signal(
-                    db,
-                    search_event_id=search_event_id,
-                    conversation_id=conversation_id,
-                    rank=rank,
-                    surface="web-click",
+                pending = (search_event_id, rank, "web-click")
+            else:
+                session_id = resolve_session_id()
+                link = find_open_link(
+                    conn, conversation_id=conversation_id, owner=owner or "", session_id=session_id,
                 )
-                return
-
-            session_id = resolve_session_id()
-            link = find_open_link(
-                conn, conversation_id=conversation_id, owner=owner or "", session_id=session_id,
-            )
-            if link is not None:
-                sid, rank = link
-                _record_open_signal(
-                    db,
-                    search_event_id=sid,
-                    conversation_id=conversation_id,
-                    rank=rank,
-                    surface="cli-heuristic",
-                )
+                if link is not None:
+                    sid, rank = link
+                    pending = (sid, rank, "cli-heuristic")
         finally:
             conn.close()
+
+        if pending is not None:
+            sid, rank, surface = pending
+            _record_open_signal(
+                db,
+                search_event_id=sid,
+                conversation_id=conversation_id,
+                rank=rank,
+                surface=surface,
+            )
     except Exception:
         _logger.debug("open-signal capture failed", exc_info=True)
 
