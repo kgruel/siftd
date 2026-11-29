@@ -156,9 +156,19 @@ task, against 81 to 93 ms with the draw stubbed out; the DOM field's stall was
 the direction's `multiply` and `lighter`: at 20,000 multiply charred a dense
 heap's base to black and `lighter` burnt dark mode's peaks to white, erasing
 the ores); added light is kept for dark mode's trails and the capped glow
-(`lighter` at 0.3). Over budget (two frames in a row over 20 ms; the draw has
-no clock to time itself) the field sheds, in order: the glow, streaks, trails
-and tethers in flight, then the toss. Never a grain.
+(`lighter` at 0.3). A flight of more than 2,000 awake grains (`SHED_AWAKE`)
+sheds by count, whatever the clock says: no streaks, no threads or trails in
+flight, and its diamonds fly as `fillRect` squares (each of those was one long
+path, 100 to 500 ms of software raster in an arrangement's first frames at
+20,000). At 1,200 or fewer nothing is shed. Over budget besides (two frames in
+a row over 20 ms; the draw has no clock to time itself) the field sheds, in
+order: the glow, streaks, trails and tethers in flight, then the toss. Never a
+grain.
+
+The stage's canvases are the stage's size (1440 × 238 at that width) only
+because they set `min-height=0`: Exact gives a box `min-height: min-content`,
+and a canvas's default 2:1 ratio then made them 1440 × 720, three times the
+bitmap to clear, raster and copy on every paint (until November 28, pass 2).
 
 **The screens' wire.** Each screen is 16 nodes (K 900, ζ 0.25) that bow up to
 3 px where grains pass or strike, and ring out in about 550 ms; the screen
@@ -216,6 +226,26 @@ commit's frames over 20 ms from 14% to 1%. In a lift on the heap the largest
 path is the strands' threads, one stroked path of 700 strands and 10,000
 segments, 35 to 71 ms a frame at scale 2. A GPU takes the raster off the main
 thread.)
+
+**A pointer move, pass 2.** The fly layer no longer repaints on a move. The
+loupe, the hovered grain's ring and its lit swarm are drawn on a canvas of
+their own (`fieldLoupe`, 480 px wide), moved only when the pointer leaves its
+middle 240 px (moving it costs a restyle and a layer update); inside the
+loupe's slab it also redraws what the fly layer shows there (the selected
+swarm and ring, a hovered row's ring), so the slab never covers them. A hovered
+swarm that reaches past it (a long comb on the plate) is drawn by the fly
+layer outside the slab: the card's source says `spill` and the view then hands
+the fly layer the pointer. The card's optional facts are shown and hidden, not
+mounted, and a row is its own paint layer (`position: relative`), so a wash
+repaints one row rather than the document (0.7 to 0.8 ms of paint down to 0.2).
+What one move still costs on the archive at scale 1 (self time, one trace):
+Exact's commit of the pointer state with its whole-document scans (each a
+`getElementsByTagName("*")` over the page's 2,350 elements, 2,170 of them the
+list's 120 rows), measured alone as an action that writes nothing: about
+2.9 ms; the card's update (its text, its restarted fade and the layer update
+that follows): about 1.5 ms; the loupe canvas: about 0.6 ms. A move cannot cost
+less than that first figure here, so 4 ms is out of reach while the list keeps
+120 rows mounted.
 
 **A pointer move** (`--pointer-cost`, medians of five interleaved runs, load
 1.4 to 4). Profiled at 20,000 (23 ms a move): 7.5 ms was style, a 12 ms

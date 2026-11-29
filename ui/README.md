@@ -357,8 +357,11 @@ main thread):
   pointer move costs about 1.8 ms.
 - **Two canvases, because one cannot be drawn onto another.** `still` keeps every
   resting grain in its bitmap and is redrawn whole once per answer; `fly`
-  clears and draws only what moves, plus the wires, loupe and rings. A grain
-  within 0.3 px and under 6 px/s snaps and sleeps.
+  clears and draws only what moves, plus the wires and rings; the loupe and the
+  hovered grain have a third, 480 px wide, that stands round the pointer, so a
+  move redraws that alone. A grain within 0.3 px and under 6 px/s snaps and
+  sleeps. Each sets `min-height=0`, or Exact's `min-height: min-content` and a
+  canvas's 2:1 ratio make it twice as tall as it is wide.
 - **A draw runs on the main thread, in the same module instance as the
   sources.** A source writes the answer into module state under a sequence
   number (a small ring, since a draft may never be committed) and the view
