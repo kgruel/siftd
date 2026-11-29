@@ -143,6 +143,10 @@ shape FieldProbe
   bays: string
   ghosts: string
   morphs: number
+  // Every style the page's runtime refused since it loaded (its journal's `invalid … ; unset` lines and their
+  // kin, each once, without its time): "" when none. Exact unsets a computed value a row does not take and
+  // says so only in its journal, so a journey reads this and a silent refusal cannot ship.
+  refused: string
 
 // A landing the flight model predicts: when (ms after the answer), how loud, how high, where.
 shape Landing

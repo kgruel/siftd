@@ -205,7 +205,26 @@ function strataOf(t: Targets | undefined): { horizon: boolean; jewels: number; b
   return { horizon: t.horizon, jewels, bays: t.bays.map((b, k) => `${k}:${b.mode}:${b.held}`).join(',') };
 }
 
+/**
+ * A style refused at run time, as the page's journal says it: a computed value a row does not take is unset
+ * (`invalid clip-path value "inset(…)"; unset`), a binding that threw is unset (`… trapped …; unset`), a list
+ * a corner does not take is unset (`unset border-radius: … is not a value it takes`). Nothing else shows it.
+ */
+export const REFUSED = /^invalid \S+ value .*; unset$|trapped .*; unset$|^unset \S+: .* is not a value it takes$/;
+
+/** Each refusal in the page's runtime journal once, without its time: '' when none (or no journal, off the web). */
+export function refusedStyles(journal: unknown): string {
+  if (!Array.isArray(journal)) return '';
+  const seen = new Set<string>();
+  for (const l of journal) {
+    const line = String(l).replace(/^t=\S+\s+/, '');
+    if (REFUSED.test(line)) seen.add(line);
+  }
+  return [...seen].join(' | ');
+}
+
 export const fieldProbe: Sources['fieldProbe'] = ([_tick]) => ({
+  refused: refusedStyles((globalThis as { exact?: { journal?: unknown } }).exact?.journal),
   ...strataOf(followed()),
   ghosts: seen.ghosts,
   morphs: seen.morphs,

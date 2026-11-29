@@ -4,7 +4,7 @@
 // hatch alphabet; a step through the core touching no bed; the text never animated; and the pairs the
 // Reader adds read (APCA). Read from reader.contract, app.tamber and the stamp face's counted advance.
 import { describe as group, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { stampWidth, STAMP_PX } from '../lib/type';
 
@@ -149,6 +149,19 @@ group('the core', () => {
     expect(tray.slice(tray.indexOf('testId="core"'), tray.indexOf('if hereSpan > 0'))).not.toContain('class=(wide ? HereV');
   });
 
+  test('the bed you are on is washed through a window placed on it, never cut by a computed clip, and the ruled wash keeps the ground\'s phase', () => {
+    const tray = block(reader, 'component', 'CoreTray');
+    const wash = tray.slice(tray.indexOf('testId="core-wash"'), tray.indexOf('// The beds at rest, painted in one'));
+    expect(wash).not.toContain('clip-path');
+    // The window: down an upright core by top and height, along one lying across by left and width.
+    expect(wash).toContain('top=(wide ? pct(hereTop) : 0) height=(wide ? pct(hereSpan) : "100%") left=(wide ? 0 : pct(hereTop)) width=(wide ? "100%" : pct(hereSpan))');
+    expect(wash).toMatch(/view position="absolute" overflow="hidden" testId="core-wash-bed"/);
+    // Inside it the wash is the whole core, set back by the window's top, so its 4 px rules land on the ground's.
+    expect(wash).toContain('top=(wide ? pct(-hereTop / hereSpan) : 0) height=(wide ? pct(1 / hereSpan) : "100%")');
+    expect(wash).toContain('background-image="repeating-linear-gradient(0deg, ink.faint 0 1px, transparent 1px 4px)"');
+    expect(block(reader, 'style', 'CoreGround')).toContain('background-image="repeating-linear-gradient(0deg, ink.faint 0 1px, transparent 1px 4px)"');
+  });
+
   test('a bed is a plain box that takes a press, not a button, laid only when a pointer first comes to the core', () => {
     const tray = block(reader, 'component', 'CoreTray');
     expect(tray).toMatch(/view press=toTurn\(b\.first\) class=\(wide \? Bed : BedAcross\) /);
@@ -202,5 +215,42 @@ group('the pairs the Reader adds read', () => {
         expect([text, ground, scheme, lc >= floor]).toEqual([text, ground, scheme, true]);
       }
     }
+  });
+});
+
+// Exact unsets a computed style a row does not take and says so only in its journal: the core's wash was cut to its
+// bed by a computed `clip-path: inset(…)`, which was refused, so every bed was washed and no test saw it. The field's
+// probe now reads the journal (a journey expects it empty on every route), and no contract binds a clip but a path.
+group('what Exact refuses is never shipped silently', () => {
+  test('the probe names each refusal the runtime journals, once and without its time, and nothing else', async () => {
+    const { refusedStyles } = await import('../lib/field/sources');
+    expect(refusedStyles(undefined)).toBe('');
+    expect(refusedStyles([])).toBe('');
+    const journal = [
+      't=120 invalid clip-path value "inset(0% 0 94.878% 0)"; unset',
+      't=130 invalid clip-path value "inset(0% 0 94.878% 0)"; unset',
+      't=140 site 296: clip-path trapped Trap(x { pc: 4 }); unset',
+      't=150 unset padding-right: "-7px" is not a value it takes',
+      't=160 canvas2d: a frame was late',
+      't=170 request 4 (sift) answered',
+    ];
+    expect(refusedStyles(journal)).toBe([
+      'invalid clip-path value "inset(0% 0 94.878% 0)"; unset',
+      'site 296: clip-path trapped Trap(x { pc: 4 }); unset',
+      'unset padding-right: "-7px" is not a value it takes',
+    ].join(' | '));
+  });
+
+  test('no contract binds a clip but a path (Exact refuses a computed clip-path that is not `path()`, `url()` or `none`)', () => {
+    for (const f of readdirSync(UI).filter((f) => f.endsWith('.contract') && !f.endsWith('.test.contract'))) {
+      const bad = [...read(f).matchAll(/clip-path=(?!"path\(|"none"|"url\()[^\s]*/g)].map((m) => m[0]);
+      expect([f, bad]).toEqual([f, []]);
+    }
+  });
+
+  test('a journey reads the probe for refusals on the pan, a sift, a conversation\'s core (wide and narrow) and the assay', () => {
+    const journeys = read('app.test.contract');
+    expect(journeys.match(/expect state probed\.refused == ""/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(read('shapes.contract')).toMatch(/shape FieldProbe\n(?:  [^\n]*\n)*  refused: string\n/);
   });
 });

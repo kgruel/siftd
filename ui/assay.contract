@@ -182,7 +182,7 @@ component AssayBody
             // do (the scroll clips past it); inside its 2 px border its text stands over the plates' figures:
             // `crop - 1` in at the left, `crop - 7` at the right.
             column class=Struck margin-right=6 testId="hero-slab"
-              row align-items="center" column-gap=12 row-gap=4 flex-wrap="wrap" padding=`10px ${assay.crop - 7}px 9px ${assay.crop - 1}px` border-bottom="1px solid var(--line)"
+              row align-items="center" column-gap=12 row-gap=4 flex-wrap="wrap" padding=`10px ${max(0, assay.crop - 7)}px 9px ${max(0, assay.crop - 1)}px` border-bottom="1px solid var(--line)"
                 row align-items="center" gap=8 flex="none" color="ink" role="heading" aria-level=2 aria-label=`The certificate, number ${assay.number}` testId="certificate-head"
                   PanMark(size=14, state="kept")
                   text "the certificate" class=Stamp color="ink.soft"
@@ -192,7 +192,7 @@ component AssayBody
                 // The stamp last in the row, so it ends on the slab's whole-pixel edge and stays sharp.
                 text assay.issued class=Meta testId="assay-issued"
                 text `no. ${assay.number}` class=Stamp color="ink.soft" testId="certificate-number"
-              row column-gap=44 row-gap=24 flex-wrap="wrap" align-items="flex-start" padding=`20px ${assay.crop - 7}px 20px ${assay.crop - 1}px`
+              row column-gap=44 row-gap=24 flex-wrap="wrap" align-items="flex-start" padding=`20px ${max(0, assay.crop - 7)}px 20px ${max(0, assay.crop - 1)}px`
                 // The dividend as the card sets it. The sentence it stands for is read, not shown.
                 column gap=0 width=assay.bodyW max-width="100%" min-width=0 testId="hero"
                   text assay.heroSaid role="heading" aria-level=2 position="absolute" width="0.0625rem" height="0.0625rem" overflow="hidden" clip-path="path('M0 0 Z')" white-space="nowrap" testId="headline"
@@ -216,7 +216,7 @@ component AssayBody
                   for f in assay.certificate.filter(f => not tiled(f.label)) key=f.label
                     Checked(f=f, pick=pick)
               // The foot: the hallmark, the card's own punches (maker, fineness, office, date), drawn once an answer.
-              row padding=`12px ${assay.crop - 7}px 14px ${assay.crop - 1}px` border-top="1px solid var(--line)"
+              row padding=`12px ${max(0, assay.crop - 7)}px 14px ${max(0, assay.crop - 1)}px` border-top="1px solid var(--line)"
                 canvas surface=hallmark(assay.seq) width=assay.hallmarkW height=assay.hallmarkH flex="none" min-height=0 color="ink" color-space="display-p3" aria-hidden=true tabindex=-1 testId="hallmark"
 
             // ---- Plate I: the token ledger, across the table.

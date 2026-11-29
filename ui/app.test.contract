@@ -295,6 +295,48 @@ test "a label goes on and comes off"
   clock data
   expect tree missing "label-keep"
 
+// Exact unsets a computed style a row does not take and says so only in its journal (the core's wash was cut by a
+// computed clip that was refused, so every bed was washed). The probe reads the journal: nothing the views bind is
+// refused on the pan, a sift, a conversation's core stepped through with a layer on, and the assay.
+test "no style the views bind is refused: the pan, a sift, a conversation's core stepped through, the assay"
+  clock data
+  clock settle
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  tap "row-01A"
+  clock data
+  clock settle
+  expect tree has "core-wash-bed"
+  tap "core" hover
+  clock data
+  tap "bed-2"
+  clock data
+  type "reader-scroll" key "k"
+  clock data
+  tap "layer-calls"
+  clock data
+  tap "face-assay"
+  clock data
+  clock settle
+  expect tree has "hero-figure"
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+
+test "no style the views bind is refused on a narrow window: a conversation's core lying across it"
+  size 390x844
+  at "/c/01A"
+  clock data
+  clock settle
+  expect tree has "core-wash-bed"
+  type "reader-scroll" key "j"
+  clock data
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+
 test "the assay weighs the pan, and its lines are meshes"
   clock data
   clock settle

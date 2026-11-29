@@ -512,13 +512,16 @@ component CoreTray
           box-sizing="border-box" border=(total > 0 ? "1px solid var(--line.strong)" : "1px dashed var(--ink.faint)")
           // The bed you are on, washed in pyrite's pale behind the painting (so what was asked and what is held keep
           // their ink; the clear parts show the wash and the ground's ruled lines, redrawn on it in the same
-          // phase). A box of its own with the wash its only child, cut to the bed by a clip, so a step restyles
-          // nothing beside it.
+          // phase). A box of its own whose one child is the bed's window (placed by `top`/`height` down an upright
+          // core, `left`/`width` along one lying across; Exact refuses a computed `clip-path` but for `path()`),
+          // so a step restyles nothing beside it. Down an upright core the ruled wash inside the window is the
+          // whole core's height, set back by the window's own top, so its lines fall where the ground's do.
           if total > 0 and hereSpan > 0
             view position="absolute" top=0 left=0 right=0 bottom=0 pointer-events="none" aria-hidden=true testId="core-wash"
-              view position="absolute" top=0 left=0 right=0 bottom=0 background-color="kept.wash"
-                background-image="repeating-linear-gradient(0deg, ink.faint 0 1px, transparent 1px 4px)"
-                clip-path=(wide ? `inset(${hereTop * 100}% 0 ${(1 - hereTop - hereSpan) * 100}% 0)` : `inset(0 ${(1 - hereTop - hereSpan) * 100}% 0 ${hereTop * 100}%)`)
+              view position="absolute" overflow="hidden" testId="core-wash-bed"
+                top=(wide ? pct(hereTop) : 0) height=(wide ? pct(hereSpan) : "100%") left=(wide ? 0 : pct(hereTop)) width=(wide ? "100%" : pct(hereSpan))
+                view position="absolute" left=0 width="100%" top=(wide ? pct(-hereTop / hereSpan) : 0) height=(wide ? pct(1 / hereSpan) : "100%")
+                  background-color="kept.wash" background-image="repeating-linear-gradient(0deg, ink.faint 0 1px, transparent 1px 4px)"
           // The beds at rest, painted in one: what was asked, and what is held back.
           if art.length > 0
             view position="absolute" top=0 left=0 right=0 bottom=0 pointer-events="none" aria-hidden=true
