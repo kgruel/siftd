@@ -24,7 +24,7 @@ import { LOUPE_OMEGA, LOUPE_R, distort, inBand, magnification, pick, reveal, rev
 import { snapSpan } from './clock';
 import { eachIn } from './grid';
 import { crestAt, drawStrata, lerpStrata } from './strata';
-import { ghostSummary, ghostsOf } from './ghosts';
+import { drawGhostLabels, ghostSummary, ghostsOf } from './ghosts';
 import { BAY_JEWEL_SCALE, BEADS } from '../table';
 
 type C = Ctx2D;
@@ -854,7 +854,7 @@ function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
   if (g.n === 0) return;
   const ax = new Float32Array(g.n), ay = new Float32Array(g.n), boost = new Float32Array(g.n);
   for (let q = 0; q < g.n; q++) {
-    const i = g.i[q]!, x0 = S.x[i]!, y0 = S.y[i]!, x1 = g.x[q]!, y1 = g.y[q]!, m = t.mass[i]!;
+    const i = g.i[q]!, x0 = S.x[i]!, y0 = S.y[i]!, x1 = g.bx[q]!, y1 = g.by[q]! - g.br[q]!, m = t.mass[i]!;
     // The apex a toss of J/m would reach, lower for the dear; a short hop lofts less, and none leaves the stage.
     const loft = (120 / Math.sqrt(m)) * Math.max(0.45, Math.min(1, Math.abs(x1 - x0) / 300));
     ax[q] = (x0 + x1) / 2; ay[q] = Math.max(6, Math.min(y0, y1) - loft);
@@ -871,7 +871,7 @@ function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
       for (let q = 0; q < g.n; q++) {
         const i = g.i[q]!;
         if (S.c[i] !== col) continue;
-        const x0 = S.x[i]!, y0 = S.y[i]!, x1 = g.x[q]!, y1 = g.y[q]!, cx = ax[q]!, cy = ay[q]!;
+        const x0 = S.x[i]!, y0 = S.y[i]!, x1 = g.bx[q]!, y1 = g.by[q]! - g.br[q]!, cx = ax[q]!, cy = ay[q]!;
         for (let k = 0; k < GHOST_RAMP.length; k++) {
           if (Math.max(1, Math.round(GHOST_RAMP[k]! * boost[q]! * GHOST_LEVELS / 0.66)) !== lv) continue;
           // The k-th quarter of the quadratic, as its own quadratic (its blossom).
@@ -886,14 +886,23 @@ function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
       }
       if (any) c.stroke();
     }
-    // Where each lands: a tiny mark on the surface it would rest on.
-    c.fillStyle = rgbaOf(P.ore[col]!, P.dark ? 0.95 : 0.85);
-    for (let q = 0; q < g.n; q++) {
-      const i = g.i[q]!;
-      if (S.c[i] !== col) continue;
-      c.fillRect(g.x[q]! - 1.25, g.y[q]! - 0.5, 2.5, 1);
+    // Where each lands: a small ghost bead, an open ring in its ore (fainter the older past an edge).
+    c.lineWidth = 0.9;
+    for (let lv = 1; lv <= GHOST_LEVELS; lv++) {
+      c.strokeStyle = rgbaOf(P.ore[col]!, (lv / GHOST_LEVELS) * (P.dark ? 0.9 : 0.82));
+      c.beginPath();
+      let any = false;
+      for (let q = 0; q < g.n; q++) {
+        if (S.c[g.i[q]!] !== col || Math.max(1, Math.round(g.a[q]! * GHOST_LEVELS)) !== lv) continue;
+        const x = g.bx[q]!, y = g.by[q]!, r = g.br[q]!;
+        c.moveTo(x + r, y); c.arc(x, y, r, 0, TAU);
+        any = true;
+      }
+      if (any) c.stroke();
     }
+    c.lineWidth = 0.75;
   }
+  drawGhostLabels(c, P, g);
   c.restore();
 }
 

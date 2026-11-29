@@ -84,3 +84,95 @@ group('the sample', () => {
     expect(ghostsOf(t, 0).n).toBe(13);
   });
 });
+
+group('out of the window: a talus of ghost beads in the gutter, and a caption', () => {
+  /** A bay holding the oldest `b` (and the newest `a`); everything held goes to the pan, mostly outside its clock. */
+  const split = (a: number, b: number, arrange = 'when', n = 2400) => {
+    const items = world(n, { every: DAY / 20 });
+    const band = items.map((_, i) => (i < a || i >= n - b ? 0 : 1));
+    return lay(items, { committed: 1, band, route: items.map(() => 1), stack: 'q', arrange }).t;
+  };
+
+  test('WHEN: beads on the gutter\'s floor, ordered by time (older further out and fainter), never a stack of dashes', () => {
+    const t = split(0, 600), g = ghostsOf(t, 0), k = t.clock!, floor = t.fieldY + t.fieldH;
+    expect(g.early).toBe(g.edge);
+    expect(g.early).toBeGreaterThan(500);
+    const out = range(0, g.n).filter((q) => t.at[g.i[q]!]! < k.t0);
+    // (The clock is padded a little: the newest of them land inside it.)
+    expect(out.length).toBeGreaterThan(g.n - 8);
+    // Nearest in time first.
+    out.sort((p, q) => t.at[g.i[q]!]! - t.at[g.i[p]!]!);
+    let lastX = Infinity, lastA = Infinity;
+    const cols = new Map<number, number[]>();
+    for (const q of out) {
+      const x = g.bx[q]!, y = g.by[q]!, r = g.br[q]!;
+      expect(r).toBeGreaterThanOrEqual(2);
+      expect(r).toBeLessThanOrEqual(2.5);
+      // Inside the gutter: between its outer edge and the clock's start, clear of both.
+      expect(x - r).toBeGreaterThanOrEqual(k.x0 - 28 + 3);
+      expect(x + r).toBeLessThanOrEqual(k.x0 - 2);
+      expect(y + r).toBeLessThanOrEqual(floor);
+      expect(x).toBeLessThanOrEqual(lastX + 1e-6);
+      expect(g.a[q]!).toBeLessThanOrEqual(lastA + 1e-6);
+      lastX = x; lastA = g.a[q]!;
+      const col = Math.round(x * 10);
+      cols.set(col, [...(cols.get(col) ?? []), y]);
+    }
+    // A talus, not a ladder: several columns, the one at the clock's edge the tallest, each resting on the floor.
+    expect(cols.size).toBeGreaterThanOrEqual(3);
+    const heights = [...cols.entries()].sort((p, q) => q[0] - p[0]).map(([, ys]) => ys.length);
+    expect(heights[0]).toBe(Math.max(...heights));
+    for (const [, ys] of cols) expect(Math.max(...ys) + 2).toBeGreaterThan(floor - 1.5);
+    // The oldest is fainter than the nearest, but still there.
+    expect(g.a[out[out.length - 1]!]!).toBeLessThan(0.5);
+    expect(g.a[out[out.length - 1]!]!).toBeGreaterThan(0.3);
+    // The caption: the whole count, over the talus, starting at the gutter's outer edge.
+    const cap = g.labels.find((l) => l.text.endsWith('EARLIER'))!;
+    expect(cap.text).toBe(`${g.early} EARLIER`);
+    expect(cap.align).toBe('left');
+    expect(cap.x).toBeLessThan(k.x0 - 20);
+    const top = Math.min(...out.map((q) => g.by[q]! - g.br[q]!));
+    expect(cap.y).toBeLessThan(top);
+    expect(cap.y).toBeGreaterThan(t.fieldY);
+  });
+
+  test('later ones: the right pad, the caption ending at its outer edge', () => {
+    const t = split(500, 0), g = ghostsOf(t, 0), k = t.clock!;
+    expect(g.late).toBeGreaterThan(400);
+    for (let q = 0; q < g.n; q++) {
+      if (t.at[g.i[q]!]! <= k.t1) continue;
+      expect(g.bx[q]! - g.br[q]!).toBeGreaterThanOrEqual(k.x1 + 2);
+      expect(g.bx[q]! + g.br[q]!).toBeLessThanOrEqual(k.x1 + 28 - 3);
+    }
+    const cap = g.labels.find((l) => l.text.endsWith('LATER'))!;
+    expect(cap.text).toBe(`${g.late} LATER`);
+    expect(cap.align).toBe('right');
+  });
+
+  test('PLATE: they keep their cost height, ordered across the gutter by time, as a column', () => {
+    const t = split(0, 600, 'plate'), g = ghostsOf(t, 0), k = t.clock!;
+    expect(g.n).toBeGreaterThan(60);
+    const ys = Array.from(g.by);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(30);
+    for (let q = 0; q < g.n; q++) {
+      if (t.at[g.i[q]!]! >= k.t0) continue;
+      expect(g.bx[q]!).toBeLessThan(k.x0);
+      expect(g.by[q]!).toBeGreaterThanOrEqual(t.fieldY);
+    }
+  });
+
+  test('no window to leave (WHERE): no gutter and no caption', () => {
+    const t = split(0, 600, 'ws'), g = ghostsOf(t, 0);
+    expect(g.edge).toBe(0);
+    expect(g.labels.some((l) => /EARLIER|LATER/.test(l.text))).toBe(false);
+  });
+});
+
+group('the sample, small', () => {
+  test('a few held: all drawn', () => {
+    const items = world(500, { nullEvery: 1 });
+    const band = items.map((_, i) => (i < 13 ? 0 : 1));
+    const { t } = lay(items, { committed: 1, band, route: items.map(() => 1), stack: 'q' });
+    expect(ghostsOf(t, 0).n).toBe(13);
+  });
+});

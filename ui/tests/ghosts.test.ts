@@ -111,7 +111,8 @@ group('landing in the pan', () => {
       const seenAt = new Set<string>();
       const order = Array.from({ length: g.n }, (_, q) => q).filter((q) => outside(g.i[q]!))
         .sort((a, b) => (older ? t.at[g.i[b]!]! - t.at[g.i[a]!]! : t.at[g.i[a]!]! - t.at[g.i[b]!]!));
-      expect(order.length).toBeGreaterThan(150);
+      // The gutter's talus holds a few dozen: the caption carries the count.
+      expect(order.length).toBeGreaterThan(40);
       let last = older ? Infinity : -Infinity;
       for (const q of order) {
         const x = g.x[q]!;
