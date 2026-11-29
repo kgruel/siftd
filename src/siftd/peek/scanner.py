@@ -138,6 +138,22 @@ def _discover_files(
     return discovered
 
 
+def list_active_session_paths(*, threshold_seconds: int = 7200) -> list[Path]:
+    """Paths of session files modified within ``threshold_seconds`` — no parsing.
+
+    The discovery half of :func:`list_active_sessions`, for callers that only
+    need *which* files are live (search's active-session exclusion keys off
+    ``ingested_files.path``). Returning paths costs one ``stat`` per candidate
+    file; building a :class:`SessionInfo` additionally assembles every file —
+    a full JSONL parse — to project workspace, model and exchange metadata the
+    caller does not read.
+    """
+    return [
+        file_info.path
+        for file_info in _discover_files(threshold_seconds, include_inactive=False)
+    ]
+
+
 def _get_glob_patterns(module) -> list[str]:
     """Get glob patterns for an adapter.
 
