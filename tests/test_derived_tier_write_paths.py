@@ -134,9 +134,15 @@ def test_empty_slice_returns_zero_stats(tmp_path):
 
 
 def test_receive_rebuilds_derived_tier(tmp_path):
-    """receive_database (the live sync path → merge_database) rebuilds the
-    target's rollup, picking up BOTH the merged conversations and the target's
-    own pre-existing rows (a full rebuild, so prior staleness is repaired)."""
+    """receive_database (the live sync path → merge_database) leaves the target's
+    rollup current for BOTH the merged conversations and the target's own rows.
+
+    The merge maintains the tier inside its own transaction when it was current
+    at entry (a per-conversation delta over what the merge touched — see
+    `test_rollup_delta.py` for the row-for-row equivalence); a target whose flag
+    says otherwise gets a full rebuild post-commit instead, which is also what
+    repairs an older staleness.
+    """
     target = tmp_path / "team.db"
     make_db(target, conversations=[{"external_id": "conv-B"}])
     source = make_db(tmp_path / "incoming.db", conversations=[{"external_id": "conv-A"}])
