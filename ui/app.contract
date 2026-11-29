@@ -12,7 +12,7 @@
 // the columns drawn here and the grains flying over them land on the same
 // numbers. MOTION.md is the timing sheet for everything that moves.
 use Time, Viewport, Geo, Mesh, Share, Bin, Decade, Row, Hint, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Quote, Transcript, Call, Reply, Assay, Aim, FloorSheet from "./shapes.contract"
-use Stamp, Fact, Meta, Display, PanMark, plural, RowLine, Caret from "./parts.contract"
+use Stamp, Fact, Meta, Display, KeySwitch, PanMark, plural, RowLine, Caret from "./parts.contract"
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
 use AssayPage, CardPage from "./assay.contract"
@@ -752,11 +752,9 @@ component App
           if wide
             text (hintAt >= 0 ? "return takes it" : draft != "" ? "return stands it up" : stack != "" and typing ? "backspace lifts the last" : typing ? "" : "press / to sift") class=Stamp aria-hidden=true flex="none"
         // Sound, off until switched on; remembered. (Silent on a phone: touch plays nothing.)
+        // A boxed key, latched down while it is on (parts.contract `KeySwitch`).
         if wide
-          button press=toggleSound appearance="none" cursor="pointer" height=24 flex="none" display="flex" align-items="center" gap=5 padding="0 7px" border-radius=2 class=Stamp
-            border=(soundOn ? "1px solid var(--kept)" : "1px solid var(--line)") color=(soundOn ? "kept.ink" : "ink.mute")
-            aria-pressed=soundOn aria-label="Sound" title=(soundOn ? "Sound is on" : "Sound is off") testId="sound"
-            text (soundOn ? "sound" : "quiet")
+          KeySwitch(label=(soundOn ? "sound" : "quiet"), said="Sound", tip=(soundOn ? "Sound is on" : "Sound is off"), tid="sound", on=soundOn, still=still, press=toggleSound)
         button press=toggleHelp appearance="none" cursor="pointer" width=24 height=24 flex="none" display="flex" align-items="center" justify-content="center" border-radius=2 class=Stamp
           border=(help ? "1px solid var(--kept)" : "1px solid var(--line)") color=(help ? "kept.ink" : "ink.mute")
           id="help" aria-label="What you can write, and the keys" aria-expanded=help testId="help"
