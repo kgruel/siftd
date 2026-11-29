@@ -893,6 +893,9 @@ class TestSchemaStability:
         "sync_inbox",
         # FTS5 virtual table (shows as type='table' in sqlite_master)
         "content_fts",
+        # Derived-tier tripwire (create-if-missing on write-open, no version bump):
+        # which derived products an unindexed write has dated.
+        "derived_state",
         # Polymorphic event tables (schema v4+, legacy tables dropped in v6)
         "events",
         "event_response",

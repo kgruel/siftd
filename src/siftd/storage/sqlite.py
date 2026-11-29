@@ -28,6 +28,7 @@ from siftd.ids import ulid as _ulid
 from siftd.model_names import parse_model_name
 from siftd.storage.attributes import set_attribute
 from siftd.storage.blobs import reset_blob_batch
+from siftd.storage.derived_state import FTS, dirty_scope, ensure_derived_state
 from siftd.storage.events import (
     ensure_event_tool_call_triggers,
     ensure_polymorphic_cleanup_triggers,
@@ -36,7 +37,7 @@ from siftd.storage.events import (
     insert_event_response,
     insert_event_tool_call,
 )
-from siftd.storage.fts import ensure_fts_table, index_conversations
+from siftd.storage.fts import ensure_fts_table, index_conversations, reconcile_fts_state
 from siftd.storage.links import insert_conversation_link
 from siftd.storage.queries import ensure_workspace_pins_table
 from siftd.storage.search_log import ensure_search_log_tables
@@ -473,6 +474,20 @@ def open_database(
             ensure_event_tool_call_triggers(conn)
             # Ensure polymorphic cascade-cleanup triggers exist (idempotent).
             ensure_polymorphic_cleanup_triggers(conn)
+
+            # The FTS dirty tripwire, after the migrations that create
+            # `event_content` (v4) — its triggers are attached to that table, so
+            # an older schema reaching this line without the migration would
+            # fail here. A table, trigger or flag row created just now means the
+            # recorded value cannot be trusted, so re-derive it once here
+            # (Θ(event_content), on a write-open that already holds the write
+            # lock). A flag that was already dirty is *not* re-derived: every
+            # index-writing path settles it in the same transaction as its
+            # content writes, so rollback keeps them in step, and re-counting on
+            # every write-open would charge each search's capture open for a
+            # fact a rebuild has to resolve anyway.
+            if ensure_derived_state(conn):
+                reconcile_fts_state(conn)
 
             # Stamp schema version after successful migrations
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -3359,6 +3374,13 @@ def store_conversation(
     """
     harness_id = harness_id_for_conversation(conn, conversation)
 
+    # Snapshot the dirty flag before this conversation's content writes, so
+    # ``index_conversations`` below can clear it: this scope covers exactly the
+    # rows it just wrote. A flag that was already dirty describes a write this
+    # indexer never saw (an out-of-band edit, a backfill), and clearing it here
+    # would hide that drift until someone rebuilt the index.
+    fts_scope = dirty_scope(conn, FTS)
+
     # Get or create provider (derived from harness source)
     provider_id = None
     if conversation.harness.source:
@@ -3440,6 +3462,7 @@ def store_conversation(
     # One index write for the whole conversation, after every event_content row
     # it owns exists. Insert-only: this conversation id was minted above.
     index_conversations(conn, [conversation_id])
+    fts_scope.settle(conn)
 
     if commit:
         conn.commit()
@@ -3604,6 +3627,12 @@ def delete_conversations(conn: sqlite3.Connection, conversation_ids: Sequence[st
         return
     ids = [(cid,) for cid in conversation_ids]
 
+    # This closure removes a conversation's content *and* its index rows, so it
+    # leaves the index a function of what remains — it can settle the flag it
+    # set. Same rule as ``store_conversation``: only if the flag was clean
+    # entering, since anything already dirty is someone else's uncovered write.
+    fts_scope = dirty_scope(conn, FTS)
+
     # One temp table, and each DELETE below runs exactly once against it. Both
     # halves of that matter. It sidesteps SQLITE_MAX_VARIABLE_NUMBER (a
     # replacing merge can carry thousands of ids against a historical floor of
@@ -3632,6 +3661,7 @@ def delete_conversations(conn: sqlite3.Connection, conversation_ids: Sequence[st
         )
     finally:
         conn.execute("DROP TABLE _deleting_convs")
+    fts_scope.settle(conn)
 
 
 def delete_conversation(conn: sqlite3.Connection, conversation_id: str) -> None:

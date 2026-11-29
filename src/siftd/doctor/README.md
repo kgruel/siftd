@@ -85,6 +85,7 @@ that only reads a cached count is `fast`; one that walks the filesystem is
 | `freelist` | [checks/freelist.py](checks/freelist.py) | fast | SQLite freelist pages (reclaimable with VACUUM) |
 | `fts-integrity` | [checks/fts_integrity.py](checks/fts_integrity.py) | fast | FTS5 search index integrity |
 | `fts-stale` | [checks/fts_stale.py](checks/fts_stale.py) | fast | FTS5 search index out of sync with content tables |
+| `fts-tripwire` | [checks/fts_tripwire.py](checks/fts_tripwire.py) | fast | FTS dirty flag and its event_content triggers are intact |
 | `ingest-errors` | [checks/ingest_errors.py](checks/ingest_errors.py) | fast | Files that failed ingestion (recorded with error) |
 | `ingest-pending` | [checks/ingest_pending.py](checks/ingest_pending.py) | slow | Files discovered by adapters but not yet ingested |
 | `orphaned-chunks` | [checks/orphaned_chunks.py](checks/orphaned_chunks.py) | fast | Embedding chunks referencing deleted conversations |

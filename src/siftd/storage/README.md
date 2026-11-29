@@ -29,6 +29,7 @@ See [Storage](../../../docs/concepts/storage.md) for where data lives, deduplica
 | [attributes.py](attributes.py) | Read/write operations for the polymorphic attributes table (schema v4). |
 | [blobs.py](blobs.py) | Content-addressable blob storage for deduplication. |
 | [conversation_stats.py](conversation_stats.py) | Materialized conversation stats table. |
+| [derived_state.py](derived_state.py) | Dirty flags for the derived tier: which derived products an unindexed write has dated. |
 | [embeddings.py](embeddings.py) | Embeddings storage for semantic search. |
 | [events.py](events.py) | Writer and reader functions for the polymorphic events schema (schema v4). |
 | [filters.py](filters.py) | Dynamic WHERE clause builder for conversation filters. |
