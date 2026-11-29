@@ -173,8 +173,8 @@ longer for every 36 px it still has to travel (to 4 px) and settles to 1 px as
 it lands. It is laid in the same frame as the grain, one path an offset, and
 only where beads are drawn: a flight of more than 2,000 awake grains, or the
 dense field's squares, casts nothing. By Night nothing casts; a grain bound for
-a bay flies as its pale silhouette, one bound for the pan in its ore, so a
-commit shows what each mesh caught the moment it is caught.
+a bay flies as the unexposed paper with its ore as its rim, one bound for the pan
+in its ore, so a commit shows what each mesh caught the moment it is caught.
 
 **Painting.** A new answer's paint waits for the next animation frame: the
 args draw in the input's own task only retargets, so the list's task carries

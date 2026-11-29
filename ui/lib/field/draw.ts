@@ -19,7 +19,7 @@
 // streaks, at modest alpha.
 // A draw returns true while anything moves; at rest nothing runs.
 import type { Ctx2D, Frame } from '../../app.contract.d.ts';
-import { ALPHAS, COLOURS, darkFromInk, paint, type Paint } from './palette';
+import { ALPHAS, CAST_ALPHA, COLOURS, darkFromInk, paint, type Paint } from './palette';
 import { DIAMOND, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, targetsFor, type Strata, type Targets } from './store';
 import { NODES, S, followed, landAll, retarget, step, wires, wiresAwake, type Wire } from './sim';
 import { EDGE, LOUPE_OMEGA, LOUPE_R, LOUPE_W, LOUPE_ZONE, distort, inBand, magnification, pick, reveal, revealing, shownAt } from './lens';
@@ -605,8 +605,11 @@ export const FIN_W = 10, FIN_LIFT = 4;
 export const FIN_HEAD = 4, FIN_FOOT = 4 + FIN_LIFT;
 /** A bar screen's spacers: a tie across its bars every this many pitches, so a coarse screen and a fine one differ in rhythm, not only in slot width. */
 export const BAR_TIES = 6;
-/** By Day, the fin's shadow on the wall; and how deep the wall seen through an opening is in it. */
-export const FIN_SHADOW = 0.17, FIN_VOID = 0.24;
+/**
+ * By Day, the fin's shadow on the wall, and how deep in it the wall seen through an opening is: what lies on the
+ * floor casts `shadow` at one density, a bead's (CAST_ALPHA); what stands in the chrome (a key, a slab) casts it solid.
+ */
+export const FIN_SHADOW = CAST_ALPHA, FIN_VOID = CAST_ALPHA;
 /** A built fin's footing (px past each side, its thickness) and the datum under it (a ▼: half its width, its gap below the floor). */
 export const DATUM = { foot: 2, plate: 2, half: 3, gap: 4 } as const;
 

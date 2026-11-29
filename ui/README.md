@@ -43,9 +43,11 @@ below it at the full width of the window.
   commonest lowest), with 8 to 12 of its costliest along the crest as jewels.
   Its strata read as sediment: a faint bedding line along each contact and one
   faint contour inside each band thick enough to hold one, read as a section's
-  lines; what a bay holds casts nothing and is matte by Day, and by Night it is
-  a pale silhouette on the print (its lab only whispered), so the lit ores are
-  what is kept. Height follows the catch: a pile grows with
+  lines; what a bay holds casts nothing and is a flat body with its lab in the
+  line: by Day each band one flat fill of its lab's ore, matte; by Night the
+  unexposed paper of the print, one tone for every lab, its crest, each contact
+  and each bead's rim drawn 1 px in its lab's ore, so the lit ores are what is
+  kept and a bay still says which labs it holds. Height follows the catch: a pile grows with
   its count up to a cap, and a mound starts at that cap and grows on a log of
   what it holds to the bay's full height at everything. The readout says what
   the priced part cost (`$X`, with `held` only when every bay has room for it,
@@ -197,7 +199,7 @@ field is a short strip of the grains instead of the stage.
 | `lib/mesh.ts` | The mesh grammar above. |
 | `lib/table.ts` | The geometry: the only place a length is decided, so the columns and the grains land on the same numbers. Also where every grain rests: the mounds (`placeMounds`, `pour`), the dense horizon and its jewels (`horizonOf`), the bays (`pileBays`: `beadPile`, `mound`, `plateDrift`). |
 | `lib/sift.ts` | The `sift` source: meshes, shares and the strip's `+N`, rows (a parent and its kept sub-agents folded into one), the tray, hints, a bay's readout and lift note (`readoutOf`). |
-| `lib/field/` | The field: `sim.ts` (the mass-weighted springs), `draw.ts` (the surfaces: still, fly, the loupe's own, the narrow strip), `store.ts` (what a sift writes for the draw, by sequence number), `grid.ts` (hit-testing), `lens.ts` (the loupe, its reveal of the dense pan's real grains, and the nearest-grain rule), `strata.ts` (the one strata renderer: the dense horizon, a bay's sediment, the plate's drift, and their morph), `ghosts.ts` (where a bay's grains would land were its mesh lifted: the sample, the arcs, the counts), `clock.ts` (the time axis, the brush and the crosshair's reading), `palette.ts` (the field's colours, copied from `app.tamber`, one ramp a lab, and by Night the held silhouettes), `card.ts` (the loupe's card: its facts, its counted size, where it stands), `sources.ts` (what the draw cannot say to the view: the card, the brush, the probe), `index.ts`. |
+| `lib/field/` | The field: `sim.ts` (the mass-weighted springs), `draw.ts` (the surfaces: still, fly, the loupe's own, the narrow strip), `store.ts` (what a sift writes for the draw, by sequence number), `grid.ts` (hit-testing), `lens.ts` (the loupe, its reveal of the dense pan's real grains, and the nearest-grain rule), `strata.ts` (the one strata renderer: the dense horizon, a bay's sediment, the plate's drift, and their morph), `ghosts.ts` (where a bay's grains would land were its mesh lifted: the sample, the arcs, the counts), `clock.ts` (the time axis, the brush and the crosshair's reading), `palette.ts` (the field's colours, copied from `app.tamber`, one ramp a lab, and by Night the held paper), `card.ts` (the loupe's card: its facts, its counted size, where it stands), `sources.ts` (what the draw cannot say to the view: the card, the brush, the probe), `index.ts`. |
 | `lib/reader.ts`, `lib/transcript.ts` | The `transcript`, `callDetail` and `tag` sources; a conversation as events, layers, folds and strata. |
 | `lib/assay.ts` | The `assay` source. |
 | `lib/economy.ts`, `lib/alluvial.ts`, `lib/days.ts`, `lib/dial.ts` | The almanac's numbers, with no clock and no drawing: the cache dividend and token ledger, the five-stage flow, the dot calendar, the 24-hour dial. |
@@ -252,7 +254,17 @@ Rules that are easy to break:
   a source over the same module state (`lib/field/sources.ts`). Sounds are played
   from actions.
 - **Resting grains are drawn `source-over`.** `lighter` burnt the peaks white in
-  light mode; added light is kept for the heaviest few in dark mode.
+  light mode; added light is kept for the heaviest few in dark mode. No stone
+  carries a glint: the lit ore is the fill itself.
+- **Held is a flat body; the lab is in the line.** A bay's band is one flat fill,
+  no tone ramp (only the pan's horizon, kept matter, keeps its ramp): its ore by
+  Day; by Night the paper (`PAPER`, chalk at 0.16 over the bath, the same for
+  every lab) with its crest and contacts, and a held bead's rim, 1 px in its
+  Night ore, no light added (`lib/field/strata.ts`, `palette.ts`).
+- **Two shadow densities, by what casts.** What lies on the floor (a bead, a
+  fin, and the wall seen through a fin's openings) casts `shadow` at 0.30
+  (`CAST_ALPHA`); what stands in the chrome (a key, a slab) casts it solid. Two
+  offset recipes, the slab's and the key's, and no third.
 - **A `~` draft must not search.** Each search writes a row to the owner's
   search log, so a meaning is asked for once, when Return commits it.
 - **Never query `/api/v1/search` against a real archive in development.** For
