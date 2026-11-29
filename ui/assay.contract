@@ -10,7 +10,7 @@
 // tables never move. Canvases are hidden from assistive technology and out of the
 // Tab order: each pressable mark on them has a real button as its twin.
 use Assay, Line, Fact, Figure, KindRow, FlowStage, FlowItem, Aim, Spot, WeekRow, ToolRow, ToolNote, FloorRow, FloorSheet, LabelRow, Row, Quote from "./shapes.contract"
-use Stamp, Meta, Display, PanMark, RowLine, KeySwitch, Key from "./parts.contract"
+use Stamp, Tag, Meta, Display, PanMark, RowLine, KeySwitch, Key from "./parts.contract"
 use Fact as FactStyle from "./parts.contract"
 use Mark from "./marks.contract"
 
@@ -753,9 +753,10 @@ component FloorLine
                   if sheet.labels.length > 0
                     text "labels" class=Stamp color="ink.soft"
                     row gap=6 flex-wrap="wrap"
+                      // A label is a tag, as in the list: the stamp face in a 1 px box.
                       for l in sheet.labels key=l.label
-                        button press=pick(l.token) appearance="none" cursor="pointer" font-size=11 padding="1px 6px" border="1px solid var(--line)" border-radius=2 color="ink.soft" aria-label=`Label ${l.label}, ${l.value}. Sift by it.`
-                          text `${l.label} ${l.value}`
+                        button press=pick(l.token) appearance="none" cursor="pointer" padding=0 aria-label=`Label ${l.label}, ${l.value}. Sift by it.`
+                          text `${l.label} ${l.value}` class=Tag padding="1px 4px" border="1px solid var(--ink.faint)" border-radius=2 white-space="nowrap"
             column gap=6
               text "swarms" class=Stamp color="ink.soft"
               if sheet.swarm > 0

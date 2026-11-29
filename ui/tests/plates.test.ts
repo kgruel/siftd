@@ -364,6 +364,8 @@ test('the assay’s plates are minted specimens: each numeral the rare large sta
   // Hue is the lab's alone: a service's mark is ink, as on the pan's strip.
   const floor = contract.split('\ncomponent FloorLine\n')[1]!.split('\n\n')[0]!;
   expect(floor).toContain('row gap=3 flex="0 0 3.4rem" color="ink.soft" aria-hidden=true');
+  // A floor's labels are tags, as the list's are: the stamp face in a 1 px box of the faint ink.
+  expect(contract).toMatch(/for l in sheet\.labels key=l\.label\n\s*button press=pick\(l\.token\)[^\n]*\n\s*text `\$\{l\.label\} \$\{l\.value\}` class=Tag padding="1px 4px" border="1px solid var\(--ink\.faint\)" border-radius=2/);
   // `ink.faint` is for hairlines and marks, never text (a "–" is the quiet ink).
   for (const l of contract.split('\n').filter((l) => /^\s*text\b/.test(l))) expect([l.trim(), l.includes('"ink.faint"')]).toEqual([l.trim(), false]);
 });
