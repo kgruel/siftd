@@ -145,8 +145,8 @@ component Caret
     toggle: action
   view
     if r.fold != ""
-      button press=toggle appearance="none" cursor="pointer" flex="none" width=22 align-self="flex-start" display="flex" align-items="center" justify-content="flex-start" color="ink.soft" font-size=13 tabindex=-1
-        height=(level == "slabs" ? 32 : level == "tall" ? 26 : 20) margin=(level == "rows" ? "8px 0 0" : level == "tall" ? "14px 0 0" : "22px 0 0")
+      button press=toggle appearance="none" cursor="pointer" flex="none" width=22 align-self=(level == "rail" ? "center" : "flex-start") display="flex" align-items="center" justify-content="flex-start" color="ink.soft" font-size=13 tabindex=-1 -exact-hit-slop="2px"
+        height=(level == "slabs" ? 32 : level == "tall" ? 26 : 20) margin=(level == "rail" ? "0" : level == "rows" ? "8px 0 0" : level == "tall" ? "14px 0 0" : "22px 0 0")
         aria-expanded=(r.fold == "open") aria-label=`${r.fold == "open" ? "Fold" : "Unfold"} ${plural(r.swarm, "sub-agent", "sub-agents")}` testId=`fold-${r.id}`
         text (r.fold == "open" ? "▾" : "▸")
     else

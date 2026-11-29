@@ -707,7 +707,7 @@ component App
       if not lost
         head title=(reading and script.title != "" ? `${script.title} · siftd` : weighing ? "The assay · siftd" : carding ? "The specimen card · siftd" : "siftd")
       // The bar: the mark, the field you pour into, and the count.
-      header appearance="none" display="flex" align-items="center" gap=20 padding="0 28px 0 18px" height=52 box-sizing="border-box" flex="none" border-bottom="1px solid var(--line)"
+      header appearance="none" display="flex" align-items="center" gap=20 padding=(wide ? "0 28px 0 16px" : "0 16px") height=52 box-sizing="border-box" flex="none" border-bottom="1px solid var(--line)"
         link href=(path("home") + query) display="flex" align-items="baseline" gap=5 flex="none" color="ink" text-decoration="none" aria-label="siftd: the sieve"
           text "siftd" font-family="Newsreader, Georgia, serif" font-size=23 font-weight=600 letter-spacing=-0.4
           view width=6 height=6 background-color="kept" aria-hidden=true
@@ -1036,7 +1036,7 @@ component App
                         row align-items="center" gap=2 padding="2px 2px 2px 0" border-radius=3 flex="none" background-color="raised" testId=`mesh-${m.n}`
                           border=(tray == m.key ? "1px solid var(--kept)" : "1px solid var(--line)")
                           button press=pull(m.key, m.n) id=`mesh-${m.n}-look` appearance="none" cursor="pointer" display="flex" align-items="center" gap=6 padding="4px 4px 4px 8px" min-height=24
-                            aria-label=`${m.kind} ${m.value}: holding ${m.held}. Show them.` aria-expanded=(tray == m.key) testId=`mesh-${m.n}-look`
+                            aria-label=`${m.kind} ${m.value}: holding ${m.held}${m.heldSaid}. Show them.` aria-expanded=(tray == m.key) testId=`mesh-${m.n}-look`
                             text m.kind class=Plate
                             text m.value font-size=12
                             // What it held, against what it passed: the strip's bays are these now.
@@ -1120,7 +1120,7 @@ component MeshRibbon
         row align-items="center" gap=2 padding="2px 2px 2px 0" border-radius=3 flex="none" background-color="raised" testId=(m.slot ? "slot" : `mesh-${m.n}`)
           border=(tray == m.key ? "1px solid var(--kept)" : m.slot ? "1px dashed var(--ink.faint)" : "1px solid var(--line)")
           button press=pull(m.key, m.n) id=`mesh-${m.n}-look` appearance="none" cursor="pointer" display="flex" align-items="center" gap=6 padding="4px 4px 4px 8px" min-height=26
-            aria-label=`${m.kind} ${m.value}: holding ${m.held}. Show them.` aria-expanded=(tray == m.key) testId=(m.slot ? "slot-plate" : `mesh-${m.n}-look`)
+            aria-label=`${m.kind} ${m.value}: holding ${m.held}${m.heldSaid}. Show them.` aria-expanded=(tray == m.key) testId=(m.slot ? "slot-plate" : `mesh-${m.n}-look`)
             if m.mark != ""
               row color="ink.soft" flex="none"
                 Mark(name=m.mark, size=11)
@@ -1181,15 +1181,15 @@ component PanHead
           if arrange != ""
             row gap=10 align-items="baseline" role="group" aria-label="Arrange the field"
               text "strata" class=Plate aria-hidden=true
-              button press=byWhen appearance="none" class=Plate cursor="pointer" padding="6px 0" aria-pressed=(arrange == "when") color=(arrange == "when" ? "ink" : "ink.mute") text-decoration=(arrange == "when" ? "underline" : "none") aria-label="Arrange the field by when" testId="arrange-when"
+              button press=byWhen appearance="none" class=Plate cursor="pointer" padding="6px 0" -exact-hit-slop="0 5px" aria-pressed=(arrange == "when") color=(arrange == "when" ? "ink" : "ink.mute") text-decoration=(arrange == "when" ? "underline" : "none") aria-label="Arrange the field by when" testId="arrange-when"
                 text "when"
-              button press=byPlate appearance="none" class=Plate cursor="pointer" padding="6px 0" aria-pressed=(arrange == "plate") color=(arrange == "plate" ? "ink" : "ink.mute") text-decoration=(arrange == "plate" ? "underline" : "none") aria-label="Arrange the field as a plate: start time across, cost up" testId="arrange-plate"
+              button press=byPlate appearance="none" class=Plate cursor="pointer" padding="6px 0" -exact-hit-slop="0 5px" aria-pressed=(arrange == "plate") color=(arrange == "plate" ? "ink" : "ink.mute") text-decoration=(arrange == "plate" ? "underline" : "none") aria-label="Arrange the field as a plate: start time across, cost up" testId="arrange-plate"
                 text "plate"
-              button press=byWhere appearance="none" class=Plate cursor="pointer" padding="6px 0" aria-pressed=(arrange == "ws") color=(arrange == "ws" ? "ink" : "ink.mute") text-decoration=(arrange == "ws" ? "underline" : "none") aria-label="Arrange the field by workspace" testId="arrange-ws"
+              button press=byWhere appearance="none" class=Plate cursor="pointer" padding="6px 0" -exact-hit-slop="0 5px" aria-pressed=(arrange == "ws") color=(arrange == "ws" ? "ink" : "ink.mute") text-decoration=(arrange == "ws" ? "underline" : "none") aria-label="Arrange the field by workspace" testId="arrange-ws"
                 text "where"
-              button press=byVia appearance="none" class=Plate cursor="pointer" padding="6px 0" aria-pressed=(arrange == "via") color=(arrange == "via" ? "ink" : "ink.mute") text-decoration=(arrange == "via" ? "underline" : "none") aria-label="Arrange the field by service" testId="arrange-via"
+              button press=byVia appearance="none" class=Plate cursor="pointer" padding="6px 0" -exact-hit-slop="0 5px" aria-pressed=(arrange == "via") color=(arrange == "via" ? "ink" : "ink.mute") text-decoration=(arrange == "via" ? "underline" : "none") aria-label="Arrange the field by service" testId="arrange-via"
                 text "via"
-              button press=byLab appearance="none" class=Plate cursor="pointer" padding="6px 0" aria-pressed=(arrange == "by") color=(arrange == "by" ? "ink" : "ink.mute") text-decoration=(arrange == "by" ? "underline" : "none") aria-label="Arrange the field by lab" testId="arrange-by"
+              button press=byLab appearance="none" class=Plate cursor="pointer" padding="6px 0" -exact-hit-slop="0 5px" aria-pressed=(arrange == "by") color=(arrange == "by" ? "ink" : "ink.mute") text-decoration=(arrange == "by" ? "underline" : "none") aria-label="Arrange the field by lab" testId="arrange-by"
                 text "by"
 
 // One line of the assay strip: a proportional bar, then each part with its
