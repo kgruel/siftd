@@ -452,10 +452,11 @@ export function liftFor(dx: number, span: number, room: number, mass: number): n
 }
 
 /**
- * Every drawn ghost's arc: from its launch on the crest to its bead's top, a cubic whose apex rises
- * with the horizontal distance (lower for the dear), raised only as far as it must to clear every
- * surface on its way (the bays' crests, the pan's heap and columns) and the readouts, and never above
- * the ceiling: where clearing would cross it, the curve's shoulders steepen and its top flattens instead.
+ * Every drawn ghost's arc: from its launch on the crest to its bead's top, a ballistic parabola whose
+ * apex rises with the horizontal distance (lower for the dear), raised only as far as it must to clear
+ * every surface on its way (the bays' crests, the pan's heap and columns) and the readouts, and never
+ * above the ceiling: where a parabola cannot clear under it, a cubic whose shoulders steepen and whose
+ * top flattens instead.
  */
 function arcsOf(t: Targets, g: Ghosts): void {
   if (g.n === 0 || !t.bays[g.bay]) return;
@@ -484,11 +485,11 @@ function arcsOf(t: Targets, g: Ghosts): void {
     reach = Math.min(ceil(x0) <= y0 ? Infinity : y0 - 6, ceil(x3) <= y3 ? Infinity : y3 - 6);
     const room = Math.max(4, hi - ceil((x0 + x3) / 2) - 2);
     const want = hi - liftFor(D, span, room, t.mass[i]!);
-    // Misses: samples inside a surface or a readout, or above the ceiling.
-    const misses = (alpha: number, H: number): [number, number] => {
+    // Misses of a cubic's controls: samples inside a surface or a readout, or above the ceiling.
+    const misses = (c: readonly number[]): [number, number] => {
       let hit = 0, over = 0;
       for (let s = 1; s < S; s++) {
-        const u = s / S, x = cub(x0, x0 + alpha * D, x3 - alpha * D, x3, u), y = cub(y0, H, H, y3, u);
+        const u = s / S, x = cub(x0, c[0]!, c[2]!, x3, u), y = cub(y0, c[1]!, c[3]!, y3, u);
         if (y < ceil(x) - 0.01) over++;
         if (Math.abs(x - x0) < END_FREE || Math.abs(x - x3) < g.br[q]! + END_FREE) continue;
         const xi = Math.round(x);
@@ -497,39 +498,51 @@ function arcsOf(t: Targets, g: Ghosts): void {
       }
       return [hit, over];
     };
-    const apexOf = (H: number) => { let m = Infinity; for (let s = 1; s < S; s++) m = Math.min(m, cub(y0, H, H, y3, s / S)); return m; };
-    let best = { alpha: 1 / 3, H: hi, hit: Infinity };
-    // The control height whose apex is the wanted one (the apex falls monotonically with H).
-    let lo = hi - 4 * (hi - want) - 40, up = hi;
-    for (let it = 0; it < 18; it++) { const mid = (lo + up) / 2; if (apexOf(mid) < want) lo = mid; else up = mid; }
-    const ALPHAS = [1 / 3, 0.2, 0.1, 0.03];
-    search: for (const alpha of ALPHAS) {
-      for (let H = up; ; H -= 3) {
-        const [hit, over] = misses(alpha, H);
+    // First a ballistic path: the parabola through both ends whose apex is at `Ya` (its apex sits
+    // nearer the higher end, so a grain leaving high falls away to a low landing, never runs flat).
+    const ballistic = (Ya: number): number[] => {
+      if (Math.abs(D) < 1) return [x0, Ya, x3, Ya];
+      const s = Math.sqrt(Math.max(1e-6, y0 - Ya) / Math.max(1e-6, y3 - Ya)), xa = (x0 + s * x3) / (1 + s);
+      const a = (y0 - Ya) / Math.max(1e-6, (x0 - xa) ** 2), xm = (x0 + x3) / 2, ym = y0 + 2 * a * (x0 - xa) * (xm - x0);
+      return [x0 + (2 / 3) * (xm - x0), y0 + (2 / 3) * (ym - y0), x3 + (2 / 3) * (xm - x3), y3 + (2 / 3) * (ym - y3)];
+    };
+    // Then, where a parabola cannot clear (a shoulder at the start, a readout over the landing), a cubic
+    // whose shoulders steepen and top flattens: controls at one height H, `alpha` of the way in.
+    const flat = (alpha: number, H: number) => [x0 + alpha * D, H, x3 - alpha * D, H];
+    let best: { c: number[]; hit: number } = { c: ballistic(want), hit: Infinity };
+    search: {
+      for (let Ya = want; ; Ya -= 3) {
+        const c = ballistic(Ya), [hit, over] = misses(c);
         if (over > 0) break;
-        if (hit < best.hit) best = { alpha, H, hit };
+        if (hit < best.hit) best = { c, hit };
         if (hit === 0) break search;
       }
-    }
-    // Still in the way of something (a readout over its landing): a lower arc, under it.
-    if (best.hit > 0) {
-      lower: for (const alpha of ALPHAS) {
-        for (let H = up + 3; H <= Math.max(y0, y3); H += 3) {
-          const [hit, over] = misses(alpha, H);
-          if (over === 0 && hit === 0) { best = { alpha, H, hit }; break lower; }
+      for (const alpha of [0.2, 0.1, 0.03]) {
+        for (let H = Math.min(y0, y3); H > t.fieldY - 200; H -= 3) {
+          const c = flat(alpha, H), [hit, over] = misses(c);
+          if (over > 0) break;
+          if (hit < best.hit) best = { c, hit };
+          if (hit === 0) break search;
         }
       }
+      // Still in the way of something: a lower arc, under it.
+      for (let Ya = want + 3; Ya < hi; Ya += 3) {
+        const c = ballistic(Ya), [hit, over] = misses(c);
+        if (over === 0 && hit === 0) { best = { c, hit }; break search; }
+      }
     }
-    // Nothing within the ceiling: the flattest that stays under it.
+    // Nothing within the ceiling at all: the highest parabola that stays under it.
     if (best.hit === Infinity) {
-      let H = hi;
-      while (misses(0.1, H - 1)[1] === 0 && H > t.fieldY - 200) H -= 1;
-      best = { alpha: 0.1, H, hit: 0 };
+      let Ya = hi - 1;
+      while (Ya > want && misses(ballistic(Ya - 1))[1] === 0) Ya -= 1;
+      best = { c: ballistic(Ya), hit: 0 };
     }
-    const o = q * 8, { alpha, H } = best;
-    g.arc[o] = x0; g.arc[o + 1] = y0; g.arc[o + 2] = x0 + alpha * D; g.arc[o + 3] = H;
-    g.arc[o + 4] = x3 - alpha * D; g.arc[o + 5] = H; g.arc[o + 6] = x3; g.arc[o + 7] = y3;
-    g.rise[q] = hi - apexOf(H);
+    const o = q * 8, c = best.c;
+    g.arc[o] = x0; g.arc[o + 1] = y0; g.arc[o + 2] = c[0]!; g.arc[o + 3] = c[1]!;
+    g.arc[o + 4] = c[2]!; g.arc[o + 5] = c[3]!; g.arc[o + 6] = x3; g.arc[o + 7] = y3;
+    let apex = Infinity;
+    for (let s = 0; s <= S; s++) apex = Math.min(apex, cub(y0, c[1]!, c[3]!, y3, s / S));
+    g.rise[q] = hi - apex;
   }
   // Where arcs run together, each takes a share of the ink, so their sum stays near BEAM_CAP: every arc
   // is laid on a 3 px grid, and its share follows how many others share its cells over its inked half.
