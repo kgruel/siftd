@@ -212,7 +212,7 @@ field is a short strip of the grains instead of the stage.
 | `tools/` | A 20,000-conversation stand-in, a frame sampler, a screenshot tool, the specimen card's PNG saver (`card.mjs`) and the sound generator (`gen-sounds.ts`); see `tools/README.md`. |
 | `app.test.contract`, `tests/` | Browser journeys; unit tests (`tests/pass2-*.test.ts` are the independent test writer's, below). |
 | `assets/fonts/` | Static cuts of the four roles, each with its SIL OFL 1.1 licence beside it ("Identity", below, says where they came from and what was done to them). |
-| `assets/brand/` | The mark: `siftd-mark.svg` (the 64 px master) and `favicon.svg` (16 px, follows the scheme). |
+| `assets/brand/` | The mark: `siftd-mark.svg` (the 64 px master) and `favicon.svg` (the 16 px snap under 24 px, the master from 24 px; follows the scheme). |
 | `assets/sounds/` | The generated one-shots (`tools/gen-sounds.ts` writes them): grains landing, a mesh stood up, lifted or turned, a conversation opened, the brush. `assets/sounds/README.md` lists them. |
 
 The server side it relies on: `visible=lineage|timing|economy` on the
@@ -586,8 +586,12 @@ text colour with a `kept` fleck; `state` is `kept`, `empty` (nothing got
 through: no fleck) or `dashed` (siftd is not answering). The favicon is
 `app.json`'s first `icons` entry: Exact's web build writes the page's
 `<link rel="icon">` from it, one link without `sizes` (and refuses one in
-`host.web.head`), so a tab at 32 px and up draws the 16 px snap too; the second
-entry, the 64 px master, reaches only `manifest.json`.
+`host.web.head`), so that one file holds both drawings and picks by the width
+it is drawn at, with a media query in its own style: under 24 px the 16 px
+snap (two riffles on the pixel grid), at 24 px and up the master's three
+riffles, each in the scheme's ink and pyrite (measured as an image in
+Chromium at 16, 20, 23, 24, 32, 48 and 64 px). The second entry, the 64 px
+master, reaches only `manifest.json`.
 
 ## Sanity checks (November 28, 2026)
 

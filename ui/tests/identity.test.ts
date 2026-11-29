@@ -267,11 +267,20 @@ group('the four type roles', () => {
 });
 
 group('the mark', () => {
-  test('the favicon is the adaptive 16 px pan, the manifest\'s first icon, so the page links it', () => {
+  test('the favicon is the adaptive pan, the manifest\'s first icon, so the page links it: the 16 px snap under 24 px, the master\'s three riffles at 24 and up', () => {
     const manifest = JSON.parse(read('app.json'));
     expect(manifest.icons[0]).toEqual({ src: 'assets/brand/favicon.svg', sizes: 'any', type: 'image/svg+xml' });
     const svg = read('assets/brand/favicon.svg');
-    expect(svg).toContain('viewBox="0 0 16 16"');
+    // One file, two drawings, switched by the width it is drawn at (Exact links one icon for every size).
+    expect(svg).toContain('viewBox="0 0 64 64" width="16" height="16"');
+    expect(svg).toContain('.master { display: none; }');
+    expect(svg).toContain('@media (min-width: 24px) { .snap { display: none; } .master { display: inline; } }');
+    // The snap is the 16 px drawing, four units a pixel; the master is siftd-mark.svg's geometry.
+    const snap = svg.slice(svg.indexOf('<g class="snap" transform="scale(4)">'), svg.indexOf('<g class="master">'));
+    for (const d of ['M14 8A6 6 0 1 1 8 2', 'M10.5 9A3.5 3.5 0 1 1 7 5.5']) expect(snap).toContain(`d="${d}"`);
+    expect(snap).toContain('cx="7" cy="9" r="2"');
+    const master = svg.slice(svg.indexOf('<g class="master">')), mark = read('assets/brand/siftd-mark.svg');
+    for (const m of mark.matchAll(/<(path|circle) class="(?:arc|fleck)"[^>]*\/>/g)) expect(master).toContain(m[0]);
     expect(svg).toContain('@media (prefers-color-scheme: dark)');
     // Its colours are the tokens': ink and kept, Day and Night.
     const T = tokens();
