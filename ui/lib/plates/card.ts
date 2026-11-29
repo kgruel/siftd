@@ -10,7 +10,7 @@ import type { Dial } from '../dial';
 import { KIND_HATCH, type Hatch, type KindKey, type Rule } from '../economy';
 import { compact, dollars } from '../format';
 import { drawGlyph, harnessGlyph, vendorGlyph } from './glyphs';
-import { display, fillKind, mono, sans, stampText, type C2 } from './ink';
+import { display, fillKind, mono, sans, STAMP_PX, stampText, type C2 } from './ink';
 import { alpha, oreColour, type Palette } from './palette';
 import { drawDial } from './time';
 
@@ -137,9 +137,9 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
   c.strokeRect(30.25, 30.25, CARD_W - 60.5, CARD_H - 60.5);
 
   // The head: what it is, and which.
-  // A large stamp (16 px: two device pixels a design pixel on the 1200 px card).
-  stampText(c, 'siftd · assay certificate', M, 68, p.ink, 16, 'left', 2);
-  stampText(c, `no. ${d.number} · issued ${d.issued}`, CARD_W - M, 68, p.inkMute, 16, 'right', 2);
+  // A large stamp (twice STAMP_PX: two device pixels a design pixel on the 1200 px card).
+  stampText(c, 'siftd · assay certificate', M, 68, p.ink, 2 * STAMP_PX, 'left');
+  stampText(c, `no. ${d.number} · issued ${d.issued}`, CARD_W - M, 68, p.inkMute, 2 * STAMP_PX, 'right');
   c.fillStyle = alpha(p.ink, 0.4);
   c.fillRect(M, 84, CARD_W - 2 * M, 1);
 
@@ -248,7 +248,7 @@ function figures(c: C2, p: Palette, d: CardData, x: number, y: number) {
   rows.forEach(([label, value], i) => {
     const col = i % 2, row = Math.floor(i / 2);
     const lx = x + col * (colW + gapX), ly = y + row * 30;
-    stampText(c, label, lx, ly, p.inkMute, 8, 'left', 1);
+    stampText(c, label, lx, ly, p.inkMute);
     c.save();
     c.font = mono(14);
     c.fillStyle = p.ink;
@@ -266,7 +266,7 @@ function drawMiniFlow(c: C2, p: Palette, d: CardData, names: boolean, x: number,
   if (flow.nodes.length === 0) return;
   c.save();
   c.translate(x, y);
-  for (const s of flow.stages) stampText(c, s.title, s.x, -8, p.inkMute, 8, 'left', 1);
+  for (const s of flow.stages) stampText(c, s.title, s.x, -8, p.inkMute);
   c.globalCompositeOperation = p.dark ? 'screen' : 'multiply';
   for (const rb of flow.ribbons) {
     const top = ribbonPath(rb, 'top'), bottom = ribbonPath(rb, 'bottom');

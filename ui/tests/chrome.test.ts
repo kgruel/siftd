@@ -1,7 +1,7 @@
 // The chrome's proofs (ui/README.md "Identity", "The chrome"): every pressable thing in the bar,
 // the stage's head, the bays, the tray and the ribbon is a boxed key that travels and drops its
 // travel under reduced motion; the chrome never wears a lab's ore and keeps no rounded platform
-// controls or system symbols; the pixel glyphs sit on Silkscreen's grid; the pairs the chrome adds
+// controls or system symbols; the pixel glyphs sit on the stamp face's grid; the pairs the chrome adds
 // read (APCA); and the bar's count keeps the room of the most it can be. Read from the contracts,
 // app.tamber and the font files.
 import { describe as group, expect, test } from 'bun:test';
@@ -121,7 +121,7 @@ group('the director\'s rulings', () => {
     expect(block(parts, 'KeyLink')).toContain('background-color=(current ? "key.on" : "raised") color=(current ? "key.on.ink" : "ink.soft")');
   });
 
-  test('nothing a person reads to act depends on an 8 px stamp: keys are 24 high, a stamp face sits in padding, never a fixed line', () => {
+  test('nothing a person reads to act depends on the stamp\'s size: keys are 24 high, a stamp face sits in padding, never a fixed line', () => {
     // A key's face grows with its stamp inside a 24 px box (the hopper's 34 to 38); a nameplate is sized by padding.
     expect(app).not.toMatch(/class=(Stamp|Tag)[^\n]*\bheight=\d/);
     expect(parts).not.toMatch(/class=(Stamp|Tag)[^\n]*\bheight=\d/);
@@ -142,7 +142,7 @@ group('the chrome\'s material', () => {
     for (const [name, src] of [['app.contract', app], ['parts.contract', parts]] as const) expect([name, /"ore\.(clay|jade|lapis|slate)"/.test(src)]).toEqual([name, false]);
   });
 
-  test('the glyphs are whole pixels on Silkscreen\'s grid: an 8 by 8 box, integers only, one design pixel a CSS pixel', () => {
+  test('the glyphs are whole pixels on the stamp face\'s grid: an 8 by 8 box (a capital\'s height), integers only, one design pixel a CSS pixel', () => {
     const g = block(parts, 'Glyph');
     expect(g).toContain('svg width=8 height=8 viewBox="0 0 8 8"');
     for (const m of g.matchAll(/rect x=(\S+) y=(\S+) width=(\S+) height=(\S+)/g)) for (const v of m.slice(1)) expect(Number.isInteger(Number(v))).toBe(true);

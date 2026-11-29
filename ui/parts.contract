@@ -5,18 +5,21 @@ use Mark from "./marks.contract"
 
 // ---- Type: four roles, one class each, so a face is swapped in one line -----------------------
 // UI and prose is Schibsted Grotesk, the root's face (app.contract): it needs no class. Telemetry
-// is Martian Mono, stamps are Silkscreen, display is Syne. Canvases use the same four through
+// is Martian Mono, stamps are Departure Mono, display is Syne. Canvases use the same four through
 // lib/type.ts, and lib/type.ts measures them for the data module.
 
-// An engraving: badges, bay headers, eyebrows, plate headers, toggles. Silkscreen is an 8 px bitmap
-// (one design pixel is 1/8 em), so it is set at 8 px (16 for a rare large stamp) and tracked in
-// whole pixels: it lands on the device grid at 1x, 2x and 3x. Capitals and ASCII only: a separator
-// beside a stamp is `Fact`'s `·`, and "and" is `+`.
+// An engraving: badges, bay headers, eyebrows, plate headers, toggles. Departure Mono is a bitmap
+// face drawn for 11 px (one design pixel is 1/11 em; a capital 8 px tall in a 7 px cell), so it is
+// set at 11 px (22 for a rare large stamp), untracked, on a 12 px line: every letter starts on a
+// whole pixel and the capitals sit 2 px from the line's top and bottom, so a stamp lands on the
+// device grid at 1x, 2x and 3x and centres in a 24 px key. lib/type.ts counts it (`STAMP_PX`,
+// `STAMP_TRACK`, `stampWidth`). Capitals and ASCII only: a separator beside a stamp is `Fact`'s
+// `·`, and "and" is `+`.
 style Stamp
-  font-family="Silkscreen, Martian Mono, monospace"
-  font-size=8
-  line-height="10px"
-  letter-spacing=1
+  font-family="Departure Mono, Martian Mono, monospace"
+  font-size=11
+  line-height="12px"
+  letter-spacing=0
   text-transform="uppercase"
   color="ink.mute"
 
@@ -36,12 +39,13 @@ style Meta
   color="ink.mute"
   font-variant-numeric="tabular-nums"
 
-// A label, stamped: 8 px Silkscreen in a bordered box (the caller draws the box).
+// A label, stamped: the Stamp face in a bordered box (the caller draws the box, `padding="1px 4px"`,
+// so it is 16 px tall).
 style Tag
-  font-family="Silkscreen, Martian Mono, monospace"
-  font-size=8
-  line-height="10px"
-  letter-spacing=1
+  font-family="Departure Mono, Martian Mono, monospace"
+  font-size=11
+  line-height="12px"
+  letter-spacing=0
   text-transform="uppercase"
   color="ink.soft"
 
@@ -78,10 +82,10 @@ style Key
   background-color="raised"
   color="ink.soft"
   box-shadow="2px 2px 0 var(--shadow)"
-  font-family="Silkscreen, Martian Mono, monospace"
-  font-size=8
-  line-height="10px"
-  letter-spacing=1
+  font-family="Departure Mono, Martian Mono, monospace"
+  font-size=11
+  line-height="12px"
+  letter-spacing=0
   text-transform="uppercase"
   white-space="nowrap"
   :active
@@ -284,10 +288,10 @@ component KeyLink
       text label
 
 // ---- Pixel glyphs -----------------------------------------------------------------------------
-// The few pictures a key needs, drawn on Silkscreen's own grid (one design pixel a CSS pixel at
-// 8 px), so a glyph and a stamp are one engraving: `turn` (the mesh turned over: two opposed
-// arrows), `lift` and `shut` (an X: lifted out, pushed back). Whole-pixel rects in an 8 by 8 box,
-// in the text colour. A key that holds only a glyph is 24 square.
+// The few pictures a key needs, drawn on the stamp face's own grid (one design pixel a CSS pixel at
+// 11 px, and 8 px a capital's height), so a glyph and a stamp are one engraving: `turn` (the mesh
+// turned over: two opposed arrows), `lift` and `shut` (an X: lifted out, pushed back). Whole-pixel
+// rects in an 8 by 8 box, in the text colour. A key that holds only a glyph is 24 square.
 component Glyph
   props
     name: string

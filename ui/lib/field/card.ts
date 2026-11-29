@@ -21,8 +21,11 @@ export const CARD = {
   eyebrow: STAMP_PX + 2, title: 18, row: 13, gapEyebrow: 6, gapTitle: 5, gapRow: 2,
   /** The title's type, the telemetry's advance (Martian Mono at 10 px), the gaps between facts. */
   titlePx: 14, fact: MONO_EM * 10, gapFacts: 10,
-  /** The eyebrow: a `·` between its stamps (Martian Mono at 9 px), with this gap each side; the lab's mark before the model. */
-  dot: MONO_EM * 9, gapDot: 6, mark: 14,
+  /**
+   * The eyebrow: a `·` between its stamps (Martian Mono at 9 px), with this gap each side (the view's row
+   * gap: 5, since the stamp face keeps 2 px between its own letters); the lab's mark before the model.
+   */
+  dot: MONO_EM * 9, gapDot: 5, mark: 14,
 } as const;
 /** The room inside the card for its lines. */
 export const roomOf = (w: number) => w - 2 * CARD.padX - 2 * CARD.border;

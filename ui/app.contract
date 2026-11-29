@@ -18,7 +18,7 @@ use Reader from "./reader.contract"
 use AssayPage, CardPage from "./assay.contract"
 
 // Four type roles, all SIL OFL 1.1, static cuts (assets/fonts, with their licences). UI and prose
-// is Schibsted Grotesk, the root's face; telemetry Martian Mono; stamps Silkscreen; display Syne.
+// is Schibsted Grotesk, the root's face; telemetry Martian Mono; stamps Departure Mono; display Syne.
 // parts.contract has a class for each; lib/type.ts names them for the canvases and measures them.
 font "Schibsted Grotesk"
   400 = "assets/fonts/SchibstedGrotesk-Regular.ttf"
@@ -32,8 +32,8 @@ font "Martian Mono"
   500 = "assets/fonts/MartianMono-Medium.ttf"
   600 = "assets/fonts/MartianMono-SemiBold.ttf"
 
-font "Silkscreen"
-  400 = "assets/fonts/Silkscreen-Regular.ttf"
+font "Departure Mono"
+  400 = "assets/fonts/DepartureMono-Regular.ttf"
 
 font "Syne"
   700 = "assets/fonts/Syne-Bold.ttf"
@@ -1089,7 +1089,7 @@ component App
                         translate=`${lens.cx}px ${lens.cy}px`
                         background-color="raised" border="1.5px solid var(--kept)" border-radius=3 box-shadow="4px 4px 0 var(--shadow)" padding="12px 14px" overflow="hidden"
                         animation=(still ? "none" : `${lens.fresh % 2 == 0 ? "appear" : "appearAgain"} 120ms cubic-bezier(0.23, 1, 0.32, 1) both`)
-                        row align-items="center" gap=6 height=lens.eh flex="none" white-space="nowrap" min-width=0
+                        row align-items="center" gap=5 height=lens.eh flex="none" white-space="nowrap" min-width=0
                           text "loupe" class=Stamp color="kept.ink" flex="none"
                           text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" display=(lens.viaName != "" ? "block" : "none")
                           text lens.viaName class=Stamp color="kept.ink" flex="none" display=(lens.viaName != "" ? "block" : "none")

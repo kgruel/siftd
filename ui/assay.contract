@@ -221,7 +221,7 @@ component AssayPage
                   button press=pick("has:error") appearance="none" cursor="pointer" class=Display font-size=28 color="ink" aria-label=`${assay.failedTotal} failed calls. Sift by them.` testId="failed-total"
                     text `${assay.failedTotal}†`
                   text `of ${assay.callsTotal} calls · ${assay.failRate}` class=FactStyle font-size=12.5
-                row gap=10 class=Stamp font-size=9.5 padding="0 0 4px" border-bottom="1px solid var(--line)" aria-hidden=true
+                row gap=10 class=Stamp padding="0 0 4px" border-bottom="1px solid var(--line)" aria-hidden=true
                   text "tool" flex="0 0 10rem"
                   text "calls" flex=1
                   text "failed" flex="0 0 4.5rem" text-align="right"
@@ -370,7 +370,7 @@ component PlateHead
     note: string
   view
     row align-items="baseline" gap=12
-      // A stamped plate header; its separator is telemetry's `·` (Silkscreen is ASCII only).
+      // A stamped plate header; its separator is telemetry's `·` (a stamp is ASCII only).
       row align-items="baseline" gap=6 flex="none" role="heading" aria-level=2 aria-label=`${n == 5 ? "Table" : n == 6 or n == 7 ? "Section" : "Plate"} ${roman(n)}: ${title}`
         text `${n == 5 ? "table" : n == 6 or n == 7 ? "section" : "plate"} ${roman(n)}` class=Stamp color="ink.soft"
         text "·" class=FactStyle color="ink.mute" aria-hidden=true
@@ -420,7 +420,7 @@ component KindTable
     kinds: KindRow[]
   view
     column id="kinds" gap=0 role="table" aria-label="Plate I as a table: tokens and dollars by kind" testId="kinds"
-      row gap=10 class=Stamp font-size=9.5 padding="0 0 4px" border-bottom="1px solid var(--line)" role="row"
+      row gap=10 class=Stamp padding="0 0 4px" border-bottom="1px solid var(--line)" role="row"
         text "kind" flex=1 role="columnheader"
         text "tokens" flex="0 0 5rem" text-align="right" role="columnheader"
         text "of tokens" flex="0 0 5rem" text-align="right" role="columnheader"
