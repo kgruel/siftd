@@ -201,12 +201,15 @@ function find(t: Targets, x: number, y: number): number {
   if (inBand(t, x, y)) {
     const m = magnification(t);
     // The last grain stays while the pointer is within HOLD px of where the loupe shows it.
-    if (held.seq === t.seq && held.i >= 0 && held.i < t.n) {
+    if (held.seq === t.seq && held.i >= 0 && held.i < t.n && t.f[held.i]! & FIELD) {
       const dx = distort(t.x[held.i]!, x, m) - x, dy = t.y[held.i]! - y;
       if (dx * dx + dy * dy <= HOLD * HOLD) return held.i;
     }
+    // The loupe is the pan's: over its band it finds a grain of the pan's field, never one a bay holds
+    // (a bay's crest jewel can lie within LOUPE_R of the field's left edge; it is found over its bay).
     let best = -1, bestD = LOUPE_R * LOUPE_R;
     eachIn(g, x - LOUPE_R, t.fieldY - 8, x + LOUPE_R, t.fieldY + t.fieldH + 8, (i) => {
+      if (!(t.f[i]! & FIELD)) return;
       const dx = distort(t.x[i]!, x, m) - x, dy = t.y[i]! - y, d = dx * dx + dy * dy;
       if (d < bestD || (d === bestD && i < best)) { bestD = d; best = i; }
     });

@@ -8,9 +8,9 @@ import { DATUM, FIN_LIFT, FIN_W, LIFT_PX, LIFT_STEPS, READING, RETICLE, RULE, ca
 import { STAMP_PX } from '../lib/plates/ink';
 import { stampWidth } from '../lib/type';
 import { CAPTION_PX, captionW } from '../lib/field/ghosts';
-import { MARK_NAMED, MARK_YEAR, DIAMOND, FIELD, HELD, HOLLOW, JEWEL, WEAVE, blankTargets, keepTargets, resetTargets, type Strata, type Targets } from '../lib/field/store';
-import { resetSim } from '../lib/field/sim';
-import { resetLens } from '../lib/field/lens';
+import { MARK_NAMED, MARK_YEAR, DIAMOND, FIELD, HELD, HOLLOW, JEWEL, MERGED, WEAVE, blankTargets, keepTargets, resetTargets, type Strata, type Targets } from '../lib/field/store';
+import { NODES, resetSim, wires, wiresAwake } from '../lib/field/sim';
+import { LOUPE_R, pick, resetLens } from '../lib/field/lens';
 import { drawField } from '../lib/field';
 import { BEDDING, HELD_LINE, drawStrata } from '../lib/field/strata';
 import { APEX_TICK, DASH_PERIOD, RAMP_PX, ARC_SEGS, ghostStrokes, ghostsOf, resetGhosts } from '../lib/field/ghosts';
@@ -412,6 +412,41 @@ group('the loupe: its card, its reticle, its crosshair', () => {
     }
     // The crosshair's reading, stamped at the ruler: the grain's start to the minute.
     expect(calls.some((k) => k.k === 'fillText' && k.a[0] === readingOf(t.clock!, t.at[i]!))).toBe(true);
+  });
+
+  test('a card never stands without its ring: while the fins still bow after the grains land, the loupe rings the grain the card is of, and asks to draw again until they rest', () => {
+    const { t } = lay(world(120, { every: DAY / 2 }));
+    const i = Array.from({ length: t.n }, (_, k) => k).find((k) => (t.f[k]! & FIELD) !== 0 && t.x[k]! > 400)!;
+    const gx = t.x[i]!, gy = t.y[i]!, lx = Math.max(0, Math.floor(gx) - LOUPE_W / 2);
+    drawField('fieldStill', [t.seq, true], recorder(false).ctx, frame(0));
+    // The grains have landed (none awake), and a fin still rides to its place: the card's source answers now.
+    wires.set('bowing', { key: 'bowing', x: 0, v: 0, tx: 300, d: new Float32Array(NODES), dv: new Float32Array(NODES), screen: { key: 'bowing', x: 300, weave: WEAVE.time, spacing: 6, negate: false, draft: false, empty: false }, seen: -1 });
+    expect(wiresAwake()).toBe(true);
+    const { ctx, calls } = recorder(false);
+    const again = drawField('fieldLoupe', [t.seq, false, gx, gy, lx, '', '', false], ctx, frame(16));
+    expect(calls.some((k) => k.k === 'arc' && k.a[2] === RETICLE.r && Math.abs((k.a[0] as number) - gx) < 1e-3)).toBe(true);
+    // Its glass opens once the fins rest: until then the loupe asks for frames.
+    expect(again).toBe(true);
+  });
+
+  test('over the pan\'s band the loupe finds a grain of the pan, never one a bay holds', () => {
+    const items = world(300, { every: DAY / 4 });
+    const { t } = lay(items, { committed: 1, band: items.map((_, k) => (k % 3 === 0 ? 0 : 1)), stack: 'm0' });
+    const k = t.clock!;
+    // A bay's crest jewel within the loupe's reach of the field's left edge, as the old rule would have found.
+    const jewels = Array.from({ length: t.n }, (_, q) => q).filter((q) => (t.f[q]! & (HELD | JEWEL)) === (HELD | JEWEL) && !(t.f[q]! & MERGED));
+    expect(jewels.some((q) => k.x0 - t.x[q]! < LOUPE_R)).toBe(true);
+    let found = 0;
+    for (let x = k.x0 - 6; x < k.x0 + 60; x += 3) {
+      for (let y = t.fieldY; y <= t.fieldY + t.fieldH; y += 4) {
+        resetLens();
+        const q = pick(t, x, y);
+        if (q < 0) continue;
+        found++;
+        expect(t.f[q]! & FIELD).toBe(FIELD);
+      }
+    }
+    expect(found).toBeGreaterThan(0);
   });
 
   test('the reading stands on the floor\'s own ground, 2 px clear all round, under the ruler\'s minor graduations; a name it touches is hidden whole', () => {

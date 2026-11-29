@@ -1250,8 +1250,11 @@ export function drawLoupe(c: C, args: any[], frame: Frame): boolean {
   step(frame.time);
   if (!t) return false;
   const moving = S.awakeN > 0 || wiresAwake() || morphing(frame.time);
-  // The loupe's strength eases on a critically damped spring (none under reduced motion).
+  // The loupe's strength eases on a critically damped spring (none under reduced motion). Its glass
+  // waits for everything to rest; while only the fins still bow or the strata still morph (the grains
+  // have landed) and the pointer is over the band, it asks for frames, so it opens when they rest.
   const lensOn = !moving && !down && px >= 0 && inBand(t, px, py);
+  const settling = moving && S.awakeN === 0 && !down && px >= 0 && inBand(t, px, py);
   const want = lensOn ? 1 : 0;
   const dt = lens.time < 0 ? 0 : Math.max(0, Math.min(0.1, (frame.time - lens.time) / 1000));
   lens.time = frame.time;
@@ -1263,16 +1266,18 @@ export function drawLoupe(c: C, args: any[], frame: Frame): boolean {
   }
   if (lensOn) lens.at = px;
   lens.easing = lens.loupe !== want;
-  const hot = moving || down ? -1 : pick(t, px, py);
+  // The hovered grain by the card's own rule (sources.ts: any grain once none flies), so a card never
+  // stands without its ring and leader: not by whether the fins have stopped bowing.
+  const hot = S.awakeN > 0 || down ? -1 : pick(t, px, py);
   seen.hot = hot;
   const key = `${t.seq}|${px}|${py}|${lx}|${down}|${selId}|${hotId}|${hot}|${lens.loupe.toFixed(3)}`;
-  if (!lens.easing && key === lens.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) return false;
+  if (!lens.easing && key === lens.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) return settling;
   lens.key = key;
   seen.loupeRenders++;
   c.globalCompositeOperation = 'source-over';
   c.clearRect(0, 0, frame.width, frame.height);
   const g = glassOf(t, still);
-  if (!g.on && hot < 0) return lens.easing;
+  if (!g.on && hot < 0) return lens.easing || settling;
   const P = paint(schemeOf(c), p3Of(c));
   c.save();
   c.translate(-lx, 0);
@@ -1310,7 +1315,7 @@ export function drawLoupe(c: C, args: any[], frame: Frame): boolean {
     c.restore();
   }
   c.restore();
-  return lens.easing;
+  return lens.easing || settling;
 }
 
 /** A grain ringed: a merged one surfaces as a bead just above its strata's crest to carry it; `rest`, at its rest point. */
