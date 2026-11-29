@@ -76,6 +76,14 @@ group('the tokens, proved', () => {
     for (const [, i] of SCHEMES) expect(Math.abs(apcaLc(T.page![i], T.ink![i]))).toBeGreaterThanOrEqual(75);
   });
 
+  test('a latched key is key.on: ink and page by Day, the structural blue and chalk by Night, a small label\'s |Lc| >= 60', () => {
+    expect(T['key.on']![0]).toBe(T.ink![0]);
+    expect(T['key.on.ink']![0]).toBe(T.page![0]);
+    expect(T['key.on']![1]).toBe(T['line.strong']![1]);
+    expect(T['key.on.ink']![1]).toBe(T.ink![1]);
+    for (const [scheme, i] of SCHEMES) expect([scheme, Math.abs(apcaLc(T['key.on.ink']![i], T['key.on']![i])) >= 60]).toEqual([scheme, true]);
+  });
+
   test('moss is never mistaken for jade: OKLab distance >= 0.07 in both schemes', () => {
     for (const [scheme, i] of SCHEMES) expect([scheme, distance(T.moss![i], T['ore.jade']![i]) >= 0.07]).toEqual([scheme, true]);
   });

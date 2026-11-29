@@ -102,6 +102,88 @@ test "the key to the grammar opens and shuts"
   tap "legend-shut"
   expect tree missing "legend"
 
+// The hopper's key lifts every mesh, so with none standing it sits flush and cannot be pressed.
+test "the hopper sits flush until a mesh stands, and then lifts them all"
+  clock data
+  expect disabled "hopper"
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  expect enabled "hopper"
+  expect text "kept" == "2"
+  tap "hopper"
+  clock data
+  expect text "kept" == "5"
+  expect tree missing "mesh-1"
+  expect disabled "hopper"
+
+// The pan and the assay are a latched pair in the bar on every route. From a conversation the pan
+// is Escape's way back (the row that was open is the selected one); the assay keeps the stack.
+test "the pan and the assay are in the bar on every route, and from a conversation the pan is the way back"
+  at "/?m=ws%3Aportal"
+  clock data
+  clock settle
+  tap "row-01C"
+  clock data
+  clock settle
+  expect tree has "reader"
+  expect tree has "face-pan"
+  tap "face-pan"
+  clock data
+  clock settle
+  expect tree missing "reader"
+  expect state sel == 0
+  expect text "kept" == "2"
+  tap "row-01C"
+  clock data
+  clock settle
+  tap "face-assay"
+  clock data
+  clock settle
+  expect text "listing" == "the assay of the pan"
+  expect tree has "face-pan"
+  expect text "kept" == "2"
+  tap "face-pan"
+  clock data
+  expect text "listing" == "in the pan"
+  expect tree missing "assay-page"
+
+// With no mesh standing, the ribbon says so instead of standing empty.
+test "an empty ribbon says no mesh is standing, and a mesh takes its place"
+  at "/assay"
+  clock data
+  clock settle
+  expect tree has "ribbon-empty"
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  expect tree missing "ribbon-empty"
+  expect tree has "mesh-1"
+
+// A mesh stood up strikes the field's die and its plate comes off hot; turning it over strikes
+// again. No timer ends a strike (its cooling is CSS alone); opening a conversation lets it go.
+test "standing a mesh up strikes it, turning it over strikes it again, and nothing waits for either"
+  clock data
+  expect state strikes == 0
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  expect state strikes == 1
+  expect state struck == "sqlite"
+  expect text "kept" == "2"
+  clock settle
+  tap "mesh-1-flip"
+  clock data
+  expect state strikes == 2
+  expect state struck == "-sqlite"
+  expect text "kept" == "3"
+  tap "mesh-1-flip"
+  clock data
+  expect state struck == "sqlite"
+  tap "row-01A"
+  clock data
+  expect state struck == ""
+
 test "a sift that keeps nothing says so"
   at "/?m=ws%3Asiftd%7Cmodel%3Agemini"
   clock data
