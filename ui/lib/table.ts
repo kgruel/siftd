@@ -802,9 +802,11 @@ export function layoutTable(input: TableInput): Table {
       const top = fieldY + 6, bottom = floorY - GUTTER - 4;
       const yOf = (cost: number) => bottom - ((Math.log10(Math.max(0.01, cost)) - scale.lo) / (scale.hi - scale.lo)) * (bottom - top);
       plateY = yOf;
-      t.plate = { top, bottom, lo: scale.lo, hi: scale.hi, gutter: floorY - GUTTER / 2 };
-      decades = [];
-      for (let e = scale.lo; e <= scale.hi; e++) decades.push({ token: decadeToken(e), y: Math.round(yOf(10 ** e)), label: decadeLabel(e) });
+      // Each decade's y, once: its label stands on it and the still layer draws its dashed line along it.
+      const ys: number[] = [];
+      for (let e = scale.lo; e <= scale.hi; e++) ys.push(Math.round(yOf(10 ** e)));
+      t.plate = { top, bottom, lo: scale.lo, hi: scale.hi, gutter: floorY - GUTTER / 2, decades: ys };
+      decades = ys.map((y, k) => ({ token: decadeToken(scale.lo + k), y, label: decadeLabel(scale.lo + k) }));
       // The unpriced gutter's label (A5): unknown cost is `–`, never "under a cent". No token: not a mesh.
       decades.push({ token: '', y: Math.round(floorY - GUTTER / 2), label: '–' });
       if (!reading) placePlate(t, items, f, isKept, clock, yOf, floorY - GUTTER / 2, sides, keptN, beads);

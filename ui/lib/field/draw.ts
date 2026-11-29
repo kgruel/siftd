@@ -848,14 +848,13 @@ function drawRuler(c: C, P: Paint, t: Targets) {
       if (any) c.stroke();
     }
   }
-  if (t.mode === 'plate') {
-    // The decades: dashed graticule across the plate.
+  if (t.mode === 'plate' && t.plate) {
+    // The decades: dashed graticule across the plate, one line at each decade's own y (the y its label stands
+    // on), none at the unpriced gutter, so a grain on a line costs that round figure.
     c.strokeStyle = P.t['line'];
     c.setLineDash([2, 4]);
     c.beginPath();
-    const top = t.fieldY + 6, bottom = t.fieldY + t.fieldH - 16;
-    const decades = Math.round((bottom - top) / 20);
-    for (let e = 0; e <= decades; e++) { const yy = Math.round(bottom - ((bottom - top) * e) / Math.max(1, decades)) + 0.5; c.moveTo(k.x0, yy); c.lineTo(k.x1, yy); }
+    for (const y of t.plate.decades) { const yy = y + 0.5; c.moveTo(k.x0, yy); c.lineTo(k.x1, yy); }
     c.stroke();
     c.setLineDash([]);
   }

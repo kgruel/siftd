@@ -400,6 +400,32 @@ group('drafted lines', () => {
     expect(all.long).toBeGreaterThan(0);
   });
 
+  test('the plate\'s graticule lies on its decades: one dashed line at each decade\'s own y, the y its label stands on, and none at the unpriced gutter', () => {
+    for (const n of [60, 300]) {
+      resetTargets(); resetDraw(); resetSim();
+      const items = world(n, { every: DAY, nullEvery: 7 });
+      const { table, t } = lay(items, { arrange: 'plate' });
+      const { ctx, calls } = recorder(false);
+      drawField('fieldStill', [t.seq, true], ctx, frame(0));
+      const at = calls.findIndex((c) => c.k === 'setLineDash' && JSON.stringify(c.a[0]) === '[2,4]');
+      expect(at).toBeGreaterThanOrEqual(0);
+      const end = calls.findIndex((c, j) => j > at && c.k === 'stroke');
+      const lines = calls.slice(at, end).filter((c) => c.k === 'moveTo');
+      const priced = table.decades.filter((d) => d.token !== '');
+      expect(priced.length).toBeGreaterThanOrEqual(3);
+      // The labels' own ys, a half pixel in so the 1 px line is crisp; the same numbers the plate's scale keeps.
+      expect(lines.map((c) => c.a[1])).toEqual(priced.map((d) => d.y + 0.5));
+      expect(t.plate!.decades).toEqual(priced.map((d) => d.y));
+      const gutter = table.decades.find((d) => d.token === '')!;
+      expect(lines.map((c) => c.a[1])).not.toContain(gutter.y + 0.5);
+      // Across the clock, as before: the same dash, ink and weight.
+      for (const c of lines) expect(c.a[0]).toBe(t.clock!.x0);
+      expect(calls[end]!.stroke).toBe(paint(false).t.line);
+      expect(calls[end]!.width).toBe(1);
+      expect(calls.findIndex((c, j) => j > end && c.k === 'setLineDash')).toBe(end + 1);
+    }
+  });
+
   test('the wide list\'s `N more` is grouped above 9,999, as every count is (T10)', () => {
     expect(contract).not.toContain('text `${sieve.more} more`');
     expect(contract.match(/text `\$\{grouped\(sieve\.more\)\} more`/g)?.length).toBe(3);
