@@ -30,6 +30,9 @@ fn startsSaying(events: Event[], j: number): bool =
 
 fn passes(show: string, key: string): bool = show.split(",").includes(key)
 
+// A counter drum's figures, one a 12 px line: a blank (a leading place), then 0 to 9.
+fn drum(): string = " \n0\n1\n2\n3\n4\n5\n6\n7\n8\n9"
+
 // ---- The core's hatches -------------------------------------------------------------------------
 // One alphabet, in the core, in every plug and on the layer keys that are its legend: what was asked
 // is solid ink; what was said is ruled like lines of prose; what was thought leans, as its italic
@@ -111,8 +114,15 @@ component Reader
               row flex=1 min-width=0 align-items="center" column-gap=14 row-gap=4 flex-wrap="wrap" padding="5px 0 0"
                 text (at >= 0 ? `${at + 1} of ${kept} in the pan` : "not in the pan") class=Stamp color="kept.ink" white-space="nowrap" testId="reader-place"
                 if not missing and script.total > 0
-                  // Its room is kept for the most it can say (a stamp is 7 px a letter), so a step moves nothing.
-                  text `turn ${turnAt + 1} of ${script.total}` class=Stamp color="ink.soft" white-space="nowrap" min-width=`${(9 + 2 * `${script.total}`.length) * 7}px` testId="reader-turn"
+                  // The turn you are on, counted on drums: a digit a drum, each a column of stamped figures
+                  // moved by a translate on its own layer, so a step lays out and paints nothing. Nothing rolls.
+                  row flex="none" align-items="center" gap=0 role="img" aria-label=`turn ${turnAt + 1} of ${script.total}` testId="reader-turn"
+                    text "turn" class=Stamp color="ink.soft" margin="0 7px 0 0" aria-hidden=true
+                    for place in [1000, 100, 10, 1].slice(4 - `${script.total}`.length) key=place
+                      view flex="none" display="block" width=7 height=12 overflow="hidden" aria-hidden=true
+                        text drum() class=Stamp color="ink.soft" display="block" white-space="pre" width=7
+                          translate=`0px ${-12 * (turnAt + 1 < place and place > 1 ? 0 : floor((turnAt + 1) / place) % 10 + 1)}px 1px`
+                    text `of ${script.total}` class=Stamp color="ink.soft" white-space="nowrap" margin="0 0 0 7px" aria-hidden=true
                   row align-items="center" gap=5 color=script.ore
                     Mark(name=script.via, size=12)
                     text script.viaName class=Stamp color="ink.soft" white-space="nowrap"
@@ -188,7 +198,7 @@ component Reader
                         view intersect=arrived height=0 aria-hidden=true
                       // Its heading: the plug cut from its bed, its depth, its time; a section line; its weight.
                       row align-items="center" gap=8 min-width=0
-                        Plug(b=t.plug, show=show, here=(turnAt == i))
+                        Plug(b=t.plug, show=show)
                         text `turn ${t.n}` class=Stamp color=(turnAt == i ? "kept.ink" : "ink.soft") white-space="nowrap" role="heading" aria-level=2 id=`turn-${i}-n` tabindex=-1 outline="none" aria-label=`Turn ${t.n}, ${t.when}`
                         text t.when class=Meta font-size=11 color="ink.soft" aria-hidden=true
                         view flex=1 min-width=12 height=1 background-color="line" aria-hidden=true
@@ -321,10 +331,29 @@ style ThoughtHeld
   background-image="repeating-linear-gradient(45deg, line 0 1px, transparent 1px 3.5px)"
 
 // The pyrite depth line at the bed you are on: across an upright core and on past its right edge to a
-// tab; down a core lying across, and up past its top to a tab.
+// tab; down a core lying across, and up past its top to a tab. Its frame is the core's own size, laid
+// just above it (or before it) and moved down (or along) by a translate, so its line is at the frame's
+// far edge and the frame never reaches past the core's foot: a transform that did would give the page
+// room to scroll, and a turn scrolled into view would scroll the page.
+style HereV
+  position="absolute"
+  bottom="100%"
+  left=0
+  right=0
+  height="100%"
+  pointer-events="none"
+
+style HereH
+  position="absolute"
+  right="100%"
+  top=0
+  bottom=0
+  width="100%"
+  pointer-events="none"
+
 style HereLineV
   position="absolute"
-  top=-1
+  bottom=-1
   left=-3
   width="calc(100% + 8px)"
   height=2
@@ -332,7 +361,7 @@ style HereLineV
 
 style HereTabV
   position="absolute"
-  top=-3
+  bottom=-3
   left="calc(100% + 4px)"
   width=7
   height=6
@@ -340,7 +369,7 @@ style HereTabV
 
 style HereLineH
   position="absolute"
-  left=-1
+  right=-1
   top=-3
   width=2
   height="calc(100% + 6px)"
@@ -348,7 +377,7 @@ style HereLineH
 
 style HereTabH
   position="absolute"
-  left=-3
+  right=-3
   top=-9
   width=6
   height=6
@@ -383,47 +412,49 @@ component CoreTray
           column flex="none" width=34 justify-content="flex-end" align-items="flex-end" padding="0 9px 0 0" aria-hidden=true
             if total > 0
               text `${total}` class=Stamp color="ink.soft" margin="0 0 -6px"
-        column flex="none" position="relative" width=(wide ? 26 : "auto") height=(wide ? "auto" : 20) display="flex" flex-direction=(wide ? "column" : "row")
-          box-sizing="border-box" border="1px solid var(--line.strong)" background-color="raised" role="group" aria-label=`Core: ${total} ${total == 1 ? "turn" : "turns"}` testId="core"
-          for b in beds key=b.key
-            button press=toTurn(b.first) class=Bed tabindex=-1 flex-grow=b.weight background-image=bedBack(b.asked, b.tools, b.toolsOn, wide) title=b.label
-              if b.thought > 0
-                view class=(passes(show, "thought") ? ThoughtLit : ThoughtHeld)
-                  top=(wide ? `${b.asked * 100}%` : 0) left=(wide ? 0 : `${b.asked * 100}%`)
-                  height=(wide ? `max(1px, ${b.thought * 100}%)` : "100%") width=(wide ? "100%" : `max(1px, ${b.thought * 100}%)`)
-              if b.asked + b.thought + b.tools < 0.999
-                view class=Said top=(wide ? `${(b.asked + b.thought + b.tools) * 100}%` : 0) left=(wide ? 0 : `${(b.asked + b.thought + b.tools) * 100}%`)
-              // A failure is a notch cut into the core's edge, cross-hatched, as a failed grain's rim is notched.
-              if b.failed > 0
-                view position="absolute" right=0 bottom=0 left=(wide ? "auto" : 0) top=(wide ? 0 : "auto")
-                  width=(wide ? 6 : "100%") height=(wide ? "100%" : 6) min-height=(wide ? 3 : 0) min-width=(wide ? 0 : 3)
-                  background-color="sunk" background-image=failHatch("ink") border-left=(wide ? "1px solid var(--line.strong)" : "none") border-top=(wide ? "none" : "1px solid var(--line.strong)")
-              // The depth, stamped where the bed crosses a tenth turn (or the scale's step).
-              if b.tick != ""
-                view position="absolute" top=(wide ? -1 : "calc(100% + 1px)") right=(wide ? "calc(100% + 1px)" : "auto") left=(wide ? "auto" : -1)
-                  width=(wide ? 6 : 1) height=(wide ? 1 : 5) background-color="ink.soft" aria-hidden=true
-                text b.tick class=Stamp color="ink.soft" position="absolute" white-space="nowrap" aria-hidden=true
-                  top=(wide ? -6 : "calc(100% + 6px)") right=(wide ? "calc(100% + 10px)" : "auto") left=(wide ? "auto" : 0) translate=(wide ? "0px 0px" : "-50% 0px")
+        // The core: its beds in a box of their own, and the pyrite line over them in another, so moving
+        // the line never touches a bed (Exact's sibling :has() rules would restyle every one).
+        view flex="none" position="relative" width=(wide ? 26 : "auto") height=(wide ? "auto" : 20)
+          box-sizing="border-box" border="1px solid var(--line.strong)" background-color="raised"
+          view position="absolute" top=0 left=0 right=0 bottom=0 display="flex" flex-direction=(wide ? "column" : "row") role="group" aria-label=`Core: ${total} ${total == 1 ? "turn" : "turns"}` testId="core"
+            for b in beds key=b.key
+              button press=toTurn(b.first) class=Bed tabindex=-1 flex-grow=b.weight background-image=bedBack(b.asked, b.tools, b.toolsOn, wide) title=b.label
+                if b.thought > 0
+                  view class=(passes(show, "thought") ? ThoughtLit : ThoughtHeld)
+                    top=(wide ? `${b.asked * 100}%` : 0) left=(wide ? 0 : `${b.asked * 100}%`)
+                    height=(wide ? `max(1px, ${b.thought * 100}%)` : "100%") width=(wide ? "100%" : `max(1px, ${b.thought * 100}%)`)
+                if b.asked + b.thought + b.tools < 0.999
+                  view class=Said top=(wide ? `${(b.asked + b.thought + b.tools) * 100}%` : 0) left=(wide ? 0 : `${(b.asked + b.thought + b.tools) * 100}%`)
+                // A failure is a notch cut into the core's edge, cross-hatched, as a failed grain's rim is notched.
+                if b.failed > 0
+                  view position="absolute" right=0 bottom=0 left=(wide ? "auto" : 0) top=(wide ? 0 : "auto")
+                    width=(wide ? 6 : "100%") height=(wide ? "100%" : 6) min-height=(wide ? 3 : 0) min-width=(wide ? 0 : 3)
+                    background-color="sunk" background-image=failHatch("ink") border-left=(wide ? "1px solid var(--line.strong)" : "none") border-top=(wide ? "none" : "1px solid var(--line.strong)")
+                // The depth, stamped where the bed crosses a tenth turn (or the scale's step).
+                if b.tick != ""
+                  view position="absolute" top=(wide ? -1 : "calc(100% + 1px)") right=(wide ? "calc(100% + 1px)" : "auto") left=(wide ? "auto" : -1)
+                    width=(wide ? 6 : 1) height=(wide ? 1 : 5) background-color="ink.soft" aria-hidden=true
+                  text b.tick class=Stamp color="ink.soft" position="absolute" white-space="nowrap" aria-hidden=true
+                    top=(wide ? -6 : "calc(100% + 6px)") right=(wide ? "calc(100% + 10px)" : "auto") left=(wide ? "auto" : 0) translate=(wide ? "0px 0px" : "-50% 0px")
           // The turn you are on: a pyrite depth line across the core at its bed, ending in a tab beside it.
-          // It is laid over the whole core and moved to the bed by a translate, so a step lays nothing out.
+          // It is laid over the whole core on a layer of its own and moved to the bed by a translate, so a
+          // step lays out and paints nothing.
           if hereSpan > 0
-            view position="absolute" top=0 left=0 right=0 bottom=0 pointer-events="none" aria-hidden=true
-              translate=(wide ? `0px ${(hereTop + hereSpan / 2) * 100}%` : `${(hereTop + hereSpan / 2) * 100}% 0px`)
+            view class=(wide ? HereV : HereH) aria-hidden=true
+              translate=(wide ? `0px ${(hereTop + hereSpan / 2) * 100}% 1px` : `${(hereTop + hereSpan / 2) * 100}% 0px 1px`)
               view class=(wide ? HereLineV : HereLineH) testId="core-here"
               view class=(wide ? HereTabV : HereTabH)
         if wide
           view flex="none" width=12 aria-hidden=true
 
 // A plug cut from a turn's bed: the same kinds in the same hatches, so a heading reads against the core.
-// The turn you are on has its plug ringed in pyrite.
 component Plug
   props
     b: Bed
     show: string
-    here: bool
   view
     view flex="none" position="relative" width=10 height=18 box-sizing="border-box" overflow="hidden" aria-hidden=true
-      border=(here ? "1.5px solid var(--kept)" : "1px solid var(--line.strong)") background-color="raised" background-image=bedBack(b.asked, b.tools, b.toolsOn, true)
+      border="1px solid var(--line.strong)" background-color="raised" background-image=bedBack(b.asked, b.tools, b.toolsOn, true)
       if b.thought > 0
         view class=(passes(show, "thought") ? ThoughtLit : ThoughtHeld) top=`${b.asked * 100}%` left=0 width="100%" height=`max(1px, ${b.thought * 100}%)`
       if b.asked + b.thought + b.tools < 0.999
