@@ -807,18 +807,21 @@ const TILTS = [0, 0.35, 0.7, 1, 1.3] as const;
 /** Where an arc of this tilt is across at u (a quadratic's x, its control `0.5 + tilt / 2` of the way). */
 const acrossAt = (x0: number, D: number, tilt: number, u: number) => x0 + D * (2 * u * (1 - u) * (0.5 + tilt / 2) + u * u);
 
-type Free = { parts: [number, number][]; clean: boolean; tilt: number };
+type Free = { parts: [number, number][]; clean: boolean; tilt: number; grazes?: boolean };
 
 /**
  * The bulges of the parabolas from (x0, y0) to (x3, y3) that keep clear of everything (`clean`), at
- * the first tilt that has any; or, when none does, the highest at no tilt that cross no readout and
- * stay under the ceiling (a graze of a surface is better than a readout); as intervals of A, lowest first.
+ * the first tilt that has any; or, when none does, the upper part of those at no tilt that cross no
+ * readout under the ceiling (a graze of a surface is better than a readout: a pan with no headroom
+ * over its columns is flown over, high, as a fan); or else the one that meets least; as intervals of
+ * A, lowest first.
  */
 function freeBulges(env: ArcEnv, x0: number, y0: number, x3: number, y3: number, end: number): Free {
-  let best: Free | null = null, least = Infinity;
+  let best: Free | null = null, least = Infinity, grazing: Free | null = null;
   for (const tilt of TILTS) {
     const f = freeAt(env, x0, y0, x3, y3, end, tilt);
     if (f.clean) return f;
+    if (f.grazes) { grazing ??= f; continue; }
     // None clean (a slot no parabola can reach unscathed): of a few arcs at each tilt under the ceiling,
     // the one that meets least, a readout weighed far over a crest (a crest grazed, never a readout's text).
     const a0 = bulgeFor(y3 - y0, MIN_RISE), a1 = Math.max(a0, f.parts[f.parts.length - 1]![1]);
@@ -827,7 +830,7 @@ function freeBulges(env: ArcEnv, x0: number, y0: number, x3: number, y3: number,
       if (met < least) { least = met; best = { parts: [[A, A]], clean: false, tilt }; }
     }
   }
-  return best!;
+  return grazing ?? best!;
 }
 
 /** How much an arc meets on its way: its samples inside a surface or a drift, and inside a readout (forty each). */
@@ -892,7 +895,7 @@ function freeAt(env: ArcEnv, x0: number, y0: number, x3: number, y3: number, end
   if (parts.length > 0) return { parts, clean: true, tilt };
   // Nothing clears every surface under the ceiling: the highest free arcs (a graze is better than a readout).
   const all = cut(aMin, aCeil);
-  if (all.length > 0) { const [a, z] = all[all.length - 1]!; return { parts: [[a + 0.7 * (z - a), z]], clean: false, tilt }; }
+  if (all.length > 0) { const [a, z] = all[all.length - 1]!; return { parts: [[a + 0.5 * (z - a), z]], clean: false, tilt, grazes: true }; }
   // Not even that: the highest under the ceiling, which clips a readout's corner by its landing rather
   // than running through it.
   return { parts: aCeil > aMin ? [[aMin + 0.9 * (aCeil - aMin), aCeil]] : [[aMin, aMin]], clean: false, tilt };
