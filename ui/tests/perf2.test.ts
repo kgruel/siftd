@@ -3,7 +3,7 @@
 // speed work (lib/table.ts: placeMounds, pour). A changed hash is a moved bead.
 import { describe as group, expect, test } from 'bun:test';
 import { NORMAL, READ_H, type Item, type TableInput } from '../lib/table';
-import { readoutOf, readoutWidth } from '../lib/sift';
+import { READ_CHAR, readoutOf, readoutWidth } from '../lib/sift';
 import { JEWEL, type Targets } from '../lib/field/store';
 import { crestAt } from '../lib/field/strata';
 import { DAY, HOUR, NOW, ORES, lay, world } from './pass2-kit';
@@ -109,11 +109,11 @@ const BEFORE: Record<string, string> = {
   "a swarm of 21 alone": 'd779c83a', // A9: its swarms' beads moved
   "a swarm of 8 alone": 'a15f38ab', // A9: its swarms' beads moved
   "the archive's shape": 'd426687b', // A9: its swarms' beads moved
-  "the archive's shape, a draft holding a third": 'e14f85e1', // A9 (its swarms), then the crown (its drafted bay)
-  "the archive's shape, a bay of 20 and a draft": '9e08dd21', // A9 (its swarms), then the crown (its drafted bay)
+  "the archive's shape, a draft holding a third": '6408e698', // A9 (its swarms), then the crown (its drafted bay); then the bays' unit max 116 -> 124 (a nameplate that holds `not used tool`)
+  "the archive's shape, a bay of 20 and a draft": '01688782', // A9 (its swarms), then the crown (its drafted bay); then the bays' unit max 116 -> 124
   "the archive's shape at 1,000 px": '79773cfc', // A9: its swarms' beads moved
   "the archive's shape at 2,400 px": '89675f75', // A9: its swarms' beads moved
-  "1,200 in 5 bursts, a bay of 30 and a draft": '3e3918f1', // the crown: its drafted bay's mound and merged grains moved
+  "1,200 in 5 bursts, a bay of 30 and a draft": '5cc92d30', // the crown: its drafted bay's mound and merged grains moved; then the bays' unit max 116 -> 124
 };
 
 group('the mounds are placed exactly as before', () => {
@@ -167,7 +167,7 @@ group('the mound\'s crown', () => {
 group('the plate\'s readout', () => {
   test('a readout is as wide as its letters and its marks', () => {
     const r = { readout: '$31K HELD', readLabs: ['anthropic', 'openai'] };
-    expect(readoutWidth(r)).toBeCloseTo(9 * 6.9 + 2 * 14, 6);
+    expect(readoutWidth(r)).toBeCloseTo(9 * READ_CHAR + 2 * 14, 6);
     expect(readoutWidth({ readout: '', readLabs: [] })).toBe(0);
     expect(readoutOf([], 116, { pan: 0, to: [] }).readout).toBe('');
   });

@@ -88,6 +88,8 @@ shape Lens
   took: string
   tokens: string
   cost: string
+  // The share of its input read from the cache (`96% cache`), or ''.
+  cache: string
   agents: string
   errors: string
   branch: string
@@ -98,8 +100,19 @@ shape Lens
   fresh: number
   // Its lit swarm reaches past the loupe's canvas: the fly layer is handed the pointer to draw the rest.
   spill: bool
-  // The card's width: its longest line, within its least and most (lib/field/sources.ts, fitCard).
+  // The card's width and height, counted from its lines (lib/field/card.ts, fitCard), and where it
+  // stands (placeCard: its left and top, table px); its title's lines (1 or 2); whether its third
+  // telemetry row (sub-agents, failures, branch) shows.
   w: number
+  h: number
+  // The eyebrow's height: the Stamp face's size and room about it (card.ts), so the count holds if the face changes.
+  eh: number
+  cx: number
+  cy: number
+  lines: number
+  lineage: bool
+  // A grain of the pan under the loupe: it drops its crosshair to the ruler, and on the plate to the cost scale.
+  cross: bool
 
 // A drag on the field or its ruler: the snapped span as the draft it writes.
 shape Brush
@@ -130,6 +143,10 @@ shape FieldProbe
   bays: string
   ghosts: string
   morphs: number
+  // Every style the page's runtime refused since it loaded (its journal's `invalid … ; unset` lines and their
+  // kin, each once, without its time): "" when none. Exact unsets a computed value a row does not take and
+  // says so only in its journal, so a journey reads this and a silent refusal cannot ship.
+  refused: string
 
 // A landing the flight model predicts: when (ms after the answer), how loud, how high, where.
 shape Landing
@@ -275,10 +292,25 @@ shape Event
   failed: number
   callId: string
 
-shape Stratum
-  family: string
-  h: number
-  on: bool
+// One bed of a conversation's drill core: a turn, or in a long conversation a run
+// of neighbouring turns (`first` to `last`). `top` and `span` are its place down
+// the core and its share of it. Its kinds lie in the order a turn runs, as shares
+// of the bed: asked, thought, tools; what was said is the rest.
+shape Bed
+  key: string
+  first: number
+  last: number
+  weight: number
+  top: number
+  span: number
+  asked: number
+  thought: number
+  tools: number
+  toolsOn: bool
+  calls: number
+  failed: number
+  tick: string
+  label: string
 
 shape Turn
   key: string
@@ -286,8 +318,7 @@ shape Turn
   when: string
   prompt: string
   events: Event[]
-  strata: Stratum[]
-  weight: number
+  plug: Bed
   calls: number
   failed: number
 
@@ -316,6 +347,11 @@ shape Transcript
   turns: Turn[]
   layers: Layer[]
   total: number
+  // The core: every turn of the conversation, a bed each (or `perBed` to a bed).
+  beds: Bed[]
+  perBed: number
+  // The core at rest, painted: up to four lists of gradient stops (lib/transcript.ts `coreArt`).
+  art: string[]
 
 // A tool call opened up: what it was given and what came back.
 shape Call
@@ -472,6 +508,12 @@ shape LabelRow
   count: string
   weeks: number[]
 
+// A mark in the certificate's legend: its key (marks.contract), its ink, its count as written.
+shape LegendMark
+  mark: string
+  ore: string
+  count: string
+
 shape Assay
   ready: bool
   seq: number
@@ -488,12 +530,29 @@ shape Assay
   heroFigure: string
   heroLine: string
   heroSaid: string
-  // The page's measures, in px: a body column and a margin beside it (twoCols), or one column.
+  // The part of heroLine that is the cache share (set in moss), '' when the line has none.
+  heroCache: string
+  // The hero's four stamped cells: conversations, tokens, days worked, failed calls (a mesh).
+  tiles: Figure[]
+  // The certificate's hallmark in its foot (the card's own punches), in px: its rows as wide as the
+  // slab holds (lib/plates/card.ts `hallmarkLayout`).
+  hallmarkW: number
+  hallmarkH: number
+  // Beside it (under it on a narrow window), the card's legends: the services, then the labs, each a mark
+  // (in ink, or its lab's ore) and its count, as many as the row holds whole; and what the dollars cover.
+  legendVia: LegendMark[]
+  legendBy: LegendMark[]
+  legendPriced: string
+  // The page's measures, in px: a slab's text in a body column and a margin beside it (twoCols),
+  // or one column; `crop` is how far a plate's figure stands inside its canvas (its crop marks' room).
   bodyW: number
   marginW: number
   fullW: number
   twoCols: bool
-  // Plate I, the token ledger.
+  crop: number
+  // Plate I, the token ledger: its canvas.
+  oneW: number
+  oneH: number
   oneCaption: string
   kinds: KindRow[]
   certificate: Figure[]

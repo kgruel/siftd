@@ -8,7 +8,7 @@ import type { Frame } from '../../app.contract.d.ts';
 import { KIND_HATCH, ledger, type Economy, type Hatch, type KindKey, type Rule } from '../economy';
 import { compact, dollars } from '../format';
 import { Morph } from './ease';
-import { fillKind, haloText, mono, plateText, raggedEdge, type C2 } from './ink';
+import { fillKind, haloText, mono, raggedEdge, sectionLines, stampText, type C2 } from './ink';
 import { alpha, type Palette } from './palette';
 
 export type Basis = 'count' | 'tokens' | 'cost';
@@ -18,6 +18,8 @@ export interface Span { x: number; w: number }
 
 export interface OneGeo {
   width: number;
+  /** The priced part of either bar (the unpriced stub follows a gap): the plate's scale spans it. */
+  pricedW: number;
   /** 0 with tokens above, 1 with dollars above; the morph moves it, the labels cross-fade by it. */
   up: number;
   top: Seg[];
@@ -68,6 +70,7 @@ export function oneGeo(e: Economy, width: number, basis: string): OneGeo {
   const none = { x: L.pricedWidth + L.gap, w: 0 };
   return {
     width: L.width,
+    pricedW: L.pricedWidth,
     up: tokensUp ? 0 : 1,
     top: tokensUp ? tokenSegs : dollarSegs,
     bottom: tokensUp ? dollarSegs : tokenSegs,
@@ -129,10 +132,12 @@ function band(c: C2, x0: number, x1: number, b0: number, b1: number, y0: number,
 
 function bar(c: C2, p: Palette, segs: Seg[], reason: Span, stub: Span, y: number, h: number, labels: number, below: boolean) {
   for (const s of segs) fillKind(c, p, s.hatch, s.x, y, s.w, h);
-  // A hairline between neighbours, so equal hatches still read as two kinds.
-  c.fillStyle = p.page;
-  for (const s of segs) if (s.w > 2 && s.x > 0.5) c.fillRect(s.x - 0.5, y, 1, h);
   fillKind(c, p, 'stipple', reason.x, y, reason.w, h);
+  // A section through a wall of materials: its cut line round the priced run, a joint between kinds.
+  const shown = segs.filter((s) => s.w > 0.05);
+  const joints: number[] = [];
+  for (let i = 1; i < shown.length; i++) if (shown[i - 1]!.w >= 3 && shown[i]!.w >= 3) joints.push(shown[i]!.x);
+  if (shown.length > 0) sectionLines(c, p, joints, shown[0]!.x, shown[shown.length - 1]!.x + shown[shown.length - 1]!.w, y, h);
   if (stub.w > 0.5) {
     fillKind(c, p, 'dashed', stub.x, y, stub.w, h);
     raggedEdge(c, p, stub.x + stub.w, y, h);
@@ -146,14 +151,16 @@ function bar(c: C2, p: Palette, segs: Seg[], reason: Span, stub: Span, y: number
   c.fillText('–', stub.x + stub.w + 6, y + h / 2 + 0.5);
   c.restore();
   if (labels <= 0) return;
-  // Each kind's name under its own segment (inside it, on the bar above), when it is wide enough to say so.
+  // Each kind's name under its own segment (inside it, on the bar above), when it is wide enough to say
+  // so. At rest a name is whole or absent: it is drawn only where it fits (below, with a word's room
+  // before the next name), and faded only by the morph (`labels`).
   c.save();
   c.font = mono(10);
   for (const s of segs) {
-    const room = s.w - (below ? 4 : 14);
+    const room = s.w - (below ? 10 : 14);
     const text = `${LABELS[s.key]} ${pct(s.share)}`;
-    const wanted = c.measureText(text).width;
-    const a = Math.max(0, Math.min(1, (room - wanted) / 24)) * labels;
+    if (c.measureText(text).width > room) continue;
+    const a = labels;
     if (a <= 0.02) continue;
     const ink = s.key === 'uncached' || s.key === 'output' ? p.inkSoft : p.inkMute;
     if (below) {
@@ -209,7 +216,7 @@ export function drawOne(c: C2, p: Palette, g: OneGeo, f: Frame, labels: number):
     if (a <= 0.01) return;
     c.save();
     c.globalAlpha = a;
-    plateText(c, text, x, y, p.inkMute, 10);
+    stampText(c, text, x, y, p.inkMute);
     c.restore();
   };
   // One name gives way before the other arrives, so the two never overprint.
@@ -221,7 +228,7 @@ export function drawOne(c: C2, p: Palette, g: OneGeo, f: Frame, labels: number):
 
   // The dividend rule, on the full-price scale: paid, then what caching kept, to the tick.
   const r = g.rule;
-  plateText(c, 'the dividend, on the full-price scale', 0, RULE_LABEL_Y, p.inkMute, 10);
+  stampText(c, 'the dividend, on the full-price scale', 0, RULE_LABEL_Y, p.inkMute);
   if (!r.present) {
     c.save();
     c.font = mono(11);
@@ -231,6 +238,7 @@ export function drawOne(c: C2, p: Palette, g: OneGeo, f: Frame, labels: number):
     return;
   }
   for (const s of r.paid) fillKind(c, p, s.hatch, s.x, RULE_Y, s.w, RULE_H);
+  if (r.paidWidth > 0.5) sectionLines(c, p, [], 0, r.paidWidth, RULE_Y, RULE_H);
   if (r.kept.w > 0) {
     fillKind(c, p, 'kept', r.kept.x, RULE_Y, r.kept.w, RULE_H);
     c.strokeStyle = alpha(p.kept, p.dark ? 0.9 : 0.55);
@@ -260,7 +268,8 @@ export function drawOne(c: C2, p: Palette, g: OneGeo, f: Frame, labels: number):
   if (g.full !== null) c.fillText(`${dollars(g.full)} at full price`, tx - 1, RULE_TEXT_Y);
   if (g.kept !== null && r.kept.w > 140 && g.width >= 600) {
     c.textAlign = 'center';
-    c.fillStyle = p.kept;
+    // Small pyrite text is the deeper brass (`kept` is for fills and large numerals).
+    c.fillStyle = p.keptInk;
     c.font = mono(10.5, 500);
     c.fillText(`caching kept ${dollars(g.kept)}`, r.kept.x + r.kept.w / 2, RULE_TEXT_Y);
   } else if (g.kept !== null && g.kept < 0) {

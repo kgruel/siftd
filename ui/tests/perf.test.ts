@@ -75,9 +75,9 @@ function diamonds(n: number, y: (i: number) => number, draft = ''): Targets {
 }
 function recorder() {
   const calls: string[] = [];
-  const ctx: any = new Proxy({ fillStyle: '#1c1a16', strokeStyle: '', lineWidth: 1, globalAlpha: 1, globalCompositeOperation: 'source-over' }, {
+  const ctx: any = new Proxy({ fillStyle: '#131f2e', strokeStyle: '', lineWidth: 1, globalAlpha: 1, globalCompositeOperation: 'source-over' }, {
     get(target, k) { if (k in target) return (target as any)[k]; return (...a: unknown[]) => { calls.push(String(k)); void a; }; },
-    set(target, k, v) { if (k === 'fillStyle' && v === 'currentColor') v = '#1c1a16'; (target as any)[k] = v; return true; },
+    set(target, k, v) { if (k === 'fillStyle' && v === 'currentColor') v = '#131f2e'; (target as any)[k] = v; return true; },
   });
   return { ctx, calls };
 }

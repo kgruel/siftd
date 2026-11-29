@@ -346,7 +346,7 @@ group('R6: light in the dark', () => {
       const state: Record<string, unknown> = { fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1, globalCompositeOperation: 'source-over', lineCap: 'butt', lineJoin: 'miter', shadowBlur: 0, shadowColor: '' };
       const ctx: any = new Proxy(state, {
         get(o, k) { if (k in o) return (o as any)[k]; return (...a: unknown[]) => { if (k === 'stroke') strokes.push({ style: String(o.strokeStyle), op: String(o.globalCompositeOperation) }); void a; }; },
-        set(o, k, v) { if (k === 'fillStyle' && v === 'currentColor') v = dark ? '#e9e4d8' : '#1c1a16'; (o as any)[k] = v; return true; },
+        set(o, k, v) { if (k === 'fillStyle' && v === 'currentColor') v = dark ? '#eaf0f6' : '#131f2e'; (o as any)[k] = v; return true; },
       });
       const frame = (time: number, cause = 'args') => ({ time, mounted: 0, cause, causes: [cause], width: 1440, height: 848, pixelWidth: 1440, pixelHeight: 848, scale: 1 }) as any;
       const t = split(0, 600);

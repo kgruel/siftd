@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="16" height="16" fill="none">
+  <!-- The riffled pan as the tab's icon: one file, two drawings, chosen by the width it is drawn at.
+       Under 24 px, the 16 px snap: two riffles and the fleck on the pixel grid (integer centres; the outer
+       riffle 2 px on an integer radius, so its edges fall on pixel lines at its quarters; the fleck a 4 px
+       disc on a pixel corner, a clear 0.75 px inside the inner riffle), drawn here at 4 units a pixel.
+       At 24 px and up, the 64 px master's three riffles and the fleck (siftd-mark.svg).
+       Light tabs: Prussian slate arcs, brass fleck; dark tabs: chalk arcs, pyrite fleck. -->
+  <style>
+    .arc { stroke: #131f2e; }
+    .fleck { fill: #ad7408; }
+    .master { display: none; }
+    @media (min-width: 24px) { .snap { display: none; } .master { display: inline; } }
+    @media (prefers-color-scheme: dark) { .arc { stroke: #eaf0f6; } .fleck { fill: #f4be42; } }
+  </style>
+  <g class="snap" transform="scale(4)">
+    <path class="arc" d="M14 8A6 6 0 1 1 8 2" stroke-width="2" stroke-linecap="butt"/>
+    <path class="arc" d="M10.5 9A3.5 3.5 0 1 1 7 5.5" stroke-width="1.5" stroke-linecap="butt" opacity="0.75"/>
+    <circle class="fleck" cx="7" cy="9" r="2"/>
+  </g>
+  <g class="master">
+    <path class="arc" d="M54 32A24 24 0 1 1 32 8" stroke-width="5.6" stroke-linecap="butt"/>
+    <path class="arc" d="M44 35A16 16 0 1 1 28 19" stroke-width="5" stroke-linecap="butt" opacity="0.72"/>
+    <path class="arc" d="M34 38A8.5 8.5 0 1 1 25.5 29.5" stroke-width="4.4" stroke-linecap="butt" opacity="0.45"/>
+    <circle class="fleck" cx="24" cy="40" r="6.2"/>
+  </g>
+</svg>

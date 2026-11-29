@@ -1,31 +1,35 @@
-// The field's colours, light and dark. A draw cannot read a token (a canvas sees
+// The field's colours, Day (concrete) and Night (the cyanotype bath). A draw cannot read a token (a canvas sees
 // only its own `currentColor`), so the tokens the field paints with are copied
 // here from app.tamber, and tests/field.test.ts holds the two equal.
 //
 // Grain colours are the lab's ore, one ramp a lab (RAMPS). Dark mode also carries
 // a Display-P3 form of each ramp ("minerals under ultraviolet"): the same
-// lightness and hue, its chroma pushed past sRGB (RAMPS_P3_DARK). It is drawn
+// lightness and hue, its chroma pushed past sRGB (RAMPS_P3_DARK), and the kept pyrite likewise
+// (KEPT_P3_DARK). It is drawn
 // only when the canvas's bitmap is P3 (draw.ts asks the canvas); otherwise the
 // sRGB ramp is drawn.
 
 /** The tokens the field draws with, in this order in LIGHT and DARK. */
 export const TOKENS = [
   'ore.clay', 'ore.jade', 'ore.lapis', 'ore.slate',
-  'ink', 'ink.soft', 'ink.mute', 'ink.faint', 'line', 'line.soft', 'kept', 'kept.wash', 'page', 'raised', 'sunk',
+  'ink', 'ink.soft', 'ink.mute', 'ink.faint', 'line', 'line.soft', 'line.strong', 'kept', 'kept.ink', 'kept.wash', 'moss', 'shadow',
+  'page', 'raised', 'sunk',
 ] as const;
 export type Token = typeof TOKENS[number];
 
 export const LIGHT: Record<Token, string> = {
-  'ore.clay': '#b25a3e', 'ore.jade': '#2f7d61', 'ore.lapis': '#3f63ad', 'ore.slate': '#7a7365',
-  ink: '#1c1a16', 'ink.soft': '#4f4a40', 'ink.mute': '#686152', 'ink.faint': '#a39c8b',
-  line: '#d6cfbf', 'line.soft': '#e4decf', kept: '#8f5f10', 'kept.wash': '#efe1c1',
-  page: '#f3efe6', raised: '#fbf8f1', sunk: '#e9e4d7',
+  'ore.clay': '#bc533b', 'ore.jade': '#1d716b', 'ore.lapis': '#2658a8', 'ore.slate': '#6f7e8d',
+  ink: '#131f2e', 'ink.soft': '#3d4b5c', 'ink.mute': '#566270', 'ink.faint': '#8b949e',
+  line: '#bdc3ba', 'line.soft': '#cdd2ca', 'line.strong': '#131f2e', kept: '#ad7408', 'kept.ink': '#7d5402', 'kept.wash': '#e8dfc5',
+  moss: '#4a6718', shadow: '#131f2e',
+  page: '#e3e5df', raised: '#f2f3ee', sunk: '#d8dbd3',
 };
 export const DARK: Record<Token, string> = {
-  'ore.clay': '#dc8d70', 'ore.jade': '#6fc3a0', 'ore.lapis': '#8aa9ea', 'ore.slate': '#a39c8b',
-  ink: '#e9e4d8', 'ink.soft': '#bdb6a6', 'ink.mute': '#979080', 'ink.faint': '#5e584c',
-  line: '#2c2922', 'line.soft': '#1f1d18', kept: '#e2ad4e', 'kept.wash': '#2b2211',
-  page: '#11100d', raised: '#191712', sunk: '#0b0a08',
+  'ore.clay': '#e6836b', 'ore.jade': '#54c6bd', 'ore.lapis': '#61a2ea', 'ore.slate': '#77889b',
+  ink: '#eaf0f6', 'ink.soft': '#becde1', 'ink.mute': '#a8bbd3', 'ink.faint': '#415978',
+  line: '#213552', 'line.soft': '#17273e', 'line.strong': '#406291', kept: '#f4be42', 'kept.ink': '#f4be42', 'kept.wash': '#2a2715',
+  moss: '#9edcae', shadow: '#040810',
+  page: '#0b1421', raised: '#121f31', sunk: '#070e18',
 };
 
 /** The ores in grain-colour order: a grain's colour index is its place here. */
@@ -162,6 +166,10 @@ export const RAMPS_P3_DARK: Ramp[] = ORES.map((o) => {
   const [L, C, H] = oklchOf(DARK[o]), k = RAMP_STEP.dark, x = P3_CHROMA;
   return { shade: p3String(p3OfOklch(L + k.shade, C * k.shadeC * x, H)), base: p3String(p3OfOklch(L, C * x, H)), tint: p3String(p3OfOklch(L + k.tint, C * k.tintC * x, H)) };
 });
+/** Night's pyrite on a P3 canvas: the token's lightness and hue, its chroma pushed past sRGB ("luminous"). */
+export const KEPT_P3_DARK = (() => { const [L, C, H] = oklchOf(DARK.kept); return p3String(p3OfOklch(L, C * P3_CHROMA, H)); })();
+/** An sRGB token pushed past sRGB on a P3 canvas, as the ores and the pyrite are: its lightness and hue kept. */
+export const p3Pushed = (h: string): string => { const [L, C, H] = oklchOf(h); return p3String(p3OfOklch(L, C * P3_CHROMA, H)); };
 /** The ramps a paint draws with: dark mode's P3 ramps on a P3 canvas, else the sRGB ones. */
 export const rampsOf = (P: { dark: boolean; p3: boolean }): Ramp[] => (P.dark ? (P.p3 ? RAMPS_P3_DARK : RAMPS.dark) : RAMPS.light);
 export const rgba = (h: string, a: number) => {
@@ -171,6 +179,24 @@ export const rgba = (h: string, a: number) => {
 
 /** Alpha is drawn in this many steps, so a frame sets at most COLOURS * ALPHAS fill styles per shape. */
 export const ALPHAS = 8;
+
+// ---- Held is a flat body; the lab is in the line ------------------------------------------------
+// What a mesh holds lies flat and matte: one flat fill a stratum, no tone ramp (the pan's horizon is
+// kept matter, lit, and keeps its ramp). By Day that fill is the lab's ore. By Night it is the
+// unexposed paper of the print, the same for every lab (blueprint chalk at PAPER_ALPHA over the bath),
+// and the lab is drawn as line: each band's crest and contact, a held bead's rim, 1 px in its Night ore,
+// added light none. So a held bead is a pale body with an ore rim, and a bay says which labs it holds
+// in both schemes. Lines drawn source-over emit nothing: only the kept glow.
+
+/** By Night, the unexposed paper: the chalk (`ink`) laid over the bath at this alpha. */
+export const PAPER_ALPHA = 0.16;
+/** The paper over the bays' ground (`sunk`), as one opaque colour: a held bead's body by Night. */
+export const PAPER = `#${[1, 3, 5].map((k) => Math.round(parseInt(DARK.ink.slice(k, k + 2), 16) * PAPER_ALPHA + parseInt(DARK.sunk.slice(k, k + 2), 16) * (1 - PAPER_ALPHA)).toString(16).padStart(2, '0')).join('')}`;
+/** A held bead's rim by Night (the lab in the line), and the width of a bead's rim otherwise. */
+export const HELD_RIM = 1, BEAD_RIM = 0.75;
+
+/** By Day a kept grain stands 1 px proud of the floor: its hard shadow, down-right, in `shadow` at this alpha. */
+export const CAST_ALPHA = 0.3;
 
 export interface Paint {
   dark: boolean;
@@ -185,6 +211,8 @@ export interface Paint {
   shade: string[];
   /** Per colour * ALPHAS + alpha step: a bead's rim, its ramp's shade on paper and its lit tint on obsidian. */
   rims: string[];
+  /** A filled bead's rim width. */
+  rimW: number;
   /** The tokens by name. */
   t: Record<Token, string>;
   /** Threads, combs, ruler: hairline inks. */
@@ -192,12 +220,38 @@ export interface Paint {
   comb: string;
   combLit: string;
   wash: string;
-  glint: string;
   /** A bead's thin darker rim in light mode. */
   rim: string;
   tick: string;
   /** Plate trails by colour and weight step (3 steps): `trail[c * 3 + w]`. */
   trail: string[];
+  /**
+   * What a mesh holds, drawn as `fills`, `rims` and `ore` are: their ores by Day; by Night the paper's
+   * body (the same for every lab) with its lab in the line, a 1 px rim in its ore.
+   */
+  held: { fills: string[]; rims: string[]; ore: string[]; rimW: number };
+  /** By Day, a kept grain's 1 px cast shadow (Night casts nothing: ''). */
+  cast: string;
+  /** The stage's floor as it reads: the bath by Night; by Day the concrete at its aggregate's mean (`floorOf`). */
+  floor: string;
+}
+
+/**
+ * The aggregate the stage's concrete is cast with by Day (app.contract, the `texture` SVG's `fibre`): a slate
+ * fibre whose alpha is the turbulence's x `gain` + `bias`, multiplied in at `opacity`. tests/stage.test.ts holds
+ * these to the contract's filter.
+ */
+export const AGGREGATE = { rgb: [0.07, 0.12, 0.18], gain: 1.25, bias: -0.1, opacity: 0.075 } as const;
+
+/**
+ * The floor's colour where a canvas must stand in for it (the crosshair's reading's ground): the bath by Night;
+ * by Day the concrete at its aggregate's mean (fractal noise averages one half), so the patch is not a lighter
+ * flat square on the cast concrete.
+ */
+export function floorOf(dark: boolean): string {
+  if (dark) return DARK.page;
+  const a = AGGREGATE.opacity * (AGGREGATE.gain * 0.5 + AGGREGATE.bias);
+  return `#${hex(LIGHT.page).map((v, i) => Math.round(v * (1 - a * (1 - AGGREGATE.rgb[i]!))).toString(16).padStart(2, '0')).join('')}`;
 }
 
 const cache = new Map<string, Paint>();
@@ -224,15 +278,20 @@ export function paint(dark: boolean, p3 = false): Paint {
     for (const a of [0.35, 0.6, 0.85]) trail.push(withAlpha(h, a));
   });
   const p: Paint = {
-    dark, p3, fills, streak, ore, t, trail, rims,
+    dark, p3, fills, streak, ore, t, trail, rims, rimW: BEAD_RIM,
     tint: ramps.map((r) => r.tint), shade: ramps.map((r) => r.shade),
     thread: rgba(t['ink.faint'], dark ? 0.5 : 0.85),
     comb: rgba(t.line, 1),
     combLit: rgba(t['ink.soft'], 0.9),
     wash: rgba(t.kept, dark ? 0.16 : 0.12),
-    glint: dark ? 'rgba(255, 246, 228, 0.55)' : 'rgba(255, 255, 255, 0.5)',
-    rim: 'rgba(28, 26, 22, 0.28)',
+    rim: rgba(LIGHT.ink, 0.28),
     tick: rgba(t['ink.soft'], 1),
+    // By Night the held body is the paper, one tone for every lab; its rim is its lab's ore (the kept fill).
+    held: dark
+      ? { fills: ORES.flatMap(() => Array.from({ length: ALPHAS }, (_, s) => withAlpha(PAPER, (s + 1) / ALPHAS))), rims: fills, ore, rimW: HELD_RIM }
+      : { fills, rims, ore, rimW: BEAD_RIM },
+    cast: dark ? '' : rgba(t.shadow, CAST_ALPHA),
+    floor: floorOf(dark),
   };
   cache.set(key, p);
   return p;

@@ -167,6 +167,15 @@ lands everything at once, as reduced motion does. A streak trails each flying
 grain (its velocity over the last 80 ms, 1 px, its ore at 35%). A swarm is
 threaded: in flight the thread stretches between its beads.
 
+**One sun on a flight** (identity slice). By Day a kept bead casts a hard 1 px
+shadow down-right; one in flight is lifted off the plane, so its shadow is 1 px
+longer for every 36 px it still has to travel (to 4 px) and settles to 1 px as
+it lands. It is laid in the same frame as the grain, one path an offset, and
+only where beads are drawn: a flight of more than 2,000 awake grains, or the
+dense field's squares, casts nothing. By Night nothing casts; a grain bound for
+a bay flies as the unexposed paper with its ore as its rim, one bound for the pan
+in its ore, so a commit shows what each mesh caught the moment it is caught.
+
 **Painting.** A new answer's paint waits for the next animation frame: the
 args draw in the input's own task only retargets, so the list's task carries
 no canvas work (measured: the field adds about 5 ms to a commit's 86 to 99 ms
@@ -197,15 +206,19 @@ bitmap to clear, raster and copy on every paint (until November 28, pass 2).
 **The screens' wire.** Each screen is 16 nodes (K 900, ζ 0.25) that bow up to
 3 px where grains pass or strike, and ring out in about 550 ms; the screen
 rides with its unit on a critically damped spring of the drawer's 240 ms. It
-replaces the commit shake (gone, with its two keyframes).
+replaces the commit shake (gone, with its two keyframes). (Identity slice: the
+wire is a weir fin standing on the floor line, its openings its weave; by Day
+its slatted shadow, 4 px down-right, bows with it. Nothing about its motion
+changed.)
 
 **The loupe.** Over the band in WHEN or PLATE, on its own canvas ("A pointer
 move", below). At a normal count, and on the plate: a 180 px slab, a 1D fisheye
 on x (Sarkar–Brown), its magnification 12 / pitch up to ×6 in the heap and up
 to ×6 by how many are kept on the plate (amended: a fixed ×6 over five grains at
 a 12 px pitch only threw them apart). Over the dense horizon it is a pane of
-glass instead (pass two): the page over a 180 px window with a fine edge and a
-soft highlight just inside it, and under it every kept conversation of its
+glass instead (pass two): the page over a 180 px window framed as the slab is
+(a structural edge held at its corners by pyrite brackets; the identity slice
+took out the soft highlight), and under it every kept conversation of its
 span as a bead (a diamond for a sub-agent, hollow when unpriced), magnified
 evenly and stacked from the floor in its own time column on offset rows, at
 the largest pitch the window's tallest column allows. The horizon's crest runs
@@ -215,10 +228,17 @@ jewels over its span stay crisp. It eases in on a critically damped spring
 distort. The nearest grain (Euclidean in the loupe's space, held within 4 px;
 under the pane, the nearest revealed bead) is ringed in its own shape (a circle
 round a bead, a diamond round a diamond, a square only round the dense field's
-squares; 1.5 px clear), its strand or comb lit, its row washed, and the card
-above the field fades in fresh (120 ms) and never slides. The card is as wide as
-its facts (440 to 560 px, in 40 px steps) and drops whole facts before it would
-cut one. A row hovered rings its grain; the selected row's grain carries a kept
+squares; 1.5 px clear) inside a pyrite reticle (a light beneath the stone, a
+1.3 px target ring of 15 px, four ticks) with a 1 px leader to the card's
+nearest corner; its strand or comb lit, its row washed; in the pan it drops a
+crosshair, square, to its true start on the ruler (on the plate also to the cost
+scale) with the reading stamped where it meets the axis (a label it lands on is
+hidden for as long as it is there, in the same move). All of it is drawn at
+once with the move, on the loupe's canvas: nothing in the reticle eases. The
+card at the stage's top, beside the grain, fades in fresh (120 ms) and never
+slides. Its width is the narrowest of 256, 288 or 320 px that holds its lines,
+its height counted from them (lib/field/card.ts), and it drops whole facts
+before it would cut one. A row hovered rings its grain; the selected row's grain carries a kept
 ring (2 px clear) at its rest point at once, undistorted.
 
 **Ghost arcs** (pass two, Note 8; arcs pass three). Hovering a bay, or
@@ -246,7 +266,9 @@ behind a column; one that would run inside a column it cannot clear is drawn
 only from the crest to 6 px short of it, fading out over the last 60% of that
 (at most 48 px).
 
-*The ink.* 0.75 px, its ink ramping in from a tenth to full over the first
+*The ink.* A construction line (identity slice): dashed 2.25 on, 1.75 off, the
+pieces past its ramp cut at whole periods so the dash runs on, with a 4 px tick
+across it at its apex; the counts are stamped (the Stamp face at its own 11 px). 0.75 px, its ink ramping in from a tenth to full over the first
 24 px it flies, so a short hop is as visible as a long sail, and never under a
 floor while it is drawn. Arcs that run together share their ink, so a crowd's
 sum stays near a cap, and a crowd too thick to share is thinned rather than
@@ -483,7 +505,11 @@ exit faded on top of the list that had already come back. Opening and closing
 are keyboard actions: they are now cuts, with one entrance.)
 
 Stepping through a conversation's turns with j and k is instant. A press on
-the core may glide there.
+the core may glide there; a turn pressed low on the core, not on the page yet,
+glides there when it arrives. (j past the loaded turns still leaves its turn
+low, as before: mending it in the Reader would cost every step a commit.) The pyrite depth line on the core and the turn counted on the
+eyebrow's drums move in the frame of the key, and nothing rolls: both are a
+translate, so a step lays nothing out.
 
 Stepping to the next kept conversation while reading (up, down) is a keyboard
 action repeated quickly: the reader's content is replaced with no transition at
@@ -500,9 +526,10 @@ all. The spine's marked grain carries a kept ring, moved at once.
 | Plate I's bar names and kind labels | Support | 0 | 460 | the old fade out over the first half, the new in over the second; never overprinted | with the morph |
 | A plate scrolled out of view | Static | | | draws nothing; cut to the answer when it comes back | |
 | A sift, a draft, a resize | Static | 0 | 0 | every plate cut to the new answer | |
-| A flow lineage lit (pointer or a focused twin) | Decoration | 0 | 120 `out` | the rest fades to 10%; on obsidian the lit paths glow (8 px, their ore) | opacity only |
+| A flow lineage lit (pointer or a focused twin) | Decoration | 0 | 120 `out` | the rest fades to 10%, its ribbons' edges gone by the time they are at 30%; by Night the lit paths' fill and edges brighten (identity slice: no blur) | opacity only |
 | A floor opening | Support | 0 | 200 `out` | opacity from 0, 6 px down; closing is a cut | |
-| The card | Static | | | drawn once per answer; never moves | |
+| The card | Static | | | drawn once per answer; never moves (its 6 px offset is drawn, not cast) | |
+| A pointer move that lights nothing new on a plate | Static | | | the plate draws nothing; its bitmap stands | |
 
 The basis morph is the page's one performance: switching tokens and cost
 re-proportions Plate I (the bar above trades measures with the bar below: cache
@@ -522,10 +549,28 @@ a sift is not a performance: the assay is redrawn like the list.
 | Element | Duration | Motion | Source |
 |---|---|---|---|
 | Row, chip, legend hover | the host's | a wash; nothing moves | the reel's source (ui-moments): hover is opacity only |
-| A press | the host's | a dim | the framework's own press paint, on every pressable |
+| A press on a boxed key (the bar, the stage's head, the bays, the tray, the ribbon, the help) | 70 `out` | down its shadow: `translate` 2 px, 2 px and the 2 px shadow closing; back up on release | the identity brief ("control in a box", 60 to 90 ms); the travel is the key's own pointer state, so nothing else redraws |
+| A switch latched (an arrangement, sound, a turned-over mesh, a face of the pan, a picked suggestion, an open tray or card; on the assay a basis or the card's ground) | 70 `out` | stays down and inverted (pyrite for a pick or an open one) until released by the next | a tape deck's key bank |
+| An assay key latched (an open table, the notes or a floor; a standing hour or weekday) | 0 | down and inverted at once (pyrite while open); no travel and no ease, as the press only darkens its face | rarely pressed, and a gated transition is about 13 KB of `app.js` a copy |
+| The hopper's key rising (the first mesh stood up) or settling flush (the last lifted) | 70 `out` | the same travel, upward: it gains its shadow when there is something to lift | material state, not decoration |
+| A mesh struck (stood up, turned over) | die 170 `out`; plate 900 `out` | the field's SIFT die driven 1 px into the plate with a flash of pyrite; the mesh's nameplate comes off it pyrite and cools to its resting ink | identity, the chrome's one flourish (below) |
+| A press elsewhere | the host's | a dim | the framework's own press paint |
 | A grain under the pointer | 0; the card 120 `out` | ringed in its own shape, at once; the card fades in fresh and never slides | "The loupe" |
-| The selected row | 0 | a wash and a 2 px rule | keyboard |
+| The selected row | 0 | a wash and a 3 px pyrite rule | keyboard |
 | A label added | 120 `out` | opacity from 0, scale from 0.95 | Emil: never from scale 0 |
+
+**The strike.** Standing a mesh up is the instrument's one verb, so it is the
+one that gets a sound-visual flourish in the chrome: Return drives the field's
+`SIFT` die into the plate (a 1 px press, a flash of pyrite, back), in the same
+frame the `stand` sound clacks (with sound on) and the screen's wire starts to
+ring, and the
+mesh's nameplate arrives hot and cools. It is a keyboard action, so nothing
+waits for it: the stack, the list and the counts are redrawn in the same action,
+and the strike is CSS alone. No timer ends it. (Amended while it was built: a
+900 ms task that let the plate go changed the App's state in the middle of the
+grains' flight; that split the field's step into stalls, and the journeys' clock
+jumps past `MAX_DT` with it, so the grains landed late. The plate's animation is
+now left in place until the next strike or until the bays unmount.)
 
 ### 9. The first pour (once a visit)
 
@@ -545,11 +590,13 @@ and it rose from below, across the first rows.)
 | Element | Role | Starts | Duration | Motion | Relationship |
 |---|---|---|---|---|---|
 | The blocks that appear | Static | 0 | 0 | there at once; the turn being read stays put | expand in place |
-| The core's strata | Support | 0 | 200 `out` | opacity: what is held back is at 25%, what passes is full | together |
+| The core's beds | Static | 0 | 0 | a kind that passes shows its hatch, one held back is a flat matte band, at once | together |
+| A layer key | Feedback | 0 | 70 `out` | down its shadow while pressed; latched down while its layer passes | the boxed key |
 
-(Amended: the blocks never faded, and a layer chip is pressed often enough
-that they should not. The strata keep their family's colour at 25%; they used
-to go grey.)
+(Amended: the blocks never faded, and a layer key is pressed often enough
+that they should not. Amended again with the identity: the core's strata
+faded over 200 ms at 25%; the drill core's beds switch at once, as the
+blocks do, since a key that waits on its own fade is a queue.)
 
 ## What does not move, and why
 
@@ -579,8 +626,10 @@ pour, the toss, the streaks and the wire's ring are not played; the field's
 springs are solved to rest in one step and the strata do not morph; the loupe
 does not distort or ease (the dense pan's pane opens at once), its ring and
 card stay; the ghost arcs, which never move, are the same; sound plays only a
-commit, a lift and a turn-over. Colour changes on hover and selection stay,
-because they are state, not motion. The list, the keyboard and the screen
+commit, a lift and a turn-over. A boxed key still goes down and a switch still
+latches, with no travel between; the die does not strike and a struck plate
+arrives cool. Colour changes on hover and selection stay, because they are
+state, not motion. The list, the keyboard and the screen
 reader's view are the same as without it.
 
 ## How it is checked

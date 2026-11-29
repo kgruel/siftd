@@ -5,8 +5,9 @@ import type { Result, Sources } from '../app.contract.d.ts';
 import { agentParents, kinOf, quoting, sifted, splitStack, oreOf, type Conversation, type Near } from './corpus';
 import { describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, type MeshSpec } from './mesh';
 import { SCREEN, harnessKey, harnessName, layoutTable, sizer, unitWidth } from './table';
-import { compact, dollars, shortWhen } from './format';
+import { compact, dollars, group, shortWhen } from './format';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
+import { MONO_EM, monoWidth, sansWidth } from './type';
 
 type Sieve = Result<'sift'>;
 type Mesh = Sieve['meshes'][number];
@@ -21,8 +22,12 @@ export const READ_AHEAD = 20;
 /** The pan's make-up names this many, then `other`. */
 export const SHARES = 5;
 const VIA_INK = ['ink', 'ink.soft', 'ink.mute', 'ink.faint'];
-/** A bay's readout: a Plate letter as it is set there (10 px, tracked 0.5), a mark and its gap, the room left of the wire. */
-export const READ_CHAR = 6.9, READ_MARK = 13, READ_PAD = 8;
+/**
+ * A bay's readout: a letter as it is set there (Martian Mono 10 px, capitals, tracked READ_TRACK: one
+ * advance a letter, lib/type.ts, 6.9 px), a mark and its gap, the room left of the wire.
+ */
+export const READ_TRACK = 0.4;
+export const READ_CHAR = MONO_EM * 10 + READ_TRACK, READ_MARK = 13, READ_PAD = 8;
 
 /** Money as a readout says it: $0.42, $8.10, $214, $2.4k, $31k, $1.2M. */
 export function money(n: number): string {
@@ -258,12 +263,12 @@ export function sharesOf(kept: readonly Conversation[], facet: 'via' | 'by', sta
 // a stacked bar and its shares as buttons. A share that does not fit whole is not drawn: the
 // rest are one `+N`, N the names not shown (those in `other` too). The bar keeps every share.
 
-/** The strip's lengths, as ShareLine sets them, in a mono that advances 0.6022 em. */
+/** The strip's lengths, as ShareLine sets them: names in Schibsted Grotesk, counts in Martian Mono (lib/type.ts). */
 export const STRIP = {
-  /** A share's name at 12 px; its count at 11 px. */
-  char: 0.6022 * 12, digit: 0.6022 * 11,
-  /** A line: its label, then its bar, with a gap after each. */
-  label: 16, bar: 168, barMin: 56, gap: 12,
+  /** A share's name and the `+N` at 12 px; its count at 11 px. */
+  name: 12, count: 11,
+  /** A line: its stamped label (`via`, `by`), then its bar, with a gap after each. */
+  label: 20, bar: 168, barMin: 56, gap: 12,
   /** Between the two lines; between buttons; a button's mark and the gaps inside it. */
   lineGap: 28, buttonGap: 16, mark: 13, inner: 6,
   /** Room kept back on each line for rounding. */
@@ -274,10 +279,11 @@ export interface StripFit { viaShown: number; viaMore: number; byShown: number; 
 
 /** One share's width on the strip: a button (mark, name, count), or the unpressable `other` and its count. */
 export const shareWidth = (s: Share) => {
-  const count = String(s.count).length * STRIP.digit;
-  return s.token === '' ? 5 * STRIP.char + STRIP.inner + count : STRIP.mark + STRIP.inner + s.name.length * STRIP.char + STRIP.inner + count;
+  const count = monoWidth(group(s.count), STRIP.count);
+  return s.token === '' ? sansWidth('other', STRIP.name) + STRIP.inner + count : STRIP.mark + STRIP.inner + sansWidth(s.name, STRIP.name) + STRIP.inner + count;
 };
-const moreWidth = (n: number) => (1 + String(n).length) * STRIP.char;
+/** The `+N` for the names not shown. */
+export const moreWidth = (n: number) => sansWidth(`+${n}`, STRIP.name);
 
 /**
  * How many of each line's shares fit whole on a strip `width` px wide, and the `+N` for the

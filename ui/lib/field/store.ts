@@ -67,8 +67,12 @@ export interface Bay {
   drift: Strata | null;
 }
 
-/** The plate's cost scale, for a ghost's landing height. */
-export interface PlateScale { top: number; bottom: number; lo: number; hi: number; gutter: number }
+/**
+ * The plate's cost scale, for a ghost's landing height; `decades` is each priced decade's y, lo to hi, the y its
+ * label stands on (lib/table.ts), so the drafted graticule lies under its own labels. `labelX` is where the
+ * scale's labels begin (right-aligned 4 px in from the viewport's edge); the dashes end 3 px before it.
+ */
+export interface PlateScale { top: number; bottom: number; lo: number; hi: number; gutter: number; decades: number[]; labelX: number }
 
 /** The weave a screen's strip shows, by what its mesh tests (sieve-A §6). */
 export const WEAVE = { words: 0, near: 1, facet: 2, time: 3, plate: 4, twist: 5, bar: 6, comb: 7 } as const;
@@ -102,7 +106,19 @@ export interface Clock {
   days: boolean;
   /** Minor tick positions, for the canvas ruler. */
   ticks: Float32Array;
+  /**
+   * The ruler's graduations past the minor ticks: where each of its periods starts (x), and what it is
+   * (MARK_SPAN a period; MARK_NAMED one whose label shows beside it; MARK_YEAR the first of a year).
+   */
+  marks?: Float32Array;
+  markKind?: Uint8Array;
+  /**
+   * The ruler's names as the view sets them: for each, where its box starts (its graduation, x) and its
+   * text's width, in pairs. The crosshair's reading hides a name it lands on whole (draw.ts, `groundOfReading`).
+   */
+  names?: Float32Array;
 }
+export const MARK_SPAN = 0, MARK_NAMED = 1, MARK_YEAR = 2;
 
 export interface Targets {
   seq: number;

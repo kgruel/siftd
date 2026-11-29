@@ -19,24 +19,27 @@ import type { Result } from '../app.contract.d.ts';
 import { HARNESS_MARKS, vendorMark } from './marks';
 import { PERIODS, spanAt, type MeshSpec, type Period, type Span } from './mesh';
 import { buildGrid } from './field/grid';
-import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Screen, type Sky, type Solid, type Strata, type Targets } from './field/store';
+import { DIAMOND, DRAFT, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MARK_NAMED, MARK_SPAN, MARK_YEAR, MERGED, WEAVE, blankTargets, keepTargets, type Bay, type Clock, type Screen, type Sky, type Solid, type Strata, type Targets } from './field/store';
 import { crestAt, extentAt, skyOf, smooth } from './field/strata';
 import { minorFor, ticksOf } from './field/clock';
 import { oreIndex } from './field/palette';
 import { massOf } from './field/sim';
+import { MONO_EM } from './type';
 
 type Sieve = Result<'sift'>;
 export type Geo = Sieve['geo'];
 export type Bin = Sieve['bins'][number];
 export type Decade = Sieve['decades'][number];
 
-/** The bar above the table. */
+/** The bar above the table; below 900 px it is two rows (the mark, the faces and the count; then the well). */
 export const BAR = 52;
+export const BAR_NARROW = 94;
 /** Below this the table is a strip. */
 export const WIDE = 900;
 export const HOPPER = 56;
 export const UNIT_MIN = 72;
-export const UNIT_MAX = 116;
+/** The widest a bay stands. A nameplate is the unit less 19 (its insets), its border and padding take 13 more: at 124 it has 92 px, the 13 stamped letters of `not used tool` (91) whole. */
+export const UNIT_MAX = 124;
 /** A mesh's strip, at its unit's right edge. */
 export const SCREEN = 10;
 export const PAD = 28;
@@ -362,8 +365,8 @@ function facetGroupings(items: readonly Item[], base: Uint8Array, arrange: 'ws' 
   });
 }
 
-/** A stratum's name is engraved in `Plate`: this wide a letter, with its tracking. */
-export const LABEL_CHAR = 7.5;
+/** A stratum's name is set in `Meta` (Martian Mono 10 px, untracked): this wide a letter (lib/type.ts). */
+export const LABEL_CHAR = MONO_EM * 10;
 const LABEL_GAP = 10;
 /** A mark before a name, with its gap. */
 const MARK_W = 15;
@@ -683,8 +686,7 @@ function weaveOf(spec: MeshSpec | undefined): number {
 // ---- The layout ---------------------------------------------------------------------
 
 export function layoutTable(input: TableInput): Table {
-  const W = input.width, tableH = input.height - BAR;
-  const wide = W >= WIDE;
+  const W = input.width, wide = W >= WIDE, tableH = input.height - (wide ? BAR : BAR_NARROW);
   const reading = input.openId !== '';
   const arrange = normaliseArrange(input.arrange);
   const n = input.committed + 1;
@@ -800,9 +802,14 @@ export function layoutTable(input: TableInput): Table {
       const top = fieldY + 6, bottom = floorY - GUTTER - 4;
       const yOf = (cost: number) => bottom - ((Math.log10(Math.max(0.01, cost)) - scale.lo) / (scale.hi - scale.lo)) * (bottom - top);
       plateY = yOf;
-      t.plate = { top, bottom, lo: scale.lo, hi: scale.hi, gutter: floorY - GUTTER / 2 };
-      decades = [];
-      for (let e = scale.lo; e <= scale.hi; e++) decades.push({ token: decadeToken(e), y: Math.round(yOf(10 ** e)), label: decadeLabel(e) });
+      // Each decade's y, once: its label stands on it and the still layer draws its dashed line along it.
+      const ys: number[] = [];
+      for (let e = scale.lo; e <= scale.hi; e++) ys.push(Math.round(yOf(10 ** e)));
+      decades = ys.map((y, k) => ({ token: decadeToken(scale.lo + k), y, label: decadeLabel(scale.lo + k) }));
+      // The labels are 9 px Martian Mono, right-aligned 4 px in from the viewport's edge (never touching it, however
+      // long the figure: `$10k`, `$100k`); the longest, counted whole, sets where the dashes end (3 px short of it).
+      const labelW = Math.ceil(Math.max(...decades.map((d) => d.label.length)) * MONO_EM * 9);
+      t.plate = { top, bottom, lo: scale.lo, hi: scale.hi, gutter: floorY - GUTTER / 2, decades: ys, labelX: W - 4 - labelW };
       // The unpriced gutter's label (A5): unknown cost is `–`, never "under a cent". No token: not a mesh.
       decades.push({ token: '', y: Math.round(floorY - GUTTER / 2), label: '–' });
       if (!reading) placePlate(t, items, f, isKept, clock, yOf, floorY - GUTTER / 2, sides, keptN, beads);
@@ -879,6 +886,17 @@ export function layoutTable(input: TableInput): Table {
   const fitted = fitLabels(bins, arrange, Math.max(1, pitch));
   // A label never runs past the table's edge.
   bins.forEach((b, i) => { b.label = clipLabel(b.x, fitted[i]!, fieldX, fieldX1); });
+  // The ruler's graduations (lib/field/draw.ts, drawRuler): each period's start on the clock, longer where
+  // it is named, longest where a year begins (its token's year differs from the period before it).
+  if (arrange === 'when' || arrange === 'plate') {
+    const time = bins.map((b, i) => [b, i] as const).filter(([b]) => b.token !== FRESH_TOKEN);
+    const yearOf = (k: number) => bins[k]!.token.slice(3, 7);
+    const shown = time.filter(([b]) => b.x > clock.x0 + 0.5);
+    clock.marks = Float32Array.from(shown.map(([b]) => b.x));
+    clock.markKind = Uint8Array.from(shown.map(([b, i]) => (i > 0 && yearOf(i) !== yearOf(i - 1) ? MARK_YEAR : b.label !== '' ? MARK_NAMED : MARK_SPAN)));
+    // Each name the ruler shows (the first period's too, though it has no graduation), counted as the view sets it.
+    clock.names = Float32Array.from(time.filter(([b]) => b.label !== '').flatMap(([b]) => [b.x, b.label.length * LABEL_CHAR]));
+  }
   // The new-strata zone's label gives way to the last compartment's name (at the field's edge they can meet).
   const freshAt = bins.findIndex((b) => b.token === FRESH_TOKEN);
   if (freshAt > 0) {

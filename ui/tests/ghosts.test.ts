@@ -185,9 +185,9 @@ group('landing in the pan', () => {
 group('the draw', () => {
   test('a hovered bay draws its arcs as a few bucketed strokes and a ring where each lands; the probe says where they went', () => {
     const calls: string[] = [];
-    const ctx: any = new Proxy({ fillStyle: '#1c1a16', strokeStyle: '', lineWidth: 1, globalAlpha: 1, globalCompositeOperation: 'source-over', shadowBlur: 0, shadowColor: '', lineCap: 'butt', lineJoin: 'miter' }, {
+    const ctx: any = new Proxy({ fillStyle: '#131f2e', strokeStyle: '', lineWidth: 1, globalAlpha: 1, globalCompositeOperation: 'source-over', shadowBlur: 0, shadowColor: '', lineCap: 'butt', lineJoin: 'miter' }, {
       get(target, k) { if (k in target) return (target as any)[k]; return (...a: unknown[]) => { calls.push(String(k)); void a; }; },
-      set(target, k, v) { if (k === 'fillStyle' && v === 'currentColor') v = '#1c1a16'; (target as any)[k] = v; calls.push(`set:${String(k)}`); return true; },
+      set(target, k, v) { if (k === 'fillStyle' && v === 'currentColor') v = '#131f2e'; (target as any)[k] = v; calls.push(`set:${String(k)}`); return true; },
     });
     const frame = (time: number, cause = 'args') => ({ time, mounted: 0, cause, causes: [cause], width: 1440, height: 848, pixelWidth: 1440, pixelHeight: 848, scale: 1 }) as any;
     const items = corpus(900, DAY / 10);

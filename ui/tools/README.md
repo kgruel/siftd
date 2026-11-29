@@ -86,12 +86,15 @@ bun ui/tools/gen-sounds.ts [--check]
 
 This Exact revision cannot save a canvas from the page (`share` refuses a picture on the
 web; `saveFile` takes a file or text). So the card has its own address,
-`/assay/card?m=…&theme=paper|obsidian&names=0|1`, drawn on one 1200 × 675 canvas by the
-same code as the preview on the assay page, and this script photographs it at 2× in
-headless Chromium. Point it at a running `siftd serve --ui` (or the stand-in); it only reads.
+`/assay/card?m=…&theme=day|night&names=0|1` (`paper` and `obsidian` still read), drawn on one
+1200 × 675 canvas by the same code as the preview on the assay page, and this script
+photographs it at 2× in headless Chromium. A canvas draws with whatever face is loaded when
+it draws, so the script loads every face the certificate uses first, then has the card drawn
+afresh (back to the assay and a pushed address forward) before it saves. Point it at a running
+`siftd serve --ui` (or the stand-in); it only reads.
 
 ```sh
-bun ui/tools/card.mjs --url http://127.0.0.1:8794 [--m 'ws:siftd|7d'] [--theme obsidian] [--names] --out card.png
+bun ui/tools/card.mjs --url http://127.0.0.1:8794 [--m 'ws:siftd|7d'] [--theme night] [--names] --out card.png
 ```
 
 ## Reading the output

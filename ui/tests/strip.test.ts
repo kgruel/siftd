@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { fitShares, shareWidth, STRIP } from '../lib/sift';
+import { fitShares, moreWidth, shareWidth, STRIP } from '../lib/sift';
 import { layoutTable, PAD } from '../lib/table';
 
 // The assay strip shows only whole shares, then one `+N`: never a partial word or a sliced mark.
@@ -18,7 +18,7 @@ function drawn(via: Share[], by: Share[], f: ReturnType<typeof fitShares>) {
     if (shares.length === 0) return 0;
     let w = STRIP.label + STRIP.gap + f.shareBar + STRIP.gap;
     for (let i = 0; i < k; i++) w += shareWidth(shares[i]!) + (i > 0 ? STRIP.buttonGap : 0);
-    if (more > 0) w += (k > 0 ? STRIP.buttonGap : 0) + (1 + String(more).length) * STRIP.char;
+    if (more > 0) w += (k > 0 ? STRIP.buttonGap : 0) + moreWidth(more);
     return w;
   };
   return line(via, f.viaShown, f.viaMore) + STRIP.lineGap + line(by, f.byShown, f.byMore);

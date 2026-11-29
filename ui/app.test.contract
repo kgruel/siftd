@@ -102,6 +102,99 @@ test "the key to the grammar opens and shuts"
   tap "legend-shut"
   expect tree missing "legend"
 
+// `?` opens the key to the grammar from the well while the draft is empty (it is not typed); with a draft it is a letter.
+test "? opens the key from the well while the draft is empty, and is typed once there is a draft"
+  clock data
+  type "field" key "?"
+  expect tree has "legend"
+  expect state draft == ""
+  tap "legend-shut"
+  type "field" "sq"
+  type "field" key "?"
+  expect tree missing "legend"
+
+// The hopper's key lifts every mesh, so with none standing it sits flush and cannot be pressed.
+test "the hopper sits flush until a mesh stands, and then lifts them all"
+  clock data
+  expect disabled "hopper"
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  expect enabled "hopper"
+  expect text "kept" == "2"
+  tap "hopper"
+  clock data
+  expect text "kept" == "5"
+  expect tree missing "mesh-1"
+  expect disabled "hopper"
+
+// The pan and the assay are a latched pair in the bar on every route. From a conversation the pan
+// is Escape's way back (the row that was open is the selected one); the assay keeps the stack.
+test "the pan and the assay are in the bar on every route, and from a conversation the pan is the way back"
+  at "/?m=ws%3Aportal"
+  clock data
+  clock settle
+  tap "row-01C"
+  clock data
+  clock settle
+  expect tree has "reader"
+  expect tree has "face-pan"
+  tap "face-pan"
+  clock data
+  clock settle
+  expect tree missing "reader"
+  expect state sel == 0
+  expect text "kept" == "2"
+  tap "row-01C"
+  clock data
+  clock settle
+  tap "face-assay"
+  clock data
+  clock settle
+  expect text "listing" == "the assay of the pan"
+  expect tree has "face-pan"
+  expect text "kept" == "2"
+  tap "face-pan"
+  clock data
+  expect text "listing" == "in the pan"
+  expect tree missing "assay-page"
+
+// With no mesh standing, the ribbon says so instead of standing empty.
+test "an empty ribbon says no mesh is standing, and a mesh takes its place"
+  at "/assay"
+  clock data
+  clock settle
+  expect tree has "ribbon-empty"
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  expect tree missing "ribbon-empty"
+  expect tree has "mesh-1"
+
+// A mesh stood up strikes the field's die and its plate comes off hot; turning it over strikes
+// again. No timer ends a strike (its cooling is CSS alone); opening a conversation lets it go.
+test "standing a mesh up strikes it, turning it over strikes it again, and nothing waits for either"
+  clock data
+  expect state strikes == 0
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  expect state strikes == 1
+  expect state struck == "sqlite"
+  expect text "kept" == "2"
+  clock settle
+  tap "mesh-1-flip"
+  clock data
+  expect state strikes == 2
+  expect state struck == "-sqlite"
+  expect text "kept" == "3"
+  tap "mesh-1-flip"
+  clock data
+  expect state struck == "sqlite"
+  tap "row-01A"
+  clock data
+  expect state struck == ""
+
 test "a sift that keeps nothing says so"
   at "/?m=ws%3Asiftd%7Cmodel%3Agemini"
   clock data
@@ -149,6 +242,47 @@ test "a conversation is a sieve of its own: tools and thinking are folded until 
   expect tree has "fold-t0-0"
   expect tree missing "call-t0-1"
 
+// The core is the whole conversation edge on, a bed a turn, whatever is shown: it opens painted, its beds
+// are laid when a pointer comes to it, a press on a bed goes to its turn, the pyrite depth line stands at
+// the turn you are on, and the keys step through it.
+test "a conversation's core is the whole of it, a bed a turn, and a press on a bed goes to its turn"
+  at "/c/01A"
+  clock data
+  clock settle
+  expect text "core-total" == "3"
+  expect tree has "core-here"
+  expect tree missing "bed-0"
+  tap "core" hover
+  clock data
+  expect tree has "bed-0"
+  expect tree has "bed-2"
+  expect tree missing "bed-3"
+  tap "bed-2"
+  clock data
+  expect state turnAt == 2
+  expect tree has "turn-2"
+  type "reader-scroll" key "k"
+  clock data
+  expect state turnAt == 1
+
+// The layer keys are the core's legend and its sieve: each latches while its layer passes, and one with
+// nothing in it sits flush, pressed in and out of reach.
+test "a layer key latches while its layer passes, and one with nothing to pass sits flush"
+  at "/c/01C"
+  clock data
+  clock settle
+  expect disabled "layer-failed"
+  expect disabled "layer-thought"
+  expect enabled "layer-calls"
+  tap "layer-calls"
+  clock data
+  expect state show == "calls"
+  expect tree has "call-t0-0"
+  tap "layer-words"
+  clock data
+  expect state show == ""
+  expect tree missing "call-t0-0"
+
 // A label is a mesh too: press one and the pan behind the conversation is sifted by it.
 test "a label sifts by itself"
   at "/c/01A"
@@ -171,6 +305,48 @@ test "a label goes on and comes off"
   tap "unlabel-keep"
   clock data
   expect tree missing "label-keep"
+
+// Exact unsets a computed style a row does not take and says so only in its journal (the core's wash was cut by a
+// computed clip that was refused, so every bed was washed). The probe reads the journal: nothing the views bind is
+// refused on the pan, a sift, a conversation's core stepped through with a layer on, and the assay.
+test "no style the views bind is refused: the pan, a sift, a conversation's core stepped through, the assay"
+  clock data
+  clock settle
+  type "field" "sqlite"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  tap "row-01A"
+  clock data
+  clock settle
+  expect tree has "core-wash-bed"
+  tap "core" hover
+  clock data
+  tap "bed-2"
+  clock data
+  type "reader-scroll" key "k"
+  clock data
+  tap "layer-calls"
+  clock data
+  tap "face-assay"
+  clock data
+  clock settle
+  expect tree has "hero-figure"
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+
+test "no style the views bind is refused on a narrow window: a conversation's core lying across it"
+  size 390x844
+  at "/c/01A"
+  clock data
+  clock settle
+  expect tree has "core-wash-bed"
+  type "reader-scroll" key "j"
+  clock data
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
 
 test "the assay weighs the pan, and its lines are meshes"
   clock data
@@ -230,7 +406,7 @@ test "the assay's plates have their tables and twins"
   expect tree missing "flow-lists"
   tap "plate-one-table"
   expect tree has "kinds"
-  expect text "plate-one-table" == "close the table ▴"
+  expect text "plate-one-table" == "close the table"
   tap "flow-table"
   expect tree has "stage-bill"
   expect tree missing "notes"
