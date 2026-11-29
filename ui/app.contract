@@ -538,6 +538,18 @@ component App
     focus("tally")
   action focusReader
     focus("reader-scroll")
+  // The rail shows where you are: the open conversation's row (already the selected one) is brought into
+  // view, nearest edge, no glide. One past the rows loaded first loads up to it.
+  derive railAt = sieve.rows.map(r => r.id).indexOf(openId)
+  task railed when reading and sieve.ready and railAt >= 0 key=openId
+    after(60, scrollRail)
+  task reached when reading and sieve.ready and railAt < 0 and sieve.openAt >= sieve.rows.length key=openId
+    after(1, reach)
+  action reach
+    limit = sieve.openAt + 60
+  action scrollRail
+    if railAt >= 0
+      scrollIntoView(`row-${railAt}`, block="nearest")
   // Home is beneath every other face, but its address may hold an older
   // stack: step back to it, then give it the stack as it is now.
   action toPan
