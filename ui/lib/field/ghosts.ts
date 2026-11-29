@@ -10,7 +10,7 @@
 // a small talus of beads ordered by time (the nearest in time at the clock's
 // edge, the older further out and fainter; on PLATE at its cost height), with a
 // caption beside it: `379 EARLIER`. Computed once per answer and bay, when hovered.
-import { FIELD, HELD, JEWEL, type Targets } from './store';
+import { FIELD, HELD, JEWEL, MERGED, type Targets } from './store';
 import { crestAt, skyAt } from './strata';
 import { xOf } from './clock';
 import { BAY_TOP, PAD } from '../table';
@@ -228,12 +228,21 @@ export function pickOf(t: Targets, list: readonly number[], k: number): number[]
   const heavy = (a: number, b: number) => t.mass[b]! - t.mass[a]! || a - b;
   const priced = list.filter((i) => !Number.isNaN(t.cost[i]!)).sort(heavy);
   const unpriced = list.filter((i) => Number.isNaN(t.cost[i]!)).sort(heavy);
-  if (unpriced.length === 0 || priced.length === 0) return (priced.length > 0 ? priced : unpriced).slice(0, k);
+  // On the plate a landing's height is its cost: the heaviest alone would all land in the top decade,
+  // so past the dozen heaviest the rest are taken evenly through the ranks by mass.
+  const take = (xs: number[], n: number) => {
+    if (t.mode !== 'plate' || n >= xs.length) return xs.slice(0, n);
+    const top = Math.min(n, PLATE_TOP), rest = xs.slice(top), m = n - top;
+    return [...xs.slice(0, top), ...Array.from({ length: m }, (_, j) => rest[Math.floor(((j + 0.5) * rest.length) / m)]!)];
+  };
+  if (unpriced.length === 0 || priced.length === 0) return take(priced.length > 0 ? priced : unpriced, k);
   const share = unpriced.length / list.length;
   const u = k >= 2 ? Math.min(unpriced.length, k - 1, Math.max(1, Math.round(k * share))) : Math.round(share);
   const p = Math.min(priced.length, k - u);
-  return [...priced.slice(0, p), ...unpriced.slice(0, k - p)];
+  return [...take(priced, p), ...unpriced.slice(0, k - p)];
 }
+/** On the plate, how many of a destination's heaviest are always drawn before the rest are sampled through the ranks. */
+const PLATE_TOP = 12;
 
 /** Where a held grain goes, for the sample: a bay (its mesh index), or a part of the pan. */
 const PAN_IN = -1, PAN_EARLY = -2, PAN_LATE = -3, PAN_FRESH = -4;
@@ -411,8 +420,20 @@ function countLabels(t: Targets, g: Ghosts): void {
     let x = c > 0 ? sx / c : k.x0 + w / 2;
     x = Math.min(k.x1 - w / 2, Math.max(k.x0 + w / 2, x));
     const y = t.fieldY + CAPTION_PX + 1;
-    // Clear of a caption already there.
+    // Clear of a caption already there, and of the grains standing up there (the dense pan's jewels).
     for (const o of boxesOf()) if (x + w / 2 + 2 > o.x0 && x - w / 2 - 2 < o.x1 && y + 2 > o.y0 && y - CAPTION_PX - 1 < o.y1) x = o.x1 + w / 2 + 4;
+    const hits = (cx: number) => {
+      for (let i = 0; i < t.n; i++) {
+        if (!(t.f[i]! & FIELD) || t.f[i]! & (HELD | MERGED)) continue;
+        if (t.x[i]! + t.r[i]! > cx - w / 2 - 2 && t.x[i]! - t.r[i]! < cx + w / 2 + 2 && t.y[i]! + t.r[i]! > y - CAPTION_PX - 1 && t.y[i]! - t.r[i]! < y + 2) return true;
+      }
+      return false;
+    };
+    for (let d = 0; d <= 240 && hits(x); d += 6) {
+      const l = Math.max(k.x0 + w / 2, x - d), r = Math.min(k.x1 - w / 2, x + d);
+      if (!hits(l)) { x = l; break; }
+      if (!hits(r)) { x = r; break; }
+    }
     g.labels.push({ text, x, y, align: 'center', to: -1 });
   }
 }

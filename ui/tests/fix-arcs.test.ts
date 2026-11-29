@@ -84,6 +84,25 @@ group('the sample', () => {
     expect(unpriced).toBeLessThan(GHOSTS / 3 + 10);
   });
 
+  test('on the plate (where height is cost) the dozen heaviest, then the rest evenly through the ranks: not the costliest tail', () => {
+    const items = world(3000, { every: DAY / 30 });
+    const band = items.map((_, i) => (i % 3 === 0 ? 0 : 1));
+    const plate = lay(items, { committed: 1, band, route: items.map(() => 1), stack: 'q', arrange: 'plate' }).t;
+    const g = ghostsOf(plate, 0);
+    const priced = range(0, plate.n).filter((i) => band[i] === 0 && !Number.isNaN(plate.cost[i]!)).sort((a, b) => plate.mass[b]! - plate.mass[a]! || a - b);
+    const drawn = new Set(g.i);
+    // The dozen heaviest are all drawn; the drawn reach down to the lightest decile.
+    for (const i of priced.slice(0, 12)) expect(drawn.has(i)).toBe(true);
+    const rank = new Map(priced.map((i, r) => [i, r]));
+    const ranks = Array.from(g.i).filter((i) => rank.has(i)).map((i) => rank.get(i)! / priced.length);
+    expect(Math.max(...ranks)).toBeGreaterThan(0.9);
+    expect(ranks.filter((r) => r > 0.5).length).toBeGreaterThan(ranks.length * 0.4);
+    resetGhosts();
+    // On WHEN the same catch draws its heaviest first.
+    const when = lay(items, { committed: 1, band, route: items.map(() => 1), stack: 'q' }).t, w = ghostsOf(when, 0);
+    expect(Math.max(...Array.from(w.i).filter((i) => rank.has(i)).map((i) => rank.get(i)! / priced.length))).toBeLessThan(0.3);
+  });
+
   test('all unpriced, few held: every one drawn', () => {
     const items = world(500, { nullEvery: 1 });
     const band = items.map((_, i) => (i < 13 ? 0 : 1));
