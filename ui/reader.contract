@@ -30,9 +30,6 @@ fn startsSaying(events: Event[], j: number): bool =
 
 fn passes(show: string, key: string): bool = show.split(",").includes(key)
 
-// A counter drum's figures, one a 12 px line: a blank (a leading place), then 0 to 9.
-fn drum(): string = " \n0\n1\n2\n3\n4\n5\n6\n7\n8\n9"
-
 // ---- The core's hatches -------------------------------------------------------------------------
 // One alphabet, in the core, in every plug and on the layer keys that are its legend: what was asked
 // is solid ink; what was said is ruled like lines of prose; what was thought leans, as its italic
@@ -115,14 +112,16 @@ component Reader
               row flex=1 min-width=0 align-items="center" column-gap=14 row-gap=4 flex-wrap="wrap" padding="5px 0 0"
                 text (at >= 0 ? `${at + 1} of ${kept} in the pan` : "not in the pan") class=Stamp color="kept.ink" white-space="nowrap" testId="reader-place"
                 if not missing and script.total > 0
-                  // The turn you are on, counted on drums: a digit a drum, each a column of stamped figures
-                  // moved by a translate, so a step lays nothing out. Nothing rolls.
+                  // The turn you are on, counted on drums: a figure wheel a place, each figure stamped in the
+                  // same 7 by 12 window and only the one that reads shown, so a step lays nothing out and
+                  // nothing rolls.
                   row flex="none" align-items="center" gap=0 role="img" aria-label=`turn ${turnAt + 1} of ${script.total}` testId="reader-turn"
                     text "turn" class=Stamp color="ink.soft" margin="0 7px 0 0" aria-hidden=true
                     for place in [1000, 100, 10, 1].slice(4 - `${script.total}`.length) key=place
-                      view flex="none" display="block" width=7 height=12 overflow="hidden" aria-hidden=true
-                        text drum() class=Stamp color="ink.soft" display="block" white-space="pre" width=7
-                          translate=`0px ${-12 * (turnAt + 1 < place and place > 1 ? 0 : floor((turnAt + 1) / place) % 10 + 1)}px`
+                      view flex="none" position="relative" width=7 height=12 aria-hidden=true
+                        for f in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] key=f
+                          text `${f}` class=Stamp color="ink.soft" position="absolute" top=0 left=0
+                            visibility=(turnAt + 1 >= place or place == 1 ? (floor((turnAt + 1) / place) % 10 == f ? "visible" : "hidden") : "hidden")
                     text `of ${script.total}` class=Stamp color="ink.soft" white-space="nowrap" margin="0 0 0 7px" aria-hidden=true
                   row align-items="center" gap=5 color=script.ore
                     Mark(name=script.via, size=12)
@@ -141,15 +140,15 @@ component Reader
               row align-items="baseline" column-gap=10 row-gap=6 flex-wrap="wrap" class=Fact font-size=12 color="ink.soft" opacity=(loading ? 0.45 : 1)
                 text script.workspace color="ink" title=script.path
                 if wide
-                  text "·" color="ink.faint" aria-hidden=true
+                  text "·" color="ink.mute" aria-hidden=true
                 text `${script.tokens} tokens`
                 if script.cost != ""
                   if wide
-                    text "·" color="ink.faint" aria-hidden=true
+                    text "·" color="ink.mute" aria-hidden=true
                   // The cost is the strongest fact on the line, as on the list.
                   text script.cost color="ink" font-weight=500
                 if wide
-                  text "·" color="ink.faint" aria-hidden=true
+                  text "·" color="ink.mute" aria-hidden=true
                 text script.started
                 ExportKey(href=exportHref, still=still)
 
@@ -300,9 +299,11 @@ keyframes labelIn
 
 // A bed: a plain box that takes a press, not a button. Sixty of Exact's buttons, each with its own
 // button machinery, made opening a long conversation a third dearer; the keys (j, k) and the turns'
-// headings are the way through it without a pointer.
+// headings are the way through it without a pointer. Its kinds lie in its own flow, a share of it each,
+// and what is left is the ground (what was said) showing through: nothing in it is positioned but a
+// failure's notch and a depth stamp, so the core adds no paint layers for a step to walk.
 style Bed
-  position="relative"
+  display="flex"
   flex-shrink=1
   flex-basis=0
   min-width=0
@@ -317,40 +318,33 @@ style CoreGround
   background-image="repeating-linear-gradient(0deg, ink.faint 0 1px, transparent 1px 4px)"
 
 // What was asked: solid ink at a bed's head, never under a pixel.
-style AskedV
-  position="absolute"
-  top=0
-  left=0
-  right=0
-  min-height=1
-  background-color="ink"
-
-style AskedH
-  position="absolute"
-  top=0
-  bottom=0
-  left=0
-  min-width=1
+style Asked
+  flex-grow=0
+  flex-shrink=0
   background-color="ink"
 
 style ThoughtLit
-  position="absolute"
+  flex-grow=0
+  flex-shrink=1
   background-color="raised"
   background-image="repeating-linear-gradient(45deg, moss 0 1px, transparent 1px 3.5px)"
 
 // Held back by the layers, a kind is a flat, matte band, as held dust lies on the stage: only what passes
 // shows its hatch. (So a core at rest draws its hatches only where a layer is on.)
 style ThoughtHeld
-  position="absolute"
+  flex-grow=0
+  flex-shrink=1
   background-color="line"
 
 style ToolsLit
-  position="absolute"
+  flex-grow=0
+  flex-shrink=1
   background-color="raised"
   background-image="repeating-linear-gradient(90deg, ink.soft 0 1px, transparent 1px 3px)"
 
 style ToolsHeld
-  position="absolute"
+  flex-grow=0
+  flex-shrink=1
   background-color="line"
 
 // The pyrite depth line at the bed you are on: across an upright core and on past its right edge to a
@@ -440,17 +434,14 @@ component CoreTray
           box-sizing="border-box" border="1px solid var(--line.strong)"
           view position="absolute" top=0 left=0 right=0 bottom=0 display="flex" flex-direction=(wide ? "column" : "row") role="group" aria-label=`Core: ${total} ${total == 1 ? "turn" : "turns"}` testId="core"
             for b in beds key=b.key
-              view press=toTurn(b.first) class=Bed flex-grow=b.weight title=b.label testId=`bed-${b.first}`
+              view press=toTurn(b.first) class=Bed flex-grow=b.weight flex-direction=(wide ? "column" : "row") title=b.label testId=`bed-${b.first}`
+                position=(b.failed > 0 or b.tick != "" ? "relative" : "static")
                 if b.asked > 0
-                  view class=(wide ? AskedV : AskedH) height=(wide ? pct(b.asked) : "auto") width=(wide ? "auto" : pct(b.asked))
+                  view class=Asked flex-basis=pct(b.asked) min-height=(wide ? 1 : 0) min-width=(wide ? 0 : 1)
                 if b.thought > 0
-                  view class=(passes(show, "thought") ? ThoughtLit : ThoughtHeld)
-                    top=(wide ? pct(b.asked) : 0) left=(wide ? 0 : pct(b.asked))
-                    height=(wide ? `max(1px, ${b.thought * 100}%)` : "100%") width=(wide ? "100%" : `max(1px, ${b.thought * 100}%)`)
+                  view class=(passes(show, "thought") ? ThoughtLit : ThoughtHeld) flex-basis=pct(b.thought) min-height=(wide ? 1 : 0) min-width=(wide ? 0 : 1)
                 if b.tools > 0
-                  view class=(b.toolsOn ? ToolsLit : ToolsHeld)
-                    top=(wide ? pct(b.asked + b.thought) : 0) left=(wide ? 0 : pct(b.asked + b.thought))
-                    height=(wide ? `max(1px, ${b.tools * 100}%)` : "100%") width=(wide ? "100%" : `max(1px, ${b.tools * 100}%)`)
+                  view class=(b.toolsOn ? ToolsLit : ToolsHeld) flex-basis=pct(b.tools) min-height=(wide ? 1 : 0) min-width=(wide ? 0 : 1)
                 // A failure is a notch cut into the core's edge, cross-hatched, as a failed grain's rim is notched.
                 if b.failed > 0
                   view position="absolute" right=0 bottom=0 left=(wide ? "auto" : 0) top=(wide ? 0 : "auto")
@@ -478,14 +469,14 @@ component Plug
     b: Bed
     show: string
   view
-    view flex="none" position="relative" width=10 height=18 box-sizing="border-box" overflow="hidden" aria-hidden=true class=CoreGround
+    column flex="none" width=10 height=18 box-sizing="border-box" overflow="hidden" aria-hidden=true class=CoreGround
       border="1px solid var(--line.strong)"
       if b.asked > 0
-        view class=AskedV height=pct(b.asked)
+        view class=Asked flex-basis=pct(b.asked) min-height=1
       if b.thought > 0
-        view class=(passes(show, "thought") ? ThoughtLit : ThoughtHeld) top=pct(b.asked) left=0 width="100%" height=`max(1px, ${b.thought * 100}%)`
+        view class=(passes(show, "thought") ? ThoughtLit : ThoughtHeld) flex-basis=pct(b.thought) min-height=1
       if b.tools > 0
-        view class=(b.toolsOn ? ToolsLit : ToolsHeld) top=pct(b.asked + b.thought) left=0 width="100%" height=`max(1px, ${b.tools * 100}%)`
+        view class=(b.toolsOn ? ToolsLit : ToolsHeld) flex-basis=pct(b.tools) min-height=1
 
 // ---- The Reader's own keys --------------------------------------------------------------------------
 // The shared key family has no key that says it is disabled, none that holds a face with an id for the

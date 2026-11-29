@@ -387,8 +387,8 @@ const bedWords = (w: Weights) =>
 /** How many turns share a bed, and every how many turns the depth is stamped, for a core of `n` turns. */
 export function coreScale(n: number): { per: number; step: number } {
   const per = Math.max(1, Math.ceil(n / BEDS_MAX));
-  // Labels at least five beds apart, so two never print over each other.
-  const step = DEPTH_STEPS.find((s) => s >= 5 * per && s >= 10) ?? DEPTH_STEPS[DEPTH_STEPS.length - 1]!;
+  // Labels at least eight beds apart, so two never print over each other, even across a phone's width.
+  const step = DEPTH_STEPS.find((s) => s >= 8 * per && s >= 10) ?? DEPTH_STEPS[DEPTH_STEPS.length - 1]!;
   return { per, step };
 }
 

@@ -113,12 +113,12 @@ group('the core', () => {
     expect(swatch).toContain('toolsHatch(on ? "key.on.ink" : "ink.soft")');
     expect(swatch).toContain('failHatch(on ? "key.on.ink" : "ink")');
     // Asked is solid ink; a held kind is a flat band; a failure is the cross-hatched notch.
-    expect(block(reader, 'style', 'AskedV')).toContain('background-color="ink"');
+    expect(block(reader, 'style', 'Asked')).toContain('background-color="ink"');
     for (const s of ['ThoughtHeld', 'ToolsHeld']) expect([s, block(reader, 'style', s).includes('background-image')]).toEqual([s, false]);
     expect(block(reader, 'component', 'CoreTray')).toContain('background-image=failHatch("ink")');
     // A plug is a cut of the same bed: the same classes.
     const plug = block(reader, 'component', 'Plug');
-    for (const c of ['class=CoreGround', 'class=AskedV', 'ThoughtLit : ThoughtHeld', 'ToolsLit : ToolsHeld']) expect([c, plug.includes(c)]).toEqual([c, true]);
+    for (const c of ['class=CoreGround', 'class=Asked ', 'ThoughtLit : ThoughtHeld', 'ToolsLit : ToolsHeld']) expect([c, plug.includes(c)]).toEqual([c, true]);
   });
 
   test('no kind is told apart by a lab\'s ore: the core\'s colours are ink, moss, line and pyrite', () => {
@@ -151,13 +151,16 @@ group('the core', () => {
     expect(tray).not.toMatch(/button press=toTurn/);
   });
 
-  test('the turn readout counts on drums a stamp\'s width apart, so a step lays nothing out', () => {
-    // The drums are 7 px a figure: the stamp face's own counted advance.
+  test('the turn readout counts on figure wheels a stamp\'s width apart: a step shows another figure and lays nothing out', () => {
+    // The wheels are 7 px a figure: the stamp face's own counted advance.
     expect(stampWidth('0')).toBe(7);
     const head = block(reader, 'component', 'Reader');
-    expect(head).toContain('view flex="none" display="block" width=7 height=12 overflow="hidden"');
-    expect(head).toMatch(/text drum\(\) class=Stamp[^\n]*\n\s*translate=`0px \$\{-12 \*/);
-    expect(fnBody('drum')).toContain('" \\n0\\n1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9"');
+    const readout = head.slice(head.indexOf('testId="reader-turn"') - 200, head.indexOf('text `of ${script.total}`'));
+    expect(readout).toContain('view flex="none" position="relative" width=7 height=12');
+    expect(readout).toContain('for f in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] key=f');
+    // Only visibility follows the turn: no text, size or place does.
+    expect(readout).toMatch(/text `\$\{f\}` class=Stamp[^\n]*position="absolute" top=0 left=0\n\s*visibility=\(turnAt/);
+    expect(readout).toContain('aria-label=`turn ${turnAt + 1} of ${script.total}`');
   });
 });
 

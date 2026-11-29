@@ -260,19 +260,20 @@ test('a long core stays light: past BEDS_MAX turns neighbours share a bed, every
   expect(many(97).beds[0]!.label).toBe('Turns 1 to 2: 3 tool calls');
 });
 
-test('the depth is stamped every ten turns, or at a wider step when beds are shared, never two labels within five beds', () => {
+test('the depth is stamped every ten turns, or at a wider step when beds are shared, never two labels within eight beds', () => {
   const ticks = (n: number) => run(conv(Array.from({ length: n }, () => turnOf('p', [{ type: 'text', content: 'ok' }])))).beds;
   expect(ticks(60).filter((b) => b.tick !== '').map((b) => [b.first, b.tick])).toEqual([[10, '10'], [20, '20'], [30, '30'], [40, '40'], [50, '50']]);
   expect(ticks(10).every((b) => b.tick === '')).toBe(true); // no depth crossed inside the hole
   expect(coreScale(60)).toEqual({ per: 1, step: 10 });
-  expect(coreScale(97)).toEqual({ per: 2, step: 10 });
+  expect(coreScale(97)).toEqual({ per: 2, step: 20 });
+  expect(coreScale(240)).toEqual({ per: 3, step: 50 });
   expect(coreScale(500)).toEqual({ per: 6, step: 50 });
   for (const n of [97, 300, 1234, 20000]) {
     const beds = ticks(n);
     const { step } = coreScale(n);
     const at = beds.flatMap((b, j) => (b.tick === '' ? [] : [j]));
     expect(at.length).toBe(Math.floor((n - 1) / step));
-    for (let k = 1; k < at.length; k += 1) expect(at[k]! - at[k - 1]!).toBeGreaterThanOrEqual(5);
+    for (let k = 1; k < at.length; k += 1) expect(at[k]! - at[k - 1]!).toBeGreaterThanOrEqual(8);
     for (const j of at) {
       const d = Number(beds[j]!.tick);
       expect(d % step).toBe(0);
