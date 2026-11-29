@@ -42,8 +42,10 @@ below it at the full width of the window.
   rising without a plateau to a rounded crown by the wire, stacked by lab (the
   commonest lowest), with 8 to 12 of its costliest along the crest as jewels.
   Its strata read as sediment: a faint bedding line along each contact and one
-  faint contour inside each band thick enough to hold one; in dark mode a bay's
-  bands are lifted toward their ore. Height follows the catch: a pile grows with
+  faint contour inside each band thick enough to hold one, read as a section's
+  lines; what a bay holds casts nothing and is matte by Day, and by Night it is
+  a pale silhouette on the print (its lab only whispered), so the lit ores are
+  what is kept. Height follows the catch: a pile grows with
   its count up to a cap, and a mound starts at that cap and grows on a log of
   what it holds to the bay's full height at everything. The readout says what
   the priced part cost (`$X`, with `held` only when every bay has room for it,
@@ -87,10 +89,13 @@ below it at the full width of the window.
   mode the heaviest glow, the light laid beneath the stone so it keeps its lab's
   ore.
 - **Flight is weighed.** Cost is mass: a dear conversation is slower to move and
-  settles harder than a cheap one. The screens are wires drawn on the canvas, and
-  they bow where grains strike. Hovering the field opens a **time loupe** and a
-  card for the grain under it, ringed in its own shape; the card is as wide as
-  its facts and never cuts its own text. Over the dense horizon the loupe is a
+  settles harder than a cheap one. The screens are weir fins drawn on the
+  canvas, their openings the mesh's weave, and they bow where grains strike.
+  Hovering the field opens a **time loupe** and a card for the grain under it,
+  ringed in its own shape inside a pyrite reticle, a leader from the reticle to
+  the card's corner; under the loupe the grain drops a crosshair to the ruler
+  (and on `PLATE` to the cost scale) with its reading stamped there. The card's
+  size is counted from its lines and it never cuts its own text. Over the dense horizon the loupe is a
   pane of glass that shows every real conversation under it as a bead, with the
   horizon's crest running on through it. Dragging on the field is a **brush**:
   it writes a date range (`on:A..B`) into the draft. Sound is opt-in (the
@@ -183,7 +188,7 @@ field is a short strip of the grains instead of the stage.
 | `lib/mesh.ts` | The mesh grammar above. |
 | `lib/table.ts` | The geometry: the only place a length is decided, so the columns and the grains land on the same numbers. Also where every grain rests: the mounds (`placeMounds`, `pour`), the dense horizon and its jewels (`horizonOf`), the bays (`pileBays`: `beadPile`, `mound`, `plateDrift`). |
 | `lib/sift.ts` | The `sift` source: meshes, shares and the strip's `+N`, rows (a parent and its kept sub-agents folded into one), the tray, hints, a bay's readout and lift note (`readoutOf`). |
-| `lib/field/` | The field: `sim.ts` (the mass-weighted springs), `draw.ts` (the surfaces: still, fly, the loupe's own, the narrow strip), `store.ts` (what a sift writes for the draw, by sequence number), `grid.ts` (hit-testing), `lens.ts` (the loupe, its reveal of the dense pan's real grains, and the nearest-grain rule), `strata.ts` (the one strata renderer: the dense horizon, a bay's sediment, the plate's drift, and their morph), `ghosts.ts` (where a bay's grains would land were its mesh lifted: the sample, the arcs, the counts), `clock.ts` (the time axis and the brush), `palette.ts` (the field's colours, copied from `app.tamber`, one ramp a lab), `sources.ts` (what the draw cannot say to the view: the card, the brush, the probe), `index.ts`. |
+| `lib/field/` | The field: `sim.ts` (the mass-weighted springs), `draw.ts` (the surfaces: still, fly, the loupe's own, the narrow strip), `store.ts` (what a sift writes for the draw, by sequence number), `grid.ts` (hit-testing), `lens.ts` (the loupe, its reveal of the dense pan's real grains, and the nearest-grain rule), `strata.ts` (the one strata renderer: the dense horizon, a bay's sediment, the plate's drift, and their morph), `ghosts.ts` (where a bay's grains would land were its mesh lifted: the sample, the arcs, the counts), `clock.ts` (the time axis, the brush and the crosshair's reading), `palette.ts` (the field's colours, copied from `app.tamber`, one ramp a lab, and by Night the held silhouettes), `card.ts` (the loupe's card: its facts, its counted size, where it stands), `sources.ts` (what the draw cannot say to the view: the card, the brush, the probe), `index.ts`. |
 | `lib/reader.ts`, `lib/transcript.ts` | The `transcript`, `callDetail` and `tag` sources; a conversation as events, layers, folds and strata. |
 | `lib/assay.ts` | The `assay` source. |
 | `lib/economy.ts`, `lib/alluvial.ts`, `lib/days.ts`, `lib/dial.ts` | The almanac's numbers, with no clock and no drawing: the cache dividend and token ledger, the five-stage flow, the dot calendar, the 24-hour dial. |
@@ -227,6 +232,10 @@ Rules that are easy to break:
   source made each pointer move two commits. The grain cursor is set on the
   pan's ground and the bays, never on the table: `cursor` is inherited, so
   changing it there restyled everything.
+- **The loupe's card is counted, not measured.** `lib/field/card.ts` (`CARD`)
+  sets its padding, border, tier line heights and widths, and the view sets
+  exactly those (`height=lens.h`): the leader on the loupe's canvas aims at the
+  corner that count gives. Change one, change both, in the same commit.
 - **A record reaches `draw` as a positional array.** Pass numbers, strings and
   bools, or a sequence number that names what the data module holds.
 - **The draw cannot reach the view and cannot play a sound.** It has no channel

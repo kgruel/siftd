@@ -208,17 +208,19 @@ function castShadows(c: C, P: Paint, pick: Int32Array, count: number, fx: number
   if (P.cast === '' || squares) return;
   const { x, y, r, a, f } = S;
   if (castAt.length < count) castAt = new Uint8Array(count);
-  let any = 0;
+  // Which (offset, hollow) buckets hold any: only those are walked again.
+  let used = 0;
   for (let k = 0; k < count; k++) {
     const i = pick[k]!, fl = f[i]!;
     castAt[k] = 0;
     if (fl & (HELD | MERGED) || a[i]! < 0.6 || !((beadMode && fl & FIELD) || fl & JEWEL)) continue;
     castAt[k] = lift && S.isAwake[i] ? castOffset(Math.hypot(x[i]! - S.tx[i]!, y[i]! - S.ty[i]!)) : 1;
-    any++;
+    used |= 1 << (castAt[k]! * 2 + (fl & HOLLOW ? 1 : 0));
   }
-  if (any === 0) return;
+  if (used === 0) return;
   for (let o = 1; o <= 1 + LIFT_STEPS; o++) {
     for (const hollow of [false, true]) {
+      if (!(used & (1 << (o * 2 + (hollow ? 1 : 0))))) continue;
       c.beginPath();
       let n = 0;
       for (let k = 0; k < count; k++) {
@@ -596,32 +598,37 @@ function drawTethers(c: C, style: string, t: Targets, width: number, family = -1
 // coarse, 6 medium, 3 fine), so a fin that lets most through is mostly open.
 //
 // Day: a plaster fin, its edges inked, standing FIN_LIFT px proud of the formwork, so the one sun
-// lays its shadow down-right on the wall behind it, as far as the floor line. The fin and its shadow
-// are one silhouette less its openings (even-odd), so the shadow is slatted wherever the fin is open
-// and what shows through an opening is the wall, half in the fin's own shadow: true by construction.
-// Night: nothing casts; the fin is chalk line work on the bath (its solid parts a faint chalk wash,
-// its edges a chalk line), and the pan's gate, the last screen where the kept go through, is drawn in
-// pyrite and lit. A turned-over fin is reversed out of ink; a draft or the empty slot is a dashed
-// outline, not yet built, and casts nothing. Every fin still bows where grains strike (sim.ts).
+// lays its shadow down-right on the wall behind it, as far as the floor line: a band FIN_LIFT wide beside
+// the fin, broken wherever an opening reaching the fin's far side lets the light through (slatted), and
+// what shows through an opening is the wall in the fin's shadow. Night: nothing casts; the fin is chalk
+// line work on the bath (its solid parts a faint chalk wash, its edges a chalk line), and the pan's gate,
+// the last screen where the kept go through, is drawn in pyrite and lit. A turned-over fin is reversed
+// out of ink; a draft or the empty slot is a dashed outline, not yet built, and casts nothing. Every fin
+// still bows where grains strike (sim.ts): its openings and its shadow move with it, a row at a time.
+// The fly layer draws the fins every frame a flight runs, so an opening is one `fillRect` (only the
+// slanted weaves are paths) and the shadow is a run of rects: a fine fin is a few hundred calls.
 
 /** A fin's width (the strip's) and how far it stands proud of the wall: its shadow's length by Day. */
 export const FIN_W = 10, FIN_LIFT = 4;
-/** By Day, the fin's shadow on the wall. */
-export const FIN_SHADOW = 0.17;
+/** By Day, the fin's shadow on the wall; and how deep the wall seen through an opening is in it. */
+export const FIN_SHADOW = 0.17, FIN_VOID = 0.24;
 /** A built fin's footing (px past each side, its thickness) and the datum under it (a ▼: half its width, its gap below the floor). */
 export const DATUM = { foot: 2, plate: 2, half: 3, gap: 4 } as const;
 
+type Quad = (xa: number, ya: number, xb: number, yb: number, xc: number, yc: number, xd: number, yd: number) => void;
+type Box = (x0: number, y0: number, x1: number, y1: number) => void;
 /**
- * The openings of a fin of weave `weave` and pitch `gap`, from y0 to y1, as quads in the fin's own x
- * (0 at its left edge, FIN_W at its right), each passed to `quad` as its four corners' x and y.
+ * The openings of a fin of weave `weave` and pitch `gap`, from y0 to y1, in the fin's own x (0 at its
+ * left edge, FIN_W at its right): an upright one is passed to `box` (its corners), a slanted one to
+ * `quad` (its four corners' x and y); with no `box`, every opening goes to `quad`.
  * Exported for the tests: a coarse fin is more open than a fine one of the same weave.
  */
-export function finOpenings(weave: number, gap: number, y0: number, y1: number, quad: (xa: number, ya: number, xb: number, yb: number, xc: number, yc: number, xd: number, yd: number) => void): void {
-  const box = (xa: number, ya: number, xb: number, yb: number) => quad(xa, ya, xb, ya, xb, yb, xa, yb);
+export function finOpenings(weave: number, gap: number, y0: number, y1: number, quad: Quad, box?: Box): void {
+  const rect: Box = box ?? ((xa, ya, xb, yb) => quad(xa, ya, xb, ya, xb, yb, xa, yb));
   const bar = 1.5, open = Math.max(1, gap - bar);
   switch (weave) {
     case WEAVE.words: // a square weave: two columns of square openings
-      for (let y = y0 + bar; y + open <= y1; y += gap) { box(1.5, y, 4.5, y + open); box(5.5, y, 8.5, y + open); }
+      for (let y = y0 + bar; y + open <= y1; y += gap) { rect(1.5, y, 4.5, y + open); rect(5.5, y, 8.5, y + open); }
       break;
     case WEAVE.near: { // riffles: chevrons, as a sluice's riffle bars, deeper the coarser
       const h = Math.max(1, open * 0.5);
@@ -632,11 +639,11 @@ export function finOpenings(weave: number, gap: number, y0: number, y1: number, 
       break;
     }
     case WEAVE.time: // a ladder: one rung's opening a pitch
-      for (let y = y0 + bar; y + open <= y1; y += gap) box(1.5, y, 8.5, y + open);
+      for (let y = y0 + bar; y + open <= y1; y += gap) rect(1.5, y, 8.5, y + open);
       break;
     case WEAVE.plate: { // a perforated plate: staggered holes, larger the coarser
       const s = gap >= 12 ? 3 : gap >= 6 ? 2 : 1.25, p = Math.max(3, gap / 2);
-      for (let y = y0 + 2, k = 0; y + s <= y1; y += p, k++) { const a = k % 2 ? 5.75 : 1.75; box(a, y, a + s, y + s); }
+      for (let y = y0 + 2, k = 0; y + s <= y1; y += p, k++) { const a = k % 2 ? 5.75 : 1.75; rect(a, y, a + s, y + s); }
       break;
     }
     case WEAVE.twist: // twisted wire: slanted slots, alternating
@@ -646,24 +653,27 @@ export function finOpenings(weave: number, gap: number, y0: number, y1: number, 
       }
       break;
     case WEAVE.comb: // a comb: teeth hang off the left spine, open to the right
-      for (let y = y0 + bar; y + open <= y1; y += gap) box(3.5, y, FIN_W, y + open);
+      for (let y = y0 + bar; y + open <= y1; y += gap) rect(3.5, y, FIN_W, y + open);
       break;
     case WEAVE.bar: // one gate down the middle
-      box(4, y0 + 3, 6, y1 - 3);
+      rect(4, y0 + 3, 6, y1 - 3);
       break;
     default: { // bars: a bar screen, more bars the finer
       const n = gap >= 12 ? 2 : gap >= 6 ? 3 : 4, w = (FIN_W - 3 - (n - 1) * bar) / n;
-      for (let k = 0; k < n; k++) { const a = 1.5 + k * (w + bar); box(a, y0 + 3, a + w, y1 - 3); }
+      for (let k = 0; k < n; k++) { const a = 1.5 + k * (w + bar); rect(a, y0 + 3, a + w, y1 - 3); }
     }
   }
 }
 
+const lit: number[] = [];
 function drawScreens(c: C, P: Paint, t: Targets, height: number) {
   if (wires.size === 0) return;
   const T = P.t, dark = P.dark;
   // The fins stand on the floor line (the field's foot); under it is ground.
   const floor = t.fieldH > 0 ? Math.min(height, t.fieldY + t.fieldH) : height;
   const nodeY = (j: number) => (j / (NODES - 1)) * height;
+  // The wall seen through an opening: the bay's ground, by Day in the fin's shadow.
+  const wall = dark ? T.sunk : mixHex(T.sunk, T.shadow, FIN_VOID);
   let last: Wire | null = null;
   for (const w of wires.values()) if (!last || w.tx > last.tx) last = w;
   for (const w of wires.values()) {
@@ -672,19 +682,55 @@ function drawScreens(c: C, P: Paint, t: Targets, height: number) {
       const u = (y / height) * (NODES - 1), j = Math.min(NODES - 2, Math.max(0, Math.floor(u))), f = u - j;
       return d[j]! * (1 - f) + d[j + 1]! * f;
     };
-    // The fin's outline, offset by (ox, oy), its openings as holes; `fill` it even-odd.
-    const silhouette = (ox: number, oy: number, holes: boolean) => {
+    // The fin's outline, filled.
+    const face = (fill: string) => {
+      c.fillStyle = fill;
       c.beginPath();
-      c.moveTo(x + ox + bend(0), oy);
-      for (let j = 1; j < NODES && nodeY(j) < floor; j++) c.lineTo(x + ox + d[j]!, nodeY(j) + oy);
-      c.lineTo(x + ox + bend(floor), floor + oy);
-      c.lineTo(x + ox + FIN_W + bend(floor), floor + oy);
-      for (let j = NODES - 1; j >= 1; j--) if (nodeY(j) < floor) c.lineTo(x + ox + FIN_W + d[j]!, nodeY(j) + oy);
-      c.lineTo(x + ox + FIN_W + bend(0), oy);
-      if (holes) finOpenings(s.weave, s.spacing, 0, floor, (xa, ya, xb, yb, xc, yc, xd, yd) => {
-        c.moveTo(x + ox + xa + bend(ya), ya + oy); c.lineTo(x + ox + xb + bend(yb), yb + oy);
-        c.lineTo(x + ox + xc + bend(yc), yc + oy); c.lineTo(x + ox + xd + bend(yd), yd + oy);
-      });
+      c.moveTo(x + bend(0), 0);
+      for (let j = 1; j < NODES && nodeY(j) < floor; j++) c.lineTo(x + d[j]!, nodeY(j));
+      c.lineTo(x + bend(floor), floor);
+      c.lineTo(x + FIN_W + bend(floor), floor);
+      for (let j = NODES - 1; j >= 1; j--) if (nodeY(j) < floor) c.lineTo(x + FIN_W + d[j]!, nodeY(j));
+      c.lineTo(x + FIN_W + bend(0), 0);
+      c.fill();
+    };
+    // Its openings, cut through it to the wall: an upright one a rect at its row's bend, a slanted one a quad.
+    const openings = () => {
+      c.fillStyle = wall;
+      let path = false;
+      finOpenings(s.weave, s.spacing, 0, floor, (xa, ya, xb, yb, xc, yc, xd, yd) => {
+        if (!path) { c.beginPath(); path = true; }
+        c.moveTo(x + xa + bend(ya), ya); c.lineTo(x + xb + bend(yb), yb); c.lineTo(x + xc + bend(yc), yc); c.lineTo(x + xd + bend(yd), yd);
+      }, (x0, y0, x1, y1) => c.fillRect(x + x0 + bend((y0 + y1) / 2), y0, x1 - x0, y1 - y0));
+      if (path) c.fill();
+    };
+    // By Day, its shadow: the band beside it, broken where an opening that reaches its far side lets light through.
+    const shadow = () => {
+      c.fillStyle = rgbaOf(T.shadow, FIN_SHADOW);
+      const L = FIN_LIFT, b0 = FIN_W, b1 = FIN_W + L;
+      const band = (y0: number, y1: number, a = b0, z = b1) => { if (y1 - y0 > 0.2 && z - a > 0.2) c.fillRect(x + a + bend((y0 + y1) / 2 - L), y0, z - a, y1 - y0); };
+      let at = L, gy0 = NaN, gy1 = NaN;
+      const flush = () => {
+        if (Number.isNaN(gy0)) return;
+        const y0 = Math.max(at, gy0), y1 = Math.min(floor, gy1);
+        band(at, y0);
+        if (y1 > y0) {
+          let a = b0;
+          for (let q = 0; q < lit.length; q += 2) { band(y0, y1, a, Math.max(a, lit[q]!)); a = Math.max(a, lit[q + 1]!); }
+          band(y0, y1, a, b1);
+          at = y1;
+        }
+        gy0 = NaN; lit.length = 0;
+      };
+      const reach: Box = (x0, y0, x1, y1) => {
+        if (x1 + L <= b0) return;
+        if (y0 + L !== gy0 || y1 + L !== gy1) { flush(); gy0 = y0 + L; gy1 = y1 + L; }
+        // Kept in order of x (openings come left to right within a row).
+        lit.push(Math.max(b0, x0 + L), Math.min(b1, x1 + L));
+      };
+      finOpenings(s.weave, s.spacing, 0, floor, (xa, ya, xb, yb, xc, yc, xd, yd) => reach(Math.min(xa, xb, xc, xd), Math.min(ya, yb, yc, yd), Math.max(xa, xb, xc, xd), Math.max(ya, yb, yc, yd)), reach);
+      flush();
+      band(at, floor);
     };
     const edges = () => {
       c.beginPath();
@@ -703,31 +749,23 @@ function drawScreens(c: C, P: Paint, t: Targets, height: number) {
       // Not yet built: a dashed outline (and a draft's openings, faint). The empty slot at the pan's edge is
       // the gate: pyrite by Night.
       c.globalAlpha = s.empty ? 0.6 : 0.85;
-      if (s.draft) { c.fillStyle = rgbaOf(dark ? T.ink : T['ink.soft'], dark ? 0.1 : 0.12); silhouette(0, 0, true); c.fill('evenodd'); }
+      if (s.draft) { face(rgbaOf(dark ? T.ink : T['ink.soft'], dark ? 0.1 : 0.12)); openings(); }
       c.strokeStyle = dark && gate ? T.kept : s.empty ? T['ink.faint'] : T['ink.mute'];
       c.setLineDash([3, 3]);
       edges();
       c.setLineDash([]);
     } else if (!dark) {
-      // The sun's shadow on the wall behind, slatted where the fin is open, cut at the floor line.
-      c.save();
-      clipTo(c, x - 20, -20, x + FIN_W + FIN_LIFT + 20, floor);
-      c.fillStyle = rgbaOf(T.shadow, FIN_SHADOW);
-      silhouette(FIN_LIFT, FIN_LIFT, true);
-      c.fill('evenodd');
-      c.restore();
+      shadow();
       // The fin's face, its openings cut through; turned over, it is reversed out of ink.
-      c.fillStyle = s.negate ? T['ink.soft'] : T.raised;
-      silhouette(0, 0, true);
-      c.fill('evenodd');
+      face(s.negate ? T['ink.soft'] : T.raised);
+      openings();
       c.strokeStyle = s.negate ? T.ink : T['ink.mute'];
       edges();
     } else {
       // Chalk on the bath; the gate in pyrite.
       const chalk = gate ? T.kept : T.ink;
-      c.fillStyle = rgbaOf(chalk, s.negate ? 0.42 : gate ? 0.2 : 0.13);
-      silhouette(0, 0, true);
-      c.fill('evenodd');
+      face(rgbaOf(chalk, s.negate ? 0.42 : gate ? 0.2 : 0.13));
+      openings();
       c.strokeStyle = rgbaOf(chalk, gate ? 0.95 : 0.62);
       edges();
     }
@@ -756,6 +794,19 @@ function drawScreens(c: C, P: Paint, t: Targets, height: number) {
     c.stroke();
     c.restore();
   }
+}
+
+const mixes = new Map<string, string>();
+/** Two sRGB hex colours mixed, `p` of the way to the second, as one opaque colour. */
+function mixHex(a: string, b: string, p: number): string {
+  const key = `${a}${b}${p}`;
+  let v = mixes.get(key);
+  if (!v) {
+    const ch = (h: string, k: number) => parseInt(h.slice(1 + 2 * k, 3 + 2 * k), 16);
+    v = `rgb(${[0, 1, 2].map((k) => Math.round(ch(a, k) + (ch(b, k) - ch(a, k)) * p)).join(', ')})`;
+    mixes.set(key, v);
+  }
+  return v;
 }
 
 // ---- The ruler's minor ticks (canvas; the labels are DOM buttons) ---------------------------

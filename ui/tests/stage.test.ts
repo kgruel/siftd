@@ -97,12 +97,23 @@ group('each screen is a weir fin whose openings are its weave', () => {
     drawField('fieldFly', [t.seq, true, -1, -1, false, -1, '', '', -1, ''], ctx, frame(0));
     return { calls, P: paint(dark) };
   }
-  test('by Day a built fin casts its slatted shadow (even-odd, FIN_LIFT px down-right, cut at the floor); by Night nothing casts', () => {
+  test('by Day a built fin casts its slatted shadow (FIN_LIFT px down-right, beside it, broken where it is open, to the floor line); by Night nothing casts', () => {
     const day = screens(false), night = screens(true);
-    const shadow = (c: { calls: ReturnType<typeof recorder>['calls'] }, P: ReturnType<typeof paint>) => c.calls.filter((k) => k.k === 'fill' && k.a[0] === 'evenodd' && k.style.startsWith(`rgba(${parseInt(P.t.shadow.slice(1, 3), 16)}, `));
-    expect(shadow(day, day.P).length).toBe(1);
-    expect(day.calls.some((k) => k.k === 'clip')).toBe(true);
-    expect(shadow(night, night.P).length).toBe(0);
+    const ink = (P: ReturnType<typeof paint>) => `rgba(${parseInt(P.t.shadow.slice(1, 3), 16)}, `;
+    const runs = day.calls.filter((k) => k.k === 'fillRect' && k.style.startsWith(ink(day.P)));
+    // A ladder of pitch 6: a run between each pair of openings, all in the band beside the fin, none under the floor.
+    expect(runs.length).toBeGreaterThan(20);
+    for (const r of runs) {
+      expect(r.a[0] as number).toBeGreaterThanOrEqual(100 + FIN_W);
+      expect((r.a[0] as number) + (r.a[2] as number)).toBeLessThanOrEqual(100 + FIN_W + FIN_LIFT + 1e-6);
+      expect((r.a[1] as number) + (r.a[3] as number)).toBeLessThanOrEqual(74 + 140 + 1e-6);
+      expect(r.a[1] as number).toBeGreaterThanOrEqual(FIN_LIFT);
+    }
+    // Broken: the runs leave gaps (light through the openings).
+    const covered = runs.reduce((h, r) => h + (r.a[2] as number) * (r.a[3] as number), 0);
+    expect(covered).toBeLessThan(0.8 * FIN_LIFT * (74 + 140 - FIN_LIFT));
+    expect(covered).toBeGreaterThan(0.2 * FIN_LIFT * (74 + 140 - FIN_LIFT));
+    expect(night.calls.filter((k) => k.k === 'fillRect' && k.style.startsWith(ink(night.P))).length).toBe(0);
     expect(FIN_LIFT).toBe(4);
   });
   test('a built fin stands on a footing with a datum under it; the empty slot (not yet built) has neither', () => {

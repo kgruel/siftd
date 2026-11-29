@@ -167,6 +167,15 @@ lands everything at once, as reduced motion does. A streak trails each flying
 grain (its velocity over the last 80 ms, 1 px, its ore at 35%). A swarm is
 threaded: in flight the thread stretches between its beads.
 
+**One sun on a flight** (identity slice). By Day a kept bead casts a hard 1 px
+shadow down-right; one in flight is lifted off the plane, so its shadow is 1 px
+longer for every 36 px it still has to travel (to 4 px) and settles to 1 px as
+it lands. It is laid in the same frame as the grain, one path an offset, and
+only where beads are drawn: a flight of more than 2,000 awake grains, or the
+dense field's squares, casts nothing. By Night nothing casts; a grain bound for
+a bay flies as its pale silhouette, one bound for the pan in its ore, so a
+commit shows what each mesh caught the moment it is caught.
+
 **Painting.** A new answer's paint waits for the next animation frame: the
 args draw in the input's own task only retargets, so the list's task carries
 no canvas work (measured: the field adds about 5 ms to a commit's 86 to 99 ms
@@ -197,15 +206,19 @@ bitmap to clear, raster and copy on every paint (until November 28, pass 2).
 **The screens' wire.** Each screen is 16 nodes (K 900, ζ 0.25) that bow up to
 3 px where grains pass or strike, and ring out in about 550 ms; the screen
 rides with its unit on a critically damped spring of the drawer's 240 ms. It
-replaces the commit shake (gone, with its two keyframes).
+replaces the commit shake (gone, with its two keyframes). (Identity slice: the
+wire is a weir fin standing on the floor line, its openings its weave; by Day
+its slatted shadow, 4 px down-right, bows with it. Nothing about its motion
+changed.)
 
 **The loupe.** Over the band in WHEN or PLATE, on its own canvas ("A pointer
 move", below). At a normal count, and on the plate: a 180 px slab, a 1D fisheye
 on x (Sarkar–Brown), its magnification 12 / pitch up to ×6 in the heap and up
 to ×6 by how many are kept on the plate (amended: a fixed ×6 over five grains at
 a 12 px pitch only threw them apart). Over the dense horizon it is a pane of
-glass instead (pass two): the page over a 180 px window with a fine edge and a
-soft highlight just inside it, and under it every kept conversation of its
+glass instead (pass two): the page over a 180 px window framed as the slab is
+(a structural edge held at its corners by pyrite brackets; the identity slice
+took out the soft highlight), and under it every kept conversation of its
 span as a bead (a diamond for a sub-agent, hollow when unpriced), magnified
 evenly and stacked from the floor in its own time column on offset rows, at
 the largest pitch the window's tallest column allows. The horizon's crest runs
@@ -215,10 +228,16 @@ jewels over its span stay crisp. It eases in on a critically damped spring
 distort. The nearest grain (Euclidean in the loupe's space, held within 4 px;
 under the pane, the nearest revealed bead) is ringed in its own shape (a circle
 round a bead, a diamond round a diamond, a square only round the dense field's
-squares; 1.5 px clear), its strand or comb lit, its row washed, and the card
-above the field fades in fresh (120 ms) and never slides. The card is as wide as
-its facts (440 to 560 px, in 40 px steps) and drops whole facts before it would
-cut one. A row hovered rings its grain; the selected row's grain carries a kept
+squares; 1.5 px clear) inside a pyrite reticle (a light beneath the stone, a
+1.3 px target ring of 15 px, four ticks) with a 1 px leader to the card's
+nearest corner; its strand or comb lit, its row washed; in the pan it drops a
+crosshair, square, to its true start on the ruler (on the plate also to the cost
+scale) with the reading stamped where it meets the axis. All of it is drawn at
+once with the move, on the loupe's canvas: nothing in the reticle eases. The
+card at the stage's top, beside the grain, fades in fresh (120 ms) and never
+slides. Its width is the narrowest of 256, 288 or 320 px that holds its lines,
+its height counted from them (lib/field/card.ts), and it drops whole facts
+before it would cut one. A row hovered rings its grain; the selected row's grain carries a kept
 ring (2 px clear) at its rest point at once, undistorted.
 
 **Ghost arcs** (pass two, Note 8; arcs pass three). Hovering a bay, or
@@ -246,7 +265,9 @@ behind a column; one that would run inside a column it cannot clear is drawn
 only from the crest to 6 px short of it, fading out over the last 60% of that
 (at most 48 px).
 
-*The ink.* 0.75 px, its ink ramping in from a tenth to full over the first
+*The ink.* A construction line (identity slice): dashed 2.25 on, 1.75 off, the
+pieces past its ramp cut at whole periods so the dash runs on, with a 4 px tick
+across it at its apex; the counts are stamped (Silkscreen at 8 px). 0.75 px, its ink ramping in from a tenth to full over the first
 24 px it flies, so a short hop is as visible as a long sail, and never under a
 floor while it is drawn. Arcs that run together share their ink, so a crowd's
 sum stays near a cap, and a crowd too thick to share is thinned rather than
