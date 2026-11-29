@@ -84,6 +84,17 @@ test('the hero sets the dividend as the card does, one line of figures, and the 
   expect(a.heroLabel).toBe('Caching kept');
   expect(a.heroFigure).toMatch(/^\$[\d,]+/);
   expect(a.heroLine).toMatch(/^of \$[\d,.]+ full · paid \$[\d,.]+ · [\d.]+% cache hit$/);
+  // The cache share is the line's own words, set apart to be inked in moss.
+  expect(a.heroCache).toMatch(/^[\d.]+% cache hit$/);
+  expect(a.heroLine.endsWith(a.heroCache)).toBe(true);
+  // The four stamped cells: real figures, the failures a mesh.
+  expect(a.tiles.map((t) => t.label)).toEqual(['conversations', 'tokens', 'days worked', 'failed calls']);
+  const cell = Object.fromEntries(a.tiles.map((t) => [t.label, t]));
+  expect(cell.conversations!.value).toBe('8');
+  expect(cell['days worked']!.value).toBe('6');
+  expect(cell['failed calls']!.value).toBe('9†');
+  expect(cell['failed calls']!.token).toBe('has:error');
+  expect(cell.tokens!.value).toMatch(/^[\d.]+[KMB]?$/);
   expect(a.heroSaid).toContain('were served again from cache');
   expect(a.heroSaid).toContain('Caching kept');
   // Caching that cost more than it saved says so, with the numeral.
@@ -94,6 +105,7 @@ test('the hero sets the dividend as the card does, one line of figures, and the 
   // Nothing priced: a dash, never $0.
   const none = run('tokens', '', [conv({ cost: null, usage: usageOf(1000, null) })]);
   expect([none.heroFigure, none.heroLine]).toEqual(['–', 'no price known in the pan']);
+  expect(none.heroCache).toBe('');
   // No cache at all.
   const flat = run('tokens', '', [conv({ usage: { ...usageOf(1000, 2), cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 } })]);
   expect([flat.heroLabel, flat.heroFigure, flat.heroLine]).toEqual(['The pan cost', '$2.00', 'no cache in the pan']);

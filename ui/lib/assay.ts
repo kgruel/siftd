@@ -166,6 +166,19 @@ const KIND_ROW_LABEL: Record<KindKey, string> = {
   writeOther: 'Cache write, tier not recorded', output: 'Output',
 };
 
+/** The hero's four stamped cells: how many, how much, over how many days, and what failed (a mesh). */
+function tilesOf(kept: readonly Conversation[], e: Economy, offset: number, notes: Notes): Figure[] {
+  const days = new Set(kept.map((c) => localDay(c.at, offset))).size;
+  const failed = sum(kept.map((c) => c.errors ?? 0));
+  const f = (label: string, value: string, token = '', note = ''): Figure => ({ label, value, token, mark: '', note: notes.of(note) });
+  return [
+    f('conversations', thousands(kept.length)),
+    f('tokens', compact(e.tokens)),
+    f('days worked', thousands(days)),
+    f('failed calls', failed > 0 ? `${thousands(failed)}†` : '0', failed > 0 ? 'has:error' : '', 'codex'),
+  ];
+}
+
 function certificateOf(kept: readonly Conversation[], e: Economy, offset: number, notes: Notes): Figure[] {
   const turns = sum(kept.map((c) => c.turns));
   const days = new Set(kept.map((c) => localDay(c.at, offset))).size;
@@ -614,7 +627,7 @@ function cardOf(kept: readonly Conversation[], e: Economy, weigh: Weigh, dial: D
 
 // ---- The assay ---------------------------------------------------------------------
 
-export interface Hero { label: string; figure: string; line: string; said: string }
+export interface Hero { label: string; figure: string; line: string; said: string; cache: string }
 
 /**
  * The hero as the card sets it: "Caching kept", the dividend, and one line of
@@ -623,16 +636,18 @@ export interface Hero { label: string; figure: string; line: string; said: strin
 export function heroOf(kept: readonly Conversation[], e: Economy, economic: boolean): Hero {
   if (!economic) {
     const tokens = sum(kept.map((c) => c.tokens));
-    return { label: 'Caching kept', figure: '–', line: 'this siftd sends no economy', said: `${noun(kept.length, 'conversation', 'conversations')}, ${inWords(tokens)} tokens. This siftd does not say how they were billed, so there is no dividend to weigh.` };
+    return { label: 'Caching kept', figure: '–', line: 'this siftd sends no economy', said: `${noun(kept.length, 'conversation', 'conversations')}, ${inWords(tokens)} tokens. This siftd does not say how they were billed, so there is no dividend to weigh.`, cache: '' };
   }
   const said = headline(e).map((p) => p.text).join('');
   const cover = e.paid !== null && e.tokens > 0 && e.pricedShare < 0.5 ? ` · dollars cover ${Math.round(e.pricedShare * 100)}% of tokens` : '';
-  const hit = e.input > 0 ? ` · ${percent(e.hitShare)} cache hit` : '';
-  if (e.paid === null || e.dividend === null || e.full === null) return { label: 'Caching kept', figure: '–', line: 'no price known in the pan', said };
+  // The cache share is the line's one living figure (set in moss): `cache` is that part of `line`.
+  const cache = e.input > 0 ? `${percent(e.hitShare)} cache hit` : '';
+  const hit = cache === '' ? '' : ` · ${cache}`;
+  if (e.paid === null || e.dividend === null || e.full === null) return { label: 'Caching kept', figure: '–', line: 'no price known in the pan', said, cache: '' };
   const noCache = e.cacheRead === 0 && e.write5m + e.write1h + e.writeOther === 0;
-  if (noCache) return { label: 'The pan cost', figure: dollars(e.paid), line: `no cache in the pan${cover}`, said };
-  if (e.dividend < -0.005) return { label: 'Caching cost', figure: dollars(-e.dividend), line: `more than it saved · paid ${dollars(e.paid)}${hit}${cover}`, said };
-  return { label: 'Caching kept', figure: dollars(Math.max(0, e.dividend)), line: `of ${dollars(e.full)} full · paid ${dollars(e.paid)}${hit}${cover}`, said };
+  if (noCache) return { label: 'The pan cost', figure: dollars(e.paid), line: `no cache in the pan${cover}`, said, cache: '' };
+  if (e.dividend < -0.005) return { label: 'Caching cost', figure: dollars(-e.dividend), line: `more than it saved · paid ${dollars(e.paid)}${hit}${cover}`, said, cache };
+  return { label: 'Caching kept', figure: dollars(Math.max(0, e.dividend)), line: `of ${dollars(e.full)} full · paid ${dollars(e.paid)}${hit}${cover}`, said, cache };
 }
 
 /** The floor the stack names, when exactly one workspace mesh stands and the pan is all of it. */
@@ -711,6 +726,8 @@ export function assayOf(kept: readonly Conversation[], all: readonly Conversatio
     heroFigure: hero.figure,
     heroLine: hero.line,
     heroSaid: hero.said,
+    heroCache: hero.cache,
+    tiles: tilesOf(kept, e, offset, notes),
     bodyW: m.bodyW,
     marginW: m.marginW,
     fullW: m.fullW,

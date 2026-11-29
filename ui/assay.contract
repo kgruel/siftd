@@ -18,6 +18,8 @@ use Mark from "./marks.contract"
 fn shown(inView: string, plate: string): bool = inView.split(",").includes(plate)
 
 fn roman(n: number): string = n == 1 ? "I" : n == 2 ? "II" : n == 3 ? "III" : n == 4 ? "IV" : n == 5 ? "V" : n == 6 ? "VI" : n == 7 ? "VII" : ""
+// A checked figure the hero's cells already show (the margin does not repeat it).
+fn tiled(label: string): bool = label == "conversations" or label == "days worked" or label == "failed calls"
 fn dotSize(level: number): number = level == 0 ? 2 : level == 1 ? 3 : level == 2 ? 4.5 : level == 3 ? 6 : 7.5
 // Plate I's hatches, for the table's swatches: the same kinds the canvas draws.
 fn swatchColor(h: string): string = h == "solid" ? "ink" : h == "mute" ? "ink.mute" : h == "diagonal" ? "line.soft" : "page"
@@ -178,9 +180,20 @@ component AssayBody
                   text assay.heroLabel font-style="italic" font-size=(wide ? 26 : 21) line-height=1.2 color="ink" aria-hidden=true
                   text assay.heroFigure class=Display font-size=(wide ? 96 : 60) line-height=1.08 letter-spacing="-0.03em" font-variant-numeric="tabular-nums" aria-hidden=true testId="hero-figure"
                     color=(assay.heroFigure == "–" ? "ink.mute" : assay.heroLabel == "Caching kept" ? "kept" : "ink")
-                  text assay.heroLine class=FactStyle font-size=13 color="ink.soft" padding="8px 0 0" aria-hidden=true testId="hero-line"
+                  // One line of figures, its cache share the page's one living figure, in moss.
+                  row flex-wrap="wrap" class=FactStyle font-size=13 color="ink.soft" padding="8px 0 0" aria-hidden=true testId="hero-line"
+                    if assay.heroCache == ""
+                      text assay.heroLine
+                    else
+                      text assay.heroLine.slice(0, assay.heroLine.indexOf(assay.heroCache)) white-space="pre"
+                      text assay.heroCache color="moss" white-space="pre"
+                      text assay.heroLine.slice(assay.heroLine.indexOf(assay.heroCache) + assay.heroCache.length) white-space="pre"
+                  // Four stamped cells, flat, in one ruled row: a stamp for the label, telemetry for the figure.
+                  row margin="22px 0 0" border-top="1px solid var(--line.strong)" border-bottom="1px solid var(--line)" flex-wrap="wrap" testId="tiles"
+                    for f, i in assay.tiles key=f.label
+                      Tile(f=f, first=(i == 0), pick=pick)
                 column gap=6 width=assay.marginW max-width="100%" min-width=0 testId="certificate"
-                  for f in assay.certificate key=f.label
+                  for f in assay.certificate.filter(f => not tiled(f.label)) key=f.label
                     Checked(f=f, pick=pick)
 
             // ---- Plate I: the token ledger, across the table.
@@ -493,6 +506,25 @@ component Checked
           text f.value
       else
         text f.value color="ink" flex="none" testId=`checked-${f.label}`
+
+// One of the hero's stamped cells: a stamp for its label, its figure in telemetry; one that is a mesh is
+// a button. Flat: a ruled cell, never a card.
+component Tile
+  props
+    f: Figure
+    first: bool
+    pick: action
+  view
+    column gap=6 flex="1 1 7.5rem" min-width=0 padding="9px 12px 10px" border-left=(first ? "none" : "1px solid var(--line)") testId=`tile-${f.label}`
+      row align-items="baseline" gap=2
+        text f.label class=Stamp color="ink.soft" white-space="nowrap"
+        if f.note != ""
+          text f.note class=FactStyle font-size=8.5 color="ink.mute" position="relative" top=-4 aria-label=`note ${f.note}`
+      if f.token != ""
+        button press=pick(f.token) appearance="none" cursor="pointer" align-self="flex-start" class=FactStyle font-size=19 font-weight=500 color="ink" text-decoration="underline" aria-label=`${f.label}: ${f.value}. Sift by it.` testId=`tile-${f.label}-sift`
+          text f.value
+      else
+        text f.value class=FactStyle font-size=19 font-weight=500 color="ink"
 
 // Plate I as a table: every kind, its tokens over every conversation, its dollars over the priced.
 component KindTable

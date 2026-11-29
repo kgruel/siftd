@@ -501,6 +501,10 @@ shape Assay
   heroFigure: string
   heroLine: string
   heroSaid: string
+  // The part of heroLine that is the cache share (set in moss), '' when the line has none.
+  heroCache: string
+  // The hero's four stamped cells: conversations, tokens, days worked, failed calls (a mesh).
+  tiles: Figure[]
   // The page's measures, in px: a slab's text in a body column and a margin beside it (twoCols),
   // or one column; `crop` is how far a plate's figure stands inside its canvas (its crop marks' room).
   bodyW: number
