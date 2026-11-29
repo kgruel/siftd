@@ -1056,7 +1056,7 @@ component App
                               Caret(r=r, level=sieve.level, toggle=setFold(r.id, r.fold == "closed"))
                       if sieve.more > 0
                         button press=more appearance="none" padding="14px 0" border-top="1px solid var(--line.soft)" class=Stamp color="ink.soft" cursor="pointer" testId="more"
-                          text `${sieve.more} more`
+                          text `${grouped(sieve.more)} more`
                       if sieve.rows.length == 0
                         column gap=6 padding="40px 0" align-items="flex-start" testId="nothing"
                           row align-items="center" gap=10 color="ink.soft"

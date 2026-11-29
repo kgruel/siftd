@@ -400,6 +400,11 @@ group('drafted lines', () => {
     expect(all.long).toBeGreaterThan(0);
   });
 
+  test('the wide list\'s `N more` is grouped above 9,999, as every count is (T10)', () => {
+    expect(contract).not.toContain('text `${sieve.more} more`');
+    expect(contract.match(/text `\$\{grouped\(sieve\.more\)\} more`/g)?.length).toBe(3);
+  });
+
   test('the period names stand right of their graduation on the clock', () => {
     expect(contract).toContain('padding-left=(arrange == "when" or arrange == "plate" ? 4 : 0)');
   });
