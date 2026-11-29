@@ -28,7 +28,7 @@ from siftd.ids import ulid as _ulid
 from siftd.model_names import parse_model_name
 from siftd.storage.attributes import set_attribute
 from siftd.storage.blobs import reset_blob_batch
-from siftd.storage.derived_state import FTS, dirty_scope, ensure_derived_state
+from siftd.storage.derived_state import FTS, ROLLUPS, dirty_scope, ensure_derived_state, mark_dirty
 from siftd.storage.events import (
     ensure_event_tool_call_triggers,
     ensure_polymorphic_cleanup_triggers,
@@ -449,7 +449,7 @@ def open_database(
             _migrate_add_file_stat_columns(conn)
             _migrate_add_branch_column(conn)
             ensure_fts_table(conn)
-            ensure_pricing_table(conn)
+            prices_changed = ensure_pricing_table(conn)
             ensure_canonical_tools(conn)
             ensure_content_blobs_table(conn)
             ensure_session_tables(conn)
@@ -488,6 +488,14 @@ def open_database(
             # fact a rebuild has to resolve anyway.
             if ensure_derived_state(conn):
                 reconcile_fts_state(conn)
+
+            # A changed price re-derives cost for every conversation that uses the
+            # model, not just the ones a later write touches, so it is a rollup
+            # input change the delta path cannot see. Flag it here (this is the
+            # open that changed it) and the next ingest repairs it with a full
+            # rebuild -- the same place a pricing edit lands today.
+            if prices_changed:
+                mark_dirty(conn, ROLLUPS)
 
             # Stamp schema version after successful migrations
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -2376,7 +2384,7 @@ def _migrate_v10_cache_tokens(conn: sqlite3.Connection) -> None:
 MIGRATIONS[10] = _migrate_v10_cache_tokens
 
 
-def _project_pricing_reference(conn: sqlite3.Connection) -> None:
+def _project_pricing_reference(conn: sqlite3.Connection) -> int:
     """UPSERT the pricing reference (siftd/data/pricing.toml + user override) into
     the pricing table, keyed by canonical (model name, provider name).
 
@@ -2386,9 +2394,16 @@ def _project_pricing_reference(conn: sqlite3.Connection) -> None:
     out-of-band rows for models the reference doesn't cover untouched. A reference
     name may resolve to several model_ids (spelling variants that backfill_models
     canonicalized to one name) — each is priced.
+
+    The ``DO UPDATE`` carries a ``WHERE`` on the four rates and the provenance: a
+    row already at the reference value is not rewritten. That keeps the dozens of
+    per-open no-op upserts cheap and — since it is what makes a rate change
+    *observable* — lets :func:`ensure_pricing_table` report one. Returns the number
+    of pricing rows inserted or changed (0 on an up-to-date table).
     """
     from siftd.pricing import load_pricing_reference
 
+    before = conn.total_changes
     for e in load_pricing_reference():
         # A model's maker is a price source even when no response names it as the
         # serving provider (a pi-only database never sees "anthropic" serve): give
@@ -2424,14 +2439,26 @@ def _project_pricing_reference(conn: sqlite3.Connection) -> None:
                     cache_creation_per_mtok = excluded.cache_creation_per_mtok,
                     source                  = excluded.source,
                     as_of                   = excluded.as_of
+                WHERE pricing.input_per_mtok          IS NOT excluded.input_per_mtok
+                   OR pricing.output_per_mtok         IS NOT excluded.output_per_mtok
+                   OR pricing.cache_read_per_mtok     IS NOT excluded.cache_read_per_mtok
+                   OR pricing.cache_creation_per_mtok IS NOT excluded.cache_creation_per_mtok
+                   OR pricing.source                  IS NOT excluded.source
+                   OR pricing.as_of                   IS NOT excluded.as_of
                 """,
                 (_ulid(), t["model_id"], t["provider_id"], e.input_per_mtok, e.output_per_mtok,
                  e.cache_read_per_mtok, e.cache_creation_per_mtok, e.source, e.as_of),
             )
+    return conn.total_changes - before
 
 
-def ensure_pricing_table(conn: sqlite3.Connection) -> None:
+def ensure_pricing_table(conn: sqlite3.Connection) -> int:
     """Create the pricing table and project the pricing reference onto it. Idempotent.
+
+    Returns the number of price rows inserted or changed, which is a *derived-tier
+    input change*: cost is computed from this table, so a changed rate makes every
+    conversation that uses the model stale. ``open_database`` flags the rollups
+    dirty on a non-zero return for exactly that reason.
 
     The table is a *projection* of the version-controlled reference (see
     ``siftd.pricing``): prices are UPSERT-applied on every open, never frozen
@@ -2446,6 +2473,7 @@ def ensure_pricing_table(conn: sqlite3.Connection) -> None:
     table is at v10+ shape (cache columns present); on a pre-v10 table it is deferred
     to _migrate_v11's ensure call (after v10 adds the cache columns).
     """
+    changed = 0
     conn.execute("""
         CREATE TABLE IF NOT EXISTS pricing (
             id              TEXT PRIMARY KEY,
@@ -2473,7 +2501,8 @@ def ensure_pricing_table(conn: sqlite3.Connection) -> None:
             if col not in existing:
                 conn.execute(f"ALTER TABLE pricing ADD COLUMN {col} TEXT")
                 existing.add(col)
-        _project_pricing_reference(conn)
+        changed = _project_pricing_reference(conn)
+    return changed
 
 
 def recanonicalize_model_names(conn: sqlite3.Connection, *, commit: bool = False) -> int:
@@ -3463,6 +3492,12 @@ def store_conversation(
     # it owns exists. Insert-only: this conversation id was minted above.
     index_conversations(conn, [conversation_id])
     fts_scope.settle(conn)
+
+    # This conversation's usage rows are not in the rollup yet. Flag it here as
+    # well as at the end of a batch, because the caller commits content before it
+    # maintains the tier: a run killed in between would otherwise leave committed
+    # conversations that nothing records as needing a rollup.
+    mark_dirty(conn, ROLLUPS)
 
     if commit:
         conn.commit()

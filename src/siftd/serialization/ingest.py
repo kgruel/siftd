@@ -35,7 +35,7 @@ class AutoIndexPayload:
 class IngestRunPayload:
     db_path: str
     db_created: bool
-    mode: Literal["ingest", "rebuild_fts"]
+    mode: Literal["ingest", "rebuild_fts", "rebuild_rollups"]
     adapters: list[str]
     scan_paths: list[str]
     stats: IngestStatsPayload | None

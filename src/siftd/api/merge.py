@@ -13,7 +13,7 @@ import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 
-from siftd.storage.derived_state import FTS, dirty_scope
+from siftd.storage.derived_state import FTS, ROLLUPS, dirty_scope, is_dirty, mark_clean
 from siftd.storage.fts import rebuild_fts_index
 from siftd.storage.replacement import (
     ConversationCarryover,
@@ -150,6 +150,7 @@ def merge_database(
         fts_scope = dirty_scope(conn, FTS)
 
         stats = _merge_attached(conn, replace=replace, user_id=user_id)
+        rollup_ids = stats.pop("_rollup_conversation_ids", [])
 
         # Index what this merge wrote, in the merge's own transaction —
         # unconditional (#49). In-transaction
@@ -173,6 +174,19 @@ def merge_database(
                 """).fetchall()
             ])
             fts_scope.settle(conn)
+
+        # Maintain the derived usage tier for what this merge wrote, in this same
+        # transaction when the tier was current at entry: the delta covers exactly
+        # the conversations the merge touched, so it can vouch for them the way the
+        # FTS scope above vouches for its index rows. If the flag was already
+        # dirty (a writer that indexes nothing, an upgrade, a changed price) the
+        # merge cannot know what else is stale -- leave it set and let the
+        # post-commit rebuild repair the whole tier.
+        if not dry_run and rollup_ids and not is_dirty(conn, ROLLUPS):
+            from siftd.storage.usage_rollup import refresh_rollups
+
+            refresh_rollups(conn, rollup_ids)
+            mark_clean(conn, ROLLUPS)
 
         # Validate FK integrity before committing (so failures are atomic), on
         # the dry run too. A dry run's whole job is to say what the real run
@@ -206,23 +220,22 @@ def merge_database(
     finally:
         conn.close()
 
-    # Rebuild the derived tier after a real merge.
-    # The merge copies raw rows via INSERT...SELECT but never touches the
-    # derived tier, so usage_by_conv_model / conversation_stats would go stale —
-    # the live sync/receive path merges new conversations that would otherwise
-    # never reach the rollup, silently undercounting server stats.  Mirrors the
-    # ingest invariant.  Unconditional, as the FTS write above now is too.
-    # Full rebuild — correct but O(corpus); an incremental per-conversation
-    # upsert is a deferred optimization.  Post-commit, unlike the FTS write
-    # above: a failure here leaves the tier stale rather than aborting the
-    # merge, and a rollup is re-derivable where a missing index row is not.
+    # The derived tier is current here unless the flag says otherwise: a merge
+    # maintains it inside its own transaction (see above) whenever it was clean at
+    # entry. A dirty flag means someone else's uncovered write (a raw edit, a
+    # concurrent writer, an upgrade) or a price change noticed by the write-open
+    # below, and only a full rebuild can repair that. Post-commit because it is
+    # the repair path, not the common one: a failure here leaves the tier stale
+    # and the flag set, so the next maintainer tries again.
     if not dry_run:
         post_conn = open_database(target_db)
         try:
             from siftd.api.database import refresh_planner_stats_after_write
             from siftd.storage.usage_rollup import rebuild_rollups
 
-            rebuild_rollups(post_conn, commit=True)
+            if is_dirty(post_conn, ROLLUPS):
+                rebuild_rollups(post_conn)
+                post_conn.commit()
             # A receive-only server grows by merges alone; nothing else
             # would ever give its planner statistics (#80).
             refresh_planner_stats_after_write(post_conn)
@@ -555,6 +568,22 @@ def _merge_attached(conn, *, replace: bool = True, user_id: str | None = None) -
     # actually landed and are referenced, not transient orphans.
     blob_after = conn.execute("SELECT COUNT(*) FROM content_blobs").fetchone()[0]
 
+    # Every conversation whose events this merge could have added to or changed:
+    # the ones it just created, the ones it replaced, and the ones already present
+    # under the same id that received the source's new blocks (the copy below is
+    # INSERT OR IGNORE per event, so a re-push of a grown conversation lands rows in
+    # a pre-existing conversation). A superset is fine -- refreshing a conversation
+    # whose rows did not change recomputes the same values -- so this is the set of
+    # source conversations that exist in the target, not a diff of what landed.
+    # Owner-excluded conversations are in it too and are recomputed harmlessly.
+    rollup_conversation_ids = [
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT sc.id FROM src.conversations sc"
+            " JOIN main.conversations mc ON mc.id = sc.id"
+        )
+    ]
+
     # Clean up
     conn.execute("DROP TABLE _id_map")
     conn.execute("DROP TABLE _eligible_convs")
@@ -568,6 +597,9 @@ def _merge_attached(conn, *, replace: bool = True, user_id: str | None = None) -
         "content_blobs": blob_after - blob_before,
         "tags": new_tags,
         "workspaces_matched": workspaces_matched,
+        # Private: consumed by merge_database's derived-tier maintenance and
+        # removed before the caller sees the stats. Not part of the public shape.
+        "_rollup_conversation_ids": rollup_conversation_ids,
     }
 
 

@@ -531,10 +531,20 @@ def prepare(name: str, args: argparse.Namespace):
                 p.unlink()
         shutil.copy2(db_b, scratch)
 
-        def op() -> None:
+        def ingest_once() -> None:
             run_ingest(db_path=scratch, adapter_names=["claude_code"],
                        scan_paths=[str(corpus)], no_fetch=True)
-        return op, "copy of anchor b"
+
+        # One untimed pass first, so the measured op is the STEADY-STATE no-op one.
+        # A database that has never recorded its derived-tier state (a fresh anchor,
+        # or any database before its first ingest under the current code) must
+        # rebuild the rollups once on the way through; that one-time cost belongs to
+        # the upgrade, and `ingest.cold` already covers building from scratch. Before
+        # the delta slice this pass was indistinguishable from the measured one, so
+        # the change does not move the pre-slice baseline.
+        ingest_once()
+
+        return ingest_once, "copy of anchor b, warm (steady-state no-op)"
 
     if name.startswith("vector."):
         return _vector_op(name, emb_power, cold_io=args.cold_io)

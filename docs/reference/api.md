@@ -1385,7 +1385,7 @@ Result metadata for an ingest API run.
 |-------|------|-------------|
 | `db_path` | `Path` |  |
 | `db_created` | `bool` |  |
-| `mode` | `Literal[ingest, rebuild_fts]` |  |
+| `mode` | `Literal[ingest, rebuild_fts, rebuild_rollups]` |  |
 | `adapters` | `list[str]` |  |
 | `scan_paths` | `list[str]` |  |
 | `stats` | `Union[IngestStats, None]` |  |
@@ -1793,6 +1793,14 @@ Rebuild FTS index only (no ingestion).
 
 ```python
 def run_rebuild_fts(*, db_path: Path) -> IngestRunResult
+```
+
+### run_rebuild_rollups
+
+Rebuild the usage rollups only (no ingestion).
+
+```python
+def run_rebuild_rollups(*, db_path: Path) -> IngestRunResult
 ```
 
 ### get_health_status

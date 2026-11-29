@@ -7,9 +7,10 @@ conversation instead of joining/aggregating the responses table.
 """
 
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 
-from siftd.storage.sql_helpers import fallback_session_model_sql, table_exists
+from siftd.storage.sql_helpers import fallback_session_model_sql, scoped_conversations, table_exists
 
 _TABLE = "conversation_stats"
 _ROLLUP = "usage_by_conv_model"
@@ -76,8 +77,49 @@ def rebuild_conversation_stats(conn: sqlite3.Connection, *, commit: bool = False
     """
     ensure_conversation_stats_table(conn)
     conn.execute(f"DELETE FROM {_TABLE}")
+    written = _insert_stats(conn)
+    if table_exists(conn, "conversation_model_usage"):
+        conn.execute(f"""UPDATE {_TABLE} AS cs SET model_name = {fallback_session_model_sql('cs.conversation_id')}
+            WHERE cs.model_name IS NULL AND EXISTS (SELECT 1 FROM conversation_model_usage u
+                WHERE u.conversation_id = cs.conversation_id)""")
+    if commit:
+        conn.commit()
+    return written
 
-    conn.execute(f"""
+
+def refresh_conversation_stats(
+    conn: sqlite3.Connection, conversation_ids: Iterable[str], *, commit: bool = False
+) -> int:
+    """Re-derive conversation_stats for ``conversation_ids`` only.
+
+    The delta form of :func:`rebuild_conversation_stats`: the same INSERT with one
+    extra predicate. A conversation with no responses still gets a row — the row
+    set comes from ``conversations``, not from the rollup — so a prompt-only
+    conversation is covered exactly as the rebuild covers it.
+
+    Returns the number of rows written.
+    """
+    ids = list(dict.fromkeys(conversation_ids))
+    if not ids:
+        return 0
+    ensure_conversation_stats_table(conn)
+    with scoped_conversations(conn, ids) as scope:
+        conn.execute(f"DELETE FROM {_TABLE} WHERE conversation_id IN (SELECT id FROM {scope})")
+        written = _insert_stats(conn, scope=scope)
+        if table_exists(conn, "conversation_model_usage"):
+            conn.execute(f"""UPDATE {_TABLE} AS cs SET model_name = {fallback_session_model_sql('cs.conversation_id')}
+                WHERE cs.model_name IS NULL AND EXISTS (SELECT 1 FROM conversation_model_usage u
+                    WHERE u.conversation_id = cs.conversation_id)
+                  AND cs.conversation_id IN (SELECT id FROM {scope})""")
+    if commit:
+        conn.commit()
+    return written
+
+
+def _insert_stats(conn: sqlite3.Connection, *, scope: str | None = None) -> int:
+    """The one conversation_stats derivation; ``scope`` restricts it to that temp table."""
+    where = f" WHERE c.id IN (SELECT id FROM {scope})" if scope else ""
+    return conn.execute(f"""
         INSERT INTO {_TABLE} (conversation_id, prompt_count, response_count,
                               total_tokens, model_name, cost)
         SELECT
@@ -96,15 +138,8 @@ def rebuild_conversation_stats(conn: sqlite3.Connection, *, commit: bool = False
              ORDER BY COUNT(*) DESC, (m.name IS NULL), m.name LIMIT 1),
             (SELECT ROUND(SUM(u.cost), 4) FROM {_ROLLUP} u
              WHERE u.conversation_id = c.id)
-        FROM conversations c
-    """)
-    if table_exists(conn, "conversation_model_usage"):
-        conn.execute(f"""UPDATE {_TABLE} AS cs SET model_name = {fallback_session_model_sql('cs.conversation_id')}
-            WHERE cs.model_name IS NULL AND cs.conversation_id IN (SELECT conversation_id FROM conversation_model_usage)""")
-    count = conn.execute(f"SELECT COUNT(*) FROM {_TABLE}").fetchone()[0]
-    if commit:
-        conn.commit()
-    return count
+        FROM conversations c{where}
+    """).rowcount
 
 
 @dataclass
