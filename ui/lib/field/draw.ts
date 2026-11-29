@@ -1068,16 +1068,19 @@ function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
   const g = ghostsOf(t, bay);
   seen.ghosts = ghostSummary(g);
   if (g.n === 0) return;
-  const s = ghostStrokes(t, g, COLOURS), seg = s.seg;
+  const s = ghostStrokes(t, g, COLOURS, P.dark), seg = s.seg;
   c.save();
-  c.globalCompositeOperation = 'source-over';
+  // On paper the arcs are ink in each lab's ore; on obsidian they are light (R6): each lab's lit tint,
+  // the jewels' rim, added (`lighter`), the crowd's sum held under the same cap by its darker share.
+  c.globalCompositeOperation = P.dark ? 'lighter' : 'source-over';
+  const inks = P.dark ? P.tint : P.ore;
   c.lineWidth = 0.75;
   c.lineCap = 'butt';
   const arcTop = P.dark ? 0.5 : 0.42;
   for (let b = 0; b < COLOURS * ARC_LEVELS; b++) {
     const j0 = s.arcStart[b]!, j1 = s.arcStart[b + 1]!;
     if (j0 === j1) continue;
-    c.strokeStyle = rgbaOf(P.ore[Math.floor(b / ARC_LEVELS)]!, Math.round((((b % ARC_LEVELS) + 1) / ARC_LEVELS) * arcTop * 1000) / 1000);
+    c.strokeStyle = rgbaOf(inks[Math.floor(b / ARC_LEVELS)]!, Math.round((((b % ARC_LEVELS) + 1) / ARC_LEVELS) * arcTop * 1000) / 1000);
     c.beginPath();
     for (let j = j0; j < j1; j++) {
       const o = s.arcAt[j]! * 8;
@@ -1092,7 +1095,7 @@ function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
   for (let b = 0; b < COLOURS * RING_LEVELS; b++) {
     const j0 = s.ringStart[b]!, j1 = s.ringStart[b + 1]!;
     if (j0 === j1) continue;
-    c.strokeStyle = rgbaOf(P.ore[Math.floor(b / RING_LEVELS)]!, Math.round((((b % RING_LEVELS) + 1) / RING_LEVELS) * ringTop * 1000) / 1000);
+    c.strokeStyle = rgbaOf(inks[Math.floor(b / RING_LEVELS)]!, Math.round((((b % RING_LEVELS) + 1) / RING_LEVELS) * ringTop * 1000) / 1000);
     c.beginPath();
     for (let j = j0; j < j1; j++) {
       const q = s.ringAt[j]!, x = g.bx[q]!, y = g.by[q]!, r = g.br[q]!;
@@ -1100,6 +1103,7 @@ function drawGhosts(c: C, P: Paint, t: Targets, bay: number) {
     }
     c.stroke();
   }
+  c.globalCompositeOperation = 'source-over';
   drawGhostLabels(c, P, g);
   c.restore();
 }
