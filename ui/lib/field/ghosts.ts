@@ -334,10 +334,11 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
       const j = onTop.get(box) ?? 0;
       onTop.set(box, j + 1);
       const perRow = Math.max(1, Math.floor((hi - lo + 2) / (2 * GUTTER_R + 0.6))), rowsAll = Math.ceil((boxN.get(box) ?? 1) / perRow);
-      const pitch = Math.min(2 * GUTTER_R * 0.9, 14 / Math.max(1, rowsAll - 1)), row = Math.floor(j / perRow);
+      // (Never above the field: under a column that fills it the cap packs into what room there is.)
+      const y = top - 1, room = Math.max(0, y - r + 0.5 - (t.fieldY + r + 0.5));
+      const pitch = Math.min(2 * GUTTER_R * 0.9, 14 / Math.max(1, rowsAll - 1), room / Math.max(1, rowsAll - 1)), row = Math.floor(j / perRow);
       const x = Math.min(hi, lo + ((j % perRow) + (row % 2 ? 0.9 : 0.5)) * ((hi - lo) / perRow));
-      const y = top - 1;
-      land(x, y, x, y - r + 0.5 - row * pitch);
+      land(x, y, x, Math.max(t.fieldY + r + 0.5, y - r + 0.5 - row * pitch));
     } else {
       const j = fresh++;
       const x = t.freshX + GUTTER_R + (j % 5) * GUTTER_PITCH, y = floorY - GUTTER_R - Math.floor(j / 5) * GUTTER_ROW;

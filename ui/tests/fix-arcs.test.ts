@@ -329,6 +329,11 @@ group('how many: a count at each destination', () => {
           resetGhosts();
           const g = ghostsOf(t, mesh.n - 1);
           // The lift note's numbers, in its order, are ghostCounts'.
+          // Every ghost bead inside the field band (never up in the assay strip).
+          for (let q = 0; q < g.n; q++) {
+            expect([stack, arrange, g.by[q]! - g.br[q]! >= t.fieldY - 0.01]).toEqual([stack, arrange, true]);
+            expect(g.by[q]! + g.br[q]!).toBeLessThanOrEqual(t.fieldY + t.fieldH + 0.01);
+          }
           // No two counts overlap, and an edge's caption stands clear of the pan's grains beside it.
           const boxes = g.labels.map((l) => { const w = captionW(l.text), x = l.align === 'left' ? l.x : l.align === 'right' ? l.x - w : l.x - w / 2; return [x, l.y - CAPTION_PX, x + w, l.y] as const; });
           boxes.forEach((a, p) => boxes.forEach((b, q) => { if (p < q) expect([stack, arrange, a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]]).toEqual([stack, arrange, false]); }));
