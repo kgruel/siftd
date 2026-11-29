@@ -338,7 +338,7 @@ proves the pairs with APCA 0.0.98G-4g and the ores apart in OKLab):
 | `shadow` | `#131f2e` | `#040810` | the one cast colour (a slab's and a key's offsets are `slab.*` and `key.edge`, equal to it by Day) |
 | `key.on` / `key.on.ink` | `#131f2e` / `#e3e5df` | `#406291` / `#eaf0f6` | a latched key: ink and page by Day; the structural blue and chalk by Night, so a latch never outshines the pyrite (no canvas draws it, so it has no mirror) |
 | `key.edge` | `#131f2e` | `#243b5c` | a key's 2 px offset: the sun's shadow by Day, a solid deep cobalt edge by Night |
-| `slab.fill` / `slab.edge` / `slab.edge.kept` | `#131f2e` ×3 | `#0b1421` / `#406291` / `#8d7030` | a lifted slab's 4 px offset (`Slab`, `SlabKept`): solid shadow by Day; by Night the displaced slab's 1 px outline (blueprint line; a muted pyrite round the loupe) with the bath inside |
+| `slab.fill` / `slab.edge` | `#131f2e` ×2 | `#0b1421` / `#406291` | a lifted slab's 4 px offset (`Slab`, the pyrite-edged loupe's too): solid shadow by Day; by Night the displaced slab's 1 px outline in blueprint line with the bath inside |
 | `ore.clay` / `ore.jade` / `ore.lapis` / `ore.slate` | `#bc533b` / `#1d716b` / `#2658a8` / `#6f7e8d` | `#e6836b` / `#54c6bd` / `#61a2ea` / `#77889b` | a lab, everywhere; never chrome |
 
 Small text in pyrite is `kept.ink`; `kept` is for fills, borders and numerals
@@ -391,8 +391,8 @@ in one line; `lib/type.ts` gives the canvases the same stacks.
   writes that no face had: `◆ ▾ ▴ ▸ ⑂`.
 
 **Slabs.** What stands 4 px above the floor (the loupe's card, a tray, the help
-card) takes `class=Slab` (`SlabKept` for the pyrite-edged loupe), one
-declaration that never branches on the scheme:
+card) takes `class=Slab`, the pyrite-edged loupe too, one declaration that
+never branches on the scheme:
 
 ```contract
 style Slab
@@ -404,6 +404,8 @@ in the fill. By Day both are `shadow`, so it is the sun's solid offset; by Night
 nothing casts, so it is the displaced slab drawn as a wireframe: its outline,
 1 px of blueprint line, with the bath inside it. The slab's border, radius and
 ground stay its own. Write no `4px 4px 0` by hand (`tests/identity.test.ts`).
+There are two offset recipes and only two, the slab's and the key's (below): a
+pyrite rim never gets a pyrite offset behind it.
 
 **Keys.** A control in a box is the `Key` style: a 1.5 px `line.strong`
 border, radius 2, the sun's `2px 2px 0` offset in `key.edge` (solid deep cobalt

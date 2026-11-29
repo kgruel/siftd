@@ -103,13 +103,12 @@ style Key
 // slab drawn as a blueprint wireframe, its outline 1 px in line with the bath showing inside it. One
 // declaration for both schemes, nothing branching on them: a copy of the slab 4 px down-right in the
 // edge, and over it a copy 1 px smaller in the fill (`slab.fill`, `slab.edge` in app.tamber; by Day
-// both are `shadow`, so the offset is solid). The pyrite-edged loupe takes `SlabKept`, outlined in a
-// muted pyrite. A slab's own border, radius and ground are the caller's.
+// both are `shadow`, so the offset is solid). Every slab takes it, the pyrite-edged loupe too: by Night
+// its offset is `line.strong` like the rest, so the pyrite is its rim alone. Two offset recipes in all,
+// this and the key's (`Key`: 2 px, a solid deep cobalt edge by Night). A slab's own border, radius and
+// ground are the caller's.
 style Slab
   box-shadow="4px 4px 0 -1px var(--slab.fill), 4px 4px 0 0 var(--slab.edge)"
-
-style SlabKept
-  box-shadow="4px 4px 0 -1px var(--slab.fill), 4px 4px 0 0 var(--slab.edge.kept)"
 
 // ---- The mark: P1, the riffled pan ---------------------------------------------------------------
 // Three open eccentric arcs (the riffles) cradling one pyrite fleck at the lower-left focus, from the

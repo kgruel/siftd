@@ -510,7 +510,7 @@ group('the loupe: its card, its reticle, its crosshair', () => {
   });
 
   test('the card is the brief\'s construction, its size and place counted, and on the plate the crosshair runs on to the scale', () => {
-    expect(contract).toContain('class=SlabKept background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="12px 14px"');
+    expect(contract).toContain('class=Slab background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="12px 14px"');
     expect(contract).toContain('width=lens.w height=lens.h box-sizing="border-box"');
     expect(contract).toContain('translate=`${lens.cx}px ${lens.cy}px`');
     expect(contract).toContain('text lens.cache color="moss"');
