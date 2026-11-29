@@ -398,8 +398,11 @@ from the App's `provide` instead of a prop.
 
 **The chrome.** Right of the wordmark, on every route and in the same place,
 `pan` and `assay` are a latched pair of keys (in a conversation `pan` is the
-latched one and is Escape's way back); on a phone the mark alone stands for the
-wordmark, so the well keeps its room. The bar's well is sunk into it (`sunk`, a 1.5 px rim, the sun's
+latched one and is Escape's way back). Below 900 px the bar is two rows
+(`BAR_NARROW`): the mark and wordmark, the faces, help and the count (and the
+sound key from 440 px, since a phone plays nothing), then the well at full
+width, so the query keeps its room. The well is one component (`Well`) used in
+either place. The bar's well is sunk into it (`sunk`, a 1.5 px rim, the sun's
 2 px cast into it by Day), its rim pyrite while it has the focus; at its head
 the `SIFT` die, a solid stamp on a latched key's ground at rest (`key.on`: ink by
 Day, the structural blue by Night) and pyrite while a draft is live.

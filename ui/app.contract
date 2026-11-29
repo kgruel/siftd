@@ -768,59 +768,40 @@ component App
       background-color="page" color="ink" font-family="Schibsted Grotesk, Martian Mono, system-ui, sans-serif" font-size=13
       if not lost
         head title=(reading and script.title != "" ? `${script.title} · siftd` : weighing ? "The assay · siftd" : carding ? "The specimen card · siftd" : "siftd")
-      // The bar: the mark, the field you pour into, and the count.
-      header appearance="none" display="flex" align-items="center" gap=(wide ? 20 : 10) padding=(wide ? "0 28px 0 16px" : "0 16px") height=52 box-sizing="border-box" flex="none" border-bottom="1px solid var(--line)"
-        link href=(path("home") + query) display="flex" align-items="center" gap=8 flex="none" color="ink" text-decoration="none" aria-label="siftd: the sieve" testId="wordmark"
-          PanMark(size=(wide ? 25 : 24), state=(failed(sieve) ? "dashed" : sieve.ready and sieve.kept == 0 ? "empty" : "kept"))
-          // On a phone the mark alone is the brand: the switch beside it and the well need the room.
+      // The bar: the mark, the field you pour into, and the count. On a narrow window it is two rows (the
+      // mark, the faces, help and the count; then the well at full width), so the well keeps its room.
+      // Its heights are lib/table.ts's `BAR` and `BAR_NARROW`.
+      header appearance="none" display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "center" : "stretch") padding=(wide ? "0 28px 0 16px" : "0 16px") height=(wide ? 52 : 94) box-sizing="border-box" flex="none" border-bottom="1px solid var(--line)"
+        row align-items="center" gap=(wide ? 20 : 10) flex=(wide ? 1 : "none") min-width=0 height=(wide ? 52 : 48)
+          link href=(path("home") + query) display="flex" align-items="center" gap=8 flex="none" color="ink" text-decoration="none" aria-label="siftd: the sieve" testId="wordmark"
+            PanMark(size=(wide ? 25 : 24), state=(failed(sieve) ? "dashed" : sieve.ready and sieve.kept == 0 ? "empty" : "kept"))
+            text "siftd" class=Display font-size=(wide ? 21 : 19) line-height=1.2 letter-spacing="0.01em"
+          // Where you are, on every route and in the same place: the pan or the assay, a latched pair. In a
+          // conversation the pan is the latched one, and pressing it returns to the pan as Escape does.
+          nav appearance="none" display="flex" gap=4 flex="none" align-items="center" padding="2px 2px 2px 0" margin=(wide ? "0 0 0 -6px" : "0") aria-label="Faces of the pan"
+            KeyLink(label="pan", href=(path("home") + query), tid="face-pan", current=(not weighing and not carding and not lost), still=still)
+            KeyLink(label="assay", href=(path("assay") + query), tid="face-assay", current=(weighing or carding), still=still)
           if wide
-            text "siftd" class=Display font-size=21 line-height=1.2 letter-spacing="0.01em"
-        // Where you are, on every route and in the same place: the pan or the assay, a latched pair. In a
-        // conversation the pan is the latched one, and pressing it returns to the pan as Escape does.
-        nav appearance="none" display="flex" gap=4 flex="none" align-items="center" padding="2px 2px 2px 0" margin=(wide ? "0 0 0 -6px" : "0") aria-label="Faces of the pan"
-          KeyLink(label="pan", href=(path("home") + query), tid="face-pan", current=(not weighing and not carding and not lost), still=still)
-          KeyLink(label="assay", href=(path("assay") + query), tid="face-assay", current=(weighing or carding), still=still)
-        // The well you pour into: sunk into the bar, its lip casting the sun's 2 px into it by Day (in
-        // the bath nothing casts). Its rim is pyrite while it has the focus: the live place on the page.
-        row align-items="center" gap=(wide ? 10 : 7) flex=1 min-width=0 height=34 box-sizing="border-box" padding=(wide ? "0 10px 0 6px" : "0 6px")
-          background-color="sunk" border-radius=2
-          border=(typing ? "1.5px solid var(--kept.ink)" : "1.5px solid var(--line.strong)")
-          box-shadow=(dark ? "none" : "inset 2px 2px 0 color-mix(in srgb, var(--shadow) 14%, transparent)")
-          // The field's die: a solid stamp, at rest a latched key's ground (`key.on`: ink by Day, the structural
-          // blue by Night, never a chalk-white block in the bath) and pyrite while a draft is live. A mesh
-          // stood up strikes it (`strike`).
-          text "sift" class=Stamp aria-hidden=true flex="none" padding="3px 5px 2px" border-radius=1 background-color=(draft != "" ? "kept.ink" : "key.on") color=(draft != "" ? "page" : "key.on.ink") testId="die"
-            animation=(still or strikes == 0 ? "none" : `${strikes % 2 == 0 ? "strike" : "strikeAgain"} 170ms cubic-bezier(0.23, 1, 0.32, 1)`)
-          input id="field" value=draft input=edit submit=commit focus=began blur=ended autofocus=(not reading)
-            placeholder="a word, in:name, via:service, by:lab, #label, 7d, $>5" aria-label="Add a mesh" testId="field"
-            autocomplete="off" autocapitalize="off"
-            appearance="none" border="none" outline="none" background-color="transparent" color="ink" caret-color="kept"
-            font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=14 flex=1 min-width=0
-            // On the recess the placeholder is ink.soft (ink.mute on sunk is Lc 58 by Day); what is typed is ink.
-            ::placeholder
-              color="ink.soft"
-          // What the next key does, its key drawn as a keycap (parts.contract `KeyName`).
-          if wide and (hintAt >= 0 or draft != "" or (stack != "" and typing) or not typing)
-            row align-items="center" gap=5 flex="none" aria-hidden=true
-              if not typing
-                text "press" class=Meta color="ink.soft"
-              KeyName(name=(hintAt >= 0 or draft != "" ? "return" : stack != "" and typing ? "backspace" : "/"))
-              text (hintAt >= 0 ? "takes it" : draft != "" ? "stands it up" : stack != "" and typing ? "lifts the last" : "to sift") class=Meta color="ink.soft"
-        // Sound, off until switched on; remembered. (Silent on a phone: touch plays nothing.)
-        // A boxed key, latched down while it is on (parts.contract `KeySwitch`).
-        if wide
-          KeySwitch(label=(soundOn ? "sound" : "quiet"), said="Sound", tip=(soundOn ? "Sound is on" : "Sound is off"), tid="sound", on=soundOn, still=still, press=toggleSound)
-        KeyOpen(name="help", said="What you can write, and the keys", tip="", tid="help", open=help, still=still, press=toggleHelp)
-          text "?"
-        // The bar's one loud number: what is kept, in Syne's tabular figures (0.708 em each, kerning off,
-        // tests/chrome.test.ts reads them from the font), its room kept for the most it can be, so the
-        // well never moves as you type.
-        // On a narrow window `of N` stands under it, as on a gauge, so the well keeps its room.
-        if sieve.ready
-          view display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "baseline" : "flex-end") gap=(wide ? 7 : 3) flex="none" aria-hidden=true
-            text `${sieve.kept}` class=Display font-size=(wide ? 26 : 21) line-height=1.2 letter-spacing="-0.03em" color="kept" font-variant-numeric="tabular-nums" font-feature-settings="'kern' 0"
-              min-width=(`${sieve.total}`.length * (wide ? 17.63 : 14.24)) text-align="right" testId="kept"
-            text `of ${sieve.total}` class=Fact font-size=(wide ? 11.5 : 9.5) line-height=(wide ? "normal" : "11px") color="ink.mute" white-space="nowrap" testId="total"
+            Well(draft=draft, stack=stack, typing=typing, hintAt=hintAt, strikes=strikes, still=still, dark=dark, wide=true, reading=reading, edit=edit, commit=commit, began=began, ended=ended)
+          else
+            view flex=1 min-width=0
+          // Sound, off until switched on; remembered. (Silent on a phone: touch plays nothing, so a phone's
+          // row, which has no room for it, leaves it out.) A boxed key, latched down while it is on.
+          if viewport.width >= 440
+            KeySwitch(label=(soundOn ? "sound" : "quiet"), said="Sound", tip=(soundOn ? "Sound is on" : "Sound is off"), tid="sound", on=soundOn, still=still, press=toggleSound)
+          KeyOpen(name="help", said="What you can write, and the keys", tip="", tid="help", open=help, still=still, press=toggleHelp)
+            text "?"
+          // The bar's one loud number: what is kept, in Syne's tabular figures (0.708 em each, kerning off,
+          // tests/chrome.test.ts reads them from the font), its room kept for the most it can be, so the
+          // well never moves as you type.
+          // On a narrow window `of N` stands under it, as on a gauge.
+          if sieve.ready
+            view display="flex" flex-direction=(wide ? "row" : "column") align-items=(wide ? "baseline" : "flex-end") gap=(wide ? 7 : 3) flex="none" aria-hidden=true
+              text `${sieve.kept}` class=Display font-size=(wide ? 26 : 21) line-height=1.2 letter-spacing="-0.03em" color="kept" font-variant-numeric="tabular-nums" font-feature-settings="'kern' 0"
+                min-width=(`${sieve.total}`.length * (wide ? 17.63 : 14.24)) text-align="right" testId="kept"
+              text `of ${sieve.total}` class=Fact font-size=(wide ? 11.5 : 9.5) line-height=(wide ? "normal" : "11px") color="ink.mute" white-space="nowrap" testId="total"
+        if not wide
+          Well(draft=draft, stack=stack, typing=typing, hintAt=hintAt, strikes=strikes, still=still, dark=dark, wide=false, reading=reading, edit=edit, commit=commit, began=began, ended=ended)
         // Said, not shown: the count as a sentence, the row under the arrows.
         text (not sieve.ready ? "" : hintAt >= 0 ? hintSaid(sieve.hints, hintAt) : said(sieve.rows, sel, sieve.kept, sieve.total, draft != "" ? sieve.hints.length : 0)) role="status" aria-live="polite"
           position="absolute" width=1 height=1 overflow="hidden" clip-path="path('M0 0 Z')" white-space="nowrap" testId="said"
@@ -1210,6 +1191,50 @@ component App
                               text "Nothing got through." class=Display font-size=20 color="ink"
                             text "Lift a mesh, or turn one over to keep what it was holding." class=Fact color="ink.mute"
 
+// The well you pour into: sunk into the bar, its lip casting the sun's 2 px into it by Day (in the bath
+// nothing casts). Its rim is pyrite while it has the focus: the live place on the page. On a wide window
+// it is the middle of the bar's one row; on a narrow one it is the bar's second row, at full width.
+component Well
+  props
+    draft: string
+    stack: string
+    typing: bool
+    hintAt: number
+    strikes: number
+    still: bool
+    dark: bool
+    wide: bool
+    reading: bool
+    edit: action
+    commit: action
+    began: action
+    ended: action
+  view
+    row align-items="center" gap=(wide ? 10 : 7) flex=(wide ? 1 : "none") min-width=0 height=34 box-sizing="border-box" padding=(wide ? "0 10px 0 6px" : "0 6px")
+      background-color="sunk" border-radius=2
+      border=(typing ? "1.5px solid var(--kept.ink)" : "1.5px solid var(--line.strong)")
+      box-shadow=(dark ? "none" : "inset 2px 2px 0 color-mix(in srgb, var(--shadow) 14%, transparent)")
+      // The field's die: a solid stamp, at rest a latched key's ground (`key.on`: ink by Day, the structural
+      // blue by Night, never a chalk-white block in the bath) and pyrite while a draft is live. A mesh
+      // stood up strikes it (`strike`).
+      text "sift" class=Stamp aria-hidden=true flex="none" padding="3px 5px 2px" border-radius=1 background-color=(draft != "" ? "kept.ink" : "key.on") color=(draft != "" ? "page" : "key.on.ink") testId="die"
+        animation=(still or strikes == 0 ? "none" : `${strikes % 2 == 0 ? "strike" : "strikeAgain"} 170ms cubic-bezier(0.23, 1, 0.32, 1)`)
+      input id="field" value=draft input=edit submit=commit focus=began blur=ended autofocus=(not reading)
+        placeholder="a word, in:name, via:service, by:lab, #label, 7d, $>5" aria-label="Add a mesh" testId="field"
+        autocomplete="off" autocapitalize="off"
+        appearance="none" border="none" outline="none" background-color="transparent" color="ink" caret-color="kept"
+        font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=14 flex=1 min-width=0
+        // On the recess the placeholder is ink.soft (ink.mute on sunk is Lc 58 by Day); what is typed is ink.
+        ::placeholder
+          color="ink.soft"
+      // What the next key does, its key drawn as a keycap (parts.contract `KeyName`). A phone has no keys to name.
+      if wide and (hintAt >= 0 or draft != "" or (stack != "" and typing) or not typing)
+        row align-items="center" gap=5 flex="none" aria-hidden=true
+          if not typing
+            text "press" class=Meta color="ink.soft"
+          KeyName(name=(hintAt >= 0 or draft != "" ? "return" : stack != "" and typing ? "backspace" : "/"))
+          text (hintAt >= 0 ? "takes it" : draft != "" ? "stands it up" : stack != "" and typing ? "lifts the last" : "to sift") class=Meta color="ink.soft"
+
 // The hopper's key: every conversation, and the press that lifts every mesh. With nothing standing
 // it cannot act, so it sits flush (down, no shadow, out of the Tab order); the first mesh to stand
 // raises it, and lifting the last lets it down again.
@@ -1477,7 +1502,7 @@ component Legend
     wide: bool
     still: bool
   view
-    column position="absolute" top=58 right=(wide ? 28 : 8) left=(wide ? "auto" : 8) width=(wide ? 560 : "auto") max-height="calc(100% - 70px)" overflow-y="auto" z-index=6 box-sizing="border-box" background-color="raised" border="1.5px solid var(--line.strong)" border-radius=3 class=Slab padding="12px 18px 16px" gap=12 role="region" aria-label="What you can write, and the keys" testId="legend"
+    column position="absolute" top=(wide ? 58 : 100) right=(wide ? 28 : 8) left=(wide ? "auto" : 8) width=(wide ? 560 : "auto") max-height=(wide ? "calc(100% - 70px)" : "calc(100% - 112px)") overflow-y="auto" z-index=6 box-sizing="border-box" background-color="raised" border="1.5px solid var(--line.strong)" border-radius=3 class=Slab padding="12px 18px 16px" gap=12 role="region" aria-label="What you can write, and the keys" testId="legend"
       row align-items="center" gap=12
         text "a mesh is one test" class=Stamp color="kept.ink" flex=1
         KeyButton(label="esc", said="Close", tip="", tid="legend-shut", still=still, press=shut)

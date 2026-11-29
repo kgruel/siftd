@@ -31,8 +31,9 @@ export type Geo = Sieve['geo'];
 export type Bin = Sieve['bins'][number];
 export type Decade = Sieve['decades'][number];
 
-/** The bar above the table. */
+/** The bar above the table; below 900 px it is two rows (the mark, the faces and the count; then the well). */
 export const BAR = 52;
+export const BAR_NARROW = 94;
 /** Below this the table is a strip. */
 export const WIDE = 900;
 export const HOPPER = 56;
@@ -684,8 +685,7 @@ function weaveOf(spec: MeshSpec | undefined): number {
 // ---- The layout ---------------------------------------------------------------------
 
 export function layoutTable(input: TableInput): Table {
-  const W = input.width, tableH = input.height - BAR;
-  const wide = W >= WIDE;
+  const W = input.width, wide = W >= WIDE, tableH = input.height - (wide ? BAR : BAR_NARROW);
   const reading = input.openId !== '';
   const arrange = normaliseArrange(input.arrange);
   const n = input.committed + 1;

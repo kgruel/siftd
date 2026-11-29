@@ -7,6 +7,7 @@
 import { describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { BAR, BAR_NARROW } from '../lib/table';
 
 const UI = join(import.meta.dir, '..');
 const read = (p: string) => readFileSync(join(UI, p), 'utf8');
@@ -178,12 +179,31 @@ group('the chrome\'s material', () => {
     }
     // A stamp on sunk in the chrome is never ink.mute (Lc 58 by Day).
     expect(Math.abs(apcaLc(T['ink.mute']![0], T.sunk![0]))).toBeLessThan(60);
-    const well = app.slice(app.indexOf('// The well you pour into'), app.indexOf('// Sound, off until switched on'));
+    const well = block(app, 'Well');
+    expect(well).toContain('testId="field"');
     expect(well).not.toContain('"ink.mute"');
   });
 });
 
 group('the bar', () => {
+  test('below 900 px the bar is two rows, so the well keeps its room: the mark, the faces, help and the count; then the well at full width', () => {
+    const bar = app.slice(app.indexOf('      header appearance="none"'), app.indexOf('// Said, not shown'));
+    // Its heights are the ones lib/table.ts lays the table under.
+    expect(bar).toContain(`height=(wide ? ${BAR} : ${BAR_NARROW})`);
+    expect(bar).toContain('flex-direction=(wide ? "row" : "column")');
+    // One well, written once (a component), in the row on a wide window and as the second row on a narrow one.
+    const wells = [...bar.matchAll(/Well\(([^\n]*)\)/g)].map((m) => m[1]!);
+    expect(wells.length).toBe(2);
+    expect(wells[0]).toContain('wide=true');
+    expect(wells[1]).toContain('wide=false');
+    // The wordmark, the faces, help and the count stand in the first row on every window.
+    const second = bar.indexOf('if not wide\n          Well(');
+    for (const tid of ['testId="wordmark"', 'tid="face-pan"', 'tid="face-assay"', 'tid="help"', 'testId="kept"']) expect([tid, bar.indexOf(tid) > 0 && bar.indexOf(tid) < second]).toEqual([tid, true]);
+    expect(bar).toContain('text "siftd" class=Display font-size=(wide ? 21 : 19)');
+    // The help card opens under the bar, whichever it is.
+    expect(block(app, 'Legend')).toContain(`top=(wide ? ${BAR + 6} : ${BAR_NARROW + 6})`);
+  });
+
   test('the count keeps the room of the most it can be: Syne\'s tabular figures, kerning off, less 0.03 em tracking', () => {
     // Syne's own figures are proportional (a 1 is 0.39 em, a 0 0.738) and some pairs kern; its `tnum` figures
     // share one advance, read here from its GSUB and hmtx, so the room is digits x (advance - 0.03 em).
