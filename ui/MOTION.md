@@ -550,7 +550,7 @@ a sift is not a performance: the assay is redrawn like the list.
 |---|---|---|---|
 | Row, chip, legend hover | the host's | a wash; nothing moves | the reel's source (ui-moments): hover is opacity only |
 | A press on a boxed key (the bar, the stage's head, the bays, the tray, the ribbon, the help) | 70 `out` | down its shadow: `translate` 2 px, 2 px and the 2 px shadow closing; back up on release | the identity brief ("control in a box", 60 to 90 ms); the travel is the key's own pointer state, so nothing else redraws |
-| A switch latched (an arrangement, sound, a turned-over mesh, a face of the pan, a picked suggestion, an open tray or card) | 70 `out` | stays down and inverted (pyrite for a pick or an open one) until released by the next | a tape deck's key bank |
+| A switch latched (an arrangement, sound, a turned-over mesh, a face of the pan, a picked suggestion, an open tray or card; on the assay a basis, an open table or floor, a standing hour or weekday, the card's ground) | 70 `out` | stays down and inverted (pyrite for a pick or an open one) until released by the next | a tape deck's key bank |
 | The hopper's key rising (the first mesh stood up) or settling flush (the last lifted) | 70 `out` | the same travel, upward: it gains its shadow when there is something to lift | material state, not decoration |
 | A mesh struck (stood up, turned over) | die 170 `out`; plate 900 `out` | the field's SIFT die driven 1 px into the plate with a flash of pyrite; the mesh's nameplate comes off it pyrite and cools to its resting ink | identity, the chrome's one flourish (below) |
 | A press elsewhere | the host's | a dim | the framework's own press paint |

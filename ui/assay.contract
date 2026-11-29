@@ -285,19 +285,21 @@ component AssayBody
                 column gap=10 padding=`0 ${assay.crop}px 14px`
                   Running(text=(aimPlate == "dial" ? at.caption : ""), id="dial-caption")
                   // The dial's twin: an hour a key, its weight a bar on its face; a weekday a key. Each is a
-                  // switch for its mesh, latched down while that mesh stands (pressed again, it lifts). No travel:
-                  // a key's press darkens its face, and the sift that answers latches it.
+                  // switch for its mesh, latched down while that mesh stands (pressed again, it lifts), eased by
+                  // the key's own 70 ms. No travel: a press darkens its face, and the sift that answers latches it.
                   row gap=4 row-gap=6 flex-wrap="wrap" max-width=620 role="group" aria-label="Sift by an hour" testId="hours"
                     for h in assay.hours key=h.key
                       button press=pick(h.token) class=Key width=22 min-width=22 height=40 padding="0 0 4px" flex="none" flex-direction="column" justify-content="flex-end" gap=3
                         aria-pressed=standing(query, h.token) aria-label=h.said focus=aimOn("dial", h.key) blur=aimOff testId=`hour-${h.text}`
                         translate=(standing(query, h.token) ? "2px 2px" : "0px 0px")
+                        transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
                         view width=10 height=(2 + h.y * 14) flex="none" background-color=(aimPlate == "dial" and aimFocus == h.key ? "kept" : standing(query, h.token) ? "key.on.ink" : "ink.soft") aria-hidden=true
                         text h.text
                   row gap=6 flex-wrap="wrap" role="group" aria-label="Sift by a weekday" testId="weekdays"
                     for d in assay.weekdays key=d.key
                       button press=pick(d.token) class=Key flex="none" aria-pressed=standing(query, d.token) aria-label=d.said focus=aimOn("dial", d.key) blur=aimOff testId=`weekday-${d.text}`
                         translate=(standing(query, d.token) ? "2px 2px" : "0px 0px")
+                        transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
                         text d.text
 
               // ---- Table V: the tools, and where they failed.
