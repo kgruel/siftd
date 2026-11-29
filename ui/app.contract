@@ -148,6 +148,8 @@ component App
   state grabbed = ""
   state tapping = false
   state ghost = -1
+  // Where the loupe's canvas stands (its left edge, table px).
+  state loupeX = 0
   state soundOn = false persist
   state brushSoundAt = -1000
   state probeTick = 0
@@ -189,13 +191,19 @@ component App
   derive dark = viewport.prefersColorScheme == "dark"
   // The field's card for the grain under the pointer, the span a brush has written,
   // a flight's landings for the sound, and what the draw knows (lib/field/sources.ts).
-  resource lens = fieldLens(px, py, sieve.fieldSeq, time.utcOffset) when not down and px >= 0 as shape Lens else empty()
+  resource lens = fieldLens(px, py, sieve.fieldSeq, time.utcOffset, loupeX) when not down and px >= 0 as shape Lens else empty()
   resource brush = fieldBrush(bx, px, sieve.fieldSeq) when down and dragged as shape Brush else empty()
   resource landing = fieldLandings(sieve.fieldSeq) when soundOn and not still as shape Landings else empty()
   resource probed = fieldProbe(probeTick) as shape FieldProbe else empty()
   // What the rows and the cursor read of the card: they change when the grain does, not on every move.
   derive lensId = lens.id
   derive grainCursor = down ? "col-resize" : lens.near ? "pointer" : "auto"
+  // The fly layer is handed the pointer only for a brush, or a hovered swarm that reaches past
+  // the loupe's canvas (lib/field/draw.ts).
+  derive flyX = down or lens.spill ? px : -1
+  derive flyY = down or lens.spill ? py : -1
+  // Only the plate's selected comb gives way to a hovered one: elsewhere the fly layer is not told.
+  derive flyHover = arrange == "plate" and sel >= 0 and lensId != ""
   // The selected row's grain, ringed at once from the keys.
   derive selId = sel < 0 ? "" : match sieve.rows.at(sel) {
     case some(r) => r.id,
@@ -336,12 +344,14 @@ component App
   action aim(e: PointerEvent)
     px = e.offsetX
     py = e.offsetY
+    standLoupe(e.offsetX)
     if down and max(e.offsetX - bx, bx - e.offsetX) > 3
       dragged = true
   // A press on empty field, or on its ruler, starts a brush; a press on a grain opens it on release.
   action grab(e: PointerEvent)
     px = e.offsetX
     py = e.offsetY
+    standLoupe(e.offsetX)
     by = e.offsetY
     grabbed = lens.near ? lens.id : ""
     tapping = false
@@ -380,6 +390,11 @@ component App
     sel = at
     if at >= 0
       scrollIntoView(`row-${at}`, block="nearest")
+  // The loupe's canvas (480 px) is moved only when the pointer leaves its middle 240 px: moving
+  // it costs a restyle and a layer update, so it stands still for most moves (lib/field/draw.ts `loupeLeft`).
+  action standLoupe(x: number)
+    if x < loupeX + 120 or x > loupeX + 360
+      loupeX = min(max(floor(x) - 240, 0), max(0, geo.width - 480))
   action overTable(on: bool)
     if not on and not down
       px = -1
@@ -707,7 +722,7 @@ component App
       if not lost
         head title=(reading and script.title != "" ? `${script.title} · siftd` : weighing ? "The assay · siftd" : carding ? "The specimen card · siftd" : "siftd")
       // The bar: the mark, the field you pour into, and the count.
-      header appearance="none" display="flex" align-items="center" gap=20 padding="0 28px 0 18px" height=52 box-sizing="border-box" flex="none" border-bottom="1px solid var(--line)"
+      header appearance="none" display="flex" align-items="center" gap=20 padding=(wide ? "0 28px 0 16px" : "0 16px") height=52 box-sizing="border-box" flex="none" border-bottom="1px solid var(--line)"
         link href=(path("home") + query) display="flex" align-items="baseline" gap=5 flex="none" color="ink" text-decoration="none" aria-label="siftd: the sieve"
           text "siftd" font-family="Newsreader, Georgia, serif" font-size=23 font-weight=600 letter-spacing=-0.4
           view width=6 height=6 background-color="kept" aria-hidden=true
@@ -892,10 +907,16 @@ component App
                   // Every grain, on the stage: held in the bays, the heap or the plate in the pan's
                   // field, all on one floor (lib/field). What rests is one bitmap; what flies, the
                   // screens' wire and the loupe are drawn over it.
+                  // Their bitmaps stay sRGB: `color-space="display-p3"` here would draw dark mode's ores past sRGB
+                  // (lib/field/palette.ts) but cost a pointer move about 1.5 ms at device scale 2 (README, "Exact").
                   canvas surface=fieldStill(sieve.fieldSeq, still) testId="grains"
-                    position="absolute" top=0 left=0 width=geo.width height=geo.stageH pointer-events="none" aria-hidden=true color="ink"
-                  canvas surface=fieldFly(sieve.fieldSeq, still, px, py, down, bx, selId, hot, ghost, openId) testId="grains-fly"
-                    position="absolute" top=0 left=0 width=geo.width height=geo.stageH pointer-events="none" aria-hidden=true color="ink"
+                    position="absolute" top=0 left=0 width=geo.width height=geo.stageH min-height=0 pointer-events="none" aria-hidden=true color="ink"
+                  canvas surface=fieldFly(sieve.fieldSeq, still, flyX, flyY, down, bx, selId, hot, ghost, openId, flyHover) testId="grains-fly"
+                    position="absolute" top=0 left=0 width=geo.width height=geo.stageH min-height=0 pointer-events="none" aria-hidden=true color="ink"
+                  // The loupe, the hovered grain's ring and its lit swarm: a small canvas that stands round the
+                  // pointer (`standLoupe`), so a move redraws 480 px of bitmap, not the stage's width.
+                  canvas surface=fieldLoupe(sieve.fieldSeq, still, px, py, loupeX, selId, hot, down) testId="grains-loupe"
+                    position="absolute" top=0 left=0 width=480 height=geo.stageH min-height=0 translate=`${loupeX}px 0px` pointer-events="none" aria-hidden=true color="ink"
 
                   // The pan's head on the stage: its tally and its controls on one line, or the
                   // suggestions for a draft in the same place, so nothing moves.
@@ -914,8 +935,9 @@ component App
                   view position="absolute" top=geo.fieldY left=(geo.panX + geo.pad) right=geo.pad height=geo.fieldH border-bottom="1px solid var(--line)" pointer-events="none" testId="field-band"
                   view position="absolute" top=(geo.fieldY + geo.fieldH) left=0 right=0 height=geo.axisH overflow="hidden" pointer-events="none"
                       for b in sieve.bins key=b.token
+                        // `other` (no token) and the new-strata zone's `new` (lib/table.ts FRESH_TOKEN) are plain text, not meshes.
                         if b.label != "" or b.mark != ""
-                          if b.token != ""
+                          if b.token != "" and b.token != "+new"
                             button press=toggle(b.token) appearance="none" position="absolute" top=4 left=0 translate=`${b.x}px 0px` display="flex" align-items="center" gap=4 cursor="pointer" pointer-events="auto" tabindex=-1
                               title=b.title aria-label=`${b.title}. Sift by it.` color=(b.kept > 0 ? "ink.soft" : "ink.mute") testId=`bin-${b.token}`
                               if b.mark != ""
@@ -940,12 +962,17 @@ component App
                           text "Nothing got through." font-family="Newsreader, Georgia, serif" font-size=24
                           text "Lift a mesh, or turn one over to keep what it was holding." class=Fact color="ink.mute"
 
-                  // The plate's scale: each decade a mesh ($10 stands $>10).
+                  // The plate's scale: each decade a mesh ($10 stands $>10). The last entry (no token) is the
+                  // unpriced gutter under the scale: `–`, as unknown cost reads everywhere; plain text, not a mesh.
                   if arrange == "plate" and not reading and not weighing
                     for d in sieve.decades key=d.token
-                      button press=toggle(d.token) appearance="none" position="absolute" left=(geo.width - geo.pad + 3) top=0 translate=`0px ${d.y - 6}px` cursor="pointer" tabindex=-1 z-index=3
-                        aria-label=`Cost over ${d.label}. Sift by it.` title=`over ${d.label}` testId=`decade-${d.token}`
-                        text d.label class=Plate font-size=9 letter-spacing=0 color="ink.mute"
+                      if d.token == ""
+                        view position="absolute" left=(geo.width - geo.pad + 3) top=0 translate=`0px ${d.y - 6}px` z-index=3 title="unpriced" testId="decade-unpriced"
+                          text d.label class=Plate font-size=9 letter-spacing=0 color="ink.mute"
+                      else
+                        button press=toggle(d.token) appearance="none" position="absolute" left=(geo.width - geo.pad + 3) top=0 translate=`0px ${d.y - 6}px` cursor="pointer" tabindex=-1 z-index=3
+                          aria-label=`Cost over ${d.label}. Sift by it.` title=`over ${d.label}` testId=`decade-${d.token}`
+                          text d.label class=Plate font-size=9 letter-spacing=0 color="ink.mute"
 
                   // The grain under the pointer, said in full above the field. It fades in
                   // fresh and never slides; its row washes too. The keys' twin is the row.
@@ -955,33 +982,30 @@ component App
                   // one mounted in the wrapper only itself.
                   view position="absolute" left=0 top=0 width=0 height=0 z-index=5 pointer-events="none" aria-hidden=true
                     if lens.id != "" and not reading and not weighing and not down
-                      column position="absolute" left=0 top=0 width=440 z-index=5 pointer-events="none" aria-hidden=true testId="loupe-card"
-                        translate=`${min(max(lens.x - 28, geo.panX + geo.pad), geo.width - geo.pad - 440)}px ${lens.y >= geo.fieldY - 8 and lens.y <= geo.fieldY + geo.fieldH + 8 ? geo.fieldY - 70 : max(4, lens.y - 80)}px`
+                      // As wide as its longest line (lens.w); past its most it drops whole facts, in a set order, and
+                      // a line that still does not fit wraps a whole fact: it never cuts a word or a number.
+                      column position="absolute" left=0 top=0 width=lens.w z-index=5 pointer-events="none" aria-hidden=true testId="loupe-card"
+                        translate=`${min(max(lens.x - 28, geo.panX + geo.pad), geo.width - geo.pad - lens.w)}px ${lens.y >= geo.fieldY - 8 and lens.y <= geo.fieldY + geo.fieldH + 8 ? geo.fieldY - 70 : max(4, lens.y - 80)}px`
                         background-color="raised" border="1px solid var(--line)" border-radius=3 box-shadow="0 12px 28px -18px rgba(0, 0, 0, 0.5)" padding="7px 11px 8px" gap=3
                         animation=(still ? "none" : `${lens.fresh % 2 == 0 ? "appear" : "appearAgain"} 120ms cubic-bezier(0.23, 1, 0.32, 1) both`)
                         row align-items="center" gap=7 min-width=0
                           row color=lens.ore flex="none"
                             Mark(name=lens.via, size=13)
                           text lens.title font-family="Newsreader, Georgia, serif" font-size=15 line-height=1.25 color="ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0 testId="loupe-title"
-                        row align-items="center" gap=10 class=Plate white-space="nowrap" overflow="hidden" min-width=0
-                          text lens.workspace color="ink.soft" flex="none"
-                          if lens.model != ""
-                            row align-items="center" gap=4 flex="none"
-                              row color=lens.ore flex="none"
-                                Mark(name=lens.by, size=10)
-                              text lens.model
+                        row align-items="center" column-gap=10 row-gap=2 flex-wrap="wrap" class=Plate white-space="nowrap" min-width=0
+                          text lens.workspace color="ink.soft" flex="none" display=(lens.workspace != "" ? "block" : "none")
+                          row align-items="center" gap=4 flex="none" display=(lens.model != "" ? "flex" : "none")
+                            row color=lens.ore flex="none"
+                              Mark(name=lens.by, size=10)
+                            text lens.model
                           text lens.when flex="none"
-                          if lens.took != ""
-                            text lens.took flex="none"
-                        row align-items="baseline" gap=12 class=Fact font-size=11.5 white-space="nowrap" overflow="hidden" min-width=0
+                          text lens.took flex="none" display=(lens.took != "" ? "block" : "none")
+                        row align-items="baseline" column-gap=12 row-gap=2 flex-wrap="wrap" class=Fact font-size=11.5 white-space="nowrap" min-width=0
                           text lens.tokens color="ink" flex="none"
                           text lens.cost color="ink" flex="none" testId="loupe-cost"
-                          if lens.agents != ""
-                            text lens.agents color="ink.soft" flex="none"
-                          if lens.errors != ""
-                            text lens.errors color="ink.soft" flex="none"
-                          if lens.branch != ""
-                            text `⑂ ${lens.branch}` color="ink.mute" overflow="hidden" text-overflow="ellipsis" min-width=0
+                          text lens.agents color="ink.soft" flex="none" display=(lens.agents != "" ? "block" : "none")
+                          text lens.errors color="ink.soft" flex="none" display=(lens.errors != "" ? "block" : "none")
+                          text `⑂ ${lens.branch}` color="ink.mute" flex="none" display=(lens.branch != "" ? "block" : "none")
 
                   // A brush being dragged: the span it has written, and how many it holds. It hangs
                   // inside the field's top edge from the brush's first dam, clear of the shares above
@@ -1036,7 +1060,7 @@ component App
                         row align-items="center" gap=2 padding="2px 2px 2px 0" border-radius=3 flex="none" background-color="raised" testId=`mesh-${m.n}`
                           border=(tray == m.key ? "1px solid var(--kept)" : "1px solid var(--line)")
                           button press=pull(m.key, m.n) id=`mesh-${m.n}-look` appearance="none" cursor="pointer" display="flex" align-items="center" gap=6 padding="4px 4px 4px 8px" min-height=24
-                            aria-label=`${m.kind} ${m.value}: holding ${m.held}. Show them.` aria-expanded=(tray == m.key) testId=`mesh-${m.n}-look`
+                            aria-label=`${m.kind} ${m.value}: holding ${m.held}${m.heldSaid}. Show them.` aria-expanded=(tray == m.key) testId=`mesh-${m.n}-look`
                             text m.kind class=Plate
                             text m.value font-size=12
                             // What it held, against what it passed: the strip's bays are these now.
@@ -1120,7 +1144,7 @@ component MeshRibbon
         row align-items="center" gap=2 padding="2px 2px 2px 0" border-radius=3 flex="none" background-color="raised" testId=(m.slot ? "slot" : `mesh-${m.n}`)
           border=(tray == m.key ? "1px solid var(--kept)" : m.slot ? "1px dashed var(--ink.faint)" : "1px solid var(--line)")
           button press=pull(m.key, m.n) id=`mesh-${m.n}-look` appearance="none" cursor="pointer" display="flex" align-items="center" gap=6 padding="4px 4px 4px 8px" min-height=26
-            aria-label=`${m.kind} ${m.value}: holding ${m.held}. Show them.` aria-expanded=(tray == m.key) testId=(m.slot ? "slot-plate" : `mesh-${m.n}-look`)
+            aria-label=`${m.kind} ${m.value}: holding ${m.held}${m.heldSaid}. Show them.` aria-expanded=(tray == m.key) testId=(m.slot ? "slot-plate" : `mesh-${m.n}-look`)
             if m.mark != ""
               row color="ink.soft" flex="none"
                 Mark(name=m.mark, size=11)
@@ -1181,15 +1205,15 @@ component PanHead
           if arrange != ""
             row gap=10 align-items="baseline" role="group" aria-label="Arrange the field"
               text "strata" class=Plate aria-hidden=true
-              button press=byWhen appearance="none" class=Plate cursor="pointer" padding="6px 0" aria-pressed=(arrange == "when") color=(arrange == "when" ? "ink" : "ink.mute") text-decoration=(arrange == "when" ? "underline" : "none") aria-label="Arrange the field by when" testId="arrange-when"
+              button press=byWhen appearance="none" class=Plate cursor="pointer" padding="6px 0" -exact-hit-slop="0 5px" aria-pressed=(arrange == "when") color=(arrange == "when" ? "ink" : "ink.mute") text-decoration=(arrange == "when" ? "underline" : "none") aria-label="Arrange the field by when" testId="arrange-when"
                 text "when"
-              button press=byPlate appearance="none" class=Plate cursor="pointer" padding="6px 0" aria-pressed=(arrange == "plate") color=(arrange == "plate" ? "ink" : "ink.mute") text-decoration=(arrange == "plate" ? "underline" : "none") aria-label="Arrange the field as a plate: start time across, cost up" testId="arrange-plate"
+              button press=byPlate appearance="none" class=Plate cursor="pointer" padding="6px 0" -exact-hit-slop="0 5px" aria-pressed=(arrange == "plate") color=(arrange == "plate" ? "ink" : "ink.mute") text-decoration=(arrange == "plate" ? "underline" : "none") aria-label="Arrange the field as a plate: start time across, cost up" testId="arrange-plate"
                 text "plate"
-              button press=byWhere appearance="none" class=Plate cursor="pointer" padding="6px 0" aria-pressed=(arrange == "ws") color=(arrange == "ws" ? "ink" : "ink.mute") text-decoration=(arrange == "ws" ? "underline" : "none") aria-label="Arrange the field by workspace" testId="arrange-ws"
+              button press=byWhere appearance="none" class=Plate cursor="pointer" padding="6px 0" -exact-hit-slop="0 5px" aria-pressed=(arrange == "ws") color=(arrange == "ws" ? "ink" : "ink.mute") text-decoration=(arrange == "ws" ? "underline" : "none") aria-label="Arrange the field by workspace" testId="arrange-ws"
                 text "where"
-              button press=byVia appearance="none" class=Plate cursor="pointer" padding="6px 0" aria-pressed=(arrange == "via") color=(arrange == "via" ? "ink" : "ink.mute") text-decoration=(arrange == "via" ? "underline" : "none") aria-label="Arrange the field by service" testId="arrange-via"
+              button press=byVia appearance="none" class=Plate cursor="pointer" padding="6px 0" -exact-hit-slop="0 5px" aria-pressed=(arrange == "via") color=(arrange == "via" ? "ink" : "ink.mute") text-decoration=(arrange == "via" ? "underline" : "none") aria-label="Arrange the field by service" testId="arrange-via"
                 text "via"
-              button press=byLab appearance="none" class=Plate cursor="pointer" padding="6px 0" aria-pressed=(arrange == "by") color=(arrange == "by" ? "ink" : "ink.mute") text-decoration=(arrange == "by" ? "underline" : "none") aria-label="Arrange the field by lab" testId="arrange-by"
+              button press=byLab appearance="none" class=Plate cursor="pointer" padding="6px 0" -exact-hit-slop="0 5px" aria-pressed=(arrange == "by") color=(arrange == "by" ? "ink" : "ink.mute") text-decoration=(arrange == "by" ? "underline" : "none") aria-label="Arrange the field by lab" testId="arrange-by"
                 text "by"
 
 // One line of the assay strip: a proportional bar, then each part with its

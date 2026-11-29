@@ -426,7 +426,8 @@ group('the sieve', () => {
     const v = await ask({ stack: 'by:openai', arrange: 'via' });
     expect(v.arrange).toBe('via');
     // The strata stand on what the committed meshes pass (table.test.ts holds the rule).
-    expect(v.bins.map((b) => b.token)).toEqual(['via:codex_cli']);
+    // A10: after the compartments, the new-strata zone's label when a bay holds what no compartment takes.
+    expect(v.bins.map((b) => b.token)).toEqual(['via:codex_cli', '+new']);
     const narrow = await ask({ width: 700 });
     expect(narrow.geo.wide).toBe(false);
     // A narrow window draws them all too, in its strip.

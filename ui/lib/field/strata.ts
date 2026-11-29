@@ -1,32 +1,39 @@
 // Mineral strata: the one grammar of the dense pan's horizon, a bay's sediment
 // and the plate's drift. Smooth stacked areas by lab (the commonest lowest),
-// each in its ore with a gentle gradient (lighter at its top), a few hundred
-// flecks of grain clipped inside (texture never carries data) and a crisp crest.
+// each from its lab's one ramp (palette.ts: tint where it stands highest and at
+// its top contact, its ore, its shade at the floor), fine flecks laid along the
+// bedding (texture never carries data) and a crest coloured by the band under it.
 //
 // Each layer is filled from the base to its own cumulative top, the highest
 // first, so a lower layer covers the one above it exactly: no seams. The colours
-// are the ore laid over the ground at the layer's alpha, mixed here to opaque, so
+// are the ramp laid over the ground at the layer's alpha, mixed here to opaque, so
 // overlap cannot darken. A body is a few paths whatever its count: drawing the
 // horizon of 20,000 conversations costs about what forty beads do.
 import type { Ctx2D } from '../../app.contract.d.ts';
-import { DARK_P3, ORES, type Paint } from './palette';
+import { BAND_BASE_AT, channelsOf, p3OfHex, rampsOf, withAlpha, type Paint } from './palette';
 import type { Sky, Strata } from './store';
 
 type C = Ctx2D;
 
-/** Gaussian smoothing with `sigma` in samples; outside the samples is zero, so a body tapers at its ends. */
-export function smooth(src: ArrayLike<number>, sigma: number): Float32Array {
+/**
+ * Gaussian smoothing with `sigma` in samples, normalised at the edges: each output
+ * divides by the kernel's weight that falls on the domain, so a steady rate stays
+ * steady right to the domain's ends (nothing past them counts as zero). `cover`
+ * (0..1 per sample) says how much of each sample lies in the domain: a sample
+ * outside it (0) answers 0, and a partly covered one weighs as much as it covers.
+ */
+export function smooth(src: ArrayLike<number>, sigma: number, cover?: ArrayLike<number>): Float32Array {
   const n = src.length, out = new Float32Array(n);
-  if (sigma < 0.3) { for (let k = 0; k < n; k++) out[k] = src[k]!; return out; }
+  const cov = (q: number) => (cover ? cover[q]! : 1);
+  if (sigma < 0.3) { for (let k = 0; k < n; k++) out[k] = cov(k) > 0 ? src[k]! / cov(k) : 0; return out; }
   const R = Math.ceil(3 * sigma), w = new Float32Array(2 * R + 1);
-  let sum = 0;
-  for (let j = -R; j <= R; j++) { w[j + R] = Math.exp(-(j * j) / (2 * sigma * sigma)); sum += w[j + R]!; }
-  for (let j = 0; j < w.length; j++) w[j]! /= sum;
+  for (let j = -R; j <= R; j++) w[j + R] = Math.exp(-(j * j) / (2 * sigma * sigma));
   for (let k = 0; k < n; k++) {
-    let v = 0;
+    if (cov(k) <= 0) { out[k] = 0; continue; }
+    let v = 0, mass = 0;
     const lo = Math.max(0, k - R), hi = Math.min(n - 1, k + R);
-    for (let q = lo; q <= hi; q++) v += src[q]! * w[q - k + R]!;
-    out[k] = v;
+    for (let q = lo; q <= hi; q++) { const wq = w[q - k + R]!; v += src[q]! * wq; mass += cov(q) * wq; }
+    out[k] = mass > 0 ? v / mass : 0;
   }
   return out;
 }
@@ -91,25 +98,22 @@ function sampleAt(s: Strata, l: number, u: number): number {
 
 // ---- Colour ---------------------------------------------------------------------------------
 
-const hex3 = (h: string): [number, number, number] => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
-const p3Of = (s: string): [number, number, number] => s.replace(/^color\(display-p3 /, '').replace(/\).*$/, '').split(' ').map(Number) as [number, number, number];
 const mixes = new Map<string, string>();
-/** An ore laid over the ground at alpha a, as one opaque colour (Display-P3 in the dark). */
-function oreOver(P: Paint, ore: number, ground: string, a: number, lift = 0): string {
-  const key = `${P.dark}|${ore}|${ground}|${a.toFixed(3)}|${lift.toFixed(3)}`;
+/**
+ * A ramp colour (an sRGB hex, or a `color(display-p3 …)` on a P3 canvas) laid over the ground (an
+ * sRGB hex) at alpha a, as one opaque colour in the colour's own space, so overlap cannot darken.
+ */
+function over(colour: string, ground: string, a: number): string {
+  const key = `${colour}|${ground}|${a.toFixed(3)}`;
   let v = mixes.get(key);
   if (v) return v;
-  const g = hex3(ground);
-  const o = P.dark ? p3Of(DARK_P3[ore]!) : hex3(P.t[ORES[ore]!]);
-  // `lift` brightens toward white (the dark's fluorescent top) or the page (light's paler top).
-  const toward = P.dark ? [1, 1, 1] : hex3(P.t.page);
-  const m = [0, 1, 2].map((c) => lerp(lerp(g[c]!, o[c]!, a), toward[c]!, lift));
-  v = P.dark
-    ? `color(display-p3 ${m.map((x) => x.toFixed(4)).join(' ')})`
-    : `rgb(${m.map((x) => Math.round(x * 255)).join(', ')})`;
+  const p3 = !colour.startsWith('#'), g = p3 ? p3OfHex(ground) : channelsOf(ground), o = channelsOf(colour);
+  const m = [0, 1, 2].map((c) => lerp(g[c]!, o[c]!, a));
+  v = p3 ? `color(display-p3 ${m.map((x) => x.toFixed(4)).join(' ')})` : `rgb(${m.map((x) => Math.round(x * 255)).join(', ')})`;
   mixes.set(key, v);
   return v;
 }
+const rgbaHex = (colour: string, a: number) => withAlpha(colour, Math.round(a * 1000) / 1000);
 
 // ---- Drawing --------------------------------------------------------------------------------
 
@@ -150,7 +154,10 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
   if (crestMax < 0.25) return;
   drewStrata.bodies++;
   const ground = s.ground === 1 ? P.t.sunk : P.t.page;
-  const a = (P.dark ? 0.8 : 0.86) * s.alpha;
+  // One ramp a lab (palette.ts, rampsOf): a band is its ore, a little lighter at its top contact and
+  // deeper at its base, the same ore its beads and jewels are drawn in.
+  const ramps = rampsOf(P);
+  const a = s.alpha;
   c.save();
   c.globalAlpha = 1;
   c.globalCompositeOperation = 'source-over';
@@ -158,65 +165,132 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
     let top = 0;
     for (let k = 0; k < n; k++) top = Math.max(top, s.tops[l * n + k]!);
     if (top < 0.25) continue;
-    const o = s.ore[l]!;
-    const deep = oreOver(P, o, ground, a), light = oreOver(P, o, ground, a * (P.dark ? 1 : 0.8), P.dark ? 0.1 : 0.16);
+    const ramp = ramps[s.ore[l]!] ?? ramps[3]!;
+    // The layer's fill: its tint where it stands highest, its base a little lower, its shade at the
+    // floor; light falls on the crests and the bed sinks into shadow.
     const g = typeof c.createLinearGradient === 'function'
       ? (s.side === 0 ? c.createLinearGradient(0, s.base - top, 0, s.base) : c.createLinearGradient(s.base - top, 0, s.base, 0))
       : null;
     if (g && typeof (g as CanvasGradient).addColorStop === 'function') {
-      // Lighter at the layer's own top: side 0's top is its smaller y, side 1's its smaller x.
-      g.addColorStop(0, light);
-      g.addColorStop(1, deep);
+      // Side 0's top is its smaller y, side 1's its smaller x.
+      g.addColorStop(0, over(ramp.tint, ground, a));
+      g.addColorStop(P.dark ? BAND_BASE_AT.dark : BAND_BASE_AT.light, over(ramp.base, ground, a));
+      g.addColorStop(1, over(ramp.shade, ground, a));
       c.fillStyle = g;
-    } else c.fillStyle = deep;
+    } else c.fillStyle = over(ramp.base, ground, a);
     c.beginPath();
     trace(c, s, l, true);
     c.fill();
+    // Each band lighter at its own top contact: its tint along its top edge, inside it only (the
+    // band under it covers the rest when it is drawn next). Not while a morph redraws it each frame.
+    if (texture && l < L - 1) {
+      c.save();
+      c.clip();
+      c.beginPath();
+      trace(c, s, l, false);
+      c.strokeStyle = rgbaHex(ramp.tint, (P.dark ? 0.5 : 0.45) * a);
+      c.lineWidth = 2.5;
+      c.stroke();
+      c.restore();
+    }
   }
-  // Grain: a few hundred deterministic flecks, clipped inside. Texture never carries data.
+  // Grain: fine, sparse flecks laid along the bedding (twice as long as tall), clipped inside, at a
+  // few per cent of contrast: a material, never salt and pepper. Texture never carries data.
   if (texture) {
     const along = s.ds * (n - 1), area = along * crestMax * 0.5;
-    const count = Math.min(360, Math.floor(area / 55));
+    const count = Math.min(220, Math.floor(area / 120));
     if (count > 8) {
       c.save();
       c.beginPath();
       trace(c, s, L - 1, true);
       c.clip();
       const seed = hashOf(s.key);
-      const dot = 1 / Math.max(1, scale) + (scale > 1 ? 0.5 : 0);
+      // One device px thick, two long.
+      const dot = 1 / Math.max(1, scale), w = s.side === 0 ? 2 * dot : dot, h = s.side === 0 ? dot : 2 * dot;
       for (let pass = 0; pass < 2; pass++) {
-        c.fillStyle = pass === 0 ? (P.dark ? 'rgba(255, 244, 226, 0.13)' : 'rgba(255, 252, 244, 0.30)') : (P.dark ? 'rgba(0, 0, 0, 0.28)' : 'rgba(40, 28, 16, 0.12)');
+        c.fillStyle = pass === 0 ? (P.dark ? 'rgba(255, 244, 226, 0.07)' : 'rgba(255, 252, 244, 0.18)') : (P.dark ? 'rgba(0, 0, 0, 0.16)' : 'rgba(40, 28, 16, 0.08)');
         for (let q = pass; q < count; q += 2) {
           const u = fract(Math.sin((q + 1) * 12.9898 + seed * 78.233) * 43758.5453);
           const v = fract(Math.sin((q + 1) * 39.3468 + seed * 11.135) * 24634.6345);
           const pos = s.s0 + u * along;
           const ext = v * crestAt(s, pos);
-          c.fillRect(Math.round(px(s, pos, ext) * scale) / scale, Math.round(py(s, pos, ext) * scale) / scale, dot, dot);
+          c.fillRect(Math.round(px(s, pos, ext) * scale) / scale, Math.round(py(s, pos, ext) * scale) / scale, w, h);
         }
         drewStrata.flecks += Math.ceil(count / 2);
       }
       c.restore();
     }
   }
-  // The crest: a crisp line, dark ink on paper; luminous on obsidian, with one added-light pass.
-  c.beginPath();
-  trace(c, s, L - 1, false);
+  // The crest, coloured by the band under it: a lit rim of its tint with a soft added glow above
+  // it on obsidian; on paper a fine line of its shade with a paler lip just inside (a sheen). The
+  // crest is the one curve the top layer traces, stroked once a lab, clipped to the runs where
+  // that lab's band is the top one; on an empty floor it is not drawn (the ruler is the floor).
   c.lineJoin = 'round';
-  if (P.dark) {
-    c.strokeStyle = `rgba(233, 228, 216, ${(0.62 * s.alpha).toFixed(3)})`;
-    c.lineWidth = 1;
-    c.stroke();
-    c.globalCompositeOperation = 'lighter';
-    c.globalAlpha = 0.3 * s.alpha;
-    c.shadowColor = 'rgba(214, 226, 255, 0.95)';
-    c.shadowBlur = 7;
-    c.strokeStyle = 'rgba(214, 226, 255, 0.85)';
-    c.lineWidth = 1.25;
-    c.stroke();
-  } else {
-    c.strokeStyle = `rgba(28, 26, 22, ${(0.62 * s.alpha).toFixed(3)})`;
-    c.lineWidth = 1;
-    c.stroke();
+  const runs = crestRuns(s), far = 10000;
+  for (let l = 0; l < L; l++) {
+    const mine = runs[l];
+    if (!mine || mine.length === 0) continue;
+    const ramp = ramps[s.ore[l]!] ?? ramps[3]!;
+    c.save();
+    c.beginPath();
+    for (let q = 0; q < mine.length; q += 2) {
+      const p0 = mine[q]!, p1 = mine[q + 1]!;
+      if (s.side === 0) { c.moveTo(p0, -far); c.lineTo(p1, -far); c.lineTo(p1, far); c.lineTo(p0, far); }
+      else { c.moveTo(-far, p0); c.lineTo(far, p0); c.lineTo(far, p1); c.lineTo(-far, p1); }
+    }
+    c.clip();
+    c.beginPath();
+    trace(c, s, L - 1, false);
+    if (P.dark) {
+      c.globalCompositeOperation = 'lighter';
+      c.strokeStyle = rgbaHex(ramp.base, 0.06 * a);
+      c.lineWidth = 4.5;
+      c.stroke();
+      c.strokeStyle = rgbaHex(ramp.base, 0.12 * a);
+      c.lineWidth = 2.25;
+      c.stroke();
+      c.globalCompositeOperation = 'source-over';
+      c.strokeStyle = rgbaHex(ramp.tint, 0.95 * a);
+      c.lineWidth = 1;
+      c.stroke();
+    } else {
+      c.strokeStyle = rgbaHex(ramp.shade, 0.9 * a);
+      c.lineWidth = 1;
+      c.stroke();
+      // The sheen: a paler lip a px inside the line.
+      c.translate(s.side === 0 ? 0 : 1, s.side === 0 ? 1 : 0);
+      c.strokeStyle = rgbaHex(ramp.tint, 0.55 * a);
+      c.lineWidth = 0.75;
+      c.stroke();
+    }
+    c.restore();
   }
   c.restore();
+}
+
+/** A band owns the crest above it where it is at least this thick: a sub-pixel film does not colour it. */
+export const CREST_OWN = 1;
+/**
+ * The crest's runs by the band under it: for each layer, [start, end, start, end, …] along the
+ * body's axis where that layer is the topmost at least CREST_OWN thick (a sample's run reaches
+ * halfway to its neighbours, where the crest's curve changes segment). Where the whole body is
+ * under 0.3 px, no layer owns the crest.
+ */
+export function crestRuns(s: Strata): number[][] {
+  const n = s.n, L = s.layers, out: number[][] = Array.from({ length: L }, () => []);
+  let cur = -2, from = 0;
+  const pos = (k: number) => s.s0 + k * s.ds;
+  for (let k = 0; k <= n; k++) {
+    let who = -1;
+    if (k < n && s.tops[(L - 1) * n + k]! >= 0.3) {
+      who = L - 1;
+      while (who > 0 && s.tops[who * n + k]! - s.tops[(who - 1) * n + k]! < CREST_OWN) who--;
+    }
+    if (who !== cur) {
+      const at = k === 0 ? pos(0) - s.ds : k === n ? pos(n - 1) + s.ds : pos(k) - s.ds / 2;
+      if (cur >= 0) out[cur]!.push(from, at);
+      cur = who; from = at;
+    }
+  }
+  return out;
 }

@@ -62,7 +62,7 @@ component RowLine
   // swarm is open is said by its caret (a button) and by the link's name.
   slot
   view
-    row align-items="stretch" role="listitem" aria-level=(r.child ? 2 : 1) testId=`line-${r.id}`
+    row align-items="stretch" role="listitem" aria-level=(r.child ? 2 : 1) testId=`line-${r.id}` position="relative"
       border-top="1px solid var(--line.soft)"
       background-color=(current ? "kept.wash" : selected ? "kept.wash" : hot ? "raised" : "transparent")
       box-shadow=(current or selected ? "inset 2px 0 0 var(--kept)" : "none")
@@ -108,8 +108,11 @@ component RowLine
                   text r.model class=Plate
               text r.turns class=Plate flex="none"
               text `${r.sum ? "Σ " : ""}${r.tokens} tokens` class=Plate flex="none"
+              // Unknown cost is `–`, never blank (A5).
               if r.cost != ""
                 text (r.sum ? `Σ ${r.cost}` : r.cost) class=Plate flex="none"
+              else
+                text "–" class=Plate flex="none" color="ink.mute" title="unpriced" testId=`cost-${r.id}`
               if level != "rows"
                 for tag in r.tags key=tag
                   text tag class=Tag flex="none" padding="0 5px" border="1px solid var(--line)" border-radius=2 max-width="12rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -128,7 +131,10 @@ component RowLine
           if room >= 2
             text r.turns class=Fact flex="0 0 4.5rem" text-align="right" color="ink.mute"
             text (r.sum ? `Σ${r.tokens}` : r.tokens) class=Fact flex="0 0 3.25rem" text-align="right"
-          text (r.cost == "" ? "" : r.sum ? `Σ${r.cost}` : r.cost) class=Fact flex="0 0 4rem" text-align="right"
+          if r.cost == ""
+            text "–" class=Fact flex="0 0 4rem" text-align="right" color="ink.mute" title="unpriced" testId=`cost-${r.id}`
+          else
+            text (r.sum ? `Σ${r.cost}` : r.cost) class=Fact flex="0 0 4rem" text-align="right"
         if r.why != "" and r.why != "no mention"
           text r.why class=Fact font-size=11 color="kept" flex="none" white-space="nowrap" max-width="9rem" overflow="hidden" text-overflow="ellipsis"
         text r.when class=Fact color="ink.mute" text-align="right" white-space="nowrap"
@@ -145,8 +151,8 @@ component Caret
     toggle: action
   view
     if r.fold != ""
-      button press=toggle appearance="none" cursor="pointer" flex="none" width=22 align-self="flex-start" display="flex" align-items="center" justify-content="flex-start" color="ink.soft" font-size=13 tabindex=-1
-        height=(level == "slabs" ? 32 : level == "tall" ? 26 : 20) margin=(level == "rows" ? "8px 0 0" : level == "tall" ? "14px 0 0" : "22px 0 0")
+      button press=toggle appearance="none" cursor="pointer" flex="none" width=22 align-self=(level == "rail" ? "center" : "flex-start") display="flex" align-items="center" justify-content="flex-start" color="ink.soft" font-size=13 tabindex=-1 -exact-hit-slop="2px"
+        height=(level == "slabs" ? 32 : level == "tall" ? 26 : 20) margin=(level == "rail" ? "0" : level == "rows" ? "8px 0 0" : level == "tall" ? "14px 0 0" : "22px 0 0")
         aria-expanded=(r.fold == "open") aria-label=`${r.fold == "open" ? "Fold" : "Unfold"} ${plural(r.swarm, "sub-agent", "sub-agents")}` testId=`fold-${r.id}`
         text (r.fold == "open" ? "▾" : "▸")
     else

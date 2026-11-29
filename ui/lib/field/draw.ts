@@ -9,15 +9,17 @@
 //
 // Squares are `fillRect`; diamonds are unclosed quads in one path per style;
 // never `rect()` or `closePath` in a long path (Chrome's closePath is linear in
-// the path's length), never a per-grain shadow, gradient or sprite. Grains
+// the path's length), never a per-grain shadow, gradient or sprite (the one
+// exception is the capped glow: one radial fill a glowing stone). Grains
 // are bucketed by shape, colour and alpha step (a counting sort per draw), so a
 // frame sets at most a few dozen styles. Grains are drawn source-over in both
 // schemes, so the ores stay distinct at 20,000 (multiply charred a dense heap to
 // black and `lighter` burnt dark mode's peaks white); added light is kept for the
-// capped glow, dark mode's trails and the streaks, at modest alpha.
+// capped glow (laid beneath its stone, never on it), dark mode's trails and the
+// streaks, at modest alpha.
 // A draw returns true while anything moves; at rest nothing runs.
 import type { Ctx2D, Frame } from '../../app.contract.d.ts';
-import { ALPHAS, COLOURS, DARK_P3, darkFromInk, paint, type Paint } from './palette';
+import { ALPHAS, COLOURS, darkFromInk, paint, type Paint } from './palette';
 import { DIAMOND, ERRORED, FIELD, HELD, HOLLOW, JEWEL, MERGED, WEAVE, targetsFor, type Strata, type Targets } from './store';
 import { NODES, S, followed, landAll, retarget, step, wires, wiresAwake } from './sim';
 import { LOUPE_OMEGA, LOUPE_R, distort, inBand, magnification, pick, reveal, revealing, shownAt } from './lens';
@@ -30,7 +32,7 @@ import { BAY_JEWEL_SCALE, BEADS } from '../table';
 type C = Ctx2D;
 
 /** What the draws did, for the probe. */
-export const seen = { draws: 0, stillWhole: 0, stillAdds: 0, flyRenders: 0, flyIdle: 0, shed: 0, hot: -1, loupe: 0, error: '', ghosts: '', morphs: 0 };
+export const seen = { draws: 0, stillWhole: 0, stillAdds: 0, flyRenders: 0, flyIdle: 0, loupeRenders: 0, shed: 0, hot: -1, loupe: 0, error: '', ghosts: '', morphs: 0 };
 
 // ---- Following the committed answer -------------------------------------------------
 
@@ -111,6 +113,17 @@ function bodiesAt(now: number): Strata[] {
   return out;
 }
 
+// ---- Shedding by count: past SHED_AWAKE grains in flight the decoration is given up -----
+// Measured at 20,000 in software raster: one stroked path a lab with a segment a flying grain
+// (the streaks), the in-flight threads (700 strands, 10,000 segments) and one filled path a
+// style of diamonds were 100 to 500 ms of raster in an arrangement's first frames. So above this
+// many awake grains a flight draws no streaks, no threads or trails in flight, and its diamonds
+// as squares (`fillRect`); every grain is still drawn. At a normal count (1,200 or fewer) nothing
+// changes.
+export const SHED_AWAKE = 2000;
+/** Whether a flight of `awake` grains sheds its streaks, threads, trails and diamonds' paths. */
+export const shedsByCount = (awake: number) => awake > SHED_AWAKE;
+
 // ---- Shedding: two long frames in a row give up the decoration, in order -------------
 // 1 the glow, 2 streaks, 3 trails, threads' lighting and tethers in flight, 4 the toss.
 let shed = 0, strikes = 0, lastFrame = -1;
@@ -126,6 +139,17 @@ function budget(frame: Frame) {
 function schemeOf(c: C): boolean {
   (c as any).fillStyle = 'currentColor';
   return darkFromInk(String((c as any).fillStyle));
+}
+
+/**
+ * Whether the canvas's bitmap is Display-P3 (it declares `color-space="display-p3"` in
+ * app.contract): its image data is made in the canvas's own space. Then dark mode's ores are drawn
+ * past sRGB (palette.ts, RAMPS_P3_DARK).
+ */
+function p3Of(c: C): boolean {
+  const make = (c as any).createImageData;
+  if (typeof make !== 'function') return false;
+  try { return (c as any).createImageData(1, 1)?.colorSpace === 'display-p3'; } catch { return false; }
 }
 
 // ---- Grains ---------------------------------------------------------------------------
@@ -145,11 +169,29 @@ function room(n: number) {
   if (order.length < n) { order = new Int32Array(n); keyOf = new Int16Array(n); }
 }
 
+/** A bead this big or bigger (radius, px) shows its failure as a notch in its rim; a smaller grain keeps the tick. */
+export const NOTCH_MIN = 1.75, NOTCH_W = 1.1;
+/**
+ * The notch an errored bead carries: a short cut from just outside its rim inward, at its upper
+ * right (45°), square to the rim, as deep as 0.35 r (at least 1.1 px). On a bead diamond it cuts
+ * from the middle of its upper-right edge toward its centre. Returns the cut's two ends.
+ */
+export function notchAt(x: number, y: number, r: number, diamond: boolean): [number, number, number, number] {
+  const depth = Math.max(1.1, r * 0.35), out = 0.6, u = Math.SQRT1_2;
+  // The rim's point at the upper right: a circle's at r along the diagonal, a diamond's edge's middle at 0.6 r · √2.
+  const rim = diamond ? r * 1.2 * u : r;
+  return [x + (rim + out) * u, y - (rim + out) * u, x + (rim - depth) * u, y - (rim - depth) * u];
+}
+function notch(c: C, x: number, y: number, r: number, diamond: boolean) {
+  const [x0, y0, x1, y1] = notchAt(x, y, r, diamond);
+  c.moveTo(x0, y0); c.lineTo(x1, y1);
+}
+
 /**
  * Draw the grains in `pick` (count of them), bucketed. `fx`/`m`: a loupe at fx
  * of magnification m (m 1: none). `snap`: pixel-snap squares (at rest).
  */
-function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: number, fx = 0, m = 1, snap = false, fade: Float32Array | null = null): number {
+function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: number, fx = 0, m = 1, snap = false, fade: Float32Array | null = null, squares = false): number {
   room(count);
   counts.fill(0);
   const { x, y, r, a, f } = S;
@@ -157,9 +199,12 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
     const i = pick[k]!, fl = f[i]!;
     // A merged grain is part of its strata at rest: drawn only in flight, dissolving as it lands.
     if (fl & MERGED && !fade) { keyOf[k] = -1; continue; }
-    const step = Math.round(a[i]! * (fade ? fade[i]! : 1) * ALPHAS) - 1;
+    // A crest jewel is a whole stone, its full ore like the bed it sits on (a draft's stays faint).
+    const ink = fl & JEWEL && a[i]! > 0.6 ? 1 : a[i]!;
+    const step = Math.round(ink * (fade ? fade[i]! : 1) * ALPHAS) - 1;
     if (step < 0) { keyOf[k] = -1; continue; }
-    const shape = ((beadMode && fl & FIELD) || fl & JEWEL ? 4 : 0) + (fl & HOLLOW ? 2 : 0) + (fl & DIAMOND ? 1 : 0);
+    // A big flight's diamonds fly as squares (`squares`): one fillRect each, not a path of thousands of quads.
+    const shape = ((beadMode && fl & FIELD) || fl & JEWEL ? 4 : 0) + (fl & HOLLOW ? 2 : 0) + (fl & DIAMOND && !squares ? 1 : 0);
     const key = (shape * COLOURS + S.c[i]!) * ALPHAS + Math.min(ALPHAS - 1, step);
     keyOf[k] = key; counts[key + 1]!++;
   }
@@ -207,15 +252,24 @@ function drawGrains(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
       drawBeads(c, P, shape, style, from, to, fx, m);
     }
   }
-  // An errored grain carries a 1x3 tick on top: a crack, never red.
-  let ticked = false;
+  // An errored grain is cracked, never red. A bead big enough to show it has a notch cut into its
+  // rim at the upper right, in the page's colour (one path for them all); a small square of a dense
+  // field keeps its 1x3 tick on top.
+  let ticked = false, notched = false;
   for (let k = 0; k < count; k++) {
     const i = pick[k]!;
     if (!(f[i]! & ERRORED) || a[i]! < 0.3 || f[i]! & (HELD | MERGED)) continue;
-    if (!ticked) { c.fillStyle = P.tick; ticked = true; }
     const gx = m > 1 ? distort(x[i]!, fx, m) : x[i]!;
+    const bead = ((beadMode && f[i]! & FIELD) || f[i]! & JEWEL) && !squares;
+    if (bead && r[i]! >= NOTCH_MIN) {
+      if (!notched) { c.beginPath(); notched = true; }
+      notch(c, gx, y[i]!, r[i]!, (f[i]! & DIAMOND) !== 0);
+      continue;
+    }
+    if (!ticked) { c.fillStyle = P.tick; ticked = true; }
     c.fillRect(px(gx) - 0.5, px(y[i]! - r[i]!) - 3.5, 1, 3);
   }
+  if (notched) { c.strokeStyle = P.t.page; c.lineWidth = NOTCH_W; c.lineCap = 'butt'; c.stroke(); }
   return drawn;
 }
 
@@ -240,7 +294,8 @@ function drawBeads(c: C, P: Paint, shape: number, style: number, from: number, t
     c.fill();
   }
   c.lineWidth = hollow || plateMode ? 1 : 0.75;
-  c.strokeStyle = hollow || plateMode ? P.ore[colour]! : P.dark ? P.fills[style]! : P.rim;
+  // The rim is the ramp's: its shade on paper, its lit tint on obsidian (the plate's discs, the full ore).
+  c.strokeStyle = hollow || plateMode ? P.ore[colour]! : P.rims[style]!;
   c.stroke();
 }
 
@@ -249,45 +304,51 @@ function drawGlints(c: C, P: Paint, pick: Int32Array, count: number, scale: numb
   c.fillStyle = P.glint;
   const { x, y, r, f, a } = S;
   for (let k = 0; k < count; k++) {
-    const i = pick[k]!;
-    if (r[i]! < 1.5 || a[i]! < 0.8 || f[i]! & (HOLLOW | DIAMOND | MERGED) || (f[i]! & HELD && !(f[i]! & JEWEL))) continue;
-    // On a round bead the glint sits inside its upper left, not at its box's corner.
-    const off = (beadMode && f[i]! & FIELD) || f[i]! & JEWEL ? r[i]! * 0.45 : r[i]!;
+    const i = pick[k]!, bead = (beadMode && (f[i]! & FIELD) !== 0) || (f[i]! & JEWEL) !== 0;
+    if (r[i]! < 1.5 || a[i]! < 0.8 || f[i]! & (HOLLOW | MERGED) || (f[i]! & DIAMOND && !bead) || (f[i]! & HELD && !(f[i]! & JEWEL))) continue;
+    // On a round bead the glint sits inside its upper left, not at its box's corner; on a bead
+    // diamond, on its upper-left facet.
+    const off = f[i]! & DIAMOND ? r[i]! * 0.32 : bead ? r[i]! * 0.45 : r[i]!;
     c.fillRect(Math.round((x[i]! - off) * scale) / scale, Math.round((y[i]! - off) * scale) / scale, 1, 1);
   }
 }
 
-/** The heaviest few glow (dark only): shadowBlur on a capped batch. Shed first. */
-function drawGlow(c: C, P: Paint, t: Targets, only: Uint8Array | null, scale = 1) {
-  // A handful of fills (one a colour), laid down as the lit ones land: never shed, or a jewel that
-  // landed during a heavy flight would stay unlit until the next answer.
-  // The heaviest kept, and every crest jewel of a bay: lit from within under ultraviolet.
+/** A glowing stone's halo reaches this far past its edge, and adds this much of its ore's light at the edge. */
+export const HALO = 7, HALO_ALPHA = 0.3;
+/** The halo's falloff from the stone's edge (0) to its reach (1), as a share of HALO_ALPHA. */
+const HALO_STOPS = [[0, 1], [0.3, 0.42], [0.65, 0.12], [1, 0]] as const;
+
+/**
+ * The heaviest few glow (dark only), and every crest jewel of a bay: minerals under ultraviolet.
+ * The glow is a soft halo of the stone's own ore, added light (`lighter` at HALO_ALPHA) laid
+ * down BENEATH the stone, which is then drawn over it source-over: no added light reaches the
+ * stone's own pixels, so its hue stays its lab's and it never whitens. One radial fill a glowing
+ * stone, capped (GLOW_MAX and the bays' jewels); laid down as the lit ones land, never shed, or a
+ * jewel that landed during a heavy flight would stay unlit until the next answer.
+ */
+function drawGlow(c: C, P: Paint, t: Targets, only: Uint8Array | null) {
   const lit: number[] = [];
   for (let k = 0; k < t.glow.length; k++) lit.push(t.glow[k]!);
   for (let i = 0; i < t.n; i++) if (t.f[i]! & JEWEL && t.f[i]! & HELD && t.a[i]! > 0.5) lit.push(i);
   if (lit.length === 0) return;
-  c.save();
+  for (const i of lit) if (!(S.isAwake[i] || (only && !only[i]) || S.f[i]! & MERGED)) halo(c, P, i);
+}
+
+/** One stone's halo where it rests: its ore, added light, from its edge out HALO px. */
+function halo(c: C, P: Paint, i: number) {
+  const col = S.c[i]!, ore = P.ore[col]!, x = S.x[i]!, y = S.y[i]!;
+  const r = S.r[i]! * (S.f[i]! & DIAMOND ? 1.1 : 1), R = r + HALO;
+  const g = typeof c.createRadialGradient === 'function' ? c.createRadialGradient(x, y, r, x, y, R) : null;
+  const op = c.globalCompositeOperation, alpha = c.globalAlpha;
   c.globalCompositeOperation = 'lighter';
-  c.globalAlpha = 0.35;
-  // The replay scales a blur by the device scale itself.
-  c.shadowBlur = 9;
-  void scale;
-  // One fill a colour: the halo is the shadow of a P3 core, so each colour casts it once.
-  for (let col = 0; col < COLOURS; col++) {
-    c.shadowColor = P.ore[col]!;
-    c.fillStyle = DARK_P3[col]!;
-    c.beginPath();
-    let any = false;
-    for (const i of lit) {
-      if (S.c[i] !== col || S.isAwake[i] || (only && !only[i]) || S.f[i]! & MERGED) continue;
-      const s = S.r[i]!;
-      if ((beadMode && S.f[i]! & FIELD) || S.f[i]! & JEWEL) { c.moveTo(S.x[i]! + s * 0.92, S.y[i]!); c.arc(S.x[i]!, S.y[i]!, s * 0.92, 0, TAU); }
-      else { c.moveTo(S.x[i]! - s, S.y[i]! - s); c.lineTo(S.x[i]! + s, S.y[i]! - s); c.lineTo(S.x[i]! + s, S.y[i]! + s); c.lineTo(S.x[i]! - s, S.y[i]! + s); }
-      any = true;
-    }
-    if (any) c.fill();
-  }
-  c.restore();
+  c.globalAlpha = alpha * HALO_ALPHA;
+  if (g && typeof (g as CanvasGradient).addColorStop === 'function') {
+    for (const [at, a] of HALO_STOPS) g.addColorStop(at, rgbaOf(ore, a));
+    c.fillStyle = g;
+  } else c.fillStyle = rgbaOf(ore, 0.3);
+  c.beginPath(); c.moveTo(x + R, y); c.arc(x, y, R, 0, TAU); c.fill();
+  c.globalCompositeOperation = op;
+  c.globalAlpha = alpha;
 }
 
 // ---- Threads, trails, combs --------------------------------------------------------------
@@ -598,7 +659,7 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
   const dark = schemeOf(c);
   step(frame.time);
   if (!t) { c.clearRect(0, 0, frame.width, frame.height); return false; }
-  const P = paint(dark);
+  const P = paint(dark, p3Of(c));
   const shaping = morphing(frame.time);
   const whole = frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style') || t.seq !== stillLast.seq || dark !== stillLast.dark || (morph.dirty && !shaping);
   c.globalCompositeOperation = 'source-over';
@@ -620,11 +681,10 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
       c.globalCompositeOperation = 'source-over';
       drawTethers(c, P.comb, t, 0.5);
     }
+    // Dark mode's glow goes down first: the stones are laid over their own halos.
+    if (dark) drawGlow(c, P, t, null);
     drawGrains(c, P, rest, m, frame.scale, 0, 1, true);
-    if (dark) {
-      drawGlints(c, P, rest, m, frame.scale);
-      drawGlow(c, P, t, null, frame.scale);
-    }
+    if (dark) drawGlints(c, P, rest, m, frame.scale);
     S.landedN = 0;
     stillLast.seq = t.seq; stillLast.dark = dark; stillLast.mode = t.mode;
   } else if (S.landedN > 0) {
@@ -640,13 +700,13 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
       for (let k = 0; k < n; k++) { const s = t.strandOf[S.landed[k]!]!; if (s >= 0 && strandAsleep(t, s)) done.add(s); }
       if (done.size > 0) drawStrands(c, P, t, (k) => done.has(k), P.thread);
     }
-    drawGrains(c, P, S.landed, n, frame.scale, 0, 1, true);
     if (dark) {
-      drawGlints(c, P, S.landed, n, frame.scale);
       if (landedMark.length < t.n) landedMark = new Uint8Array(t.n); else landedMark.fill(0);
       for (let k = 0; k < n; k++) landedMark[S.landed[k]!] = 1;
-      drawGlow(c, P, t, landedMark, frame.scale);
+      drawGlow(c, P, t, landedMark);
     }
+    drawGrains(c, P, S.landed, n, frame.scale, 0, 1, true);
+    if (dark) drawGlints(c, P, S.landed, n, frame.scale);
     if (t.mode === 'plate' && S.awakeN === 0) drawTethers(c, P.comb, t, 0.5);
     S.landedN = 0;
   }
@@ -654,9 +714,33 @@ export function drawStill(c: C, args: any[], frame: Frame): boolean {
   return S.awakeN > 0 || shaping;
 }
 
-// ---- The fly layer --------------------------------------------------------------------------
+// ---- The fly layer and the loupe's own layer -----------------------------------------------
+// The fly layer draws what moves and what a sift, a selection, a row or a bay hovered changes;
+// under a pointer moving at rest it does not repaint. The loupe has a canvas of its own,
+// LOUPE_W wide at the stage's height, standing round the pointer (`loupeLeft`, the view's
+// `standLoupe`): a move clears and redraws that small bitmap only (a software canvas is
+// cleared, rastered and copied to the compositor whole on every paint, and the fly layer is
+// the stage's width). It draws the loupe, the hovered grain's ring and its lit swarm, and,
+// clipped to the loupe's slab, what the fly layer shows under the slab (the selected swarm and
+// its ring, a hovered row's ring) seen through the loupe. A hovered swarm that reaches past the
+// loupe's canvas (a long comb on the plate) is drawn by the fly layer outside the slab and by
+// the loupe's canvas inside it.
 
-const flyLast = { drew: false, key: '', loupe: 0, loupeV: 0, loupeAt: -1, time: -1, motion: false, easing: false };
+/** The loupe's canvas: this wide, moved only when the pointer leaves its middle (LOUPE_ZONE in from each edge). */
+export const LOUPE_W = 480, LOUPE_ZONE = 120;
+/**
+ * Where the loupe's canvas stands after a pointer move to x, from where it stood (the view's
+ * `standLoupe`, which this mirrors for the tests): moving it restyles it and updates its layer,
+ * so it stays put while the pointer is in its middle, and then centres on the pointer, in whole
+ * px (the bitmap is never resampled). The loupe (its focus ± LOUPE_R and the reveal's soft ends)
+ * always lies inside it.
+ */
+export const loupeLeft = (prev: number, px: number, width: number): number =>
+  px >= prev + LOUPE_ZONE && px <= prev + LOUPE_W - LOUPE_ZONE ? prev : Math.min(Math.max(Math.floor(px) - LOUPE_W / 2, 0), Math.max(0, width - LOUPE_W));
+
+const flyLast = { drew: false, key: '', motion: false };
+/** The loupe's eased strength and focus: its canvas steps them; the fly layer reads them for a swarm that spills. */
+const lens = { loupe: 0, v: 0, at: -1, time: -1, key: '', easing: false };
 let ids: { of: readonly string[]; map: Map<string, number> } | null = null;
 const indexOf = (t: Targets, id: string): number => {
   if (id === '') return -1;
@@ -665,18 +749,214 @@ const indexOf = (t: Targets, id: string): number => {
 };
 let near = new Int32Array(0);
 
-function ring(c: C, i: number, x: number, style: string, grow = 2, y = S.y[i]!, r = S.r[i]!) {
-  const s = Math.max(2, r) + grow;
+// ---- Rings: the grain's own shape, concentric, a constant gap outside it -----------------------
+// A circle round a bead, a diamond round a diamond, a square only round the small squares of a
+// dense field. 1 px of stroke, its inner edge `gap` px clear of the grain's edge whatever its size.
+
+export const RING_SQUARE = 0, RING_CIRCLE = 1, RING_DIAMOND = 2;
+/** The hovered grain's ink ring and the kept ring of the selected (or open) one stand this far clear of it. */
+export const GAP_HOVER = 1.5, GAP_KEPT = 2;
+/** A ring's shape for a grain with flags `f`, drawn as a bead (`bead`) or as the dense field's square or diamond. */
+export const ringShape = (f: number, bead: boolean): number => (f & DIAMOND ? RING_DIAMOND : bead ? RING_CIRCLE : RING_SQUARE);
+/**
+ * Where a ring's 1 px stroke is centred, as the half-extent of its shape (a circle's radius, a
+ * diamond's half-diagonal, a square's half-side) round a grain of radius r: the grain's own edge
+ * as the draw makes it (a bead diamond's half-diagonal is 1.2 r, a dense one's 1.25 r), then the
+ * gap and half the stroke, measured square to the edge (a diamond's edge is at 45°).
+ */
+export function ringExtent(shape: number, r: number, bead: boolean, gap: number): number {
+  if (shape === RING_DIAMOND) return Math.max(1, r * (bead ? 1.2 : 1.25)) + (gap + 0.5) * Math.SQRT2;
+  return Math.max(shape === RING_SQUARE ? 1.5 : 1, r) + gap + 0.5;
+}
+/** Whether grain i is drawn as a bead (a circle, or a bead diamond) where it rests. */
+const isBead = (i: number) => (beadMode && (S.f[i]! & FIELD) !== 0) || (S.f[i]! & JEWEL) !== 0;
+
+function ring(c: C, i: number, x: number, style: string, gap = GAP_HOVER, y = S.y[i]!, r = S.r[i]!, bead = isBead(i)) {
+  const shape = ringShape(S.f[i]!, bead), e = ringExtent(shape, r, bead, gap);
   c.strokeStyle = style;
   c.lineWidth = 1;
-  if (S.f[i]! & DIAMOND) {
-    const d = s * 1.35;
-    c.beginPath(); c.moveTo(x, y - d); c.lineTo(x + d, y); c.lineTo(x, y + d); c.lineTo(x - d, y); c.lineTo(x, y - d); c.stroke();
-  } else c.strokeRect(Math.round(x - s) + 0.5, Math.round(y - s) + 0.5, Math.round(2 * s), Math.round(2 * s));
+  c.beginPath();
+  if (shape === RING_DIAMOND) { c.moveTo(x, y - e); c.lineTo(x + e, y); c.lineTo(x, y + e); c.lineTo(x - e, y); c.lineTo(x, y - e); }
+  else if (shape === RING_CIRCLE) { c.moveTo(x + e, y); c.arc(x, y, e, 0, TAU); }
+  else { c.strokeRect(Math.round(x - e) + 0.5, Math.round(y - e) + 0.5, Math.round(2 * e) - 1, Math.round(2 * e) - 1); return; }
+  c.stroke();
+}
+
+/** Where the dense loupe at fx shows grain i as a bead, or null when its window does not reveal it. */
+function revealedAt(t: Targets, i: number, fx: number): [number, number, number] | null {
+  const r = reveal(t, fx, magnification(t));
+  for (let q = 0; q < r.n; q++) if (r.i[q] === i) return [r.x[q]!, r.y[q]!, r.r[q]!];
+  return null;
+}
+
+/** The loupe as it stands: on (eased in at all), its focus and magnification now, and its slab's rectangle. */
+interface Glass { on: boolean; fx: number; m: number; slab: boolean; x0: number; x1: number; y0: number; y1: number }
+const NO_GLASS: Glass = { on: false, fx: 0, m: 1, slab: false, x0: 0, x1: 0, y0: 0, y1: 0 };
+function glassOf(t: Targets, still: boolean): Glass {
+  if (!(lens.loupe > 0 && lens.at >= 0) || !t.clock) return NO_GLASS;
+  const fx = lens.at, m = 1 + (magnification(t) - 1) * lens.loupe * (still ? 0 : 1);
+  const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH + 2;
+  if (revealing(t)) { const r = reveal(t, fx, magnification(t)); return { on: true, fx, m, slab: true, x0: r.x0 - REVEAL_SOFT, x1: r.x1 + REVEAL_SOFT, y0, y1: t.fieldY + t.fieldH }; }
+  return { on: true, fx, m, slab: m > 1.02 && !!t.grid, x0: Math.max(t.clock.x0 - 6, fx - LOUPE_R), x1: Math.min(t.clock.x1 + 6, fx + LOUPE_R), y0, y1 };
+}
+
+/** Clip to a rectangle (unclosed: clip closes it). */
+function clipTo(c: C, x0: number, y0: number, x1: number, y1: number) {
+  c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y0); c.lineTo(x1, y1); c.lineTo(x0, y1); c.clip();
+}
+/** Clip to everything but the slab: four rectangles round it. */
+function clipOutside(c: C, g: Glass, w: number, h: number) {
+  c.beginPath();
+  const box = (x0: number, y0: number, x1: number, y1: number) => { c.moveTo(x0, y0); c.lineTo(x1, y0); c.lineTo(x1, y1); c.lineTo(x0, y1); };
+  box(0, 0, g.x0, h); box(g.x1, 0, w, h); box(g.x0, 0, g.x1, g.y0); box(g.x0, g.y1, g.x1, h);
+  c.clip();
+}
+
+/** x seen through the loupe (the fisheye on a field grain; anything else as it is). */
+const seenX = (g: Glass, i: number) => (g.on && S.f[i]! & FIELD ? distort(S.x[i]!, g.fx, g.m) : S.x[i]!);
+
+/** The loupe: a raised slab over the band, the grains under it seen through a 1D fisheye (the dense pan's: its reveal), and the minute's hairline. */
+function paintGlass(c: C, P: Paint, t: Targets, g: Glass, still: boolean, scale: number) {
+  seen.loupe++;
+  const { fx, m, x0, x1, y0, y1 } = g;
+  if (revealing(t)) drawReveal(c, P, t, fx, still ? 1 : lens.loupe, scale);
+  else if (g.slab) {
+    c.globalAlpha = Math.min(1, lens.loupe * 1.4);
+    c.fillStyle = P.t.raised;
+    c.fillRect(x0, y0, x1 - x0, y1 - y0);
+    c.strokeStyle = P.t.line;
+    c.lineWidth = 1;
+    c.strokeRect(Math.round(x0) + 0.5, Math.round(y0) + 0.5, Math.round(x1 - x0) - 1, Math.round(y1 - y0) - 1);
+    c.globalAlpha = 1;
+    if (near.length < t.n) near = new Int32Array(t.n);
+    let m2 = 0;
+    eachIn(t.grid!, fx - LOUPE_R, y0, fx + LOUPE_R, y1, (i) => { if (S.f[i]! & FIELD) near[m2++] = i; });
+    c.save();
+    clipTo(c, x0, y0, x1, y1);
+    if (t.mode === 'plate') { drawTrails(c, P, t, near, m2, fx, m); drawTethers(c, P.comb, t, 0.5, -1, fx, m); }
+    else drawStrands(c, P, t, () => true, P.thread, fx, m);
+    drawGrains(c, P, near, m2, scale, fx, m);
+    c.restore();
+  }
+  // A kept hairline reads the minute.
+  const ly0 = t.fieldY - 2, ly1 = t.fieldY + t.fieldH + 2;
+  c.strokeStyle = P.t.kept;
+  c.lineWidth = 1;
+  c.beginPath(); c.moveTo(Math.round(fx) + 0.5, ly0); c.lineTo(Math.round(fx) + 0.5, ly1); c.stroke();
+}
+
+/** The hovered grain's swarm, lit: on the plate its comb, at a normal count its thread in hops, dense its strand. */
+function paintSwarm(c: C, P: Paint, t: Targets, hot: number, g: Glass, scale: number) {
+  const k = t.strandOf[hot]!;
+  if (t.mode === 'plate') drawTethers(c, P.combLit, t, 1, hot, g.fx, g.m);
+  else if (k >= 0 && t.beads) litStrand(c, P, t, k, scale, g.on ? g.fx : 0, g.on ? g.m : 1);
+  // Past a normal count the threads are drawn at rest: the hovered one is drawn again, lit.
+  else if (k >= 0) drawStrands(c, P, t, (q) => q === k, P.combLit, g.on ? g.fx : 0, g.on ? g.m : 1);
+}
+
+let reachMemo = { seq: -1, hot: -1, x0: 0, x1: 0 };
+/** How far the hovered grain's lit swarm reaches across the table at rest (its comb, its thread), and the grain itself. */
+export function swarmReach(t: Targets, hot: number): [number, number] {
+  if (reachMemo.seq === t.seq && reachMemo.hot === hot) return [reachMemo.x0, reachMemo.x1];
+  let x0 = t.x[hot]!, x1 = x0;
+  const take = (i: number) => { if (t.x[i]! < x0) x0 = t.x[i]!; if (t.x[i]! > x1) x1 = t.x[i]!; };
+  const k = t.strandOf[hot]!;
+  if (t.mode === 'plate') {
+    const root = t.parentOf[hot]! >= 0 ? t.parentOf[hot]! : hot;
+    take(root);
+    for (let i = 0; i < t.n; i++) if (t.parentOf[i] === root && !(t.f[i]! & HELD) && t.f[i]! & FIELD) take(i);
+  } else if (k >= 0) for (let j = t.strandStart[k]!; j < t.strandStart[k + 1]!; j++) take(t.strand[j]!);
+  reachMemo = { seq: t.seq, hot, x0, x1 };
+  return [x0, x1];
+}
+/** Whether the hovered grain's ring and lit swarm fit the loupe's canvas standing at lx (a bead's reach and a ring to spare). */
+export function fitsLoupe(t: Targets, hot: number, lx: number): boolean {
+  const [x0, x1] = swarmReach(t, hot);
+  return x0 - 16 >= lx && x1 + 16 <= lx + LOUPE_W;
+}
+
+/**
+ * The loupe's own canvas (see above): the loupe, the hovered grain's ring and lit swarm,
+ * and under the slab what the fly layer shows there. Every move redraws it whole; it asks
+ * for frames only while the loupe eases in or out. Drawn in table coordinates, shifted by lx.
+ */
+export function drawLoupe(c: C, args: any[], frame: Frame): boolean {
+  const [seq, still, px, py, lx, selId, hotId, down] = args as [number, boolean, number, number, number, string, string, boolean];
+  const fresh = seq !== followedSeq;
+  const t = follow(seq, still, frame.time);
+  if (fresh && argsOnly(frame)) { lens.key = ''; return true; }
+  step(frame.time);
+  if (!t) return false;
+  const moving = S.awakeN > 0 || wiresAwake() || morphing(frame.time);
+  // The loupe's strength eases on a critically damped spring (none under reduced motion).
+  const lensOn = !moving && !down && px >= 0 && inBand(t, px, py);
+  const want = lensOn ? 1 : 0;
+  const dt = lens.time < 0 ? 0 : Math.max(0, Math.min(0.1, (frame.time - lens.time) / 1000));
+  lens.time = frame.time;
+  if (still) { lens.loupe = want; lens.v = 0; }
+  else {
+    const d0 = lens.loupe - want, c0 = lens.v + LOUPE_OMEGA * d0, p = d0 + c0 * dt, e = Math.exp(-LOUPE_OMEGA * dt);
+    lens.loupe = want + p * e; lens.v = (c0 - LOUPE_OMEGA * p) * e;
+    if (Math.abs(lens.loupe - want) < 0.01 && Math.abs(lens.v) < 0.1) { lens.loupe = want; lens.v = 0; }
+  }
+  if (lensOn) lens.at = px;
+  lens.easing = lens.loupe !== want;
+  const hot = moving || down ? -1 : pick(t, px, py);
+  seen.hot = hot;
+  const key = `${t.seq}|${px}|${py}|${lx}|${down}|${selId}|${hotId}|${hot}|${lens.loupe.toFixed(3)}`;
+  if (!lens.easing && key === lens.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) return false;
+  lens.key = key;
+  seen.loupeRenders++;
+  c.globalCompositeOperation = 'source-over';
+  c.clearRect(0, 0, frame.width, frame.height);
+  const g = glassOf(t, still);
+  if (!g.on && hot < 0) return lens.easing;
+  const P = paint(schemeOf(c), p3Of(c));
+  c.save();
+  c.translate(-lx, 0);
+  if (g.on) paintGlass(c, P, t, g, still, frame.scale);
+  const sel = indexOf(t, selId), rowHot = indexOf(t, hotId);
+  const selStrand = sel >= 0 && sel < t.n ? t.strandOf[sel]! : -1, hotStrand = hot >= 0 ? t.strandOf[hot]! : -1;
+  const selLit = selStrand >= 0 && t.beads && t.mode !== 'plate' && S.awakeN === 0;
+  // The selected swarm, seen through the slab (the fly layer draws it everywhere else).
+  if (g.slab && selLit && selStrand !== hotStrand) { c.save(); clipTo(c, g.x0, g.y0, g.x1, g.y1); litStrand(c, P, t, selStrand, frame.scale, g.fx, g.m); c.restore(); }
+  if (hot >= 0) {
+    // Its swarm here, whole; or only under the slab when the fly layer draws the rest (it spills
+    // past this canvas, or it is the selected swarm, which the fly layer already lights).
+    const shared = !fitsLoupe(t, hot, lx) || (selLit && selStrand === hotStrand);
+    if (!shared) paintSwarm(c, P, t, hot, g, frame.scale);
+    else if (g.slab) { c.save(); clipTo(c, g.x0, g.y0, g.x1, g.y1); paintSwarm(c, P, t, hot, g, frame.scale); c.restore(); }
+    // Then its ink ring (in the dense loupe, around its revealed bead).
+    // In the dense loupe it rings the one revealed bead the pick chose, at that bead's drawn size.
+    if (revealing(t) && g.on) { const [hx, hy, hr] = shownAt(t, hot, px, py); ring(c, hot, hx, P.t.ink, GAP_HOVER, hy, hr, true); }
+    else ring(c, hot, seenX(g, hot), P.t.ink);
+  }
+  if (g.slab) {
+    // What the fly layer rings under the slab: a hovered row's grain, the selected grain (at its rest point, undistorted).
+    c.save();
+    clipTo(c, g.x0, g.y0, g.x1, g.y1);
+    if (rowHot >= 0 && rowHot !== hot && !S.isAwake[rowHot]) marked(c, P, t, rowHot, P.t.ink, GAP_HOVER, false, g);
+    if (sel >= 0 && t.mode === 'plate' && t.beads && hot < 0) drawTethers(c, P.combLit, t, 1, sel);
+    if (sel >= 0 && sel < t.n) marked(c, P, t, sel, P.t.kept, GAP_KEPT, true, g);
+    c.restore();
+  }
+  c.restore();
+  return lens.easing;
+}
+
+/** A grain ringed: a merged one surfaces as a bead just above its strata's crest to carry it; `rest`, at its rest point. */
+function marked(c: C, P: Paint, t: Targets, i: number, style: string, gap: number, rest: boolean, g: Glass) {
+  // Under the dense loupe's slab a grain it reveals is ringed where it shows it, as a bead.
+  const shown = g.slab && revealing(t) ? revealedAt(t, i, g.fx) : null;
+  if (shown) { ring(c, i, shown[0], style, gap, shown[1], shown[2], true); return; }
+  const up = surfaced(t, i);
+  if (up) { drawBead(c, P, i, up[0], up[1], up[2]); ring(c, i, up[0], style, gap, up[1], up[2], true); }
+  else if (rest) ring(c, i, S.tx[i]!, style, gap, S.ty[i]!);
+  else ring(c, i, seenX(g, i), style, gap);
 }
 
 export function drawFly(c: C, args: any[], frame: Frame): boolean {
-  const [seq, still, px, py, down, bx, selId, hotId, ghost, openId] = args as [number, boolean, number, number, boolean, number, string, string, number, string];
+  const [seq, still, px, py, down, bx, selId, hotId, ghost, openId, hovering] = args as [number, boolean, number, number, boolean, number, string, string, number, string, boolean | undefined];
   const fresh = seq !== followedSeq;
   const t = follow(seq, still, frame.time);
   if (fresh && argsOnly(frame)) { flyLast.key = ''; return true; }
@@ -685,38 +965,24 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   if (!t) return false;
   const shaping = morphing(frame.time);
   const moving = S.awakeN > 0 || wiresAwake() || shaping;
-  // Paint once a frame: while grains move, the strata morph or the loupe eases, a pointer's args
-  // draw waits for the frame's (which reads the newest arguments): the frame draw comes first in
-  // a frame, so painting both drew the loupe twice and showed one.
-  if ((moving || flyLast.easing) && argsOnly(frame)) return true;
+  // Paint once a frame: while grains move or the strata morph, an args draw waits for the frame's
+  // (which reads the newest arguments): the frame draw comes first in a frame.
+  if (moving && argsOnly(frame)) return true;
 
-  // The loupe's strength eases on a critically damped spring (none under reduced motion).
-  const lensOn = !moving && !down && px >= 0 && inBand(t, px, py);
-  const want = lensOn ? 1 : 0;
-  const dt = flyLast.time < 0 ? 0 : Math.max(0, Math.min(0.1, (frame.time - flyLast.time) / 1000));
-  flyLast.time = frame.time;
-  if (still) { flyLast.loupe = want; flyLast.loupeV = 0; }
-  else {
-    const d0 = flyLast.loupe - want, c0 = flyLast.loupeV + LOUPE_OMEGA * d0, p = d0 + c0 * dt, e = Math.exp(-LOUPE_OMEGA * dt);
-    flyLast.loupe = want + p * e; flyLast.loupeV = (c0 - LOUPE_OMEGA * p) * e;
-    if (Math.abs(flyLast.loupe - want) < 0.01 && Math.abs(flyLast.loupeV) < 0.1) { flyLast.loupe = want; flyLast.loupeV = 0; }
-  }
-  if (lensOn) flyLast.loupeAt = px;
-  const lensing = flyLast.loupe > 0 && flyLast.loupeAt >= 0;
-  const easing = flyLast.loupe !== want;
-
-  const hot = moving || down ? -1 : pick(t, px, py);
-  seen.hot = hot;
-  const key = `${t.seq}|${px}|${py}|${down}|${bx}|${selId}|${hotId}|${ghost}|${openId}|${hot}|${flyLast.loupe.toFixed(3)}`;
-  flyLast.easing = easing;
+  // The view hands the pointer here only for a brush, or for a hovered swarm that spills past the
+  // loupe's canvas (the card's source says so): then its lit swarm is drawn here outside the slab.
+  const hot = moving || down || px < 0 ? -1 : pick(t, px, py);
+  const spill = hot >= 0;
+  const g = spill ? glassOf(t, still) : NO_GLASS;
+  const key = `${t.seq}|${down}|${down ? `${px}|${py}` : ''}|${bx}|${selId}|${hotId}|${ghost}|${openId}|${hovering === true}|${spill ? `${hot}|${px}|${g.m.toFixed(3)}` : ''}`;
   // Once more after motion ends, so nothing that flew (or morphed) is left on the layer.
-  if (!moving && !easing && !flyLast.motion && key === flyLast.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) { seen.flyIdle++; return false; }
+  if (!moving && !flyLast.motion && key === flyLast.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) { seen.flyIdle++; return false; }
   flyLast.key = key;
   flyLast.motion = moving;
   seen.flyRenders++;
 
   const dark = schemeOf(c);
-  const P = paint(dark);
+  const P = paint(dark, p3Of(c));
   c.globalCompositeOperation = 'source-over';
   c.clearRect(0, 0, frame.width, frame.height);
   // The strata while they morph (at rest they are in the still bitmap).
@@ -728,7 +994,8 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
     const { awake, awakeN } = S;
     // Streaks: each flying grain trails its last 80 ms, 1 px, its tint at 35%. A swarm streaks once,
     // behind its first grain; the rest ride the thread as beads.
-    if (shed < 2 && !still) {
+    const many = shedsByCount(awakeN);
+    if (shed < 2 && !still && !many) {
       c.lineWidth = 1;
       for (let col = 0; col < COLOURS; col++) {
         c.strokeStyle = P.streak[col]!;
@@ -747,77 +1014,28 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
       }
     }
     c.globalCompositeOperation = dark ? 'lighter' : 'source-over';
-    if (t.mode === 'plate' && shed < 3) drawTrails(c, P, t, awake, awakeN);
+    if (t.mode === 'plate' && shed < 3 && !many) drawTrails(c, P, t, awake, awakeN);
     c.globalCompositeOperation = 'source-over';
-    if (t.strandStart.length > 1) drawStrands(c, P, t, (k) => !strandAsleep(t, k), P.thread);
-    drawGrains(c, P, awake, awakeN, frame.scale, 0, 1, false, fades(t));
+    if (t.strandStart.length > 1 && !many) drawStrands(c, P, t, (k) => !strandAsleep(t, k), P.thread);
+    drawGrains(c, P, awake, awakeN, frame.scale, 0, 1, false, fades(t), many);
     c.globalCompositeOperation = 'source-over';
   } else shed = 0;
 
-  // The loupe: a raised slab over the band, the grains under it seen through a 1D fisheye.
-  if (lensing && t.clock) {
-    seen.loupe++;
-    const fx = flyLast.loupeAt, m = 1 + (magnification(t) - 1) * flyLast.loupe * (still ? 0 : 1);
-    const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH + 2;
-    const x0 = Math.max(t.clock.x0 - 6, fx - LOUPE_R), x1 = Math.min(t.clock.x1 + 6, fx + LOUPE_R);
-    if (revealing(t)) drawReveal(c, P, t, fx, still ? 1 : flyLast.loupe, frame.scale);
-    else if (m > 1.02 && t.grid) {
-      c.globalAlpha = Math.min(1, flyLast.loupe * 1.4);
-      c.fillStyle = P.t.raised;
-      c.fillRect(x0, y0, x1 - x0, y1 - y0);
-      c.strokeStyle = P.t.line;
-      c.lineWidth = 1;
-      c.strokeRect(Math.round(x0) + 0.5, Math.round(y0) + 0.5, Math.round(x1 - x0) - 1, Math.round(y1 - y0) - 1);
-      c.globalAlpha = 1;
-      if (near.length < t.n) near = new Int32Array(t.n);
-      let m2 = 0;
-      eachIn(t.grid, fx - LOUPE_R, y0, fx + LOUPE_R, y1, (i) => { if (S.f[i]! & FIELD) near[m2++] = i; });
-      c.save();
-      c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y0); c.lineTo(x1, y1); c.lineTo(x0, y1); c.clip();
-      if (t.mode === 'plate') { drawTrails(c, P, t, near, m2, fx, m); drawTethers(c, P.comb, t, 0.5, -1, fx, m); }
-      else drawStrands(c, P, t, () => true, P.thread, fx, m);
-      drawGrains(c, P, near, m2, frame.scale, fx, m);
-      c.restore();
-    }
-    // A kept hairline reads the minute.
-    c.strokeStyle = P.t.kept;
-    c.lineWidth = 1;
-    c.beginPath(); c.moveTo(Math.round(fx) + 0.5, y0); c.lineTo(Math.round(fx) + 0.5, y1); c.stroke();
-  }
-  const mNow = lensing ? 1 + (magnification(t) - 1) * flyLast.loupe * (still ? 0 : 1) : 1;
-  const fxNow = flyLast.loupeAt;
-  const xAt = (i: number) => (lensing && S.f[i]! & FIELD ? distort(S.x[i]!, fxNow, mNow) : S.x[i]!);
-
-  // The selected row's swarm and the hovered grain's are lit: the thread, its beads over it
-  // (on the plate the comb instead). Then the hovered grain's ink ring (in the dense loupe, around its revealed bead).
+  // The selected row's swarm is lit: its thread, its beads over it (on the plate the comb instead).
+  // Under the loupe's slab the loupe's canvas draws it again, seen through the loupe.
   const sel = indexOf(t, selId);
-  const litFx = lensing ? fxNow : 0, litM = lensing ? mNow : 1;
-  const hotStrand = hot >= 0 ? t.strandOf[hot]! : -1, selStrand = sel >= 0 && sel < t.n ? t.strandOf[sel]! : -1;
-  if (selStrand >= 0 && selStrand !== hotStrand && t.beads && t.mode !== 'plate' && S.awakeN === 0) litStrand(c, P, t, selStrand, frame.scale, litFx, litM);
-  if (hot >= 0) {
-    if (t.mode === 'plate') drawTethers(c, P.combLit, t, 1, hot, fxNow, mNow);
-    else if (hotStrand >= 0 && t.beads) litStrand(c, P, t, hotStrand, frame.scale, litFx, litM);
-    // Past a normal count the threads are drawn at rest: the hovered one is drawn again, lit.
-    else if (hotStrand >= 0) drawStrands(c, P, t, (k) => k === hotStrand, P.combLit, litFx, litM);
-    if (revealing(t) && lensing) { const [hx, hy, hr] = shownAt(t, hot, px, py); ring(c, hot, hx, P.t.ink, 2, hy, hr); }
-    else ring(c, hot, xAt(hot), P.t.ink);
-  }
-  // A grain merged into its strata surfaces as a bead just above the crest to carry its ring.
-  const marked = (i: number, style: string, grow: number, rest: boolean) => {
-    const up = surfaced(t, i);
-    if (up) { drawBead(c, P, i, up[0], up[1], up[2]); ring(c, i, up[0], style, grow, up[1], up[2]); }
-    else if (rest) ring(c, i, S.tx[i]!, style, grow, S.ty[i]!);
-    else ring(c, i, xAt(i), style, grow);
-  };
+  const selStrand = sel >= 0 && sel < t.n ? t.strandOf[sel]! : -1;
+  if (selStrand >= 0 && t.beads && t.mode !== 'plate' && S.awakeN === 0) litStrand(c, P, t, selStrand, frame.scale);
+  if (spill) { c.save(); if (g.slab) clipOutside(c, g, frame.width, frame.height); paintSwarm(c, P, t, hot, g, frame.scale); c.restore(); }
   // A row under the pointer rings its grain; the selected row's grain carries a kept ring, at once.
   const rowHot = indexOf(t, hotId);
-  if (rowHot >= 0 && rowHot !== hot && !S.isAwake[rowHot]) marked(rowHot, P.t.ink, 2, false);
+  if (rowHot >= 0 && !S.isAwake[rowHot]) marked(c, P, t, rowHot, P.t.ink, GAP_HOVER, false, NO_GLASS);
   // At a normal count the plate's combs are drawn only for the hovered swarm, and the selected one.
-  if (sel >= 0 && t.mode === 'plate' && t.beads && hot < 0) drawTethers(c, P.combLit, t, 1, sel);
+  if (sel >= 0 && t.mode === 'plate' && t.beads && hovering !== true) drawTethers(c, P.combLit, t, 1, sel);
   // The keys' ring sits on the selected grain's rest point, undistorted, at once.
-  if (sel >= 0 && sel < t.n) marked(sel, P.t.kept, 3, true);
+  if (sel >= 0 && sel < t.n) marked(c, P, t, sel, P.t.kept, GAP_KEPT, true, NO_GLASS);
   const open = indexOf(t, openId);
-  if (open >= 0 && open < t.n) marked(open, P.t.kept, 3, true);
+  if (open >= 0 && open < t.n) marked(c, P, t, open, P.t.kept, GAP_KEPT, true, NO_GLASS);
 
   // The brush: two dams, the kept wash between, snapped to the ruler's minor unit.
   if (down && bx >= 0 && px >= 0 && t.clock) {
@@ -834,7 +1052,7 @@ export function drawFly(c: C, args: any[], frame: Frame): boolean {
   if (ghost >= 0 && t.clock && S.awakeN === 0 && t.mode !== 'spine') drawGhosts(c, P, t, ghost);
 
   flyLast.drew = true;
-  return moving || easing;
+  return moving;
 }
 
 /**
@@ -905,24 +1123,45 @@ function drawBead(c: C, P: Paint, i: number, x: number, y: number, r: number) {
   else { c.moveTo(x + r, y); c.arc(x, y, r, 0, TAU); }
   if (!(f & HOLLOW)) { c.fillStyle = P.fills[col * ALPHAS + ALPHAS - 1]!; c.fill(); }
   c.lineWidth = f & HOLLOW ? 1 : 0.75;
-  c.strokeStyle = f & HOLLOW ? P.ore[col]! : P.dark ? P.fills[col * ALPHAS + ALPHAS - 1]! : P.rim;
+  c.strokeStyle = f & HOLLOW ? P.ore[col]! : P.rims[col * ALPHAS + ALPHAS - 1]!;
   c.stroke();
 }
 
-/** The dense pan's loupe: the horizon gives way under a page-coloured slab with soft ends, and every real grain shows as a bead. */
+/** How far past the reveal's window its glass and what it clips reach at each end. */
+const REVEAL_SOFT = 18;
+/** The glass's inner highlight runs this far in from each edge. */
+const GLASS_SHEEN = 7;
+let jewelsIn = new Int32Array(0);
+
+/**
+ * The dense pan's loupe: a pane of glass over the horizon. Under it the horizon gives way to every
+ * real grain of its span as one of the instrument's beads (a circle, a diamond for a sub-agent,
+ * hollow when unpriced) on offset rows (lens.ts `reveal`, the layout the pick reads too); the
+ * horizon's own crest runs on through it as a faint hairline, magnified as the beads are, so the
+ * smoothed ridge can be read against the real columns; the jewels floating in its span stay crisp
+ * over it. Its rim is a fine edge with a soft highlight just inside, not a cut and not a blur.
+ */
 function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, scale: number) {
-  const r = reveal(t, fx, magnification(t));
-  const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH, soft = 18, w = r.x1 - r.x0 + 2 * soft;
+  const m = magnification(t), r = reveal(t, fx, m);
+  const y0 = t.fieldY - 2, y1 = t.fieldY + t.fieldH, h = y1 - y0;
   c.save();
   c.globalAlpha = Math.min(1, strength * 1.3);
-  const page = P.t.page;
-  const g = typeof c.createLinearGradient === 'function' ? c.createLinearGradient(r.x0 - soft, 0, r.x1 + soft, 0) : null;
-  if (g && typeof (g as CanvasGradient).addColorStop === 'function') {
-    g.addColorStop(0, rgbaOf(page, 0)); g.addColorStop(soft / w, rgbaOf(page, 1)); g.addColorStop(1 - soft / w, rgbaOf(page, 1)); g.addColorStop(1, rgbaOf(page, 0));
-    c.fillStyle = g;
-  } else c.fillStyle = page;
-  c.fillRect(r.x0 - soft, y0, w, y1 - y0);
-  const round = r.pitch >= 3;
+  // The pane: the page over the window, the horizon under it given way.
+  c.fillStyle = P.t.page;
+  c.fillRect(r.x0, y0, r.x1 - r.x0, h);
+  // Its soft inner highlight, a few px in from each edge.
+  const sheen = P.dark ? 'rgba(233, 228, 216, ' : 'rgba(255, 255, 255, ';
+  const strong = P.dark ? 0.1 : 0.85;
+  if (typeof c.createLinearGradient === 'function') {
+    for (const [from, to] of [[r.x0, r.x0 + GLASS_SHEEN], [r.x1, r.x1 - GLASS_SHEEN]] as const) {
+      const g = c.createLinearGradient(from, 0, to, 0);
+      if (!g || typeof (g as CanvasGradient).addColorStop !== 'function') break;
+      g.addColorStop(0, `${sheen}${strong})`); g.addColorStop(0.35, `${sheen}${strong * 0.3})`); g.addColorStop(1, `${sheen}0)`);
+      c.fillStyle = g;
+      c.fillRect(Math.min(from, to), y0, GLASS_SHEEN, h);
+    }
+  }
+  // The beads, one path a lab and shape.
   for (let col = 0; col < COLOURS; col++) {
     for (let shape = 0; shape < 4; shape++) {
       const diamond = (shape & 1) === 1, hollow = (shape & 2) === 2;
@@ -933,20 +1172,57 @@ function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, sc
         if (S.c[i] !== col || Boolean(f & DIAMOND) !== diamond || Boolean(f & HOLLOW) !== hollow) continue;
         const x = r.x[q]!, y = r.y[q]!, s = r.r[q]!;
         if (diamond) { const d = s * 1.2; c.moveTo(x, y - d); c.lineTo(x + d, y); c.lineTo(x, y + d); c.lineTo(x - d, y); c.lineTo(x, y - d); }
-        else if (round) { c.moveTo(x + s, y); c.arc(x, y, s, 0, TAU); }
-        else { c.moveTo(x - s, y - s); c.lineTo(x + s, y - s); c.lineTo(x + s, y + s); c.lineTo(x - s, y + s); c.lineTo(x - s, y - s); }
+        else { c.moveTo(x + s, y); c.arc(x, y, s, 0, TAU); }
         any = true;
       }
       if (!any) continue;
       if (!hollow) { c.fillStyle = P.fills[col * ALPHAS + ALPHAS - 1]!; c.fill(); }
-      if (hollow || round) {
-        c.lineWidth = hollow ? 1 : 0.6;
-        c.strokeStyle = hollow ? P.ore[col]! : P.dark ? P.fills[col * ALPHAS + ALPHAS - 1]! : P.rim;
+      // A rim only where a bead is big enough to carry one; under 3 px a rim would only blur it.
+      if (hollow || r.pitch >= 3) {
+        c.lineWidth = hollow ? (r.pitch >= 3 ? 1 : 0.6) : 0.6;
+        c.strokeStyle = hollow ? P.ore[col]! : P.rims[col * ALPHAS + ALPHAS - 1]!;
         c.stroke();
       }
     }
   }
-  void scale;
+  // A failed conversation's bead carries its notch here too, where the beads are big enough to show one.
+  if (r.r.length > 0) {
+    c.beginPath();
+    let any = false;
+    for (let q = 0; q < r.n; q++) {
+      const i = r.i[q]!;
+      if (!(S.f[i]! & ERRORED) || r.r[q]! < NOTCH_MIN) continue;
+      notch(c, r.x[q]!, r.y[q]!, r.r[q]!, (S.f[i]! & DIAMOND) !== 0);
+      any = true;
+    }
+    if (any) { c.strokeStyle = P.t.page; c.lineWidth = NOTCH_W; c.lineCap = 'butt'; c.stroke(); }
+  }
+  // The horizon's crest through the pane, magnified as the beads are: a faint hairline.
+  const pan = t.strata.find((s) => s.key === 'pan');
+  if (pan) {
+    c.beginPath();
+    for (let x = r.x0; x <= r.x1 + 0.01; x += 2) {
+      const y = pan.base - crestAt(pan, fx + (x - fx) / m);
+      if (x === r.x0) c.moveTo(x, y); else c.lineTo(x, y);
+    }
+    c.strokeStyle = rgbaOf(P.t.ink, P.dark ? 0.32 : 0.38);
+    c.lineWidth = 0.75;
+    c.stroke();
+  }
+  // The pane's fine edge.
+  c.fillStyle = P.dark ? rgbaOf(P.t['ink.faint'], 1) : rgbaOf(P.t['ink.faint'], 0.9);
+  c.fillRect(Math.round(r.x0 * scale) / scale - 0.5, y0, 1, h);
+  c.fillRect(Math.round(r.x1 * scale) / scale - 0.5, y0, 1, h);
+  // The jewels floating over the pane's span stay as they are outside it: crisp, at full ore, lit.
+  if (jewelsIn.length < t.n) jewelsIn = new Int32Array(t.n);
+  let nj = 0;
+  if (t.grid) eachIn(t.grid, r.x0 - 8, t.fieldY - 8, r.x1 + 8, y1, (i) => { if ((S.f[i]! & (JEWEL | FIELD | HELD)) === (JEWEL | FIELD) && !(S.f[i]! & MERGED)) jewelsIn[nj++] = i; });
+  if (nj > 0) {
+    c.globalAlpha = 1;
+    if (P.dark) for (let k = 0; k < nj; k++) halo(c, P, jewelsIn[k]!);
+    drawGrains(c, P, jewelsIn, nj, scale);
+    if (P.dark) drawGlints(c, P, jewelsIn, nj, scale);
+  }
   c.restore();
 }
 
@@ -986,7 +1262,7 @@ export function drawStrip(c: C, args: any[], frame: Frame): boolean {
   if (!moving && key === stripLast.key && !frame.causes.some((k) => k === 'mount' || k === 'size' || k === 'style')) return false;
   stripLast.key = key;
   const dark = schemeOf(c);
-  const P = paint(dark);
+  const P = paint(dark, p3Of(c));
   c.globalCompositeOperation = 'source-over';
   c.clearRect(0, 0, frame.width, frame.height);
   drawRuler(c, P, t);
@@ -1000,8 +1276,8 @@ export function drawStrip(c: C, args: any[], frame: Frame): boolean {
   const sel = indexOf(t, selId);
   if (sel >= 0 && sel < t.n) {
     const up = surfaced(t, sel);
-    if (up) { drawBead(c, P, sel, up[0], up[1], up[2]); ring(c, sel, up[0], P.t.kept, 2, up[1], up[2]); }
-    else ring(c, sel, S.tx[sel]!, P.t.kept, 2, S.ty[sel]!);
+    if (up) { drawBead(c, P, sel, up[0], up[1], up[2]); ring(c, sel, up[0], P.t.kept, GAP_KEPT, up[1], up[2], true); }
+    else ring(c, sel, S.tx[sel]!, P.t.kept, GAP_KEPT, S.ty[sel]!);
   }
   if (down && bx >= 0 && px >= 0 && t.clock) {
     const span = snapSpan(t.clock, bx, px);
@@ -1017,6 +1293,7 @@ export function drawStrip(c: C, args: any[], frame: Frame): boolean {
 export function resetDraw() {
   followedSeq = -1; shed = 0; strikes = 0; lastFrame = -1;
   morph.active = false; morph.from = []; morph.to = []; morph.shown = []; morph.dirty = false; seen.ghosts = '';
-  stillLast.seq = -1; flyLast.key = ''; flyLast.motion = false; flyLast.easing = false; flyLast.loupe = 0; flyLast.loupeV = 0; flyLast.loupeAt = -1; flyLast.time = -1; stripLast.key = '';
+  stillLast.seq = -1; flyLast.key = ''; flyLast.motion = false; stripLast.key = '';
+  lens.loupe = 0; lens.v = 0; lens.at = -1; lens.time = -1; lens.key = ''; lens.easing = false; reachMemo = { seq: -1, hot: -1, x0: 0, x1: 0 };
   void landAll;
 }

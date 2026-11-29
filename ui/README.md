@@ -357,8 +357,11 @@ main thread):
   pointer move costs about 1.8 ms.
 - **Two canvases, because one cannot be drawn onto another.** `still` keeps every
   resting grain in its bitmap and is redrawn whole once per answer; `fly`
-  clears and draws only what moves, plus the wires, loupe and rings. A grain
-  within 0.3 px and under 6 px/s snaps and sleeps.
+  clears and draws only what moves, plus the wires and rings; the loupe and the
+  hovered grain have a third, 480 px wide, that stands round the pointer, so a
+  move redraws that alone. A grain within 0.3 px and under 6 px/s snaps and
+  sleeps. Each sets `min-height=0`, or Exact's `min-height: min-content` and a
+  canvas's 2:1 ratio make it twice as tall as it is wide.
 - **A draw runs on the main thread, in the same module instance as the
   sources.** A source writes the answer into module state under a sequence
   number (a small ring, since a draft may never be committed) and the view
@@ -371,7 +374,12 @@ main thread):
   20,000, a query about a microsecond).
 - **A canvas sees one colour of the design**, its own `currentColor`, so the
   field's and the plates' palettes are tables in TypeScript held equal to
-  `app.tamber` by a unit test.
+  `app.tamber` by a unit test. A canvas can declare its bitmap's colour space
+  (`color-space="display-p3"`, HTML's `getContext` setting), and the field's
+  draw then paints dark mode's ores past sRGB (`RAMPS_P3_DARK`); the field's
+  canvases do not declare it, because in headless Chromium's software raster
+  it added about 1.5 to 1.8 ms to a pointer move at device scale 2 (both
+  archives, four interleaved runs each).
 - **Timing traps.** The step clock restarts on a retarget, or the first step
   after an idle spell covers minutes and the grains teleport. An args draw runs
   in the input's task and a frame draw in the animation frame, so a pointer move

@@ -126,12 +126,12 @@ export function certificateNumber(stack: string): string {
 
 // ---- The page's measures ----------------------------------------------------------
 
-/** The pan's content width (see `table.ts`), less a scrollbar's room. */
+/** The pan content width: the window less the padding each side, the masthead's own line (the body ends where the head ends). */
 function contentWidth(width: number, stack: string): number {
   if (width < WIDE) return Math.max(240, width - 32);
   // The assay has the full width under the stage's ribbon now: no bays beside it.
   void stack; void HOPPER; void unitWidth;
-  return width - 2 * PAD - 22;
+  return width - 2 * PAD;
 }
 
 export interface Measures { wide: boolean; fullW: number; bodyW: number; marginW: number; twoCols: boolean }

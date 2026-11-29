@@ -327,9 +327,10 @@ group('the plate', () => {
     const n = targetsFor(narrowed.seq)!;
     const ten = items.findIndex((c, i) => c.cost === 9 && i % 2 === 1);
     expect(n.y[ten]).toBe(g.y[ten]);
-    // The decades are meshes.
-    expect(t.decades.map((d) => d.token)).toEqual(['$>0.01', '$>0.1', '$>1', '$>10']);
-    expect(t.decades.map((d) => d.label)).toEqual(['$.01', '$.1', '$1', '$10']);
+    // The decades are meshes; after them the unpriced gutter's `–` (A5), which has no token: it is not one.
+    expect(t.decades.map((d) => d.token)).toEqual(['$>0.01', '$>0.1', '$>1', '$>10', '']);
+    expect(t.decades.map((d) => d.label)).toEqual(['$.01', '$.1', '$1', '$10', '–']);
+    expect(t.decades[4]!.y).toBeGreaterThan(t.decades[0]!.y);
   });
 
   test('trails run to the end time; a resumed session is a short tail; combs at rest only past a normal count', () => {
@@ -356,9 +357,11 @@ group('facets', () => {
     const band = bands(items, 2, 3);
     const t = layoutTable(input(items, { arrange: 'ws', committed: 2, band }));
     const g = targetsFor(t.seq)!;
-    expect(t.bins.at(-1)!.token).toBe('');
-    expect(t.bins.length).toBeLessThanOrEqual(WS_NAMED + 1);
-    for (let i = 1; i < t.bins.length - 1; i++) expect(t.bins[i]!.total).toBeLessThanOrEqual(t.bins[i - 1]!.total);
+    // A10: the new-strata zone's label (FRESH_TOKEN) follows the compartments; `other` is the last of them.
+    const comps = t.bins.filter((b) => b.token !== '+new');
+    expect(comps.at(-1)!.token).toBe('');
+    expect(comps.length).toBeLessThanOrEqual(WS_NAMED + 1);
+    for (let i = 1; i < comps.length - 1; i++) expect(comps[i]!.total).toBeLessThanOrEqual(comps[i - 1]!.total);
     const cells = new Set(kept(t, band, 2).map((i) => `${g.x[i]},${g.y[i]}`));
     expect(cells.size).toBe(kept(t, band, 2).length);
     for (const i of kept(t, band, 2)) expect(t.bins.some((b) => g.x[i]! > b.x && g.x[i]! < b.x + b.w)).toBe(true);

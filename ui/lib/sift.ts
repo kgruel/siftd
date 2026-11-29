@@ -37,29 +37,45 @@ export function money(n: number): string {
  * What a bay's readout says of its catch (Note 7): what the priced part of it cost
  * and its commonest labs, fitted to the bay's width (the marks first, then the word
  * "held"); a sentence of the same for its nameplate; and, for its lift button, where
- * the catch would go (Note 8). Nothing priced, no readout.
+ * the catch would go (Note 8). An empty bay has no readout; one whose catch is all
+ * unpriced reads `–` (unknown cost is never blank, A5). `word` is the stage's
+ * choice (A8: one format across its bays, `held` only if every bay has room for
+ * it: `wordFits`); left out, this bay decides alone.
  */
-export function readoutOf(held: readonly Conversation[], unit: number, routes: { pan: number; to: [string, number][] }): { readout: string; readLabs: string[]; heldSaid: string; liftNote: string } {
+export function readoutOf(held: readonly Conversation[], unit: number, routes: { pan: number; to: [string, number][] }, word?: boolean): { readout: string; readLabs: string[]; heldSaid: string; liftNote: string } {
+  const { cost, priced, top } = catchOf(held);
+  const parts = [routes.pan > 0 ? `${routes.pan} to the pan` : '', ...routes.to.map(([k, n]) => `${n} to ${k}`)].filter((x) => x !== '');
+  const liftNote = parts.length === 0 ? 'Lift it out' : `Lift it out: ${parts.join(', ')}`;
+  if (held.length === 0) return { readout: '', readLabs: [], heldSaid: '', liftNote };
+  const figure = priced === 0 ? '–' : money(cost), room = unit - SCREEN - 2 * READ_PAD;
+  const say = word ?? wordFits(held, unit);
+  const textW = (figure.length + (say ? 5 : 0)) * READ_CHAR;
+  const marks = Math.max(0, Math.min(top.length, Math.floor((room - textW - 4) / READ_MARK)));
+  const most = `most by ${top.map((k) => vendorMark(k).name).join(', ')}`;
+  return {
+    readout: say ? `${figure} held` : figure,
+    readLabs: top.slice(0, marks),
+    heldSaid: priced === 0 ? `, none of it priced, ${most}` : `, ${figure} of it priced, ${most}`,
+    liftNote,
+  };
+}
+
+function catchOf(held: readonly Conversation[]): { cost: number; priced: number; top: string[] } {
   let cost = 0, priced = 0;
   const labs = new Map<string, number>();
   for (const c of held) {
     if (c.cost !== null) { cost += c.cost; priced++; }
     labs.set(c.vendor, (labs.get(c.vendor) ?? 0) + 1);
   }
-  const top = [...labs].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 3).map(([k]) => k);
-  const parts = [routes.pan > 0 ? `${routes.pan} to the pan` : '', ...routes.to.map(([k, n]) => `${n} to ${k}`)].filter((x) => x !== '');
-  const liftNote = parts.length === 0 ? 'Lift it out' : `Lift it out: ${parts.join(', ')}`;
-  if (priced === 0) return { readout: '', readLabs: [], heldSaid: '', liftNote };
-  const figure = money(cost), room = unit - SCREEN - 2 * READ_PAD;
-  const textW = figure.length * READ_CHAR;
-  const marks = Math.max(0, Math.min(top.length, Math.floor((room - textW - 4) / READ_MARK)));
-  const word = textW + 4 + marks * READ_MARK + 5 * READ_CHAR <= room;
-  return {
-    readout: word ? `${figure} held` : figure,
-    readLabs: top.slice(0, marks),
-    heldSaid: `, ${figure} of it priced, most by ${top.map((k) => vendorMark(k).name).join(', ')}`,
-    liftNote,
-  };
+  return { cost, priced, top: [...labs].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 3).map(([k]) => k) };
+}
+
+/** Whether a bay's readout has room for `$X held` and a lab mark (an empty bay always has). */
+export function wordFits(held: readonly Conversation[], unit: number): boolean {
+  if (held.length === 0) return true;
+  const { cost, priced, top } = catchOf(held);
+  const figure = priced === 0 ? '–' : money(cost);
+  return (figure.length + 5) * READ_CHAR + 4 + Math.min(1, top.length) * READ_MARK <= unit - SCREEN - 2 * READ_PAD;
 }
 
 // Per corpus (the same array until it is loaded again): sizes and how common each harness and vendor is.
@@ -490,13 +506,15 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
 
   // One mesh per committed token, then the slot (holding the draft when there is one).
   let arriving = all.length;
+  // One readout format across the stage's bays (A8): the word `held` only if every bay has room for it.
+  const word = specs.every((_, m) => m >= committed || wordFits(heldBy[m]!, table.geo.unit));
   const meshes: Mesh[] = specs.map((spec, m) => {
     const pass = arriving - held[m]!;
     const plate = plateOf(spec, { draft: m >= committed, words: near[m]?.words });
     const read = readoutOf(heldBy[m]!, table.geo.unit, {
       pan: routes[m]!.pan,
       to: [...routes[m]!.to].sort((a, b) => a[0] - b[0]).map(([k, n]) => [k >= committed ? 'the draft' : tokens[k]!, n]),
-    });
+    }, word);
     const mesh: Mesh = {
       key: tokens[m]!,
       n: m + 1,

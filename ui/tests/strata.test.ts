@@ -3,7 +3,7 @@
 // plate's drift, the readout's place, and what the hit grid admits.
 import { describe as group, expect, test } from 'bun:test';
 import {
-  BAY_BEADS, BAY_JEWELS_MAX, BAY_JEWELS_MIN, BAY_TOP, BEAD_HELD_ALPHA, HOPPER, HORIZON_FILL, JEWELS_MAX, JEWELS_MIN, MOUND_MIN, NORMAL, READ_H, SCREEN,
+  BAY_BEADS, BAY_JEWELS_MAX, BAY_JEWELS_MIN, BAY_TOP, BEAD_HELD_ALPHA, HOPPER, HORIZON_FILL, JEWELS_MAX, JEWELS_MIN, MOUND_ROOM, NORMAL, PLATE_SLIDE, READ_H, SCREEN, TALUS_FILL,
   bayJewelCount, costliest, jewelCount, layoutTable, type Item, type TableInput,
 } from '../lib/table';
 import { FIELD, HELD, JEWEL, MERGED, targetsFor, type Targets } from '../lib/field/store';
@@ -77,10 +77,13 @@ group('the dense horizon', () => {
         expect(t.y[i]! - t.r[i]!).toBeGreaterThanOrEqual(t.fieldY);
         for (const j of jewels) if (j > i) expect(Math.hypot(t.x[i]! - t.x[j]!, t.y[i]! - t.y[j]!)).toBeGreaterThanOrEqual(t.r[i]! + t.r[j]! - 1e-3);
       }
-      // The dearer float higher, give or take the settling.
+      // The dearer float higher over the ridge under them, give or take the settling (A7: they follow the
+      // ridge, so it is their clearance over the crest that grows with cost, not their height on the page).
       const priced = jewels.filter((i) => costOf(items[i]!) !== null).sort((a, b) => costOf(items[b]!)! - costOf(items[a]!)!);
-      const top = priced.slice(0, 5).reduce((m, i) => m + t.y[i]!, 0) / 5, low = priced.slice(-5).reduce((m, i) => m + t.y[i]!, 0) / 5;
-      expect(top).toBeLessThan(low);
+      const air = (i: number) => body.base - crestAt(body, t.x[i]!) - t.y[i]!;
+      const top = priced.slice(0, 5).reduce((m, i) => m + air(i), 0) / 5, low = priced.slice(-5).reduce((m, i) => m + air(i), 0) / 5;
+      // This corpus repeats its costs: equal costs float alike, so the comparison holds only where they differ.
+      if (costOf(items[priced[4]!]!)! > costOf(items[priced[priced.length - 5]!]!)!) expect(top).toBeGreaterThan(low);
     }
   });
 
@@ -206,16 +209,19 @@ group('a bay\'s catch', () => {
     expect(flat).toBeLessThan(body.n * 0.2);
   });
 
-  test('a mound\'s height follows its share of the corpus, from a floor of ten px', () => {
+  // A2 changed the floor: a mound never stands lower than the tallest bead pile (TALUS_FILL of its maximum), not 10 px.
+  test('a mound\'s height follows its share of the corpus, from a floor of the tallest bead pile', () => {
+    let floor = 0;
     const peaks = [40, 120, 400, 700].map((held) => {
       const { t } = one(800, held);
       const body = t.strata.find((s) => s.bay === 0)!;
+      floor = TALUS_FILL * (t.bays[0]!.floor - BAY_TOP - MOUND_ROOM);
       let peak = 0;
       for (let k = 0; k < body.n; k++) peak = Math.max(peak, body.tops[(body.layers - 1) * body.n + k]!);
       return peak;
     });
     for (let k = 1; k < peaks.length; k++) expect(peaks[k]!).toBeGreaterThan(peaks[k - 1]!);
-    expect(peaks[0]!).toBeGreaterThanOrEqual(MOUND_MIN - 1.5);
+    expect(peaks[0]!).toBeGreaterThanOrEqual(floor - 1.5);
   });
 
   test('the readout sits above the low side of the pile, under the nameplate, clear of the crest and its jewels', () => {
@@ -253,7 +259,8 @@ group('a bay\'s catch', () => {
     const yOf = (c: number | null) => (c === null ? p.gutter : p.bottom - ((Math.log10(Math.max(0.01, c)) - p.lo) / (p.hi - p.lo)) * (p.bottom - p.top));
     for (let i = 0; i < 300; i++) {
       if (t.f[i]! & JEWEL) {
-        expect(t.y[i]!).toBeCloseTo(yOf(items[i]!.cost), 3);
+        // A4: at its cost height, or slid along the outline (at most PLATE_SLIDE) where several share it.
+        expect(Math.abs(t.y[i]! - yOf(items[i]!.cost))).toBeLessThanOrEqual(PLATE_SLIDE + 1e-3);
         expect(t.x[i]! + t.r[i]!).toBeLessThanOrEqual(body.base - crestAt(body, t.y[i]!) + 1e-3);
       } else {
         expect(t.f[i]! & MERGED).toBeTruthy();

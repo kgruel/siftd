@@ -1,7 +1,7 @@
 // Note 7, from the requirements: a bay holding 35 or fewer is beads, 36 or more is sediment
 // (strata) with 8 to 12 crest jewels; the readout; the draft's bay; the plate; many bays; a narrow bay.
 import { describe as group, expect, test } from 'bun:test';
-import { BAY_BEADS, BAY_TOP, HOPPER, MOUND_MIN, MOUND_ROOM, READ_H, SCREEN, type Item } from '../lib/table';
+import { BAY_BEADS, BAY_TOP, HOPPER, MOUND_ROOM, PLATE_SLIDE, READ_H, SCREEN, TALUS_FILL, type Item } from '../lib/table';
 import { DRAFT, FIELD, HELD, JEWEL, MERGED, type Targets } from '../lib/field/store';
 import { crestAt, extentAt } from '../lib/field/strata';
 import { money, readoutOf } from '../lib/sift';
@@ -145,13 +145,12 @@ group('a large catch is sediment', () => {
     }
   }
 
-  // DEFECT (table.ts, mound()): the crest jewels are laid right to left and the loop `break`s when the next one
-  // would pass 10% of the mound's length, so a bay does not always get its 8 to 12. Input: 36, 80 or 400 held of
-  // a 2,400 corpus at 1440 px wide, one mesh: 7, 7 and 6 jewels. Six meshes at 900 px (unit 72): 4 in each.
-  // Expected 8 to 12 (Note 7).
+  // Was a defect (fixed in the A3 round): mound() `break`s its jewel row at 10% of the mound's length, so 36, 80
+  // or 400 held of 2,400 at 1440 px got 7, 7 and 6 jewels, and six meshes at 900 px got 4. Now the jewels shrink
+  // to fit (down to the smallest bead) and every mound has its 8 to 12 (Note 7).
   for (const [label, width, height, meshes] of sizes) {
     for (const held of [36, 80, 400]) {
-      test.skip(`${label}, ${held} held: has 8 to 12 jewels`, () => {
+      test(`${label}, ${held} held: has 8 to 12 jewels`, () => {
         const items = world(2400);
         const band = items.map((_, i) => { const m = Math.floor(i / held); return i < held * meshes ? m : meshes; });
         const { t } = lay(items, { width, height, committed: meshes, band, stack: stackOf(meshes) });
@@ -164,9 +163,9 @@ group('a large catch is sediment', () => {
     }
   }
 
-  // DEFECT (same cause): 36, 60, 120, 240, 400, 700, 1000 held of 2,000 at 1440 px: the jewel count goes down
-  // between two of them (7 then 6). Expected: never fewer jewels for a larger catch.
-  test.skip('the jewel count never falls as the catch grows', () => {
+  // Was a defect (same cause, fixed): 36 to 1,000 held of 2,000 at 1440 px, the jewel count went 7 then 6.
+  // Expected: never fewer jewels for a larger catch.
+  test('the jewel count never falls as the catch grows', () => {
     let last = 0;
     for (const held of [36, 60, 120, 240, 400, 700, 1000]) {
       const { t } = one(2000, held);
@@ -207,16 +206,18 @@ group('the mound\'s height', () => {
     expect(Math.max(...peaks)).toBeGreaterThan(hmax * 0.8);
   });
 
+  // A2 changed the minimum: no longer 10 px but the tallest bead pile a bay can show (TALUS_FILL of its maximum).
+  const least = (t: Targets) => TALUS_FILL * (t.bays[0]!.floor - BAY_TOP - MOUND_ROOM);
   test('a tiny share is still at least the minimum height', () => {
     const { t } = one(20_000, 36);
-    expect(peak(t.strata.find((s) => s.bay === 0)!)).toBeGreaterThanOrEqual(MOUND_MIN - 1.5);
-    expect(peak(t.strata.find((s) => s.bay === 0)!)).toBeLessThanOrEqual(MOUND_MIN + 1.5);
+    expect(peak(t.strata.find((s) => s.bay === 0)!)).toBeGreaterThanOrEqual(least(t) - 1.5);
+    expect(peak(t.strata.find((s) => s.bay === 0)!)).toBeLessThanOrEqual(least(t) + 2);
   });
 
   test('on a short window the maximum shrinks with the room, never below the minimum', () => {
     const tall = one(300, 290, { height: 900 }), short = one(300, 290, { height: 560 });
     expect(peak(short.t.strata.find((s) => s.bay === 0)!)).toBeLessThanOrEqual(peak(tall.t.strata.find((s) => s.bay === 0)!) + 1e-6);
-    expect(peak(short.t.strata.find((s) => s.bay === 0)!)).toBeGreaterThanOrEqual(MOUND_MIN - 1.5);
+    expect(peak(short.t.strata.find((s) => s.bay === 0)!)).toBeGreaterThanOrEqual(least(short.t) - 1.5);
   });
 });
 
@@ -280,8 +281,9 @@ group('the held readout', () => {
     }
   });
 
-  test('it is omitted when nothing held is priced, and an unpriced grain adds nothing', () => {
-    expect(readoutOf(held([null, null, null]), 116, { pan: 3, to: [] }).readout).toBe('');
+  // A5 changed this: a catch that is all unpriced reads `–` (unknown cost is never blank); an empty bay has none.
+  test('it is `–` when nothing held is priced, none when nothing is held, and an unpriced grain adds nothing', () => {
+    expect(figure(readoutOf(held([null, null, null]), 116, { pan: 3, to: [] }).readout)).toBe('–');
     expect(readoutOf(held([]), 116, { pan: 0, to: [] }).readout).toBe('');
     expect(money(2)).toBe('$2.00');
     expect(readoutOf(held([2, null]), 116, { pan: 1, to: [] }).readout).toBe(readoutOf(held([2]), 116, { pan: 0, to: [] }).readout);
@@ -303,7 +305,6 @@ group('the held readout', () => {
         expect(y).toBeGreaterThanOrEqual(BAY_TOP + 2);
         expect(y + READ_H).toBeLessThanOrEqual(bay.floor);
         if (arrange === 'plate' && heldN > BAY_BEADS) continue; // the drift's readout is a best effort in a bay this narrow
-        if (arrange === 'plate' && heldN > 20) continue; // see the skipped test below
         const span = arrange === 'plate' ? Math.min(bay.x1 - bay.x0, 78) : (bay.x1 - bay.x0) * 0.72;
         for (let i = 0; i < heldN; i++) {
           if (t.f[i]! & MERGED || !(t.f[i]! & JEWEL)) continue;
@@ -316,10 +317,9 @@ group('the held readout', () => {
   });
 });
 
-// DEFECT (table.ts, pileBays/plateBeads/readAbove): on the plate a catch of 35 beads sits at its cost heights (y 103 to 111
-// here), and the readout is clamped to its minimum top (BAY_TOP + 2 = 94), so its box (94 to 108) covers 12 of the 35 beads.
-// Expected: a readout that overlaps no bead.
-test.skip('on the plate a full small catch\'s readout covers no bead', () => {
+// Was a defect (fixed, A4): on the plate a catch of 35 beads sat at its cost heights (y 103 to 111 here) under the
+// readout's box (94 to 108). Now the readout is at the bay's top and the beads are seated clear of its box.
+test('on the plate a full small catch\'s readout covers no bead', () => {
   const { t, table } = one(900, 35, { arrange: 'plate' });
   const bay = t.bays[0]!, y = table.readY[0]!, span = Math.min(bay.x1 - bay.x0, 78);
   for (let i = 0; i < 35; i++) {
@@ -391,7 +391,8 @@ group('the plate', () => {
       expect(new Set(jewels)).toEqual(new Set(dearest(items, mine, jewels.length)));
       for (const i of jewels) {
         expect(grid.has(i)).toBe(true);
-        expect(t.y[i]!).toBeCloseTo(costHeight(t, items[i]!.cost === null ? null : Math.fround(items[i]!.cost!)), 2);
+        // A4: seated on the drift at its cost height, or slid along the outline (at most PLATE_SLIDE) where several share it.
+        expect(Math.abs(t.y[i]! - costHeight(t, items[i]!.cost === null ? null : Math.fround(items[i]!.cost!)))).toBeLessThanOrEqual(PLATE_SLIDE + 1e-3);
       }
       for (const i of mine) if (!(t.f[i]! & JEWEL)) { expect(t.f[i]! & MERGED).toBeTruthy(); expect(grid.has(i)).toBe(false); }
       // Jewels do not overlap one another.
@@ -399,9 +400,9 @@ group('the plate', () => {
     }
   });
 
-  // DEFECT (table.ts, plateDrift()): a jewel that does not fit left of the wire (`x - r < a.x0`) is dropped to MERGED, so
-  // the drift has fewer than 8 jewels (5 with 36 held of 500, 1,500 corpus, 1440 px). Expected 8 to 12.
-  test.skip('a large catch on the plate has 8 to 12 jewels', () => {
+  // Was a defect (fixed, A4): plateDrift() dropped a jewel that did not fit left of the wire to MERGED, so
+  // the drift had fewer than 8 (5 with 36 held of 1,500 at 1440 px). Now every jewel is seated, shrunk to fit if need be.
+  test('a large catch on the plate has 8 to 12 jewels', () => {
     for (const heldN of [36, 120, 600]) {
       const { t } = one(1500, heldN, { arrange: 'plate' });
       const n = range(0, heldN).filter((i) => t.f[i]! & JEWEL).length;
