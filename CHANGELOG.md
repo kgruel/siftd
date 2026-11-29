@@ -12,6 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documented an algorithmic complexity audit of the search, ingest, write and serve paths: per-resource big-O, five measured offenders, current SOTA options, and a Pareto-ordered fix plan (`docs/dev/perf-audit-2026-11-29.md`).
 - Added `./dev perf`, a cost harness for the heavy paths (wall time, peak RSS, SQL statement counts) with cached real and synthetic anchors, so every performance slice lands against a reproducible number.
 
+### Changed
+
+- Search no longer parses live session logs to exclude active conversations: it asks the scanner which paths are live (one `stat` each) and resolves them through the database. Keyword search on the reference corpus drops from 759 ms to 59 ms in-process, and 1,155 ms to ~500 ms end to end.
+- The CLI start path defers the optional SSH transport and the caveat producers until a command needs them, cutting `import siftd.cli` from 154 ms to 90 ms and `siftd query` from 288 ms to ~205 ms.
+- `siftd show` and user SQL reports no longer open the database for writing: the opened-signal capture probes read-only and writes only when a search link exists (341 statements down to 26), and query files run on a read-only connection.
+- Embedding MMR at λ=1.0 (the shipped hybrid list) is a pure relevance sort: 48-55 ms to 0.2 ms at the candidate cap, with identical ranking.
+- Read-only connections use an 8 MiB page cache, chosen by measurement (`bench/reader_pragmas.py`): it halves the conversation rollup and trims hydration at ~6 MB RSS, while `mmap_size` and `temp_store=MEMORY` were measured and rejected for regressing selective queries.
+
 
 ## [0.14.0] - 2026-11-28
 
