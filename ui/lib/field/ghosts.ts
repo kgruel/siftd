@@ -13,7 +13,8 @@
 import { FIELD, HELD, JEWEL, MERGED, type Targets } from './store';
 import { crestAt, skyAt } from './strata';
 import { xOf } from './clock';
-import { BAY_TOP, PAD } from '../table';
+import { BAY_TOP, PAD, SCREEN } from '../table';
+import { READ_CHAR, READ_MARK, READ_PAD, money } from '../sift';
 import { rgba, type Paint } from './palette';
 import type { Ctx2D } from '../../app.contract.d.ts';
 
@@ -87,9 +88,40 @@ export function plateHeight(t: Targets, cost: number): number {
 export function readoutBox(t: Targets, m: number): { x0: number; x1: number; y0: number; y1: number } | null {
   const b = t.bays[m];
   if (!b || b.mode === 'none') return null;
-  // (Its lab marks can run a little past the room table.ts keeps clear for it.)
-  const w = b.x1 - b.x0, span = b.drift || t.mode === 'plate' ? Math.min(w, 78) : Math.min(w - 6, w * 0.72 + 8);
-  return { x0: b.x0, x1: b.x0 + 2 + span, y0: b.readY - 1, y1: b.readY + 15 };
+  const w = readoutWidths(t)[m] ?? b.x1 - b.x0;
+  // It stands 8 px into the mesh's column, which starts 6 px left of the bay.
+  return { x0: b.x0, x1: b.x0 + 2 + w + 2, y0: b.readY - 1, y1: b.readY + 15 };
+}
+
+/**
+ * Each bay's readout's width, as lib/sift.ts sets it: its figure (`$563`, `–` when nothing is
+ * priced), `held` after it only when every bay has room for that, then as many lab marks as fit
+ * (labs counted by their ore here, the grey one counted as two since it holds every lab without its
+ * own; never more than three).
+ */
+const widthMemo = new WeakMap<Targets, number[]>();
+function readoutWidths(t: Targets): number[] {
+  const hit = widthMemo.get(t);
+  if (hit) return hit;
+  const B = t.bays.length, cost = new Float64Array(B), priced = new Int32Array(B), ores = Array.from({ length: B }, () => new Set<number>());
+  for (let i = 0; i < t.n; i++) {
+    const m = t.bay[i]!;
+    if (m < 0 || m >= B || !(t.f[i]! & HELD)) continue;
+    if (!Number.isNaN(t.cost[i]!)) { cost[m]! += t.cost[i]!; priced[m]!++; }
+    ores[m]!.add(t.c[i]!);
+  }
+  const room = (m: number) => t.bays[m]!.x1 - t.bays[m]!.x0 + SCREEN + 8 - SCREEN - 2 * READ_PAD;
+  const figure = (m: number) => (priced[m] === 0 ? '–' : money(cost[m]!));
+  const labs = (m: number) => Math.min(3, ores[m]!.size + (ores[m]!.has(3) ? 1 : 0));
+  const fits = (m: number) => t.bays[m]!.held === 0 || (figure(m).length + 5) * READ_CHAR + 4 + Math.min(1, labs(m)) * READ_MARK <= room(m);
+  const say = t.bays.every((_, m) => fits(m));
+  const out = t.bays.map((_, m) => {
+    const textW = (figure(m).length + (say ? 5 : 0)) * READ_CHAR;
+    const marks = Math.max(0, Math.min(labs(m), Math.floor((room(m) - textW - 4) / READ_MARK)));
+    return textW + (marks > 0 ? 4 + marks * READ_MARK : 0);
+  });
+  widthMemo.set(t, out);
+  return out;
 }
 
 /**
@@ -100,7 +132,14 @@ function inBay(t: Targets, i: number, m: number, r: number): [number, number, nu
   const b = t.bays[m];
   if (!b) return [t.x[i]!, t.y[i]!, t.x[i]!, t.y[i]!];
   if (b.drift) {
-    const y = plateHeight(t, t.cost[i]!), x = b.drift.base - crestAt(b.drift, y) - 1.5;
+    let y = plateHeight(t, t.cost[i]!), x = b.drift.base - crestAt(b.drift, y) - 1.5;
+    // Never under the readout at the bay's top: at its own height just right of it (on the drift, by the
+    // wire), so an arc can come down past the readout; where there is no room, just below it.
+    const box = readoutBox(t, m);
+    if (box && x - 2 * r < box.x1 && y + r > box.y0 && y - r < box.y1 + 12) {
+      if (box.x1 + 2 * r + 2 <= b.drift.base) { x = box.x1 + 2 * r + 1.5; return [x, y, x - r + 0.5, y]; }
+      y = box.y1 + r + 1; x = b.drift.base - crestAt(b.drift, y) - 1.5;
+    }
     return [x, y, x - r + 0.5, y];
   }
   // On the pile itself: where its surface stands above the floor, right of the readout if any of it is.
@@ -108,7 +147,12 @@ function inBay(t: Targets, i: number, m: number, r: number): [number, number, nu
   for (let k = 0; k < b.sky.top.length; k++) if (b.sky.top[k]! < b.floor - 0.5) { if (lo < 0) lo = k; hi = k; }
   let a = lo < 0 ? b.x0 : b.sky.x0 + lo;
   const z = lo < 0 ? b.x1 : b.sky.x0 + hi, box = readoutBox(t, m);
-  if (box && box.x1 + 2 < z - 2 && skyAt(b.sky, box.x1, b.floor) > box.y0) a = Math.max(a, box.x1 + 2);
+  if (box && box.x1 + 2 < z - 2 && skyAt(b.sky, box.x1, b.floor) > box.y0) {
+    // Right of it, far enough out that an arc passing over it has room to come down (about 3 px across for 5 down).
+    let x = Math.ceil(box.x1 + 3);
+    while (x < z - 1 && x - box.x1 < 0.6 * (skyAt(b.sky, x, b.floor) - 1 - box.y0)) x++;
+    a = Math.max(a, x);
+  }
   const x = a + (0.08 + 0.84 * hash(i, 5)) * (z - a), y = skyAt(b.sky, x, b.floor) - 1;
   return [x, y, x, y - r + 0.5];
 }
@@ -397,11 +441,14 @@ function countLabels(t: Targets, g: Ghosts): void {
       if (!b) continue;
       let sx = 0, c = 0, top = b.floor;
       for (let q = 0; q < g.n; q++) if (g.to[q] === to) { sx += g.bx[q]!; c++; top = Math.min(top, g.by[q]! - g.br[q]!); }
-      const x = Math.min(b.x1 - w / 2 - 1, Math.max(b.x0 + w / 2 + 1, c > 0 ? sx / c : (b.x0 + b.x1) / 2));
-      let y = top - 5;
-      const box = readoutBox(t, to);
-      if (box && x + w / 2 > box.x0 && x - w / 2 < box.x1 && y > box.y0 - 1 && y - CAPTION_PX < box.y1) y = box.y0 - 3;
-      g.labels.push({ text, x, y: Math.max(BAY_TOP + CAPTION_PX, y), align: 'center', to });
+      const cx = Math.min(b.x1 - w / 2 - 1, Math.max(b.x0 + w / 2 + 1, c > 0 ? sx / c : (b.x0 + b.x1) / 2));
+      // Over its beads; else over its readout, under it, or beside it: the first of these clear of it.
+      const box = readoutBox(t, to), lowest = BAY_TOP + CAPTION_PX;
+      const clear = (x: number, y: number) => y >= lowest && y <= b.floor && (!box || !(x + w / 2 > box.x0 - 1 && x - w / 2 < box.x1 + 1 && y + 1 > box.y0 && y - CAPTION_PX - 1 < box.y1));
+      const tries: [number, number][] = [[cx, top - 5]];
+      if (box) tries.push([cx, box.y0 - 3], [cx, box.y1 + CAPTION_PX + 2], [Math.min(b.x1 - w / 2, box.x1 + 2 + w / 2), Math.max(lowest, top - 5)]);
+      const [x, y] = tries.find(([x, y]) => clear(x, y)) ?? [cx, Math.max(lowest, top - 5)];
+      g.labels.push({ text, x, y, align: 'center', to });
       continue;
     }
     if (!k) continue;
@@ -444,7 +491,7 @@ function countLabels(t: Targets, g: Ghosts): void {
 /** The arcs' ceiling: under the nameplates over the bays, the field band's top over the pan. */
 const NAMEPLATE_GAP = 3, FIELD_GAP = 1;
 /** Clearance over a surface, and how close to an end a surface may come (it is where the arc starts or lands). */
-const CLEAR = 1.5, END_FREE = 2.5;
+const CLEAR = 1.5, END_FREE = 2.5, CEIL_MARGIN = 1;
 /** The sum of coincident arcs' ink is capped near this alpha. */
 export const BEAM_CAP = 0.5;
 
@@ -477,7 +524,17 @@ function bayTop(t: Targets, m: number): { x0: number; top: Float32Array } {
  */
 function launchOf(t: Targets, i: number, m: number, surf: { x0: number; top: Float32Array }): [number, number] {
   const b = t.bays[m]!, at = (x: number) => surf.top[Math.round(x) - surf.x0] ?? b.floor;
-  if (b.drift) return [b.drift.base + 0.5, t.y[i]!];
+  if (b.drift) {
+    // (Every bay's readout stands at its top, in one band: one leaving inside that band, with bays
+    // downstream to pass, leaves just above it, so it can pass over their readouts.)
+    let y = t.y[i]!;
+    const down = t.bays.map((_, k) => (k > m ? readoutBox(t, k) : null)).filter((x): x is NonNullable<typeof x> => x !== null);
+    if (down.length > 0) {
+      const top = Math.min(...down.map((x) => x.y0)), bottom = Math.max(...down.map((x) => x.y1));
+      if (y > top - 3 && y < bottom + 6) y = top - 3;
+    }
+    return [b.drift.base + 0.5, y];
+  }
   let x = Math.min(b.x1 - 0.5, Math.max(b.x0 + 0.5, t.x[i]!));
   const box = readoutBox(t, m);
   if (box && x >= box.x0 - 2 && x <= box.x1 + 2 && at(x) > box.y0 && box.x1 + 3 < b.x1 - 1) {
@@ -508,19 +565,32 @@ function arcsOf(t: Targets, g: Ghosts): void {
   const surf = new Float32Array(W).fill(Infinity);
   const put = (x0: number, top: ArrayLike<number>) => { for (let k = 0; k < top.length; k++) { const x = x0 + k; if (x >= 0 && x < W) surf[x] = Math.min(surf[x]!, top[k]!); } };
   const tops = t.bays.map((b, m) => (b.mode === 'none' ? null : bayTop(t, m)));
-  // (A drift's own arcs leave from its foot on the wire, rightwards: its body is behind them.)
-  tops.forEach((s, m) => { if (s && !(m === g.bay && t.bays[m]!.drift)) put(s.x0, s.top); });
+  // A drift on its side is no surface seen from above: an arc may pass beside it at any height its
+  // reach leaves clear, so each is tested as the body it is. (A drift's own arcs leave from its foot on
+  // the wire, rightwards: its body is behind them.)
+  tops.forEach((s, m) => { if (s && !t.bays[m]!.drift) put(s.x0, s.top); });
+  const drifts = t.bays.filter((b, m) => b.drift && m !== g.bay).map((b) => b.drift!);
+  const inDrift = (x: number, y: number) => {
+    for (const d of drifts) {
+      if (x > d.base + CLEAR || y < d.s0 || y > d.s0 + d.ds * (d.n - 1)) continue;
+      const reach = crestAt(d, y);
+      if (reach >= 2.5 && x >= d.base - reach - CLEAR) return true;
+    }
+    return false;
+  };
   // The pan's heap or columns (not the plate's scatter, which arcs fly through like the sky).
   if (t.sky && t.mode !== 'plate') put(Math.round(t.sky.x0), t.sky.top);
   const boxes = t.bays.map((_, m) => readoutBox(t, m)).filter((b): b is NonNullable<typeof b> => b !== null);
   const panLeft = t.clock ? t.clock.x0 - PAD : t.width;
-  const ceil0 = (x: number) => (x < panLeft ? BAY_TOP - NAMEPLATE_GAP : t.fieldY + FIELD_GAP);
+  // (On the plate every readout stands at its bay's top, under the nameplate: there the arcs may use the
+  // field band up to its top over the bays too, or nothing high could pass a bay.)
+  const ceil0 = (x: number) => (x < panLeft && t.mode !== 'plate' ? BAY_TOP - NAMEPLATE_GAP : t.fieldY + FIELD_GAP);
   // (On the plate a bay's dearest can rest above its nameplate's foot: an arc from one may start up there.)
   let reach = Infinity;
   const ceil = (x: number) => (x < panLeft ? Math.min(ceil0(x), reach) : ceil0(x));
   const span = Math.max(1, t.width - t.bays[0]!.x0);
   const own = tops[g.bay]!;
-  const S = 24;
+  const S = 32;
   for (let q = 0; q < g.n; q++) {
     const i = g.i[q]!;
     const [x0, y0] = launchOf(t, i, g.bay, own);
@@ -530,16 +600,21 @@ function arcsOf(t: Targets, g: Ghosts): void {
     reach = Math.min(ceil(x0) <= y0 ? Infinity : y0 - 6, ceil(x3) <= y3 ? Infinity : y3 - 6);
     const room = Math.max(4, hi - ceil((x0 + x3) / 2) - 2);
     const want = hi - liftFor(D, span, room, t.mass[i]!);
-    // Misses of a cubic's controls: samples inside a surface or a readout, or above the ceiling.
+    // Misses of a cubic's controls: samples inside a surface, inside a readout (weighed as four, and
+    // never a graze), or above the ceiling. The samples crowd toward both ends, where the arc meets
+    // the crest it leaves and the surface it lands on.
+    let boxHits = 0;
     const misses = (c: readonly number[]): [number, number] => {
       let hit = 0, over = 0;
-      for (let s = 1; s < S; s++) {
-        const u = s / S, x = cub(x0, c[0]!, c[2]!, x3, u), y = cub(y0, c[1]!, c[3]!, y3, u);
-        if (y < ceil(x) - 0.01) over++;
+      boxHits = 0;
+      for (let s = 1; s < 2 * S - 1; s++) {
+        // The first S - 1 crowd toward the ends; the rest are even.
+        const u = s < S ? (1 - Math.cos((Math.PI * s) / S)) / 2 : (s - S + 0.5) / (S - 1), x = cub(x0, c[0]!, c[2]!, x3, u), y = cub(y0, c[1]!, c[3]!, y3, u);
+        if (y < ceil(x) + CEIL_MARGIN) over++;
         if (Math.abs(x - x0) < END_FREE || Math.abs(x - x3) < g.br[q]! + END_FREE) continue;
         const xi = Math.round(x);
-        if (xi >= 0 && xi < W && y > surf[xi]! - CLEAR) hit++;
-        for (const b of boxes) if (x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1) { hit++; break; }
+        if ((xi >= 0 && xi < W && y > surf[xi]! - CLEAR) || (drifts.length > 0 && inDrift(x, y))) hit++;
+        for (const b of boxes) if (x >= b.x0 - 1 && x <= b.x1 + 1 && y >= b.y0 - 1 && y <= b.y1 + 1) { hit += 4; boxHits++; break; }
       }
       return [hit, over];
     };
@@ -554,35 +629,50 @@ function arcsOf(t: Targets, g: Ghosts): void {
     // Then, where a parabola cannot clear (a shoulder at the start, a readout over the landing), a cubic
     // whose shoulders steepen and top flattens: controls at one height H, `alpha` of the way in.
     const flat = (alpha: number, H: number) => [x0 + alpha * D, H, x3 - alpha * D, H];
-    let best: { c: number[]; hit: number } = { c: ballistic(want), hit: Infinity };
+    let best: { c: number[]; hit: number; box: number } = { c: ballistic(want), hit: Infinity, box: 0 };
     search: {
       for (let Ya = want; ; Ya -= 3) {
         const c = ballistic(Ya), [hit, over] = misses(c);
         if (over > 0) break;
-        if (hit < best.hit) best = { c, hit };
+        if (hit < best.hit) best = { c, hit, box: boxHits };
         if (hit === 0) break search;
       }
-      // A graze of a sample or two is better than a run along the ceiling with every other arc.
-      if (best.hit <= 2) break search;
-      for (const alpha of [0.2, 0.1, 0.03]) {
+      // A graze of a crest or two is better than a run along the ceiling with every other arc (a readout never).
+      if (best.hit <= 2 && best.box === 0) break search;
+      // (Down to vertical: the end controls straight over the ends, for a landing in a narrow slot.)
+      for (const alpha of [0.2, 0.1, 0.03, 0]) {
         for (let H = Math.min(y0, y3); H > t.fieldY - 200; H -= 3) {
           const c = flat(alpha, H), [hit, over] = misses(c);
           if (over > 0) break;
-          if (hit < best.hit) best = { c, hit };
+          if (hit < best.hit) best = { c, hit, box: boxHits };
           if (hit === 0) break search;
         }
       }
       // Still in the way of something: a lower arc, under it.
       for (let Ya = want + 3; Ya < hi; Ya += 3) {
         const c = ballistic(Ya), [hit, over] = misses(c);
-        if (over === 0 && hit === 0) { best = { c, hit }; break search; }
+        if (over === 0 && hit === 0) { best = { c, hit, box: 0 }; break search; }
+      }
+      for (const alpha of [0.1, 0]) {
+        for (let H = Math.min(y0, y3) + 3; H < Math.max(y0, y3); H += 3) {
+          const c = flat(alpha, H), [hit, over] = misses(c);
+          if (over === 0 && hit < best.hit) best = { c, hit, box: boxHits };
+          if (over === 0 && hit === 0) break search;
+        }
+      }
+      // A lob: over to above its landing, then straight down into it (a slot beside a readout).
+      for (let H = Math.min(y0, y3) - 3; H > t.fieldY - 200; H -= 3) {
+        const c = [x0 + 0.85 * D, H, x3, H], [hit, over] = misses(c);
+        if (over > 0) break;
+        if (hit < best.hit) best = { c, hit, box: boxHits };
+        if (hit === 0) break search;
       }
     }
     // Nothing within the ceiling at all: the highest parabola that stays under it.
     if (best.hit === Infinity) {
       let Ya = hi - 1;
       while (Ya > want && misses(ballistic(Ya - 1))[1] === 0) Ya -= 1;
-      best = { c: ballistic(Ya), hit: 0 };
+      best = { c: ballistic(Ya), hit: 0, box: 0 };
     }
     const o = q * 8, c = best.c;
     g.arc[o] = x0; g.arc[o + 1] = y0; g.arc[o + 2] = c[0]!; g.arc[o + 3] = c[1]!;

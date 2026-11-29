@@ -231,8 +231,14 @@ group('the arcs\' geometry', () => {
         const x0 = g.arc[q * 8]!, y0 = g.arc[q * 8 + 1]!;
         expect(x0).toBeGreaterThanOrEqual(b.x0);
         expect(x0).toBeLessThanOrEqual(b.x1 + 1);
-        // The plate's drift lies on its side, its foot on the wire: each leaves from there, at its own cost height.
-        if (b.drift) { expect(x0).toBeCloseTo(b.drift.base + 0.5, 3); expect(y0).toBeCloseTo(t.y[g.i[q]!]!, 3); }
+        // The plate's drift lies on its side, its foot on the wire: each leaves from there, at its own cost
+        // height (one inside the band of the readouts at the bays' tops leaves just above that band).
+        if (b.drift) {
+          expect(x0).toBeCloseTo(b.drift.base + 0.5, 3);
+          const band = boxes.slice(1), top = Math.min(...band.map((r) => r!.y0)), bottom = Math.max(...band.map((r) => r!.y1));
+          const own = t.y[g.i[q]!]!;
+          expect(y0).toBeCloseTo(own > top - 3 && own < bottom + 6 ? top - 3 : own, 3);
+        }
         // On the surface there (not inside the body, not floating above it).
         if (!b.drift) {
           const top = Math.min(skyAt(b.sky, x0, b.floor), ...[-1, 0, 1].map((d) => skyAt(b.sky, x0 + d, b.floor)));
@@ -245,8 +251,9 @@ group('the arcs\' geometry', () => {
         for (let s = 1; s < 64; s++) {
           const [x, y] = at(g, q, s / 64);
           samples++;
-          // The ceiling: under the nameplates over the bays, the field's top over the pan.
-          const ceil = x < t.clock!.x0 - 28 ? BAY_TOP - 3 : t.fieldY + 1;
+          // The ceiling: under the nameplates over the bays, the field's top over the pan. (On the plate the
+          // readouts stand at the bays' tops, A4: there the field's top over the bays as well.)
+          const ceil = x < t.clock!.x0 - 28 && arrange !== 'plate' ? BAY_TOP - 3 : t.fieldY + 1;
           if (y < ceil - 0.5 && y0 >= ceil) misses++;
           for (const r of boxes) if (x > r!.x0 + 1 && x < r!.x1 - 1 && y > r!.y0 + 1 && y < r!.y1 - 1) misses++;
           // Over the launching bay, clear of its body once it has left the crest.
@@ -274,7 +281,10 @@ group('the arcs\' geometry', () => {
 
   test('the apex rises with the distance sailed: the far sails high, the short hops low', () => {
     const t = three(), g = ghostsOf(t, 0);
-    const rows = range(0, g.n).map((q) => ({ d: Math.abs(g.arc[q * 8 + 6]! - g.arc[q * 8]!), rise: g.rise[q]! })).sort((a, b) => a.d - b.d);
+    // Among the arcs into the pan (a hop into a bay downstream lobs over its readout and drops by its
+    // wire, high however short: the readout, not the distance, sets that one).
+    const rows = range(0, g.n).filter((q) => g.to[q] === -1).map((q) => ({ d: Math.abs(g.arc[q * 8 + 6]! - g.arc[q * 8]!), rise: g.rise[q]! })).sort((a, b) => a.d - b.d);
+    expect(rows.length).toBeGreaterThan(60);
     const quarter = Math.floor(rows.length / 4);
     const mean = (xs: typeof rows) => xs.reduce((s, r) => s + r.rise, 0) / xs.length;
     const near = rows.slice(0, quarter), far = rows.slice(-quarter);
