@@ -1068,8 +1068,9 @@ component App
                   if down and dragged and brush.token != ""
                     row position="absolute" top=geo.fieldY left=(geo.panX + geo.pad) right=geo.pad z-index=5 pointer-events="none"
                       view flex-grow=0 flex-shrink=1 flex-basis=max(0, brush.x0 - geo.panX - geo.pad) min-width=0
+                      // A reading, as the crosshair's is: on plaster, edged in pyrite.
                       text `${brush.label} · ${plural(brush.count, "conversation", "conversations")}` class=Fact font-size=10.5 color="kept.ink" flex="none" max-width="100%" overflow="hidden" text-overflow="ellipsis"
-                        background-color="page" padding="1px 4px 2px" white-space="nowrap" testId="brush-span"
+                        background-color="raised" border="1px solid var(--kept)" padding="1px 4px 2px" white-space="nowrap" testId="brush-span"
 
                   // The pan's edge, riding with its ground.
                   view position="absolute" top=0 height=geo.stageH left=0 width=2 background-color="kept" translate=`${geo.panX}px 0px` pointer-events="none" aria-hidden=true z-index=4 testId="pan-edge"
