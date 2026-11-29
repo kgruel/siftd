@@ -307,6 +307,9 @@ group('A10: compartments at a normal count, and the new-strata zone', () => {
     const fresh = table.bins.find((b) => b.token === '+new')!;
     expect(fresh.label).toBe('new');
     expect(fresh.x).toBe(t.freshX);
+    // It never runs into the last compartment's name.
+    const prev = comps.at(-1)!;
+    if (fresh.label !== '') expect(fresh.x).toBeGreaterThanOrEqual(prev.x + prev.label.length * 7.5 + 10 - 1e-6);
     // Nothing held lands there: no label.
     const none = lay(items, { arrange: 'ws' }).table;
     expect(none.bins.some((b) => b.token === '+new')).toBe(false);

@@ -858,6 +858,12 @@ export function layoutTable(input: TableInput): Table {
   const fitted = fitLabels(bins, arrange, Math.max(1, pitch));
   // A label never runs past the table's edge.
   bins.forEach((b, i) => { b.label = clipLabel(b.x, fitted[i]!, fieldX, fieldX1); });
+  // The new-strata zone's label gives way to the last compartment's name (at the field's edge they can meet).
+  const freshAt = bins.findIndex((b) => b.token === FRESH_TOKEN);
+  if (freshAt > 0) {
+    const prev = bins[freshAt - 1]!;
+    if (bins[freshAt]!.x < prev.x + prev.label.length * LABEL_CHAR + (prev.mark === '' ? 0 : MARK_W) + LABEL_GAP) bins[freshAt]!.label = '';
+  }
   t.pitch = pitch;
 
   // ---- The spine, when reading: the kept down the pan's left gutter ----------------------
