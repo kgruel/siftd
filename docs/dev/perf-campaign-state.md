@@ -41,6 +41,13 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 3. **Keep the 440k-event baseline** (`bench/runs/perf-baseline-audit.json`) for
    later comparison; don't prune `bench/runs`.
 4. Timings never gate CI. Statement counts, connection kinds and call counts do.
+5. **S2 dirty-layer migration is create-if-missing, not a schema bump** (decided
+   before S2a). `derived_state` + its triggers are created on any write-open that
+   lacks them, and "table absent" *is* the dirty signal (`SCHEMA_VERSION` is not
+   bumped: no stored row changes meaning). First search after upgrade pays one
+   FTS reindex either way; this way the cost lands on the lazy path instead of a
+   version gate, and the invariant — derived state is a function of the writes —
+   is the same rule the tripwire encodes.
 
 ## Slice board
 
@@ -114,6 +121,42 @@ Two failure modes have to be closed by construction, not by discipline:
 
 Both land as `S2a` (tripwire) and `S2b` (delta rollups), each with its own
 `perf/s2-*` branch off `perf/campaign`.
+
+### S2a kickoff plan (next session)
+
+Branch `perf/s2a-tripwire` off `perf/campaign`. Read
+`src/siftd/storage/fts.py` (`get_fts_sync_status`, the incremental indexer) and
+`src/siftd/api/caveats.py` (`fts-stale` producer) before writing anything: the
+goal is to replace the two anti-joins with one flag read, not to add a second
+source of truth.
+
+1. **`storage/derived_state.py`** — `derived_state(name TEXT PRIMARY KEY, dirty
+   INTEGER NOT NULL DEFAULT 0)`; `ensure_derived_state(conn)` creates the table
+   *and* the triggers idempotently; `is_dirty(conn, name)` treats an absent table
+   as dirty (decision 5); `mark_dirty`/`mark_clean`.
+2. **Triggers on `event_content`** — `AFTER INSERT`, `AFTER UPDATE OF content,
+   event_id, block_index`, `AFTER DELETE`, each `INSERT INTO derived_state(name,
+   dirty) VALUES ('fts', 1) ON CONFLICT(name) DO UPDATE SET dirty = 1 WHERE
+   dirty = 0` (the `WHERE` keeps the steady state to a btree probe).
+3. **Wire it**: `ensure_derived_state` on the write-open path only; the indexer
+   (full and incremental) calls `mark_clean('fts')` in the same transaction as its
+   final insert; `get_fts_sync_status` reads the flag and only falls back to the
+   anti-join when the table is absent (i.e. before the first write-open).
+4. **Doctor** — one check that the triggers exist and that `dirty` is consistent
+   with a sampled anti-join, since a dropped trigger is silent.
+5. **Tests**: direct `INSERT`/`UPDATE`/`DELETE` on `event_content` marks dirty;
+   `delete_conversations` marks dirty; absent table ⇒ stale; indexer clears;
+   a raw `DELETE FROM content_fts` is repaired by the reindex the flag triggers.
+6. **Measure the write cost**: the third trigger is one extra btree op per content
+   row, and ingest is already statement-bound (#4). `./dev perf --only 'ingest.*'
+   --only 'search.fts*'` before/after; if `ingest.cold` regresses materially, the
+   flag update moves to a single `mark_dirty` call in `store_conversation`'s
+   transaction and the triggers cover only the indirect writers. Record whichever
+   way it goes.
+
+Acceptance: `search.fts.cli` loses the drift audit (the 420-500 ms vs 59 ms gap
+between CLI and in-process search is almost entirely this), `search.fts`
+statement count drops, and the two mutation-outsider tests above pass.
 
 ## Measuring
 
