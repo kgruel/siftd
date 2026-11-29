@@ -102,7 +102,7 @@ group('mounds at a normal count', () => {
   // bead of its bunch. Input: one parent (90,000 tokens) and 7 sub-agents a minute apart (500, 2000, 8000, 500, ... tokens),
   // alone on a 1440 px window: child `k3` rests 10.0 px from the nearest bead of its bunch (the builders' own bound for a 39-bead
   // swarm is BEAD_GAP + GAP_JITTER + 1 = 4.7). Among 300 singles and 25 such swarms, 3 swarms have a child 9.8 to 25.3 px adrift.
-  test.skip('a swarm\'s children touch their bunch: each has a bunch-mate within a few px', () => {
+  test('a swarm\'s children touch their bunch: each has a bunch-mate within a few px', () => {
     const items = withSwarms(300, 25, 7), t = targets(items);
     const index = new Map(items.map((c, i) => [c.id, i]));
     for (let s = 0; s < 25; s++) {

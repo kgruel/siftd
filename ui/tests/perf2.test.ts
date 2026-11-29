@@ -90,7 +90,7 @@ export const CORPORA: [string, () => Item[], (items: Item[]) => Partial<TableInp
   ['1,200 in 5 bursts, a bay of 30 and a draft', () => bursty(NORMAL, 5, 6 * HOUR), (items) => committedAndDraft(items, 30)],
 ];
 
-/** Hashes taken before the speed work (commit d259b9ee). */
+/** Hashes taken before the speed work (commit d259b9ee); those marked A9 after a swarm's child came to rest against its bunch, where only swarm members moved. */
 const BEFORE: Record<string, string> = {
   "20 evenly spread": '051d66f3',
   "400 evenly spread": '703bf9f3',
@@ -98,19 +98,19 @@ const BEFORE: Record<string, string> = {
   "1,200 in 5 bursts": '7d3315f9',
   "1,200 in 2 tight bursts": '6d9f5c67',
   "900 in an hour, one 60 days back": '18c9c532',
-  "300 singles, 25 swarms of 8": '27032ada',
+  "300 singles, 25 swarms of 8": '601f5539', // A9: its swarms' beads moved
   "1,200 busy round three days": '1dd85f1c',
   "1,200 within two hours of three weeks": 'acd11a8e',
   "500 within two hours of three weeks": 'c9f5ca72',
   "240 in half an hour, one lab": 'a0e7d7b2',
-  "160 busy, a swarm of 39 and one of 3": '99923a0d',
-  "a swarm of 21 alone": '1c9ca489',
-  "a swarm of 8 alone": '2ff16e1f',
-  "the archive's shape": '724898ad',
-  "the archive's shape, a draft holding a third": 'd9e0cc1d',
-  "the archive's shape, a bay of 20 and a draft": '7c105180',
-  "the archive's shape at 1,000 px": '5c40e70e',
-  "the archive's shape at 2,400 px": 'c482c0c9',
+  "160 busy, a swarm of 39 and one of 3": '9f41365c', // A9: its swarms' beads moved
+  "a swarm of 21 alone": 'd779c83a', // A9: its swarms' beads moved
+  "a swarm of 8 alone": 'a15f38ab', // A9: its swarms' beads moved
+  "the archive's shape": 'd426687b', // A9: its swarms' beads moved
+  "the archive's shape, a draft holding a third": '7d7ae3d3', // A9: its swarms' beads moved
+  "the archive's shape, a bay of 20 and a draft": '26b1b99f', // A9: its swarms' beads moved
+  "the archive's shape at 1,000 px": '79773cfc', // A9: its swarms' beads moved
+  "the archive's shape at 2,400 px": '89675f75', // A9: its swarms' beads moved
   "1,200 in 5 bursts, a bay of 30 and a draft": '356a9e81',
 };
 

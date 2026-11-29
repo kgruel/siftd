@@ -1165,6 +1165,7 @@ function pour(
     if (lo > hi) return Math.floor(cells / 2);
     const x0c = clamp(lo, Math.round(x0 / CELL), hi);
     let fit = -1, fitCost = Infinity, fitJ = 0, free = -1, freeCost = Infinity, freeJ = 0, loose = -1, looseCost = Infinity, looseJ = 0;
+    let touch = -1, touchCost = Infinity, touchJ = 0, touchFit = -1, touchFitCost = Infinity, touchFitJ = 0;
     // A child clings only where its swarm is (own is 0 elsewhere, and the ground is never under 0.75).
     const c0 = child ? ownLo : lo, c1 = child ? ownHi : hi;
     // Two walkers, out to the left (kl = x0c − d) and to the right (kr = x0c + d), each carrying the
@@ -1182,6 +1183,11 @@ function pour(
       const kl = x0c - d;
       if (kl >= lo) {
         const out = kl > lo ? restOf(view, base, kl - 1, child) : 0, h = Lh;
+        if (child && own[base + kl]! >= view[base + kl]! - 0.75 && !(h < least)) {
+          const cost = h + sd + cd;
+          if (cost < touchCost || (cost === touchCost && j === touchJ)) { touchCost = cost; touch = kl; touchJ = j; }
+          if (h + top <= ceiling && (cost < touchFitCost || (cost === touchFitCost && j === touchFitJ))) { touchFitCost = cost; touchFit = kl; touchFitJ = j; }
+        }
         // Only a pocket holds a bead: nothing lower beside it.
         if (!((kl > lo && out < h) || (kl < hi && Lin < h))) {
           // Of two equals in one window, the left was always found first.
@@ -1197,6 +1203,11 @@ function pour(
       const kr = x0c + d;
       if (d > 0 && kr <= hi) {
         const out = kr < hi ? restOf(view, base, kr + 1, child) : 0, h = Rh;
+        if (child && own[base + kr]! >= view[base + kr]! - 0.75 && !(h < least)) {
+          const cost = h + sd + cd;
+          if (cost < touchCost) { touchCost = cost; touch = kr; touchJ = j; }
+          if (h + top <= ceiling && cost < touchFitCost) { touchFitCost = cost; touchFit = kr; touchFitJ = j; }
+        }
         if (!((kr > lo && Rin < h) || (kr < hi && out < h))) {
           const cost = h + sd + cd;
           if (cost < looseCost) { looseCost = cost; loose = kr; looseJ = j; }
@@ -1207,6 +1218,12 @@ function pour(
         }
         Rin = h; Rh = out;
       }
+    }
+    // A child with no pocket on its swarm (beside a lone parent on level ground there is none, only the
+    // floor clear of it) rests where it touches its swarm, on its flank, before anywhere else (A9).
+    if (free < 0 && touch >= 0) {
+      free = touch; freeCost = touchCost;
+      if (touchFit >= 0) { fit = touchFit; fitCost = touchFitCost; }
     }
     if (free < 0) { free = loose; freeCost = looseCost; }
     if (free < 0) return x0c;
