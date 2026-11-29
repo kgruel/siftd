@@ -47,7 +47,7 @@ fn failHatch(ink: string): string = `repeating-linear-gradient(45deg, ${ink} 0 1
 fn swatchOf(key: string, on: bool): string =
   key == "words" ? saidHatch(on ? "key.on.ink" : "ink.faint") : key == "thought" ? thoughtHatch(on ? "key.on.ink" : "moss") : key == "calls" ? toolsHatch(on ? "key.on.ink" : "ink.soft") : key == "failed" ? failHatch(on ? "key.on.ink" : "ink") : ""
 
-// A share of a bed as a flex basis.
+// A share (0 to 1) as a length: where a kind starts down a bed, or how much of it it is.
 fn pct(share: number): string = `${share * 100}%`
 
 component Reader
@@ -115,13 +115,13 @@ component Reader
                 text (at >= 0 ? `${at + 1} of ${kept} in the pan` : "not in the pan") class=Stamp color="kept.ink" white-space="nowrap" testId="reader-place"
                 if not missing and script.total > 0
                   // The turn you are on, counted on drums: a digit a drum, each a column of stamped figures
-                  // moved by a translate on its own layer, so a step lays out and paints nothing. Nothing rolls.
+                  // moved by a translate, so a step lays nothing out. Nothing rolls.
                   row flex="none" align-items="center" gap=0 role="img" aria-label=`turn ${turnAt + 1} of ${script.total}` testId="reader-turn"
                     text "turn" class=Stamp color="ink.soft" margin="0 7px 0 0" aria-hidden=true
                     for place in [1000, 100, 10, 1].slice(4 - `${script.total}`.length) key=place
                       view flex="none" display="block" width=7 height=12 overflow="hidden" aria-hidden=true
                         text drum() class=Stamp color="ink.soft" display="block" white-space="pre" width=7
-                          translate=`0px ${-12 * (turnAt + 1 < place and place > 1 ? 0 : floor((turnAt + 1) / place) % 10 + 1)}px 1px`
+                          translate=`0px ${-12 * (turnAt + 1 < place and place > 1 ? 0 : floor((turnAt + 1) / place) % 10 + 1)}px`
                     text `of ${script.total}` class=Stamp color="ink.soft" white-space="nowrap" margin="0 0 0 7px" aria-hidden=true
                   row align-items="center" gap=5 color=script.ore
                     Mark(name=script.via, size=12)
@@ -170,7 +170,7 @@ component Reader
                   text l.name
                   text `${l.count}` class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
 
-            scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0 background-color="raised"
+            scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0
               border-top="1px solid var(--line)" padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") testId="reader-scroll"
               column gap=36 opacity=(loading ? 0.45 : 1)
                 // Its labels: each a key that sifts the pan by it, beside the key that takes it off.
@@ -290,45 +290,67 @@ keyframes labelIn
 // right. A press on a bed goes to its turn; the keys (j, k) are the way through it from the keyboard,
 // so the beds are not Tab stops. On a narrow window the tray lies across the top, depth running right.
 //
-// It is built to cost nothing to step through: a bed's look is fixed when it is laid (what was asked
-// and its tools are its own background, what was thought and said lie over it), nothing in a bed reads
-// the turn you are on, and the one pyrite mark is laid over the bed by its place (`top`, `span`).
+// It is built to cost little to open and nothing to step through. What was said is the core's own
+// ground, ruled once for the whole core; a bed is a clear box over it, and only what it asked (solid),
+// thought and ran (hatched) are laid on it, so a hatch is drawn a few dozen times, not hundreds (each
+// repeating gradient costs the compositor a little on every frame). Nothing in a bed reads the turn
+// you are on: the one pyrite mark is laid over the bed by its place (`top`, `span`).
 
-// A bed's own background: what was asked, solid at its head (never under a pixel), over its tools'
-// upright hatch. What was thought and what was said are laid over it.
-fn bedBack(asked: number, tools: number, lit: bool, wide: bool): string =
-  asked <= 0 and tools <= 0 ? "none" : (asked > 0 ? `linear-gradient(${wide ? "180deg" : "90deg"}, ink 0, ink 1px, ink ${asked * 100}%, transparent ${asked * 100}%)` : "") + (asked > 0 and tools > 0 ? ", " : "") + (tools > 0 ? toolsHatch(lit ? "ink.soft" : "line") : "")
 
+// A bed: a plain box that takes a press, not a button. Sixty of Exact's buttons, each with its own
+// button machinery, made opening a long conversation a third dearer; the keys (j, k) and the turns'
+// headings are the way through it without a pointer.
 style Bed
-  appearance="none"
   position="relative"
   flex-shrink=1
   flex-basis=0
   min-width=0
   min-height=0
-  padding=0
   cursor="pointer"
-  background-color="raised"
   :hover
     box-shadow="inset 0 0 0 1px kept"
 
-// What was said: ruled like lines of prose, from where the tools end to the bed's foot.
-style Said
-  position="absolute"
-  right=0
-  bottom=0
+// The core's ground: what was said, ruled like lines of prose. Every bed's said part is this showing.
+style CoreGround
   background-color="raised"
   background-image="repeating-linear-gradient(0deg, ink.faint 0 1px, transparent 1px 4px)"
+
+// What was asked: solid ink at a bed's head, never under a pixel.
+style AskedV
+  position="absolute"
+  top=0
+  left=0
+  right=0
+  min-height=1
+  background-color="ink"
+
+style AskedH
+  position="absolute"
+  top=0
+  bottom=0
+  left=0
+  min-width=1
+  background-color="ink"
 
 style ThoughtLit
   position="absolute"
   background-color="raised"
   background-image="repeating-linear-gradient(45deg, moss 0 1px, transparent 1px 3.5px)"
 
+// Held back by the layers, a kind is a flat, matte band, as held dust lies on the stage: only what passes
+// shows its hatch. (So a core at rest draws its hatches only where a layer is on.)
 style ThoughtHeld
   position="absolute"
+  background-color="line"
+
+style ToolsLit
+  position="absolute"
   background-color="raised"
-  background-image="repeating-linear-gradient(45deg, line 0 1px, transparent 1px 3.5px)"
+  background-image="repeating-linear-gradient(90deg, ink.soft 0 1px, transparent 1px 3px)"
+
+style ToolsHeld
+  position="absolute"
+  background-color="line"
 
 // The pyrite depth line at the bed you are on: across an upright core and on past its right edge to a
 // tab; down a core lying across, and up past its top to a tab. Its frame is the core's own size, laid
@@ -396,8 +418,7 @@ component CoreTray
   derive hereTop = match beds.at(floor(turnAt / max(1, per))) { case some(b) => b.top, case none => 0 }
   derive hereSpan = match beds.at(floor(turnAt / max(1, per))) { case some(b) => b.span, case none => 0 }
   view
-    // Its own layer (a 1 px lift in z), so a step or a scroll never paints the beds again.
-    column flex="none" box-sizing="border-box" background-color="sunk" border="1.5px solid var(--line.strong)" border-radius=2 translate="0px 0px 1px"
+    column flex="none" box-sizing="border-box" background-color="sunk" border="1.5px solid var(--line.strong)" border-radius=2
       width=(wide ? 82 : "auto") padding=(wide ? "10px 0 12px" : "8px 12px 6px 10px") gap=(wide ? 12 : 6)
       // What it is and how long: a header stamped on the tray.
       row align-items="baseline" column-gap=6 row-gap=2 flex-wrap="wrap" padding=(wide ? "0 8px 0 10px" : "0")
@@ -414,17 +435,21 @@ component CoreTray
               text `${total}` class=Stamp color="ink.soft" margin="0 0 -6px"
         // The core: its beds in a box of their own, and the pyrite line over them in another, so moving
         // the line never touches a bed (Exact's sibling :has() rules would restyle every one).
-        view flex="none" position="relative" width=(wide ? 26 : "auto") height=(wide ? "auto" : 20)
-          box-sizing="border-box" border="1px solid var(--line.strong)" background-color="raised"
+        view flex="none" position="relative" width=(wide ? 26 : "auto") height=(wide ? "auto" : 20) class=CoreGround
+          box-sizing="border-box" border="1px solid var(--line.strong)"
           view position="absolute" top=0 left=0 right=0 bottom=0 display="flex" flex-direction=(wide ? "column" : "row") role="group" aria-label=`Core: ${total} ${total == 1 ? "turn" : "turns"}` testId="core"
             for b in beds key=b.key
-              button press=toTurn(b.first) class=Bed tabindex=-1 flex-grow=b.weight background-image=bedBack(b.asked, b.tools, b.toolsOn, wide) title=b.label
+              view press=toTurn(b.first) class=Bed flex-grow=b.weight title=b.label
+                if b.asked > 0
+                  view class=(wide ? AskedV : AskedH) height=(wide ? pct(b.asked) : "auto") width=(wide ? "auto" : pct(b.asked))
                 if b.thought > 0
                   view class=(passes(show, "thought") ? ThoughtLit : ThoughtHeld)
-                    top=(wide ? `${b.asked * 100}%` : 0) left=(wide ? 0 : `${b.asked * 100}%`)
+                    top=(wide ? pct(b.asked) : 0) left=(wide ? 0 : pct(b.asked))
                     height=(wide ? `max(1px, ${b.thought * 100}%)` : "100%") width=(wide ? "100%" : `max(1px, ${b.thought * 100}%)`)
-                if b.asked + b.thought + b.tools < 0.999
-                  view class=Said top=(wide ? `${(b.asked + b.thought + b.tools) * 100}%` : 0) left=(wide ? 0 : `${(b.asked + b.thought + b.tools) * 100}%`)
+                if b.tools > 0
+                  view class=(b.toolsOn ? ToolsLit : ToolsHeld)
+                    top=(wide ? pct(b.asked + b.thought) : 0) left=(wide ? 0 : pct(b.asked + b.thought))
+                    height=(wide ? `max(1px, ${b.tools * 100}%)` : "100%") width=(wide ? "100%" : `max(1px, ${b.tools * 100}%)`)
                 // A failure is a notch cut into the core's edge, cross-hatched, as a failed grain's rim is notched.
                 if b.failed > 0
                   view position="absolute" right=0 bottom=0 left=(wide ? "auto" : 0) top=(wide ? 0 : "auto")
@@ -437,11 +462,10 @@ component CoreTray
                   text b.tick class=Stamp color="ink.soft" position="absolute" white-space="nowrap" aria-hidden=true
                     top=(wide ? -6 : "calc(100% + 6px)") right=(wide ? "calc(100% + 10px)" : "auto") left=(wide ? "auto" : 0) translate=(wide ? "0px 0px" : "-50% 0px")
           // The turn you are on: a pyrite depth line across the core at its bed, ending in a tab beside it.
-          // It is laid over the whole core on a layer of its own and moved to the bed by a translate, so a
-          // step lays out and paints nothing.
+          // It is laid over the whole core and moved to the bed by a translate, so a step lays nothing out.
           if hereSpan > 0
             view class=(wide ? HereV : HereH) aria-hidden=true
-              translate=(wide ? `0px ${(hereTop + hereSpan / 2) * 100}% 1px` : `${(hereTop + hereSpan / 2) * 100}% 0px 1px`)
+              translate=(wide ? `0px ${(hereTop + hereSpan / 2) * 100}%` : `${(hereTop + hereSpan / 2) * 100}% 0px`)
               view class=(wide ? HereLineV : HereLineH) testId="core-here"
               view class=(wide ? HereTabV : HereTabH)
         if wide
@@ -453,12 +477,14 @@ component Plug
     b: Bed
     show: string
   view
-    view flex="none" position="relative" width=10 height=18 box-sizing="border-box" overflow="hidden" aria-hidden=true
-      border="1px solid var(--line.strong)" background-color="raised" background-image=bedBack(b.asked, b.tools, b.toolsOn, true)
+    view flex="none" position="relative" width=10 height=18 box-sizing="border-box" overflow="hidden" aria-hidden=true class=CoreGround
+      border="1px solid var(--line.strong)"
+      if b.asked > 0
+        view class=AskedV height=pct(b.asked)
       if b.thought > 0
-        view class=(passes(show, "thought") ? ThoughtLit : ThoughtHeld) top=`${b.asked * 100}%` left=0 width="100%" height=`max(1px, ${b.thought * 100}%)`
-      if b.asked + b.thought + b.tools < 0.999
-        view class=Said top=`${(b.asked + b.thought + b.tools) * 100}%` left=0
+        view class=(passes(show, "thought") ? ThoughtLit : ThoughtHeld) top=pct(b.asked) left=0 width="100%" height=`max(1px, ${b.thought * 100}%)`
+      if b.tools > 0
+        view class=(b.toolsOn ? ToolsLit : ToolsHeld) top=pct(b.asked + b.thought) left=0 width="100%" height=`max(1px, ${b.tools * 100}%)`
 
 // ---- The Reader's own keys --------------------------------------------------------------------------
 // The shared key family has no key that says it is disabled, none that holds a face with an id for the
