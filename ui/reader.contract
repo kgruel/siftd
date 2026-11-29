@@ -204,7 +204,8 @@ component Reader
                   if t.prompt != "" or t.events.length > 0
                     column id=`turn-${i}` gap=14 scroll-margin-top=18 testId=t.key
                       // Seen only in the top sixth of the scroller: a turn the keys left lower is not where it belongs.
-                      if turnAt == i
+                      // (Never the first: it is always on the page, under the labels, where it opens.)
+                      if turnAt == i and i > 0
                         view intersect=arrived(i) intersect-margin="0px 0px -84% 0px" height=0 aria-hidden=true
                       // Its heading: the plug cut from its bed, its depth, its time; a section line; its weight.
                       row align-items="center" gap=8 min-width=0
