@@ -126,7 +126,7 @@ group('the director\'s rulings', () => {
     expect(app).not.toMatch(/class=(Stamp|Tag)[^\n]*\bheight=\d/);
     expect(parts).not.toMatch(/class=(Stamp|Tag)[^\n]*\bheight=\d/);
     // The plate and its keys end above BAY_TOP with room for a 12 px stamp line.
-    expect(app).toContain('column padding="4px 14px 0 6px" gap=4 align-items="stretch"');
+    expect(app).toContain('column padding="4px 14px 0 5px" gap=4 align-items="stretch"');
   });
 
   test('an empty ribbon shows the slot\'s dashed wire and says no mesh is standing', () => {

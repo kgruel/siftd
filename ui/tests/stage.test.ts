@@ -394,6 +394,9 @@ group('a stamp on the stage takes the Stamp face\'s own size, so the face can ch
     expect(CARD.eyebrow).toBe(STAMP_PX + 2);
     // The view's eyebrow row is spaced as the card counts it.
     expect(contract).toContain(`row align-items="center" gap=${CARD.gapDot} height=lens.eh`);
+    // Its `·` is a whole-pixel box, as the card counts it, so the stamps after it stay on the pixel grid.
+    expect(Number.isInteger(CARD.dot)).toBe(true);
+    expect(contract.match(new RegExp(`text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" width=${CARD.dot} text-align="center"`, 'g'))?.length).toBe(2);
     // The reading's tracking is the face's, as its width is counted (stampWidth's default).
     expect(readFileSync(new URL('../lib/field/draw.ts', import.meta.url), 'utf8')).toContain('letterSpacing = `${STAMP_TRACK}px`');
     for (const f of ['draw.ts', 'ghosts.ts', 'card.ts']) {

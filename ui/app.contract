@@ -918,8 +918,8 @@ component App
                       // A draft's plate is not bolted on yet: a dashed pyrite outline, no rivets. Return
                       // strikes it (`strike`) and it comes back solid, riveted and hot.
                       if m.slot and m.key != ""
-                        column padding="4px 14px 0 6px" align-items="stretch"
-                          button press=focusField appearance="none" display="flex" flex-direction="column" gap=2 align-items="flex-start" box-sizing="border-box" padding="3px 6px 4px" cursor="text" text-align="left"
+                        column padding="4px 14px 0 5px" align-items="stretch"
+                          button press=focusField appearance="none" display="flex" flex-direction="column" gap=2 align-items="flex-start" box-sizing="border-box" padding="3px 5px 4px" cursor="text" text-align="left"
                             border="1.5px dashed var(--kept.ink)" border-radius=2 aria-label="Add a mesh" testId="slot-plate"
                             text (m.key == "" ? "next" : m.kind) class=Stamp color="kept.ink" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" max-width="100%"
                             text (m.key == "" ? "…" : m.value) class=Fact font-size=12 line-height=1.3 color="ink" overflow-wrap="anywhere" line-clamp=1 max-width="100%" testId="slot-value"
@@ -929,12 +929,13 @@ component App
                                 text "held" class=Stamp color="ink.soft"
                           if m.state == "odd"
                             text "not a filter: read as words" font-size=10.5 line-height=1.25 font-style="italic" color="ink.soft" padding="4px 0 0" testId="slot-odd"
-                      // Its plate and keys end above BAY_TOP (92) with room for a stamp face of 11 px (a 12 px line).
+                      // Its plate and keys end above BAY_TOP (92) with the stamp face's 12 px line. Inset 5 from the bay and
+                      // 5 inside the plate (2 px clear of a rivet), so at the widest bay a kind of 12 stamped letters fits whole.
                       if not m.slot
-                        column padding="4px 14px 0 6px" gap=4 align-items="stretch"
+                        column padding="4px 14px 0 5px" gap=4 align-items="stretch"
                           // The nameplate, bolted over its bay: what the mesh tests, and how many it holds.
                           // Press it and the bay pulls out as a tray; while it is out, this is the pyrite plate.
-                          button press=pull(m.key, m.n) id=`mesh-${m.n}-look` appearance="none" position="relative" display="flex" flex-direction="column" gap=2 align-items="flex-start" box-sizing="border-box" padding="3px 6px 4px" cursor="pointer" text-align="left"
+                          button press=pull(m.key, m.n) id=`mesh-${m.n}-look` appearance="none" position="relative" display="flex" flex-direction="column" gap=2 align-items="flex-start" box-sizing="border-box" padding="3px 5px 4px" cursor="pointer" text-align="left"
                             border=(tray == m.key ? "1.5px solid var(--kept)" : "1.5px solid var(--line.strong)") border-radius=2 background-color=(tray == m.key ? "kept.wash" : "raised")
                             animation=(still or struck != m.key ? "none" : `${strikes % 2 == 0 ? "cool" : "coolAgain"} 900ms cubic-bezier(0.23, 1, 0.32, 1) both`)
                             aria-label=`${m.kind} ${m.value}: holding ${m.held}${m.heldSaid}. Show them.` aria-expanded=(tray == m.key) testId=`mesh-${m.n}-look`
@@ -1091,9 +1092,9 @@ component App
                         animation=(still ? "none" : `${lens.fresh % 2 == 0 ? "appear" : "appearAgain"} 120ms cubic-bezier(0.23, 1, 0.32, 1) both`)
                         row align-items="center" gap=5 height=lens.eh flex="none" white-space="nowrap" min-width=0
                           text "loupe" class=Stamp color="kept.ink" flex="none"
-                          text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" display=(lens.viaName != "" ? "block" : "none")
+                          text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" width=6 text-align="center" display=(lens.viaName != "" ? "block" : "none")
                           text lens.viaName class=Stamp color="kept.ink" flex="none" display=(lens.viaName != "" ? "block" : "none")
-                          text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" display=(lens.model != "" ? "block" : "none")
+                          text "·" class=Fact font-size=9 line-height="10px" color="kept.ink" flex="none" width=6 text-align="center" display=(lens.model != "" ? "block" : "none")
                           row align-items="center" gap=4 flex="none" display=(lens.model != "" ? "flex" : "none")
                             row color=lens.ore flex="none"
                               Mark(name=lens.by, size=10)
