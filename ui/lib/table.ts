@@ -1674,11 +1674,20 @@ function seatAtHeights(
       let y = ys.get(i)!;
       const under = (yy: number) => yy + r > box.y - 1 && yy - r < box.y + READ_H + 1;
       const seatAt = (yy: number) => Math.min(a.x1 - r, a.x1 - reach(yy) - r + sink * r);
-      const ok = (xx: number, yy: number) => clear(placed, xx, yy, r, 1) && (softBox || !under(yy) || xx - r >= box.x1);
-      // Taken: slide along the outline (up or down, the nearest first, within `slide`) before stacking outward.
-      if (!ok(seatAt(y), y)) for (let d = 0.5; d <= slide; d += 0.5) {
-        if (ok(seatAt(y - d), y - d)) { y -= d; break; }
-        if (ok(seatAt(y + d), y + d)) { y += d; break; }
+      // Taken: the jewels gather round their height against the outline, a cluster, not a row: each height
+      // within `slide` offers its nearest free place outward of the outline, costing its distance from the
+      // true height plus how far out it stands (and much more under the readout's box).
+      if (slide > 0 && !clear(placed, seatAt(y), y, r, 1)) {
+        let best = y, bestCost = Infinity;
+        for (let d = -slide; d <= slide; d += 0.5) {
+          const yy = y + d, s = seatAt(yy);
+          let xx = s;
+          while (xx - r >= a.x0 && !clear(placed, xx, yy, r, 1)) xx -= 0.5;
+          if (xx - r < a.x0) continue;
+          const cost = Math.abs(d) + (s - xx) + (under(yy) && xx - r < box.x1 ? 40 : 0);
+          if (cost < bestCost) { bestCost = cost; best = yy; }
+        }
+        y = best;
       }
       const underBox = under(y);
       const seat = seatAt(y);
