@@ -505,9 +505,9 @@ exit faded on top of the list that had already come back. Opening and closing
 are keyboard actions: they are now cuts, with one entrance.)
 
 Stepping through a conversation's turns with j and k is instant. A press on
-the core may glide there. A turn not on the page yet when it is gone to (j past
-the loaded turns, a press low on the core) is gone to when it arrives: by a
-key at once, by a press in a glide. The pyrite depth line on the core and the turn counted on the
+the core may glide there; a turn pressed low on the core, not on the page yet,
+glides there when it arrives. (j past the loaded turns still leaves its turn
+low, as before: mending it in the Reader would cost every step a commit.) The pyrite depth line on the core and the turn counted on the
 eyebrow's drums move in the frame of the key, and nothing rolls: both are a
 translate, so a step lays nothing out.
 
