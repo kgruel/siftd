@@ -14,19 +14,25 @@ import type { Sky, Strata } from './store';
 
 type C = Ctx2D;
 
-/** Gaussian smoothing with `sigma` in samples; outside the samples is zero, so a body tapers at its ends. */
-export function smooth(src: ArrayLike<number>, sigma: number): Float32Array {
+/**
+ * Gaussian smoothing with `sigma` in samples, normalised at the edges: each output
+ * divides by the kernel's weight that falls on the domain, so a steady rate stays
+ * steady right to the domain's ends (nothing past them counts as zero). `cover`
+ * (0..1 per sample) says how much of each sample lies in the domain: a sample
+ * outside it (0) answers 0, and a partly covered one weighs as much as it covers.
+ */
+export function smooth(src: ArrayLike<number>, sigma: number, cover?: ArrayLike<number>): Float32Array {
   const n = src.length, out = new Float32Array(n);
-  if (sigma < 0.3) { for (let k = 0; k < n; k++) out[k] = src[k]!; return out; }
+  const cov = (q: number) => (cover ? cover[q]! : 1);
+  if (sigma < 0.3) { for (let k = 0; k < n; k++) out[k] = cov(k) > 0 ? src[k]! / cov(k) : 0; return out; }
   const R = Math.ceil(3 * sigma), w = new Float32Array(2 * R + 1);
-  let sum = 0;
-  for (let j = -R; j <= R; j++) { w[j + R] = Math.exp(-(j * j) / (2 * sigma * sigma)); sum += w[j + R]!; }
-  for (let j = 0; j < w.length; j++) w[j]! /= sum;
+  for (let j = -R; j <= R; j++) w[j + R] = Math.exp(-(j * j) / (2 * sigma * sigma));
   for (let k = 0; k < n; k++) {
-    let v = 0;
+    if (cov(k) <= 0) { out[k] = 0; continue; }
+    let v = 0, mass = 0;
     const lo = Math.max(0, k - R), hi = Math.min(n - 1, k + R);
-    for (let q = lo; q <= hi; q++) v += src[q]! * w[q - k + R]!;
-    out[k] = v;
+    for (let q = lo; q <= hi; q++) { const wq = w[q - k + R]!; v += src[q]! * wq; mass += cov(q) * wq; }
+    out[k] = mass > 0 ? v / mass : 0;
   }
   return out;
 }
