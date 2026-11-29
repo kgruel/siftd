@@ -401,7 +401,7 @@ How it works now (`storage/vector_sidecar.py`):
 * dead rows are compacted when they pass 25% of the file (floor 2048 rows), or on
   a rebuild. `.rows` records are 40 bytes: 18 MB at 460k, 1.5% of the matrix.
 
-Measured (200k × 1536, warm, min of 3; `bench/runs/perf-s3b-200k.json`):
+Measured (200k × 1536, warm, min of 3; `bench/runs/perf-s3b-200k-full.json`):
 
 | scenario | before (S3 policy) | after |
 |---|---|---|
