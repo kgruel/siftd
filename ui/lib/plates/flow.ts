@@ -142,7 +142,11 @@ export function drawFlow(c: C2, p: Palette, d: FlowDraw, f: Frame, seq: number):
     c.fillStyle = alpha(ore, (thin ? edgeA * 0.8 : p.dark && on && dim < 0.99 ? fillA * 1.9 : fillA) * k);
     c.fill();
     if (thin) continue;
-    const ink = alpha(ore, edgeA * k);
+    // A ribbon fading behind a lit lineage loses its edge first (gone by the time it is at 30%), so a
+    // hover strokes only what it lights.
+    const ek = lit === null || on ? k : Math.max(0, (k - 0.3) / 0.7);
+    if (ek <= 0.01) continue;
+    const ink = alpha(ore, edgeA * ek);
     const list = edges.get(ink);
     if (list) list.push(top, bottom); else edges.set(ink, [top, bottom]);
   }
