@@ -70,7 +70,7 @@ class IngestRunResult:
 
     db_path: Path
     db_created: bool
-    mode: Literal["ingest", "rebuild_fts"]
+    mode: Literal["ingest", "rebuild_fts", "rebuild_rollups"]
     adapters: list[str]
     scan_paths: list[str]
     stats: IngestStats | None
@@ -91,6 +91,7 @@ __all__ = [
     "IngestRunResult",
     "run_ingest",
     "run_rebuild_fts",
+    "run_rebuild_rollups",
 ]
 
 
@@ -443,6 +444,39 @@ def mark_egress_notified(embed_db_path: Path | None = None) -> None:
     from siftd.embeddings.egress import mark_egress_notified_default
 
     mark_egress_notified_default(embed_db_path)
+
+
+def run_rebuild_rollups(*, db_path: Path) -> IngestRunResult:
+    """Rebuild the usage rollups only (no ingestion).
+
+    The repair path for `derived-rollups`: a delta-maintained tier is only as
+    current as the last writer that maintained it, so a database whose raw rows
+    changed through some other door (a raw SQL fix, an interrupted writer) needs
+    one full re-derivation. Unlike a plain `siftd ingest`, this does the work even
+    when nothing changed on disk.
+    """
+    path = Path(db_path)
+    db_created = not path.exists()
+    started = perf_counter()
+
+    from siftd.storage.usage_rollup import rebuild_rollups
+
+    conn = create_database(path)
+    try:
+        rebuild_rollups(conn, commit=True)
+    finally:
+        conn.close()
+
+    elapsed_ms = int((perf_counter() - started) * 1000)
+    return IngestRunResult(
+        db_path=path,
+        db_created=db_created,
+        mode="rebuild_rollups",
+        adapters=[],
+        scan_paths=[],
+        stats=None,
+        elapsed_ms=elapsed_ms,
+    )
 
 
 def run_rebuild_fts(*, db_path: Path) -> IngestRunResult:

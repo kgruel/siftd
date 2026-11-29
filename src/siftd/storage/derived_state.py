@@ -57,10 +57,16 @@ from dataclasses import dataclass
 
 from siftd.storage.sql_helpers import table_exists
 
-# The derived products this table tracks. One so far; `name` is a column rather
-# than a fixed row because the next derived tier (the delta-maintained rollups,
-# S2b) needs the same tripwire over `events`/`usage`.
+# The derived products this table tracks. `name` is a column rather than a fixed
+# row because each tier has its own writer set and its own cost of being wrong:
+#
+#   fts      the FTS5 index, flagged by triggers on `event_content`
+#   rollups  usage_by_conv_model + conversation_stats, flagged by the writers
+#            that touch them (ingest, merge) because the alternative -- triggers
+#            on `events`/`event_response` -- costs a probe per event row, which
+#            is the cost this slice exists to remove
 FTS = "fts"
+ROLLUPS = "rollups"
 
 _TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS derived_state (
@@ -193,11 +199,15 @@ def mark_dirty(conn: sqlite3.Connection, name: str) -> bool:
     derived tier, or a propagation that is not a write to ``event_content`` —
     call this explicitly. Nothing in the FTS path needs it: the triggers own
     that flag.
+
+    The upsert only writes when the flag is not already set, so a batch writer that
+    flags every row it stores (``store_conversation`` does) pays a page write once,
+    not once per conversation.
     """
     try:
         conn.execute(
             "INSERT INTO derived_state (name, dirty) VALUES (?, 1)"
-            " ON CONFLICT(name) DO UPDATE SET dirty = 1",
+            " ON CONFLICT(name) DO UPDATE SET dirty = 1 WHERE derived_state.dirty != 1",
             (name,),
         )
     except sqlite3.OperationalError as exc:

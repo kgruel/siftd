@@ -416,10 +416,12 @@ def _report_reparse(stats, *, renderer) -> None:
 
 def cmd_ingest(args) -> int:
     """Run ingestion from all adapters."""
-    from siftd.api import AdapterSelectionError, run_ingest, run_rebuild_fts
+    from siftd.api import AdapterSelectionError, run_ingest, run_rebuild_fts, run_rebuild_rollups
 
     if getattr(args, "force", False) and not getattr(args, "reparse", False):
         raise UserInputError("--force applies only with --reparse")
+    if getattr(args, "rebuild_fts", False) and getattr(args, "rebuild_rollups", False):
+        raise UserInputError("--rebuild-fts and --rebuild-rollups are separate repairs; run them one at a time")
 
     ensure_dirs()
 
@@ -451,6 +453,20 @@ def cmd_ingest(args) -> int:
             "ingest output quieted (not a TTY). "
             "Pass -v to force verbose output, or -q to silence this hint."
         )
+
+    # Handle --rebuild-rollups flag
+    if getattr(args, "rebuild_rollups", False):
+        if json_mode:
+            renderer._emit({"type": "rollup_rebuild", "status": "start"})
+            run_rebuild_rollups(db_path=db)
+            renderer._emit({"type": "rollup_rebuild", "status": "done"})
+        else:
+            if not quiet:
+                print("Rebuilding usage rollups...")
+            run_rebuild_rollups(db_path=db)
+            if not quiet:
+                print("Usage rollups rebuilt.")
+        return 0
 
     # Handle --rebuild-fts flag
     if args.rebuild_fts:
@@ -1442,6 +1458,13 @@ def _fix_rebuild_fts(conn, db_path):
     return "FTS index rebuilt"
 
 
+def _fix_rebuild_rollups(conn, db_path):
+    from siftd.api import run_rebuild_rollups
+
+    run_rebuild_rollups(db_path=db_path)
+    return "Usage rollups rebuilt"
+
+
 def _fix_embed(conn, db_path):
     from siftd.api.search import build_index
 
@@ -1505,6 +1528,7 @@ def _fix_blob_triggers(conn, db_path):
 _FIX_REGISTRY = {
     "siftd ingest": ("Ingesting new files", _fix_ingest),
     "siftd ingest --rebuild-fts": ("Rebuilding FTS index", _fix_rebuild_fts),
+    "siftd ingest --rebuild-rollups": ("Rebuilding usage rollups", _fix_rebuild_rollups),
     "siftd embed": ("Indexing embeddings", _fix_embed),
     "siftd embed --rebuild": ("Rebuilding embeddings index", _fix_embed_rebuild),
     "siftd backfill --git-remote": ("Backfilling git remote URLs", _fix_backfill_git_remote),
@@ -1827,6 +1851,7 @@ def build_data_parser(subparsers) -> None:
     p_ingest.add_argument("--import", dest="import_path", action="append", metavar="PATH", help="Import an export file or folder (repeatable)")
     p_ingest.add_argument("--no-fetch", action="store_true", help="Skip explicit imports")
     p_ingest.add_argument("--rebuild-fts", action="store_true", help="Rebuild FTS index from existing data (skips ingestion)")
+    p_ingest.add_argument("--rebuild-rollups", action="store_true", help="Rebuild the usage rollups from existing data (skips ingestion)")
     p_ingest.add_argument(
         "--reparse",
         action="store_true",

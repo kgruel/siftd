@@ -56,7 +56,7 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S0 | `./dev perf` cost harness (`bench/latency.py`, `scripts/perf.sh`) | **merged** (`da0c10ef`) |
 | S1 | Tier 0 removals, six items | **merged** (`426c24d8`) |
 | S2a | FTS dirty tripwire (`storage/derived_state.py`, doctor, tests) | **landed** (`perf/s2a-tripwire`) |
-| S2b | delta-maintained rollups | next |
+| S2b | delta-maintained rollups | **landed** (`perf/s2b-delta-rollups`) |
 | S3 | vector loader: stream, packed `source_ids`, mmap | not started |
 | S4 | quantization spike → decision (needs bench sweep) | not started |
 | S5 | ingest batching + `orjson` codec shim | not started |
@@ -158,6 +158,91 @@ raw `DELETE FROM content_fts` leaves the flag clean. `fts-tripwire` counts drift
 *without* consulting the flag precisely for that case; the search-path caveat
 trusts it.
 
+### S2b — landed, with the three design changes review and measurement forced
+
+`storage/usage_rollup.py` (`refresh_usage_by_conv_model`, `refresh_rollups`,
+`rollup_sync_status`), `storage/conversation_stats.py` (shared `_insert_stats` +
+`refresh_conversation_stats`), `storage/sql_helpers.py` (`correlated_model_ids`,
+`scoped_conversations`), `ingestion/orchestration.py` (`_maintain_rollups`),
+`api/merge.py` (delta inside the merge transaction), `api/ingest.py`
+(`run_rebuild_rollups`), doctor's `derived-rollups` check, and `tests/test_rollup_delta.py`.
+
+The shape: a write maintains what it touched and flags what it did not. Ingest
+skips the tier entirely when nothing changed and the `rollups` flag is clean,
+refreshes the touched conversations when it is, and rebuilds when the flag was
+dirty *before the run* (an upgrade, a changed price, a writer that never
+maintained the tier). A merge does its delta inside its own transaction when the
+flag was clean at entry — the same rule as the FTS scope — and leaves a dirty
+flag for the post-commit rebuild.
+
+**Warm, alternating A/B on the same DB copies (mode swapped by monkeypatch, so
+only the maintenance differs):**
+
+| scenario | before (always rebuild) | after | |
+|---|---|---|---|
+| `ingest.noop` (anchor b, steady state) | 2190 ms / 3,866 stmts | **489 ms / 1,024 stmts** | −78% / −73% |
+| one new conversation into a 2,020-conv DB | 1,258 ms | **447 ms** | −64% |
+| `ingest.cold` (404 files, fresh DB) | 2,235 ms / 142,299 | 1,773 ms / **142,705** | no regression; +1 stmt/conversation |
+| `search.fts` / `search.fts.cli` / `sql.stats` | — | 64 / 270 / 193 ms | unchanged |
+
+The cold +404 statements are `store_conversation`'s `mark_dirty` (one per stored
+conversation, guarded so only the first writes a page): a run killed between
+committing content and maintaining the tier must not look current to the next
+one. That is the crash-safety half of the design, and `test_an_interrupted_ingest_is_repaired_by_the_next_one`
+pins it.
+
+Scoped-refresh cost, per conversation, on the real anchor (548 conversations /
+94k events / 209k attributes): **0.58 ms** scoped vs 0.46 ms for a full rebuild's
+per-conversation share, crossover ~80% of the corpus. Hence the policy in
+`_maintain_rollups`: a scope over a third of the corpus is served by one grouped
+rebuild (a `--reparse` fix is exactly that case).
+
+Three things the plan got wrong:
+
+1. **The `attributes` reads were corpus-wide even when scoped.** `usage_model_id_sql`
+   used `event_id IN (SELECT target_id FROM attributes ...)`, which SQLite
+   materializes once over the whole key — measured **52 ms for a ONE-conversation
+   refresh** on the real anchor. Fixed with a `correlated=True` form (per-response
+   `EXISTS` on `idx_attributes_key`): 52.7 → 0.9 ms. The same bug lived in
+   `_apply_session_model_usage`, whose gate asked the whole corpus rather than the
+   scope, so a single session-billed conversation anywhere dragged every refresh
+   through it. `tests/test_rollup_delta.py::TestScopedPlans` asserts the *index
+   constraints* (every `attributes` access must bind `target_id`), not just that
+   the plan says SEARCH.
+2. **Materializing the flatten is 1.7x faster.** SQLite inlines the derived table,
+   re-evaluating the correlated per-response lookups once per reference (price
+   join, GROUP BY, token sum, cost sum). `WITH r AS MATERIALIZED (...)`: 89 → 57 ms
+   for 100 conversations, 469 → 281 ms for all 548, identical rows.
+3. **The rollups flag needed a writer, not just a price-change hook.** Only
+   `open_database` set it, so a crash mid-ingest committed conversations with a
+   clean flag and the next no-op ingest never repaired them. `store_conversation`
+   now sets it (guarded), and ingest reads the flag through a `dirty_scope`
+   snapshot taken before its first store — the live flag is dirty by design by
+   the time maintenance runs.
+
+Divergences found while pinning equivalence, both fixed in the shared SQL rather
+than papered over: a session whose usage was *entirely* unallocated has an
+attribute and no `conversation_model_usage` row — the old early return skipped it
+and the `live` union could delete its NULL-model group without re-inserting it.
+Both paths now ask `_has_session_billing` (usage row **or** unallocated
+attribute) and both name the same conversations.
+
+**Invariant 3 (staleness / recovery), as implemented:** the flag decides
+maintenance; the `derived-rollups` doctor check decides whether to *believe* it,
+by counting (conversation_stats rows vs conversations, and
+`SUM(usage_by_conv_model.response_count)` vs response events) without consulting
+the flag — a truncated tier behind a clean flag is an error with
+`siftd ingest --rebuild-rollups` as the fix. A plain ingest deliberately does
+*not* repair that case (`test_a_plain_ingest_does_not_repair_a_clean_flagged_tier`
+documents the division of labour: the flag for the common path, doctor for the
+flag's blind spot).
+
+Known blind spot, symmetrical to S2a's: nothing marks the flag on a raw
+`INSERT INTO events` / `DELETE FROM events`, because a trigger there costs a
+probe per event row on the hot ingest path — the exact cost this slice removes.
+The doctor check is the tripwire for that class, and the search/listing reads
+never consult the flag.
+
 ### S2 pre-flight — invariants to design around (from review)
 
 The dirty layer replaces "recompute from scratch" with "apply the write delta".
@@ -246,6 +331,11 @@ Candidate-selection or score changes → gate + determinism check. Quantization 
 - `./dev perf` scenarios are isolated on purpose: corpora are keyed by
   `(scale, lines)` and `ingest.noop` runs against a throwaway copy. Both were
   bugs that made early numbers lie (silent full re-ingest; mutated anchor).
+- `ingest.noop` now takes one **untimed** pass over its copy before measuring.
+  A copy of the anchor has never recorded its derived-tier state, so the first
+  pass pays the one-time upgrade rebuild; measuring that as "no-op" made the
+  scenario report the upgrade, not the steady state. Pre-S2b code rebuilt either
+  way, so the earlier baseline is unaffected.
 - The CLI `search` path used to pay the `fts-stale` drift audit (dispatch runs
   caveat producers) while the in-process `search_view` did not — audit finding
   #3. **Fixed by S2a**: the caveat reads the one-row `derived_state` flag and

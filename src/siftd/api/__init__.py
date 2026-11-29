@@ -78,6 +78,7 @@ from siftd.api.ingest import (
     mark_egress_notified,
     run_ingest,
     run_rebuild_fts,
+    run_rebuild_rollups,
 )
 from siftd.api.merge import (
     merge_database,
@@ -291,6 +292,7 @@ __all__ = [
     "mark_egress_notified",
     "run_ingest",
     "run_rebuild_fts",
+    "run_rebuild_rollups",
     # resources
     "CopyError",
     "copy_adapter",

@@ -22,12 +22,17 @@ price rule.
 """
 
 import sqlite3
+from collections.abc import Iterable
+from dataclasses import dataclass
 
 from siftd.domain.models import UNALLOCATED_SESSION_USAGE_ATTRIBUTE
+from siftd.storage.derived_state import ROLLUPS, mark_clean
 from siftd.storage.sql_helpers import (
     cost_expr_sql,
     model_usage_sql,
     price_join_sql,
+    response_usage_sql,
+    scoped_conversations,
     table_exists,
     true_input_sql,
     usage_model_id_sql,
@@ -76,6 +81,32 @@ def has_usage_by_conv_model_table(conn: sqlite3.Connection) -> bool:
     return table_exists(conn, _TABLE)
 
 
+def _rollup_shape(conn: sqlite3.Connection) -> tuple[bool, bool]:
+    """Whether the database has pricing, and whether it is cache-aware (v10).
+
+    Cache-awareness is gated on the v10 schema. The discriminator is the PRICING
+    cache-rate columns: only the v10 migration adds them, whereas the rollup table
+    gets cache columns from the fresh DDL the moment v9 CREATEs it (so the rollup's
+    own columns can't distinguish v9-mid-migration from v10). Gating on pricing
+    means the v9 rebuild step runs the FROZEN legacy path — reproducing v9-era
+    cost/tokens so v9's cost-parity assertion still holds — and only a true v10 DB
+    (fresh schema or post-ALTER) folds cache in, with the pricing cache-rate columns
+    cost_expr_sql reads guaranteed present. With no pricing table at all (synthetic
+    DBs) cost is NULL regardless, so the rollup's own cache columns gate the tokens.
+    """
+
+    def _has_col(table: str, col: str) -> bool:
+        return any(row[1] == col for row in conn.execute(f"PRAGMA table_info({table})"))
+
+    has_pricing = table_exists(conn, "pricing")
+    cache_aware = (
+        _has_col("pricing", "cache_read_per_mtok")
+        if has_pricing
+        else _has_col(_TABLE, "cache_read_tokens")
+    )
+    return has_pricing, cache_aware
+
+
 def rebuild_usage_by_conv_model(conn: sqlite3.Connection, *, commit: bool = False) -> int:
     """Rebuild the entire usage_by_conv_model rollup from the event tables.
 
@@ -103,24 +134,7 @@ def rebuild_usage_by_conv_model(conn: sqlite3.Connection, *, commit: bool = Fals
     ensure_usage_by_conv_model_table(conn)
     conn.execute(f"DELETE FROM {_TABLE}")
 
-    has_pricing = table_exists(conn, "pricing")
-    # Cache-awareness is gated on the v10 schema. The discriminator is the PRICING
-    # cache-rate columns: only the v10 migration adds them, whereas the rollup table
-    # gets cache columns from the fresh DDL the moment v9 CREATEs it (so the rollup's
-    # own columns can't distinguish v9-mid-migration from v10). Gating on pricing
-    # means the v9 rebuild step runs the FROZEN legacy path — reproducing v9-era
-    # cost/tokens so v9's cost-parity assertion still holds — and only a true v10 DB
-    # (fresh schema or post-ALTER) folds cache in, with the pricing cache-rate columns
-    # cost_expr_sql reads guaranteed present. With no pricing table at all (synthetic
-    # DBs) cost is NULL regardless, so the rollup's own cache columns gate the tokens.
-    def _has_col(table: str, col: str) -> bool:
-        return any(row[1] == col for row in conn.execute(f"PRAGMA table_info({table})"))
-
-    cache_aware = (
-        _has_col("pricing", "cache_read_per_mtok")
-        if has_pricing
-        else _has_col(_TABLE, "cache_read_tokens")
-    )
+    has_pricing, cache_aware = _rollup_shape(conn)
 
     if cache_aware:
         insert_cols = (
@@ -226,16 +240,75 @@ def rebuild_usage_by_conv_model(conn: sqlite3.Connection, *, commit: bool = Fals
     return count
 
 
-def _apply_session_model_usage(conn: sqlite3.Connection, *, has_pricing: bool) -> None:
-    """Replace only groups with authoritative session billing, leaving response counts intact."""
-    if conn.execute("SELECT 1 FROM conversation_model_usage LIMIT 1").fetchone() is None:
+def _has_session_billing(conn: sqlite3.Connection, scope: str | None) -> bool:
+    """Whether any conversation (in ``scope``, or anywhere) is session-billed.
+
+    Two sources qualify, and both must be asked: a conversation with
+    ``conversation_model_usage`` rows (whole-session totals observed for specific
+    models), and a conversation carrying ``UNALLOCATED_SESSION_USAGE_ATTRIBUTE``
+    (session usage that could not be allocated to a model at all — the residual
+    session bucket). The second is not implied by the first: a session whose usage
+    was entirely unallocated writes the attribute and no usage row, and it still
+    needs its NULL-model group replaced. Asking only the first left that case with
+    a response-derived bucket that a rebuild never replaced.
+
+    One definition for both paths, so the scoped refresh cannot enter this work
+    under a different condition than the rebuild does.
+    """
+    scope_conv = f" WHERE conversation_id IN (SELECT id FROM {scope})" if scope else ""
+    if conn.execute(
+        f"SELECT 1 FROM conversation_model_usage{scope_conv} LIMIT 1"
+    ).fetchone() is not None:
+        return True
+    scope_target = f" AND target_id IN (SELECT id FROM {scope})" if scope else ""
+    return conn.execute(
+        "SELECT 1 FROM attributes WHERE target_kind = 'conversation'"
+        f" AND scope = 'analyzer' AND key = ?{scope_target} LIMIT 1",
+        (UNALLOCATED_SESSION_USAGE_ATTRIBUTE,),
+    ).fetchone() is not None
+
+
+def _apply_session_model_usage(
+    conn: sqlite3.Connection, *, has_pricing: bool, scope: str | None = None
+) -> None:
+    """Replace only groups with authoritative session billing, leaving response counts intact.
+
+    ``scope`` names a temp table of conversation ids to confine the replacement to
+    (the delta path); None covers every conversation with session billing. Both
+    forms share the statement text, so a scoped refresh cannot compute a different
+    value from the rebuild — it can only touch fewer rows.
+
+    The early return is part of the cost story, not just an optimization. Asked
+    globally, it lets a single session-billed conversation anywhere in the corpus
+    drag every one-conversation refresh through this function, whose ``live`` union
+    reads the covered-by-session attributes. Scoped, the question is asked of the
+    scope only: is any conversation here session-billed, or carrying unallocated
+    session usage?
+    """
+    if not _has_session_billing(conn, scope):
         return
+    scope_target = f" AND target_id IN (SELECT id FROM {scope})" if scope else ""
+    # The scope predicate goes *inside* the answer-set subquery, not beside it:
+    # outside, SQLite materializes every usage row in the corpus before filtering
+    # (measured: a covering SCAN of conversation_model_usage for a two-conversation
+    # refresh); inside, it seeks the scope's rows and nothing else.
+    in_scope = f" WHERE conversation_id IN (SELECT id FROM {scope})" if scope else ""
     conn.execute(f"""DELETE FROM {_TABLE} WHERE (conversation_id, model_id) IN
-                 (SELECT conversation_id, model_id FROM conversation_model_usage)""")
+                 (SELECT conversation_id, model_id FROM conversation_model_usage{in_scope})""")
     unallocated = f"""SELECT target_id FROM attributes WHERE target_kind = 'conversation'
-                     AND scope = 'analyzer' AND key = '{UNALLOCATED_SESSION_USAGE_ATTRIBUTE}'"""
+                     AND scope = 'analyzer' AND key = '{UNALLOCATED_SESSION_USAGE_ATTRIBUTE}'{scope_target}"""
     conn.execute(f"DELETE FROM {_TABLE} WHERE model_id IS NULL AND conversation_id IN ({unallocated})")
-    live = model_usage_sql("IN (SELECT DISTINCT conversation_id FROM conversation_model_usage)")
+    # Every conversation ``_has_session_billing`` admitted, or the rebuild would
+    # delete the NULL-model group above and then never restore it: a session whose
+    # usage was entirely unallocated has an attribute and no usage row, so it is
+    # named by the attribute alone.
+    live = model_usage_sql(
+        f"IN (SELECT id FROM {scope})" if scope
+        else "IN (SELECT conversation_id FROM conversation_model_usage"
+             f" UNION SELECT target_id FROM attributes WHERE target_kind = 'conversation'"
+             f" AND scope = 'analyzer' AND key = '{UNALLOCATED_SESSION_USAGE_ATTRIBUTE}')",
+        correlated_model_ids=bool(scope),
+    )
     cost = f"({cost_expr_sql(inclusive_input=True)}) / 1000000.0" if has_pricing else "NULL"
     pricing = price_join_sql("r", "pr") if has_pricing else ""
     conn.execute(f"""
@@ -253,6 +326,144 @@ def _apply_session_model_usage(conn: sqlite3.Connection, *, has_pricing: bool) -
     """)
 
 
+def refresh_usage_by_conv_model(
+    conn: sqlite3.Connection, conversation_ids: Iterable[str], *, commit: bool = False
+) -> int:
+    """Re-derive the rollup for ``conversation_ids`` only, leaving other rows alone.
+
+    The delta form of :func:`rebuild_usage_by_conv_model`, with the same value
+    semantics and the same shared fragments (``true_input_sql``, ``cost_expr_sql``,
+    ``price_join_sql``, the session-billing override). It differs in two ways,
+    both deliberate:
+
+    - **The flatten is correlated, not grouped.** A scoped refresh reads one
+      conversation's responses and their cache attributes through
+      ``idx_attributes_key`` instead of grouping every response attribute in the
+      corpus. That is the point of the slice: a one-conversation ingest must not
+      scan a corpus-sized ``attributes`` table. The value at the grain is the
+      same either way, and ``tests/test_rollup_delta.py`` pins the equivalence
+      row-for-row across ingest, replace, delete and merge.
+    - **It cannot run on a v9-era schema.** The frozen legacy cost definition
+      only exists in the grouped rebuild, and a scoped path would be a second
+      copy of it. Such a database is mid-migration; nothing ingests into one, so
+      this falls back to the full rebuild rather than duplicating that path.
+
+    Returns the number of rollup rows written. The caller settles the ``rollups``
+    dirty flag (see ``storage/derived_state.py``): a delta covers only its scope.
+    """
+    ids = list(dict.fromkeys(conversation_ids))
+    if not ids:
+        return 0
+    has_pricing, cache_aware = _rollup_shape(conn)
+    if not cache_aware:  # pragma: no cover — v9-era schema; see the docstring
+        return rebuild_usage_by_conv_model(conn, commit=commit)
+    ensure_usage_by_conv_model_table(conn)
+    with scoped_conversations(conn, ids) as scope:
+        conn.execute(f"DELETE FROM {_TABLE} WHERE conversation_id IN (SELECT id FROM {scope})")
+        cost_expr = "NULL"
+        cost_join = ""
+        if has_pricing:
+            # Unrounded per-group dollars, exactly as the rebuild computes them.
+            cost_expr = f"SUM({cost_expr_sql('r', 'pr', harness_name='r.harness_name')}) / 1000000.0"
+            cost_join = price_join_sql("r", "pr")
+        # The flatten is MATERIALIZED, not inlined. SQLite otherwise flattens it and
+        # re-evaluates its correlated per-response lookups (billed model, the two
+        # cache components) once per reference — for price_join_sql, the GROUP BY,
+        # the token sum and the cost sum. Materialized: 89 -> 57 ms for a 100-
+        # conversation refresh on the real anchor, 469 -> 281 ms for all 548, with
+        # identical rows (the equivalence tests below pin that). Requires SQLite
+        # 3.35 (2021), far below any interpreter the project supports.
+        written = conn.execute(f"""
+            WITH r AS MATERIALIZED (
+                SELECT f.*, f.billed_model_id AS model_id
+                FROM ({response_usage_sql(f"e.conversation_id IN (SELECT id FROM {scope})", correlated_model_ids=True)}) f
+            )
+            INSERT INTO {_TABLE}
+                (conversation_id, model_id, provider_id, input_tokens, output_tokens,
+                 response_count, responses_with_tokens, cost,
+                 cache_read_tokens, cache_creation_tokens)
+            SELECT r.conversation_id, r.billed_model_id, r.provider_id,
+                   COALESCE(SUM({true_input_sql('r')}), 0),
+                   COALESCE(SUM(r.output_tokens), 0),
+                   COUNT(*),
+                   SUM(CASE WHEN r.input_tokens IS NOT NULL OR r.output_tokens IS NOT NULL
+                            THEN 1 ELSE 0 END),
+                   {cost_expr},
+                   COALESCE(SUM(r.cache_read), 0),
+                   COALESCE(SUM(r.cache_creation), 0)
+            FROM r
+            {cost_join}
+            GROUP BY r.conversation_id, r.billed_model_id, r.provider_id
+        """).rowcount
+        if table_exists(conn, "conversation_model_usage"):
+            _apply_session_model_usage(conn, has_pricing=has_pricing, scope=scope)
+    if commit:
+        conn.commit()
+    return written
+
+
+def refresh_rollups(
+    conn: sqlite3.Connection, conversation_ids: Iterable[str], *, commit: bool = False
+) -> int:
+    """Delta-maintain both rollup tables for ``conversation_ids``.
+
+    Nothing outside the scope is written, so the cost is proportional to the
+    conversations the caller touched — a no-op ingest touches none and calls
+    nothing. Deleted conversations need no entry here: their rollup and stats rows
+    cascade with the conversation row (both are ``ON DELETE CASCADE``).
+
+    Returns the number of conversation_stats rows written, mirroring
+    :func:`rebuild_rollups` (the count of conversations whose row was refreshed).
+    """
+    from siftd.storage.conversation_stats import refresh_conversation_stats
+
+    refresh_usage_by_conv_model(conn, conversation_ids)
+    count = refresh_conversation_stats(conn, conversation_ids)
+    if commit:
+        conn.commit()
+    return count
+
+
+@dataclass(frozen=True)
+class RollupSyncStatus:
+    """What :func:`rollup_sync_status` measured (a dataclass so callers can narrow)."""
+
+    conversations: int
+    responses: int
+    stats_rows: int | None
+    rollup_rows: int | None
+
+
+def rollup_sync_status(conn: sqlite3.Connection) -> RollupSyncStatus:
+    """Counts that say whether the derived usage tier still describes the raw rows.
+
+    The counterpart of :func:`siftd.storage.fts.fts_flag_and_drift`, for the tier
+    that has no triggers: it derives the answer without consulting the ``rollups``
+    dirty flag, so a write that never recorded itself is still visible.
+
+    ``rollup_rows`` is ``SUM(usage_by_conv_model.response_count)``, not a row count —
+    the table is at (conversation, model, provider) grain, while every response
+    event lands in exactly one group, so the SUM is the count that must equal
+    ``responses``. ``None`` means the table is absent (never built), which is a
+    different fault from being empty.
+    """
+    conversations = conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
+    responses = conn.execute("SELECT COUNT(*) FROM events WHERE kind = 'response'").fetchone()[0]
+    stats_rows = rollup_rows = None
+    if table_exists(conn, "conversation_stats"):
+        stats_rows = conn.execute("SELECT COUNT(*) FROM conversation_stats").fetchone()[0]
+    if table_exists(conn, _TABLE):
+        rollup_rows = conn.execute(
+            f"SELECT COALESCE(SUM(response_count), 0) FROM {_TABLE}"
+        ).fetchone()[0]
+    return RollupSyncStatus(
+        conversations=conversations,
+        responses=responses,
+        stats_rows=stats_rows,
+        rollup_rows=rollup_rows,
+    )
+
+
 def rebuild_rollups(conn: sqlite3.Connection, *, commit: bool = False) -> int:
     """Rebuild the derived tier in dependency order.
 
@@ -267,6 +478,10 @@ def rebuild_rollups(conn: sqlite3.Connection, *, commit: bool = False) -> int:
 
     rebuild_usage_by_conv_model(conn)
     count = rebuild_conversation_stats(conn)
+    # A rebuild derives every row, so it may clear the delta path's flag outright
+    # (the scope rule in ``dirty_scope`` does not apply). Readers do not consult
+    # this flag; it only decides whether the next ingest may skip the rollup work.
+    mark_clean(conn, ROLLUPS)
     if commit:
         conn.commit()
     return count

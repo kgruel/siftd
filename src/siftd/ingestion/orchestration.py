@@ -43,6 +43,7 @@ from siftd.dateparse import to_utc
 from siftd.domain import Conversation, Source
 from siftd.storage.attributes import get_attribute
 from siftd.storage.blobs import reset_blob_batch
+from siftd.storage.derived_state import ROLLUPS, DirtyScope, dirty_scope
 from siftd.storage.replacement import (
     ConversationCarryover,
     merged_external_ids,
@@ -818,7 +819,13 @@ def ingest_all(
         registered_harnesses.add(harness_name)
 
     # Workspace identity lookups are cached across the run to avoid repeated git subprocess calls.
-    run = _Run(stats=stats, filter_binary=filter_binary, reparse=reparse, force=force)
+    run = _Run(
+        stats=stats,
+        filter_binary=filter_binary,
+        reparse=reparse,
+        force=force,
+        rollups=dirty_scope(conn, ROLLUPS),
+    )
 
     for source, adapter in sources:
         harness_name = adapter.NAME
@@ -1038,14 +1045,15 @@ def ingest_all(
     # Price the models this run created: the projection ran at open, before ingest
     # made them (and, for a maker, before its providers row existed), so without this
     # the rebuild below would materialize NULL cost for every new model and only a
-    # later open + rebuild would price it.
+    # later open + rebuild would price it. A price that changed *before* this open
+    # (a reference update) reaches conversations this run never touched, so
+    # ``open_database`` flags the rollups dirty and the maintenance below rebuilds.
     ensure_pricing_table(conn)
 
-    # Rebuild the derived tier: usage_by_conv_model rollup, then conversation_stats
-    # (its model/provider-dropped cache) re-derived from it.
-    from siftd.storage.usage_rollup import rebuild_rollups
-
-    rebuild_rollups(conn, commit=True)
+    # Maintain the derived tier: usage_by_conv_model rollup, then conversation_stats
+    # (its model/provider-dropped cache) re-derived from it. Proportional to what
+    # this run touched unless the flag says the tier is not current.
+    _maintain_rollups(conn, run.touched, run.rollups)
 
     # Restore normal settings after bulk ingest
     conn.execute("PRAGMA synchronous = NORMAL")
@@ -1203,6 +1211,14 @@ class _Run:
     filter_binary: bool
     reparse: bool
     force: bool
+    # The rollups flag as it stood before this run's first store. ``store_conversation``
+    # flags it dirty as it writes, so the end-of-run maintenance asks the snapshot,
+    # not the live flag: dirty-at-entry means someone else's uncovered write and only
+    # a rebuild can cover it.
+    rollups: DirtyScope
+    # Conversation ids this run stored; deleted ones are not listed because their
+    # rollup and stats rows cascade away with them.
+    touched: set[str] = field(default_factory=set)
     workspace_cache: dict[str, tuple[str | None, str]] = field(default_factory=dict)
     # harness -> resolved path -> the recorded absolute paths that resolve to it
     spellings: dict[str, dict[str, list[str]]] = field(default_factory=dict)
@@ -1425,6 +1441,7 @@ def _execute(conn, adapter, conversation, plan: _Plan, *, file_path: str, run: _
     conv_id = store_conversation(
         conn, conversation, filter_binary=run.filter_binary, _workspace_cache=run.workspace_cache
     )
+    run.touched.add(conv_id)
     _restore_carryover_after_replacement(conn, conv_id, carryover, conversation.external_id)
     _apply_pending_tags(conn, adapter, conversation, conv_id)
     return conv_id
@@ -1620,6 +1637,67 @@ def _ingest_session_source(
         run.stats.files_replaced += 1
         return "replaced", last
     return ("skipped (tags)" if declined else "skipped (older)"), None
+
+
+# Below this many touched conversations the corpus count is not worth asking for:
+# the delta is cheap in absolute terms (~0.6 ms per conversation on the real anchor,
+# ~0.4 ms on the synthetic one) and the count itself is a full scan.
+_DELTA_SCOPE_FLOOR = 64
+
+# Divisor 3: a delta refresh costs ~1.3x a full rebuild per conversation (0.58 vs
+# 0.46 ms on the 548-conversation real anchor, measured 2026-11-29 — the delta pays
+# per-response index seeks where the rebuild amortizes one grouped pass), and the
+# crossover is around 80% of the corpus. Serving over a third of the corpus with one
+# grouped rebuild keeps a wide margin on a corpus whose shape might differ, and it
+# repairs as it goes. The case this exists for is a corpus-wide reparse
+# (`--reparse` after a parser fix): measured 317 ms scoped vs 252 ms rebuilt for
+# all 548.
+_DELTA_SCOPE_DIVISOR = 3
+
+
+def _maintain_rollups(conn: sqlite3.Connection, touched: set[str], scope: DirtyScope) -> None:
+    """Keep the derived usage tier current, in proportion to what this run wrote.
+
+    Three cases, in order of what they cost:
+
+    1. **Nothing touched, flag clean at entry** — the unchanged-file ingest that is
+       most runs. No derived work at all: this is the slice's whole point (the old
+       code rebuilt both tables over the full corpus on every no-op ingest).
+    2. **Flag dirty at entry** (an upgraded database that has never recorded its
+       tier, a changed price, a writer that stored conversations and never
+       maintained them, a repair) — a full rebuild, which also clears the flag.
+       Staleness cannot hide behind a delta: the delta covers this run's scope only.
+    3. **This run's scope is a small share of the corpus** — refresh exactly those
+       conversations, then settle the flag it set while writing them.
+
+    ``store_conversation`` flags the rollups dirty as it writes (a run killed
+    before this call must not look current to the next one), so the flag is read
+    through ``scope``, the snapshot taken before the first store — not live.
+
+    Deleted conversations need no visit: ``usage_by_conv_model`` and
+    ``conversation_stats`` both cascade with the conversation row.
+    """
+    from siftd.storage.usage_rollup import rebuild_rollups, refresh_rollups
+
+    if scope.was_dirty or _delta_is_wasteful(conn, touched):
+        rebuild_rollups(conn)
+    elif touched:
+        refresh_rollups(conn, touched)
+        # The delta covers exactly the conversations this run stored, and the flag
+        # was clean before them, so this scope may clear it (see ``DirtyScope``).
+        scope.settle(conn)
+    # Commit in every branch, including the no-op one: the pricing projection above
+    # may have written, and the caller restores its pragmas next, which SQLite
+    # refuses inside an open transaction.
+    conn.commit()
+
+
+def _delta_is_wasteful(conn: sqlite3.Connection, touched: set[str]) -> bool:
+    """Whether one grouped rebuild beats a per-conversation delta for this scope."""
+    if len(touched) < _DELTA_SCOPE_FLOOR:
+        return False
+    total = conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
+    return len(touched) * _DELTA_SCOPE_DIVISOR >= total
 
 
 def _count_stored(stats: IngestStats, harness_name: str, file_path: str, conversation, plan: _Plan) -> None:
