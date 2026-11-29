@@ -1050,6 +1050,7 @@ component App
 
                   // The plate's scale: each decade a mesh ($10 stands $>10). The last entry (no token) is the
                   // unpriced gutter under the scale: `–`, as unknown cost reads everywhere; plain text, not a mesh.
+                  // A reading on the concrete: `ink.soft` (Lc 70 on the Day floor; `ink.mute` is 59, under the bar).
                   if arrange == "plate" and not reading and not weighing
                     for d in sieve.decades key=d.token
                       // A label the loupe's cost reading lands on (its tag and its 2 px of ground, 20 px tall on the
@@ -1057,12 +1058,12 @@ component App
                       if d.token == ""
                         view position="absolute" left=(geo.width - geo.pad + 3) top=0 translate=`0px ${d.y - 6}px` z-index=3 title="unpriced" testId="decade-unpriced"
                           visibility=(max(d.y - costAt, costAt - d.y) < 17 ? "hidden" : "visible")
-                          text d.label class=Meta font-size=9 color="ink.mute"
+                          text d.label class=Meta font-size=9 color="ink.soft"
                       else
                         button press=toggle(d.token) appearance="none" position="absolute" left=(geo.width - geo.pad + 3) top=0 translate=`0px ${d.y - 6}px` cursor="pointer" tabindex=-1 z-index=3
                           visibility=(max(d.y - costAt, costAt - d.y) < 17 ? "hidden" : "visible")
                           aria-label=`Cost over ${d.label}. Sift by it.` title=`over ${d.label}` testId=`decade-${d.token}`
-                          text d.label class=Meta font-size=9 color="ink.mute"
+                          text d.label class=Meta font-size=9 color="ink.soft"
 
                   // The grain under the pointer, said in full on the loupe's card. It fades in fresh and never
                   // slides; its row washes too. The keys' twin is the row.

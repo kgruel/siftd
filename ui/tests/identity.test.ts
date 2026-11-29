@@ -6,7 +6,7 @@
 import { describe as group, expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { KEPT_P3_DARK, oklchOf, oklchOfP3 } from '../lib/field/palette';
+import { KEPT_P3_DARK, LIGHT, floorOf, oklchOf, oklchOfP3 } from '../lib/field/palette';
 import { P3_DARK } from '../lib/plates/palette';
 import { CHARS, MONO_EM, SANS_ADVANCE, SANS_UNITS, STAMP_ADVANCE, STAMP_PX, STAMP_TRACK, STAMP_UNITS, stampWidth } from '../lib/type';
 
@@ -66,6 +66,21 @@ group('the tokens, proved', () => {
         for (const g of ['page', 'raised', 'kept.wash']) expect([scheme, t, g, Math.abs(apcaLc(T[t]![i], T[g]![i])) >= 60]).toEqual([scheme, t, g, true]);
       }
     }
+  });
+
+  test('small text on the stage\'s own ground: ink.soft, kept.ink and moss on the floor as it reads (the Day concrete at its aggregate\'s mean, the bath by Night), |Lc| >= 60', () => {
+    // The floor the canvas stands in for is app.tamber's page with the aggregate laid over it by Day.
+    expect(LIGHT.page).toBe(T.page![0]);
+    for (const [scheme, i] of SCHEMES) {
+      const ground = floorOf(i === 1);
+      for (const t of ['ink.soft', 'kept.ink', 'moss']) expect([scheme, t, Math.abs(apcaLc(T[t]![i], ground)) >= 60]).toEqual([scheme, t, true]);
+    }
+    // `ink.mute` falls just under the bar on the Day concrete, so the stage's readings are set in ink.soft:
+    // the plate's cost scale (and the via/by strip's counts, parts.contract ShareLine).
+    expect(Math.abs(apcaLc(T['ink.mute']![0], floorOf(false)))).toBeLessThan(60);
+    const app = read('app.contract');
+    expect(app.match(/text d\.label class=Meta font-size=9 color="ink\.soft"/g)?.length).toBe(2);
+    expect(app).not.toMatch(/text d\.label class=Meta[^\n]*color="ink\.mute"/);
   });
 
   test('large display numerals: kept on page and raised, |Lc| >= 45', () => {
