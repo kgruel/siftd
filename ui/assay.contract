@@ -226,7 +226,8 @@ component AssayBody
                         for it in s.items key=it.key
                           StageButton(it=it, lit=(aimPlate == "flow" and (aimFocus == it.key or at.key == it.key)), press=twin(it.token, it.pooled), aim=aimOn("flow", it.key), unaim=aimOff)
 
-            // ---- Plates III and IV: the days and the hours, side by side when both fit.
+            // ---- Plates III and IV and Table V: the days, the hours and the tools, side by side as they fit
+            // (a long span's calendar takes the table's width; the dial and the tools then share a row).
             row column-gap=42 row-gap=42 flex-wrap="wrap" align-items="flex-start"
               column class=Slab flex=(assay.daysForm == "page" ? "0 1 auto" : "1 1 100%") testId="plate-days"
                 PlateHead(n=3, title="the days", note=`area ${weigh == "count" ? "conversations" : weigh} · colour the lab`, crop=assay.crop)
@@ -273,40 +274,40 @@ component AssayBody
                       button press=pick(d.token) appearance="none" cursor="pointer" class=Stamp padding="5px 7px" border="1px solid var(--line)" border-radius=2 color=(aimPlate == "dial" and aimFocus == d.key ? "kept.ink" : "ink.soft") aria-label=d.said focus=aimOn("dial", d.key) blur=aimOff testId=`weekday-${d.text}`
                         text d.text
 
-            // ---- Table V: the tools, and where they failed.
-            column class=Slab testId="table-tools"
-              PlateHead(n=5, title="the tools, and where they failed", note="calls · † failed", crop=assay.crop)
-              row column-gap=44 row-gap=24 flex-wrap="wrap" align-items="flex-start" padding=`12px ${assay.crop}px 18px`
-                column gap=0 width=assay.bodyW max-width="100%" min-width=0
-                  row gap=10 align-items="baseline" padding="0 0 10px" flex-wrap="wrap"
-                    button press=pick("has:error") appearance="none" cursor="pointer" class=Display font-size=28 color="ink" aria-label=`${assay.failedTotal} failed calls. Sift by them.` testId="failed-total"
-                      text `${assay.failedTotal}†`
-                    text `of ${assay.callsTotal} calls · ${assay.failRate}` class=FactStyle font-size=12.5
-                  row gap=10 class=Stamp padding="0 0 4px" border-bottom="1px solid var(--line)" aria-hidden=true
-                    text "tool" flex="0 0 10rem"
-                    text "calls" flex=1
-                    text "failed" flex="0 0 4.5rem" text-align="right"
-                    text "rate" flex="0 0 3.5rem" text-align="right"
-                    text "conv." flex="0 0 3.5rem" text-align="right"
-                  for t in assay.tools key=t.name
-                    ToolLine(t=t, pick=pick)
-                  if assay.shells.length > 0
-                    text "shell, by family" class=Stamp color="ink.soft" padding="18px 0 4px" border-bottom="1px solid var(--line)"
-                    for t in assay.shells key=t.name
+              // ---- Table V: the tools, and where they failed.
+              column class=Slab flex="1 1 560px" testId="table-tools"
+                PlateHead(n=5, title="the tools, and where they failed", note="calls · † failed", crop=assay.crop)
+                row column-gap=44 row-gap=24 flex-wrap="wrap" align-items="flex-start" padding=`12px ${assay.crop}px 18px`
+                  column gap=0 flex="2 1 26rem" min-width=0
+                    row gap=10 align-items="baseline" padding="0 0 10px" flex-wrap="wrap"
+                      button press=pick("has:error") appearance="none" cursor="pointer" class=Display font-size=28 color="ink" aria-label=`${assay.failedTotal} failed calls. Sift by them.` testId="failed-total"
+                        text `${assay.failedTotal}†`
+                      text `of ${assay.callsTotal} calls · ${assay.failRate}` class=FactStyle font-size=12.5
+                    row gap=10 class=Stamp padding="0 0 4px" border-bottom="1px solid var(--line)" aria-hidden=true
+                      text "tool" flex="0 0 10rem"
+                      text "calls" flex=1
+                      text "failed" flex="0 0 4.5rem" text-align="right"
+                      text "rate" flex="0 0 3.5rem" text-align="right"
+                      text "conv." flex="0 0 3.5rem" text-align="right"
+                    for t in assay.tools key=t.name
                       ToolLine(t=t, pick=pick)
-                // Margin notes: the tools that fail more than twice as often as the pan.
-                column gap=8 width=assay.marginW max-width="100%" min-width=0 padding=(assay.twoCols ? "52px 0 0" : "0")
-                  if assay.toolNotes.length > 0
-                    text "over twice the pan's rate" class=Stamp color="ink.soft"
-                  for n in assay.toolNotes key=n.tool
-                    row gap=6 flex-wrap="wrap" align-items="baseline" class=FactStyle font-size=11.5
-                      text "†" color="ink"
-                      button press=pick(n.token) appearance="none" cursor="pointer" color="ink" text-decoration="underline" aria-label=`${n.tool} failed ${n.failed} times. Sift by those failures.`
-                        text n.tool
-                      text `${n.failed} · ${n.rate} · ${n.conv} conv` color="ink.soft"
-                      if n.model != ""
-                        button press=pick(n.modelToken) appearance="none" cursor="pointer" color="ink.mute" text-decoration="underline" aria-label=`${n.model}. Sift by the model.`
-                          text n.model
+                    if assay.shells.length > 0
+                      text "shell, by family" class=Stamp color="ink.soft" padding="18px 0 4px" border-bottom="1px solid var(--line)"
+                      for t in assay.shells key=t.name
+                        ToolLine(t=t, pick=pick)
+                  // Margin notes: the tools that fail more than twice as often as the pan.
+                  column gap=8 flex="1 1 14rem" min-width=0 padding="6px 0 0"
+                    if assay.toolNotes.length > 0
+                      text "over twice the pan's rate" class=Stamp color="ink.soft"
+                    for n in assay.toolNotes key=n.tool
+                      row gap=6 flex-wrap="wrap" align-items="baseline" class=FactStyle font-size=11.5
+                        text "†" color="ink"
+                        button press=pick(n.token) appearance="none" cursor="pointer" color="ink" text-decoration="underline" aria-label=`${n.tool} failed ${n.failed} times. Sift by those failures.`
+                          text n.tool
+                        text `${n.failed} · ${n.rate} · ${n.conv} conv` color="ink.soft"
+                        if n.model != ""
+                          button press=pick(n.modelToken) appearance="none" cursor="pointer" color="ink.mute" text-decoration="underline" aria-label=`${n.model}. Sift by the model.`
+                            text n.model
 
             // ---- Section VI: the floors.
             column class=Slab id="floors" testId="floors"

@@ -325,3 +325,51 @@ test('the hatches are a section: the stipple is aggregate fixed to the canvas, a
   const rects = calls.filter((c) => c.op === 'strokeRect');
   expect(rects.length).toBeGreaterThanOrEqual(2);
 });
+
+// ---- Plates III and IV ------------------------------------------------------------------------
+
+test('the dial is a surveyor’s: a graduated ring, stamped quarters, one pyrite needle on the busiest hour', async () => {
+  const { dialOf, HOUR_ANGLE } = await import('../lib/dial');
+  const { drawDial, dialGeometry } = await import('../lib/plates/time');
+  const hr = (h: number) => ({ start: Date.UTC(2026, 10, 16, h, 10) / 1000, weight: 1, lab: 'anthropic' });
+  const dial = dialOf([hr(9), hr(14), hr(14), hr(14), hr(20)], 0, ['anthropic']);
+  expect(dial.busiest).toBe(14);
+  const { ctx, calls } = fakeCtx();
+  const p = palette(false);
+  drawDial(ctx, p, { dial, oreOf: () => 'ore.clay', px: -1, py: -1, focus: '' }, frame(380, 380));
+  // The graduation: 96 ticks, a quarter hour each, in one stroke.
+  const moves = calls.filter((c) => c.op === 'moveTo').length;
+  expect(moves).toBeGreaterThanOrEqual(96);
+  // The quarters are stamped, not set in the telemetry face.
+  const fonts = calls.filter((c) => c.op === '=font').map((c) => String(c.args[0]));
+  expect(fonts.some((f) => f.includes('Departure Mono'))).toBe(true);
+  const texts = calls.filter((c) => c.op === 'fillText').map((c) => String(c.args[0]));
+  for (const q of ['00', '06', '12', '18']) expect(texts).toContain(q);
+  // One pyrite needle: its tip on the busiest hour's middle, inside the rim.
+  const g = dialGeometry(380);
+  const kept = calls.findIndex((c) => c.op === '=fillStyle' && c.args[0] === p.kept);
+  expect(kept).toBeGreaterThan(-1);
+  const tip = calls.slice(kept).find((c) => c.op === 'moveTo')!.args as number[];
+  const angle = (Math.atan2(tip[0]! - g.cx, -(tip[1]! - g.cy)) + 2 * Math.PI) % (2 * Math.PI);
+  expect(angle / HOUR_ANGLE).toBeCloseTo(14.5, 3);
+  expect(Math.hypot(tip[0]! - g.cx, tip[1]! - g.cy)).toBeLessThan(g.rimInner);
+  // Nothing on the dial blurs.
+  expect(calls.some((c) => c.op === '=shadowBlur' && Number(c.args[0]) > 0)).toBe(false);
+});
+
+test('the calendar drafts a tick for every week, longer where a month begins', async () => {
+  const { daysOf } = await import('../lib/days');
+  const { weekTicks } = await import('../lib/plates/time');
+  const day = (m: number, d: number) => ({ start: Date.UTC(2026, m, d, 12) / 1000, weight: 1, lab: 'a' });
+  const days = daysOf([day(0, 5), day(5, 10), day(10, 20)], { utcOffset: 0, width: 1100 });
+  expect(days.form).toBe('bands');
+  const { ctx, calls } = fakeCtx();
+  weekTicks(ctx, palette(false), days);
+  const ticks = calls.filter((c) => c.op === 'lineTo').map((c, i) => [calls.filter((k) => k.op === 'moveTo')[i]!.args, c.args] as const);
+  const weeks = days.labels.filter((l) => l.kind === 'week').length;
+  expect(ticks.length).toBe(weeks);
+  const lengths = ticks.map(([a, b]) => Math.abs((b[1] as number) - (a[1] as number)));
+  // Twelve months begin in the year's band: twelve long ticks, the rest short.
+  expect(lengths.filter((l) => l === 5).length).toBe(12);
+  expect(lengths.filter((l) => l === 2).length).toBe(weeks - 12);
+});
