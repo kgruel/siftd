@@ -211,7 +211,9 @@ group('the arcs\' geometry', () => {
       for (let q = 0; q < g.n; q++) {
         const x0 = g.arc[q * 8]!, y0 = g.arc[q * 8 + 1]!;
         expect(x0).toBeGreaterThanOrEqual(b.x0);
-        expect(x0).toBeLessThanOrEqual(b.x1);
+        expect(x0).toBeLessThanOrEqual(b.x1 + 1);
+        // The plate's drift lies on its side, its foot on the wire: each leaves from there, at its own cost height.
+        if (b.drift) { expect(x0).toBeCloseTo(b.drift.base + 0.5, 3); expect(y0).toBeCloseTo(t.y[g.i[q]!]!, 3); }
         // On the surface there (not inside the body, not floating above it).
         if (!b.drift) {
           const top = Math.min(skyAt(b.sky, x0, b.floor), ...[-1, 0, 1].map((d) => skyAt(b.sky, x0 + d, b.floor)));

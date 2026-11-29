@@ -416,8 +416,9 @@ function bayTop(t: Targets, m: number): { x0: number; top: Float32Array } {
   if (b.drift) {
     const s = b.drift;
     for (let k = 0; k < s.n; k++) {
+      // (A sliver of a few dear grains against the wire is no wall.)
       const reach = s.tops[(s.layers - 1) * s.n + k]!;
-      if (reach < 0.75) continue;
+      if (reach < 2.5) continue;
       const y = s.s0 + k * s.ds;
       for (let x = Math.max(x0, Math.ceil(s.base - reach)); x <= Math.min(x0 + top.length - 1, s.base); x++) top[x - x0] = Math.min(top[x - x0]!, y);
     }
@@ -431,9 +432,14 @@ function bayTop(t: Targets, m: number): { x0: number; top: Float32Array } {
   return { x0, top };
 }
 
-/** Where an arc leaves: the crest above the grain's place (a crest jewel's own top), or just right of the readout if that is above it. */
+/**
+ * Where an arc leaves: the crest above the grain's place (a crest jewel's own top), or just right of
+ * the readout if that is above it. The plate's drift lies on its side, its crest facing upstream and its
+ * foot on the wire: there each grain leaves from the foot at its own cost height, so the fan keeps cost.
+ */
 function launchOf(t: Targets, i: number, m: number, surf: { x0: number; top: Float32Array }): [number, number] {
   const b = t.bays[m]!, at = (x: number) => surf.top[Math.round(x) - surf.x0] ?? b.floor;
+  if (b.drift) return [b.drift.base + 0.5, t.y[i]!];
   let x = Math.min(b.x1 - 0.5, Math.max(b.x0 + 0.5, t.x[i]!));
   const box = readoutBox(t, m);
   if (box && x >= box.x0 - 2 && x <= box.x1 + 2 && at(x) > box.y0 && box.x1 + 3 < b.x1 - 1) {
@@ -464,7 +470,8 @@ function arcsOf(t: Targets, g: Ghosts): void {
   const surf = new Float32Array(W).fill(Infinity);
   const put = (x0: number, top: ArrayLike<number>) => { for (let k = 0; k < top.length; k++) { const x = x0 + k; if (x >= 0 && x < W) surf[x] = Math.min(surf[x]!, top[k]!); } };
   const tops = t.bays.map((b, m) => (b.mode === 'none' ? null : bayTop(t, m)));
-  tops.forEach((s) => { if (s) put(s.x0, s.top); });
+  // (A drift's own arcs leave from its foot on the wire, rightwards: its body is behind them.)
+  tops.forEach((s, m) => { if (s && !(m === g.bay && t.bays[m]!.drift)) put(s.x0, s.top); });
   // The pan's heap or columns (not the plate's scatter, which arcs fly through like the sky).
   if (t.sky && t.mode !== 'plate') put(Math.round(t.sky.x0), t.sky.top);
   const boxes = t.bays.map((_, m) => readoutBox(t, m)).filter((b): b is NonNullable<typeof b> => b !== null);
@@ -472,7 +479,7 @@ function arcsOf(t: Targets, g: Ghosts): void {
   const ceil0 = (x: number) => (x < panLeft ? BAY_TOP - NAMEPLATE_GAP : t.fieldY + FIELD_GAP);
   // (On the plate a bay's dearest can rest above its nameplate's foot: an arc from one may start up there.)
   let reach = Infinity;
-  const ceil = (x: number) => Math.min(ceil0(x), reach);
+  const ceil = (x: number) => (x < panLeft ? Math.min(ceil0(x), reach) : ceil0(x));
   const span = Math.max(1, t.width - t.bays[0]!.x0);
   const own = tops[g.bay]!;
   const S = 24;
