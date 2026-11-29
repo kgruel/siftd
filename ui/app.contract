@@ -973,7 +973,9 @@ component App
                   view position="absolute" top=geo.stageH left=0 right=0 height=1 background-color="line" aria-hidden=true
 
                   // Concrete by Day: a fine aggregate tooth in the slate ink, multiplied, rasterised once. The bath by
-                  // Night is clean. Texture never carries data. Registration marks hold the stage's four corners.
+                  // Night is clean. Texture never carries data. Registration marks hold the stage's corners, each in the
+                  // 14 px crop margin and at least 4 px clear of any glyph or box: three of them, since the hopper's key
+                  // stands in the top-left corner's margin (5.5 px in when it has risen), where no mark fits clear of it.
                   svg position="absolute" top=0 left=0 width=geo.width height=geo.stageH pointer-events="none" aria-hidden=true testId="texture"
                     defs
                       filter id="fibre" x=0 y=0 width=1 height=1 color-interpolation-filters="sRGB"
@@ -981,7 +983,7 @@ component App
                         feColorMatrix type="matrix" values="0 0 0 0 0.07  0 0 0 0 0.12  0 0 0 0 0.18  0 0 0 1.25 -0.1"
                     if not dark
                       rect x=0 y=0 width="100%" height="100%" filter="url(#fibre)" mix-blend-mode="multiply" opacity=0.075
-                    path d=`M4.5 12V4.5H12M${geo.width - 12} 4.5H${geo.width - 4.5}V12M4.5 ${geo.stageH - 12}V${geo.stageH - 4.5}H12M${geo.width - 12} ${geo.stageH - 4.5}H${geo.width - 4.5}V${geo.stageH - 12}`
+                    path d=`M${geo.width - 12} 4.5H${geo.width - 4.5}V12M4.5 ${geo.stageH - 12}V${geo.stageH - 4.5}H12M${geo.width - 12} ${geo.stageH - 4.5}H${geo.width - 4.5}V${geo.stageH - 12}`
                       fill="none" stroke=(dark ? "var(--ink.soft)" : "var(--ink.mute)") stroke-width=1 stroke-opacity=0.6
 
                   // Every grain, on the stage: held in the bays, the heap or the plate in the pan's

@@ -75,6 +75,16 @@ group('the floor is formwork, surveyed from the pan\'s edge and the floor line',
     expect(contract).toMatch(/svg position="absolute" top=geo\.fieldY left=0 width=geo\.width height=geo\.fieldH pointer-events="none" aria-hidden=true testId="formwork"/);
   });
 
+  test('registration marks hold the stage\'s corners in the crop margin, 4 px clear of any box: none in the top-left, where the hopper\'s key stands', () => {
+    const marks = /path d=`(M[^`]*)`\n\s+fill="none" stroke=\(dark \? "var\(--ink\.soft\)" : "var\(--ink\.mute\)"\)/.exec(contract);
+    expect(marks).not.toBeNull();
+    const starts = marks![1]!.match(/M[^MHV]*/g)!;
+    expect(starts.length).toBe(3);
+    // No arm near the top-left corner (the risen hopper key's box starts at 5.5, 6).
+    expect(starts).not.toContain('M4.5 12');
+    expect(marks![1]).not.toMatch(/M4\.5 (4\.5|12)[VH]/);
+  });
+
   test('by Day the aggregate tooth; by Night the bath is clean; the texture stays for the journeys', () => {
     expect(contract).toContain('testId="texture"');
     expect(contract).toMatch(/if not dark\n\s+rect x=0 y=0 width="100%" height="100%" filter="url\(#fibre\)"/);
