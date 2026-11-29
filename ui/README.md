@@ -374,7 +374,12 @@ main thread):
   20,000, a query about a microsecond).
 - **A canvas sees one colour of the design**, its own `currentColor`, so the
   field's and the plates' palettes are tables in TypeScript held equal to
-  `app.tamber` by a unit test.
+  `app.tamber` by a unit test. A canvas can declare its bitmap's colour space
+  (`color-space="display-p3"`, HTML's `getContext` setting), and the field's
+  draw then paints dark mode's ores past sRGB (`RAMPS_P3_DARK`); the field's
+  canvases do not declare it, because in headless Chromium's software raster
+  it added about 1.5 to 1.8 ms to a pointer move at device scale 2 (both
+  archives, four interleaved runs each).
 - **Timing traps.** The step clock restarts on a retarget, or the first step
   after an idle spell covers minutes and the grains teleport. An args draw runs
   in the input's task and a frame draw in the animation frame, so a pointer move

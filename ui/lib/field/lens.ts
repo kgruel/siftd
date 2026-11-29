@@ -112,32 +112,49 @@ export function reveal(t: Targets, fx: number, m: number): Reveal {
   let tallest = 1;
   for (let c = Math.max(0, c0 - 2); c <= Math.min(C.count - 1, c1 + 2); c++) tallest = Math.max(tallest, C.start[c + 1]! - C.start[c]!);
   const room = t.fieldH - 3;
-  let bp: number = REVEAL_PITCHES[REVEAL_PITCHES.length - 1]!, per = 1;
+  let bp: number = REVEAL_PITCHES[REVEAL_PITCHES.length - 1]!, per = 1, rp = bp;
   for (const q of REVEAL_PITCHES) {
-    const pr = Math.max(1, Math.floor(cw / q));
-    if (Math.ceil(tallest / pr) * q <= room) { bp = q; per = pr; break; }
-    if (q === REVEAL_PITCHES[REVEAL_PITCHES.length - 1]) { bp = q; per = pr; }
+    const pr = Math.max(1, Math.floor(cw / q)), lift = rowPitch(q, cw / pr);
+    if ((Math.ceil(tallest / pr) - 1) * lift + q <= room) { bp = q; per = pr; rp = lift; break; }
+    if (q === REVEAL_PITCHES[REVEAL_PITCHES.length - 1]) { bp = q; per = pr; rp = lift; }
   }
   const floorY = t.fieldY + t.fieldH, gap = bp >= 4 ? 1.2 : 0.5, x0 = fx - LOUPE_R, x1 = fx + LOUPE_R;
   let n = 0;
   for (let c = c0; c <= c1; c++) n += C.start[c + 1]! - C.start[c]!;
   const out: Reveal = { seq: t.seq, fx, m, x0, x1, pitch: bp, n: 0, i: new Int32Array(n), x: new Float32Array(n), y: new Float32Array(n), r: new Float32Array(n) };
-  const rows = Math.max(1, Math.floor(room / bp));
+  const rows = Math.max(1, Math.floor((room - bp) / rp) + 1);
   for (let c = c0; c <= c1; c++) {
     const left = fx + (k.x0 + c * p - fx) * m, slot = cw / per;
     for (let q = C.start[c]!, j = 0; q < C.start[c + 1]!; q++, j++) {
       const i = C.items[q]!, row = Math.min(rows - 1, Math.floor(j / per));
-      const x = left + ((j % per) + 0.5) * slot;
+      const x = left + revealSlot(j % per, row) * slot;
       if (x < x0 || x > x1) continue;
       out.i[out.n] = i;
       out.x[out.n] = x;
-      out.y[out.n] = floorY - (row + 0.5) * bp;
+      out.y[out.n] = floorY - bp / 2 - row * rp;
       out.r[out.n] = Math.max(0.5, ((bp - gap) / 2) * REVEAL_SIZE[t.size[i]! & 3]!);
       out.n++;
     }
   }
   revealMemo = out;
   return out;
+}
+
+/**
+ * Where the k-th bead of a row sits across its column, in slots from the column's left edge: odd
+ * rows are shifted half a slot (offset packing, as beads settle), so a row's beads rest in the
+ * hollows of the row under it. The shift is the same in every column, so columns keep to time.
+ */
+export const revealSlot = (k: number, row: number): number => k + 0.5 + (row % 2 === 1 ? 0.5 : 0);
+
+/**
+ * The rise between rows of beads of pitch q set `slot` apart across: offset rows nest, so a bead
+ * clears the two it rests on by its pitch (√(q² − (slot/2)²)), and never less than half a pitch,
+ * so a bead also clears the one two rows down.
+ */
+export function rowPitch(q: number, slot: number): number {
+  const h = slot / 2;
+  return h >= q ? q / 2 : Math.max(q / 2, Math.sqrt(q * q - h * h));
 }
 
 /** Where the field shows grain i to a pointer at (px, py): through the loupe's reveal, its fisheye, or at rest. */
