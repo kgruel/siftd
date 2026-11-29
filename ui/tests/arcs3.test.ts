@@ -236,6 +236,37 @@ group('on the compartments every pile says its own count, and the counts make th
   }
 });
 
+group('dense compartments: an arc that cannot clear the columns is only its rise', () => {
+  test('no drawn piece of any arc lies in a column (nor in the gaps beyond one it cannot clear); a cut arc fades out before it', () => {
+    for (const [width, n] of [[1440, 3000], [1440, 1000], [900, 3000]] as const) {
+      resetGhosts();
+      const t = where(width, n), g = ghostsOf(t, 0), s = ghostStrokes(t, g), sky = t.sky!, floor = t.fieldY + t.fieldH;
+      const lv = new Int16Array(g.n * ARC_SEGS);
+      for (let b = 0; b + 1 < s.arcStart.length; b++) for (let j = s.arcStart[b]!; j < s.arcStart[b + 1]!; j++) lv[s.arcAt[j]!] = (b % ARC_LEVELS) + 1;
+      const bez = (o: number, d: number, u: number) => { const v = 1 - u; return v * v * v * s.seg[o + d]! + 3 * v * v * u * s.seg[o + d + 2]! + 3 * v * u * u * s.seg[o + d + 4]! + u * u * u * s.seg[o + d + 6]!; };
+      let cut = 0;
+      for (let q = 0; q < g.n; q++) {
+        if (g.cut[q]! < Infinity) cut++;
+        for (let k = 0; k < ARC_SEGS; k++) {
+          if (lv[q * ARC_SEGS + k] === 0) continue;
+          const o = (q * ARC_SEGS + k) * 8;
+          for (let m = 0; m <= 8; m++) {
+            const x = bez(o, 0, m / 8), y = bez(o, 1, m / 8), top = skyAt(sky, x, Infinity);
+            if (Math.abs(x - g.arc[q * 8 + 6]!) < g.br[q]! + 2.5 || top >= floor - 0.5) continue;
+            expect([width, n, q, y <= top + 0.01]).toEqual([width, n, q, true]);
+          }
+        }
+        // A cut one fades: its last drawn piece fainter than its strongest.
+        if (g.cut[q]! < Infinity && g.w[q]! > 0) {
+          const drawn = range(0, ARC_SEGS).map((k) => lv[q * ARC_SEGS + k]!).filter((v) => v > 0);
+          if (drawn.length > 2) expect(drawn[drawn.length - 1]!).toBeLessThan(Math.max(...drawn));
+        }
+      }
+      if (n === 3000) expect(cut).toBeGreaterThan(10);
+    }
+  });
+});
+
 group('R2: the new-strata zone is kept at layout time, never over OTHER', () => {
   for (const [width, n, arrange] of [[1440, 1000, 'ws'], [1440, 3000, 'ws'], [900, 1000, 'ws'], [900, 3000, 'ws']] as const) {
     test(`${width} px, ${n} conversations: right of the last compartment by its gap, inside the field, its label whole; arcs into it pass over OTHER`, () => {
