@@ -4,7 +4,10 @@ This module provides programmatic access to siftd functionality.
 CLI commands are thin wrappers over these functions.
 """
 
-from siftd.api import caveats as _caveats  # noqa: F401  — registers producers at import time
+# The caveat producers are registered on first import of siftd.api.caveats.
+# Importing it from here would make every CLI start (ingest, query, peek) pay
+# ~50 ms of doctor/storage imports for producers only dispatch can run; both
+# call sites import it themselves, right before run_producers().
 from siftd.api.adapters import (
     AdapterInfo,
     list_adapters,
