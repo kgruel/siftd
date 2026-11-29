@@ -17,7 +17,7 @@ import { drawPlate, plateSurfaces, plates } from '../lib/plates';
 // ---- A context that records what is drawn ------------------------------------------
 
 interface Call { op: string; args: unknown[] }
-function fakeCtx(fill = '#1c1a16') {
+function fakeCtx(fill = '#131f2e') {
   const calls: Call[] = [];
   const state: Record<string, unknown> = { fillStyle: fill, strokeStyle: '#000', globalAlpha: 1, font: '10px x' };
   const ctx = new Proxy({} as Record<string, unknown>, {
@@ -47,16 +47,16 @@ test('the plates draw app.tamber’s colours, light and dark', () => {
     expect(line, token).toBeDefined();
     expect(line!).toContain(`light-dark(${light}, ${dark})`);
   }
-  expect(palette(false).ink).toBe('#1c1a16');
-  expect(palette(true).ores['ore.jade']).toBe('#6fc3a0');
+  expect(palette(false).ink).toBe('#131f2e');
+  expect(palette(true).ores['ore.jade']).toBe('#54c6bd');
   // P3 only on obsidian, where the ores glow; paper keeps its sRGB inks.
   expect(palette(true, true).ores['ore.clay']).toStartWith('color(display-p3');
-  expect(palette(false, true).ores['ore.clay']).toBe('#b25a3e');
+  expect(palette(false, true).ores['ore.clay']).toBe('#bc533b');
   expect(alpha('#102030', 0.5)).toBe('rgba(16, 32, 48, 0.500)');
   expect(alpha('color(display-p3 1 0 0)', 0.25)).toBe('color(display-p3 1 0 0 / 0.250)');
-  expect(darkFromInk('#e9e4d8')).toBe(true);
-  expect(darkFromInk('#1c1a16')).toBe(false);
-  expect(darkFromInk('rgb(233, 228, 216)')).toBe(true);
+  expect(darkFromInk('#eaf0f6')).toBe(true);
+  expect(darkFromInk('#131f2e')).toBe(false);
+  expect(darkFromInk('rgb(234, 240, 246)')).toBe(true);
 });
 
 // ---- Time ----------------------------------------------------------------------------
@@ -225,14 +225,14 @@ test('the flow draws ribbons in their lab’s ore, and lights a lineage then res
   const resting = drawFlow(ctx, p, { geo: { flow, vertical: false }, moving: false, lit: '', still: false, labOf: () => 'anthropic' }, frame(750, 330, 0), 1);
   expect(resting).toBe(false);
   const fills = calls.filter((c) => c.op === '=fillStyle').map((c) => String(c.args[0]));
-  expect(fills.some((f) => f.startsWith('rgba(178, 90, 62'))).toBe(true);
+  expect(fills.some((f) => f.startsWith('rgba(188, 83, 59'))).toBe(true);
   expect(calls.some((c) => c.op === '=globalCompositeOperation' && c.args[0] === 'multiply')).toBe(true);
   // Lit: the fade asks for frames for 120 ms, then stops.
   const lit = { geo: { flow, vertical: false }, moving: false, lit: 'harness:codex_cli', still: false, labOf: () => 'openai' };
   expect(drawFlow(fakeCtx().ctx, p, lit, frame(750, 330, 1000), 1)).toBe(true);
   expect(drawFlow(fakeCtx().ctx, p, lit, frame(750, 330, 1200), 1)).toBe(false);
   // Obsidian screens its ribbons.
-  const { ctx: d, calls: dc } = fakeCtx('#e9e4d8');
+  const { ctx: d, calls: dc } = fakeCtx('#eaf0f6');
   drawFlow(d, palette(true, true), { ...lit, lit: '' }, frame(750, 330, 2000), 1);
   expect(dc.some((c) => c.op === '=globalCompositeOperation' && c.args[0] === 'screen')).toBe(true);
 });

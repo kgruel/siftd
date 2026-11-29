@@ -260,7 +260,8 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
       // One device px thick, two long.
       const dot = 1 / Math.max(1, scale), w = s.side === 0 ? 2 * dot : dot, h = s.side === 0 ? dot : 2 * dot;
       for (let pass = 0; pass < 2; pass++) {
-        c.fillStyle = pass === 0 ? (P.dark ? 'rgba(255, 244, 226, 0.07)' : 'rgba(255, 252, 244, 0.18)') : (P.dark ? 'rgba(0, 0, 0, 0.16)' : 'rgba(40, 28, 16, 0.08)');
+        // Lit flecks in plaster white or blueprint chalk; dark ones in the slate ink or the bath's plate edge.
+        c.fillStyle = pass === 0 ? (P.dark ? 'rgba(234, 240, 246, 0.07)' : 'rgba(255, 255, 255, 0.18)') : (P.dark ? 'rgba(4, 8, 16, 0.16)' : 'rgba(19, 31, 46, 0.08)');
         for (let q = pass; q < count; q += 2) {
           const u = fract(Math.sin((q + 1) * 12.9898 + seed * 78.233) * 43758.5453);
           const v = fract(Math.sin((q + 1) * 39.3468 + seed * 11.135) * 24634.6345);

@@ -1176,7 +1176,7 @@ function drawReveal(c: C, P: Paint, t: Targets, fx: number, strength: number, sc
   c.fillStyle = P.t.page;
   c.fillRect(r.x0, y0, r.x1 - r.x0, h);
   // Its soft inner highlight, a few px in from each edge.
-  const sheen = P.dark ? 'rgba(233, 228, 216, ' : 'rgba(255, 255, 255, ';
+  const sheen = P.dark ? 'rgba(234, 240, 246, ' : 'rgba(255, 255, 255, ';
   const strong = P.dark ? 0.1 : 0.85;
   if (typeof c.createLinearGradient === 'function') {
     for (const [from, to] of [[r.x0, r.x0 + GLASS_SHEEN], [r.x1, r.x1 - GLASS_SHEEN]] as const) {

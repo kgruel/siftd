@@ -1,31 +1,35 @@
-// The field's colours, light and dark. A draw cannot read a token (a canvas sees
+// The field's colours, Day (concrete) and Night (the cyanotype bath). A draw cannot read a token (a canvas sees
 // only its own `currentColor`), so the tokens the field paints with are copied
 // here from app.tamber, and tests/field.test.ts holds the two equal.
 //
 // Grain colours are the lab's ore, one ramp a lab (RAMPS). Dark mode also carries
 // a Display-P3 form of each ramp ("minerals under ultraviolet"): the same
-// lightness and hue, its chroma pushed past sRGB (RAMPS_P3_DARK). It is drawn
+// lightness and hue, its chroma pushed past sRGB (RAMPS_P3_DARK), and the kept pyrite likewise
+// (KEPT_P3_DARK). It is drawn
 // only when the canvas's bitmap is P3 (draw.ts asks the canvas); otherwise the
 // sRGB ramp is drawn.
 
 /** The tokens the field draws with, in this order in LIGHT and DARK. */
 export const TOKENS = [
   'ore.clay', 'ore.jade', 'ore.lapis', 'ore.slate',
-  'ink', 'ink.soft', 'ink.mute', 'ink.faint', 'line', 'line.soft', 'kept', 'kept.wash', 'page', 'raised', 'sunk',
+  'ink', 'ink.soft', 'ink.mute', 'ink.faint', 'line', 'line.soft', 'line.strong', 'kept', 'kept.ink', 'kept.wash', 'moss', 'shadow',
+  'page', 'raised', 'sunk',
 ] as const;
 export type Token = typeof TOKENS[number];
 
 export const LIGHT: Record<Token, string> = {
-  'ore.clay': '#b25a3e', 'ore.jade': '#2f7d61', 'ore.lapis': '#3f63ad', 'ore.slate': '#7a7365',
-  ink: '#1c1a16', 'ink.soft': '#4f4a40', 'ink.mute': '#686152', 'ink.faint': '#a39c8b',
-  line: '#d6cfbf', 'line.soft': '#e4decf', kept: '#8f5f10', 'kept.wash': '#efe1c1',
-  page: '#f3efe6', raised: '#fbf8f1', sunk: '#e9e4d7',
+  'ore.clay': '#bc533b', 'ore.jade': '#1d716b', 'ore.lapis': '#2658a8', 'ore.slate': '#6f7e8d',
+  ink: '#131f2e', 'ink.soft': '#3d4b5c', 'ink.mute': '#586573', 'ink.faint': '#8b949e',
+  line: '#bdc3ba', 'line.soft': '#cdd2ca', 'line.strong': '#131f2e', kept: '#ad7408', 'kept.ink': '#7d5402', 'kept.wash': '#e8dfc5',
+  moss: '#4a6718', shadow: '#131f2e',
+  page: '#e3e5df', raised: '#f2f3ee', sunk: '#d8dbd3',
 };
 export const DARK: Record<Token, string> = {
-  'ore.clay': '#dc8d70', 'ore.jade': '#6fc3a0', 'ore.lapis': '#8aa9ea', 'ore.slate': '#a39c8b',
-  ink: '#e9e4d8', 'ink.soft': '#bdb6a6', 'ink.mute': '#979080', 'ink.faint': '#5e584c',
-  line: '#2c2922', 'line.soft': '#1f1d18', kept: '#e2ad4e', 'kept.wash': '#2b2211',
-  page: '#11100d', raised: '#191712', sunk: '#0b0a08',
+  'ore.clay': '#e6836b', 'ore.jade': '#54c6bd', 'ore.lapis': '#61a2ea', 'ore.slate': '#77889b',
+  ink: '#eaf0f6', 'ink.soft': '#becde1', 'ink.mute': '#a8bbd3', 'ink.faint': '#415978',
+  line: '#213552', 'line.soft': '#17273e', 'line.strong': '#406291', kept: '#f4be42', 'kept.ink': '#f4be42', 'kept.wash': '#2a2715',
+  moss: '#9edcae', shadow: '#040810',
+  page: '#0b1421', raised: '#121f31', sunk: '#070e18',
 };
 
 /** The ores in grain-colour order: a grain's colour index is its place here. */
@@ -162,6 +166,10 @@ export const RAMPS_P3_DARK: Ramp[] = ORES.map((o) => {
   const [L, C, H] = oklchOf(DARK[o]), k = RAMP_STEP.dark, x = P3_CHROMA;
   return { shade: p3String(p3OfOklch(L + k.shade, C * k.shadeC * x, H)), base: p3String(p3OfOklch(L, C * x, H)), tint: p3String(p3OfOklch(L + k.tint, C * k.tintC * x, H)) };
 });
+/** Night's pyrite on a P3 canvas: the token's lightness and hue, its chroma pushed past sRGB ("luminous"). */
+export const KEPT_P3_DARK = (() => { const [L, C, H] = oklchOf(DARK.kept); return p3String(p3OfOklch(L, C * P3_CHROMA, H)); })();
+/** An sRGB token pushed past sRGB on a P3 canvas, as the ores and the pyrite are: its lightness and hue kept. */
+export const p3Pushed = (h: string): string => { const [L, C, H] = oklchOf(h); return p3String(p3OfOklch(L, C * P3_CHROMA, H)); };
 /** The ramps a paint draws with: dark mode's P3 ramps on a P3 canvas, else the sRGB ones. */
 export const rampsOf = (P: { dark: boolean; p3: boolean }): Ramp[] => (P.dark ? (P.p3 ? RAMPS_P3_DARK : RAMPS.dark) : RAMPS.light);
 export const rgba = (h: string, a: number) => {
@@ -230,8 +238,9 @@ export function paint(dark: boolean, p3 = false): Paint {
     comb: rgba(t.line, 1),
     combLit: rgba(t['ink.soft'], 0.9),
     wash: rgba(t.kept, dark ? 0.16 : 0.12),
-    glint: dark ? 'rgba(255, 246, 228, 0.55)' : 'rgba(255, 255, 255, 0.5)',
-    rim: 'rgba(28, 26, 22, 0.28)',
+    // A bead's catch-light: plaster white under the sun, blueprint chalk in the bath.
+    glint: dark ? 'rgba(234, 240, 246, 0.55)' : 'rgba(255, 255, 255, 0.5)',
+    rim: rgba(LIGHT.ink, 0.28),
     tick: rgba(t['ink.soft'], 1),
   };
   cache.set(key, p);

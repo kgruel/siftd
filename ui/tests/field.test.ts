@@ -41,7 +41,7 @@ group('the palette', () => {
   test('the scheme is read from the ink', () => {
     expect(darkFromInk(LIGHT.ink)).toBe(false);
     expect(darkFromInk(DARK.ink)).toBe(true);
-    expect(darkFromInk('rgb(233, 228, 216)')).toBe(true);
+    expect(darkFromInk('rgb(234, 240, 246)')).toBe(true);
   });
 });
 
@@ -273,13 +273,13 @@ group('the loupe', () => {
 /** A context that records every call: what the recorder would see. */
 function fake() {
   const calls: string[] = [];
-  const ctx: any = new Proxy({ fillStyle: '#1c1a16', strokeStyle: '', lineWidth: 1, globalAlpha: 1, globalCompositeOperation: 'source-over', shadowBlur: 0, shadowColor: '' }, {
+  const ctx: any = new Proxy({ fillStyle: '#131f2e', strokeStyle: '', lineWidth: 1, globalAlpha: 1, globalCompositeOperation: 'source-over', shadowBlur: 0, shadowColor: '' }, {
     get(target, k) {
       if (k in target) return (target as any)[k];
       return (...a: unknown[]) => { calls.push(String(k)); void a; };
     },
     set(target, k, v) {
-      if (k === 'fillStyle' && v === 'currentColor') v = '#1c1a16';
+      if (k === 'fillStyle' && v === 'currentColor') v = '#131f2e';
       (target as any)[k] = v; calls.push(`set:${String(k)}`); return true;
     },
   });
