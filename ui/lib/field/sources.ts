@@ -38,8 +38,9 @@ export function took(ms: number): string {
 // The card's two fact lines are monospaced (Ioskeley Mono: 0.6 em a character), so their widths
 // are known here without measuring: the meta line is `Plate` (10.5 px, uppercase, 1.1 px tracked:
 // 7.42 px a character, measured), the figures line is 11.5 px (6.93 px). The title is set in
-// Newsreader and is the one line that may end in an ellipsis; it is estimated generously.
-export const CARD = { min: 320, max: 560, pad: 24, plate: 7.45, fact: 6.95, serif: 6.4, title: 20, model: 14, gapMeta: 10, gapFacts: 12 } as const;
+// Newsreader and is the one line that may end in an ellipsis. The card is never narrower than it
+// was (440 px), so a title has the room it had.
+export const CARD = { min: 440, max: 560, step: 40, pad: 24, plate: 7.45, fact: 6.95, model: 14, gapMeta: 10, gapFacts: 12 } as const;
 
 /** The meta line's facts, in the order they are dropped when it is too long (`when` always stays). */
 export const META_DROP = ['took', 'model', 'workspace'] as const;
@@ -59,16 +60,18 @@ const factsWidth = (f: CardFacts) => {
 };
 
 /**
- * Fit the card: its width is its longest line (the title as far as it goes) within CARD.min and
- * CARD.max; a fact line longer than the most room drops whole facts, in the set order, until it
- * fits. Nothing is ever cut inside a word or a number.
+ * Fit the card: its width is its longer fact line within CARD.min and CARD.max; a fact line longer
+ * than the most room drops whole facts, in the set order, until it fits. Nothing is ever cut
+ * inside a word or a number.
  */
 export function fitCard(f: CardFacts): { facts: CardFacts; w: number } {
   const room = CARD.max - CARD.pad, out = { ...f };
   for (const k of META_DROP) { if (metaWidth(out) <= room) break; out[k] = ''; }
   for (const k of FACTS_DROP) { if (factsWidth(out) <= room) break; out[k] = ''; }
-  const title = CARD.title + out.title.length * CARD.serif;
-  const w = Math.ceil(Math.min(CARD.max, Math.max(CARD.min, Math.max(metaWidth(out), factsWidth(out), title) + CARD.pad)));
+  // The fact lines set the width (the title, set in Newsreader, ends in an ellipsis where it must);
+  // in steps of CARD.step, so the card keeps its size, and its layer, from grain to grain.
+  const want = Math.max(metaWidth(out), factsWidth(out)) + CARD.pad;
+  const w = Math.min(CARD.max, Math.max(CARD.min, Math.ceil(want / CARD.step) * CARD.step));
   return { facts: out, w };
 }
 
