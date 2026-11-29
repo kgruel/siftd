@@ -297,8 +297,10 @@ proves the pairs with APCA 0.0.98G-4g and the ores apart in OKLab):
 | `line.strong` | `#131f2e` | `#406291` | structural borders: a slab's edge, a key's |
 | `kept` / `kept.ink` / `kept.wash` | `#ad7408` / `#7d5402` / `#e8dfc5` | `#f4be42` / `#f4be42` / `#2a2715` | pyrite: fills and large numerals / small text / the selected row |
 | `moss` | `#4a6718` | `#9edcae` | the one living accent: text and hairlines, never a data fill |
-| `shadow` | `#131f2e` | `#040810` | the one cast colour (Night: a plate's edge) |
+| `shadow` | `#131f2e` | `#040810` | the one cast colour (a slab's and a key's offsets are `slab.*` and `key.edge`, equal to it by Day) |
 | `key.on` / `key.on.ink` | `#131f2e` / `#e3e5df` | `#406291` / `#eaf0f6` | a latched key: ink and page by Day; the structural blue and chalk by Night, so a latch never outshines the pyrite (no canvas draws it, so it has no mirror) |
+| `key.edge` | `#131f2e` | `#243b5c` | a key's 2 px offset: the sun's shadow by Day, a solid deep cobalt edge by Night |
+| `slab.fill` / `slab.edge` / `slab.edge.kept` | `#131f2e` ×3 | `#0b1421` / `#406291` / `#8d7030` | a lifted slab's 4 px offset (`Slab`, `SlabKept`): solid shadow by Day; by Night the displaced slab's 1 px outline (blueprint line; a muted pyrite round the loupe) with the bath inside |
 | `ore.clay` / `ore.jade` / `ore.lapis` / `ore.slate` | `#bc533b` / `#1d716b` / `#2658a8` / `#6f7e8d` | `#e6836b` / `#54c6bd` / `#61a2ea` / `#77889b` | a lab, everywhere; never chrome |
 
 Small text in pyrite is `kept.ink`; `kept` is for fills, borders and numerals
@@ -350,8 +352,24 @@ in one line; `lib/type.ts` gives the canvases the same stacks.
   cuts have five glyphs drawn for siftd on its advance, the symbols the app
   writes that no face had: `◆ ▾ ▴ ▸ ⑂`.
 
+**Slabs.** What stands 4 px above the floor (the loupe's card, a tray, the help
+card) takes `class=Slab` (`SlabKept` for the pyrite-edged loupe), one
+declaration that never branches on the scheme:
+
+```contract
+style Slab
+  box-shadow="4px 4px 0 -1px var(--slab.fill), 4px 4px 0 0 var(--slab.edge)"
+```
+
+A copy of the slab 4 px down-right in the edge, and over it a copy 1 px smaller
+in the fill. By Day both are `shadow`, so it is the sun's solid offset; by Night
+nothing casts, so it is the displaced slab drawn as a wireframe: its outline,
+1 px of blueprint line, with the bath inside it. The slab's border, radius and
+ground stay its own. Write no `4px 4px 0` by hand (`tests/identity.test.ts`).
+
 **Keys.** A control in a box is the `Key` style: a 1.5 px `line.strong`
-border, radius 2, the sun's `2px 2px 0` shadow, a stamp for its label. Exact's
+border, radius 2, the sun's `2px 2px 0` offset in `key.edge` (solid deep cobalt
+by Night: a 1 px wireframe at 2 px doubles every key's edge at 1x), a stamp for its label. Exact's
 `:active` takes paint only (no translate, no shadow), so the travel down the
 shadow is each key's own pointer state (about 4 ms an edge at 20,000, measured;
 the action is the button's `press` and never waits on it). Focus is Exact's own

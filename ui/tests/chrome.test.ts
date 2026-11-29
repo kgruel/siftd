@@ -51,7 +51,7 @@ group('the boxed keys', () => {
       expect([name, /class=Key\b/.test(b)]).toEqual([name, true]);
       expect([name, b.includes('pointerdown=sink pointerup=rise hover=leave')]).toEqual([name, true]);
       expect([name, /translate=\(down[^)]*\? "2px 2px" : "0px 0px"\)/.test(b)]).toEqual([name, true]);
-      expect([name, /box-shadow=\(down[^)]*\? "0px 0px 0 var\(--shadow\)" : "2px 2px 0 var\(--shadow\)"\)/.test(b)]).toEqual([name, true]);
+      expect([name, /box-shadow=\(down[^)]*\? "0px 0px 0 var\(--key\.edge\)" : "2px 2px 0 var\(--key\.edge\)"\)/.test(b)]).toEqual([name, true]);
       expect([name, b.includes('transition=(still ? "none" : "translate 70ms')]).toEqual([name, true]);
     }
   });
