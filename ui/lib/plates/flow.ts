@@ -1,6 +1,8 @@
 // Plate II, the course of the weight: harness -> lab -> model -> workspace -> bill,
-// laid out by alluvial.ts and drawn here. Ribbons wear their lab's ore end to end;
-// nodes and their labels sit over them. Pointing at a node or a ribbon traces its
+// laid out by alluvial.ts and drawn here. Ribbons wear their lab's ore end to end:
+// by Day a flat translucent band with a 1 px edge in the full ore, by Night a dim
+// fill whose edges are lit, chalk pulled along a curve. Nodes are hard bars in ink
+// (the bill's in Plate I's section hatches); their labels sit over them. Pointing at a node or a ribbon traces its
 // lineage through all five stages and dims the rest; the morph re-proportions the
 // whole figure when the basis changes. On a narrow window the same figure runs
 // top to bottom.
@@ -9,7 +11,7 @@ import { hitFlow, mixFlow, ribbonPath, trace, type Flow, type FlowNode, type Hit
 import { KIND_HATCH, type Hatch, type KindKey } from '../economy';
 import { LIGHT_MS, Morph, OUT } from './ease';
 import { drawGlyph, harnessGlyph, vendorGlyph } from './glyphs';
-import { fillKind, haloText, mono, stampText, type C2 } from './ink';
+import { fillKind, haloText, mono, sectionLines, stampText, type C2 } from './ink';
 import { alpha, oreColour, type Palette } from './palette';
 
 /** The strip above the figure that holds the stage names. */
@@ -25,19 +27,29 @@ export interface FlowGeo {
 
 export const flowMorph = new Morph<FlowGeo>((a, b, t) => ({ flow: mixFlow(a.flow, b.flow, t), vertical: b.vertical }));
 
-/** A node's fill: bill nodes wear Plate I's hatches; the pools are hatched; harness is ink. */
+/** A node's fill: a hard bar in ink; the bill's wear Plate I's section hatches in a cut line; a pool is hatched. */
 function nodeFill(c: C2, p: Palette, n: FlowNode, x: number, y: number, w: number, h: number, a: number) {
   if (n.pooled) { fillKind(c, p, 'horizontal', x, y, w, h, a); c.save(); c.globalAlpha = a; c.strokeStyle = p.inkMute; c.lineWidth = 1; c.strokeRect(x + 0.5, y + 0.5, w - 1, Math.max(0, h - 1)); c.restore(); return; }
   if (n.stage === 'bill') {
     const hatch: Hatch = n.value === 'unpriced' ? 'dashed' : n.value === 'priced' ? 'mute' : (KIND_HATCH[n.value as KindKey] ?? 'mute');
     fillKind(c, p, hatch, x, y, w, h, a);
+    if (hatch !== 'dashed' && h >= 3) sectionLines(c, p, [], x, x + w, y, h, a);
     return;
   }
   c.save();
   c.globalAlpha = a;
-  c.fillStyle = n.stage === 'harness' ? p.ink : n.stage === 'workspace' ? p.inkSoft : oreColour(p, n.ore);
+  c.fillStyle = n.stage === 'workspace' ? p.inkSoft : p.ink;
   c.fillRect(x, y, w, h);
   c.restore();
+}
+
+/** A ribbon's two long edges, as one stroke (its ends are the nodes'). */
+function ribbonEdges(c: C2, top: readonly number[], bottom: readonly number[]) {
+  c.beginPath();
+  c.moveTo(top[0]!, top[1]!);
+  c.bezierCurveTo(top[2]!, top[3]!, top[4]!, top[5]!, top[6]!, top[7]!);
+  c.moveTo(bottom[0]!, bottom[1]!);
+  c.bezierCurveTo(bottom[2]!, bottom[3]!, bottom[4]!, bottom[5]!, bottom[6]!, bottom[7]!);
 }
 
 /** The mark a node wears beside its name: the harness's own, or its lab's. */
@@ -106,34 +118,32 @@ export function drawFlow(c: C2, p: Palette, d: FlowDraw, f: Frame, seq: number):
   if (vertical) c.transform(0, 1, 1, 0, 0, FLOW_TOP);
   else c.translate(0, FLOW_TOP);
 
-  // Ribbons: the lab's ore at 42%, multiplied on paper so overlaps darken like ink,
-  // screened on obsidian so they brighten like an exposure.
-  const base = 0.42;
-  c.globalCompositeOperation = p.dark ? 'screen' : 'multiply';
+  // Ribbons. By Day a flat translucent band of the lab's ore with a 1 px edge in the full ore; by
+  // Night a dim fill with lit edges, chalk pulled along a curve. No blur: a lit lineage by Night
+  // brightens its fill and its edges, and the rest fade as by Day.
+  const fillA = p.dark ? 0.16 : 0.3, edgeA = p.dark ? 0.85 : 0.75;
   for (const r of flow.ribbons) {
     const on = lit !== null && lit.ribbons.has(r.key);
-    const a = base * (on ? 1 : dim) * (r.pooled ? 0.7 : 1);
-    if (a <= 0.004) continue;
+    const k = (on ? 1 : dim) * (r.pooled ? 0.7 : 1);
+    if (k <= 0.01) continue;
     const top = ribbonPath(r, 'top'), bottom = ribbonPath(r, 'bottom');
+    const ore = oreColour(p, r.ore);
+    const thin = Math.abs(bottom[1] - top[1]) < 2.5 && Math.abs(bottom[7] - top[7]) < 2.5;
     c.beginPath();
     c.moveTo(top[0], top[1]);
     c.bezierCurveTo(top[2], top[3], top[4], top[5], top[6], top[7]);
     c.lineTo(bottom[6], bottom[7]);
     c.bezierCurveTo(bottom[4], bottom[5], bottom[2], bottom[3], bottom[0], bottom[1]);
     c.closePath();
-    const ore = oreColour(p, r.ore);
-    c.fillStyle = alpha(ore, a);
-    if (p.dark && on && dim < 0.99) {
-      // Minerals under ultraviolet: a lit path glows in its own ore.
-      c.shadowColor = alpha(ore, 0.9 * (1 - dim));
-      c.shadowBlur = 8;
-    } else {
-      c.shadowBlur = 0;
-    }
+    // A thread too thin for two edges is its edge's ink.
+    c.fillStyle = alpha(ore, (thin ? edgeA * 0.8 : p.dark && on && dim < 0.99 ? fillA * 1.9 : fillA) * k);
     c.fill();
+    if (thin) continue;
+    ribbonEdges(c, top, bottom);
+    c.strokeStyle = alpha(ore, edgeA * k);
+    c.lineWidth = 1;
+    c.stroke();
   }
-  c.shadowBlur = 0;
-  c.globalCompositeOperation = 'source-over';
 
   // Nodes over the ribbons.
   for (const n of flow.nodes) {

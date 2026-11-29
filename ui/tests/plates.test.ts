@@ -226,15 +226,27 @@ test('the flow draws ribbons in their lab’s ore, and lights a lineage then res
   expect(resting).toBe(false);
   const fills = calls.filter((c) => c.op === '=fillStyle').map((c) => String(c.args[0]));
   expect(fills.some((f) => f.startsWith('rgba(188, 83, 59'))).toBe(true);
-  expect(calls.some((c) => c.op === '=globalCompositeOperation' && c.args[0] === 'multiply')).toBe(true);
+  // By Day a ribbon is a flat translucent band with an edge in the fuller ore; nothing is blurred.
+  const strokes = calls.filter((c) => c.op === '=strokeStyle').map((c) => String(c.args[0]));
+  expect(fills.some((f) => f === 'rgba(188, 83, 59, 0.300)')).toBe(true);
+  expect(strokes.some((f) => f === 'rgba(188, 83, 59, 0.750)')).toBe(true);
+  expect(calls.some((c) => c.op === '=shadowBlur' && Number(c.args[0]) > 0)).toBe(false);
+  // Nodes are hard bars in ink.
+  expect(fills).toContain(p.ink);
   // Lit: the fade asks for frames for 120 ms, then stops.
   const lit = { geo: { flow, vertical: false }, moving: false, lit: 'harness:codex_cli', still: false, labOf: () => 'openai' };
   expect(drawFlow(fakeCtx().ctx, p, lit, frame(750, 330, 1000), 1)).toBe(true);
   expect(drawFlow(fakeCtx().ctx, p, lit, frame(750, 330, 1200), 1)).toBe(false);
-  // Obsidian screens its ribbons.
+  // By Night a dim fill with lit edges, and still no blur.
+  // (Unlit from 2000, the fade back runs 120 ms: read it once it has rested.)
+  drawFlow(fakeCtx('#eaf0f6').ctx, palette(true, true), { ...lit, lit: '' }, frame(750, 330, 2000), 1);
   const { ctx: d, calls: dc } = fakeCtx('#eaf0f6');
-  drawFlow(d, palette(true, true), { ...lit, lit: '' }, frame(750, 330, 2000), 1);
-  expect(dc.some((c) => c.op === '=globalCompositeOperation' && c.args[0] === 'screen')).toBe(true);
+  expect(drawFlow(d, palette(true, true), { ...lit, lit: '' }, frame(750, 330, 2200), 1)).toBe(false);
+  const nightFill = dc.filter((c) => c.op === '=fillStyle').map((c) => String(c.args[0])).find((f) => f.startsWith('color(display-p3'))!;
+  const nightEdge = dc.filter((c) => c.op === '=strokeStyle').map((c) => String(c.args[0])).find((f) => f.startsWith('color(display-p3'))!;
+  expect(nightFill).toEndWith('/ 0.160)');
+  expect(nightEdge).toEndWith('/ 0.850)');
+  expect(dc.some((c) => c.op === '=shadowBlur' && Number(c.args[0]) > 0)).toBe(false);
 });
 
 // ---- The roster ------------------------------------------------------------------------
