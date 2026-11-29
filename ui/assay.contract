@@ -30,7 +30,7 @@ fn swatchImage(h: string): string =
 
 // A plate laid on the drafting table: a plaster slab by Day, a slate plate in the bath by Night, in a
 // hairline frame. It lies flat (only the struck card casts), and nothing in it is another slab.
-style Slab
+style Specimen
   background-color="raised"
   border="1px solid var(--line)"
   border-radius=2
@@ -163,7 +163,7 @@ component AssayBody
           column position="relative" gap=42 padding="14px 0 0" min-width=0
 
             // ---- The certificate: the dividend, its stamped cells, and the checked figures beside it.
-            column class=Slab testId="hero-slab"
+            column class=Specimen testId="hero-slab"
               row align-items="center" column-gap=12 row-gap=4 flex-wrap="wrap" padding=`10px ${assay.crop}px 9px` border-bottom="1px solid var(--line)"
                 row align-items="center" gap=8 flex="none" color="ink" role="heading" aria-level=2 aria-label=`The certificate, number ${assay.number}` testId="certificate-head"
                   PanMark(size=14, state="kept")
@@ -198,7 +198,7 @@ component AssayBody
                     Checked(f=f, pick=pick)
 
             // ---- Plate I: the token ledger, across the table.
-            column class=Slab testId="plate-one-slab"
+            column class=Specimen testId="plate-one-slab"
               PlateHead(n=1, title="the token ledger", note=(weigh == "cost" ? "dollars above · tokens below" : "tokens above · dollars below"), crop=assay.crop)
               canvas surface=plateOne(assay.seq, still, shown(inView, "one")) width=assay.oneW height=assay.oneH flex="none" min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.oneCaption tabindex=-1 intersect=seen("one") testId="plate-one"
               column gap=6 padding=`0 ${assay.crop}px 10px`
@@ -207,7 +207,7 @@ component AssayBody
                   KindTable(kinds=assay.kinds)
 
             // ---- Plate II: the course of the weight, harness to bill.
-            column class=Slab testId="plate-flow"
+            column class=Specimen testId="plate-flow"
               PlateHead(n=2, title="the course of the weight", note=`by ${weigh == "count" ? "conversations" : weigh}${assay.flowNote == "" ? "" : ` · ${assay.flowNote}`}`, crop=assay.crop)
               canvas surface=plateFlow(assay.seq, still, shown(inView, "flow"), (aimPlate == "flow" ? aimX : -1), (aimPlate == "flow" ? aimY : -1), (aimPlate == "flow" ? aimFocus : "")) width=assay.flowW height=assay.flowH flex="none" min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.flowCaption tabindex=-1 intersect=seen("flow") testId="flow"
                 cursor=(aimPlate == "flow" and (at.token != "" or at.pooled) ? "pointer" : "default")
@@ -228,7 +228,7 @@ component AssayBody
             // ---- Plates III and IV and Table V: the days, the hours and the tools, side by side as they fit
             // (a long span's calendar takes the table's width; the dial and the tools then share a row).
             row column-gap=42 row-gap=42 flex-wrap="wrap" align-items="flex-start"
-              column class=Slab flex=(assay.daysForm == "page" ? "0 1 auto" : "1 1 100%") testId="plate-days"
+              column class=Specimen flex=(assay.daysForm == "page" ? "0 1 auto" : "1 1 100%") testId="plate-days"
                 PlateHead(n=3, title="the days", note=`area ${weigh == "count" ? "conversations" : weigh} · colour the lab`, crop=assay.crop)
                 view position="relative" width=assay.daysW height=assay.daysH max-width="100%" flex="none"
                   canvas surface=plateDays(assay.seq, still, shown(inView, "days"), (aimPlate == "days" ? aimX : -1), (aimPlate == "days" ? aimY : -1), aimX0, aimY0, (aimPlate == "days" and aimDown)) width=assay.daysW height=assay.daysH min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.daysSentence tabindex=-1 intersect=seen("days") testId="days"
@@ -251,7 +251,7 @@ component AssayBody
                             for d in w.days key=d.key
                               button press=pick(d.token) appearance="none" cursor="pointer" min-width=26 height=22 class=FactStyle font-size=11 color="ink" border="1px solid var(--line)" border-radius=2 aria-label=d.said
                                 text d.text
-              column class=Slab flex="0 1 auto" testId="plate-dial"
+              column class=Specimen flex="0 1 auto" testId="plate-dial"
                 PlateHead(n=4, title="the hours", note=`rim ${weigh == "count" ? "conversations" : weigh} · rings mon to sun`, crop=assay.crop)
                 row column-gap=28 row-gap=8 flex-wrap="wrap" align-items="flex-start"
                   canvas surface=plateDial(assay.seq, still, shown(inView, "dial"), (aimPlate == "dial" ? aimX : -1), (aimPlate == "dial" ? aimY : -1), (aimPlate == "dial" ? aimFocus : "")) width=assay.dialSize height=assay.dialSize flex="none" min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.dialSentence tabindex=-1 intersect=seen("dial") testId="dial"
@@ -274,7 +274,7 @@ component AssayBody
                         text d.text
 
               // ---- Table V: the tools, and where they failed.
-              column class=Slab flex="1 1 560px" testId="table-tools"
+              column class=Specimen flex="1 1 560px" testId="table-tools"
                 PlateHead(n=5, title="the tools, and where they failed", note="calls · † failed", crop=assay.crop)
                 row column-gap=44 row-gap=24 flex-wrap="wrap" align-items="flex-start" padding=`12px ${assay.crop}px 18px`
                   column gap=0 flex="2 1 26rem" min-width=0
@@ -309,7 +309,7 @@ component AssayBody
                             text n.model
 
             // ---- Section VI: the floors.
-            column class=Slab id="floors" testId="floors"
+            column class=Specimen id="floors" testId="floors"
               row align-items="center" column-gap=12 row-gap=4 flex-wrap="wrap" padding=`12px ${assay.crop}px 10px`
                 row align-items="baseline" gap=6 flex="none" role="heading" aria-level=2 aria-label="Section VI: the floors" id="floors-head" tabindex=-1 outline="none"
                   text "section VI" class=Stamp color="ink.soft"
@@ -326,7 +326,7 @@ component AssayBody
 
             // ---- Section VII: the specimen card, struck, lying on the table beside its slab.
             row column-gap=42 row-gap=24 flex-wrap="wrap" align-items="flex-start" testId="card-section"
-              column class=Slab gap=0 width=(wide ? 380 : "100%") max-width="100%"
+              column class=Specimen gap=0 width=(wide ? 380 : "100%") max-width="100%"
                 PlateHead(n=7, title="the specimen card", note="", crop=assay.crop)
                 column gap=10 padding=`10px ${assay.crop}px 14px`
                   text "1200 × 675 · no conversation text" class=Meta testId="plate-7-note"
@@ -348,7 +348,7 @@ component AssayBody
               canvas surface=card(assay.seq, cardTheme, cardNames, shown(inView, "card")) width=(wide ? 600 : 358) height=(wide ? 338 : 201) max-width="100%" flex="none" min-height=0 color="ink" color-space="display-p3" role="img" aria-label=`The specimen card: ${assay.weighed}, ${assay.span}.` tabindex=-1 intersect=seen("card") testId="card-preview"
 
             // ---- The colophon: figures, the labels, the heaviest six, and the notes.
-            column class=Slab gap=22 padding=`12px ${assay.crop}px 16px` testId="colophon"
+            column class=Specimen gap=22 padding=`12px ${assay.crop}px 16px` testId="colophon"
               row align-items="center" gap=12
                 row align-items="baseline" gap=6 flex="none" role="heading" aria-level=2 aria-label="Colophon: the whole archive"
                   text "colophon" class=Stamp color="ink.soft"
