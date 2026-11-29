@@ -805,8 +805,11 @@ export function layoutTable(input: TableInput): Table {
       // Each decade's y, once: its label stands on it and the still layer draws its dashed line along it.
       const ys: number[] = [];
       for (let e = scale.lo; e <= scale.hi; e++) ys.push(Math.round(yOf(10 ** e)));
-      t.plate = { top, bottom, lo: scale.lo, hi: scale.hi, gutter: floorY - GUTTER / 2, decades: ys };
       decades = ys.map((y, k) => ({ token: decadeToken(scale.lo + k), y, label: decadeLabel(scale.lo + k) }));
+      // The labels are 9 px Martian Mono, right-aligned 4 px in from the viewport's edge (never touching it, however
+      // long the figure: `$10k`, `$100k`); the longest, counted whole, sets where the dashes end (3 px short of it).
+      const labelW = Math.ceil(Math.max(...decades.map((d) => d.label.length)) * MONO_EM * 9);
+      t.plate = { top, bottom, lo: scale.lo, hi: scale.hi, gutter: floorY - GUTTER / 2, decades: ys, labelX: W - 4 - labelW };
       // The unpriced gutter's label (A5): unknown cost is `–`, never "under a cent". No token: not a mesh.
       decades.push({ token: '', y: Math.round(floorY - GUTTER / 2), label: '–' });
       if (!reading) placePlate(t, items, f, isKept, clock, yOf, floorY - GUTTER / 2, sides, keptN, beads);

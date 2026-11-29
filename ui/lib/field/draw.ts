@@ -854,7 +854,7 @@ function drawRuler(c: C, P: Paint, t: Targets) {
     c.strokeStyle = P.t['line'];
     c.setLineDash([2, 4]);
     c.beginPath();
-    for (const y of t.plate.decades) { const yy = y + 0.5; c.moveTo(k.x0, yy); c.lineTo(k.x1, yy); }
+    for (const y of t.plate.decades) { const yy = y + 0.5; c.moveTo(k.x0, yy); c.lineTo(Math.min(k.x1, t.plate.labelX - 3), yy); }
     c.stroke();
     c.setLineDash([]);
   }

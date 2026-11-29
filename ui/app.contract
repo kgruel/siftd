@@ -1075,11 +1075,11 @@ component App
                       // A label the loupe's cost reading lands on (its tag and its 2 px of ground, 20 px tall on the
                       // grain's height) is hidden whole while it is there, never shown cut beside it.
                       if d.token == ""
-                        view position="absolute" left=(geo.width - geo.pad + 3) top=0 translate=`0px ${d.y - 6}px` z-index=3 title="unpriced" testId="decade-unpriced"
+                        view position="absolute" right=4 top=0 translate=`0px ${d.y - 6}px` z-index=3 title="unpriced" testId="decade-unpriced"
                           visibility=(max(d.y - costAt, costAt - d.y) < 17 ? "hidden" : "visible")
                           text d.label class=Meta font-size=9 color="ink.soft"
                       else
-                        button press=toggle(d.token) appearance="none" position="absolute" left=(geo.width - geo.pad + 3) top=0 translate=`0px ${d.y - 6}px` cursor="pointer" tabindex=-1 z-index=3
+                        button press=toggle(d.token) appearance="none" position="absolute" right=4 top=0 translate=`0px ${d.y - 6}px` cursor="pointer" tabindex=-1 z-index=3
                           visibility=(max(d.y - costAt, costAt - d.y) < 17 ? "hidden" : "visible")
                           aria-label=`Cost over ${d.label}. Sift by it.` title=`over ${d.label}` testId=`decade-${d.token}`
                           text d.label class=Meta font-size=9 color="ink.soft"
