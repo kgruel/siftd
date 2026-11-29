@@ -541,9 +541,12 @@ narrow window), the page's one lifted slab; it stands 6 px short of the table's
 edge, where the scroll would clip its offset. Every control on the assay is a
 key, never a stamp: a table, the notes or a floor opens as a key latched in
 pyrite while open, the hours and weekdays are switches latched while their mesh
-stands, and none of them travels (they are pressed once in a while, and a key
-with travel is inlined at every use). At rest a figure's label is whole or
-absent; only a morph fades one.
+stands, and none of them travels or eases: the press darkens the face and the
+latch is a cut. They are pressed once in a while, and a component is inlined at
+every use: measured here, a transition gated on reduced motion
+(`transition=(still ? …)`) is about 13 KB of `app.js` a copy, the latch's
+conditional colours and translate about 2 KB. At rest a figure's label is whole
+or absent; only a morph fades one.
 
 **The mark** is P1, the riffled pan: `PanMark(size=, state=)` draws it in the
 text colour with a `kept` fleck; `state` is `kept`, `empty` (nothing got

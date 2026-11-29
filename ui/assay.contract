@@ -224,7 +224,7 @@ component AssayBody
               PlateHead(n=1, title="the token ledger", note=(weigh == "cost" ? "dollars above · tokens below" : "tokens above · dollars below"), crop=assay.crop)
               canvas surface=plateOne(assay.seq, still, shown(inView, "one")) width=assay.oneW height=assay.oneH flex="none" min-height=0 color="ink" color-space="display-p3" role="img" aria-label=assay.oneCaption tabindex=-1 intersect=seen("one") testId="plate-one"
               column gap=6 padding=`0 ${assay.crop}px 10px`
-                Disclose(label=(oneTable ? "close the table" : "read as a table"), open=oneTable, press=toggleOneTable, id="plate-one-table", controls="kinds", still=still)
+                Disclose(label=(oneTable ? "close the table" : "read as a table"), open=oneTable, press=toggleOneTable, id="plate-one-table", controls="kinds")
                 if oneTable
                   KindTable(kinds=assay.kinds)
 
@@ -237,7 +237,7 @@ component AssayBody
               column gap=6 padding=`0 ${assay.crop}px 10px`
                 // The running caption: the lineage under the pointer (or the focused twin), one line.
                 Running(text=(aimPlate == "flow" ? at.caption : ""), id="flow-caption")
-                Disclose(label=(flowTable ? "close the table" : "read as a table"), open=flowTable, press=toggleFlowTable, id="flow-table", controls="flow-lists", still=still)
+                Disclose(label=(flowTable ? "close the table" : "read as a table"), open=flowTable, press=toggleFlowTable, id="flow-table", controls="flow-lists")
                 // The keyboard's way through the flow: a list a stage, a button a node.
                 if flowTable
                   row column-gap=22 row-gap=18 flex-wrap="wrap" align-items="flex-start" padding="6px 0 6px" role="group" aria-label="The flow as five lists" id="flow-lists" testId="flow-lists"
@@ -261,7 +261,7 @@ component AssayBody
                     SpotButton(s=s, crop=assay.crop, press=pick(s.token))
                 column gap=6 padding=`0 ${assay.crop}px 10px`
                   Running(text=(aimPlate == "days" ? at.caption : ""), id="days-caption")
-                  Disclose(label=(daysTable ? "close the table" : "read as a table"), open=daysTable, press=toggleDaysTable, id="days-table", controls="weeks", still=still)
+                  Disclose(label=(daysTable ? "close the table" : "read as a table"), open=daysTable, press=toggleDaysTable, id="days-table", controls="weeks")
                   if daysTable
                     column id="weeks" gap=0 role="list" aria-label="The days, by week" testId="weeks"
                       for w in assay.weeks key=w.key
@@ -285,21 +285,19 @@ component AssayBody
                 column gap=10 padding=`0 ${assay.crop}px 14px`
                   Running(text=(aimPlate == "dial" ? at.caption : ""), id="dial-caption")
                   // The dial's twin: an hour a key, its weight a bar on its face; a weekday a key. Each is a
-                  // switch for its mesh, latched down while that mesh stands (pressed again, it lifts), eased by
-                  // the key's own 70 ms. No travel: a press darkens its face, and the sift that answers latches it.
+                  // switch for its mesh, latched down while that mesh stands (pressed again, it lifts). No travel
+                  // and no ease, as `Disclose`: a press darkens its face, and the sift that answers latches it.
                   row gap=4 row-gap=6 flex-wrap="wrap" max-width=620 role="group" aria-label="Sift by an hour" testId="hours"
                     for h in assay.hours key=h.key
                       button press=pick(h.token) class=Key width=22 min-width=22 height=40 padding="0 0 4px" flex="none" flex-direction="column" justify-content="flex-end" gap=3
                         aria-pressed=standing(query, h.token) aria-label=h.said focus=aimOn("dial", h.key) blur=aimOff testId=`hour-${h.text}`
                         translate=(standing(query, h.token) ? "2px 2px" : "0px 0px")
-                        transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
                         view width=10 height=(2 + h.y * 14) flex="none" background-color=(aimPlate == "dial" and aimFocus == h.key ? "kept" : standing(query, h.token) ? "key.on.ink" : "ink.soft") aria-hidden=true
                         text h.text
                   row gap=6 flex-wrap="wrap" role="group" aria-label="Sift by a weekday" testId="weekdays"
                     for d in assay.weekdays key=d.key
                       button press=pick(d.token) class=Key flex="none" aria-pressed=standing(query, d.token) aria-label=d.said focus=aimOn("dial", d.key) blur=aimOff testId=`weekday-${d.text}`
                         translate=(standing(query, d.token) ? "2px 2px" : "0px 0px")
-                        transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
                         text d.text
 
               // ---- Table V: the tools, and where they failed.
@@ -409,7 +407,7 @@ component AssayBody
                   for r, i in assay.heaviest key=r.id
                     RowLine(r=r, i=(2000 + i), level="rows", selected=false, hot=false, current=false, href=(path("conv", r.id) + query), quote=Quote(id="", before="", hit="", after=""), quoted=false, wide=wide, room=(wide ? 2 : 0), over=idle, aim=idle(false))
               column gap=6
-                Disclose(label=`notes (${assay.footnotes.length})`, open=notesOpen, press=toggleNotes, id="notes-toggle", controls="notes", still=still)
+                Disclose(label=`notes (${assay.footnotes.length})`, open=notesOpen, press=toggleNotes, id="notes-toggle", controls="notes")
                 if notesOpen
                   column id="notes" gap=4 max-width=760 role="list" aria-label="Notes" testId="notes"
                     for n, i in assay.footnotes key=i
@@ -512,8 +510,9 @@ component PlateHead
         text note class=Meta flex="0 1 auto" min-width=0 testId=`plate-${n}-note`
 
 // A key that opens something in place (a plate's table, the notes): KeyOpen's look, down in pyrite
-// while what it opened is open. No travel (it is pressed once in a while, and a key with travel is
-// inlined at every use): the press darkens its face, the latch is the answer.
+// while what it opened is open. No travel and no ease (it is pressed once in a while, and a component
+// is inlined at every use: a transition gated on reduced motion is about 13 KB of app.js a copy): the
+// press darkens its face, and the latch is a cut.
 component Disclose
   props
     label: string
@@ -521,13 +520,11 @@ component Disclose
     press: action
     id: string
     controls: string
-    still: bool
   view
     button press=press class=Key align-self="flex-start" aria-expanded=open aria-controls=controls testId=id
       translate=(open ? "2px 2px" : "0px 0px")
       box-shadow=(open ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
       border-color=(open ? "kept" : "line.strong") background-color=(open ? "kept.wash" : "raised") color=(open ? "kept.ink" : "ink.soft")
-      transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       text label
 
 // A plate's running caption: one mono line, empty until something is pointed at.
@@ -683,14 +680,13 @@ component FloorLine
         text f.cost class=FactStyle font-size=11.5 flex="0 0 5rem" text-align="right" color=(f.cost == "–" ? "ink.mute" : "ink")
         text f.cache class=FactStyle font-size=11 flex="0 0 5.5rem" text-align="right" color="ink.mute"
         text f.fail class=FactStyle font-size=11 flex="0 0 3.5rem" text-align="right" color="ink.mute"
-        // KeyOpen's look (no travel), down in pyrite while the floor is open; as wide either way, so it
-        // never moves under the pointer.
+        // KeyOpen's look (no travel, no ease, as `Disclose`), down in pyrite while the floor is open; as
+        // wide either way, so it never moves under the pointer.
         row flex="0 0 4.5rem" justify-content="flex-end"
           button press=toggle class=Key min-width=54 aria-expanded=open aria-label=(open ? `Close the floor ${f.name}` : `Open the floor ${f.name}`) id=`floor-open-${f.n}` testId=`floor-open-${f.name}`
             translate=(open ? "2px 2px" : "0px 0px")
             box-shadow=(open ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
             border-color=(open ? "kept" : "line.strong") background-color=(open ? "kept.wash" : "raised") color=(open ? "kept.ink" : "ink.soft")
-            transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
             text (open ? "close" : "open")
       if open
         column gap=14 padding="8px 0 22px 2.6rem" border-left="2px solid var(--kept)" margin="0 0 8px 0.6rem" testId=`floor-sheet-${f.name}`
