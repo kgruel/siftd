@@ -5,7 +5,7 @@
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { FIELD, HELD, MERGED, resetTargets, type Strata, type Targets } from '../lib/field/store';
 import { ARC_FLOOR, ARC_LEVELS, ARC_SEGS, CAPTION_PX, PILE_AIR, minRise, RAMP_PX, captionW, countText, ghostStrokes, ghostsOf, readoutBox, resetGhosts, type Ghosts } from '../lib/field/ghosts';
-import { skyAt } from '../lib/field/strata';
+import { BEDDING, CONTOUR, skyAt } from '../lib/field/strata';
 import { drawStrata } from '../lib/field/strata';
 import { paint } from '../lib/field/palette';
 import { drawField } from '../lib/field';
@@ -384,7 +384,7 @@ group('R9: a bay\'s strata are sediment', () => {
     const n = 40, L = 3, tops = new Float32Array(L * n);
     for (let l = 0; l < L; l++) for (let k = 0; k < n; k++) tops[l * n + k] = (l + 1) * 12 * Math.sin((Math.PI * (k + 0.5)) / n);
     const body = (bay: number): Strata => ({ key: bay >= 0 ? 'bay:q' : 'pan', side: 0, base: 200, s0: 10, ds: 2, n, layers: L, ore: Uint8Array.from([0, 1, 2]), tops, alpha: 1, bay, ground: bay >= 0 ? 1 : 0 });
-    const count = (bay: number) => { ops.length = 0; drawStrata(ctx, paint(false), body(bay), 1); return { bedding: ops.filter((s) => s === 'stroke:0.7').length, contour: ops.filter((s) => s === 'stroke:0.6').length }; };
+    const count = (bay: number) => { ops.length = 0; drawStrata(ctx, paint(false), body(bay), 1); return { bedding: ops.filter((s) => s === `stroke:${BEDDING.width}`).length, contour: ops.filter((s) => s === `stroke:${CONTOUR.width}`).length }; };
     const bay = count(0), pan = count(-1);
     expect(bay.bedding).toBe(L - 1);
     expect(bay.contour).toBe(L);

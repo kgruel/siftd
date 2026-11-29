@@ -138,6 +138,13 @@ function trace(c: C, s: Strata, l: number, fromBase: boolean) {
 
 /** A band thinner than this (px) holds no contour of its own. */
 export const CONTOUR_MIN = 5;
+/**
+ * A bay's bedding line along each contact (a deep earth on paper, black on obsidian) and its contour
+ * (the same earth on paper, the band's lit tint on obsidian): their alphas and widths, set so each
+ * reads at 1x, about 9% and 5 to 6% against the band (measured on the bays), sediment, never stripes.
+ */
+export const BEDDING = { light: 0.25, dark: 0.22, width: 1.1, lightInk: '40, 28, 16', darkInk: '0, 0, 0' } as const;
+export const CONTOUR = { light: 0.09, dark: 0.36, width: 0.95 } as const;
 /** A bay's sediment on obsidian (R9): where its band reaches its ore, and how far its bed's shade is lifted toward that ore. */
 export const BAY_BASE_AT_DARK = 0.24, BAY_SHADE_LIFT = 0.3;
 
@@ -223,8 +230,8 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
         // The bedding: a faint darker line along the contact with the band above.
         c.beginPath();
         trace(c, s, l, false);
-        c.strokeStyle = rgbaHex(ramp.shade, (P.dark ? 0.55 : 0.32) * a);
-        c.lineWidth = 0.7;
+        c.strokeStyle = `rgba(${P.dark ? BEDDING.darkInk : BEDDING.lightInk}, ${Math.round((P.dark ? BEDDING.dark : BEDDING.light) * a * 1000) / 1000})`;
+        c.lineWidth = BEDDING.width;
         c.stroke();
       }
     }
@@ -233,8 +240,8 @@ export function drawStrata(c: C, P: Paint, s: Strata, scale: number, texture = t
       // following the crest, where the band is thick enough to hold one.
       c.beginPath();
       if (traceMid(c, s, l)) {
-        c.strokeStyle = rgbaHex(P.dark ? ramp.tint : ramp.shade, (P.dark ? 0.16 : 0.2) * a);
-        c.lineWidth = 0.6;
+        c.strokeStyle = P.dark ? rgbaHex(ramp.tint, CONTOUR.dark * a) : `rgba(${BEDDING.lightInk}, ${Math.round(CONTOUR.light * a * 1000) / 1000})`;
+        c.lineWidth = CONTOUR.width;
         c.stroke();
       }
     }
