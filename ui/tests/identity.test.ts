@@ -225,8 +225,9 @@ group('the four type roles', () => {
       expect([name, style.includes('font-family="Departure Mono, Martian Mono, monospace"')]).toEqual([name, true]);
       expect([name, style.includes(`font-size=${STAMP_PX}\n`), style.includes(`letter-spacing=${STAMP_TRACK}\n`), style.includes('line-height="12px"')]).toEqual([name, true, true, true]);
     }
-    // Off 11 (or 22) px the bitmap blurs: no use sets a stamp's size of its own.
-    for (const f of ['app.contract', 'parts.contract', 'reader.contract', 'assay.contract']) expect([f, /class=(Stamp|Tag|Key)\b[^\n]*\bfont-size=/.test(read(f))]).toEqual([f, false]);
+    // Off 11 (or 22) px the bitmap blurs: no use sets a stamp's size of its own, but for the rare large
+    // stamp, 22 px on a 24 px line (an assay plate's numeral).
+    for (const f of ['app.contract', 'parts.contract', 'reader.contract', 'assay.contract']) expect([f, /class=(Stamp|Tag|Key)\b[^\n]*\bfont-size=(?!22 line-height="24px")/.test(read(f))]).toEqual([f, false]);
   });
 
   test('the metrics the data module lays text out by are the bundled cuts\' own advances', () => {

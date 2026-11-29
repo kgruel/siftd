@@ -126,7 +126,7 @@ test('the certificate: checked figures, unknown cost as –, failures as a mesh'
   expect(fig['days worked']!.value).toBe('6');
   expect(fig['failed calls']!.value).toBe('9 †');
   expect(fig['failed calls']!.token).toBe('has:error');
-  expect(fig.unpriced!.value).toBe('1 conversation, –');
+  expect(fig.unpriced!.value).toBe('1 conversation · –');
   const none = run('tokens', '', [conv({ cost: null, usage: usageOf(1000, null) })]);
   expect(Object.fromEntries(none.certificate.map((f) => [f.label, f.value])).cost).toBe('–');
   // Plate I's table: dollars are – where nothing is priced, never $0.

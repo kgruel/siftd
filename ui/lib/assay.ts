@@ -197,7 +197,7 @@ function certificateOf(kept: readonly Conversation[], e: Economy, offset: number
     f('cost', e.paid === null ? '–' : dollars(e.paid), '', 'hour'),
     f('at full price', e.full === null ? '–' : dollars(e.full), '', 'priced'),
     f('priced', e.tokens > 0 ? `${percent(e.pricedShare)} of tokens` : '–'),
-    f('unpriced', e.unpriced.conversations > 0 ? `${noun(e.unpriced.conversations, 'conversation', 'conversations')}, –` : 'none', '', 'unpriced'),
+    f('unpriced', e.unpriced.conversations > 0 ? `${noun(e.unpriced.conversations, 'conversation', 'conversations')} · –` : 'none', '', 'unpriced'),
     f('failed calls', failed > 0 ? `${thousands(failed)} †` : '0', failed > 0 ? 'has:error' : '', 'codex'),
   ];
 }

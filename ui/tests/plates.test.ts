@@ -355,6 +355,19 @@ test('Plate I’s legend swatches name the same token inks the canvas fills and 
   }
 });
 
+test('the assay’s plates are minted specimens: each numeral the rare large stamp; a floor’s marks in ink; no text in the faint ink', () => {
+  const contract = readFileSync(join(import.meta.dir, '..', 'assay.contract'), 'utf8');
+  const head = contract.split('\ncomponent PlateHead\n')[1]!.split('\n\n')[0]!;
+  expect(head).toContain('${roman(n)}` class=Stamp font-size=22 line-height="24px"');
+  expect(head).toContain('text title class=Stamp color="ink.soft"');
+  expect(contract).toContain('text "section VI" class=Stamp font-size=22 line-height="24px"');
+  // Hue is the lab's alone: a service's mark is ink, as on the pan's strip.
+  const floor = contract.split('\ncomponent FloorLine\n')[1]!.split('\n\n')[0]!;
+  expect(floor).toContain('row gap=3 flex="0 0 3.4rem" color="ink.soft" aria-hidden=true');
+  // `ink.faint` is for hairlines and marks, never text (a "–" is the quiet ink).
+  for (const l of contract.split('\n').filter((l) => /^\s*text\b/.test(l))) expect([l.trim(), l.includes('"ink.faint"')]).toEqual([l.trim(), false]);
+});
+
 test('on the assay a control is a key, never a caption: no pressable stamp, no resting pyrite, no glyph in a stamp', () => {
   const contract = readFileSync(join(import.meta.dir, '..', 'assay.contract'), 'utf8');
   const controls = contract.split('\n').filter((l) => /^\s*(button|link)\b/.test(l)).map((l) => l.trim());
@@ -503,6 +516,8 @@ test('the page’s hero is its one struck slab: a 2 px ink border, lifted 6 px b
   expect(contract.match(/class=Struck\b/g)!.length).toBe(1);
   expect(contract).toMatch(/class=Struck[^\n]*testId="hero-slab"/);
   expect(contract).toContain('canvas surface=hallmark(assay.seq)');
+  // Its line of figures never ends on a separator: each `·` is bound to the figure after it.
+  expect(contract).toContain('for part, i in assay.heroLine.split(" · ") key=i');
 });
 
 test('the certificate stands on its ground, lifted 6 px: a solid shadow by Day, a hollow outline by Night', async () => {
@@ -530,6 +545,32 @@ test('the certificate stands on its ground, lifted 6 px: a solid shadow by Day, 
   // Struck in the bundled faces: the display numeral, the stamp, the telemetry.
   const fonts = day.calls.filter((c) => c.op === '=font').map((c) => String(c.args[0]));
   for (const face of ['Syne', 'Departure Mono', 'Martian Mono', 'Schibsted Grotesk']) expect(fonts.some((f) => f.includes(face)), face).toBe(true);
+});
+
+test('the certificate’s legends carry their captions: `via` before the services, `by` before the labs, in the quiet ink', async () => {
+  const { assayOf } = await import('../lib/assay');
+  const { conv } = await import('./fixtures');
+  const a = assayOf([conv({}), conv({ harness: 'codex_cli', model: 'gpt-6.2-astra', vendor: 'openai' })], [], { stack: '', weigh: 'tokens', epoch: Date.UTC(2026, 10, 28), offset: 0, width: 1440, stats: null });
+  const card = plates.get(a.seq)!.data.card;
+  for (const dark of [false, true]) {
+    const p = palette(dark, true);
+    const { ctx, calls } = fakeCtx(dark ? '#eaf0f6' : '#131f2e');
+    drawCard(ctx, p, card, { names: false, frame: frame(1200, 675) });
+    const at = (t: string) => calls.findIndex((c) => c.op === 'fillText' && c.args[0] === t);
+    const via = at('via'), by = at('by');
+    expect([via > -1, by > via]).toEqual([true, true]);
+    for (const i of [via, by]) {
+      const before = calls.slice(0, i);
+      expect(before.filter((c) => c.op === '=fillStyle').at(-1)!.args[0]).toBe(p.inkMute);
+      expect(String(before.filter((c) => c.op === '=font').at(-1)!.args[0])).toContain('Martian Mono');
+    }
+    // Each caption stands before its own kind's counts, on the same line.
+    const x = (i: number) => calls[i]!.args[1] as number;
+    const count = (n: number) => calls.findIndex((c, k) => k > via && c.op === 'fillText' && c.args[0] === String(n));
+    expect(x(via)).toBeLessThan(x(count(card.harnesses[0]!.count)));
+    expect(x(by)).toBeGreaterThan(x(count(card.harnesses.at(-1)!.count)));
+    expect(calls[via]!.args[2]).toBe(calls[by]!.args[2]);
+  }
 });
 
 test('the certificate’s marks never run past its slab, however large their counts', async () => {
