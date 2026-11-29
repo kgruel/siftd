@@ -143,7 +143,7 @@ docstring so its row is meaningful.
 | [test_api_migrations_edges.py](test_api_migrations_edges.py) | 2 | — |
 | [test_api_search_capture.py](test_api_search_capture.py) | 7 | Search-log capture at the api/search.py::search_view Operation (S2). |
 | [test_api_search_edges.py](test_api_search_edges.py) | 11 | — |
-| [test_api_search_opens.py](test_api_search_opens.py) | 10 | Opened-signal linkage at api/conversations.py::get_conversation (S3). |
+| [test_api_search_opens.py](test_api_search_opens.py) | 11 | Opened-signal linkage at api/conversations.py::get_conversation (S3). |
 | [test_api_sessions_edges.py](test_api_sessions_edges.py) | 1 | — |
 | [test_api_slice_edges.py](test_api_slice_edges.py) | 2 | — |
 | [test_api_stats_edges.py](test_api_stats_edges.py) | 2 | — |
@@ -266,7 +266,7 @@ docstring so its row is meaningful.
 | [test_query_files.py](test_query_files.py) | 25 | Tests for user-defined SQL query files with dual variable syntax. |
 | [test_reader.py](test_reader.py) | 34 | Tests for siftd.peek.reader — session file reading utilities. |
 | [test_reader_edges.py](test_reader_edges.py) | 3 | — |
-| [test_readonly.py](test_readonly.py) | 22 | Tests for read-only database mode. |
+| [test_readonly.py](test_readonly.py) | 21 | Tests for read-only database mode. |
 | [test_receive.py](test_receive.py) | 18 | Tests for siftd db receive — create-or-merge from a source database. |
 | [test_resources.py](test_resources.py) | 16 | Tests for siftd.api.resources — adapter/query/formatter copy operations. |
 | [test_row.py](test_row.py) | 14 | Tests for siftd.output.row — the shared row atom. |

@@ -161,38 +161,41 @@ def connect_read_only(
 
 
 # Reader pragmas. SQLite's default page cache is 2 MiB (512 pages), sized for
-# embedded writers on small databases. siftd's read paths run one FTS match and
-# then hydrate a few hundred events out of a 250 MB - 2 GB database, so the
-# match's own btree pages get evicted before hydration re-reads them.
+# embedded writers on small databases. siftd's read paths alternate between a
+# selective FTS match plus hydration and per-conversation rollups over a 250 MB -
+# 2 GB database, so statements revisit pages the default evicts.
 #
-# 8 MiB, not more: measured on the 250 MB anchor with the page cache dropped
-# before every statement (three runs each, cold every time):
+# Measured on the 748 MB real-corpus anchor (994 FTS hits / 4.8 MB of text, the
+# page cache dropped before every statement, 3 runs each; re-run with
+# `python bench/reader_pragmas.py --db <anchor>`):
 #
-#   statement          default   8 MiB   64 MiB   mmap 256 MiB  temp=MEMORY
-#   FTS match+hydrate   3.18 s   2.77 s   2.74 s      3.15 s       3.22 s
-#   full content scan   3.48 s   3.46 s   3.45 s      2.89 s       3.55 s
-#   rollup group-by     0.48 s   0.49 s   0.49 s      0.75 s       0.48 s
-#   peak RSS            18 MB    19 MB     83 MB     247 MB        18 MB
+#   statement              default   8 MiB    64 MiB   mmap 256 MiB  temp=MEMORY
+#   FTS match + join        377-412  384-408  400-423    510-553       363-385
+#   25-hit hydrate          8.4-8.8  8.1-9.0  6.9-8.2   17.8-20.5      8.9-10.8
+#   full content scan       3.56 s   3.58 s   3.45 s     2.89 s        3.44 s
+#   conv -> events rollup   4.3-5.0  2.7-2.8  2.7-2.8    6.3-7.0       4.7-5.5
+#   peak RSS                 22-25    22-31    22-90     23-253         22-25
 #
-# So the cache bump pays for itself on the join-heavy path that every search
-# takes (-13%, reproducible), is neutral on streaming scans, and costs ~1 MB.
-# 64 MiB buys nothing over 8 MiB. `mmap_size` was rejected: it trades -17% on
-# sequential scans for +56% on the group-by and a 247 MB map, i.e. it is not
-# Pareto for a tool whose queries alternate between both shapes.
-# `temp_store=MEMORY` was rejected: no measured effect on any of the three
-# shapes, and it converts a bounded on-disk temp file into unbounded anonymous
-# memory on large sorts (the power anchor's `stats` group-by is the one that
-# would pay). Both were in the audit plan; the measurements are why they are not
-# here.
+# An 8 MiB cache is the only knob that does not regress a shape: it leaves the
+# dominant FTS join and bulk scans alone, halves the rollup, and trims the
+# hydrate - for ~6 MB of RSS. 64 MiB buys nothing more. `mmap_size` was rejected:
+# it wins 19% on a bulk scan and loses 40-140% on every selective shape, which is
+# not Pareto for a tool whose read paths alternate between them. `temp_store`
+# measured nothing and converts a bounded temp file into unbounded anonymous
+# memory on large sorts. Both were in the audit plan; this table is why only one
+# survived. (An earlier version of this comment claimed -13% for the cache on an
+# "FTS match+hydrate join"; that probe joined an integer rowid to a ULID, matched
+# zero rows and timed a full scan per hit. bench/reader_pragmas.py --check prints
+# plans and row counts so that failure cannot recur silently.)
 _READER_PRAGMAS = ("PRAGMA cache_size=-8000",)
 
 
 def _apply_reader_pragmas(conn: sqlite3.Connection) -> None:
-    """Tune a read-only connection for analytic scans (see _READER_PRAGMAS).
+    """Tune a read-only connection for siftd's query shapes (see _READER_PRAGMAS).
 
-    Applied after the open probe so the `immutable=1` fallback gets them too.
-    These are session settings only; none of them touch the database file, which
-    is why they are safe on a connection SQLite itself would refuse to write.
+    Applied after the open probe so the `immutable=1` fallback gets the same
+    settings. These are session pragmas only; none of them touch the database
+    file, which is why they are safe on a connection SQLite would refuse to write.
     """
     for pragma in _READER_PRAGMAS:
         conn.execute(pragma)
