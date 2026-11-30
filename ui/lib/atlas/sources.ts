@@ -84,7 +84,7 @@ export function placesOf(a: AtlasData, t: Targets | undefined, w = 0, h = 0, on:
         kept: t ? kept.get(c.id) ?? 0 : c.size,
         cost: (priced.get(c.id) ?? 0) > 0 ? dollars(cost.get(c.id)!) : '–',
         x, y,
-        square: squareOf(x, y),
+        square: squareOf(x, y, a.extent),
         gx: Math.round(g.x * 1000) / 1000, gy: Math.round(g.y * 1000) / 1000, gz: Math.round(g.z * 1000) / 1000,
         on: on.has(c.id),
         // The workspace is the head only when the name begins with it (else both words are terms).
@@ -179,7 +179,7 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     labels = at.map((l) => ({ key: l.key, kind: l.kind, place: l.place, id: l.id, text: l.text, token: l.token, x: l.x, y: l.y, dx: l.dx, dy: l.dy, w: l.w, h: l.h, track: l.track, tone: l.tone, height: l.height, on: l.on, term: l.term, px: l.px }));
   }
   const poly = closeClaim(claimOf(claim));
-  const papers = ready && poly.length >= 6 ? papersOf(poly, a, t, corpus, squareOf) : NO_CLAIM;
+  const papers = ready && poly.length >= 6 ? papersOf(poly, a, t, corpus, (x, y) => squareOf(x, y, a.extent)) : NO_CLAIM;
   seen.labels = labels.length;
   return {
     seq: a.seq,

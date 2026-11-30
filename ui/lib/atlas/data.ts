@@ -184,12 +184,19 @@ export function placeOf(a: AtlasData, id: string): AtlasCluster | undefined {
 }
 
 // ---- The index grid ----------------------------------------------------------------------------------
-// The gazetteer cites a square (`C4`), as a street atlas does: letters across, numbers down. The default
-// is ten squares a side over the sheet's 1000 units; the atlas builder draws the graticule and owns this.
+// The gazetteer cites a square (`C4`), as a street atlas does: letters across, numbers down. The grid is ten
+// squares a side laid on the survey's fitted extent (view.ts `extentOf`), so the whole sheet at zoom 1 shows A
+// to J and 1 to 10 whole whatever the survey's shape; a square is a tenth of the extent each way.
 
 export const GRID = 10;
-export function squareOf(x: number, y: number): string {
-  const col = Math.min(GRID - 1, Math.max(0, Math.floor((x / SHEET) * GRID)));
-  const row = Math.min(GRID - 1, Math.max(0, Math.floor((y / SHEET) * GRID)));
+/** The grid's origin and its squares' sides (sheet units), on an extent (the whole sheet when none is given). */
+export function gridOf(e?: Extent): { x0: number; y0: number; sw: number; sh: number } {
+  if (!e) return { x0: 0, y0: 0, sw: SHEET / GRID, sh: SHEET / GRID };
+  return { x0: e.cx - e.hx, y0: e.cy - e.hy, sw: (2 * e.hx) / GRID, sh: (2 * e.hy) / GRID };
+}
+export function squareOf(x: number, y: number, e?: Extent): string {
+  const g = gridOf(e);
+  const col = Math.min(GRID - 1, Math.max(0, Math.floor((x - g.x0) / g.sw)));
+  const row = Math.min(GRID - 1, Math.max(0, Math.floor((y - g.y0) / g.sh)));
   return `${String.fromCharCode(65 + col)}${row + 1}`;
 }

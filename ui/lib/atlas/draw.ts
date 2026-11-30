@@ -16,7 +16,7 @@ import type { Ctx2D, Frame } from '../../app.contract.d.ts';
 import { ALPHAS, COLOURS, LIGHT, ORES, PAPER, darkFromInk, paint, rgba, withAlpha, type Paint } from '../field/palette';
 import { HELD, targetsFor, type Targets } from '../field/store';
 import { STAMP } from '../type';
-import { atlasFor, latestAtlas, type AtlasData } from './data';
+import { GRID, atlasFor, gridOf, latestAtlas, type AtlasData } from './data';
 import { readAtlasToken } from './mesh';
 import { LIT, PLAIN, SHADE, isIndex, type Lines } from './relief';
 import { UNPRICED, corpusOf, costSteps, covers, cutFor, surveyOf, type Cut, type Survey, zMaxOf } from './sheet';
@@ -111,48 +111,50 @@ function groundOf(P: Paint): Ground {
 }
 
 // ---- The graticule, the collar and the index grid ------------------------------------------------------
-// The index grid is ten squares a side of the sheet's 1000 units (data.ts `squareOf`): letters across, numbers
-// down, set in the collar at the middle of each square's visible span. The graticule's ticks run along the
-// neatline at the finest of a 1-2-5 run of steps that keeps them 16 px apart or more, longer at the index
-// grid's lines; a small cross at every fourth tick's crossing inside, never a full line.
+// The index grid is ten squares a side on the survey's fitted extent (data.ts `gridOf`, `squareOf`): letters
+// across, numbers down, set in the collar at the middle of each square's visible span, so the whole sheet shows
+// A to J and 1 to 10. The graticule's ticks run along the neatline at a square's halves, quarters, tenths … the
+// finest that keeps them 16 px apart, longer at the grid's lines; a small cross at each of the grid's crossings
+// inside (every fourth tick or more), never a full line.
 
-const SQUARE = 100;
-const TICK_STEPS = [100, 50, 25, 10, 5, 2.5, 1, 0.5] as const;
+const DIVS = [1, 2, 4, 10, 20, 40, 100] as const;
 const snap = (v: number, scale: number) => (Math.round(v * scale - 0.5) + 0.5) / scale;
 const whole1 = (v: number, scale: number) => Math.round(v * scale) / scale;
 
-let seqOfCollar = -1;
+let seqOfCollar = -1, extentOfCollar: AtlasData['extent'] | undefined;
 function drawCollar(c: C, P: Paint, G: Ground, v: View, scale: number) {
   const r = mapRect(v.w, v.h);
   const x0 = toSheetX(v, r.x0), x1 = toSheetX(v, r.x1), y0 = toSheetY(v, r.y0), y1 = toSheetY(v, r.y1);
-  let step: number = TICK_STEPS[0];
-  for (const s of TICK_STEPS) { if (s * v.k >= 16) step = s; else break; }
-  const crossEvery = step * 4;
+  const g = gridOf(extentOfCollar);
+  let dx: number = DIVS[0], dy: number = DIVS[0];
+  for (const d of DIVS) { if ((g.sw / d) * v.k >= 16) dx = d; if ((g.sh / d) * v.k >= 16) dy = d; }
+  const tx = g.sw / dx, ty = g.sh / dy;
   c.strokeStyle = G.tick;
   c.lineWidth = 1;
   c.beginPath();
-  // Ticks out from the neatline into the collar: 3 px, 6 px on an index line.
-  for (let gx = Math.ceil(x0 / step) * step; gx <= x1; gx += step) {
-    const px = snap(toPxX(v, gx), scale), len = Math.abs(gx % SQUARE) < 1e-6 ? 6 : 3;
+  // Ticks out from the neatline into the collar: 3 px, 6 px on a grid line.
+  for (let i = Math.ceil((x0 - g.x0) / tx); g.x0 + i * tx <= x1; i++) {
+    const px = snap(toPxX(v, g.x0 + i * tx), scale), len = i % dx === 0 ? 6 : 3;
     c.moveTo(px, r.y0); c.lineTo(px, r.y0 - len);
     c.moveTo(px, r.y1); c.lineTo(px, r.y1 + len);
   }
-  for (let gy = Math.ceil(y0 / step) * step; gy <= y1; gy += step) {
-    const py = snap(toPxY(v, gy), scale), len = Math.abs(gy % SQUARE) < 1e-6 ? 6 : 3;
+  for (let j = Math.ceil((y0 - g.y0) / ty); g.y0 + j * ty <= y1; j++) {
+    const py = snap(toPxY(v, g.y0 + j * ty), scale), len = j % dy === 0 ? 6 : 3;
     c.moveTo(r.x0, py); c.lineTo(r.x0 - len, py);
     c.moveTo(r.x1, py); c.lineTo(r.x1 + len, py);
   }
   c.stroke();
-  // Crosses at every fourth crossing, 7 px, inside the map (none behind a name).
+  // Crosses at the grid's crossings, 7 px, inside the map (none behind a name); closer in, at its subdivisions every fourth tick.
+  const cx = dx >= 4 ? tx * 4 : g.sw, cy = dy >= 4 ? ty * 4 : g.sh;
   c.save();
   knockout(c, v, seqOfCollar);
   c.strokeStyle = G.cross;
   c.beginPath();
-  for (let gx = Math.ceil(x0 / crossEvery) * crossEvery; gx <= x1; gx += crossEvery) {
-    const px = snap(toPxX(v, gx), scale);
+  for (let i = Math.ceil((x0 - g.x0) / cx); g.x0 + i * cx <= x1; i++) {
+    const px = snap(toPxX(v, g.x0 + i * cx), scale);
     if (px < r.x0 + 6 || px > r.x1 - 6) continue;
-    for (let gy = Math.ceil(y0 / crossEvery) * crossEvery; gy <= y1; gy += crossEvery) {
-      const py = snap(toPxY(v, gy), scale);
+    for (let j = Math.ceil((y0 - g.y0) / cy); g.y0 + j * cy <= y1; j++) {
+      const py = snap(toPxY(v, g.y0 + j * cy), scale);
       if (py < r.y0 + 6 || py > r.y1 - 6) continue;
       c.moveTo(px - 3, py); c.lineTo(px + 4, py);
       c.moveTo(px, py - 3); c.lineTo(px, py + 4);
@@ -160,20 +162,20 @@ function drawCollar(c: C, P: Paint, G: Ground, v: View, scale: number) {
   }
   c.stroke();
   c.restore();
-  // The index grid's letters and numbers, stamped in the collar, each at the middle of its square's visible span.
+  // The grid's letters and numbers, stamped in the collar, each at the middle of its square's visible span.
   c.fillStyle = G.stamp;
   c.font = `11px ${STAMP}`;
   c.textBaseline = 'alphabetic';
   c.textAlign = 'left';
-  for (let col = Math.max(0, Math.floor(x0 / SQUARE)); col <= Math.min(9, Math.floor(x1 / SQUARE)); col++) {
-    const a = Math.max(r.x0, toPxX(v, col * SQUARE)), b = Math.min(r.x1, toPxX(v, (col + 1) * SQUARE));
+  for (let col = 0; col < GRID; col++) {
+    const a = Math.max(r.x0, toPxX(v, g.x0 + col * g.sw)), b = Math.min(r.x1, toPxX(v, g.x0 + (col + 1) * g.sw));
     if (b - a < 14) continue;
     const letter = String.fromCharCode(65 + col), mid = whole1((a + b) / 2 - 3.5, scale);
     c.fillText(letter, mid, whole1(r.y0 - 5, scale));
     c.fillText(letter, mid, whole1(r.y1 + 13, scale));
   }
-  for (let row = Math.max(0, Math.floor(y0 / SQUARE)); row <= Math.min(9, Math.floor(y1 / SQUARE)); row++) {
-    const a = Math.max(r.y0, toPxY(v, row * SQUARE)), b = Math.min(r.y1, toPxY(v, (row + 1) * SQUARE));
+  for (let row = 0; row < GRID; row++) {
+    const a = Math.max(r.y0, toPxY(v, g.y0 + row * g.sh)), b = Math.min(r.y1, toPxY(v, g.y0 + (row + 1) * g.sh));
     if (b - a < 14) continue;
     const label = String(row + 1), w = label.length * 7, mid = whole1((a + b) / 2 + 4, scale);
     c.fillText(label, whole1((COLLAR - 1 - w) / 2, scale), mid);
@@ -287,7 +289,7 @@ export function claimPath(c: C, v: View, poly: readonly number[]) {
 export function drawClaim(c: C, G: Ground, v: View, poly: readonly number[], draft: boolean, negate: boolean, scale: number) {
   if (poly.length < 6) return;
   if (!negate) {
-    // The hatch: 45 degrees, 7 px apart, clipped to the claim.
+    // The hatch: sparse, 45 degrees, 16 px apart, 1 px, clipped to the claim (and, with the linework, out from behind names).
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (let k = 0; k < poly.length; k += 2) {
       const x = toPxX(v, poly[k]!), y = toPxY(v, poly[k + 1]!);
@@ -299,7 +301,7 @@ export function drawClaim(c: C, G: Ground, v: View, poly: readonly number[], dra
     c.strokeStyle = G.claimHatch;
     c.lineWidth = 1;
     c.beginPath();
-    for (let d = Math.floor((x0 + y0) / 7) * 7; d <= x1 + y1; d += 7) { c.moveTo(d - y0, y0); c.lineTo(d - y1, y1); }
+    for (let d = Math.floor((x0 + y0) / 16) * 16; d <= x1 + y1; d += 16) { c.moveTo(d - y0, y0); c.lineTo(d - y1, y1); }
     c.stroke();
     c.restore();
   }
@@ -519,7 +521,7 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   const t = targetsFor(fieldSeq);
   c.globalCompositeOperation = 'source-over';
   c.clearRect(0, 0, frame.width, frame.height);
-  seqOfCollar = a.seq;
+  seqOfCollar = a.seq; extentOfCollar = a.extent;
   drawCollar(c, P, G, v, frame.scale);
   const r = mapRect(v.w, v.h);
   c.save();

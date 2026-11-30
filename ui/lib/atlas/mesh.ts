@@ -117,7 +117,7 @@ export function atlasPlate(t: AtlasToken, resurveyed: boolean, negate: boolean, 
       x0 = Math.min(x0, t.poly[k]!); x1 = Math.max(x1, t.poly[k]!);
       y0 = Math.min(y0, t.poly[k + 1]!); y1 = Math.max(y1, t.poly[k + 1]!);
     }
-    const from = squareOf(x0, y0), to = squareOf(x1, y1);
+    const from = squareOf(x0, y0, a.status === 'ready' ? a.extent : undefined), to = squareOf(x1, y1, a.status === 'ready' ? a.extent : undefined);
     return { kind: negate ? 'outside claim' : 'claim', value: from === to ? from : `${from} to ${to}` };
   }
   const name = a.clusters.find((c) => c.id === t.place)?.name ?? '';
