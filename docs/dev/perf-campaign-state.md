@@ -79,7 +79,7 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S3b | review follow-ups: sidecar tombstones, rollup flag generation, in-place v2→v3 | **merged** (`1d315b43`) |
 | S3c | cache validity across processes, identity covering index, committed-only `touched`, server baseline | **merged** (`9a16cb46`) |
 | S6a | the server around the merge: push off the loop, scheduled stats cache, O(1) planner stats | **merged** (`c2a3d2dd`) |
-| S6a-gate | release gate: WAL witness for the stats cache, upgrade rehearsal, version skew, SQLite 3.46.1 lane | **merged** (`perf/release-gate`) |
+| S6a-gate | release gate: WAL witness for the stats cache, upgrade rehearsal, version skew, SQLite 3.46.1 lane | **merged** (`41a0cbbe`) |
 | **S6b** | **scope the merge** (`_eligible_convs`, `foreign_key_check`, `tag_assignments` fan-out, FTS delete) — with `store_conversation` as the yardstick | **next** |
 | **S7** | **the stats calculation** (`fetch_top_tools` ~70% of 26 statements; three `count(*) … WHERE kind=`) | queued |
 | **S8** | **keyword search at server scale** (6,352 statements per query; audit #14's recall `GROUP BY` + `OR` fallback) | queued |
