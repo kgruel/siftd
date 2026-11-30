@@ -2174,7 +2174,11 @@ def _capture_search(
             return None
 
         from siftd.api._search_log_capture import resolve_issuer_and_session
-        from siftd.storage.search_log import SearchEventFingerprint, record_search
+        from siftd.storage.search_log import (
+            SearchEventFingerprint,
+            capture_connection,
+            record_search,
+        )
         from siftd.storage.sqlite import open_database
 
         fp = SearchEventFingerprint(fp_mode=mode)
@@ -2199,7 +2203,13 @@ def _capture_search(
             cid for r in sv.results if (cid := r.get("conversation_id"))
         ]
 
-        conn = open_database(db_path, read_only=False)
+        # One row into one table does not need the create-if-missing chain (~250
+        # statements and a write lock, on a command the user waits on). The full open
+        # is the fallback for a database this build has never written.
+        conn, needs_full_open = capture_connection(db_path)
+        if needs_full_open:
+            conn.close()
+            conn = open_database(db_path, read_only=False)
         try:
             return record_search(
                 conn,

@@ -215,3 +215,73 @@ class TestTheServeReadRoutesOnAnUnUpgradedDatabase:
     def test_dashboard(self, client):
         resp = client.get("/dashboard")
         assert resp.status_code == 200
+
+
+class TestTheRowidClaimIsNotEstablishedByARead:
+    """The S8b realignment must not land inside a read.
+
+    `content_fts.rowid = event_content.rowid` is a Θ(corpus) rebuild for a database
+    that predates it, and the capture paths reach a *write* connection from a search
+    and a click-through — on a server, inside a request, holding the write lock that
+    pushes queue on. So the claim is established by maintenance (ingest, merge,
+    `db rebuild-fts`), and until it is, the prune falls back to the scan: correct,
+    just slower. These pin that a read-shaped write-open leaves it unproven.
+    """
+
+    def _state(self, db) -> dict:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            return dict(conn.execute("SELECT name, dirty FROM derived_state").fetchall())
+        finally:
+            conn.close()
+
+    def _fts_rows(self, db) -> int:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            return conn.execute("SELECT COUNT(*) FROM content_fts").fetchone()[0]
+        finally:
+            conn.close()
+
+    def test_search_click_and_doctor_do_not_realign(self, old_db, monkeypatch):
+        """With capture *on* (the hazard case), no read may rebuild the index."""
+        monkeypatch.setattr("siftd.config.get_search_log_enabled", lambda: True)
+        from siftd.storage.fts import rowids_aligned
+
+        conn = open_database(old_db, read_only=True)
+        try:
+            assert rowids_aligned(conn) is False, "the fixture must start unproven"
+            index_rows = conn.execute("SELECT COUNT(*) FROM content_fts").fetchone()[0]
+        finally:
+            conn.close()
+
+        result = search_chunks("python", db_path=old_db, n=5, mode="fts")
+        assert result is not None  # the search itself is unaffected
+
+        conv = list_conversations(fidelity=Fidelity(), db_path=old_db)[0]
+        conv_id = getattr(conv, "id", None) or conv["id"]
+        get_conversation(conv_id, db_path=old_db, fidelity=Fidelity())
+
+        checks = run_checks(db_path=old_db)
+        assert checks is not None
+
+        state = self._state(old_db)
+        assert "fts_rowids" not in state or state.get("fts_rowids"), (
+            "a read claimed alignment it did not prove"
+        )
+        conn = open_database(old_db, read_only=True)
+        try:
+            assert rowids_aligned(conn) is False, "a read realigned the index"
+        finally:
+            conn.close()
+        assert self._fts_rows(old_db) == index_rows, "a read rebuilt the index"
+
+    def test_the_first_ingest_establishes_it(self, old_db):
+        from siftd.storage.fts import rowids_aligned
+
+        run_ingest(db_path=old_db, adapter_names=["claude_code"],
+                   scan_paths=[str(CORPUS)], no_fetch=True)
+        conn = open_database(old_db, read_only=True)
+        try:
+            assert rowids_aligned(conn) is True, "ingest is the vehicle and it did not run"
+        finally:
+            conn.close()

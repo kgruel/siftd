@@ -105,6 +105,32 @@ def has_search_log_table(conn: sqlite3.Connection) -> bool:
     return table_exists(conn, "search_events")
 
 
+def capture_connection(
+    db_path, *, table: str = "search_events"
+) -> tuple[sqlite3.Connection, bool]:
+    """A connection for appending one telemetry row: no create-if-missing chain.
+
+    ``open_database(db_path)`` exists to make a database *correct* — migrations, the
+    derived tier, triggers, seeds, pricing — and none of that has anything to do with
+    appending a row to a side table. Paying it cost ~250 statements and a write lock
+    per captured event, on a path a read-shaped command reaches (a search, a
+    click-through), so it also competed with pushes for the lock.
+
+    Returns ``(conn, needs_full_open)``: with ``needs_full_open`` true the caller must
+    fall back to ``open_database`` — the table is absent, so this build has never
+    written this database and capture must not be the thing that decides otherwise.
+    ``busy_timeout = 0`` is deliberate: capture is best-effort, so a held lock should
+    skip the row rather than make the reader wait behind a push.
+    """
+    conn = sqlite3.connect(db_path, timeout=0)
+    try:
+        conn.execute("PRAGMA busy_timeout = 0")
+        return conn, not table_exists(conn, table)
+    except sqlite3.Error:
+        conn.close()
+        raise
+
+
 def record_search(
     conn: sqlite3.Connection,
     *,

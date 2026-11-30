@@ -85,7 +85,8 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S7b | upgrade reads: column probes + a real 0.14.0 fixture across the read surface | **merged** (`95fd45ac`) |
 | S8a | search at server scale: paged recall, tag-chip index, statement/plan pins | **merged** (`8da5776b`) |
 | S8b | the FTS prune: rowid-addressed, self-checking, one-time realignment | **merged** (`c36a0737`) |
-| **ride-along** | **search logging: lean capture + default off** (user decision) — not landed in S8b | **next** | (6,352 statements per query; audit #14's recall `GROUP BY` + `OR` fallback) | queued |
+| S8c | the realignment moved off the read path; search logging lean, default off | **merged** |
+| **S5** | **ingest batching + `orjson`** — measure first | **next** | (6,352 statements per query; audit #14's recall `GROUP BY` + `OR` fallback) | queued |
 | S5 | ingest batching + `orjson` codec shim | queued |
 | wrap-up | whole suite on the server anchor, cold, under a 4 GB `systemd-run --scope` cap; re-rank audit #10–#21 and Tier 2 | queued |
 
@@ -566,6 +567,66 @@ table **except one, asserted by name** (`test_the_exemption_is_the_one_recorded_
 - **`search_view` write-opens when search logging is on** (`_capture_search`), which
   costs the create-if-missing chain (~250 statements) plus a write lock on a read
   path. Logging is config-gated and the cost is O(1), so it is only listed here.
+
+### S8c — the realignment moved off the read path, and logging went opt-in
+
+S8b put the one-time rowid realignment in `open_database`, and every write-open
+reaches it — including three that a *read* triggers: the search-log capture, the
+clicked-signal capture, and `doctor`. Logging was still on by default at that point,
+so an upgraded server's first web search would have paid a 1.26M-row FTS rebuild
+inside the request, holding the write lock that pushes queue on.
+
+Measured, and the numbers are the argument: on the anchor, rebuilding the index is
+**29.7 s cold**; a search with logging on costs **525 ms** and leaves the claim
+unproven; a click-through 12 ms; `doctor` 10.0 s of its own checks (pre-existing,
+explicit diagnostic, not a request). Before the move, the first of those three paid
+the 29.7 s.
+
+So the claim is now established by **maintenance**: the tail of an ingest run,
+merge maintenance, or an explicit `siftd db rebuild-fts` — the places where Θ(corpus)
+is already accepted (the first push after upgrading runs 55 s → **110 s**, of which
+the index rebuild is ~30 s and the rest is its write amplification: +33.5 MB against
++8.2 MB before). Until then the prune falls back to the scan: correct, slower, which
+is what S8b's guard bought. A fresh database (or a `--no-fts` slice) records the
+claim for free at creation — an empty index is aligned by definition — so no test
+fixture and no new install pays a verification pass.
+
+**Verify-instead-of-rebuild was measured and rejected.** An agreeing index still
+costs a probe per indexed row (`event_content_id` is a column in the FTS table, so
+it reads the index once and seeks content): **13.7 s cold** against 29.7 s to
+rebuild — 2.2×, not the order of magnitude that would justify a second code path.
+And on this anchor verification *fails* anyway: 319,898 documents for 1,264,847
+content rows, so a verify-first design would pay 13.7 s and then rebuild.
+
+`tests/test_upgrade_reads.py::TestTheRowidClaimIsNotEstablishedByARead` pins it on
+the 0.14.0 fixture with logging **on**: a search, a click-through and `doctor` leave
+`fts_rowids` unproven and the index untouched; the first ingest establishes it.
+
+#### Ride-along landed: lean capture, default off
+
+The user chose **lean + default off** over removing the feature, and it is no longer
+just an upgrade hazard — with logging on, every search took a write-open (~250
+statements and a write lock) to append one row.
+
+* `storage/search_log.py::capture_connection` — a plain `sqlite3.connect(timeout=0)`
+  with `busy_timeout = 0`, one table probe, then the caller's single insert. The full
+  `open_database` remains as the fallback only when the side table is absent (a
+  database this build has never written). `busy_timeout = 0` is the point: capture is
+  best-effort, so a held lock skips the row instead of waiting behind a push. Both
+  capture sites use it (search, and the clicked-signal in `api/conversations.py`).
+  Pinned: a logged search takes **no write-open** and ≤6 statements on its capture
+  connection.
+* `search.log` defaults to **false** (`siftd config set search.log true` to opt in),
+  with the schema help text and docs updated. `siftd search --history` with logging
+  off still lists what was captured and says how to re-enable — it must not look
+  like the history was lost. Existing `search_events` rows are untouched.
+  Consequence to know: the web UI's click-through linkage is dark by default too —
+  it depends on the same capture — which is consistent with opt-in, and worth saying
+  in the docs for `serve` if it is not already.
+* **Removing** the feature (the compat-ledgered key, `--history`, and the
+  `search_event_id` plumbing in `html_fmt.py` that `ui/sieve` also edits) is a
+  separate, non-perf slice after the campaign merges to main: it belongs in
+  "Findings outside perf (for the user)", not on the perf board.
 
 ### S8b — landed: the FTS prune addresses rowids, and checks itself
 

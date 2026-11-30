@@ -1073,6 +1073,15 @@ def ingest_all(
         reconcile_fts_state(conn)
         conn.commit()
 
+    # Establish the rowid claim the prune needs, if this database predates it. Here,
+    # not on a write-open: this is the path where Θ(corpus) is expected (ingest holds
+    # the lock and pays far more per file), and the alternative was a first web
+    # search after upgrading paying a full index rebuild. A no-op probe once aligned.
+    from siftd.storage.fts import realign_fts_rowids
+
+    if realign_fts_rowids(conn) is not None:
+        conn.commit()
+
     # Restore normal settings after bulk ingest
     conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute("PRAGMA defer_foreign_keys = OFF")

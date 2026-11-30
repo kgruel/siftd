@@ -493,8 +493,19 @@ def open_database(
             # open that honours that kind of request (see the helper).
             if ensure_derived_state(conn):
                 reconcile_fts_state(conn)
-            # After the tripwire exists: recording the claim needs `derived_state`.
-            _ensure_fts_rowid_alignment(conn)
+                # A freshly created index is aligned by definition — no documents to
+                # renumber, and every later write carries an explicit rowid. Record
+                # the claim so a new database (and every test fixture) never pays a
+                # verification pass for an index that has nothing to prove. Two O(1)
+                # probes; no rebuild, no drift count, so this stays a cheap open.
+                from siftd.storage.fts import mark_rowids_aligned, rowids_aligned
+
+                if (
+                    not rowids_aligned(conn)
+                    and conn.execute("SELECT 1 FROM content_fts LIMIT 1").fetchone()
+                    is None
+                ):
+                    mark_rowids_aligned(conn)
 
             # A changed price re-derives cost for every conversation that uses the
             # model, not just the ones a later write touches, so it is a rollup
@@ -2929,61 +2940,6 @@ def repair_blob_refcounts(conn: sqlite3.Connection, *, commit: bool = False) -> 
     if commit:
         conn.commit()
     return repaired, removed
-
-
-def _ensure_fts_rowid_alignment(conn: sqlite3.Connection) -> bool:
-    """Have this database's FTS index record its rowids, once. Idempotent.
-
-    Returns whether it asked for a rebuild (True on the one open that finds the
-    index unrecorded, False afterwards).
-
-    `content_fts.rowid = event_content.rowid` is what lets a conversation's index
-    rows be deleted by rowid instead of by a predicate on the UNINDEXED
-    `conversation_id` — the whole index, 2.65 s cold on the production anchor, for
-    the delete half of every replacing push.
-
-    An index built before that rule cannot be assumed aligned (on the server anchor
-    it is not: 1.26M documents, max rowid 319,898), and proving it costs a scan, so
-    the first write after upgrading asks for a rebuild instead: `fts` dirty is the
-    flag every reconciler already honours, and the rebuild it triggers writes
-    explicit rowids and records the alignment. One rebuild, once, on the write path
-    that would have reconciled anyway — and after that the marker stays true until
-    something renumbers one side without the other (`siftd db vacuum`, an older
-    build's insert, which sets the same flag through the in-database triggers).
-    """
-    from siftd.storage.fts import ROWID_ALIGNMENT, rowids_aligned
-
-    if not table_exists(conn, "derived_state") or rowids_aligned(conn):
-        # No derived_state table yet (a database mid-upgrade, where this open runs
-        # before it is created): nothing to record, and nothing to protect.
-        return False
-    row = conn.execute(
-        "SELECT 1 FROM derived_state WHERE name = ?", (ROWID_ALIGNMENT,)
-    ).fetchone()
-    if row is not None:
-        return False
-    # Rebuild here, not "request a rebuild later". A dirty flag is repaired by a
-    # *count* (`reconcile_fts_state`) that clears it when the index has no drift --
-    # and an unaligned index has none, so the request would be cancelled by the very
-    # check meant to honour it. Measured: 11 s cold on the 21k-conversation anchor,
-    # once, on the first write-open after upgrading (the same order as the derived
-    # tier's own one-time rebuild). An empty database pays nothing.
-    from siftd.storage.fts import mark_rowids_aligned, rebuild_fts_index
-
-    # An empty index is aligned by definition: there is nothing to renumber, and
-    # every future write uses explicit rowids. So a fresh database (or a fresh
-    # corpus) records the claim for free; only an index that already has documents
-    # pays for the rebuild.
-    if (
-        conn.execute("SELECT 1 FROM event_content WHERE rowid = 1").fetchone() is None
-        or conn.execute("SELECT 1 FROM content_fts LIMIT 1").fetchone() is None
-    ):
-        # Nothing indexed (a fresh database, or a slice built with `--no-fts`):
-        # alignment is a property of the index, and an empty one has it.
-        mark_rowids_aligned(conn)
-        return False
-    rebuild_fts_index(conn)
-    return False
 
 
 def _ensure_git_remote_index(conn: sqlite3.Connection) -> None:

@@ -638,14 +638,16 @@ def get_ingestion_filter_binary() -> bool:
 def get_search_log_enabled() -> bool:
     """Whether to capture executed searches (query/fingerprint/result IDs).
 
-    Defaults to True — local-only, owner-scoped operational data. Reads
-    [search] log. See docs/dev/search-log-design-2026-07-07.md (OJ-4).
+    Defaults to False: opt in with ``[search] log = true``. The data is local-only
+    and owner-scoped, but it is a record of what you searched for, written on every
+    search — opt-in rather than something to discover. Reads [search] log. See
+    docs/dev/search-log-design-2026-07-07.md (OJ-4).
     """
     doc = load_config()
     search_config = doc.get("search", {})
     if isinstance(search_config, dict):
-        return _coerce_bool(search_config.get("log"), default=True)
-    return True
+        return _coerce_bool(search_config.get("log"), default=False)
+    return False
 
 
 def get_embed_auto_index() -> bool:

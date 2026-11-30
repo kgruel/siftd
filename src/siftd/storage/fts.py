@@ -230,6 +230,48 @@ def _insert_index_rows(
     conn.execute(sql, params)
 
 
+def realign_fts_rowids(conn: sqlite3.Connection) -> str | None:
+    """Establish the rowid claim for this index, on a maintenance path. Idempotent.
+
+    Returns ``None`` when nothing was needed, ``"marked"`` when an empty index was
+    claimed for free, ``"rebuilt"`` when the index had to be rewritten.
+
+    Why this is not in `open_database`: it is Θ(corpus), and a write-open is reached
+    by reads-as-writes — the search-log capture, the clicked-signal capture,
+    ``doctor`` — so an upgrade would land a full index rebuild inside a web search,
+    holding the write lock that pushes need. Until it runs the scan fallback is
+    correct and merely slower, which is the trade the prune made. The work belongs
+    where Θ(corpus) is already expected: the end of an ingest run and a merge's
+    maintenance (an explicit ``siftd db rebuild-fts`` also lands the claim).
+
+    Verifying instead of rebuilding was measured and rejected. An agreeing index
+    still costs a probe per indexed row (``event_content_id`` is a column in the FTS
+    table, so this reads the index once and seeks the content table): 13.7 s cold
+    against 29.7 s to rebuild, on the 21k-conversation anchor — 2.2×, not the order
+    of magnitude that would justify a second code path. And on that anchor, whose
+    index is partial (319,898 documents for 1,264,847 content rows), verification
+    *fails*, so a verify-first design would pay both.
+    """
+    from siftd.storage.derived_state import FTS, is_dirty
+
+    if rowids_aligned(conn):
+        return None
+    if is_dirty(conn, FTS):
+        # Someone has to rebuild the index, and that rebuild records the claim itself
+        # (`rebuild_fts_index` writes explicit rowids and marks aligned). Doing it here
+        # would be a merge or an ingest repairing drift it did not cause, which is what
+        # the tripwire exists to keep separate: the flag stays for the post-commit
+        # rebuild / `siftd db rebuild-fts`.
+        return None
+    if conn.execute("SELECT 1 FROM content_fts LIMIT 1").fetchone() is None:
+        # Nothing indexed (a fresh database, or a slice built with `--no-fts`):
+        # alignment is a property of the index, and an empty one has it.
+        mark_rowids_aligned(conn)
+        return "marked"
+    rebuild_fts_index(conn)
+    return "rebuilt"
+
+
 def index_conversations(conn: sqlite3.Connection, conversation_ids: list[str]) -> None:
     """Insert index rows for ``conversation_ids``' indexable content. Never deletes.
 

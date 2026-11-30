@@ -1104,10 +1104,13 @@ def _record_open_signal(
     (the enclosing handler swallows failures), so a search log that disappears
     between them records nothing rather than failing the detail view.
     """
-    from siftd.storage.search_log import record_open
+    from siftd.storage.search_log import capture_connection, record_open
     from siftd.storage.sqlite import open_database
 
-    conn = open_database(db, read_only=False)
+    conn, needs_full_open = capture_connection(db, table="search_opens")
+    if needs_full_open:
+        conn.close()
+        conn = open_database(db, read_only=False)
     try:
         record_open(
             conn,

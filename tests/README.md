@@ -117,10 +117,10 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 222 | 3916 |
+| `tests/` | 222 | 3926 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 18 | 103 |
-| `tests/cli/` | 31 | 699 |
+| `tests/cli/` | 31 | 700 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
 
@@ -141,7 +141,7 @@ docstring so its row is meaningful.
 | [test_api_init_edges.py](test_api_init_edges.py) | 1 | — |
 | [test_api_merge_edges.py](test_api_merge_edges.py) | 2 | — |
 | [test_api_migrations_edges.py](test_api_migrations_edges.py) | 2 | — |
-| [test_api_search_capture.py](test_api_search_capture.py) | 7 | Search-log capture at the api/search.py::search_view Operation (S2). |
+| [test_api_search_capture.py](test_api_search_capture.py) | 10 | Search-log capture at the api/search.py::search_view Operation (S2). |
 | [test_api_search_edges.py](test_api_search_edges.py) | 11 | — |
 | [test_api_search_opens.py](test_api_search_opens.py) | 11 | Opened-signal linkage at api/conversations.py::get_conversation (S3). |
 | [test_api_sessions_edges.py](test_api_sessions_edges.py) | 1 | — |
@@ -201,7 +201,7 @@ docstring so its row is meaningful.
 | [test_follow.py](test_follow.py) | 23 | Tests for siftd.peek.follow — live session following utilities. |
 | [test_formatters.py](test_formatters.py) | 43 | Tests for output formatters and format registry. |
 | [test_fts_h1.py](test_fts_h1.py) | 37 | Tests for H1: R9 (FTS5 sanitization), H11 (short tokens), H28 (exception narrowing). |
-| [test_fts_prune.py](test_fts_prune.py) | 8 | The rowid-addressed FTS prune: fast, and incapable of deleting a stranger. |
+| [test_fts_prune.py](test_fts_prune.py) | 13 | The rowid-addressed FTS prune: fast, and incapable of deleting a stranger. |
 | [test_fts_rebuild_on_push.py](test_fts_rebuild_on_push.py) | 9 | Merged content is searchable, on every path and at every setting. |
 | [test_gen_docs_cli.py](test_gen_docs_cli.py) | 4 | Tests for the cli target of scripts/gen_docs.py (parser-introspection generator). |
 | [test_gen_docs_exceptions.py](test_gen_docs_exceptions.py) | 4 | Tests for the exceptions target of scripts/gen_docs.py (taxonomy reference). |
@@ -336,7 +336,7 @@ docstring so its row is meaningful.
 | [test_transcript_tags.py](test_transcript_tags.py) | 3 | WS3: element tag chips in CLI conversation-detail transcripts. |
 | [test_turn_fold.py](test_turn_fold.py) | 40 | One fold from stored events to turns, and the preamble made visible on every read surface. |
 | [test_unified_search.py](test_unified_search.py) | 20 | Tests for unified search command with auto-selection. |
-| [test_upgrade_reads.py](test_upgrade_reads.py) | 13 | Reads must work on a database the current build has never written. |
+| [test_upgrade_reads.py](test_upgrade_reads.py) | 15 | Reads must work on a database the current build has never written. |
 | [test_usage_read_sites.py](test_usage_read_sites.py) | 7 | Read-site regressions for the S2 rollup re-point (api.stats). |
 | [test_usage_rollup.py](test_usage_rollup.py) | 10 | Tests for the usage_by_conv_model rollup — the keystone derived tier. |
 | [test_usage_rollup_cache.py](test_usage_rollup_cache.py) | 6 | v10 cache-coherence: the rollup folds Anthropic cache tokens into the usage |
@@ -427,7 +427,7 @@ docstring so its row is meaningful.
 | [cli/test_query_noembed.py](cli/test_query_noembed.py) | 6 | Additional no-embed tests for siftd.cli.query branches. |
 | [cli/test_report.py](cli/test_report.py) | 6 | Tests for `siftd report` — the canonical named-SQL runner. |
 | [cli/test_search_around_argparse.py](cli/test_search_around_argparse.py) | 25 | Argparse-layer tests for siftd search --around and --turns flags. |
-| [cli/test_search_history_argparse.py](cli/test_search_history_argparse.py) | 13 | Argparse-layer + behavior tests for siftd search --history. |
+| [cli/test_search_history_argparse.py](cli/test_search_history_argparse.py) | 14 | Argparse-layer + behavior tests for siftd search --history. |
 | [cli/test_search_noembed.py](cli/test_search_noembed.py) | 26 | Non-embeddings tests for siftd.cli.search command paths. |
 | [cli/test_serve_cli.py](cli/test_serve_cli.py) | 13 | Tests for siftd cli serve — cmd_serve startup logic and build_serve_parser. |
 | [cli/test_sessions_cli.py](cli/test_sessions_cli.py) | 4 | Tests for siftd.cli.sessions handlers. |

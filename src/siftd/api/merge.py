@@ -207,6 +207,14 @@ def merge_database(
             refresh_rollups(conn, rollup_ids)
             mark_clean(conn, ROLLUPS)
 
+        # A database pulled from a server that predates the rowid claim arrives
+        # unaligned; a push is where Θ(corpus) is already accepted, so establish it
+        # here rather than in whoever's next search. A no-op probe once aligned.
+        if not dry_run:
+            from siftd.storage.fts import realign_fts_rowids
+
+            realign_fts_rowids(conn)
+
         # Validate FK integrity before committing (so failures are atomic), on
         # the dry run too. A dry run's whole job is to say what the real run
         # would do, and this is the check the real run can *fail* on — skipping
