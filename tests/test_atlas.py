@@ -1,0 +1,373 @@
+"""The atlas survey and related conversations over a tiny embeddings index: statuses, shape, kin, names, caches, owners."""
+
+import json
+import time
+
+import pytest
+from fakes.archive import TOPICS, build_archive, write_index
+
+from siftd.api import atlas as atlas_api
+from siftd.embeddings.atlas import WORD, tool_words
+from siftd.storage.embeddings import open_embeddings_db, set_meta
+
+
+@pytest.fixture(autouse=True)
+def _fresh_memory():
+    atlas_api.clear_atlas_cache()
+    yield
+    atlas_api.clear_atlas_cache()
+
+
+@pytest.fixture
+def archive(tmp_path):
+    return build_archive(tmp_path)
+
+
+def _atlas(arch, **kwargs):
+    return atlas_api.get_atlas(db_path=arch.db, embed_db=arch.embed_db, **kwargs)
+
+
+def _cold_surveys(monkeypatch) -> list[int]:
+    """Count cold surveys from here on."""
+    calls: list[int] = []
+    real = atlas_api._cold_survey
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(atlas_api, "_cold_survey", counted)
+    return calls
+
+
+class TestStatus:
+    def test_no_index_is_a_status_with_what_to_run(self, tmp_path):
+        arch = build_archive(tmp_path)
+        arch.embed_db.unlink()
+        a = _atlas(arch)
+        assert (a.status, a.hint, a.ids, a.places) == ("no_index", "siftd embed", [], [])
+        assert len(a.unplaced) == len(arch.ids)
+
+    def test_an_index_with_no_chunks_is_empty(self, tmp_path):
+        arch = build_archive(tmp_path, indexed=[])
+        a = _atlas(arch)
+        assert (a.status, a.hint, a.ids) == ("empty", "siftd embed", [])
+
+    def test_an_index_whose_chunks_cannot_be_read_needs_rebuilding(self, archive):
+        conn = open_embeddings_db(archive.embed_db)
+        conn.execute("ALTER TABLE chunks RENAME COLUMN embedding TO vector")
+        conn.commit()
+        conn.close()
+        a = _atlas(archive)
+        assert (a.status, a.hint) == ("needs_rebuild", "siftd embed --rebuild")
+
+    def test_a_newer_schema_version_whose_chunks_read_is_still_ready(self, archive):
+        conn = open_embeddings_db(archive.embed_db)
+        set_meta(conn, "schema_version", "3")
+        conn.close()
+        assert _atlas(archive).status == "ready"
+
+    def test_a_missing_database_is_an_error_not_a_status(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            atlas_api.get_atlas(db_path=tmp_path / "nope.db", embed_db=tmp_path / "e.db")
+
+
+class TestSurvey:
+    def test_the_sheet_is_columnar_normalised_and_long_along_x(self, archive):
+        a = _atlas(archive)
+        n = len(archive.ids)
+        assert a.status == "ready"
+        assert len(a.ids) == len(a.x) == len(a.y) == len(a.cluster) == n
+        assert len(a.nn) == 3 * n
+        assert a.ids == sorted(a.ids)
+        assert max(max(map(abs, a.x)), max(map(abs, a.y))) == pytest.approx(1.0)
+        assert all(round(v, 4) == v for v in a.x + a.y)
+        mean_x, mean_y = sum(a.x) / n, sum(a.y) / n
+        assert sum((v - mean_x) ** 2 for v in a.x) >= sum((v - mean_y) ** 2 for v in a.y)
+        assert a.index == {"built_at": "2026-11-29T18:01:34Z", "model": "BAAI/bge-small-en-v1.5", "dimension": 16,
+                           "conversations_indexed": n, "conversations_total": n, "chunks": 4 * n}
+        assert a.layout["method"] == "knn-force" and a.layout["placed_later"] == 0
+        assert 0 <= a.layout["neighbours_kept"] <= 1 and len(a.layout["survey"]) == 8
+
+    def test_each_place_is_one_topic_named_on_its_own_grains(self, archive):
+        a = _atlas(archive)
+        assert len(a.places) == 4  # clamp(round(sqrt(36 / 4)), 4, 40)
+        position = {cid: (x, y) for cid, x, y in zip(a.ids, a.x, a.y, strict=True)}
+        for place in a.places:
+            members = [cid for cid, c in zip(a.ids, a.cluster, strict=True) if c == place.id]
+            topics = {archive.topic_of[m] for m in members}
+            assert len(topics) == 1 and place.size == len(members) == 9
+            (topic,) = topics
+            assert tuple(place.centre) in {position[m] for m in members}
+            assert set(place.exemplars) <= set(members) and len(place.exemplars) == 3
+            # The workspace leads (it holds every member); a term is the topic's own word.
+            leaf = TOPICS[topic][0].rsplit("/", 1)[-1]
+            assert place.name.split(" / ")[0] == leaf
+            assert set(place.terms) & set(TOPICS[topic][2])
+            assert place.workspace == {"name": leaf, "path": TOPICS[topic][0], "share": 1.0}
+            assert place.harness == {"name": TOPICS[topic][1], "share": 1.0}
+        assert len({p.name for p in a.places}) == 4
+
+    def test_names_never_contain_a_tool_name(self, archive):
+        struck = tool_words(["file.read", "file.edit", "file.write", "read_file", "send_message", "shell.execute"])
+        for place in _atlas(archive).places:
+            words = set(WORD.findall(place.name)) | set(place.terms)
+            assert not words & (struck | {"update_goal"}), place.name
+
+    def test_neighbours_are_never_kin(self, archive):
+        a = _atlas(archive)
+        index = {cid: i for i, cid in enumerate(a.ids)}
+        ids = archive.ids
+        swarm = {ids[f"lighthouse{n}"] for n in range(5)}
+        for member in swarm:
+            neighbours = {a.ids[j] for j in a.nn[3 * index[member]: 3 * index[member] + 3] if j >= 0}
+            assert len(neighbours) == 3
+            # lighthouse0's kin are its sub-agents and its fork; a sub-agent's, its parent and
+            # siblings; the fork's, the conversation it continues.
+            brood = {ids[f"lighthouse{n}"] for n in (1, 2, 3)}
+            kin = {
+                ids["lighthouse0"]: swarm - {member},
+                ids["lighthouse4"]: {ids["lighthouse0"]},
+            }.get(member, (brood | {ids["lighthouse0"]}) - {member})
+            assert not neighbours & kin, member
+
+    def test_the_same_index_gives_the_same_survey(self, archive, tmp_path, monkeypatch):
+        first = _atlas(archive)
+        atlas_api.clear_atlas_cache()
+        for f in (tmp_path / "_xdg_cache" / "siftd").glob("atlas-*"):
+            f.unlink()
+        calls = _cold_surveys(monkeypatch)
+        second = _atlas(archive)
+        assert calls == [1]
+        for a in (first, second):
+            a.layout.pop("surveyed_at")
+        assert json.dumps(first.__dict__, default=lambda o: o.__dict__) == json.dumps(
+            second.__dict__, default=lambda o: o.__dict__,
+        )
+
+
+class TestCache:
+    def test_a_survey_is_reused_from_memory_and_then_from_its_file(self, archive, monkeypatch, tmp_path):
+        first = _atlas(archive)
+        calls = _cold_surveys(monkeypatch)
+        assert _atlas(archive) is first
+        atlas_api.clear_atlas_cache()
+        again = _atlas(archive)
+        assert calls == [] and again.x == first.x and again.layout == first.layout
+        names = sorted(f.name.split("-")[1] for f in (tmp_path / "_xdg_cache" / "siftd").glob("atlas-*"))
+        assert names == ["survey", "vectors"]
+
+    def test_a_new_model_is_a_new_survey(self, archive, monkeypatch):
+        first = _atlas(archive)
+        calls = _cold_surveys(monkeypatch)
+        conn = open_embeddings_db(archive.embed_db)
+        set_meta(conn, "model", "another/model")
+        conn.close()
+        second = _atlas(archive)
+        assert calls == [1]
+        assert second.index["model"] == "another/model"
+        assert second.layout["survey"] != first.layout["survey"]
+
+    def test_a_large_cold_survey_is_built_off_the_request(self, archive, monkeypatch):
+        """First the vectors, then the survey, each in the background; every answer meanwhile is ``building``."""
+        monkeypatch.setattr(atlas_api, "SYNC_LIMIT", 0)
+        first = _atlas(archive)
+        assert first.status == "building" and first.ids == [] and first.places == []
+        assert first.index["conversations_indexed"] is None and first.index["chunks"] is None  # not counted yet
+        answers = [first.status]
+        deadline = time.monotonic() + 30
+        while answers[-1] == "building" and time.monotonic() < deadline:
+            time.sleep(0.05)
+            answers.append(_atlas(archive).status)
+        assert answers[-1] == "ready" and set(answers) == {"building", "ready"}
+
+
+class TestOwner:
+    def test_each_owner_surveys_only_what_they_may_see(self, tmp_path):
+        arch = build_archive(tmp_path, owners=True)
+        alice = _atlas(arch, owner="alice")
+        bob = _atlas(arch, owner="bob")
+        glacier = {cid for cid, t in arch.topic_of.items() if t == "glacier"}
+        assert set(bob.ids) == glacier and not set(alice.ids) & glacier
+        assert alice.index["conversations_total"] == 27 and bob.index["conversations_total"] == 9
+        assert not any("glacier" in p.name or set(p.terms) & set(TOPICS["glacier"][2]) for p in alice.places)
+        assert alice.layout["survey"] != bob.layout["survey"]
+
+    def test_an_owner_who_sees_nothing_has_an_empty_sheet(self, tmp_path):
+        arch = build_archive(tmp_path, owners=True)
+        a = _atlas(arch, owner="carol")
+        assert (a.status, a.ids, a.unplaced) == ("empty", [], [])
+
+
+class TestRelated:
+    def _related(self, arch, name, **kwargs):
+        return atlas_api.related_conversations(arch.ids[name], db_path=arch.db, embed_db=arch.embed_db, **kwargs)
+
+    def test_neighbours_by_meaning_with_their_kin_named(self, archive):
+        ids = archive.ids
+        r = self._related(archive, "lighthouse1", n=35)
+        assert r.status == "ready" and r.basis == "conversation-mean-centred"
+        assert r.index == {"built_at": "2026-11-29T18:01:34Z", "model": "BAAI/bge-small-en-v1.5"}
+        assert len(r.related) == 35 and ids["lighthouse1"] not in {x.id for x in r.related}
+        scores = [x.score for x in r.related]
+        assert scores == sorted(scores, reverse=True)
+        kin = {x.id: x.kin for x in r.related if x.kin}
+        assert kin == {ids["lighthouse0"]: "parent", ids["lighthouse2"]: "sibling", ids["lighthouse3"]: "sibling"}
+        top = {archive.topic_of[x.id] for x in r.related[:8]}
+        assert top == {"lighthouse"}
+        parent = {x.id: x.kin for x in self._related(archive, "lighthouse0", n=35).related if x.kin}
+        assert parent == {ids[f"lighthouse{n}"]: ("child" if n < 4 else "fork") for n in range(1, 5)}
+
+    def test_kin_can_be_left_out(self, archive):
+        r = self._related(archive, "lighthouse1", n=12, kin="exclude")
+        assert len(r.related) == 12 and all(x.kin is None for x in r.related)
+        assert {archive.ids[f"lighthouse{n}"] for n in (0, 2, 3)}.isdisjoint({x.id for x in r.related})
+
+    def test_an_unknown_id_is_none_and_bad_knobs_are_value_errors(self, archive):
+        assert atlas_api.related_conversations("NOPE", db_path=archive.db, embed_db=archive.embed_db) is None
+        with pytest.raises(ValueError):
+            self._related(archive, "orchard0", n=0)
+        with pytest.raises(ValueError):
+            self._related(archive, "orchard0", kin="maybe")
+
+    def test_without_vectors_the_status_says_why(self, tmp_path):
+        arch = build_archive(tmp_path, indexed=[f"orchard{n}" for n in range(9)])
+        assert self._related(arch, "glacier0").status == "not_indexed"
+        assert self._related(arch, "glacier0").related == []
+        arch.embed_db.unlink()
+        assert self._related(arch, "orchard0").status == "no_index"
+
+    def test_a_copy_of_a_neighbour_is_collapsed(self, archive):
+        """orchard2 re-indexed with exactly orchard1's chunks, as the indexer would store a session stored twice."""
+        import numpy as np
+
+        from siftd.storage.embeddings import store_chunk, upsert_indexed_state
+
+        conn = open_embeddings_db(archive.embed_db)
+        rows = conn.execute("SELECT chunk_type, text, embedding FROM chunks WHERE conversation_id = ?",
+                            (archive.ids["orchard1"],)).fetchall()
+        conn.execute("DELETE FROM chunks WHERE conversation_id = ?", (archive.ids["orchard2"],))
+        for kind, text, blob in rows:
+            store_chunk(conn, archive.ids["orchard2"], kind, text, np.frombuffer(blob, dtype=np.float32).tolist())
+        upsert_indexed_state(conn, archive.ids["orchard2"], "fp-copy", len(rows))
+        conn.commit()
+        conn.close()
+        r = self._related(archive, "orchard0", n=20)
+        ids = [x.id for x in r.related]
+        assert r.duplicates == 1 and len(ids) == 20
+        assert (archive.ids["orchard1"] in ids) != (archive.ids["orchard2"] in ids)
+
+
+def test_write_index_helper_indexes_a_subset(tmp_path):
+    arch = build_archive(tmp_path, indexed=["orchard0"])
+    write_index(arch.embed_db, arch, ["orchard1"])
+    assert _atlas(arch).index["conversations_indexed"] == 2
+
+
+class TestStandingSurvey:
+    """Grains added to the index are set down on the kept survey; nothing surveyed moves."""
+
+    LATER = [f"{t}{n}" for t in ("orchard", "compiler") for n in (6, 7, 8)]
+
+    def _first(self, tmp_path):
+        arch = build_archive(tmp_path, indexed=[n for n in _names() if n not in self.LATER])
+        return arch, _atlas(arch)
+
+    def test_new_grains_join_their_place_and_old_ones_stay_put(self, tmp_path, monkeypatch):
+        arch, before = self._first(tmp_path)
+        calls = _cold_surveys(monkeypatch)
+        write_index(arch.embed_db, arch, self.LATER)
+        after = _atlas(arch)
+        assert calls == []
+        assert after.layout["survey"] == before.layout["survey"]
+        assert after.layout["placed_later"] == 6 and after.layout["surveyed_at"] == before.layout["surveyed_at"]
+        was = {cid: (x, y, c) for cid, x, y, c in zip(before.ids, before.x, before.y, before.cluster, strict=True)}
+        now = {cid: (x, y, c) for cid, x, y, c in zip(after.ids, after.x, after.y, after.cluster, strict=True)}
+        assert all(now[cid] == spot for cid, spot in was.items())
+        place_of_topic = {arch.topic_of[cid]: c for cid, (_, _, c) in was.items()}
+        for name in self.LATER:
+            cid = arch.ids[name]
+            assert now[cid][2] == place_of_topic[arch.topic_of[cid]]
+            assert now[cid][:2] not in {spot[:2] for spot in was.values()}  # set down, not stacked
+        sizes = {p.id: p.size for p in after.places}
+        assert sizes[place_of_topic["orchard"]] == 9 and sizes[place_of_topic["compiler"]] == 9
+        n = len(after.ids)
+        assert len(after.nn) == 3 * n and all(-1 <= j < n for j in after.nn)
+
+    def test_the_standing_survey_is_kept_on_disk(self, tmp_path, monkeypatch):
+        arch, _ = self._first(tmp_path)
+        write_index(arch.embed_db, arch, self.LATER)
+        extended = _atlas(arch)
+        atlas_api.clear_atlas_cache()
+        calls = _cold_surveys(monkeypatch)
+        again = _atlas(arch)
+        assert calls == [] and again.x == extended.x and again.layout["placed_later"] == 6
+
+    def test_a_removed_grain_leaves_and_moves_nothing(self, tmp_path):
+        arch = build_archive(tmp_path)
+        before = _atlas(arch)
+        gone = arch.ids["glacier3"]
+        conn = open_embeddings_db(arch.embed_db)
+        conn.execute("DELETE FROM chunks WHERE conversation_id = ?", (gone,))
+        conn.execute("DELETE FROM indexed_state WHERE conversation_id = ?", (gone,))
+        conn.commit()
+        conn.close()
+        after = _atlas(arch)
+        assert gone not in after.ids and gone in after.unplaced
+        was = dict(zip(before.ids, zip(before.x, before.y, strict=True), strict=True))
+        assert all(was[cid] == spot for cid, spot in zip(after.ids, zip(after.x, after.y, strict=True), strict=True))
+        assert after.layout["survey"] == before.layout["survey"]
+        assert all(after.ids[j] != gone for j in after.nn if j >= 0)
+
+    def test_more_than_a_quarter_placed_later_is_surveyed_afresh(self, tmp_path, monkeypatch):
+        later = [f"{t}{n}" for t in ("orchard", "compiler") for n in range(3, 9)]  # 12 of 36
+        arch = build_archive(tmp_path, indexed=[n for n in _names() if n not in later])
+        before = _atlas(arch)
+        calls = _cold_surveys(monkeypatch)
+        write_index(arch.embed_db, arch, later)
+        after = _atlas(arch)
+        assert calls == [1]
+        assert after.layout["survey"] != before.layout["survey"] and after.layout["placed_later"] == 0
+
+    def test_at_scale_the_old_sheet_stands_while_the_new_one_is_built(self, tmp_path, monkeypatch):
+        later = [f"{t}{n}" for t in ("orchard", "compiler") for n in range(3, 9)]
+        arch = build_archive(tmp_path, indexed=[n for n in _names() if n not in later])
+        before = _atlas(arch)
+        monkeypatch.setattr(atlas_api, "SYNC_LIMIT", 0)
+        write_index(arch.embed_db, arch, later)
+        standing = _atlas(arch)
+        assert standing.status == "ready" and standing.layout["survey"] == before.layout["survey"]
+        assert standing.layout["placed_later"] == 12
+        deadline = time.monotonic() + 30
+        while atlas_api.survey_building() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        fresh = _atlas(arch)
+        assert fresh.layout["survey"] != before.layout["survey"] and fresh.layout["placed_later"] == 0
+
+
+def _names() -> list[str]:
+    return [f"{topic}{n}" for topic in TOPICS for n in range(9)]
+
+
+def test_a_conversations_first_chunks_are_found_through_its_own_index(archive):
+    """Through ``idx_chunks_type`` each lookup walks every chunk of the type (minutes at 20,000 conversations)."""
+    from siftd.storage.atlas_vectors import CHUNK_HEADS_SQL
+
+    conn = open_embeddings_db(archive.embed_db, read_only=True)
+    try:
+        plan = " ".join(row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + CHUNK_HEADS_SQL, ("x", "exchange", 3)))
+    finally:
+        conn.close()
+    assert "idx_chunks_conversation" in plan and "idx_chunks_type" not in plan
+
+
+def test_a_workspace_named_like_an_id_never_leads_a_name():
+    from siftd.api.atlas import _place_name
+    from siftd.embeddings.atlas import reads_as_name
+
+    assert not reads_as_name("agent-ae4c166f39f9c6792") and reads_as_name("web3-app") and reads_as_name("siftd")
+    name = _place_name(None, ["vectors", "index"], {"name": "agent-ae4c166f39f9c6792"}, {"name": "claude_code"}, set())
+    assert name == "vectors / index"
+    taken = {"vectors / index"}
+    assert _place_name(None, ["vectors", "index"], {"name": "agent-ae4c166f39f9c6792"}, {"name": "claude_code"}, taken) \
+        == "vectors / index / claude_code"

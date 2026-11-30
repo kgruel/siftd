@@ -12,6 +12,7 @@ from typing import ClassVar
 
 from painted import Fidelity
 
+from siftd.api.turn_metrics import TurnMetrics, build_turn_metrics
 from siftd.domain.models import SessionModelUsage, continued_link
 from siftd.domain.search_types import ROLE_ASSISTANT, ROLE_USER
 from siftd.domain.stats import ConversationTokenCoverage
@@ -174,6 +175,10 @@ class ToolCallDetail:
     input: str | None = None
     result: str | None = None
     tool_call_id: str | None = None
+    # Every stored call the entry stands for, in order: one id, or a collapsed
+    # run's ids (``tool_call_id`` is None when ``count`` > 1). Not serialized;
+    # it lets a reader find the run's element tags.
+    member_ids: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -414,6 +419,9 @@ class ConversationDetail:
     session_usage: list[SessionModelUsage] = field(default_factory=list)
     # Filled only when the caller asks (``"lineage"`` in ``Fidelity.visible``).
     lineage: ConversationLineage | None = None
+    # Every turn's time, tokens, context, cost and calls, whatever the anchor or
+    # window; filled only when the caller asks (``"metrics"``).
+    turn_metrics: TurnMetrics | None = None
 
     @property
     def exchanges(self) -> list[Exchange]:
@@ -962,6 +970,7 @@ def get_conversation(
     window_start: int | None = None,
     window_end: int | None = None,
     search_event_id: str | None = None,
+    record_open: bool = True,
 ) -> ConversationDetail | None:
     """Get full conversation detail by ID.
 
@@ -1016,7 +1025,9 @@ def get_conversation(
         if not conv_id:
             return None
 
-        _capture_open(conv_id, db=db, owner=owner, search_event_id=search_event_id)
+        # record_open=False: a refetch of a window of a conversation already open.
+        if record_open:
+            _capture_open(conv_id, db=db, owner=owner, search_event_id=search_event_id)
 
         # Fetch metadata (workspace, started_at) by the now-resolved full ID.
         # conv_id was just resolved, so this is an exact match; None means a
@@ -1146,6 +1157,18 @@ def get_conversation(
             else None
         )
 
+        turn_metrics = None
+        if "metrics" in fidelity.visible:
+            # Over the whole fold, before any window is cut, so the curves arrive
+            # with the first page of the transcript.
+            turn_metrics = build_turn_metrics(
+                conn, conv_id, spans,
+                prompt_stamps={p["id"]: p["timestamp"] for p in prompts},
+                call_status={tc["tool_call_id"]: tc["status"] for tc in tool_calls},
+                event_tags=event_tags,
+                session_billed=bool(session_usage),
+            )
+
         # Anchor + window resolution (fetch-layer concern per fidelity-as-contract).
         # All turns are fetched above; we slice here to return only the requested window.
         if anchor is not None:
@@ -1180,6 +1203,7 @@ def get_conversation(
             event_tags=event_tags,
             block_tags=block_tags,
             lineage=lineage,
+            turn_metrics=turn_metrics,
         )
     finally:
         conn.close()
@@ -1623,6 +1647,7 @@ def _tool_call_detail(
         input=tc["input"] if include_tool_content else None,
         result=tc["result"] if include_tool_content else None,
         tool_call_id=tc["tool_call_id"],
+        member_ids=[tc["tool_call_id"]],
     )
 
 
@@ -1692,10 +1717,12 @@ def _collapse_tool_details(
     collapsed: list[ToolCallDetail] = []
     prev = tools[0]
     count = 1
+    members: list[str] = list(prev.member_ids)
 
     for tc in tools[1:]:
         if tc.tool_name == prev.tool_name and tc.status == prev.status:
             count += 1
+            members.extend(tc.member_ids)
         else:
             collapsed.append(ToolCallDetail(
                 tool_name=prev.tool_name,
@@ -1704,9 +1731,11 @@ def _collapse_tool_details(
                 input=prev.input,
                 result=prev.result,
                 tool_call_id=prev.tool_call_id if count == 1 else None,
+                member_ids=members,
             ))
             prev = tc
             count = 1
+            members = list(tc.member_ids)
 
     collapsed.append(ToolCallDetail(
         tool_name=prev.tool_name,
@@ -1715,6 +1744,7 @@ def _collapse_tool_details(
         input=prev.input,
         result=prev.result,
         tool_call_id=prev.tool_call_id if count == 1 else None,
+        member_ids=members,
     ))
     return collapsed
 

@@ -300,6 +300,9 @@ def index() -> dict:
             {"method": "POST", "path": "/api/v1/tag", "description": "Apply, remove, rename, or delete tags"},
             {"method": "POST", "path": "/api/v1/sessions/{id}/tags", "description": "Queue a pending tag for a live session"},
             {"method": "GET", "path": "/api/v1/events/{id}", "description": "Get a single event by ID"},
+            {"method": "GET", "path": "/api/v1/atlas", "description": "Every conversation on one sheet by meaning, its places named"},
+            {"method": "GET", "path": "/api/v1/conversations/{id}/related", "description": "A conversation's nearest neighbours by meaning"},
+            {"method": "GET", "path": "/api/v1/conversations/{id}/files", "description": "The files a conversation touched, and who else touched them"},
         ],
     }
 
@@ -966,7 +969,9 @@ def conversation_detail(
     window_start: int | None = Parameter(query="window_start", default=None),
     window_end: int | None = Parameter(query="window_end", default=None),
     # Opt-in enrichment, comma-separated: ``lineage`` adds the parent edges and
-    # the sub-agent's type and description, as on the listing row.
+    # the sub-agent's type and description, as on the listing row; ``metrics``
+    # adds ``turn_metrics`` (every turn's time, tokens, context, cost and calls)
+    # and the element ``tags`` of each narrative tool call.
     visible: str | None = Parameter(query="visible", default=None),
 ) -> dict | Response:
     """Get a single conversation by ID (supports prefix match).
@@ -985,9 +990,10 @@ def conversation_detail(
         visible_tags.add("thinking")
     if include_tool_content:
         visible_tags.add("tools")
-    # Only ``lineage`` is honored here; the content axes keep their own params.
-    if isinstance(visible, str) and "lineage" in {t.strip() for t in visible.split(",")}:
-        visible_tags.add("lineage")
+    # Only ``lineage`` and ``metrics`` are honored here; the content axes keep
+    # their own params.
+    if isinstance(visible, str):
+        visible_tags |= {t.strip() for t in visible.split(",")} & {"lineage", "metrics"}
     fidelity = Fidelity(depth=3, visible=frozenset(visible_tags))
 
     # Coerce anchor_value: int for at_turn, str for around, None otherwise.
@@ -1009,9 +1015,69 @@ def conversation_detail(
         {"id": id, "fidelity": fidelity, "db_path": db_path,
          "tool_filter": tool_filter, "owner": owner,
          "anchor": anchor, "anchor_value": coerced_value,
-         "window_start": window_start, "window_end": window_end},
+         "window_start": window_start, "window_end": window_end,
+         # A windowed refetch is the same open, not a new one: no heuristic open recorded.
+         "record_open": not isinstance(anchor, str)},
         "detail", db_path,
         fidelity=fidelity,
+    )
+
+
+@get("/api/v1/atlas", sync_to_thread=True)
+def atlas_route(request: Request, db_path: Path) -> dict | Response:
+    """Every conversation the caller may see, set down on one sheet by meaning, its places named.
+
+    Read-only. A missing, empty or old index is a 200 whose ``status`` says so
+    (``no_index``, ``empty``, ``needs_rebuild``) with a ``hint``; a large cold
+    survey answers ``building`` while it is computed off the request.
+    """
+    from siftd.api.atlas import get_atlas
+
+    owner = _effective_owner(request, None)
+    return _dispatch("/api/v1/atlas", "GET", get_atlas, {"db_path": db_path, "owner": owner}, "atlas", db_path)
+
+
+@get("/api/v1/conversations/{id:str}/related", sync_to_thread=True)
+def conversation_related(
+    request: Request,
+    db_path: Path,
+    id: str,
+    n: int = Parameter(query="n", default=12),
+    kin: str = Parameter(query="kin", default="flag"),
+) -> dict | Response:
+    """A conversation's nearest conversations by meaning, on the atlas's vectors.
+
+    ``n`` (1 to 50, default 12); ``kin=flag`` (default) names each neighbour's
+    relation (``parent``, ``child``, ``fork``, ``sibling``), ``kin=exclude``
+    leaves kin out. 404 for an unknown id; 200 with ``related: []`` and a
+    ``status`` when there are no vectors.
+    """
+    from siftd.api.atlas import related_conversations
+
+    owner = _effective_owner(request, None)
+    return _dispatch(
+        "/api/v1/conversations/{id}/related", "GET", related_conversations,
+        {"id": id, "db_path": db_path, "n": n, "kin": kin, "owner": owner},
+        "related", db_path,
+    )
+
+
+@get("/api/v1/conversations/{id:str}/files", sync_to_thread=True)
+def conversation_files_route(request: Request, db_path: Path, id: str) -> dict | Response:
+    """The files a conversation read, edited and wrote, at which turns, and the conversations that touched them too.
+
+    Its own files answer at once; ``shared`` comes from a path index that a
+    large archive builds off the request (``shared_status: "building"``
+    meanwhile). ``coverage`` says whether its harness records file calls at all.
+    404 for an unknown id.
+    """
+    from siftd.api.files import conversation_files
+
+    owner = _effective_owner(request, None)
+    return _dispatch(
+        "/api/v1/conversations/{id}/files", "GET", conversation_files,
+        {"id": id, "db_path": db_path, "owner": owner},
+        "files", db_path,
     )
 
 
@@ -1112,6 +1178,8 @@ def search_route(
     full: bool = Parameter(query="full", default=False),
     around: str | None = Parameter(query="around", default=None),
     turns: str | None = Parameter(query="turns", default=None),
+    # False runs the search and writes no search-log row (a draft, not a committed search).
+    log: bool = Parameter(query="log", default=True),
 ) -> dict | Response:
     """Semantic + FTS search against team DB."""
     since, before = _date_bounds(since, before)
@@ -1164,7 +1232,7 @@ def search_route(
              "view": view, "sort": sort, "select": select,
              "threshold": threshold, "full": full,
              "around": around, "turns": turns,
-             "issuer": "web"},
+             "issuer": "web", "log": log is not False},
             "search", db_path,
             render_context={"mode": mode},
         )
