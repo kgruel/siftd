@@ -219,18 +219,38 @@ component App
   // Swarms the person folded or unfolded, over the default: "+id" open, "-id" closed, as a comma list.
   state unfolded = "" persist
   // ---- Atlas (the atlas builder's): the sheet's view, the pointer on it, a claim being drawn ---------------
-  // The view: its centre in sheet units (0 to 1000 a side, lib/atlas/data.ts) and its zoom (1 shows the whole
-  // sheet). The App's, so a conversation opened from the sheet comes back to it exactly as it was left.
-  state ax = 500
-  state ay = 500
+  // The view: its centre in sheet units (0 to 1000 a side, lib/atlas/data.ts; -1 for the survey's own middle)
+  // and its zoom (1 shows the whole survey). The App's, so a conversation opened from the sheet comes back to it
+  // exactly as it was left. `acx`, `acy` (below) are the centre clamped; lib/atlas/view.ts does the same sums.
+  state ax = -1
+  state ay = -1
   state az = 1
-  // The pointer on the sheet, in its own px (-1 off it), and a press held there.
+  // The sheet's box (px), from its own resize; the view as it last settled (the names and a zoomed window's
+  // contours are made for it); a jump's glide counter, and whether the names glide with it.
+  state aw = 0
+  state ah = 0
+  state avx = -1
+  state avy = -1
+  state avz = 1
+  state aglide = 0
+  state agliding = false
+  // The pointer on the sheet, in its own px (-1 off it), a press held there (where it went down, the centre
+  // then, whether it has moved: a drag pans), and the pointer on a name (the loupe is off there).
   state apx = -1
   state apy = -1
   state adown = false
-  // CLAIM latched, and the claim drawn so far: its vertices in sheet units, `x,y,x,y,…`.
+  state adx = 0
+  state ady = 0
+  state aox = 0
+  state aoy = 0
+  state adragged = false
+  state aname = false
+  // CLAIM latched; the claim drawn so far (vertices in sheet units, `x,y,x,y,…`); drawn by hand now, its last vertex (px).
   state claiming = false
   state claim = ""
+  state aclaimDrag = false
+  state alx = 0
+  state aly = 0
   // The place glided to or picked in the gazetteer (its cluster id), -1 for none.
   state placeAt = -1
   // ---- end Atlas
@@ -262,9 +282,22 @@ component App
   resource landing = fieldLandings(sieve.fieldSeq) when soundOn and not still as shape Landings else empty()
   resource probed = fieldProbe(probeTick) as shape FieldProbe else empty()
   // ---- Atlas (the atlas builder's): the sheet, the grain under its pointer, its probe; only on /atlas ------
-  resource atlas = atlasView(sieve.fieldSeq) when mapping as shape AtlasView else empty()
-  resource atlasAt = atlasLens(apx, apy, ax, ay, az, atlas.seq, sieve.fieldSeq, time.utcOffset) when mapping and apx >= 0 as shape Lens else empty()
+  resource atlas = atlasView(sieve.fieldSeq, aw, ah, avx, avy, avz, claim, stack, draft) when mapping as shape AtlasView else empty()
+  resource atlasAt = atlasLens(apx, apy, acx, acy, az, atlas.seq, sieve.fieldSeq, time.utcOffset, aw, ah) when mapping and apx >= 0 and not aname as shape Lens else empty()
   resource atlasProbed = atlasProbe(probeTick) when mapping as shape AtlasProbe else empty()
+  // The view's sums (lib/atlas/view.ts `fitScale`, `clampCentre`): px a sheet unit at zoom 1 (the survey fitted
+  // inside the 18 px collar with one scale), at this zoom, the half view in sheet units, and the centre clamped
+  // so the map never shows past the survey's edge.
+  derive ak0 = aw > 36 and ah > 36 and atlas.spanX > 0 and atlas.spanY > 0 ? min((aw - 36) / atlas.spanX, (ah - 36) / atlas.spanY) : 1
+  derive ak = ak0 * az
+  derive ahw = (aw - 36) / (2 * ak)
+  derive ahh = (ah - 36) / (2 * ak)
+  derive acx = ax < 0 or ahw >= atlas.spanX / 2 ? atlas.homeX : min(max(ax, atlas.homeX - atlas.spanX / 2 + ahw), atlas.homeX + atlas.spanX / 2 - ahw)
+  derive acy = ay < 0 or ahh >= atlas.spanY / 2 ? atlas.homeY : min(max(ay, atlas.homeY - atlas.spanY / 2 + ahh), atlas.homeY + atlas.spanY / 2 - ahh)
+  // For the journeys: the sheet is zoomed in (az is a float a wheel leaves anywhere).
+  derive azoomed = az > 1
+  // A claim is shown while it is drawn or while its token is the draft.
+  derive claimShown = aclaimDrag or (atlas.claim.token != "" and draft == atlas.claim.token) ? claim : ""
   // ---- end Atlas
   // ---- X-Ray (the x-ray builder's): the open conversation's log and papers, only while XRAY is latched ------
   resource xray = xray(openId) when openId != "" and xrayOpen as shape XRayView else empty()
@@ -739,45 +772,150 @@ component App
     toggle(`tag:${name}`)
 
   // ---- Atlas (the atlas builder's): the sheet's pointer, its view, a place or a claim written as a mesh ------
-  // The pointer on the sheet, in its own px. The table's pointer does nothing on /atlas (`aim`, `grab`, `drop`),
-  // so a press here need not stop its bubbling.
+  // The table's pointer does nothing on /atlas (`aim`, `grab`, `drop`), so a press here need not stop its bubbling.
+  //
+  // Every change of view comes through `atlasSet`: clamped as `acx`/`acy` are, and either 1 to 1 (the hand: a
+  // drag, the wheel, a pinch) or one short glide (a key, a name, the gazetteer: `glide`, which the canvases
+  // and the names' transition read). When the view has rested 180 ms it is written as settled (`atlasSettle`):
+  // the names that print and a zoomed window's contours are made for the settled view only.
+  action atlasSet(x: number, y: number, z: number, glide: bool)
+    let zz = min(64, max(1, z))
+    let hw = (aw - 36) / (2 * ak0 * zz)
+    let hh = (ah - 36) / (2 * ak0 * zz)
+    ax = hw >= atlas.spanX / 2 ? atlas.homeX : min(max(x, atlas.homeX - atlas.spanX / 2 + hw), atlas.homeX + atlas.spanX / 2 - hw)
+    ay = hh >= atlas.spanY / 2 ? atlas.homeY : min(max(y, atlas.homeY - atlas.spanY / 2 + hh), atlas.homeY + atlas.spanY / 2 - hh)
+    az = zz
+    if glide
+      aglide = aglide + 1
+    agliding = glide
+  // A survey being drawn (at 20,000 a cold one takes about a minute) is asked for again every 4 s, no spinner.
+  task atlasAgain when mapping and atlas.status == "building"
+    every(4000, atlasAsk)
+  action atlasAsk
+    refresh atlas
+  task atlasSettles when mapping and (acx != avx or acy != avy or az != avz) key=`${acx}|${acy}|${az}|${aw}|${ah}`
+    after(180, atlasSettle)
+  action atlasSettle
+    avx = acx
+    avy = acy
+    avz = az
+    agliding = false
+  action atlasSize(w: number, h: number)
+    aw = floor(w)
+    ah = floor(h)
+  // The pointer on the sheet, in its own px. Held down it pans 1 to 1 once it has moved 3 px, or, with Shift
+  // or CLAIM latched, draws a claim: a vertex each 4 px, in sheet units to a thousandth.
   action atlasMove(e: PointerEvent)
     apx = e.offsetX
     apy = e.offsetY
+    if adown
+      if aclaimDrag
+        if max(e.offsetX - alx, alx - e.offsetX) + max(e.offsetY - aly, aly - e.offsetY) >= 4 and claim.split(",").length < 1200
+          alx = e.offsetX
+          aly = e.offsetY
+          claim = `${claim},${round((acx + (e.offsetX - aw / 2) / ak) * 1000) / 1000},${round((acy + (e.offsetY - ah / 2) / ak) * 1000) / 1000}`
+      else
+        if adragged or max(e.offsetX - adx, adx - e.offsetX) + max(e.offsetY - ady, ady - e.offsetY) > 3
+          adragged = true
+          atlasSet(aox - (e.offsetX - adx) / ak, aoy - (e.offsetY - ady) / ak, az, false)
   action atlasPress(e: PointerEvent)
-    adown = true
-    apx = e.offsetX
-    apy = e.offsetY
-  // A press let go on a grain opens it, stacked on the sheet (`follow`).
+    if e.button == 0
+      adown = true
+      apx = e.offsetX
+      apy = e.offsetY
+      adx = e.offsetX
+      ady = e.offsetY
+      aox = acx
+      aoy = acy
+      adragged = false
+      agliding = false
+      if claiming or e.shiftKey
+        aclaimDrag = true
+        alx = e.offsetX
+        aly = e.offsetY
+        claim = `${round((acx + (e.offsetX - aw / 2) / ak) * 1000) / 1000},${round((acy + (e.offsetY - ah / 2) / ak) * 1000) / 1000}`
+  // A press let go on a grain without a drag opens it, stacked on the sheet (`follow`). A claim let go is
+  // closed and written into the draft, as the brush writes its span: Return stands it up.
   action atlasRelease(e: PointerEvent)
+    let was = adown
     adown = false
-    if atlasAt.near and atlasAt.id != ""
-      follow(path("conv", atlasAt.id) + query)
+    if aclaimDrag
+      aclaimDrag = false
+      if atlas.claim.token != ""
+        draft = atlas.claim.token
+        sel = -1
+        hintAt = -1
+        focus("field")
+      else
+        claim = ""
+    else
+      if was and not adragged and atlasAt.near and atlasAt.id != ""
+        follow(path("conv", atlasAt.id) + query)
+    adragged = false
   action atlasLeave(on: bool)
     if not on and not adown
       apx = -1
       apy = -1
-  // The wheel zooms (a trackpad's pinch arrives as a wheel with ctrlKey), never the page.
+  action atlasName(on: bool)
+    aname = on
+  // The wheel zooms about the pointer (a trackpad's pinch arrives as a wheel with ctrlKey), never the page: the
+  // sheet point under the pointer stays under it. A notch of a mouse's wheel is about a quarter.
   action atlasWheel(e: WheelEvent)
     preventDefault()
-    az = min(64, max(1, az * (e.deltaY < 0 ? 1.25 : 0.8)))
-  action atlasZoom(f: number)
-    az = min(64, max(1, az * f))
+    // A sub-pixel remainder of a scroll means nothing on the sheet (a pinch's small steps do: ctrlKey).
+    if e.ctrlKey or max(e.deltaY, 0 - e.deltaY) >= 0.5
+      atlasWheelBy(e)
+  action atlasWheelBy(e: WheelEvent)
+    let d = max(-0.5, min(0.5, e.deltaY * (e.ctrlKey ? 0.01 : (e.deltaMode == 1 ? 0.04 : 0.0011))))
+    let z2 = min(64, max(1, az * (1 - d) / (1 + d)))
+    atlasSet(acx + ((e.offsetX - aw / 2) / ak0) * (1 / az - 1 / z2), acy + ((e.offsetY - ah / 2) / ak0) * (1 / az - 1 / z2), z2, false)
+  // The boxed keys and `+` `-`: a step of 1.5 in (1) or out (-1), about the middle of the sheet, one glide.
+  action atlasZoom(step: number)
+    atlasSet(acx, acy, step > 0 ? az * 1.5 : az / 1.5, true)
   // `0`: the whole sheet.
   action atlasHome
-    ax = 500
-    ay = 500
-    az = 1
+    atlasSet(atlas.homeX, atlas.homeY, 1, true)
+  // The sheet's keys while the focus is on it or its margin: arrows pan a quarter of the view, + and - zoom, 0 the whole.
+  action atlasKey(k: string)
+    if k == "+" or k == "="
+      preventDefault()
+      atlasZoom(1)
+    if k == "-" or k == "_"
+      preventDefault()
+      atlasZoom(-1)
+    if k == "0"
+      preventDefault()
+      atlasHome()
+    if k == "ArrowLeft"
+      preventDefault()
+      atlasSet(acx - ahw / 2, acy, az, true)
+    if k == "ArrowRight"
+      preventDefault()
+      atlasSet(acx + ahw / 2, acy, az, true)
+    if k == "ArrowUp"
+      preventDefault()
+      atlasSet(acx, acy - ahh / 2, az, true)
+    if k == "ArrowDown"
+      preventDefault()
+      atlasSet(acx, acy + ahh / 2, az, true)
   action atlasClaim
     claiming = not claiming
     claim = ""
+  // The gazetteer's Return (or a press on its line): the sheet glides to frame the place.
   action atlasPlace(id: number)
     placeAt = id
-  // A place or a claim written into the draft, as the brush writes its span: Return stands it up.
+    match atlas.places.filter(p => p.id == id).at(0)
+      case some(p)
+        atlasSet(p.gx, p.gy, p.gz, true)
+      case none
+        placeAt = -1
+  // A place written into the draft (a name pressed, Space on its gazetteer line), as the brush writes its span:
+  // Return stands it up.
   action atlasDraft(token: string)
     draft = token
     sel = -1
     hintAt = -1
+    focus("field")
   // ---- end Atlas
   // ---- X-Ray (the x-ray builder's): the XRAY key and the papers ------------------------------------------
   action toggleXray
@@ -1025,8 +1163,10 @@ component App
                   if mapping
                     view position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 display="flex" background-color="page" testId="atlas"
                       animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                      AtlasPage(atlas=atlas, at=atlasAt, sieve=sieve, stack=stack, query=query, ax=ax, ay=ay, az=az, apx=apx, apy=apy, adown=adown, claiming=claiming, claim=claim, placeAt=placeAt, still=still, dark=dark,
-                        move=atlasMove, press=atlasPress, release=atlasRelease, leave=atlasLeave, wheel=atlasWheel, zoom=atlasZoom, home=atlasHome, claimKey=atlasClaim, place=atlasPlace, write=atlasDraft)
+                      AtlasPage(atlas=atlas, at=atlasAt, sieve=sieve, stack=stack, query=query, draft=draft, ax=acx, ay=acy, az=az, k=ak, aw=aw, ah=ah, vx=avx, vy=avy, vz=avz, glideN=aglide, gliding=agliding,
+                        apx=apx, apy=apy, adown=adown, overName=aname, claiming=claiming, claim=claimShown, claimDrag=aclaimDrag, placeAt=placeAt, still=still, dark=dark,
+                        move=atlasMove, press=atlasPress, release=atlasRelease, leave=atlasLeave, wheel=atlasWheel, zoom=atlasZoom, home=atlasHome, claimKey=atlasClaim, place=atlasPlace, write=atlasDraft,
+                        size=atlasSize, keyed=atlasKey, nameOver=atlasName)
                   // ---- end Atlas
                 else
                   // The hopper: where everything comes from. Its key lifts every mesh, so it sits flush
@@ -1669,6 +1809,11 @@ component Legend
         Pressed(wide=wide, keys="right left", does="with a row selected and the field empty: unfold and fold its swarm; left on a sub-agent goes to its parent")
         Pressed(wide=wide, keys="j k", does="in a conversation, step by turn")
         Pressed(wide=wide, keys="/ ? esc", does="the field; this card; step back out")
+        // ---- Atlas (the atlas builder's): the sheet's keys
+        Pressed(wide=wide, keys="+ - 0", does="on the atlas: zoom in, out, all of it; arrows pan")
+        Pressed(wide=wide, keys="shift", does="and drag on the atlas: stake a claim")
+        Pressed(wide=wide, keys="return space", does="in the gazetteer: go there; sift by it")
+        // ---- end Atlas
 
 component Wrote
   props

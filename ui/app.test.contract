@@ -1024,4 +1024,119 @@ test "on a narrow window the atlas says it is drawn on a wide one, and the bar h
   expect tree has "atlas-narrow"
   expect tree missing "face-atlas"
   expect tree missing "atlas-page"
+
+// The sheet over ui/server.ts's survey (server-wave2.ts): five grains in three places, survey 24b0cd8f. At 1440 by
+// 900 the sheet's box is 1056 by 760; the place `archive` (cluster 2) is 01E alone.
+test "the sheet stands every grain on its ground, names its places in the gazetteer, and at rest draws nothing"
+  at "/atlas"
+  clock data
+  clock +1500
+  tap "field-probe"
+  clock data
+  expect state atlasProbed.status == "ready"
+  expect state atlasProbed.points == 5
+  expect state atlasProbed.places == 3
+  expect state atlasProbed.awake == 0
+  expect tree has "atlas-grains"
+  expect tree has "atlas-over"
+  expect tree has "atlas-legend"
+  expect tree has "gaz-0"
+  expect tree has "gaz-2"
+  expect text "atlas-datum" == "KNN-FORCE OF 384 DIMS"
+  expect state probed.refused == ""
+
+test "the keys glide the sheet in and out, 0 shows the whole of it, and a wheel zooms it"
+  at "/atlas"
+  clock data
+  clock +500
+  type "atlas-ground" key "+"
+  clock +400
+  expect state az == 1.5
+  type "atlas-ground" key "-"
+  clock +400
+  expect state az == 1
+  tap "atlas-zoom-in"
+  clock +400
+  expect state az == 1.5
+  type "atlas-ground" key "0"
+  clock +400
+  expect state az == 1
+  expect state azoomed == false
+  tap "atlas-ground" wheel 0 -300
+  clock +400
+  expect state azoomed == true
+  tap "atlas-home"
+  clock +400
+  expect state az == 1
+
+test "a grain pressed on the sheet opens it, and Escape brings the sheet back exactly as it was left"
+  at "/atlas"
+  clock data
+  clock +500
+  type "gaz-2" key "Enter"
+  clock +400
+  expect state placeAt == 2
+  expect state az == 16
+  tap "atlas-ground" drag 1 0 from 528 166 mouse
+  clock data
+  clock settle
+  expect state reading == true
+  expect state fromAtlas == true
+  expect state openId == "01E"
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect state mapping == true
+  expect state az == 16
+  expect state placeAt == 2
+  expect tree has "atlas-grains"
+
+test "a place's name writes its mesh into the draft, and Return stands it: the sift keeps that place"
+  at "/atlas"
+  clock data
+  clock +500
+  tap "atlas-name-2"
+  clock data
+  expect state draft == "atlas:c2@24b0cd"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect state stack == "atlas:c2@24b0cd"
+  expect text "kept" == "1"
+  expect text "atlas-sift" == "in archive"
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+
+test "a claim staked across the sheet writes its polygon into the draft, shows its papers, and Return stands it"
+  at "/atlas"
+  clock data
+  clock +500
+  tap "atlas-claim"
+  expect state claiming == true
+  tap "atlas-ground" drag 200 300 from 60 120 over 300 mouse
+  clock data
+  expect tree has "atlas-papers"
+  expect text "atlas-claim-kept" == "1"
+  type "field" key "Enter"
+  clock data
+  clock settle
+  expect text "kept" == "1"
+  expect tree missing "atlas-papers"
+  expect tree has "atlas-gazetteer"
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+
+test "with nothing surveyed the sheet is its neatline and the empty pan, and says what to run"
+  at "/atlas"
+  clock data
+  request POST "/__index" {"on": false}
+  reload
+  clock data
+  clock settle
+  expect tree has "atlas-empty"
+  expect tree missing "atlas-grains"
+  expect text "atlas-hint" == "siftd embed"
+  request POST "/__index" {"on": true}
 // ---- end Atlas
