@@ -281,17 +281,39 @@ def _dim(conn: sqlite3.Connection) -> int:
     return (int(raw[0]) // 4) if raw and raw[0] else 0
 
 
+#: The writer's identity scan; see ``storage.embeddings._IDENTITY_SQL`` for why
+#: there is no ``ORDER BY`` and why it must stay on the covering index.
+_LIVE_ROWS_SQL = "SELECT rowid, id FROM chunks WHERE embedding IS NOT NULL"
+
+
+def in_rowid_order(rowids: list[int], *columns: list[str]):
+    """``rowids`` as int64 (and each parallel string column) in ascending rowid order.
+
+    The identity scans select no ``ORDER BY``: the covering index behind them
+    (``storage.embeddings.IDENTITY_INDEX``) is keyed by chunk id — an index cannot
+    be keyed on ``rowid`` — and sorting in SQL costs more than reading the index
+    pages it saves (measured at 200k chunks: index scan + numpy sort 25 ms vs
+    167 ms for index scan + ``ORDER BY rowid``). Rowid order is the loader's
+    order, so it is restored here once, in bulk.
+    """
+    rows = np.asarray(rowids, dtype=np.int64)
+    if rows.size < 2 or bool(np.all(rows[1:] > rows[:-1])):
+        return (rows, *columns)
+    order = np.argsort(rows, kind="stable")
+    perm = order.tolist()
+    return (rows[order], *([column[i] for i in perm] for column in columns))
+
+
 def _live_rows(conn: sqlite3.Connection) -> tuple[np.ndarray, list[str]]:
     """Every live chunk's rowid and id, in rowid order (the loader's order).
 
-    Reads no blobs: ~460k rows of two small columns, which is the price of
-    knowing exactly which chunks the file must cover.
+    Reads two small columns out of the identity covering index, never a row's
+    text or embedding — that is the price of knowing exactly which chunks the
+    file must cover, and it is paid once per embed run rather than per search.
     """
     rowids: list[int] = []
     ids: list[str] = []
-    cur = conn.execute(
-        "SELECT rowid, id FROM chunks WHERE embedding IS NOT NULL ORDER BY rowid"
-    )
+    cur = conn.execute(_LIVE_ROWS_SQL)
     while True:
         block = cur.fetchmany(_BLOCK)
         if not block:
@@ -299,7 +321,7 @@ def _live_rows(conn: sqlite3.Connection) -> tuple[np.ndarray, list[str]]:
         for rowid, chunk_id in block:
             rowids.append(int(rowid))
             ids.append(chunk_id)
-    return np.asarray(rowids, dtype=np.int64), ids
+    return in_rowid_order(rowids, ids)
 
 
 def _write_vectors(conn: sqlite3.Connection, fh, *, dim: int,

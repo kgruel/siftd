@@ -59,7 +59,8 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S2b | delta-maintained rollups | **merged** (`d438c4ed`) |
 | S3 | vector loader: stream, `chunk_events`, mmap sidecar, masking, determinism | **merged** (`9f5ae5e4`) |
 | S4 | quantization spike → decision | **merged** (`060447c5`): spike + **DEFER** (quantization) |
-| S3b | review follow-ups: sidecar tombstones, rollup flag generation, in-place v2→v3 | **landed** (`perf/s3b-review`) |
+| S3b | review follow-ups: sidecar tombstones, rollup flag generation, in-place v2→v3 | **merged** (`1d315b43`) |
+| S3c | cache validity across processes, identity covering index, committed-only `touched`, server baseline | **landed** (`perf/s3c-load-path`) |
 | S5 | ingest batching + `orjson` codec shim | not started |
 | S6 | merge scoping + `asyncio.to_thread` | not started |
 
@@ -546,6 +547,214 @@ index instead of claiming a rebuild is required. `bench/latency.py` calls
   over-long `.f32` with no `.rows` record, which the loader rejects as
   size-mismatched (streams) and the next refresh rewrites.
 
+### S3c — the load path, the serve cache, and the first production-scale baseline
+
+Three review findings, one of which was a real correctness bug in the server's
+exact workload, plus the measurement the campaign had been missing: a copy of
+`siftd.gruel.network`'s own database.
+
+#### 1. The cache's staleness check could not see a commit (high; confirmed as a bug)
+
+`_EmbeddingCache` decided a snapshot was current from **the main embeddings
+file's mtime**. That file is WAL-journaled: a commit appends to `-wal`, and the
+main file moves only at a checkpoint — which SQLite skips while another
+connection has the database open, i.e. always, under `serve`. S3b then made the
+miss *harmful*: an embed run in another process patches tombstoned rows of the
+sidecar **in place**, and a replaced live session reuses its own rowids, so the
+stale snapshot scored a live chunk id against a different chunk's vector; the
+payload lookup for the replaced id then returned `""`.
+
+Reproduced with a real second process, in both shapes (the child exiting after
+`embed`, and the child holding the database open):
+
+```
+db mtime before: 1795991319120786026  wal: 94792
+child refresh: patched
+db mtime after : 1795991319120786026  wal: 140112   <- byte-identical main file
+after : [('01M8MPSCKC', ''), ('01M8MPSCKC', ''), ('01M8MPSCKB', 'conv-a chunk 1')]
+```
+
+Two hits with empty text, from dead chunk ids, on a search that was correct
+before the push. The regression test is
+`TestCacheLifecycle::test_a_commit_in_another_process_retires_the_snapshot`: it
+asserts the main file's witness is unmoved (so the test still fails for the
+reason it was written), then that the snapshot is retired and the next search
+returns the new chunk's text and no dead id.
+
+**Fix: witness every file a write touches** — `_write_witness` stats the
+database, its `-wal`, and both sidecar files (`.f32` and `.rows`); mtime in
+nanoseconds, size, and inode. `-shm` is deliberately excluded: it changes on
+every *reader's* read mark, so including it would invalidate the cache on every
+search. Cost: **11.2 µs** per `is_valid` (four `stat`s), against a 40–900 ms
+search. The witness is captured *before* the load and published with it, so a
+write landing mid-load leaves the witness older than the disk and the next call
+reloads — capturing it after would certify a half-old matrix as current.
+
+**The in-flight window (the review's question).** A refresh that *patches* a
+reused rowid rewrites a row in the file an in-flight search has mapped, so that
+search can score a vector belonging to the chunk that replaced it (or, mid-write,
+a torn mix of both). Measured with a deliberately maximal race — one thread
+patching the same 6 KB row in a tight loop, another scanning it: 34,685 of
+631,476 reads observed a value that was neither. That ceiling is not the
+production rate: a patch is one 6 KB `pwrite` plus `fsync` (~0.2–1 ms), a
+re-embedded session patches ~23 rows (5–25 ms), and a search spans 40–900 ms, so
+the exposure is roughly one search in 10⁴–10⁵ overlapping a refresh — and only
+for rows whose chunk *changed* under it, which is the tail conversation.
+Consequence: one hit with empty text, for that one response. **Accepted and
+documented rather than designed around**: removing it means either rewriting the
+whole file per push (the O(corpus) cost S3b removed) or appending a new row for a
+reused rowid, which breaks the ordered `searchsorted` map and buys nothing at
+this rate. Appends — the common case — never rewrite a live row.
+
+#### 2. The identity scan read the whole chunks table; now it reads an index (medium)
+
+`_identity_snapshot` and `vector_sidecar._live_rows` both scanned
+`chunks WHERE embedding IS NOT NULL` to answer "which chunks are live, in rowid
+order". That touches every row's `text` and its ~1.5 KB blob: **3.9 GB** at 460k
+chunks, **11 s cold**.
+
+Added `idx_chunks_identity ON chunks(id, conversation_id, chunk_type) WHERE
+embedding IS NOT NULL` (15.3 MB at 460k = 0.4% of the table), created
+create-if-missing through `_create_schema` and reached from `migrate_schema` —
+so an existing v3 index gains it on the next `siftd embed`, with no version bump
+(an index changes no stored row's meaning). `migrate_schema` now runs on every
+incremental build, not only on an upgrade, and costs one catalog lookup when the
+index is already there.
+
+Two details that make it work are pinned in
+`tests/test_vector_loader.py::TestIdentityScanPlans`:
+
+* **No `ORDER BY rowid` in the SQL.** MySQLite cannot key an index on `rowid`
+  ("no such column: rowid"), so the covering index is ordered by chunk id; asking
+  for rowid order makes the planner correctly abandon the index for a table scan.
+  Rowid order is restored in numpy (`vector_sidecar.in_rowid_order`: `argsort` +
+  list permutation, 25 ms at 460k) — measured at 200k: index scan + numpy sort
+  140 ms, `ORDER BY rowid` 167 ms, table scan 143 ms.
+* **The `WHERE` clause is the partial index's predicate**, verbatim, or the
+  planner may not use it. The test asserts `USING INDEX idx_chunks_identity`, no
+  `SCAN chunks`, and no temp b-tree.
+
+| 460k × 1536, min of 3 | before | after |
+|---|---|---|
+| identity scan, warm | 523.5 ms | **198.7 ms** |
+| identity scan, cold | ~3 900 MB read | 15 MB read |
+| `vector.load`, warm | 4 013 ms | **513.5 ms** |
+| `vector.load`, cold (`--cold-io`) | **15 737.7 ms** | **961.4 ms** |
+| `vector.sidecar.growth` (refresh), warm | 735.6 ms | **369.3 ms** |
+| `vector.sidecar.growth`, cold | **15 619.7 ms** | **769.0 ms** |
+| `vector.load.stream` (no sidecar), warm | 9 800.8 ms | 7 569.3 ms |
+| `vector.scan` / `.excluding` / `.bridge` | 65.6 / 68.8 / 1.3 | 67.0 / 75.7 / 1.3 |
+
+At 200k × 1536: `vector.load` 374.1 → 208.6 ms warm, **6 804 → 214.6 ms cold**;
+refresh 312.1 → 159.6 ms warm, **6 827 → 269.5 ms cold**. (Warm numbers on this
+box move with page-cache pressure — `bench/runs/` holds ~20 GB of anchors and the
+machine has 15 GB — so the cold pairs and the isolated scan A/B are the
+dependable comparison; the 460k "before" warm run also carried a 6.7 GB scratch
+copy's evictions.)
+
+Build cost of the index at 460k: 474 ms with the table warm, ~4 s cold, once per
+index. **It is the last O(corpus) item in the load path** — what remains is
+Python object construction for 460k × 4 values (~200 ms), which the snapshot
+needs anyway.
+
+#### 3. A rolled-back store left a claim behind (low; confirmed, narrower than described)
+
+`_execute` added the conversation id to `run.touched` before the caller committed.
+`_maintain_rollups` passes `len(touched)` as the number of rollup flags the run
+raised, so the count had to match the generation delta — and a rolled-back store's
+flag rolls back with it. Narrower than the review described, though: a run where
+*every* source rolls back leaves the flag exactly as it was (clean), so nothing
+breaks. The bug needs a run that also **commits** a source — the normal case on a
+server taking pushes from two machines while one file keeps failing:
+
+```
+stored sess-good gen 1
+stored sess-a gen 2
+maintain: touched 2 was_dirty False snap 0 gen_now 1   <- 2 ≠ 1: settle refuses
+```
+
+The flag then stays dirty and the *next* run does a full rebuild — correct
+output, silently O(corpus) per ingest, forever, because errored files are retried
+every run. Fix: both callers add ids only after `conn.commit()` (the file path
+does it beside the existing "counted after the commit" line; the session path
+collects `(conversation, plan, conv_id)` and updates `touched` after its single
+container commit). Test:
+`TestIngestPath::test_a_source_that_rolls_back_leaves_no_claim_behind` — a clean
+flag at entry, one committing source, one failing after its first store; fails on
+the old code (`settle` refuses, flag dirty), passes now.
+
+#### The production baseline (`bench/runs/anchor-server`)
+
+21,094 conversations · 1,800,434 events · 1,264,847 content rows · 319,898 FTS
+docs · 7.8 GB, `user_version` 16, `derived_state` = `[('fts', 0, 0)]` (S2a but
+not S2b), `ingested_files` empty, no embeddings index. New `server` anchor in
+`./dev perf` (skipped when absent, never rebuilt, never written), with
+`server.*` scenarios that run the *same bodies* as their small-anchor twins.
+
+Read paths, warm, min of 3 (`bench/runs/perf-s3c-server.json`):
+
+| scenario | wall ms | peak MB | stmts |
+|---|---|---|---|
+| `server.query.list` | 11.5 | 40.3 | 15 |
+| `server.query.list.cli` | 207.6 | 41.9 | — |
+| `server.show.detail` | 11.2 | 43.4 | 26 |
+| `server.show.cli` | 211.7 | 46.7 | — |
+| `server.stats` (`get_stats` sweep) | **1 444.6** | 53.9 | 26 |
+| `server.search.fts` | 171.6 | 51.5 | **6 352** |
+| `server.search.fts.cli` | 373.0 | 53.6 | — |
+| `server.ingest.noop` (copy, nothing to read) | **12 027.7** | 503.7 | 1 179 |
+| `server.ingest.one` (copy, one new conversation) | 539.4 | 390.4 | 624 |
+
+Two of those are findings in their own right, recorded for S5/S6 rather than
+fixed here:
+
+* **The stats sweep is 1.4 s** on 21k conversations — 26 statements, so it is a
+  handful of corpus-sized scans, and `get_stats` is on the `serve` request path.
+* **One FTS search runs 6,352 statements.** Not the match (that is one); the
+  per-hit enrichment loop is issuing one statement per row.
+
+**What the first upgrade costs** (`bench/server_scale.py upgrade`, cold copies):
+first write-open **2.6 s** (`PRAGMA foreign_keys=ON` + the pricing projection's
+COMMIT, 383 statements); first ingest run **73.4 s**, of which the rollup
+derivation is 28.5 s (`INSERT INTO usage_by_conv_model` 27.4 s +
+`conversation_stats` 1.1 s) and a cold `ANALYZE` 37 s; the second (steady-state)
+run 43.8 s, of which `ANALYZE` 33 s. Nothing there is a schema migration: the
+database is already at 16, and S2a's table exists — the cost is the derived tier
+being built once and the planner statistics being refreshed.
+
+**`ANALYZE` is a top-3 cost and the audit never saw it.** `refresh_planner_stats`
+(a *bounded* `ANALYZE`, `analysis_limit=400`) runs at the end of every ingest and
+every merge. On this database: **94.5 s cold / 0.77 s warm** with the write-open's
+64 MB cache, and 148 s total unattributed by table with a 2 MB cache —
+`attributes` alone is 92.6 s, `events` 20.3 s, `event_content` 9.8 s. Its cost is
+entirely page-cache dependent, so a server that keeps its database hot pays ~1 s
+per run and pays ~95 s after a restart. That is an S5/S6-shaped finding (analyse
+only when the corpus changed, or drop the per-write refresh for a scheduled one),
+not an S3c fix.
+
+**One push, as it is today** (`bench/server_scale.py push`, cold target, 21k
+conversations — S6's baseline, nothing optimized):
+
+| bucket | run 1 (first push, flag dirty) | run 2 |
+|---|---|---|
+| `_eligible_convs` (owner scoping) | 19.5 s / 21 stmts | 17.7 s / 31 stmts |
+| rollup rebuild / delta | **21.9 s** (full rebuild) | 3.9 ms (delta) |
+| `foreign_key_check` | 7.5 s | 15.6 s |
+| `tag_assignments` fan-out | 13.5 s | 14.6 s |
+| `ANALYZE` | 13.6 s | 30.9 s |
+| FTS delete/rebuild | 1.1 s | 3.8 s |
+| blob copy | 0.1 s | 0.3 s |
+| **total** | **63.9 s** | **68.5 s** |
+
+The audit's finding #5 is confirmed and then some: `PRAGMA foreign_key_check`
+over the whole database, six statements that materialize `main.events` for the
+owner scope, a full rollup rebuild whenever the flag is dirty (the delta path
+takes over otherwise — S2b's win shows up here as 21.9 s → 3.9 ms), and two items
+the audit did not have: the `tag_assignments` `INSERT … SELECT` fan-out and
+`ANALYZE`. All of it is cold-cache I/O on a 15 GB box with a 7.8 GB database —
+the server's steady state is faster — but the *shares* are what S6 has to attack,
+and they are corpus-sized, exactly as #5 predicted.
+
 ### S4 — quantization spike: measured, deferred (spike only; `src/` untouched)
 
 `bench/quant_spike.py` (new; ~870 lines, `ruff`/`ty` clean) plus `bench/README.md`.
@@ -733,7 +942,9 @@ statement count drops, and the two mutation-outsider tests above pass.
 ```
 
 Anchors: `a` = copy of the real DB (skip if absent), `b` = synthetic main DB
-built by real ingest, `b-power` = 200k×1536 vectors. `--scale power --lines 200`
+built by real ingest, `b-power` = 200k×1536 vectors, `server` = a local pull of
+`siftd.gruel.network` (`bench/runs/anchor-server/{data,config}`, 7.8 GB — skipped
+when absent, never rebuilt, never written; `./dev perf --only 'server.*'`). `--scale power --lines 200`
 reproduces the audit's ~440k-event anchor; `--scale power --chunks 460000` builds
 the server's shape (2.8 GB of vectors), which replaces the 200k anchor, so record
 both rather than switching sizes mid-comparison. Record before/after in the
@@ -746,6 +957,11 @@ Both take one untimed pass first — a fresh copy's 3.9 GB chunks table is cold,
 the first scan reads from disk (~11 s at 460k) and would otherwise be reported as
 the refresh cost. They also bypass `_vector_op`'s preamble on purpose: loading the
 anchor's matrix first evicts the copy's pages and tripled the measured refresh.
+
+For "where does the time go" rather than "how long", `bench/server_scale.py`
+classifies every statement a call executes into the audit's buckets
+(`upgrade` / `noop` / `push`). The `push` numbers only live there: a harness
+scenario repeats one prepared operation, and a second merge is a no-op.
 
 Gate rules: bit-identical changes → `bench/stage1/fidelity_gate.py` only.
 Candidate-selection or score changes → gate + determinism check. Quantization →
@@ -775,6 +991,41 @@ Candidate-selection or score changes → gate + determinism check. Quantization 
   rowid`) reads the whole chunks table: 0.73 s warm, **11 s cold** at 460k ×
   1536. It is in every load *and* every `refresh`, so it is the number to attack
   next (see S3b "Not done").
+- `read_manifest` must use positional row access: the bench builds a synthetic
+  index on a plain `sqlite3.connect`, and `row["key"]` raises `TypeError` there
+  (the indexer's connections set `row_factory`).
+- `_ROW_DTYPE` is 40 bytes/row (rowid + 32-byte chunk id). A `S32` field means
+  ids are compared as bytes: ids differing only past 32 bytes would look equal —
+  chunk ids are 26-char ULIDs, so this is a documented bound, not a live risk.
+- `./dev perf --only 'a,b'` does not split on commas: it is a glob/regex-ish
+  match per argument. Use two `--only` flags or a wildcard.
+- **`run_ingest(scan_paths=[])` scans the adapters' default locations**, which
+  means the machine's real `~/.claude/projects` and `~/.pi/agent/sessions`. A
+  first version of `bench/server_scale.py` did exactly that and "measured" a
+  no-op run as 222 s and 2.1M statements while quietly ingesting the operator's
+  own conversation logs into a scratch copy (the real database was never
+  touched — the write target was the copy). Pass an explicit, existing, empty
+  directory to measure "nothing to read".
+- `run_ingest(adapter_names=[])` means **every** adapter, not none.
+- `scan_paths=[<a file>]` discovers **nothing**: `discover_files` globs each
+  location as a directory. Pass the corpus directory. (Both mistakes showed up
+  as "0 conversations" in a slice/ingest scenario, which is at least loud.)
+- `./dev perf` repeats one prepared operation, so a *writing* scenario that
+  consumes its own work (a merge, a push) measures a no-op on runs 2..N. Pushes
+  live in `bench/server_scale.py push`, which copies per run and pushes a
+  different conversation each time.
+- Two 460k anchors in one page cache is one too many. Running the `vector.*`
+  scenarios at `--chunks 460000` *after* building that anchor made
+  `vector.sidecar.growth` report 10.7 s instead of ~0.75 s: the scratch copy's
+  pages were evicted by the anchor's own 6.7 GB of files, so the identity scan
+  went to disk every pass (measured identically cold and warm in-process). The
+  warm number comes from scanning the *anchor* (0.73 s at 460k). Check
+  `uptime`/`free` before believing a 460k number, and prefer measuring one
+  anchor's worth of files at a time.
+- The identity scan (`SELECT rowid, id … WHERE embedding IS NOT NULL ORDER BY
+  rowid`) reads the whole chunks table: 0.73 s warm, **11 s cold** at 460k ×
+  1536. **S3c removed this** (covering index); the row is kept because the same
+  mistake is one `ORDER BY` away — see the S3c section.
 - `read_manifest` must use positional row access: the bench builds a synthetic
   index on a plain `sqlite3.connect`, and `row["key"]` raises `TypeError` there
   (the indexer's connections set `row_factory`).

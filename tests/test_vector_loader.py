@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -37,8 +38,10 @@ from siftd.storage.embeddings import (
     clear_all,
     delete_indexed_conversations,
     open_embeddings_db,
+    migrate_schema,
     prune_orphaned_chunks,
     search_similar,
+    set_meta,
     store_chunk,
 )
 from siftd.storage.vector_sidecar import SIDECAR_ENV, refresh as refresh_sidecar
@@ -277,6 +280,23 @@ for r in search_similar(conn, [1.0, 0.0, 0.0, 0.0], limit=5,
     print(r["chunk_id"], repr(r["score"]))
 """
 
+_REEMBED_SCRIPT = '''
+import sys
+sys.path.insert(0, {src!r})
+from pathlib import Path
+from siftd.storage import embeddings as estore
+from siftd.storage.vector_sidecar import refresh
+
+db = Path({db!r})
+conn = estore.open_embeddings_db(db)
+estore.delete_indexed_conversations(conn, {{"c0009"}}, commit=True)
+for i in range(2):
+    estore.store_chunk(conn, "c0009", "exchange", f"rewritten chunk {{i}}",
+                       [0.0] * 7 + [1.0], source_ids=[f"e{{i}}"], commit=False)
+conn.commit()
+print(refresh(conn, db))
+'''
+
 
 def test_ranking_is_identical_across_hash_seeds(tmp_path):
     db = tmp_path / "embeddings.db"
@@ -293,6 +313,105 @@ def test_ranking_is_identical_across_hash_seeds(tmp_path):
         assert out.returncode == 0, out.stderr[-2000:]
         outputs.add(out.stdout)
     assert len(outputs) == 1, outputs
+
+# ---------------------------------------------------------------------------
+# Identity scans: the covering index, not the chunk rows
+# ---------------------------------------------------------------------------
+
+def _plan(conn, sql: str) -> list[str]:
+    return [row[-1] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}")]
+
+
+class TestIdentityScanPlans:
+    """Both identity scans must read the covering index, never a chunk row.
+
+    The loader (``_identity_snapshot``) and the sidecar's refresh (``_live_rows``)
+    both ask "which chunks are live, and in which rowid order". Answering that
+    from the table means visiting every row, whose ``text`` and ~1.5 KB embedding
+    blob make it a 3.9 GB read at 460k chunks (measured 11 s cold). The partial
+    covering index holds exactly the columns needed, and only for live rows.
+
+    Pinned rather than assumed, because the planner's preference is not a
+    contract and one detail flips it: with ``ORDER BY rowid`` SQLite correctly
+    picks the *table* scan instead (the table is already in rowid order), which
+    is why the queries restore that order in numpy. Reviewed with
+    ``EXPLAIN QUERY PLAN`` on a 200k-chunk index: index scan 140 ms and no sort,
+    ``ORDER BY rowid`` 167 ms and a temp b-tree, table scan 143 ms.
+    """
+
+    _QUERIES = (estore._IDENTITY_SQL, sidecar._LIVE_ROWS_SQL)
+
+    def test_the_scans_use_the_covering_index_unsorted(self, tmp_path):
+        conn = open_embeddings_db(tmp_path / "embeddings.db")
+        try:
+            _stack(conn, 20)
+            assert conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+                (estore.IDENTITY_INDEX,),
+            ).fetchone()
+            for sql in self._QUERIES:
+                plan = _plan(conn, sql)
+                assert any(f"USING INDEX {estore.IDENTITY_INDEX}" in line for line in plan), plan
+                assert not any("TEMP B-TREE" in line for line in plan), plan
+                assert not any(line == "SCAN chunks" for line in plan), plan
+        finally:
+            conn.close()
+
+    def test_the_index_covers_exactly_the_live_rows(self, tmp_path):
+        """A partial index: a chunk with no embedding is not in it."""
+        conn = open_embeddings_db(tmp_path / "embeddings.db")
+        try:
+            _stack(conn, 4)
+            conn.execute(
+                "INSERT INTO chunks (id, conversation_id, chunk_type, text, embedding,"
+                " token_count, source_ids, created_at) VALUES"
+                " ('no-embedding', 'c0000', 'exchange', 'x', NULL, 1, NULL, '2025-01-01')"
+            )
+            conn.commit()
+            rows = conn.execute(estore._IDENTITY_SQL).fetchall()
+            assert [r[0] for r in rows] != [] and len(rows) == 4
+            # ...and the rowid order helper is what the callers rely on.
+            rowids = [r[0] for r in rows]
+            ordered, ids = sidecar.in_rowid_order(rowids, [r[1] for r in rows])
+            assert ordered.tolist() == sorted(rowids)
+            assert ids == [i for _, i in sorted(zip(rowids, [r[1] for r in rows], strict=True))]
+        finally:
+            conn.close()
+
+    def test_an_existing_index_gains_the_covering_index_once(self, tmp_path):
+        """Create-if-missing convergence: the version stamp does not describe indexes."""
+        db = tmp_path / "embeddings.db"
+        conn = open_embeddings_db(db)
+        try:
+            _stack(conn, 12)
+            set_meta(conn, "schema_version", "3")
+            conn.execute(f"DROP INDEX {estore.IDENTITY_INDEX}")
+            conn.commit()
+
+            assert estore.migrate_schema(conn, current=3) is None  # no version change
+            assert conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+                (estore.IDENTITY_INDEX,),
+            ).fetchone()
+            # Idempotent: a second run touches nothing (the catalog check short-circuits).
+            traces: list[str] = []
+            conn.set_trace_callback(traces.append)
+            try:
+                estore.migrate_schema(conn, current=3)
+            finally:
+                conn.set_trace_callback(None)
+            assert not [sql for sql in traces if "CREATE INDEX" in sql.upper()], traces
+        finally:
+            conn.close()
+
+    def test_in_rowid_order_does_not_reorder_a_sorted_scan(self):
+        ordered, ids = sidecar.in_rowid_order([1, 2, 3], ["a", "b", "c"])
+        assert ordered.tolist() == [1, 2, 3] and ids == ["a", "b", "c"]
+        ordered, ids = sidecar.in_rowid_order([3, 1, 2], ["c", "a", "b"])
+        assert ordered.tolist() == [1, 2, 3] and ids == ["a", "b", "c"]
+        ordered, ids = sidecar.in_rowid_order([], [])
+        assert ordered.size == 0 and ids == []
+
 
 
 # ---------------------------------------------------------------------------
@@ -421,6 +540,54 @@ class TestCacheLifecycle:
             assert snap.chunk_ids and snap.conv_id_to_indices
             # ...and the next caller reloads rather than reusing the dropped one.
             assert estore._embedding_cache.snapshot(conn, str(db)).n == 10
+        finally:
+            conn.close()
+
+    def test_a_commit_in_another_process_retires_the_snapshot(self, tmp_path):
+        """A WAL commit by another process must retire serve's snapshot (S3c).
+
+        The index is WAL-journaled: a commit appends to ``-wal`` and the main
+        file moves only at checkpoint — which SQLite skips while another
+        connection has the database open, i.e. always, under ``serve``. Validity
+        used to be the main file's mtime, so the snapshot survived an
+        ``siftd embed``; since S3b that embed *patches* tombstoned rows in place
+        (a replaced tail conversation reuses its rowids), so the stale snapshot
+        scored a live chunk id against a different chunk's vector and the
+        payload lookup for the replaced id returned "" — strong hits with empty
+        text. The child here is a real second process, and the parent keeps its
+        connection open the way serve does.
+        """
+        db = tmp_path / "embeddings.db"
+        conn = open_embeddings_db(db)  # serve: one long-lived connection
+        try:
+            _stack(conn, 20)  # conversations c0000..c0009, 2 chunks each
+            refresh_sidecar(conn, db)
+            query = [0.0] * (DIM - 1) + [1.0]
+            assert all(hit["text"] for hit in search_similar(conn, query, limit=5))
+            dead = {r[0] for r in conn.execute(
+                "SELECT id FROM chunks WHERE conversation_id = 'c0009'"
+            )}
+            main_before = estore._file_witness(str(db))
+
+            script = tmp_path / "embed.py"
+            script.write_text(_REEMBED_SCRIPT.format(
+                src=str((Path(__file__).resolve().parent.parent / "src").resolve()),
+                db=str(db),
+            ))
+            out = subprocess.run(
+                [sys.executable, str(script)], capture_output=True, text=True, timeout=120,
+            )
+            assert out.returncode == 0, out.stderr[-2000:]
+            assert out.stdout.strip() == "patched", "the tail conversation was rewritten in place"
+
+            # The commit is in the WAL only: the old witness (main file) is
+            # unmoved, so this test still fails for the reason it was written.
+            assert estore._file_witness(str(db)) == main_before
+            assert estore._embedding_cache.is_valid(str(db)) is False
+
+            hits = search_similar(conn, query, limit=2)  # same cache, no invalidate
+            assert [hit["text"] for hit in hits] == ["rewritten chunk 0", "rewritten chunk 1"]
+            assert not {hit["chunk_id"] for hit in hits} & dead
         finally:
             conn.close()
 

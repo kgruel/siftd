@@ -42,7 +42,9 @@ from siftd.domain.models import (
     SESSION_COVERED_RESPONSE_ATTRIBUTE,
     UNALLOCATED_SESSION_USAGE_ATTRIBUTE,
 )
+from siftd.domain.source import Source
 from siftd.ingestion import ingest_all
+from siftd.ingestion import orchestration
 from siftd.storage.derived_state import (
     FTS,
     ROLLUPS,
@@ -509,6 +511,77 @@ class TestIngestPath:
         _append(project, _SESSION_THREE)  # the same session grew
         ingest_all(conn, [_aider_at(project)])
         assert is_dirty(conn, ROLLUPS) is False
+        _assert_matches_rebuild(conn)
+
+    def test_a_source_that_rolls_back_leaves_no_claim_behind(self, tmp_path, monkeypatch):
+        """A stored-then-rolled-back conversation is not a touched conversation.
+
+        ``_maintain_rollups`` passes ``len(touched)`` as the number of rollup flags
+        this run raised and clears the flag only when the generation advanced by
+        exactly that much. A store's own flag rolls back with its source, so a
+        rolled-back id in ``touched`` inflates the count — and in a run that also
+        committed a source it can never match: the flag stays dirty and every later
+        run rebuilds the whole rollup, silently O(corpus) per ingest. Errored files
+        are retried on every run, so one persistently failing file taxes every
+        ingest.
+
+        Both halves matter to reproduce: the flag must be clean at entry (else the
+        rebuild branch runs) and the run must commit something (else the rollback
+        leaves the flag exactly as it was).
+        """
+        conn = sq.create_database(tmp_path / "siftd.db")
+
+        def adapter(path: Path, items: list):
+            path.write_text("v1")
+
+            class _SessionAdapter:
+                NAME = "test_session"
+                DEDUP_STRATEGY = "session"
+                HARNESS_SOURCE = "test"
+
+                @staticmethod
+                def can_handle(source):
+                    return True
+
+                @staticmethod
+                def parse(source):
+                    return list(items)
+
+                @staticmethod
+                def discover():
+                    yield Source(kind="file", location=str(path))
+
+            return _SessionAdapter
+
+        def conversation(external_id: str, day: int):
+            return make_conversation(
+                external_id=external_id, ended_at=f"2024-01-{day:02d}T11:00:00Z"
+            )
+
+        # A first run settles the flag (a fresh database opens with the tier dirty).
+        ingest_all(conn, [adapter(tmp_path / "first.db", [conversation("sess-first", 1)])])
+        assert is_dirty(conn, ROLLUPS) is False
+
+        good = adapter(tmp_path / "good.db", [conversation("sess-good", 2)])
+        bad = adapter(tmp_path / "bad.db", [conversation("sess-a", 3), conversation("sess-b", 4)])
+        real_store = orchestration.store_conversation
+        calls: list[str] = []
+
+        def fail_on_sess_b(conn_, conv, *args, **kwargs):
+            calls.append(conv.external_id)
+            if conv.external_id == "sess-b":
+                raise RuntimeError("second conversation of the file failed")
+            return real_store(conn_, conv, *args, **kwargs)
+
+        monkeypatch.setattr(orchestration, "store_conversation", fail_on_sess_b)
+
+        stats = ingest_all(conn, [good, bad])
+        assert calls == ["sess-good", "sess-a", "sess-b"], calls
+        assert stats.files_errored == 1
+        assert sorted(r[0] for r in conn.execute("SELECT external_id FROM conversations")) == [
+            "sess-first", "sess-good",
+        ], "the failing source rolled back; the good one committed"
+        assert is_dirty(conn, ROLLUPS) is False, "the rolled-back store's claim kept the flag dirty"
         _assert_matches_rebuild(conn)
 
     def test_deleted_conversation_takes_its_rows_with_it(self, tmp_path, project):

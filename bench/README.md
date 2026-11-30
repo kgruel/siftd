@@ -6,6 +6,7 @@ Two harnesses live here, and they answer different questions:
 |---|---|---|
 | search quality (`stage1/`, `ab_rrf.py`, `strategies/`) | *did ranking change, and is it better?* | `bench/stage1/fidelity_gate.py`, `sweep.py` |
 | cost (`latency.py`) | *what does a path cost in wall time, memory, and SQL statements?* | `./dev perf` |
+| production breakdown (`server_scale.py`) | *where does the time go on the real 7.8 GB database?* | `bench/server_scale.py` |
 | quantization spike (`quant_spike.py`) | *would a smaller vector dtype be faster, and at what accuracy?* | `bench/quant_spike.py` |
 
 Cost numbers are inputs to `docs/dev/perf-audit-2026-11-29.md` and its fix plan.
@@ -32,6 +33,11 @@ the real binary against it with isolated `XDG_DATA_HOME`/`XDG_CONFIG_HOME` and
 - `b` — a synthetic main DB built by *really ingesting* a seeded JSONL corpus,
   plus a small synthetic embeddings DB.
 - `b-power` — the vector anchor at `--chunks`/`--dim`.
+- `server` — a local pull of `siftd.gruel.network`'s data dir (21k
+  conversations, 1.8M events, 7.8 GB), at
+  `bench/runs/anchor-server/{data,config}`; skipped when absent, never rebuilt
+  and never written (every writing scenario copies it first). The `server.*`
+  scenarios run the same bodies as their small-anchor twins at production scale.
 
 The `search.hybrid` scenario uses a deterministic in-process embedding stub that
 borrows the index's identity (so compatibility validation passes) but draws
@@ -40,6 +46,24 @@ vectors from a hash of the query. It measures cost only — never ranking.
 Disk footprint: `bench/runs/` is gitignored and fully rebuildable — the real-DB
 copy is ~0.85 GB, the power vector anchor ~1.65 GB, and the audit-scale corpus
 ~0.5 GB. Delete the directory (or `--rebuild`) to reclaim it.
+
+## Production breakdowns
+
+`bench/server_scale.py` answers "why", where `./dev perf` answers "how long": it
+timestamps every statement any connection executes (so each statement's cost is
+the gap to the next one) and buckets them the way the audit's finding #5 did.
+Three operations, all on copies under `bench/runs/server-scale/`:
+
+```console
+.venv/bin/python bench/server_scale.py upgrade      # first write-open, first run, steady state
+.venv/bin/python bench/server_scale.py noop --runs 2
+.venv/bin/python bench/server_scale.py push --runs 2 [--replace]
+```
+
+A push is measured here and not in `./dev perf`, because that harness repeats one
+prepared operation: a second merge of the same slice into the same target is a
+no-op. `push --runs N` pushes N *different* conversations into one shared copy, so
+the first run is the cold number and the later ones are steady state.
 
 ## Running the quantization spike
 
