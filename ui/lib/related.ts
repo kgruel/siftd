@@ -5,10 +5,11 @@ import type { Result, Sources } from '../app.contract.d.ts';
 import { findConversation, getJson } from './corpus';
 import { shortWhen } from './format';
 import { harnessKey } from './table';
+import { loadAtlas } from './atlas/data';
 
 type RelatedView = Result<'related'>;
 
-const NONE: RelatedView = { status: 'none', related: [] };
+const NONE: RelatedView = { status: 'none', related: [], x: -1, y: -1 };
 const list = (v: unknown): any[] => (Array.isArray(v) ? v : []);
 
 export interface Neighbour { id: string; score: number; kin: string }
@@ -26,6 +27,8 @@ export function neighboursOf(body: any): { status: string; related: Neighbour[] 
 const asked = new Map<string, Promise<{ status: string; related: Neighbour[] }>>();
 
 export const related: Sources['related'] = async ([id, offset, epoch]) => {
+  // Where this bore lies on the sheet, for the ATLAS key (the atlas is loaded once a page; asked beside the neighbours).
+  const sheet = loadAtlas().then((a) => { const k = a.index.get(id); return k === undefined ? [-1, -1] : [a.x[k]!, a.y[k]!]; }, () => [-1, -1]);
   let p = asked.get(id);
   if (!p) {
     p = getJson<any>(`/api/v1/conversations/${encodeURIComponent(id)}/related?n=12`).then(neighboursOf);
@@ -34,7 +37,8 @@ export const related: Sources['related'] = async ([id, offset, epoch]) => {
   let answer: { status: string; related: Neighbour[] };
   try { answer = await p; } catch (e) {
     if (!(e instanceof Error && / 404 /.test(e.message))) asked.delete(id);
-    return NONE;
+    const [x, y] = await sheet;
+    return { ...NONE, x: x!, y: y! };
   }
   const rows: RelatedView['related'] = [];
   for (const r of answer.related) {
@@ -43,5 +47,6 @@ export const related: Sources['related'] = async ([id, offset, epoch]) => {
     if (!c) continue;
     rows.push({ id: r.id, score: r.score, kin: r.kin, title: c.opening !== '' ? c.opening : c.name, when: shortWhen(c.at, epoch, offset), via: harnessKey(c.harness), by: c.vendor, ore: c.ore });
   }
-  return { status: answer.status, related: rows };
+  const [x, y] = await sheet;
+  return { status: answer.status, related: rows, x: x!, y: y! };
 };

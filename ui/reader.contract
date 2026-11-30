@@ -12,7 +12,8 @@
 // kinds told apart by ink and hatch. The layer keys are the core's legend: each
 // carries the hatch it lights. Every turn's heading carries a plug cut from its
 // own bed, so the text and the core read against each other.
-use Transcript, Turn, Event, Layer, Call, Bed from "./shapes.contract"
+use Transcript, Turn, Event, Layer, Call, Bed, FilesView, RelatedView, SwarmView from "./shapes.contract"
+use Papers from "./xray.contract"
 use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, Slab, grouped from "./parts.contract"
 use Mark from "./marks.contract"
 
@@ -29,6 +30,10 @@ fn startsSaying(events: Event[], j: number): bool =
   j == 0 or (match events.at(j - 1) { case some(p) => p.kind != "said", case none => true })
 
 fn passes(show: string, key: string): bool = show.split(",").includes(key)
+
+// A paper's count on its key: files touched (`–` where the service records none), neighbours, sidetracks.
+fn paperCount(p: string, files: FilesView, related: RelatedView, swarm: SwarmView): string =
+  p == "files" ? (files.status == "ready" and not files.recorded and files.files.length == 0 ? "–" : `${files.files.length}`) : p == "related" ? `${related.related.length}` : `${swarm.sidetracks.length}`
 
 // The room of `s` in Martian Mono at `px`, in whole pixels (lib/type.ts MONO_EM: 0.65 em a letter, every glyph).
 // A run of it before a stamp sits in a box this wide, so the stamp after it starts on a whole pixel: Departure
@@ -109,6 +114,15 @@ component Reader
     moreTurns: action
     // The window's top came into view: lay the turns above it.
     earlier: action
+    // The bore's papers (the X-Ray's, wide only, while XRAY is latched): which are open, what each holds, the stack's
+    // query for their links; a paper's key, and ATLAS (this bore on the sheet).
+    papers: string
+    files: FilesView
+    related: RelatedView
+    swarm: SwarmView
+    query: string
+    togglePaper: action
+    onSheet: action
   // What only the wide Reader is given (app.contract): the X-Ray's log, laid in the row beside the core's tray.
   slot
   // A turn pressed low on the core is not on the page yet when the App scrolls to it, so it is gone to
@@ -233,10 +247,22 @@ component Reader
                           text l.name
                           view flex="none" width=monoBox(grouped(l.count), 11)
                             text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
+              // The bore's papers, with the X-Ray latched: each a latching key with its count, opening a ruled section
+              // at the top of the transcript; one with nothing in it sits flush, as a layer key does.
+              if wide and xrayOpen
+                row gap=4 align-items="center" flex="none" margin-left="auto" role="group" aria-label="The bore's papers" testId="papers"
+                  for p in ["files", "related", "swarm"] key=p
+                    LayerKey(name=`paper-${p}`, said=`${p}: ${paperCount(p, files, related, swarm)}. ${passes(papers, p) ? "Put it away." : "Open it."}`, tid=`paper-${p}`, on=passes(papers, p),
+                      off=(p == "files" ? files.status != "ready" or (files.recorded and files.files.length == 0) : paperCount(p, files, related, swarm) == "0"), still=still, press=togglePaper(p))
+                      text p
+                      view flex="none" width=monoBox(paperCount(p, files, related, swarm), 11)
+                        text paperCount(p, files, related, swarm) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(passes(papers, p) ? "key.on.ink" : "ink.soft")
 
             scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0
               border-top="1px solid var(--line)" padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") testId="reader-scroll"
               column gap=36 opacity=(loading ? 0.45 : 1)
+                if wide and xrayOpen and papers != ""
+                  Papers(papers=papers, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, still=still, toTurn=seek, onSheet=onSheet)
                 // Its labels: each a key that sifts the pan by it, beside the key that takes it off.
                 row align-items="center" column-gap=10 row-gap=8 flex-wrap="wrap" role="group" aria-label="Labels" testId="labels"
                   for tag in script.tags key=tag

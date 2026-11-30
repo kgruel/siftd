@@ -9,8 +9,9 @@
 // Nothing in it reads as a chart: each track is an instrument's, under a real log header (name, unit, the two
 // ends of its scale, a sample of its line), in ink by Day and chalk by Night; no lab's ore on a curve, and pyrite
 // only for the cursor.
-use Transcript, XRayView, FilesView, RelatedView from "./shapes.contract"
-use Stamp, Fact, Meta, KeyName, Slab from "./parts.contract"
+use Transcript, XRayView, FilesView, RelatedView, SwarmView from "./shapes.contract"
+use Stamp, Fact, Meta, KeyName, KeyButton, Slab from "./parts.contract"
+use Mark from "./marks.contract"
 
 // A failure: the core's cross-hatched notch (reader.contract `failHatch`).
 fn notchHatch(ink: string): string = `repeating-linear-gradient(45deg, ${ink} 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ${ink} 0 1px, transparent 1px 3px)`
@@ -233,3 +234,110 @@ component ScaleHead
         text hi class=Stamp color="ink.mute" position="absolute" top=0 right=0
         view position="absolute" top=6 left=(lo.length * 7 + 4) right=(hi.length * 7 + 4) height=1
           background-image=(dash == 0 ? "linear-gradient(ink, ink)" : `repeating-linear-gradient(90deg, ${ink} 0 ${dash}px, transparent ${dash}px ${dash + 3}px)`)
+
+// ---- The bore's papers ------------------------------------------------------------------------------------------
+// Opened from their keys in the slab's head (FILES, RELATED, SWARM, beside the layer keys), each a plain ruled
+// section at the top of the transcript, inside the slab: no card in a card, and its rows plain (the Reader is
+// compiled twice, so they cost twice).
+
+// A paper's head: its name stamped, then its facts in one telemetry line.
+component PaperHead
+  props
+    name: string
+    facts: string
+  view
+    row align-items="baseline" gap=10 padding="0 0 8px" border-bottom="1px solid var(--line)" min-width=0
+      text name class=Stamp color="ink"
+      text facts class=Fact font-size=11.5 color="ink.soft" min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+
+component Papers
+  props
+    papers: string
+    files: FilesView
+    related: RelatedView
+    swarm: SwarmView
+    total: number
+    turnAt: number
+    query: string
+    still: bool
+    // Go to a turn (as a press on the core); show this bore on the atlas.
+    toTurn: action
+    onSheet: action
+  // A press on a file's depth strip goes to the turn of the tick nearest it (the strip is 160 px, depth running right).
+  action tick(turns: number[], e: PointerEvent)
+    let at = e.offsetX / 160 * max(1, total)
+    let near = sortBy(turns, t => max(t + 0.5 - at, at - t - 0.5)).at(0)
+    match near
+      case some(t)
+        toTurn(t)
+      case none
+        toTurn(turnAt)
+  view
+    column gap=22 testId="papers-open"
+      if papers.split(",").includes("files")
+        column gap=0 testId="paper-files-open"
+          PaperHead(name="files", facts=(files.status != "ready" ? "the server keeps no record of files" : `${files.files.length} touched (r read, e edited, w written) · ${files.shared.length} other ${files.shared.length == 1 ? "conversation" : "conversations"} touched some`))
+          if not files.recorded
+            text (files.note != "" ? files.note : "This service edits files through the shell; no file calls are recorded.") font-size=13 font-style="italic" color="ink.soft" padding="8px 0" border-bottom="1px solid var(--line.soft)"
+          for f in files.files.slice(0, 40) key=f.path
+            row align-items="center" gap=12 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
+              text f.basename class=Fact font-size=12 color="ink" title=f.path flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+              text opsOf(f.reads, f.edits, f.writes) class=Fact font-size=11 color="ink.soft" flex="none" width=96 white-space="nowrap"
+              // The depth strip: the conversation's depth running right, a tick at each turn that touched the file.
+              view flex="none" position="relative" width=160 height=24 cursor="pointer" pointerdown=tick(f.turns) testId=`strip-${f.basename}` aria-label=`${f.basename}: turns ${f.turns.map(t => t + 1).join(", ")}. Press to go to one.`
+                svg position="absolute" top=0 left=0 width=160 height=24 viewBox="0 0 160 24" pointer-events="none"
+                  path d="M0 11.5H160" fill="none" stroke="line" stroke-width=1
+                  path d=f.strip fill="none" stroke="ink" stroke-width=1
+              text (f.others > 0 ? `+${f.others}` : "") class=Fact font-size=11 color="ink.mute" flex="none" width=28 text-align="right" title="Other conversations that touched it"
+          if files.files.length > 40
+            text `${files.files.length - 40} more` class=Fact font-size=11 color="ink.soft" padding="8px 0 0"
+      if papers.split(",").includes("related")
+        column gap=0 testId="paper-related-open"
+          row align-items="center" gap=10 min-width=0
+            view flex=1 min-width=0
+              PaperHead(name="related", facts=relatedFacts(related.status, related.related.length))
+            if related.x >= 0
+              KeyButton(label="atlas", said="This conversation on the atlas", tip="", tid="paper-atlas", still=still, press=onSheet)
+          for r in related.related key=r.id
+            link href=`/c/${r.id}${query}` display="flex" align-items="center" gap=10 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
+              text-decoration="none" color="ink" testId=`related-${r.id}`
+              :hover
+                background-color="sunk"
+              row flex="none" color=r.ore
+                Mark(name=r.via, size=12)
+              text r.title font-size=13.5 color="ink" flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+              if r.kin != ""
+                text r.kin class=Stamp color="ink.soft" flex="none"
+              text r.when class=Fact font-size=11 color="ink.soft" flex="none"
+              text r.score.toFixed(2) class=Fact font-size=11.5 color="ink" flex="none" width=36 text-align="right"
+      if papers.split(",").includes("swarm")
+        column gap=0 testId="paper-swarm-open"
+          PaperHead(name="swarm", facts=(swarm.sidetracks.length == 0 ? "no sidetracks: nothing was sent out from this bore" : `${swarm.sidetracks.length} ${swarm.sidetracks.length == 1 ? "sidetrack" : "sidetracks"} from ${swarm.open ? "this bore" : swarm.rootTitle}, over ${swarm.rootTurns} ${swarm.rootTurns == 1 ? "turn" : "turns"}`))
+          if swarm.sidetracks.length > 0
+            // The drafted bore: the hole edge on, depth running right; each depth the swarm left it at, a fan of
+            // sidetracks drilled off down-right, how many stamped at its foot. Press a depth to go to that turn.
+            view position="relative" height=64 margin="10px 0 4px" aria-hidden=true
+              svg position="absolute" top=0 left=0 width="100%" height=64 viewBox="0 0 1000 64" preserveAspectRatio="none"
+                path d="M0 10H1000" fill="none" stroke="ink" stroke-width=2 vector-effect="non-scaling-stroke"
+                path d=swarm.fans fill="none" stroke="ink.soft" stroke-width=1 vector-effect="non-scaling-stroke"
+              for s in swarm.sent key=s.turn
+                text `${s.count}` class=Stamp color="ink" position="absolute" top=48 left=`${floor(min(0.97, (s.turn + 0.5) / max(1, swarm.rootTurns) + 0.012) * 1000) / 10}%`
+          for s in swarm.sidetracks key=s.id
+            link href=`/c/${s.id}${query}` display="flex" align-items="center" gap=10 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
+              text-decoration="none" color="ink" testId=`sidetrack-${s.id}`
+              :hover
+                background-color="sunk"
+              text (s.turn >= 0 ? `turn ${s.turn + 1}` : "before") class=Stamp color=(s.self ? "kept.ink" : "ink.soft") flex="none" width=63
+              row flex="none" color=s.ore
+                Mark(name=s.via, size=12)
+              if s.agent != ""
+                text s.agent class=Fact font-size=11 color="ink.soft" flex="none"
+              text s.title font-size=13.5 color=(s.self ? "kept.ink" : "ink") flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+              text `${s.turns} ${s.turns == 1 ? "turn" : "turns"}` class=Fact font-size=11 color="ink.soft" flex="none"
+              text s.cost class=Fact font-size=11.5 color="ink" flex="none" width=60 text-align="right"
+
+// How a file was touched, compactly (the paper's head says r, e and w): `12r 4e 1w`.
+fn opsOf(r: number, e: number, w: number): string = [r > 0 ? `${r}r` : "", e > 0 ? `${e}e` : "", w > 0 ? `${w}w` : ""].filter(x => x != "").join(" ")
+
+fn relatedFacts(status: string, n: number): string =
+  status == "no_index" ? "nothing is indexed: run siftd embed" : status == "not_indexed" ? "this conversation is not indexed yet" : status != "ready" ? "the server has no neighbours to give" : n == 0 ? "no near neighbours" : `${n} nearest by meaning, best first`

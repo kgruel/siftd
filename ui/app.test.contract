@@ -408,6 +408,45 @@ test "a press on the log moves the cursor to that turn at once, a drag scrubs it
   clock data
   expect state probed.refused == ""
 
+test "the bore's papers: FILES, RELATED and SWARM open their ruled sections; a file's tick goes to its turn"
+  at "/c/01A"
+  clock data
+  clock settle
+  expect tree missing "papers"
+  type "reader-scroll" key "x"
+  clock data
+  clock settle
+  expect tree has "papers"
+  tap "paper-files"
+  clock data
+  expect tree has "paper-files-open"
+  expect tree has "strip-migrate.py"
+  tap "strip-migrate.py"
+  clock data
+  expect state turnAt == 2
+  tap "paper-related"
+  clock data
+  expect tree has "paper-related-open"
+  expect tree has "related-01B"
+  tap "paper-swarm"
+  clock data
+  expect tree has "paper-swarm-open"
+  expect tree has "sidetrack-01B"
+  expect state papers == "files,related,swarm"
+  tap "paper-files"
+  clock data
+  expect tree missing "paper-files-open"
+  expect state papers == "related,swarm"
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+  expect tree has "paper-atlas"
+  tap "paper-atlas"
+  clock data
+  clock settle
+  expect state mapping == true
+  expect state az == 4
+
 test "a compaction is a formation top on the log"
   at "/c/01C"
   clock data

@@ -776,6 +776,8 @@ shape FileRow
   writes: number
   turns: number[]
   others: number
+  // Its depth strip: a tick at each turn that touched it, depth running right (a path in a 160 by 24 drawing).
+  strip: string
 
 // Another conversation that touched some of the same files: how many, which (at most five), and when last.
 shape SharedRow
@@ -810,4 +812,40 @@ shape RelatedView
   // ready, no_index, not_indexed (the wire's), or none (no route, or it failed).
   status: string
   related: RelatedRow[]
+  // Where this bore lies on the atlas's sheet (sheet units, 0 to 1000), -1 when it is not on it.
+  x: number
+  y: number
+
+// A depth the swarm left the bore at, and how many sidetracks left there.
+shape SwarmSent
+  turn: number
+  count: number
+
+// A sidetrack: a sub-agent (or a fork) drilled off the bore, the turn of the bore it left at (-1 before the first).
+shape SidetrackRow
+  id: string
+  title: string
+  turn: number
+  when: string
+  turns: number
+  cost: string
+  via: string
+  by: string
+  ore: string
+  agent: string
+  kin: string
+  // The conversation open now.
+  self: bool
+
+// The bore's swarm, drafted: the hole it left (this conversation, or its parent when this is a sub-agent), the
+// depths it was sent from, their fans (a path in a 1000 by 64 drawing), and each sidetrack.
+shape SwarmView
+  status: string
+  rootId: string
+  rootTitle: string
+  rootTurns: number
+  open: bool
+  sent: SwarmSent[]
+  fans: string
+  sidetracks: SidetrackRow[]
 // ---- end X-Ray

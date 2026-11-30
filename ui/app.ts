@@ -12,6 +12,7 @@ import { atlasSurfaces, drawAtlas, atlasView, atlasLens, atlasProbe } from './li
 import { xray } from './lib/xray';
 import { files } from './lib/files';
 import { related } from './lib/related';
+import { swarm } from './lib/lineage';
 
 // The page is served by `siftd serve`, wherever that listens, so the API is
 // the page's own origin: any http(s) origin is admitted and every request is
@@ -21,7 +22,7 @@ const API: string = import.meta.env.SIFTD_API ?? '';
 configure(API);
 export const grants = 'net.fetch http:\nnet.fetch https:';
 
-const sources: Sources = { sift, quotes, transcript, callDetail, tag, assay, ...assaySources, fieldLens, fieldBrush, fieldLandings, fieldProbe, atlasView, atlasLens, atlasProbe, xray, files, related };
+const sources: Sources = { sift, quotes, transcript, callDetail, tag, assay, ...assaySources, fieldLens, fieldBrush, fieldLandings, fieldProbe, atlasView, atlasLens, atlasProbe, xray, files, related, swarm };
 
 export const answer: Answer = (source, args, store, storage, native) =>
   sources[source](args, store, storage, native);
