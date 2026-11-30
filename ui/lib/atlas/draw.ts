@@ -179,8 +179,8 @@ function drawCollar(c: C, P: Paint, G: Ground, v: View, scale: number) {
 // ---- The relief ------------------------------------------------------------------------------------------
 
 /** Every contour in view, one path a paint: by Day the three facings, ordinary and index; by Night two. */
-function drawRelief(c: C, P: Paint, G: Ground, v: View, lines: Lines): number {
-  const { xy, start, level, step } = lines;
+function drawRelief(c: C, P: Paint, G: Ground, v: View, lines: Lines, over = false): number {
+  const { xy, start, level, step, top } = lines;
   const r = mapRect(v.w, v.h);
   const vx0 = toSheetX(v, r.x0) - 2 / v.k, vx1 = toSheetX(v, r.x1) + 2 / v.k, vy0 = toSheetY(v, r.y0) - 2 / v.k, vy1 = toSheetY(v, r.y1) + 2 / v.k;
   const styles = P.dark ? 2 : 6;
@@ -197,6 +197,8 @@ function drawRelief(c: C, P: Paint, G: Ground, v: View, lines: Lines): number {
     c.beginPath();
     for (let q = 0; q < start.length - 1; q++) {
       if (isIndex(level[q]!) !== index) continue;
+      // Over the grains again: the index lines and each summit's ring, in the same paint.
+      if (over && !index && !top[q]) continue;
       let open = false;
       for (let i = start[q]!; i < start[q + 1]! - 1; i++) {
         const ax = xy[2 * i]!, ay = xy[2 * i + 1]!, bx = xy[2 * i + 2]!, by = xy[2 * i + 3]!;
@@ -326,16 +328,6 @@ function paintOrder(a: AtlasData, t: Targets | undefined): { order: Int32Array; 
 // already landed this frame is not painted again (dense ground at the whole sheet is mostly that).
 let marks = new Int32Array(0), marksW = 0, stamp = 0;
 
-/** About how many grains stand in a view, from the hit grid's cells (for the bead or square decision). */
-function countIn(s: Survey, v: View): number {
-  const r = mapRect(v.w, v.h), g = s.hits, cell = 16;
-  const c0 = Math.max(0, Math.floor(toSheetX(v, r.x0) / cell)), c1 = Math.min(g.cols - 1, Math.floor(toSheetX(v, r.x1) / cell));
-  const r0 = Math.max(0, Math.floor(toSheetY(v, r.y0) / cell)), r1 = Math.min(g.rows - 1, Math.floor(toSheetY(v, r.y1) / cell));
-  let n = 0;
-  for (let ry = r0; ry <= r1; ry++) n += g.start[ry * g.cols + c1 + 1]! - g.start[ry * g.cols + c0]!;
-  return n;
-}
-
 export interface GrainPass { inView: number; beads: boolean; painted: number }
 
 export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined, v: View, z: number, scale: number): GrainPass {
@@ -345,7 +337,8 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
   const pad = 6, x0 = r.x0 - pad, x1 = r.x1 + pad, y0 = r.y0 - pad, y1 = r.y1 + pad;
   const half = v.w / 2 - v.cx * v.k, halfY = v.h / 2 - v.cy * v.k, k = v.k, X = a.x, Y = a.y;
   // Beads below BEADS in view, squares above; a little either side holds the mode while the count wavers.
-  const about = countIn(surveyOf(a), v);
+  // Beads by the grains in view at the last frame (a whole frame's count, not the hit grid's cells).
+  const about = lastInView;
   beadMode = beadMode ? about <= BEADS * 1.1 : about <= BEADS * 0.9;
   const beads = beadMode;
   const px = (q: number) => Math.round(q * scale) / scale;
@@ -424,7 +417,8 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
         c.stroke();
       }
     } else {
-      const h = SQUARE_HALF[st]! * grow * size, d = 2 * h;
+      // At the whole sheet (1.5 times the fit or less) a square is at most 2 px, so the ground shows between them.
+      const h = Math.min(SQUARE_HALF[st]! * grow * size, z <= 1.5 ? 1 : Infinity), d = 2 * h;
       for (let q = from; q < to; q++) {
         const p = order[q]!, x = X[p]! * k + half, y = Y[p]! * k + halfY;
         if (x < x0 || x > x1 || y < y0 || y > y1) continue;
@@ -436,8 +430,10 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
       }
     }
   }
+  lastInView = inView;
   return { inView, beads, painted };
 }
+let lastInView = Infinity;
 
 // ---- atlasSheet -----------------------------------------------------------------------------------------
 
@@ -486,6 +482,8 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   seen.segments = drawRelief(c, P, G, v, lines);
   for (const k of claimsIn(stack, draft, a.survey)) drawClaim(c, G, v, k.poly, k.draft, k.negate, frame.scale);
   const pass = drawGrains(c, P, a, t, v, v.k / fitScale(a.extent, frame.width, frame.height), frame.scale);
+  // The hill's top is the figure: the index lines and the summits' rings are stroked again over the grains.
+  drawRelief(c, P, G, v, lines, true);
   c.restore();
   seen.inView = pass.inView;
   seen.beads = pass.beads;

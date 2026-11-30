@@ -117,6 +117,8 @@ test('marching squares on a known cone: one ring a level, unclosed (it ends wher
     const R = q === 0 ? 32 : 16;
     for (let i = a; i <= b; i++) expect(Math.abs(Math.hypot(lines.xy[2 * i]! - 50, lines.xy[2 * i + 1]! - 50) - R)).toBeLessThan(0.6);
   }
+  // The inner ring holds no ring of a higher level: it is the summit's; the outer one is not.
+  expect([...lines.top]).toEqual([0, 1]);
   // Simplifying keeps a ring's ends and drops what lies within the tolerance.
   const raw = [0, 0, 1, 0.01, 2, 0, 3, 0.01, 4, 0];
   expect(simplify(raw, 0.1)).toEqual([0, 0, 4, 0]);

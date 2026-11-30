@@ -156,6 +156,8 @@ export interface Lines {
   step: Uint8Array;
   /** Segments in all, for the budget. */
   segments: number;
+  /** Per polyline, 1 when it is a summit's ring: a closed ring with no ring of the next level inside it. */
+  top: Uint8Array;
 }
 
 // The 16 cases: corners tl=8, tr=4, br=2, bl=1 above the level; edges top 0, right 1, bottom 2, left 3.
@@ -349,7 +351,29 @@ export function contours(g: Grid, levels: readonly number[], tol: number, ground
     }
   });
   start.push(xy.length / 2);
-  return { xy: Float32Array.from(xy), start: Int32Array.from(start), level: Uint8Array.from(level), step: Uint8Array.from(step), segments };
+  const XY = Float32Array.from(xy), S = Int32Array.from(start), L = Uint8Array.from(level);
+  return { xy: XY, start: S, level: L, step: Uint8Array.from(step), segments, top: summitsOf(XY, S, L) };
+}
+
+/** Which polylines are a summit's ring: closed, and holding no polyline of the next level (its first vertex) inside. */
+export function summitsOf(xy: Float32Array, start: Int32Array, level: Uint8Array): Uint8Array {
+  const n = start.length - 1, top = new Uint8Array(n);
+  const closed = (q: number) => { const a = start[q]!, b = start[q + 1]! - 1; return b > a + 2 && xy[2 * a] === xy[2 * b] && xy[2 * a + 1] === xy[2 * b + 1]; };
+  const inside = (q: number, px: number, py: number) => {
+    let hit = false;
+    for (let i = start[q]!, j = start[q + 1]! - 1; i < start[q + 1]!; j = i++) {
+      const xi = xy[2 * i]!, yi = xy[2 * i + 1]!, xj = xy[2 * j]!, yj = xy[2 * j + 1]!;
+      if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) hit = !hit;
+    }
+    return hit;
+  };
+  for (let q = 0; q < n; q++) {
+    if (!closed(q)) continue;
+    let higher = false;
+    for (let r = 0; r < n && !higher; r++) if (level[r] === level[q]! + 1 && inside(q, xy[2 * start[r]!]!, xy[2 * start[r]! + 1]!)) higher = true;
+    top[q] = higher ? 0 : 1;
+  }
+  return top;
 }
 
 export const isIndex = (levelIndex: number): boolean => (levelIndex + 1) % INDEX_EVERY === 0;
