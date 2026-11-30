@@ -95,11 +95,12 @@ export function densityGrid(x: Float32Array, y: Float32Array, n: number, bx0: nu
     const fx = (px - bx0) / s, fy = (py - by0) / s;
     const i = Math.floor(fx), j = Math.floor(fy), u = fx - i, w = fy - j;
     // A grain past the box's edge but within reach still warms it: its mass lands on the nearest edge sample.
-    const ci = (q: number) => Math.min(nx - 1, Math.max(0, q)), cj = (q: number) => Math.min(ny - 1, Math.max(0, q));
-    raw[cj(j) * nx + ci(i)]! += (1 - u) * (1 - w);
-    raw[cj(j) * nx + ci(i + 1)]! += u * (1 - w);
-    raw[cj(j + 1) * nx + ci(i)]! += (1 - u) * w;
-    raw[cj(j + 1) * nx + ci(i + 1)]! += u * w;
+    const i0 = i < 0 ? 0 : i > nx - 1 ? nx - 1 : i, i1 = i + 1 < 0 ? 0 : i + 1 > nx - 1 ? nx - 1 : i + 1;
+    const j0 = (j < 0 ? 0 : j > ny - 1 ? ny - 1 : j) * nx, j1 = (j + 1 < 0 ? 0 : j + 1 > ny - 1 ? ny - 1 : j + 1) * nx;
+    raw[j0 + i0]! += (1 - u) * (1 - w);
+    raw[j0 + i1]! += u * (1 - w);
+    raw[j1 + i0]! += (1 - u) * w;
+    raw[j1 + i1]! += u * w;
   }
   const k = gaussian(sigma / s);
   const v = pass(pass(raw, nx, ny, k, 0), nx, ny, k, 1);
@@ -335,7 +336,8 @@ export function contours(g: Grid, levels: readonly number[], tol: number, ground
   levels.forEach((l, li) => {
     for (const { pts: raw, hi } of contour(g, l)) {
       if (li === 0 && !ground(g.x0 + (hi % g.nx) * g.s, g.y0 + Math.floor(hi / g.nx) * g.s)) continue;
-      const pts = smooth > 0 ? chaikin(simplify(raw, tol), smooth) : simplify(raw, tol);
+      // Smoothed, then thinned again: Chaikin quadruples the vertices, most of them on near-straight runs.
+      const pts = smooth > 0 ? simplify(chaikin(simplify(raw, tol), smooth), tol * 0.5) : simplify(raw, tol);
       const n = pts.length / 2;
       if (n < 2) continue;
       start.push(xy.length / 2);
@@ -476,7 +478,7 @@ export function sampleAt(cell: number, unitPx: number): number {
 export function linesAt(r: Relief, x: Float32Array, y: Float32Array, n: number, s: number, bx0: number, by0: number, bx1: number, by1: number): Lines {
   const x0 = Math.floor(bx0 / s) * s, y0 = Math.floor(by0 / s) * s, x1 = Math.ceil(bx1 / s) * s, y1 = Math.ceil(by1 / s) * s;
   const g = densityGrid(x, y, n, x0, y0, x1, y1, s, r.sigma, r.cell);
-  return contours(g, r.levels, s * 0.1, r.ground, 2);
+  return contours(g, r.levels, s * 0.04, r.ground, 2);
 }
 
 /** The deepest zoom: the map's shorter side still spans six bandwidths, so a hill and its slopes are in view. */

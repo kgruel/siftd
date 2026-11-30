@@ -147,7 +147,6 @@ function drawCollar(c: C, P: Paint, G: Ground, v: View, scale: number) {
   // Crosses at the grid's crossings, 7 px, inside the map (none behind a name); closer in, at its subdivisions every fourth tick.
   const cx = dx >= 4 ? tx * 4 : g.sw, cy = dy >= 4 ? ty * 4 : g.sh;
   c.save();
-  knockout(c, v, seqOfCollar);
   c.strokeStyle = G.cross;
   c.beginPath();
   for (let i = Math.ceil((x0 - g.x0) / cx); g.x0 + i * cx <= x1; i++) {
@@ -231,7 +230,15 @@ function drawRelief(c: C, P: Paint, G: Ground, v: View, lines: Lines, over = fal
 // the floor so it reads on grains); a 1 px leader joins a name standing off its summit to the triangle.
 
 const KNOCK = 2;
-/** The map with every name's box (and 2 px) taken out: a clip for linework. */
+/** Linework already drawn behind every name's box (and 2 px) cleared away: before the grains are laid, so no grain is touched. */
+export function knockOutDrawn(c: C, v: View, seq: number) {
+  for (const l of placedNames(seq)) {
+    const x = Math.round(toPxX(v, l.x)) + l.dx, y = Math.round(toPxY(v, l.y)) + l.dy;
+    c.clearRect(x - KNOCK, y - KNOCK, l.w + 2 * KNOCK, l.h + 2 * KNOCK);
+  }
+}
+
+/** The map with every name's box (and 2 px) taken out: a clip for linework drawn over the grains. */
 export function knockout(c: C, v: View, seq: number) {
   const r = mapRect(v.w, v.h);
   c.beginPath();
@@ -524,7 +531,9 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   drawCollar(c, P, G, v, frame.scale);
   const r = mapRect(v.w, v.h);
   c.save();
-  knockout(c, v, a.seq);
+  c.beginPath();
+  c.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+  c.clip();
   // The ground is re-cut for the view once it settles (sheet.ts `cutFor`); while the hand moves, the last cut
   // where it covers the view, else the whole sheet's.
   const settled = !gliding && Math.abs(vx - ax) < 1e-6 && Math.abs(vy - ay) < 1e-6 && Math.abs(vz - az) < 1e-6;
@@ -534,6 +543,9 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   seen.segments = drawRelief(c, P, G, v, lines);
   for (const k of claimsIn(stack, draft, a.survey)) drawClaim(c, G, v, k.poly, k.draft, k.negate, frame.scale);
   c.restore();
+  // Behind a name the linework drawn so far is cleared (the graticule's crosses, contours, a claim's hatch and
+  // line): the grains come after, so none is touched.
+  knockOutDrawn(c, v, a.seq);
   // The grains, whole: no name covers one, so nothing is clipped from them.
   c.save();
   c.beginPath();
