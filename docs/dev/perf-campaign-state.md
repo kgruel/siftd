@@ -82,7 +82,7 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S6a-gate | release gate: WAL witness for the stats cache, upgrade rehearsal, version skew, SQLite 3.46.1 lane | **merged** (`41a0cbbe`) |
 | S6b | scope the merge: per-row parent/owner probes, generated FK channel, FTS prune skip | **merged** (`f543b928`) |
 | S7 | the stats calculation: derived tier for counts and tool fan-out; ingest stops warming the cache | **merged** (`9b0b4969`) |
-| S7b | upgrade reads: column probes + a real 0.14.0 fixture across the read surface | **merged** (`perf/s7b-upgrade-reads`) |
+| S7b | upgrade reads: column probes + a real 0.14.0 fixture across the read surface | **merged** (`95fd45ac`) |
 | **S8** | **keyword search at server scale** (6,352 statements per query; audit #14's recall `GROUP BY` + `OR` fallback) | queued |
 | S5 | ingest batching + `orjson` codec shim | queued |
 | wrap-up | whole suite on the server anchor, cold, under a 4 GB `systemd-run --scope` cap; re-rank audit #10–#21 and Tier 2 | queued |
