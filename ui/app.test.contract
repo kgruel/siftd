@@ -1024,3 +1024,4 @@ test "on a narrow window the atlas says it is drawn on a wide one, and the bar h
   expect tree has "atlas-narrow"
   expect tree missing "face-atlas"
   expect tree missing "atlas-page"
+// ---- end Atlas
