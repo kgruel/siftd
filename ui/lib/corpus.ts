@@ -364,11 +364,14 @@ export function toQuote(id: string, excerpt: string): Quote {
   return { id, before: before.length > 18 ? `…${before.slice(-18)}` : before, hit: flat.slice(open + 1, close), after: after.slice(0, 140) };
 }
 
+// A word mesh's passages are asked as it is typed, so they are asked with `log=false`: a passage is not a
+// search the owner made, and a server that keeps a search log writes no row for it (one from before the flag
+// ignores it). A `~` mesh, asked once on Return, is logged as before (`nearTo`).
 export function quoting(text: string): Promise<Quote[]> {
   let answer = quoted.get(text);
   if (!answer) {
     answer = getJson<{ results?: { conversation_id: string; best_excerpt?: string }[] }>(
-      `/api/v1/search?q=${encodeURIComponent(text)}&view=conversations&mode=auto&n=200`,
+      `/api/v1/search?q=${encodeURIComponent(text)}&view=conversations&mode=auto&n=200&log=false`,
     ).then((body) => (body.results ?? []).map((r) => toQuote(String(r.conversation_id), String(r.best_excerpt ?? ''))));
     answer.catch(() => quoted.delete(text));
     quoted.set(text, answer);

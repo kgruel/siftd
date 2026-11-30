@@ -769,9 +769,9 @@ group('the meaning mesh in a sift', () => {
     expect(s.kept).toBe(2);
   });
 
-  test('quotes ask for mode=auto, and only for a word mesh', async () => {
+  test('quotes ask for mode=auto without logging (a passage is not a search the owner made), and only for a word mesh', async () => {
     await quotes(['sqlite', '', 'x'] as never, {} as never, {} as never);
-    expect(asked.filter((a) => a.startsWith('/api/v1/search'))).toEqual(['/api/v1/search?q=sqlite&view=conversations&mode=auto&n=200']);
+    expect(asked.filter((a) => a.startsWith('/api/v1/search'))).toEqual(['/api/v1/search?q=sqlite&view=conversations&mode=auto&n=200&log=false']);
     asked = [];
     expect(await quotes(['~plan', '', 'x'] as never, {} as never, {} as never)).toEqual([]);
     expect(asked).toEqual([]);
