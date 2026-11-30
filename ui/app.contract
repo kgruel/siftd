@@ -253,6 +253,8 @@ component App
   state aly = 0
   // The place glided to or picked in the gazetteer (its cluster id), -1 for none.
   state placeAt = -1
+  // The grain the keys' walk has the loupe on (`j`, `k`: a conversation id), '' when the pointer has it.
+  state akey = ""
   // ---- end Atlas
   // ---- X-Ray (the x-ray builder's): the log beside the core, and the bore's papers --------------------------
   // XRAY latched (wide only; off, the Reader is as it was).
@@ -297,7 +299,7 @@ component App
   resource probed = fieldProbe(probeTick) as shape FieldProbe else empty()
   // ---- Atlas (the atlas builder's): the sheet, the grain under its pointer, its probe; only on /atlas ------
   resource atlas = atlasView(sieve.fieldSeq, aw, ah, avx, avy, avz, claim, stack, draft) when mapping as shape AtlasView else empty()
-  resource atlasAt = atlasLens(apx, apy, acx, acy, az, atlas.seq, sieve.fieldSeq, time.utcOffset, aw, ah) when mapping and apx >= 0 and not aname as shape Lens else empty()
+  resource atlasAt = atlasLens(apx, apy, acx, acy, azc, atlas.seq, sieve.fieldSeq, time.utcOffset, aw, ah, akey) when mapping and (apx >= 0 or akey != "") and not aname as shape Lens else empty()
   resource atlasProbed = atlasProbe(probeTick) when mapping as shape AtlasProbe else empty()
   // The view's sums (lib/atlas/view.ts `fitScale`, `clampCentre`): px a sheet unit at zoom 1 (the survey fitted
   // inside the 18 px collar with one scale), at this zoom, the half view in sheet units, and the centre clamped
@@ -824,6 +826,8 @@ component App
   // The pointer on the sheet, in its own px. Held down it pans 1 to 1 once it has moved 3 px, or, with Shift
   // or CLAIM latched, draws a claim: a vertex each 4 px, in sheet units to a thousandth.
   action atlasMove(e: PointerEvent)
+    // The hand takes the loupe back from the keys.
+    akey = ""
     apx = e.offsetX
     apy = e.offsetY
     if adown
@@ -893,8 +897,28 @@ component App
   // `0`: the whole sheet.
   action atlasHome
     atlasSet(atlas.homeX, atlas.homeY, 1, true)
-  // The sheet's keys while the focus is on it or its margin: arrows pan a quarter of the view, + and - zoom, 0 the whole.
+  // `j` and `k`: the loupe steps through the kept grains in view, costliest first (the settled view's walk); Return opens it.
+  action atlasStep(d: number)
+    let i = atlas.walk.indexOf(akey)
+    let n = i < 0 ? (d > 0 ? 0 : atlas.walk.length - 1) : min(max(i + d, 0), atlas.walk.length - 1)
+    akey = match atlas.walk.at(n) {
+      case some(id) => id,
+      case none => ""
+    }
+    apx = -1
+    apy = -1
+  // The sheet's keys while the focus is on it or its margin: arrows pan a quarter of the view, + and - zoom, 0 the whole;
+  // j and k walk the loupe through the kept grains, Return opens the one it is on.
   action atlasKey(k: string)
+    if k == "j"
+      preventDefault()
+      atlasStep(1)
+    if k == "k"
+      preventDefault()
+      atlasStep(-1)
+    if k == "Enter" and akey != ""
+      preventDefault()
+      follow(path("conv", akey) + query)
     if k == "+" or k == "="
       preventDefault()
       atlasZoom(1)
@@ -1263,7 +1287,7 @@ component App
                       AtlasPage(atlas=atlas, at=atlasAt, sieve=sieve, stack=stack, query=query, draft=draft, ax=acx, ay=acy, az=azc, k=ak, aw=aw, ah=ah, vx=avx, vy=avy, vz=avz, glideN=aglide, gliding=agliding,
                         apx=apx, apy=apy, adown=adown, overName=aname, claiming=claiming, claim=claimShown, claimDrag=aclaimDrag, placeAt=placeAt, still=still, dark=dark,
                         move=atlasMove, press=atlasPress, release=atlasRelease, leave=atlasLeave, wheel=atlasWheel, zoom=atlasZoom, home=atlasHome, claimKey=atlasClaim, place=atlasPlace, write=atlasDraft,
-                        size=atlasSize, keyed=atlasKey, nameOver=atlasName)
+                        size=atlasSize, keyed=atlasKey, nameOver=atlasName, walked=akey)
                   // ---- end Atlas
                 else
                   // The hopper: where everything comes from. Its key lifts every mesh, so it sits flush
@@ -1913,6 +1937,7 @@ component Legend
         Pressed(wide=wide, keys="+ - 0", does="on the atlas: zoom in, out, all of it; arrows pan")
         Pressed(wide=wide, keys="shift", does="and drag on the atlas: stake a claim")
         Pressed(wide=wide, keys="return space", does="in the gazetteer: go there; sift by it")
+        Pressed(wide=wide, keys="j k return", does="on the atlas: walk the loupe through the kept; open one")
         // ---- end Atlas
 
 component Wrote

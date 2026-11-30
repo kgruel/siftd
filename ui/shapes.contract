@@ -696,6 +696,8 @@ shape AtlasView
   // The datum note, stamped (`KNN-FORCE OF 384 DIMS`, `60% OF NEIGHBOURS KEPT`).
   datum: string
   kept10: string
+  // The kept grains in the settled view, costliest first (at most 200 conversation ids): `j` and `k` walk the loupe through them.
+  walk: string[]
   // The names and titles that print at the settled view, and the claim being drawn (its papers).
   labels: AtlasLabel[]
   claim: AtlasClaim

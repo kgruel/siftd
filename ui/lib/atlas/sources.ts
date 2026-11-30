@@ -98,12 +98,13 @@ export function placesOf(a: AtlasData, t: Targets | undefined, w = 0, h = 0, on:
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 
 /** The costliest kept grains in a view, and how many grains are in it. */
-function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, v: View, z: number): { grains: GrainIn[]; inView: number; spots: Spot[] } {
+function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, v: View, z: number): { grains: GrainIn[]; inView: number; spots: Spot[]; walk: string[] } {
   const r = mapRect(v.w, v.h);
   const x0 = toSheetX(v, r.x0), x1 = toSheetX(v, r.x1), y0 = toSheetY(v, r.y0), y1 = toSheetY(v, r.y1);
   const of = t ? corpusOf(a, t) : null;
   const steps = t ? costSteps(t.cost) : null;
   const cand: { p: number; cost: number }[] = [];
+  const unpriced: number[] = [];
   const inside: number[] = [];
   let inView = 0;
   for (let p = 0; p < a.n; p++) {
@@ -112,7 +113,8 @@ function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Convers
     inView++;
     inside.push(p);
     const i = of ? of[p]! : -1;
-    if (!t || i < 0 || t.f[i]! & HELD || !Number.isFinite(t.cost[i]!)) continue;
+    if (!t || i < 0 || t.f[i]! & HELD) continue;
+    if (!Number.isFinite(t.cost[i]!)) { unpriced.push(p); continue; }
     cand.push({ p, cost: t.cost[i]! });
   }
   cand.sort((p, q) => q.cost - p.cost || p.p - q.p);
@@ -126,7 +128,9 @@ function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Convers
     const st = steps![i]!, s = st === UNPRICED ? 1 : st;
     grains.push({ id: c.id, title: sheetTitleOf(c), cost, x: a.x[p]!, y: a.y[p]!, r: (beads ? BEAD_R[s]! : SQUARE_HALF[s]!) * growOf(z) });
   }
-  return { grains, inView, spots };
+  // The keys' walk: the kept in view, costliest first, the unpriced after them.
+  const walk = [...cand.map((c) => c.p), ...unpriced].slice(0, 200).map((p) => a.ids[p]!);
+  return { grains, inView, spots, walk };
 }
 
 /** A title printed on the sheet: a sub-agent by the task its parent gave it (its opening is its brief, "You are…"). */
@@ -146,10 +150,12 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
   const on = ready ? placesOn(stack, draft, a.survey) : new Set<number>();
   const places = ready ? placesOf(a, t, w, h, on) : [];
   let labels: AtlasView['labels'] = [];
+  let walk: string[] = [];
   if (ready && w > 0 && h > 0) {
     const v = viewOf(a.extent, w, h, vx, vy, vz, zMaxOf(a, w, h));
     const z = v.k / fitScale(a.extent, w, h);
-    const { grains, spots } = grainsIn(a, t, corpus, v, z);
+    const { grains, spots, walk: walking } = grainsIn(a, t, corpus, v, z);
+    walk = walking;
     const big = new Set([...a.clusters].sort((p, q) => q.size - p.size || p.id - q.id).slice(0, 5).map((c) => c.id));
     // Each island's box: the union of its places' boxes.
     const islandBox = new Map<number, [number, number, number, number]>();
@@ -200,6 +206,7 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     index: s && s.relief.levels.length >= 5 ? s.relief.levels[4]! : 0,
     datum: a.method !== '' ? `${a.method.toUpperCase()} OF ${a.dims} DIMS` : '',
     kept10: a.neighboursKept >= 0 ? `${pct(a.neighboursKept)} OF 10 NEAREST KEPT` : '',
+    walk,
     labels,
     claim: { token: papers.token, count: papers.count, kept: papers.kept, cost: papers.cost, squares: papers.squares, labs: papers.labs },
   };
@@ -237,12 +244,15 @@ const cacheShare = (u: Conversation['usage']): string => (u && u.input > 0 ? `${
 
 let card = { seq: -1, p: -1, fresh: 0, lens: NO_LENS };
 
-function lensOf([px, py, ax, ay, az, seq, fieldSeq, offset, w, h]: number[], all: readonly Conversation[]): Lens {
-  const a = atlasFor(seq);
-  if (!a || a.status !== 'ready' || px < 0 || !(w > 0)) { seen.hot = ''; return NO_LENS; }
-  const t = targetsFor(fieldSeq);
-  const v = viewOf(a.extent, w, h, ax, ay, az, zMaxOf(a, w, h));
-  const p = hotOf(a, t, v, px, py);
+function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
+  const [px, py, ax, ay, az, seq, fieldSeq, offset, w, h] = args as number[];
+  const key = String(args[10] ?? '');
+  const a = atlasFor(seq!);
+  if (!a || a.status !== 'ready' || (px! < 0 && key === '') || !(w! > 0)) { seen.hot = ''; return NO_LENS; }
+  const t = targetsFor(fieldSeq!);
+  const v = viewOf(a.extent, w!, h!, ax!, ay!, az!, zMaxOf(a, w!, h!));
+  // The keys' walk names a grain (`j`, `k`); else the pointer picks one.
+  const p = key !== '' ? a.index.get(key) ?? -1 : hotOf(a, t, v, px!, py!);
   if (p < 0) { seen.hot = ''; return NO_LENS; }
   const of = t ? corpusOf(a, t) : null;
   const i = of ? of[p]! : -1;
@@ -251,7 +261,7 @@ function lensOf([px, py, ax, ay, az, seq, fieldSeq, offset, w, h]: number[], all
   seen.hot = c.id;
   const gx = (a.x[p]! - v.cx) * v.k + v.w / 2, gy = (a.y[p]! - v.cy) * v.k + v.h / 2;
   const z = v.k / fitScale(a.extent, w, h);
-  const near = Math.hypot(gx - px, gy - py) <= Math.max(ON_GRAIN, drawnHalf(t, of, p, z, false) + 3);
+  const near = key !== '' || Math.hypot(gx - px!, gy - py!) <= Math.max(ON_GRAIN, drawnHalf(t, of, p, z, false) + 3);
   if (card.seq !== a.seq || card.p !== p || lensCard(a.seq, p) === null) {
     const kids = kinOf(all).get(c.id)?.length ?? 0;
     const fitted = fitCard({
@@ -259,7 +269,7 @@ function lensOf([px, py, ax, ay, az, seq, fieldSeq, offset, w, h]: number[], all
       via: c.harness === 'unknown' ? '' : harnessName(c.harness),
       model: c.model === 'unknown' ? '' : c.model,
       workspace: c.name,
-      when: longWhen(c.at, offset),
+      when: longWhen(c.at, offset!),
       took: took(c.ended - c.at),
       tokens: `${compact(c.tokens)} tokens`,
       cost: c.cost === null ? '–' : dollars(c.cost),
@@ -270,7 +280,7 @@ function lensOf([px, py, ax, ay, az, seq, fieldSeq, offset, w, h]: number[], all
     });
     const th = threadsOf(a, t, p);
     const ends = [...th.near, ...th.kin].map((q) => [(a.x[q]! - v.cx) * v.k + v.w / 2, (a.y[q]! - v.cy) * v.k + v.h / 2] as const);
-    const at = placeCard(a.seq, p, Math.round(gx), Math.round(gy), fitted.w, fitted.h, w, h, ends);
+    const at = placeCard(a.seq, p, Math.round(gx), Math.round(gy), fitted.w, fitted.h, w!, h!, ends);
     const f = fitted.facts;
     card = {
       seq: a.seq, p, fresh: card.fresh + 1,
@@ -285,8 +295,8 @@ function lensOf([px, py, ax, ay, az, seq, fieldSeq, offset, w, h]: number[], all
 }
 
 export const atlasLens: Sources['atlasLens'] = (args) => {
-  const nums = args as unknown as number[];
-  return known ? lensOf(nums, known) : loadCorpus().then((all) => { known = all; return lensOf(nums, all); });
+  const list = args as unknown as unknown[];
+  return known ? lensOf(list, known) : loadCorpus().then((all) => { known = all; return lensOf(list, all); });
 };
 
 export const atlasProbe: Sources['atlasProbe'] = () => {

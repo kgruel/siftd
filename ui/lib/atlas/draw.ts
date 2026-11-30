@@ -563,7 +563,7 @@ export const RETICLE = { r: 13, width: 1.3, gap: 2.5, tick: 4 } as const;
 const overLast = { key: '' };
 
 export function drawOver(c: C, args: any[], frame: Frame): boolean {
-  const [seq, fieldSeq, ax, ay, az, glideN, still, apx, apy, adown, claim, claimDrag] = args as [number, number, number, number, number, number, boolean, number, number, boolean, string, boolean];
+  const [seq, fieldSeq, ax, ay, az, glideN, still, apx, apy, adown, claim, claimDrag, walked] = args as [number, number, number, number, number, number, boolean, number, number, boolean, string, boolean, string];
   void glideN; void still;
   const a = atlasFor(seq);
   if (!a || a.status !== 'ready') { c.clearRect(0, 0, frame.width, frame.height); overLast.key = ''; return false; }
@@ -572,7 +572,8 @@ export function drawOver(c: C, args: any[], frame: Frame): boolean {
   const v = gliding() ? null : shownView() ?? target;
   const view = v ?? target;
   const t = targetsFor(fieldSeq);
-  const hot = v && !adown ? hotOf(a, t, view, apx, apy) : -1;
+  // The keys' walk names a grain (`j`, `k`); else the pointer picks one.
+  const hot = !v || adown ? -1 : walked !== '' ? a.index.get(walked) ?? -1 : hotOf(a, t, view, apx, apy);
   const key = `${seq}|${fieldSeq}|${view.cx}|${view.cy}|${view.k}|${hot}|${claim}|${claimDrag}|${frame.width}|${frame.height}|${v ? 1 : 0}`;
   if (argsOnly(frame) && key !== overLast.key) return true;
   if (key === overLast.key && !whole(frame)) return gliding();

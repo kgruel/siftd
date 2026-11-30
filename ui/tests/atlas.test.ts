@@ -88,7 +88,7 @@ test('the view answers exactly its shape, ready or not, with a claim or without'
   const v = viewOf(toAtlas(WIRE, 2));
   expect([v.seq, v.status, v.points, v.unplaced, v.places.length, v.neighboursKept]).toEqual([2, 'ready', 6, 1, 2, 0.61]);
   expect([v.datum, v.kept10]).toEqual(['KNN-FORCE OF 384 DIMS', '61% OF 10 NEAREST KEPT']);
-  exactly(await atlasLens([0, 0, 500, 500, 1, 2, 0, 0, 1000, 700] as never, undefined as never, undefined as never, undefined as never), 'Lens', 'lens');
+  exactly(await atlasLens([0, 0, 500, 500, 1, 2, 0, 0, 1000, 700, ''] as never, undefined as never, undefined as never, undefined as never), 'Lens', 'lens');
   seedCorpus(null);
   exactly(atlasProbe([0] as never, undefined as never, undefined as never, undefined as never), 'AtlasProbe', 'probe');
 });
@@ -107,7 +107,7 @@ test('the atlas is loaded once; a seeded one answers without the network', async
 });
 
 test('the third family of canvases: the sheet and its overlay; an unknown surface draws nothing', () => {
-  expect(atlasSurfaces).toEqual({ atlasSheet: 12, atlasOver: 12 });
+  expect(atlasSurfaces).toEqual({ atlasSheet: 12, atlasOver: 13 });
   expect(drawAtlas('none', [], undefined as never, undefined as never)).toBe(false);
 });
 

@@ -1269,6 +1269,35 @@ test "a claim staked across the sheet writes its polygon into the draft, shows i
   clock data
   expect state probed.refused == ""
 
+test "the ground takes the keyboard: j walks the loupe to the costliest kept grain, Return opens it, Escape comes back to it"
+  at "/atlas"
+  clock data
+  clock +500
+  type "atlas-ground" key "j"
+  clock data
+  expect state akey == "01C"
+  expect tree has "atlas-focus"
+  expect tree has "loupe-card"
+  type "atlas-ground" key "j"
+  clock data
+  expect state akey == "01A"
+  type "atlas-ground" key "k"
+  clock data
+  expect state akey == "01C"
+  type "atlas-ground" key "Enter"
+  clock data
+  clock settle
+  expect state reading == true
+  expect state openId == "01C"
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect state mapping == true
+  expect state akey == "01C"
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+
 test "with nothing surveyed the sheet is its neatline and the empty pan, and says what to run"
   at "/atlas"
   clock data
