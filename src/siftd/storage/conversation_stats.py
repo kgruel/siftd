@@ -45,7 +45,21 @@ def ensure_conversation_stats_table(conn: sqlite3.Connection, *, commit: bool = 
 
 def has_tool_call_count_column(conn: sqlite3.Connection) -> bool:
     """Whether the tier can answer the tool-call count (see ``refresh_rollups``)."""
-    return table_exists(conn, _TABLE) and _has_column(conn, "tool_call_count")
+    return has_conversation_stats_column(conn, "tool_call_count")
+
+
+def has_conversation_stats_column(conn: sqlite3.Connection, column: str) -> bool:
+    """Whether the tier carries ``column`` — the capability probe every reader needs.
+
+    Absence is normal on a read-only open of an older database: the tier grows by
+    create-if-missing at the first *write*, and a read may always come first (an
+    upgraded server's first stats request, a client's `siftd db stats` before its next
+    ingest, read-only media). Readers must ask before they sum, and fall back to the
+    raw rows rather than raising or reporting zero.
+
+    One ``PRAGMA table_info`` per call, over a table with a handful of columns.
+    """
+    return table_exists(conn, _TABLE) and _has_column(conn, column)
 
 
 def _has_column(conn: sqlite3.Connection, column: str) -> bool:
