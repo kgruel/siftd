@@ -44,14 +44,38 @@ export interface CardAt { seq: number; p: number; x: number; y: number; w: numbe
 let shown: CardAt | null = null;
 export const CARD_REACH = 34;
 
-export function placeCard(seq: number, p: number, gx: number, gy: number, w: number, h: number, W: number, H: number): CardAt {
+/** Whether a segment crosses a box (Liang-Barsky). */
+export function crosses(ax: number, ay: number, bx: number, by: number, x0: number, y0: number, x1: number, y1: number): boolean {
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dy = by - ay;
+  for (const [p, q] of [[-dx, ax - x0], [dx, x1 - ax], [-dy, ay - y0], [dy, y1 - ay]] as const) {
+    if (p === 0) { if (q < 0) return false; continue; }
+    const r = q / p;
+    if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; } else { if (r < t0) return false; if (r < t1) t1 = r; }
+  }
+  return true;
+}
+
+/**
+ * Where the card stands: in one of the four corners off the grain at 45 degrees (up and right first), the one
+ * whose box crosses the fewest of the grain's threads (`threads`, their far ends in px) and stays inside the map.
+ */
+export function placeCard(seq: number, p: number, gx: number, gy: number, w: number, h: number, W: number, H: number, threads: readonly (readonly [number, number])[] = []): CardAt {
   const x0 = COLLAR + 6, y0 = COLLAR + 6, x1 = W - COLLAR - 6, y1 = H - COLLAR - 6;
-  let x = gx + CARD_REACH, y = gy - CARD_REACH - h;
-  if (x + w > x1) x = gx - CARD_REACH - w;
-  if (x < x0) x = Math.max(x0, Math.min(x1 - w, gx + CARD_REACH));
-  if (y < y0) y = gy + CARD_REACH;
-  if (y + h > y1) y = Math.max(y0, y1 - h);
-  x = Math.round(x); y = Math.round(y);
+  const R = CARD_REACH;
+  const tries: [number, number][] = [[gx + R, gy - R - h], [gx - R - w, gy - R - h], [gx + R, gy + R], [gx - R - w, gy + R]];
+  let best: [number, number] = tries[0]!, bestScore = Infinity;
+  for (const [tx, ty] of tries) {
+    const cx = Math.max(x0, Math.min(x1 - w, tx)), cy = Math.max(y0, Math.min(y1 - h, ty));
+    // Moved to fit, it may come over the grain: that costs most.
+    const over = gx > cx - 8 && gx < cx + w + 8 && gy > cy - 8 && gy < cy + h + 8 ? 100 : 0;
+    const moved = cx !== tx || cy !== ty ? 3 : 0;
+    let cut = 0;
+    for (const [ex, ey] of threads) if (crosses(gx, gy, ex, ey, cx, cy, cx + w, cy + h)) cut++;
+    const score = over + moved + cut * 4;
+    if (score < bestScore) { bestScore = score; best = [cx, cy]; }
+  }
+  const x = Math.round(best[0]), y = Math.round(best[1]);
   const cornerX = Math.abs(gx - x) <= Math.abs(gx - (x + w)) ? x : x + w;
   const cornerY = Math.abs(gy - y) <= Math.abs(gy - (y + h)) ? y : y + h;
   shown = { seq, p, x, y, w, h, cornerX, cornerY };

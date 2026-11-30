@@ -237,7 +237,9 @@ function lensOf([px, py, ax, ay, az, seq, fieldSeq, offset, w, h]: number[], all
       errors: c.errors > 0 ? `${c.errors}† failed call${c.errors === 1 ? '' : 's'}` : '',
       branch: c.branch,
     });
-    const at = placeCard(a.seq, p, Math.round(gx), Math.round(gy), fitted.w, fitted.h, w, h);
+    const th = threadsOf(a, t, p);
+    const ends = [...th.near, ...th.kin].map((q) => [(a.x[q]! - v.cx) * v.k + v.w / 2, (a.y[q]! - v.cy) * v.k + v.h / 2] as const);
+    const at = placeCard(a.seq, p, Math.round(gx), Math.round(gy), fitted.w, fitted.h, w, h, ends);
     const f = fitted.facts;
     card = {
       seq: a.seq, p, fresh: card.fresh + 1,

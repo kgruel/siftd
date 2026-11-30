@@ -7,7 +7,7 @@ import { emptyAtlas, latestAtlas, loadAtlas, pointsOf, seedAtlas, squareOf, toAt
 import { atlasLens, atlasProbe, placesOf, sayOf, sheetView } from '../lib/atlas/sources';
 import { atlasSurfaces, drawAtlas } from '../lib/atlas';
 import { blankTargets } from '../lib/field/store';
-import { seedCorpus } from '../lib/corpus';
+import { configure, seedCorpus } from '../lib/corpus';
 import { ATLAS_WIRE as WIRE, shapeFields } from './fixtures';
 
 const SHAPES = shapeFields(readFileSync(join(import.meta.dir, '..', 'shapes.contract'), 'utf8'));
@@ -109,4 +109,29 @@ test('the atlas is loaded once; a seeded one answers without the network', async
 test('the third family of canvases: the sheet and its overlay; an unknown surface draws nothing', () => {
   expect(atlasSurfaces).toEqual({ atlasSheet: 12, atlasOver: 12 });
   expect(drawAtlas('none', [], undefined as never, undefined as never)).toBe(false);
+});
+
+test('a survey being drawn is not kept: the next ask fetches again, and a ready one is kept', async () => {
+  seedAtlas(null);
+  const answers = [
+    { status: 'building', index: { conversations_indexed: null, conversations_total: null }, layout: null, points: { ids: [], x: [], y: [], cluster: [], nn: [] }, clusters: [] },
+    WIRE,
+  ];
+  let asked = 0;
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify(answers[Math.min(asked++, answers.length - 1)]), { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+  configure('http://atlas.test');
+  try {
+    const first = await loadAtlas();
+    expect([first.status, first.n, first.hint]).toEqual(['building', 0, '']);
+    expect(sayOf(first.status, first.hint).run).toBe('');
+    const second = await loadAtlas();
+    expect([second.status, second.n, asked]).toEqual(['ready', 6, 2]);
+    expect(second.seq).toBeGreaterThan(first.seq);
+    expect(await loadAtlas()).toBe(second);
+    expect(asked).toBe(2);
+  } finally {
+    globalThis.fetch = real;
+    configure('');
+  }
 });
