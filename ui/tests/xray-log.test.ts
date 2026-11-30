@@ -159,3 +159,48 @@ test('context takes the common scale, or the long one when a turn passes 200K; T
   expect(t.time.marks.map((m) => m.label)).toEqual(['x2']);
   expect(t.time.solid.startsWith('M0.5 ')).toBe(true);
 });
+
+test('formation tops: a compaction, a change of model, a swarm, a run of failures, a cost spike and the longest turn', () => {
+  const specs = Array.from({ length: 12 }, (_, i) => ({ ctx: 30_000 + i * 10_000, cost: 0.2, ms: 20_000 } as Spec));
+  specs[3] = { ...specs[3], ctx: 15_000 };                                                      // context falls by more than half
+  specs[5] = { ...specs[5], models: ['claude-opus-5-5'] };                                      // the model changes
+  specs[6] = { ...specs[6], models: ['claude-opus-5-5'], calls: [call('task.spawn', 4)] };      // four sent out
+  specs[7] = { ...specs[7], models: ['claude-opus-5-5'], calls: [call('shell.execute', 2, 'error')] };
+  specs[8] = { ...specs[8], models: ['claude-opus-5-5'], calls: [call('shell.execute', 1, 'error')] };  // a run of three failures
+  specs[9] = { ...specs[9], models: ['claude-opus-5-5'], cost: 4.2 };                          // a spike: 21 times the median
+  specs[10] = { ...specs[10], models: ['claude-opus-5-5'], ms: 40 * 60_000 };                  // the longest turn
+  specs[11] = { ...specs[11], models: ['claude-opus-5-5'] };
+  const c = conv(specs);
+  // On a tall depth box every top fits.
+  const tall = xrayOf(c, 348, 2000);
+  expect(tall.tops.map((t) => [t.turn, t.kind, t.name])).toEqual([
+    [3, 'compacted', 'COMPACTED'], [5, 'model', 'TO OPUS'], [6, 'swarm', 'SWARM 4'], [7, 'failed', 'FAILED 3'], [9, 'spike', 'SPIKE $4'], [10, 'longest', 'LONG 40M'],
+  ]);
+  // On a short one they are culled so no two names touch, the heaviest winning: each kept clear of the others.
+  const short = xrayOf(c, 348, 120);
+  const ys = short.tops.map((t) => t.y);
+  ys.slice(1).forEach((y, i) => expect(y - ys[i]!).toBeGreaterThanOrEqual(15));
+  expect(short.tops.map((t) => t.kind)).toContain('compacted');
+  expect(short.tops.length).toBeLessThan(tall.tops.length);
+  // The readout says the changed model where it changed, and the failures.
+  expect(tall.read[5]!.model).toBe('claude-opus-5-5');
+  expect(tall.read[6]!.model).toBe('');
+  expect(tall.read[7]!.failed).toBe('2 failed');
+  expect(tall.read[6]!.calls).toBe('delegated 4');
+});
+
+test('no tops where nothing changes: a short steady conversation has none, and its log still stands', () => {
+  const v = xrayOf(conv([{}, {}, {}]), 348, 600);
+  expect(v.tops).toEqual([]);
+  expect(v.mid.length).toBe(3);
+  expect(v.ctx.solid).not.toBe('');
+});
+
+test('a log ruled every inch reads as none: two spikes at most, three runs of failures, ten tops in all', () => {
+  const specs = Array.from({ length: 60 }, (_, i) => ({ cost: i % 7 === 3 ? 3 : 0.1, calls: i % 9 === 4 ? [call('shell.execute', 3, 'error')] : [] } as Spec));
+  const v = xrayOf(conv(specs), 348, 6000);
+  const kinds = v.tops.map((t) => t.kind);
+  expect(kinds.filter((k) => k === 'spike').length).toBe(2);
+  expect(kinds.filter((k) => k === 'failed').length).toBe(3);
+  expect(v.tops.length).toBeLessThanOrEqual(10);
+});

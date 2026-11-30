@@ -305,12 +305,17 @@ export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string
   return out;
 }
 
+/** How many tops of a kind a log names at most (the heaviest of them), and in all: a log ruled every inch reads as no log. */
+export const TOP_MOST: Record<string, number> = { compacted: 6, model: 4, swarm: 3, failed: 3, spike: 2, longest: 1 };
+export const TOPS_MAX = 10;
+
 /** The tops that fit: heaviest first, each kept only if its name stays clear of every name kept; then by depth. */
 export function cullTops(cands: TopCandidate[], top: number[], h: number): Top[] {
   const kept: Top[] = [];
   const byWeight = [...cands].sort((a, b) => b.weight - a.weight || a.turn - b.turn);
   for (const c of byWeight) {
     const y = rowAt(top[c.turn] ?? 0, h) - 0.5;
+    if (kept.length >= TOPS_MAX || kept.filter((k) => k.kind === c.kind).length >= (TOP_MOST[c.kind] ?? 1)) continue;
     if (kept.some((k) => k.turn === c.turn || Math.abs(k.y - y) < TOP_ROOM)) continue;
     kept.push({ kind: c.kind, name: c.name.slice(0, 9), turn: c.turn, y });
   }

@@ -10,7 +10,7 @@
 // ends of its scale, a sample of its line), in ink by Day and chalk by Night; no lab's ore on a curve, and pyrite
 // only for the cursor.
 use Transcript, XRayView, FilesView, RelatedView from "./shapes.contract"
-use Stamp, Fact, Meta from "./parts.contract"
+use Stamp, Fact, Meta, KeyName from "./parts.contract"
 
 // A failure: the core's cross-hatched notch (reader.contract `failHatch`).
 fn notchHatch(ink: string): string = `repeating-linear-gradient(45deg, ${ink} 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ${ink} 0 1px, transparent 1px 3px)`
@@ -73,6 +73,12 @@ component XRay
         border-right="1px solid var(--line)" background-color="page" min-height=0 role="region" aria-label="X-ray: the log of this conversation" testId="xray"
         // The log headers, on the tray header's two stamped lines (and a third), above each track.
         view flex="none" position="relative" height=68 aria-hidden=true testId="xray-head"
+          // TOPS: the formation tops' names hang in this lane, each at its rule; `[` and `]` step from one to the next.
+          view position="absolute" top=28 left=xray.lanes.topsX width=xray.lanes.topsW height=40
+            text "tops" class=Stamp color="ink.soft" position="absolute" top=0 left=0
+            row position="absolute" top=14 left=0 gap=3
+              KeyName(name="[")
+              KeyName(name="]")
           // Each track's header is a block over it, its frame running on down the track (a well log's header box).
           // CALLS: its name; each family's code over its column, staggered on two lines; the density steps.
           view class=HeadBox left=(xray.lanes.callsX - 1) width=(xray.lanes.callsW + 2)
@@ -146,6 +152,11 @@ component XRay
               path d=xray.time.wrapped fill="none" stroke="ink" stroke-width=1 stroke-dasharray="1 2" vector-effect="non-scaling-stroke"
             for m in xray.time.marks key=m.y
               text m.label class=Stamp color="ink" position="absolute" top=(m.y + 2) left=m.x padding="0 1px" background-color="page"
+          // Formation tops: where the ground changes, a rule across every track, its name stamped below it at the left.
+          for t in xray.tops key=t.turn
+            view position="absolute" left=0 right=0 top=t.y height=1 background-color="ink.soft" pointer-events="none" aria-hidden=true testId=`xray-top-${t.turn}`
+            text t.name class=Stamp color="ink" position="absolute" left=0 top=(t.y + 2 > xray.h - 14 ? t.y - 13 : t.y + 2) pointer-events="none"
+              white-space="nowrap" aria-hidden=true
           // The cursor: the core's pyrite line carried across every track and on to the core, at the turn you are
           // on. Framed above the depth box and moved down into it, so it never reaches past its foot.
           if xray.mid.length > 0

@@ -360,6 +360,40 @@ test "XRAY latches the log where the rail was and unlatches it; the keys still w
   clock data
   clock settle
   expect tree has "field"
+
+test "the log's formation tops: ] steps the cursor to the next, [ back; a compaction is a top"
+  at "/c/01A"
+  clock data
+  clock settle
+  tap "xray-key"
+  clock data
+  clock settle
+  expect tree has "xray-top-2"
+  expect state turnAt == 0
+  type "reader-scroll" key "]"
+  clock data
+  expect state turnAt == 2
+  type "reader-scroll" key "]"
+  clock data
+  expect state turnAt == 2
+  type "reader-scroll" key "["
+  clock data
+  expect state turnAt == 2
+  type "reader-scroll" key "k"
+  clock data
+  expect state turnAt == 1
+  type "reader-scroll" key "]"
+  clock data
+  expect state turnAt == 2
+
+test "a compaction is a formation top on the log"
+  at "/c/01C"
+  clock data
+  clock settle
+  tap "xray-key"
+  clock data
+  clock settle
+  expect tree has "xray-top-1"
 // ---- end X-Ray
 
 // Exact unsets a computed style a row does not take and says so only in its journal (the core's wash was cut by a
