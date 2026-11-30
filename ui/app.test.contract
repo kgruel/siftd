@@ -435,9 +435,15 @@ test "the bore's papers: FILES, RELATED and SWARM open their ruled sections; a f
   clock data
   expect tree has "paper-files-open"
   expect tree has "strip-migrate.py"
-  tap "strip-migrate.py"
+  type "strip-migrate.py" key "ArrowRight"
+  clock data
+  expect tree has "strip-migrate.py-at"
+  type "strip-migrate.py" key "Enter"
   clock data
   expect state turnAt == 2
+  tap "strip-schema.sql"
+  clock data
+  expect state turnAt == 0
   tap "paper-related"
   clock data
   expect tree has "paper-related-open"

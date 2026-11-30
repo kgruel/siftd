@@ -311,32 +311,21 @@ component Papers
     // Go to a turn (as a press on the core); show this bore on the atlas.
     toTurn: action
     onSheet: action
-  // A press on a file's depth strip goes to the turn of the tick nearest it (the strip is 160 px, depth running right).
-  action tick(turns: number[], e: PointerEvent)
-    let at = e.offsetX / 160 * max(1, total)
-    let near = sortBy(turns, t => max(t + 0.5 - at, at - t - 0.5)).at(0)
-    match near
-      case some(t)
-        toTurn(t)
-      case none
-        toTurn(turnAt)
   view
     column gap=22 testId="papers-open"
       if papers.split(",").includes("files")
         column gap=0 testId="paper-files-open"
-          PaperHead(name="files", facts=(files.status != "ready" ? "the server keeps no record of files" : `${files.files.length} touched (r read, e edited, w written) · ${files.shared.length} other ${files.shared.length == 1 ? "conversation" : "conversations"} touched some`))
+          PaperHead(name="files", facts=(files.status != "ready" ? "the server keeps no record of files" : `${files.files.length} touched (r read, e edited, w written) · ${sharedSaid(files.sharing, files.shared.length)}`))
           if not files.recorded
             text (files.note != "" ? files.note : "This service edits files through the shell; no file calls are recorded.") font-size=13 font-style="italic" color="ink.soft" padding="8px 0" border-bottom="1px solid var(--line.soft)"
           for f in files.files.slice(0, 40) key=f.path
             row align-items="center" gap=12 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
-              text f.basename class=Fact font-size=12 color="ink" title=f.path flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+              text f.label class=Fact font-size=12 color="ink" title=f.path flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
               text opsOf(f.reads, f.edits, f.writes) class=Fact font-size=11 color="ink.soft" flex="none" width=96 white-space="nowrap"
-              // The depth strip: the conversation's depth running right, a tick at each turn that touched the file.
-              view flex="none" position="relative" width=160 height=24 cursor="pointer" pointerdown=tick(f.turns) testId=`strip-${f.basename}` aria-label=`${f.basename}: turns ${f.turns.map(t => t + 1).join(", ")}. Press to go to one.`
-                svg position="absolute" top=0 left=0 width=160 height=24 viewBox="0 0 160 24" pointer-events="none"
-                  path d="M0 11.5H160" fill="none" stroke="line" stroke-width=1
-                  path d=f.strip fill="none" stroke="ink" stroke-width=1
-              text (f.others > 0 ? `+${f.others}` : "") class=Fact font-size=11 color="ink.mute" flex="none" width=28 text-align="right" title="Other conversations that touched it"
+              DepthStrip(turns=f.turns, strip=f.strip, total=total, label=f.label, tid=`strip-${f.basename}`, toTurn=toTurn)
+              // Others touched it too: a plain word, not a count (the wire samples five paths a conversation, so a
+              // count from them is only a floor) and not a control.
+              text (f.others > 0 ? "shared" : "") class=Meta font-size=11 color="ink.mute" flex="none" width=46 text-align="right"
           if files.files.length > 40
             text `${files.files.length - 40} more` class=Fact font-size=11 color="ink.soft" padding="8px 0 0"
       if papers.split(",").includes("related")
@@ -387,6 +376,53 @@ component Papers
 
 // How a file was touched, compactly (the paper's head says r, e and w): `12r 4e 1w`.
 fn opsOf(r: number, e: number, w: number): string = [r > 0 ? `${r}r` : "", e > 0 ? `${e}e` : "", w > 0 ? `${w}w` : ""].filter(x => x != "").join(" ")
+
+// The other conversations that touched some of the same files: `50+` at the wire's cap (lib/files.ts `SHARED_CAP`),
+// a plain count under it, and while the server is still counting them, that.
+fn sharedSaid(sharing: string, n: number): string =
+  sharing == "building" ? "the conversations that share them are still being counted" : n >= 50 ? "50+ other conversations touched some" : `${n} other ${n == 1 ? "conversation" : "conversations"} touched some`
+
+// A file's depth strip: the conversation's depth running right, a tick at each turn that touched the file. A press
+// goes to the nearest tick's turn; focused, Left and Right step its ticks (the one stepped to stands in pyrite) and
+// Return goes to that turn.
+component DepthStrip
+  props
+    turns: number[]
+    strip: string
+    total: number
+    label: string
+    tid: string
+    toTurn: action
+  state at = -1
+  action press(e: PointerEvent)
+    let x = e.offsetX / 160 * max(1, total)
+    match sortBy(turns, t => max(t + 0.5 - x, x - t - 0.5)).at(0)
+      case some(t)
+        at = turns.indexOf(t)
+        toTurn(t)
+      case none
+        at = -1
+  action keys(k: string)
+    if k == "ArrowRight"
+      preventDefault()
+      at = min(turns.length - 1, at + 1)
+    if k == "ArrowLeft"
+      preventDefault()
+      at = max(0, at - 1)
+    if k == "Enter"
+      match turns.at(at)
+        case some(t)
+          toTurn(t)
+        case none
+          at = at
+  view
+    view flex="none" position="relative" width=160 height=24 cursor="pointer" tabindex=0 pointerdown=press key=keys testId=tid
+      aria-label=`${label}: touched at turns ${turns.map(t => t + 1).join(", ")}. Left and Right step them; Return goes to one.`
+      svg position="absolute" top=0 left=0 width=160 height=24 viewBox="0 0 160 24" pointer-events="none" aria-hidden=true
+        path d="M0 11.5H160" fill="none" stroke="line" stroke-width=1
+        path d=strip fill="none" stroke="ink" stroke-width=1
+      for t in turns.slice(max(0, at), at + 1) key="at"
+        view position="absolute" top=4 width=3 height=16 left=`${floor((t + 0.5) / max(1, total) * 159) - 1}px` background-color="kept" pointer-events="none" aria-hidden=true testId=`${tid}-at`
 
 fn relatedFacts(status: string, n: number): string =
   status == "" ? "asked of the server; no answer yet" : status == "no_index" ? "nothing is indexed: run siftd embed" : status == "not_indexed" ? "this conversation is not indexed yet" : status != "ready" ? "the server has no neighbours to give" : n == 0 ? "no near neighbours" : `${n} nearest by meaning, best first`

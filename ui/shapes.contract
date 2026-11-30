@@ -844,6 +844,9 @@ shape XRayView
 shape FileRow
   path: string
   basename: string
+  // What its row says: the basename, or where another file here has the same, the nearest differing directory and
+  // the basename (`docs/worker.sql`).
+  label: string
   reads: number
   edits: number
   writes: number
@@ -864,6 +867,8 @@ shape FilesView
   status: string
   files: FileRow[]
   shared: SharedRow[]
+  // The wire's `shared_status`: ready, building (who else touched what is still being counted), or '' (not said).
+  sharing: string
   // Whether its service records file calls at all; if not, what the server says of it.
   recorded: bool
   note: string

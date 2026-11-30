@@ -67,3 +67,13 @@ test('the swarm as a drafted bore: each sidetrack leaves the hole at the turn th
   expect(swarmOf('nope', all, starts, t0, 0).status).toBe('none');
   exactly(swarmOf('nope', all, starts, t0, 0), 'SwarmView', 'none');
 });
+
+test('FILES: rows whose basenames collide are named by the nearest directory where they differ; the shared count is a floor at the cap', async () => {
+  const { labelsOf, SHARED_CAP } = await import('../lib/files');
+  expect(labelsOf(['/h/a/docs/sql/worker.sql', '/h/a/src/sql/worker.sql', '/h/a/README.md'])).toEqual(['docs/worker.sql', 'src/worker.sql', 'README.md']);
+  expect(labelsOf(['/x/worker.sql', '/y/worker.sql', '/y/z/worker.sql'])).toEqual(['x/worker.sql', 'y/worker.sql', 'z/worker.sql']);
+  expect(SHARED_CAP).toBe(50);
+  const v = filesOf({ files: [{ path: '/a/w.sql', turns: [0] }, { path: '/b/w.sql', turns: [1] }], shared_status: 'building' }, 2);
+  expect([v.files.map((f) => f.label), v.sharing]).toEqual([['a/w.sql', 'b/w.sql'], 'building']);
+  exactly(v, 'FilesView', 'files');
+});
