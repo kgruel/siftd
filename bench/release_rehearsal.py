@@ -222,6 +222,23 @@ def row(title: str, **fields) -> None:
     print(f"{title:<34} {body}", flush=True)
 
 
+def _aligned(db) -> str:
+    """Whether the rowid claim holds: `aligned`, `unproven`, or `n/a`."""
+    import sqlite3
+
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            rows = dict(conn.execute("SELECT name, dirty FROM derived_state").fetchall())
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return "n/a"
+    if "fts_rowids" not in rows:
+        return "unproven"
+    return "unproven" if rows.get("fts") or rows["fts_rowids"] else "aligned"
+
+
 def upgrade(args) -> int:
     workdir = Path(args.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
@@ -273,6 +290,47 @@ def upgrade(args) -> int:
                 max_health_gap_ms=f"{gap:.0f}", max_health_ms=f"{worst:.0f}",
                 disk=",".join(f"{k}+{v:,}" for k, v in files_on_disk(db).items()
                               if before_disk.get(k) != v))
+
+        # Reads-as-writes, before any push. Each of these reaches a *write* open on
+        # the server today (search-log capture, clicked-signal capture, doctor), so
+        # a one-time Θ(corpus) migration parked on the open path would land here: in
+        # a web search, holding the write lock. They must stay fast; the maintenance
+        # path (push/ingest) is where the realignment is allowed to cost seconds.
+        from siftd.api import run_checks
+        from siftd.api.search import search_view as _search
+
+        started = time.perf_counter()
+        _search_probe = None
+        try:
+            _search_probe = _search("error handling", db_path=db, mode="fts")
+            row("first search (write-open path)", ms=f"{(time.perf_counter() - started) * 1000:.0f}",
+                results=len(getattr(_search_probe, "results", []) or []),
+                aligned=_aligned(db))
+        except Exception as exc:  # the route, not this script, is under test
+            row("first search (write-open path)", error=type(exc).__name__, aligned=_aligned(db))
+
+        started = time.perf_counter()
+        try:
+            from painted import Fidelity
+
+            from siftd.api.conversations import get_conversation
+
+            first = _search_probe.results[0]["conversation_id"] if _search_probe and _search_probe.results else None
+            if first:
+                get_conversation(first, db_path=db, fidelity=Fidelity())
+            row("first click-through (write-open path)",
+                ms=f"{(time.perf_counter() - started) * 1000:.0f}", aligned=_aligned(db))
+        except Exception as exc:
+            row("first click-through (write-open path)", error=type(exc).__name__,
+                aligned=_aligned(db))
+
+        started = time.perf_counter()
+        try:
+            run_checks(db_path=db)
+            row("first doctor (write-open path)", ms=f"{(time.perf_counter() - started) * 1000:.0f}",
+                aligned=_aligned(db))
+        except Exception as exc:
+            row("first doctor (write-open path)", error=type(exc).__name__, aligned=_aligned(db))
 
         for i, (label, replace) in enumerate((("first push", False), ("second push", True))):
             slice_db = push_slice(replace=replace, tag=f"rehearsal-{i}")

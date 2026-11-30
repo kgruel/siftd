@@ -549,6 +549,15 @@ def _search_history(args, db: Path) -> int:
         sys.stdout,
         use_ansi=should_use_ansi(sys.stdout),
     )
+    from siftd.config import get_search_log_enabled
+
+    if not get_search_log_enabled():
+        # Logging is off but the log is not empty: say both, so the reader does not
+        # conclude the capture is broken or that this list is current.
+        status.info(
+            "Search-log capture is off (search.log = false); the rows above are "
+            "before it was turned off. Enable with: siftd config set search.log true"
+        )
     return 0
 
 

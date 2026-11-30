@@ -27,7 +27,12 @@ import pytest
 
 from conftest import make_db
 from siftd.storage.derived_state import FTS, is_dirty, mark_dirty
-from siftd.storage.fts import ROWID_ALIGNMENT, rebuild_fts_index, rowids_aligned
+from siftd.storage.fts import (
+    ROWID_ALIGNMENT,
+    realign_fts_rowids,
+    rebuild_fts_index,
+    rowids_aligned,
+)
 from siftd.storage.sqlite import delete_conversations, open_database, vacuum_database
 
 
@@ -278,5 +283,101 @@ class TestUnprovenIndexFallsBack:
             assert conn.execute(
                 "SELECT COUNT(*) FROM content_fts WHERE conversation_id = ?", (conv,)
             ).fetchone()[0] == 0
+        finally:
+            conn.close()
+
+
+class TestRealignmentRunsOnMaintenance:
+    """The claim is established by maintenance, never by an open.
+
+    A write-open is reached by reads-as-writes (search-log capture, clicked-signal
+    capture, `doctor`), so a rebuild there lands inside a read -- on a server, holding
+    the write lock that pushes need. These pin the property, not the timing.
+    """
+
+    def _unproven(self, db):
+        """A database whose index agrees but carries no claim (the upgrade case)."""
+        conn = open_database(db)
+        try:
+            conn.execute("DELETE FROM derived_state WHERE name = ?", (ROWID_ALIGNMENT,))
+            conn.commit()
+            assert rowids_aligned(conn) is False
+            return conn
+        except Exception:
+            conn.close()
+            raise
+
+    def test_a_write_open_does_not_realign(self, db):
+        conn = self._unproven(db)
+        try:
+            content_before = conn.execute("SELECT COUNT(*) FROM content_fts").fetchone()[0]
+        finally:
+            conn.close()
+        for _ in range(2):
+            open_database(db).close()  # a write-open, like the capture path
+        conn = open_database(db, read_only=True)
+        try:
+            assert rowids_aligned(conn) is False, "an open realigned the index"
+            assert conn.execute("SELECT COUNT(*) FROM content_fts").fetchone()[0] == content_before
+        finally:
+            conn.close()
+
+    def test_maintenance_rebuilds_and_then_is_a_no_op(self, db):
+        conn = self._unproven(db)
+        try:
+            content_before = conn.execute("SELECT COUNT(*) FROM content_fts").fetchone()[0]
+            assert realign_fts_rowids(conn) == "rebuilt"
+            conn.commit()
+            assert rowids_aligned(conn) is True
+            # Same documents: the rebuild changes rowids, not content.
+            assert conn.execute("SELECT COUNT(*) FROM content_fts").fetchone()[0] == content_before
+            assert realign_fts_rowids(conn) is None, "a second run must be a no-op"
+        finally:
+            conn.close()
+
+    def test_an_empty_index_is_claimed_for_free(self, db):
+        conn = open_database(db)
+        try:
+            conn.execute("DELETE FROM content_fts")
+            conn.execute("DELETE FROM derived_state WHERE name = ?", (ROWID_ALIGNMENT,))
+            conn.commit()
+            assert realign_fts_rowids(conn) == "marked"
+            conn.commit()
+            assert rowids_aligned(conn) is True
+        finally:
+            conn.close()
+
+    def test_maintenance_rebuilds_an_index_that_disagrees(self, db):
+        conn = open_database(db)
+        try:
+            conn.execute("DELETE FROM derived_state WHERE name = ?", (ROWID_ALIGNMENT,))
+            # Point one rowid at a different content row: verification must notice.
+            conn.execute(
+                "UPDATE content_fts SET rowid = rowid + 100000 WHERE"
+                " rowid = (SELECT MIN(rowid) FROM content_fts)"
+            )
+            conn.commit()
+            assert realign_fts_rowids(conn) == "rebuilt"
+            conn.commit()
+            assert rowids_aligned(conn) is True
+            mismatched = conn.execute("""
+                SELECT COUNT(*) FROM content_fts f
+                WHERE f.event_content_id IS NOT (
+                    SELECT ec.id FROM event_content ec WHERE ec.rowid = f.rowid)
+            """).fetchone()[0]
+            assert mismatched == 0
+        finally:
+            conn.close()
+
+    def test_ingest_establishes_the_claim(self, db, tmp_path):
+        """The vehicle is ingest, and it is a no-op probe once the claim holds."""
+        from siftd.ingestion.orchestration import ingest_all
+
+        self._unproven(db).close()
+        conn = open_database(db)
+        try:
+            assert rowids_aligned(conn) is False
+            ingest_all(conn, [])  # the ingest tail is where the claim is made
+            assert rowids_aligned(conn) is True, "ingest did not establish the claim"
         finally:
             conn.close()

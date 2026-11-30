@@ -1,10 +1,17 @@
 """Opened-signal linkage at api/conversations.py::get_conversation (S3)."""
 
+import pytest
 from painted import Fidelity
 
 from siftd.api.conversations import get_conversation
 from siftd.storage.search_log import SearchEventFingerprint, record_search
 from siftd.storage.sqlite import open_database
+
+
+@pytest.fixture(autouse=True)
+def _logging_on(monkeypatch):
+    """Capture is opt-in (`search.log`, default false) — these tests exercise it."""
+    monkeypatch.setattr("siftd.config.get_search_log_enabled", lambda: True)
 
 
 def _seed_search(test_db, *, result_ids, session_id=None, owner=""):
@@ -165,14 +172,34 @@ class TestCaptureDoesNotWriteOnTheReadPath:
         assert seen, "expected the detail view to open the database"
         assert all(seen), f"read path took a write connection: {seen}"
 
-    def test_linked_open_writes_exactly_once(self, test_db, monkeypatch):
+    def test_linked_open_writes_once_without_a_write_open(self, test_db, monkeypatch):
+        """One row, on the lean connection — not the ~320-statement write-open.
+
+        The lean path is `capture_connection`: a plain connection, `busy_timeout 0`,
+        one insert. A write-open here would pay the create-if-missing chain on a
+        detail view, which is the cost this class exists to refuse.
+        """
         conv = _conv_id(test_db, "conv1")
         sid = _seed_search(test_db, result_ids=[conv], session_id="sess-1")
         monkeypatch.setenv("SIFTD_SESSION_ID", "sess-1")
         seen = self._opens_with(test_db, monkeypatch)
+        statements = []
+
+        import siftd.storage.search_log as sl
+
+        real = sl.capture_connection
+
+        def spy(db_path, **kwargs):
+            conn, needs = real(db_path, **kwargs)
+            conn.set_trace_callback(statements.append)
+            return conn, needs
+
+        monkeypatch.setattr(sl, "capture_connection", spy)
         get_conversation(conv, db_path=test_db, fidelity=Fidelity(), search_event_id=sid)
-        assert seen.count(False) == 1, f"expected exactly one write open, got {seen}"
+        assert seen.count(False) == 0, f"a write open crept back in: {seen}"
         assert len(_opens(test_db)) == 1
+        # One probe for the table, one insert, one commit. Not a few hundred.
+        assert len(statements) <= 6, f"the capture is not lean any more: {statements}"
 
 
 class TestRunQueryFileStaysReadOnly:
