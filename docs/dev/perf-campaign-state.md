@@ -80,7 +80,7 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S3c | cache validity across processes, identity covering index, committed-only `touched`, server baseline | **merged** (`9a16cb46`) |
 | S6a | the server around the merge: push off the loop, scheduled stats cache, O(1) planner stats | **merged** (`c2a3d2dd`) |
 | S6a-gate | release gate: WAL witness for the stats cache, upgrade rehearsal, version skew, SQLite 3.46.1 lane | **merged** (`41a0cbbe`) |
-| **S6b** | **scope the merge** (`_eligible_convs`, `foreign_key_check`, `tag_assignments` fan-out, FTS delete) — with `store_conversation` as the yardstick | **next** |
+| S6b | scope the merge: per-row parent/owner probes, generated FK channel, FTS prune skip | **merged** (`perf/s6b-merge-scope`) |
 | **S7** | **the stats calculation** (`fetch_top_tools` ~70% of 26 statements; three `count(*) … WHERE kind=`) | queued |
 | **S8** | **keyword search at server scale** (6,352 statements per query; audit #14's recall `GROUP BY` + `OR` fallback) | queued |
 | S5 | ingest batching + `orjson` codec shim | queued |
@@ -93,7 +93,143 @@ each is below, with the baselines measured so far. One slice per turn, same
 protocol (branch → `./dev check` → commit → `--no-ff` merge → delete → re-check →
 state-doc handoff → report).
 
-### S6b — scope the merge, against `store_conversation` as the yardstick
+### S6b — landed: a push is proportional to the slice, not to the target
+
+#### What was wrong, statement by statement
+
+`bench/merge_scope.py` (new, `./dev perf-merge`) traces every statement of a
+`merge_database` call rather than bucketing them, because the S6a-era buckets
+lied: the `eligible_convs` bucket matched every statement that *mentioned* the
+temp table, so the eight child inserts hid inside it. Per statement, a
+one-conversation push into the anchor, before:
+
+| statement | cold | warm | why it was corpus-sized |
+|---|---|---|---|
+| `INSERT … tag_assignments` (fan-out) | 11.2 s | 10.9 s | four `OR` branches, three of them `IN (SELECT id FROM main.events WHERE conversation_id IN …)` |
+| `INSERT … event_response` | 7.6 s | 0.78 s | same predicate, one full scan of `events` |
+| `INSERT … event_tool_call` | 0.74 s | 0.76 s | idem — cost this even with **zero** slice rows, because the scan came first |
+| `INSERT … event_content` | 0.81 s | 0.79 s | idem |
+| `PRAGMA foreign_key_check` | 5.8 s | 4.7 s | every table in a 7.8 GB database |
+| `SELECT … FROM main.conversations` (`_eligible_convs`) | 20.7 s † | 4.4 s † | the set of eligible conversations, materialised on every push |
+| `CREATE TEMP _pre_merge_conv_ids` + diff | 50 ms | 6.7 ms | a copy of every conversation, to count what landed |
+| `content_fts` prune | 2.7 s | 0.14 s | FTS5 `conversation_id` is UNINDEXED, so any predicate scans the index |
+| `SELECT COUNT(*) FROM content_blobs` ×3 | 240 ms | 4 ms | counting what an `INSERT OR IGNORE` just did |
+| rollup `INSERT INTO usage_by_conv_model` | 12-20 s | ~10 ms | one-time tier build (S2b's delta handles the rest) |
+| `ANALYZE` | 11-17 s | none | one-time, S6a's policy |
+
+† The bucket these came from also contained the child inserts, so treat the
+figure as "the temp table plus whatever the filters cost", not the table alone.
+That mis-attribution is why the bench now reports per statement.
+
+#### What replaced it
+
+* **Parent existence + owner guard, asked per row.** `conv_exists(x)` /
+  `event_exists(x)` are `EXISTS (SELECT 1 FROM main.<parent> WHERE id = x)` — one
+  primary-key probe per slice row — and the owner guard is *inside* that probe
+  (`conversation_owners` is keyed on `conversation_id`, so "owned by this pusher"
+  and "owned by nobody" are the same lookup). The temp table of every eligible
+  conversation is gone: it was a copy of `main.conversations` built to answer a
+  question two index lookups answer per row. `owner_scoped` is now also skipped
+  outright when `conversation_owners` is empty — the rule evaluated once instead
+  of once per conversation, not a shortcut around it.
+* **The tag fan-out asks the same question per row** (a `CASE` over
+  `target_kind`, each branch an `EXISTS`), instead of four set expressions over
+  `main.events`/`event_content`.
+* **The rollup scope and the stale-match join drive from the slice**
+  (`CROSS JOIN`, which pins the order). Left alone the analyzer scanned
+  `main.conversations` and probed the slice for each row.
+* **The FK channel is generated from a declaration.**
+  `_FK_COVERAGE` lists, per table the merge writes, the key column that comes
+  from the slice and each FK column's parent; `_fk_violations` turns that into
+  one `CROSS JOIN` + `NOT EXISTS` probe per dangling candidate. `PRAGMA
+  defer_foreign_keys` stays on, so COMMIT remains the backstop for anything the
+  declaration misses — a miss rolls the push back, it does not corrupt it.
+* **Counts come from the statements** (`changes()`) instead of counting the
+  table before and after.
+* **The FTS prune is skipped when there is nothing to prune.** A conversation
+  new to the target has no index rows; a replaced one had them removed by the
+  delete that replaced it. Only a conversation present under the same id — the
+  case whose re-insert would duplicate — still prunes.
+* **The FTS insert drives from the scope table** (`_scoped_relations` in
+  `storage/fts.py`), so `events` is reached through
+  `idx_events_conversation_kind` on any database size. It used to depend on the
+  analyzer choosing that; on a small database it chose `event_content` instead
+  (the plan test caught it).
+
+#### Numbers (server anchor: 21,094 conversations, 7.8 GB, cold = pages evicted)
+
+| scenario | before cold | after cold | before warm | after warm |
+|---|---|---|---|---|
+| Δ=1, new conversation | 28.0 s | **90 ms** | 17.4 s | **34 ms** |
+| Δ=1, new, owner-scoped | 27.4 s | **63 ms** | — | — |
+| Δ=100 new | 28.4 s | **0.27 s** | 18.7 s | **0.14 s** |
+| Δ=1000 new | 30.2 s | **1.28 s** | 21.5 s | **0.75 s** |
+| Δ=1000 new, owner-scoped | 30.0 s | **1.01 s** | — | — |
+| Δ=1, replacing a grown conversation | 28.3 s † | **0.19 s** | 18.3 s | **0.19 s** |
+
+† the first push of a run also builds the derived tier (rollup rebuild +
+`ANALYZE`); the "before" figure is the steady-state one. First-push numbers:
+34.6 s cold (was 52.8 s), 38.4 s owner-scoped (was 53.1 s) — the
+remainder is the one-time tier build and `ANALYZE`, both reported by S6a.
+
+Statement counts did not move (946 → 980 for Δ=1; 62,052 → 62,086 for Δ=1000):
+the same statements, each one now starting from the slice. The count is what the
+test pins, because it is deterministic where the timings are not.
+
+#### The yardstick: `store_conversation` on the same conversation
+
+`siftd ingest` of one conversation into the same copy: **9.05 s cold, of which
+8.4 s is the stats sweep** S6a schedules inside `run_ingest` (`fetch_top_tools`
+6.3 s + two `COUNT(*) FROM events` at 2.1 s) — that is S7's target, not the write
+path. The ingest write path itself is ~0.65 s cold / ~0.35 s warm, which a scoped
+push (90 ms / 34 ms) is now **faster** than: it does not re-project pricing, walk
+the scanner or refresh stats. So the design option the brief held in reserve —
+"push conversations as records and store them through the ingest path" — is not
+needed, and was not built.
+
+#### The owner-scoped path, and what the anchor was hiding
+
+The anchor is a *pull*, and `_populate_slice` does not copy `conversation_owners`
+— so a pulled database says "nobody owns anything" and every push through it took
+the unscoped path. **That is a real fidelity gap in `db pull`/`db slice`, not a
+bench artefact**: an ownership-aware local mirror of a team server cannot be built
+from a pull. Out of scope here (it needs a decision about whether ownership is
+data or a server-local fact), recorded as a deferral.
+
+To measure what the server actually does, `bench/merge_scope.py --owners`
+populates the anchor copy the way production looks (94% the pusher, 4% a second
+tenant, 2% unowned) and pushes with `user_id`. Those rows are in the table above;
+the scoped path is not slower than the unscoped one (63 ms vs 90 ms at Δ=1 —
+fewer eligible conversations to insert into).
+
+#### The other per-push items from the audit
+
+* **`O(C)` temp-table diff** — gone; the created set is two anti-joins over the
+  slice.
+* **The blob copy that discarded every conflicting row** — the copy is still
+  `INSERT OR IGNORE` (dedup is the point), but the three `COUNT(*)` scans around
+  it are gone; the delta and the GC count come from `changes()`.
+* **The write-opens** — unchanged and not corpus-sized: one open for the merge,
+  one post-commit for the derived-tier repair and planner stats (2.1 ms each).
+
+#### Deferrals from this slice
+
+- **The `content_fts` prune is still Θ(index)** (2.7 s cold / 0.14 s warm when it
+  runs, i.e. for a same-id re-push, and again inside the delete that replaces a
+  conversation). `conversation_fts.conversation_id` is FTS5 UNINDEXED, so no
+  predicate over it can be cheap. The fix is an external-content FTS table keyed
+  by `event_content.rowid`, which makes the prune a rowid `IN` — an index
+  redesign with a migration, and it belongs with S8 (keyword search), which is
+  going to touch the same table.
+- **`db pull` does not carry `conversation_owners`** (above).
+- **A same-id, non-replacing push re-indexes the conversation's whole scope**
+  (that is what makes the prune necessary). Rare — a grown session arrives under
+  a new ULID and is replaced — but it is the one remaining shape where a push
+  pays for content it did not add.
+
+#### The brief this slice answered
+
+### S6b, original brief — scope the merge, against `store_conversation` as the yardstick
 
 A push still spends its time inside `merge_database`, and the audit's five items
 are all still open. Cold push into a fresh 21,095-conversation copy, S6a-era
@@ -1514,14 +1650,17 @@ Candidate-selection or score changes → gate + determinism check. Quantization 
   venv**, and it must run with `XDG_*` pointing into its own workdir because the
   stats cache lives under `XDG_CACHE_HOME`. It deletes nothing on its own: point
   `--workdir` at a scratch directory and expect ~8 GB per copy of the anchor.
-- **Python 3.13 is not a green lane on `main`** (found while running the 3.46.1
-  lane): `tests/snapshots/test_help.py::test_subcommand_help[search]` fails on
-  3.13 with the *current* py313 snapshot. Python 3.14 changed how argparse renders
-  a mutually exclusive group that contains a positional (`[--history [N] | query
-  ...]` moves to the end of the usage line), so the per-version snapshots are
-  legitimately different — but the py313 one no longer matches what 3.13.5
-  prints. Pre-existing (reproduced from a clean `main` worktree), unrelated to
-  this campaign, and worth fixing before a release since CI runs 3.12/3.13/3.14.
+- **The help snapshots were comparing the wrong interpreter.** `run_siftd` shelled
+  out to `uv run siftd`, which resolves the *project* environment, not the
+  interpreter running pytest — so a 3.13 test run compared 3.14's argparse
+  rendering (where a mutually exclusive group containing a positional moves to
+  the end of the usage line) against the py313 snapshot, and every version's
+  snapshot looked stale except the one the project venv happened to be. The
+  snapshots were right; the harness was wrong. `run_siftd` now runs
+  `sys.executable -c "from siftd.cli import main; …"`, and both lanes pass with
+  the snapshots untouched. (This also corrects the release-gate note that said
+  `main`'s 3.13 lane was red — it was this, and it was never red in CI, where the
+  project environment *is* the matrix interpreter.)
 - `siftd db remote add name http://…` does **not** create an HTTP remote: the
   `host:path` heuristic splits on the first colon and registers host `http`.
   Write `[sync.remotes.name] path = "http://…"` into `config.toml` directly.

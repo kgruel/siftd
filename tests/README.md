@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 217 | 3866 |
+| `tests/` | 218 | 3876 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 18 | 103 |
 | `tests/cli/` | 31 | 699 |
@@ -232,6 +232,7 @@ docstring so its row is meaningful.
 | [test_merge.py](test_merge.py) | 41 | Tests for siftd db merge — importing a slice into the main database. |
 | [test_merge_blob_gc.py](test_merge_blob_gc.py) | 2 | D2 — orphan content_blob GC on merge. |
 | [test_merge_owner_scope.py](test_merge_owner_scope.py) | 3 | Multi-tenant write-IDOR guard for the merge path (S0/S1/D1). |
+| [test_merge_scope.py](test_merge_scope.py) | 10 | A push must cost what the slice costs, not what the database costs. |
 | [test_migrations.py](test_migrations.py) | 74 | Tests for siftd storage migration paths. |
 | [test_mmr.py](test_mmr.py) | 12 | Tests for MMR diversity reranking in search.py. |
 | [test_mmr_focus.py](test_mmr_focus.py) | 1 | — |

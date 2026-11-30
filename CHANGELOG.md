@@ -101,6 +101,16 @@ pays for it once:
 - A concurrent price change or merge no longer loses its rollup rebuild to a run
   that only refreshed its own conversations: the flag is cleared only by the run
   whose own writes flagged it.
+- A push costs what the slice carries, not what the server holds. On a
+  21k-conversation, 7.8 GB database a one-conversation push drops from ~28 s to
+  ~90 ms cold (~17 s to ~35 ms warm), and a thousand-conversation push (a laptop
+  back after a week) from ~30 s to ~1 s. The merge no longer re-derives the
+  slice's own parents by scanning the target: the tag fan-out, the child-row
+  copies, the rollup scope and the owner check each ask a primary-key question
+  per slice row instead of scanning `events`, `event_content` or `conversations`,
+  and the whole-database foreign-key check becomes one the merge can attribute
+  to a table and a column. A push of a conversation the server has never seen
+  also stops scanning the search index to prune rows that cannot exist.
 - A push to a `siftd serve` team server no longer stalls every other request
   while it merges: the merge, the push-log write and the stats refresh run off
   the event loop, and a second machine's push waits its turn instead of failing.

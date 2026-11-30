@@ -9,6 +9,7 @@ Two harnesses live here, and they answer different questions:
 | production breakdown (`server_scale.py`) | *where does the time go on the real 7.8 GB database?* | `bench/server_scale.py` |
 | server under load (`serve_push.py`) | *does the server still answer while a push merges?* | `bench/serve_push.py` |
 | upgrade rehearsal (`release_rehearsal.py`) | *what does the first open of an older database cost, and does it block the loop?* | `bench/release_rehearsal.py` |
+| push cost per statement (`merge_scope.py`) | *is a push proportional to the slice or to the target?* | `bench/merge_scope.py` |
 | quantization spike (`quant_spike.py`) | *would a smaller vector dtype be faster, and at what accuracy?* | `bench/quant_spike.py` |
 
 Cost numbers are inputs to `docs/dev/perf-audit-2026-11-29.md` and its fix plan.
@@ -73,6 +74,22 @@ without an HTTP stack in the way. `--inline-stats` puts the refresh back inside
 the response (the pre-S6a shape), so a before/after pair comes from one binary;
 `--cold` evicts the copy's pages first. `stats` profiles the `get_stats` sweep
 against a warm cache hit.
+
+`merge_scope.py` is the other half of the push question. `server_scale.py` buckets
+a push into named groups, which is what a bottleneck *report* wants; scoping the
+merge needs every statement's own cost and plan, because a bucket matched on the
+word `_eligible_convs` hid eight child inserts inside the group that was supposed
+to name one bottleneck. It builds tagged slices of 1/100/1000 conversations (and
+grown revisions that really replace), can populate `conversation_owners` to
+measure the owner-scoped path a multi-tenant server takes, and plans every
+statement:
+
+```console
+./dev perf-merge slices --sizes 1,100,1000 --grow
+./dev perf-merge push --size 100 --cold --owners
+./dev perf-merge plans
+./dev perf-merge yardstick --cold
+```
 
 `release_rehearsal.py upgrade` is the upgrade path: it copies the server anchor,
 serves it, and walks the first-time steps a server pays after a release (first

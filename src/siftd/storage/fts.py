@@ -119,18 +119,37 @@ _INDEXABLE = (
     " AND json_extract(ec.content, '$.text') != ''"
 )
 
-# Must end in an open WHERE clause: the scoped branch below appends to it.
-_INDEX_INSERT = f"""
+# One spelling of the insert, two ways to reach the rows: the whole corpus, or a
+# staged scope. `{relations}` and `{predicate}` are the only parts that differ, so
+# the indexed columns and the indexability filter cannot drift between them.
+_INDEX_INSERT = """
     INSERT INTO content_fts (text_content, event_content_id, event_id, conversation_id)
     SELECT
         json_extract(ec.content, '$.text'),
         ec.id,
         ec.event_id,
         e.conversation_id
-    FROM event_content ec
-    JOIN events e ON e.id = ec.event_id
-    WHERE {_INDEXABLE}
+    FROM {relations}
+    WHERE {predicate}
 """
+
+#: A full rebuild has nothing to drive from, so it starts wherever it likes.
+_FULL_RELATIONS = "event_content ec JOIN events e ON e.id = ec.event_id"
+
+
+def _scoped_relations(scope_table: str) -> str:
+    """Reach the blocks of a staged scope from the *scope*, not from the corpus.
+
+    Written out rather than left to the analyzer. `events` is reached through
+    ``idx_events_conversation_kind`` when the scope is the driving relation; when it
+    is not, the alternative is a scan of either corpus table with the scope applied
+    as a filter — the whole index, per push (#52's complaint, on the insert side).
+    """
+    return (
+        f"{scope_table} sc"
+        " CROSS JOIN events e ON e.conversation_id = sc.id"
+        " CROSS JOIN event_content ec ON ec.event_id = e.id"
+    )
 
 _SCOPE_TABLE = "_fts_scope"
 
@@ -155,14 +174,24 @@ def _staged_scope(conn: sqlite3.Connection, conversation_ids: list[str]) -> Iter
         conn.execute(f"DROP TABLE IF EXISTS temp.{_SCOPE_TABLE}")
 
 
-def _insert_index_rows(conn: sqlite3.Connection, predicate: str | None = None, params: tuple = ()) -> None:
+def _insert_index_rows(
+    conn: sqlite3.Connection,
+    predicate: str | None = None,
+    params: tuple = (),
+    relations: str | None = None,
+) -> None:
     """Run the one index insert, optionally restricted by ``predicate``.
 
     ``predicate`` is an SQL condition over ``e`` (events) and ``ec`` (event_content),
-    ANDed onto the indexability filter. ``None`` inserts every indexable row. Every
-    writer goes through here, so the insert half of the index has exactly one spelling.
+    ANDed onto the indexability filter. ``None`` inserts every indexable row.
+    ``relations`` chooses how the rows are reached — the corpus, or a staged scope
+    (see ``_scoped_relations``). Every writer goes through here, so the insert half
+    of the index has exactly one spelling.
     """
-    sql = _INDEX_INSERT if predicate is None else f"{_INDEX_INSERT} AND {predicate}"
+    sql = _INDEX_INSERT.format(
+        relations=relations or _FULL_RELATIONS,
+        predicate=_INDEXABLE if predicate is None else f"{_INDEXABLE} AND {predicate}",
+    )
     conn.execute(sql, params)
 
 
@@ -189,8 +218,8 @@ def index_conversations(conn: sqlite3.Connection, conversation_ids: list[str]) -
     if len(conversation_ids) == 1:
         _insert_index_rows(conn, "e.conversation_id = ?", (conversation_ids[0],))
         return
-    with _staged_scope(conn, conversation_ids) as scope:
-        _insert_index_rows(conn, f"e.conversation_id IN {scope}")
+    with _staged_scope(conn, conversation_ids):
+        _insert_index_rows(conn, relations=_scoped_relations(_SCOPE_TABLE))
 
 
 def rebuild_fts_index(
@@ -198,6 +227,7 @@ def rebuild_fts_index(
     *,
     commit: bool = False,
     conversation_ids: list[str] | None = None,
+    prune: bool = True,
 ) -> None:
     """Rebuild the FTS index from event_content blocks.
 
@@ -209,6 +239,13 @@ def rebuild_fts_index(
     what lets a merge index exactly what it just wrote rather than re-reading
     the corpus (#49). ``None`` is the full rebuild; an empty list is a no-op,
     since "index what this merge touched" over an empty set has nothing to do.
+
+    ``prune=False`` skips the delete half. It is only correct when the caller
+    knows those conversations have no index rows yet — a new conversation, or one
+    whose rows a replacing delete already removed — because the delete is what
+    keeps the insert from indexing a block twice. It exists because the delete is
+    the statement's only Θ(index) part: `content_fts.conversation_id` is FTS5
+    UNINDEXED, so pruning a single conversation reads the whole index.
 
     The scope rides a temp table rather than an ``IN (?, ?, …)`` list, and that
     is not just about the bound-parameter cap. ``content_fts.conversation_id``
@@ -233,8 +270,9 @@ def rebuild_fts_index(
         mark_clean(conn, FTS)
     elif conversation_ids:
         with _staged_scope(conn, conversation_ids) as scope:
-            conn.execute(f"DELETE FROM content_fts WHERE conversation_id IN {scope}")
-            _insert_index_rows(conn, f"e.conversation_id IN {scope}")
+            if prune:
+                conn.execute(f"DELETE FROM content_fts WHERE conversation_id IN {scope}")
+            _insert_index_rows(conn, relations=_scoped_relations(_SCOPE_TABLE))
 
     if commit:
         conn.commit()
