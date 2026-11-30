@@ -688,6 +688,43 @@ _COUNTABLE_TABLES = frozenset({
 })
 
 
+#: The statistics sweep's three event-kind counts, and where the derived tier
+#: carries them: one column per conversation in ``conversation_stats``. Summing it
+#: is 21k rows on the production database instead of 1.8M index entries per count.
+_EVENT_KIND_COLUMNS = {
+    "prompts": ("prompt_count", "prompt"),
+    "responses": ("response_count", "response"),
+    "tool_calls": ("tool_call_count", "tool_call"),
+}
+
+
+def _fetch_event_kind_count(
+    conn: sqlite3.Connection, table_name: str, *, owner: str | None = None
+) -> int | None:
+    """Count one event kind from the derived tier, or None when it is not there.
+
+    Equivalent to ``COUNT(*) FROM events WHERE kind = …``: the same rollup pass
+    already counts each conversation's prompts and tool calls, and its response
+    count is the rollup's ``response_count`` (which the derived tier's own
+    consistency check pins to the number of response events). A database with no
+    ``conversation_stats`` (never written since the tier appeared) gets None and
+    the caller falls back to the event table.
+    """
+    from siftd.storage.conversation_stats import has_conversation_stats_table
+
+    if not has_conversation_stats_table(conn):
+        return None
+    column, _kind = _EVENT_KIND_COLUMNS[table_name]
+    if owner and not has_conversation_owners_table(conn):
+        return 0
+    where_sql = f" WHERE {owner_predicate('cs.conversation_id')}" if owner else ""
+    params: tuple = (owner,) if owner else ()
+    return conn.execute(
+        f"SELECT COALESCE(SUM(cs.{column}), 0) FROM conversation_stats cs{where_sql}",
+        params,
+    ).fetchone()[0]
+
+
 def fetch_table_count(
     conn: sqlite3.Connection,
     table_name: str,
@@ -706,12 +743,13 @@ def fetch_table_count(
     if owner and not has_conversation_owners_table(conn):
         return 0
     if not owner:
-        if table_name == "prompts":
-            return conn.execute("SELECT COUNT(*) FROM events WHERE kind = 'prompt'").fetchone()[0]
-        if table_name == "responses":
-            return conn.execute("SELECT COUNT(*) FROM events WHERE kind = 'response'").fetchone()[0]
-        if table_name == "tool_calls":
-            return conn.execute("SELECT COUNT(*) FROM events WHERE kind = 'tool_call'").fetchone()[0]
+        if table_name in _EVENT_KIND_COLUMNS:
+            rolled = _fetch_event_kind_count(conn, table_name)
+            if rolled is not None:
+                return rolled
+            return conn.execute(
+                f"SELECT COUNT(*) FROM events WHERE kind = '{_EVENT_KIND_COLUMNS[table_name][1]}'"
+            ).fetchone()[0]
         if table_name == "models":
             # Canonical grain: one logical model, not one raw spelling. Two
             # spellings of the same model (claude-haiku-4.5 / claude-haiku-4-5)
@@ -724,6 +762,10 @@ def fetch_table_count(
             f"SELECT COUNT(*) FROM conversations c WHERE {owner_predicate('c.id')}",
             (owner,),
         ).fetchone()[0]
+    if table_name in _EVENT_KIND_COLUMNS:
+        rolled = _fetch_event_kind_count(conn, table_name, owner=owner)
+        if rolled is not None:
+            return rolled
     if table_name == "prompts":
         return conn.execute(
             f"SELECT COUNT(*) FROM events e WHERE e.kind = 'prompt' AND {owner_predicate('e.conversation_id')}",
@@ -752,6 +794,17 @@ def fetch_table_count(
             (owner,),
         ).fetchone()[0]
     if table_name == "tools":
+        from siftd.storage.tool_usage import has_tool_usage_table
+
+        if has_tool_usage_table(conn):
+            # The derived projection knows which tools each conversation used;
+            # asking it is a scan of one row per (conversation, tool) instead of a
+            # join over every tool-call event the owner has.
+            return conn.execute(
+                f"SELECT COUNT(DISTINCT u.tool_id) FROM tool_usage_by_conv u "
+                f"WHERE {owner_predicate('u.conversation_id')}",
+                (owner,),
+            ).fetchone()[0]
         return conn.execute(
             f"SELECT COUNT(DISTINCT etc.tool_id) FROM events e "
             f"JOIN event_tool_call etc ON etc.event_id = e.id "
@@ -1098,10 +1151,35 @@ def fetch_last_ingest_time(conn: sqlite3.Connection, *, owner: str | None = None
 
 
 def _owned_model_ids_sql(conn: sqlite3.Connection) -> str:
-    """Selected response models and session-only billed models visible to this owner."""
+    """Model ids this owner's usage is attributed to, at the ledger's grain.
+
+    Read from ``usage_by_conv_model`` — one row per (conversation, model, provider)
+    that the rollup already maintains — plus ``conversation_model_usage`` (the
+    session-billing snapshot, which can name a model no single response did). The
+    event-table form this replaces joined every one of the owner's response events
+    to ``event_response`` and deduplicated: 2.0 s warm for the anchor's owner, to
+    list 80 names.
+
+    The grain is the *billed* model, which is the same id the response selected
+    unless a per-response billing attribute overrides it — and when it does, the
+    ledger those numbers sit next to attributes the usage the same way
+    (``get_usage_by_model`` also reads this table). On the production anchor the
+    two forms resolve to identical (conversation, model) pairs; the test pins that.
+    """
     owned = "IN (SELECT conversation_id FROM conversation_owners WHERE user_id = :owner)"
-    response_models = (f"SELECT er.model_id FROM events e JOIN event_response er ON er.event_id = e.id "
-                       f"WHERE e.kind = 'response' AND e.conversation_id {owned}")
+    from siftd.storage.usage_rollup import has_usage_by_conv_model_table
+
+    if not has_usage_by_conv_model_table(conn):
+        # Never written since the tier appeared: fall back to the event tables.
+        response_models = (
+            f"SELECT er.model_id FROM events e JOIN event_response er ON er.event_id = e.id "
+            f"WHERE e.kind = 'response' AND e.conversation_id {owned}"
+        )
+    else:
+        response_models = (
+            f"SELECT model_id FROM usage_by_conv_model WHERE model_id IS NOT NULL"
+            f" AND conversation_id {owned}"
+        )
     if table_exists(conn, "conversation_model_usage"):
         return f"{response_models} UNION ALL SELECT model_id FROM conversation_model_usage WHERE conversation_id {owned}"
     return response_models
@@ -1140,12 +1218,67 @@ def fetch_top_tools(
 ) -> list[sqlite3.Row]:
     """Fetch tools by usage count, ordered by count desc.
 
-    Uses subquery pattern: aggregate first on indexed column (tool_id),
-    then join only the top N rows with the tools table for names.
-    This avoids joining 100k+ rows before aggregating.
+    Reads ``tool_usage_by_conv`` — one row per (conversation, tool), maintained by
+    the same delta as the usage rollups — so the answer is O(rows of that table),
+    not a join over `events` × `event_tool_call`. On the production anchor that is
+    25 ms warm instead of 610 ms, and 35 ms cold instead of 8.7 s; the scoped form
+    is what makes the server's per-owner sweep cheap, because the owner filter is
+    a conversation probe on a 60k-row table rather than on 690k tool-call events.
+
+    Two aggregates rather than one grouped join, because they are different
+    questions: unscoped is "across the corpus" (sum the table), scoped is "over
+    this tenant's conversations" (sum the rows whose conversation they own).
+
+    The aggregation subquery keeps the shape it had — aggregate, order, take the
+    top N, then resolve names for those N — so the tools join stays small.
     """
     if owner and not has_conversation_owners_table(conn):
         return []
+    from siftd.storage.tool_usage import has_tool_usage_table
+
+    if not has_tool_usage_table(conn):
+        # A database that has never been written since the table appeared: fall
+        # back to the raw rows rather than reporting that no tool was ever used.
+        return _fetch_top_tools_raw(conn, limit, owner=owner)
+
+    where_sql = ""
+    params: list[object] = [limit]
+    if owner:
+        where_sql = f" WHERE {owner_predicate('u.conversation_id')}"
+        params = [owner, limit]
+    return conn.execute(
+        f"""
+        SELECT t.name, counts.uses
+        FROM (
+            SELECT u.tool_id, SUM(u.uses) as uses
+            FROM tool_usage_by_conv u{where_sql}
+            GROUP BY u.tool_id
+            ORDER BY uses DESC
+            LIMIT ?
+        ) counts
+        JOIN tools t ON t.id = counts.tool_id
+        ORDER BY counts.uses DESC
+        """,
+        params,
+    ).fetchall()
+
+
+def _fetch_top_tools_raw(
+    conn: sqlite3.Connection,
+    limit: int = 10,
+    *,
+    owner: str | None = None,
+) -> list[sqlite3.Row]:
+    """The pre-derived-table query: count tool calls out of the event tables.
+
+    Kept for databases that have no ``tool_usage_by_conv`` yet (read-only opens of
+    an older file), and as the oracle the equivalence tests compare against.
+
+    ``e.kind = 'tool_call'`` drops nothing today — a tool-call row exists only as
+    the child of an event the one writer creates with that kind, and the child's FK
+    makes the parent exist — but it is the predicate the derived table reproduces,
+    so leaving it here keeps the two definitions visibly identical.
+    """
     where_sql = "WHERE e.kind = 'tool_call' AND etc.tool_id IS NOT NULL"
     params: list[object] = [limit]
     if owner:

@@ -947,6 +947,10 @@ _FK_COVERAGE: dict[str, tuple[str, tuple[tuple[str, str, str], ...]]] = {
         ("harness_id", "harnesses", "id"),
         ("tool_id", "tools", "id"),
     )),
+    "tool_usage_by_conv": ("conversation_id", (
+        ("conversation_id", "conversations", "id"),
+        ("tool_id", "tools", "id"),
+    )),
     "usage_by_conv_model": ("conversation_id", (
         ("conversation_id", "conversations", "id"),
         ("model_id", "models", "id"),

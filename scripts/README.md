@@ -33,6 +33,7 @@ current command list.
 | [gen-schema-fixture](gen-schema-fixture.sh) | Dump current schema as fixture for tests/fixtures/schemas/v${SCHEMA_VERSION}.sql |
 | [lint](lint.sh) | Run ty type checker + ruff linter (with autofix) |
 | [perf-merge](perf-merge.sh) | Per-statement cost of a push (merge_database) by slice size (dev-only, never CI) |
+| [perf-stats](perf-stats.sh) | Per-statement cost of the /api/v1/stats sweep and its candidate rewrites (dev-only) |
 | [perf](perf.sh) | Latency/memory/SQL-statement harness for the heavy paths (dev-only, never CI) |
 | [pricing-sync](pricing-sync.sh) | Refresh src/siftd/data/pricing.toml from models.dev |
 | [probe](probe.sh) | Conservation probe: raw-file counts vs adapter parse() output, per adapter (read-only) |

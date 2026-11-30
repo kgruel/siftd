@@ -460,6 +460,7 @@ def open_database(
             _ensure_ingested_files_conversation_index(conn)
             _ensure_usage_by_conv_model_table(conn)
             _ensure_conversation_stats_table(conn)
+            _ensure_tool_usage_table(conn)
             ensure_conversation_owners_table(conn)
             ensure_sync_inbox_table(conn)
             ensure_search_log_tables(conn)
@@ -2941,7 +2942,25 @@ def _ensure_conversation_stats_table(conn: sqlite3.Connection) -> None:
     """Create the conversation_stats materialized table. Idempotent."""
     from siftd.storage.conversation_stats import ensure_conversation_stats_table
 
-    ensure_conversation_stats_table(conn)
+    if ensure_conversation_stats_table(conn):
+        # Every existing row predates the column and reads 0, so the tier cannot
+        # answer the statistics until it is rebuilt. Flagged, not rebuilt here:
+        # the flag is what a write-open may set cheaply, and the next ingest (or
+        # the serve path's rebuild) pays for the derivation once.
+        from siftd.storage.derived_state import ROLLUPS, mark_dirty
+
+        mark_dirty(conn, ROLLUPS)
+
+
+def _ensure_tool_usage_table(conn: sqlite3.Connection) -> None:
+    """Create the per-conversation tool-usage table. Idempotent.
+
+    Derived-tier create-if-missing: a database that predates it gets the table
+    empty, and the ``rollups`` flag decides whether the next writer fills it.
+    """
+    from siftd.storage.tool_usage import ensure_tool_usage_table
+
+    ensure_tool_usage_table(conn)
 
 
 def _ensure_usage_by_conv_model_table(conn: sqlite3.Connection) -> None:

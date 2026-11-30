@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS {_TABLE} (
     conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
     prompt_count    INTEGER NOT NULL DEFAULT 0,
     response_count  INTEGER NOT NULL DEFAULT 0,
+    tool_call_count INTEGER NOT NULL DEFAULT 0,
     total_tokens    INTEGER NOT NULL DEFAULT 0,
     model_name      TEXT,
     cost            REAL
@@ -27,11 +28,49 @@ CREATE TABLE IF NOT EXISTS {_TABLE} (
 """
 
 
-def ensure_conversation_stats_table(conn: sqlite3.Connection, *, commit: bool = False) -> None:
-    """Create the conversation_stats table if it doesn't exist."""
+def ensure_conversation_stats_table(conn: sqlite3.Connection, *, commit: bool = False) -> bool:
+    """Create the table if absent, and add any column the schema has grown.
+
+    Returns whether a column had to be added — i.e. whether the rows that exist
+    are (partly) stale and the tier needs a rebuild. The open path turns that into
+    the ``rollups`` flag; a delta that finds it cannot proceed and rebuilds (see
+    ``usage_rollup.refresh_rollups``).
+    """
     conn.execute(_CREATE_SQL)
+    added = add_tool_call_count_column(conn)
     if commit:
         conn.commit()
+    return added
+
+
+def has_tool_call_count_column(conn: sqlite3.Connection) -> bool:
+    """Whether the tier can answer the tool-call count (see ``refresh_rollups``)."""
+    return table_exists(conn, _TABLE) and _has_column(conn, "tool_call_count")
+
+
+def _has_column(conn: sqlite3.Connection, column: str) -> bool:
+    return any(row[1] == column for row in conn.execute(f"PRAGMA table_info({_TABLE})"))
+
+
+def add_tool_call_count_column(conn: sqlite3.Connection) -> bool:
+    """Add ``tool_call_count`` to an existing table; True when it was added.
+
+    The statistics sweep reads the corpus-wide prompt/response/tool-call counts
+    out of this table (three ``SUM``s over one row per conversation) instead of
+    three scans of the event table, so the counts have to be derived here, once
+    per conversation, by the same pass that already counts its prompts.
+
+    Adding a column to a table of precomputed numbers makes every existing row
+    wrong (0), so the caller must flag the tier for a rebuild — a create-if-missing
+    migration with a stated repair, the same shape as the rollup's own columns.
+    Returns whether the column was added, so the caller can flag only then.
+    """
+    if not table_exists(conn, _TABLE) or _has_column(conn, "tool_call_count"):
+        return False
+    conn.execute(
+        f"ALTER TABLE {_TABLE} ADD COLUMN tool_call_count INTEGER NOT NULL DEFAULT 0"
+    )
+    return True
 
 
 def has_conversation_stats_table(conn: sqlite3.Connection) -> bool:
@@ -121,12 +160,13 @@ def _insert_stats(conn: sqlite3.Connection, *, scope: str | None = None) -> int:
     where = f" WHERE c.id IN (SELECT id FROM {scope})" if scope else ""
     return conn.execute(f"""
         INSERT INTO {_TABLE} (conversation_id, prompt_count, response_count,
-                              total_tokens, model_name, cost)
+                              tool_call_count, total_tokens, model_name, cost)
         SELECT
             c.id,
             (SELECT COUNT(*) FROM events WHERE kind = 'prompt' AND conversation_id = c.id),
             COALESCE((SELECT SUM(u.response_count) FROM {_ROLLUP} u
                       WHERE u.conversation_id = c.id), 0),
+            (SELECT COUNT(*) FROM events WHERE kind = 'tool_call' AND conversation_id = c.id),
             COALESCE((SELECT SUM(u.input_tokens) + SUM(u.output_tokens) FROM {_ROLLUP} u
                       WHERE u.conversation_id = c.id), 0),
             (SELECT m.name

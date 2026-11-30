@@ -12,6 +12,7 @@ from siftd.storage.queries import (
     fetch_top_tools,
     fetch_top_workspaces,
 )
+from siftd.storage.usage_rollup import rebuild_rollups
 from siftd.storage.sqlite import (
     create_database,
     get_or_create_harness,
@@ -636,6 +637,7 @@ class TestFetchTopTools:
         get_or_create_tool(conn, "unused_tool")
 
         conn.commit()
+        rebuild_rollups(conn)  # the tier these reads come from
 
         result = fetch_top_tools(conn)
 
@@ -668,6 +670,7 @@ class TestFetchTopTools:
             insert_tool_call(conn, response_id, conv_id, tool_b_id, f"b-{i}", "{}", None, "success", "2024-01-01T00:00:02Z")
 
         conn.commit()
+        rebuild_rollups(conn)  # the tier these reads come from
 
         result = fetch_top_tools(conn)
 
@@ -709,6 +712,7 @@ class TestFetchTopTools:
         tool_b_id = get_or_create_tool(conn, "tool_b")
         insert_tool_call(conn, response_id, conv_id, tool_b_id, "b-0", "{}", None, "success", "2024-01-01T00:00:02Z")
         conn.commit()
+        rebuild_rollups(conn)  # the tier these reads come from
 
         assert list_tools(conn) == ["tool_a", "tool_b"]
 

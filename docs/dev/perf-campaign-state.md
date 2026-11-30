@@ -81,10 +81,18 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S6a | the server around the merge: push off the loop, scheduled stats cache, O(1) planner stats | **merged** (`c2a3d2dd`) |
 | S6a-gate | release gate: WAL witness for the stats cache, upgrade rehearsal, version skew, SQLite 3.46.1 lane | **merged** (`41a0cbbe`) |
 | S6b | scope the merge: per-row parent/owner probes, generated FK channel, FTS prune skip | **merged** (`f543b928`) |
-| **S7** | **the stats calculation** (`fetch_top_tools` ~70% of 26 statements; three `count(*) … WHERE kind=`) | **next** |
+| S7 | the stats calculation: derived tier for counts and tool fan-out; ingest stops warming the cache | **merged** (`perf/s7-stats`) |
 | **S8** | **keyword search at server scale** (6,352 statements per query; audit #14's recall `GROUP BY` + `OR` fallback) | queued |
 | S5 | ingest batching + `orjson` codec shim | queued |
 | wrap-up | whole suite on the server anchor, cold, under a 4 GB `systemd-run --scope` cap; re-rank audit #10–#21 and Tier 2 | queued |
+
+## Findings outside perf (for the user)
+
+- `siftd db pull` and `siftd db slice` do not copy `conversation_owners`
+  (`_populate_slice`'s whitelist stops at tag_assignments), so a pulled backup
+  loses ownership and a pull-based mirror reports everything as unowned. Whether
+  that is intended — ownership as a server-local fact rather than data — is the
+  user's call; it is not a performance matter and is not fixed here.
 
 ## Next slices, in order
 
@@ -263,6 +271,155 @@ drop the `events` join in the unscoped case (every `event_tool_call` row belongs
 to a `kind='tool_call'` event by construction — verify first) and add a
 `(tool_id)` index. Both change what the number *means*, so they want their own
 slice. Keep it in the storage/query layer (decision 6).
+
+### S7 — landed: the statistics sweep reads the tier, and ingest stops paying for it
+
+#### What it cost, and why it was not just the dashboard
+
+`bench/stats_cost.py` (new, `./dev perf-stats`) traces the sweep per statement.
+On the server anchor, cold (the server's reality — 7.8 GB never stays cached) and
+warm:
+
+| statement | cold | warm |
+|---|---|---|
+| `fetch_top_tools`: `events` ⨝ `event_tool_call`, grouped | 7,948 ms | 599 ms |
+| `COUNT(*) FROM events WHERE kind = …` ×3 | 3,928 ms | 199 ms |
+| workspace rollup | 167 ms | 4 ms |
+| harness counts | 11 ms | 3 ms |
+| everything else (21 statements) | ~5 ms | ~2 ms |
+| **sweep** | **12,010 ms** | **817 ms** |
+
+The same sweep, **owner-scoped** (which is what `/api/v1/stats` runs for a signed-in
+server user, and what a push invalidates):
+
+| statement | cold | warm |
+|---|---|---|
+| `COUNT(DISTINCT etc.tool_id)` over the owner's tool calls | 5,728 ms | 435 ms |
+| `COUNT(DISTINCT m.name)` over the owner's responses | 3,090 ms | 1,081 ms |
+| `SELECT DISTINCT` model names, same source | 876 ms | 871 ms |
+| `fetch_top_tools` (joins do not disappear when scoped) | 5,643 ms † | 519 ms |
+| **scoped sweep** | **10,208 ms** | **2,556 ms** |
+
+† measured separately; the scoped sweep total overlaps these statements.
+
+So the server's dashboard paid ~2.5 s warm per load after a push, and every
+client's `siftd ingest` paid a sweep it had no use for.
+
+#### The semantic question first: is the tool-call join load-bearing?
+
+`fetch_top_tools` filtered `e.kind = 'tool_call'` while joining the child to its
+event. Dropping the join is only sound if every `event_tool_call` row's event is a
+tool-call event. Answer:
+
+* **The schema does not say so.** No CHECK can reference another table, and there
+  is no trigger; `event_tool_call.event_id` has a plain FK to `events(id)`.
+* **Both writers do.** `store_tool_call` (ingest) inserts the event with
+  `kind='tool_call'` and the child row with the same id in one call, and the
+  migration backfill does the same. Merge copies rows; adapters produce
+  `Conversation` records and go through the same writer.
+* **The data agrees.** On the anchor: 690,361 child rows, **0** with a parent of
+  another kind, **0** orphaned, **0** `kind='tool_call'` events without a child,
+  **0** NULL `tool_id`s.
+
+Conclusion: the join's kind filter was a tautology *given the writer*, not given
+the schema — so the cheaper read is a semantic change that is safe because the
+writer guarantees it, and the guarantee is now tested rather than assumed
+(`tests/test_stats_tier.py` compares the derived answer against the event-table
+query, which stays in the code as `_fetch_top_tools_raw` to be that oracle).
+The schema still does not enforce it; adding a trigger to enforce it would cost a
+write on every tool call and a schema version, so it is declined.
+
+#### (a) indexes vs (b) maintained counts — measured, and (b) won
+
+**(a) two indexes** (`event_tool_call(tool_id)`, `events(kind)`), measured cold on
+a copy of the anchor:
+
+| | build (cold) | disk | effect |
+|---|---|---|---|
+| `idx_event_tool_call_tool` | 3.7 s | +24 MB | top-tools *without* the join: 8,663 → 35 ms cold, 612 → 25 ms warm |
+| `idx_events_kind` | 7.0 s | +31 MB | the three kind counts: 3,928 → 51 ms cold, 199 → 41 ms warm |
+
+But: with the join kept, the tool index does nothing (6.6 s cold); with both
+indexes the whole sweep is still **6.34 s cold / 637 ms warm**, because
+`fetch_top_tools` — 70 % of it — only benefits together with the semantic change;
+and **neither index helps the owner-scoped form at all** (the owner is a property
+of the event, so the plans do not change: 5.6 s cold / 0.52 s warm, and the two
+`COUNT(DISTINCT …)` statements are untouched). The scoped form is the server's.
+
+**(b) derived counts** — chosen:
+
+* `tool_usage_by_conv(conversation_id, tool_id, uses)` — one row per
+  (conversation, tool), maintained by the same delta and the same `rollups` flag
+  as the usage rollups (`storage/tool_usage.py`). 55,336 rows on the anchor
+  (690,361 tool calls), so the fan-out is now a 55k-row aggregate.
+* `conversation_stats.tool_call_count` — the third kind count joins the two it
+  already had, computed in the same per-conversation pass.
+* The three kind counts are `SUM(...)` over `conversation_stats` (21k rows).
+* The scoped model list and count read `usage_by_conv_model` (the ledger's grain,
+  19,731 rows) instead of joining every one of the owner's response events.
+
+Cost of (b): a one-time tier rebuild on upgrade, and two extra statements per
+*touched* conversation in every write. Measured: the rebuild is **19.2 s cold** on
+the anchor, of which the new table is **3.1 s** (`usage_by_conv_model` 15.0 s and
+`conversation_stats` 1.0 s were already paid); the write-path delta is two
+statements on the conversations a write touched, i.e. nothing a push of one
+conversation would notice (S6b's push stayed at ~90 ms cold).
+
+Owner scoping is answered without an owner column: `tool_usage_by_conv` is keyed
+by conversation, and the scoped read filters by the row's conversation through
+`conversation_owners`. Deliberately not keyed by owner — the receive path stamps
+ownership *after* the merge has written the tier, so a stored owner would go stale
+the moment a conversation is claimed.
+
+Grain caveat, stated: the scoped model list is now at the *billed* model (the
+ledger's grain) rather than each response's selected model. On a corpus without
+per-response billing overrides the two sets are identical — verified on the anchor
+(19,731 conversation/model pairs each way, 0 differing) and pinned by a test — and
+where an override exists, the ledger's token attribution and the model list now
+agree instead of disagreeing.
+
+#### After
+
+| | before | after |
+|---|---|---|
+| sweep, unscoped, cold | 12,010 ms | **268 ms** |
+| sweep, unscoped, warm | 817 ms | **31 ms** |
+| sweep, owner-scoped, cold | 10,208 ms | **567 ms** |
+| sweep, owner-scoped, warm | 2,556 ms | **216 ms** |
+| statements, unscoped / scoped (plannable) | 21 / 21 | **23 / 26** |
+
+The scoped remainder is `COUNT(DISTINCT …)` and the workspace rollup over 21k
+conversations and 55k tool rows — conversation-grain work, three orders of
+magnitude below the event tables, and the sweep's own cache (S6a) means it runs
+once per push per owner.
+
+#### `run_ingest` no longer warms the cache
+
+With the sweep at 31 ms warm, the warm-up cost more than the reader it spared: a
+one-conversation ingest was **295 ms warm, of which 245 ms was the sweep**. Ingest
+now leaves the cache alone (**32 ms** warm end to end) and the reader computes it
+on demand (`serve` still schedules its own refresh off the write path). Cold, the
+ingest number is dominated by the one-time `ANALYZE` S6a schedules, not by stats.
+
+#### Tests
+
+`tests/test_stats_tier.py` (12): the derived counts, top-tools (unscoped and per
+owner) and the scoped model set equal the raw queries they replaced; a database
+without `tool_usage_by_conv` falls back to the event tables; a database without
+the count column rebuilds the whole tier instead of serving zeros; doctor's status
+counts see all three projections and a raw write shows up as a mismatch; the sweep
+plans no corpus-sized scan (with the conversation-grain tier explicitly exempted
+and the reason stated) and its statement count is pinned (23 unscoped, 26 scoped).
+
+#### Deferrals from this slice
+
+- **`siftd db pull` / `db slice` do not copy `conversation_owners`** — found while
+  checking what the anchor represents (see Findings).
+- **`fetch_top_tags`** (`tag_assignments`, 272k rows) is index-driven and 3 ms
+  warm; left alone.
+- **The schema still does not enforce "a tool-call child belongs to a tool-call
+  event"** — a trigger would enforce it at a write cost on every tool call; the
+  equivalence test is the cheaper guard until something needs the constraint.
 
 ### S8 — keyword search at server scale
 

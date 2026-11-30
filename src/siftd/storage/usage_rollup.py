@@ -415,10 +415,25 @@ def refresh_rollups(
     Returns the number of conversation_stats rows written, mirroring
     :func:`rebuild_rollups` (the count of conversations whose row was refreshed).
     """
-    from siftd.storage.conversation_stats import refresh_conversation_stats
+    from siftd.storage.conversation_stats import (
+        has_tool_call_count_column,
+        refresh_conversation_stats,
+    )
+    from siftd.storage.tool_usage import has_tool_usage_table, refresh_tool_usage
+
+    if not has_tool_usage_table(conn) or not has_tool_call_count_column(conn):
+        # The tier is mid-migration — this database was written before the
+        # statistics tier grew the tool table or the count column. A delta would
+        # leave every conversation it did not touch reporting zero, so derive the
+        # whole tier once and let this be the last time the shape is checked.
+        # (Same shape as the v9 fallback in ``refresh_usage_by_conv_model``.)
+        return rebuild_rollups(conn, commit=commit)
 
     refresh_usage_by_conv_model(conn, conversation_ids)
     count = refresh_conversation_stats(conn, conversation_ids)
+    # Same delta, same scope, same flag: the statistics sweep's tool counts are a
+    # projection of the events this write touched, exactly like the token totals.
+    refresh_tool_usage(conn, conversation_ids)
     if commit:
         conn.commit()
     return count
@@ -432,6 +447,11 @@ class RollupSyncStatus:
     responses: int
     stats_rows: int | None
     rollup_rows: int | None
+    #: Raw ``event_tool_call`` rows naming a tool, and the same count as the two
+    #: derived projections carry it — the statistics sweep now reads both.
+    tool_calls: int | None = None
+    stats_tool_calls: int | None = None
+    tool_uses: int | None = None
 
 
 def rollup_sync_status(conn: sqlite3.Connection) -> RollupSyncStatus:
@@ -447,20 +467,28 @@ def rollup_sync_status(conn: sqlite3.Connection) -> RollupSyncStatus:
     ``responses``. ``None`` means the table is absent (never built), which is a
     different fault from being empty.
     """
+    from siftd.storage.tool_usage import tool_usage_sync_status
+
     conversations = conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
     responses = conn.execute("SELECT COUNT(*) FROM events WHERE kind = 'response'").fetchone()[0]
-    stats_rows = rollup_rows = None
+    stats_rows = rollup_rows = stats_tool_calls = None
     if table_exists(conn, "conversation_stats"):
-        stats_rows = conn.execute("SELECT COUNT(*) FROM conversation_stats").fetchone()[0]
+        stats_rows, stats_tool_calls = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(tool_call_count), 0) FROM conversation_stats"
+        ).fetchone()
     if table_exists(conn, _TABLE):
         rollup_rows = conn.execute(
             f"SELECT COALESCE(SUM(response_count), 0) FROM {_TABLE}"
         ).fetchone()[0]
+    tool_calls, tool_uses = tool_usage_sync_status(conn)
     return RollupSyncStatus(
         conversations=conversations,
         responses=responses,
         stats_rows=stats_rows,
         rollup_rows=rollup_rows,
+        tool_calls=tool_calls,
+        stats_tool_calls=stats_tool_calls,
+        tool_uses=tool_uses,
     )
 
 
@@ -475,9 +503,11 @@ def rebuild_rollups(conn: sqlite3.Connection, *, commit: bool = False) -> int:
     Returns the conversation_stats row count.
     """
     from siftd.storage.conversation_stats import rebuild_conversation_stats
+    from siftd.storage.tool_usage import rebuild_tool_usage
 
     rebuild_usage_by_conv_model(conn)
     count = rebuild_conversation_stats(conn)
+    rebuild_tool_usage(conn)
     # A rebuild derives every row, so it may clear the delta path's flag outright
     # (the scope rule in ``dirty_scope`` does not apply). Readers do not consult
     # this flag; it only decides whether the next ingest may skip the rollup work.

@@ -325,10 +325,13 @@ def _run_ingest_locked(
     finally:
         conn.close()
 
-    # Best-effort cache refresh after ingest.
-    from siftd.api.stats import warm_stats_cache
-
-    warm_stats_cache(path)
+    # No stats warm-up here any more. It used to run on every ingest to spare the
+    # next reader a sweep; that sweep is now ~30 ms warm / ~270 ms cold from the
+    # derived tier, while a one-conversation ingest was ~295 ms, of which the
+    # warm-up was ~245 ms — every ingest paying eight times what the reader it
+    # anticipated would spend. A reader that finds the cache missing or stale
+    # computes it itself (`read_stats_cache` then `get_stats`), and `serve`
+    # schedules its own refresh off the write path.
 
     return IngestRunResult(
         db_path=path,

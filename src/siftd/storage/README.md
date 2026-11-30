@@ -46,6 +46,7 @@ See [Storage](../../../docs/concepts/storage.md) for where data lives, deduplica
 | [sql_helpers.py](sql_helpers.py) | SQL helper utilities for query building and result processing. |
 | [sqlite.py](sqlite.py) | SQLite storage adapter for siftd. |
 | [tags.py](tags.py) | Tag CRUD operations for siftd storage. |
+| [tool_usage.py](tool_usage.py) | Per-conversation tool usage, maintained with the usage rollups. |
 | [turns.py](turns.py) | The one fold from stored events to turns, and the one turn ordinal. |
 | [usage_rollup.py](usage_rollup.py) | Usage rollup — the keystone derived-tier fact table. |
 | [vector_sidecar.py](vector_sidecar.py) | Lossless float32 sidecar for the embedding matrix (schema-independent). |
