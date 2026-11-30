@@ -221,38 +221,44 @@ class Room {
   take(b: Box, lead: number[] | null) { this.boxes.push(b); if (lead) this.leaders.push(lead); }
 }
 
-/** At most this many raster cells: a deep zoom's whole sheet is rastered coarser (a grain counted up to a cell nearer). */
-export const RASTER_CELLS = 1_500_000;
+/** The occupancy's rows (px): a grain is counted up to a row nearer across, never nearer along. */
+export const ROW = 2;
 
 /**
- * Where the grains lie in a frame of px (origin ox, oy; w by h), one cell of c px each, with a summed-area table:
- * whether a box grown by `reach` px holds any grain is one lookup. Each grain marks the one cell its centre is in.
+ * Where the grains lie in a frame of px (origin ox, oy; h tall): each grain's centre filed by its row of ROW px,
+ * each row's x sorted. Whether a box grown by `reach` px holds any grain is a binary search a row it spans: the
+ * cost is the grains, not the frame's area, so a deep zoom's whole sheet is as cheap as the view.
  */
 export class Occupancy {
-  readonly cols: number; readonly rows: number; readonly c: number;
-  private readonly sat: Int32Array;
-  constructor(readonly ox: number, readonly oy: number, w: number, h: number, xs: ArrayLike<number>, ys: ArrayLike<number>, n: number, scale: number, offX = 0, offY = 0) {
-    this.c = Math.max(2, Math.ceil(Math.sqrt((Math.max(1, w) * Math.max(1, h)) / RASTER_CELLS)));
-    this.cols = Math.max(1, Math.ceil(w / this.c)); this.rows = Math.max(1, Math.ceil(h / this.c));
-    const W = this.cols + 1, t = new Int32Array(W * (this.rows + 1));
+  readonly rows: number;
+  private readonly start: Int32Array;
+  private readonly x: Float32Array;
+  constructor(readonly ox: number, readonly oy: number, h: number, xs: ArrayLike<number>, ys: ArrayLike<number>, n: number, scale: number, offX = 0, offY = 0) {
+    this.rows = Math.max(1, Math.ceil(h / ROW));
+    const row = new Int32Array(n), start = new Int32Array(this.rows + 1);
     for (let i = 0; i < n; i++) {
-      const col = Math.floor((xs[i]! * scale + offX - ox) / this.c), row = Math.floor((ys[i]! * scale + offY - oy) / this.c);
-      if (col >= 0 && row >= 0 && col < this.cols && row < this.rows) t[(row + 1) * W + col + 1] = 1;
+      const r = Math.floor((ys[i]! * scale + offY - oy) / ROW);
+      row[i] = r >= 0 && r < this.rows ? r : -1;
+      if (row[i]! >= 0) start[r + 1]!++;
     }
-    for (let j = 1; j <= this.rows; j++) {
-      let run = 0;
-      for (let i = 1; i <= this.cols; i++) { run += t[j * W + i]!; t[j * W + i] = t[(j - 1) * W + i]! + run; }
-    }
-    this.sat = t;
+    for (let r = 0; r < this.rows; r++) start[r + 1]! += start[r]!;
+    const fill = start.slice(0, this.rows), x = new Float32Array(start[this.rows]!);
+    for (let i = 0; i < n; i++) if (row[i]! >= 0) x[fill[row[i]!]!++] = xs[i]! * scale + offX - ox;
+    for (let r = 0; r < this.rows; r++) if (start[r + 1]! - start[r]! > 1) x.subarray(start[r]!, start[r + 1]!).sort();
+    this.start = start; this.x = x;
   }
   /** Whether a box (frame px) grown by `reach` px holds a grain. */
   any(b: Box, reach: number): boolean {
-    const W = this.cols + 1;
-    const c0 = Math.max(0, Math.floor((b[0] - reach - this.ox) / this.c)), c1 = Math.min(this.cols - 1, Math.floor((b[2] + reach - this.ox) / this.c));
-    const r0 = Math.max(0, Math.floor((b[1] - reach - this.oy) / this.c)), r1 = Math.min(this.rows - 1, Math.floor((b[3] + reach - this.oy) / this.c));
-    if (c1 < c0 || r1 < r0) return false;
-    const t = this.sat;
-    return t[(r1 + 1) * W + c1 + 1]! - t[r0 * W + c1 + 1]! - t[(r1 + 1) * W + c0]! + t[r0 * W + c0]! > 0;
+    const r0 = Math.max(0, Math.floor((b[1] - reach - this.oy) / ROW)), r1 = Math.min(this.rows - 1, Math.floor((b[3] + reach - this.oy) / ROW));
+    const lo = b[0] - reach - this.ox, hi = b[2] + reach - this.ox, x = this.x, start = this.start;
+    for (let r = r0; r <= r1; r++) {
+      let a = start[r]!, z = start[r + 1]!;
+      if (a === z || x[z - 1]! < lo || x[a]! > hi) continue;
+      // The first grain at or past lo: inside the box if it is not past hi.
+      while (a < z) { const m = (a + z) >> 1; if (x[m]! < lo) a = m + 1; else z = m; }
+      if (a < start[r + 1]! && x[a]! <= hi) return true;
+    }
+    return false;
   }
 }
 
@@ -304,7 +310,7 @@ export function placeNames(k: number, bound: Box, places: readonly PlaceIn[], gr
   const fx0 = bound[0] * k + 3, fy0 = bound[1] * k + 3, fx1 = bound[2] * k - 3, fy1 = bound[3] * k - 3;
   const reach = foot + NAME_CLEAR;
   const { xs, ys, n } = allOf(grains);
-  const occ = new Occupancy(fx0 - reach - 1, fy0 - reach - 1, fx1 - fx0 + 2 * reach + 2, fy1 - fy0 + 2 * reach + 2, xs, ys, n, k);
+  const occ = new Occupancy(0, fy0 - reach - 1, fy1 - fy0 + 2 * reach + 2, xs, ys, n, k);
   const largest = places.reduce((m, p) => Math.max(m, p.size), 0);
   // Islands first, by their largest place, the islands largest first; then every other place, the larger first.
   const byIsland = new Map<number, PlaceIn[]>();
@@ -387,7 +393,7 @@ export function labelsAt(v: View, names: readonly Label[], grains: readonly Grai
   if (z >= TITLE_ZOOM && hits && grains.length > 0) {
     const reach = foot + NAME_CLEAR;
     const { xs, ys, n: all } = allOf(hits);
-    const occ = new Occupancy(-reach - 1, -reach - 1, v.w + 2 * reach + 2, v.h + 2 * reach + 2, xs, ys, all, v.k, v.w / 2 - v.cx * v.k, v.h / 2 - v.cy * v.k);
+    const occ = new Occupancy(0, -reach - 1, v.h + 2 * reach + 2, xs, ys, all, v.k, v.w / 2 - v.cx * v.k, v.h / 2 - v.cy * v.k);
     let n = 0;
     for (const g of grains) {
       if (n >= TITLES) break;
