@@ -284,15 +284,26 @@ export function sittingsOf(rows: (TurnMetric | undefined)[], starts: number[], g
   return [`${n} ${n === 1 ? 'sitting' : 'sittings'}`, measured.length > 0 ? `${lower(work)} at work` : '', showSpan ? `over ${lower(span)}` : ''].filter(Boolean).join(' · ');
 }
 
-/** The unconformities: a wavy rule across each track at each gap's depth (a path in the depth box's px). */
+/** The unconformities: one quiet 1 px zigzag (2 px from crest to trough) across each track at each gap's depth (a
+ *  path in the depth box's px). Drawn under the tracks, so it never knocks out a curve or a hatch. */
 export function wavesOf(ys: number[], lanes: Lanes): string {
   const spans: [number, number][] = [[lanes.callsX, lanes.callsX + lanes.callsW], [lanes.ctxX, lanes.ctxX + lanes.ctxW], [lanes.timeX, lanes.timeX + lanes.timeW]];
   let d = '';
   for (const y of ys) for (const [a, b] of spans) {
     d += `M${a} ${y}`;
-    for (let x = a + 3, k = 0; x <= b; x += 3, k += 1) d += `L${x} ${y + (k % 2 === 0 ? -1.5 : 1.5)}`;
+    for (let x = a + 3, k = 0; x <= b; x += 3, k += 1) d += `L${x} ${y + (k % 2 === 0 ? -1 : 1)}`;
   }
   return d;
+}
+
+/** A break is left out within this many px of another top's rule, so no rule is ever doubled. */
+export const WAVE_CLEAR = 8;
+
+/** Which gaps are drawn: each but those within `WAVE_CLEAR` px of a kept top's rule that is not the gap's own. */
+export function drawnGaps(gaps: Gap[], tops: Top[], top: number[], h: number): { turn: number; ms: number; y: number }[] {
+  return gaps
+    .map((g) => ({ ...g, y: rowAt(top[g.turn] ?? 0, h) - 0.5 }))
+    .filter((g) => !tops.some((t) => !(t.kind === 'away' && t.turn === g.turn) && Math.abs(t.y - g.y) < WAVE_CLEAR));
 }
 
 /** A model's short word for a top, seven letters at most (`TO ` and it fill the lane): `claude-opus-5-5` OPUS,
@@ -404,13 +415,14 @@ export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prev
     failed: c && c.failed > 0 ? `${c.failed} failed` : '',
     shell,
     model: models.length > 0 && models.some((m) => !prevModels.includes(m)) ? models.join(', ') : '',
+    top: '',
   };
 }
 
 // ---- The source ---------------------------------------------------------------------------------------------------
 const NONE_CURVE: Curve = { name: '', unit: '', lo: '', hi: '', said: '', solid: '', fill: '', wrapped: '', divisions: '', heavy: '', marks: [] };
 const NONE: XRayView = {
-  status: 'none', costBasis: '', rows: [], w: 0, h: 0, lanes: lanesOf(DEFAULT_W), edge: [], mid: [], fine: '', heavyGrid: '', waves: '', sittings: '',
+  status: 'none', costBasis: '', rows: [], w: 0, h: 0, lanes: lanesOf(DEFAULT_W), edge: [], mid: [], fine: '', heavyGrid: '', waves: '', sittings: '', stops: [],
   calls1: '', calls2: '', calls3: '', callRules: '', notches: [], ctx: NONE_CURVE, cost: NONE_CURVE, time: NONE_CURVE, tops: [], read: [],
 };
 
@@ -509,12 +521,18 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
   const starts = turns.map((t) => Date.parse(String(t?.timestamp ?? '')) || 0);
   const gaps = gapsOf(metric, starts);
   const tops = cullTops(topsOf(metric.map((r, t) => r ?? metricOf({ turn: t })), calls, costBasis, gaps, linked), top, H);
-  const waves = wavesOf(gaps.map((g) => rowAt(top[g.turn] ?? 0, H) - 0.5), lanes);
+  // The breaks drawn, and every place `[` and `]` stop: each top kept, and each break drawn whether or not its name was.
+  const breaks = drawnGaps(gaps, tops, top, H);
+  const waves = wavesOf(breaks.map((g) => g.y), lanes);
+  const stops = [...new Set([...tops.map((t) => t.turn), ...breaks.map((g) => g.turn)])].sort((a, b) => a - b);
+  const named = new Map<number, string>(breaks.map((g) => [g.turn, `AWAY ${shortTook(g.ms)}`]));
+  for (const t of tops) named.set(t.turn, t.name);
   let prevModels: string[] = [];
   const read = Array.from({ length: n }, (_, t) => {
     const r = metric[t];
     const at = r?.at || Date.parse(String(turns[t]?.timestamp ?? '')) || 0;
     const out = readOf(r, calls[t], t === 0 ? (r?.models ?? []) : prevModels, at, offset, costBasis);
+    out.top = named.get(t) ?? '';
     if (r && r.models.length > 0) prevModels = r.models;
     return out;
   });
@@ -523,7 +541,7 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
     edge: top.map((t0) => r1(t0 * H)),
     mid: top.map((t0, t) => Math.round((t0 + span[t]! / 2) * H)),
     fine: grid.fine, heavyGrid: grid.heavy, waves, sittings: sittingsOf(metric, starts, gaps), calls1: track.calls[0]!, calls2: track.calls[1]!, calls3: track.calls[2]!, callRules: track.callRules, notches: track.notches,
-    ctx, cost, time, tops, read,
+    ctx, cost, time, tops, read, stops,
   };
 }
 

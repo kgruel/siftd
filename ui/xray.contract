@@ -141,8 +141,9 @@ component XRay
           svg position="absolute" top=0 left=0 width="100%" height="100%" viewBox=`0 0 ${max(1, xray.w)} ${max(1, xray.h)}` preserveAspectRatio="none" aria-hidden=true
             path d=xray.fine fill="none" stroke="line.soft" stroke-width=1 vector-effect="non-scaling-stroke"
             path d=xray.heavyGrid fill="none" stroke="line" stroke-width=1 vector-effect="non-scaling-stroke"
-            // Where the record stops (the person away): an unconformity, wavy, across every track.
-            path d=xray.waves fill="none" stroke="ink" stroke-width=1 vector-effect="non-scaling-stroke"
+            // Where the record stops (the person away): an unconformity, one quiet zigzag across every track, under the
+            // curves and hatches (ink.faint by Day, the structural line by Night).
+            path d=xray.waves fill="none" stroke=(dark ? "line.strong" : "ink.faint") stroke-width=1 vector-effect="non-scaling-stroke" testId="xray-waves"
           // CALLS: seven columns in a fixed order, a cell's upright hatch denser with its count, a failure notched.
           view position="absolute" top=-1 bottom=-1 left=(xray.lanes.callsX - 1) width=(xray.lanes.callsW + 2) box-sizing="border-box"
             border="1px solid var(--line.strong)" aria-hidden=true testId="xray-calls"

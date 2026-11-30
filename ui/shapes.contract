@@ -802,6 +802,8 @@ shape XRayRead
   failed: string
   shell: string
   model: string
+  // The top at this turn, if one is drawn there (a culled break's name too): the readout names it.
+  top: string
 
 shape XRayView
   // ready, or none (the server sent no metrics: a server from before them).
@@ -823,6 +825,8 @@ shape XRayView
   // across every track, a path in px); and the log's foot, the sittings the conversation was worked in.
   waves: string
   sittings: string
+  // Where `[` and `]` stop: the turn of every top kept and of every break drawn, ascending.
+  stops: number[]
   // CALLS: a path of upright hatch a density step (one call; two to four; five and more), the column rules, notches.
   calls1: string
   calls2: string

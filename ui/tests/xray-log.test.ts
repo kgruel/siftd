@@ -253,8 +253,36 @@ test('sittings: where the person went away 45 minutes or more, the record stops,
   expect(v.tops.map((t) => [t.turn, t.kind, t.name])).toEqual([[2, 'away', 'AWAY 3H']]);
   expect(v.waves.startsWith(`M${v.lanes.callsX} ${v.tops[0]!.y}`)).toBe(true);
   expect(v.sittings).toBe('2 sittings · 4m at work · over 3h 22m');
+  expect(v.stops).toEqual([2]);
+  expect(v.read[2]!.top).toBe('AWAY 3H');
+  // One quiet zigzag: a crest and a trough 1 px either side of the rule.
+  expect(v.waves).toContain(`L${v.lanes.callsX + 3} ${v.tops[0]!.y - 1}L${v.lanes.callsX + 6} ${v.tops[0]!.y + 1}`);
   // One sitting still says its span when the span is a tenth or more over the work (turns every 10 minutes here).
   expect(xrayOf(conv([{ ms: 60_000 }, { ms: 60_000 }]), 348, 600).sittings).toBe('1 sitting · 2m at work · over 11m');
   expect(xrayOf(conv([{ ms: 590_000 }, { ms: 600_000 }]), 348, 600).sittings).toBe('1 sitting · 19m 50s at work');
   expect(xrayOf(conv([{ ms: null }]), 348, 600).sittings).toBe('1 sitting');
+});
+
+test('every break drawn can be stepped to, named or not; none is drawn within 8 px of another top\'s rule', () => {
+  // Nine sittings in 40 turns on a short box: their names cannot all fit, their breaks are all drawn and all stops.
+  const specs = Array.from({ length: 40 }, () => ({ ms: 60_000 } as Spec));
+  const c = conv(specs);
+  let at = Date.parse(c.turn_metrics.rows[0]!.started_at);
+  c.turn_metrics.rows.forEach((r, i) => { if (i > 0) at += i % 4 === 0 ? 2 * 3_600_000 : 120_000; r.started_at = new Date(at).toISOString(); });
+  const v = xrayOf(c, 348, 300);
+  const gapTurns = [4, 8, 12, 16, 20, 24, 28, 32, 36];
+  expect(v.tops.filter((t) => t.kind === 'away').length).toBeLessThan(gapTurns.length);
+  expect(v.stops).toEqual(gapTurns);
+  for (const t of gapTurns) expect(v.read[t]!.top).toBe('AWAY 2H');
+  // A break at the depth of a compaction is not drawn over its rule (and is not a stop of its own).
+  const specs2: Spec[] = Array.from({ length: 6 }, (_, i) => ({ ctx: 80_000 + i * 1000, ms: 60_000 }));
+  specs2[3] = { ctx: 10_000, ms: 60_000 };
+  const c2 = conv(specs2);
+  c2.turn_metrics.rows[3]!.started_at = new Date(Date.parse(c2.turn_metrics.rows[2]!.started_at) + 3 * 3_600_000).toISOString();
+  c2.turn_metrics.rows[4]!.started_at = new Date(Date.parse(c2.turn_metrics.rows[3]!.started_at) + 600_000).toISOString();
+  c2.turn_metrics.rows[5]!.started_at = new Date(Date.parse(c2.turn_metrics.rows[4]!.started_at) + 600_000).toISOString();
+  const v2 = xrayOf(c2, 348, 600);
+  expect(v2.tops.map((t) => [t.turn, t.kind])).toEqual([[3, 'compacted']]);
+  expect(v2.waves).toBe('');
+  expect(v2.stops).toEqual([3]);
 });

@@ -985,20 +985,21 @@ component App
     if xrayPending >= 0
       scrollIntoView(`turn-${xrayPending}`)
       xrayPending = -1
-  // In a conversation: `x` latches the log (wide only); `[` and `]` step the cursor from formation top to top.
+  // In a conversation: `x` latches the log (wide only); `[` and `]` step the cursor from stop to stop: every formation
+  // top kept, and every break in the record drawn, named or not (lib/xray.ts `stops`).
   action xrayKey(k: string)
     if k == "x" and wide
       toggleXray()
     if k == "]" and xrayOpen and wide
-      match xray.tops.filter(t => t.turn > turnAt).at(0)
+      match xray.stops.filter(t => t > turnAt).at(0)
         case some(t)
-          xrayStep(t.turn)
+          xrayStep(t)
         case none
           xrayPending = xrayPending
     if k == "[" and xrayOpen and wide
-      match xray.tops.filter(t => t.turn < turnAt).at(-1)
+      match xray.stops.filter(t => t < turnAt).at(-1)
         case some(t)
-          xrayStep(t.turn)
+          xrayStep(t)
         case none
           xrayPending = xrayPending
   // ATLAS in the related paper: this bore on the sheet, the sheet centred on it and drawn in close.
