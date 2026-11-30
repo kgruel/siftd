@@ -396,6 +396,8 @@ export interface Relief {
   summits: Map<number, { x: number; y: number; d: number; i: number }>;
   /** Per cluster id, the box round its members (sheet units), for a glide that frames it. */
   boxes: Map<number, [number, number, number, number]>;
+  /** Per cluster id, the island its summit stands on (a piece of first-level ground; a place on none is its own, < 0). */
+  islands: Map<number, number>;
   ms: number;
 }
 
@@ -431,7 +433,14 @@ export function reliefOf(seq: number, x: Float32Array, y: Float32Array, n: numbe
     else { if (x[i]! < b[0]) b[0] = x[i]!; if (y[i]! < b[1]) b[1] = y[i]!; if (x[i]! > b[2]) b[2] = x[i]!; if (y[i]! > b[3]) b[3] = y[i]!; }
   }
   const ground = groundOn(g, levels);
-  return { seq, sigma, cell, levels, grid: g, lines: contours(g, levels, s * 0.35, ground), ground, summits, boxes, ms: 0 };
+  const pieces = groundsOf(g, levels[0] ?? 1);
+  const islands = new Map<number, number>();
+  for (const [id, top] of summits) {
+    const i = Math.min(g.nx - 1, Math.max(0, Math.round((top.x - g.x0) / g.s))), j = Math.min(g.ny - 1, Math.max(0, Math.round((top.y - g.y0) / g.s)));
+    const label = pieces.label[j * g.nx + i]!;
+    islands.set(id, label >= 0 ? label : -1 - id);
+  }
+  return { seq, sigma, cell, levels, grid: g, lines: contours(g, levels, s * 0.35, ground), ground, summits, boxes, islands, ms: 0 };
 }
 
 /** Whether ground at a sheet point reaches the second level: the piece of first-level ground under it, on this grid. */

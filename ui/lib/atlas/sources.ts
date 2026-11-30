@@ -16,7 +16,7 @@ import { harnessKey, harnessName } from '../table';
 import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, type AtlasData } from './data';
 import { placeToken, readAtlasToken } from './mesh';
 import { claimOf, closeClaim, papersOf, NO_PAPERS } from './claim';
-import { labelsAt, type GrainIn, type PlaceIn } from './names';
+import { labelsAt, nameParts, type GrainIn, type Label, type PlaceIn, type Spot } from './names';
 import { corpusOf, costSteps, keeps, surveyOf, UNPRICED, zMaxOf } from './sheet';
 import { BEAD_R, SQUARE_HALF, growOf, BEADS } from './draw-sizes';
 import { drawnHalf, hotOf, lensCard, placeCard, ON_GRAIN, threadsOf } from './lens';
@@ -87,8 +87,9 @@ export function placesOf(a: AtlasData, t: Targets | undefined, w = 0, h = 0, on:
         square: squareOf(x, y),
         gx: Math.round(g.x * 1000) / 1000, gy: Math.round(g.y * 1000) / 1000, gz: Math.round(g.z * 1000) / 1000,
         on: on.has(c.id),
-        head: c.name.split(' / ')[0] ?? '',
-        term: c.name.split(' / ').slice(1).join(' / '),
+        // The workspace is the head only when the name begins with it (else both words are terms).
+        head: c.workspace && c.name.startsWith(`${c.workspace.name} / `) ? c.workspace.name : '',
+        term: c.workspace && c.name.startsWith(`${c.workspace.name} / `) ? c.name.slice(c.workspace.name.length + 3) : c.name,
       };
     })
     .sort((p, q) => q.kept - p.kept || q.size - p.size || p.id - q.id);
@@ -97,23 +98,27 @@ export function placesOf(a: AtlasData, t: Targets | undefined, w = 0, h = 0, on:
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 
 /** The costliest kept grains in a view, and how many grains are in it. */
-function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, v: View, z: number): { grains: GrainIn[]; inView: number } {
+function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, v: View, z: number): { grains: GrainIn[]; inView: number; spots: Spot[] } {
   const r = mapRect(v.w, v.h);
   const x0 = toSheetX(v, r.x0), x1 = toSheetX(v, r.x1), y0 = toSheetY(v, r.y0), y1 = toSheetY(v, r.y1);
   const of = t ? corpusOf(a, t) : null;
   const steps = t ? costSteps(t.cost) : null;
   const cand: { p: number; cost: number }[] = [];
+  const inside: number[] = [];
   let inView = 0;
   for (let p = 0; p < a.n; p++) {
     const x = a.x[p]!, y = a.y[p]!;
     if (x < x0 || x > x1 || y < y0 || y > y1) continue;
     inView++;
+    inside.push(p);
     const i = of ? of[p]! : -1;
     if (!t || i < 0 || t.f[i]! & HELD || !Number.isFinite(t.cost[i]!)) continue;
     cand.push({ p, cost: t.cost[i]! });
   }
   cand.sort((p, q) => q.cost - p.cost || p.p - q.p);
   const beads = inView <= BEADS;
+  // Every grain in view as it is drawn, for the names to stand clear of.
+  const spots: Spot[] = inside.map((p) => ({ x: (a.x[p]! - v.cx) * v.k + v.w / 2, y: (a.y[p]! - v.cy) * v.k + v.h / 2, r: drawnHalf(t, of, p, z, beads) }));
   const grains: GrainIn[] = [];
   for (const { p, cost } of cand.slice(0, 40)) {
     const i = of![p]!, c = corpus?.[i];
@@ -121,7 +126,7 @@ function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Convers
     const st = steps![i]!, s = st === UNPRICED ? 1 : st;
     grains.push({ id: c.id, title: sheetTitleOf(c), cost, x: a.x[p]!, y: a.y[p]!, r: (beads ? BEAD_R[s]! : SQUARE_HALF[s]!) * growOf(z) });
   }
-  return { grains, inView };
+  return { grains, inView, spots };
 }
 
 /** A title printed on the sheet: a sub-agent by the task its parent gave it (its opening is its brief, "You are…"). */
@@ -129,6 +134,10 @@ const sheetTitleOf = (c: Conversation): string => (c.kin === 'subagent' && c.age
 const titleOf = (c: Conversation): string => (c.opening !== '' ? c.opening.slice(0, 160) : c.agent !== '' ? `${c.agent} · ${c.name}` : c.name);
 
 const NO_CLAIM: AtlasView['claim'] = { ...NO_PAPERS, labs: [] };
+
+/** The names as last placed (at the settled view), for the draw: it knocks the linework out behind them and leads each to its summit. */
+let placed: { seq: number; labels: Label[] } = { seq: -1, labels: [] };
+export const placedNames = (seq: number): Label[] => (placed.seq === seq ? placed.labels : []);
 
 export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, w: number, h: number, vx: number, vy: number, vz: number, claim: string, stack: string, draft: string): AtlasView {
   const say = sayOf(a.status, a.hint);
@@ -140,9 +149,28 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
   if (ready && w > 0 && h > 0) {
     const v = viewOf(a.extent, w, h, vx, vy, vz, zMaxOf(a, w, h));
     const z = v.k / fitScale(a.extent, w, h);
-    const { grains, inView } = grainsIn(a, t, corpus, v, z);
-    const ins: PlaceIn[] = places.map((p) => ({ id: p.id, name: p.name, size: p.size, x: p.x, y: p.y, token: p.token, on: p.on }));
-    labels = labelsAt(v, ins, grains, z, inView);
+    const { grains, spots } = grainsIn(a, t, corpus, v, z);
+    const big = new Set([...a.clusters].sort((p, q) => q.size - p.size || p.id - q.id).slice(0, 5).map((c) => c.id));
+    // Each island's box: the union of its places' boxes.
+    const islandBox = new Map<number, [number, number, number, number]>();
+    for (const c of a.clusters) {
+      const isl = s!.relief.islands.get(c.id) ?? -1 - c.id, b = s!.relief.boxes.get(c.id);
+      if (!b) continue;
+      const u = islandBox.get(isl);
+      islandBox.set(isl, u ? [Math.min(u[0], b[0]), Math.min(u[1], b[1]), Math.max(u[2], b[2]), Math.max(u[3], b[3])] : [...b]);
+    }
+    const ins: PlaceIn[] = places.map((p) => {
+      const c = a.clusters.find((k) => k.id === p.id)!;
+      return {
+        id: p.id, name: p.name, workspace: c.workspace?.name ?? '', size: p.size, x: p.x, y: p.y,
+        box: s!.relief.boxes.get(p.id) ?? [p.x, p.y, p.x, p.y], island: s!.relief.islands.get(p.id) ?? -1 - p.id,
+        around: islandBox.get(s!.relief.islands.get(p.id) ?? -1 - p.id) ?? s!.relief.boxes.get(p.id) ?? [p.x, p.y, p.x, p.y],
+        token: p.token, on: p.on, big: big.has(p.id),
+      };
+    });
+    const at = labelsAt(v, ins, grains, z, spots);
+    placed = { seq: a.seq, labels: at };
+    labels = at.map((l) => ({ key: l.key, kind: l.kind, place: l.place, id: l.id, text: l.text, token: l.token, x: l.x, y: l.y, dx: l.dx, dy: l.dy, w: l.w, h: l.h, track: l.track, tone: l.tone, height: l.height, on: l.on, term: l.term, px: l.px }));
   }
   const poly = closeClaim(claimOf(claim));
   const papers = ready && poly.length >= 6 ? papersOf(poly, a, t, corpus, squareOf) : NO_CLAIM;

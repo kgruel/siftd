@@ -647,6 +647,8 @@ shape AtlasLabel
   height: string
   on: bool
   term: string
+  // The stamp's size: 11, or 22 for the five largest places (a title's is its own, 12).
+  px: number
 
 // A claim drawn on the sheet: its token, and its papers (grains inside, the kept of them, their cost and labs).
 shape AtlasClaim

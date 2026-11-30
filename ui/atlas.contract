@@ -24,24 +24,20 @@ fn writtenAs(t: string, i: number, meshes: Mesh[]): string =
     case none => t
   }
 
-// A place's name at rest: a stamp on its own ground (the ground masked behind it, so no line runs through a
-// letter), unboxed and quieter than a key. Pointed at, it is a key: the box, its edge and the sun's offset.
+// A place's name at rest: words on open ground (no grain is under a name; the sheet knocks its linework out
+// behind it), unboxed and quieter than a key. Pointed at, it is a key: the box, its edge and the sun's offset.
+// Its padding and border are lib/atlas/names.ts `BLOCK_PAD_X`, `BLOCK_PAD_Y`, `BLOCK_BORDER`: change both.
 style AtlasName
   appearance="none"
   cursor="pointer"
   box-sizing="border-box"
   display="flex"
+  flex-direction="column"
   align-items="center"
-  justify-content="center"
-  height=20
-  padding="0 4px"
+  gap=1
+  padding="2px 4px"
   border="1.5px solid transparent"
   border-radius=2
-  background-color="page"
-  font-family="Departure Mono, Martian Mono, monospace"
-  font-size=11
-  line-height="12px"
-  text-transform="uppercase"
   white-space="nowrap"
   :hover
     background-color="raised"
@@ -156,19 +152,19 @@ component AtlasPage
               view position="absolute" left=18 top=18 width=max(0, aw - 36) height=max(0, ah - 36) overflow="hidden" pointer-events="none" aria-hidden=true testId="atlas-names"
                 for l in atlas.labels key=l.key
                   if l.kind == "place"
-                    column position="absolute" left=0 top=0 width=l.w align-items="center" pointer-events="none"
+                    // A place: its workspace stamped (11 px, or 22 for the five largest), its term and spot height beneath; or terms alone.
+                    view class=AtlasName position="absolute" left=0 top=0 width=l.w height=l.h pointer-events="auto" tabindex=-1
                       translate=`${round((l.x - ax) * k + aw / 2) + l.dx - 18}px ${round((l.y - ay) * k + ah / 2) + l.dy - 18}px`
                       transition=(gliding and not still ? "translate 160ms cubic-bezier(0.23, 1, 0.32, 1)" : "none")
-                      view class=AtlasName press=write(l.token) pointerdown=holdName hover=nameOver pointer-events="auto" letter-spacing=`${l.track}px` color=(l.on ? "kept.ink" : l.tone) -exact-hit-slop=2 title=`Sift by ${l.text}` testId=`atlas-name-${l.place}`
-                        text l.text
-                      row align-items="center" gap=2 height=13 padding="0 2px" background-color="page" color="ink.soft" flex="none"
+                      press=write(l.token) pointerdown=holdName hover=nameOver title=`Sift by ${l.text != "" ? `${l.text} / ` : ""}${l.term}` testId=`atlas-name-${l.place}`
+                      if l.text != ""
+                        text l.text font-family="Departure Mono, Martian Mono, monospace" font-size=l.px line-height=(l.px > 11 ? "24px" : "12px") letter-spacing=`${l.track}px` text-transform="uppercase" color=(l.on ? "kept.ink" : l.tone)
+                      row align-items="center" height=13 flex="none"
                         if l.term != ""
-                          text l.term class=Fact font-size=11 line-height="13px" color=(l.on ? "kept.ink" : "ink.soft") margin-right=3
-                        svg width=7 height=6 viewBox="0 0 7 6" flex="none"
-                          path d="M3.5 0L7 6H0Z" fill="currentColor"
-                        text l.height class=Fact font-size=11 line-height="13px"
+                          text l.term class=Fact font-size=11 line-height="13px" color=(l.on ? "kept.ink" : "ink.soft") margin-right=5
+                        text l.height class=Fact font-size=11 line-height="13px" color="ink.soft"
                   else
-                    view position="absolute" left=0 top=0 width=l.w height=l.h padding="2px" box-sizing="border-box" background-color="page" pointer-events="none"
+                    view position="absolute" left=0 top=0 width=l.w height=l.h padding="2px" box-sizing="border-box" pointer-events="none"
                       translate=`${round((l.x - ax) * k + aw / 2) + l.dx - 18}px ${round((l.y - ay) * k + ah / 2) + l.dy - 18}px`
                       transition=(gliding and not still ? "translate 160ms cubic-bezier(0.23, 1, 0.32, 1)" : "none")
                       text l.text font-size=12 font-weight=500 line-height="15px" color="ink" white-space="nowrap"
@@ -312,9 +308,10 @@ component AtlasPage
                       border-bottom="1px solid var(--line.soft)" testId=`gaz-${p.id}`
                       // The term tells a place from its neighbours, so it is always whole; the workspace gives way.
                       row flex=1 min-width=0 align-items="baseline" white-space="nowrap"
-                        text p.head font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink.soft" : "ink.mute") flex="0 1 auto" min-width=0 overflow="hidden" text-overflow="ellipsis"
+                        if p.head != ""
+                          text p.head font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink.soft" : "ink.mute") flex="0 1 auto" min-width=0 overflow="hidden" text-overflow="ellipsis" margin-right=4
                         if p.term != ""
-                          text `/ ${p.term}` font-size=12.5 line-height="16px" margin-left=4 color=(p.on ? "kept.ink" : p.kept > 0 ? "ink" : "ink.mute") flex="none"
+                          text (p.head != "" ? `/ ${p.term}` : p.term) font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink" : "ink.mute") flex="none"
                       text p.square class=Stamp color="ink.soft" flex="none" width=21
                       text `${grouped(p.kept)}/${grouped(p.size)}` class=Fact font-size=11 color=(p.kept > 0 ? "ink.soft" : "ink.mute") flex="none" text-align="right" width=66
                       text p.cost class=Fact font-size=11 color="ink.soft" flex="none" text-align="right" width=46

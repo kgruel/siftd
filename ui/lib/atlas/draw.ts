@@ -21,7 +21,7 @@ import { readAtlasToken } from './mesh';
 import { LIT, PLAIN, SHADE, isIndex, type Lines } from './relief';
 import { UNPRICED, corpusOf, costSteps, covers, cutFor, surveyOf, type Cut, type Survey, zMaxOf } from './sheet';
 import { COLLAR, GLIDE_MS, between, ease, fitScale, mapRect, toPxX, toPxY, toSheetX, toSheetY, viewOf, type View } from './view';
-import { seen } from './sources';
+import { placedNames, seen } from './sources';
 import { hotOf, lensCard, threadsOf } from './lens';
 import { claimOf, closeClaim } from './claim';
 import { BEADS, BEAD_R, HELD_SIZE, SQUARE_HALF, growOf } from './draw-sizes';
@@ -120,6 +120,7 @@ const TICK_STEPS = [100, 50, 25, 10, 5, 2.5, 1, 0.5] as const;
 const snap = (v: number, scale: number) => (Math.round(v * scale - 0.5) + 0.5) / scale;
 const whole1 = (v: number, scale: number) => Math.round(v * scale) / scale;
 
+let seqOfCollar = -1;
 function drawCollar(c: C, P: Paint, G: Ground, v: View, scale: number) {
   const r = mapRect(v.w, v.h);
   const x0 = toSheetX(v, r.x0), x1 = toSheetX(v, r.x1), y0 = toSheetY(v, r.y0), y1 = toSheetY(v, r.y1);
@@ -141,7 +142,9 @@ function drawCollar(c: C, P: Paint, G: Ground, v: View, scale: number) {
     c.moveTo(r.x1, py); c.lineTo(r.x1 + len, py);
   }
   c.stroke();
-  // Crosses at every fourth crossing, 7 px, inside the map.
+  // Crosses at every fourth crossing, 7 px, inside the map (none behind a name).
+  c.save();
+  knockout(c, v, seqOfCollar);
   c.strokeStyle = G.cross;
   c.beginPath();
   for (let gx = Math.ceil(x0 / crossEvery) * crossEvery; gx <= x1; gx += crossEvery) {
@@ -155,6 +158,7 @@ function drawCollar(c: C, P: Paint, G: Ground, v: View, scale: number) {
     }
   }
   c.stroke();
+  c.restore();
   // The index grid's letters and numbers, stamped in the collar, each at the middle of its square's visible span.
   c.fillStyle = G.stamp;
   c.font = `11px ${STAMP}`;
@@ -215,6 +219,54 @@ function drawRelief(c: C, P: Paint, G: Ground, v: View, lines: Lines, over = fal
   c.lineJoin = 'miter';
   void styles;
   return drawn;
+}
+
+// ---- The names' room, the spot heights and their leaders ------------------------------------------------
+// A name stands on open ground (names.ts), so no grain is under it; behind it the sheet knocks out its
+// linework alone (contours, the graticule's crosses, threads, a claim's hatch), 2 px round the name's box.
+// The spot height is a 5 px triangle on the ground at the summit (ink by Day, chalk by Night, a 1 px halo of
+// the floor so it reads on grains); a 1 px leader joins a name standing off its summit to the triangle.
+
+const KNOCK = 2;
+/** The map with every name's box (and 2 px) taken out: a clip for linework. */
+export function knockout(c: C, v: View, seq: number) {
+  const r = mapRect(v.w, v.h);
+  c.beginPath();
+  c.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+  for (const l of placedNames(seq)) {
+    const x = Math.round(toPxX(v, l.x)) + l.dx, y = Math.round(toPxY(v, l.y)) + l.dy;
+    c.rect(x - KNOCK, y - KNOCK, l.w + 2 * KNOCK, l.h + 2 * KNOCK);
+  }
+  c.clip('evenodd');
+}
+
+function drawSpotHeights(c: C, P: Paint, a: AtlasData, s: Survey, v: View, scale: number) {
+  const r = mapRect(v.w, v.h);
+  const ink = P.t.ink, floor = P.t.page;
+  // Leaders first, under the triangles: from the summit to the nearest point of the name's box.
+  c.strokeStyle = rgba(P.t['ink.mute'], 0.9);
+  c.lineWidth = 1;
+  c.beginPath();
+  for (const l of placedNames(a.seq)) {
+    if (l.kind !== 'place') continue;
+    const sx = Math.round(toPxX(v, l.x)), sy = Math.round(toPxY(v, l.y));
+    const bx = sx + l.dx, by = sy + l.dy;
+    const ex = Math.max(bx, Math.min(bx + l.w, sx)), ey = Math.max(by, Math.min(by + l.h, sy));
+    const d = Math.hypot(ex - sx, ey - sy);
+    if (d < 6) continue;
+    c.moveTo(sx + ((ex - sx) / d) * 4, sy + ((ey - sy) / d) * 4);
+    c.lineTo(ex, ey);
+  }
+  c.stroke();
+  for (const top of s.relief.summits.values()) {
+    const x = Math.round(toPxX(v, top.x) * scale) / scale, y = Math.round(toPxY(v, top.y) * scale) / scale;
+    if (x < r.x0 + 4 || x > r.x1 - 4 || y < r.y0 + 4 || y > r.y1 - 4) continue;
+    c.beginPath();
+    c.moveTo(x, y - 3); c.lineTo(x + 2.5, y + 2); c.lineTo(x - 2.5, y + 2); c.lineTo(x, y - 3);
+    c.strokeStyle = floor; c.lineWidth = 2; c.lineJoin = 'round'; c.stroke();
+    c.fillStyle = ink; c.fill();
+  }
+  c.lineJoin = 'miter';
 }
 
 // ---- Claims that stand -----------------------------------------------------------------------------------
@@ -337,8 +389,9 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
   const pad = 6, x0 = r.x0 - pad, x1 = r.x1 + pad, y0 = r.y0 - pad, y1 = r.y1 + pad;
   const half = v.w / 2 - v.cx * v.k, halfY = v.h / 2 - v.cy * v.k, k = v.k, X = a.x, Y = a.y;
   // Beads below BEADS in view, squares above; a little either side holds the mode while the count wavers.
-  // Beads by the grains in view at the last frame (a whole frame's count, not the hit grid's cells).
-  const about = lastInView;
+  // Beads by the grains in view, counted in this frame (a cheap pass: no paint), with the hysteresis.
+  let about = 0;
+  for (let p = 0; p < a.n; p++) { const x = X[p]! * k + half, y = Y[p]! * k + halfY; if (x >= x0 && x <= x1 && y >= y0 && y <= y1) about++; }
   beadMode = beadMode ? about <= BEADS * 1.1 : about <= BEADS * 0.9;
   const beads = beadMode;
   const px = (q: number) => Math.round(q * scale) / scale;
@@ -430,10 +483,8 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
       }
     }
   }
-  lastInView = inView;
   return { inView, beads, painted };
 }
-let lastInView = Infinity;
 
 // ---- atlasSheet -----------------------------------------------------------------------------------------
 
@@ -467,12 +518,11 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   const t = targetsFor(fieldSeq);
   c.globalCompositeOperation = 'source-over';
   c.clearRect(0, 0, frame.width, frame.height);
+  seqOfCollar = a.seq;
   drawCollar(c, P, G, v, frame.scale);
   const r = mapRect(v.w, v.h);
   c.save();
-  c.beginPath();
-  c.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
-  c.clip();
+  knockout(c, v, a.seq);
   // The ground is re-cut for the view once it settles (sheet.ts `cutFor`); while the hand moves, the last cut
   // where it covers the view, else the whole sheet's.
   const settled = !gliding && Math.abs(vx - ax) < 1e-6 && Math.abs(vy - ay) < 1e-6 && Math.abs(vz - az) < 1e-6;
@@ -481,9 +531,19 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   const lines = lastCut && covers(lastCut, v) ? lastCut.lines : cutFor(a, s, home).lines;
   seen.segments = drawRelief(c, P, G, v, lines);
   for (const k of claimsIn(stack, draft, a.survey)) drawClaim(c, G, v, k.poly, k.draft, k.negate, frame.scale);
+  c.restore();
+  // The grains, whole: no name covers one, so nothing is clipped from them.
+  c.save();
+  c.beginPath();
+  c.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+  c.clip();
   const pass = drawGrains(c, P, a, t, v, v.k / fitScale(a.extent, frame.width, frame.height), frame.scale);
+  c.restore();
   // The hill's top is the figure: the index lines and the summits' rings are stroked again over the grains.
+  c.save();
+  knockout(c, v, a.seq);
   drawRelief(c, P, G, v, lines, true);
+  drawSpotHeights(c, P, a, s, v, frame.scale);
   c.restore();
   seen.inView = pass.inView;
   seen.beads = pass.beads;
@@ -521,11 +581,8 @@ export function drawOver(c: C, args: any[], frame: Frame): boolean {
   const dark = schemeOf(c);
   const P = paint(dark, false), G = groundOf(P);
   c.clearRect(0, 0, frame.width, frame.height);
-  const r = mapRect(view.w, view.h);
   c.save();
-  c.beginPath();
-  c.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
-  c.clip();
+  knockout(c, view, a.seq);
   if (claim !== '') {
     // While drawn, the stroke as the hand made it; let go, the claim as it is written (closed, simplified, or a box).
     const poly = claimDrag ? claimOf(claim) : closeClaim(claimOf(claim));
