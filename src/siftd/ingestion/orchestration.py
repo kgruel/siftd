@@ -947,9 +947,7 @@ def ingest_all(
                     on_file(source, outcome)
                 emit_event(outcome, conversation=conversation)
         except sqlite3.IntegrityError as e:
-            conn.rollback()
-            _invalidate_lookups(run)
-            reset_blob_batch()
+            _rollback(conn, run)
             error_msg = str(e)
             # Check specifically for duplicate conversation (harness_id, external_id)
             # SQLite format: "UNIQUE constraint failed: conversations.harness_id, conversations.external_id"
@@ -978,7 +976,7 @@ def ingest_all(
                         existing = find_conversation_by_external_id(conn, h_id, conv.external_id)
                     if existing:
                         location = source.as_path
-                        # Upsert, not insert: the conn.rollback() above has
+                        # Upsert, not insert: the rollback above has
                         # resurrected any ingested_files row this file's
                         # transaction had deleted (the re-ingest branch DELETEs
                         # the old row before re-storing), so a row is normally
@@ -1022,8 +1020,7 @@ def ingest_all(
                         "conversation could not be resolved; leaving bookkeeping untouched"
                     )
                 except Exception as repair_error:  # noqa: BLE001 — reported, never re-raised
-                    conn.rollback()
-                    _invalidate_lookups(run)
+                    _rollback(conn, run)
                     logger.warning(
                         f"Could not repair duplicate-conversation collision on "
                         f"{file_path}: {repair_error}"
@@ -1041,9 +1038,7 @@ def ingest_all(
             )
 
         except Exception as e:
-            conn.rollback()
-            _invalidate_lookups(run)
-            reset_blob_batch()
+            _rollback(conn, run)
             _record_file_error(
                 conn, source, adapter, file_path, str(e), stats, on_file, emit_event,
                 known_hash=current_hash, known_stat=st,
@@ -1268,9 +1263,23 @@ class _Run:
     spellings: dict[str, dict[str, list[str]]] = field(default_factory=dict)
 
 
-def _invalidate_lookups(run: _Run) -> None:
-    """Drop the memo after a rollback: every id in it may have just ceased to exist."""
+def _rollback(conn: sqlite3.Connection, run: _Run) -> None:
+    """Roll back, and release everything the discarded transaction had memoized.
+
+    One door for a reason. A rollback discards two run-scoped memories that are only
+    valid while the transaction that filled them is alive -- the lookup memo
+    (``run.lookups``: harness/provider/model/tag ids, which a later write would turn
+    into dangling references that deferred foreign keys only mention at COMMIT) and
+    the blob batch (rows queued for `executemany`, which would otherwise be flushed
+    into the *next* transaction). Keeping "roll back" and "forget" at every call site
+    meant the DECLINE path was safe only by accident -- `_plan` does not touch the
+    memo today, and nothing would have caught it if it started to. Now the
+    forgetfulness is structural, and `tests/architecture/test_rollback_is_one_door.py`
+    refuses a bare ``conn.rollback()`` in this module.
+    """
+    conn.rollback()
     run.lookups.clear()
+    reset_blob_batch()
 
 
 def _adopt_other_spellings(conn, run: _Run, harness_name: str, file_path: str, scanned_as: str) -> None:
@@ -1575,8 +1584,7 @@ def _ingest_file(
     if plan.action is _Action.DECLINE:
         # Nothing was written: release the write lock the lookup took, so a tag on
         # another connection is not held out until the next source commits.
-        conn.rollback()
-        reset_blob_batch()
+        _rollback(conn, run)
         return "skipped (tags)", None
     if plan.action is _Action.SETTLE:
         assert plan.target is not None
