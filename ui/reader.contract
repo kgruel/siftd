@@ -235,6 +235,18 @@ component Reader
                     text l.name
                     view flex="none" width=monoBox(grouped(l.count), 11)
                       text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
+              // The bore's papers, with the X-Ray latched: each a latching key with its count, opening a ruled section
+              // at the top of the transcript; one with nothing in it sits flush, as a layer key does. They stand at the
+              // right of the bank's first row, between the two groups, so where the second group already breaks to a
+              // row of its own (every long conversation's) latching XRAY moves no key and no line of the transcript.
+              if wide and xrayOpen
+                row gap=4 align-items="center" flex="none" margin-left="auto" role="group" aria-label="The bore's papers" testId="papers"
+                  for p in ["files", "related", "swarm"] key=p
+                    LayerKey(name=`paper-${p}`, said=`${p}: ${paperCount(p, files, related, swarm)}. ${passes(papers, p) ? "Put it away." : "Open it."}`, tid=`paper-${p}`, on=passes(papers, p),
+                      off=(p == "files" ? files.status != "ready" or (files.recorded and files.files.length == 0) : paperCount(p, files, related, swarm) == "0"), still=still, press=togglePaper(p))
+                      text p
+                      view flex="none" width=monoBox(paperCount(p, files, related, swarm), 11)
+                        text paperCount(p, files, related, swarm) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(passes(papers, p) ? "key.on.ink" : "ink.soft")
               row gap=4 align-items="center" flex-wrap="wrap" row-gap=8 min-width=0
                 // Each key a box of its own but the last two, which share one (one key, when it is alone).
                 for k, i in done key=k.key
@@ -247,17 +259,6 @@ component Reader
                           text l.name
                           view flex="none" width=monoBox(grouped(l.count), 11)
                             text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
-              // The bore's papers, with the X-Ray latched: each a latching key with its count, opening a ruled section
-              // at the top of the transcript; one with nothing in it sits flush, as a layer key does.
-              if wide and xrayOpen
-                row gap=4 align-items="center" flex="none" margin-left="auto" role="group" aria-label="The bore's papers" testId="papers"
-                  for p in ["files", "related", "swarm"] key=p
-                    LayerKey(name=`paper-${p}`, said=`${p}: ${paperCount(p, files, related, swarm)}. ${passes(papers, p) ? "Put it away." : "Open it."}`, tid=`paper-${p}`, on=passes(papers, p),
-                      off=(p == "files" ? files.status != "ready" or (files.recorded and files.files.length == 0) : paperCount(p, files, related, swarm) == "0"), still=still, press=togglePaper(p))
-                      text p
-                      view flex="none" width=monoBox(paperCount(p, files, related, swarm), 11)
-                        text paperCount(p, files, related, swarm) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(passes(papers, p) ? "key.on.ink" : "ink.soft")
-
             scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0
               border-top="1px solid var(--line)" padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") testId="reader-scroll"
               column gap=36 opacity=(loading ? 0.45 : 1)

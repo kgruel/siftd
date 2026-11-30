@@ -165,7 +165,7 @@ component XRay
               path d=xray.ctx.wrapped fill="none" stroke="ink" stroke-width=1 stroke-dasharray="1 2" vector-effect="non-scaling-stroke"
               path d=xray.ctx.solid fill="none" stroke="ink" stroke-width=1 vector-effect="non-scaling-stroke"
             for m in xray.ctx.marks key=m.y
-              text m.label class=Stamp color="ink" position="absolute" top=(m.y + 2) left=m.x padding="0 1px" background-color="page"
+              text m.label class=Stamp color="ink" position="absolute" top=(m.y + 2 > xray.h - 13 ? m.y - 13 : m.y + 2) left=m.x padding="0 1px" background-color="page"
           // TIME: each turn's duration a bar from the left on a log scale (1 s to 1 h); one longer comes round again.
           view position="absolute" top=-1 bottom=-1 left=(xray.lanes.timeX - 1) width=(xray.lanes.timeW + 2) box-sizing="border-box"
             border="1px solid var(--line.strong)" aria-hidden=true testId="xray-time"
@@ -176,7 +176,7 @@ component XRay
               path d=xray.time.solid fill="none" stroke="ink.faint" stroke-width=1 vector-effect="non-scaling-stroke"
               path d=xray.time.wrapped fill="none" stroke="ink" stroke-width=1 stroke-dasharray="1 2" vector-effect="non-scaling-stroke"
             for m in xray.time.marks key=m.y
-              text m.label class=Stamp color="ink" position="absolute" top=(m.y + 2) left=m.x padding="0 1px" background-color="page"
+              text m.label class=Stamp color="ink" position="absolute" top=(m.y + 2 > xray.h - 13 ? m.y - 13 : m.y + 2) left=m.x padding="0 1px" background-color="page"
           // Formation tops: where the ground changes, a rule across every track, its name stamped below it at the left.
           for t in xray.tops key=t.turn
             view position="absolute" left=0 right=(t.kind == "away" ? "auto" : 0) width=(t.kind == "away" ? xray.lanes.topsW : "auto") top=t.y height=1
@@ -217,7 +217,7 @@ component XRay
                     text `model ${r.model}` class=Fact font-size=11 color="ink.soft"
         // The foot: the sittings it was worked in, how long at work, over how long.
         view flex="none" height=34 position="relative"
-          text xray.sittings class=Fact font-size=11 color="ink.soft" position="absolute" top=9 left=xray.lanes.callsX white-space="nowrap" testId="xray-sittings"
+          text xray.sittings class=Fact font-size=11 color="ink.soft" position="absolute" top=9 left=0 white-space="nowrap" testId="xray-sittings"
 
 // A curve's scale in its log header: its two numerals with a sample of its line between them (solid, or the dash it
 // is drawn in); a curve with nothing to draw says why instead (UNPRICED, SESSION, NOT MEASURED).
