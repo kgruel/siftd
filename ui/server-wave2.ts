@@ -102,11 +102,21 @@ export function wave2(host: Host) {
     async withMetrics(c: Fx, q: URLSearchParams, res: Response): Promise<Response> {
       if (!res.ok || !(q.get('visible') ?? '').split(',').map((s) => s.trim()).includes('metrics')) return res;
       const body: any = await res.json();
-      const calls = new Map(host.turnsOf(c).flatMap((t) => t.calls).map((k) => [k.id, k] as const));
+      const all = host.turnsOf(c);
+      const calls = new Map(all.flatMap((t) => t.calls).map((k) => [k.id, k] as const));
+      // A turn is known by its stamp (a window sends some turns only); a collapsed run (no id) carries the union of
+      // its calls' tags, sorted, as the real route's does.
+      const byStamp = new Map(all.map((_, t) => [host.stamp(c, t), t] as const));
       for (const turn of body.conversation?.turns ?? []) for (const b of turn.narrative ?? []) {
-        if (b.type === 'tool_call' && b.tool_call_id) b.tags = tagsOf(c, calls.get(b.tool_call_id) ?? { id: '', name: b.name, status: '', input: {} });
+        if (b.type !== 'tool_call') continue;
+        if (b.tool_call_id) b.tags = tagsOf(c, calls.get(b.tool_call_id) ?? { id: '', name: b.name, status: '', input: {} });
+        else {
+          const run = (all[byStamp.get(turn.timestamp) ?? -1]?.calls ?? []).filter((k) => k.name === b.name && k.status === b.status);
+          b.tags = [...new Set(run.flatMap((k) => tagsOf(c, k)))].sort();
+        }
       }
-      body.turn_metrics = metricsOf(c);
+      // Inside the conversation, where the real route puts it (src/siftd/serialization: the director's ruling on the wire).
+      if (body.conversation) body.conversation.turn_metrics = metricsOf(c);
       return host.send(body);
     },
   };

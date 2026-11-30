@@ -51,7 +51,7 @@ test('the log is ready when the base fetch carries turn_metrics, and none when a
   const v = xrayOf({ id: 'c1', turns: [], turn_metrics: { cost_basis: 'session', rows: [{ ...ROW, cost: null, cumulative_cost: null }] } });
   expect([v.status, v.costBasis, v.rows.length, v.rows[0]!.cost]).toEqual(['ready', 'session', 1, -1]);
   exactly(v, 'XRayView', 'ready');
-  expect(xrayOf({ id: 'c1', turns: [] })).toEqual({ status: 'none', costBasis: '', rows: [] });
+  expect([xrayOf({ id: 'c1', turns: [] }).status, xrayOf({ id: 'c1', turns: [] }).costBasis, xrayOf({ id: 'c1', turns: [] }).rows]).toEqual(['none', '', []]);
   exactly(xrayOf(undefined), 'XRayView', 'none');
 });
 

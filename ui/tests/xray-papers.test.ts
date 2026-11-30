@@ -1,0 +1,63 @@
+// The bore's papers (lib/files.ts, lib/related.ts, lib/lineage.ts): each source answers exactly its shape, and a
+// file's strip, a neighbour's place and a sidetrack's depth are what the wire and the corpus say.
+import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { filesOf, stripOf } from '../lib/files';
+import { depthOf, fansOf, swarmOf } from '../lib/lineage';
+import { shapeFields } from './fixtures';
+import type { Conversation } from '../lib/corpus';
+
+const SHAPES = shapeFields(readFileSync(join(import.meta.dir, '..', 'shapes.contract'), 'utf8'));
+function exactly(value: unknown, type: string, where: string) {
+  if (type.endsWith('[]')) { expect(Array.isArray(value), where).toBe(true); (value as unknown[]).forEach((v, i) => exactly(v, type.slice(0, -2), `${where}[${i}]`)); return; }
+  if (type === 'string') return expect(typeof value, where).toBe('string');
+  if (type === 'number') { expect(typeof value, where).toBe('number'); return expect(Number.isFinite(value as number), where).toBe(true); }
+  if (type === 'bool') return expect(typeof value, where).toBe('boolean');
+  const fields = SHAPES.get(type);
+  expect(fields, `shape ${type}`).toBeDefined();
+  expect(Object.keys(value as object).sort(), where).toEqual(fields!.map((f) => f.name).sort());
+  for (const f of fields!) exactly((value as Record<string, unknown>)[f.name], f.type, `${where}.${f.name}`);
+}
+
+test('a file\'s depth strip: a tick at each turn that touched it, depth running right over the conversation\'s turns', () => {
+  expect(stripOf([0, 9], 10)).toBe('M7.5 6V18M151.5 6V18');
+  const v = filesOf({ files: [{ path: '/a/b.py', ops: { r: 2, e: 1 }, turns: [1, 3] }], coverage: { recorded: true } }, 4);
+  expect(v.files[0]!.strip).toBe(stripOf([1, 3], 4));
+  // Without the conversation's length the strip's depth is the last turn that touched it.
+  expect(filesOf({ files: [{ path: '/a', turns: [4] }] }).files[0]!.strip).toBe(stripOf([4], 5));
+  exactly(v, 'FilesView', 'files');
+});
+
+const C = (id: string, over: Partial<Conversation> = {}): Conversation => ({
+  id, workspace: '/h/siftd', name: 'siftd', model: 'claude-sonnet-5-5', vendor: 'anthropic', harness: 'claude_code', opening: `Opening of ${id}`, ore: 'ore.clay',
+  at: 0, turns: 1, tokens: 0, cost: 0.5, tags: [], parent: '', kin: '', agent: '', agentNote: '', ended: 0, branch: '', errors: 0, tools: {}, toolErrors: {}, toolTags: {}, usage: null, ...over,
+});
+
+test('the swarm as a drafted bore: each sidetrack leaves the hole at the turn that had begun when it began', () => {
+  const t0 = Date.parse('2026-11-20T10:00:00Z');
+  const starts = [t0, t0 + 60_000, t0 + 120_000];
+  expect(depthOf(starts, t0 - 1)).toBe(-1);
+  expect(depthOf(starts, t0 + 90_000)).toBe(1);
+  expect(depthOf(starts, t0 + 999_000)).toBe(2);
+  const all = [
+    C('p', { turns: 3, at: t0 }),
+    C('k1', { parent: 'p', kin: 'subagent', agent: 'Explore', at: t0 + 70_000, cost: null }),
+    C('k2', { parent: 'p', kin: 'subagent', at: t0 + 80_000 }),
+    C('k3', { parent: 'p', kin: 'fork', at: t0 + 130_000 }),
+    C('x', { parent: 'p', kin: '', at: t0 }),
+  ];
+  const v = swarmOf('p', all, starts, t0, 0);
+  expect([v.status, v.rootId, v.open, v.rootTurns]).toEqual(['ready', 'p', true, 3]);
+  expect(v.sidetracks.map((s) => [s.id, s.turn, s.kin, s.self, s.cost])).toEqual([['k1', 1, 'subagent', false, '–'], ['k2', 1, 'subagent', false, '$0.50'], ['k3', 2, 'fork', false, '$0.50']]);
+  expect(v.sent).toEqual([{ turn: 1, count: 2 }, { turn: 2, count: 1 }]);
+  expect(v.fans).toBe(fansOf(v.sent, 3));
+  exactly(v, 'SwarmView', 'swarm');
+  // Opened from a sub-agent, the hole is its parent's, and it is the sidetrack marked as this one.
+  const fromKid = swarmOf('k2', all, starts, t0, 0);
+  expect([fromKid.rootId, fromKid.open, fromKid.sidetracks.filter((s) => s.self).map((s) => s.id)]).toEqual(['p', false, ['k2']]);
+  // A bore with nothing sent out has no sidetracks; an unknown one is none.
+  expect(swarmOf('k3', [C('k3')], [], t0, 0).sidetracks).toEqual([]);
+  expect(swarmOf('nope', all, starts, t0, 0).status).toBe('none');
+  exactly(swarmOf('nope', all, starts, t0, 0), 'SwarmView', 'none');
+});

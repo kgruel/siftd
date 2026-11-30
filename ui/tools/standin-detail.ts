@@ -2,13 +2,15 @@
 // pieces both fakes share: `turnMetrics` (the `?visible=metrics` block) and `buildFiles` (`/conversations/:id/files`).
 //
 // What this answers, matching src/siftd/serialization/narrative.py and ui/target/wave2/direction.md ("The wire"):
-//   * without `include_tool_content`, tool calls arrive folded into `tool_calls` summaries ({name, count, status});
+//   * without `include_tool_content`, a response's run of calls of one name and status is one `tool_call` block
+//     ({name, count, status, event_id}, `tool_call_id` only for one call, no input or result), as the route sends
+//     it (api/conversations.py `_collapse_tool_details`; never a `tool_calls` summary at the HTTP route);
 //     a thinking turn is a bare `{"type": "thinking"}` placeholder unless `include_thinking=true`;
 //   * with it, each call is one `tool_call` block with `tool_call_id`, `event_id`, `input`, `result`
 //     (and `tags` when `visible=metrics`);
 //   * `anchor=at_turn&anchor_value=N&window_start=a&window_end=b` selects turns; per-turn `tokens`;
 //   * `GET /api/v1/events/:id` opens one call; `POST /api/v1/tag` writes in memory;
-//   * `turn_metrics` covers every turn whatever the window.
+//   * `turn_metrics` (inside `conversation`, as the real route sends it) covers every turn whatever the window.
 // Everything is a pure function of the conversation's seed: the same flags give the same bytes.
 import { gauss, hash32, mulberry32 } from './standin-atlas.ts';
 
@@ -356,8 +358,9 @@ export function detailBody(c: DConv, q: URLSearchParams, ctx: DCtx): { status: n
         id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags,
         total_tokens: c.tokens, cost: c.cost, turns, token_coverage: { responses, with_input: responses, with_output: responses, with_tokens: responses },
         total_input_tokens: input, total_output_tokens: output,
+        // Inside the conversation, where the real route puts it.
+        ...(o.metrics ? { turn_metrics: plan.metrics } : {}),
       },
-      ...(o.metrics ? { turn_metrics: plan.metrics } : {}),
     },
   };
 }
@@ -367,24 +370,35 @@ function turnJson(c: DConv, plan: Plan, i: number, o: DetailOpts, ctx: DCtx) {
   const r = mulberry32(c.seed ^ Math.imul(i + 1, 0x7f4a7c15));
   const narrative: Record<string, unknown>[] = [];
   const resp = (g: number) => idOf(c, 'R', i * 256 + g);
-  // The server's walk: unexpanded thinking and tools wait for the next text, then flush as a placeholder and one summary.
+  // The route's walk (api/conversations.py `_build_narrative`): a response's calls wait for its next text (or its
+  // thinking, when thinking is asked for) or its end. Without tool content they flush as the real route sends them
+  // (measured on a copy of an archive, ui/target/wave2/reports/foundation.md "Job 1"): a run of one name and one
+  // status is one `tool_call` block with its count, its id only when it is one call, no input or result
+  // (`_collapse_tool_details`); with `visible=metrics` the run carries the union of its calls' tags, sorted.
   let pendingThinking = false;
   let pendingTools: PCall[] = [];
   const flush = () => {
     if (pendingThinking && !o.thinking) { narrative.push({ type: 'thinking' }); pendingThinking = false; }
     if (pendingTools.length && !o.content) {
-      const order: string[] = [], count = new Map<string, number>(), status = new Map<string, string>();
-      for (const k of pendingTools) {
-        if (!count.has(k.name)) { order.push(k.name); status.set(k.name, k.status); }
-        count.set(k.name, (count.get(k.name) ?? 0) + 1);
-        if (k.status !== 'success') status.set(k.name, k.status);
+      for (let a = 0; a < pendingTools.length;) {
+        let z = a;
+        while (z + 1 < pendingTools.length && pendingTools[z + 1]!.name === pendingTools[a]!.name && pendingTools[z + 1]!.status === pendingTools[a]!.status) z++;
+        const run = pendingTools.slice(a, z + 1), first = run[0]!;
+        narrative.push({
+          type: 'tool_call', name: first.name, count: run.length, status: first.status,
+          ...(run.length === 1 ? { tool_call_id: idOf(c, 'C', first.ord) } : {}), event_id: resp(group),
+          ...(o.metrics ? { tags: [...new Set(run.map((k) => k.tag).filter(Boolean))].sort() } : {}),
+        });
+        a = z + 1;
       }
-      narrative.push({ type: 'tool_calls', tools: order.map((name) => ({ name, count: count.get(name)!, status: status.get(name)! })) });
       pendingTools = [];
     }
   };
   let nb = 0;
+  let group = -1;
   for (const it of t.items) {
+    // A new response: what the last one left waiting is flushed with it.
+    if (it.g !== group) { flush(); group = it.g; }
     if (it.k === 'text') {
       flush();
       const text = it.final ? (i === 0 ? c.reply : ctx.paragraph(r)) : ctx.paragraph(r);

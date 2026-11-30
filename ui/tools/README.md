@@ -26,8 +26,9 @@ Both answer the shapes of "The wire" (`ui/target/wave2/direction.md`), from the 
   isthmus; open water between), places named from the conversations' own titles, `nn` three non-kin neighbours
   with about one in ten far away. The survey is built at startup (about 250 ms at 20,000) and is the same bytes for
   a seed. `--no-index` makes both answer `no_index` with the hint `siftd embed`.
-- `standin-detail.ts`: the 20,000 stand-in's detail as the real server sends it (`tool_calls` summaries without
-  `include_tool_content`, single `tool_call` blocks with `tool_call_id`, `input`, `result` with it, thinking,
+- `standin-detail.ts`: the 20,000 stand-in's detail as the real route sends it (without `include_tool_content`,
+  a response's run of one name and status as one `tool_call` block with its count, an id only for one call, no
+  input or result; single `tool_call` blocks with `tool_call_id`, `input`, `result` with it; thinking,
   `anchor=at_turn` windows, per-turn `tokens`), `GET /api/v1/events/:id`, `POST /api/v1/tag` (in memory),
   `GET /conversations/:id/files`, and `turn_metrics` (`visible=metrics`, also `tags` on tool_call blocks) through
   `turnMetrics`, shared with `server.ts`. A few conversations are 200 turns and more; startup prints the ids worth

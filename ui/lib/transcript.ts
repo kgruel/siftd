@@ -367,9 +367,9 @@ export interface Bed {
   label: string;     // what it is, in words
 }
 
-interface Weights { asked: number; thought: number; tools: number; said: number; toolsOn: number; calls: number; failed: number }
+export interface Weights { asked: number; thought: number; tools: number; said: number; toolsOn: number; calls: number; failed: number }
 
-function weighTurn(prompt: string, items: Item[], show: Show): Weights {
+export function weighTurn(prompt: string, items: Item[], show: Show): Weights {
   const w: Weights = { asked: prompt.trim() === '' ? 0 : prompt.length, thought: 0, tools: 0, said: 0, toolsOn: 0, calls: 0, failed: 0 };
   for (const it of items) {
     if (it.kind === 'said') w.said += it.body.length;
