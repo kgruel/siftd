@@ -338,12 +338,15 @@ test "XRAY latches the log where the rail was and unlatches it; the keys still w
   expect tree has "xray-cursor"
   expect tree missing "list"
   expect state xray.status == "ready"
+  expect tree missing "xray-readout"
   type "reader-scroll" key "j"
   clock data
   expect state turnAt == 1
+  expect tree has "xray-readout"
   type "reader-scroll" key "k"
   clock data
   expect state turnAt == 0
+  expect tree has "xray-readout"
   tap "field-probe"
   clock data
   expect state probed.refused == ""
@@ -371,9 +374,12 @@ test "the log's formation tops: ] steps the cursor to the next, [ back; an hour 
   expect tree has "xray-top-1"
   expect tree has "xray-top-2"
   expect state turnAt == 0
+  expect tree missing "xray-readout"
   type "reader-scroll" key "]"
   clock data
   expect state turnAt == 1
+  expect tree has "xray-readout"
+  expect tree has "xray-readout-top"
   type "reader-scroll" key "]"
   clock data
   expect state turnAt == 2

@@ -66,6 +66,10 @@ component XRay
     aimAt: action
     hold: action
     fit: action
+    // A key stepped the cursor (j, k, [, ]): the readout rides the cursor until the pointer comes to the log.
+    keyed: bool
+  // The turn the readout reads: the pointer's on the log, else the cursor's after a key stepped it.
+  derive shown = aim >= 0 ? aim : (keyed ? turnAt : -1)
   // A press on the log, and a drag with it held: the turn at that depth, at once. The press and its release stop
   // there: on the Reader they would reach the table's own (its `grab` wakes the field's loupe).
   action press(e: PointerEvent)
@@ -194,20 +198,22 @@ component XRay
               translate=`0px ${match xray.mid.at(turnAt) { case some(m) => m, case none => 0 }}px`
               view position="absolute" bottom=-1 left=0 width=6 height=2 background-color="kept" testId="xray-cursor-stub"
               view position="absolute" bottom=-1 left=(xray.lanes.callsX - 1) right=0 height=2 background-color="kept" testId="xray-cursor"
-          // The readout: the turn under the pointer (the cursor's own while a scrub is held), its facts in Martian Mono
-          // in the loupe's box, riding beside it (above it, or below it near the top). Its own box, moved by a
-          // translate, so a step restyles nothing else.
-          if aim >= 0
-            for r in xray.read.slice(aim, aim + 1) key="readout"
+          // The readout: the turn under the pointer (the cursor's own while a scrub is held), or the cursor's after a key
+          // stepped it; its facts in Martian Mono in the loupe's box, riding beside it (above it, or below it near the
+          // top), the top there named first. Its own box, moved by a translate, so a step restyles nothing else.
+          if shown >= 0
+            for r in xray.read.slice(shown, shown + 1) key="readout"
               view position="absolute" left=0 right=0 top=0 height=0 pointer-events="none" aria-hidden=true
-                translate=`0px ${match xray.mid.at(aim) { case some(m) => m, case none => 0 }}px`
-                if aim != turnAt
+                translate=`0px ${match xray.mid.at(shown) { case some(m) => m, case none => 0 }}px`
+                if shown != turnAt
                   view position="absolute" left=(xray.lanes.callsX - 1) right=0 top=0 height=1 background-color="ink.mute"
-                column position="absolute" right=0 top=(match xray.mid.at(aim) { case some(m) => m < 120 ? 10 : -10, case none => 10 })
-                  translate=(match xray.mid.at(aim) { case some(m) => m < 120 ? "0px 0px" : "0px -100%", case none => "0px 0px" })
+                column position="absolute" right=0 top=(match xray.mid.at(shown) { case some(m) => m < 120 ? 10 : -10, case none => 10 })
+                  translate=(match xray.mid.at(shown) { case some(m) => m < 120 ? "0px 0px" : "0px -100%", case none => "0px 0px" })
                   class=Slab background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="8px 11px 9px" gap=4 white-space="nowrap" testId="xray-readout"
                   row align-items="baseline" gap=8
-                    text `turn ${aim + 1}` class=Stamp color="kept.ink"
+                    if r.top != ""
+                      text r.top class=Stamp color="ink" testId="xray-readout-top"
+                    text `turn ${shown + 1}` class=Stamp color="kept.ink"
                     text r.clock class=Fact font-size=11.5 color="ink.soft"
                   row align-items="baseline" gap=10 class=Fact font-size=12 color="ink"
                     text r.took
