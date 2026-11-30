@@ -212,7 +212,10 @@ test('a claim is closed and simplified to at most 24 vertices, and its token sur
   expect(inPolygon(650, 400, back.poly)).toBe(false);
   expect(claimOf('1,2,3')).toEqual([]);
   expect(claimOf('')).toEqual([]);
-  expect(closeClaim([1, 2, 3, 4])).toEqual([]);
+  expect(closeClaim([1, 2])).toEqual([]);
+  // A stroke drawn straight, corner to corner, stakes the box it spans.
+  expect(closeClaim([100, 200, 150, 260, 200, 330, 250, 400])).toEqual([100, 200, 250, 200, 250, 400, 100, 400]);
+  expect(closeClaim([100, 200, 300, 200])).toEqual([]);
   // The claims a stack and a draft hold, on this survey only: committed, then drafted; turned over said so.
   const ks = claimsIn(`in:siftd|-${tok.toLowerCase()}`, tok.toLowerCase(), '5f1c9a2e');
   expect(ks.map((k) => [k.draft, k.negate])).toEqual([[false, true], [true, false]]);

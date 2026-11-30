@@ -294,6 +294,8 @@ component App
   derive ahh = (ah - 36) / (2 * ak)
   derive acx = ax < 0 or ahw >= atlas.spanX / 2 ? atlas.homeX : min(max(ax, atlas.homeX - atlas.spanX / 2 + ahw), atlas.homeX + atlas.spanX / 2 - ahw)
   derive acy = ay < 0 or ahh >= atlas.spanY / 2 ? atlas.homeY : min(max(ay, atlas.homeY - atlas.spanY / 2 + ahh), atlas.homeY + atlas.spanY / 2 - ahh)
+  // For the journeys: the sheet is zoomed in (az is a float a wheel leaves anywhere).
+  derive azoomed = az > 1
   // A claim is shown while it is drawn or while its token is the draft.
   derive claimShown = aclaimDrag or (atlas.claim.token != "" and draft == atlas.claim.token) ? claim : ""
   // ---- end Atlas
@@ -786,6 +788,11 @@ component App
     if glide
       aglide = aglide + 1
     agliding = glide
+  // A survey being drawn (at 20,000 a cold one takes about a minute) is asked for again every 4 s, no spinner.
+  task atlasAgain when mapping and atlas.status == "building"
+    every(4000, atlasAsk)
+  action atlasAsk
+    refresh atlas
   task atlasSettles when mapping and (acx != avx or acy != avy or az != avz) key=`${acx}|${acy}|${az}|${aw}|${ah}`
     after(180, atlasSettle)
   action atlasSettle
@@ -855,12 +862,16 @@ component App
   // sheet point under the pointer stays under it. A notch of a mouse's wheel is about a quarter.
   action atlasWheel(e: WheelEvent)
     preventDefault()
+    // A sub-pixel remainder of a scroll means nothing on the sheet (a pinch's small steps do: ctrlKey).
+    if e.ctrlKey or max(e.deltaY, 0 - e.deltaY) >= 0.5
+      atlasWheelBy(e)
+  action atlasWheelBy(e: WheelEvent)
     let d = max(-0.5, min(0.5, e.deltaY * (e.ctrlKey ? 0.01 : (e.deltaMode == 1 ? 0.04 : 0.0011))))
     let z2 = min(64, max(1, az * (1 - d) / (1 + d)))
     atlasSet(acx + ((e.offsetX - aw / 2) / ak0) * (1 / az - 1 / z2), acy + ((e.offsetY - ah / 2) / ak0) * (1 / az - 1 / z2), z2, false)
-  // The boxed keys and `+` `-`: about the middle of the sheet, one glide.
-  action atlasZoom(f: number)
-    atlasSet(acx, acy, az * f, true)
+  // The boxed keys and `+` `-`: a step of 1.5 in (1) or out (-1), about the middle of the sheet, one glide.
+  action atlasZoom(step: number)
+    atlasSet(acx, acy, step > 0 ? az * 1.5 : az / 1.5, true)
   // `0`: the whole sheet.
   action atlasHome
     atlasSet(atlas.homeX, atlas.homeY, 1, true)
@@ -868,10 +879,10 @@ component App
   action atlasKey(k: string)
     if k == "+" or k == "="
       preventDefault()
-      atlasZoom(1.5)
+      atlasZoom(1)
     if k == "-" or k == "_"
       preventDefault()
-      atlasZoom(0.6667)
+      atlasZoom(-1)
     if k == "0"
       preventDefault()
       atlasHome()
@@ -1798,6 +1809,11 @@ component Legend
         Pressed(wide=wide, keys="right left", does="with a row selected and the field empty: unfold and fold its swarm; left on a sub-agent goes to its parent")
         Pressed(wide=wide, keys="j k", does="in a conversation, step by turn")
         Pressed(wide=wide, keys="/ ? esc", does="the field; this card; step back out")
+        // ---- Atlas (the atlas builder's): the sheet's keys
+        Pressed(wide=wide, keys="+ - 0", does="on the atlas: zoom in, out, all of it; arrows pan")
+        Pressed(wide=wide, keys="shift", does="and drag on the atlas: stake a claim")
+        Pressed(wide=wide, keys="return space", does="in the gazetteer: go there; sift by it")
+        // ---- end Atlas
 
 component Wrote
   props

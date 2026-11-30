@@ -130,7 +130,12 @@ let seqs = 0;
 
 export function loadAtlas(): Promise<AtlasData> {
   atlas ??= getJson<any>('/api/v1/atlas').then(
-    (body) => (loaded = toAtlas(body, ++seqs)),
+    (body) => {
+      loaded = toAtlas(body, ++seqs);
+      // A survey being drawn is asked for again (app.contract `atlasAgain`): it is not kept.
+      if (loaded.status === 'building') atlas = null;
+      return loaded;
+    },
     (error) => {
       const gone = error instanceof Error && / 404 /.test(error.message);
       if (!gone) atlas = null;

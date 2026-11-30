@@ -18,8 +18,26 @@ export function claimOf(s: string): number[] {
   return v.length >= 2 && v.length % 2 === 0 && v.every(Number.isFinite) ? v : [];
 }
 
-/** A drawn line closed into a claim of at most `max` vertices: Douglas-Peucker, its tolerance doubled until it fits. */
+/** A stroke enclosing less than this share of its box's area is a straight stroke: the diagonal of a box claim. */
+export const STRAIGHT = 0.12;
+
+/**
+ * A drawn line closed into a claim of at most `max` vertices: Douglas-Peucker, its tolerance doubled until it
+ * fits. A stroke that encloses almost nothing (drawn straight, corner to corner) stakes the box it spans.
+ */
 export function closeClaim(raw: readonly number[], max = CLAIM_MAX): number[] {
+  if (raw.length < 4) return [];
+  {
+    let bx0 = Infinity, bx1 = -Infinity, by0 = Infinity, by1 = -Infinity, area = 0;
+    const n = raw.length / 2;
+    for (let k = 0; k < n; k++) {
+      const x = raw[2 * k]!, y = raw[2 * k + 1]!, x2 = raw[(2 * k + 2) % raw.length]!, y2 = raw[(2 * k + 3) % raw.length]!;
+      bx0 = Math.min(bx0, x); bx1 = Math.max(bx1, x); by0 = Math.min(by0, y); by1 = Math.max(by1, y);
+      area += x * y2 - x2 * y;
+    }
+    const box = (bx1 - bx0) * (by1 - by0);
+    if (box > 0 && Math.abs(area / 2) < STRAIGHT * box) return [bx0, by0, bx1, by0, bx1, by1, bx0, by1].map((v) => Math.round(v * 1000) / 1000);
+  }
   if (raw.length < 6) return [];
   // Closed: the first vertex again at the end, so the simplifier keeps the ring's shape at the join.
   const ring = [...raw, raw[0]!, raw[1]!];

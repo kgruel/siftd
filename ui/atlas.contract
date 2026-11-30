@@ -12,9 +12,17 @@
 // the grain under the pointer (`at`, a Lens for the shared `LoupeCard`), the sift, the view and the pointer,
 // and the actions that write them. The view's numbers: `ax`, `ay` the centre (sheet units, clamped), `az` the
 // zoom, `k` px a unit, `aw`, `ah` the box; lib/atlas/view.ts does the same sums, and COLLAR is 18 px there.
-use Sieve, Lens, AtlasView, AtlasPlace, AtlasLabel from "./shapes.contract"
+use Sieve, Lens, Mesh, AtlasView, AtlasPlace, AtlasLabel from "./shapes.contract"
 use Stamp, Fact, Display, PanMark, KeyHeavy, LoupeCard, grouped, plural from "./parts.contract"
 use Mark from "./marks.contract"
+
+// The sift as written, but an atlas mesh in its nameplate's words (`claim E1 to G3`, `in siftd / pan`): its
+// token is a place's number or a polygon's vertices, which are the sheet's to read, not a person's.
+fn writtenAs(t: string, i: number, meshes: Mesh[]): string =
+  match meshes.at(i) {
+    case some(m) => t.startsWith("atlas:") or t.startsWith("-atlas:") ? `${m.kind} ${m.value}` : t,
+    case none => t
+  }
 
 // A place's name at rest: a stamp on its own ground (the ground masked behind it, so no line runs through a
 // letter), unboxed and quieter than a key. Pointed at, it is a key: the box, its edge and the sun's offset.
@@ -95,7 +103,7 @@ component AtlasPage
     still: bool
     dark: bool
     // The sheet's pointer (`move(e)`, `press(e)`, `release(e)` with a PointerEvent; `leave(on)` a hover's bool),
-    // its wheel (`wheel(e)`), `zoom(factor)`, `home`, `claimKey` (CLAIM), `place(id)` (a glide to a place),
+    // its wheel (`wheel(e)`), `zoom(step)` (1 in, -1 out), `home`, `claimKey` (CLAIM), `place(id)` (a glide to a place),
     // `write(token)` (a place's mesh into the draft), `size(w, h)` (the box), `keyed(k)` (the sheet's keys),
     // `nameOver(on)` (the pointer on a name).
     move: action
@@ -178,14 +186,14 @@ component AtlasPage
           if atlas.status == "ready"
             // The sheet's keys, inside the neatline at its foot: zoom out, in, the whole sheet; and CLAIM.
             row position="absolute" left=28 bottom=28 gap=4 align-items="center" testId="atlas-keys"
-              button class=KeyHeavy press=zoom(0.6667) aria-label="Zoom out" title="Zoom out (-)" testId="atlas-zoom-out"
+              button class=KeyHeavy press=zoom(-1) aria-label="Zoom out" title="Zoom out (-)" testId="atlas-zoom-out"
                 text "-"
-              button class=KeyHeavy press=zoom(1.5) aria-label="Zoom in" title="Zoom in (+)" testId="atlas-zoom-in"
+              button class=KeyHeavy press=zoom(1) aria-label="Zoom in" title="Zoom in (+)" testId="atlas-zoom-in"
                 text "+"
               button class=KeyHeavy press=home aria-label="The whole sheet" title="The whole sheet (0)" testId="atlas-home"
                 text "0"
               view width=8 flex="none"
-              button class=KeyHeavy press=claimKey aria-pressed=claiming aria-label="Claim: drag on the sheet to stake a claim" title="Claim (or Shift and drag)" testId="atlas-claim"
+              button class=KeyHeavy press=claimKey aria-pressed=claiming aria-label="Claim: drag on the sheet to stake a claim; a straight stroke stakes the box it spans" title="Claim: drag round ground, or straight across a box (or hold Shift and drag)" testId="atlas-claim"
                 text "claim"
           // The grain under the pointer, said in full on the loupe's card: mounted in a wrapper of its own.
           view position="absolute" left=0 top=0 width=0 height=0 z-index=5 pointer-events="none" aria-hidden=true
@@ -204,7 +212,7 @@ component AtlasPage
             if stack == ""
               text "everything" class=Stamp color="ink" testId="atlas-sift"
             else
-              text stack.split("|").join("  ") class=Fact font-size=12 line-height=1.45 color="ink" overflow-wrap="anywhere" testId="atlas-sift"
+              text stack.split("|").map((t, i) => writtenAs(t, i, sieve.meshes)).join("  ") class=Fact font-size=12 line-height=1.45 color="ink" overflow-wrap="anywhere" testId="atlas-sift"
           column gap=3 padding="9px 10px 10px" border-bottom="1px solid var(--line)"
             row align-items="baseline" gap=7
               text grouped(sieve.kept) class=Display font-size=26 line-height=1.2 letter-spacing="-0.03em" color="kept" font-variant-numeric="tabular-nums" testId="atlas-kept"

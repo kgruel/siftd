@@ -23,6 +23,7 @@ import { UNPRICED, WINDOW_ZOOM, corpusOf, costSteps, surveyOf, windowOf, type Su
 import { COLLAR, GLIDE_MS, between, ease, fitScale, mapRect, toPxX, toPxY, toSheetX, toSheetY, viewOf, type View } from './view';
 import { seen } from './sources';
 import { hotOf, lensCard, threadsOf } from './lens';
+import { claimOf, closeClaim } from './claim';
 import { BEADS, BEAD_R, HELD_SIZE, SQUARE_HALF, growOf } from './draw-sizes';
 export { BEADS, BEAD_R, HELD_SIZE, SQUARE_HALF, growOf };
 
@@ -499,7 +500,8 @@ export function drawOver(c: C, args: any[], frame: Frame): boolean {
   c.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
   c.clip();
   if (claim !== '') {
-    const poly = claim.split(',').map(Number);
+    // While drawn, the stroke as the hand made it; let go, the claim as it is written (closed, simplified, or a box).
+    const poly = claimDrag ? claimOf(claim) : closeClaim(claimOf(claim));
     if (claimDrag) {
       c.strokeStyle = G.claim;
       c.lineWidth = 1.5;
