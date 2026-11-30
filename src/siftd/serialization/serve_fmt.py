@@ -182,7 +182,12 @@ def render_detail(detail: Any, fidelity: Fidelity) -> dict:
 
 
 def render_list(summaries: list, fidelity: Fidelity) -> dict:
-    """Serialize conversation list to JSON-safe dict."""
+    """Serialize conversation list to JSON-safe dict.
+
+    A list asked for as ids only (``"ids"`` in ``fidelity.visible``) is just the ids.
+    """
     from siftd.serialization.conversations import serialize_conversation_list
 
+    if "ids" in getattr(fidelity, "visible", ()):
+        return {"conversations": [{"id": c.id} for c in summaries]}
     return {"conversations": serialize_conversation_list(summaries)}

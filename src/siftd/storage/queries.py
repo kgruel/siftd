@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 
 from siftd.domain.models import SessionModelUsage
 from siftd.domain.stats import ConversationTokenCoverage
+from siftd.storage.economy import WHOLE_ARCHIVE_AT
 from siftd.storage.sql_helpers import (
     batched_in_query,
     event_order,
@@ -531,6 +532,13 @@ def fetch_prompt_text_contents(
     return result
 
 
+def _keep_opening(openings: dict[str, str], cid: str, raw: str | None, max_chars: int | None) -> None:
+    """Collapse whitespace, cut to ``max_chars``, and keep the text if any is left."""
+    text = " ".join(str(raw or "").split())
+    if text:
+        openings[cid] = text if max_chars is None or len(text) <= max_chars else text[: max_chars - 1].rstrip() + "…"
+
+
 def fetch_opening_prompt_texts(
     conn: sqlite3.Connection,
     conversation_ids: list[str],
@@ -555,11 +563,44 @@ def fetch_opening_prompt_texts(
     if read_chars is None:
         read_chars = (max_chars or 240) * 4
 
-    # One pick per conversation: its earliest text block, by the canonical
-    # event order. The pick reads no JSON (block_type alone decides it), so the
-    # only content parsed is the one block each conversation keeps. Asking the
-    # question per prompt instead costs ~30x on a real archive.
-    rows = batched_in_query(
+    # Two steps. The first prompt of each conversation comes from events alone
+    # (no content rows), then only that prompt's text blocks are read. A
+    # conversation whose first prompt carries no text block falls back to the
+    # per-conversation pick at the end, which looks past it to a later prompt.
+    first_prompt = {
+        row["cid"]: row["pid"]
+        for row in batched_in_query(
+            conn,
+            "SELECT c.id AS cid, (SELECT f.id FROM events f"
+            " WHERE f.conversation_id = c.id AND f.kind = 'prompt'"
+            f" ORDER BY {event_order('f')} LIMIT 1) AS pid"
+            " FROM conversations c WHERE c.id IN ({placeholders})",
+            conversation_ids,
+        )
+        if row["pid"]
+    }
+    first_text: dict[str, str | None] = {}
+    for row in batched_in_query(
+        conn,
+        "SELECT event_id, substr(json_extract(content, '$.text'), 1, ?) AS text FROM event_content"
+        " WHERE event_id IN ({placeholders}) AND block_type = 'text'"
+        " ORDER BY event_id, block_index",
+        list(first_prompt.values()),
+        # Read past the cut: leading whitespace collapses away below.
+        prefix_params=(read_chars,),
+    ):
+        first_text.setdefault(row["event_id"], row["text"])
+
+    openings: dict[str, str] = {}
+    for cid, pid in first_prompt.items():
+        if pid in first_text:
+            _keep_opening(openings, cid, first_text[pid], max_chars)
+    undecided = [cid for cid in conversation_ids if cid not in first_prompt or first_prompt[cid] not in first_text]
+    # One pick per conversation: its earliest text block of any prompt, by the
+    # canonical event order. The pick reads no JSON (block_type alone decides it),
+    # so the only content parsed is the one block each conversation keeps. Asking
+    # the question per prompt instead costs ~30x on a real archive.
+    for row in batched_in_query(
         conn,
         "SELECT c.id AS conversation_id,"
         " (SELECT substr(json_extract(x.content, '$.text'), 1, ?) FROM event_content x"
@@ -568,18 +609,10 @@ def fetch_opening_prompt_texts(
         "     WHERE f.conversation_id = c.id AND f.kind = 'prompt' AND ec.block_type = 'text'"
         f"     ORDER BY {event_order('f')}, ec.block_index LIMIT 1)) AS text"
         " FROM conversations c WHERE c.id IN ({placeholders})",
-        conversation_ids,
-        # Read past the cut: leading whitespace collapses away below.
+        undecided,
         prefix_params=(read_chars,),
-    )
-    openings: dict[str, str] = {}
-    for row in rows:
-        text = " ".join(str(row["text"] or "").split())
-        if text:
-            openings[row["conversation_id"]] = (
-                text if max_chars is None or len(text) <= max_chars
-                else text[: max_chars - 1].rstrip() + "…"
-            )
+    ) if undecided else ():
+        _keep_opening(openings, row["conversation_id"], row["text"], max_chars)
     return openings
 
 
@@ -713,16 +746,31 @@ def fetch_tool_call_tag_counts(
     """
     if not conversation_ids:
         return {}
-    rows = batched_in_query(
-        conn,
-        "SELECT e.conversation_id, tg.name, COUNT(*) AS n"
-        " FROM events e"
-        " JOIN tag_assignments ta ON ta.target_kind = 'tool_call' AND ta.target_id = e.id"
-        " JOIN tags tg ON tg.id = ta.tag_id"
-        " WHERE e.kind = 'tool_call' AND e.conversation_id IN ({placeholders})"
-        " GROUP BY e.conversation_id, tg.name",
-        conversation_ids,
-    )
+    if len(conversation_ids) >= WHOLE_ARCHIVE_AT:
+        # Most of an archive: walk the assignments once (their index finds the
+        # tool-call events) instead of probing every event of every conversation
+        # for a tag; rows outside the ask are dropped.
+        wanted = set(conversation_ids)
+        rows = [
+            row for row in conn.execute(
+                "SELECT e.conversation_id, tg.name, COUNT(*) AS n FROM tag_assignments ta"
+                " CROSS JOIN events e ON e.id = ta.target_id JOIN tags tg ON tg.id = ta.tag_id"
+                " WHERE ta.target_kind = 'tool_call' AND e.kind = 'tool_call'"
+                " GROUP BY e.conversation_id, tg.name"
+            )
+            if row["conversation_id"] in wanted
+        ]
+    else:
+        rows = batched_in_query(
+            conn,
+            "SELECT e.conversation_id, tg.name, COUNT(*) AS n"
+            " FROM events e"
+            " JOIN tag_assignments ta ON ta.target_kind = 'tool_call' AND ta.target_id = e.id"
+            " JOIN tags tg ON tg.id = ta.tag_id"
+            " WHERE e.kind = 'tool_call' AND e.conversation_id IN ({placeholders})"
+            " GROUP BY e.conversation_id, tg.name",
+            conversation_ids,
+        )
     out: dict[str, dict[str, int]] = {}
     for row in rows:
         out.setdefault(row["conversation_id"], {})[row["name"]] = row["n"]

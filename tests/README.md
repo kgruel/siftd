@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 217 | 3809 |
+| `tests/` | 220 | 3825 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 18 | 103 |
 | `tests/cli/` | 31 | 700 |
@@ -291,6 +291,7 @@ docstring so its row is meaningful.
 | [test_serve_client.py](test_serve_client.py) | 2 | Tests for the stdlib-only siftd-serve HTTP client. |
 | [test_serve_client_auth.py](test_serve_client_auth.py) | 9 | Client-side auth wiring in serve/client.py. |
 | [test_serve_client_edges.py](test_serve_client_edges.py) | 16 | — |
+| [test_serve_compression.py](test_serve_compression.py) | 1 | The server gzips a large JSON body for a client that accepts it, and says so. |
 | [test_serve_delegation.py](test_serve_delegation.py) | 19 | Tests for serve/delegation.py — generalized CLI-to-serve delegation policy. |
 | [test_serve_delegation_edges.py](test_serve_delegation_edges.py) | 21 | — |
 | [test_serve_delegation_wire.py](test_serve_delegation_wire.py) | 15 | Tests for wire-format expansion + parity between CLI op params and serve routes. |
@@ -298,6 +299,7 @@ docstring so its row is meaningful.
 | [test_serve_fmt.py](test_serve_fmt.py) | 8 | Tests for siftd.serialization.serve_fmt — serve-side JSON renderers. |
 | [test_serve_html_routes_edges.py](test_serve_html_routes_edges.py) | 8 | — |
 | [test_serve_html_routes_stepup.py](test_serve_html_routes_stepup.py) | 9 | — |
+| [test_serve_list_fields.py](test_serve_list_fields.py) | 8 | ``fields=id`` answers the conversation list with ids alone; ``omit=token_coverage`` drops that field and its read. |
 | [test_serve_routes_edges.py](test_serve_routes_edges.py) | 25 | — |
 | [test_serve_routes_stepup.py](test_serve_routes_stepup.py) | 8 | — |
 | [test_serve_swiss_shell.py](test_serve_swiss_shell.py) | 84 | Serve-lane tests for the Swiss shell + folio/stub routes (Phase B slice 1). |
@@ -338,6 +340,7 @@ docstring so its row is meaningful.
 | [test_usage_rollup.py](test_usage_rollup.py) | 10 | Tests for the usage_by_conv_model rollup — the keystone derived tier. |
 | [test_usage_rollup_cache.py](test_usage_rollup_cache.py) | 6 | v10 cache-coherence: the rollup folds Anthropic cache tokens into the usage |
 | [test_usage_tool_lifecycle.py](test_usage_tool_lifecycle.py) | 12 | Raw harness fixture answers through the CLI's storage lifecycle. |
+| [test_whole_archive_reads.py](test_whole_archive_reads.py) | 7 | A whole-archive ask reads each table once, and gives the answer the per-row reads give. |
 | [test_wire_form_roundtrip.py](test_wire_form_roundtrip.py) | 32 | Round-trip tests for the wire-form deserializers. |
 | [test_workspace_detail.py](test_workspace_detail.py) | 7 | Behavioral tests for the workspace-detail Operation (api.stats.workspace_detail). |
 | [test_workspace_detail_idor.py](test_workspace_detail_idor.py) | 4 | COMMIT-A correctness/security tests for workspace_detail. |

@@ -24,7 +24,7 @@ from siftd.storage.conversation_stats import (
     get_conversation_cost,
     has_conversation_stats_table,
 )
-from siftd.storage.economy import fetch_conversation_economy, fetch_detail_tokens
+from siftd.storage.economy import WHOLE_ARCHIVE_AT, fetch_conversation_economy, fetch_detail_tokens
 from siftd.storage.filters import WhereBuilder
 from siftd.storage.fts import fts5_first_event_in_conversation, fts5_query_error
 from siftd.storage.fts import sanitize_fts5_query as sanitize_fts5_query  # re-export for the api boundary
@@ -612,6 +612,17 @@ def _list_conversations_impl(
     if not conv_ids:
         return []
 
+    if "ids" in fidelity.visible:
+        # Only the ids were asked for (a mesh that matches by id reads nothing else):
+        # the rows are the phase-1 pick, with none of the per-row reads.
+        return [
+            ConversationSummary(
+                id=cid, workspace_path=None, model=None, started_at=None,
+                prompt_count=0, response_count=0, total_tokens=0, cost=None,
+            )
+            for cid in conv_ids
+        ]
+
     if group_subagents:
         # Pull every descendant of the paged roots (owner-scoped, no n-limit) so
         # the renderer can nest them — they were excluded from the count above.
@@ -626,6 +637,7 @@ def _list_conversations_impl(
             conv_ids.extend(frontier)
 
     placeholders = ",".join("?" * len(conv_ids))
+    has_preamble = _has_preamble_sql(len(conv_ids))
     use_stats = has_conversation_stats_table(conn)
 
     live_tokens = _LIVE_TOKENS_SQL
@@ -651,7 +663,7 @@ def _list_conversations_impl(
                     COALESCE(cs.response_count,
                         (SELECT COUNT(*) FROM events WHERE kind = 'response' AND conversation_id = c.id)
                     ) AS responses,
-                    {_HAS_PREAMBLE_SQL} AS has_preamble,
+                    {has_preamble} AS has_preamble,
                     COALESCE(cs.total_tokens, {live_tokens}) AS tokens,
                     COALESCE(cs.model_name, {live_model}) AS model,
                     cs.cost
@@ -679,7 +691,7 @@ def _list_conversations_impl(
                     c.started_at, c.external_id AS external_id,
                     (SELECT COUNT(*) FROM events WHERE kind = 'prompt' AND conversation_id = c.id) AS prompts,
                     (SELECT COUNT(*) FROM events WHERE kind = 'response' AND conversation_id = c.id) AS responses,
-                    {_HAS_PREAMBLE_SQL} AS has_preamble,
+                    {has_preamble} AS has_preamble,
                     {live_tokens} AS tokens,
                     NULL AS cost
                 FROM conversations c
@@ -689,7 +701,10 @@ def _list_conversations_impl(
             conv_ids,
         ).fetchall()
 
-    coverage_by_conv = fetch_conversation_token_coverage(conn, conv_ids)
+    # ``"no_token_coverage"`` in ``Fidelity.visible`` (the route's ``omit=token_coverage``)
+    # skips the read of every response row that coverage counts; the field is then absent.
+    with_coverage = "no_token_coverage" not in fidelity.visible
+    coverage_by_conv = fetch_conversation_token_coverage(conn, conv_ids) if with_coverage else {}
     # Bulk-fetch tags, owners, and sub-agent types
     tags_by_conv = fetch_tags_for_conversations(conn, conv_ids)
     owner_by_conv = _fetch_owners_for_conversations(conn, conv_ids)
@@ -721,7 +736,9 @@ def _list_conversations_impl(
                 has_preamble=bool(row["has_preamble"]),
                 total_tokens=row["tokens"],
                 cost=row["cost"],
-                token_coverage=coverage_by_conv.get(row["conversation_id"], ConversationTokenCoverage()),
+                token_coverage=(
+                    coverage_by_conv.get(row["conversation_id"], ConversationTokenCoverage()) if with_coverage else None
+                ),
                 tags=tags_by_conv.get(row["conversation_id"], []),
                 owner=owner_by_conv.get(row["conversation_id"]),
                 external_id=ext,
@@ -855,6 +872,16 @@ _LIVE_TOKENS_SQL = (
 )
 
 _HAS_PREAMBLE_SQL = f"EXISTS (SELECT 1 FROM events WHERE {PREAMBLE_RESPONSE_SQL} AND conversation_id = c.id)"
+# The same predicate for a whole-archive ask: the parentless responses read once
+# as a set (the index on parent_id is usable here, and the `+` above is what turns
+# it off for the per-row form). At a handful of rows the set costs more than the probes.
+_HAS_PREAMBLE_SET_SQL = (
+    "c.id IN (SELECT conversation_id FROM events WHERE parent_id IS NULL AND kind = 'response')"
+)
+
+
+def _has_preamble_sql(row_count: int) -> str:
+    return _HAS_PREAMBLE_SET_SQL if row_count >= WHOLE_ARCHIVE_AT else _HAS_PREAMBLE_SQL
 
 def _fetch_subagent_parents(
     conn, conversation_ids: list[str], *, owner: str | None = None,

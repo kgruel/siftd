@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from litestar import Litestar
+from litestar.config.compression import CompressionConfig
 from litestar.datastructures import MutableScopeHeaders
 from litestar.di import Provide
 from litestar.enums import ScopeType
@@ -308,4 +309,8 @@ def create_app(
         },
         middleware=middleware,
         request_max_body_size=request_max_body_size,
+        # The conversation list is megabytes of repeated key names (23 MB becomes
+        # ~4 MB at level 1 for ~0.15 s of CPU); only a client that sends
+        # Accept-Encoding: gzip gets it, and bodies under 500 bytes are left alone.
+        compression_config=CompressionConfig(backend="gzip", gzip_compress_level=1),
     )
