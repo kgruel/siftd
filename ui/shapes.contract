@@ -700,6 +700,8 @@ shape XRayCurve
   hi: string
   said: string
   solid: string
+  // Bars' fill (TIME's), '' for a curve.
+  fill: string
   wrapped: string
   divisions: string
   heavy: string

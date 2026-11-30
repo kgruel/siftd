@@ -27,7 +27,7 @@ type Mark = Curve['marks'][number];
 /** The log's frame, in px. `head` and `foot` are the tray's: its top to its core's inner top (border, padding, the
  *  stamped header on two lines, the gap, the core's border) and its core's inner foot to its bottom, so the depth
  *  box stands exactly beside the core (reader.contract `CoreTray`; measured 52 and 14 at every width). */
-export const LOG = { head: 52, foot: 14, padL: 16, padR: 12, gap: 6, topsW: 70, cell: 11, notch: 7, timeW: 72, ctxMin: 72 } as const;
+export const LOG = { head: 52, foot: 14, padL: 16, padR: 12, gap: 6, topsW: 63, cell: 11, notch: 7, timeW: 66, ctxMin: 72 } as const;
 /** The families' columns in CALLS, in lib/transcript.ts `FAMILIES` order, by the codes their headers stamp. */
 export const FAMILY_CODES = ['RN', 'RD', 'ED', 'SR', 'FE', 'DL', 'OT'] as const;
 /** CALLS: seven columns and the failures' notch. */
@@ -154,7 +154,8 @@ export function steppedCurve(passes: (number | null)[], top: number[], span: num
   const add = (pass: number, d: string) => { if (pass === 0) solid += d; else wrapped += d; };
   passes.forEach((p, t) => {
     if (p === null || !Number.isFinite(p) || p < 0) { prev = null; return; }
-    const pass = Math.min(9, Math.floor(p));
+    // A value right at the scale's end stands at its edge; past it, it has wrapped.
+    const pass = Math.min(9, Math.max(0, Math.ceil(p - 1e-9) - 1));
     const x = colAt((p - pass) * w, w);
     const y0 = rowAt(top[t]!, h), y1 = rowAt(top[t]! + span[t]!, h);
     if (prev === null) add(pass, `M${x} ${y0}`);
@@ -182,7 +183,7 @@ export function barsTrack(passes: (number | null)[], top: number[], span: number
     if (p === null || !Number.isFinite(p) || p < 0) return;
     const y0 = Math.round(top[t]! * h), band = Math.round((top[t]! + span[t]!) * h) - y0;
     const y1 = y0 + Math.max(1, band - (band >= 6 ? 1 : 0));
-    const pass = Math.min(9, Math.floor(p));
+    const pass = Math.min(9, Math.max(0, Math.ceil(p - 1e-9) - 1));
     const x = Math.max(1, Math.round((p - pass) * w));
     if (pass === 0) fill += `M0 ${y0}H${x}V${y1}H0Z`;
     else {
@@ -191,7 +192,9 @@ export function barsTrack(passes: (number | null)[], top: number[], span: number
       if (marks.length === 0 || y0 - marks[marks.length - 1]!.y >= 14) marks.push({ x: 2, y: y0, label: `x${pass + 1}` });
     }
   });
-  return { fill, solid: '', wrapped, marks };
+  // The bars' stepped edge, the curve a driller reads (rate of penetration), over the first pass of the scale.
+  const edge = steppedCurve(passes.map((p) => (p === null ? null : Math.min(p, 0.99999))), top, span, w, h).solid;
+  return { fill, solid: edge, wrapped, marks };
 }
 
 /** The scale's divisions across a track: rules at each fraction (`heavy` ones apart). */
@@ -225,13 +228,19 @@ export function took(ms: number): string {
   return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
 }
 
-/** A model's short word for a top: `claude-opus-5-5` OPUS, `gpt-6.2-astra` GPT-6.2. */
+/** A long duration in a top's name: `40S`, `12M`, `3H`. */
+export function shortTook(ms: number): string {
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s}S` : s < 3600 ? `${Math.round(s / 60)}M` : `${Math.round(s / 3600)}H`;
+}
+
+/** A model's short word for a top, six letters at most: `claude-opus-5-5` OPUS, `gpt-6.2-astra` GPT6.2. */
 export function modelWord(m: string): string {
   const s = m.toLowerCase().replace(/^[a-z]+\//, '').replace(/^claude-/, '');
   const parts = s.split(/[-_ ]+/).filter(Boolean);
   let w = parts[0] ?? '';
-  if (['gpt', 'gemini', 'o', 'qwen', 'glm', 'kimi', 'grok'].includes(w) && parts[1]) w = `${w}-${parts[1]}`;
-  return w.toUpperCase().slice(0, 7);
+  if (['gpt', 'gemini', 'o', 'qwen', 'glm', 'kimi', 'grok'].includes(w) && parts[1] && /^[0-9]/.test(parts[1])) w = `${w}${parts[1]}`;
+  return w.toUpperCase().slice(0, 6);
 }
 
 // ---- Formation tops ---------------------------------------------------------------------------------------------
@@ -273,7 +282,7 @@ export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string
     if (fails[t]! <= 0) { t += 1; continue; }
     let z = t, n = 0;
     while (z < fails.length && fails[z]! > 0) { n += fails[z]!; z += 1; }
-    if (n >= 3) out.push({ kind: 'failed', name: `FAILED ${n}`, turn: t, weight: TOP_WEIGHT.failed! + n / 1000 });
+    if (n >= 3) out.push({ kind: 'failed', name: n < 100 ? `FAILED ${n}` : `FAIL ${Math.min(n, 9999)}`, turn: t, weight: TOP_WEIGHT.failed! + n / 1000 });
     t = z;
   }
   // A cost spike: a turn that cost five times the median priced turn, and a dollar or more.
@@ -281,7 +290,7 @@ export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string
     const priced = rows.filter((r) => r.cost >= 0).map((r) => r.cost);
     const mid = median(priced);
     rows.forEach((r, t) => {
-      if (r.cost >= 1 && mid > 0 && r.cost >= 5 * mid) out.push({ kind: 'spike', name: `SPIKE ${money(r.cost)}`, turn: t, weight: TOP_WEIGHT.spike! + r.cost / 1e6 });
+      if (r.cost >= 1 && mid > 0 && r.cost >= 5 * mid) out.push({ kind: 'spike', name: `SPIKE $${r.cost >= 1000 ? `${Math.round(r.cost / 1000)}K` : Math.round(r.cost)}`, turn: t, weight: TOP_WEIGHT.spike! + r.cost / 1e6 });
     });
   }
   // The longest turn, when it stands out: a minute or more, and three times the median.
@@ -290,7 +299,7 @@ export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string
     const longest = measured.reduce((a, b) => (b.duration > a.duration ? b : a));
     const t = rows.indexOf(longest);
     if (longest.duration >= 60_000 && longest.duration >= 3 * median(measured.map((r) => r.duration))) {
-      out.push({ kind: 'longest', name: `LONG ${took(longest.duration).replace(/ /g, '').replace(/00?s$/, '').toUpperCase()}`, turn: t, weight: TOP_WEIGHT.longest! });
+      out.push({ kind: 'longest', name: `LONG ${shortTook(longest.duration)}`, turn: t, weight: TOP_WEIGHT.longest! });
     }
   }
   return out;
@@ -303,7 +312,7 @@ export function cullTops(cands: TopCandidate[], top: number[], h: number): Top[]
   for (const c of byWeight) {
     const y = rowAt(top[c.turn] ?? 0, h) - 0.5;
     if (kept.some((k) => k.turn === c.turn || Math.abs(k.y - y) < TOP_ROOM)) continue;
-    kept.push({ kind: c.kind, name: c.name.slice(0, 10), turn: c.turn, y });
+    kept.push({ kind: c.kind, name: c.name.slice(0, 9), turn: c.turn, y });
   }
   return kept.sort((a, b) => a.turn - b.turn);
 }
@@ -328,7 +337,7 @@ export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prev
 }
 
 // ---- The source ---------------------------------------------------------------------------------------------------
-const NONE_CURVE: Curve = { name: '', unit: '', lo: '', hi: '', said: '', solid: '', wrapped: '', divisions: '', heavy: '', marks: [] };
+const NONE_CURVE: Curve = { name: '', unit: '', lo: '', hi: '', said: '', solid: '', fill: '', wrapped: '', divisions: '', heavy: '', marks: [] };
 const NONE: XRayView = {
   status: 'none', costBasis: '', rows: [], w: 0, h: 0, lanes: lanesOf(DEFAULT_W), edge: [], mid: [], fine: '', heavyGrid: '',
   calls1: '', calls2: '', calls3: '', callRules: '', notches: [], ctx: NONE_CURVE, cost: NONE_CURVE, time: NONE_CURVE, tops: [], read: [],
@@ -400,7 +409,7 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0): XRa
   const ctxLine = steppedCurve(ctxPasses, top, span, lanes.ctxW, H);
   const ctx: Curve = {
     name: 'CTX', unit: 'TOK', lo: '0', hi: compact(ctxMax).replace('.0', '').toUpperCase(), said: said || (ctxPasses.every((p) => p === null) ? 'NOT MEASURED' : ''),
-    ...ctxLine, divisions: divisionsOf([0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9], lanes.ctxW, H), heavy: divisionsOf([0.5], lanes.ctxW, H),
+    ...ctxLine, fill: '', divisions: divisionsOf([0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9], lanes.ctxW, H), heavy: divisionsOf([0.5], lanes.ctxW, H),
   };
   // COST: the conversation's running cost, on its own 1-2-5 scale (so it never wraps).
   const unpriced = hasMetrics && costBasis !== 'session' && metric.every((r) => !r || r.cumulative < 0);
@@ -408,14 +417,14 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0): XRa
   const costLine = costBasis === 'session' || unpriced || !hasMetrics ? { solid: '', wrapped: '', marks: [] } : steppedCurve(metric.map((r) => (r && r.cumulative >= 0 ? linear(r.cumulative, costMax) : null)), top, span, lanes.ctxW, H);
   const cost: Curve = {
     name: 'COST', unit: 'USD', lo: '$0', hi: money(costMax), said: said || (costBasis === 'session' ? 'SESSION' : unpriced ? 'UNPRICED' : ''),
-    ...costLine, divisions: '', heavy: '',
+    ...costLine, fill: '', divisions: '', heavy: '',
   };
   if (cost.said !== '') { cost.lo = ''; cost.hi = ''; }
   // TIME: each turn's duration, a bar on a log scale.
   const timeBars = barsTrack(metric.map((r) => (r && r.duration >= 0 ? logScale(r.duration) : null)), top, span, lanes.timeW, H);
   const time: Curve = {
     name: 'TIME', unit: 'LOG', lo: '1S', hi: '1H', said: said || (metric.every((r) => !r || r.duration < 0) ? 'NOT MEASURED' : ''),
-    solid: timeBars.fill, wrapped: timeBars.wrapped, marks: timeBars.marks,
+    solid: timeBars.solid, wrapped: timeBars.wrapped, marks: timeBars.marks, fill: timeBars.fill,
     // The rules at 10 s, 1 m and 10 m; 1 m heavy.
     divisions: divisionsOf([logScale(10_000), logScale(600_000)], lanes.timeW, H), heavy: divisionsOf([logScale(60_000)], lanes.timeW, H),
   };

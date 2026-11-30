@@ -124,3 +124,38 @@ test('TIME is a log scale from 1 s to 1 h; the cost scale is the conversation\'s
   expect(logScale(7_200_000)).toBeGreaterThan(1);
   expect([0.4, 1, 1.2, 3, 7.7, 125.95, 0].map(niceCeil)).toEqual([0.5, 1, 2, 5, 10, 200, 1]);
 });
+
+test('a missing number draws nothing: an unpriced conversation has no cost curve and says so; one billed by session says SESSION', () => {
+  const priced = xrayOf(conv([{}, {}, {}]), 348, 600);
+  expect(priced.cost.said).toBe('');
+  expect(priced.cost.solid).not.toBe('');
+  expect([priced.cost.lo, priced.cost.hi]).toEqual(['$0', '$0.50']);
+  const unpriced = xrayOf(conv([{ cost: null }, { cost: null }]), 348, 600);
+  expect([unpriced.cost.said, unpriced.cost.solid, unpriced.cost.lo, unpriced.cost.hi]).toEqual(['UNPRICED', '', '', '']);
+  const session = xrayOf(conv([{}, {}], 'session'), 348, 600);
+  expect([session.costBasis, session.cost.said, session.cost.solid]).toEqual(['session', 'SESSION', '']);
+  expect(session.read[0]!.cost).toBe('session');
+  // One unpriced turn breaks the running cost there, and its readout says –.
+  const gap = xrayOf(conv([{}, { cost: null }, {}]), 348, 600);
+  expect(gap.cost.solid.match(/M/g)!.length).toBe(2);
+  expect(gap.read[1]!.cost).toBe('–');
+  // A turn with no context or duration measured draws nothing on those tracks.
+  const none = xrayOf(conv([{ ctx: null, ms: null }]), 348, 600);
+  expect([none.ctx.solid, none.time.fill, none.ctx.said, none.time.said]).toEqual(['', '', 'NOT MEASURED', 'NOT MEASURED']);
+  expect([none.read[0]!.ctx, none.read[0]!.took]).toEqual(['–', '–']);
+  // A server from before the metrics: CALLS from the narrative, the curves not measured.
+  const old = xrayOf({ ...conv([{ calls: [call('file.read', 2)] }]), turn_metrics: undefined }, 348, 600);
+  expect([old.status, old.ctx.said, old.cost.said, old.time.said, old.calls2 !== '']).toEqual(['none', 'NOT MEASURED', 'NOT MEASURED', 'NOT MEASURED', true]);
+  for (const v of [priced, unpriced, session, gap, none, old]) exactly(v, 'XRayView', 'view');
+});
+
+test('context takes the common scale, or the long one when a turn passes 200K; TIME\'s bars have a stepped edge', () => {
+  expect(xrayOf(conv([{ ctx: 150_000 }]), 348, 600).ctx.hi).toBe('200K');
+  const long = xrayOf(conv([{ ctx: 150_000 }, { ctx: 900_000 }, { ctx: 1_200_000 }]), 348, 600);
+  expect(long.ctx.hi).toBe('1M');
+  expect(long.ctx.marks.map((m) => m.label)).toEqual(['x2']);
+  const t = xrayOf(conv([{ ms: 500 }, { ms: 60_000 }, { ms: 14 * 3_600_000 }]), 348, 600);
+  expect(t.time.fill.match(/Z/g)!.length).toBe(3);
+  expect(t.time.marks.map((m) => m.label)).toEqual(['x2']);
+  expect(t.time.solid.startsWith('M0.5 ')).toBe(true);
+});

@@ -15,6 +15,22 @@ use Stamp, Fact, Meta from "./parts.contract"
 // A failure: the core's cross-hatched notch (reader.contract `failHatch`).
 fn notchHatch(ink: string): string = `repeating-linear-gradient(45deg, ${ink} 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ${ink} 0 1px, transparent 1px 3px)`
 
+// A track's header block: from 22 px down the header band to the track's own top rule, its sides the track's, its
+// stamped lines (name and unit; the scales) on the tray header's lines (28 and 42 px down) and one more (54).
+style HeadBox
+  position="absolute"
+  top=22
+  height=45
+  box-sizing="border-box"
+  border="1px solid var(--line.strong)"
+  border-bottom="none"
+
+// What a header block holds, on the stamped lines: 28 px down the band, then 42 and 54.
+style HeadIn
+  position="absolute"
+  top=5
+  bottom=0
+
 // The turn at a depth `y` (px down the depth box): the last whose band starts above it.
 fn turnAtDepth(edge: number[], y: number): number = max(0, min(edge.length - 1, edge.filter(e => e <= y).length - 1))
 
@@ -57,15 +73,39 @@ component XRay
         border-right="1px solid var(--line)" background-color="page" min-height=0 role="region" aria-label="X-ray: the log of this conversation" testId="xray"
         // The log headers, on the tray header's two stamped lines (and a third), above each track.
         view flex="none" position="relative" height=68 aria-hidden=true testId="xray-head"
+          // Each track's header is a block over it, its frame running on down the track (a well log's header box).
           // CALLS: its name; each family's code over its column, staggered on two lines; the density steps.
-          view position="absolute" top=28 left=xray.lanes.callsX width=xray.lanes.callsW height=40
-            text "calls" class=Stamp color="ink.soft" position="absolute" top=0 left=0
-            // The legend: a cell at one call, two to four, five and more (lib/xray.ts `HATCH`), a column's width each.
-            svg position="absolute" top=2 right=7 width=35 height=8 viewBox="0 0 35 8"
-              path d="M5.5 0V8M14.5 0V8M17.5 0V8M20.5 0V8M25.5 0V8M27.5 0V8M29.5 0V8M31.5 0V8M33.5 0V8" fill="none" stroke="ink.soft" stroke-width=1
-            for c, f in familyCodes() key=c
-              text c class=Stamp color="ink.mute" position="absolute" top=(f % 2 == 0 ? 14 : 26) left=(f * 11 - 1)
-            view position="absolute" top=28 right=0 width=7 height=8 background-image=notchHatch("ink.soft")
+          view class=HeadBox left=(xray.lanes.callsX - 1) width=(xray.lanes.callsW + 2)
+            view class=HeadIn left=0 right=0
+              text "calls" class=Stamp color="ink.soft" position="absolute" top=0 left=2
+              // The legend: a cell at one call, two to four, five and more (lib/xray.ts `HATCH`), a column's width each.
+              svg position="absolute" top=2 right=9 width=33 height=8 viewBox="0 0 33 8"
+                path d="M5.5 0V8M13.5 0V8M16.5 0V8M19.5 0V8M23.5 0V8M25.5 0V8M27.5 0V8M29.5 0V8M31.5 0V8" fill="none" stroke="ink.soft" stroke-width=1
+              for c, f in familyCodes() key=c
+                text c class=Stamp color="ink.mute" position="absolute" top=(f % 2 == 0 ? 14 : 26) left=(f * 11)
+              view position="absolute" top=28 right=0 width=7 height=8 background-image=notchHatch("ink.soft")
+          // CTX and COST: their names and units, then each curve's scale, its two numerals with its line between.
+          view class=HeadBox left=(xray.lanes.ctxX - 1) width=(xray.lanes.ctxW + 2)
+            view class=HeadIn left=2 right=2
+              row position="absolute" top=0 left=0 right=0 justify-content="space-between"
+                row gap=7
+                  text xray.ctx.name class=Stamp color="ink.soft"
+                  text xray.ctx.unit class=Stamp color="ink.mute"
+                text xray.cost.name class=Stamp color="ink.soft"
+              ScaleHead(lo=xray.ctx.lo, hi=xray.ctx.hi, said=xray.ctx.said, dash=0, ink="ink", top=14)
+              ScaleHead(lo=xray.cost.lo, hi=xray.cost.hi, said=xray.cost.said, dash=5, ink="ink.soft", top=26)
+          // TIME: its name and the kind of its scale, then 1 s to 1 h with a bar between.
+          view class=HeadBox left=(xray.lanes.timeX - 1) width=(xray.lanes.timeW + 2)
+            view class=HeadIn left=2 right=2
+              row position="absolute" top=0 left=0 gap=7
+                text xray.time.name class=Stamp color="ink.soft"
+                text xray.time.unit class=Stamp color="ink.mute"
+              if xray.time.said != ""
+                text xray.time.said class=Stamp color="ink.mute" position="absolute" top=14 left=0
+              else
+                text xray.time.lo class=Stamp color="ink.mute" position="absolute" top=14 left=0
+                text xray.time.hi class=Stamp color="ink.mute" position="absolute" top=14 right=0
+                view position="absolute" top=17 left=18 right=18 height=5 background-color="line" border-right="1px solid var(--ink.soft)" box-sizing="border-box"
         // The depth box: the core's depth, every track laid from its beds. A press or a drag here is a scrub.
         view flex=1 min-height=0 position="relative" id="xray-depth" resize=fit testId="xray-log"
           // The depth grid across the tracks: fine and heavy, as the tray's ticks.
@@ -83,6 +123,29 @@ component XRay
             for n in xray.notches key=n.turn
               view position="absolute" right=0 top=n.y height=n.h width=7 box-sizing="border-box" background-color="sunk" background-image=notchHatch("ink")
                 border-left="1px solid var(--line.strong)"
+          // CTX and COST, stepped on one track and told apart by line: the context solid, the running cost long-dashed;
+          // a stretch of context that left its scale comes in again from the other edge, dotted, stamped x2.
+          view position="absolute" top=-1 bottom=-1 left=(xray.lanes.ctxX - 1) width=(xray.lanes.ctxW + 2) box-sizing="border-box"
+            border="1px solid var(--line.strong)" aria-hidden=true testId="xray-ctx"
+            svg position="absolute" top=0 left=0 width=xray.lanes.ctxW height="100%" viewBox=`0 0 ${xray.lanes.ctxW} ${max(1, xray.h)}` preserveAspectRatio="none"
+              path d=xray.ctx.divisions fill="none" stroke="line.soft" stroke-width=1 vector-effect="non-scaling-stroke"
+              path d=xray.ctx.heavy fill="none" stroke="line" stroke-width=1 vector-effect="non-scaling-stroke"
+              path d=xray.cost.solid fill="none" stroke="ink.soft" stroke-width=1 stroke-dasharray="5 3" vector-effect="non-scaling-stroke"
+              path d=xray.ctx.wrapped fill="none" stroke="ink" stroke-width=1 stroke-dasharray="1 2" vector-effect="non-scaling-stroke"
+              path d=xray.ctx.solid fill="none" stroke="ink" stroke-width=1 vector-effect="non-scaling-stroke"
+            for m in xray.ctx.marks key=m.y
+              text m.label class=Stamp color="ink" position="absolute" top=(m.y + 2) left=m.x padding="0 1px" background-color="page"
+          // TIME: each turn's duration a bar from the left on a log scale (1 s to 1 h); one longer comes round again.
+          view position="absolute" top=-1 bottom=-1 left=(xray.lanes.timeX - 1) width=(xray.lanes.timeW + 2) box-sizing="border-box"
+            border="1px solid var(--line.strong)" aria-hidden=true testId="xray-time"
+            svg position="absolute" top=0 left=0 width=xray.lanes.timeW height="100%" viewBox=`0 0 ${xray.lanes.timeW} ${max(1, xray.h)}` preserveAspectRatio="none"
+              path d=xray.time.fill fill="line" stroke="none"
+              path d=xray.time.divisions fill="none" stroke="line.soft" stroke-width=1 vector-effect="non-scaling-stroke"
+              path d=xray.time.heavy fill="none" stroke="ink.faint" stroke-width=1 vector-effect="non-scaling-stroke"
+              path d=xray.time.solid fill="none" stroke="ink.faint" stroke-width=1 vector-effect="non-scaling-stroke"
+              path d=xray.time.wrapped fill="none" stroke="ink" stroke-width=1 stroke-dasharray="1 2" vector-effect="non-scaling-stroke"
+            for m in xray.time.marks key=m.y
+              text m.label class=Stamp color="ink" position="absolute" top=(m.y + 2) left=m.x padding="0 1px" background-color="page"
           // The cursor: the core's pyrite line carried across every track and on to the core, at the turn you are
           // on. Framed above the depth box and moved down into it, so it never reaches past its foot.
           if xray.mid.length > 0
@@ -90,3 +153,24 @@ component XRay
               translate=`0px ${match xray.mid.at(turnAt) { case some(m) => m, case none => 0 }}px`
               view position="absolute" bottom=-1 left=0 right=0 height=2 background-color="kept" testId="xray-cursor"
         view flex="none" height=34
+
+// A curve's scale in its log header: its two numerals with a sample of its line between them (solid, or the dash it
+// is drawn in); a curve with nothing to draw says why instead (UNPRICED, SESSION, NOT MEASURED).
+component ScaleHead
+  props
+    lo: string
+    hi: string
+    said: string
+    // 0 for a solid line, else the dash's length (each followed by a 3 px gap), in `ink`.
+    dash: number
+    ink: string
+    top: number
+  view
+    view position="absolute" top=top left=0 right=0 height=12
+      if said != ""
+        text said class=Stamp color="ink.mute" position="absolute" top=0 left=0
+      else
+        text lo class=Stamp color="ink.mute" position="absolute" top=0 left=0
+        text hi class=Stamp color="ink.mute" position="absolute" top=0 right=0
+        view position="absolute" top=6 left=(lo.length * 7 + 4) right=(hi.length * 7 + 4) height=1
+          background-image=(dash == 0 ? "linear-gradient(ink, ink)" : `repeating-linear-gradient(90deg, ${ink} 0 ${dash}px, transparent ${dash}px ${dash + 3}px)`)
