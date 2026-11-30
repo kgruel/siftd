@@ -7,35 +7,128 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading
+
+No database schema version changed (still 16). Everything new is a table, an
+index or a file that is created on demand, and the first command that needs it
+pays for it once:
+
+- **Upgrade the server before the clients.** A server running this release
+  accepts slices from the previous one: they carry no derived-tier tables, and a
+  merge rebuilds exactly what it wrote. The other direction is safe too — a slice
+  built here carries its own `derived_state`, and a merge never adopts it. The
+  sync protocol itself is unchanged.
+- **The first push into an upgraded server database takes ~40-50 s** on a
+  21k-conversation, 7.8 GB database with a cold page cache: one write-open, the
+  derived-tier tables, one full usage-rollup build and one `ANALYZE` of the query
+  planner's statistics. Later pushes skip all four (~9-14 s, and a repeat push of
+  a conversation the server already has is under a second); the same applies to
+  the first `siftd ingest` after an upgrade. Requests stay off the event loop
+  throughout, so health checks and other readers keep answering (~11 ms median)
+  while it runs.
+- **A v2 embeddings index upgrades in place on the next `siftd embed`**, keeping
+  every vector and needing no model: ~2 minutes at 460k chunks × 1536, seconds at
+  a single-machine index. Until then semantic search says the index needs
+  upgrading and names the command. A v1 or version-less index still needs
+  `siftd embed --rebuild`.
+- **The vector sidecar costs disk**: `embeddings.vectors.f32` and
+  `embeddings.vectors.rows` sit next to `embeddings.db` and roughly double the
+  index's footprint (~0.7 GB for a 384-dim index at 460k chunks, ~2.8 GB at
+  1536-dim). Set `SIFTD_VECTOR_SIDECAR=off` to keep only `embeddings.db`;
+  semantic search then streams from SQLite (~1.7 s at 200k vectors instead of
+  ~0.3 s).
+
 ### Added
 
-- Documented an algorithmic complexity audit of the search, ingest, write and serve paths: per-resource big-O, five measured offenders, current SOTA options, and a Pareto-ordered fix plan (`docs/dev/perf-audit-2026-11-29.md`).
-- Added `./dev perf`, a cost harness for the heavy paths (wall time, peak RSS, SQL statement counts) with cached real and synthetic anchors, so every performance slice lands against a reproducible number.
+- An algorithmic complexity audit of the search, ingest, write and serve paths:
+  per-resource big-O, five measured offenders, current SOTA options, and a
+  Pareto-ordered fix plan (`docs/dev/perf-audit-2026-11-29.md`).
+- `./dev perf`, a cost harness for the heavy paths (wall time, peak RSS, SQL
+  statement counts) with cached real and synthetic anchors, so every performance
+  change lands against a reproducible number.
+- `siftd doctor` gains `fts-tripwire` (counts index drift without trusting the
+  flag) and `derived-rollups` (counts the usage tier against the event tables),
+  with `siftd ingest --rebuild-rollups` as the fix for the latter.
 
 ### Changed
 
-- Search no longer parses live session logs to exclude active conversations: it asks the scanner which paths are live (one `stat` each) and resolves them through the database. Keyword search on the reference corpus drops from 759 ms to 59 ms in-process, and 1,155 ms to ~500 ms end to end.
-- The CLI start path defers the optional SSH transport and the caveat producers until a command needs them, cutting `import siftd.cli` from 154 ms to 90 ms and `siftd query` from 288 ms to ~205 ms.
-- `siftd show` and user SQL reports no longer open the database for writing: the opened-signal capture probes read-only and writes only when a search link exists (341 statements down to 26), and query files run on a read-only connection.
-- Embedding MMR at λ=1.0 (the shipped hybrid list) is a pure relevance sort: 48-55 ms to 0.2 ms at the candidate cap, with identical ranking.
-- Read-only connections use an 8 MiB page cache, chosen by measurement (`bench/reader_pragmas.py`): it halves the conversation rollup and trims hydration at ~6 MB RSS, while `mmap_size` and `temp_store=MEMORY` were measured and rejected for regressing selective queries.
-- Keyword search no longer audits the whole FTS index on every query. Triggers on `event_content` record in a one-row `derived_state` flag whether a write has landed that no indexer covered, the indexers clear it in their own transaction, and the `fts-stale` caveat reads the flag — falling back to the exact anti-joins only when the flag is dirty or absent. End-to-end keyword search drops from ~510 ms to ~260-310 ms and 7.5 MB of peak RSS on the reference corpus; ingest wall time is unchanged. The table is created on the first write-open of an existing database (no schema-version bump), and `siftd doctor` gains an `fts-tripwire` check that counts drift without trusting the flag, so a dropped trigger or a raw `content_fts` delete still surfaces.
-- Ingest no longer rebuilds the whole usage rollup after every run. A conversation write flags the `rollups` row in `derived_state`, and maintenance at the end of the run is proportional to what it touched: nothing at all when no file changed, a per-conversation refresh when a few did, one grouped rebuild when the scope covers most of the corpus or the flag was already dirty (an upgrade, a changed price, a writer that never maintained the tier). `merge_database` does the same delta inside its own transaction. The unchanged-file ingest drops from ~2.2 s to ~0.5 s and 3,866 to 1,024 statements on the reference corpus; adding one conversation to a 2,020-conversation database drops from ~1.3 s to ~0.45 s. A crash between committing content and maintaining the tier leaves the flag set, so the next run repairs it, and `siftd doctor` gains a `derived-rollups` check that counts the tier against the event tables without trusting the flag (fix: `siftd ingest --rebuild-rollups`, which rebuilds the tier from existing data without ingesting anything).
-
-- Semantic search no longer reads the whole embedding matrix into a fresh copy per process. The loader streams the vectors into one preallocated float32 matrix (one decode, normalized per block), chunk text and `source_ids` are read only for the rows a query returns, and a lossless memory-mapped float32 sidecar next to the embeddings database turns a cold load into a `stat` plus a row-identity scan. On a 200k × 1536 index, loading drops from 4.7 s and 5.0 GB of peak RSS to ~0.4 s and ~0.1 GB (1.6 s / 1.3 GB when the sidecar is absent, stale, or on read-only media). The sidecar is never a source of truth: every chunk write and delete marks it stale, and its identity, row count and a per-database token are checked before it is used.
-- Scoped semantic search scores the whole matrix and masks non-members instead of gathering the in-scope rows into a second full matrix, so the default search on a machine with a live session (a scope of everything but it) no longer pays a ~250 ms copy and +1.2 GB per query — 246 ms down to ~40 ms at 200k vectors. Exclusion sets are wired through the search API as well.
-- Ranking is deterministic: candidate rows are gathered in ascending row order regardless of Python's hash seed, and top-k is defined as the highest scores with ties broken by ascending row, so a scope served by a mask and the same scope served by a gather return the same winners in the same order.
-- The embeddings index gained a `chunk_events` table (schema v3) that maps an event to its covering chunk(s), replacing a per-process decode of every chunk's `source_ids` (0.68 s and +206 MB at 200k chunks) with an indexed lookup (~1.5 ms). An existing v2 index upgrades **in place** on the next `siftd embed`: the bridge is derived from each chunk's own `source_ids` in one transaction, so no vector is re-embedded and no model is needed (`--rebuild` remains the fallback for a v1, version-less index). Semantic search keeps working on the vectors throughout.
-- Concurrent searches in `serve` share one loaded matrix instead of each allocating their own, and an ingest in the same process no longer frees the matrix underneath a running search.
-- The vector sidecar is now append-only with tombstones instead of a positional copy of the corpus: a replaced conversation's rows stay behind as dead rows, new chunks append past them, and the loader maps each live chunk to its row. An incremental `siftd embed` therefore no longer rewrites the whole file when a live session grows — it writes the change, so a search never falls back to the 1.7 s streamed load (measured 0.31 s at 200k × 1536, and ~0.75 s at 460k). Dead rows are compacted on a rebuild or once they pass a quarter of the file. **The sidecar costs disk**: it doubles the embedding index's footprint (a 384-dim index at 20k conversations adds ~0.7 GB; 1536-dim at the same size ~2.8 GB) and lives next to `embeddings.db` as `embeddings.vectors.f32` plus `embeddings.vectors.rows` (a few bytes per row). Set `SIFTD_VECTOR_SIDECAR=off` to keep only `embeddings.db`; searches then stream from SQLite.
-- A usage-rollup flag is only cleared by a run whose own writes were the only ones that flagged it: `mark_dirty` bumps a generation and an ingest run compares it at the end, so a price change or a concurrent merge that lands mid-run keeps its flag (and its full rebuild) instead of being cleared by a run that only refreshed its own conversations.
-- A push to a `siftd serve` team server no longer stalls every other request while it merges. The merge, the push-log write and the stats-cache refresh now run off the event loop: the body is spooled with buffered writes, the blocking half runs in a worker thread, and pushes are serialized so a second machine's push waits its turn instead of failing. Measured on a 21k-conversation, 7.8 GB server database: a health check polled during a 74 s push answered 2,278 times (median 11 ms, 95th percentile 25 ms), where the same poll during a 68 s push had got 7 answers before the loop stalled.
-- `/api/v1/stats` reads through the per-owner stats cache instead of running the full statistics sweep on every request: the sweep is 26 statements and ~1.3 s at 21k conversations, the cached read is 0.3 ms. Freshness is unchanged — the cache is stamped with the database's modification time and a write invalidates it, so a reader sees the same numbers it did before, it just no longer pays for the sweep.
-- Ingest and merges no longer run a whole-schema `ANALYZE` after every write. The planner's statistics are refreshed only when a table has none at all, or the database has changed size by more than 10% since the last analyze, or a day has passed; everywhere else the check is two catalog lookups and a page count. An ingest run that finds nothing drops from 1.9 s to 1.35 s warm and from 56 s to 12 s with a cold page cache (the analyze was 50 s of that), and `siftd db vacuum` still analyzes everything exhaustively. The decision was measured, not assumed: SQLite's own `PRAGMA optimize` uses a 25x-in-pages growth factor and, on 3.53.1, analyzed a table grown 47x only on its second invocation, and per-table `COUNT(*)` costs 15 s cold on the production database against 0.03 ms for a page count.
-- Semantic search no longer serves a stale vector index after `siftd embed` runs in another process while `siftd serve` is up. The cache decided freshness from the embeddings database's modification time, which a WAL commit does not change while another connection holds the database open, so the server could keep scoring a pre-commit snapshot — including, since the append-only sidecar, a chunk id whose vector had been replaced. Freshness now covers the database, its write-ahead log and both sidecar files (four `stat` calls, ~11 µs per search).
-- The live-chunk identity scan behind every vector load and sidecar refresh reads a partial covering index instead of the chunk table, so it no longer touches each chunk's text and embedding blob: loading a 460k × 1536 index from a cold cache drops from 15.7 s to 0.96 s and a refresh after a push from 15.6 s to 0.77 s (warm: 4.0 s to 0.51 s, and 0.74 s to 0.37 s). Existing indexes add the index on the next `siftd embed`, once.
-- An ingest run that stores a conversation in a source that later fails no longer keeps that conversation in its rollup worklist, which could leave the rollup flag set and turn every later ingest into a full rebuild.
-- An FTS dirty flag that no longer describes any drift (a write later undone, a cascade delete that took its index rows with it) is re-verified at the end of the next `siftd ingest` instead of charging every search the exact anti-join until someone runs a full rebuild.
+- Search is about twice as fast: keyword search on the reference corpus drops
+  from 759 ms to 59 ms in-process and from 1,155 ms to ~500 ms end to end. It no
+  longer parses live session logs to exclude active conversations — it asks the
+  scanner which paths are live and resolves them through the database.
+- Keyword search no longer audits the whole FTS index on every query: ~510 ms
+  down to ~260-310 ms end to end and 7.5 MB less peak RSS. Triggers record
+  whether a write has landed that no indexer covered, and the `fts-stale` caveat
+  reads that flag, falling back to the exact anti-joins only when it is dirty or
+  absent.
+- Ingest stops rebuilding the usage rollup every run. An unchanged-file ingest
+  drops from ~2.2 s to ~0.5 s (3,866 to 1,024 statements), and adding one
+  conversation to a 2,020-conversation database from ~1.3 s to ~0.45 s; the work
+  is proportional to what the run touched, and a crash between content and
+  maintenance leaves the flag set so the next run repairs it.
+- `ANALYZE` no longer runs after every ingest or merge: it runs when a table has
+  no statistics at all, when the database has changed size by more than 10%, or
+  once a day. A no-op ingest on a 21k-conversation, 7.8 GB database drops from
+  1.9 s to 1.35 s warm and from 56 s to 12 s cold. `siftd db vacuum` still
+  analyzes everything.
+- `siftd show` and user SQL reports no longer open the database for writing
+  (341 statements down to 26 for `show`), and query files run read-only.
+- Read-only commands use an 8 MiB page cache instead of the 2 MiB default, which
+  halves the conversation rollup at ~6 MB of RSS. `mmap_size` and
+  `temp_store=MEMORY` were measured and rejected for regressing selective
+  queries.
+- `siftd` starts faster: `siftd query` drops from 288 ms to ~205 ms because the
+  optional SSH transport and the caveat producers load only when a command needs
+  them.
+- Semantic search loads its index ten times faster in one-fortieth of the
+  memory: 4.7 s and 5.0 GB of peak RSS become ~0.4 s and ~0.1 GB at 200k × 1536
+  (1.6 s / 1.3 GB when the sidecar is absent, stale, or on read-only media).
+  Chunk text is read only for the rows a query returns.
+- Semantic search on a machine with a live session no longer copies the matrix
+  to exclude it: 246 ms and +1.2 GB per query become ~40 ms and no copy.
+- Ranking does not depend on the process: the same scope served by a mask and by
+  a gather returns the same winners in the same order, whatever the hash seed.
+- Semantic search no longer decodes every chunk's `source_ids` per process
+  (0.68 s and +206 MB at 200k chunks): an indexed `chunk_events` bridge answers
+  in ~1.5 ms, and an existing v2 index gains it in place (see Upgrading).
+- Concurrent searches in `serve` share one loaded matrix instead of each
+  allocating their own, and an ingest in the same process no longer frees it
+  underneath a running search.
+- A grow-on-push conversation no longer rewrites the whole vector sidecar, so a
+  search right after `siftd embed` stays fast (~0.3 s at 200k × 1536) instead of
+  falling back to a 1.7 s streamed load. Dead rows are compacted on a rebuild or
+  once they pass a quarter of the file.
+- A concurrent price change or merge no longer loses its rollup rebuild to a run
+  that only refreshed its own conversations: the flag is cleared only by the run
+  whose own writes flagged it.
+- A push to a `siftd serve` team server no longer stalls every other request
+  while it merges: the merge, the push-log write and the stats refresh run off
+  the event loop, and a second machine's push waits its turn instead of failing.
+  On a 21k-conversation, 7.8 GB database a health check polled during a 74 s push
+  answered 2,278 times (median 11 ms, p95 25 ms); the same poll during a 68 s
+  push before this change got 7 answers.
+- `/api/v1/stats` reads through the per-owner stats cache instead of running the
+  full statistics sweep per request: ~1.3 s becomes 0.3 ms, with the same
+  freshness a reader had before.
+- The dashboard and `/api/v1/stats` no longer show totals from before a push. The
+  stats cache decided freshness from the main database file, which a commit does
+  not change in WAL mode while any other connection is open — and a server always
+  has some open. Freshness now also covers the write-ahead log (four `stat`
+  calls, ~11 µs).
+- Semantic search no longer serves a stale vector index when `siftd embed` runs
+  in another process while `siftd serve` is up: its cache covers the embeddings
+  database, its WAL and both sidecar files, so a commit that the main file's
+  mtime does not reflect still retires the old matrix.
+- Loading a vector index from a cold cache is fifteen times faster (15.7 s to
+  0.96 s at 460k × 1536, and a refresh after a push 15.6 s to 0.77 s): the
+  live-chunk identity scan reads a partial covering index instead of each chunk's
+  text and embedding blob. Existing indexes add the index on the next
+  `siftd embed`, once.
+- An ingest run whose source fails after storing a conversation no longer keeps
+  it in the rollup worklist, which could leave the flag set and turn every later
+  ingest into a full rebuild.
+- An FTS dirty flag that no longer describes any drift is re-verified at the end
+  of the next `siftd ingest` instead of charging every search the exact anti-join.
 
 ## [0.14.0] - 2026-11-28
 

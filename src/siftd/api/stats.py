@@ -303,14 +303,12 @@ def _dict_to_stats(data: dict) -> DatabaseStats:
 
 
 def effective_db_mtime_ns(db_path: Path | None = None) -> int:
-    """DB mtime in nanoseconds for stats-cache freshness, 0 if missing/unreadable.
+    """DB mtime in nanoseconds for stats-cache staleness, 0 if missing/unreadable.
 
-    Read-through callers capture this BEFORE the get_stats sweep and thread it
-    into :func:`write_stats_cache`: a write that lands mid-sweep then leaves the
-    stamp older than the live mtime, so the next ``require_fresh`` read recomputes
-    instead of certifying pre-write totals. Stamping at write time (the default
-    fallback) is only correct when nothing wrote during the read. Resolves None to
-    the default path, matching :func:`read_stats_cache`'s freshness comparison.
+    Kept for callers that only want "has the file been touched"; freshness itself
+    uses :func:`db_witness`, because the main file's mtime does not move for a
+    commit in WAL mode. Resolves None to the default path, matching
+    :func:`read_stats_cache`'s comparison.
     """
     path = db_path or default_db_path()
     try:
@@ -319,27 +317,61 @@ def effective_db_mtime_ns(db_path: Path | None = None) -> int:
         return 0
 
 
+# (mtime_ns, size) of the main database and of its WAL, in that order. The WAL is
+# the half that sees a commit: in WAL mode a writer appends to `-wal` and leaves
+# the main file untouched until a checkpoint copies pages back, which does not
+# happen while any other connection is open — and `serve` always has some open.
+# A witness over the main file alone therefore calls pre-push totals fresh, and
+# keeps doing so until a checkpoint, which a busy server may never reach.
+# `-shm` is deliberately absent: it moves on every reader's read mark.
+_Witness = tuple[int, int, int, int]
+
+
+def _pair_stat(path: Path) -> tuple[int, int]:
+    try:
+        st = path.stat()
+    except OSError:
+        return (0, 0)
+    return (st.st_mtime_ns, st.st_size)
+
+
+def db_witness(db_path: Path | None = None) -> _Witness:
+    """A stamp that changes whenever anything writes (db, -wal), and only then.
+
+    Four ``stat`` calls: tens of microseconds against a sweep measured in
+    hundreds of milliseconds. Serialisable as a JSON list in the cache's ``_meta``.
+
+    An empty or absent WAL normalises to ``(0, 0)``: SQLite truncates the WAL when
+    the last connection closes, and a checkpoint of nothing must not look like a
+    write. Without that, a server whose connections are per-request would
+    invalidate its own cache between requests and recompute on every read.
+    """
+    path = db_path or default_db_path()
+    wal_mtime, wal_size = _pair_stat(Path(f"{path}-wal"))
+    return (*_pair_stat(path), wal_mtime if wal_size else 0, wal_size)
+
+
 def write_stats_cache(
     stats: DatabaseStats,
     *,
     owner: str | None = None,
-    db_mtime_ns: int | None = None,
+    witness: _Witness | None = None,
 ) -> None:
     """Atomically write stats to the cache file (per-owner when scoped).
 
-    Includes db_mtime_ns for staleness detection and computed_at timestamp. Pass
-    ``db_mtime_ns`` captured BEFORE the get_stats read (see
-    :func:`effective_db_mtime_ns`) so a write landing mid-recompute can't stamp a
-    post-write mtime onto pre-write content; when omitted, the mtime is taken at
-    write time.
+    Includes the write witness and a computed_at timestamp. Pass ``witness``
+    captured BEFORE the get_stats read (see :func:`db_witness`) so a write landing
+    mid-sweep cannot stamp post-write state onto pre-write content — that case is
+    how a coalescing refresh would otherwise certify a pre-push sweep as fresh.
+    When omitted the witness is taken at write time, which is only correct when
+    nothing wrote during the read.
     """
     payload = {
         "_meta": {
             "computed_at": datetime.now(UTC).isoformat(),
-            "db_mtime_ns": (
-                db_mtime_ns
-                if db_mtime_ns is not None
-                else effective_db_mtime_ns(stats.db_path)
+            "db_mtime_ns": effective_db_mtime_ns(stats.db_path),
+            "db_witness": list(
+                witness if witness is not None else db_witness(stats.db_path)
             ),
         },
         **serialize_stats(stats),
@@ -388,26 +420,25 @@ def read_stats_cache(
         return None
 
     if require_fresh:
-        try:
-            current_mtime = effective_db.stat().st_mtime_ns
-        except OSError:
-            return None
-        if data.get("_meta", {}).get("db_mtime_ns") != current_mtime:
+        # A cache written before the witness existed (0.14.0 and earlier, or any
+        # older local cache) cannot certify anything: recompute once.
+        stamped = data.get("_meta", {}).get("db_witness")
+        if not isinstance(stamped, list) or list(db_witness(effective_db)) != stamped:
             return None
 
     return dict_to_stats(data)
 
 
 def refresh_stats_cache(db_path: Path, *, owner: str | None = None) -> DatabaseStats:
-    """Compute stats and cache them with the freshness stamp from before the sweep.
+    """Compute stats and cache them with the witness captured before the sweep.
 
     A caller requesting statistics still gets its result if the cache directory
     is unwritable. Errors computing the statistics propagate to the caller.
     """
-    stamp = effective_db_mtime_ns(db_path)
+    witness = db_witness(db_path)
     stats = get_stats(db_path=db_path, owner=owner)
     try:
-        write_stats_cache(stats, owner=owner, db_mtime_ns=stamp)
+        write_stats_cache(stats, owner=owner, witness=witness)
     except OSError:
         pass
     return stats

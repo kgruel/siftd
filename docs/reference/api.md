@@ -1203,7 +1203,7 @@ def stats_cache_path(owner: Union[str, None] = ...) -> Path
 Atomically write stats to the cache file (per-owner when scoped).
 
 ```python
-def write_stats_cache(stats: DatabaseStats, *, owner: Union[str, None] = ..., db_mtime_ns: Union[int, None] = ...) -> None
+def write_stats_cache(stats: DatabaseStats, *, owner: Union[str, None] = ..., witness: Union[tuple[int, int, int, int], None] = ...) -> None
 ```
 
 ### read_stats_cache

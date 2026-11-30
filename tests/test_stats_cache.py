@@ -1,6 +1,7 @@
 """Tests for stats cache (write at ingest, read in db stats)."""
 
 import json
+import sqlite3
 from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from siftd.api.stats import (
     WorkspaceStats,
     _dict_to_stats,
     dict_to_stats,
+    db_witness,
     effective_db_mtime_ns,
     read_stats_cache,
     stats_cache_path,
@@ -203,6 +205,8 @@ class TestCacheMeta:
         assert "computed_at" in raw["_meta"]
         assert "db_mtime_ns" in raw["_meta"]
         assert isinstance(raw["_meta"]["db_mtime_ns"], int)
+        # The witness is what freshness actually compares (see TestWalWitness).
+        assert len(raw["_meta"]["db_witness"]) == 4
 
 
 class TestCacheOwnerAndFreshness:
@@ -257,7 +261,7 @@ class TestCacheOwnerAndFreshness:
         monkeypatch.setattr("siftd.api.stats.default_db_path", lambda: db_file)
 
         # Capture mtime, THEN a concurrent writer advances the DB mid-"read".
-        captured = effective_db_mtime_ns(db_file)
+        captured = db_witness(db_file)
         st = db_file.stat()
         os.utime(db_file, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
 
@@ -265,8 +269,174 @@ class TestCacheOwnerAndFreshness:
         write_stats_cache(stats)
         assert read_stats_cache(db_path=db_file, require_fresh=True) is not None
 
-        # Threading the pre-read mtime leaves the stamp stale → fresh read recomputes.
-        write_stats_cache(stats, db_mtime_ns=captured)
+        # Threading the pre-read stamp leaves it stale → fresh read recomputes.
+        write_stats_cache(stats, witness=captured)
+        assert read_stats_cache(db_path=db_file, require_fresh=True) is None
+
+
+class TestWalWitness:
+    """A WAL commit must invalidate the cache even though it leaves `siftd.db` alone.
+
+    In WAL mode a commit appends to `-wal`; the main file is only written when a
+    checkpoint copies pages back, and with any other connection open that does not
+    happen. `serve` always has connections open, so a witness over the main file's
+    mtime alone certifies pre-write totals as fresh — indefinitely, until the next
+    checkpoint.
+    """
+
+    @staticmethod
+    def _wal_db(path: Path) -> None:
+        make_db(path, conversations=[{"external_id": "c1"}])
+        conn = sqlite3.connect(path)
+        try:
+            assert conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_a_wal_commit_in_another_connection_invalidates_the_cache(self, tmp_path, monkeypatch):
+        db_file = tmp_path / "siftd.db"
+        self._wal_db(db_file)
+        monkeypatch.setattr("siftd.api.stats.cache_dir", lambda: tmp_path / "cache")
+        monkeypatch.setattr("siftd.api.stats.default_db_path", lambda: db_file)
+
+        stale = _make_stats(db_file)
+        write_stats_cache(stale, witness=db_witness(db_file))
+
+        # A request in flight holds a reader, so the writer's commit cannot
+        # checkpoint back into the main file.
+        reader = sqlite3.connect(db_file)
+        try:
+            reader.execute("SELECT COUNT(*) FROM conversations").fetchall()
+            before = db_file.stat().st_mtime_ns
+            writer = sqlite3.connect(db_file)
+            try:
+                writer.execute(
+                    "INSERT INTO conversations (id, external_id, harness_id,"
+                    " workspace_id, started_at, ended_at)"
+                    " SELECT 'conv-wal-1', 'wal-push', harness_id, workspace_id,"
+                    " '2024-06-01T00:00:00Z', '2024-06-01T00:00:01Z'"
+                    " FROM conversations LIMIT 1"
+                )
+                writer.commit()
+            finally:
+                writer.close()
+
+            # The premise: the main file did not move, so an mtime-only witness
+            # would still call the cache fresh. (This is why the test fails for
+            # the reason it is written for on the pre-fix code.)
+            assert db_file.stat().st_mtime_ns == before
+
+            assert read_stats_cache(db_path=db_file, require_fresh=True) is None
+        finally:
+            reader.close()
+
+    def test_a_commit_during_the_sweep_is_not_certified_fresh(self, tmp_path, monkeypatch):
+        """The stamp is captured before the sweep, so a mid-sweep commit leaves it behind.
+
+        This is the coalescing-refresh case: push B lands while the refresh for
+        push A is sweeping. Push A's sweep cannot see B, and the main file does not
+        move, so the stamp must disagree with the live witness afterwards.
+        """
+        db_file = tmp_path / "siftd.db"
+        self._wal_db(db_file)
+        monkeypatch.setattr("siftd.api.stats.cache_dir", lambda: tmp_path / "cache")
+        monkeypatch.setattr("siftd.api.stats.default_db_path", lambda: db_file)
+
+        stale = _make_stats(db_file)
+        captured = db_witness(db_file)
+
+        reader = sqlite3.connect(db_file)
+        try:
+            reader.execute("SELECT COUNT(*) FROM conversations").fetchall()
+            before = db_file.stat().st_mtime_ns
+            writer = sqlite3.connect(db_file)
+            try:
+                writer.execute("UPDATE conversations SET branch = 'wal-branch'")
+                writer.commit()
+            finally:
+                writer.close()
+            assert db_file.stat().st_mtime_ns == before
+
+            write_stats_cache(stale, witness=captured)
+            assert read_stats_cache(db_path=db_file, require_fresh=True) is None
+        finally:
+            reader.close()
+
+    def test_the_witness_is_stable_until_something_writes(self, tmp_path):
+        """Idempotent when nothing happens, and it moves on a commit *and* on the
+        checkpoint that a closing connection performs."""
+        db_file = tmp_path / "siftd.db"
+        self._wal_db(db_file)
+        before = db_witness(db_file)
+        assert db_witness(db_file) == before  # two stats must not look like a write
+
+        reader = sqlite3.connect(db_file)
+        reader.execute("SELECT COUNT(*) FROM conversations").fetchall()
+        writer = sqlite3.connect(db_file)
+        writer.execute("UPDATE conversations SET branch = 'wal-branch'")
+        writer.commit()
+        writer.close()
+        assert db_witness(db_file) != before  # the WAL append
+
+        reader.close()
+        assert db_witness(db_file) != before  # the checkpoint it triggered
+
+    def test_a_checkpoint_after_the_sweep_costs_one_recompute_not_many(self, tmp_path, monkeypatch):
+        """Closing the last connection checkpoints and truncates the WAL.
+
+        That moves the main file, so a stamp taken before it is stale — once. The
+        recompute that follows stamps the post-checkpoint state (empty WAL
+        normalised away), and every later read hits. Without the normalisation the
+        truncation itself would invalidate the cache again, forever.
+        """
+        db_file = tmp_path / "siftd.db"
+        self._wal_db(db_file)
+        monkeypatch.setattr("siftd.api.stats.cache_dir", lambda: tmp_path / "cache")
+        monkeypatch.setattr("siftd.api.stats.default_db_path", lambda: db_file)
+
+        writer = sqlite3.connect(db_file)
+        try:
+            writer.execute("UPDATE conversations SET branch = 'wal-branch'")
+            writer.commit()
+            write_stats_cache(_make_stats(db_file), witness=db_witness(db_file))
+        finally:
+            writer.close()  # the checkpoint: main file written, WAL gone
+
+        assert read_stats_cache(db_path=db_file, require_fresh=True) is None
+        from siftd.api.stats import refresh_stats_cache
+
+        refresh_stats_cache(db_file)
+        assert read_stats_cache(db_path=db_file, require_fresh=True) is not None
+        assert read_stats_cache(db_path=db_file, require_fresh=True) is not None
+
+    def test_an_idle_reader_does_not_invalidate_the_cache(self, tmp_path, monkeypatch):
+        """Opening and closing a connection with no write must not move the stamp."""
+        db_file = tmp_path / "siftd.db"
+        self._wal_db(db_file)
+        monkeypatch.setattr("siftd.api.stats.cache_dir", lambda: tmp_path / "cache")
+        monkeypatch.setattr("siftd.api.stats.default_db_path", lambda: db_file)
+
+        write_stats_cache(_make_stats(db_file), witness=db_witness(db_file))
+        reader = sqlite3.connect(db_file)
+        reader.execute("SELECT COUNT(*) FROM conversations").fetchall()
+        reader.close()
+        assert read_stats_cache(db_path=db_file, require_fresh=True) is not None
+
+    def test_a_cache_without_a_witness_is_not_fresh(self, tmp_path, monkeypatch):
+        """A cache written before the witness existed cannot certify anything."""
+        db_file = tmp_path / "siftd.db"
+        db_file.write_bytes(b"x" * 1024)
+        monkeypatch.setattr("siftd.api.stats.cache_dir", lambda: tmp_path / "cache")
+        monkeypatch.setattr("siftd.api.stats.default_db_path", lambda: db_file)
+        write_stats_cache(_make_stats(db_file))
+
+        path = tmp_path / "cache" / "stats.json"
+        raw = json.loads(path.read_text())
+        raw["_meta"].pop("db_witness", None)
+        path.write_text(json.dumps(raw))
+
+        assert read_stats_cache(db_path=db_file) is not None
         assert read_stats_cache(db_path=db_file, require_fresh=True) is None
 
 
@@ -295,21 +465,23 @@ class TestIngestWritesCache:
         assert restored.counts.conversations == 1
 
 
-def test_refresh_uses_pre_sweep_stamp_and_owner(tmp_path, monkeypatch):
+def test_refresh_uses_pre_sweep_witness_and_owner(tmp_path, monkeypatch):
+    """The witness is captured before the sweep, so a write landing inside it can
+    only ever leave the cache looking stale — never the reverse."""
     db = tmp_path / "test.db"
     db.write_bytes(b"db")
     stats = _make_stats(db)
-    stamps = iter([100, 200])
+    witnesses = iter([(1, 2, 3, 4), (5, 6, 7, 8)])
     written = []
-    monkeypatch.setattr("siftd.api.stats.effective_db_mtime_ns", lambda path: next(stamps))
+    monkeypatch.setattr("siftd.api.stats.db_witness", lambda path: next(witnesses))
 
     def sweep(*, db_path, owner):
         assert (db_path, owner) == (db, "alice")
-        assert next(stamps) == 200
+        assert next(witnesses) == (5, 6, 7, 8)  # the DB moved mid-sweep
         return stats
 
-    def cache(result, *, owner, db_mtime_ns):
-        written.append((result, owner, db_mtime_ns))
+    def cache(result, *, owner, witness):
+        written.append((result, owner, witness))
         raise OSError("cache unavailable")
 
     from siftd.api.stats import refresh_stats_cache
@@ -317,4 +489,4 @@ def test_refresh_uses_pre_sweep_stamp_and_owner(tmp_path, monkeypatch):
     monkeypatch.setattr("siftd.api.stats.get_stats", sweep)
     monkeypatch.setattr("siftd.api.stats.write_stats_cache", cache)
     assert refresh_stats_cache(db, owner="alice") is stats
-    assert written == [(stats, "alice", 100)]
+    assert written == [(stats, "alice", (1, 2, 3, 4))]

@@ -41,7 +41,24 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 3. **Keep the 440k-event baseline** (`bench/runs/perf-baseline-audit.json`) for
    later comparison; don't prune `bench/runs`.
 4. Timings never gate CI. Statement counts, connection kinds and call counts do.
-5. **S2 dirty-layer migration is create-if-missing, not a schema bump** (decided
+5. **The deploy runs ahead of the clients.** The server image is built from
+   `main` on every push touching `src/`, `pyproject.toml` or `uv.lock` and rolled
+   out automatically; clients `uv tool`-install release tags. So the skew that
+   matters is *a HEAD server receiving last-tag slices*, and that direction is
+   the one `tests/test_version_skew.py` pins. The server image is
+   `python:3.13-slim` with `.[serve]` only (no embeddings), 2 cores, 4 GB, shared
+   with five other services: the 7.8 GB database never stays cached, so **cold
+   is the server's reality** — report cold first, warm only as a contrast.
+6. **S7 stays out of `api/stats.py`.** The user's `ui/sieve` branch (merging
+   after this campaign) also edits that module, so the stats work belongs in the
+   storage/query layer (`storage/queries.py`, `storage/usage_rollup.py`) where it
+   can, with `api/stats.py` changing only if a signature forces it.
+7. **The stats cache's witness is file-level** (`siftd.db` + `-wal`, mtime+size)
+   because a *content* fingerprint of a 7.8 GB file is impossible to get cheaply
+   and `PRAGMA data_version` cannot be compared across processes. The cost of
+   that choice is one recompute per checkpoint (the WAL truncates; the main file
+   moves), measured and accepted.
+8. **S2 dirty-layer migration is create-if-missing, not a schema bump** (decided
    before S2a). `derived_state` + its triggers are created on any write-open that
    lacks them, and "table absent" *is* the dirty signal (`SCHEMA_VERSION` is not
    bumped: no stored row changes meaning). First search after upgrade pays one
@@ -61,9 +78,81 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S4 | quantization spike → decision | **merged** (`060447c5`): spike + **DEFER** (quantization) |
 | S3b | review follow-ups: sidecar tombstones, rollup flag generation, in-place v2→v3 | **merged** (`1d315b43`) |
 | S3c | cache validity across processes, identity covering index, committed-only `touched`, server baseline | **merged** (`9a16cb46`) |
-| S5 | ingest batching + `orjson` codec shim | not started |
 | S6a | the server around the merge: push off the loop, scheduled stats cache, O(1) planner stats | **merged** (`c2a3d2dd`) |
-| S6b | inside `merge_database`: `_eligible_convs`, `foreign_key_check` scope, `tag_assignments` fan-out, FTS delete | not started |
+| S6a-gate | release gate: WAL witness for the stats cache, upgrade rehearsal, version skew, SQLite 3.46.1 lane | **merged** (`perf/release-gate`) |
+| **S6b** | **scope the merge** (`_eligible_convs`, `foreign_key_check`, `tag_assignments` fan-out, FTS delete) — with `store_conversation` as the yardstick | **next** |
+| **S7** | **the stats calculation** (`fetch_top_tools` ~70% of 26 statements; three `count(*) … WHERE kind=`) | queued |
+| **S8** | **keyword search at server scale** (6,352 statements per query; audit #14's recall `GROUP BY` + `OR` fallback) | queued |
+| S5 | ingest batching + `orjson` codec shim | queued |
+| wrap-up | whole suite on the server anchor, cold, under a 4 GB `systemd-run --scope` cap; re-rank audit #10–#21 and Tier 2 | queued |
+
+## Next slices, in order
+
+The user reordered after S6a: this is a perf build, not a release. The brief for
+each is below, with the baselines measured so far. One slice per turn, same
+protocol (branch → `./dev check` → commit → `--no-ff` merge → delete → re-check →
+state-doc handoff → report).
+
+### S6b — scope the merge, against `store_conversation` as the yardstick
+
+A push still spends its time inside `merge_database`, and the audit's five items
+are all still open. Cold push into a fresh 21,095-conversation copy, S6a-era
+numbers (`bench/server_scale.py servepush`, 3.46.1), first push / second push:
+
+| bucket | first (creates the tier + one ANALYZE) | second |
+|---|---|---|
+| `_eligible_convs` (owner scoping, 31 stmts) | 20.7 s | 4.4-5.1 s |
+| rollup `INSERT INTO usage_by_conv_model` | 13.5-22.4 s | ~10 ms (S2b delta) |
+| `INSERT OR IGNORE … tag_assignments` fan-out | 11.8-14.1 s | 2.3-2.7 s |
+| `PRAGMA foreign_key_check` | 5.5-14.1 s | 3.2-7.9 s |
+| `INSERT OR IGNORE … event_response` | 7.2-8.7 s | — |
+| FTS delete/content scan | 0.2-2.9 s | — |
+| bounded `ANALYZE` (first push only) | 6.8-9.0 s (up to 32 s standalone cold) | none |
+| write-open | 2.1 ms | — |
+
+**The yardstick the user asked for:** time the *same conversation* through
+`store_conversation` (the ingest write path — `server.ingest.one` is 309 ms warm,
+1,135 ms for the whole no-op ingest) **cold and warm**, and compare a scoped push
+against it. If a scoped merge cannot get near it, write up "push conversations as
+records and store them through the ingest path" as a design option — with the
+numbers — and **do not build it** in this slice.
+
+### S7 — the stats calculation
+
+`get_stats` is 26 statements and 1.0-1.3 s at 21k conversations. `fetch_top_tools`
+is ~70% of it (680-1,045 ms: `SCAN e` over 1.8M events, a per-row probe into
+`event_tool_call`, no `tool_call(tool_id)` index, two temp b-trees), and the three
+`SELECT COUNT(*) FROM events WHERE kind = …` are 75-150 ms each. S6a's leads:
+drop the `events` join in the unscoped case (every `event_tool_call` row belongs
+to a `kind='tool_call'` event by construction — verify first) and add a
+`(tool_id)` index. Both change what the number *means*, so they want their own
+slice. Keep it in the storage/query layer (decision 6).
+
+### S8 — keyword search at server scale
+
+`server.search.fts` is 6,352 statements per query on the server anchor: a per-hit
+enrichment loop issuing one statement per row. Plus the audit's deferred #14 —
+the recall path's `GROUP BY MIN(rank)` with `OR` fallback, and `conversation_id`
+being `UNINDEXED` in the FTS index. Statement count is the CI-visible signal here;
+wall time is 163-172 ms warm, much worse cold on the server's disk.
+
+### S5 — ingest batching + the `orjson` shim
+
+Unchanged from the audit: batch the per-row inserts in the ingest write path and
+put `orjson` behind a codec shim (importable → use it, else stdlib), measuring the
+delta before making it load-bearing (decision 2).
+
+### Wrap-up — prove it on the server's shape
+
+Re-run the whole suite on the server anchor **cold**, under a memory cap that
+matches what a 4 GB VM shared with five services leaves free:
+
+```console
+systemd-run --user --scope -p MemoryMax=3500M ./dev perf --only 'server.*' --runs 3 --cold-io
+```
+
+Then re-rank the audit's deferred list (#10-#21 and Tier 2) against what this
+campaign measured, and either take each item on or decline it in writing.
 
 ### S1 — done, with what each item actually measured
 
@@ -927,6 +1016,167 @@ load ~14): 55.5–69.6 s of which
 Nothing in that list is S6a's; the push still *takes* that long. What changed is
 that the server is answering while it does.
 
+### S6a-gate — hardening: one real bug, the upgrade path, and SQLite 3.46
+
+Not a perf slice: three questions a release (now: a "runs on the server" build)
+has to answer before it goes anywhere. One of them was a bug.
+
+#### The stats cache could serve pre-push numbers (bug, fixed)
+
+S6a made `/api/v1/stats` read through the stats cache. The cache's freshness
+check was `siftd.db`'s `st_mtime_ns`, and the main database is WAL — a repeat of
+S3c's finding 1, on the main database this time:
+
+```python
+reader = sqlite3.connect(db); reader.execute("SELECT count(*) FROM conversations")
+before = db.stat().st_mtime_ns
+writer = sqlite3.connect(db); writer.execute("INSERT …"); writer.commit(); writer.close()
+db.stat().st_mtime_ns == before        # True — the commit went to -wal
+```
+
+With the *pre-fix* code, in exactly that state: cache said 1 conversation, the
+database had 2, and `read_stats_cache(require_fresh=True)` returned the cached
+one. `serve` always has a connection open (a request in flight, the refresh
+worker), so this is the normal case, not a corner: the cache stayed "fresh" until
+a checkpoint moved the main file, and a busy server checkpoints on the WAL's own
+size schedule, not on ours.
+
+The fix is S3c's witness, on the main database: `db_witness()` = `(mtime_ns,
+size)` of `siftd.db` and of `siftd.db-wal`, captured *before* the sweep and
+stored as a JSON list in the cache's `_meta` (4 `stat`s, ~4 µs; a cache hit is
+~50 µs including the JSON parse, against 1.3 s for the sweep). `-shm` is absent
+for S3c's reason. Two details beyond S3c:
+
+* **An empty or absent WAL normalises to `(0, 0)`.** SQLite truncates the WAL when
+  the last connection closes, and a checkpoint of nothing must not read as a
+  write. Without that, a server whose connections are per-request invalidates its
+  own cache between requests: measured, the first read after a push recomputed
+  (851 ms) and so would every one after it. With it, the post-push read is a hit
+  (8.2 ms) and the *next* one after a real checkpoint is the only recompute.
+* **A cache written before the witness existed is not fresh.** `require_fresh`
+  treats a missing `db_witness` as stale (one recompute after upgrading).
+
+Tests, `tests/test_stats_cache.py::TestWalWitness` (5): a cross-connection WAL
+commit invalidates (asserting first that the main file did *not* move, so it fails
+for the reason it is written for — verified failing on the pre-fix code: the read
+returned `conversations=1` while the database had 2); a commit inside the sweep
+is never certified; the witness is stable across repeated calls and moves on both
+a commit and the checkpoint; an idle reader does not invalidate; a witness-less
+cache is stale. `test_refresh_uses_pre_sweep_witness_and_owner` pins the capture
+order.
+
+#### Upgrade rehearsal (`bench/release_rehearsal.py upgrade`)
+
+A real uvicorn on a copy of the 7.8 GB production database, a health check polled
+every 25 ms throughout, every step reporting its wall time *and* the largest gap
+in health answers during it. A gap ≈ the step's duration means the loop was held.
+
+| step | first time | max health gap |
+|---|---|---|
+| `GET /api/v1/health` | 11 ms | — |
+| `GET /api/v1/conversations` (cold pages) | 13.1 s | 52 ms |
+| `GET /api/v1/stats` (no cache yet) | 6.1-6.9 s | 56 ms |
+| `GET /dashboard` (cached) | 10 ms | — |
+| `POST /api/v1/push` (cold target) | 39-41 s | 60 ms |
+| second push | 8.2-9.0 s | 76 ms |
+| scheduled stats refresh | 0.9 s | — |
+| `GET /api/v1/stats` (cached) | 8 ms | — |
+
+Nothing holds the loop: every step's own cost is in a worker thread (the read
+routes are `sync_to_thread=True`, the push hands off as of S6a), so the
+container's 30 s/10 s/3-retry health check cannot be tripped by an upgrade. The
+*requests* are slow on a cold page cache — 13 s for the first page of
+conversations, 6.1-6.9 s for the first stats — but they are that one request, not
+a stall.
+
+What the first push creates (one-time, in the database): `derived_state` with
+both flags clean, a `planner_stats` row, and the missing `sqlite_stat1` rows from
+one bounded `ANALYZE`. Disk: +725 KB on the main file, no new files. Second push:
+no `ANALYZE`, no rollup rebuild (S2b's delta), 8-9 s dominated by the merge body
+that S6b has not touched yet.
+
+The v2 embeddings index (20k chunks × 384 synthetic vectors, a real v2 shape):
+a *search* refuses it with `IndexCompatError` naming `siftd embed` (0 ms);
+`migrate_schema` upgrades it in place in 119 ms and fills 60k bridge rows; the
+search then passes in 0.1 ms. Sidecar: the loader does not write it (only an
+ingest does), so the file the indexer writes on a real `siftd embed` is
+`refresh()`'s — measured elsewhere as 0.7 GB at 460k × 384.
+
+**The server has no embeddings extra** (`python:3.13-slim` + `.[serve]`), so none
+of this runs there: it is a *client* upgrade cost.
+
+#### Version skew, both directions, real server + real `siftd db push`
+
+| direction | result |
+|---|---|
+| 0.14.0 client → HEAD server | 200, `conversations: 1, owned: 1`; server created `derived_state` (both clean) and `planner_stats`; rollups 6 responses for 6 response events |
+| HEAD client → 0.14.0 server | 200, `conversations: 1, owned: 1`; target has no derived-tier tables (0.14.0 does not know them) and its rollups still agree (6 for 6) |
+| HEAD client → HEAD server (a slice carrying clean flags) | 200; target flags clean, rollups and conversation_stats agree, FTS has 12 docs for 12 content rows and matches the pushed text |
+
+Two facts make this safe, both now pinned in `tests/test_version_skew.py`:
+**a slice carries no `planner_stats`** and never ships a dirty flag; and **its
+`derived_state` describes the sender**, so a merge must rebuild the receiver's
+tier regardless of what arrived (the test asserts `conversation_stats` gained the
+incoming conversation, which it would not if the clean flag had been believed).
+A slice built by 0.14.0 has neither table (`_populate_slice` copies a whitelist);
+`receive_database` merges it and leaves clean flags with a consistent tier.
+
+Deployment shape this describes (from the infra repo): the server image is built
+from `main` on every push that touches `src/`, `pyproject.toml` or `uv.lock` and
+redeployed automatically, while clients `uv tool`-install release tags. So the
+**server runs ahead of every client**, which is the direction above that merges
+old slices; the reverse only appears after clients catch up.
+
+#### SQLite 3.46.1 (the server's version)
+
+The container links Debian trixie's libsqlite3 (3.46.1); everything the campaign
+measured was on the venv's 3.53.1. Re-ran the plan-pinning and statement-count
+lanes in a scratch venv built from `/usr/bin/python3` (3.13.5, SQLite 3.46.1):
+`test_planner_stats`, `test_vector_loader`, `test_rollup_delta`,
+`test_listing_plan`, `test_version_skew`, `test_stats_cache`, `test_merge`,
+`test_derived_state` — **204 passed** — and the serve lane subset
+(`test_serve_push_concurrency`, `test_serve_routes_stepup`, `test_migrations`,
+`test_embeddings*`) — **196 passed, 1 skipped**.
+
+`EXPLAIN QUERY PLAN` on the production-shaped databases, both versions:
+
+| query | 3.53.1 | 3.46.1 |
+|---|---|---|
+| identity scan (`chunks WHERE embedding IS NOT NULL`) | `SCAN chunks USING INDEX idx_chunks_identity` | same |
+| `_eligible_convs`, owner-scoped | conversations by primary-key index; owners LIST SUBQUERY + IN-operator index; +3.53's transparent `CREATE BLOOM FILTER` | same, no bloom line |
+| `_eligible_convs`, unscoped | `SCAN conversations USING COVERING INDEX sqlite_autoindex_conversations_1` | same |
+
+Bench rows (`bench/latency.py`, min of 3): `server.query.list` 6.5 vs 10.7 ms
+(15 stmts both), `server.show.detail` 6.9 vs 11.9 ms (26 both), `server.stats`
+947 vs 853 ms (26 both), `server.search.fts` 172 vs 163 ms (**6,352 both**),
+`.cli` twins within 10%. Push (`server_scale.py servepush --runs 2`): first push
+49.5 vs 47.7 s and second 14.3 vs 9.5 s, **identical statement counts (1335 /
+1346)**; the second-push gap is page-cache state, not the version (the runs were
+ordered 3.46, 3.53, so 3.53 read a page cache 3.46 had just filled).
+
+A controlled cold `ANALYZE` of the same copy of the production database, run
+interleaved: 3.46.1 38.0 s then 32.5 s, 3.53.1 32.0 s then 32.3 s. The 80 s that
+appeared inside one cold push was page-cache state; the analyze itself is ~32 s
+cold on this database, on either version.
+
+**Conclusion: no plan, statement-count or structural difference.** Wall times
+differ by whatever the page cache was doing, which is the campaign's standing
+caveat rather than a version signal.
+
+#### Deferrals from this turn
+
+- `bench/release_rehearsal.py` covers `upgrade` only. A `skew` subcommand was run
+  by hand (three servers, three pushes) and is described above; folding it into
+  the script is not worth the fixture work until the next release gate.
+- The rehearsal's v2 fixture is synthetic vectors. Without the `embed` extra no
+  real embedding model can be loaded here, and the migration's cost is
+  proportional to rows × `source_ids` width, not to values.
+- `db remote add` cannot register an HTTP remote: its `host:path` heuristic reads
+  `http://…` as host `http` (`siftd db remote add team http://127.0.0.1:8581`
+  produces an SSH remote). HTTP remotes are configured in `config.toml` as the
+  docs show (`[sync.remotes.team] path = "https://…"`). Documented behaviour, not
+  a regression — but a sharp edge worth a one-line guard someday.
+
 ### S4 — quantization spike: measured, deferred (spike only; `src/` untouched)
 
 `bench/quant_spike.py` (new; ~870 lines, `ruff`/`ty` clean) plus `bench/README.md`.
@@ -1245,6 +1495,36 @@ Candidate-selection or score changes → gate + determinism check. Quantization 
 - The **first** push or ingest into an upgraded database still pays one bounded
   `ANALYZE` (8–12 s cold at 21k conversations): the new `planner_stats` marker
   does not exist yet. Only the first.
+- The server's SQLite is **3.46.1** (Debian trixie, `python:3.13-slim`), not the
+  venv's 3.53.1. The proxy on this host is `/usr/bin/python3` — verify with
+  `python3 -c "import sqlite3; print(sqlite3.sqlite_version)"` — and a scratch
+  venv costs one command:
+
+  ```console
+  uv venv /tmp/siftd-py313 --python /usr/bin/python3
+  uv pip install --python /tmp/siftd-py313/bin/python -e '.[dev,serve]'
+  /tmp/siftd-py313/bin/python -m pytest tests/test_vector_loader.py tests/test_planner_stats.py -q
+  ```
+
+  Running a bench under it is the same interpreter swap. No plan or statement
+  count differed between the two versions; the wall-time gaps are page-cache
+  state, so always interleave the two versions rather than running one after the
+  other (the second run inherits the first's warm pages).
+- `bench/release_rehearsal.py` starts uvicorn itself, so it needs the **serve
+  venv**, and it must run with `XDG_*` pointing into its own workdir because the
+  stats cache lives under `XDG_CACHE_HOME`. It deletes nothing on its own: point
+  `--workdir` at a scratch directory and expect ~8 GB per copy of the anchor.
+- **Python 3.13 is not a green lane on `main`** (found while running the 3.46.1
+  lane): `tests/snapshots/test_help.py::test_subcommand_help[search]` fails on
+  3.13 with the *current* py313 snapshot. Python 3.14 changed how argparse renders
+  a mutually exclusive group that contains a positional (`[--history [N] | query
+  ...]` moves to the end of the usage line), so the per-version snapshots are
+  legitimately different — but the py313 one no longer matches what 3.13.5
+  prints. Pre-existing (reproduced from a clean `main` worktree), unrelated to
+  this campaign, and worth fixing before a release since CI runs 3.12/3.13/3.14.
+- `siftd db remote add name http://…` does **not** create an HTTP remote: the
+  `host:path` heuristic splits on the first colon and registers host `http`.
+  Write `[sync.remotes.name] path = "http://…"` into `config.toml` directly.
 - `ingest.noop` now takes one **untimed** pass over its copy before measuring.
   A copy of the anchor has never recorded its derived-tier state, so the first
   pass pays the one-time upgrade rebuild; measuring that as "no-op" made the
