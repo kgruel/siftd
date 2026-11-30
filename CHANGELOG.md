@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Listing the whole archive reads each table once. A listing of 2,000 or more conversations counts tool-call tags and finds the rows with a preamble turn in one pass over their tables, the `pricing-missing` caveat reads the unpriced models from the usage rollup instead of scanning every response, and an opening finds the first prompt from events alone before it reads that prompt's text. The answers are unchanged; on a 21,000-conversation archive `GET /api/v1/conversations?visible=opening,harness,lineage,timing,economy` does a third of the CPU work.
 
+- `siftd serve` gzips its responses (level 1) for a client that sends `Accept-Encoding: gzip`, and sets `Vary: Accept-Encoding`. The UI's opening request, 23 MB of JSON on a 21,000-conversation archive, is about 4 MB on the wire. A client that does not ask gets the same bytes as before.
+
 ### Fixed
 
 - `GET /api/v1/conversations?search=` answers 400 with an error body, instead of 500, when the search is not a valid FTS5 expression (an unbalanced parenthesis or quote, a bare `AND`).
