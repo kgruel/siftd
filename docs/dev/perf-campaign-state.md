@@ -86,7 +86,7 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S8a | search at server scale: paged recall, tag-chip index, statement/plan pins | **merged** (`8da5776b`) |
 | S8b | the FTS prune: rowid-addressed, self-checking, one-time realignment | **merged** (`c36a0737`) |
 | S8c | the realignment moved off the read path; search logging lean, default off | **merged** (`067b9630`) |
-| S5 | per-run lookup memo (batched `executemany` + batch commits deferred, sized) | **merged** |
+| S5 | per-run lookup memo (batched `executemany` + batch commits deferred, sized) | **merged** (`ae6dd3ad`) |
 | **wrap-up** | whole suite on the server anchor cold, re-rank #10-#21 and Tier 2, the 13-18 s conversation list | **next** |
 | wrap-up | whole suite on the server anchor, cold, under a 4 GB `systemd-run --scope` cap; re-rank audit #10–#21 and Tier 2 | queued |
 
