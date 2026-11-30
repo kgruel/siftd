@@ -184,12 +184,15 @@ component XRay
               background-color="ink.soft" pointer-events="none" aria-hidden=true testId=`xray-top-${t.turn}`
             text t.name class=Stamp color="ink" position="absolute" left=0 top=(t.y + 2 > xray.h - 14 ? t.y - 13 : t.y + 2) pointer-events="none"
               white-space="nowrap" aria-hidden=true
-          // The cursor: the core's pyrite line carried across every track and on to the core, at the turn you are
-          // on. Framed above the depth box and moved down into it, so it never reaches past its foot.
+          // The cursor: the core's pyrite line carried from CALLS's left border across every track and on to the core, at
+          // the turn you are on. It never crosses the tops' lane, where a name may hang at that depth: there its depth is
+          // a 6 px stub at the lane's left edge. Framed above the depth box and moved down into it, so it never reaches
+          // past its foot.
           if xray.mid.length > 0
             view position="absolute" bottom="100%" left=0 height="100%" width="calc(100% + 83px)" pointer-events="none" aria-hidden=true
               translate=`0px ${match xray.mid.at(turnAt) { case some(m) => m, case none => 0 }}px`
-              view position="absolute" bottom=-1 left=0 right=0 height=2 background-color="kept" testId="xray-cursor"
+              view position="absolute" bottom=-1 left=0 width=6 height=2 background-color="kept" testId="xray-cursor-stub"
+              view position="absolute" bottom=-1 left=(xray.lanes.callsX - 1) right=0 height=2 background-color="kept" testId="xray-cursor"
           // The readout: the turn under the pointer (the cursor's own while a scrub is held), its facts in Martian Mono
           // in the loupe's box, riding beside it (above it, or below it near the top). Its own box, moved by a
           // translate, so a step restyles nothing else.
@@ -198,7 +201,7 @@ component XRay
               view position="absolute" left=0 right=0 top=0 height=0 pointer-events="none" aria-hidden=true
                 translate=`0px ${match xray.mid.at(aim) { case some(m) => m, case none => 0 }}px`
                 if aim != turnAt
-                  view position="absolute" left=0 right=0 top=0 height=1 background-color="ink.mute"
+                  view position="absolute" left=(xray.lanes.callsX - 1) right=0 top=0 height=1 background-color="ink.mute"
                 column position="absolute" right=0 top=(match xray.mid.at(aim) { case some(m) => m < 120 ? 10 : -10, case none => 10 })
                   translate=(match xray.mid.at(aim) { case some(m) => m < 120 ? "0px 0px" : "0px -100%", case none => "0px 0px" })
                   class=Slab background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="8px 11px 9px" gap=4 white-space="nowrap" testId="xray-readout"
