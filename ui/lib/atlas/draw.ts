@@ -89,8 +89,10 @@ function groundOf(P: Paint): Ground {
         claim: t.kept, claimHatch: rgba(t.kept, 0.32),
       }
     : {
-        line: [t.raised, rgba(t['ink.faint'], 0.75), rgba(t['ink.soft'], 0.85), t.raised, rgba(t['ink.faint'], 0.9), rgba(t['ink.soft'], 0.95)],
-        width: [1, 0.75, 1.25, 2, 1.5, 2.5],
+        // By Day the one sun: the lit side the lightest tone there is (`raised`), the plain the faint hairline, the
+        // side away from the sun in ink and a step heavier, each heavier again on an index line. Hard steps.
+        line: [t.raised, t['ink.faint'], t.ink, t.raised, t['ink.mute'], t.ink],
+        width: [1.5, 0.75, 1.75, 2.5, 1.5, 3],
         tick: rgba(t['ink.soft'], 0.9), cross: rgba(t['ink.soft'], 0.55), stamp: t['ink.soft'],
         claim: t.kept, claimHatch: rgba(t.kept, 0.38),
       };
@@ -270,41 +272,59 @@ export function claimsIn(stack: string, draft: string, survey: string): { poly: 
 /** Held grains and kept ones are drawn at these alpha steps (of ALPHAS). */
 export const HELD_STEP = 3, KEPT_STEP = ALPHAS - 1;
 
-let order = new Int32Array(0), keyOf = new Int32Array(0), sx = new Float32Array(0), sy = new Float32Array(0);
 const KEYS = 2 * 5 * COLOURS; // held/kept × (4 cost steps + unpriced) × ore
-const counts = new Int32Array(KEYS + 1), fillAt = new Int32Array(KEYS);
 let beadMode = false;
 
-export interface GrainPass { inView: number; beads: boolean }
-
-export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined, v: View, z: number, scale: number): GrainPass {
-  const n = a.n;
-  if (order.length < n) { order = new Int32Array(n); keyOf = new Int32Array(n); sx = new Float32Array(n); sy = new Float32Array(n); }
-  const of = t ? corpusOf(a, t) : null;
-  const stepOf = t ? costSteps(t.cost) : null;
-  const r = mapRect(v.w, v.h);
-  const grow = growOf(z);
-  counts.fill(0);
-  let inView = 0;
-  const pad = 6;
+// The paint order, made once an answer (the sift's, on this survey), not once a frame: every point by its
+// paint key with a counting sort, and each key's bounds. A frame then only places, culls and paints.
+const sortedFor = { seq: -1, t: null as Targets | null | undefined, order: new Int32Array(0), bounds: new Int32Array(KEYS + 1) };
+function paintOrder(a: AtlasData, t: Targets | undefined): { order: Int32Array; bounds: Int32Array } {
+  if (sortedFor.seq === a.seq && sortedFor.t === t) return sortedFor;
+  const n = a.n, of = t ? corpusOf(a, t) : null, stepOf = t ? costSteps(t.cost) : null;
+  const key = new Int32Array(n), counts = new Int32Array(KEYS + 1);
   for (let p = 0; p < n; p++) {
-    const x = (a.x[p]! - v.cx) * v.k + v.w / 2, y = (a.y[p]! - v.cy) * v.k + v.h / 2;
-    if (x < r.x0 - pad || x > r.x1 + pad || y < r.y0 - pad || y > r.y1 + pad) { keyOf[p] = -1; continue; }
-    inView++;
     const i = of ? of[p]! : -1;
     const kept = !t || (i >= 0 && !(t.f[i]! & HELD));
     const st = i >= 0 && stepOf ? stepOf[i]! : 0;
     const ore = i >= 0 && t ? t.c[i]! : COLOURS - 1;
     const k = ((kept ? 1 : 0) * 5 + (st === UNPRICED ? 4 : st)) * COLOURS + ore;
-    keyOf[p] = k; counts[k + 1]!++;
-    sx[p] = x; sy[p] = y;
+    key[p] = k; counts[k + 1]!++;
   }
-  for (let q = 0; q < KEYS; q++) { fillAt[q] = counts[q]!; counts[q + 1]! += counts[q]!; }
-  for (let p = 0; p < n; p++) { const k = keyOf[p]!; if (k >= 0) order[fillAt[k]!++] = p; }
+  for (let q = 0; q < KEYS; q++) counts[q + 1]! += counts[q]!;
+  const at = counts.slice(0, KEYS), order = new Int32Array(n);
+  for (let p = 0; p < n; p++) order[at[key[p]!]!++] = p;
+  sortedFor.seq = a.seq; sortedFor.t = t; sortedFor.order = order; sortedFor.bounds = counts;
+  return sortedFor;
+}
+
+// Grains of one paint on one pixel are one stroke of paint: a square that lands where one of its own paint
+// already landed this frame is not painted again (dense ground at the whole sheet is mostly that).
+let marks = new Int32Array(0), marksW = 0, stamp = 0;
+
+/** About how many grains stand in a view, from the hit grid's cells (for the bead or square decision). */
+function countIn(s: Survey, v: View): number {
+  const r = mapRect(v.w, v.h), g = s.hits, cell = 16;
+  const c0 = Math.max(0, Math.floor(toSheetX(v, r.x0) / cell)), c1 = Math.min(g.cols - 1, Math.floor(toSheetX(v, r.x1) / cell));
+  const r0 = Math.max(0, Math.floor(toSheetY(v, r.y0) / cell)), r1 = Math.min(g.rows - 1, Math.floor(toSheetY(v, r.y1) / cell));
+  let n = 0;
+  for (let ry = r0; ry <= r1; ry++) n += g.start[ry * g.cols + c1 + 1]! - g.start[ry * g.cols + c0]!;
+  return n;
+}
+
+export interface GrainPass { inView: number; beads: boolean; painted: number }
+
+export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined, v: View, z: number, scale: number): GrainPass {
+  const { order, bounds } = paintOrder(a, t);
+  const r = mapRect(v.w, v.h);
+  const grow = growOf(z);
+  const pad = 6, x0 = r.x0 - pad, x1 = r.x1 + pad, y0 = r.y0 - pad, y1 = r.y1 + pad;
+  const half = v.w / 2 - v.cx * v.k, halfY = v.h / 2 - v.cy * v.k, k = v.k, X = a.x, Y = a.y;
   // Beads below BEADS in view, squares above; a little either side holds the mode while the count wavers.
-  beadMode = beadMode ? inView <= BEADS * 1.1 : inView <= BEADS * 0.9;
+  const about = countIn(surveyOf(a), v);
+  beadMode = beadMode ? about <= BEADS * 1.1 : about <= BEADS * 0.9;
   const beads = beadMode;
   const px = (q: number) => Math.round(q * scale) / scale;
+  let inView = 0, painted = 0;
   // By Day a kept bead stands 1 px proud: its hard shadow first, one path for them all.
   if (beads && !P.dark && P.cast !== '') {
     c.fillStyle = P.cast;
@@ -313,17 +333,25 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
       const st = Math.floor(key / COLOURS) % 5;
       if (st === 4) continue;
       const R = BEAD_R[st]! * grow;
-      for (let q = counts[key]!; q < counts[key + 1]!; q++) { const p = order[q]!; c.moveTo(sx[p]! + 1 + R, sy[p]! + 1); c.arc(sx[p]! + 1, sy[p]! + 1, R, 0, TAU); }
+      for (let q = bounds[key]!; q < bounds[key + 1]!; q++) {
+        const p = order[q]!, x = X[p]! * k + half, y = Y[p]! * k + halfY;
+        if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+        c.moveTo(x + 1 + R, y + 1); c.arc(x + 1, y + 1, R, 0, TAU);
+      }
     }
     c.fill();
   }
+  const W = Math.ceil(v.w) + 1;
+  if (!beads && (marks.length < W * (Math.ceil(v.h) + 1) || marksW !== W)) { marks = new Int32Array(W * (Math.ceil(v.h) + 1)); marksW = W; stamp = 0; }
+  if (!beads) { stamp += KEYS; if (stamp > 2_000_000_000) { marks.fill(0); stamp = KEYS; } }
   for (let key = 0; key < KEYS; key++) {
-    const from = counts[key]!, to = counts[key + 1]!;
+    const from = bounds[key]!, to = bounds[key + 1]!;
     if (from === to) continue;
     const kept = key >= 5 * COLOURS, st = Math.floor(key / COLOURS) % 5, ore = key % COLOURS;
     const Q = !kept && P.dark ? P.held : P;
     const style = ore * ALPHAS + (kept ? KEPT_STEP : HELD_STEP);
     const size = kept ? 1 : HELD_SIZE;
+    const mark = stamp + key;
     if (st === 4) {
       // Unpriced: hollow, at the second step's size.
       c.strokeStyle = Q.fills[style]!;
@@ -331,11 +359,24 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
       if (beads) {
         const R = Math.max(1.2, BEAD_R[1]! * grow * size - 0.5);
         c.beginPath();
-        for (let q = from; q < to; q++) { const p = order[q]!; c.moveTo(sx[p]! + R, sy[p]!); c.arc(sx[p]!, sy[p]!, R, 0, TAU); }
+        for (let q = from; q < to; q++) {
+          const p = order[q]!, x = X[p]! * k + half, y = Y[p]! * k + halfY;
+          if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+          inView++; painted++;
+          c.moveTo(x + R, y); c.arc(x, y, R, 0, TAU);
+        }
         c.stroke();
       } else {
-        const h = Math.max(1, SQUARE_HALF[1]! * grow * size);
-        for (let q = from; q < to; q++) { const p = order[q]!; c.strokeRect(px(sx[p]! - h) + 0.5 / scale, px(sy[p]! - h) + 0.5 / scale, Math.max(1, 2 * h - 1 / scale), Math.max(1, 2 * h - 1 / scale)); }
+        const h = Math.max(1, SQUARE_HALF[1]! * grow * size), d = Math.max(1, 2 * h - 1 / scale), o = 0.5 / scale;
+        for (let q = from; q < to; q++) {
+          const p = order[q]!, x = X[p]! * k + half, y = Y[p]! * k + halfY;
+          if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+          inView++;
+          const m = (y < 0 ? 0 : Math.round(y)) * W + (x < 0 ? 0 : Math.round(x));
+          if (marks[m] === mark) continue;
+          marks[m] = mark; painted++;
+          c.strokeRect(px(x - h) + o, px(y - h) + o, d, d);
+        }
       }
       continue;
     }
@@ -343,7 +384,12 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
     if (beads) {
       const R = BEAD_R[st]! * grow * size;
       c.beginPath();
-      for (let q = from; q < to; q++) { const p = order[q]!; c.moveTo(sx[p]! + R, sy[p]!); c.arc(sx[p]!, sy[p]!, R, 0, TAU); }
+      for (let q = from; q < to; q++) {
+        const p = order[q]!, x = X[p]! * k + half, y = Y[p]! * k + halfY;
+        if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+        inView++; painted++;
+        c.moveTo(x + R, y); c.arc(x, y, R, 0, TAU);
+      }
       c.fill();
       // The rim: by Day the ramp's shade, by Night its lit tint (a held one by Night its ore: the lab in the line).
       c.strokeStyle = Q.rims[style]!;
@@ -351,10 +397,18 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
       c.stroke();
     } else {
       const h = SQUARE_HALF[st]! * grow * size, d = 2 * h;
-      for (let q = from; q < to; q++) { const p = order[q]!; c.fillRect(px(sx[p]! - h), px(sy[p]! - h), d, d); }
+      for (let q = from; q < to; q++) {
+        const p = order[q]!, x = X[p]! * k + half, y = Y[p]! * k + halfY;
+        if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+        inView++;
+        const m = (y < 0 ? 0 : Math.round(y)) * W + (x < 0 ? 0 : Math.round(x));
+        if (marks[m] === mark) continue;
+        marks[m] = mark; painted++;
+        c.fillRect(px(x - h), px(y - h), d, d);
+      }
     }
   }
-  return { inView, beads };
+  return { inView, beads, painted };
 }
 
 // ---- atlasSheet -----------------------------------------------------------------------------------------
@@ -405,6 +459,7 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   c.restore();
   seen.inView = pass.inView;
   seen.beads = pass.beads;
+  seen.painted = pass.painted;
   seen.awake = gliding ? 1 : 0;
   return gliding;
 }

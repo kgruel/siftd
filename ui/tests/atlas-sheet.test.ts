@@ -138,14 +138,23 @@ test('the sun’s side of a stretch: lit facing the upper left, in shade facing 
   expect(lrShade).toBe(lr);
 });
 
-test('a survey’s relief: one ring at least round a cluster, its summit on a real member, its box round its members', () => {
-  const a = toAtlas(WIRE, 11);
-  const r = reliefOf(a.seq, a.x, a.y, a.n, a.cluster, { x0: 0, y0: 150, x1: 1000, y1: 700 });
+test('a survey’s relief: rings round a place of many grains, none round a grain alone; its summit a real member, its box round its members', () => {
+  // Forty grains round (300, 300), and one alone at (700, 700).
+  const n = 41, x = new Float32Array(n), y = new Float32Array(n), cluster = new Int32Array(n);
+  for (let i = 0; i < 40; i++) { x[i] = 300 + ((i * 7) % 31) - 15; y[i] = 300 + ((i * 13) % 31) - 15; cluster[i] = 0; }
+  x[40] = 700; y[40] = 700; cluster[40] = 1;
+  const r = reliefOf(1, x, y, n, cluster, { x0: 250, y0: 250, x1: 750, y1: 750 });
   expect(r.levels[0]).toBe(1);
   expect(r.lines.segments).toBeGreaterThan(0);
+  let nearLone = 0;
+  for (let i = 0; i < r.lines.xy.length; i += 2) if (Math.hypot(r.lines.xy[i]! - 700, r.lines.xy[i + 1]! - 700) < 80) nearLone++;
+  expect(nearLone).toBe(0);
+  expect(r.ground(300, 300)).toBe(true);
   const top = r.summits.get(0)!;
-  expect([...a.x].some((x, i) => x === top.x && a.y[i] === top.y)).toBe(true);
-  expect(r.boxes.get(1)).toEqual([750, 550, 1000, 650]);
+  expect([...x].some((v, i) => v === top.x && y[i] === top.y)).toBe(true);
+  expect(r.boxes.get(1)).toEqual([700, 700, 700, 700]);
+  // A grain alone never reaches the second level: the legend's cell is held under sqrt(4 pi) sigma.
+  expect(r.cell).toBeLessThan(Math.sqrt(4 * Math.PI) * r.sigma);
 });
 
 test('a two-part name sets its first part as the stamp and the rest beneath; a long one is cut, never past the face', () => {

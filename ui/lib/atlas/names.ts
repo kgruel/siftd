@@ -11,8 +11,8 @@ import { COLLAR, toPxX, toPxY, type View } from './view';
 
 /** A name's block: the stamp's line, the gap, the spot height's line (px). */
 export const NAME_LINE = 12, HEIGHT_LINE = 13, NAME_PAD = 2, NAME_GAP = 1;
-/** Room left between two names (px). */
-export const NAME_ROOM = 6;
+/** Room left between two names (px), and the map's area a name is given (px²): the whole sheet prints about one name a square this size, so it stays a map to read, not a list. */
+export const NAME_ROOM = 6, NAME_AREA = 42000;
 /** A title: Schibsted Grotesk 500 at 12 px on a 15 px line, at most this wide. */
 export const TITLE_PX = 12, TITLE_LINE = 15, TITLE_MAX = 230;
 /** Titles print zoomed in past this, at most TITLES of them; a title that is a bare command (`/clear`) or a word or two is not one. */
@@ -126,7 +126,9 @@ export function labelsAt(v: View, places: readonly PlaceIn[], grains: readonly G
   const out: Label[] = [];
   const largest = places.reduce((m, p) => Math.max(m, p.size), 0);
   const ranked = [...places].sort((p, q) => q.size - p.size || p.id - q.id);
+  const most = Math.max(4, Math.round(((x1 - x0) * (y1 - y0)) / NAME_AREA));
   for (const p of ranked) {
+    if (out.length >= most) break;
     const { stamp: text, term } = nameParts(p.name);
     if (text === '') continue;
     const track = trackOf(p.size, largest, text.length);

@@ -124,12 +124,13 @@ export function gradientAt(g: Grid, x: number, y: number): [number, number] {
   return [(densityAt(g, x + d, y) - densityAt(g, x - d, y)) / (2 * d), (densityAt(g, x, y + d) - densityAt(g, x, y - d)) / (2 * d)];
 }
 
-/** The legend's cell for a survey: the side from CELLS whose densest ground stands about TOP_LEVELS doublings. */
-export function cellFor(peakAtUnit: number): number {
+/** The legend's cell for a survey: the side from CELLS (at most `most`) whose densest ground stands about TOP_LEVELS doublings. */
+export function cellFor(peakAtUnit: number, most = Infinity): number {
   // Density scales with the cell's area: at side c the peak is peakAtUnit * c^2. Aim it at 2^(TOP_LEVELS - 0.5).
   const aim = Math.pow(2, TOP_LEVELS - 0.5);
   let best: number = CELLS[0], err = Infinity;
   for (const c of CELLS) {
+    if (c > most) break;
     const e = Math.abs(Math.log2(Math.max(1e-9, peakAtUnit * c * c)) - Math.log2(aim));
     if (e < err) { err = e; best = c; }
   }
@@ -164,8 +165,8 @@ const CASES: readonly (readonly number[])[] = [
   [3, 0], [0, 2], [], [0, 1], [3, 1], [2, 1], [3, 2], [],
 ];
 
-/** One level's contour segments, each endpoint keyed by the grid edge it crosses, then chained. */
-function contour(g: Grid, level: number): number[][] {
+/** One level's contour segments, each endpoint keyed by the grid edge it crosses, then chained; each line with the sample on its high side where it starts. */
+function contour(g: Grid, level: number): { pts: number[]; hi: number }[] {
   const { nx, ny, v } = g;
   // Edge ids: horizontal edge (i, j)-(i+1, j) is j*(nx-1)+i; vertical edge (i, j)-(i, j+1) is H + j*nx + i.
   const H = (nx - 1) * ny;
@@ -209,8 +210,13 @@ function contour(g: Grid, level: number): number[][] {
     for (const e of [segA[s]!, segB[s]!]) { const l = ends.get(e); if (l) l.push(s); else ends.set(e, [s]); }
   }
   const used = new Uint8Array(segA.length);
-  const out: number[][] = [];
-  const walk = (s0: number, from: number): number[] => {
+  const out: { pts: number[]; hi: number }[] = [];
+  // The sample at the high end of an edge.
+  const highOf = (e: number): number => {
+    if (e < H) { const j = Math.floor(e / (nx - 1)), i = e - j * (nx - 1), a = j * nx + i; return v[a]! >= level ? a : a + 1; }
+    const f = e - H, j = Math.floor(f / nx), i = f - j * nx, a = j * nx + i; return v[a]! >= level ? a : a + nx;
+  };
+  const walk = (s0: number, from: number): { pts: number[]; hi: number } => {
     // From edge `from` along segment s0, then onward while the far edge has an unused segment.
     const pts: number[] = [];
     let s = s0, e = from;
@@ -226,12 +232,33 @@ function contour(g: Grid, level: number): number[][] {
       if (t === undefined) break;
       s = t; e = next;
     }
-    return pts;
+    return { pts, hi: highOf(from) };
   };
   // Open lines first (they start at an edge with one segment), then rings.
   for (const [e, l] of ends) if (l.length === 1 && !used[l[0]!]) out.push(walk(l[0]!, e));
   for (let s = 0; s < segA.length; s++) if (!used[s]) out.push(walk(s, segA[s]!));
   return out;
+}
+
+/** The connected pieces of ground at or above `level` (4-neighbours): each sample's piece (-1 below), and each piece's top. */
+export function groundsOf(g: Grid, level: number): { label: Int32Array; top: Float32Array } {
+  const { nx, ny, v } = g, label = new Int32Array(nx * ny).fill(-1), tops: number[] = [];
+  const stack: number[] = [];
+  for (let q = 0; q < v.length; q++) {
+    if (label[q] !== -1 || v[q]! < level) continue;
+    const id = tops.length;
+    let top = 0;
+    label[q] = id; stack.push(q);
+    while (stack.length > 0) {
+      const a = stack.pop()!, i = a % nx;
+      if (v[a]! > top) top = v[a]!;
+      for (const b of [i > 0 ? a - 1 : -1, i < nx - 1 ? a + 1 : -1, a >= nx ? a - nx : -1, a + nx < nx * ny ? a + nx : -1]) {
+        if (b >= 0 && label[b] === -1 && v[b]! >= level) { label[b] = id; stack.push(b); }
+      }
+    }
+    tops.push(top);
+  }
+  return { label, top: Float32Array.from(tops) };
 }
 
 /** Douglas-Peucker on a flat polyline, to `tol` units; the ends kept (a ring keeps its closing vertex). */
@@ -270,12 +297,17 @@ export function facingOf(gx: number, gy: number): number {
   return d > FACING_CUT ? LIT : d < -FACING_CUT ? SHADE : PLAIN;
 }
 
-/** Every level's contours over a grid, simplified to `tol` units, each segment's facing found. */
-export function contours(g: Grid, levels: readonly number[], tol: number): Lines {
+/**
+ * Every level's contours over a grid, simplified to `tol` units, each segment's facing found. A ring of the
+ * first level is drawn only round ground that reaches the second somewhere (`ground(x, y)`, asked at the
+ * sample on its high side): a grain alone lies in open water as a grain, with no ring of its own.
+ */
+export function contours(g: Grid, levels: readonly number[], tol: number, ground: (x: number, y: number) => boolean = () => true): Lines {
   const xy: number[] = [], start: number[] = [], level: number[] = [], step: number[] = [];
   let segments = 0;
   levels.forEach((l, li) => {
-    for (const raw of contour(g, l)) {
+    for (const { pts: raw, hi } of contour(g, l)) {
+      if (li === 0 && !ground(g.x0 + (hi % g.nx) * g.s, g.y0 + Math.floor(hi / g.nx) * g.s)) continue;
       const pts = simplify(raw, tol);
       const n = pts.length / 2;
       if (n < 2) continue;
@@ -309,6 +341,8 @@ export interface Relief {
   /** The whole survey's grid and contours (the window's, finer, are made when a view settles). */
   grid: Grid;
   lines: Lines;
+  /** Whether the ground at a sheet point (at or above the first level) reaches the second level somewhere. */
+  ground: (x: number, y: number) => boolean;
   /** Per cluster id, its summit: the member standing on the densest ground, and that density. */
   summits: Map<number, { x: number; y: number; d: number; i: number }>;
   /** Per cluster id, the box round its members (sheet units), for a glide that frames it. */
@@ -329,7 +363,9 @@ export function reliefOf(seq: number, x: Float32Array, y: Float32Array, n: numbe
   const g = densityGrid(x, y, n, box.x0 - m, box.y0 - m, box.x1 + m, box.y1 + m, s, sigma, 1);
   let peak = 0;
   for (let q = 0; q < g.v.length; q++) if (g.v[q]! > peak) peak = g.v[q]!;
-  const cell = cellFor(peak);
+  // A grain alone must not reach the second level: its peak is cell^2 / (2 pi sigma^2), so the cell stays under
+  // sqrt(4 pi) sigma; then "a ring only round ground that reaches the second level" leaves a lone grain bare.
+  const cell = cellFor(peak, Math.sqrt(4 * Math.PI) * sigma * 0.98);
   const c2 = cell * cell;
   for (let q = 0; q < g.v.length; q++) g.v[q]! *= c2;
   const levels = levelsUpTo(peak * c2);
@@ -345,7 +381,22 @@ export function reliefOf(seq: number, x: Float32Array, y: Float32Array, n: numbe
     if (!b) boxes.set(c, [x[i]!, y[i]!, x[i]!, y[i]!]);
     else { if (x[i]! < b[0]) b[0] = x[i]!; if (y[i]! < b[1]) b[1] = y[i]!; if (x[i]! > b[2]) b[2] = x[i]!; if (y[i]! > b[3]) b[3] = y[i]!; }
   }
-  return { seq, sigma, cell, levels, grid: g, lines: contours(g, levels, s * 0.35), summits, boxes, ms: 0 };
+  const ground = groundOn(g, levels);
+  return { seq, sigma, cell, levels, grid: g, lines: contours(g, levels, s * 0.35, ground), ground, summits, boxes, ms: 0 };
+}
+
+/** Whether ground at a sheet point reaches the second level: the piece of first-level ground under it, on this grid. */
+export function groundOn(g: Grid, levels: readonly number[]): (x: number, y: number) => boolean {
+  if (levels.length < 2) return () => false;
+  const { label, top } = groundsOf(g, levels[0]!);
+  return (x, y) => {
+    // The cell under the point: its corner on the most ground decides.
+    const i = Math.min(g.nx - 2, Math.max(0, Math.floor((x - g.x0) / g.s))), j = Math.min(g.ny - 2, Math.max(0, Math.floor((y - g.y0) / g.s)));
+    let best = -1, bv = -Infinity;
+    for (const q of [j * g.nx + i, j * g.nx + i + 1, (j + 1) * g.nx + i, (j + 1) * g.nx + i + 1]) if (g.v[q]! > bv) { bv = g.v[q]!; best = q; }
+    const id = label[best]!;
+    return id >= 0 && top[id]! >= levels[1]!;
+  };
 }
 
 /** The window's contours when the view settles zoomed in: finer samples over the same smoothed ground. */
@@ -354,5 +405,5 @@ export function windowLines(r: Relief, x: Float32Array, y: Float32Array, n: numb
   const s = Math.min(r.grid.s, Math.max(r.sigma / 8, 3 / unitPx));
   const m = 2 * s;
   const g = densityGrid(x, y, n, wx0 - m, wy0 - m, wx1 + m, wy1 + m, s, r.sigma, r.cell);
-  return contours(g, r.levels, Math.max(s * 0.3, 0.3 / unitPx));
+  return contours(g, r.levels, Math.max(s * 0.3, 0.3 / unitPx), r.ground);
 }

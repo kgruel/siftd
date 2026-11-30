@@ -219,36 +219,46 @@ component AtlasPage
 
         if atlas.status == "ready"
           // The legend: what a contour is and its interval, a grain's size and hue, the two threads; the datum.
-          column flex="none" gap=6 padding="0 2px" testId="atlas-legend"
+          column flex="none" gap=5 padding="0 2px" testId="atlas-legend"
             text "legend" class=Stamp color="ink.soft"
             row gap=8 align-items="center"
               svg width=28 height=12 viewBox="0 0 28 12" flex="none" aria-hidden=true
-                path d="M1 9C7 2 21 2 27 9" fill="none" stroke=(dark ? "var(--ink.faint)" : "var(--ink.soft)") stroke-width=(dark ? 1 : 1.25)
-              text `contours double: ${atlas.levels} grains a cell` class=Fact font-size=11 line-height="14px" color="ink.soft" min-width=0 testId="atlas-levels"
-            row gap=8 align-items="center"
-              svg width=28 height=12 viewBox="0 0 28 12" flex="none" aria-hidden=true
-                path d="M1 9C7 2 21 2 27 9" fill="none" stroke=(dark ? "var(--ink.mute)" : "var(--ink.soft)") stroke-width=2.5
-              text (atlas.index > 0 ? `every fifth is an index line (${atlas.index})` : "fewer than five levels: no index line") class=Fact font-size=11 line-height="14px" color="ink.soft" min-width=0
+                path d="M1 9C7 2 21 2 27 9" fill="none" stroke=(dark ? "var(--ink.faint)" : "var(--ink)") stroke-width=(dark ? 1 : 1.75)
+              text `grains a cell: ${atlas.levels}` class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="nowrap" testId="atlas-levels"
+            if atlas.index > 0
+              row gap=8 align-items="center"
+                svg width=28 height=12 viewBox="0 0 28 12" flex="none" aria-hidden=true
+                  path d="M1 9C7 2 21 2 27 9" fill="none" stroke=(dark ? "var(--ink.mute)" : "var(--ink)") stroke-width=3
+                text `index line: every fifth (${atlas.index})` class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="nowrap"
             row gap=8 align-items="center"
               view width=28 height=12 flex="none" display="flex" align-items="center" justify-content="center"
                 view width=max(2, min(26, atlas.cell * k)) height=max(2, min(12, atlas.cell * k)) border="1px solid var(--ink.soft)" box-sizing="border-box"
-              text (atlas.cell * k <= 26 ? "a cell, at this zoom" : `a cell is ${round(atlas.cell * k)} px at this zoom`) class=Fact font-size=11 line-height="14px" color="ink.soft" min-width=0
+              text (atlas.cell * k <= 26 ? "a cell, at this zoom" : `a cell: ${round(atlas.cell * k)} px here`) class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="nowrap"
+            row gap=8 align-items="center"
+              view width=28 height=12 flex="none" display="flex" align-items="center" justify-content="center"
+                view width=4 height=4 border-radius=2 background-color="ore.jade" flex="none"
+              text "a grain alone: no ring" class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="nowrap"
             row gap=8 align-items="center"
               row width=28 height=12 flex="none" gap=2 align-items="center" justify-content="center"
                 view width=2 height=2 background-color="ore.lapis" flex="none"
                 view width=3 height=3 background-color="ore.lapis" flex="none"
                 view width=5 height=5 background-color="ore.lapis" flex="none"
                 view width=7 height=7 background-color="ore.lapis" flex="none"
-              text "a grain: its size its cost, its hue its lab" class=Fact font-size=11 line-height="14px" color="ink.soft" min-width=0
+              text "size: cost  hue: lab" class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="pre"
+            row gap=8 align-items="center"
+              row width=28 height=12 flex="none" gap=4 align-items="center" justify-content="center"
+                view width=3 height=3 background-color=(dark ? "ink.faint" : "ore.lapis") opacity=(dark ? 1 : 0.5) flex="none"
+                view width=5 height=5 border="1px solid var(--ore.lapis)" box-sizing="border-box" flex="none"
+              text "pale: held  hollow: unpriced" class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="pre"
             row gap=8 align-items="center"
               svg width=28 height=12 viewBox="0 0 28 12" flex="none" aria-hidden=true
                 path d="M1 6H27" fill="none" stroke="var(--ink)" stroke-width=1 stroke-dasharray="4 3"
                 path d="M14 3V9" fill="none" stroke="var(--ink)" stroke-width=1
-              text "nearest by meaning" class=Fact font-size=11 line-height="14px" color="ink.soft" min-width=0
+              text "nearest by meaning" class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="nowrap"
             row gap=8 align-items="center"
               svg width=28 height=12 viewBox="0 0 28 12" flex="none" aria-hidden=true
                 path d="M1 6H27" fill="none" stroke="var(--ink)" stroke-width=1
-              text "its swarm: parent and sub-agents" class=Fact font-size=11 line-height="14px" color="ink.soft" min-width=0
+              text "swarm: parent, sub-agents" class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="nowrap"
             column gap=2 padding="5px 0 0" border-top="1px solid var(--line)"
               text atlas.datum class=Stamp color="ink.soft" testId="atlas-datum"
               if atlas.kept10 != ""
@@ -285,7 +295,11 @@ component AtlasPage
                       aria-label=`${p.name}, square ${p.square}, ${grouped(p.kept)} of ${grouped(p.size)} kept, ${p.cost}`
                       background-color=(placeAt == p.id ? "kept.wash" : "transparent") border-left-color=(placeAt == p.id ? "kept" : "transparent")
                       border-bottom="1px solid var(--line.soft)" testId=`gaz-${p.id}`
-                      text p.name font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink" : "ink.mute") flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+                      // The term tells a place from its neighbours, so it is always whole; the workspace gives way.
+                      row flex=1 min-width=0 align-items="baseline" white-space="nowrap"
+                        text p.head font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink.soft" : "ink.mute") flex="0 1 auto" min-width=0 overflow="hidden" text-overflow="ellipsis"
+                        if p.term != ""
+                          text `/ ${p.term}` font-size=12.5 line-height="16px" margin-left=4 color=(p.on ? "kept.ink" : p.kept > 0 ? "ink" : "ink.mute") flex="none"
                       text p.square class=Stamp color="ink.soft" flex="none" width=21
-                      text `${grouped(p.kept)}/${grouped(p.size)}` class=Fact font-size=11 color=(p.kept > 0 ? "ink.soft" : "ink.mute") flex="none" text-align="right" width=72
+                      text `${grouped(p.kept)}/${grouped(p.size)}` class=Fact font-size=11 color=(p.kept > 0 ? "ink.soft" : "ink.mute") flex="none" text-align="right" width=66
                       text p.cost class=Fact font-size=11 color="ink.soft" flex="none" text-align="right" width=46

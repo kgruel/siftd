@@ -620,6 +620,9 @@ shape AtlasPlace
   gz: number
   // Its mesh stands, or is in the draft.
   on: bool
+  // Its name in its two parts (`siftd / pan`): the stamp's part, and the term that tells it from its neighbours.
+  head: string
+  term: string
 
 // A name or a title printed on the sheet at the view as it settled (lib/atlas/names.ts): its anchor in sheet
 // units, and its block's offset from the anchor's px and size, so the view moves it with the ground.

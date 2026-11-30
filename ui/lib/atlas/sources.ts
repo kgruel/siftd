@@ -27,7 +27,7 @@ type AtlasPlace = AtlasView['places'][number];
 type Lens = Result<'atlasLens'>;
 
 /** What the draw has done, for the probe. */
-export const seen = { draws: 0, awake: 0, overDraws: 0, inView: 0, beads: false, segments: 0, hot: '', labels: 0 };
+export const seen = { draws: 0, awake: 0, overDraws: 0, inView: 0, painted: 0, beads: false, segments: 0, hot: '', labels: 0 };
 
 /** The line the sheet says when it has nothing to draw, and the command it names. */
 export function sayOf(status: string, hint: string): { said: string; run: string } {
@@ -87,6 +87,8 @@ export function placesOf(a: AtlasData, t: Targets | undefined, w = 0, h = 0, on:
         square: squareOf(x, y),
         gx: Math.round(g.x * 1000) / 1000, gy: Math.round(g.y * 1000) / 1000, gz: Math.round(g.z * 1000) / 1000,
         on: on.has(c.id),
+        head: c.name.split(' / ')[0] ?? '',
+        term: c.name.split(' / ').slice(1).join(' / '),
       };
     })
     .sort((p, q) => q.kept - p.kept || q.size - p.size || p.id - q.id);
@@ -174,14 +176,15 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
 
 // The corpus once loaded (it is loaded once and kept): known here so the view and the card answer at once.
 let known: readonly Conversation[] | null = null;
-const withCorpus = <T>(f: (all: readonly Conversation[]) => T): T | Promise<T> => (known ? f(known) : loadCorpus().then((all) => { known = all; return f(all); }));
 
 export const atlasView: Sources['atlasView'] = (args) => {
   const [fieldSeq, w, h, vx, vy, vz, claim, stack, draft] = args as unknown as [number, number, number, number, number, number, string, string, string];
-  const answer = (a: AtlasData) => withCorpus((all) => sheetView(a, targetsFor(fieldSeq), all, w, h, vx, vy, vz, claim, stack, draft));
+  // The sheet does not wait for the corpus: it is drawn as soon as the atlas is in (every grain kept, in slate,
+  // until the sift answers), and the titles and a claim's labs follow when the corpus is known.
+  if (!known) void loadCorpus().then((all) => { known = all; });
   const a = latestAtlas();
-  if (a.seq > 0 && known) return sheetView(a, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft);
-  return loadAtlas().then(answer);
+  if (a.seq > 0 && a.status !== 'building') return sheetView(a, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft);
+  return loadAtlas().then((b) => sheetView(b, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft));
 };
 
 // ---- The card ---------------------------------------------------------------------------------------------
