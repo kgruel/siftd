@@ -229,15 +229,22 @@ component AtlasPage
           // The legend: what a contour is and its interval, a grain's size and hue, the two threads; the datum.
           column flex="none" gap=5 padding="0 2px" testId="atlas-legend"
             text "legend" class=Stamp color="ink.soft"
+            // ---- The contours' samples: lib/atlas/draw.ts `CONTOUR`'s tokens and widths (tests/atlas-sheet.test.ts holds them equal).
+            // A hill's profile: by Day its sun side lit (ink.faint, with the raised highlight) and its far side in shade (ink); by Night one chalk.
             row gap=8 align-items="center"
               svg width=28 height=12 viewBox="0 0 28 12" flex="none" aria-hidden=true
-                path d="M1 9C7 2 21 2 27 9" fill="none" stroke=(dark ? "var(--ink.faint)" : "var(--ink)") stroke-width=(dark ? 1 : 1.75)
+                if not dark
+                  path d="M0 8C3 4 8 2 13 2" fill="none" stroke="var(--raised)" stroke-width=1
+                path d="M1 9C4 5 9 3 14 3" fill="none" stroke="var(--ink.faint)" stroke-width=1 stroke-linecap="round"
+                path d="M14 3C19 3 24 5 27 9" fill="none" stroke=(dark ? "var(--ink.faint)" : "var(--ink)") stroke-width=(dark ? 1 : 2) stroke-linecap="round"
               text `grains a cell: ${atlas.levels}` class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="nowrap" testId="atlas-levels"
             if atlas.index > 0
               row gap=8 align-items="center"
                 svg width=28 height=12 viewBox="0 0 28 12" flex="none" aria-hidden=true
-                  path d="M1 9C7 2 21 2 27 9" fill="none" stroke=(dark ? "var(--ink.mute)" : "var(--ink)") stroke-width=3
+                  path d="M1 9C4 5 9 3 14 3" fill="none" stroke=(dark ? "var(--ink.mute)" : "var(--ink.faint)") stroke-width=(dark ? 1.5 : 2) stroke-linecap="round"
+                  path d="M14 3C19 3 24 5 27 9" fill="none" stroke=(dark ? "var(--ink.mute)" : "var(--ink)") stroke-width=(dark ? 1.5 : 3) stroke-linecap="round"
                 text `index line: every fifth (${atlas.index})` class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="nowrap"
+            // ---- end the contours' samples
             row gap=8 align-items="center"
               view width=28 height=12 flex="none" display="flex" align-items="center" justify-content="center"
                 view width=max(2, min(26, atlas.cell * k)) height=max(2, min(12, atlas.cell * k)) border="1px solid var(--ink.soft)" box-sizing="border-box"

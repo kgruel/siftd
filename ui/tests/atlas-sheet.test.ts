@@ -8,7 +8,9 @@ import { fitTitle, labelsAt, nameBlock, nameParts, trackOf, type PlaceIn } from 
 import { claimOf, closeClaim, papersOf } from '../lib/atlas/claim';
 import { CLAIM_MAX, claimToken, inPolygon, readAtlasToken } from '../lib/atlas/mesh';
 import { corpusOf, costSteps, keeps, UNPRICED } from '../lib/atlas/sheet';
-import { claimsIn, heldOf, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
+import { claimsIn, heldOf, CONTOUR, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { oklchOf, PAPER, LIGHT } from '../lib/field/palette';
 import { squareOf, toAtlas } from '../lib/atlas/data';
 import { blankTargets, HELD } from '../lib/field/store';
@@ -251,4 +253,22 @@ test('held is matte, by Day as by Night: one neutral for every lab, with no hue 
   // By Night the unexposed print: the paper (chalk over the bath), at half strength, the same for every lab.
   expect(HELD_NIGHT.startsWith('rgba(') || HELD_NIGHT.startsWith('#')).toBe(true);
   expect(oklchOf(PAPER)[1]).toBeLessThan(0.05);
+});
+
+test("the legend draws the contours with the sheet's own tokens and widths, Day and Night", () => {
+  const src = readFileSync(join(import.meta.dir, '..', 'atlas.contract'), 'utf8');
+  const block = src.slice(src.indexOf("---- The contours' samples"), src.indexOf("---- end the contours' samples"));
+  const D = CONTOUR.day, N = CONTOUR.night;
+  // Ordinary: Day's lit (with its highlight) and shade, Night's one chalk.
+  expect(block).toContain(`stroke="var(--${D.highlight})" stroke-width=1`);
+  expect(block).toContain(`stroke="var(--${D.tokens[0]})" stroke-width=${D.widths[0]}`);
+  expect(block).toContain(`stroke=(dark ? "var(--${N.tokens[2]})" : "var(--${D.tokens[2]})") stroke-width=(dark ? ${N.widths[2]} : ${D.widths[2]})`);
+  // Index: Day's lit and shade, Night's one.
+  expect(block).toContain(`stroke=(dark ? "var(--${N.tokens[3]})" : "var(--${D.tokens[3]})") stroke-width=(dark ? ${N.widths[3]} : ${D.widths[3]})`);
+  expect(block).toContain(`stroke=(dark ? "var(--${N.tokens[5]})" : "var(--${D.tokens[5]})") stroke-width=(dark ? ${N.widths[5]} : ${D.widths[5]})`);
+  // Every contour is opaque and a whole line: no step is the floor's own colour or under 1 px.
+  for (const K of [D, N]) for (const w of K.widths) expect(w).toBeGreaterThanOrEqual(1);
+  expect(D.tokens.includes('raised' as never)).toBe(false);
+  // An index line is heavier than the ordinary in each step.
+  for (const K of [D, N]) for (let s = 0; s < 3; s++) expect(K.widths[s + 3]!).toBeGreaterThan(K.widths[s]!);
 });

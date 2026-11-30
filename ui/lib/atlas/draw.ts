@@ -66,37 +66,45 @@ export const gliding = (): boolean => shown.gliding;
 // ---- Paints ---------------------------------------------------------------------------------------------
 
 interface Ground {
-  /** Per facing step, index or not: stroke colour and width (Day); by Night every step is one chalk. */
+  /** Per facing step, ordinary then index: stroke colour and width (Day); by Night every step is one paint. */
   line: string[];
   width: number[];
+  /** By Day, the sun's side of a lit stretch: a 1 px highlight laid up and to the left of the line. */
+  highlight: string;
   tick: string;
   cross: string;
   stamp: string;
   claim: string;
   claimHatch: string;
 }
+
+/**
+ * Every contour is a whole line, in both schemes, in the bath's and the concrete's own tokens, opaque. By Day the
+ * one sun steps it in three: lit `ink.faint` thin (with a `raised` highlight on its sun side, an extra, never the
+ * only stroke), plain `ink.mute`, shade `ink` heavier; an index line heavier in each step. By Night no sun:
+ * ordinary `ink.faint`, index `ink.mute`. Widths on the device grid (whole px at 1x, but the Night index's 1.5).
+ * The legend's samples (atlas.contract) are these tokens and widths: tests/atlas-sheet.test.ts holds them equal.
+ * Order: [lit, plain, shade] ordinary, then [lit, plain, shade] index.
+ */
+export const CONTOUR = {
+  day: { tokens: ['ink.faint', 'ink.mute', 'ink', 'ink.faint', 'ink.mute', 'ink'], widths: [1, 1, 2, 2, 2, 3], highlight: 'raised' },
+  night: { tokens: ['ink.faint', 'ink.faint', 'ink.faint', 'ink.mute', 'ink.mute', 'ink.mute'], widths: [1, 1, 1, 1.5, 1.5, 1.5], highlight: '' },
+} as const;
+
 const grounds = new Map<string, Ground>();
 function groundOf(P: Paint): Ground {
   const key = `${P.dark}`;
   const hit = grounds.get(key);
   if (hit) return hit;
-  const t = P.t;
-  // [lit, plain, shade] for an ordinary contour, then the same for an index contour (heavier by 2 to 1).
-  const g: Ground = P.dark
-    ? {
-        line: [rgba(t.ink, 0.2), rgba(t.ink, 0.2), rgba(t.ink, 0.2), rgba(t.ink, 0.42), rgba(t.ink, 0.42), rgba(t.ink, 0.42)],
-        width: [0.75, 0.75, 0.75, 1.5, 1.5, 1.5],
-        tick: rgba(t['ink.mute'], 0.7), cross: rgba(t['ink.mute'], 0.5), stamp: t['ink.mute'],
-        claim: t.kept, claimHatch: rgba(t.kept, 0.32),
-      }
-    : {
-        // By Day the one sun: the lit side the lightest tone there is (`raised`), the plain the faint hairline, the
-        // side away from the sun in ink and a step heavier, each heavier again on an index line. Hard steps.
-        line: [t.raised, t['ink.faint'], t.ink, t.raised, t['ink.mute'], t.ink],
-        width: [1.5, 0.75, 1.75, 2.5, 1.5, 3],
-        tick: rgba(t['ink.soft'], 0.9), cross: rgba(t['ink.soft'], 0.55), stamp: t['ink.soft'],
-        claim: t.kept, claimHatch: rgba(t.kept, 0.38),
-      };
+  const t = P.t, K = P.dark ? CONTOUR.night : CONTOUR.day;
+  const g: Ground = {
+    line: K.tokens.map((n) => t[n]),
+    width: [...K.widths],
+    highlight: K.highlight === '' ? '' : t[K.highlight],
+    ...(P.dark
+      ? { tick: rgba(t['ink.mute'], 0.7), cross: rgba(t['ink.mute'], 0.5), stamp: t['ink.mute'], claim: t.kept, claimHatch: rgba(t.kept, 0.32) }
+      : { tick: rgba(t['ink.soft'], 0.9), cross: rgba(t['ink.soft'], 0.55), stamp: t['ink.soft'], claim: t.kept, claimHatch: rgba(t.kept, 0.38) }),
+  };
   grounds.set(key, g);
   return g;
 }
@@ -177,10 +185,15 @@ function drawRelief(c: C, P: Paint, G: Ground, v: View, lines: Lines): number {
   const vx0 = toSheetX(v, r.x0) - 2 / v.k, vx1 = toSheetX(v, r.x1) + 2 / v.k, vy0 = toSheetY(v, r.y0) - 2 / v.k, vy1 = toSheetY(v, r.y1) + 2 / v.k;
   const styles = P.dark ? 2 : 6;
   let drawn = 0;
-  for (let s = 0; s < styles; s++) {
+  c.lineCap = 'round';
+  c.lineJoin = 'round';
+  // By Day the lit stretches' highlight first, 1 px up and to the left, under the lines.
+  const passes: [number, boolean][] = P.dark ? [[0, false], [1, false]] : [[0, true], [3, true], [0, false], [1, false], [2, false], [3, false], [4, false], [5, false]];
+  for (const [s, glint] of passes) {
     const index = P.dark ? s === 1 : s >= 3, facing = P.dark ? -1 : s % 3;
-    c.strokeStyle = G.line[P.dark ? (index ? 3 : 0) : s]!;
-    c.lineWidth = G.width[P.dark ? (index ? 3 : 0) : s]!;
+    const off = glint ? -1 : 0;
+    c.strokeStyle = glint ? G.highlight : G.line[P.dark ? (index ? 3 : 0) : s]!;
+    c.lineWidth = glint ? 1 : G.width[P.dark ? (index ? 3 : 0) : s]!;
     c.beginPath();
     for (let q = 0; q < start.length - 1; q++) {
       if (isIndex(level[q]!) !== index) continue;
@@ -189,13 +202,16 @@ function drawRelief(c: C, P: Paint, G: Ground, v: View, lines: Lines): number {
         const ax = xy[2 * i]!, ay = xy[2 * i + 1]!, bx = xy[2 * i + 2]!, by = xy[2 * i + 3]!;
         const inView = !((ax < vx0 && bx < vx0) || (ax > vx1 && bx > vx1) || (ay < vy0 && by < vy0) || (ay > vy1 && by > vy1));
         if (!inView || (facing >= 0 && step[i] !== facing)) { open = false; continue; }
-        if (!open) { c.moveTo((ax - v.cx) * v.k + v.w / 2, (ay - v.cy) * v.k + v.h / 2); open = true; }
-        c.lineTo((bx - v.cx) * v.k + v.w / 2, (by - v.cy) * v.k + v.h / 2);
-        drawn++;
+        if (!open) { c.moveTo((ax - v.cx) * v.k + v.w / 2 + off, (ay - v.cy) * v.k + v.h / 2 + off); open = true; }
+        c.lineTo((bx - v.cx) * v.k + v.w / 2 + off, (by - v.cy) * v.k + v.h / 2 + off);
+        if (!glint) drawn++;
       }
     }
     c.stroke();
   }
+  c.lineCap = 'butt';
+  c.lineJoin = 'miter';
+  void styles;
   return drawn;
 }
 
