@@ -12,10 +12,39 @@ the same Content-Security-Policy as `siftd serve --ui` (with `'wasm-unsafe-eval'
 `visible=opening,harness` on the list adds those fields, as the real API will.
 
 ```sh
-bun ui/tools/standin.ts --n 20000 --dist ui/dist.next --port 8794 [--seed 7]
+bun ui/tools/standin.ts --n 20000 --dist ui/dist.next --port 8794 [--seed 7] [--no-index]
 ```
 
 `ui/server.ts` stays the 5-row stand-in for the unit and browser tests.
+
+### Wave 2's routes, in both fakes
+
+Both answer the shapes of "The wire" (`ui/target/wave2/direction.md`), from the same generators:
+
+- `standin-atlas.ts`: `GET /api/v1/atlas` and `GET /conversations/:id/related` (`?n=`, `?kin=flag|exclude`).
+  One island a workspace (a bent, lopsided spine cut into lobes; a few satellites; two islands joined by an
+  isthmus; open water between), places named from the conversations' own titles, `nn` three non-kin neighbours
+  with about one in ten far away. The survey is built at startup (about 250 ms at 20,000) and is the same bytes for
+  a seed. `--no-index` makes both answer `no_index` with the hint `siftd embed`.
+- `standin-detail.ts`: the 20,000 stand-in's detail as the real server sends it (`tool_calls` summaries without
+  `include_tool_content`, single `tool_call` blocks with `tool_call_id`, `input`, `result` with it, thinking,
+  `anchor=at_turn` windows, per-turn `tokens`), `GET /api/v1/events/:id`, `POST /api/v1/tag` (in memory),
+  `GET /conversations/:id/files`, and `turn_metrics` (`visible=metrics`, also `tags` on tool_call blocks) through
+  `turnMetrics`, shared with `server.ts`. A few conversations are 200 turns and more; startup prints the ids worth
+  capturing (`notable: {...}`: longest, compaction, model change, failed run, swarm parent, session-billed, unpriced).
+- `server-wave2.ts` (beside `server.ts`): the same routes for the journeys' five rows; `POST /__index {"on": false}`
+  takes the index away. `GET /api/v1/search` takes `log=` in both and ignores it.
+
+### check-wire.ts: does a server answer the wire?
+
+```sh
+bun ui/tools/check-wire.ts http://127.0.0.1:8794 [--sample 8]
+```
+
+Starts nothing; calls every Wave 2 route (GET only) and checks names, types, array lengths and the invariants the
+wire states (`nn` is 3 a point and never kin, `x` and `y` within [-1, 1], cost null and never 0 where unpriced,
+cumulative values never falling, and so on). Shapes, not values, so it is also the check for the real backend.
+Exit 0 all held, 1 a check failed, 2 no answer.
 
 ## sample.mjs: a motion and frame sampler
 

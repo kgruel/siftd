@@ -3,6 +3,7 @@
 // its own origin. It imitates the routes the UI uses (list, detail with its
 // windows, events, search, tags, stats) from a corpus small enough to count by
 // hand. Nothing here ships: a real build has no SIFTD_API.
+import { wave2 } from './server-wave2.ts';
 const PORT = Number(process.env.PORT ?? new URL(process.env.SIFTD_API ?? 'http://127.0.0.1:8793').port);
 
 interface Fixture {
@@ -304,7 +305,11 @@ function workspaceDetail(id: string) {
   });
 }
 
+// Wave 2: the atlas, related, files and turn_metrics routes live in server-wave2.ts.
+const W2 = wave2({ all: () => [...CORPUS, ...EXTRA], find: (id) => find(id) ?? EXTRA.find((x) => x.id === id), turnsOf, stamp, send });
+
 Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
+  ...W2.routes,
   '/api/v1/health': () => send({ status: 'ok' }),
   '/api/v1/conversations': (req) => {
     const q = new URL(req.url).searchParams;
@@ -320,9 +325,9 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
     EXTRA = extras(n);
     return send({ extra: EXTRA.length });
   },
-  '/api/v1/conversations/:id': (req) => {
-    const c = find(req.params.id);
-    return c ? detail(c, new URL(req.url).searchParams) : send({ error: 'conversation not found' }, 404);
+  '/api/v1/conversations/:id': async (req) => {
+    const c = find(req.params.id), q = new URL(req.url).searchParams;
+    return c ? W2.withMetrics(c, q, detail(c, q)) : send({ error: 'conversation not found' }, 404);
   },
   '/api/v1/events/:id': (req) => event(req.params.id),
   '/api/v1/tags': (req) => tags((new URL(req.url).searchParams.get('visible') ?? '').split(',')),

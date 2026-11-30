@@ -1,9 +1,12 @@
 // A big stand-in for `siftd serve --ui <dist>`: the static files of a build plus
 // the JSON API the UI reads, on one origin, over a deterministic synthetic archive.
-//   bun ui/tools/standin.ts --n 20000 --dist ui/dist.next --port 8794 [--seed 7]
+//   bun ui/tools/standin.ts --n 20000 --dist ui/dist.next --port 8794 [--seed 7] [--no-index]
+// --no-index: /api/v1/atlas answers status "no_index" (and /related too), so the empty sheet can be captured.
 // No Math.random, no clock: "now" is fixed, so the same flags give the same bytes.
 import { existsSync, statSync } from 'node:fs';
 import { join, normalize, resolve, sep } from 'node:path';
+import { atlasHandlers } from './standin-atlas.ts';
+import { applyTagTo, detailBody, eventBody, filesBodyOf, planOf, type DConv, type DCtx } from './standin-detail.ts';
 
 const args = process.argv.slice(2);
 const flag = (name: string, fallback: string) => {
@@ -14,6 +17,7 @@ const N = Math.max(0, Math.floor(Number(flag('n', '20000'))));
 const PORT = Number(flag('port', '8794'));
 const SEED = Number(flag('seed', '7'));
 const DIST = resolve(flag('dist', 'ui/dist'));
+const NO_INDEX = args.includes('--no-index');
 const NOW = Date.parse('2026-11-28T12:00:00Z');
 
 // ---- PRNG ----------------------------------------------------------------
@@ -215,6 +219,19 @@ function buildCorpus(n: number, seed: number): Conv[] {
     if (id <= last) id = last.slice(0, 25) + CROCKFORD[Math.min(31, CROCKFORD.indexOf(last[25]!) + 1)]!;
     c.id = last = id;
   }
+  // One harness records no price at all: every antigravity conversation is unpriced.
+  for (const c of out) if (c.harness === 'antigravity_cli') c.cost = null;
+  // A few conversations are long (200 turns and more): the X-Ray needs a deep bore. Top-level claude_code ones.
+  const lr = mulberry32(seed * 40503 + 11);
+  const pool = out.filter((c) => !c.parent && c.harness === 'claude_code' && c.model !== null && Date.parse(c.started_at) < NOW - 3 * 864e5);
+  const prompts = [420, 310, 260, 230, 210, 204];
+  for (let k = 0; k < prompts.length && pool.length > 0; k++) {
+    const c = pool.splice(Math.floor(lr() * pool.length), 1)[0]!;
+    c.prompts = prompts[k]!;
+    c.dur = Math.round(prompts[k]! * (2.5 + 2.5 * lr()) * 6e4);
+    c.tokens = Math.round(30e6 + lr() * 50e6);
+    c.cost = Math.round(c.tokens / 1e6 * (RATE[c.model ?? ''] ?? 1) * (0.6 + lr() * 0.8) * 100) / 100;
+  }
   return out;
 }
 
@@ -222,6 +239,27 @@ const t0 = performance.now();
 const CORPUS = buildCorpus(N, SEED);
 const BY_ID = new Map(CORPUS.map((c) => [c.id, c]));
 const NEWEST_FIRST = [...CORPUS].reverse();
+
+// ---- Wave 2: what the detail, atlas, related and files routes need to know of this archive ----------------
+const KIDS = new Map<string, number>();
+for (const c of CORPUS) if (c.parent) KIDS.set(c.parent.id, (KIDS.get(c.parent.id) ?? 0) + 1);
+const BY_PREFIX = new Map<string, Conv>();
+for (const c of CORPUS) BY_PREFIX.set(c.id.slice(0, 19), c);
+const BY_WS = new Map<string, Conv[]>();
+for (const c of CORPUS) (BY_WS.get(c.workspace) ?? BY_WS.set(c.workspace, []).get(c.workspace)!).push(c);
+const dctx: DCtx = {
+  now: NOW,
+  openingFor: (r) => openingFor(r),
+  paragraph: (r) => paragraph(r),
+  poolOf: (h) => (h in MODELS ? MODELS[h]! : MODELS.mixed!).map(([m]) => m).filter((m): m is string => m !== null),
+  kidsOf: (c) => KIDS.get(c.id) ?? 0,
+  byPrefix: (p) => BY_PREFIX.get(p),
+  inWorkspace: (w) => BY_WS.get(w) ?? [],
+  find: (id) => BY_ID.get(id),
+};
+const asD = (c: Conv) => c as DConv;
+const atlasConvs = CORPUS.map((c) => ({ id: c.id, workspace: c.workspace, harness: c.harness, title: c.opening, parent: c.parent?.id ?? null }));
+const wave2 = atlasHandlers({ convs: () => atlasConvs, seed: SEED, noIndex: NO_INDEX, json: (b, st) => json(b, st) });
 
 // ---- API ------------------------------------------------------------------
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
@@ -331,29 +369,6 @@ function paragraph(r: Rng): string {
   return t;
 }
 
-function detail(c: Conv) {
-  const r = mulberry32(c.seed ^ 0x9e3779b9);
-  const turnCount = Math.max(1, Math.min(12, c.prompts));
-  const t0 = Date.parse(c.started_at);
-  const turns = Array.from({ length: turnCount }, (_, i) => {
-    const narrative: unknown[] = [];
-    const items = 1 + Math.floor(r() * 4);
-    for (let k = 0; k < items; k++) {
-      if (r() < 0.55) narrative.push({ type: 'tool_call', name: pick(r, TOOLS), count: 1 + Math.floor(r() * 4), status: r() < 0.93 ? 'success' : 'error' });
-      else narrative.push({ type: 'text', content: paragraph(r) });
-    }
-    if (!narrative.some((x: any) => x.type === 'text')) narrative.push({ type: 'text', content: i === 0 ? c.reply : paragraph(r) });
-    return {
-      timestamp: new Date(t0 + i * (60_000 + Math.floor(r() * 600_000))).toISOString().replace('.000Z', 'Z'),
-      prompt: i === 0 ? (c.opening || null) : openingFor(r),
-      narrative,
-    };
-  });
-  return {
-    id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags, total_tokens: c.tokens, cost: c.cost, turns,
-  };
-}
-
 // ---- The assay's three routes (ui/assay.contract; api.md §4, §6, §7) -------
 // The whole archive's economy, the workspaces and one by id, the labels with their weeks.
 let economyKept: unknown = null;
@@ -434,8 +449,20 @@ function api(url: URL): Response {
   const one = /^\/api\/v1\/conversations\/([^/]+)$/.exec(p);
   if (one) {
     const c = BY_ID.get(decodeURIComponent(one[1]!));
-    return c ? json({ conversation: detail(c) }) : json({ error: 'conversation not found' }, 404);
+    if (!c) return json({ error: 'conversation not found' }, 404);
+    const d = detailBody(asD(c), q, dctx);
+    return json(d.body, d.status);
   }
+  const rel = /^\/api\/v1\/conversations\/([^/]+)\/(related|files)$/.exec(p);
+  if (rel) {
+    const id = decodeURIComponent(rel[1]!);
+    if (rel[2] === 'related') return wave2.related(id, q);
+    const c = BY_ID.get(id);
+    return c ? json(filesBodyOf(asD(c), dctx)) : json({ error: 'conversation not found' }, 404);
+  }
+  if (p === '/api/v1/atlas') return wave2.atlas();
+  const ev = /^\/api\/v1\/events\/([^/]+)$/.exec(p);
+  if (ev) { const d = eventBody(decodeURIComponent(ev[1]!), dctx); return json(d.body, d.status); }
   // mode=auto answers as a server with an embeddings index does ("hybrid": every conversation sharing a word,
   // scored by how many, with deterministic fake scores); mode=fts as one without.
   if (p === '/api/v1/search') {
@@ -496,12 +523,40 @@ function serveStatic(pathname: string): Response {
   return new Response(Bun.file(target), { headers });
 }
 
+// The conversations worth capturing, found from the plans themselves and printed at startup.
+function notable() {
+  const out: Record<string, string> = {};
+  const longest = [...CORPUS].sort((a, b) => b.prompts - a.prompts)[0];
+  if (longest) out.longest = `${longest.id} (${longest.prompts} turns)`;
+  const kids = [...KIDS].sort((a, b) => b[1] - a[1])[0];
+  if (kids) out.swarm_parent = `${kids[0]} (${kids[1]} sub-agents)`;
+  const session = CORPUS.find((c) => c.harness === 'opencode' || c.harness === 'copilot_cli');
+  if (session) out.session_billed = session.id;
+  const unpriced = CORPUS.find((c) => c.harness === 'antigravity_cli' && c.prompts >= 6 && !c.parent);
+  if (unpriced) out.unpriced = unpriced.id;
+  for (const c of [...CORPUS].filter((x) => x.prompts >= 6 && !x.parent).sort((a, b) => b.prompts - a.prompts).slice(0, 400)) {
+    const plan = planOf(asD(c), dctx), rows = plan.metrics.rows;
+    if (!out.compaction && rows.some((r, i) => i > 0 && r.context_tokens < rows[i - 1]!.context_tokens * 0.5)) out.compaction = c.id;
+    if (!out.model_change && rows.some((r) => r.models.length > 1)) out.model_change = c.id;
+    if (!out.failed_run && plan.failRun && c.harness === 'claude_code') out.failed_run = c.id;
+    if (out.compaction && out.model_change && out.failed_run) break;
+  }
+  return out;
+}
+
 Bun.serve({
   hostname: '127.0.0.1', port: PORT,
-  fetch(req) {
+  async fetch(req) {
     const url = new URL(req.url);
+    if (url.pathname === '/api/v1/tag') {
+      if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+      const d = applyTagTo(await req.json().catch(() => undefined), (id) => BY_ID.get(id));
+      return json(d.body, d.status);
+    }
     if (url.pathname.startsWith('/api/')) return api(url);
     return serveStatic(url.pathname);
   },
 });
+if (!NO_INDEX && N > 0) { const t = performance.now(); wave2.atlas(); console.log(`atlas: survey built in ${Math.round(performance.now() - t)} ms`); }
+console.log(`notable: ${JSON.stringify(notable())}`);
 console.log(`standin: http://127.0.0.1:${PORT}/  n=${N}  dist=${DIST}  (corpus ${Math.round(performance.now() - t0)} ms)`);
