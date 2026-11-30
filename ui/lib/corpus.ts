@@ -30,8 +30,13 @@ function request(path: string, init: RequestInit = {}): Request {
 
 const where = (path: string) => path.split('?')[0];
 
-export async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(request(path), { exactTimeout: 30_000 });
+/** How long the one ask for the whole corpus may take. A real archive of 21,000 conversations
+ *  takes the server longer than the 30 s every other ask is given, and giving up only makes it
+ *  start again. A stopgap until the first ask is a lean one. */
+const CORPUS_WAIT = 180_000;
+
+export async function getJson<T>(path: string, timeout = 30_000): Promise<T> {
+  const response = await fetch(request(path), { exactTimeout: timeout });
   if (!response.ok) throw new Error(`siftd answered ${response.status} for ${where(path)}`);
   return await response.json() as T;
 }
@@ -222,7 +227,7 @@ function keep(list: Conversation[]): Conversation[] {
 
 /** Every conversation, newest first. Kept once loaded; a failed load is not. */
 export function loadCorpus(): Promise<Conversation[]> {
-  corpus ??= getJson<{ conversations?: unknown[] }>('/api/v1/conversations?n=1000000&visible=opening,harness,lineage,timing,economy').then(
+  corpus ??= getJson<{ conversations?: unknown[] }>('/api/v1/conversations?n=1000000&visible=opening,harness,lineage,timing,economy', CORPUS_WAIT).then(
     (body) => keep((Array.isArray(body?.conversations) ? body.conversations : []).map(toConversation)),
     (error) => { corpus = null; throw error; },
   );

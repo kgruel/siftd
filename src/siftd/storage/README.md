@@ -26,12 +26,14 @@ See [Storage](../../../docs/concepts/storage.md) for where data lives, deduplica
 | Module | Summary |
 |--------|---------|
 | [_pi_identity_preflight.py](_pi_identity_preflight.py) | Private fixture-only Pi diagnostic snapshot; no writes or schema repair. |
+| [atlas_vectors.py](atlas_vectors.py) | Per-conversation vectors for the atlas and related conversations, read from the embeddings index. |
 | [attributes.py](attributes.py) | Read/write operations for the polymorphic attributes table (schema v4). |
 | [blobs.py](blobs.py) | Content-addressable blob storage for deduplication. |
 | [conversation_stats.py](conversation_stats.py) | Materialized conversation stats table. |
 | [economy.py](economy.py) | Usage priced by token class: per-class dollars, the cache dividend, and the scoped totals the economy reads. |
 | [embeddings.py](embeddings.py) | Embeddings storage for semantic search. |
 | [events.py](events.py) | Writer and reader functions for the polymorphic events schema (schema v4). |
+| [file_touches.py](file_touches.py) | File touches: the one reading of which file a tool call read, edited or wrote, over every harness's spelling. |
 | [filters.py](filters.py) | Dynamic WHERE clause builder for conversation filters. |
 | [fts.py](fts.py) | FTS5 full-text search operations for siftd storage. |
 | [links.py](links.py) | Conversation lineage edges: write parents, resolve parents and children at read time (schema v13). |
@@ -43,7 +45,9 @@ See [Storage](../../../docs/concepts/storage.md) for where data lives, deduplica
 | [sessions.py](sessions.py) | Live session tracking and pending tag storage. |
 | [sql_helpers.py](sql_helpers.py) | SQL helper utilities for query building and result processing. |
 | [sqlite.py](sqlite.py) | SQLite storage adapter for siftd. |
+| [survey.py](survey.py) | Main-database reads the atlas survey needs: who may see what, where each conversation ran, its kin, the tool vocabulary. |
 | [tags.py](tags.py) | Tag CRUD operations for siftd storage. |
+| [turn_metrics.py](turn_metrics.py) | Per-response and per-call facts a conversation's turn metrics are summed from: tokens, cost, model, times. |
 | [turns.py](turns.py) | The one fold from stored events to turns, and the one turn ordinal. |
 | [usage_rollup.py](usage_rollup.py) | Usage rollup — the keystone derived-tier fact table. |
 <!-- gen:end -->

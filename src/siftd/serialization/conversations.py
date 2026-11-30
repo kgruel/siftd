@@ -138,11 +138,17 @@ def serialize_conversation_detail(
             + getattr(detail, "total_output_tokens", 0)
         )
 
+    # ?visible=metrics also tags each tool_call block with its calls' element tags.
+    metrics = getattr(detail, "turn_metrics", None)
+    event_tags = getattr(detail, "event_tags", None) or {}
+
     turns_data = []
     for turn in detail.turns:
         emitter = JsonEmitter()
         narrative = getattr(turn, "narrative", [])
         walk_narrative(narrative, emitter, fidelity=fidelity)
+        if metrics is not None:
+            _tag_tool_call_blocks(emitter.blocks, narrative, event_tags)
 
         turn_dict: dict[str, Any] = {
             "timestamp": getattr(turn, "timestamp", None),
@@ -191,4 +197,47 @@ def serialize_conversation_detail(
     # Only on request (?visible=lineage), sparse as on the listing row.
     if (lineage := getattr(detail, "lineage", None)) is not None:
         result.update(serialize_lineage(lineage))
+    # Only on request (?visible=metrics): one row per turn of the whole fold.
+    if metrics is not None:
+        result["turn_metrics"] = serialize_turn_metrics(metrics)
     return result
+
+
+def _tag_tool_call_blocks(blocks: list[dict], narrative: list, event_tags: dict) -> None:
+    """Give each emitted ``tool_call`` block ``tags``: the element tags of the calls it stands for.
+
+    The walker emits one ``tool_call`` block per tool-call entry, in narrative
+    order, so the two sequences pair up one to one. A collapsed run (``count`` >
+    1) carries the union of its calls' tags. Sorted names; empty when untagged.
+    """
+    entries = [
+        tc
+        for block in narrative
+        if getattr(block, "block_type", None) == "tool_calls"
+        for tc in getattr(block, "tool_calls", [])
+    ]
+    emitted = [b for b in blocks if b.get("type") == "tool_call"]
+    if len(entries) != len(emitted):
+        return  # tool calls were summarized, not emitted one by one
+    for block, entry in zip(emitted, entries, strict=True):
+        ids = getattr(entry, "member_ids", ()) or (
+            (entry.tool_call_id,) if getattr(entry, "tool_call_id", None) else ()
+        )
+        block["tags"] = sorted({
+            name for cid in ids for name, kind in event_tags.get(cid, ()) if kind == "tool_call"
+        })
+
+
+_TURN_METRIC_KEYS = (
+    "turn", "started_at", "ended_at", "duration_ms", "responses", "input_tokens", "output_tokens",
+    "cache_read_tokens", "cache_creation_tokens", "context_tokens", "cost", "cumulative_cost",
+    "cumulative_tokens", "models", "tool_calls", "tool_errors", "tool_tags",
+)
+
+
+def serialize_turn_metrics(metrics: Any) -> dict[str, Any]:
+    """``?visible=metrics``: ``{"cost_basis", "rows"}``, every key in every row, null when unmeasured."""
+    return {
+        "cost_basis": metrics.cost_basis,
+        "rows": [{key: getattr(row, key) for key in _TURN_METRIC_KEYS} for row in metrics.rows],
+    }

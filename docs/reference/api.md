@@ -286,6 +286,7 @@ Full conversation with timeline.
 | `token_coverage` | `siftd.domain.stats.ConversationTokenCoverage \| None` |  |
 | `session_usage` | `list[SessionModelUsage]` |  |
 | `lineage` | `siftd.api.conversations.ConversationLineage \| None` |  |
+| `turn_metrics` | `siftd.api.turn_metrics.TurnMetrics \| None` |  |
 
 ### Exchange
 
@@ -324,6 +325,7 @@ Tool call with optional input/result for --tools mode.
 | `input` | `str \| None` |  |
 | `result` | `str \| None` |  |
 | `tool_call_id` | `str \| None` |  |
+| `member_ids` | `list[str]` |  |
 
 ### ToolCallSummary
 
@@ -414,7 +416,7 @@ def list_conversations(*, fidelity: Fidelity, db_path: pathlib.Path | None = ...
 Get full conversation detail by ID.
 
 ```python
-def get_conversation(id: str, *, fidelity: Fidelity, db_path: pathlib.Path | None = ..., tool_filter: str | None = ..., owner: str | None = ..., anchor: str | None = ..., anchor_value: int | str | None = ..., window_start: int | None = ..., window_end: int | None = ..., search_event_id: str | None = ...) -> siftd.api.conversations.ConversationDetail | None
+def get_conversation(id: str, *, fidelity: Fidelity, db_path: pathlib.Path | None = ..., tool_filter: str | None = ..., owner: str | None = ..., anchor: str | None = ..., anchor_value: int | str | None = ..., window_start: int | None = ..., window_end: int | None = ..., search_event_id: str | None = ..., record_open: bool = ...) -> siftd.api.conversations.ConversationDetail | None
 ```
 
 **Parameters:**
