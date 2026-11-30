@@ -647,8 +647,12 @@ shape AtlasLabel
   height: string
   on: bool
   term: string
-  // The stamp's size: 11, or 22 for the five largest places (a title's is its own, 12).
+  // A long term line's second line ('' when it stands on one): a name on the sheet is never cut.
+  term2: string
+  // The stamp's size: 11, or 22 for the five largest places (a title's is its own, 12); the term line's: 11, or
+  // 15 for one of the five largest whose name is terms only.
   px: number
+  termPx: number
 
 // A claim drawn on the sheet: its token, and its papers (grains inside, the kept of them, their cost and labs).
 shape AtlasClaim
@@ -680,6 +684,13 @@ shape AtlasView
   total: number
   placedLater: number
   unplaced: number
+  // The kept grains the sheet can show; while the survey covers less than the archive, the datum's stamped line
+  // (`11,109 OF 21,094 SURVEYED`, else '') and how many are not yet on the sheet.
+  shown: number
+  surveyed: string
+  unsurveyed: number
+  // When no place's name prints at the settled view, the place holding the most grains in it ('' otherwise).
+  inView: string
   // Every named place, ranked by what the sift keeps there.
   places: AtlasPlace[]
   // The survey's home centre and padded extents, sheet units: app.contract fits the view with them (lib/atlas/view.ts).

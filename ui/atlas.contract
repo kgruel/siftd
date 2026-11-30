@@ -162,16 +162,19 @@ component AtlasPage
               view position="absolute" left=18 top=18 width=max(0, aw - 36) height=max(0, ah - 36) overflow="hidden" pointer-events="none" aria-hidden=true testId="atlas-names"
                 for l in atlas.labels key=l.key
                   if l.kind == "place"
-                    // A place: its workspace stamped (11 px, or 22 for the five largest), its term and spot height beneath; or terms alone.
+                    // A place: its workspace stamped (11 px, or 22 for the five largest), its term and spot height beneath; or
+                    // terms alone (15 px in ink for the five largest). Never cut: a long term line wraps once (lib/atlas/names.ts).
                     view class=AtlasName position="absolute" left=0 top=0 width=l.w height=l.h pointer-events="auto" tabindex=-1
                       translate=`${round((l.x - ax) * k + aw / 2) + l.dx - 18}px ${round((l.y - ay) * k + ah / 2) + l.dy - 18}px`
                       transition=(gliding and not still ? "translate 160ms cubic-bezier(0.23, 1, 0.32, 1)" : "none")
-                      press=write(l.token) pointerdown=holdName hover=nameOver title=`Sift by ${l.text != "" ? `${l.text} / ` : ""}${l.term}` testId=`atlas-name-${l.place}`
+                      press=write(l.token) pointerdown=holdName hover=nameOver title=`Sift by ${l.text != "" ? `${l.text} / ` : ""}${l.term}${l.term2 != "" ? ` ${l.term2}` : ""}` testId=`atlas-name-${l.place}`
                       if l.text != ""
                         text l.text font-family="Departure Mono, Martian Mono, monospace" font-size=l.px line-height=(l.px > 11 ? "24px" : "12px") letter-spacing=`${l.track}px` text-transform="uppercase" color=(l.on ? "kept.ink" : l.tone)
-                      row align-items="center" height=13 flex="none"
-                        if l.term != ""
-                          text l.term class=Fact font-size=11 line-height="13px" color=(l.on ? "kept.ink" : "ink.soft") margin-right=5
+                      if l.term2 != ""
+                        text l.term class=Fact font-size=l.termPx line-height=(l.termPx > 11 ? "18px" : "13px") height=(l.termPx > 11 ? 18 : 13) flex="none" color=(l.on ? "kept.ink" : l.termPx > 11 ? "ink" : "ink.soft")
+                      row align-items="baseline" height=(l.termPx > 11 ? 18 : 13) flex="none"
+                        if (l.term2 != "" ? l.term2 : l.term) != ""
+                          text (l.term2 != "" ? l.term2 : l.term) class=Fact font-size=l.termPx line-height=(l.termPx > 11 ? "18px" : "13px") color=(l.on ? "kept.ink" : l.termPx > 11 ? "ink" : "ink.soft") margin-right=5
                         text l.height class=Fact font-size=11 line-height="13px" color="ink.soft"
                   else
                     view position="absolute" left=0 top=0 width=l.w height=l.h padding="2px" box-sizing="border-box" pointer-events="none"
@@ -228,11 +231,21 @@ component AtlasPage
                 if draft != ""
                   // The draft in its own dashed style, as its nameplate is: not stood up yet.
                   text writtenAs(draft, (stack == "" ? 0 : stack.split("|").length), sieve.meshes) class=Fact font-size=12 line-height=1.45 color="ink" padding="0 4px" border="1px dashed var(--kept)" overflow-wrap="anywhere" testId="atlas-draft"
+          // The loud figure: what the sift keeps. While the survey covers less than the archive, only the kept the sheet can
+          // show, of the surveyed, and the rest said plainly beneath.
           column gap=3 padding="9px 10px 10px" border-bottom="1px solid var(--line)"
             row align-items="baseline" gap=7
-              text grouped(sieve.kept) class=Display font-size=26 line-height=1.2 letter-spacing="-0.03em" color="kept" font-variant-numeric="tabular-nums" testId="atlas-kept"
-              text `of ${grouped(sieve.total)}` class=Fact font-size=11.5 color="ink.mute" white-space="nowrap"
+              text grouped(atlas.surveyed != "" ? atlas.shown : sieve.kept) class=Display font-size=26 line-height=1.2 letter-spacing="-0.03em" color="kept" font-variant-numeric="tabular-nums" testId="atlas-kept"
+              text `of ${grouped(atlas.surveyed != "" ? atlas.indexed : sieve.total)}` class=Fact font-size=11.5 color="ink.mute" white-space="nowrap"
+            if atlas.surveyed != ""
+              row align-items="baseline" column-gap=6 flex-wrap="wrap" testId="atlas-unsurveyed"
+                text `${grouped(atlas.unsurveyed)} not yet surveyed:` class=Stamp color="ink.soft"
+                text "siftd embed" class=Fact font-size=11.5 color="ink"
             text (sieve.kept > 0 ? `${sieve.tallyCost} priced` : "–") class=Fact font-size=11.5 color="ink.soft"
+            if atlas.inView != ""
+              row align-items="baseline" column-gap=6 flex-wrap="wrap" testId="atlas-in-view"
+                text "in view:" class=Stamp color="ink.soft"
+                text atlas.inView class=Fact font-size=11.5 color="ink" overflow-wrap="anywhere"
           row align-items="center" column-gap=12 row-gap=6 flex-wrap="wrap" padding="9px 10px 10px" min-height=18
             for s in sieve.by.filter(s => s.token != "") key=s.token
               row align-items="center" gap=5 flex="none" title=s.name
@@ -293,6 +306,8 @@ component AtlasPage
               text atlas.datum class=Stamp color="ink.soft" testId="atlas-datum"
               if atlas.kept10 != ""
                 text atlas.kept10 class=Stamp color="ink.soft"
+              if atlas.surveyed != ""
+                text atlas.surveyed class=Stamp color="ink" testId="atlas-surveyed"
 
           if claim != "" and (claimDrag or (atlas.claim.token != "" and draft == atlas.claim.token))
             // A claim's papers, while it is drawn or stands in the draft.
