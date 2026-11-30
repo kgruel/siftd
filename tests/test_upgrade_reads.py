@@ -1,0 +1,217 @@
+"""Reads must work on a database the current build has never written.
+
+Every slice since S2a adds something at the *first write*: `derived_state` (S2a),
+`planner_stats` (S6a), `tool_usage_by_conv` and `conversation_stats.tool_call_count`
+(S7). The upgrade story is therefore "create-if-missing, and a read may come first" —
+and a read that comes first is the normal case, not a corner:
+
+* an upgraded server's first `GET /api/v1/stats` or `/dashboard`, before any push
+  (the old cache has no witness, so it recomputes);
+* a client's `siftd db stats` after `uv tool upgrade` and before its next ingest;
+* any read-only open — a `db pull` copy, a database on read-only media.
+
+S7 broke exactly that: the kind-count reader checked for the *table* and then summed
+a *column* that 0.14.0 does not have, so `tool_calls` raised on the first read of an
+un-upgraded database. The S6a-gate rehearsal missed it because S7 landed after it,
+and because it rehearsed a *pull* of the server's data — a copy already written by a
+newer build.
+
+`tests/fixtures/v014/v0.14.0.db` is a real database from the released 0.14.0 build
+(see its README). This file drives the whole read surface against a copy of it
+before any write, then once after a write, and checks the upgraded answers agree
+with a database the current build built from the same corpus.
+"""
+
+from __future__ import annotations
+
+import shutil
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from painted import Fidelity
+
+from siftd.api import (
+    get_conversation,
+    list_conversations,
+    open_database,
+    run_checks,
+    run_ingest,
+    search_chunks,
+)
+from siftd.api.stats import get_stats
+
+FIXTURE_DIR = Path(__file__).parent / "fixtures" / "v014"
+V014_DB = FIXTURE_DIR / "v0.14.0.db"
+CORPUS = FIXTURE_DIR / "corpus"
+
+#: What 0.14.0 wrote, and what every read below must therefore report.
+CONVERSATIONS = 3
+PROMPTS = 9
+RESPONSES = 9
+TOOL_CALLS = 9
+
+
+@pytest.fixture
+def old_db(tmp_path) -> Path:
+    """A writable copy of the released database, still un-upgraded."""
+    db = tmp_path / "siftd.db"
+    shutil.copy2(V014_DB, db)
+    return db
+
+
+@pytest.fixture
+def read_only_copy(tmp_path) -> Path:
+    """A copy opened the way a read always can be: no migration, no writes."""
+    db = tmp_path / "readonly.db"
+    shutil.copy2(V014_DB, db)
+    return db
+
+
+def _assert_the_numbers(stats) -> None:
+    assert stats.counts.conversations == CONVERSATIONS
+    assert stats.counts.prompts == PROMPTS
+    assert stats.counts.responses == RESPONSES
+    # The one that raised before the fix: the tier has no tool_call_count column
+    # in 0.14.0, so the read has to come from the event table.
+    assert stats.counts.tool_calls == TOOL_CALLS
+    assert stats.top_tools, "tool usage should be readable before the tier exists"
+    assert stats.models
+
+
+class TestTheReleasedDatabaseBeforeAnyWrite:
+    """The read surface on an un-upgraded file. None of these may write."""
+
+    def test_statistics(self, read_only_copy):
+        _assert_the_numbers(get_stats(db_path=read_only_copy))
+
+    def test_owner_scoped_statistics(self, read_only_copy):
+        """A tenant-scoped read on a database nobody owns yet: zeros, not an error."""
+        stats = get_stats(db_path=read_only_copy, owner="alice")
+        assert stats.counts.conversations == 0
+        assert stats.counts.tool_calls == 0
+        assert stats.top_tools == []
+
+    def test_listing(self, read_only_copy):
+        listed = list_conversations(fidelity=Fidelity(), db_path=read_only_copy)
+        assert len(listed) == CONVERSATIONS
+
+    def test_show(self, read_only_copy):
+        listed = list_conversations(fidelity=Fidelity(), db_path=read_only_copy)
+        detail = get_conversation(listed[0].id, db_path=read_only_copy, fidelity=Fidelity())
+        assert detail is not None
+
+    def test_keyword_search(self, read_only_copy):
+        """The FTS index 0.14.0 wrote is readable; the dirty triggers are absent."""
+        results = search_chunks("alpha", db_path=read_only_copy, n=5, mode="fts")
+        assert results
+
+    def test_fts_stale_caveat(self, read_only_copy):
+        """The caveat reads the dirty flag, which needs `derived_state` — absent here.
+
+        Without the flag it falls back to the exact anti-joins, which is the whole
+        point of the flag being optional: a 0.14.0 database has no `derived_state`
+        table, and the caveat must still answer (from the index itself).
+        """
+        from siftd.api.caveats import ProducerContext, run_producers
+        from siftd.api.dispatch import Operation
+
+        op = Operation(
+            path="/test", method="GET", fn=lambda: [], params={},
+            render_method="search", fidelity=Fidelity(depth=3), db=read_only_copy,
+        )
+        findings = run_producers(op, [], ProducerContext(db_path=read_only_copy))
+        assert isinstance(findings, list)
+
+    def test_doctor(self, read_only_copy):
+        """Doctor runs on read-only opens, so it cannot assume the new columns."""
+        findings = run_checks(db_path=read_only_copy)
+        errors = [f for f in findings if getattr(f, "severity", "") == "error"]
+        assert not [f for f in errors if "does not exist" in getattr(f, "message", "")], (
+            "doctor reports a missing tier on a database that has simply not been "
+            "written since the upgrade"
+        )
+
+    def test_nothing_was_written(self, read_only_copy):
+        """The reads above must not have migrated anything into existence."""
+        conn = sqlite3.connect(f"file:{read_only_copy}?mode=ro", uri=True)
+        try:
+            names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            columns = [row[1] for row in conn.execute("PRAGMA table_info(conversation_stats)")]
+        finally:
+            conn.close()
+        assert "derived_state" not in names
+        assert "planner_stats" not in names
+        assert "tool_usage_by_conv" not in names
+        assert "tool_call_count" not in columns
+
+
+class TestAfterOneWrite:
+    """One write upgrades the file; the answers must still be the same answers."""
+
+    def test_the_write_upgrades_the_tier_and_the_reads_agree(self, old_db, tmp_path):
+        # A no-op ingest is the smallest write that goes through the real path
+        # (open → create-if-missing → tier maintenance).
+        run_ingest(db_path=old_db, adapter_names=["claude_code"],
+                   scan_paths=[str(tmp_path / "empty-corpus")], no_fetch=True)
+        _assert_the_numbers(get_stats(db_path=old_db))
+
+        # ... and they agree with what the current build says about the same corpus,
+        # built from scratch.
+        fresh = tmp_path / "fresh.db"
+        run_ingest(db_path=fresh, adapter_names=["claude_code"],
+                   scan_paths=[str(CORPUS)], no_fetch=True)
+        old_stats = get_stats(db_path=old_db)
+        new_stats = get_stats(db_path=fresh)
+        assert old_stats.counts == new_stats.counts
+        assert (old_stats.counts.prompts, old_stats.counts.responses,
+                old_stats.counts.tool_calls) == (PROMPTS, RESPONSES, TOOL_CALLS)
+        assert [t.name for t in old_stats.top_tools] == [t.name for t in new_stats.top_tools]
+        assert [t.usage_count for t in old_stats.top_tools] == [
+            t.usage_count for t in new_stats.top_tools
+        ]
+        assert old_stats.models == new_stats.models
+        assert old_stats.token_coverage.responses == new_stats.token_coverage.responses
+
+    def test_the_tier_exists_after_the_write(self, old_db):
+        run_ingest(db_path=old_db, adapter_names=["claude_code"],
+                   scan_paths=[str(old_db.parent / "empty")], no_fetch=True)
+        conn = open_database(old_db, read_only=True)
+        try:
+            columns = [row[1] for row in conn.execute("PRAGMA table_info(conversation_stats)")]
+            assert "tool_call_count" in columns
+            # One row per (conversation, tool): three conversations, one tool each.
+            assert conn.execute(
+                "SELECT SUM(uses) FROM tool_usage_by_conv"
+            ).fetchone()[0] == TOOL_CALLS
+        finally:
+            conn.close()
+
+
+@pytest.mark.serve
+class TestTheServeReadRoutesOnAnUnUpgradedDatabase:
+    """The server reads before its first push: the dashboard must not 500."""
+
+    @pytest.fixture
+    def client(self, read_only_copy):
+        from litestar.testing import TestClient
+
+        from siftd.serve.app import create_app
+
+        app = create_app(db_path=read_only_copy, auth_config=None)
+        with TestClient(app) as test_client:
+            yield test_client
+
+    def test_stats(self, client):
+        resp = client.get("/api/v1/stats")
+        assert resp.status_code == 200
+        assert resp.json()["counts"]["tool_calls"] == TOOL_CALLS
+
+    def test_conversations(self, client):
+        resp = client.get("/api/v1/conversations")
+        assert resp.status_code == 200
+
+    def test_dashboard(self, client):
+        resp = client.get("/dashboard")
+        assert resp.status_code == 200

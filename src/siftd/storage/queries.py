@@ -706,15 +706,23 @@ def _fetch_event_kind_count(
     Equivalent to ``COUNT(*) FROM events WHERE kind = …``: the same rollup pass
     already counts each conversation's prompts and tool calls, and its response
     count is the rollup's ``response_count`` (which the derived tier's own
-    consistency check pins to the number of response events). A database with no
-    ``conversation_stats`` (never written since the tier appeared) gets None and
-    the caller falls back to the event table.
-    """
-    from siftd.storage.conversation_stats import has_conversation_stats_table
+    consistency check pins to the number of response events).
 
-    if not has_conversation_stats_table(conn):
-        return None
+    "Not there" is two conditions, and both are reachable on a **read-only** open:
+    the table can be absent (a database never written since the tier appeared), and
+    a *column* can be absent (0.14.0's ``conversation_stats`` has prompts and
+    responses but no ``tool_call_count``). The column case is the one that bit: the
+    table check passed, the SUM named a column the file does not have, and the
+    first `GET /api/v1/stats` on an upgraded-but-unwritten server — or a client's
+    `siftd db stats` after `uv tool upgrade` — raised instead of answering. A read may
+    always precede the first write, so the probe has to be per column. It is one
+    `PRAGMA table_info` over a five-column table: O(1), per sweep.
+    """
+    from siftd.storage.conversation_stats import has_conversation_stats_column
+
     column, _kind = _EVENT_KIND_COLUMNS[table_name]
+    if not has_conversation_stats_column(conn, column):
+        return None
     if owner and not has_conversation_owners_table(conn):
         return 0
     where_sql = f" WHERE {owner_predicate('cs.conversation_id')}" if owner else ""

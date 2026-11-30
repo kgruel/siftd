@@ -82,6 +82,7 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S6a-gate | release gate: WAL witness for the stats cache, upgrade rehearsal, version skew, SQLite 3.46.1 lane | **merged** (`41a0cbbe`) |
 | S6b | scope the merge: per-row parent/owner probes, generated FK channel, FTS prune skip | **merged** (`f543b928`) |
 | S7 | the stats calculation: derived tier for counts and tool fan-out; ingest stops warming the cache | **merged** (`9b0b4969`) |
+| S7b | upgrade reads: column probes + a real 0.14.0 fixture across the read surface | **merged** (`perf/s7b-upgrade-reads`) |
 | **S8** | **keyword search at server scale** (6,352 statements per query; audit #14's recall `GROUP BY` + `OR` fallback) | queued |
 | S5 | ingest batching + `orjson` codec shim | queued |
 | wrap-up | whole suite on the server anchor, cold, under a 4 GB `systemd-run --scope` cap; re-rank audit #10–#21 and Tier 2 | queued |
@@ -421,6 +422,69 @@ and the reason stated) and its statement count is pinned (23 unscoped, 26 scoped
   event"** — a trigger would enforce it at a write cost on every tool call; the
   equivalence test is the cheaper guard until something needs the constraint.
 
+### S7b — landed: a read may arrive before the first write
+
+S7's derived reads probed for the *table* and then named a *column* that 0.14.0's
+`conversation_stats` does not have. On a read-only open of a real released
+database that is a traceback, not a slow answer:
+
+```
+has column: False
+prompts 64927      responses 1045146      tool_calls  ERROR: no such column: cs.tool_call_count
+```
+
+`_fetch_event_kind_count` now probes the **column** (`has_conversation_stats_column`,
+one `PRAGMA table_info`, O(1)) and falls back to the event table when it is absent;
+`rollup_sync_status` (which `doctor` runs on read-only opens) reports
+`stats_tool_calls=None` rather than summing a column that is not there. Every other
+derived read S7 added already probed its table (`tool_usage_by_conv`,
+`usage_by_conv_model`) and falls back the same way.
+
+**Why the S6a-gate rehearsal missed it:** it ran before S7 landed, and it rehearsed
+a *pull* of the server's data — a copy already written by a newer build, so every
+create-if-missing had already happened. A rehearsal cannot cover a slice that does
+not exist yet; the fixture can cover the class.
+
+#### The fixture: a real 0.14.0 database
+
+`tests/fixtures/v014/v0.14.0.db` (460 kB, 3 conversations / 9 prompts / 9 responses
+/ 9 tool calls) was built by the **released** 0.14.0 from PyPI, not by this code —
+see its README and `make.sh`. Its point is what it *lacks*: no `derived_state`
+table, no `planner_stats`, no `tool_usage_by_conv`, a `conversation_stats` without
+`tool_call_count`, and none of the fts-dirty triggers. A fixture built by the
+current code cannot have those absences.
+
+`tests/test_upgrade_reads.py` (13) opens a copy **read-only** and drives the read
+surface before any write: statistics unscoped and owner-scoped, listing, `show`,
+keyword search, the `fts-stale` caveat (which must fall back to the exact
+anti-joins, since there is no flag to read), `doctor`, and then asserts the reads
+did not migrate anything into existence. A serve-marked class runs `/api/v1/stats`,
+`/api/v1/conversations` and `/dashboard` against the same copy. Then one write, and
+the answer must equal what a database built from the same corpus by this code
+reports — counts, top tools (names and counts), models, token coverage. Verified
+failing before the fix: the three stats reads fail, the other ten pass.
+
+#### Rehearsal at HEAD, on a fresh copy
+
+`bench/release_rehearsal.py upgrade` now refuses a workdir it has already used —
+the stale-copy trap caught while re-running this (a leftover copy from the S6a-gate
+run reported a "first write" that was the second). Numbers, cold, on a pristine
+copy of the server anchor:
+
+| step | S6a-gate | HEAD |
+|---|---|---|
+| first `/api/v1/stats` (un-upgraded tier, raw fallback) | 6.1-6.9 s | 5.6 s |
+| first `/api/v1/conversations` | 13.1 s | 18.0 s (page-cache variance) |
+| first push (builds the tier, then merges) | 39-41 s | **54.5 s**, +8.2 MB |
+| second push | 8.2-9.0 s | **1.3 s** |
+| scheduled stats refresh | 884-896 ms | **34 ms** |
+| cached `/api/v1/stats` | 8.2 ms | 5.6 ms |
+| worst health gap during any step | 76 ms | 162 ms |
+
+The tier rebuild is what the first push gained (~19 s cold, of which the tool table
+is 3 s), and S6b is what the second push lost. Health stayed off the loop
+throughout: 162 ms worst gap against a 10 s container timeout.
+
 ### S8 — keyword search at server scale (+ the FTS prune, carried from S6b)
 
 **Defining, carried from S6b:** the `content_fts` prune is Θ(index).
@@ -441,6 +505,32 @@ server's disk.
 
 **Ride-along:** the audit's deferred #14 — the recall path's `GROUP BY MIN(rank)`
 with `OR` fallback and `conversation_id` unindexed in the FTS index.
+
+**Plan question to answer before starting: what kind of migration is an
+external-content `content_fts`?** It replaces the table, so it is not a
+create-if-missing side table. The three options, and the reasoning to settle first:
+
+* **Schema-version bump** is the honest label if the *shape* of a user-visible
+  index changes and old and new code cannot share a file — that is the case here:
+  a HEAD build reading a v16 database would find an FTS table it does not
+  understand (or worse, treat a `content=`-backed table as the plain one). But a
+  bump costs every user a migration pause on first open, and this campaign has
+  kept `SCHEMA_VERSION` at 16 deliberately.
+* **Lazy rebuild** (`derived_state` flag + rebuild on next write) is S2a's
+  machinery and is probably the right vehicle: the index is derived data, a dirty
+  flag already covers it, and `doctor`'s `fts-tripwire` already counts drift. The
+  cost is one 1.26M-row reindex on the server, which currently takes ~11 s warm /
+  more cold — measurable with `bench/stats_cost.py`-style tracing, and it can ride
+  the same first-write rebuild that S7 just made routine.
+* **Create-if-missing** is *not* enough by itself: it would leave the old table in
+  place for anyone who reads before writing, and the new name would have to
+  coexist with the old one, doubling the disk.
+
+Open sub-question for the version-skew story: `_populate_slice` carries
+`content_fts` rows? It does not (the slice rebuilds FTS locally), so a slice built
+by an old client carries no index and the receiving build rebuilds it — which is
+why the FTS shape can change without a protocol change. Confirm that before
+choosing, because it is what makes a lazy rebuild safe across skew.
 
 ### S5 — ingest batching + the `orjson` shim
 

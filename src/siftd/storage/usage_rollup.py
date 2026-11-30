@@ -467,15 +467,20 @@ def rollup_sync_status(conn: sqlite3.Connection) -> RollupSyncStatus:
     ``responses``. ``None`` means the table is absent (never built), which is a
     different fault from being empty.
     """
+    from siftd.storage.conversation_stats import has_conversation_stats_column
     from siftd.storage.tool_usage import tool_usage_sync_status
 
     conversations = conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
     responses = conn.execute("SELECT COUNT(*) FROM events WHERE kind = 'response'").fetchone()[0]
     stats_rows = rollup_rows = stats_tool_calls = None
     if table_exists(conn, "conversation_stats"):
-        stats_rows, stats_tool_calls = conn.execute(
-            "SELECT COUNT(*), COALESCE(SUM(tool_call_count), 0) FROM conversation_stats"
-        ).fetchone()
+        stats_rows = conn.execute("SELECT COUNT(*) FROM conversation_stats").fetchone()[0]
+    if has_conversation_stats_column(conn, "tool_call_count"):
+        # Absent before the first write on an upgraded database, and `doctor` runs
+        # on read-only opens too: the tool count is then simply not derivable yet.
+        stats_tool_calls = conn.execute(
+            "SELECT COALESCE(SUM(tool_call_count), 0) FROM conversation_stats"
+        ).fetchone()[0]
     if table_exists(conn, _TABLE):
         rollup_rows = conn.execute(
             f"SELECT COALESCE(SUM(response_count), 0) FROM {_TABLE}"

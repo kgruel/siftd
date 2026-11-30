@@ -234,11 +234,19 @@ def upgrade(args) -> int:
     os.environ["XDG_CACHE_HOME"] = str(xdg / "cache")
 
     db = data / "siftd.db"
-    if not db.exists():
-        started = time.perf_counter()
-        shutil.copy2(ANCHOR, db)
-        row("copy the server anchor", ms=f"{(time.perf_counter() - started) * 1000:.0f}",
-            bytes=f"{db.stat().st_size:,}")
+    if db.exists():
+        # Every step below writes: a workdir left over from a previous run is a
+        # database that has already been upgraded, pushed to and analyzed, so
+        # "first write" would be measuring the second one. (That is exactly how a
+        # stale /tmp copy once produced a plausible, wrong rehearsal.)
+        raise SystemExit(
+            f"{db} already exists — this rehearsal mutates its copy, so reusing it "
+            f"measures a database that is already upgraded.\n  rm -rf {workdir} && rerun"
+        )
+    started = time.perf_counter()
+    shutil.copy2(ANCHOR, db)
+    row("copy the server anchor", ms=f"{(time.perf_counter() - started) * 1000:.0f}",
+        bytes=f"{db.stat().st_size:,}")
 
     pristine = db_state(db)
     row("anchor state", **{k: v for k, v in pristine.items() if k != "stat1_tables"},

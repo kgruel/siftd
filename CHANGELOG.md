@@ -21,16 +21,20 @@ pays for it once:
 - **The first write after upgrading rebuilds the derived tier once**, because the
   statistics tier gained a table and a column: ~19 s cold on a 21k-conversation,
   7.8 GB database (the usage rollup, which was already rebuilt by the first write,
-  is 15 s of it). Statistics read correctly afterwards; until then they are the
-  ones the rebuild wrote.
-- **The first push into an upgraded server database takes ~40-50 s** on a
+  is 15 s of it). Statistics read correctly afterwards; until then they come from
+  the raw tables, which is slower but correct.
+- **The first push into an upgraded server database takes ~55 s** on a
   21k-conversation, 7.8 GB database with a cold page cache: one write-open, the
   derived-tier tables, one full usage-rollup build and one `ANALYZE` of the query
-  planner's statistics. Later pushes skip all four (~9-14 s, and a repeat push of
-  a conversation the server already has is under a second); the same applies to
-  the first `siftd ingest` after an upgrade. Requests stay off the event loop
-  throughout, so health checks and other readers keep answering (~11 ms median)
-  while it runs.
+  planner's statistics (the database grows by ~8 MB). Later pushes skip all four
+  (~1.3 s, and a repeat push of a conversation the server already has is under a
+  second); the same applies to the first `siftd ingest` after an upgrade.
+  Requests stay off the event loop throughout, so health checks and other readers
+  keep answering (worst gap 162 ms) while it runs.
+- **Reads before that first write still work, and are slower.** A statistics read
+  on an un-upgraded database falls back to the raw tables (~5.6 s cold on the
+  same database) because the derived counts it would read do not exist yet; after
+  the first write the same read is ~0.3 s.
 - **A v2 embeddings index upgrades in place on the next `siftd embed`**, keeping
   every vector and needing no model: ~2 minutes at 460k chunks × 1536, seconds at
   a single-machine index. Until then semantic search says the index needs
