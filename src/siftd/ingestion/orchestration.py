@@ -948,6 +948,7 @@ def ingest_all(
                 emit_event(outcome, conversation=conversation)
         except sqlite3.IntegrityError as e:
             conn.rollback()
+            _invalidate_lookups(run)
             reset_blob_batch()
             error_msg = str(e)
             # Check specifically for duplicate conversation (harness_id, external_id)
@@ -973,7 +974,7 @@ def ingest_all(
                     conv = _parse_source_conversation(source, adapter, file_path)
                     existing = None
                     if conv is not None:
-                        h_id = harness_id_for_conversation(conn, conv)
+                        h_id = harness_id_for_conversation(conn, conv, _cache=run.lookups)
                         existing = find_conversation_by_external_id(conn, h_id, conv.external_id)
                     if existing:
                         location = source.as_path
@@ -1022,6 +1023,7 @@ def ingest_all(
                     )
                 except Exception as repair_error:  # noqa: BLE001 — reported, never re-raised
                     conn.rollback()
+                    _invalidate_lookups(run)
                     logger.warning(
                         f"Could not repair duplicate-conversation collision on "
                         f"{file_path}: {repair_error}"
@@ -1040,6 +1042,7 @@ def ingest_all(
 
         except Exception as e:
             conn.rollback()
+            _invalidate_lookups(run)
             reset_blob_batch()
             _record_file_error(
                 conn, source, adapter, file_path, str(e), stats, on_file, emit_event,
@@ -1254,8 +1257,20 @@ class _Run:
     # whole rollup.
     touched: set[str] = field(default_factory=set)
     workspace_cache: dict[str, tuple[str | None, str]] = field(default_factory=dict)
+    #: ``(table, name) -> id`` memo for harness/provider/model/tag rows this run has
+    #: resolved. A pure speedup until something rolls back: those ids were minted
+    #: inside the transaction that the rollback discarded, so a stale hit would write
+    #: a dangling reference that only the COMMIT-time foreign-key check would catch
+    #: (and only if that check covers the column). Every rollback in this module calls
+    #: `invalidate_lookups` for that reason.
+    lookups: dict[tuple[str, str], str] = field(default_factory=dict)
     # harness -> resolved path -> the recorded absolute paths that resolve to it
     spellings: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+
+
+def _invalidate_lookups(run: _Run) -> None:
+    """Drop the memo after a rollback: every id in it may have just ceased to exist."""
+    run.lookups.clear()
 
 
 def _adopt_other_spellings(conn, run: _Run, harness_name: str, file_path: str, scanned_as: str) -> None:
@@ -1436,14 +1451,14 @@ def _declined_for_tags(conn, plan: _Plan, conversation, *, file_path: str, run: 
     return True
 
 
-def _adapter_harness_id(conn, adapter) -> str:
+def _adapter_harness_id(conn, adapter, *, _cache: dict | None = None) -> str:
     """Register the same declared metadata for aliases, empty files and errors."""
     metadata = {
         field: value
         for field in ("source", "log_format", "display_name")
         if (value := getattr(adapter, f"HARNESS_{field.upper()}", None)) is not None
     }
-    return get_or_create_harness(conn, adapter.NAME, **metadata)
+    return get_or_create_harness(conn, adapter.NAME, _cache=_cache, **metadata)
 
 
 def _execute(conn, adapter, conversation, plan: _Plan, *, file_path: str, run: _Run) -> str | None:
@@ -1474,7 +1489,8 @@ def _execute(conn, adapter, conversation, plan: _Plan, *, file_path: str, run: _
             logger.warning(f"{carryover.describe()} were dropped: {file_path} no longer parses to a conversation")
         return None
     conv_id = store_conversation(
-        conn, conversation, filter_binary=run.filter_binary, _workspace_cache=run.workspace_cache
+        conn, conversation, filter_binary=run.filter_binary,
+        _workspace_cache=run.workspace_cache, _lookup_cache=run.lookups,
     )
     _restore_carryover_after_replacement(conn, conv_id, carryover, conversation.external_id)
     _apply_pending_tags(conn, adapter, conversation, conv_id)
@@ -1584,7 +1600,7 @@ def _ingest_file(
         clear_ingested_file_error(conn, file_path)  # the row is written again below
     conv_id = _execute(conn, adapter, conversation, plan, file_path=file_path, run=run)
     if conv_id is None:
-        harness_id = _adapter_harness_id(conn, adapter)
+        harness_id = _adapter_harness_id(conn, adapter, _cache=run.lookups)
         record_empty_file(conn, file_path, file_hash, harness_id, file_mtime=file_stat.st_mtime, file_size=file_stat.st_size)
     else:
         record_ingested_file(conn, file_path, file_hash, conv_id, file_mtime=file_stat.st_mtime, file_size=file_stat.st_size)
