@@ -718,7 +718,7 @@ shape XRayNotch
   h: number
   turn: number
 
-// A formation top: where the ground changes (kind: compacted, model, swarm, failed, spike, longest), its stamped
+// A formation top: where the ground changes (kind: compacted, model, away, swarm, failed, spike, longest), its stamped
 // name, the turn it opens and its depth in px. Culled so no two names touch; the heaviest win.
 shape XRayTop
   kind: string
@@ -754,6 +754,10 @@ shape XRayView
   // The depth grid across every track (fine and heavy lines, as the tray's ticks), one path each.
   fine: string
   heavyGrid: string
+  // Where the record stops: the person away 45 minutes or more between two turns, an unconformity (a wavy rule
+  // across every track, a path in px); and the log's foot, the sittings the conversation was worked in.
+  waves: string
+  sittings: string
   // CALLS: a path of upright hatch a density step (one call; two to four; five and more), the column rules, notches.
   calls1: string
   calls2: string

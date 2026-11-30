@@ -204,3 +204,18 @@ test('a log ruled every inch reads as none: two spikes at most, three runs of fa
   expect(kinds.filter((k) => k === 'failed').length).toBe(3);
   expect(v.tops.length).toBeLessThanOrEqual(10);
 });
+
+test('sittings: where the person went away 45 minutes or more, the record stops, an unconformity named with the gap; the foot says the sittings', () => {
+  const c = conv([{ ms: 60_000 }, { ms: 60_000 }, { ms: 60_000 }, { ms: 60_000 }]);
+  // Turns every 10 minutes; push the third to three hours after the second ended.
+  const rows = c.turn_metrics.rows;
+  const t2 = Date.parse(rows[1]!.started_at) + 60_000 + 3 * 3_600_000;
+  rows[2]!.started_at = new Date(t2).toISOString();
+  rows[3]!.started_at = new Date(t2 + 600_000).toISOString();
+  const v = xrayOf(c, 348, 600);
+  expect(v.tops.map((t) => [t.turn, t.kind, t.name])).toEqual([[2, 'away', 'AWAY 3H']]);
+  expect(v.waves.startsWith(`M${v.lanes.callsX} ${v.tops[0]!.y}`)).toBe(true);
+  expect(v.sittings).toBe('2 sittings · 4m at work · over 3h 22m');
+  expect(xrayOf(conv([{ ms: 60_000 }, { ms: 60_000 }]), 348, 600).sittings).toBe('1 sitting · 2m at work');
+  expect(xrayOf(conv([{ ms: null }]), 348, 600).sittings).toBe('1 sitting');
+});

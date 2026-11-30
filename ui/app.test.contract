@@ -361,15 +361,19 @@ test "XRAY latches the log where the rail was and unlatches it; the keys still w
   clock settle
   expect tree has "field"
 
-test "the log's formation tops: ] steps the cursor to the next, [ back; a compaction is a top"
+test "the log's formation tops: ] steps the cursor to the next, [ back; an hour away is a gap in the record"
   at "/c/01A"
   clock data
   clock settle
   tap "xray-key"
   clock data
   clock settle
+  expect tree has "xray-top-1"
   expect tree has "xray-top-2"
   expect state turnAt == 0
+  type "reader-scroll" key "]"
+  clock data
+  expect state turnAt == 1
   type "reader-scroll" key "]"
   clock data
   expect state turnAt == 2
@@ -378,13 +382,17 @@ test "the log's formation tops: ] steps the cursor to the next, [ back; a compac
   expect state turnAt == 2
   type "reader-scroll" key "["
   clock data
-  expect state turnAt == 2
-  type "reader-scroll" key "k"
+  expect state turnAt == 1
+  type "reader-scroll" key "["
   clock data
   expect state turnAt == 1
+  type "reader-scroll" key "k"
+  clock data
+  expect state turnAt == 0
   type "reader-scroll" key "]"
   clock data
-  expect state turnAt == 2
+  expect state turnAt == 1
+  expect tree has "xray-sittings"
 
 test "a press on the log moves the cursor to that turn at once, a drag scrubs it, and neither reaches the table"
   at "/c/01A"

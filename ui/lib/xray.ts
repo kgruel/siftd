@@ -228,10 +228,56 @@ export function took(ms: number): string {
   return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
 }
 
-/** A long duration in a top's name: `40S`, `12M`, `3H`. */
+/** A long duration in a top's name: `40S`, `12M`, `3H`, `2D`. */
 export function shortTook(ms: number): string {
   const s = Math.round(ms / 1000);
-  return s < 60 ? `${s}S` : s < 3600 ? `${Math.round(s / 60)}M` : `${Math.round(s / 3600)}H`;
+  return s < 60 ? `${s}S` : s < 3600 ? `${Math.round(s / 60)}M` : s < 172_800 ? `${Math.round(s / 3600)}H` : `${Math.round(s / 86_400)}D`;
+}
+
+// ---- Sittings: where the record stops ---------------------------------------------------------------------------
+// The depth is turns, so the clock is out of the picture: an hour away and a second's pause between turns lie the
+// same. Where the person went away (the next turn began 45 minutes or more after the last one ended), the record
+// has a gap in it, and a geologist draws a gap in the record as an unconformity: a wavy rule across every track,
+// with how long the gap was. So a long session reads at a glance as the sittings it was really worked in.
+export const AWAY_MS = 45 * 60_000;
+
+export interface Gap { turn: number; ms: number }
+
+/** The gaps in the record: before each turn that began `AWAY_MS` or more after the last turn ended. */
+export function gapsOf(rows: (TurnMetric | undefined)[], starts: number[]): Gap[] {
+  const out: Gap[] = [];
+  let end = 0;
+  rows.forEach((r, t) => {
+    const at = r?.at || starts[t] || 0;
+    if (at <= 0) return;
+    if (end > 0 && at - end >= AWAY_MS) out.push({ turn: t, ms: at - end });
+    end = Math.max(end, at + Math.max(0, r?.duration ?? 0));
+  });
+  return out;
+}
+
+/** The log's foot: how many sittings, how long at work (the turns' own durations), and over how long. */
+export function sittingsOf(rows: (TurnMetric | undefined)[], starts: number[], gaps: Gap[]): string {
+  const ats = rows.map((r, t) => r?.at || starts[t] || 0).filter((a) => a > 0);
+  if (ats.length === 0) return '';
+  const n = gaps.length + 1;
+  const measured = rows.filter((r) => r && r.duration >= 0);
+  const work = measured.reduce((s, r) => s + r!.duration, 0);
+  const last = rows.reduce((m, r, t) => Math.max(m, (r?.at || starts[t] || 0) + Math.max(0, r?.duration ?? 0)), 0);
+  const span = last - Math.min(...ats);
+  const lower = (ms: number) => took(ms).replace(/ 00?[sm]$/, '');
+  return [`${n} ${n === 1 ? 'sitting' : 'sittings'}`, measured.length > 0 ? `${lower(work)} at work` : '', n > 1 && span > 0 ? `over ${lower(span)}` : ''].filter(Boolean).join(' · ');
+}
+
+/** The unconformities: a wavy rule across each track at each gap's depth (a path in the depth box's px). */
+export function wavesOf(ys: number[], lanes: Lanes): string {
+  const spans: [number, number][] = [[lanes.callsX, lanes.callsX + lanes.callsW], [lanes.ctxX, lanes.ctxX + lanes.ctxW], [lanes.timeX, lanes.timeX + lanes.timeW]];
+  let d = '';
+  for (const y of ys) for (const [a, b] of spans) {
+    d += `M${a} ${y}`;
+    for (let x = a + 3, k = 0; x <= b; x += 3, k += 1) d += `L${x} ${y + (k % 2 === 0 ? -1.5 : 1.5)}`;
+  }
+  return d;
 }
 
 /** A model's short word for a top, six letters at most: `claude-opus-5-5` OPUS, `gpt-6.2-astra` GPT6.2. */
@@ -245,7 +291,7 @@ export function modelWord(m: string): string {
 
 // ---- Formation tops ---------------------------------------------------------------------------------------------
 /** How much each kind of top weighs when two would touch: the heaviest wins. */
-export const TOP_WEIGHT: Record<string, number> = { compacted: 6, model: 5, swarm: 4, failed: 3, spike: 2, longest: 1 };
+export const TOP_WEIGHT: Record<string, number> = { compacted: 6, model: 5, away: 4.5, swarm: 4, failed: 3, spike: 2, longest: 1 };
 /** A top's name hangs below its rule on a 12 px line; two closer than this would touch. */
 export const TOP_ROOM = 15;
 
@@ -254,7 +300,7 @@ export interface TopCandidate { kind: string; name: string; turn: number; weight
 const median = (xs: number[]) => { if (xs.length === 0) return 0; const s = [...xs].sort((a, b) => a - b); return s[Math.floor((s.length - 1) / 2)]!; };
 
 /** Where the ground changes, every candidate, before culling. */
-export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string): TopCandidate[] {
+export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string, gaps: Gap[] = []): TopCandidate[] {
   const out: TopCandidate[] = [];
   // A compaction: context falls to under half of what it was, from 20K or more.
   let lastCtx = -1;
@@ -293,6 +339,8 @@ export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string
       if (r.cost >= 1 && mid > 0 && r.cost >= 5 * mid) out.push({ kind: 'spike', name: `SPIKE $${r.cost >= 1000 ? `${Math.round(r.cost / 1000)}K` : Math.round(r.cost)}`, turn: t, weight: TOP_WEIGHT.spike! + r.cost / 1e6 });
     });
   }
+  // A gap in the record: the person went away and came back (an unconformity).
+  for (const g of gaps) out.push({ kind: 'away', name: `AWAY ${shortTook(g.ms)}`, turn: g.turn, weight: TOP_WEIGHT.away! + g.ms / 1e12 });
   // The longest turn, when it stands out: a minute or more, and three times the median.
   const measured = rows.filter((r) => r.duration >= 0);
   if (measured.length >= 2) {
@@ -306,7 +354,7 @@ export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string
 }
 
 /** How many tops of a kind a log names at most (the heaviest of them), and in all: a log ruled every inch reads as no log. */
-export const TOP_MOST: Record<string, number> = { compacted: 6, model: 4, swarm: 3, failed: 3, spike: 2, longest: 1 };
+export const TOP_MOST: Record<string, number> = { compacted: 6, model: 4, away: 6, swarm: 3, failed: 3, spike: 2, longest: 1 };
 export const TOPS_MAX = 10;
 
 /** The tops that fit: heaviest first, each kept only if its name stays clear of every name kept; then by depth. */
@@ -344,7 +392,7 @@ export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prev
 // ---- The source ---------------------------------------------------------------------------------------------------
 const NONE_CURVE: Curve = { name: '', unit: '', lo: '', hi: '', said: '', solid: '', fill: '', wrapped: '', divisions: '', heavy: '', marks: [] };
 const NONE: XRayView = {
-  status: 'none', costBasis: '', rows: [], w: 0, h: 0, lanes: lanesOf(DEFAULT_W), edge: [], mid: [], fine: '', heavyGrid: '',
+  status: 'none', costBasis: '', rows: [], w: 0, h: 0, lanes: lanesOf(DEFAULT_W), edge: [], mid: [], fine: '', heavyGrid: '', waves: '', sittings: '',
   calls1: '', calls2: '', calls3: '', callRules: '', notches: [], ctx: NONE_CURVE, cost: NONE_CURVE, time: NONE_CURVE, tops: [], read: [],
 };
 
@@ -436,7 +484,10 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0): XRa
 
   const grid = gridOf(n, top, lanes, H);
   const track = callsTrack(callBedsOf(beds, calls), H);
-  const tops = cullTops(topsOf(metric.map((r, t) => r ?? metricOf({ turn: t })), calls, costBasis), top, H);
+  const starts = turns.map((t) => Date.parse(String(t?.timestamp ?? '')) || 0);
+  const gaps = gapsOf(metric, starts);
+  const tops = cullTops(topsOf(metric.map((r, t) => r ?? metricOf({ turn: t })), calls, costBasis, gaps), top, H);
+  const waves = wavesOf(gaps.map((g) => rowAt(top[g.turn] ?? 0, H) - 0.5), lanes);
   let prevModels: string[] = [];
   const read = Array.from({ length: n }, (_, t) => {
     const r = metric[t];
@@ -449,7 +500,7 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0): XRa
     status: hasMetrics ? 'ready' : 'none', costBasis, rows, w: W, h: H, lanes,
     edge: top.map((t0) => r1(t0 * H)),
     mid: top.map((t0, t) => Math.round((t0 + span[t]! / 2) * H)),
-    fine: grid.fine, heavyGrid: grid.heavy, calls1: track.calls[0]!, calls2: track.calls[1]!, calls3: track.calls[2]!, callRules: track.callRules, notches: track.notches,
+    fine: grid.fine, heavyGrid: grid.heavy, waves, sittings: sittingsOf(metric, starts, gaps), calls1: track.calls[0]!, calls2: track.calls[1]!, calls3: track.calls[2]!, callRules: track.callRules, notches: track.notches,
     ctx, cost, time, tops, read,
   };
 }

@@ -141,6 +141,8 @@ component XRay
           svg position="absolute" top=0 left=0 width="100%" height="100%" viewBox=`0 0 ${max(1, xray.w)} ${max(1, xray.h)}` preserveAspectRatio="none" aria-hidden=true
             path d=xray.fine fill="none" stroke="line.soft" stroke-width=1 vector-effect="non-scaling-stroke"
             path d=xray.heavyGrid fill="none" stroke="line" stroke-width=1 vector-effect="non-scaling-stroke"
+            // Where the record stops (the person away): an unconformity, wavy, across every track.
+            path d=xray.waves fill="none" stroke="ink" stroke-width=1 vector-effect="non-scaling-stroke"
           // CALLS: seven columns in a fixed order, a cell's upright hatch denser with its count, a failure notched.
           view position="absolute" top=-1 bottom=-1 left=(xray.lanes.callsX - 1) width=(xray.lanes.callsW + 2) box-sizing="border-box"
             border="1px solid var(--line.strong)" aria-hidden=true testId="xray-calls"
@@ -177,7 +179,8 @@ component XRay
               text m.label class=Stamp color="ink" position="absolute" top=(m.y + 2) left=m.x padding="0 1px" background-color="page"
           // Formation tops: where the ground changes, a rule across every track, its name stamped below it at the left.
           for t in xray.tops key=t.turn
-            view position="absolute" left=0 right=0 top=t.y height=1 background-color="ink.soft" pointer-events="none" aria-hidden=true testId=`xray-top-${t.turn}`
+            view position="absolute" left=0 right=(t.kind == "away" ? "auto" : 0) width=(t.kind == "away" ? xray.lanes.topsW : "auto") top=t.y height=1
+              background-color="ink.soft" pointer-events="none" aria-hidden=true testId=`xray-top-${t.turn}`
             text t.name class=Stamp color="ink" position="absolute" left=0 top=(t.y + 2 > xray.h - 14 ? t.y - 13 : t.y + 2) pointer-events="none"
               white-space="nowrap" aria-hidden=true
           // The cursor: the core's pyrite line carried across every track and on to the core, at the turn you are
@@ -212,7 +215,9 @@ component XRay
                     text `shell ${r.shell}` class=Fact font-size=11 color="ink.soft"
                   if r.model != ""
                     text `model ${r.model}` class=Fact font-size=11 color="ink.soft"
-        view flex="none" height=34
+        // The foot: the sittings it was worked in, how long at work, over how long.
+        view flex="none" height=34 position="relative"
+          text xray.sittings class=Fact font-size=11 color="ink.soft" position="absolute" top=9 left=xray.lanes.callsX white-space="nowrap" testId="xray-sittings"
 
 // A curve's scale in its log header: its two numerals with a sample of its line between them (solid, or the dash it
 // is drawn in); a curve with nothing to draw says why instead (UNPRICED, SESSION, NOT MEASURED).
