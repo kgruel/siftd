@@ -488,8 +488,13 @@ def open_database(
             # content writes, so rollback keeps them in step, and re-counting on
             # every write-open would charge each search's capture open for a
             # fact a rebuild has to resolve anyway.
+            # Before the reconcile: a database whose index predates rowid
+            # alignment asks for the rebuild that establishes it, and this is the
+            # open that honours that kind of request (see the helper).
             if ensure_derived_state(conn):
                 reconcile_fts_state(conn)
+            # After the tripwire exists: recording the claim needs `derived_state`.
+            _ensure_fts_rowid_alignment(conn)
 
             # A changed price re-derives cost for every conversation that uses the
             # model, not just the ones a later write touches, so it is a rollup
@@ -691,6 +696,15 @@ def vacuum_database(path: Path) -> None:
     """Compact the file and fully refresh its planner statistics."""
     with closing(open_database(path)) as conn:
         conn.execute("VACUUM")
+        # VACUUM may renumber the rowids of a table without an INTEGER PRIMARY KEY,
+        # and `event_content` has a TEXT one — so a vacuum is exactly the event that
+        # can move content rowids out from under an index that recorded them. Drop
+        # the claim rather than verify it: the next write rebuilds and re-records.
+        from siftd.storage.derived_state import FTS, mark_dirty
+        from siftd.storage.fts import ROWID_ALIGNMENT
+
+        mark_dirty(conn, ROWID_ALIGNMENT)
+        mark_dirty(conn, FTS)
         refresh_planner_stats(conn, full=True, commit=True)
 
 
@@ -2917,6 +2931,61 @@ def repair_blob_refcounts(conn: sqlite3.Connection, *, commit: bool = False) -> 
     return repaired, removed
 
 
+def _ensure_fts_rowid_alignment(conn: sqlite3.Connection) -> bool:
+    """Have this database's FTS index record its rowids, once. Idempotent.
+
+    Returns whether it asked for a rebuild (True on the one open that finds the
+    index unrecorded, False afterwards).
+
+    `content_fts.rowid = event_content.rowid` is what lets a conversation's index
+    rows be deleted by rowid instead of by a predicate on the UNINDEXED
+    `conversation_id` — the whole index, 2.65 s cold on the production anchor, for
+    the delete half of every replacing push.
+
+    An index built before that rule cannot be assumed aligned (on the server anchor
+    it is not: 1.26M documents, max rowid 319,898), and proving it costs a scan, so
+    the first write after upgrading asks for a rebuild instead: `fts` dirty is the
+    flag every reconciler already honours, and the rebuild it triggers writes
+    explicit rowids and records the alignment. One rebuild, once, on the write path
+    that would have reconciled anyway — and after that the marker stays true until
+    something renumbers one side without the other (`siftd db vacuum`, an older
+    build's insert, which sets the same flag through the in-database triggers).
+    """
+    from siftd.storage.fts import ROWID_ALIGNMENT, rowids_aligned
+
+    if not table_exists(conn, "derived_state") or rowids_aligned(conn):
+        # No derived_state table yet (a database mid-upgrade, where this open runs
+        # before it is created): nothing to record, and nothing to protect.
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM derived_state WHERE name = ?", (ROWID_ALIGNMENT,)
+    ).fetchone()
+    if row is not None:
+        return False
+    # Rebuild here, not "request a rebuild later". A dirty flag is repaired by a
+    # *count* (`reconcile_fts_state`) that clears it when the index has no drift --
+    # and an unaligned index has none, so the request would be cancelled by the very
+    # check meant to honour it. Measured: 11 s cold on the 21k-conversation anchor,
+    # once, on the first write-open after upgrading (the same order as the derived
+    # tier's own one-time rebuild). An empty database pays nothing.
+    from siftd.storage.fts import mark_rowids_aligned, rebuild_fts_index
+
+    # An empty index is aligned by definition: there is nothing to renumber, and
+    # every future write uses explicit rowids. So a fresh database (or a fresh
+    # corpus) records the claim for free; only an index that already has documents
+    # pays for the rebuild.
+    if (
+        conn.execute("SELECT 1 FROM event_content WHERE rowid = 1").fetchone() is None
+        or conn.execute("SELECT 1 FROM content_fts LIMIT 1").fetchone() is None
+    ):
+        # Nothing indexed (a fresh database, or a slice built with `--no-fts`):
+        # alignment is a property of the index, and an empty one has it.
+        mark_rowids_aligned(conn)
+        return False
+    rebuild_fts_index(conn)
+    return False
+
+
 def _ensure_git_remote_index(conn: sqlite3.Connection) -> None:
     """Create index on workspaces.git_remote if it doesn't exist. Idempotent."""
     conn.execute(
@@ -3805,23 +3874,76 @@ def delete_conversations(conn: sqlite3.Connection, conversation_ids: Sequence[st
     conn.execute("CREATE TEMP TABLE IF NOT EXISTS _deleting_convs (id TEXT PRIMARY KEY)")
     conn.execute("DELETE FROM _deleting_convs")
     conn.executemany("INSERT OR IGNORE INTO _deleting_convs VALUES (?)", ids)
+
+    from siftd.storage.fts import ROWID_ALIGNMENT, rowids_aligned
+
+    aligned = rowids_aligned(conn)
+    if aligned:
+        # The cheap half: capture (rowid, content id) *before* the cascade removes
+        # the content rows. The index insert writes `content_fts.rowid =
+        # event_content.rowid`, so afterwards these rowids name exactly the rows to
+        # delete — FTS5 rowid lookups, O(conversation), instead of a predicate on
+        # the UNINDEXED `conversation_id`, which reads the whole index.
+        conn.execute("DROP TABLE IF EXISTS temp._deleting_content")
+        conn.execute(
+            "CREATE TEMP TABLE _deleting_content (rowid INTEGER PRIMARY KEY, id TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO _deleting_content (rowid, id)"
+            " SELECT ec.rowid, ec.id FROM event_content ec"
+            " JOIN events e ON e.id = ec.event_id"
+            " WHERE e.conversation_id IN (SELECT id FROM _deleting_convs)"
+        )
     try:
         # FTS index entries first: a virtual table supports neither CASCADE nor
         # triggers, and is invisible to `PRAGMA foreign_key_check`, so nothing
         # would ever report these rows as orphaned.
-        conn.execute(
-            "DELETE FROM content_fts"
-            " WHERE conversation_id IN (SELECT id FROM _deleting_convs)"
-        )
+        if aligned:
+            # The delete checks itself. `event_content_id` must be one of *our*
+            # captured content ids, so a rowid that names some other conversation's
+            # index row — alignment broken by an old build, a VACUUM that renumbered
+            # `event_content`, a rebuild that died halfway — is left alone rather
+            # than deleted. Worst case is a stale row this pass did not remove,
+            # which the leftovers check below turns into a dirty flag; deleting a
+            # stranger's row would be silent search corruption, which is worse than
+            # any amount of slowness.
+            conn.execute(
+                "DELETE FROM content_fts WHERE rowid IN (SELECT rowid FROM _deleting_content)"
+                " AND event_content_id IN (SELECT id FROM _deleting_content)"
+            )
+        else:
+            conn.execute(
+                "DELETE FROM content_fts"
+                " WHERE conversation_id IN (SELECT id FROM _deleting_convs)"
+            )
         # CASCADE handles events and all event_* children;
         # tr_polymorphic_conversations_cleanup cleans tag_assignments/attributes for the
         # conversation row, and tr_polymorphic_events_cleanup fires for each cascaded event row.
         conn.execute(
             "DELETE FROM conversations WHERE id IN (SELECT id FROM _deleting_convs)"
         )
+        leftover = 0
+        if aligned:
+            # Anything of ours still indexed means the rowid path did not reach it
+            # (misalignment, or a row that could not be matched). Counted here and
+            # acted on *after* the scope settles, so the close of this function is
+            # not the thing that clears the flag it just raised.
+            leftover = conn.execute(
+                "SELECT COUNT(*) FROM content_fts"
+                " WHERE event_content_id IN (SELECT id FROM _deleting_content)"
+            ).fetchone()[0]
     finally:
         conn.execute("DROP TABLE _deleting_convs")
+        conn.execute("DROP TABLE IF EXISTS temp._deleting_content")
     fts_scope.settle(conn)
+    if aligned and leftover:
+        # The index is no longer trustworthy for rowid addressing: flag the drift
+        # and the alignment so the repair path (a full rebuild with explicit
+        # rowids) runs and re-establishes both.
+        from siftd.storage.derived_state import mark_dirty
+
+        mark_dirty(conn, FTS)
+        mark_dirty(conn, ROWID_ALIGNMENT)
 
 
 def delete_conversation(conn: sqlite3.Connection, conversation_id: str) -> None:

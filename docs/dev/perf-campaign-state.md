@@ -84,7 +84,8 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S7 | the stats calculation: derived tier for counts and tool fan-out; ingest stops warming the cache | **merged** (`9b0b4969`) |
 | S7b | upgrade reads: column probes + a real 0.14.0 fixture across the read surface | **merged** (`95fd45ac`) |
 | S8a | search at server scale: paged recall, tag-chip index, statement/plan pins | **merged** (`8da5776b`) |
-| **S8b** | **the FTS prune** (carried from S6b) — design settled below, not built | **next** | (6,352 statements per query; audit #14's recall `GROUP BY` + `OR` fallback) | queued |
+| S8b | the FTS prune: rowid-addressed, self-checking, one-time realignment | **merged** (`perf/s8b-fts-prune`) |
+| **ride-along** | **search logging: lean capture + default off** (user decision) — not landed in S8b | **next** | (6,352 statements per query; audit #14's recall `GROUP BY` + `OR` fallback) | queued |
 | S5 | ingest batching + `orjson` codec shim | queued |
 | wrap-up | whole suite on the server anchor, cold, under a 4 GB `systemd-run --scope` cap; re-rank audit #10–#21 and Tier 2 | queued |
 
@@ -566,7 +567,69 @@ table **except one, asserted by name** (`test_the_exemption_is_the_one_recorded_
   costs the create-if-missing chain (~250 statements) plus a write lock on a read
   path. Logging is config-gated and the cost is O(1), so it is only listed here.
 
-### S8b — the prune: design note (not built)
+### S8b — landed: the FTS prune addresses rowids, and checks itself
+
+The prune is the delete half of every *replacing* push. It addressed
+`content_fts.conversation_id`, an FTS5 **UNINDEXED** column, so it read the whole
+index. Measured on the anchor, one conversation's 1,035 content rows:
+
+| prune | cold | warm |
+|---|---|---|
+| `DELETE … WHERE conversation_id IN (…)` (the scan) | **3,626 ms** | 134 ms |
+| `DELETE … WHERE rowid IN (…) AND event_content_id IN (…)` | **1.0 ms** | 0.3 ms |
+
+`content_fts.rowid` is now the `event_content.rowid` it indexes (`INSERT OR IGNORE`
+with an explicit rowid; verified that FTS5 honours it — a duplicate rowid is
+ignored, not inserted twice).
+
+**The delete checks itself.** It only removes a row whose `event_content_id` is one
+of *our* captured content ids, so a rowid that (through broken alignment) names
+someone else's index row is left alone rather than deleted. If any of our rows
+survive — the tell-tale of drift — the leftover count marks both the `fts` drift
+flag and the new `fts_rowids` alignment marker dirty, and the repair path (a full
+rebuild with explicit rowids) re-establishes both. Safety beats speed here: a
+stale row costs a later rebuild, a wrongly deleted one is silent search corruption.
+`tests/test_fts_prune.py` (8) misaligns the index deliberately and asserts a foreign
+row is never lost, and that a lying marker still cannot reach one.
+
+**How HEAD notices an old build.** The S2a dirty triggers live *in the database*,
+so they fire under any build; 0.14.0 cannot clear a `derived_state` row it does not
+know exists. `rowids_aligned()` therefore requires both the marker and a clean
+`fts` flag — an old build's insert guarantees the flag is dirty, which both disables
+the fast path (scan fallback, correct and slow) and schedules the rebuild that
+realigns. `siftd db vacuum` drops the claim too: `event_content` has a TEXT primary
+key, so `VACUUM` may renumber its rowids.
+
+**The one-time realignment** happens on the first write-open after upgrading, on
+the same write path that already rebuilds the derived tier: **32 s cold** on the
+21k-conversation, 7.8 GB anchor (rebuilding 1.26M index rows), **11 ms** on every
+open afterwards. It is skipped when the index is empty (a fresh database, or a slice
+built with `--no-fts`), where alignment is true by definition.
+
+Caveat recorded: the ledger-level proof that a 0.14.0 *delete* is safe against a
+HEAD-aligned index was not exercised end to end (its ingest kept skipping my
+fixture's replacement as a duplicate path) — but that is no longer load-bearing,
+because the guarded delete does not rely on an old build having been correct: it
+refuses anything it does not own and reports the rest.
+
+#### Not landed this slice: search logging (user decision recorded)
+
+The user chose **lean capture + default off** over removing the feature. It is not
+in this slice: the leftover room went to making the prune green (forced-rebuild
+ordering, the empty-index and `--no-fts` cases, the merge trace pins). What is
+settled for the next commit: `_capture_search` and `_capture_open` take a plain
+`sqlite3.connect(timeout=0)` + `busy_timeout 0`, one insert and commit, with the full
+`open_database` only as the fallback when `search_events` is absent (so a held lock
+skips the capture instead of waiting); `search.log` defaults to `False` with the
+schema help text and docs updated to "opt in"; `siftd search --history` with logging
+off still lists what was captured and says how to enable it; tests that assumed the
+default opt in explicitly; a CHANGELOG line under Changed, since the default is
+user-visible. **Removing** the feature (the compat-ledgered key, `--history`, and
+the `search_event_id` plumbing in `html_fmt.py` that `ui/sieve` also edits) is a
+separate non-perf slice after the campaign merges, and belongs in "Findings outside
+perf", not on the board.
+
+### S8b — the prune: design note (superseded by the landed section above)
 
 The problem, unchanged: `content_fts.conversation_id` is FTS5 UNINDEXED, so the
 delete that replaces a conversation — the server's most common push, a live session

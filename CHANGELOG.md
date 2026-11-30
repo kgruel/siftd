@@ -117,6 +117,14 @@ pays for it once:
 - A concurrent price change or merge no longer loses its rollup rebuild to a run
   that only refreshed its own conversations: the flag is cleared only by the run
   whose own writes flagged it.
+- Deleting a conversation's search-index rows no longer reads the whole index. The
+  index now records each row under the content row it indexes, so a replacing push
+  removes them by rowid: 3.6 s cold becomes 1 ms on a 21k-conversation, 7.8 GB
+  database. The delete refuses any row it does not own and flags the index for
+  repair if it finds anything left behind, so a stale index can never take another
+  conversation's rows with it. The first write after upgrading rebuilds the index
+  once (~32 s cold there) to record the mapping; `siftd db vacuum` drops the record,
+  since vacuum may renumber rows.
 - A push costs what the slice carries, not what the server holds. On a
   21k-conversation, 7.8 GB database a one-conversation push drops from ~28 s to
   ~90 ms cold (~17 s to ~35 ms warm), and a thousand-conversation push (a laptop
