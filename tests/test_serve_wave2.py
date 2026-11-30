@@ -170,3 +170,38 @@ class TestFiles:
 
     def test_an_unknown_id_is_404(self, client):
         assert client.get("/api/v1/conversations/NOPE/files").status_code == 404
+
+
+def _rows(db, table: str) -> int:
+    import sqlite3
+
+    conn = sqlite3.connect(db)
+    try:
+        return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    finally:
+        conn.close()
+
+
+class TestSearchLog:
+    def test_log_false_runs_the_search_and_records_nothing(self, archive, client):
+        before = _rows(archive.db, "search_events")
+        r = client.get("/api/v1/search", params={"q": "lamp", "mode": "fts", "log": "false"})
+        assert r.status_code == 200
+        assert _rows(archive.db, "search_events") == before
+        assert client.get("/api/v1/search", params={"q": "lamp", "mode": "fts"}).status_code == 200
+        assert _rows(archive.db, "search_events") == before + 1
+
+    def test_a_windowed_refetch_is_not_another_open(self, archive, client):
+        from siftd.storage.search_log import SearchEventFingerprint, record_search
+
+        cid = archive.ids["orchard1"]
+        conn = open_database(archive.db)
+        record_search(conn, query="orchard", issuer="web", fingerprint=SearchEventFingerprint(fp_mode="fts"),
+                      executed_mode="fts", result_ids=[cid], result_count=1, commit=True)
+        conn.close()
+        before = _rows(archive.db, "search_opens")
+        windowed = client.get(f"/api/v1/conversations/{cid}", params={"anchor": "at_turn", "anchor_value": "1"})
+        assert windowed.status_code == 200
+        assert _rows(archive.db, "search_opens") == before
+        assert client.get(f"/api/v1/conversations/{cid}").status_code == 200
+        assert _rows(archive.db, "search_opens") == before + 1

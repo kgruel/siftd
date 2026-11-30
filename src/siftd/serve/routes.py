@@ -1015,7 +1015,9 @@ def conversation_detail(
         {"id": id, "fidelity": fidelity, "db_path": db_path,
          "tool_filter": tool_filter, "owner": owner,
          "anchor": anchor, "anchor_value": coerced_value,
-         "window_start": window_start, "window_end": window_end},
+         "window_start": window_start, "window_end": window_end,
+         # A windowed refetch is the same open, not a new one: no heuristic open recorded.
+         "record_open": not isinstance(anchor, str)},
         "detail", db_path,
         fidelity=fidelity,
     )
@@ -1176,6 +1178,8 @@ def search_route(
     full: bool = Parameter(query="full", default=False),
     around: str | None = Parameter(query="around", default=None),
     turns: str | None = Parameter(query="turns", default=None),
+    # False runs the search and writes no search-log row (a draft, not a committed search).
+    log: bool = Parameter(query="log", default=True),
 ) -> dict | Response:
     """Semantic + FTS search against team DB."""
     since, before = _date_bounds(since, before)
@@ -1228,7 +1232,7 @@ def search_route(
              "view": view, "sort": sort, "select": select,
              "threshold": threshold, "full": full,
              "around": around, "turns": turns,
-             "issuer": "web"},
+             "issuer": "web", "log": log is not False},
             "search", db_path,
             render_context={"mode": mode},
         )

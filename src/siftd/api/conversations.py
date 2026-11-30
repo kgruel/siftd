@@ -970,6 +970,7 @@ def get_conversation(
     window_start: int | None = None,
     window_end: int | None = None,
     search_event_id: str | None = None,
+    record_open: bool = True,
 ) -> ConversationDetail | None:
     """Get full conversation detail by ID.
 
@@ -1024,7 +1025,9 @@ def get_conversation(
         if not conv_id:
             return None
 
-        _capture_open(conv_id, db=db, owner=owner, search_event_id=search_event_id)
+        # record_open=False: a refetch of a window of a conversation already open.
+        if record_open:
+            _capture_open(conv_id, db=db, owner=owner, search_event_id=search_event_id)
 
         # Fetch metadata (workspace, started_at) by the now-resolved full ID.
         # conv_id was just resolved, so this is an exact match; None means a
