@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `GET /api/v1/stats/economy` reports the archive's token and cost economy: tokens and cost by class, the cache hit rate, the cache dividend per model and in total with the priced share stated, cost coverage, reasoning and cache-write tier tokens, failed tool calls by tool, tool-call tag counts, and the daily, hourly and weekday distributions. `model` and `workspace_id` scope it.
 
+- `GET /api/v1/conversations?fields=id` answers only the ids, `{"conversations": [{"id": "..."}]}`, in the order the full list has, for the same filters, `search`, `oldest` and `n`. None of the per-row reads run, so a client that only filters by id does not wait for them. `fields` takes no other value (400). Without it the response is unchanged.
+
 ### Changed
 
 - Listing the whole archive reads each table once. A listing of 2,000 or more conversations counts tool-call tags and finds the rows with a preamble turn in one pass over their tables, the `pricing-missing` caveat reads the unpriced models from the usage rollup instead of scanning every response, and an opening finds the first prompt from events alone before it reads that prompt's text. The answers are unchanged; on a 21,000-conversation archive `GET /api/v1/conversations?visible=opening,harness,lineage,timing,economy` does a third of the CPU work.

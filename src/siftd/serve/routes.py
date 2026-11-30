@@ -1047,6 +1047,10 @@ def conversation_list(
     # ``economy`` its tokens and cost by class and its cache dividend. Any mix:
     # ``visible=opening,harness,lineage,timing,economy``.
     visible: str | None = Parameter(query="visible", default=None),
+    # ``fields=id`` answers only the ids of the matching conversations, newest
+    # first (or oldest, with ``oldest``), as ``{"conversations": [{"id": ...}]}``:
+    # for a client that filters by id and reads no row. It ignores ``visible``.
+    fields: str | None = Parameter(query="fields", default=None),
 ) -> dict | Response:
     """List conversations with filtering."""
     since, before = _date_bounds(since, before)
@@ -1059,6 +1063,11 @@ def conversation_list(
     # call that omits it passes Litestar's Parameter default, not a string.)
     asked = visible if isinstance(visible, str) and visible else None
     fidelity = _fidelity_from_visible(asked, depth=3) if asked else Fidelity(depth=3)
+    if isinstance(fields, str) and fields:
+        if fields != "id":
+            return Response(content={"error": f"fields must be 'id', got {fields!r}"}, status_code=400)
+        # Depth 1: the cost column and its caveats are not part of an ids answer.
+        fidelity = Fidelity(depth=1, visible=frozenset({"text", "ids"}))
 
     owner = _effective_owner(request, owner)
     return _dispatch(

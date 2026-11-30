@@ -604,6 +604,17 @@ def _list_conversations_impl(
     if not conv_ids:
         return []
 
+    if "ids" in fidelity.visible:
+        # Only the ids were asked for (a mesh that matches by id reads nothing else):
+        # the rows are the phase-1 pick, with none of the per-row reads.
+        return [
+            ConversationSummary(
+                id=cid, workspace_path=None, model=None, started_at=None,
+                prompt_count=0, response_count=0, total_tokens=0, cost=None,
+            )
+            for cid in conv_ids
+        ]
+
     if group_subagents:
         # Pull every descendant of the paged roots (owner-scoped, no n-limit) so
         # the renderer can nest them — they were excluded from the count above.
