@@ -22,7 +22,8 @@ import { LIT, PLAIN, SHADE, isIndex, type Lines } from './relief';
 import { UNPRICED, corpusOf, costSteps, covers, cutFor, surveyOf, type Cut, type Survey, zMaxOf } from './sheet';
 import { COLLAR, GLIDE_MS, between, ease, fitScale, mapRect, toPxX, toPxY, toSheetX, toSheetY, viewOf, type View } from './view';
 import { placedNames, seen } from './sources';
-import { hotOf, lensCard, threadsOf } from './lens';
+import { drawnHalf as drawnHalfFor, hotOf, lensCard, threadsOf } from './lens';
+import { RETICLE as PAN_RETICLE, reticle as panReticle } from '../field/draw';
 import { claimOf, closeClaim } from './claim';
 import { BEADS, BEAD_R, HELD_SIZE, SQUARE_HALF, growOf } from './draw-sizes';
 export { BEADS, BEAD_R, HELD_SIZE, SQUARE_HALF, growOf };
@@ -559,7 +560,6 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
 // A thread whose far end is off the map runs to the neatline and stops there with a stake: the sheet admits
 // it folded there. A claim being drawn is its freehand line in pyrite.
 
-export const RETICLE = { r: 13, width: 1.3, gap: 2.5, tick: 4 } as const;
 const overLast = { key: '' };
 
 export function drawOver(c: C, args: any[], frame: Frame): boolean {
@@ -594,15 +594,16 @@ export function drawOver(c: C, args: any[], frame: Frame): boolean {
       c.stroke();
     } else drawClaim(c, G, view, poly, true, false, frame.scale);
   }
-  if (hot >= 0) drawLoupe(c, P, a, t, view, hot, frame.scale);
+  if (hot >= 0) drawLoupe(c, P, a, t, view, hot, frame.scale, view.k / fitScale(a.extent, frame.width, frame.height));
   c.restore();
   return gliding();
 }
 
-function drawLoupe(c: C, P: Paint, a: AtlasData, t: Targets | undefined, v: View, hot: number, scale: number) {
+function drawLoupe(c: C, P: Paint, a: AtlasData, t: Targets | undefined, v: View, hot: number, scale: number, z: number) {
   const x = toPxX(v, a.x[hot]!), y = toPxY(v, a.y[hot]!);
   const r = mapRect(v.w, v.h);
-  // The threads first, under the reticle.
+  const R = PAN_RETICLE.r, from = R + 0.65;
+  // The threads first, under the reticle, each starting at the ring (as the leader does).
   const th = threadsOf(a, t, hot);
   const ends = (q: number): [number, number, boolean] => {
     let ex = toPxX(v, a.x[q]!), ey = toPxY(v, a.y[q]!);
@@ -615,60 +616,76 @@ function drawLoupe(c: C, P: Paint, a: AtlasData, t: Targets | undefined, v: View
     ex = x + dx * u; ey = y + dy * u;
     return [ex, ey, false];
   };
+  const fromRing = (ex: number, ey: number): [number, number] | null => {
+    const d = Math.hypot(ex - x, ey - y);
+    return d <= from ? null : [x + ((ex - x) / d) * from, y + ((ey - y) / d) * from];
+  };
   const ink = rgba(P.t.ink, P.dark ? 0.75 : 0.8);
   c.lineWidth = 1;
   c.strokeStyle = ink;
   // Swarm: solid.
   c.beginPath();
-  for (const q of th.kin) { const [ex, ey] = ends(q); c.moveTo(x, y); c.lineTo(ex, ey); }
+  for (const q of th.kin) { const [ex, ey] = ends(q); const s0 = fromRing(ex, ey); if (s0) { c.moveTo(s0[0], s0[1]); c.lineTo(ex, ey); } }
   c.stroke();
-  // Meaning: dashed, with a tick across its middle.
+  // Meaning: dashed, with a tick across its middle (none on a thread under 24 px: it would be all tick).
   c.setLineDash([4, 3]);
   c.beginPath();
-  for (const q of th.near) { const [ex, ey] = ends(q); c.moveTo(x, y); c.lineTo(ex, ey); }
+  for (const q of th.near) { const [ex, ey] = ends(q); const s0 = fromRing(ex, ey); if (s0) { c.moveTo(s0[0], s0[1]); c.lineTo(ex, ey); } }
   c.stroke();
   c.setLineDash([]);
   c.beginPath();
+  // A neighbour's ring is drawn only where it keeps clear of the reticle's ring.
+  const clearOfRing = (ex: number, ey: number, rr: number) => Math.hypot(ex - x, ey - y) > R + PAN_RETICLE.gap + PAN_RETICLE.tick + rr + 1;
   for (const q of th.near) {
     const [ex, ey] = ends(q);
     const tx = toPxX(v, a.x[q]!), ty = toPxY(v, a.y[q]!);
     const mx = (x + tx) / 2, my = (y + ty) / 2, L = Math.hypot(tx - x, ty - y);
-    if (L > 0 && mx >= r.x0 && mx <= r.x1 && my >= r.y0 && my <= r.y1) {
+    if (L >= 24 && mx >= r.x0 && mx <= r.x1 && my >= r.y0 && my <= r.y1 && Math.hypot(mx - x, my - y) > from + 3) {
       const nx = -(ty - y) / L, ny = (tx - x) / L;
       c.moveTo(mx - nx * 3, my - ny * 3); c.lineTo(mx + nx * 3, my + ny * 3);
     }
     // At its far end: a ring round the neighbour, or a stake on the neatline where it leaves the map.
-    if (ex === tx && ey === ty) { c.moveTo(ex + 4, ey); c.arc(ex, ey, 4, 0, TAU); }
+    if (ex === tx && ey === ty) { if (clearOfRing(ex, ey, 4)) { c.moveTo(ex + 4, ey); c.arc(ex, ey, 4, 0, TAU); } }
     else { c.moveTo(ex - 3, ey - 3); c.lineTo(ex + 3, ey + 3); c.moveTo(ex - 3, ey + 3); c.lineTo(ex + 3, ey - 3); }
   }
   for (const q of th.kin) {
     const [ex, ey, inside] = ends(q);
-    if (inside) { c.moveTo(ex + 3, ey); c.arc(ex, ey, 3, 0, TAU); }
+    if (inside && clearOfRing(ex, ey, 3)) { c.moveTo(ex + 3, ey); c.arc(ex, ey, 3, 0, TAU); }
   }
   c.stroke();
-  // The reticle: the ring and its ticks in pyrite.
-  const R = RETICLE.r;
-  c.fillStyle = rgba(P.t.kept, P.dark ? 0.16 : 0.18);
-  c.beginPath(); c.moveTo(x + R - 2, y); c.arc(x, y, R - 2, 0, TAU); c.fill();
-  c.strokeStyle = P.t.kept;
-  c.lineWidth = RETICLE.width;
-  c.beginPath(); c.moveTo(x + R, y); c.arc(x, y, R, 0, TAU); c.stroke();
-  c.lineWidth = 1;
-  c.beginPath();
-  const g0 = R + RETICLE.gap, g1 = g0 + RETICLE.tick;
-  c.moveTo(x, y - g0); c.lineTo(x, y - g1); c.moveTo(x + g0, y); c.lineTo(x + g1, y);
-  c.moveTo(x, y + g0); c.lineTo(x, y + g1); c.moveTo(x - g0, y); c.lineTo(x - g1, y);
-  c.stroke();
-  // The leader, from the ring to the card's nearest corner.
+  // The reticle is the Pan's own (lib/field/draw.ts): its light beneath (by Night its emission), the ring and
+  // ticks, drawn on the field's flags for the grain. The field's simulation holds no state for the sheet, so the
+  // sheet then lays its own grain back over the Pan's stone, as the sheet draws it (kept in ore, held matte).
+  const of = t ? corpusOf(a, t) : null, i = of ? of[hot]! : -1;
+  const beads = beadMode;
+  const half = drawnHalfFor(t, of, hot, z, beads);
+  if (t && i >= 0) panReticle(c, P, t, i, x, y, half, beads, 0, false);
+  drawOne(c, P, t, of, hot, x, y, half, beads);
+  // The leader, from the ring to the card's nearest corner (the sheet's card: lens.ts `placeCard`).
   const card = lensCard(a.seq, hot);
   if (card) {
     const dx = card.cornerX - x, dy = card.cornerY - y, d = Math.hypot(dx, dy);
     if (d > R + 2) {
       c.strokeStyle = rgba(P.t.kept, 0.9);
-      c.beginPath(); c.moveTo(x + (dx / d) * (R + 0.65), y + (dy / d) * (R + 0.65)); c.lineTo(card.cornerX, card.cornerY); c.stroke();
+      c.lineWidth = 1;
+      c.beginPath(); c.moveTo(x + (dx / d) * from, y + (dy / d) * from); c.lineTo(card.cornerX, card.cornerY); c.stroke();
     }
   }
   void scale; void withAlpha; void ORES; void PLAIN; void LIT; void SHADE; void latestAtlas;
+}
+
+/** One grain as the sheet draws it, at (x, y): kept in its ore (a bead with its rim), held matte; unpriced hollow. */
+function drawOne(c: C, P: Paint, t: Targets | undefined, of: Int32Array | null, p: number, x: number, y: number, h: number, bead: boolean) {
+  const i = of ? of[p]! : -1;
+  const kept = !t || (i >= 0 && !(t.f[i]! & HELD));
+  const st = t && i >= 0 ? costSteps(t.cost)[i]! : 0;
+  const ore = kept && t && i >= 0 ? t.c[i]! : 0;
+  const fill = kept ? P.fills[ore * ALPHAS + KEPT_STEP]! : heldOf(P.dark);
+  c.beginPath();
+  if (bead) { c.moveTo(x + h, y); c.arc(x, y, h, 0, TAU); } else c.rect(x - h, y - h, 2 * h, 2 * h);
+  if (st === UNPRICED) { c.strokeStyle = fill; c.lineWidth = 1; c.stroke(); return; }
+  c.fillStyle = fill; c.fill();
+  if (bead && kept) { c.strokeStyle = P.rims[ore * ALPHAS + KEPT_STEP]!; c.lineWidth = P.rimW; c.stroke(); }
 }
 
 export type { Survey };
