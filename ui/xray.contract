@@ -10,7 +10,7 @@
 // ends of its scale, a sample of its line), in ink by Day and chalk by Night; no lab's ore on a curve, and pyrite
 // only for the cursor.
 use Transcript, XRayView, FilesView, RelatedView, SwarmView from "./shapes.contract"
-use Stamp, Fact, Meta, KeyName, KeyButton, Slab from "./parts.contract"
+use Stamp, Fact, Meta, KeyName, KeyButton, Slab, Key from "./parts.contract"
 use Mark from "./marks.contract"
 
 // A failure: the core's cross-hatched notch (reader.contract `failHatch`).
@@ -256,6 +256,38 @@ component ScaleHead
 // section at the top of the transcript, inside the slab: no card in a card, and its rows plain (the Reader is
 // compiled twice, so they cost twice).
 
+// A paper's key: a key that opens something (the identity's `KeyOpen`: `aria-expanded`, down in pyrite while open),
+// with a count for its face, that sits flush and quiet when it has nothing to open.
+component PaperKey
+  props
+    name: string
+    said: string
+    tid: string
+    open: bool
+    off: bool
+    still: bool
+    press: action
+  state down = false
+  action sink(e: PointerEvent)
+    down = true
+  action rise(e: PointerEvent)
+    down = false
+  action leave(over: bool)
+    if not over
+      down = false
+  slot
+  view
+    button id=name press=press class=Key flex="none" padding="0 6px" gap=4 disabled=off pointerdown=sink pointerup=rise hover=leave aria-expanded=open aria-label=said testId=tid
+      translate=(down or open or off ? "2px 2px" : "0px 0px")
+      box-shadow=(down or open or off ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
+      border-color=(open ? "kept" : "line.strong") background-color=(open ? "kept.wash" : "raised") color=(open ? "kept.ink" : "ink.soft")
+      transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
+      :disabled
+        background-color="page"
+        border-color="line"
+        color="ink.mute"
+      children
+
 // A paper's head: its name stamped, then its facts in one telemetry line.
 component PaperHead
   props
@@ -321,6 +353,7 @@ component Papers
                 background-color="sunk"
               row flex="none" color=r.ore
                 Mark(name=r.via, size=12)
+              text r.workspace class=Meta font-size=11 color="ink.soft" flex="none" max-width=140 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
               text r.title font-size=13.5 color="ink" flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
               if r.kin != ""
                 text r.kin class=Stamp color="ink.soft" flex="none"
@@ -356,4 +389,4 @@ component Papers
 fn opsOf(r: number, e: number, w: number): string = [r > 0 ? `${r}r` : "", e > 0 ? `${e}e` : "", w > 0 ? `${w}w` : ""].filter(x => x != "").join(" ")
 
 fn relatedFacts(status: string, n: number): string =
-  status == "no_index" ? "nothing is indexed: run siftd embed" : status == "not_indexed" ? "this conversation is not indexed yet" : status != "ready" ? "the server has no neighbours to give" : n == 0 ? "no near neighbours" : `${n} nearest by meaning, best first`
+  status == "" ? "asked of the server; no answer yet" : status == "no_index" ? "nothing is indexed: run siftd embed" : status == "not_indexed" ? "this conversation is not indexed yet" : status != "ready" ? "the server has no neighbours to give" : n == 0 ? "no near neighbours" : `${n} nearest by meaning, best first`

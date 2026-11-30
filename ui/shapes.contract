@@ -875,6 +875,8 @@ shape RelatedRow
   score: number
   // sibling, parent, child, fork, or '' (the wire's `kin`).
   kin: string
+  // Its workspace (the last part of its path): on real data many titles are `/clear`, and the title alone tells nothing.
+  workspace: string
   title: string
   when: string
   via: string

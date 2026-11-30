@@ -461,6 +461,23 @@ test "the bore's papers: FILES, RELATED and SWARM open their ruled sections; a f
   expect state mapping == true
   expect state az == 4
 
+test "RELATED on a bore the server has no neighbours for reads – and opens the sentence that says why"
+  at "/c/01A"
+  clock data
+  request POST "/__index" {"on": false}
+  reload
+  clock data
+  clock settle
+  type "reader-scroll" key "x"
+  clock data
+  clock settle
+  expect tree has "paper-related"
+  tap "paper-related"
+  clock data
+  expect tree has "paper-related-open"
+  expect state papers == "related"
+  request POST "/__index" {"on": true}
+
 test "a compaction is a formation top on the log"
   at "/c/01C"
   clock data
