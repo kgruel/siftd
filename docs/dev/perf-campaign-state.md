@@ -86,8 +86,7 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S8a | search at server scale: paged recall, tag-chip index, statement/plan pins | **merged** (`8da5776b`) |
 | S8b | the FTS prune: rowid-addressed, self-checking, one-time realignment | **merged** (`c36a0737`) |
 | S8c | the realignment moved off the read path; search logging lean, default off | **merged** (`067b9630`) |
-| **S5** | **ingest batching + `orjson`** — measure first | **next** | (6,352 statements per query; audit #14's recall `GROUP BY` + `OR` fallback) | queued |
-| S5 | ingest batching + `orjson` codec shim | queued |
+| **S5** | **ingest batching + `orjson`** — measure first | **next** | queued |
 | wrap-up | whole suite on the server anchor, cold, under a 4 GB `systemd-run --scope` cap; re-rank audit #10–#21 and Tier 2 | queued |
 
 ## Findings outside perf (for the user)
@@ -774,6 +773,14 @@ systemd-run --user --scope -p MemoryMax=3500M ./dev perf --only 'server.*' --run
 
 Then re-rank the audit's deferred list (#10-#21 and Tier 2) against what this
 campaign measured, and either take each item on or decline it in writing.
+
+**Carried into the wrap-up as an investigation, not a fix:** the first conversation
+list after an upgrade was measured at 13-18 s cold on the server anchor (the audit's
+number, reproduced during the S7b rehearsal where the first `/api/v1/conversations`
+took 18.0 s). One page of conversations should not cost that even cold, and the user
+asked for it to be explained. Measure it on the capped profile first (`--cold-io`,
+`--runs 3`), then either fix it or write down why it is the shape it is — do not fold
+it into S5.
 
 ### S1 — done, with what each item actually measured
 

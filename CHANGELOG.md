@@ -30,13 +30,13 @@ pays for it once:
   planner's statistics (the database grows by ~33 MB). Later pushes skip all five
   (~1.3 s, and a repeat push of a conversation the server already has is under a
   second); the same applies to the first `siftd ingest` after an upgrade.
-- **Nothing reads-shaped pays for those rebuilds.** The first search (525 ms on that
+- **No read pays for those rebuilds.** The first search (525 ms on that
   database, cold), the first click-through (12 ms) and the first `doctor` run leave
   the database un-rebuilt: searches keep working off the old index, and only the
   first ingest or push does the maintenance. (Before this was pinned, the index
   rebuild could land inside a web search, holding the write lock.)
   Requests stay off the event loop throughout, so health checks and other readers
-  keep answering (worst gap 162 ms) while it runs.
+  keep answering (worst gap 108 ms) while it runs.
 - **Reads before that first write still work, and are slower.** A statistics read
   on an un-upgraded database falls back to the raw tables (~5.6 s cold on the
   same database) because the derived counts it would read do not exist yet; after
