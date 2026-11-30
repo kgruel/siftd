@@ -27,9 +27,10 @@ type Mark = Curve['marks'][number];
 
 // ---- Geometry ---------------------------------------------------------------------------------------------
 /** The log's frame, in px. `head` and `foot` are the tray's: its top to its core's inner top (border, padding, the
- *  stamped header on two lines, the gap, the core's border) and its core's inner foot to its bottom, so the depth
- *  box stands exactly beside the core (reader.contract `CoreTray`; measured 52 and 14 at every width). */
-export const LOG = { head: 52, foot: 14, padL: 16, padR: 12, gap: 6, topsW: 70, cell: 11, notch: 7, timeW: 66, ctxMin: 72 } as const;
+ *  stamped header on two lines, the gap, the core's border) and its core's inner foot to its bottom (the border, the
+ *  gap, the XRAY key's foot of 24 px, the padding), so the depth box stands exactly beside the core (reader.contract
+ *  `CoreTray`; measured 52 and 50 at every width). */
+export const LOG = { head: 52, foot: 50, padL: 16, padR: 12, gap: 6, topsW: 70, cell: 11, notch: 7, timeW: 66, ctxMin: 72 } as const;
 /** A top's name is at most this many stamped letters (the lane is sized for them, 7 px a letter), and never cut. */
 export const TOP_CHARS = 10;
 /** The families' columns in CALLS, in lib/transcript.ts `FAMILIES` order, by the codes their headers stamp. */

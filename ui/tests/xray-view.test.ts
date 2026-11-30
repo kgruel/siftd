@@ -32,3 +32,13 @@ test('RELATED reads – when the server has no neighbours to give, and sits flus
   expect(reader).toContain('p == "related" ? (related.status != "ready" ? "–" : `${related.related.length}`)');
   expect(reader).toMatch(/fn paperOff[^\n]*\n[^\n]*paperCount\(p, files, related, swarm\) == "0"/);
 });
+
+test('seats and padding: the XRAY key sits in a foot of the tray, in its flow; every log header box holds its text 4 px in', () => {
+  const tray = reader.slice(reader.indexOf('component CoreTray'), reader.indexOf('component Plug'));
+  expect(tray).toContain('row flex="none" justify-content="center" testId="xray-latch"');
+  expect(tray).not.toContain('bottom=-15');
+  expect(xray).toContain('view flex="none" height=70 position="relative"');
+  for (const l of xray.split('\n').filter((x) => x.includes('view class=HeadIn'))) expect(l).toMatch(/left=(0 right=0|4 right=4)/);
+  expect(lineOf(xray, 'text "calls" class=Stamp')).toContain('left=4');
+  expect(lineOf(xray, 'text c class=Stamp color="ink.mute"')).toContain('left=max(4, f * 11)');
+});

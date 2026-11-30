@@ -109,16 +109,16 @@ component XRay
           // CALLS: its name; each family's code over its column, staggered on two lines; the density steps.
           view class=HeadBox left=(xray.lanes.callsX - 1) width=(xray.lanes.callsW + 2)
             view class=HeadIn left=0 right=0
-              text "calls" class=Stamp color="ink.soft" position="absolute" top=0 left=2
+              text "calls" class=Stamp color="ink.soft" position="absolute" top=0 left=4
               // The legend: a cell at one call, two to four, five and more (lib/xray.ts `HATCH`), a column's width each.
-              svg position="absolute" top=2 right=9 width=33 height=8 viewBox="0 0 33 8"
+              svg position="absolute" top=2 right=4 width=33 height=8 viewBox="0 0 33 8"
                 path d="M5.5 0V8M13.5 0V8M16.5 0V8M19.5 0V8M23.5 0V8M25.5 0V8M27.5 0V8M29.5 0V8M31.5 0V8" fill="none" stroke="ink.soft" stroke-width=1
               for c, f in familyCodes() key=c
-                text c class=Stamp color="ink.mute" position="absolute" top=(f % 2 == 0 ? 14 : 26) left=(f * 11)
-              view position="absolute" top=28 right=0 width=7 height=8 background-image=notchHatch("ink.soft")
+                text c class=Stamp color="ink.mute" position="absolute" top=(f % 2 == 0 ? 14 : 26) left=max(4, f * 11)
+              view position="absolute" top=28 right=4 width=7 height=8 background-image=notchHatch("ink.soft")
           // CTX and COST: their names and units, then each curve's scale, its two numerals with its line between.
           view class=HeadBox left=(xray.lanes.ctxX - 1) width=(xray.lanes.ctxW + 2)
-            view class=HeadIn left=2 right=2
+            view class=HeadIn left=4 right=4
               row position="absolute" top=0 left=0 right=0 justify-content="space-between"
                 row gap=7
                   text xray.ctx.name class=Stamp color="ink.soft"
@@ -128,7 +128,7 @@ component XRay
               ScaleHead(lo=xray.cost.lo, hi=xray.cost.hi, said=xray.cost.said, dash=5, ink="ink.soft", top=26)
           // TIME: its name and the kind of its scale, then 1 s to 1 h with a bar between.
           view class=HeadBox left=(xray.lanes.timeX - 1) width=(xray.lanes.timeW + 2)
-            view class=HeadIn left=2 right=2
+            view class=HeadIn left=4 right=4
               row position="absolute" top=0 left=0 gap=7
                 text xray.time.name class=Stamp color="ink.soft"
                 text xray.time.unit class=Stamp color="ink.mute"
@@ -227,7 +227,7 @@ component XRay
                   if r.model != ""
                     text `model ${r.model}` class=Fact font-size=11 color="ink.soft"
         // The foot: the sittings it was worked in, how long at work, over how long.
-        view flex="none" height=34 position="relative"
+        view flex="none" height=70 position="relative"
           text xray.sittings class=Fact font-size=11 color="ink.soft" position="absolute" top=9 left=0 white-space="nowrap" testId="xray-sittings"
 
 // A curve's scale in its log header: its two numerals with a sample of its line between them (solid, or the dash it
