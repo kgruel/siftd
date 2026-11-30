@@ -7,6 +7,8 @@ import { describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, type Mes
 import { SCREEN, harnessKey, harnessName, layoutTable, sizer, unitWidth } from './table';
 import { compact, dollars, group, shortWhen } from './format';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
+import { atlasPlate, atlasWhy } from './atlas/mesh';
+import { latestAtlas } from './atlas/data';
 import { MONO_EM, monoWidth, sansWidth } from './type';
 
 type Sieve = Result<'sift'>;
@@ -117,6 +119,7 @@ export const NEAR_WORDS = 'by words: no meaning index here';
  * server answered by words says so.
  */
 export function plateOf(spec: MeshSpec, note: { draft?: boolean; words?: boolean } = {}): { kind: string; value: string } {
+  if (spec.kind === 'atlas') return atlasPlate(spec.token, spec.resurveyed, spec.negate, latestAtlas());
   const plate = describe(spec);
   if (spec.kind === 'near') {
     if (note.draft) return { kind: plate.kind, value: NEAR_DRAFT };
@@ -210,6 +213,7 @@ export function whyHeld(spec: MeshSpec, c: Conversation, offset: number, scores?
     case 'agent': return c.agent === '' ? 'no agent type' : c.agent;
     case 'at': return c.at === 0 ? 'no date' : hhmm(c.at, offset);
     case 'dow': return c.at === 0 ? 'no date' : DAYS[dowOf(c.at, offset)]!;
+    case 'atlas': return atlasWhy(spec.resurveyed, c.id, latestAtlas());
     case 'near': {
       const score = scores?.get(c.id);
       return score === undefined ? 'not near' : `near, ${score.toFixed(2)}`;

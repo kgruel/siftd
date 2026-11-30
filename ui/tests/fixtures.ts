@@ -51,3 +51,22 @@ export function shapeFields(source: string): Map<string, { name: string; type: s
   }
   return out;
 }
+
+/** Six grains in two places, as the wire sends them (direction.md, "The wire"). */
+export const ATLAS_WIRE = {
+  status: 'ready',
+  index: { built_at: '2026-11-29T18:01:34Z', model: 'BAAI/bge-small-en-v1.5', dimension: 384, conversations_indexed: 6, conversations_total: 7, chunks: 40 },
+  layout: { method: 'knn-force', version: 1, k: 15, epochs: 200, seed: 0, survey: '5f1c9a2e', surveyed_at: '2026-11-29T22:10:04Z', placed_later: 1, neighbours_kept: 0.61 },
+  points: {
+    ids: ['a1', 'a2', 'a3', 'b1', 'b2', 'b3'],
+    x: [-0.9, -0.8, -0.7, 0.5, 0.6, 1],
+    y: [-0.5, -0.4, -0.6, 0.2, 0.3, 0.1],
+    cluster: [0, 0, 0, 1, 1, 1],
+    nn: [1, 2, -1, 0, 2, -1, 0, 1, -1, 4, 5, -1, 3, 5, -1, 3, 4, -1],
+  },
+  clusters: [
+    { id: 0, size: 3, name: 'siftd / sieve', terms: ['sieve', 'mesh'], workspace: { name: 'siftd', path: '/home/a/code/siftd', share: 0.83 }, harness: { name: 'claude_code', share: 0.6 }, centre: [-0.8, -0.4], exemplars: ['a2', 'a1', 'a3'] },
+    { id: 1, size: 3, name: 'core / assignment', terms: ['assignment'], workspace: null, harness: null, centre: [0.6, 0.3], exemplars: ['b2'] },
+  ],
+  unplaced: { count: 1, ids: ['z9'] },
+};

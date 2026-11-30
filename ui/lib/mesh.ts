@@ -16,6 +16,7 @@
 //   ~migration plan                                       near that meaning (asks the server, once)
 // A leading "-" turns any of them over: it keeps what it would have held.
 import { dayKey } from './format';
+import { readAtlasToken, type AtlasToken } from './atlas/mesh';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
 
 const HOUR = 3_600_000;
@@ -226,6 +227,11 @@ export type MeshSpec = { negate: boolean } & (
   | { kind: 'dow'; value: string; days: number[] }
   /** Near a meaning: the server decides which conversations (a draft decides nothing). */
   | { kind: 'near'; value: string }
+  /**
+   * A place on the atlas, or a claim drawn on it (lib/atlas/mesh.ts), on the survey it names. The sift
+   * sets `resurveyed` once it has asked the atlas: drawn on another survey, it keeps nothing, turned over or not.
+   */
+  | { kind: 'atlas'; value: string; token: AtlasToken; resurveyed: boolean }
 );
 
 // ---- What looks like a filter ----------------------------------------------------
@@ -242,7 +248,7 @@ export type MeshSpec = { negate: boolean } & (
 // followed by `/` or another `:`, so `http://…`, `foo::bar`, `key: value` (key is
 // no filter word), `a:b`, `$5`, `$HOME`, `<div>`, `->` and `#123` are content.
 
-const OURS = new Set(['ws', 'workspace', 'in', 'via', 'harness', 'by', 'model', 'tag', 'on', 'when', 'since', 'last', 'cost', 'tokens', 'turns', 'is', 'has', 'tool', 'failed', 'shell', 'branch', 'agent', 'at', 'dow']);
+const OURS = new Set(['ws', 'workspace', 'in', 'via', 'harness', 'by', 'model', 'tag', 'on', 'when', 'since', 'last', 'cost', 'tokens', 'turns', 'is', 'has', 'tool', 'failed', 'shell', 'branch', 'agent', 'at', 'dow', 'atlas']);
 /** Words a person may reach for meaning one of ours. */
 export const LOOKALIKE: ReadonlySet<string> = new Set([
   // where
@@ -287,6 +293,11 @@ export function parseMesh(token: string): MeshSpec {
 
   // A prefix takes a value that is not blank: `via:` alone is still being typed.
   if ((m = t.match(/^~\s*(\S.*)$/))) return { negate, kind: 'near', value: m[1]!.trim() };
+  // A place or a claim on the atlas; anything else after `atlas:` is words, and odd.
+  if ((m = t.match(/^atlas:(\S+)$/i))) {
+    const token = readAtlasToken(m[1]!);
+    if (token) return { negate, kind: 'atlas', value: token.place >= 0 ? 'a place on the sheet' : 'a claim on the sheet', token, resurveyed: false };
+  }
   if ((m = t.match(/^is:\s*(\S.*)$/i))) {
     const v = m[1]!.trim().toLowerCase();
     if (v === 'subagent' || v === 'agent' || v === 'sub-agent') return { negate, kind: 'is', value: 'subagent' };
@@ -339,11 +350,12 @@ const NOUN: Record<MeshSpec['kind'], string> = {
   text: 'mentions', ws: 'in', via: 'via', by: 'by', model: 'model', tag: 'label',
   when: 'within', on: 'during', cost: 'cost', tokens: 'tokens', turns: 'turns',
   is: 'is', has: 'has', tool: 'used tool', failed: 'failed', shell: 'shell', branch: 'branch', agent: 'agent',
-  at: 'at', dow: 'on', near: 'near',
+  at: 'at', dow: 'on', near: 'near', atlas: 'in',
 };
 
 /** How a mesh reads on its nameplate. */
 export function describe(spec: MeshSpec): { kind: string; value: string } {
+  if (spec.kind === 'atlas' && spec.token.place < 0) return { kind: spec.negate ? 'outside claim' : 'claim', value: spec.value };
   return { kind: spec.negate ? `not ${NOUN[spec.kind]}` : NOUN[spec.kind], value: spec.value };
 }
 
@@ -410,6 +422,8 @@ export function passes(spec: MeshSpec, c: Sample, now: number, offset: number, f
   let ok: boolean;
   // A meaning that has not been asked for (a draft, a failed search) holds nothing, turned over or not.
   if (spec.kind === 'near' && found === null) return true;
+  // Drawn on another survey: it keeps nothing, turned over or not (it never quietly keeps something else).
+  if (spec.kind === 'atlas' && spec.resurveyed) return false;
   switch (spec.kind) {
     case 'text': ok = found === null || found.has(c.id); break;
     case 'ws': ok = inWorkspace(spec.value, c.name, c.workspace); break;
@@ -432,6 +446,7 @@ export function passes(spec: MeshSpec, c: Sample, now: number, offset: number, f
     case 'at': ok = c.at !== 0 && inHours(c.at, offset, spec.from, spec.to); break;
     case 'dow': ok = c.at !== 0 && spec.days.includes(dowOf(c.at, offset)); break;
     case 'near': ok = found!.has(c.id); break;
+    case 'atlas': ok = found === null || found.has(c.id); break;
   }
   return spec.negate ? !ok : ok;
 }

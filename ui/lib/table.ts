@@ -673,7 +673,8 @@ function weaveOf(spec: MeshSpec | undefined): number {
   if (!spec) return WEAVE.words;
   switch (spec.kind as string) {
     case 'text': return WEAVE.words;
-    case 'near': return WEAVE.near;
+    // A place or a claim on the atlas is a meaning's, as `~` is.
+    case 'near': case 'atlas': return WEAVE.near;
     case 'when': case 'on': case 'at': case 'dow': return WEAVE.time;
     case 'cost': case 'tokens': case 'turns': return WEAVE.plate;
     case 'tool': case 'failed': case 'shell': return WEAVE.twist;

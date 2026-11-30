@@ -5,6 +5,7 @@
 import type { Result } from '../app.contract.d.ts';
 import { vendorOf } from './marks';
 import { parseMesh, passes, type MeshSpec } from './mesh';
+import { askAtlas } from './atlas/mesh';
 import { cleanOpening } from './opening';
 import type { Usage } from './economy';
 
@@ -416,6 +417,12 @@ export async function sifted(stack: string, draft: string, epoch: number, offset
   const parents = specs.some((spec) => spec.kind === 'has' && spec.value === 'agents') ? agentParents(all) : null;
   const asked = await Promise.all(specs.map(async (spec, m): Promise<{ found: Set<string> | null; failed: boolean; near: Near | null }> => {
     if (spec.kind === 'has') return { found: spec.value === 'agents' ? parents : null, failed: false, near: null };
+    // A place or a claim: the atlas, loaded once, says which conversations (no search, so a draft asks too).
+    if (spec.kind === 'atlas') {
+      const a = await askAtlas(spec.token);
+      spec.resurveyed = a.resurveyed;
+      return { found: a.found, failed: a.failed, near: null };
+    }
     // A meaning is asked for when it is committed, never while it is a draft.
     if (spec.kind === 'near' && m < committed.length) {
       try { const near = await nearTo(spec.value); return { found: new Set(near.ids), failed: false, near }; } catch { return { found: null, failed: true, near: null }; }
