@@ -122,9 +122,18 @@ _INDEXABLE = (
 # One spelling of the insert, two ways to reach the rows: the whole corpus, or a
 # staged scope. `{relations}` and `{predicate}` are the only parts that differ, so
 # the indexed columns and the indexability filter cannot drift between them.
+#: The rowid is explicit and equal to `event_content.rowid`, which is what makes a
+#: conversation's index rows addressable without reading the index: without it FTS5
+#: assigns its own rowids and the only way to find a conversation's rows is a
+#: predicate on the UNINDEXED `conversation_id`, i.e. a scan of the whole index
+#: (147 ms warm, 2.65 s cold on the production anchor — the delete half of every
+#: replacing push). `INSERT OR IGNORE` is what keeps an already-indexed row from
+#: becoming an IntegrityError, and FTS5 honours it (verified: the duplicate is
+#: ignored, not inserted twice).
 _INDEX_INSERT = """
-    INSERT INTO content_fts (text_content, event_content_id, event_id, conversation_id)
+    INSERT INTO content_fts (rowid, text_content, event_content_id, event_id, conversation_id)
     SELECT
+        ec.rowid,
         json_extract(ec.content, '$.text'),
         ec.id,
         ec.event_id,
@@ -152,6 +161,32 @@ def _scoped_relations(scope_table: str) -> str:
     )
 
 _SCOPE_TABLE = "_fts_scope"
+
+#: `derived_state` name carrying "the index's rowids are `event_content`'s rowids".
+#: Absent or dirty means unproven, and the prune falls back to the scan — see
+#: `storage/sqlite.delete_conversations`. A full rebuild sets it; anything that can
+#: renumber one side without the other (VACUUM, an older build's insert) clears it.
+ROWID_ALIGNMENT = "fts_rowids"
+
+
+def mark_rowids_aligned(conn: sqlite3.Connection) -> None:
+    """Record that this index's rowids are the content table's rowids."""
+    mark_clean(conn, ROWID_ALIGNMENT)
+
+
+def rowids_aligned(conn: sqlite3.Connection) -> bool:
+    """Whether a rowid-addressed prune is safe: proven aligned and not since dirtied.
+
+    Two independent preconditions, and both are load-bearing:
+
+    * the marker says a rebuild with explicit rowids produced this index, and
+    * the S2a `fts` flag is clean — because the dirty triggers live *in the
+      database* and fire under any build. A 0.14.0 process that inserts content
+      and indexes it its own way sets `fts` dirty (and cannot clear it: it does not
+      know about `derived_state`), so an old build's drift is always visible here
+      before it can be mistaken for alignment.
+    """
+    return not is_dirty(conn, ROWID_ALIGNMENT) and not is_dirty(conn, FTS)
 
 
 @contextmanager
@@ -262,6 +297,7 @@ def rebuild_fts_index(
     if conversation_ids is None:
         conn.execute("DELETE FROM content_fts")
         _insert_index_rows(conn)
+        mark_rowids_aligned(conn)
         # A full rebuild covers every row the flag could describe, so it alone
         # may clear unconditionally. The scoped branch below does not: it covers
         # the conversations it names, and its caller settles through a
