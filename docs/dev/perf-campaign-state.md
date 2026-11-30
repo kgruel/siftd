@@ -62,7 +62,7 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S3b | review follow-ups: sidecar tombstones, rollup flag generation, in-place v2→v3 | **merged** (`1d315b43`) |
 | S3c | cache validity across processes, identity covering index, committed-only `touched`, server baseline | **merged** (`9a16cb46`) |
 | S5 | ingest batching + `orjson` codec shim | not started |
-| S6a | the server around the merge: push off the loop, scheduled stats cache, O(1) planner stats | **landed** (`perf/s6a-push-server`) |
+| S6a | the server around the merge: push off the loop, scheduled stats cache, O(1) planner stats | **merged** (`c2a3d2dd`) |
 | S6b | inside `merge_database`: `_eligible_convs`, `foreign_key_check` scope, `tag_assignments` fan-out, FTS delete | not started |
 
 ### S1 — done, with what each item actually measured
