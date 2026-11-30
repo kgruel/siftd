@@ -6,6 +6,7 @@
 // sheet keeps them as `(v + 1) × 500`, 0 to 1000 on both axes, y as the wire has it. A claim's polygon is
 // written in these units (lib/atlas/mesh.ts), so a token means the same place whatever the window.
 import { getJson } from '../corpus';
+import { extentOf, type Extent } from './view';
 
 /** One named place (a cluster on the wire). */
 export interface AtlasCluster {
@@ -51,6 +52,8 @@ export interface AtlasData {
   clusters: AtlasCluster[];
   /** Conversation id to point index. */
   index: Map<string, number>;
+  /** Where the survey lies on the sheet: its home centre and padded half extents (lib/atlas/view.ts). */
+  extent: Extent;
 }
 
 /** A coordinate on the wire (-1 to 1) in sheet units (0 to 1000), to a thousandth. */
@@ -65,7 +68,7 @@ export function emptyAtlas(status: string, hint = ''): AtlasData {
   return {
     seq: 0, status, hint, survey: '', surveyedAt: '', method: '', model: '', dims: 0, neighboursKept: -1,
     indexed: 0, total: 0, placedLater: 0, unplaced: [], n: 0, ids: [], x: new Float32Array(0), y: new Float32Array(0),
-    cluster: new Int32Array(0), nn: new Int32Array(0), clusters: [], index: new Map(),
+    cluster: new Int32Array(0), nn: new Int32Array(0), clusters: [], index: new Map(), extent: { cx: 500, cy: 500, hx: 500, hy: 500 },
   };
 }
 
@@ -103,7 +106,7 @@ export function toAtlas(body: any, seq: number): AtlasData {
   }).filter((c) => c.id >= 0);
   const layout = body?.layout ?? {}, idx = body?.index ?? {}, unplaced = body?.unplaced ?? {};
   return {
-    seq, status, hint, n, ids, x, y, cluster, nn, clusters, index,
+    seq, status, hint, n, ids, x, y, cluster, nn, clusters, index, extent: extentOf(x, y, n),
     survey: str(layout.survey),
     surveyedAt: str(layout.surveyed_at),
     method: str(layout.method),

@@ -1,0 +1,355 @@
+// The relief: how many grains lie together, drawn as a surveyor draws ground. Pure: no clock, no drawing.
+//
+// 1. Density: every grain splatted onto a grid (bilinear, so a grain's mass is one whatever the cell), then
+//    smoothed by a Gaussian of `sigma` sheet units (separable, two passes), and read as grains a CELL, the
+//    legend's own unit: a square of the sheet `cell` units a side, chosen once a survey from a 1-2-5 run so
+//    the densest ground stands about seven doublings high.
+// 2. Levels that double (1, 2, 4, 8 … grains a cell), so the legend says it in three words. Every fifth is
+//    an index contour.
+// 3. Marching squares at each level, the saddles settled by the cell's mean, chained edge to edge into
+//    polylines, never closed with closePath (Chrome's is linear in the path: README): a ring is a polyline
+//    that comes back to its first vertex. Simplified (Douglas-Peucker) to a tolerance in sheet units.
+// 4. The sun's side (Tanaka): each segment's downhill normal against the one sun, upper left. Facing it
+//    the slope is lit (thin, light), facing away it is in shade (ink, heavier), between it is plain: three
+//    hard steps, no gradient. By Night nothing is lit: the draw paints every step the same chalk.
+//
+// The ground is the whole archive, whatever the sift: it is computed once a survey, and again only for the
+// window when the view settles zoomed in (finer cells over the same smoothed ground, so the same hills).
+
+/** Facing steps: lit, plain, shade. */
+export const LIT = 0, PLAIN = 1, SHADE = 2;
+/** The one sun, upper left: the unit vector toward it, in sheet coordinates (y down). */
+export const SUN: readonly [number, number] = [-Math.SQRT1_2, -Math.SQRT1_2];
+/** A segment's facing (its downhill normal against the sun) past this is lit, below its negative in shade. */
+export const FACING_CUT = 0.38;
+/** Every fifth level is an index contour. */
+export const INDEX_EVERY = 5;
+/** The legend's cell sides on offer, sheet units (a 1-2-5 run). */
+export const CELLS = [2, 2.5, 4, 5, 8, 10, 16, 20, 25, 40, 50] as const;
+/** The densest ground stands about this many doublings high. */
+export const TOP_LEVELS = 7;
+
+export interface Grid {
+  /** Its top-left corner and cell side, sheet units; nx by ny samples, at cell corners. */
+  x0: number;
+  y0: number;
+  s: number;
+  nx: number;
+  ny: number;
+  /** Grains a legend cell, sample (i, j) at `v[j * nx + i]`. */
+  v: Float32Array;
+}
+
+/** The smoothing bandwidth for a survey of n grains (sheet units): wider as the sheet is sparser (n to the -1/6, a 2-D kernel's rule). */
+export const sigmaOf = (n: number): number => Math.min(14, Math.max(3, 4.6 * Math.pow(20000 / Math.max(1, n), 1 / 6)));
+
+/** A Gaussian's taps for sigma in cells, out to three sigma, summing to one. */
+export function gaussian(sc: number): Float32Array {
+  const r = Math.max(1, Math.ceil(3 * sc));
+  const k = new Float32Array(2 * r + 1);
+  let sum = 0;
+  for (let i = -r; i <= r; i++) { const w = Math.exp(-(i * i) / (2 * sc * sc)); k[i + r] = w; sum += w; }
+  for (let i = 0; i < k.length; i++) k[i]! /= sum;
+  return k;
+}
+
+/** One separable pass along x (dir 0) or y (dir 1), clamped at the edges as zero. */
+function pass(src: Float32Array, nx: number, ny: number, k: Float32Array, dir: number): Float32Array {
+  const out = new Float32Array(src.length), r = (k.length - 1) >> 1;
+  if (dir === 0) {
+    for (let j = 0; j < ny; j++) {
+      const row = j * nx;
+      for (let i = 0; i < nx; i++) {
+        const v = src[row + i]!;
+        if (v === 0) continue;
+        const a = Math.max(0, i - r), b = Math.min(nx - 1, i + r);
+        for (let q = a; q <= b; q++) out[row + q]! += v * k[q - i + r]!;
+      }
+    }
+  } else {
+    for (let j = 0; j < ny; j++) {
+      const a = Math.max(0, j - r), b = Math.min(ny - 1, j + r);
+      for (let q = a; q <= b; q++) {
+        const w = k[q - j + r]!, from = j * nx, to = q * nx;
+        for (let i = 0; i < nx; i++) { const v = src[from + i]!; if (v !== 0) out[to + i]! += v * w; }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The density over a box of the sheet: grains a legend cell (`cell` units a side), sampled every `s` units,
+ * smoothed by `sigma` units. Grains outside the box by more than three sigma are left out (they add nothing).
+ */
+export function densityGrid(x: Float32Array, y: Float32Array, n: number, bx0: number, by0: number, bx1: number, by1: number, s: number, sigma: number, cell: number): Grid {
+  const nx = Math.max(2, Math.ceil((bx1 - bx0) / s) + 1), ny = Math.max(2, Math.ceil((by1 - by0) / s) + 1);
+  const raw = new Float32Array(nx * ny);
+  const reach = 3 * sigma;
+  for (let p = 0; p < n; p++) {
+    const px = x[p]!, py = y[p]!;
+    if (px < bx0 - reach || px > bx1 + reach || py < by0 - reach || py > by1 + reach) continue;
+    const fx = (px - bx0) / s, fy = (py - by0) / s;
+    const i = Math.floor(fx), j = Math.floor(fy), u = fx - i, w = fy - j;
+    // A grain past the box's edge but within reach still warms it: its mass lands on the nearest edge sample.
+    const ci = (q: number) => Math.min(nx - 1, Math.max(0, q)), cj = (q: number) => Math.min(ny - 1, Math.max(0, q));
+    raw[cj(j) * nx + ci(i)]! += (1 - u) * (1 - w);
+    raw[cj(j) * nx + ci(i + 1)]! += u * (1 - w);
+    raw[cj(j + 1) * nx + ci(i)]! += (1 - u) * w;
+    raw[cj(j + 1) * nx + ci(i + 1)]! += u * w;
+  }
+  const k = gaussian(sigma / s);
+  const v = pass(pass(raw, nx, ny, k, 0), nx, ny, k, 1);
+  // Mass a sample is grains in an s-by-s square; a legend cell is (cell / s)^2 of them.
+  const scale = (cell * cell) / (s * s);
+  for (let q = 0; q < v.length; q++) v[q]! *= scale;
+  return { x0: bx0, y0: by0, s, nx, ny, v };
+}
+
+/** The density at a sheet point, bilinear between samples (0 outside the grid). */
+export function densityAt(g: Grid, x: number, y: number): number {
+  const fx = (x - g.x0) / g.s, fy = (y - g.y0) / g.s;
+  const i = Math.floor(fx), j = Math.floor(fy);
+  if (i < 0 || j < 0 || i >= g.nx - 1 || j >= g.ny - 1) return 0;
+  const u = fx - i, w = fy - j, v = g.v, o = j * g.nx + i;
+  return v[o]! * (1 - u) * (1 - w) + v[o + 1]! * u * (1 - w) + v[o + g.nx]! * (1 - u) * w + v[o + g.nx + 1]! * u * w;
+}
+
+/** The gradient at a sheet point (uphill), central differences on the bilinear surface. */
+export function gradientAt(g: Grid, x: number, y: number): [number, number] {
+  const d = g.s * 0.5;
+  return [(densityAt(g, x + d, y) - densityAt(g, x - d, y)) / (2 * d), (densityAt(g, x, y + d) - densityAt(g, x, y - d)) / (2 * d)];
+}
+
+/** The legend's cell for a survey: the side from CELLS whose densest ground stands about TOP_LEVELS doublings. */
+export function cellFor(peakAtUnit: number): number {
+  // Density scales with the cell's area: at side c the peak is peakAtUnit * c^2. Aim it at 2^(TOP_LEVELS - 0.5).
+  const aim = Math.pow(2, TOP_LEVELS - 0.5);
+  let best: number = CELLS[0], err = Infinity;
+  for (const c of CELLS) {
+    const e = Math.abs(Math.log2(Math.max(1e-9, peakAtUnit * c * c)) - Math.log2(aim));
+    if (e < err) { err = e; best = c; }
+  }
+  return best;
+}
+
+/** The levels that double from one grain a cell up to the densest ground. */
+export function levelsUpTo(peak: number): number[] {
+  const out: number[] = [];
+  for (let l = 1; l <= peak && out.length < 16; l *= 2) out.push(l);
+  return out;
+}
+
+// ---- Marching squares --------------------------------------------------------------------------------
+
+/** Polylines in sheet units, flat: polyline q runs over vertices start[q] to start[q + 1] - 1. */
+export interface Lines {
+  xy: Float32Array;
+  start: Int32Array;
+  /** Per polyline, its level's index (0 is one grain a cell). */
+  level: Uint8Array;
+  /** Per vertex, the facing of the segment from it to the next (LIT, PLAIN, SHADE); the last vertex's is unused. */
+  step: Uint8Array;
+  /** Segments in all, for the budget. */
+  segments: number;
+}
+
+// The 16 cases: corners tl=8, tr=4, br=2, bl=1 above the level; edges top 0, right 1, bottom 2, left 3.
+// Each case's segments as pairs of edges (5 and 10, the saddles, are settled by the cell's mean below).
+const CASES: readonly (readonly number[])[] = [
+  [], [3, 2], [2, 1], [3, 1], [0, 1], [], [0, 2], [3, 0],
+  [3, 0], [0, 2], [], [0, 1], [3, 1], [2, 1], [3, 2], [],
+];
+
+/** One level's contour segments, each endpoint keyed by the grid edge it crosses, then chained. */
+function contour(g: Grid, level: number): number[][] {
+  const { nx, ny, v } = g;
+  // Edge ids: horizontal edge (i, j)-(i+1, j) is j*(nx-1)+i; vertical edge (i, j)-(i, j+1) is H + j*nx + i.
+  const H = (nx - 1) * ny;
+  const pos = new Map<number, [number, number]>();
+  const at = (e: number): [number, number] => {
+    let p = pos.get(e);
+    if (p) return p;
+    if (e < H) {
+      const j = Math.floor(e / (nx - 1)), i = e - j * (nx - 1);
+      const a = v[j * nx + i]!, b = v[j * nx + i + 1]!;
+      const t = (level - a) / (b - a);
+      p = [g.x0 + (i + t) * g.s, g.y0 + j * g.s];
+    } else {
+      const f = e - H, j = Math.floor(f / nx), i = f - j * nx;
+      const a = v[j * nx + i]!, b = v[(j + 1) * nx + i]!;
+      const t = (level - a) / (b - a);
+      p = [g.x0 + i * g.s, g.y0 + (j + t) * g.s];
+    }
+    pos.set(e, p);
+    return p;
+  };
+  const segA: number[] = [], segB: number[] = [];
+  for (let j = 0; j < ny - 1; j++) {
+    for (let i = 0; i < nx - 1; i++) {
+      const tl = v[j * nx + i]!, tr = v[j * nx + i + 1]!, br = v[(j + 1) * nx + i + 1]!, bl = v[(j + 1) * nx + i]!;
+      const c = (tl >= level ? 8 : 0) | (tr >= level ? 4 : 0) | (br >= level ? 2 : 0) | (bl >= level ? 1 : 0);
+      if (c === 0 || c === 15) continue;
+      const e = [j * (nx - 1) + i, H + j * nx + i + 1, (j + 1) * (nx - 1) + i, H + j * nx + i];
+      let pairs: readonly number[] = CASES[c]!;
+      if (c === 5 || c === 10) {
+        const mid = (tl + tr + br + bl) / 4 >= level;
+        // 5: tr and bl high. A high middle joins them (the ground runs through): cut off tl and br.
+        pairs = c === 5 ? (mid ? [3, 0, 2, 1] : [0, 1, 3, 2]) : (mid ? [0, 1, 3, 2] : [3, 0, 2, 1]);
+      }
+      for (let q = 0; q < pairs.length; q += 2) { segA.push(e[pairs[q]!]!); segB.push(e[pairs[q + 1]!]!); }
+    }
+  }
+  // Chain: each edge is the end of at most two segments.
+  const ends = new Map<number, number[]>();
+  for (let s = 0; s < segA.length; s++) {
+    for (const e of [segA[s]!, segB[s]!]) { const l = ends.get(e); if (l) l.push(s); else ends.set(e, [s]); }
+  }
+  const used = new Uint8Array(segA.length);
+  const out: number[][] = [];
+  const walk = (s0: number, from: number): number[] => {
+    // From edge `from` along segment s0, then onward while the far edge has an unused segment.
+    const pts: number[] = [];
+    let s = s0, e = from;
+    const p0 = at(e);
+    pts.push(p0[0], p0[1]);
+    for (;;) {
+      used[s] = 1;
+      const next = segA[s] === e ? segB[s]! : segA[s]!;
+      const p = at(next);
+      pts.push(p[0], p[1]);
+      const l = ends.get(next)!;
+      const t = l.find((q) => !used[q]);
+      if (t === undefined) break;
+      s = t; e = next;
+    }
+    return pts;
+  };
+  // Open lines first (they start at an edge with one segment), then rings.
+  for (const [e, l] of ends) if (l.length === 1 && !used[l[0]!]) out.push(walk(l[0]!, e));
+  for (let s = 0; s < segA.length; s++) if (!used[s]) out.push(walk(s, segA[s]!));
+  return out;
+}
+
+/** Douglas-Peucker on a flat polyline, to `tol` units; the ends kept (a ring keeps its closing vertex). */
+export function simplify(pts: number[], tol: number): number[] {
+  const n = pts.length / 2;
+  if (n <= 2 || tol <= 0) return pts;
+  const keep = new Uint8Array(n);
+  keep[0] = 1; keep[n - 1] = 1;
+  const stack: number[] = [0, n - 1];
+  const t2 = tol * tol;
+  while (stack.length > 0) {
+    const b = stack.pop()!, a = stack.pop()!;
+    const ax = pts[2 * a]!, ay = pts[2 * a + 1]!, bx = pts[2 * b]!, by = pts[2 * b + 1]!;
+    const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+    let far = -1, best = t2;
+    for (let i = a + 1; i < b; i++) {
+      const px = pts[2 * i]! - ax, py = pts[2 * i + 1]! - ay;
+      let d: number;
+      if (L === 0) d = px * px + py * py;
+      else { const c = (px * dy - py * dx); d = (c * c) / L; }
+      if (d > best) { best = d; far = i; }
+    }
+    if (far >= 0) { keep[far] = 1; stack.push(a, far, far, b); }
+  }
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) if (keep[i]) out.push(pts[2 * i]!, pts[2 * i + 1]!);
+  return out;
+}
+
+/** A segment's facing step from its downhill normal against the sun. */
+export function facingOf(gx: number, gy: number): number {
+  const m = Math.hypot(gx, gy);
+  if (m === 0) return PLAIN;
+  // Downhill is minus the gradient.
+  const d = (-gx * SUN[0] - gy * SUN[1]) / m;
+  return d > FACING_CUT ? LIT : d < -FACING_CUT ? SHADE : PLAIN;
+}
+
+/** Every level's contours over a grid, simplified to `tol` units, each segment's facing found. */
+export function contours(g: Grid, levels: readonly number[], tol: number): Lines {
+  const xy: number[] = [], start: number[] = [], level: number[] = [], step: number[] = [];
+  let segments = 0;
+  levels.forEach((l, li) => {
+    for (const raw of contour(g, l)) {
+      const pts = simplify(raw, tol);
+      const n = pts.length / 2;
+      if (n < 2) continue;
+      start.push(xy.length / 2);
+      level.push(li);
+      for (let i = 0; i < n; i++) {
+        xy.push(pts[2 * i]!, pts[2 * i + 1]!);
+        if (i < n - 1) {
+          const [gx, gy] = gradientAt(g, (pts[2 * i]! + pts[2 * i + 2]!) / 2, (pts[2 * i + 1]! + pts[2 * i + 3]!) / 2);
+          step.push(facingOf(gx, gy));
+        } else step.push(PLAIN);
+      }
+      segments += n - 1;
+    }
+  });
+  start.push(xy.length / 2);
+  return { xy: Float32Array.from(xy), start: Int32Array.from(start), level: Uint8Array.from(level), step: Uint8Array.from(step), segments };
+}
+
+export const isIndex = (levelIndex: number): boolean => (levelIndex + 1) % INDEX_EVERY === 0;
+
+// ---- A survey's relief --------------------------------------------------------------------------------
+
+export interface Relief {
+  /** The atlas it is of (its `seq`). */
+  seq: number;
+  sigma: number;
+  /** The legend's cell side, sheet units; the levels in grains a cell. */
+  cell: number;
+  levels: number[];
+  /** The whole survey's grid and contours (the window's, finer, are made when a view settles). */
+  grid: Grid;
+  lines: Lines;
+  /** Per cluster id, its summit: the member standing on the densest ground, and that density. */
+  summits: Map<number, { x: number; y: number; d: number; i: number }>;
+  /** Per cluster id, the box round its members (sheet units), for a glide that frames it. */
+  boxes: Map<number, [number, number, number, number]>;
+  ms: number;
+}
+
+/** The base grid's samples across the survey's long side. */
+export const BASE_SAMPLES = 360;
+
+/** The whole survey's relief: its bandwidth, its legend's cell and levels, its contours, its summits. */
+export function reliefOf(seq: number, x: Float32Array, y: Float32Array, n: number, cluster: Int32Array, box: { x0: number; y0: number; x1: number; y1: number }): Relief {
+  const sigma = sigmaOf(n);
+  const span = Math.max(box.x1 - box.x0, box.y1 - box.y0);
+  const s = Math.max(sigma / 4, span / BASE_SAMPLES);
+  const m = 3 * sigma;
+  // First at a unit cell, to find the peak; then the legend's cell is chosen and the grid rescaled.
+  const g = densityGrid(x, y, n, box.x0 - m, box.y0 - m, box.x1 + m, box.y1 + m, s, sigma, 1);
+  let peak = 0;
+  for (let q = 0; q < g.v.length; q++) if (g.v[q]! > peak) peak = g.v[q]!;
+  const cell = cellFor(peak);
+  const c2 = cell * cell;
+  for (let q = 0; q < g.v.length; q++) g.v[q]! *= c2;
+  const levels = levelsUpTo(peak * c2);
+  const summits = new Map<number, { x: number; y: number; d: number; i: number }>();
+  const boxes = new Map<number, [number, number, number, number]>();
+  for (let i = 0; i < n; i++) {
+    const c = cluster[i]!;
+    if (c < 0) continue;
+    const d = densityAt(g, x[i]!, y[i]!);
+    const top = summits.get(c);
+    if (!top || d > top.d) summits.set(c, { x: x[i]!, y: y[i]!, d, i });
+    const b = boxes.get(c);
+    if (!b) boxes.set(c, [x[i]!, y[i]!, x[i]!, y[i]!]);
+    else { if (x[i]! < b[0]) b[0] = x[i]!; if (y[i]! < b[1]) b[1] = y[i]!; if (x[i]! > b[2]) b[2] = x[i]!; if (y[i]! > b[3]) b[3] = y[i]!; }
+  }
+  return { seq, sigma, cell, levels, grid: g, lines: contours(g, levels, s * 0.35), summits, boxes, ms: 0 };
+}
+
+/** The window's contours when the view settles zoomed in: finer samples over the same smoothed ground. */
+export function windowLines(r: Relief, x: Float32Array, y: Float32Array, n: number, wx0: number, wy0: number, wx1: number, wy1: number, unitPx: number): Lines {
+  // About a sample every 3 px, never finer than an eighth of the bandwidth nor coarser than the base grid.
+  const s = Math.min(r.grid.s, Math.max(r.sigma / 8, 3 / unitPx));
+  const m = 2 * s;
+  const g = densityGrid(x, y, n, wx0 - m, wy0 - m, wx1 + m, wy1 + m, s, r.sigma, r.cell);
+  return contours(g, r.levels, Math.max(s * 0.3, 0.3 / unitPx));
+}

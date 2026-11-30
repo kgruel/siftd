@@ -1,0 +1,231 @@
+// The atlas's sheet (lib/atlas): the view maths, the relief and its contours, the sun's side of a stretch,
+// the names that print, a claim closed and its token round trip, and the map from the corpus to the sheet.
+// The wire and the sources are tests/atlas.test.ts; the mesh is tests/atlas-mesh.test.ts.
+import { expect, test } from 'bun:test';
+import { COLLAR, between, clampCentre, ease, extentOf, fitScale, frameBox, toPxX, toPxY, toSheetX, toSheetY, viewOf, zoomAbout } from '../lib/atlas/view';
+import { LIT, PLAIN, SHADE, cellFor, contours, densityAt, densityGrid, facingOf, isIndex, levelsUpTo, reliefOf, simplify } from '../lib/atlas/relief';
+import { fitTitle, labelsAt, nameBlock, nameParts, trackOf, type PlaceIn } from '../lib/atlas/names';
+import { claimOf, closeClaim, papersOf } from '../lib/atlas/claim';
+import { CLAIM_MAX, claimToken, inPolygon, readAtlasToken } from '../lib/atlas/mesh';
+import { corpusOf, costSteps, keeps, UNPRICED } from '../lib/atlas/sheet';
+import { claimsIn } from '../lib/atlas/draw';
+import { squareOf, toAtlas } from '../lib/atlas/data';
+import { blankTargets, HELD } from '../lib/field/store';
+import { stampWidth } from '../lib/type';
+import { ATLAS_WIRE as WIRE } from './fixtures';
+
+// canon() as app.contract writes it: a token lowercased, its spaces taken out.
+const canon = (t: string) => t.trim().toLowerCase();
+
+const E = { cx: 500, cy: 400, hx: 300, hy: 150 };
+
+test('the fit: the survey inside the collar with one scale for both axes, the narrower side deciding', () => {
+  // 1000 by 500 px less the collar: 964 / 600 across, 464 / 300 down; down decides.
+  expect(fitScale(E, 1000, 500)).toBeCloseTo((500 - 2 * COLLAR) / 300, 9);
+  const v = viewOf(E, 1000, 500, -1, -1, 1);
+  expect([v.cx, v.cy]).toEqual([500, 400]);
+  // The home centre is the middle of the box; a sheet point and its px go there and back.
+  expect(toPxX(v, 500)).toBe(500);
+  expect(toPxY(v, 400)).toBe(250);
+  expect(toSheetX(v, toPxX(v, 612.5))).toBeCloseTo(612.5, 9);
+  expect(toSheetY(v, toPxY(v, 333))).toBeCloseTo(333, 9);
+  // The extent of points: their box, padded 5%, never thinner than 50 a side.
+  const ex = extentOf(new Float32Array([100, 300]), new Float32Array([500, 500]), 2);
+  expect([ex.cx, ex.cy, ex.hx, ex.hy]).toEqual([200, 500, 105, 50]);
+});
+
+test('zoom about a point keeps the sheet point under it, and the clamp keeps the map on the survey', () => {
+  const v = viewOf(E, 1000, 500, -1, -1, 2);
+  const px = 800, py = 120;
+  const sx = toSheetX(v, px), sy = toSheetY(v, py);
+  const k2 = v.k * 1.5;
+  const [cx, cy] = zoomAbout(v, px, py, k2);
+  const w = { ...v, cx, cy, k: k2 };
+  expect(toSheetX(w, px)).toBeCloseTo(sx, 9);
+  expect(toSheetY(w, py)).toBeCloseTo(sy, 9);
+  // At zoom 1 the whole survey shows: any centre asked is its middle.
+  expect(clampCentre(E, 1000, 500, 1, 900, 10)).toEqual([500, 400]);
+  // Zoomed 4: the half view across is 964 / (2 k), and the centre stops that far inside the survey's edge.
+  const k = fitScale(E, 1000, 500) * 4, hw = (1000 - 2 * COLLAR) / (2 * k);
+  const [x] = clampCentre(E, 1000, 500, 4, 10_000, 400);
+  expect(x).toBeCloseTo(500 + 300 - hw, 9);
+  // The app.contract sums (`acx`, `atlasSet`) are these: spanX is 2 hx.
+  const spanX = 2 * E.hx, ak0 = Math.min((1000 - 36) / spanX, (500 - 36) / (2 * E.hy));
+  expect(ak0).toBeCloseTo(fitScale(E, 1000, 500), 9);
+  // The wheel's sum: the new centre from the pointer, the zoom before and after.
+  const z1 = 2, z2 = 3, ux = (px - 1000 / 2) / ak0;
+  expect(v.cx + ux * (1 / z1 - 1 / z2)).toBeCloseTo(cx, 9);
+});
+
+test('a glide moves every point on a straight line at the curve’s pace; the curve runs 0 to 1 and eases out', () => {
+  const a = viewOf(E, 1000, 500, 450, 380, 2), b = viewOf(E, 1000, 500, 620, 430, 5);
+  for (const p of [0, 0.25, 0.5, 0.9, 1]) {
+    const m = between(a, b, p);
+    for (const [x, y] of [[300, 300], [700, 450], [512, 401]] as const) {
+      expect(toPxX(m, x)).toBeCloseTo(toPxX(a, x) + (toPxX(b, x) - toPxX(a, x)) * p, 6);
+      expect(toPxY(m, y)).toBeCloseTo(toPxY(a, y) + (toPxY(b, y) - toPxY(a, y)) * p, 6);
+    }
+  }
+  expect(ease(0)).toBe(0);
+  expect(ease(1)).toBe(1);
+  expect(ease(0.5)).toBeGreaterThan(0.85);
+  // Framing a place: a zoom between 2 and 16, centred on its box.
+  const f = frameBox(E, 1000, 500, 480, 390, 520, 410);
+  expect([f.x, f.y]).toEqual([500, 400]);
+  expect(f.z).toBeGreaterThanOrEqual(2);
+  expect(f.z).toBeLessThanOrEqual(16);
+});
+
+test('the density grid holds each grain whole, and reads in grains a cell', () => {
+  const n = 400, x = new Float32Array(n), y = new Float32Array(n);
+  for (let i = 0; i < n; i++) { x[i] = 500 + ((i * 37) % 21) - 10; y[i] = 500 + ((i * 53) % 21) - 10; }
+  const g = densityGrid(x, y, n, 400, 400, 600, 600, 2, 5, 1);
+  // Mass: the sum of grains a unit cell over the grid's area is the count.
+  let sum = 0;
+  for (const v of g.v) sum += v;
+  expect(sum * g.s * g.s).toBeCloseTo(n, 0);
+  // Densest at the middle, nothing far out; a cell four times the area reads four times the grains.
+  expect(densityAt(g, 500, 500)).toBeGreaterThan(densityAt(g, 520, 500));
+  expect(densityAt(g, 595, 595)).toBeLessThan(0.01);
+  const g4 = densityGrid(x, y, n, 400, 400, 600, 600, 2, 5, 2);
+  expect(densityAt(g4, 500, 500)).toBeCloseTo(4 * densityAt(g, 500, 500), 3);
+  // The levels double from one up to the peak; every fifth is an index line; the cell aims the peak at about 2^6.5.
+  expect(levelsUpTo(70)).toEqual([1, 2, 4, 8, 16, 32, 64]);
+  expect([0, 1, 2, 3, 4, 9].map(isIndex)).toEqual([false, false, false, false, true, true]);
+  const c = cellFor(0.5);
+  expect(Math.abs(Math.log2(0.5 * c * c) - 6.5)).toBeLessThan(1.2);
+});
+
+test('marching squares on a known cone: one ring a level, unclosed (it ends where it began), of the right radius', () => {
+  // A cone of height 10 at (50, 50): v = max(0, 10 - r / 4); the level 6 ring has radius 16.
+  const nx = 101, ny = 101, v = new Float32Array(nx * ny);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) v[j * nx + i] = Math.max(0, 10 - Math.hypot(i - 50, j - 50) / 4);
+  const g = { x0: 0, y0: 0, s: 1, nx, ny, v };
+  const lines = contours(g, [2, 6], 0);
+  expect(lines.start.length - 1).toBe(2);
+  for (let q = 0; q < 2; q++) {
+    const a = lines.start[q]!, b = lines.start[q + 1]! - 1;
+    // A ring comes back to its first vertex by a line, never by closePath.
+    expect(lines.xy[2 * a]).toBeCloseTo(lines.xy[2 * b]!, 6);
+    expect(lines.xy[2 * a + 1]).toBeCloseTo(lines.xy[2 * b + 1]!, 6);
+    const R = q === 0 ? 32 : 16;
+    for (let i = a; i <= b; i++) expect(Math.abs(Math.hypot(lines.xy[2 * i]! - 50, lines.xy[2 * i + 1]! - 50) - R)).toBeLessThan(0.6);
+  }
+  // Simplifying keeps a ring's ends and drops what lies within the tolerance.
+  const raw = [0, 0, 1, 0.01, 2, 0, 3, 0.01, 4, 0];
+  expect(simplify(raw, 0.1)).toEqual([0, 0, 4, 0]);
+  expect(simplify(raw, 0.001).length).toBe(raw.length);
+});
+
+test('the sun’s side of a stretch: lit facing the upper left, in shade facing away, plain across', () => {
+  // The gradient points uphill; downhill toward the sun (upper left, y down) is lit.
+  expect(facingOf(1, 1)).toBe(LIT); // uphill down-right: the slope falls to the upper left
+  expect(facingOf(-1, -1)).toBe(SHADE);
+  expect(facingOf(1, -1)).toBe(PLAIN);
+  expect(facingOf(0, 0)).toBe(PLAIN);
+  // On the cone, the upper-left stretch of a ring is lit and the lower-right in shade.
+  const nx = 61, v = new Float32Array(nx * nx);
+  for (let j = 0; j < nx; j++) for (let i = 0; i < nx; i++) v[j * nx + i] = Math.max(0, 10 - Math.hypot(i - 30, j - 30) / 3);
+  const lines = contours({ x0: 0, y0: 0, s: 1, nx, ny: nx, v }, [5], 0);
+  let ul = 0, ulLit = 0, lr = 0, lrShade = 0;
+  for (let i = lines.start[0]!; i < lines.start[1]! - 1; i++) {
+    const mx = (lines.xy[2 * i]! + lines.xy[2 * i + 2]!) / 2 - 30, my = (lines.xy[2 * i + 1]! + lines.xy[2 * i + 3]!) / 2 - 30;
+    if (mx < -5 && my < -5) { ul++; if (lines.step[i] === LIT) ulLit++; }
+    if (mx > 5 && my > 5) { lr++; if (lines.step[i] === SHADE) lrShade++; }
+  }
+  expect(ul).toBeGreaterThan(3);
+  expect(ulLit).toBe(ul);
+  expect(lrShade).toBe(lr);
+});
+
+test('a survey’s relief: one ring at least round a cluster, its summit on a real member, its box round its members', () => {
+  const a = toAtlas(WIRE, 11);
+  const r = reliefOf(a.seq, a.x, a.y, a.n, a.cluster, { x0: 0, y0: 150, x1: 1000, y1: 700 });
+  expect(r.levels[0]).toBe(1);
+  expect(r.lines.segments).toBeGreaterThan(0);
+  const top = r.summits.get(0)!;
+  expect([...a.x].some((x, i) => x === top.x && a.y[i] === top.y)).toBe(true);
+  expect(r.boxes.get(1)).toEqual([750, 550, 1000, 650]);
+});
+
+test('a two-part name sets its first part as the stamp and the rest beneath; a long one is cut, never past the face', () => {
+  expect(nameParts('siftd / pan')).toEqual({ stamp: 'SIFTD', term: 'pan' });
+  expect(nameParts('stream-archiver / youtube')).toEqual({ stamp: 'STREAM-ARCHIVER', term: 'youtube' });
+  expect(nameParts('lean / interop / proof')).toEqual({ stamp: 'LEAN', term: 'interop / proof' });
+  expect(nameParts('one')).toEqual({ stamp: 'ONE', term: '' });
+  expect(nameParts('a-very-long-workspace-name / x').stamp).toBe('A-VERY-LONG.');
+  expect(nameParts('café / x').stamp).toBe('CAF');
+  expect(trackOf(100, 100)).toBe(3);
+  expect(trackOf(30, 100)).toBe(1);
+  expect(trackOf(10, 100)).toBe(0);
+  expect(trackOf(100, 100, 15)).toBe(1);
+  // The block is counted as the view sets it: the key's padding and border, the stamp tracked on every letter.
+  const b = nameBlock('SIFTD', '93', 3, 'pan');
+  expect(b.w).toBe(Math.ceil(Math.max(stampWidth('SIFTD') + 15 + 11, 3 * 7.15 + 5 + 7 + 2 + 2 * 7.15 + 4)) + 4);
+  expect(fitTitle('short')).toBe('short');
+  expect(fitTitle('word '.repeat(80)).endsWith('…')).toBe(true);
+});
+
+test('names print large places first, never two overlapping, all inside the map; zoomed in, more find room', () => {
+  const v1 = viewOf(E, 1000, 500, -1, -1, 1);
+  const places: PlaceIn[] = Array.from({ length: 30 }, (_, i) => ({ id: i, name: `place${i} / term`, size: 300 - i * 7, x: 300 + (i % 6) * 20, y: 300 + Math.floor(i / 6) * 20, token: `atlas:c${i}@abc`, on: false }));
+  const at1 = labelsAt(v1, places, [], 1, 20000);
+  const boxes = at1.map((l) => [Math.round(toPxX(v1, l.x)) + l.dx, Math.round(toPxY(v1, l.y)) + l.dy, l.w, l.h] as const);
+  for (let i = 0; i < boxes.length; i++) {
+    const [x, y, w, h] = boxes[i]!;
+    expect(x).toBeGreaterThanOrEqual(COLLAR);
+    expect(y).toBeGreaterThanOrEqual(COLLAR);
+    expect(x + w).toBeLessThanOrEqual(1000 - COLLAR);
+    expect(y + h).toBeLessThanOrEqual(500 - COLLAR);
+    for (let j = 0; j < i; j++) {
+      const [a, b, c, d] = boxes[j]!;
+      expect(x < a + c && a < x + w && y < b + d && b < y + h).toBe(false);
+    }
+  }
+  expect(at1[0]!.place).toBe(0);
+  const v4 = viewOf(E, 1000, 500, 350, 340, 4);
+  expect(labelsAt(v4, places, [], 4, 2000).length).toBeGreaterThan(at1.length);
+});
+
+test('a claim is closed and simplified to at most 24 vertices, and its token survives canon() and reads back', () => {
+  const raw: number[] = [];
+  for (let k = 0; k < 400; k++) { const t = (k / 400) * Math.PI * 2; raw.push(500 + 100 * Math.cos(t) + (k % 3) * 0.01, 400 + 60 * Math.sin(t)); }
+  const poly = closeClaim(raw);
+  expect(poly.length / 2).toBeLessThanOrEqual(CLAIM_MAX);
+  expect(poly.length / 2).toBeGreaterThanOrEqual(6);
+  const tok = claimToken(poly, '5F1C9A2E');
+  expect(tok.length).toBeLessThanOrEqual(400);
+  expect(tok.includes(' ') || tok.includes('|')).toBe(false);
+  const back = readAtlasToken(canon(tok).slice(6))!;
+  expect(back.survey).toBe('5f1c9a');
+  expect(back.poly).toEqual(poly);
+  expect(inPolygon(500, 400, back.poly)).toBe(true);
+  expect(inPolygon(650, 400, back.poly)).toBe(false);
+  expect(claimOf('1,2,3')).toEqual([]);
+  expect(claimOf('')).toEqual([]);
+  expect(closeClaim([1, 2, 3, 4])).toEqual([]);
+  // The claims a stack and a draft hold, on this survey only: committed, then drafted; turned over said so.
+  const ks = claimsIn(`in:siftd|-${tok.toLowerCase()}`, tok.toLowerCase(), '5f1c9a2e');
+  expect(ks.map((k) => [k.draft, k.negate])).toEqual([[false, true], [true, false]]);
+  expect(claimsIn(tok.toLowerCase(), '', 'deadbeef')).toEqual([]);
+});
+
+test('a claim’s papers: the grains inside, the kept of them, their cost; the corpus mapped onto the sheet once', () => {
+  const a = toAtlas(WIRE, 21);
+  // The corpus in its own order: b1, a1, a2, a3, x (not on the sheet); a1 held; b1 unpriced.
+  const t = blankTargets(5);
+  (t as { ids: readonly string[] }).ids = ['b1', 'a1', 'a2', 'a3', 'x'];
+  t.f.set([0, HELD, 0, 0, 0]);
+  t.cost.set([NaN, 3, 2.5, 1, 9]);
+  const of = corpusOf(a, t);
+  expect([...of]).toEqual([1, 2, 3, 0, -1, -1]);
+  expect(corpusOf(a, t)).toBe(of);
+  expect([0, 1, 2, 3].map((p) => keeps(t, of, p))).toEqual([false, true, true, true]);
+  // Round cluster 0 (x 50 to 150, y 200 to 300).
+  const papers = papersOf([20, 180, 180, 180, 180, 320, 20, 320], a, t, null, squareOf);
+  expect([papers.count, papers.kept, papers.cost, papers.squares]).toEqual([3, 2, '$3.50', 'A2 to B4']);
+  // Cost steps: four by the priced costs' 40th, 75th and 93rd percentiles; unpriced apart.
+  const steps = costSteps(Float32Array.from([NaN, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
+  expect(steps[0]).toBe(UNPRICED);
+  expect([...steps.slice(1)]).toEqual([0, 0, 0, 0, 1, 1, 1, 2, 2, 3]);
+});

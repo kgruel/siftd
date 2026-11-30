@@ -610,10 +610,49 @@ shape AtlasPlace
   size: number
   kept: number
   cost: string
-  // Where its name stands (a real member near its middle), in sheet units, and the index grid's square there (`C4`).
+  // Where its name stands (its summit: the member on the densest ground), in sheet units, and the index grid's square there (`C4`).
   x: number
   y: number
   square: string
+  // The view a glide to it ends at: a centre in sheet units and a zoom that frames its grains.
+  gx: number
+  gy: number
+  gz: number
+  // Its mesh stands, or is in the draft.
+  on: bool
+
+// A name or a title printed on the sheet at the view as it settled (lib/atlas/names.ts): its anchor in sheet
+// units, and its block's offset from the anchor's px and size, so the view moves it with the ground.
+shape AtlasLabel
+  key: string
+  // `place` (a stamp, its spot height under it) or `title` (a costly grain's, beside it).
+  kind: string
+  place: number
+  id: string
+  text: string
+  token: string
+  x: number
+  y: number
+  dx: number
+  dy: number
+  w: number
+  h: number
+  // Letter spacing (whole px), the ink token, the spot height ('' for a title), its mesh standing, and a
+  // two-part name's term (`siftd / pan`: the stamp SIFTD, the term `pan` quieter beneath it).
+  track: number
+  tone: string
+  height: string
+  on: bool
+  term: string
+
+// A claim drawn on the sheet: its token, and its papers (grains inside, the kept of them, their cost and labs).
+shape AtlasClaim
+  token: string
+  count: number
+  kept: number
+  cost: string
+  squares: string
+  labs: Share[]
 
 // The sheet: its survey's status and datum, its places, and the answer kept in module state under `seq`.
 shape AtlasView
@@ -638,6 +677,21 @@ shape AtlasView
   unplaced: number
   // Every named place, ranked by what the sift keeps there.
   places: AtlasPlace[]
+  // The survey's home centre and padded extents, sheet units: app.contract fits the view with them (lib/atlas/view.ts).
+  homeX: number
+  homeY: number
+  spanX: number
+  spanY: number
+  // The relief's legend: a cell's side (sheet units), the doubling levels as written (`1 2 4 8 16`), the index level.
+  cell: number
+  levels: string
+  index: number
+  // The datum note, stamped (`KNN-FORCE OF 384 DIMS`, `60% OF NEIGHBOURS KEPT`).
+  datum: string
+  kept10: string
+  // The names and titles that print at the settled view, and the claim being drawn (its papers).
+  labels: AtlasLabel[]
+  claim: AtlasClaim
 
 // What the atlas's draw knows, for the journeys (a canvas has no text to read).
 shape AtlasProbe
@@ -648,6 +702,14 @@ shape AtlasProbe
   // Draws since the page loaded, and grains still moving (0 at rest).
   draws: number
   awake: number
+  // The overlay's draws; grains in view at the last draw, and whether they were beads; contour segments drawn.
+  overDraws: number
+  inView: number
+  beads: bool
+  segments: number
+  // The grain under the loupe (a conversation id, '' none) and the names printing.
+  hot: string
+  labels: number
 // ---- end Atlas
 
 // ---- X-Ray (the x-ray builder's) ----------------------------------------------------------------

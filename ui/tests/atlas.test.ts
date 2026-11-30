@@ -4,9 +4,10 @@ import { afterEach, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { emptyAtlas, latestAtlas, loadAtlas, pointsOf, seedAtlas, squareOf, toAtlas, toSheet } from '../lib/atlas/data';
-import { atlasLens, atlasProbe, placesOf, sayOf, viewOf } from '../lib/atlas/sources';
+import { atlasLens, atlasProbe, placesOf, sayOf, sheetView } from '../lib/atlas/sources';
 import { atlasSurfaces, drawAtlas } from '../lib/atlas';
 import { blankTargets } from '../lib/field/store';
+import { seedCorpus } from '../lib/corpus';
 import { ATLAS_WIRE as WIRE, shapeFields } from './fixtures';
 
 const SHAPES = shapeFields(readFileSync(join(import.meta.dir, '..', 'shapes.contract'), 'utf8'));
@@ -58,7 +59,7 @@ test('the sheet says what to run when there is nothing on it, and nothing when t
   expect(sayOf('no_index', 'siftd embed')).toEqual({ said: 'Nothing is surveyed: run', run: 'siftd embed' });
   expect(sayOf('missing', '')).toEqual({ said: 'Nothing is surveyed: run', run: 'siftd embed' });
   expect(sayOf('needs_rebuild', '')).toEqual({ said: 'The index is out of date: run', run: 'siftd embed' });
-  expect(sayOf('building', '')).toEqual({ said: 'The survey is being drawn.', run: '' });
+  expect(sayOf('building', '')).toEqual({ said: 'The survey is being drawn; the sheet asks again every few seconds.', run: '' });
 });
 
 test('a place counts what the sift keeps there and what that cost, ranked by it; before the field answers, all of it', () => {
@@ -77,12 +78,18 @@ test('a place counts what the sift keeps there and what that cost, ranked by it;
   expect(placesOf(a, undefined).map((p) => p.kept)).toEqual([3, 3]);
 });
 
-test('the view answers exactly its shape, ready or not', () => {
-  exactly(viewOf(toAtlas(WIRE, 1), undefined), 'AtlasView', 'ready');
-  exactly(viewOf(emptyAtlas('missing'), undefined), 'AtlasView', 'missing');
-  const v = viewOf(toAtlas(WIRE, 2), undefined);
+const viewOf = (a: ReturnType<typeof toAtlas>, claim = '') => sheetView(a, undefined, null, 1000, 700, -1, -1, 1, claim, '', '');
+
+test('the view answers exactly its shape, ready or not, with a claim or without', async () => {
+  seedCorpus([]);
+  exactly(viewOf(toAtlas(WIRE, 1)), 'AtlasView', 'ready');
+  exactly(viewOf(emptyAtlas('missing')), 'AtlasView', 'missing');
+  exactly(viewOf(toAtlas(WIRE, 3), '0,0,0,1000,1000,1000'), 'AtlasView', 'claimed');
+  const v = viewOf(toAtlas(WIRE, 2));
   expect([v.seq, v.status, v.points, v.unplaced, v.places.length, v.neighboursKept]).toEqual([2, 'ready', 6, 1, 2, 0.61]);
-  exactly(atlasLens([0, 0, 500, 500, 1, 2, 0, 0] as never, undefined as never, undefined as never, undefined as never), 'Lens', 'lens');
+  expect([v.datum, v.kept10]).toEqual(['KNN-FORCE OF 384 DIMS', '61% OF 10 NEAREST KEPT']);
+  exactly(await atlasLens([0, 0, 500, 500, 1, 2, 0, 0, 1000, 700] as never, undefined as never, undefined as never, undefined as never), 'Lens', 'lens');
+  seedCorpus(null);
   exactly(atlasProbe([0] as never, undefined as never, undefined as never, undefined as never), 'AtlasProbe', 'probe');
 });
 
@@ -99,7 +106,7 @@ test('the atlas is loaded once; a seeded one answers without the network', async
   expect(atlasProbe([1] as never, undefined as never, undefined as never, undefined as never)).toMatchObject({ seq: a.seq, status: 'ready', points: 6, places: 2 });
 });
 
-test('the third family of canvases is there and empty', () => {
-  expect(atlasSurfaces).toEqual({});
+test('the third family of canvases: the sheet and its overlay; an unknown surface draws nothing', () => {
+  expect(atlasSurfaces).toEqual({ atlasSheet: 12, atlasOver: 12 });
   expect(drawAtlas('none', [], undefined as never, undefined as never)).toBe(false);
 });
