@@ -89,23 +89,28 @@ def _top_into(S: np.ndarray, k: int, nb: np.ndarray, sc: np.ndarray, start: int)
     sc[start:start + len(S), :take] = np.where(finite, scores, -np.inf)
 
 
-def nearest_2d(Y: np.ndarray, k: int, *, block: int = 2048) -> np.ndarray:
-    """Every point's ``k`` nearest on the sheet (Euclidean), blocked; -1 pads a shortfall."""
+def nearest_2d(Y: np.ndarray, k: int, rows: np.ndarray | None = None, *, block: int = 2048) -> np.ndarray:
+    """The ``k`` nearest points on the sheet (Euclidean) of each of ``rows`` (all by default); -1 pads."""
     n = len(Y)
-    out = np.full((n, k), -1, dtype=np.int64)
+    rows = np.arange(n) if rows is None else np.asarray(rows, dtype=np.int64)
+    out = np.full((len(rows), k), -1, dtype=np.int64)
     if n < 2:
         return out
     take = min(k, n - 1)
     sq = (Y * Y).sum(1)
-    for start in range(0, n, block):
-        Yb = Y[start:start + block]
-        D = sq[start:start + block, None] + sq[None, :] - 2.0 * (Yb @ Y.T)
-        rows = np.arange(len(Yb))
-        D[rows, rows + start] = np.inf
+    for start in range(0, len(rows), block):
+        chunk = rows[start:start + block]
+        D = sq[chunk, None] + sq[None, :] - 2.0 * (Y[chunk] @ Y.T)
+        D[np.arange(len(chunk)), chunk] = np.inf
         part = np.argpartition(D, take - 1, axis=1)[:, :take]
         order = np.lexsort((part, np.take_along_axis(D, part, 1)), axis=1)
-        out[start:start + len(Yb), :take] = np.take_along_axis(part, order, 1)
+        out[start:start + len(chunk), :take] = np.take_along_axis(part, order, 1)
     return out
+
+
+def sample_rows(n: int, size: int = 2000) -> np.ndarray:
+    """Every row when there are at most ``size``, else ``size`` evenly spaced: the same rows every run."""
+    return np.arange(n) if n <= size else np.linspace(0, n - 1, size).astype(np.int64)
 
 
 def neighbours_kept(full: np.ndarray, sheet: np.ndarray) -> float:
@@ -130,34 +135,42 @@ def place_count(n: int) -> int:
     return max(1, min(n, max(4, min(40, round(math.sqrt(n / 4))))))
 
 
-def kmeans(M: np.ndarray, k: int, *, seed: int = 0, iters: int = 50, restarts: int = 4) -> np.ndarray:
+def kmeans(
+    M: np.ndarray, k: int, *, seed: int = 0, iters: int = 50, restarts: int = 4, sample: int = 4000,
+) -> np.ndarray:
     """Spherical k-means: the best of ``restarts`` k-means++ starts (seeds ``seed`` up), by total cosine to the centres.
 
-    Labels are renumbered by size, largest place 0, ties by first member, so the
-    same vectors in the same order always give the same places.
+    On more than ``sample`` rows the starts are compared on an evenly spaced
+    sample of that many and the winner is refined on every row. Labels are
+    renumbered by size, largest place 0, ties by first member, so the same
+    vectors in the same order always give the same places.
     """
     n = len(M)
     if n == 0:
         return np.zeros(0, dtype=np.int64)
     k = max(1, min(k, n))
-    best, best_fit = None, -np.inf
+    trial = M if n <= sample else M[np.linspace(0, n - 1, sample).astype(np.int64)]
+    best_c, best_fit = None, -np.inf
     for attempt in range(restarts):
-        labels, fit = _kmeans_once(M, k, seed=seed + attempt, iters=iters)
+        C = _kmeans_pp(trial, k, seed=seed + attempt)
+        _, C, fit = _lloyd(trial, C, iters)
         if fit > best_fit + 1e-9:
-            best, best_fit = labels, fit
-    assert best is not None
-    sizes = np.bincount(best, minlength=k)
-    first = np.array([int(np.argmax(best == c)) if sizes[c] else n for c in range(k)])
+            best_c, best_fit = C, fit
+    assert best_c is not None
+    labels, _, _ = _lloyd(M, best_c, iters) if trial is not M else _lloyd(M, best_c, 0)
+    sizes = np.bincount(labels, minlength=k)
+    first = np.array([int(np.argmax(labels == c)) if sizes[c] else n for c in range(k)])
     rank = sorted((c for c in range(k) if sizes[c]), key=lambda c: (-sizes[c], first[c]))
     remap = np.full(k, -1, dtype=np.int64)
     for new_id, c in enumerate(rank):
         remap[c] = new_id
-    return remap[best]
+    return remap[labels]
 
 
-def _kmeans_once(M: np.ndarray, k: int, *, seed: int, iters: int) -> tuple[np.ndarray, float]:
-    """One k-means++ start and its Lloyd iterations: ``(labels, total cosine to the centres)``."""
+def _kmeans_pp(M: np.ndarray, k: int, *, seed: int) -> np.ndarray:
+    """k-means++ centres for ``M`` (cosine distance), from a fixed seed."""
     n = len(M)
+    k = min(k, n)
     rng = np.random.default_rng(seed)
     centres = [M[int(rng.integers(n))]]
     dist = 1.0 - M @ centres[0]
@@ -167,7 +180,12 @@ def _kmeans_once(M: np.ndarray, k: int, *, seed: int, iters: int) -> tuple[np.nd
         pick = int(rng.choice(n, p=p / total)) if total > 0 else int(rng.integers(n))
         centres.append(M[pick])
         dist = np.minimum(dist, 1.0 - M @ centres[-1])
-    C = np.array(centres, dtype=np.float32)
+    return np.array(centres, dtype=np.float32)
+
+
+def _lloyd(M: np.ndarray, C: np.ndarray, iters: int) -> tuple[np.ndarray, np.ndarray, float]:
+    """Lloyd iterations from centres ``C``: ``(labels, centres, total cosine to the centres)``."""
+    n, k = len(M), len(C)
     labels = np.argmax(M @ C.T, axis=1)
     for _ in range(iters):
         onehot = np.zeros((k, n), dtype=np.float32)
@@ -179,8 +197,7 @@ def _kmeans_once(M: np.ndarray, k: int, *, seed: int, iters: int) -> tuple[np.nd
         if np.array_equal(new, labels):
             break
         labels = new
-    fit = float((M * C[labels]).sum())
-    return labels, fit
+    return labels, C, float((M * C[labels]).sum())
 
 
 def pca_2d(M: np.ndarray, *, iters: int = 100) -> np.ndarray:
@@ -267,18 +284,25 @@ def orient(Y: np.ndarray) -> np.ndarray:
     return Y / extent if extent > 0 else Y
 
 
-def summit(member_rows: np.ndarray, labels: np.ndarray, sheet_nb: np.ndarray, Y: np.ndarray) -> int:
-    """The member standing where its place is densest on the sheet (most same-place neighbours).
+def summits(Y: np.ndarray, labels: np.ndarray, *, grid: int = 48) -> dict[int, int]:
+    """Each place's summit: the member nearest the middle of the grid cell where the place is densest on the sheet.
 
-    Ties go to the member nearest the place's median position, then the lower row.
+    The sheet is cut into ``grid`` by ``grid`` cells; ties go to the lower cell,
+    then the member nearest that cell's members' mean, then the lower row. One
+    pass, so it costs the same at 20,000 grains as at 20.
     """
-    label = labels[member_rows[0]]
-    near = sheet_nb[member_rows]
-    same = ((near >= 0) & (labels[np.where(near >= 0, near, 0)] == label)).sum(1)
-    middle = np.median(Y[member_rows], axis=0)
-    dist = np.linalg.norm(Y[member_rows] - middle, axis=1)
-    best = sorted(range(len(member_rows)), key=lambda i: (-int(same[i]), float(dist[i]), int(member_rows[i])))[0]
-    return int(member_rows[best])
+    cells = np.clip(((Y + 1.0) / 2.0 * grid).astype(np.int64), 0, grid - 1)
+    cell = cells[:, 0] * grid + cells[:, 1]
+    out: dict[int, int] = {}
+    for c in np.unique(labels):
+        members = np.flatnonzero(labels == c)
+        counts = np.bincount(cell[members], minlength=grid * grid)
+        dense = int(np.argmax(counts))
+        there = members[cell[members] == dense]
+        middle = Y[there].mean(axis=0)
+        dist = np.linalg.norm(Y[there] - middle, axis=1)
+        out[int(c)] = int(there[np.lexsort((there, dist))[0]])
+    return out
 
 
 def set_down(

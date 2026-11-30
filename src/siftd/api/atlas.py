@@ -37,6 +37,7 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 import threading
 import time
 from collections import Counter
@@ -228,7 +229,7 @@ class _Vectors:
 
 @dataclass
 class _IndexInfo:
-    status: str  # ready | no_index | empty | needs_rebuild
+    status: str  # ready | building | no_index | empty | needs_rebuild
     meta: dict[str, str] = field(default_factory=dict)
     vectors: _Vectors | None = None
 
@@ -237,8 +238,12 @@ def _vectors_key(embed: Path, meta: dict[str, str]) -> str:
     return _digest("vectors", str(embed.resolve()), meta.get("model"), meta.get("dimension"))[:16]
 
 
-def _read_index(embed: Path) -> _IndexInfo:
-    """Open the index and bring layer 1 up to date with it."""
+def _read_index(embed: Path, *, background: bool = False) -> _IndexInfo:
+    """Open the index and bring layer 1 up to date with it.
+
+    With ``background``, a large index with no vectors cached yet has them read
+    off the request: the answer is ``building`` until they are.
+    """
     if not embed.exists():
         return _IndexInfo("no_index")
     from siftd.storage.atlas_vectors import chunks_readable, has_chunks, index_fingerprint, index_meta
@@ -246,13 +251,25 @@ def _read_index(embed: Path) -> _IndexInfo:
 
     conn = open_embeddings_db(embed, read_only=True)
     try:
-        if not chunks_readable(conn):
-            return _IndexInfo("needs_rebuild", index_meta(conn))
         meta = index_meta(conn)
+        key = _vectors_key(embed, meta)
+        with _LOCK:
+            hit = _VECTORS.get(key)
+        if hit is not None:
+            try:
+                if hit.fingerprint == index_fingerprint(conn):
+                    return _IndexInfo("ready", meta, hit)  # read as it was when this fingerprint was last seen
+            except sqlite3.OperationalError:
+                pass  # the chunks table changed shape; the check below says how
+        if not chunks_readable(conn):
+            return _IndexInfo("needs_rebuild", meta)
+        fp = index_fingerprint(conn)
         if not has_chunks(conn):
             return _IndexInfo("empty", meta)
-        fp = index_fingerprint(conn)
-        key = _vectors_key(embed, meta)
+        cached = hit is not None or _cache_file(f"atlas-vectors-{key}.npz").exists()
+        if background and not cached and (fp[5] or 0) > SYNC_LIMIT:
+            _start_vectors(embed, key, fp)
+            return _IndexInfo("building", meta)
         with _key_lock(f"v:{key}"):
             with _LOCK:
                 hit = _VECTORS.get(key)
@@ -263,6 +280,36 @@ def _read_index(embed: Path) -> _IndexInfo:
         return _IndexInfo("ready", meta, hit)
     finally:
         conn.close()
+
+
+def _start_vectors(embed: Path, key: str, fp: tuple) -> None:
+    """Read every conversation's vector in a background thread (layer 1 of a large index, first time)."""
+    with _LOCK:
+        running = _BUILDS.get(f"v:{key}")
+        if running is not None and running.is_alive():
+            return
+
+        def build() -> None:
+            from siftd.storage.embeddings import open_embeddings_db
+
+            try:
+                with _key_lock(f"v:{key}"):
+                    conn = open_embeddings_db(embed, read_only=True)
+                    try:
+                        vectors = _refresh_vectors(conn, key, fp, None)
+                    finally:
+                        conn.close()
+                    with _LOCK:
+                        _VECTORS[key] = vectors
+            except Exception:
+                _logger.exception("atlas: reading the vectors failed")
+            finally:
+                with _LOCK:
+                    _BUILDS.pop(f"v:{key}", None)
+
+        thread = threading.Thread(target=build, name=f"siftd-atlas-v-{key[:6]}", daemon=True)
+        _BUILDS[f"v:{key}"] = thread
+        thread.start()
 
 
 def _refresh_vectors(conn, key: str, fp: tuple, base: _Vectors | None) -> _Vectors:
@@ -449,9 +496,10 @@ def _cold_survey(view: _View, db: Path, embed: Path, owner: str | None, key: str
     Y = maths.orient(maths.force_layout(maths.pca_2d(M), nb, sc, epochs=EPOCHS, seed=SEED))
     Y = np.round(Y, 4)
     labels = maths.kmeans(M, maths.place_count(n), seed=SEED)
-    sheet = maths.nearest_2d(Y, 10)
-    kept = round(maths.neighbours_kept(nb[:, :10], sheet), 2)
-    places = _survey_places(view, M, Y, labels, sheet, db, embed)
+    # The datum: measured on every grain up to 2,000, on 2,000 evenly spaced beyond.
+    rows = maths.sample_rows(n)
+    kept = round(maths.neighbours_kept(nb[rows, :10], maths.nearest_2d(Y, 10, rows)), 2)
+    places = _survey_places(view, M, Y, labels, db, embed)
     survey = _Survey(
         survey=_digest("survey-id", key, view.ids, n,
                        hashlib.sha1(np.ascontiguousarray(view.raw).tobytes()).hexdigest())[:8],
@@ -473,7 +521,7 @@ def _cold_survey(view: _View, db: Path, embed: Path, owner: str | None, key: str
     return survey
 
 
-def _survey_places(view: _View, M, Y, labels, sheet, db: Path, embed: Path) -> list[dict]:
+def _survey_places(view: _View, M, Y, labels, db: Path, embed: Path) -> list[dict]:
     """Each place's name, terms, workspace and harness shares, where its name stands, and its exemplars."""
     import numpy as np
 
@@ -535,6 +583,7 @@ def _survey_places(view: _View, M, Y, labels, sheet, db: Path, embed: Path) -> l
         docs[c] = [person_opening(text) for r in named_by for text in heads.get(ids[r], [])]
     terms = maths.place_terms(docs, strike=strike_own, common=frozenset(strike_all))
 
+    stands = maths.summits(Y, labels)
     places = []
     names_taken: set[str] = set()
     for c in range(k):
@@ -543,7 +592,7 @@ def _survey_places(view: _View, M, Y, labels, sheet, db: Path, embed: Path) -> l
         name = _place_name(leads[c], terms.get(c, []), workspace, harness, names_taken)
         names_taken.add(name)
         words = terms.get(c, [])
-        stand = maths.summit(rows, labels, sheet, Y)
+        stand = stands[c]
         places.append({
             "id": c,
             "name": name,
@@ -701,21 +750,26 @@ def _offer(M, rows, fresh, kin, nn, score) -> None:
     """Let each of ``rows`` take any of the ``fresh`` grains that beats one of its current neighbours."""
     import numpy as np
 
-    S = M[rows] @ M[fresh].T
-    for r, i in enumerate(rows):
-        own = set(kin.get(int(i), ()))
-        best = list(zip(score[i].tolist(), nn[i].tolist(), strict=True))
-        for c, j in enumerate(fresh):
-            if int(j) in own:
-                continue
-            best.append((float(S[r, c]), int(j)))
-        best = [b for b in best if b[1] >= 0]
-        best.sort(key=lambda b: (-b[0], b[1]))
-        best = best[:NN]
-        nn[i] = -1
-        score[i] = -np.inf
-        for t, (s, j) in enumerate(best):
-            nn[i, t], score[i, t] = j, s
+    where = np.full(len(M), -1, dtype=np.int64)
+    where[rows] = np.arange(len(rows))
+    for start in range(0, len(fresh), 256):
+        cols = fresh[start:start + 256]
+        S = M[rows] @ M[cols].T
+        for c, j in enumerate(cols):
+            for i in kin.get(int(j), ()):
+                if where[i] >= 0:
+                    S[where[i], c] = -np.inf
+        # Only a row whose best new score beats its worst kept one changes.
+        worst = score[rows, -1]
+        for r in np.flatnonzero(S.max(axis=1) > worst):
+            i = int(rows[r])
+            pool = [(float(score[i, t]), int(nn[i, t])) for t in range(nn.shape[1]) if nn[i, t] >= 0]
+            pool += [(float(S[r, c]), int(j)) for c, j in enumerate(cols) if np.isfinite(S[r, c])]
+            pool.sort(key=lambda b: (-b[0], b[1]))
+            nn[i] = -1
+            score[i] = -np.inf
+            for t, (value, j) in enumerate(pool[: nn.shape[1]]):
+                nn[i, t], score[i, t] = j, value
 
 
 def _standing_survey(
@@ -793,13 +847,14 @@ def _index_block(info: _IndexInfo, ground: _Ground, view: _View | None) -> dict 
         return None
     meta = info.meta
     dimension = meta.get("dimension")
+    unknown = view is None and info.status == "building"  # not counted yet: null, not 0
     return {
         "built_at": meta.get("built_at"),
         "model": meta.get("model"),
         "dimension": int(dimension) if dimension and dimension.isdigit() else None,
-        "conversations_indexed": len(view.ids) if view else 0,
+        "conversations_indexed": None if unknown else (len(view.ids) if view else 0),
         "conversations_total": len(ground.ids),
-        "chunks": view.chunks if view else 0,
+        "chunks": None if unknown else (view.chunks if view else 0),
     }
 
 
@@ -823,7 +878,9 @@ def get_atlas(
         raise FileNotFoundError(f"Database not found: {db}")
     embed = embed_db or embeddings_db_path()
     ground = _ground(db, owner)
-    info = _read_index(embed)
+    info = _read_index(embed, background=True)
+    if info.status == "building":
+        return Atlas(status="building", index=_index_block(info, ground, None))
     if info.status != "ready" or info.vectors is None:
         hint = HINT_REBUILD if info.status == "needs_rebuild" else HINT_EMBED
         return Atlas(status=info.status, hint=hint, index=_index_block(info, ground, None), unplaced=list(ground.ids))

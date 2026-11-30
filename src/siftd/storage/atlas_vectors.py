@@ -98,57 +98,68 @@ def iter_conversation_vectors(
     conversation_ids: list[str] | None = None,
     *,
     chunk_type: str = "exchange",
+    batch: int = 8192,
 ) -> Iterator[tuple[str, np.ndarray, int]]:
     """THE vector reader: each conversation's mean vector, a conversation at a time, ``(id, vector, chunks)``.
 
     The mean of its ``chunk_type`` chunks, each normalised first, the mean then
     normalised (float32); a conversation with no chunk of that type falls back
     to all of its chunks. ``chunks`` counts every chunk it has. One pass ordered
-    by conversation, so memory is one vector per conversation, never every
-    chunk at once. ``conversation_ids`` restricts the pass to those.
+    by conversation, decoded ``batch`` rows at a time, so memory stays one
+    batch plus one vector per conversation, never every chunk at once.
+    ``conversation_ids`` restricts the pass to those.
     """
     sql = "SELECT conversation_id, chunk_type, embedding FROM chunks WHERE embedding IS NOT NULL"
     if conversation_ids is None:
-        rows: Iterator = iter(conn.execute(sql + " ORDER BY conversation_id"))
+        cursor = conn.execute(sql + " ORDER BY conversation_id")
+
+        def batches() -> Iterator[list]:
+            while rows := cursor.fetchmany(batch):
+                yield rows
     else:
-        rows = iter(batched_in_query(
+        found = batched_in_query(
             conn, sql + " AND conversation_id IN ({placeholders}) ORDER BY conversation_id",
             sorted(conversation_ids),
-        ))
-    acc = _VectorSum()
-    for cid, kind, blob in rows:
-        if cid != acc.conversation_id:
-            if acc.conversation_id is not None:
-                yield acc.result()
-            acc = _VectorSum(cid)
-        acc.add(np.frombuffer(blob, dtype="<f4"), kind == chunk_type)
-    if acc.conversation_id is not None:
-        yield acc.result()
+        )
+        found.sort(key=lambda row: row[0])  # batches each come ordered; the whole must be too
+
+        def batches() -> Iterator[list]:
+            for i in range(0, len(found), batch):
+                yield found[i:i + batch]
+
+    carry: list | None = None  # the batch's last conversation, which may go on in the next
+    for rows in batches():
+        ids = [row[0] for row in rows]
+        typed = np.fromiter((row[1] == chunk_type for row in rows), dtype=bool, count=len(rows))
+        X = np.frombuffer(b"".join(row[2] for row in rows), dtype="<f4").reshape(len(rows), -1).astype(np.float64)
+        norms = np.linalg.norm(X, axis=1, keepdims=True)
+        X /= np.where(norms > 0, norms, 1.0)
+        starts = [0] + [i for i in range(1, len(ids)) if ids[i] != ids[i - 1]]
+        everything = np.add.reduceat(X, starts)
+        of_type = np.add.reduceat(X * typed[:, None], starts)
+        n_typed = np.add.reduceat(typed.astype(np.int64), starts)
+        n_all = np.diff([*starts, len(ids)])
+        for j, at in enumerate(starts):
+            run = [ids[at], of_type[j], everything[j], int(n_typed[j]), int(n_all[j])]
+            if carry is not None:
+                if carry[0] == run[0]:
+                    run = [run[0], carry[1] + run[1], carry[2] + run[2], carry[3] + run[3], carry[4] + run[4]]
+                else:
+                    yield _mean(carry)
+                carry = None
+            if j == len(starts) - 1:
+                carry = run
+            else:
+                yield _mean(run)
+    if carry is not None:
+        yield _mean(carry)
 
 
-class _VectorSum:
-    """One conversation's running sums: of its chunks of the asked type, and of all of them."""
-
-    def __init__(self, conversation_id: str | None = None) -> None:
-        self.conversation_id = conversation_id
-        self.typed: np.ndarray | float = 0.0
-        self.everything: np.ndarray | float = 0.0
-        self.n_typed = 0
-        self.n_all = 0
-
-    def add(self, vector: np.ndarray, typed: bool) -> None:
-        v = vector.astype(np.float64)
-        v /= np.linalg.norm(v) or 1.0
-        self.everything = self.everything + v
-        self.n_all += 1
-        if typed:
-            self.typed = self.typed + v
-            self.n_typed += 1
-
-    def result(self) -> tuple[str, np.ndarray, int]:
-        total = np.asarray(self.typed if self.n_typed else self.everything, dtype=np.float64)
-        mean = (total / (np.linalg.norm(total) or 1.0)).astype(np.float32)
-        return str(self.conversation_id), mean, self.n_all
+def _mean(run: list) -> tuple[str, np.ndarray, int]:
+    """``(id, normalised mean, chunks)`` from a run's sums: of the asked type when it has any, else of all."""
+    cid, of_type, everything, n_typed, n_all = run
+    total = of_type if n_typed else everything
+    return str(cid), (total / (np.linalg.norm(total) or 1.0)).astype(np.float32), n_all
 
 
 def fetch_chunk_heads(
@@ -158,18 +169,19 @@ def fetch_chunk_heads(
     per: int = 3,
     chunk_type: str = "exchange",
 ) -> dict[str, list[str]]:
-    """The text of each conversation's first ``per`` chunks of ``chunk_type``, in stored order."""
-    rows = batched_in_query(
-        conn,
-        "SELECT conversation_id, text FROM ("
-        " SELECT conversation_id, text, ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY rowid) AS k"
-        " FROM chunks WHERE chunk_type = ? AND conversation_id IN ({placeholders})"
-        ") WHERE k <= ? ORDER BY conversation_id, k",
-        conversation_ids,
-        prefix_params=(chunk_type,),
-        suffix_params=(per,),
-    )
+    """The text of each conversation's first ``per`` chunks of ``chunk_type``, in stored order.
+
+    One indexed lookup a conversation, reading only the texts it returns.
+    """
     out: dict[str, list[str]] = {}
-    for row in rows:
-        out.setdefault(row[0], []).append(row[1])
+    for cid in conversation_ids:
+        texts = [
+            row[0]
+            for row in conn.execute(
+                "SELECT text FROM chunks WHERE conversation_id = ? AND chunk_type = ? ORDER BY rowid LIMIT ?",
+                (cid, chunk_type, per),
+            )
+        ]
+        if texts:
+            out[cid] = texts
     return out

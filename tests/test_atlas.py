@@ -169,14 +169,17 @@ class TestCache:
         assert second.layout["survey"] != first.layout["survey"]
 
     def test_a_large_cold_survey_is_built_off_the_request(self, archive, monkeypatch):
+        """First the vectors, then the survey, each in the background; every answer meanwhile is ``building``."""
         monkeypatch.setattr(atlas_api, "SYNC_LIMIT", 0)
         first = _atlas(archive)
         assert first.status == "building" and first.ids == [] and first.places == []
-        assert first.index["conversations_indexed"] == len(archive.ids)
+        assert first.index["conversations_indexed"] is None and first.index["chunks"] is None  # not counted yet
+        answers = [first.status]
         deadline = time.monotonic() + 30
-        while atlas_api.survey_building() and time.monotonic() < deadline:
+        while answers[-1] == "building" and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert _atlas(archive).status == "ready"
+            answers.append(_atlas(archive).status)
+        assert answers[-1] == "ready" and set(answers) == {"building", "ready"}
 
 
 class TestOwner:
