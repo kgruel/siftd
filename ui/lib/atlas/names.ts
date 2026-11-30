@@ -15,8 +15,11 @@ export const NAME_LINE = 12, HEIGHT_LINE = 13, NAME_PAD = 2, NAME_GAP = 1;
 export const NAME_ROOM = 6;
 /** A title: Schibsted Grotesk 500 at 12 px on a 15 px line, at most this wide. */
 export const TITLE_PX = 12, TITLE_LINE = 15, TITLE_MAX = 230;
-/** Titles print zoomed in past this, or with this few grains in view or fewer; at most TITLES of them. */
-export const TITLE_ZOOM = 3, TITLE_FEW = 700, TITLES = 6;
+/** Titles print zoomed in past this, at most TITLES of them; a title that is a bare command (`/clear`) or a word or two is not one. */
+export const TITLE_ZOOM = 3, TITLES = 6;
+export const titled = (s: string): boolean => { const t = s.trim(); return t.length >= 12 && !t.startsWith('/') && t.split(/\s+/).length >= 3; };
+/** The sheet's keys stand in its lower left corner (atlas.contract `atlas-keys`): no name prints over them (px, from the box's corner). */
+export const KEYS_BOX = { left: 28, bottom: 28, w: 200, h: 26 } as const;
 
 export interface PlaceIn {
   id: number;
@@ -119,7 +122,7 @@ export function fitTitle(s: string): string {
 /** Which names and titles print at a settled view, and where. */
 export function labelsAt(v: View, places: readonly PlaceIn[], grains: readonly GrainIn[], z: number, inView: number): Label[] {
   const x0 = COLLAR + 2, y0 = COLLAR + 2, x1 = v.w - COLLAR - 2, y1 = v.h - COLLAR - 2;
-  const placed: Box[] = [];
+  const placed: Box[] = [[KEYS_BOX.left - 4, v.h - KEYS_BOX.bottom - KEYS_BOX.h - 4, KEYS_BOX.left + KEYS_BOX.w, v.h - KEYS_BOX.bottom + 4]];
   const out: Label[] = [];
   const largest = places.reduce((m, p) => Math.max(m, p.size), 0);
   const ranked = [...places].sort((p, q) => q.size - p.size || p.id - q.id);
@@ -140,8 +143,9 @@ export function labelsAt(v: View, places: readonly PlaceIn[], grains: readonly G
       track, tone: share >= 0.2 ? 'ink' : 'ink.soft', height, on: p.on, term,
     });
   }
-  if (z >= TITLE_ZOOM || inView <= TITLE_FEW) {
-    const costliest = grains.filter((g) => Number.isFinite(g.cost)).sort((p, q) => q.cost - p.cost || (p.id < q.id ? -1 : 1));
+  void inView;
+  if (z >= TITLE_ZOOM) {
+    const costliest = grains.filter((g) => Number.isFinite(g.cost) && titled(g.title)).sort((p, q) => q.cost - p.cost || (p.id < q.id ? -1 : 1));
     let n = 0;
     for (const g of costliest) {
       if (n >= TITLES) break;

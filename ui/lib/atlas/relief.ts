@@ -40,8 +40,11 @@ export interface Grid {
   v: Float32Array;
 }
 
-/** The smoothing bandwidth for a survey of n grains (sheet units): wider as the sheet is sparser (n to the -1/6, a 2-D kernel's rule). */
-export const sigmaOf = (n: number): number => Math.min(14, Math.max(3, 4.6 * Math.pow(20000 / Math.max(1, n), 1 / 6)));
+/**
+ * The smoothing bandwidth for a survey of n grains (sheet units): wide enough that a grain alone raises no
+ * hill of its own (ground is grains together), a little wider as the sheet is sparser.
+ */
+export const sigmaOf = (n: number): number => Math.min(18, Math.max(5, 9 * Math.pow(20000 / Math.max(1, n), 0.1)));
 
 /** A Gaussian's taps for sigma in cells, out to three sigma, summing to one. */
 export function gaussian(sc: number): Float32Array {
