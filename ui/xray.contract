@@ -70,6 +70,9 @@ component XRay
     keyed: bool
   // The turn the readout reads: the pointer's on the log, else the cursor's after a key stepped it.
   derive shown = aim >= 0 ? aim : (keyed ? turnAt : -1)
+  // Its depth on the log, and whether the box rides below it (near the top) or above it.
+  derive shownY = match xray.mid.at(shown) { case some(m) => m, case none => 0 }
+  derive below = shownY < 120
   // A press on the log, and a drag with it held: the turn at that depth, at once. The press and its release stop
   // there: on the Reader they would reach the table's own (its `grab` wakes the field's loupe).
   action press(e: PointerEvent)
@@ -200,22 +203,26 @@ component XRay
               view position="absolute" bottom=-1 left=(xray.lanes.callsX - 1) right=0 height=2 background-color="kept" testId="xray-cursor"
           // The readout: the turn under the pointer (the cursor's own while a scrub is held), or the cursor's after a key
           // stepped it; its facts in Martian Mono in the loupe's box, riding beside it (above it, or below it near the
-          // top), the top there named first. Its own box, moved by a translate, so a step restyles nothing else.
+          // top), the top there named first. It never leaves the log's box (ruling X9): it stands in a column the log's
+          // height, 8 px in from the log's left and on its right edge, so the box is at most the log's width less 8 and
+          // its lines wrap (a family whole, lib/xray.ts `readOf`); a spacer the depth of its side gives way when the room
+          // there is short, so the box is pulled back inside the log, never past its head or its foot.
           if shown >= 0
             for r in xray.read.slice(shown, shown + 1) key="readout"
-              view position="absolute" left=0 right=0 top=0 height=0 pointer-events="none" aria-hidden=true
-                translate=`0px ${match xray.mid.at(shown) { case some(m) => m, case none => 0 }}px`
-                if shown != turnAt
+              if shown != turnAt
+                view position="absolute" left=0 right=0 top=0 height=0 pointer-events="none" aria-hidden=true
+                  translate=`0px ${match xray.mid.at(shown) { case some(m) => m, case none => 0 }}px`
                   view position="absolute" left=(xray.lanes.callsX - 1) right=0 top=0 height=1 background-color="ink.mute"
-                column position="absolute" right=0 top=(match xray.mid.at(shown) { case some(m) => m < 120 ? 10 : -10, case none => 10 })
-                  translate=(match xray.mid.at(shown) { case some(m) => m < 120 ? "0px 0px" : "0px -100%", case none => "0px 0px" })
-                  class=Slab background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="8px 11px 9px" gap=4 white-space="nowrap" testId="xray-readout"
-                  row align-items="baseline" gap=8
+              column position="absolute" left=8 right=0 top=0 bottom=0 align-items="flex-end" pointer-events="none" aria-hidden=true testId="xray-readout-room"
+                view min-height=0 flex-shrink=1 flex-grow=(below ? 0 : 1) flex-basis=(below ? shownY + 10 : 0)
+                column flex="none" max-width="100%" box-sizing="border-box"
+                  class=Slab background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="8px 11px 9px" gap=4 testId="xray-readout"
+                  row flex-wrap="wrap" align-items="baseline" column-gap=8 row-gap=2
                     if r.top != ""
                       text r.top class=Stamp color="ink" testId="xray-readout-top"
-                    text `turn ${shown + 1}` class=Stamp color="kept.ink"
-                    text r.clock class=Fact font-size=11.5 color="ink.soft"
-                  row align-items="baseline" gap=10 class=Fact font-size=12 color="ink"
+                    text `turn ${shown + 1}` class=Stamp color="kept.ink" white-space="nowrap"
+                    text r.clock class=Fact font-size=11.5 color="ink.soft" white-space="nowrap"
+                  row flex-wrap="wrap" align-items="baseline" column-gap=10 row-gap=2 class=Fact font-size=12 color="ink" white-space="nowrap"
                     text r.took
                     text r.cost font-weight=500
                     text `${r.ctx} ctx`
@@ -226,6 +233,7 @@ component XRay
                     text `shell ${r.shell}` class=Fact font-size=11 color="ink.soft"
                   if r.model != ""
                     text `model ${r.model}` class=Fact font-size=11 color="ink.soft"
+                view min-height=0 flex-shrink=1 flex-grow=(below ? 1 : 0) flex-basis=(below ? 0 : max(0, xray.h - shownY + 10))
         // The foot: the sittings it was worked in, how long at work, over how long.
         view flex="none" height=70 position="relative"
           text xray.sittings class=Fact font-size=11 color="ink.soft" position="absolute" top=9 left=0 white-space="nowrap" testId="xray-sittings"

@@ -12,6 +12,22 @@ test('the cursor never crosses the tops\' lane: it starts at CALLS\'s left borde
   expect(lineOf(xray, 'testId="xray-cursor-stub"')).toContain('left=0 width=6 height=2 background-color="kept"');
 });
 
+test('the readout never leaves the log\'s box (X9): 8 px in from its left, on its right edge, wrapping, pulled back inside at the head and foot', () => {
+  // Its room: the log's height, from the log's left plus 8 to its right edge, so the box is at most the log's width
+  // less 8 and its left at least the log's left plus 8.
+  expect(lineOf(xray, 'testId="xray-readout-room"')).toContain('column position="absolute" left=8 right=0 top=0 bottom=0 align-items="flex-end"');
+  const box = lineOf(xray, 'testId="xray-readout"');
+  expect(box).not.toContain('nowrap');
+  const room = xray.slice(xray.indexOf('testId="xray-readout-room"'), xray.indexOf('// The foot:'));
+  expect(room).toContain('column flex="none" max-width="100%" box-sizing="border-box"');
+  // Beside the turn's depth, the spacer of its side gives way (shrinks) when the room there is short: never past the
+  // log's head (above) or its foot (below).
+  expect(room).toContain('view min-height=0 flex-shrink=1 flex-grow=(below ? 0 : 1) flex-basis=(below ? shownY + 10 : 0)');
+  expect(room).toContain('view min-height=0 flex-shrink=1 flex-grow=(below ? 1 : 0) flex-basis=(below ? 0 : max(0, xray.h - shownY + 10))');
+  expect(room).not.toContain('translate=');
+  expect(room.match(/flex-wrap="wrap"/g)?.length).toBe(2);
+});
+
 const reader = readFileSync(join(import.meta.dir, '..', 'reader.contract'), 'utf8');
 
 test('the papers\' keys are keys that open (aria-expanded, the pyrite latch), in one fixed place at the bank\'s right end after a rule', () => {

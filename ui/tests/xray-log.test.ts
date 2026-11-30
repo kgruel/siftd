@@ -5,7 +5,7 @@ import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  CALLS_W, CTX_MAX, LOG, bandsOf, callBedsOf, callsOf, callsTrack, lanesOf, logScale, niceCeil, stepOf, steppedCurve, xrayOf,
+  CALLS_W, CTX_MAX, LOG, bandsOf, callBedsOf, callsOf, callsTrack, lanesOf, logScale, niceCeil, readOf, stepOf, steppedCurve, xrayOf,
 } from '../lib/xray';
 import { toTranscript } from '../lib/transcript';
 import { shapeFields } from './fixtures';
@@ -223,7 +223,14 @@ test('formation tops: a compaction, a change of model, a swarm, a run of failure
   expect(tall.read[5]!.model).toBe('claude-opus-5-5');
   expect(tall.read[6]!.model).toBe('');
   expect(tall.read[7]!.failed).toBe('2 failed');
-  expect(tall.read[6]!.calls).toBe('delegated 4');
+  expect(tall.read[6]!.calls).toBe('delegated 4');
+});
+
+test('the readout\'s family lines wrap inside the log only after a family\'s dot: a family and its count stay whole (X9)', () => {
+  const r = readOf(undefined, { families: [4, 2, 2, 3, 1, 0, 0], failed: 0 } as never, [], 0, 0, 'turn');
+  expect(r.calls).toBe('ran 4 · read 2 · edited 2 · searched 3 · fetched 1');
+  // The only places a line may break are the spaces after the dots.
+  expect(r.calls.split(' ')).toEqual(['ran 4 ·', 'read 2 ·', 'edited 2 ·', 'searched 3 ·', 'fetched 1']);
 });
 
 test('no tops where nothing changes: a short steady conversation has none, and its log still stands', () => {
