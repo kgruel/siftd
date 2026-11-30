@@ -238,7 +238,9 @@ def test_search_op_keys_accepted_by_route():
     # Inverse direction (I19): a route query param the CLI op never sends is
     # dead delegation surface. Anything the server genuinely accepts on its own
     # (no CLI counterpart) must be listed here with a per-entry reason.
-    SERVER_ONLY_SEARCH_PARAMS: set[str] = set()
+    # log: the web UI's switch for a draft search it has not committed (log=false writes
+    # no search-log row). The CLI's searches are always committed, so it never sends it.
+    SERVER_ONLY_SEARCH_PARAMS: set[str] = {"log"}
     dead = route_keys - wire_keys - SERVER_ONLY_SEARCH_PARAMS
     assert not dead, (
         f"search_route declares query params the CLI op never sends: {sorted(dead)}. "
