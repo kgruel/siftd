@@ -808,6 +808,8 @@ shape XRayRead
   failed: string
   shell: string
   model: string
+  // The top at this turn, if one is drawn there (a culled break's name too): the readout names it.
+  top: string
 
 shape XRayView
   // ready, or none (the server sent no metrics: a server from before them).
@@ -829,6 +831,8 @@ shape XRayView
   // across every track, a path in px); and the log's foot, the sittings the conversation was worked in.
   waves: string
   sittings: string
+  // Where `[` and `]` stop: the turn of every top kept and of every break drawn, ascending.
+  stops: number[]
   // CALLS: a path of upright hatch a density step (one call; two to four; five and more), the column rules, notches.
   calls1: string
   calls2: string
@@ -846,6 +850,9 @@ shape XRayView
 shape FileRow
   path: string
   basename: string
+  // What its row says: the basename, or where another file here has the same, the nearest differing directory and
+  // the basename (`docs/worker.sql`).
+  label: string
   reads: number
   edits: number
   writes: number
@@ -866,6 +873,8 @@ shape FilesView
   status: string
   files: FileRow[]
   shared: SharedRow[]
+  // The wire's `shared_status`: ready, building (who else touched what is still being counted), or '' (not said).
+  sharing: string
   // Whether its service records file calls at all; if not, what the server says of it.
   recorded: bool
   note: string
@@ -877,6 +886,8 @@ shape RelatedRow
   score: number
   // sibling, parent, child, fork, or '' (the wire's `kin`).
   kin: string
+  // Its workspace (the last part of its path): on real data many titles are `/clear`, and the title alone tells nothing.
+  workspace: string
   title: string
   when: string
   via: string
@@ -895,6 +906,11 @@ shape RelatedView
 shape SwarmSent
   turn: number
   count: number
+  // Its comb's depth down the drafted bore (px), where its count is stamped across, and whether it is (a stamp is
+  // left out within a stamp's height of the last).
+  y: number
+  x: number
+  stamp: bool
 
 // A sidetrack: a sub-agent (or a fork) drilled off the bore, the turn of the bore it left at (-1 before the first).
 shape SidetrackRow
@@ -912,15 +928,19 @@ shape SidetrackRow
   // The conversation open now.
   self: bool
 
-// The bore's swarm, drafted: the hole it left (this conversation, or its parent when this is a sub-agent), the
-// depths it was sent from, their fans (a path in a 1000 by 64 drawing), and each sidetrack.
+// The bore's swarm, drafted down: the hole it left (this conversation, or its parent when this is a sub-agent), the
+// depths it was sent from, their combs and the open conversation's own leg (paths in a 168 px square, lib/lineage.ts
+// `BORE`), and each sidetrack.
 shape SwarmView
   status: string
   rootId: string
   rootTitle: string
   rootTurns: number
   open: bool
+  // The agents the hole's narrative sent out (its spawn calls), linked or not: the key's `–` when none is linked.
+  spawned: number
   sent: SwarmSent[]
-  fans: string
+  comb: string
+  selfLeg: string
   sidetracks: SidetrackRow[]
 // ---- end X-Ray

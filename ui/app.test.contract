@@ -338,12 +338,15 @@ test "XRAY latches the log where the rail was and unlatches it; the keys still w
   expect tree has "xray-cursor"
   expect tree missing "list"
   expect state xray.status == "ready"
+  expect tree missing "xray-readout"
   type "reader-scroll" key "j"
   clock data
   expect state turnAt == 1
+  expect tree has "xray-readout"
   type "reader-scroll" key "k"
   clock data
   expect state turnAt == 0
+  expect tree has "xray-readout"
   tap "field-probe"
   clock data
   expect state probed.refused == ""
@@ -371,9 +374,12 @@ test "the log's formation tops: ] steps the cursor to the next, [ back; an hour 
   expect tree has "xray-top-1"
   expect tree has "xray-top-2"
   expect state turnAt == 0
+  expect tree missing "xray-readout"
   type "reader-scroll" key "]"
   clock data
   expect state turnAt == 1
+  expect tree has "xray-readout"
+  expect tree has "xray-readout-top"
   type "reader-scroll" key "]"
   clock data
   expect state turnAt == 2
@@ -429,9 +435,15 @@ test "the bore's papers: FILES, RELATED and SWARM open their ruled sections; a f
   clock data
   expect tree has "paper-files-open"
   expect tree has "strip-migrate.py"
-  tap "strip-migrate.py"
+  type "strip-migrate.py" key "ArrowRight"
+  clock data
+  expect tree has "strip-migrate.py-at"
+  type "strip-migrate.py" key "Enter"
   clock data
   expect state turnAt == 2
+  tap "strip-schema.sql"
+  clock data
+  expect state turnAt == 0
   tap "paper-related"
   clock data
   expect tree has "paper-related-open"
@@ -440,6 +452,7 @@ test "the bore's papers: FILES, RELATED and SWARM open their ruled sections; a f
   clock data
   expect tree has "paper-swarm-open"
   expect tree has "sidetrack-01B"
+  expect tree has "swarm-bore"
   expect state papers == "files,related,swarm"
   tap "paper-files"
   clock data
@@ -454,6 +467,23 @@ test "the bore's papers: FILES, RELATED and SWARM open their ruled sections; a f
   clock settle
   expect state mapping == true
   expect state az == 4
+
+test "RELATED on a bore the server has no neighbours for reads – and opens the sentence that says why"
+  at "/c/01A"
+  clock data
+  request POST "/__index" {"on": false}
+  reload
+  clock data
+  clock settle
+  type "reader-scroll" key "x"
+  clock data
+  clock settle
+  expect tree has "paper-related"
+  tap "paper-related"
+  clock data
+  expect tree has "paper-related-open"
+  expect state papers == "related"
+  request POST "/__index" {"on": true}
 
 test "a compaction is a formation top on the log"
   at "/c/01C"

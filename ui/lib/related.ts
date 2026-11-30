@@ -45,7 +45,7 @@ export const related: Sources['related'] = async ([id, offset, epoch]) => {
     // A neighbour the sieve does not hold (another owner's, say) is left out: there is no row to show.
     const c = await findConversation(r.id).catch(() => undefined);
     if (!c) continue;
-    rows.push({ id: r.id, score: r.score, kin: r.kin, title: c.opening !== '' ? c.opening : c.name, when: shortWhen(c.at, epoch, offset), via: harnessKey(c.harness), by: c.vendor, ore: c.ore });
+    rows.push({ id: r.id, score: r.score, kin: r.kin, workspace: c.name, title: c.opening !== '' ? c.opening : c.name, when: shortWhen(c.at, epoch, offset), via: harnessKey(c.harness), by: c.vendor, ore: c.ore });
   }
   const [x, y] = await sheet;
   return { status: answer.status, related: rows, x: x!, y: y! };

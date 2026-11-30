@@ -269,6 +269,9 @@ component App
   state xrayH = 0
   // A turn scrubbed to that the transcript has not laid yet: gone to when it lands.
   state xrayPending = -1
+  // The conversation whose cursor a key last stepped (j, k, [, ]): the readout rides the cursor there until the
+  // pointer comes to the log again.
+  state xrayKeyedFor = ""
   // The window of turns a scrub lays round the turn it went to deep in a conversation: [turnsFrom, turnsTo), -1 for
   // none (the transcript is then [0, turnsShown), as it always was). j, k and the core widen it to reach their turn.
   // It is the conversation's it was laid in (`windowFor`): another opens with none.
@@ -963,6 +966,7 @@ component App
   action toggleXray
     xrayOpen = not xrayOpen
     xrayAim = -1
+    xrayKeyedFor = ""
     xrayDown = false
   action togglePaper(name: string)
     let open = papers == "" ? [] : papers.split(",")
@@ -974,6 +978,12 @@ component App
   action xrayAimAt(i: number)
     if xrayAim != i
       xrayAim = i
+    if xrayKeyedFor != ""
+      xrayKeyedFor = ""
+  // A key stepped the cursor (j, k): the readout rides it.
+  action xrayKeyStep
+    if xrayOpen and wide
+      xrayKeyedFor = openId
   action xrayHold(on: bool)
     xrayDown = on
   // A press or a drag step on the log: the cursor and the transcript go to that turn at once, in one commit, with no
@@ -1012,20 +1022,23 @@ component App
     if xrayPending >= 0
       scrollIntoView(`turn-${xrayPending}`)
       xrayPending = -1
-  // In a conversation: `x` latches the log (wide only); `[` and `]` step the cursor from formation top to top.
+  // In a conversation: `x` latches the log (wide only); `[` and `]` step the cursor from stop to stop: every formation
+  // top kept, and every break in the record drawn, named or not (lib/xray.ts `stops`).
   action xrayKey(k: string)
     if k == "x" and wide
       toggleXray()
     if k == "]" and xrayOpen and wide
-      match xray.tops.filter(t => t.turn > turnAt).at(0)
+      xrayKeyedFor = openId
+      match xray.stops.filter(t => t > turnAt).at(0)
         case some(t)
-          xrayStep(t.turn)
+          xrayStep(t)
         case none
           xrayPending = xrayPending
     if k == "[" and xrayOpen and wide
-      match xray.tops.filter(t => t.turn < turnAt).at(-1)
+      xrayKeyedFor = openId
+      match xray.stops.filter(t => t < turnAt).at(-1)
         case some(t)
-          xrayStep(t.turn)
+          xrayStep(t)
         case none
           xrayPending = xrayPending
   // ATLAS in the related paper: this bore on the sheet, the sheet centred on it and drawn in close.
@@ -1077,6 +1090,8 @@ component App
           step(sieve.prevId)
         if k == "x" or k == "[" or k == "]"
           xrayKey(k)
+        if k == "j" or k == "k"
+          xrayKeyStep()
     else
       if k == "ArrowDown" and not weighing and not mapping and not lost
         preventDefault()
@@ -1272,7 +1287,7 @@ component App
                           papers=papers, files=files, related=related, swarm=swarm, query=query, togglePaper=togglePaper, onSheet=xrayAtlas)
                           // ---- X-Ray (the x-ray builder's): the log, in the slot only the wide Reader fills
                           XRay(open=xrayOpen, script=script, xray=xray, files=files, related=related, turnAt=turnAt, aim=xrayAim, down=xrayDown, papers=papers, still=still, dark=dark,
-                            railW=geo.railW, pad=geo.pad, toTurn=xrayScrub, togglePaper=togglePaper, aimAt=xrayAimAt, hold=xrayHold, fit=xrayFit)
+                            railW=geo.railW, pad=geo.pad, toTurn=xrayScrub, togglePaper=togglePaper, aimAt=xrayAimAt, hold=xrayHold, fit=xrayFit, keyed=(xrayKeyedFor == openId))
                           // ---- end X-Ray
                   if weighing
                     column position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 padding=`0 ${geo.pad}px` background-color="page" testId="assay"

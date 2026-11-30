@@ -13,7 +13,7 @@
 // carries the hatch it lights. Every turn's heading carries a plug cut from its
 // own bed, so the text and the core read against each other.
 use Transcript, Turn, Event, Layer, Call, Bed, FilesView, RelatedView, SwarmView from "./shapes.contract"
-use Papers from "./xray.contract"
+use Papers, PaperKey from "./xray.contract"
 use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, Slab, grouped from "./parts.contract"
 use Mark from "./marks.contract"
 
@@ -31,9 +31,18 @@ fn startsSaying(events: Event[], j: number): bool =
 
 fn passes(show: string, key: string): bool = show.split(",").includes(key)
 
-// A paper's count on its key: files touched (`–` where the service records none), neighbours, sidetracks.
+// A paper's count on its key: files touched (`–` where the service records none), neighbours (`–` where the server
+// has none to give: not indexed, no index, no route), sidetracks (`–` where agents were sent and none is linked).
 fn paperCount(p: string, files: FilesView, related: RelatedView, swarm: SwarmView): string =
-  p == "files" ? (files.status == "ready" and not files.recorded and files.files.length == 0 ? "–" : `${files.files.length}`) : p == "related" ? `${related.related.length}` : `${swarm.sidetracks.length}`
+  p == "files" ? (files.status == "ready" and not files.recorded and files.files.length == 0 ? "–" : `${files.files.length}`) : p == "related" ? (related.status != "ready" ? "–" : `${related.related.length}`) : (swarm.sidetracks.length == 0 and swarm.spawned > 0 ? "–" : `${swarm.sidetracks.length}`)
+
+// Whether a paper's key sits flush: nothing to open and nothing to say (a `–` opens the sentence that says why).
+fn paperOff(p: string, files: FilesView, related: RelatedView, swarm: SwarmView): bool =
+  p == "files" ? files.status != "ready" or (files.recorded and files.files.length == 0) : paperCount(p, files, related, swarm) == "0"
+
+// The room the bank keeps at its right for the papers' keys: the rule and its 10 px, three keys (a 1.5 px border,
+// 6 px either side, the stamped name, 4 px, the count's mono box at 11 px) 4 px apart, and a key's 2 px travel.
+fn paperSlot(): number = 11 + 3 * (3 + 12 + 4) + (5 + 7 + 5) * 7 + 3 * ceil(3 * 0.65 * 11) + 2 * 4 + 2
 
 // The room of `s` in Martian Mono at `px`, in whole pixels (lib/type.ts MONO_EM: 0.65 em a letter, every glyph).
 // A run of it before a stamp sits in a box this wide, so the stamp after it starts on a whole pixel: Departure
@@ -222,7 +231,10 @@ component Reader
             // between them, not inside the second. Where the second wraps, its last two keys go together, so no key
             // stands alone on a row; on a narrow window the failures close the first group instead (about 270 of its
             // 338 px at 390), so the second breaks four and three.
-            row flex="none" column-gap=14 row-gap=8 align-items="center" flex-wrap="wrap" padding=(wide ? "10px 16px 12px 24px" : "10px 12px 12px 16px")
+            // With the X-Ray latched the bank keeps its right end for the papers' keys (`paperSlot`), so a layer key
+            // never wraps into that slot.
+            row flex="none" column-gap=14 row-gap=8 align-items="center" flex-wrap="wrap" position="relative"
+              padding=(wide ? (xrayOpen ? `10px ${16 + paperSlot()}px 12px 24px` : "10px 16px 12px 24px") : "10px 12px 12px 16px")
               border-top="1px solid var(--line)" role="group" aria-label="What passes" testId="layers"
               row gap=4 align-items="center" flex="none"
                 LayerKey(name="layer-words", said="Words only: what was asked and said", tid="layer-words", on=(show == ""), off=false, still=still, press=words)
@@ -235,18 +247,18 @@ component Reader
                     text l.name
                     view flex="none" width=monoBox(grouped(l.count), 11)
                       text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
-              // The bore's papers, with the X-Ray latched: each a latching key with its count, opening a ruled section
-              // at the top of the transcript; one with nothing in it sits flush, as a layer key does. They stand at the
-              // right of the bank's first row, between the two groups, so where the second group already breaks to a
-              // row of its own (every long conversation's) latching XRAY moves no key and no line of the transcript.
+              // The bore's papers, with the X-Ray latched: keys that open, each with its count, opening a ruled section at
+              // the top of the transcript; one with nothing to open sits flush. One fixed place whatever the bank's
+              // length: the right end of its first row, after a 1 px rule, in the room the bank keeps for them.
               if wide and xrayOpen
-                row gap=4 align-items="center" flex="none" margin-left="auto" role="group" aria-label="The bore's papers" testId="papers"
+                row position="absolute" top=10 right=16 height=24 gap=4 align-items="center" padding="0 0 0 10px" border-left="1px solid var(--line)"
+                  role="group" aria-label="The bore's papers" testId="papers"
                   for p in ["files", "related", "swarm"] key=p
-                    LayerKey(name=`paper-${p}`, said=`${p}: ${paperCount(p, files, related, swarm)}. ${passes(papers, p) ? "Put it away." : "Open it."}`, tid=`paper-${p}`, on=passes(papers, p),
-                      off=(p == "files" ? files.status != "ready" or (files.recorded and files.files.length == 0) : paperCount(p, files, related, swarm) == "0"), still=still, press=togglePaper(p))
+                    PaperKey(name=`paper-${p}`, said=`${p}: ${paperCount(p, files, related, swarm)}. ${passes(papers, p) ? "Put it away." : "Open it."}`, tid=`paper-${p}`, open=passes(papers, p),
+                      off=paperOff(p, files, related, swarm), still=still, press=togglePaper(p))
                       text p
                       view flex="none" width=monoBox(paperCount(p, files, related, swarm), 11)
-                        text paperCount(p, files, related, swarm) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(passes(papers, p) ? "key.on.ink" : "ink.soft")
+                        text paperCount(p, files, related, swarm) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(passes(papers, p) ? "kept.ink" : "ink.soft")
               row gap=4 align-items="center" flex-wrap="wrap" row-gap=8 min-width=0
                 // Each key a box of its own but the last two, which share one (one key, when it is alone).
                 for k, i in done key=k.key
@@ -648,9 +660,10 @@ component CoreTray
               view class=(wide ? HereTabV : HereTabH)
         if wide
           view flex="none" width=12 aria-hidden=true
-      // XRAY: the log of this bore, latched out beside the core, on the tray's foot (it moves nothing in the tray).
+      // XRAY: the log of this bore, latched out beside the core. Seated in a foot of the tray's own under the core, clear
+      // of its rim, its travel inside; there with the log in and out, so latching moves nothing (lib/xray.ts `LOG.foot`).
       if wide
-        view position="absolute" right=-2 bottom=-15 testId="xray-latch"
+        row flex="none" justify-content="center" testId="xray-latch"
           LayerKey(name="xray-key", said=(xray ? "Put the x-ray's log away (x)" : "X-ray: the log of this bore beside its core (x)"), tid="xray-key", on=xray, off=false, still=still, press=toggleXray)
             text "xray"
 

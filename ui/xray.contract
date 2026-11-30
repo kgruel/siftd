@@ -10,7 +10,7 @@
 // ends of its scale, a sample of its line), in ink by Day and chalk by Night; no lab's ore on a curve, and pyrite
 // only for the cursor.
 use Transcript, XRayView, FilesView, RelatedView, SwarmView from "./shapes.contract"
-use Stamp, Fact, Meta, KeyName, KeyButton, Slab from "./parts.contract"
+use Stamp, Fact, Meta, KeyName, KeyButton, Slab, Key from "./parts.contract"
 use Mark from "./marks.contract"
 
 // A failure: the core's cross-hatched notch (reader.contract `failHatch`).
@@ -66,6 +66,10 @@ component XRay
     aimAt: action
     hold: action
     fit: action
+    // A key stepped the cursor (j, k, [, ]): the readout rides the cursor until the pointer comes to the log.
+    keyed: bool
+  // The turn the readout reads: the pointer's on the log, else the cursor's after a key stepped it.
+  derive shown = aim >= 0 ? aim : (keyed ? turnAt : -1)
   // A press on the log, and a drag with it held: the turn at that depth, at once. The press and its release stop
   // there: on the Reader they would reach the table's own (its `grab` wakes the field's loupe).
   action press(e: PointerEvent)
@@ -105,16 +109,16 @@ component XRay
           // CALLS: its name; each family's code over its column, staggered on two lines; the density steps.
           view class=HeadBox left=(xray.lanes.callsX - 1) width=(xray.lanes.callsW + 2)
             view class=HeadIn left=0 right=0
-              text "calls" class=Stamp color="ink.soft" position="absolute" top=0 left=2
+              text "calls" class=Stamp color="ink.soft" position="absolute" top=0 left=4
               // The legend: a cell at one call, two to four, five and more (lib/xray.ts `HATCH`), a column's width each.
-              svg position="absolute" top=2 right=9 width=33 height=8 viewBox="0 0 33 8"
+              svg position="absolute" top=2 right=4 width=33 height=8 viewBox="0 0 33 8"
                 path d="M5.5 0V8M13.5 0V8M16.5 0V8M19.5 0V8M23.5 0V8M25.5 0V8M27.5 0V8M29.5 0V8M31.5 0V8" fill="none" stroke="ink.soft" stroke-width=1
               for c, f in familyCodes() key=c
-                text c class=Stamp color="ink.mute" position="absolute" top=(f % 2 == 0 ? 14 : 26) left=(f * 11)
-              view position="absolute" top=28 right=0 width=7 height=8 background-image=notchHatch("ink.soft")
+                text c class=Stamp color="ink.mute" position="absolute" top=(f % 2 == 0 ? 14 : 26) left=max(4, f * 11)
+              view position="absolute" top=28 right=4 width=7 height=8 background-image=notchHatch("ink.soft")
           // CTX and COST: their names and units, then each curve's scale, its two numerals with its line between.
           view class=HeadBox left=(xray.lanes.ctxX - 1) width=(xray.lanes.ctxW + 2)
-            view class=HeadIn left=2 right=2
+            view class=HeadIn left=4 right=4
               row position="absolute" top=0 left=0 right=0 justify-content="space-between"
                 row gap=7
                   text xray.ctx.name class=Stamp color="ink.soft"
@@ -124,7 +128,7 @@ component XRay
               ScaleHead(lo=xray.cost.lo, hi=xray.cost.hi, said=xray.cost.said, dash=5, ink="ink.soft", top=26)
           // TIME: its name and the kind of its scale, then 1 s to 1 h with a bar between.
           view class=HeadBox left=(xray.lanes.timeX - 1) width=(xray.lanes.timeW + 2)
-            view class=HeadIn left=2 right=2
+            view class=HeadIn left=4 right=4
               row position="absolute" top=0 left=0 gap=7
                 text xray.time.name class=Stamp color="ink.soft"
                 text xray.time.unit class=Stamp color="ink.mute"
@@ -141,8 +145,9 @@ component XRay
           svg position="absolute" top=0 left=0 width="100%" height="100%" viewBox=`0 0 ${max(1, xray.w)} ${max(1, xray.h)}` preserveAspectRatio="none" aria-hidden=true
             path d=xray.fine fill="none" stroke="line.soft" stroke-width=1 vector-effect="non-scaling-stroke"
             path d=xray.heavyGrid fill="none" stroke="line" stroke-width=1 vector-effect="non-scaling-stroke"
-            // Where the record stops (the person away): an unconformity, wavy, across every track.
-            path d=xray.waves fill="none" stroke="ink" stroke-width=1 vector-effect="non-scaling-stroke"
+            // Where the record stops (the person away): an unconformity, one quiet zigzag across every track, under the
+            // curves and hatches (ink.faint by Day, the structural line by Night).
+            path d=xray.waves fill="none" stroke=(dark ? "line.strong" : "ink.faint") stroke-width=1 vector-effect="non-scaling-stroke" testId="xray-waves"
           // CALLS: seven columns in a fixed order, a cell's upright hatch denser with its count, a failure notched.
           view position="absolute" top=-1 bottom=-1 left=(xray.lanes.callsX - 1) width=(xray.lanes.callsW + 2) box-sizing="border-box"
             border="1px solid var(--line.strong)" aria-hidden=true testId="xray-calls"
@@ -166,7 +171,8 @@ component XRay
               path d=xray.ctx.solid fill="none" stroke="ink" stroke-width=1 vector-effect="non-scaling-stroke"
             for m in xray.ctx.marks key=m.y
               text m.label class=Stamp color="ink" position="absolute" top=(m.y + 2 > xray.h - 13 ? m.y - 13 : m.y + 2) left=m.x padding="0 1px" background-color="page"
-          // TIME: each turn's duration a bar from the left on a log scale (1 s to 1 h); one longer comes round again.
+          // TIME: each turn's duration a bar from the left on a log scale (1 s to 1 h); one longer is a full bar with its
+          // duration stamped at its right end (a log scale does not wrap).
           view position="absolute" top=-1 bottom=-1 left=(xray.lanes.timeX - 1) width=(xray.lanes.timeW + 2) box-sizing="border-box"
             border="1px solid var(--line.strong)" aria-hidden=true testId="xray-time"
             svg position="absolute" top=0 left=0 width=xray.lanes.timeW height="100%" viewBox=`0 0 ${xray.lanes.timeW} ${max(1, xray.h)}` preserveAspectRatio="none"
@@ -183,26 +189,31 @@ component XRay
               background-color="ink.soft" pointer-events="none" aria-hidden=true testId=`xray-top-${t.turn}`
             text t.name class=Stamp color="ink" position="absolute" left=0 top=(t.y + 2 > xray.h - 14 ? t.y - 13 : t.y + 2) pointer-events="none"
               white-space="nowrap" aria-hidden=true
-          // The cursor: the core's pyrite line carried across every track and on to the core, at the turn you are
-          // on. Framed above the depth box and moved down into it, so it never reaches past its foot.
+          // The cursor: the core's pyrite line carried from CALLS's left border across every track and on to the core, at
+          // the turn you are on. It never crosses the tops' lane, where a name may hang at that depth: there its depth is
+          // a 6 px stub at the lane's left edge. Framed above the depth box and moved down into it, so it never reaches
+          // past its foot.
           if xray.mid.length > 0
             view position="absolute" bottom="100%" left=0 height="100%" width="calc(100% + 83px)" pointer-events="none" aria-hidden=true
               translate=`0px ${match xray.mid.at(turnAt) { case some(m) => m, case none => 0 }}px`
-              view position="absolute" bottom=-1 left=0 right=0 height=2 background-color="kept" testId="xray-cursor"
-          // The readout: the turn under the pointer (the cursor's own while a scrub is held), its facts in Martian Mono
-          // in the loupe's box, riding beside it (above it, or below it near the top). Its own box, moved by a
-          // translate, so a step restyles nothing else.
-          if aim >= 0
-            for r in xray.read.slice(aim, aim + 1) key="readout"
+              view position="absolute" bottom=-1 left=0 width=6 height=2 background-color="kept" testId="xray-cursor-stub"
+              view position="absolute" bottom=-1 left=(xray.lanes.callsX - 1) right=0 height=2 background-color="kept" testId="xray-cursor"
+          // The readout: the turn under the pointer (the cursor's own while a scrub is held), or the cursor's after a key
+          // stepped it; its facts in Martian Mono in the loupe's box, riding beside it (above it, or below it near the
+          // top), the top there named first. Its own box, moved by a translate, so a step restyles nothing else.
+          if shown >= 0
+            for r in xray.read.slice(shown, shown + 1) key="readout"
               view position="absolute" left=0 right=0 top=0 height=0 pointer-events="none" aria-hidden=true
-                translate=`0px ${match xray.mid.at(aim) { case some(m) => m, case none => 0 }}px`
-                if aim != turnAt
-                  view position="absolute" left=0 right=0 top=0 height=1 background-color="ink.mute"
-                column position="absolute" right=0 top=(match xray.mid.at(aim) { case some(m) => m < 120 ? 10 : -10, case none => 10 })
-                  translate=(match xray.mid.at(aim) { case some(m) => m < 120 ? "0px 0px" : "0px -100%", case none => "0px 0px" })
+                translate=`0px ${match xray.mid.at(shown) { case some(m) => m, case none => 0 }}px`
+                if shown != turnAt
+                  view position="absolute" left=(xray.lanes.callsX - 1) right=0 top=0 height=1 background-color="ink.mute"
+                column position="absolute" right=0 top=(match xray.mid.at(shown) { case some(m) => m < 120 ? 10 : -10, case none => 10 })
+                  translate=(match xray.mid.at(shown) { case some(m) => m < 120 ? "0px 0px" : "0px -100%", case none => "0px 0px" })
                   class=Slab background-color="raised" border="1.5px solid var(--kept)" border-radius=3 padding="8px 11px 9px" gap=4 white-space="nowrap" testId="xray-readout"
                   row align-items="baseline" gap=8
-                    text `turn ${aim + 1}` class=Stamp color="kept.ink"
+                    if r.top != ""
+                      text r.top class=Stamp color="ink" testId="xray-readout-top"
+                    text `turn ${shown + 1}` class=Stamp color="kept.ink"
                     text r.clock class=Fact font-size=11.5 color="ink.soft"
                   row align-items="baseline" gap=10 class=Fact font-size=12 color="ink"
                     text r.took
@@ -216,7 +227,7 @@ component XRay
                   if r.model != ""
                     text `model ${r.model}` class=Fact font-size=11 color="ink.soft"
         // The foot: the sittings it was worked in, how long at work, over how long.
-        view flex="none" height=34 position="relative"
+        view flex="none" height=70 position="relative"
           text xray.sittings class=Fact font-size=11 color="ink.soft" position="absolute" top=9 left=0 white-space="nowrap" testId="xray-sittings"
 
 // A curve's scale in its log header: its two numerals with a sample of its line between them (solid, or the dash it
@@ -245,6 +256,38 @@ component ScaleHead
 // section at the top of the transcript, inside the slab: no card in a card, and its rows plain (the Reader is
 // compiled twice, so they cost twice).
 
+// A paper's key: a key that opens something (the identity's `KeyOpen`: `aria-expanded`, down in pyrite while open),
+// with a count for its face, that sits flush and quiet when it has nothing to open.
+component PaperKey
+  props
+    name: string
+    said: string
+    tid: string
+    open: bool
+    off: bool
+    still: bool
+    press: action
+  state down = false
+  action sink(e: PointerEvent)
+    down = true
+  action rise(e: PointerEvent)
+    down = false
+  action leave(over: bool)
+    if not over
+      down = false
+  slot
+  view
+    button id=name press=press class=Key flex="none" padding="0 6px" gap=4 disabled=off pointerdown=sink pointerup=rise hover=leave aria-expanded=open aria-label=said testId=tid
+      translate=(down or open or off ? "2px 2px" : "0px 0px")
+      box-shadow=(down or open or off ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
+      border-color=(open ? "kept" : "line.strong") background-color=(open ? "kept.wash" : "raised") color=(open ? "kept.ink" : "ink.soft")
+      transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
+      :disabled
+        background-color="page"
+        border-color="line"
+        color="ink.mute"
+      children
+
 // A paper's head: its name stamped, then its facts in one telemetry line.
 component PaperHead
   props
@@ -268,32 +311,21 @@ component Papers
     // Go to a turn (as a press on the core); show this bore on the atlas.
     toTurn: action
     onSheet: action
-  // A press on a file's depth strip goes to the turn of the tick nearest it (the strip is 160 px, depth running right).
-  action tick(turns: number[], e: PointerEvent)
-    let at = e.offsetX / 160 * max(1, total)
-    let near = sortBy(turns, t => max(t + 0.5 - at, at - t - 0.5)).at(0)
-    match near
-      case some(t)
-        toTurn(t)
-      case none
-        toTurn(turnAt)
   view
     column gap=22 testId="papers-open"
       if papers.split(",").includes("files")
         column gap=0 testId="paper-files-open"
-          PaperHead(name="files", facts=(files.status != "ready" ? "the server keeps no record of files" : `${files.files.length} touched (r read, e edited, w written) · ${files.shared.length} other ${files.shared.length == 1 ? "conversation" : "conversations"} touched some`))
+          PaperHead(name="files", facts=(files.status != "ready" ? "the server keeps no record of files" : `${files.files.length} touched (r read, e edited, w written) · ${sharedSaid(files.sharing, files.shared.length)}`))
           if not files.recorded
             text (files.note != "" ? files.note : "This service edits files through the shell; no file calls are recorded.") font-size=13 font-style="italic" color="ink.soft" padding="8px 0" border-bottom="1px solid var(--line.soft)"
           for f in files.files.slice(0, 40) key=f.path
             row align-items="center" gap=12 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
-              text f.basename class=Fact font-size=12 color="ink" title=f.path flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+              text f.label class=Fact font-size=12 color="ink" title=f.path flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
               text opsOf(f.reads, f.edits, f.writes) class=Fact font-size=11 color="ink.soft" flex="none" width=96 white-space="nowrap"
-              // The depth strip: the conversation's depth running right, a tick at each turn that touched the file.
-              view flex="none" position="relative" width=160 height=24 cursor="pointer" pointerdown=tick(f.turns) testId=`strip-${f.basename}` aria-label=`${f.basename}: turns ${f.turns.map(t => t + 1).join(", ")}. Press to go to one.`
-                svg position="absolute" top=0 left=0 width=160 height=24 viewBox="0 0 160 24" pointer-events="none"
-                  path d="M0 11.5H160" fill="none" stroke="line" stroke-width=1
-                  path d=f.strip fill="none" stroke="ink" stroke-width=1
-              text (f.others > 0 ? `+${f.others}` : "") class=Fact font-size=11 color="ink.mute" flex="none" width=28 text-align="right" title="Other conversations that touched it"
+              DepthStrip(turns=f.turns, strip=f.strip, total=total, label=f.label, tid=`strip-${f.basename}`, toTurn=toTurn)
+              // Others touched it too: a plain word, not a count (the wire samples five paths a conversation, so a
+              // count from them is only a floor) and not a control.
+              text (f.others > 0 ? "shared" : "") class=Meta font-size=11 color="ink.mute" flex="none" width=46 text-align="right"
           if files.files.length > 40
             text `${files.files.length - 40} more` class=Fact font-size=11 color="ink.soft" padding="8px 0 0"
       if papers.split(",").includes("related")
@@ -310,6 +342,7 @@ component Papers
                 background-color="sunk"
               row flex="none" color=r.ore
                 Mark(name=r.via, size=12)
+              text r.workspace class=Meta font-size=11 color="ink.soft" flex="none" max-width=140 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
               text r.title font-size=13.5 color="ink" flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
               if r.kin != ""
                 text r.kin class=Stamp color="ink.soft" flex="none"
@@ -317,32 +350,86 @@ component Papers
               text r.score.toFixed(2) class=Fact font-size=11.5 color="ink" flex="none" width=36 text-align="right"
       if papers.split(",").includes("swarm")
         column gap=0 testId="paper-swarm-open"
-          PaperHead(name="swarm", facts=(swarm.sidetracks.length == 0 ? "no sidetracks: nothing was sent out from this bore" : `${swarm.sidetracks.length} ${swarm.sidetracks.length == 1 ? "sidetrack" : "sidetracks"} from ${swarm.open ? "this bore" : swarm.rootTitle}, over ${swarm.rootTurns} ${swarm.rootTurns == 1 ? "turn" : "turns"}`))
-          if swarm.sidetracks.length > 0
-            // The drafted bore: the hole edge on, depth running right; each depth the swarm left it at, a fan of
-            // sidetracks drilled off down-right, how many stamped at its foot. Press a depth to go to that turn.
-            view position="relative" height=64 margin="10px 0 4px" aria-hidden=true
-              svg position="absolute" top=0 left=0 width="100%" height=64 viewBox="0 0 1000 64" preserveAspectRatio="none"
-                path d="M0 10H1000" fill="none" stroke="ink" stroke-width=2 vector-effect="non-scaling-stroke"
-                path d=swarm.fans fill="none" stroke="ink.soft" stroke-width=1 vector-effect="non-scaling-stroke"
-              for s in swarm.sent key=s.turn
-                text `${s.count}` class=Stamp color="ink" position="absolute" top=48 left=`${floor(min(0.97, (s.turn + 0.5) / max(1, swarm.rootTurns) + 0.012) * 1000) / 10}%`
-          for s in swarm.sidetracks key=s.id
-            link href=`/c/${s.id}${query}` display="flex" align-items="center" gap=10 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
-              text-decoration="none" color="ink" testId=`sidetrack-${s.id}`
-              :hover
-                background-color="sunk"
-              text (s.turn >= 0 ? `turn ${s.turn + 1}` : "before") class=Stamp color=(s.self ? "kept.ink" : "ink.soft") flex="none" width=63
-              row flex="none" color=s.ore
-                Mark(name=s.via, size=12)
-              if s.agent != ""
-                text s.agent class=Fact font-size=11 color="ink.soft" flex="none"
-              text s.title font-size=13.5 color=(s.self ? "kept.ink" : "ink") flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
-              text `${s.turns} ${s.turns == 1 ? "turn" : "turns"}` class=Fact font-size=11 color="ink.soft" flex="none"
-              text s.cost class=Fact font-size=11.5 color="ink" flex="none" width=60 text-align="right"
+          PaperHead(name="swarm", facts=(swarm.sidetracks.length == 0 ? (swarm.spawned > 0 ? `${swarm.spawned} ${swarm.spawned == 1 ? "agent was" : "agents were"} sent from this bore; none of their conversations are linked here` : "no sidetracks: nothing was sent out from this bore") : `${swarm.sidetracks.length} ${swarm.sidetracks.length == 1 ? "sidetrack" : "sidetracks"} from ${swarm.open ? "this bore" : swarm.rootTitle}, over ${swarm.rootTurns} ${swarm.rootTurns == 1 ? "turn" : "turns"}`))
+          row gap=18 align-items="flex-start" min-width=0
+            if swarm.sidetracks.length > 0
+              // The drafted bore, drawn down as everywhere on this instrument: the hole down the left, its first and
+              // last turn stamped; at each depth the swarm left it, a comb of sidetracks running right, one 8 px leg a
+              // sidetrack, the count stamped once (lib/lineage.ts `combOf`). The open conversation's own leg in pyrite.
+              view flex="none" position="relative" width=168 height=168 margin="10px 0 0" aria-hidden=true testId="swarm-bore"
+                svg position="absolute" top=0 left=0 width=168 height=168 viewBox="0 0 168 168"
+                  path d="M30.5 10V158" fill="none" stroke="ink" stroke-width=2
+                  path d=swarm.comb fill="none" stroke="ink.soft" stroke-width=1
+                  path d=swarm.selfLeg fill="none" stroke="kept" stroke-width=1
+                text "1" class=Stamp color="ink.mute" position="absolute" top=4 left=0 width=24 text-align="right"
+                if swarm.rootTurns > 1
+                  text `${swarm.rootTurns}` class=Stamp color="ink.mute" position="absolute" top=152 left=0 width=24 text-align="right"
+                for s in swarm.sent.filter(s => s.stamp) key=s.turn
+                  text `${s.count}` class=Stamp color="ink" position="absolute" top=(s.y - 6.5) left=s.x
+            column flex=1 min-width=0
+              for s in swarm.sidetracks key=s.id
+                link href=`/c/${s.id}${query}` display="flex" align-items="center" gap=10 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
+                  text-decoration="none" color="ink" testId=`sidetrack-${s.id}`
+                  :hover
+                    background-color="sunk"
+                  text (s.turn >= 0 ? `turn ${s.turn + 1}` : "before") class=Stamp color=(s.self ? "kept.ink" : "ink.soft") flex="none" width=63
+                  row flex="none" color=s.ore
+                    Mark(name=s.via, size=12)
+                  if s.agent != ""
+                    text s.agent class=Fact font-size=11 color="ink.soft" flex="none"
+                  text s.title font-size=13.5 color=(s.self ? "kept.ink" : "ink") flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+                  text `${s.turns} ${s.turns == 1 ? "turn" : "turns"}` class=Fact font-size=11 color="ink.soft" flex="none"
+                  text s.cost class=Fact font-size=11.5 color="ink" flex="none" width=60 text-align="right"
 
 // How a file was touched, compactly (the paper's head says r, e and w): `12r 4e 1w`.
 fn opsOf(r: number, e: number, w: number): string = [r > 0 ? `${r}r` : "", e > 0 ? `${e}e` : "", w > 0 ? `${w}w` : ""].filter(x => x != "").join(" ")
 
+// The other conversations that touched some of the same files: `50+` at the wire's cap (lib/files.ts `SHARED_CAP`),
+// a plain count under it, and while the server is still counting them, that.
+fn sharedSaid(sharing: string, n: number): string =
+  sharing == "building" ? "the conversations that share them are still being counted" : n >= 50 ? "50+ other conversations touched some" : `${n} other ${n == 1 ? "conversation" : "conversations"} touched some`
+
+// A file's depth strip: the conversation's depth running right, a tick at each turn that touched the file. A press
+// goes to the nearest tick's turn; focused, Left and Right step its ticks (the one stepped to stands in pyrite) and
+// Return goes to that turn.
+component DepthStrip
+  props
+    turns: number[]
+    strip: string
+    total: number
+    label: string
+    tid: string
+    toTurn: action
+  state at = -1
+  action press(e: PointerEvent)
+    let x = e.offsetX / 160 * max(1, total)
+    match sortBy(turns, t => max(t + 0.5 - x, x - t - 0.5)).at(0)
+      case some(t)
+        at = turns.indexOf(t)
+        toTurn(t)
+      case none
+        at = -1
+  action keys(k: string)
+    if k == "ArrowRight"
+      preventDefault()
+      at = min(turns.length - 1, at + 1)
+    if k == "ArrowLeft"
+      preventDefault()
+      at = max(0, at - 1)
+    if k == "Enter"
+      match turns.at(at)
+        case some(t)
+          toTurn(t)
+        case none
+          at = at
+  view
+    view flex="none" position="relative" width=160 height=24 cursor="pointer" tabindex=0 pointerdown=press key=keys testId=tid
+      aria-label=`${label}: touched at turns ${turns.map(t => t + 1).join(", ")}. Left and Right step them; Return goes to one.`
+      svg position="absolute" top=0 left=0 width=160 height=24 viewBox="0 0 160 24" pointer-events="none" aria-hidden=true
+        path d="M0 11.5H160" fill="none" stroke="line" stroke-width=1
+        path d=strip fill="none" stroke="ink" stroke-width=1
+      for t in turns.slice(max(0, at), at + 1) key="at"
+        view position="absolute" top=4 width=3 height=16 left=`${floor((t + 0.5) / max(1, total) * 159) - 1}px` background-color="kept" pointer-events="none" aria-hidden=true testId=`${tid}-at`
+
 fn relatedFacts(status: string, n: number): string =
-  status == "no_index" ? "nothing is indexed: run siftd embed" : status == "not_indexed" ? "this conversation is not indexed yet" : status != "ready" ? "the server has no neighbours to give" : n == 0 ? "no near neighbours" : `${n} nearest by meaning, best first`
+  status == "" ? "asked of the server; no answer yet" : status == "no_index" ? "nothing is indexed: run siftd embed" : status == "not_indexed" ? "this conversation is not indexed yet" : status != "ready" ? "the server has no neighbours to give" : n == 0 ? "no near neighbours" : `${n} nearest by meaning, best first`
