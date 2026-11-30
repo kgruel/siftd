@@ -17,6 +17,16 @@ query needs one, and neither asks one.
    sheet). A survey of more than :data:`SYNC_LIMIT` grains is computed off the
    request, in a background thread, and the route answers ``building`` meanwhile.
 
+**The ground does not move.** When the index grows, the standing survey is kept:
+every surveyed grain stays exactly where it was, and each new grain is set down
+at the mean position of its nearest surveyed grains (plus a small offset its id
+decides) in the place most of them belong to, centred on the survey's own mean
+so old neighbours' scores stay exact. ``placed_later`` counts them. A new survey
+(a new ``survey`` id) is made only when there is none, when the index's model,
+dimension or this layout's method changed, or when more than a quarter of the
+grains were placed later; at scale the old sheet is served until the new one is
+ready.
+
 Owner scope: points, places, names and neighbours are computed only from the
 conversations the owner may see; each owner's survey is its own.
 """
@@ -48,6 +58,8 @@ NN = 3  # non-kin neighbours sent per grain
 SAMPLE_TERMS_FROM = 50  # members nearest each place's centroid whose first chunks name it
 #: A cold survey of at most this many grains runs on the request (590 take about a second).
 SYNC_LIMIT = 2000
+#: More than this share of grains placed later, and the sheet is surveyed afresh.
+RESURVEY_SHARE = 0.25
 BASIS = "conversation-mean-centred"
 #: A neighbour this close to the conversation, or to a nearer neighbour, is a copy of it
 #: (measured: 2 pairs of 590 on a real archive, both the same session stored twice).
@@ -591,6 +603,121 @@ def _path_prefix_words(paths: list[str]) -> set[str]:
     return out
 
 
+def _extend(survey: _Survey, view: _View, db: Path, owner: str | None) -> _Survey:
+    """Bring a standing survey up to ``view`` without moving a grain: set down the new, drop the gone."""
+    import numpy as np
+
+    from siftd.embeddings import atlas as maths
+
+    old_pos = {cid: i for i, cid in enumerate(survey.ids)}
+    keep = [cid for cid in survey.ids if cid in view.pos]
+    new = [cid for cid in view.ids if cid not in old_pos]
+    if len(keep) == len(survey.ids) and not new:
+        return survey
+    mean = np.array(survey.mean, dtype=np.float32)
+    ids = sorted([*keep, *new])
+    pos = {cid: i for i, cid in enumerate(ids)}
+    raw = view.raw[[view.pos[c] for c in ids]]
+    M, _ = maths.centre_rows(raw, mean)
+    is_new = np.array([cid not in old_pos for cid in ids])
+
+    x = np.zeros(len(ids))
+    y = np.zeros(len(ids))
+    labels = np.zeros(len(ids), dtype=np.int64)
+    later = [False] * len(ids)
+    for cid in keep:
+        i, j = pos[cid], old_pos[cid]
+        x[i], y[i], labels[i], later[i] = survey.x[j], survey.y[j], survey.cluster[j], survey.later[j]
+    if new:
+        anchors = np.array([pos[c] for c in keep if not survey.later[old_pos[c]]] or [pos[c] for c in keep])
+        rows = np.array([pos[c] for c in new])
+        if len(anchors):
+            placed, places = maths.set_down(
+                M[rows], M[anchors], np.column_stack([x[anchors], y[anchors]]), labels[anchors], new,
+            )
+            x[rows], y[rows] = np.round(placed[:, 0], 4), np.round(placed[:, 1], 4)
+            labels[rows] = places
+        for r in rows:
+            later[int(r)] = True
+
+    # Neighbours: the old lists carried over, a new grain's computed in full, and each
+    # old list offered the new grains (and recomputed whole if it lost a member).
+    kin = _kin_rows(db, ids, owner)
+    nn = np.full((len(ids), NN), -1, dtype=np.int64)
+    score = np.full((len(ids), NN), -np.inf, dtype=np.float32)
+    redo = []
+    for cid in keep:
+        i, j = pos[cid], old_pos[cid]
+        carried = [(survey.nn_score[j][t], pos[survey.ids[m]]) for t, m in enumerate(survey.nn[j])
+                   if m >= 0 and survey.ids[m] in pos]
+        if len(carried) < sum(1 for m in survey.nn[j] if m >= 0):
+            redo.append(i)
+            continue
+        for t, (s, m) in enumerate(carried):
+            nn[i, t], score[i, t] = m, s
+    redo.extend(int(r) for r in np.flatnonzero(is_new))
+    if redo:
+        _nn_rows(M, np.array(sorted(redo)), np.arange(len(ids)), kin, nn, score)
+    fresh = np.flatnonzero(is_new)
+    if len(fresh):
+        others = np.array(sorted(set(range(len(ids))) - set(redo)), dtype=np.int64)
+        if len(others):
+            _offer(M, others, fresh, kin, nn, score)
+    return _Survey(
+        survey=survey.survey, surveyed_at=survey.surveyed_at, surveyed=survey.surveyed,
+        neighbours_kept=survey.neighbours_kept, mean=survey.mean, ids=ids,
+        x=[float(v) for v in x], y=[float(v) for v in y], cluster=[int(v) for v in labels], later=later,
+        nn=[[int(v) for v in row] for row in nn],
+        nn_score=[[round(float(v), 6) if np.isfinite(v) else -2.0 for v in row] for row in score],
+        places=survey.places, basis=[],
+    )
+
+
+def _nn_rows(M, rows, cols, kin, nn, score, block: int = 1024) -> None:
+    """Fill ``nn``/``score`` for ``rows`` with their ``NN`` best non-kin neighbours among ``cols``."""
+    import numpy as np
+
+    for start in range(0, len(rows), block):
+        chunk = rows[start:start + block]
+        S = M[chunk] @ M[cols].T
+        for r, i in enumerate(chunk):
+            S[r, i] = -np.inf  # cols is every row, so a row's own column is its index
+            if (others := kin.get(int(i))):
+                S[r, others] = -np.inf
+        take = min(NN, S.shape[1])
+        part = np.argpartition(-S, take - 1, axis=1)[:, :take]
+        vals = np.take_along_axis(S, part, 1)
+        order = np.lexsort((part, -vals), axis=1)
+        part, vals = np.take_along_axis(part, order, 1), np.take_along_axis(vals, order, 1)
+        for r, i in enumerate(chunk):
+            nn[i] = -1
+            score[i] = -np.inf
+            good = np.isfinite(vals[r])
+            nn[i, : good.sum()] = cols[part[r][good]]
+            score[i, : good.sum()] = vals[r][good]
+
+
+def _offer(M, rows, fresh, kin, nn, score) -> None:
+    """Let each of ``rows`` take any of the ``fresh`` grains that beats one of its current neighbours."""
+    import numpy as np
+
+    S = M[rows] @ M[fresh].T
+    for r, i in enumerate(rows):
+        own = set(kin.get(int(i), ()))
+        best = list(zip(score[i].tolist(), nn[i].tolist(), strict=True))
+        for c, j in enumerate(fresh):
+            if int(j) in own:
+                continue
+            best.append((float(S[r, c]), int(j)))
+        best = [b for b in best if b[1] >= 0]
+        best.sort(key=lambda b: (-b[0], b[1]))
+        best = best[:NN]
+        nn[i] = -1
+        score[i] = -np.inf
+        for t, (s, j) in enumerate(best):
+            nn[i, t], score[i, t] = j, s
+
+
 def _standing_survey(
     view: _View, ground: _Ground, vectors: _Vectors, db: Path, embed: Path, owner: str | None,
 ) -> _Survey | None:
@@ -608,13 +735,14 @@ def _standing_survey(
                 return None
             survey = _cold_survey(view, db, embed, owner, key)
         if survey.basis != basis:
-            if survey.ids != view.ids:
-                # The index holds other grains: survey it afresh.
+            survey = _extend(survey, view, db, owner)
+            survey.basis = basis
+            if survey.placed_later > RESURVEY_SHARE * len(survey.ids):
                 if len(view.ids) > SYNC_LIMIT:
-                    _start_build(key, view, db, embed, owner, basis)  # the old sheet stands meanwhile
+                    _start_build(key, view, db, embed, owner, basis)  # the extended sheet stands meanwhile
                 else:
                     survey = _cold_survey(view, db, embed, owner, key)
-            survey.basis = basis
+                    survey.basis = basis
             _save_survey(key, survey)
         elif not _cache_file(f"atlas-survey-{key}.json").exists():
             _save_survey(key, survey)

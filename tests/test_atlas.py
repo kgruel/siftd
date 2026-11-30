@@ -260,3 +260,87 @@ def test_write_index_helper_indexes_a_subset(tmp_path):
     write_index(arch.embed_db, arch, ["orchard1"])
     assert _atlas(arch).index["conversations_indexed"] == 2
 
+
+class TestStandingSurvey:
+    """Grains added to the index are set down on the kept survey; nothing surveyed moves."""
+
+    LATER = [f"{t}{n}" for t in ("orchard", "compiler") for n in (6, 7, 8)]
+
+    def _first(self, tmp_path):
+        arch = build_archive(tmp_path, indexed=[n for n in _names() if n not in self.LATER])
+        return arch, _atlas(arch)
+
+    def test_new_grains_join_their_place_and_old_ones_stay_put(self, tmp_path, monkeypatch):
+        arch, before = self._first(tmp_path)
+        calls = _cold_surveys(monkeypatch)
+        write_index(arch.embed_db, arch, self.LATER)
+        after = _atlas(arch)
+        assert calls == []
+        assert after.layout["survey"] == before.layout["survey"]
+        assert after.layout["placed_later"] == 6 and after.layout["surveyed_at"] == before.layout["surveyed_at"]
+        was = {cid: (x, y, c) for cid, x, y, c in zip(before.ids, before.x, before.y, before.cluster, strict=True)}
+        now = {cid: (x, y, c) for cid, x, y, c in zip(after.ids, after.x, after.y, after.cluster, strict=True)}
+        assert all(now[cid] == spot for cid, spot in was.items())
+        place_of_topic = {arch.topic_of[cid]: c for cid, (_, _, c) in was.items()}
+        for name in self.LATER:
+            cid = arch.ids[name]
+            assert now[cid][2] == place_of_topic[arch.topic_of[cid]]
+            assert now[cid][:2] not in {spot[:2] for spot in was.values()}  # set down, not stacked
+        sizes = {p.id: p.size for p in after.places}
+        assert sizes[place_of_topic["orchard"]] == 9 and sizes[place_of_topic["compiler"]] == 9
+        n = len(after.ids)
+        assert len(after.nn) == 3 * n and all(-1 <= j < n for j in after.nn)
+
+    def test_the_standing_survey_is_kept_on_disk(self, tmp_path, monkeypatch):
+        arch, _ = self._first(tmp_path)
+        write_index(arch.embed_db, arch, self.LATER)
+        extended = _atlas(arch)
+        atlas_api.clear_atlas_cache()
+        calls = _cold_surveys(monkeypatch)
+        again = _atlas(arch)
+        assert calls == [] and again.x == extended.x and again.layout["placed_later"] == 6
+
+    def test_a_removed_grain_leaves_and_moves_nothing(self, tmp_path):
+        arch = build_archive(tmp_path)
+        before = _atlas(arch)
+        gone = arch.ids["glacier3"]
+        conn = open_embeddings_db(arch.embed_db)
+        conn.execute("DELETE FROM chunks WHERE conversation_id = ?", (gone,))
+        conn.execute("DELETE FROM indexed_state WHERE conversation_id = ?", (gone,))
+        conn.commit()
+        conn.close()
+        after = _atlas(arch)
+        assert gone not in after.ids and gone in after.unplaced
+        was = dict(zip(before.ids, zip(before.x, before.y, strict=True), strict=True))
+        assert all(was[cid] == spot for cid, spot in zip(after.ids, zip(after.x, after.y, strict=True), strict=True))
+        assert after.layout["survey"] == before.layout["survey"]
+        assert all(after.ids[j] != gone for j in after.nn if j >= 0)
+
+    def test_more_than_a_quarter_placed_later_is_surveyed_afresh(self, tmp_path, monkeypatch):
+        later = [f"{t}{n}" for t in ("orchard", "compiler") for n in range(3, 9)]  # 12 of 36
+        arch = build_archive(tmp_path, indexed=[n for n in _names() if n not in later])
+        before = _atlas(arch)
+        calls = _cold_surveys(monkeypatch)
+        write_index(arch.embed_db, arch, later)
+        after = _atlas(arch)
+        assert calls == [1]
+        assert after.layout["survey"] != before.layout["survey"] and after.layout["placed_later"] == 0
+
+    def test_at_scale_the_old_sheet_stands_while_the_new_one_is_built(self, tmp_path, monkeypatch):
+        later = [f"{t}{n}" for t in ("orchard", "compiler") for n in range(3, 9)]
+        arch = build_archive(tmp_path, indexed=[n for n in _names() if n not in later])
+        before = _atlas(arch)
+        monkeypatch.setattr(atlas_api, "SYNC_LIMIT", 0)
+        write_index(arch.embed_db, arch, later)
+        standing = _atlas(arch)
+        assert standing.status == "ready" and standing.layout["survey"] == before.layout["survey"]
+        assert standing.layout["placed_later"] == 12
+        deadline = time.monotonic() + 30
+        while atlas_api.survey_building() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        fresh = _atlas(arch)
+        assert fresh.layout["survey"] != before.layout["survey"] and fresh.layout["placed_later"] == 0
+
+
+def _names() -> list[str]:
+    return [f"{topic}{n}" for topic in TOPICS for n in range(9)]

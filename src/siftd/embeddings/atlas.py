@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import collections
 import functools
+import hashlib
 import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -278,6 +279,33 @@ def summit(member_rows: np.ndarray, labels: np.ndarray, sheet_nb: np.ndarray, Y:
     dist = np.linalg.norm(Y[member_rows] - middle, axis=1)
     best = sorted(range(len(member_rows)), key=lambda i: (-int(same[i]), float(dist[i]), int(member_rows[i])))[0]
     return int(member_rows[best])
+
+
+def set_down(
+    new: np.ndarray, M: np.ndarray, Y: np.ndarray, labels: np.ndarray, ids: Sequence[str], *, k: int = 5,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Positions and places for grains surveyed later: the mean position of each one's ``k``
+    nearest surveyed grains, nudged by a small offset its id decides, in the place most of them hold."""
+    if len(new) == 0:
+        return np.zeros((0, 2)), np.zeros(0, dtype=np.int64)
+    take = min(k, len(M))
+    S = new @ M.T
+    near = np.argpartition(-S, take - 1, axis=1)[:, :take] if take < len(M) else np.tile(np.arange(len(M)), (len(new), 1))
+    order = np.lexsort((near, -np.take_along_axis(S, near, 1)), axis=1)
+    near = np.take_along_axis(near, order, 1)
+    pos = Y[near].mean(axis=1)
+    places = np.empty(len(new), dtype=np.int64)
+    for r, row in enumerate(near):
+        votes = collections.Counter(int(labels[j]) for j in row)
+        top = max(votes.values())
+        # Ties go to the place of the nearest neighbour among the tied.
+        places[r] = next(int(labels[j]) for j in row if votes[int(labels[j])] == top)
+    for r, cid in enumerate(ids):
+        digest = hashlib.sha1(cid.encode()).digest()
+        angle = int.from_bytes(digest[:4], "big") / 2**32 * 2 * math.pi
+        radius = 0.004 + 0.006 * digest[4] / 255
+        pos[r] += (radius * math.cos(angle), radius * math.sin(angle))
+    return np.clip(pos, -1.0, 1.0), places
 
 
 # ---------------------------------------------------------------------------
