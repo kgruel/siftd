@@ -246,12 +246,11 @@ export function knockout(c: C, v: View, seq: number) {
 function drawSpotHeights(c: C, P: Paint, a: AtlasData, s: Survey, v: View, scale: number) {
   const r = mapRect(v.w, v.h);
   const ink = P.t.ink, floor = P.t.page;
-  // Leaders first, under the triangles: from the summit to the nearest point of the name's box.
+  // Leaders first, under the triangles: from the summit (or a title's grain) to the nearest point of its box.
   c.strokeStyle = rgba(P.t['ink.mute'], 0.9);
   c.lineWidth = 1;
   c.beginPath();
   for (const l of placedNames(a.seq)) {
-    if (l.kind !== 'place') continue;
     const sx = Math.round(toPxX(v, l.x)), sy = Math.round(toPxY(v, l.y));
     const bx = sx + l.dx, by = sy + l.dy;
     const ex = Math.max(bx, Math.min(bx + l.w, sx)), ey = Math.max(by, Math.min(by + l.h, sy));

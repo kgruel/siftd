@@ -173,6 +173,8 @@ export class Raster {
 
 /** How far past its own half-diagonal a name may stand from its summit (px), in rings this far apart. */
 export const REACH = 220, RING = 6;
+/** A title reads best beside its grain: right first, then left, then the rest of the compass. */
+const TITLE_COMPASS: readonly (readonly [number, number])[] = [[1, 0], [-1, 0], [1, -1], [-1, -1], [1, 1], [-1, 1], [0, -1], [0, 1]];
 /** The compass round a place, the sun's side (upper left) first: unit steps across and down. */
 const COMPASS: readonly (readonly [number, number])[] = [[-1, -1], [0, -1], [-1, 0], [1, -1], [-1, 1], [1, 0], [0, 1], [1, 1]];
 
@@ -232,18 +234,23 @@ export function labelsAt(v: View, places: readonly PlaceIn[], grains: readonly G
       const text = fitTitle(g.title);
       if (text === '') continue;
       const w = Math.ceil(sansWidth(text, TITLE_PX, 500)) + 2 * BLOCK_PAD_Y, h = TITLE_LINE + 2 * BLOCK_PAD_Y;
-      const gx = toPxX(v, g.x), gy = toPxY(v, g.y);
-      const tries: [number, number][] = [[Math.round(gx + g.r + 4), Math.round(gy - h / 2)], [Math.round(gx - g.r - 4 - w), Math.round(gy - h / 2)]];
-      for (const [bx, by] of tries) {
-        const box: Box = [bx, by, bx + w, by + h];
-        if (!inMap(box) || placed.some((q) => overlaps(box, q, 3))) continue;
-        // A title lies beside its grain: it may not cover any other grain.
-        if (!raster.clear([box[0] + NAME_CLEAR, box[1] + NAME_CLEAR, box[2] - NAME_CLEAR, box[3] - NAME_CLEAR])) continue;
-        placed.push(box);
-        out.push({ key: `g${g.id}`, kind: 'title', place: -1, id: g.id, text, term: '', token: '', x: g.x, y: g.y, dx: bx - Math.round(gx), dy: by - Math.round(gy), w, h, track: 0, px: TITLE_PX, tone: 'ink', height: '', on: false });
-        n++;
-        break;
+      const gx = Math.round(toPxX(v, g.x)), gy = Math.round(toPxY(v, g.y));
+      // Like a name: on the nearest open ground clear of every grain, outward from its grain, the sun's side
+      // first; a leader joins it to its grain (draw.ts). In a dense core that may be beyond the island's edge.
+      let at: Box | null = null;
+      const start = g.r + 4 + Math.hypot(w, h) / 2;
+      for (let d = start; d <= start + REACH && !at; d += RING) {
+        for (const [ux, uy] of TITLE_COMPASS) {
+          const n = Math.hypot(ux, uy), cx = gx + (ux / n) * d, cy = gy + (uy / n) * d;
+          const box: Box = [Math.round(cx - w / 2), Math.round(cy - h / 2), Math.round(cx - w / 2) + w, Math.round(cy - h / 2) + h];
+          if (!inMap(box) || !raster.clear(box) || placed.some((q) => overlaps(box, q, NAME_ROOM))) continue;
+          at = box; break;
+        }
       }
+      if (!at) continue;
+      placed.push(at);
+      out.push({ key: `g${g.id}`, kind: 'title', place: -1, id: g.id, text, term: '', token: '', x: g.x, y: g.y, dx: at[0] - gx, dy: at[1] - gy, w, h, track: 0, px: TITLE_PX, tone: 'ink', height: '', on: false });
+      n++;
     }
   }
   return out;
