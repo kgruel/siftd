@@ -14,6 +14,8 @@ import type { Result, Sources } from '../app.contract.d.ts';
 import { conversationBase } from './reader';
 import { FAMILIES, coreOf, coreScale, itemsOf, parseShow, weighTurn, type Bed, type Item } from './transcript';
 import { clock, compact } from './format';
+import { loadCorpus, type Conversation } from './corpus';
+import { SPAWNS, depthOf } from './lineage';
 
 type XRayView = Result<'xray'>;
 type TurnMetric = XRayView['rows'][number];
@@ -27,7 +29,9 @@ type Mark = Curve['marks'][number];
 /** The log's frame, in px. `head` and `foot` are the tray's: its top to its core's inner top (border, padding, the
  *  stamped header on two lines, the gap, the core's border) and its core's inner foot to its bottom, so the depth
  *  box stands exactly beside the core (reader.contract `CoreTray`; measured 52 and 14 at every width). */
-export const LOG = { head: 52, foot: 14, padL: 16, padR: 12, gap: 6, topsW: 63, cell: 11, notch: 7, timeW: 66, ctxMin: 72 } as const;
+export const LOG = { head: 52, foot: 14, padL: 16, padR: 12, gap: 6, topsW: 70, cell: 11, notch: 7, timeW: 66, ctxMin: 72 } as const;
+/** A top's name is at most this many stamped letters (the lane is sized for them, 7 px a letter), and never cut. */
+export const TOP_CHARS = 10;
 /** The families' columns in CALLS, in lib/transcript.ts `FAMILIES` order, by the codes their headers stamp. */
 export const FAMILY_CODES = ['RN', 'RD', 'ED', 'SR', 'FE', 'DL', 'OT'] as const;
 /** CALLS: seven columns and the failures' notch. */
@@ -71,18 +75,19 @@ const rowAt = (share: number, h: number) => Math.round(share * h) + 0.5;
 const colAt = (x: number, w: number) => Math.min(w - 0.5, Math.max(0.5, Math.floor(x + 1e-6) + 0.5));
 
 // ---- What each turn did -------------------------------------------------------------------------------------
-export interface TurnCalls { families: number[]; failed: number; delegated: number }
+export interface TurnCalls { families: number[]; failed: number; spawned: number }
 
 /** Each turn's calls by family (FAMILIES order) and its failures, as the narrative has them (the core counts the same). */
 export function callsOf(items: Item[][]): TurnCalls[] {
   return items.map((list) => {
     const families = FAMILIES.map(() => 0);
-    let failed = 0;
+    let failed = 0, spawned = 0;
     for (const it of list) if (it.kind === 'call') {
       families[FAMILIES.indexOf(it.family as (typeof FAMILIES)[number])] += it.count;
       failed += it.failed;
+      if (SPAWNS.includes(it.name)) spawned += it.count;
     }
-    return { families, failed, delegated: families[FAMILIES.indexOf('delegated')]! };
+    return { families, failed, spawned };
   });
 }
 
@@ -175,22 +180,23 @@ export function steppedCurve(passes: (number | null)[], top: number[], span: num
   return { solid, wrapped, marks: kept };
 }
 
-/** Bars from the left, one a turn (TIME): the filled bars, and their stepped edge as the curve. */
-export function barsTrack(passes: (number | null)[], top: number[], span: number[], w: number, h: number): { fill: string; solid: string; wrapped: string; marks: Mark[] } {
-  let fill = '', wrapped = '';
+/**
+ * Bars from the left, one a turn (TIME): the filled bars, and their stepped edge as the curve. A log scale does not
+ * wrap (a second pass of 1 s to 1 h would be 1 h to 150 days): a turn past the scale is a full bar with its
+ * duration stamped at its right end (`labels[t]`, `14H`).
+ */
+export function barsTrack(passes: (number | null)[], top: number[], span: number[], w: number, h: number, labels: string[] = []): { fill: string; solid: string; wrapped: string; marks: Mark[] } {
+  let fill = '';
+  const wrapped = '';
   const marks: Mark[] = [];
   passes.forEach((p, t) => {
     if (p === null || !Number.isFinite(p) || p < 0) return;
     const y0 = Math.round(top[t]! * h), band = Math.round((top[t]! + span[t]!) * h) - y0;
     const y1 = y0 + Math.max(1, band - (band >= 6 ? 1 : 0));
-    const pass = Math.min(9, Math.max(0, Math.ceil(p - 1e-9) - 1));
-    const x = Math.max(1, Math.round((p - pass) * w));
-    if (pass === 0) fill += `M0 ${y0}H${x}V${y1}H0Z`;
-    else {
-      fill += `M0 ${y0}H${w}V${y1}H0Z`;
-      wrapped += `M0.5 ${y0 + 0.5}H${x - 0.5}V${y1 - 0.5}H0.5Z`;
-      if (marks.length === 0 || y0 - marks[marks.length - 1]!.y >= 14) marks.push({ x: 2, y: y0, label: `x${pass + 1}` });
-    }
+    const x = Math.max(1, Math.round(Math.min(1, p) * w));
+    fill += `M0 ${y0}H${x}V${y1}H0Z`;
+    const label = labels[t] ?? '';
+    if (p > 1 && label !== '' && (marks.length === 0 || y0 - marks[marks.length - 1]!.y >= 14)) marks.push({ x: w - 4 - label.length * 7, y: y0, label });
   });
   // The bars' stepped edge, the curve a driller reads (rate of penetration), over the first pass of the scale.
   const edge = steppedCurve(passes.map((p) => (p === null ? null : Math.min(p, 0.99999))), top, span, w, h).solid;
@@ -228,6 +234,13 @@ export function took(ms: number): string {
   return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
 }
 
+/** Dollars in a top's name, four characters at most, so `SPIKE $123` fits the lane whole: `$4`, `$123`, `$12K`. */
+export function shortMoney(v: number): string {
+  if (v < 999.5) return `$${Math.round(v)}`;
+  if (v < 999_500) return `$${Math.round(v / 1000)}K`;
+  return `$${Math.round(v / 1e6)}M`;
+}
+
 /** A long duration in a top's name: `40S`, `12M`, `3H`, `2D`. */
 export function shortTook(ms: number): string {
   const s = Math.round(ms / 1000);
@@ -256,7 +269,8 @@ export function gapsOf(rows: (TurnMetric | undefined)[], starts: number[]): Gap[
   return out;
 }
 
-/** The log's foot: how many sittings, how long at work (the turns' own durations), and over how long. */
+/** The log's foot: how many sittings, how long at work (the turns' own durations), and over how long: the span is
+ *  said whenever it exceeds the work by a tenth or more, whatever the count of sittings. */
 export function sittingsOf(rows: (TurnMetric | undefined)[], starts: number[], gaps: Gap[]): string {
   const ats = rows.map((r, t) => r?.at || starts[t] || 0).filter((a) => a > 0);
   if (ats.length === 0) return '';
@@ -266,7 +280,8 @@ export function sittingsOf(rows: (TurnMetric | undefined)[], starts: number[], g
   const last = rows.reduce((m, r, t) => Math.max(m, (r?.at || starts[t] || 0) + Math.max(0, r?.duration ?? 0)), 0);
   const span = last - Math.min(...ats);
   const lower = (ms: number) => took(ms).replace(/ 00?[sm]$/, '');
-  return [`${n} ${n === 1 ? 'sitting' : 'sittings'}`, measured.length > 0 ? `${lower(work)} at work` : '', n > 1 && span > 0 ? `over ${lower(span)}` : ''].filter(Boolean).join(' · ');
+  const showSpan = span > 0 && (measured.length > 0 ? span >= 1.1 * work : n > 1);
+  return [`${n} ${n === 1 ? 'sitting' : 'sittings'}`, measured.length > 0 ? `${lower(work)} at work` : '', showSpan ? `over ${lower(span)}` : ''].filter(Boolean).join(' · ');
 }
 
 /** The unconformities: a wavy rule across each track at each gap's depth (a path in the depth box's px). */
@@ -280,13 +295,14 @@ export function wavesOf(ys: number[], lanes: Lanes): string {
   return d;
 }
 
-/** A model's short word for a top, six letters at most: `claude-opus-5-5` OPUS, `gpt-6.2-astra` GPT6.2. */
+/** A model's short word for a top, seven letters at most (`TO ` and it fill the lane): `claude-opus-5-5` OPUS,
+ *  `gpt-6.2-astra` GPT6.2. A word, so it is abbreviated, never cut mid-name in the lane. */
 export function modelWord(m: string): string {
   const s = m.toLowerCase().replace(/^[a-z]+\//, '').replace(/^claude-/, '');
   const parts = s.split(/[-_ ]+/).filter(Boolean);
   let w = parts[0] ?? '';
   if (['gpt', 'gemini', 'o', 'qwen', 'glm', 'kimi', 'grok'].includes(w) && parts[1] && /^[0-9]/.test(parts[1])) w = `${w}${parts[1]}`;
-  return w.toUpperCase().slice(0, 6);
+  return w.toUpperCase().slice(0, TOP_CHARS - 3);
 }
 
 // ---- Formation tops ---------------------------------------------------------------------------------------------
@@ -300,7 +316,7 @@ export interface TopCandidate { kind: string; name: string; turn: number; weight
 const median = (xs: number[]) => { if (xs.length === 0) return 0; const s = [...xs].sort((a, b) => a - b); return s[Math.floor((s.length - 1) / 2)]!; };
 
 /** Where the ground changes, every candidate, before culling. */
-export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string, gaps: Gap[] = []): TopCandidate[] {
+export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string, gaps: Gap[] = [], linked: Map<number, number> = new Map()): TopCandidate[] {
   const out: TopCandidate[] = [];
   // A compaction: context falls to under half of what it was, from 20K or more.
   let lastCtx = -1;
@@ -317,9 +333,11 @@ export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string
     if (lastModels.length > 0 && fresh.length > 0) out.push({ kind: 'model', name: `TO ${modelWord(fresh[fresh.length - 1]!)}`, turn: t, weight: TOP_WEIGHT.model! });
     lastModels = r.models;
   });
-  // A swarm sent out: three or more delegated calls in one turn.
+  // A swarm sent out: three or more agents sent in one turn. Where the archive links sub-agents to the turn, they are
+  // counted (so the top and the SWARM paper agree); else the turn's spawn calls (`SPAWNS`), and nothing else.
   calls.forEach((c, t) => {
-    if (c.delegated >= 3) out.push({ kind: 'swarm', name: `SWARM ${c.delegated}`, turn: t, weight: TOP_WEIGHT.swarm! + c.delegated / 1000 });
+    const n = linked.get(t) ?? c.spawned;
+    if (n >= 3) out.push({ kind: 'swarm', name: `SWARM ${n}`, turn: t, weight: TOP_WEIGHT.swarm! + n / 1000 });
   });
   // A run of failures: consecutive turns that each failed a call, three or more failures in all (the metrics' count
   // when there are metrics, the narrative's otherwise).
@@ -328,7 +346,7 @@ export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string
     if (fails[t]! <= 0) { t += 1; continue; }
     let z = t, n = 0;
     while (z < fails.length && fails[z]! > 0) { n += fails[z]!; z += 1; }
-    if (n >= 3) out.push({ kind: 'failed', name: n < 100 ? `FAILED ${n}` : `FAIL ${Math.min(n, 9999)}`, turn: t, weight: TOP_WEIGHT.failed! + n / 1000 });
+    if (n >= 3) out.push({ kind: 'failed', name: n < 1000 ? `FAILED ${n}` : `FAIL ${n}`, turn: t, weight: TOP_WEIGHT.failed! + n / 1000 });
     t = z;
   }
   // A cost spike: a turn that cost five times the median priced turn, and a dollar or more.
@@ -336,7 +354,7 @@ export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string
     const priced = rows.filter((r) => r.cost >= 0).map((r) => r.cost);
     const mid = median(priced);
     rows.forEach((r, t) => {
-      if (r.cost >= 1 && mid > 0 && r.cost >= 5 * mid) out.push({ kind: 'spike', name: `SPIKE $${r.cost >= 1000 ? `${Math.round(r.cost / 1000)}K` : Math.round(r.cost)}`, turn: t, weight: TOP_WEIGHT.spike! + r.cost / 1e6 });
+      if (r.cost >= 1 && mid > 0 && r.cost >= 5 * mid) out.push({ kind: 'spike', name: `SPIKE ${shortMoney(r.cost)}`, turn: t, weight: TOP_WEIGHT.spike! + r.cost / 1e6 });
     });
   }
   // A gap in the record: the person went away and came back (an unconformity).
@@ -365,7 +383,7 @@ export function cullTops(cands: TopCandidate[], top: number[], h: number): Top[]
     const y = rowAt(top[c.turn] ?? 0, h) - 0.5;
     if (kept.length >= TOPS_MAX || kept.filter((k) => k.kind === c.kind).length >= (TOP_MOST[c.kind] ?? 1)) continue;
     if (kept.some((k) => k.turn === c.turn || Math.abs(k.y - y) < TOP_ROOM)) continue;
-    kept.push({ kind: c.kind, name: c.name.slice(0, 9), turn: c.turn, y });
+    kept.push({ kind: c.kind, name: c.name, turn: c.turn, y });
   }
   return kept.sort((a, b) => a.turn - b.turn);
 }
@@ -435,7 +453,7 @@ function gridOf(n: number, top: number[], lanes: Lanes, h: number): { fine: stri
 }
 
 /** A conversation as the base fetch brought it, drawn for a depth box `w` by `h` px: its log, or `none` without metrics. */
-export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0): XRayView {
+export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, linked: Map<number, number> = new Map()): XRayView {
   const m = conv?.turn_metrics;
   const turns: any[] = Array.isArray(conv?.turns) ? conv.turns : [];
   const hasMetrics = m !== null && typeof m === 'object' && Array.isArray(m.rows);
@@ -453,7 +471,7 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0): XRa
   const metric = Array.from({ length: n }, (_, t) => byTurn(t));
   const lanes = lanesOf(W);
   const calls = callsOf(items);
-  while (calls.length < n) calls.push({ families: FAMILIES.map(() => 0), failed: 0, delegated: 0 });
+  while (calls.length < n) calls.push({ families: FAMILIES.map(() => 0), failed: 0, spawned: 0 });
 
   const said = !hasMetrics ? 'NOT MEASURED' : '';
   // CTX: what the model was sent at the turn's last response, on a fixed scale.
@@ -466,15 +484,19 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0): XRa
   };
   // COST: the conversation's running cost, on its own 1-2-5 scale (so it never wraps).
   const unpriced = hasMetrics && costBasis !== 'session' && metric.every((r) => !r || r.cumulative < 0);
+  // Every turn null, yet the conversation has a cost: the wire nulls a turn when any one of its responses is unpriced,
+  // so some were priced. It is part priced, not unpriced.
+  const partPriced = unpriced && typeof conv?.cost === 'number' && conv.cost > 0;
   const costMax = niceCeil(Math.max(0, ...metric.map((r) => (r ? r.cumulative : -1))));
   const costLine = costBasis === 'session' || unpriced || !hasMetrics ? { solid: '', wrapped: '', marks: [] } : steppedCurve(metric.map((r) => (r && r.cumulative >= 0 ? linear(r.cumulative, costMax) : null)), top, span, lanes.ctxW, H);
   const cost: Curve = {
-    name: 'COST', unit: 'USD', lo: '$0', hi: money(costMax), said: said || (costBasis === 'session' ? 'SESSION' : unpriced ? 'UNPRICED' : ''),
+    name: 'COST', unit: 'USD', lo: '$0', hi: money(costMax), said: said || (costBasis === 'session' ? 'SESSION' : partPriced ? 'PART PRICED' : unpriced ? 'UNPRICED' : ''),
     ...costLine, fill: '', divisions: '', heavy: '',
   };
   if (cost.said !== '') { cost.lo = ''; cost.hi = ''; }
-  // TIME: each turn's duration, a bar on a log scale.
-  const timeBars = barsTrack(metric.map((r) => (r && r.duration >= 0 ? logScale(r.duration) : null)), top, span, lanes.timeW, H);
+  // TIME: each turn's duration, a bar on a log scale; one past the scale is a full bar stamped with its duration.
+  const timeBars = barsTrack(metric.map((r) => (r && r.duration >= 0 ? logScale(r.duration) : null)), top, span, lanes.timeW, H,
+    metric.map((r) => (r && r.duration >= 0 ? shortTook(r.duration) : '')));
   const time: Curve = {
     name: 'TIME', unit: 'LOG', lo: '1S', hi: '1H', said: said || (metric.every((r) => !r || r.duration < 0) ? 'NOT MEASURED' : ''),
     solid: timeBars.solid, wrapped: timeBars.wrapped, marks: timeBars.marks, fill: timeBars.fill,
@@ -486,7 +508,7 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0): XRa
   const track = callsTrack(callBedsOf(beds, calls), H);
   const starts = turns.map((t) => Date.parse(String(t?.timestamp ?? '')) || 0);
   const gaps = gapsOf(metric, starts);
-  const tops = cullTops(topsOf(metric.map((r, t) => r ?? metricOf({ turn: t })), calls, costBasis, gaps), top, H);
+  const tops = cullTops(topsOf(metric.map((r, t) => r ?? metricOf({ turn: t })), calls, costBasis, gaps, linked), top, H);
   const waves = wavesOf(gaps.map((g) => rowAt(top[g.turn] ?? 0, H) - 0.5), lanes);
   let prevModels: string[] = [];
   const read = Array.from({ length: n }, (_, t) => {
@@ -505,6 +527,22 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0): XRa
   };
 }
 
+/** The sub-agents the archive links to this conversation, by the turn each was sent from (lib/lineage.ts `depthOf`). */
+export async function linkedOf(id: string, conv: any): Promise<Map<number, number>> {
+  const out = new Map<number, number>();
+  let all: Conversation[] = [];
+  try { all = await loadCorpus(); } catch { return out; }
+  const starts = (Array.isArray(conv?.turns) ? conv.turns : []).map((t: any) => Date.parse(String(t?.timestamp ?? '')) || 0);
+  for (const c of all) if (c.parent === id && c.kin !== '' && c.id !== id) {
+    const t = depthOf(starts, c.at);
+    out.set(t, (out.get(t) ?? 0) + 1);
+  }
+  return out;
+}
+
 export const xray: Sources['xray'] = async ([id, offset, w, h]) => {
-  try { return xrayOf(await conversationBase(id), w, h, offset); } catch { return NONE; }
+  try {
+    const conv = await conversationBase(id);
+    return xrayOf(conv, w, h, offset, await linkedOf(id, conv));
+  } catch { return NONE; }
 };

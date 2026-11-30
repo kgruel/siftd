@@ -83,9 +83,10 @@ test('the log is laid from the core\'s own beds: the same tops and spans the tra
 test('CALLS: a family keeps its column; a cell is a bed; its hatch denser in three steps with the count (per turn of a shared bed)', () => {
   expect([0, 1, 2, 4, 5, 40].map((n) => stepOf(n))).toEqual([0, 1, 2, 2, 3, 3]);
   expect([7, 8, 28, 29].map((n) => stepOf(n, 7))).toEqual([1, 2, 2, 3]);
-  const items = [[{ kind: 'call', family: 'read', count: 1, failed: 0 }], [{ kind: 'call', family: 'ran', count: 3, failed: 1 }, { kind: 'call', family: 'delegated', count: 6, failed: 0 }]] as never;
+  const items = [[{ kind: 'call', name: 'file.read', family: 'read', count: 1, failed: 0 }], [{ kind: 'call', name: 'shell.execute', family: 'ran', count: 3, failed: 1 }, { kind: 'call', name: 'task.output', family: 'delegated', count: 6, failed: 0 }]] as never;
   const calls = callsOf(items);
-  expect(calls.map((c) => [c.families, c.failed, c.delegated])).toEqual([[[0, 1, 0, 0, 0, 0, 0], 0, 0], [[3, 0, 0, 0, 0, 6, 0], 1, 6]]);
+  // Six polls of an agent already out are delegated calls, and spawn none.
+  expect(calls.map((c) => [c.families, c.failed, c.spawned])).toEqual([[[0, 1, 0, 0, 0, 0, 0], 0, 0], [[3, 0, 0, 0, 0, 6, 0], 1, 0]]);
   const beds = callBedsOf([{ first: 0, last: 0, top: 0, span: 0.5 }, { first: 1, last: 1, top: 0.5, span: 0.5 }] as never, calls);
   const t = callsTrack(beds, 100);
   // read (column 1) one call: one line in its middle, over bed 0's band less its foot pixel.
@@ -156,8 +157,44 @@ test('context takes the common scale, or the long one when a turn passes 200K; T
   expect(long.ctx.marks.map((m) => m.label)).toEqual(['x2']);
   const t = xrayOf(conv([{ ms: 500 }, { ms: 60_000 }, { ms: 14 * 3_600_000 }]), 348, 600);
   expect(t.time.fill.match(/Z/g)!.length).toBe(3);
-  expect(t.time.marks.map((m) => m.label)).toEqual(['x2']);
   expect(t.time.solid.startsWith('M0.5 ')).toBe(true);
+});
+
+test('TIME does not wrap: a turn past 1 h is a full bar with its duration stamped at its right end', () => {
+  const t = xrayOf(conv([{ ms: 60_000 }, { ms: 14 * 3_600_000 }]), 348, 600);
+  const w = t.lanes.timeW;
+  expect(t.time.wrapped).toBe('');
+  expect(t.time.marks.map((m) => m.label)).toEqual(['14H']);
+  expect(t.time.marks[0]!.x).toBe(w - 4 - 3 * 7);
+  // The second bar runs the track's whole width.
+  expect(t.time.fill.split('M')[2]).toContain(`H${w}V`);
+});
+
+test('every name on the log is a measurement: SWARM counts agents sent (linked children, else spawn calls), never polls or messages', () => {
+  const specs: Spec[] = [{}, { calls: [call('task.output', 3), call('task.message', 2), call('send_message', 9)] }, { calls: [call('task.spawn', 5)] }, { calls: [call('spawn_agent', 3)] }];
+  const v = xrayOf(conv(specs), 348, 2000);
+  expect(v.tops.filter((t) => t.kind === 'swarm').map((t) => [t.turn, t.name])).toEqual([[2, 'SWARM 5'], [3, 'SWARM 3']]);
+  // Where the archive links the children sent from a turn, the top counts them, as the SWARM paper does.
+  const linked = xrayOf(conv(specs), 348, 2000, 0, new Map([[2, 4], [3, 1]]));
+  expect(linked.tops.filter((t) => t.kind === 'swarm').map((t) => [t.turn, t.name])).toEqual([[2, 'SWARM 4']]);
+});
+
+test('a top\'s name is never cut: dollars and counts are formatted to fit the lane\'s ten letters', () => {
+  const specs = Array.from({ length: 12 }, () => ({ cost: 1 } as Spec));
+  specs[4] = { cost: 123.4 };
+  const v = xrayOf(conv(specs), 348, 2000);
+  expect(v.tops.find((t) => t.kind === 'spike')!.name).toBe('SPIKE $123');
+  expect(v.lanes.topsW).toBe(10 * 7);
+  const big = xrayOf(conv([...specs.slice(0, 11), { cost: 12_340 }]), 348, 2000);
+  expect(big.tops.filter((t) => t.kind === 'spike').map((t) => t.name)).toEqual(['SPIKE $123', 'SPIKE $12K']);
+  for (const t of [...v.tops, ...big.tops]) expect(t.name.length).toBeLessThanOrEqual(10);
+});
+
+test('part priced: a conversation with a cost whose every turn is null says PART PRICED, not UNPRICED', () => {
+  const c = conv([{ cost: null }, { cost: null }]);
+  expect(xrayOf({ ...c, cost: 0 }, 348, 600).cost.said).toBe('UNPRICED');
+  expect(xrayOf({ ...c, cost: null }, 348, 600).cost.said).toBe('UNPRICED');
+  expect(xrayOf({ ...c, cost: 0.58 }, 348, 600).cost.said).toBe('PART PRICED');
 });
 
 test('formation tops: a compaction, a change of model, a swarm, a run of failures, a cost spike and the longest turn', () => {
@@ -216,6 +253,8 @@ test('sittings: where the person went away 45 minutes or more, the record stops,
   expect(v.tops.map((t) => [t.turn, t.kind, t.name])).toEqual([[2, 'away', 'AWAY 3H']]);
   expect(v.waves.startsWith(`M${v.lanes.callsX} ${v.tops[0]!.y}`)).toBe(true);
   expect(v.sittings).toBe('2 sittings · 4m at work · over 3h 22m');
-  expect(xrayOf(conv([{ ms: 60_000 }, { ms: 60_000 }]), 348, 600).sittings).toBe('1 sitting · 2m at work');
+  // One sitting still says its span when the span is a tenth or more over the work (turns every 10 minutes here).
+  expect(xrayOf(conv([{ ms: 60_000 }, { ms: 60_000 }]), 348, 600).sittings).toBe('1 sitting · 2m at work · over 11m');
+  expect(xrayOf(conv([{ ms: 590_000 }, { ms: 600_000 }]), 348, 600).sittings).toBe('1 sitting · 19m 50s at work');
   expect(xrayOf(conv([{ ms: null }]), 348, 600).sittings).toBe('1 sitting');
 });

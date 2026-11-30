@@ -4,7 +4,7 @@ import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { filesOf, stripOf } from '../lib/files';
-import { depthOf, fansOf, swarmOf } from '../lib/lineage';
+import { depthOf, fansOf, spawnedIn, swarmOf } from '../lib/lineage';
 import { shapeFields } from './fixtures';
 import type { Conversation } from '../lib/corpus';
 
@@ -56,6 +56,12 @@ test('the swarm as a drafted bore: each sidetrack leaves the hole at the turn th
   // Opened from a sub-agent, the hole is its parent's, and it is the sidetrack marked as this one.
   const fromKid = swarmOf('k2', all, starts, t0, 0);
   expect([fromKid.rootId, fromKid.open, fromKid.sidetracks.filter((s) => s.self).map((s) => s.id)]).toEqual(['p', false, ['k2']]);
+  // Agents sent (spawn calls) but none linked: the paper knows how many were sent, and has no sidetracks.
+  const turns = [{ narrative: [{ type: 'tool_call', name: 'spawn_agent', count: 2, status: 'success' }, { type: 'tool_call', name: 'send_message', count: 9, status: 'success' }] }];
+  expect(spawnedIn(turns)).toBe(2);
+  const unlinked = swarmOf('k3', [C('k3')], [], t0, 0, spawnedIn(turns));
+  expect([unlinked.spawned, unlinked.sidetracks.length]).toEqual([2, 0]);
+  exactly(unlinked, 'SwarmView', 'unlinked');
   // A bore with nothing sent out has no sidetracks; an unknown one is none.
   expect(swarmOf('k3', [C('k3')], [], t0, 0).sidetracks).toEqual([]);
   expect(swarmOf('nope', all, starts, t0, 0).status).toBe('none');

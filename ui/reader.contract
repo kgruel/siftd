@@ -33,7 +33,7 @@ fn passes(show: string, key: string): bool = show.split(",").includes(key)
 
 // A paper's count on its key: files touched (`–` where the service records none), neighbours, sidetracks.
 fn paperCount(p: string, files: FilesView, related: RelatedView, swarm: SwarmView): string =
-  p == "files" ? (files.status == "ready" and not files.recorded and files.files.length == 0 ? "–" : `${files.files.length}`) : p == "related" ? `${related.related.length}` : `${swarm.sidetracks.length}`
+  p == "files" ? (files.status == "ready" and not files.recorded and files.files.length == 0 ? "–" : `${files.files.length}`) : p == "related" ? `${related.related.length}` : (swarm.sidetracks.length == 0 and swarm.spawned > 0 ? "–" : `${swarm.sidetracks.length}`)
 
 // The room of `s` in Martian Mono at `px`, in whole pixels (lib/type.ts MONO_EM: 0.65 em a letter, every glyph).
 // A run of it before a stamp sits in a box this wide, so the stamp after it starts on a whole pixel: Departure

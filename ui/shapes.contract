@@ -914,6 +914,8 @@ shape SwarmView
   rootTitle: string
   rootTurns: number
   open: bool
+  // The agents the hole's narrative sent out (its spawn calls), linked or not: the key's `–` when none is linked.
+  spawned: number
   sent: SwarmSent[]
   fans: string
   sidetracks: SidetrackRow[]
