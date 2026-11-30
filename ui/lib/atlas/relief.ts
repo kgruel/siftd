@@ -95,11 +95,12 @@ export function densityGrid(x: Float32Array, y: Float32Array, n: number, bx0: nu
     const fx = (px - bx0) / s, fy = (py - by0) / s;
     const i = Math.floor(fx), j = Math.floor(fy), u = fx - i, w = fy - j;
     // A grain past the box's edge but within reach still warms it: its mass lands on the nearest edge sample.
-    const ci = (q: number) => Math.min(nx - 1, Math.max(0, q)), cj = (q: number) => Math.min(ny - 1, Math.max(0, q));
-    raw[cj(j) * nx + ci(i)]! += (1 - u) * (1 - w);
-    raw[cj(j) * nx + ci(i + 1)]! += u * (1 - w);
-    raw[cj(j + 1) * nx + ci(i)]! += (1 - u) * w;
-    raw[cj(j + 1) * nx + ci(i + 1)]! += u * w;
+    const i0 = i < 0 ? 0 : i > nx - 1 ? nx - 1 : i, i1 = i + 1 < 0 ? 0 : i + 1 > nx - 1 ? nx - 1 : i + 1;
+    const j0 = (j < 0 ? 0 : j > ny - 1 ? ny - 1 : j) * nx, j1 = (j + 1 < 0 ? 0 : j + 1 > ny - 1 ? ny - 1 : j + 1) * nx;
+    raw[j0 + i0]! += (1 - u) * (1 - w);
+    raw[j0 + i1]! += u * (1 - w);
+    raw[j1 + i0]! += (1 - u) * w;
+    raw[j1 + i1]! += u * w;
   }
   const k = gaussian(sigma / s);
   const v = pass(pass(raw, nx, ny, k, 0), nx, ny, k, 1);
@@ -156,6 +157,8 @@ export interface Lines {
   step: Uint8Array;
   /** Segments in all, for the budget. */
   segments: number;
+  /** Per polyline, 1 when it is a summit's ring: a closed ring with no ring of the next level inside it. */
+  top: Uint8Array;
 }
 
 // The 16 cases: corners tl=8, tr=4, br=2, bl=1 above the level; edges top 0, right 1, bottom 2, left 3.
@@ -288,6 +291,31 @@ export function simplify(pts: number[], tol: number): number[] {
   return out;
 }
 
+/**
+ * Chaikin's corner cutting, `passes` times: each segment's quarter points replace its corners, so a polyline
+ * drafted from samples becomes the smooth curve a draughtsman would ink (the density is already smoothed: this
+ * invents nothing). A ring (it ends where it began) is cut all the way round; an open line keeps its ends.
+ */
+export function chaikin(pts: number[], passes = 2): number[] {
+  let p = pts;
+  for (let k = 0; k < passes; k++) {
+    const n = p.length / 2;
+    if (n < 3) return p;
+    const ring = p[0] === p[2 * n - 2] && p[1] === p[2 * n - 1];
+    const out: number[] = [];
+    if (!ring) out.push(p[0]!, p[1]!);
+    const m = ring ? n - 1 : n - 1;
+    for (let i = 0; i < m; i++) {
+      const ax = p[2 * i]!, ay = p[2 * i + 1]!, bx = p[2 * i + 2]!, by = p[2 * i + 3]!;
+      out.push(0.75 * ax + 0.25 * bx, 0.75 * ay + 0.25 * by, 0.25 * ax + 0.75 * bx, 0.25 * ay + 0.75 * by);
+    }
+    if (ring) out.push(out[0]!, out[1]!);
+    else out.push(p[2 * n - 2]!, p[2 * n - 1]!);
+    p = out;
+  }
+  return p;
+}
+
 /** A segment's facing step from its downhill normal against the sun. */
 export function facingOf(gx: number, gy: number): number {
   const m = Math.hypot(gx, gy);
@@ -302,13 +330,14 @@ export function facingOf(gx: number, gy: number): number {
  * first level is drawn only round ground that reaches the second somewhere (`ground(x, y)`, asked at the
  * sample on its high side): a grain alone lies in open water as a grain, with no ring of its own.
  */
-export function contours(g: Grid, levels: readonly number[], tol: number, ground: (x: number, y: number) => boolean = () => true): Lines {
+export function contours(g: Grid, levels: readonly number[], tol: number, ground: (x: number, y: number) => boolean = () => true, smooth = 0): Lines {
   const xy: number[] = [], start: number[] = [], level: number[] = [], step: number[] = [];
   let segments = 0;
   levels.forEach((l, li) => {
     for (const { pts: raw, hi } of contour(g, l)) {
       if (li === 0 && !ground(g.x0 + (hi % g.nx) * g.s, g.y0 + Math.floor(hi / g.nx) * g.s)) continue;
-      const pts = simplify(raw, tol);
+      // Smoothed, then thinned again: Chaikin quadruples the vertices, most of them on near-straight runs.
+      const pts = smooth > 0 ? simplify(chaikin(simplify(raw, tol), smooth), tol * 0.5) : simplify(raw, tol);
       const n = pts.length / 2;
       if (n < 2) continue;
       start.push(xy.length / 2);
@@ -324,7 +353,29 @@ export function contours(g: Grid, levels: readonly number[], tol: number, ground
     }
   });
   start.push(xy.length / 2);
-  return { xy: Float32Array.from(xy), start: Int32Array.from(start), level: Uint8Array.from(level), step: Uint8Array.from(step), segments };
+  const XY = Float32Array.from(xy), S = Int32Array.from(start), L = Uint8Array.from(level);
+  return { xy: XY, start: S, level: L, step: Uint8Array.from(step), segments, top: summitsOf(XY, S, L) };
+}
+
+/** Which polylines are a summit's ring: closed, and holding no polyline of the next level (its first vertex) inside. */
+export function summitsOf(xy: Float32Array, start: Int32Array, level: Uint8Array): Uint8Array {
+  const n = start.length - 1, top = new Uint8Array(n);
+  const closed = (q: number) => { const a = start[q]!, b = start[q + 1]! - 1; return b > a + 2 && xy[2 * a] === xy[2 * b] && xy[2 * a + 1] === xy[2 * b + 1]; };
+  const inside = (q: number, px: number, py: number) => {
+    let hit = false;
+    for (let i = start[q]!, j = start[q + 1]! - 1; i < start[q + 1]!; j = i++) {
+      const xi = xy[2 * i]!, yi = xy[2 * i + 1]!, xj = xy[2 * j]!, yj = xy[2 * j + 1]!;
+      if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) hit = !hit;
+    }
+    return hit;
+  };
+  for (let q = 0; q < n; q++) {
+    if (!closed(q)) continue;
+    let higher = false;
+    for (let r = 0; r < n && !higher; r++) if (level[r] === level[q]! + 1 && inside(q, xy[2 * start[r]!]!, xy[2 * start[r]! + 1]!)) higher = true;
+    top[q] = higher ? 0 : 1;
+  }
+  return top;
 }
 
 export const isIndex = (levelIndex: number): boolean => (levelIndex + 1) % INDEX_EVERY === 0;
@@ -347,6 +398,8 @@ export interface Relief {
   summits: Map<number, { x: number; y: number; d: number; i: number }>;
   /** Per cluster id, the box round its members (sheet units), for a glide that frames it. */
   boxes: Map<number, [number, number, number, number]>;
+  /** Per cluster id, the island its summit stands on (a piece of first-level ground; a place on none is its own, < 0). */
+  islands: Map<number, number>;
   ms: number;
 }
 
@@ -382,7 +435,14 @@ export function reliefOf(seq: number, x: Float32Array, y: Float32Array, n: numbe
     else { if (x[i]! < b[0]) b[0] = x[i]!; if (y[i]! < b[1]) b[1] = y[i]!; if (x[i]! > b[2]) b[2] = x[i]!; if (y[i]! > b[3]) b[3] = y[i]!; }
   }
   const ground = groundOn(g, levels);
-  return { seq, sigma, cell, levels, grid: g, lines: contours(g, levels, s * 0.35, ground), ground, summits, boxes, ms: 0 };
+  const pieces = groundsOf(g, levels[0] ?? 1);
+  const islands = new Map<number, number>();
+  for (const [id, top] of summits) {
+    const i = Math.min(g.nx - 1, Math.max(0, Math.round((top.x - g.x0) / g.s))), j = Math.min(g.ny - 1, Math.max(0, Math.round((top.y - g.y0) / g.s)));
+    const label = pieces.label[j * g.nx + i]!;
+    islands.set(id, label >= 0 ? label : -1 - id);
+  }
+  return { seq, sigma, cell, levels, grid: g, lines: contours(g, levels, s * 0.35, ground), ground, summits, boxes, islands, ms: 0 };
 }
 
 /** Whether ground at a sheet point reaches the second level: the piece of first-level ground under it, on this grid. */
@@ -399,11 +459,28 @@ export function groundOn(g: Grid, levels: readonly number[]): (x: number, y: num
   };
 }
 
-/** The window's contours when the view settles zoomed in: finer samples over the same smoothed ground. */
-export function windowLines(r: Relief, x: Float32Array, y: Float32Array, n: number, wx0: number, wy0: number, wx1: number, wy1: number, unitPx: number): Lines {
-  // About a sample every 3 px, never finer than an eighth of the bandwidth nor coarser than the base grid.
-  const s = Math.min(r.grid.s, Math.max(r.sigma / 8, 3 / unitPx));
-  const m = 2 * s;
-  const g = densityGrid(x, y, n, wx0 - m, wy0 - m, wx1 + m, wy1 + m, s, r.sigma, r.cell);
-  return contours(g, r.levels, Math.max(s * 0.3, 0.3 / unitPx), r.ground);
+/** On screen a sample of the ground is no finer than this and no coarser than twice it (CSS px). */
+export const SAMPLE_PX = 6;
+
+/**
+ * The ground's sample at a view: the survey's cell halved (or doubled) until it is between 6 and 12 CSS px on
+ * screen, so the relief is re-cut only when the zoom crosses a doubling, and always on the same grid as the
+ * survey (anchored at the sheet's origin), so a pan at one zoom never moves a line.
+ */
+export function sampleAt(cell: number, unitPx: number): number {
+  let s = cell;
+  while (s * unitPx > 2 * SAMPLE_PX) s /= 2;
+  while (s * unitPx < SAMPLE_PX) s *= 2;
+  return s;
 }
+
+/** The contours over a box of the sheet at the view's sample, the box snapped out to the anchored grid, smoothed twice. */
+export function linesAt(r: Relief, x: Float32Array, y: Float32Array, n: number, s: number, bx0: number, by0: number, bx1: number, by1: number): Lines {
+  const x0 = Math.floor(bx0 / s) * s, y0 = Math.floor(by0 / s) * s, x1 = Math.ceil(bx1 / s) * s, y1 = Math.ceil(by1 / s) * s;
+  const g = densityGrid(x, y, n, x0, y0, x1, y1, s, r.sigma, r.cell);
+  return contours(g, r.levels, s * 0.04, r.ground, 2);
+}
+
+/** The deepest zoom: the map's shorter side still spans six bandwidths, so a hill and its slopes are in view. */
+export const HILL_SIGMAS = 6;
+export const zoomMaxOf = (sigma: number, k0: number, mapShort: number): number => Math.max(2, Math.min(64, mapShort / (HILL_SIGMAS * sigma * k0)));

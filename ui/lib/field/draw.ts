@@ -1109,7 +1109,7 @@ export const RETICLE = { r: 15, width: 1.3, gap: 2.5, tick: 4, halo: 11, glow: 2
  */
 export const READING = { top: 1 + RULE.minor + 2, pad: 4, h: STAMP_PX + 5, under: 4, clear: 2 } as const;
 
-function reticle(c: C, P: Paint, t: Targets, hot: number, x: number, y: number, r: number, bead: boolean, lx: number, cross: boolean) {
+export function reticle(c: C, P: Paint, t: Targets, hot: number, x: number, y: number, r: number, bead: boolean, lx: number, cross: boolean) {
   const R = RETICLE.r;
   // The reading's ground goes down first, so the light, the ring and the hairline draw over it and only the tag covers them.
   const tag = cross && t.clock ? readingGround(c, P, t, hot, lx) : null;

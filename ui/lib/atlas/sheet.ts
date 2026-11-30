@@ -4,7 +4,8 @@
 import { buildGrid, nearest, eachIn, type Grid as HitGrid } from '../field/grid';
 import { HELD, type Targets } from '../field/store';
 import { pointsOf, type AtlasData } from './data';
-import { reliefOf, windowLines, type Lines, type Relief } from './relief';
+import { linesAt, reliefOf, sampleAt, sigmaOf, zoomMaxOf, type Lines, type Relief } from './relief';
+import { COLLAR, fitScale, mapRect, toSheetX, toSheetY, type View } from './view';
 
 export interface Survey {
   seq: number;
@@ -26,21 +27,36 @@ export function surveyOf(a: AtlasData, now = 0, after = now): Survey {
   return kept;
 }
 
-// ---- The window's contours, made when the view settles zoomed in ---------------------------------------
+// ---- The ground as cut for a view, made when the view settles ------------------------------------------
+// The ground is sampled at the survey's cell halved (or doubled) to 6 to 12 px on screen (relief.ts `sampleAt`),
+// over the settled view and half a view round it (so a short pan needs nothing new), on the grid anchored at the
+// sheet's origin. While the hand moves, the last cut is drawn where it covers the view, else the whole survey's
+// cut at the whole sheet.
 
-let windowed: { key: string; lines: Lines } | null = null;
-/** Zoomed in past this, the settled view's window is contoured afresh at its own scale. */
-export const WINDOW_ZOOM = 2.5;
+export interface Cut { key: string; lines: Lines; x0: number; y0: number; x1: number; y1: number; sample: number }
+const cuts: Cut[] = [];
 
-/** The contours for a settled view's window (sheet box and px a unit), made once a settled view. */
-export function windowOf(a: AtlasData, s: Survey, x0: number, y0: number, x1: number, y1: number, unitPx: number): Lines {
-  const key = `${a.seq}|${x0.toFixed(2)}|${y0.toFixed(2)}|${x1.toFixed(2)}|${y1.toFixed(2)}|${unitPx.toFixed(4)}`;
-  if (windowed && windowed.key === key) return windowed.lines;
-  const lines = windowLines(s.relief, a.x, a.y, a.n, x0, y0, x1, y1, unitPx);
-  windowed = { key, lines };
-  return lines;
+/** The ground cut for a view (cached: the last four). */
+export function cutFor(a: AtlasData, s: Survey, v: View): Cut {
+  const r = s.relief, sample = sampleAt(r.cell, v.k);
+  const w = v.w / v.k, h = v.h / v.k, step = 8 * sample, e = a.extent, m = 3 * r.sigma;
+  const x0 = Math.max(Math.floor((e.cx - e.hx - m) / step) * step, Math.floor((v.cx - w) / step) * step);
+  const x1 = Math.min(Math.ceil((e.cx + e.hx + m) / step) * step, Math.ceil((v.cx + w) / step) * step);
+  const y0 = Math.max(Math.floor((e.cy - e.hy - m) / step) * step, Math.floor((v.cy - h) / step) * step);
+  const y1 = Math.min(Math.ceil((e.cy + e.hy + m) / step) * step, Math.ceil((v.cy + h) / step) * step);
+  const key = `${a.seq}|${sample}|${x0}|${y0}|${x1}|${y1}`;
+  const hit = cuts.find((c) => c.key === key);
+  if (hit) return hit;
+  const cut: Cut = { key, lines: linesAt(r, a.x, a.y, a.n, sample, x0, y0, x1, y1), x0, y0, x1, y1, sample };
+  cuts.unshift(cut);
+  if (cuts.length > 4) cuts.pop();
+  return cut;
 }
-export const windowKept = (): Lines | null => windowed?.lines ?? null;
+/** Whether a cut covers a view's map. */
+export const covers = (c: Cut, v: View): boolean => {
+  const r = mapRect(v.w, v.h);
+  return toSheetX(v, r.x0) >= c.x0 && toSheetX(v, r.x1) <= c.x1 && toSheetY(v, r.y0) >= c.y0 && toSheetY(v, r.y1) <= c.y1;
+};
 
 // ---- Points and the sift ------------------------------------------------------------------------------
 
@@ -101,3 +117,7 @@ export function pickNear(s: Survey, x: number, y: number, reach: number, isKept:
   return best;
 }
 export { nearest };
+
+/** The deepest zoom for a survey in a box (relief.ts `zoomMaxOf`): six bandwidths across the map's shorter side. */
+export const zMaxOf = (a: AtlasData, w: number, h: number): number =>
+  zoomMaxOf(sigmaOf(a.n), fitScale(a.extent, w, h), Math.max(1, Math.min(w, h) - 2 * COLLAR));

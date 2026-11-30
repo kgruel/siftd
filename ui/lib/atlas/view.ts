@@ -12,7 +12,7 @@
 /** The collar between the sheet's outer rule and its neatline (px), the hairline included. */
 export const COLLAR = 18;
 /** The survey's padding inside the map at zoom 1, as a share of its half extent. */
-export const PAD = 0.05;
+export const PAD = 0.02;
 export const ZOOM_MIN = 1, ZOOM_MAX = 64;
 
 /** Where the survey lies: its home centre and its half extents (padded), sheet units. */
@@ -21,8 +21,11 @@ export interface Extent { cx: number; cy: number; hx: number; hy: number }
 /** A view: its centre (sheet units), px a sheet unit, the box's size (px). */
 export interface View { cx: number; cy: number; k: number; w: number; h: number }
 
-/** The survey's extent from its points: the box round them, padded, never thinner than a tenth of the sheet. */
-export function extentOf(x: Float32Array, y: Float32Array, n: number): Extent {
+/**
+ * The survey's extent from its points: the box round them, padded by `pad` sheet units (the relief's reach, so
+ * no first contour is cut by the neatline at the whole sheet) and a little more, never thinner than a tenth.
+ */
+export function extentOf(x: Float32Array, y: Float32Array, n: number, pad = 0): Extent {
   if (n === 0) return { cx: 500, cy: 500, hx: 500, hy: 500 };
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   for (let i = 0; i < n; i++) {
@@ -30,7 +33,7 @@ export function extentOf(x: Float32Array, y: Float32Array, n: number): Extent {
     if (a < x0) x0 = a; if (a > x1) x1 = a;
     if (b < y0) y0 = b; if (b > y1) y1 = b;
   }
-  const hx = Math.max(50, ((x1 - x0) / 2) * (1 + PAD)), hy = Math.max(50, ((y1 - y0) / 2) * (1 + PAD));
+  const hx = Math.max(50, ((x1 - x0) / 2 + pad) * (1 + PAD)), hy = Math.max(50, ((y1 - y0) / 2 + pad) * (1 + PAD));
   return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, hx, hy };
 }
 
@@ -48,9 +51,9 @@ export function clampCentre(e: Extent, w: number, h: number, z: number, x: numbe
 
 export const clampZoom = (z: number): number => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
 
-/** The view the App's state names (`ax`, `ay` -1 for home), clamped. */
-export function viewOf(e: Extent, w: number, h: number, x: number, y: number, z: number): View {
-  const zz = clampZoom(z);
+/** The view the App's state names (`ax`, `ay` -1 for home), clamped (the zoom at most `zMax`). */
+export function viewOf(e: Extent, w: number, h: number, x: number, y: number, z: number, zMax = ZOOM_MAX): View {
+  const zz = Math.min(zMax, clampZoom(z));
   const [cx, cy] = clampCentre(e, w, h, zz, x, y);
   return { cx, cy, k: fitScale(e, w, h) * zz, w, h };
 }
