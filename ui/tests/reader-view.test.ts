@@ -226,7 +226,7 @@ group('the core', () => {
 group('the text', () => {
   test('nothing in a turn is animated: only a new label arrives, and a key travels', () => {
     const head = block(reader, 'component', 'Reader');
-    const turns = head.slice(head.indexOf('for t, i in script.turns.slice(0, turnsShown)'));
+    const turns = head.slice(head.indexOf('for t, j in script.turns.slice(from, to)'));
     expect(turns).not.toMatch(/\b(animation|transition)=/);
     const anims = [...head.matchAll(/\banimation=\(([^\n]*)\)/g)].map((m) => m[1]);
     expect(anims).toEqual(['still or tag != labelNew ? "none" : "labelIn 120ms cubic-bezier(0.23, 1, 0.32, 1) both"']);

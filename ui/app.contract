@@ -247,6 +247,15 @@ component App
   state xrayH = 0
   // A turn scrubbed to that the transcript has not laid yet: gone to when it lands.
   state xrayPending = -1
+  // The window of turns a scrub lays round the turn it went to deep in a conversation: [turnsFrom, turnsTo), -1 for
+  // none (the transcript is then [0, turnsShown), as it always was). j, k and the core widen it to reach their turn.
+  // It is the conversation's it was laid in (`windowFor`): another opens with none.
+  state turnsFrom = 0
+  state turnsTo = -1
+  state windowFor = ""
+  derive windowed = turnsTo >= 0 and windowFor == openId
+  derive readFrom = windowed ? min(turnsFrom, turnAt) : 0
+  derive readTo = windowed ? min(turnsShown, max(turnsTo, turnAt + 3)) : turnsShown
   // ---- end X-Ray
 
   resource sieve = sift(stack, live, tray, limit, arrange, openId, viewport.width, viewport.height, time.utcOffset, unfolded) with time.epochAtZero as shape Sieve else empty()
@@ -807,12 +816,30 @@ component App
     if i >= 0 and i < script.total
       xrayAim = i
       if i != turnAt
-        if i >= turnsShown
-          turnsShown = i + 3
+        // Outside what is laid, a window is laid round it: a step lays a few turns, never the hundreds above it.
+        if i < readFrom or i >= readTo
+          windowFor = openId
+          turnsFrom = max(0, i - 1)
+          turnsTo = i + 5
+          if i + 5 > turnsShown
+            turnsShown = i + 5
         if i >= script.turns.length
           xrayPending = i
         turnAt = i
         scrollIntoView(`turn-${i}`)
+  // The window's top came near: lay six turns more above it; its foot came near: six more below.
+  action xrayEarlier(entry: IntersectionObserverEntry)
+    if entry.isIntersecting and readFrom > 0
+      turnsFrom = max(0, readFrom - 6)
+  action xrayMore(entry: IntersectionObserverEntry)
+    if entry.isIntersecting
+      if windowed
+        turnsTo = readTo + 6
+        if readTo + 6 > turnsShown
+          turnsShown = readTo + 6
+      else
+        moreTurns(entry)
+
   task xrayLanded when reading and xrayPending >= 0 and script.turns.length > xrayPending key=xrayPending
     after(1, xrayLand)
   action xrayLand
@@ -1067,7 +1094,8 @@ component App
                       column flex="1 1 0px" min-width=0 min-height=0 background-color="page" role="region" aria-labelledby="reader-title" testId="reader"
                         animation=(still ? "none" : "arrive 220ms cubic-bezier(0.23, 1, 0.32, 1) both")
                         Reader(script=script, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnAt, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, exportHref=`/export?id=${openId}&format=md`, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
-                          leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, labelOn=labelOn, labelOff=labelOff, moreTurns=moreTurns)
+                          leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, labelOn=labelOn, labelOff=labelOff,
+                          from=readFrom, to=readTo, lazy=(not xrayDown), moreTurns=xrayMore, earlier=xrayEarlier)
                           // ---- X-Ray (the x-ray builder's): the log, in the slot only the wide Reader fills
                           XRay(open=xrayOpen, script=script, xray=xray, files=files, related=related, turnAt=turnAt, aim=xrayAim, down=xrayDown, papers=papers, still=still, dark=dark,
                             railW=geo.railW, pad=geo.pad, toTurn=xrayScrub, togglePaper=togglePaper, aimAt=xrayAimAt, hold=xrayHold, fit=xrayFit)
@@ -1335,7 +1363,7 @@ component App
                 if reading
                   column flex=1 min-height=0 role="region" aria-labelledby="reader-title"
                     Reader(script=script, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnAt, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, exportHref=`/export?id=${openId}&format=md`, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
-                          leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, labelOn=labelOn, labelOff=labelOff, moreTurns=moreTurns)
+                          leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, labelOn=labelOn, labelOff=labelOff, moreTurns=moreTurns, from=0, to=turnsShown, lazy=true, earlier=moreTurns)
                 else if mapping
                   // The atlas is wide only: here it says so, and nothing else stands in for it.
                   column padding="32px 16px" flex=1 testId="atlas-narrow"

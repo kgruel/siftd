@@ -386,6 +386,28 @@ test "the log's formation tops: ] steps the cursor to the next, [ back; a compac
   clock data
   expect state turnAt == 2
 
+test "a press on the log moves the cursor to that turn at once, a drag scrubs it, and neither reaches the table"
+  at "/c/01A"
+  clock data
+  clock settle
+  type "reader-scroll" key "x"
+  clock data
+  clock settle
+  expect state turnAt == 0
+  tap "xray-log" drag 0 690 from 120 2 mouse
+  clock data
+  expect state turnAt == 2
+  expect state xrayDown == false
+  expect state px == -1
+  expect tree has "xray-cursor"
+  tap "xray-log" drag 0 1 from 120 2 mouse
+  clock data
+  expect state turnAt == 0
+  expect state px == -1
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+
 test "a compaction is a formation top on the log"
   at "/c/01C"
   clock data

@@ -67,6 +67,12 @@ component Reader
     callOpen: string
     callPending: bool
     turnsShown: number
+    // The turns laid in the transcript: [from, to). The App keeps it [0, turnsShown) but while the X-Ray's scrub
+    // has gone deep, when it lays a window round the turn it went to (so a step lays a few turns, not hundreds).
+    from: number
+    to: number
+    // False while a scrub is held: the window's edges lay nothing until it is let go.
+    lazy: bool
     turnAt: number
     still: bool
     wide: bool
@@ -101,6 +107,8 @@ component Reader
     labelOn: action
     labelOff: action
     moreTurns: action
+    // The window's top came into view: lay the turns above it.
+    earlier: action
   // What only the wide Reader is given (app.contract): the X-Ray's log, laid in the row beside the core's tray.
   slot
   // A turn pressed low on the core is not on the page yet when the App scrolls to it, so it is gone to
@@ -247,17 +255,21 @@ component Reader
                   if labelError != ""
                     text labelError font-size=12.5 font-style="italic" color="ink.soft" role="alert" testId="label-error"
 
-                for t, i in script.turns.slice(0, turnsShown) key=t.key
+                // Above a window laid deep in the conversation, the turns before it are laid when its top comes near.
+                if from > 0 and lazy
+                  for boundary in [from] key=boundary
+                    view intersect=earlier intersect-margin="900px 0px 0px 0px" height=1 testId="earlier-turns"
+                for t, j in script.turns.slice(from, to) key=t.key
                   if t.prompt != "" or t.events.length > 0
-                    column id=`turn-${i}` gap=14 scroll-margin-top=18 testId=t.key
+                    column id=`turn-${from + j}` gap=14 scroll-margin-top=18 testId=t.key
                       // The pressed turn has arrived: seen only in the top sixth of the scroller, so one left low by
                       // the App's scroll is not where it belongs.
-                      if pendingAt == i
-                        view intersect=arrived(i) intersect-margin="0px 0px -84% 0px" height=0 aria-hidden=true
+                      if pendingAt == from + j
+                        view intersect=arrived(from + j) intersect-margin="0px 0px -84% 0px" height=0 aria-hidden=true
                       // Its heading: the plug cut from its bed, its depth, its time; a section line; its weight.
                       row align-items="center" gap=8 min-width=0
                         Plug(b=t.plug, show=show)
-                        text `turn ${t.n}` class=Stamp color=(turnAt == i ? "kept.ink" : "ink.soft") white-space="nowrap" role="heading" aria-level=2 id=`turn-${i}-n` tabindex=-1 outline="none" aria-label=`Turn ${t.n}, ${t.when}`
+                        text `turn ${t.n}` class=Stamp color=(turnAt == from + j ? "kept.ink" : "ink.soft") white-space="nowrap" role="heading" aria-level=2 id=`turn-${from + j}-n` tabindex=-1 outline="none" aria-label=`Turn ${t.n}, ${t.when}`
                         text t.when class=Meta font-size=11 color="ink.soft" aria-hidden=true
                         view flex=1 min-width=12 height=1 background-color="line" aria-hidden=true
                         if t.calls > 0
@@ -334,8 +346,9 @@ component Reader
                                       text call.output class=Fact font-size=11.5 line-height=1.55 white-space="pre-wrap" overflow-wrap="anywhere" color="ink.soft" testId="call-output"
                                   if call.cut > 0
                                     text `${call.cut} more characters not shown` class=Meta font-size=11 color="ink.soft"
-                if turnsShown < script.turns.length
-                  for boundary in [turnsShown] key=boundary
+                // Below what is laid, the next turns are laid when it comes near (6 more each time).
+                if to < script.total and lazy
+                  for boundary in [to] key=boundary
                     view intersect=moreTurns intersect-margin="0px 0px 900px 0px" height=1 testId="more-turns"
 
 keyframes labelIn
