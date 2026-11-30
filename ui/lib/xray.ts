@@ -395,10 +395,17 @@ export function cullTops(cands: TopCandidate[], top: number[], h: number): Top[]
     const y = rowAt(top[c.turn] ?? 0, h) - 0.5;
     if (kept.length >= TOPS_MAX || kept.filter((k) => k.kind === c.kind).length >= (TOP_MOST[c.kind] ?? 1)) continue;
     if (kept.some((k) => k.turn === c.turn || Math.abs(k.y - y) < TOP_ROOM)) continue;
+    // Near the foot a name stands above its rule (the view's flip): it must not land on a name hanging below another.
+    const label = nameTop(y, h);
+    if (kept.some((k) => Math.abs(nameTop(k.y, h) - label) < 13)) continue;
     kept.push({ kind: c.kind, name: c.name, turn: c.turn, y });
   }
   return kept.sort((a, b) => a.turn - b.turn);
 }
+
+/** Where a top's 12 px name stands: hanging 2 px below its rule, or, too near the foot for that, 1 px above it
+ *  (xray.contract draws it so). */
+export const nameTop = (y: number, h: number) => (y + 2 > h - 14 ? y - 13 : y + 2);
 
 // ---- The readout ---------------------------------------------------------------------------------------------------
 const FAMILY_WORDS = ['ran', 'read', 'edited', 'searched', 'fetched', 'delegated', 'other'];

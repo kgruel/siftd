@@ -286,3 +286,13 @@ test('every break drawn can be stepped to, named or not; none is drawn within 8 
   expect(v2.waves).toBe('');
   expect(v2.stops).toEqual([3]);
 });
+
+test('no name lands on another: one near the foot stands above its rule only where no name hangs there', async () => {
+  const { cullTops, nameTop } = await import('../lib/xray');
+  // Two tops 15 px apart, the second too near the foot to hang below its rule: its name would land on the first's.
+  const h = 100, top = [0.70, 0.85];
+  const kept = cullTops([{ kind: 'away', name: 'AWAY 2H', turn: 0, weight: 4.5 }, { kind: 'compacted', name: 'COMPACTED', turn: 1, weight: 6 }], top, h);
+  expect(kept.map((t) => t.name)).toEqual(['COMPACTED']);
+  const ys = kept.map((t) => nameTop(t.y, h));
+  ys.slice(1).forEach((y, i) => expect(Math.abs(y - ys[i]!)).toBeGreaterThanOrEqual(13));
+});
