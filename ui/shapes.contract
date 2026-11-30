@@ -900,6 +900,11 @@ shape RelatedView
 shape SwarmSent
   turn: number
   count: number
+  // Its comb's depth down the drafted bore (px), where its count is stamped across, and whether it is (a stamp is
+  // left out within a stamp's height of the last).
+  y: number
+  x: number
+  stamp: bool
 
 // A sidetrack: a sub-agent (or a fork) drilled off the bore, the turn of the bore it left at (-1 before the first).
 shape SidetrackRow
@@ -917,8 +922,9 @@ shape SidetrackRow
   // The conversation open now.
   self: bool
 
-// The bore's swarm, drafted: the hole it left (this conversation, or its parent when this is a sub-agent), the
-// depths it was sent from, their fans (a path in a 1000 by 64 drawing), and each sidetrack.
+// The bore's swarm, drafted down: the hole it left (this conversation, or its parent when this is a sub-agent), the
+// depths it was sent from, their combs and the open conversation's own leg (paths in a 168 px square, lib/lineage.ts
+// `BORE`), and each sidetrack.
 shape SwarmView
   status: string
   rootId: string
@@ -928,6 +934,7 @@ shape SwarmView
   // The agents the hole's narrative sent out (its spawn calls), linked or not: the key's `–` when none is linked.
   spawned: number
   sent: SwarmSent[]
-  fans: string
+  comb: string
+  selfLeg: string
   sidetracks: SidetrackRow[]
 // ---- end X-Ray

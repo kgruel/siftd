@@ -452,6 +452,7 @@ test "the bore's papers: FILES, RELATED and SWARM open their ruled sections; a f
   clock data
   expect tree has "paper-swarm-open"
   expect tree has "sidetrack-01B"
+  expect tree has "swarm-bore"
   expect state papers == "files,related,swarm"
   tap "paper-files"
   clock data

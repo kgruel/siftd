@@ -14,7 +14,7 @@ import { itemsOf } from './transcript';
 type SwarmView = Result<'swarm'>;
 type Sidetrack = SwarmView['sidetracks'][number];
 
-const NONE: SwarmView = { status: 'none', rootId: '', rootTitle: '', rootTurns: 0, open: false, spawned: 0, sent: [], fans: '', sidetracks: [] };
+const NONE: SwarmView = { status: 'none', rootId: '', rootTitle: '', rootTurns: 0, open: false, spawned: 0, sent: [], comb: '', selfLeg: '', sidetracks: [] };
 
 /** The calls that send an agent out: the canonical spawn, and the harnesses' own names for it where they are not
  *  mapped to it (Codex's `spawn_agent`, Antigravity's `invoke_subagent`). Never a poll, a kill or a message to one
@@ -35,13 +35,37 @@ export function depthOf(starts: number[], at: number): number {
   return t;
 }
 
-/** The drafted bore's fans, in a 1000 by 64 drawing (the hole along y 10, depth running right): at each depth the
- *  swarm left it, its sidetracks drilled off down-right, four lines at most a fan. */
-export function fansOf(sent: { turn: number; count: number }[], turns: number): string {
-  return sent.map((s) => {
-    const x = Math.floor(((Math.max(0, s.turn) + 0.5) / Math.max(1, turns)) * 1000);
-    return Array.from({ length: Math.min(4, s.count) }, (_, k) => `M${x} 10L${x + 10 + k * 7} 44`).join('');
-  }).join('');
+/** The drafted bore, drawn down as everywhere on this instrument: a `BORE` px square, the hole down its left (from
+ *  `HOLE_TOP` to `BORE - HOLE_TOP`, at `HOLE_X`), and each depth the swarm left it a comb running right: one 8 px leg
+ *  a sidetrack, 3 px apart, the count stamped once at its end. */
+export const BORE = 168, HOLE_X = 30.5, HOLE_TOP = 10, LEG = 8, PITCH = 3;
+/** The most legs a comb draws (its count is stamped whole). */
+export const LEGS_MAX = Math.floor((BORE - HOLE_X - 6 - 26) / PITCH);
+
+/** A turn's depth down the hole, on a pixel's middle (a sidetrack sent before the first turn leaves at its top). */
+export function holeY(turn: number, turns: number): number {
+  return Math.round(HOLE_TOP + ((Math.max(0, turn) + 0.5) / Math.max(1, turns)) * (BORE - 2 * HOLE_TOP)) + 0.5;
+}
+
+/** Each depth's comb: its spine from the hole, its legs, and where its count is stamped (`x`, the spine's `y`); a stamp
+ *  is left out within a stamp's height of the last one kept. `self` is the leg of the conversation open now. */
+export function combOf(sent: { turn: number; count: number }[], turns: number, self: { turn: number; at: number } | null): { comb: string; self: string; stamps: { turn: number; count: number; y: number; x: number; stamp: boolean }[] } {
+  let comb = '', mine = '';
+  let lastStamp = -Infinity;
+  const stamps = sent.map((s) => {
+    const y = holeY(s.turn, turns), legs = Math.min(LEGS_MAX, s.count);
+    const end = HOLE_X + 6 + (legs - 1) * PITCH;
+    comb += `M${HOLE_X} ${y}H${end}`;
+    for (let k = 0; k < legs; k += 1) {
+      const leg = `M${HOLE_X + 6 + k * PITCH} ${y}V${y + LEG}`;
+      if (self && self.turn === s.turn && k === Math.min(self.at, legs - 1)) mine += leg;
+      else comb += leg;
+    }
+    const stamp = y - lastStamp >= 13;
+    if (stamp) lastStamp = y;
+    return { turn: s.turn, count: s.count, y, x: Math.ceil(end + 5), stamp };
+  });
+  return { comb, self: mine, stamps };
 }
 
 const titleOf = (c: Conversation) => (c.opening !== '' ? c.opening : c.name);
@@ -60,9 +84,12 @@ export function swarmOf(id: string, all: readonly Conversation[], starts: number
   }));
   const at = new Map<number, number>();
   for (const s of sidetracks) at.set(s.turn, (at.get(s.turn) ?? 0) + 1);
-  const sent = [...at.entries()].sort((a, b) => a[0] - b[0]).map(([turn, count]) => ({ turn, count }));
   const rootTurns = Math.max(root.turns, starts.length);
-  return { status: 'ready', rootId, rootTitle: titleOf(root), rootTurns, open: rootId === id, spawned, sent, fans: fansOf(sent, rootTurns), sidetracks };
+  // The open conversation's own leg, when it is one of the sidetracks: its place among those sent at its depth.
+  const me2 = sidetracks.find((s) => s.self);
+  const self = me2 ? { turn: me2.turn, at: sidetracks.filter((s) => s.turn === me2.turn).indexOf(me2) } : null;
+  const drawn = combOf([...at.entries()].sort((a, b) => a[0] - b[0]).map(([turn, count]) => ({ turn, count })), rootTurns, self);
+  return { status: 'ready', rootId, rootTitle: titleOf(root), rootTurns, open: rootId === id, spawned, sent: drawn.stamps, comb: drawn.comb, selfLeg: drawn.self, sidetracks };
 }
 
 export const swarm: Sources['swarm'] = async ([id, offset, epoch]) => {

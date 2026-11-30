@@ -351,28 +351,35 @@ component Papers
       if papers.split(",").includes("swarm")
         column gap=0 testId="paper-swarm-open"
           PaperHead(name="swarm", facts=(swarm.sidetracks.length == 0 ? (swarm.spawned > 0 ? `${swarm.spawned} ${swarm.spawned == 1 ? "agent was" : "agents were"} sent from this bore; none of their conversations are linked here` : "no sidetracks: nothing was sent out from this bore") : `${swarm.sidetracks.length} ${swarm.sidetracks.length == 1 ? "sidetrack" : "sidetracks"} from ${swarm.open ? "this bore" : swarm.rootTitle}, over ${swarm.rootTurns} ${swarm.rootTurns == 1 ? "turn" : "turns"}`))
-          if swarm.sidetracks.length > 0
-            // The drafted bore: the hole edge on, depth running right; each depth the swarm left it at, a fan of
-            // sidetracks drilled off down-right, how many stamped at its foot. Press a depth to go to that turn.
-            view position="relative" height=64 margin="10px 0 4px" aria-hidden=true
-              svg position="absolute" top=0 left=0 width="100%" height=64 viewBox="0 0 1000 64" preserveAspectRatio="none"
-                path d="M0 10H1000" fill="none" stroke="ink" stroke-width=2 vector-effect="non-scaling-stroke"
-                path d=swarm.fans fill="none" stroke="ink.soft" stroke-width=1 vector-effect="non-scaling-stroke"
-              for s in swarm.sent key=s.turn
-                text `${s.count}` class=Stamp color="ink" position="absolute" top=48 left=`${floor(min(0.97, (s.turn + 0.5) / max(1, swarm.rootTurns) + 0.012) * 1000) / 10}%`
-          for s in swarm.sidetracks key=s.id
-            link href=`/c/${s.id}${query}` display="flex" align-items="center" gap=10 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
-              text-decoration="none" color="ink" testId=`sidetrack-${s.id}`
-              :hover
-                background-color="sunk"
-              text (s.turn >= 0 ? `turn ${s.turn + 1}` : "before") class=Stamp color=(s.self ? "kept.ink" : "ink.soft") flex="none" width=63
-              row flex="none" color=s.ore
-                Mark(name=s.via, size=12)
-              if s.agent != ""
-                text s.agent class=Fact font-size=11 color="ink.soft" flex="none"
-              text s.title font-size=13.5 color=(s.self ? "kept.ink" : "ink") flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
-              text `${s.turns} ${s.turns == 1 ? "turn" : "turns"}` class=Fact font-size=11 color="ink.soft" flex="none"
-              text s.cost class=Fact font-size=11.5 color="ink" flex="none" width=60 text-align="right"
+          row gap=18 align-items="flex-start" min-width=0
+            if swarm.sidetracks.length > 0
+              // The drafted bore, drawn down as everywhere on this instrument: the hole down the left, its first and
+              // last turn stamped; at each depth the swarm left it, a comb of sidetracks running right, one 8 px leg a
+              // sidetrack, the count stamped once (lib/lineage.ts `combOf`). The open conversation's own leg in pyrite.
+              view flex="none" position="relative" width=168 height=168 margin="10px 0 0" aria-hidden=true testId="swarm-bore"
+                svg position="absolute" top=0 left=0 width=168 height=168 viewBox="0 0 168 168"
+                  path d="M30.5 10V158" fill="none" stroke="ink" stroke-width=2
+                  path d=swarm.comb fill="none" stroke="ink.soft" stroke-width=1
+                  path d=swarm.selfLeg fill="none" stroke="kept" stroke-width=1
+                text "1" class=Stamp color="ink.mute" position="absolute" top=4 left=0 width=24 text-align="right"
+                if swarm.rootTurns > 1
+                  text `${swarm.rootTurns}` class=Stamp color="ink.mute" position="absolute" top=152 left=0 width=24 text-align="right"
+                for s in swarm.sent.filter(s => s.stamp) key=s.turn
+                  text `${s.count}` class=Stamp color="ink" position="absolute" top=(s.y - 6.5) left=s.x
+            column flex=1 min-width=0
+              for s in swarm.sidetracks key=s.id
+                link href=`/c/${s.id}${query}` display="flex" align-items="center" gap=10 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
+                  text-decoration="none" color="ink" testId=`sidetrack-${s.id}`
+                  :hover
+                    background-color="sunk"
+                  text (s.turn >= 0 ? `turn ${s.turn + 1}` : "before") class=Stamp color=(s.self ? "kept.ink" : "ink.soft") flex="none" width=63
+                  row flex="none" color=s.ore
+                    Mark(name=s.via, size=12)
+                  if s.agent != ""
+                    text s.agent class=Fact font-size=11 color="ink.soft" flex="none"
+                  text s.title font-size=13.5 color=(s.self ? "kept.ink" : "ink") flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+                  text `${s.turns} ${s.turns == 1 ? "turn" : "turns"}` class=Fact font-size=11 color="ink.soft" flex="none"
+                  text s.cost class=Fact font-size=11.5 color="ink" flex="none" width=60 text-align="right"
 
 // How a file was touched, compactly (the paper's head says r, e and w): `12r 4e 1w`.
 fn opsOf(r: number, e: number, w: number): string = [r > 0 ? `${r}r` : "", e > 0 ? `${e}e` : "", w > 0 ? `${w}w` : ""].filter(x => x != "").join(" ")
