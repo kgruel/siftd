@@ -4,7 +4,9 @@
 import { expect, test } from 'bun:test';
 import { COLLAR, between, clampCentre, ease, extentOf, fitScale, frameBox, toPxX, toPxY, toSheetX, toSheetY, viewOf, zoomAbout } from '../lib/atlas/view';
 import { LIT, PLAIN, SHADE, cellFor, chaikin, contours, densityAt, densityGrid, facingOf, isIndex, levelsUpTo, reliefOf, sampleAt, simplify, zoomMaxOf } from '../lib/atlas/relief';
-import { fitTitle, labelsAt, nameBlock, nameParts, trackOf, type PlaceIn } from '../lib/atlas/names';
+import { fitTitle, leaderOf, nameBlock, nameParts, placeNames, segmentInBox, segmentsCross, termLines, trackOf, type Pieces, type PlaceIn } from '../lib/atlas/names';
+import { sheetView, shownOf } from '../lib/atlas/sources';
+import { buildGrid } from '../lib/field/grid';
 import { claimOf, closeClaim, papersOf } from '../lib/atlas/claim';
 import { CLAIM_MAX, claimToken, inPolygon, readAtlasToken } from '../lib/atlas/mesh';
 import { corpusOf, costSteps, keeps, UNPRICED } from '../lib/atlas/sheet';
@@ -171,8 +173,7 @@ test('a name stamps its workspace only when it begins with it; any other name is
   // `lean / interop`: the workspace holds under 60% of the place, so both words are terms.
   expect(nameParts('lean / interop', 'core')).toEqual({ stamp: '', term: 'lean / interop' });
   expect(nameParts('lean / interop')).toEqual({ stamp: '', term: 'lean / interop' });
-  expect(nameParts('a-very-long-workspace-name / x', 'a-very-long-workspace-name').stamp).toBe('A-VERY-LONG.');
-  expect(nameParts('café / x', 'café').stamp).toBe('CAF');
+  expect(nameParts('a-very-long-workspace-name / x', 'a-very-long-workspace-name').stamp).toBe('A-VERY-LONG-WORKSPACE-NAME');
   expect(trackOf(100, 100)).toBe(3);
   expect(trackOf(30, 100)).toBe(1);
   expect(trackOf(10, 100)).toBe(0);
@@ -187,34 +188,157 @@ test('a name stamps its workspace only when it begins with it; any other name is
   expect(fitTitle('word '.repeat(80)).endsWith('…')).toBe(true);
 });
 
-test('a name never covers a grain: it stands clear of every grain by 6 px, of every name and the neatline, or does not print', () => {
-  const v = viewOf(E, 1000, 500, -1, -1, 1);
-  // Two islands of grains, a dense one and a small one, as drawn (px), and their places.
-  const spots: { x: number; y: number; r: number }[] = [];
-  for (let i = 0; i < 400; i++) spots.push({ x: 300 + (i % 20) * 6, y: 200 + Math.floor(i / 20) * 6, r: 1.5 });
-  for (let i = 0; i < 9; i++) spots.push({ x: 700 + (i % 3) * 5, y: 300 + Math.floor(i / 3) * 5, r: 1.5 });
-  const sheet = (px: number, py: number) => [toSheetX(v, px), toSheetY(v, py)] as const;
-  const [ax, ay] = sheet(357, 257), [bx, by] = sheet(705, 305), [cx, cy] = sheet(330, 230);
-  const box = (x0: number, y0: number, x1: number, y1: number): [number, number, number, number] => { const [a0, b0] = sheet(x0, y0), [a1, b1] = sheet(x1, y1); return [a0, b0, a1, b1]; };
-  const places: PlaceIn[] = [
-    { id: 0, name: 'siftd / argument', workspace: 'siftd', size: 300, x: ax, y: ay, box: box(300, 200, 414, 314), around: box(300, 200, 414, 314), island: 1, token: 't0', on: false, big: true },
-    { id: 1, name: 'siftd / step', workspace: 'siftd', size: 100, x: cx, y: cy, box: box(300, 200, 360, 260), around: box(300, 200, 414, 314), island: 1, token: 't1', on: false, big: false },
-    { id: 2, name: 'lean / interop', workspace: 'core', size: 9, x: bx, y: by, box: box(700, 300, 710, 310), around: box(700, 300, 710, 310), island: 2, token: 't2', on: false, big: false },
-  ];
-  const at = labelsAt(v, places, [], 1, spots);
-  // Every island named; the small island's place is named though a larger place of the first island exists.
-  expect(at.map((l) => l.place).sort()).toContain(2);
-  expect(at.find((l) => l.place === 0)!.px).toBe(22);
-  expect(at.find((l) => l.place === 2)!.text).toBe('');
-  for (const l of at) {
-    const x = Math.round(toPxX(v, l.x)) + l.dx, y = Math.round(toPxY(v, l.y)) + l.dy;
-    for (const s of spots) {
-      const dx = Math.max(x - s.x, 0, s.x - (x + l.w)), dy = Math.max(y - s.y, 0, s.y - (y + l.h));
-      expect(Math.hypot(dx, dy)).toBeGreaterThanOrEqual(s.r + 6 - 2.5);
+// A sheet for the names: a dense block of grains (sheet units 300 to 414 by 200 to 314) and a small island at 700, 300.
+const gridOf = (pts: readonly (readonly [number, number])[]) =>
+  buildGrid(Float32Array.from(pts.map((p) => p[0])), Float32Array.from(pts.map((p) => p[1])), new Float32Array(pts.length), pts.length, 1000, 1000, () => true);
+const BLOCK: [number, number][] = [];
+for (let i = 0; i < 400; i++) BLOCK.push([300 + (i % 20) * 6, 200 + Math.floor(i / 20) * 6]);
+for (let i = 0; i < 9; i++) BLOCK.push([700 + (i % 3) * 5, 300 + Math.floor(i / 3) * 5]);
+const P = (id: number, name: string, workspace: string, size: number, x: number, y: number, island: number, big = false): PlaceIn =>
+  ({ id, name, workspace, size, x, y, island, token: `t${id}`, on: false, big });
+const boxOf = (l: { x: number; y: number; dx: number; dy: number; w: number; h: number }, k: number): [number, number, number, number] => {
+  const sx = Math.round(l.x * k), sy = Math.round(l.y * k);
+  return [sx + l.dx, sy + l.dy, sx + l.dx + l.w, sy + l.dy + l.h];
+};
+/** Every rule a placed name keeps: clear of every grain, its leader at most 64 px, no leader across another's leader or box. */
+function holdsTheRules(at: readonly { x: number; y: number; dx: number; dy: number; w: number; h: number }[], pts: readonly (readonly [number, number])[], k: number, foot: number) {
+  const boxes = at.map((l) => boxOf(l, k));
+  const leads = at.map((l, i) => leaderOf(Math.round(l.x * k), Math.round(l.y * k), boxes[i]!));
+  at.forEach((l, i) => {
+    const b = boxes[i]!;
+    for (const [gx, gy] of pts) {
+      const dx = Math.max(b[0] - gx * k, 0, gx * k - b[2]), dy = Math.max(b[1] - gy * k, 0, gy * k - b[3]);
+      expect(Math.max(dx, dy)).toBeGreaterThanOrEqual(foot + 6 - 1);
     }
-    expect(x).toBeGreaterThanOrEqual(COLLAR);
-    expect(y + l.h).toBeLessThanOrEqual(500 - COLLAR);
+    const ld = leads[i];
+    if (ld) expect(Math.hypot(ld[2] - Math.round(l.x * k), ld[3] - Math.round(l.y * k))).toBeLessThanOrEqual(64);
+    at.forEach((_, j) => {
+      if (i === j) return;
+      if (ld) expect(segmentInBox(ld, boxes[j]!)).toBe(false);
+      if (ld && leads[j]) expect(segmentsCross(ld, leads[j]!)).toBe(false);
+    });
+  });
+}
+
+test('a name never covers a grain and stays within reach of its place: its leader at most 64 px, crossing no name or leader, or it does not print', () => {
+  const hits = gridOf(BLOCK);
+  const places = [
+    P(0, 'siftd / argument', 'siftd', 300, 306, 206, 1, true),
+    P(1, 'siftd / step', 'siftd', 200, 408, 206, 1),
+    P(2, 'siftd / lockfile', 'siftd', 150, 306, 308, 1),
+    P(3, 'siftd / buried', 'siftd', 120, 357, 257, 1),
+    P(4, 'lean / interop', 'core', 9, 705, 305, 2),
+    P(5, 'siftd / helper', 'siftd', 110, 408, 308, 1),
+    P(6, 'siftd / fixtures', 'siftd', 100, 357, 206, 1),
+  ];
+  const at = placeNames(1, [0, 0, 1000, 800], places, hits, 4.8, null);
+  const got = at.map((l) => l.place);
+  // Every island named; the small island's place is named though larger places of the first island exist.
+  expect(got).toContain(4);
+  expect(at.find((l) => l.place === 4)!.text).toBe('');
+  // A summit buried in the middle of the block has no open ground within 64 px: it does not print.
+  expect(got).not.toContain(3);
+  expect(at.find((l) => l.place === 0)!.px).toBe(22);
+  expect(at.length).toBeGreaterThanOrEqual(4);
+  holdsTheRules(at, BLOCK, 1, 4.8);
+  for (const l of at) {
+    const b = boxOf(l, 1);
+    expect(b[0]).toBeGreaterThanOrEqual(3);
+    expect(b[3]).toBeLessThanOrEqual(797);
   }
+  // Zoomed in, the same rules at the zoom's own px.
+  const deep = placeNames(2.5, [0, 0, 1000, 800], places, hits, 7.5, null);
+  holdsTheRules(deep, BLOCK, 2.5, 7.5);
+});
+
+test('a name stands on no other place’s drawn ground, and within 48 px of its own place’s outer contour', () => {
+  // The ground on a grid of 10 units: the block's piece (0), the small island's (2), and a drawn piece (1) all round it.
+  const ground = (drawn1: boolean): Pieces => {
+    const nx = 100, ny = 80, s = 10, label = new Int32Array(nx * ny).fill(-1);
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const x = i * s, y = j * s;
+      if (x >= 290 && x <= 424 && y >= 190 && y <= 324) label[j * nx + i] = 0;
+      else if (x >= 690 && x <= 720 && y >= 290 && y <= 320) label[j * nx + i] = 2;
+      else if (x >= 560 && x <= 900 && y >= 150 && y <= 450) label[j * nx + i] = 1;
+      else if (x >= 95 && x <= 105 && y >= 595 && y <= 605) label[j * nx + i] = 3;
+    }
+    return { x0: 0, y0: 0, s, nx, ny, label, drawn: Uint8Array.from([1, drawn1 ? 1 : 0, 1, 1]) };
+  };
+  const hits = gridOf(BLOCK);
+  const lean = [P(4, 'lean / interop', 'core', 9, 705, 305, 2)];
+  // Wrapped in another place's drawn ground, the small island's name has nowhere to stand; undrawn ground is open.
+  expect(placeNames(1, [0, 0, 1000, 800], lean, hits, 4.8, ground(true))).toEqual([]);
+  expect(placeNames(1, [0, 0, 1000, 800], lean, hits, 4.8, ground(false)).length).toBe(1);
+  // A ring of grains 50 units round a summit whose ground is one sample: the nearest open ground is 64 px off, a
+  // leader the rule allows, but about 59 px past the place's outer contour, so with the ground known it does not print.
+  const ring: [number, number][] = [];
+  for (let q = 0; q < 90; q++) ring.push([100 + 50 * Math.cos((q / 90) * 2 * Math.PI), 600 + 50 * Math.sin((q / 90) * 2 * Math.PI)]);
+  const lone = [P(7, 'dotfiles / obsidian-style', 'dotfiles', 90, 100, 600, 3)];
+  const ringHits = gridOf([[100, 600], ...ring]);
+  expect(placeNames(1, [0, 0, 1000, 800], lone, ringHits, 4.8, null).length).toBe(1);
+  expect(placeNames(1, [0, 0, 1000, 800], lone, ringHits, 4.8, ground(true)).length).toBe(0);
+});
+
+test('rank sets the size, truth sets the face: the five largest set large, a stamp at 22 or a term line at 15 in ink; the rest at 11', () => {
+  const hits = gridOf(BLOCK);
+  const at = placeNames(1, [0, 0, 1000, 800], [
+    P(0, 'siftd / argument', 'siftd', 300, 306, 206, 1, true),
+    P(4, 'beats / evaluative', 'core', 290, 705, 305, 2, true),
+    P(2, 'siftd / lockfile', 'siftd', 150, 306, 308, 1),
+  ], hits, 4.8, null);
+  const by = (id: number) => at.find((l) => l.place === id)!;
+  expect([by(0).px, by(0).termPx, by(0).text]).toEqual([22, 11, 'SIFTD']);
+  expect([by(4).px, by(4).termPx, by(4).text, by(4).tone]).toEqual([11, 15, '', 'ink']);
+  expect([by(2).px, by(2).termPx]).toEqual([11, 11]);
+  // The block counts the 15 px line: taller and wider than at 11.
+  expect(nameBlock('', 'beats / evaluative', '290', 0, 11, 15).h).toBe(18 + 7);
+  expect(nameBlock('', 'beats / evaluative', '290', 0, 11, 15).w).toBeGreaterThan(nameBlock('', 'beats / evaluative', '290', 0).w);
+});
+
+test('a name on the sheet is never cut: the workspace whole, a long term line wrapped once at its best break', () => {
+  expect(nameParts('-users-kaygee-code-siftd--7 / autofix', '-users-kaygee-code-siftd--7')).toEqual({ stamp: '-USERS-KAYGEE-CODE-SIFTD--7', term: 'autofix' });
+  expect(nameParts('café / x', 'café').stamp).toBe('CAFE');
+  expect(nameParts('東京 / x', '東京')).toEqual({ stamp: '', term: '東京 / x' });
+  expect(termLines('beats / evaluative / misunderstanding', '157')).toEqual(['beats / evaluative', '/ misunderstanding']);
+  expect(termLines('step', '1172')).toEqual(['step', '']);
+  expect(termLines('verified_per_second_with_retries_on', '157')).toEqual(['verified_per_second_', 'with_retries_on']);
+  expect(termLines('averyveryverylongwordwithnobreakatall', '3')).toEqual(['averyveryverylongwordwithnobreakatall', '']);
+  // Every letter kept: the two lines joined are the term.
+  const [l1, l2] = termLines('beats / evaluative / misunderstanding', '157');
+  expect(`${l1} ${l2}`).toBe('beats / evaluative / misunderstanding');
+  // Two lines: the block is a term line taller, as wide as its longer line.
+  const one = nameBlock('', 'beats / evaluative', '157', 0), two = nameBlock('', 'beats / evaluative', '157', 0, 11, 11, '/ misunderstanding');
+  expect(two.h).toBe(one.h + 13 + 1);
+  // Placed whole: the label carries both lines.
+  const at = placeNames(1, [0, 0, 1000, 800], [P(4, 'beats / evaluative / misunderstanding', 'core', 157, 705, 305, 2)], gridOf(BLOCK), 4.8, null);
+  expect([at[0]!.term, at[0]!.term2]).toEqual(['beats / evaluative', '/ misunderstanding']);
+});
+
+test('a sift never moves a name: the names stand where the survey, the size and the zoom put them', () => {
+  const a = toAtlas(WIRE, 23);
+  const t = blankTargets(5);
+  (t as { ids: readonly string[] }).ids = ['b1', 'a1', 'a2', 'a3', 'x'];
+  t.f.set([HELD, HELD, 0, HELD, 0]);
+  const at = (tt: typeof t | undefined, claim = '', stack = '', draft = '') =>
+    sheetView(a, tt, null, 1000, 700, -1, -1, 1, claim, stack, draft).labels.filter((l) => l.kind === 'place').map((l) => [l.key, l.dx, l.dy, l.w, l.h]);
+  const whole = at(undefined);
+  expect(whole.length).toBeGreaterThan(0);
+  expect(at(t)).toEqual(whole);
+  expect(at(t, '-0.9,-0.5,0.2,-0.5,0.2,0.5', 'by:anthropic|7d', 'in:siftd')).toEqual(whole);
+});
+
+test('the sheet says how much of the archive is on it: the surveyed of all, the kept it can show, the rest', () => {
+  const a = toAtlas(WIRE, 24);
+  const t = blankTargets(5);
+  (t as { ids: readonly string[] }).ids = ['b1', 'a1', 'a2', 'a3', 'x'];
+  t.f.set([0, HELD, 0, 0, 0]);
+  const v = sheetView(a, t, null, 1000, 700, -1, -1, 1, '', '', '');
+  // 6 of 7 surveyed; of the four kept, x is not on the sheet and a1 is held: three it can show.
+  expect([v.surveyed, v.unsurveyed, v.shown]).toEqual(['6 OF 7 SURVEYED', 1, 3]);
+  expect(sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '').shown).toBe(6);
+  const whole = toAtlas({ ...WIRE, index: { ...WIRE.index, conversations_total: 6 } }, 25);
+  expect([sheetView(whole, t, null, 1000, 700, -1, -1, 1, '', '', '').surveyed]).toEqual(['']);
+  expect(shownOf(whole, t)).toBe(3);
 });
 
 test('a claim is closed and simplified to at most 24 vertices, and its token survives canon() and reads back', () => {
