@@ -345,7 +345,8 @@ export function claimsIn(stack: string, draft: string, survey: string): { poly: 
 // ---- The grains -------------------------------------------------------------------------------------------
 // Exactly the pan's rule: kept is its lab's ore (by Day with its 1 px shadow once it is a bead; by Night
 // luminous), held is a flat body (by Day matte, by Night the pale unexposed print), smaller. Size steps
-// with cost; an unpriced grain is hollow. Squares (`fillRect`) unless about BEADS or fewer are in view;
+// with cost; an unpriced grain is hollow. Squares (`fillRect`) unless about BEADS or fewer are in view (the kept
+// counted alone: a narrow sift's few are beads over the matte held squares);
 // grains grow slower than the ground as the sheet is zoomed. Bucketed by paint with a counting sort, held
 // first and kept over them, the costliest last, so a frame sets a few dozen styles at most.
 
@@ -360,7 +361,12 @@ export const HELD_NIGHT = withAlpha(PAPER, 0.5);
 export const heldOf = (dark: boolean): string => (dark ? HELD_NIGHT : HELD_DAY);
 
 const KEYS = 2 * 5 * COLOURS; // held/kept × (4 cost steps + unpriced) × ore
-let beadMode = false;
+/**
+ * Beads or squares, each with its hysteresis: the kept are beads when BEADS or fewer kept grains are in view (so a
+ * narrow sift's few are found, as beads over the matte held squares); the held only when BEADS or fewer grains of
+ * any kind are.
+ */
+let beadMode = false, heldBeadMode = false;
 
 // The paint order, made once an answer (the sift's, on this survey), not once a frame: every point by its
 // paint key with a counting sort, and each key's bounds. A frame then only places, culls and paints.
@@ -397,12 +403,15 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
   const grow = growOf(z);
   const pad = 6, x0 = r.x0 - pad, x1 = r.x1 + pad, y0 = r.y0 - pad, y1 = r.y1 + pad;
   const half = v.w / 2 - v.cx * v.k, halfY = v.h / 2 - v.cy * v.k, k = v.k, X = a.x, Y = a.y;
-  // Beads below BEADS in view, squares above; a little either side holds the mode while the count wavers.
-  // Beads by the grains in view, counted in this frame (a cheap pass: no paint), with the hysteresis.
-  let about = 0;
+  // Beads below BEADS in view, squares above; a little either side holds the mode while the count wavers. Counted
+  // in this frame (a cheap pass: no paint): every grain in view for the held, the kept in view (the paint order's
+  // kept keys, so a narrow sift counts only its few) for the kept.
+  let about = 0, aboutKept = 0;
   for (let p = 0; p < a.n; p++) { const x = X[p]! * k + half, y = Y[p]! * k + halfY; if (x >= x0 && x <= x1 && y >= y0 && y <= y1) about++; }
-  beadMode = beadMode ? about <= BEADS * 1.1 : about <= BEADS * 0.9;
-  const beads = beadMode;
+  for (let q = bounds[5 * COLOURS]!; q < bounds[KEYS]!; q++) { const p = order[q]!, x = X[p]! * k + half, y = Y[p]! * k + halfY; if (x >= x0 && x <= x1 && y >= y0 && y <= y1) aboutKept++; }
+  beadMode = beadMode ? aboutKept <= BEADS * 1.1 : aboutKept <= BEADS * 0.9;
+  heldBeadMode = heldBeadMode ? about <= BEADS * 1.1 : about <= BEADS * 0.9;
+  const beads = beadMode, heldBeads = heldBeadMode && beadMode;
   const px = (q: number) => Math.round(q * scale) / scale;
   let inView = 0, painted = 0;
   // By Day a kept bead stands 1 px proud: its hard shadow first, one path for them all.
@@ -422,12 +431,14 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
     c.fill();
   }
   const W = Math.ceil(v.w) + 1;
-  if (!beads && (marks.length < W * (Math.ceil(v.h) + 1) || marksW !== W)) { marks = new Int32Array(W * (Math.ceil(v.h) + 1)); marksW = W; stamp = 0; }
-  if (!beads) { stamp += KEYS; if (stamp > 2_000_000_000) { marks.fill(0); stamp = KEYS; } }
+  const squares = !beads || !heldBeads;
+  if (squares && (marks.length < W * (Math.ceil(v.h) + 1) || marksW !== W)) { marks = new Int32Array(W * (Math.ceil(v.h) + 1)); marksW = W; stamp = 0; }
+  if (squares) { stamp += KEYS; if (stamp > 2_000_000_000) { marks.fill(0); stamp = KEYS; } }
   for (let key = 0; key < KEYS; key++) {
     const from = bounds[key]!, to = bounds[key + 1]!;
     if (from === to) continue;
     const kept = key >= 5 * COLOURS, st = Math.floor(key / COLOURS) % 5, ore = key % COLOURS;
+    const beads = kept ? beadMode : heldBeads;
     const style = ore * ALPHAS + KEPT_STEP;
     const size = kept ? 1 : HELD_SIZE;
     const mark = stamp + key;
@@ -670,7 +681,7 @@ function drawLoupe(c: C, P: Paint, a: AtlasData, t: Targets | undefined, v: View
   // ticks, drawn on the field's flags for the grain. The field's simulation holds no state for the sheet, so the
   // sheet then lays its own grain back over the Pan's stone, as the sheet draws it (kept in ore, held matte).
   const of = t ? corpusOf(a, t) : null, i = of ? of[hot]! : -1;
-  const beads = beadMode;
+  const beads = !t || (i >= 0 && !(t.f[i]! & HELD)) ? beadMode : beadMode && heldBeadMode;
   const half = drawnHalfFor(t, of, hot, z, beads);
   if (t && i >= 0) panReticle(c, P, t, i, x, y, half, beads, 0, false);
   drawOne(c, P, t, of, hot, x, y, half, beads);
