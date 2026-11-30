@@ -8,7 +8,8 @@ import { fitTitle, labelsAt, nameBlock, nameParts, trackOf, type PlaceIn } from 
 import { claimOf, closeClaim, papersOf } from '../lib/atlas/claim';
 import { CLAIM_MAX, claimToken, inPolygon, readAtlasToken } from '../lib/atlas/mesh';
 import { corpusOf, costSteps, keeps, UNPRICED } from '../lib/atlas/sheet';
-import { claimsIn } from '../lib/atlas/draw';
+import { claimsIn, heldOf, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
+import { oklchOf, PAPER, LIGHT } from '../lib/field/palette';
 import { squareOf, toAtlas } from '../lib/atlas/data';
 import { blankTargets, HELD } from '../lib/field/store';
 import { stampWidth } from '../lib/type';
@@ -240,4 +241,14 @@ test('a claim’s papers: the grains inside, the kept of them, their cost; the c
   const steps = costSteps(Float32Array.from([NaN, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
   expect(steps[0]).toBe(UNPRICED);
   expect([...steps.slice(1)]).toEqual([0, 0, 0, 0, 1, 1, 1, 2, 2, 3]);
+});
+
+test('held is matte, by Day as by Night: one neutral for every lab, with no hue by Day (OKLab chroma under 0.02)', () => {
+  expect(heldOf(false)).toBe(HELD_DAY);
+  expect(heldOf(true)).toBe(HELD_NIGHT);
+  expect(HELD_DAY).toBe(LIGHT.line);
+  expect(oklchOf(HELD_DAY)[1]).toBeLessThan(0.02);
+  // By Night the unexposed print: the paper (chalk over the bath), at half strength, the same for every lab.
+  expect(HELD_NIGHT.startsWith('rgba(') || HELD_NIGHT.startsWith('#')).toBe(true);
+  expect(oklchOf(PAPER)[1]).toBeLessThan(0.05);
 });

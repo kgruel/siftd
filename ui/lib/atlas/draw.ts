@@ -13,7 +13,7 @@
 // 1 to 1; a jump (the glide counter moved) is one eased glide from what is shown to it (view.ts `between`),
 // on the same curve and in the same time as the names' CSS transition, so names and ground move together.
 import type { Ctx2D, Frame } from '../../app.contract.d.ts';
-import { ALPHAS, COLOURS, ORES, darkFromInk, paint, rgba, withAlpha, type Paint } from '../field/palette';
+import { ALPHAS, COLOURS, LIGHT, ORES, PAPER, darkFromInk, paint, rgba, withAlpha, type Paint } from '../field/palette';
 import { HELD, targetsFor, type Targets } from '../field/store';
 import { STAMP } from '../type';
 import { atlasFor, latestAtlas, type AtlasData } from './data';
@@ -270,8 +270,15 @@ export function claimsIn(stack: string, draft: string, survey: string): { poly: 
 // grains grow slower than the ground as the sheet is zoomed. Bucketed by paint with a counting sort, held
 // first and kept over them, the costliest last, so a frame sets a few dozen styles at most.
 
-/** Held grains and kept ones are drawn at these alpha steps (of ALPHAS). */
-export const HELD_STEP = 3, KEPT_STEP = ALPHAS - 1;
+/** Kept grains are drawn at this alpha step (of ALPHAS): whole. */
+export const KEPT_STEP = ALPHAS - 1;
+/**
+ * Held is matte, by Day as by Night, one neutral for every lab: by Day `line` (no hue), by Night the
+ * unexposed print (the paper, chalk over the bath at half strength). Drawn first; kept grains lie over them.
+ */
+export const HELD_DAY = LIGHT.line;
+export const HELD_NIGHT = withAlpha(PAPER, 0.5);
+export const heldOf = (dark: boolean): string => (dark ? HELD_NIGHT : HELD_DAY);
 
 const KEYS = 2 * 5 * COLOURS; // held/kept × (4 cost steps + unpriced) × ore
 let beadMode = false;
@@ -287,7 +294,8 @@ function paintOrder(a: AtlasData, t: Targets | undefined): { order: Int32Array; 
     const i = of ? of[p]! : -1;
     const kept = !t || (i >= 0 && !(t.f[i]! & HELD));
     const st = i >= 0 && stepOf ? stepOf[i]! : 0;
-    const ore = i >= 0 && t ? t.c[i]! : COLOURS - 1;
+    // A held grain carries no lab: one neutral for every lab, so its key ignores the ore.
+    const ore = !kept ? 0 : i >= 0 && t ? t.c[i]! : COLOURS - 1;
     const k = ((kept ? 1 : 0) * 5 + (st === UNPRICED ? 4 : st)) * COLOURS + ore;
     key[p] = k; counts[k + 1]!++;
   }
@@ -349,13 +357,14 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
     const from = bounds[key]!, to = bounds[key + 1]!;
     if (from === to) continue;
     const kept = key >= 5 * COLOURS, st = Math.floor(key / COLOURS) % 5, ore = key % COLOURS;
-    const Q = !kept && P.dark ? P.held : P;
-    const style = ore * ALPHAS + (kept ? KEPT_STEP : HELD_STEP);
+    const style = ore * ALPHAS + KEPT_STEP;
     const size = kept ? 1 : HELD_SIZE;
     const mark = stamp + key;
+    // Held is matte, by Day as by Night: one neutral for every lab (`heldOf`); kept is its lab's ore.
+    const fill = kept ? P.fills[style]! : heldOf(P.dark);
     if (st === 4) {
       // Unpriced: hollow, at the second step's size.
-      c.strokeStyle = Q.fills[style]!;
+      c.strokeStyle = fill;
       c.lineWidth = 1;
       if (beads) {
         const R = Math.max(1.2, BEAD_R[1]! * grow * size - 0.5);
@@ -381,7 +390,7 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
       }
       continue;
     }
-    c.fillStyle = Q.fills[style]!;
+    c.fillStyle = fill;
     if (beads) {
       const R = BEAD_R[st]! * grow * size;
       c.beginPath();
@@ -392,10 +401,12 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
         c.moveTo(x + R, y); c.arc(x, y, R, 0, TAU);
       }
       c.fill();
-      // The rim: by Day the ramp's shade, by Night its lit tint (a held one by Night its ore: the lab in the line).
-      c.strokeStyle = Q.rims[style]!;
-      c.lineWidth = Q.rimW;
-      c.stroke();
+      // The rim of a kept bead: by Day the ramp's shade, by Night its lit tint. A held bead has none (no lab).
+      if (kept) {
+        c.strokeStyle = P.rims[style]!;
+        c.lineWidth = P.rimW;
+        c.stroke();
+      }
     } else {
       const h = SQUARE_HALF[st]! * grow * size, d = 2 * h;
       for (let q = from; q < to; q++) {

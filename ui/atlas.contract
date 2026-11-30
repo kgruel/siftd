@@ -255,9 +255,9 @@ component AtlasPage
               text "size: cost  hue: lab" class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="pre"
             row gap=8 align-items="center"
               row width=28 height=12 flex="none" gap=4 align-items="center" justify-content="center"
-                view width=3 height=3 background-color=(dark ? "ink.faint" : "ore.lapis") opacity=(dark ? 1 : 0.5) flex="none"
+                view width=4 height=4 background-color=(dark ? "color-mix(in srgb, var(--ink) 8%, var(--page))" : "line") flex="none"
                 view width=5 height=5 border="1px solid var(--ore.lapis)" box-sizing="border-box" flex="none"
-              text "pale: held  hollow: unpriced" class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="pre"
+              text "matte: held  hollow: unpriced" class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="pre"
             row gap=8 align-items="center"
               svg width=28 height=12 viewBox="0 0 28 12" flex="none" aria-hidden=true
                 path d="M1 6H27" fill="none" stroke="var(--ink)" stroke-width=1 stroke-dasharray="4 3"
