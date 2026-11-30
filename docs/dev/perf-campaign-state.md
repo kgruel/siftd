@@ -421,13 +421,26 @@ and the reason stated) and its statement count is pinned (23 unscoped, 26 scoped
   event"** — a trigger would enforce it at a write cost on every tool call; the
   equivalence test is the cheaper guard until something needs the constraint.
 
-### S8 — keyword search at server scale
+### S8 — keyword search at server scale (+ the FTS prune, carried from S6b)
 
-`server.search.fts` is 6,352 statements per query on the server anchor: a per-hit
-enrichment loop issuing one statement per row. Plus the audit's deferred #14 —
-the recall path's `GROUP BY MIN(rank)` with `OR` fallback, and `conversation_id`
-being `UNINDEXED` in the FTS index. Statement count is the CI-visible signal here;
-wall time is 163-172 ms warm, much worse cold on the server's disk.
+**Defining, carried from S6b:** the `content_fts` prune is Θ(index).
+`content_fts.conversation_id` is FTS5 UNINDEXED, so the delete that replaces a
+conversation — the server's *most common* push, a live session re-sent — scans the
+whole index. Measured by the reviewer on `perf-merge push --size 1 --mode replace
+--runs 2`: 188 ms warm total, of which **147.5 ms is one `content_fts_content`
+range scan**; cold, one such scan was 2.65 s in the S6b Δ=1 measurements. The fix
+is an external-content FTS table keyed by `event_content.rowid`, which turns the
+prune into a rowid `IN` (and shrinks the index by dropping the duplicated text).
+Measure it in **replace mode, cold**, and report the before/after the same way S6b
+did.
+
+**Also defining:** `server.search.fts` is 6,352 statements per query on the server
+anchor — a per-hit enrichment loop issuing one statement per row. Statement count
+is the CI-visible signal here; wall time is 163-172 ms warm, much worse cold on the
+server's disk.
+
+**Ride-along:** the audit's deferred #14 — the recall path's `GROUP BY MIN(rank)`
+with `OR` fallback and `conversation_id` unindexed in the FTS index.
 
 ### S5 — ingest batching + the `orjson` shim
 
