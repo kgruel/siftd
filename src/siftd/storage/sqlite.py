@@ -3114,9 +3114,19 @@ _MODEL_COLS = frozenset({"name", "creator", "family", "version", "variant", "rel
 
 def _get_or_create_named(
     conn: sqlite3.Connection, table: str, name: str, attributes: dict, allowed: frozenset[str],
-    *, fill_missing: bool = False,
+    *, fill_missing: bool = False, _cache: dict | None = None,
 ) -> str:
-    """Resolve a unique name, optionally filling previously unknown attributes."""
+    """Resolve a unique name, optionally filling previously unknown attributes.
+
+    ``_cache`` memoizes ``(table, name) -> id`` for the caller's run, which turns the
+    per-event lookups into a dict hit (a 100-transcript ingest repeated the models,
+    harnesses and provider queries once per event). It is only valid while the
+    transaction that created those rows is alive: a rollback makes every id minted
+    inside it meaningless, so whoever rolls back must drop the cache (see
+    ``_Run.invalidate_lookups`` and `store_conversation`'s docstring).
+    """
+    if _cache is not None and (cached := _cache.get((table, name))) is not None:
+        return cached
     unknown = attributes.keys() - allowed
     if unknown:
         raise ValueError(f"unknown column(s) for {table}: {sorted(unknown)}; allowed: {sorted(allowed)}")
@@ -3133,6 +3143,8 @@ def _get_or_create_named(
             "ON CONFLICT(name) DO NOTHING", values,
         )
         if inserted.rowcount:
+            if _cache is not None:
+                _cache[(table, name)] = row_id
             return row_id
         row = conn.execute(lookup, (name,)).fetchone()
 
@@ -3141,15 +3153,23 @@ def _get_or_create_named(
         if missing:
             assignments = ", ".join(f"{k} = COALESCE({k}, ?)" for k in missing)
             conn.execute(f"UPDATE {table} SET {assignments} WHERE id = ?", (*missing.values(), row["id"]))
+    if _cache is not None:
+        _cache[(table, name)] = row["id"]
     return row["id"]
 
 
-def get_or_create_harness(conn: sqlite3.Connection, name: str, **kwargs) -> str:
+def get_or_create_harness(
+    conn: sqlite3.Connection, name: str, *, _cache: dict | None = None, **kwargs
+) -> str:
     """Resolve the harness and fill metadata absent from earlier observations."""
-    return _get_or_create_named(conn, "harnesses", name, kwargs, _HARNESS_COLS, fill_missing=True)
+    return _get_or_create_named(
+        conn, "harnesses", name, kwargs, _HARNESS_COLS, fill_missing=True, _cache=_cache
+    )
 
 
-def harness_id_for_conversation(conn: sqlite3.Connection, conversation) -> str:
+def harness_id_for_conversation(
+    conn: sqlite3.Connection, conversation, *, _cache: dict | None = None
+) -> str:
     """Resolve (creating if needed) the harness row a parsed conversation names.
 
     One home for the optional-field dance that every caller needing a
@@ -3163,7 +3183,9 @@ def harness_id_for_conversation(conn: sqlite3.Connection, conversation) -> str:
         harness_kwargs["log_format"] = conversation.harness.log_format
     if conversation.harness.display_name:
         harness_kwargs["display_name"] = conversation.harness.display_name
-    return get_or_create_harness(conn, conversation.harness.name, **harness_kwargs)
+    return get_or_create_harness(
+        conn, conversation.harness.name, _cache=_cache, **harness_kwargs
+    )
 
 
 def get_or_create_workspace(
@@ -3221,7 +3243,9 @@ def get_or_create_workspace(
     return row["id"]
 
 
-def get_or_create_model(conn: sqlite3.Connection, raw_name: str, **kwargs) -> str:
+def get_or_create_model(
+    conn: sqlite3.Connection, raw_name: str, *, _cache: dict | None = None, **kwargs
+) -> str:
     """Get or create model, return id (ULID).
 
     On creation, parses raw_name into structured fields (name, creator,
@@ -3233,9 +3257,13 @@ def get_or_create_model(conn: sqlite3.Connection, raw_name: str, **kwargs) -> st
         raise ValueError(
             f"unknown column(s) for models: {sorted(unknown)}; allowed: {sorted(_MODEL_COLS)}"
         )
+    if _cache is not None and (cached := _cache.get(("models", raw_name))) is not None:
+        return cached
     cur = conn.execute("SELECT id FROM models WHERE raw_name = ?", (raw_name,))
     row = cur.fetchone()
     if row:
+        if _cache is not None:
+            _cache[("models", raw_name)] = row["id"]
         return row["id"]
 
     parsed = parse_model_name(raw_name)
@@ -3252,13 +3280,20 @@ def get_or_create_model(conn: sqlite3.Connection, raw_name: str, **kwargs) -> st
         f"INSERT INTO models ({col_names}) VALUES ({placeholders}) ON CONFLICT(raw_name) DO NOTHING", vals
     )
     if inserted.rowcount:
+        if _cache is not None:
+            _cache[("models", raw_name)] = ulid
         return ulid
-    return conn.execute("SELECT id FROM models WHERE raw_name = ?", (raw_name,)).fetchone()["id"]
+    resolved = conn.execute("SELECT id FROM models WHERE raw_name = ?", (raw_name,)).fetchone()["id"]
+    if _cache is not None:
+        _cache[("models", raw_name)] = resolved
+    return resolved
 
 
-def get_or_create_provider(conn: sqlite3.Connection, name: str, **kwargs) -> str:
+def get_or_create_provider(
+    conn: sqlite3.Connection, name: str, *, _cache: dict | None = None, **kwargs
+) -> str:
     """Get or create provider, return id (ULID)."""
-    return _get_or_create_named(conn, "providers", name, kwargs, _PROVIDER_COLS)
+    return _get_or_create_named(conn, "providers", name, kwargs, _PROVIDER_COLS, _cache=_cache)
 
 
 def get_or_create_tool(conn: sqlite3.Connection, name: str, **kwargs) -> str:
@@ -3535,6 +3570,7 @@ def store_conversation(
     commit: bool = False,
     filter_binary: bool = True,
     _workspace_cache: dict[str, tuple[str | None, str]] | None = None,
+    _lookup_cache: dict[tuple[str, str], str] | None = None,
 ) -> str:
     """Store a complete Conversation domain object.
 
@@ -3550,8 +3586,14 @@ def store_conversation(
         _workspace_cache: Optional dict for caching workspace identity lookups
             across multiple calls. Pass the same dict to batch store_conversation
             calls to avoid repeated git subprocess calls.
+        _lookup_cache: Optional ``(table, name) -> id`` memo for the harness,
+            provider and model rows this conversation names. Same lifetime rule as
+            the rows themselves: drop it if you roll the transaction back, or the
+            next call returns an id that no longer exists. Ingest clears it on every
+            rollback (``_Run.invalidate_lookups``).
     """
-    harness_id = harness_id_for_conversation(conn, conversation)
+    model_cache = _lookup_cache
+    harness_id = harness_id_for_conversation(conn, conversation, _cache=model_cache)
 
     # Snapshot the dirty flag before this conversation's content writes, so
     # ``index_conversations`` below can clear it: this scope covers exactly the
@@ -3563,7 +3605,7 @@ def store_conversation(
     # Get or create provider (derived from harness source)
     provider_id = None
     if conversation.harness.source:
-        provider_id = get_or_create_provider(conn, conversation.harness.source)
+        provider_id = get_or_create_provider(conn, conversation.harness.source, _cache=model_cache)
 
     # Get or create workspace
     workspace_id = None
@@ -3596,7 +3638,7 @@ def store_conversation(
         set_attribute(conn, "conversation", conversation_id, attr_key, attr_value, scope="analyzer")
 
     for usage in conversation.session_usage:
-        model_id = get_or_create_model(conn, usage.model)
+        model_id = get_or_create_model(conn, usage.model, _cache=model_cache)
         conn.execute(
             "INSERT INTO conversation_model_usage "
             "(conversation_id, model_id, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens) "
@@ -3620,7 +3662,7 @@ def store_conversation(
 
     # Responses that precede every prompt (written first, as they came first): stored with no parent event.
     for response in conversation.preamble:
-        _store_response(conn, conversation_id, None, response, harness_id, provider_id, filter_binary, position, tool_aliases)
+        _store_response(conn, conversation_id, None, response, harness_id, provider_id, filter_binary, position, tool_aliases, model_cache)
 
     # Process prompts
     for prompt in conversation.prompts:
@@ -3635,7 +3677,7 @@ def store_conversation(
         # Process responses for this prompt
         for response in prompt.responses:
             _store_response(
-                conn, conversation_id, prompt_id, response, harness_id, provider_id, filter_binary, position, tool_aliases
+                conn, conversation_id, prompt_id, response, harness_id, provider_id, filter_binary, position, tool_aliases, model_cache
             )
 
     # One index write for the whole conversation, after every event_content row
@@ -3669,6 +3711,7 @@ def _store_response(
     filter_binary: bool,
     position: Iterator[int],
     tool_aliases: dict[str, tuple[str, str]],
+    lookup_cache: dict[tuple[str, str], str] | None = None,
 ) -> None:
     """Store one response, its content and its tool calls. ``prompt_id`` is None for a preamble response.
 
@@ -3680,12 +3723,12 @@ def _store_response(
     names none; a multi-provider harness (pi) names one per response.
     """
     if response.provider:
-        provider_id = get_or_create_provider(conn, response.provider)
+        provider_id = get_or_create_provider(conn, response.provider, _cache=lookup_cache)
     model_id = None
     if response.model:
-        model_id = get_or_create_model(conn, response.model)
+        model_id = get_or_create_model(conn, response.model, _cache=lookup_cache)
     if billed_model := response.attributes.get(BILLED_MODEL_ATTRIBUTE):
-        get_or_create_model(conn, billed_model)
+        get_or_create_model(conn, billed_model, _cache=lookup_cache)
 
     input_tokens = None
     output_tokens = None
@@ -3737,7 +3780,9 @@ def _store_response(
         for attr_key, attr_value in tool_call.attributes.items():
             set_attribute(conn, "tool_call", tool_call_id, attr_key, attr_value)
 
-        tag_shell_command(conn, tool_call_id, canonical_name, tool_call.input)
+        tag_shell_command(
+            conn, tool_call_id, canonical_name, tool_call.input, _cache=lookup_cache
+        )
         tag_derivative_conversation(
             conn, conversation_id, canonical_name, tool_call.input
         )

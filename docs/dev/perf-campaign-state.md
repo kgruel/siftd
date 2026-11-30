@@ -86,7 +86,8 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S8a | search at server scale: paged recall, tag-chip index, statement/plan pins | **merged** (`8da5776b`) |
 | S8b | the FTS prune: rowid-addressed, self-checking, one-time realignment | **merged** (`c36a0737`) |
 | S8c | the realignment moved off the read path; search logging lean, default off | **merged** (`067b9630`) |
-| **S5** | **ingest batching + `orjson`** — measure first | **next** | queued |
+| S5 | per-run lookup memo (batched `executemany` + batch commits deferred, sized) | **merged** |
+| **wrap-up** | whole suite on the server anchor cold, re-rank #10-#21 and Tier 2, the 13-18 s conversation list | **next** |
 | wrap-up | whole suite on the server anchor, cold, under a 4 GB `systemd-run --scope` cap; re-rank audit #10–#21 and Tier 2 | queued |
 
 ## Findings outside perf (for the user)
@@ -566,6 +567,73 @@ table **except one, asserted by name** (`test_the_exemption_is_the_one_recorded_
 - **`search_view` write-opens when search logging is on** (`_capture_search`), which
   costs the create-if-missing chain (~250 statements) plus a write lock on a read
   path. Logging is config-gated and the cost is O(1), so it is only listed here.
+
+### S5 — landed: per-run lookup memo (the rest of the batch is sized, not built)
+
+**Measured first, at HEAD, because S6b-S8c changed the store path.** The audit's
+number (390,974 statements for a 2,020-file/80k-event export, ~7 per event, 4.62 s of
+store) does not transfer: its corpus is not on disk, so the shapes here are its
+100-transcript cousin (`bench/ingest_batch.py`, whose corpus is built from the v0.14
+fixture transcripts).
+
+| shape | before | after |
+|---|---|---|
+| 100 transcripts, fresh DB, warm (3 runs) | 9,050 stmts / 213-220 ms | **8,254 stmts / 210-235 ms** |
+| one conversation, fresh DB, warm (3 runs) | 816 stmts / 37-45 ms | **812 stmts / 46-49 ms** |
+
+Where the statements actually are, per 100 transcripts (300 conversations, 900
+events, 1,900 content rows):
+
+| statements | shape | reducible by |
+|---|---|---|
+| 1,900 | `INSERT INTO event_content` (one per block) | `executemany` |
+| 900 | `INSERT INTO events` | `executemany` |
+| 600 + 600 + 310 + 107 | FTS5's own internal writes | **nothing** (one per row) |
+| ~800 | model / tag / harness / provider lookups | **per-run memo — landed** |
+| 300 + 300 | `event_response`, `event_tool_call` | `executemany` |
+
+So the landed part removes the ~800 lookups (8.8% of statements) and **buys no
+measurable wall time warm** — they are indexed SELECTs at ~15-20 µs. Reported that way
+rather than as a win: the store's remaining cost is the per-row inserts, which is
+`executemany` work, and the batch-commit work (fsync amortisation) that only shows on
+a cold or fsync-bound run. Both are the deferred remainder of T1-4, sized below.
+
+The memo is `_Run.lookups` (`(table, name) -> id`), threaded through
+`store_conversation` → harness/provider/model/tag resolution. `tests/test_ingest_lookups.py`
+holds both halves of the contract:
+
+* **the stale-id problem, shown before it is fixed** — a model created inside a
+  savepoint, the savepoint rolled back, and the memo still answering with an id whose
+  row is gone; a write that trusts it fails only at COMMIT with an `IntegrityError`
+  (deferred FKs mention it that late, and only where the declaration covers the
+  column). So the answer is not a rename or a check: every rollback in the ingest
+  loop drops the memo (`_invalidate_lookups`), and the test proves the next lookup
+  re-creates the row with a fresh id;
+* **the saving** — a reparse of the fixture corpus resolves each model/tag once per
+  run, not once per event (pinned counts, not timings).
+
+Known residue, measured not hidden: harness resolution is still per source in the
+plan/lookup helpers (`_find_target`, `_plan`, `_parent_conversation_exists` call sites
+that have no `_Run`), 5 lookups for a 3-file corpus. Threading the memo there is a
+mechanical follow-up with no transaction risk.
+
+**Deferred, with the numbers above as its budget: `executemany` + batch commits.**
+The design the audit asks for, and the reason it is not in this slice:
+
+* `executemany` per table per conversation (buffer the rows `insert_event` /
+  `insert_event_content` build, flush once at the end of `store_conversation`) —
+  ~3,700 of the 8,254 statements, zero transaction-boundary risk, since the flush
+  lands inside the same conversation's transaction;
+* one commit per N files instead of per file, with the `ingested_files` row in the
+  same transaction as the file's content (it already is — `_ingest_file` writes both
+  then commits), and a **savepoint per file** so one poisoned file rolls back alone.
+  That last part is why the slice needs its own turn: the DECLINE/LINK/SETTLE paths
+  currently call `conn.rollback()` (which would discard earlier files in the batch)
+  and would each have to become `ROLLBACK TO <file savepoint>`. N is chosen from the
+  WAL size and the measured lock hold, not from throughput.
+
+Nothing here changes a commit boundary: every file still commits its content *and*
+its bookkeeping row together, so a kill re-ingests exactly the uncommitted files.
 
 ### S8c — the realignment moved off the read path, and logging went opt-in
 

@@ -138,6 +138,11 @@ pays for it once:
   rows are untouched. When it is on, a logged search writes one row on its own
   connection instead of opening the database for writing (~250 statements and a
   write lock), so it no longer contends with pushes on a server.
+- Ingest resolves each harness, provider, model and tag once per run instead of once
+  per event: a 100-transcript run issues ~800 fewer statements (9,050 → 8,254 in the
+  benchmark). It is not a wall-time win on a warm cache; it is headroom for the
+  larger corpora, and it comes with the rule that the memo is dropped whenever the
+  transaction that created those rows is rolled back.
 - A push costs what the slice carries, not what the server holds. On a
   21k-conversation, 7.8 GB database a one-conversation push drops from ~28 s to
   ~90 ms cold (~17 s to ~35 ms warm), and a thousand-conversation push (a laptop
