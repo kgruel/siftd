@@ -10,7 +10,7 @@
 //     (and `tags` when `visible=metrics`);
 //   * `anchor=at_turn&anchor_value=N&window_start=a&window_end=b` selects turns; per-turn `tokens`;
 //   * `GET /api/v1/events/:id` opens one call; `POST /api/v1/tag` writes in memory;
-//   * `turn_metrics` covers every turn whatever the window.
+//   * `turn_metrics` (inside `conversation`, as the real route sends it) covers every turn whatever the window.
 // Everything is a pure function of the conversation's seed: the same flags give the same bytes.
 import { gauss, hash32, mulberry32 } from './standin-atlas.ts';
 
@@ -358,8 +358,9 @@ export function detailBody(c: DConv, q: URLSearchParams, ctx: DCtx): { status: n
         id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags,
         total_tokens: c.tokens, cost: c.cost, turns, token_coverage: { responses, with_input: responses, with_output: responses, with_tokens: responses },
         total_input_tokens: input, total_output_tokens: output,
+        // Inside the conversation, where the real route puts it.
+        ...(o.metrics ? { turn_metrics: plan.metrics } : {}),
       },
-      ...(o.metrics ? { turn_metrics: plan.metrics } : {}),
     },
   };
 }

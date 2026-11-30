@@ -132,6 +132,8 @@ async function main() {
     ok(rel.status === 200, 'answers 200');
     const R = rel.body;
     keysOf(R, ['id', 'status', 'basis', 'related'], 'the answer');
+    // The real backend collapses near-duplicates and says how many: `dropped: {duplicate: n}` (optional on the wire).
+    if ('dropped' in (R ?? {})) ok(Number.isInteger(R.dropped?.duplicate) && R.dropped.duplicate >= 0, 'dropped.duplicate is a whole number');
     ok(R?.id === id && isStr(R?.basis) && ['ready', 'no_index', 'not_indexed'].includes(R?.status), `id, basis and a status (${R?.status})`);
     if (R?.status === 'ready') {
       keysOf(R.index, ['built_at', 'model'], 'index');
@@ -197,11 +199,12 @@ async function main() {
   for (const id of detailIds) {
     scope = `/conversations/${id}?visible=metrics`;
     const plain = await get(`/api/v1/conversations/${id}`);
-    ok(plain.status === 200 && !('turn_metrics' in plain.body), 'without the tag there is no turn_metrics (the payload is as it was)');
+    ok(plain.status === 200 && !('turn_metrics' in plain.body) && !('turn_metrics' in (plain.body?.conversation ?? {})), 'without the tag there is no turn_metrics (the payload is as it was)');
     const m = await get(`/api/v1/conversations/${id}?visible=metrics`);
     ok(m.status === 200, 'answers 200');
-    const T = m.body?.turn_metrics, turns: any[] = m.body?.conversation?.turns ?? [];
-    ok(T && ['responses', 'session'].includes(T.cost_basis) && Array.isArray(T.rows), 'turn_metrics has cost_basis and rows');
+    const T = m.body?.conversation?.turn_metrics, turns: any[] = m.body?.conversation?.turns ?? [];
+    ok(T && ['responses', 'session'].includes(T.cost_basis) && Array.isArray(T.rows), 'conversation.turn_metrics has cost_basis and rows');
+    ok(!('turn_metrics' in (m.body ?? {})), 'turn_metrics is inside the conversation, not beside it');
     if (!T) continue;
     ok(T.rows.length === plain.body.conversation.turns.length, `one row per turn (${T.rows.length} rows, ${plain.body.conversation.turns.length} turns)`);
     const unpriced = byId.get(id)?.cost === null;
@@ -241,7 +244,7 @@ async function main() {
     ok((noTag.body?.conversation?.turns ?? []).flatMap((t: any) => t.narrative).filter((b: any) => b.type === 'tool_call').every((b: any) => !('tags' in b)), 'without the tag, tool_call blocks are as they were');
     const mid = Math.floor(T.rows.length / 2);
     const win = await get(`/api/v1/conversations/${id}?visible=metrics&include_tool_content=true&anchor=at_turn&anchor_value=${mid}&window_start=0&window_end=0`);
-    ok(win.status === 200 && win.body.turn_metrics?.rows?.length === T.rows.length, 'a windowed fetch still carries every turn\'s metrics');
+    ok(win.status === 200 && win.body.conversation?.turn_metrics?.rows?.length === T.rows.length, 'a windowed fetch still carries every turn\'s metrics');
     ok(win.body.conversation.turns.length >= 1, 'a window returns its turns');
     // one call opens
     const one = calls[0];
