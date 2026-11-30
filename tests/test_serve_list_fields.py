@@ -1,4 +1,4 @@
-"""``fields=id`` on the conversation list answers the ids alone, in the order the full list has."""
+"""``fields=id`` answers the conversation list with ids alone; ``omit=token_coverage`` drops that field and its read."""
 
 from __future__ import annotations
 
@@ -69,3 +69,25 @@ def test_an_unknown_field_is_a_400(client):
 def test_the_default_payload_has_no_ids_only_shape(client):
     row = client.get(LIST).json()["conversations"][0]
     assert {"id", "workspace", "model", "started_at", "prompts"} <= set(row)
+
+
+def test_omit_token_coverage_drops_only_that_field(client):
+    base = client.get(f"{LIST}?n=1000&{FULL}").json()["conversations"]
+    omitted = client.get(f"{LIST}?n=1000&{FULL}&omit=token_coverage").json()["conversations"]
+    assert all("token_coverage" in row for row in base)
+    assert all("token_coverage" not in row for row in omitted)
+    assert [{k: v for k, v in row.items() if k != "token_coverage"} for row in base] == omitted
+
+
+def test_omit_skips_the_coverage_read(client, monkeypatch):
+    import siftd.api.conversations as api
+
+    def boom(*_a, **_k):
+        raise AssertionError("token coverage was read")
+
+    monkeypatch.setattr(api, "fetch_conversation_token_coverage", boom)
+    assert client.get(f"{LIST}?omit=token_coverage").status_code == 200
+
+
+def test_an_unknown_omit_is_a_400(client):
+    assert client.get(f"{LIST}?omit=tags").status_code == 400

@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 216 | 3765 |
+| `tests/` | 216 | 3768 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 18 | 103 |
 | `tests/cli/` | 31 | 700 |
@@ -297,7 +297,7 @@ docstring so its row is meaningful.
 | [test_serve_fmt.py](test_serve_fmt.py) | 8 | Tests for siftd.serialization.serve_fmt — serve-side JSON renderers. |
 | [test_serve_html_routes_edges.py](test_serve_html_routes_edges.py) | 8 | — |
 | [test_serve_html_routes_stepup.py](test_serve_html_routes_stepup.py) | 9 | — |
-| [test_serve_list_fields.py](test_serve_list_fields.py) | 5 | ``fields=id`` on the conversation list answers the ids alone, in the order the full list has. |
+| [test_serve_list_fields.py](test_serve_list_fields.py) | 8 | ``fields=id`` answers the conversation list with ids alone; ``omit=token_coverage`` drops that field and its read. |
 | [test_serve_routes_edges.py](test_serve_routes_edges.py) | 25 | — |
 | [test_serve_routes_stepup.py](test_serve_routes_stepup.py) | 8 | — |
 | [test_serve_swiss_shell.py](test_serve_swiss_shell.py) | 84 | Serve-lane tests for the Swiss shell + folio/stub routes (Phase B slice 1). |

@@ -693,7 +693,10 @@ def _list_conversations_impl(
             conv_ids,
         ).fetchall()
 
-    coverage_by_conv = fetch_conversation_token_coverage(conn, conv_ids)
+    # ``"no_token_coverage"`` in ``Fidelity.visible`` (the route's ``omit=token_coverage``)
+    # skips the read of every response row that coverage counts; the field is then absent.
+    with_coverage = "no_token_coverage" not in fidelity.visible
+    coverage_by_conv = fetch_conversation_token_coverage(conn, conv_ids) if with_coverage else {}
     # Bulk-fetch tags, owners, and sub-agent types
     tags_by_conv = fetch_tags_for_conversations(conn, conv_ids)
     owner_by_conv = _fetch_owners_for_conversations(conn, conv_ids)
@@ -725,7 +728,9 @@ def _list_conversations_impl(
                 has_preamble=bool(row["has_preamble"]),
                 total_tokens=row["tokens"],
                 cost=row["cost"],
-                token_coverage=coverage_by_conv.get(row["conversation_id"], ConversationTokenCoverage()),
+                token_coverage=(
+                    coverage_by_conv.get(row["conversation_id"], ConversationTokenCoverage()) if with_coverage else None
+                ),
                 tags=tags_by_conv.get(row["conversation_id"], []),
                 owner=owner_by_conv.get(row["conversation_id"]),
                 external_id=ext,

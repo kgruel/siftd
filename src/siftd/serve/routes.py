@@ -1051,6 +1051,10 @@ def conversation_list(
     # first (or oldest, with ``oldest``), as ``{"conversations": [{"id": ...}]}``:
     # for a client that filters by id and reads no row. It ignores ``visible``.
     fields: str | None = Parameter(query="fields", default=None),
+    # ``omit=token_coverage`` leaves each row's ``token_coverage`` out and skips
+    # the read that counts it (a pass over every response). Without it the rows
+    # are unchanged. No other value is accepted.
+    omit: str | None = Parameter(query="omit", default=None),
 ) -> dict | Response:
     """List conversations with filtering."""
     since, before = _date_bounds(since, before)
@@ -1063,6 +1067,10 @@ def conversation_list(
     # call that omits it passes Litestar's Parameter default, not a string.)
     asked = visible if isinstance(visible, str) and visible else None
     fidelity = _fidelity_from_visible(asked, depth=3) if asked else Fidelity(depth=3)
+    if isinstance(omit, str) and omit:
+        if omit != "token_coverage":
+            return Response(content={"error": f"omit must be 'token_coverage', got {omit!r}"}, status_code=400)
+        fidelity = Fidelity(depth=fidelity.depth, visible=fidelity.visible | {"no_token_coverage"})
     if isinstance(fields, str) and fields:
         if fields != "id":
             return Response(content={"error": f"fields must be 'id', got {fields!r}"}, status_code=400)
