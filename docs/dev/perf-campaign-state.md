@@ -60,7 +60,7 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S3 | vector loader: stream, `chunk_events`, mmap sidecar, masking, determinism | **merged** (`9f5ae5e4`) |
 | S4 | quantization spike → decision | **merged** (`060447c5`): spike + **DEFER** (quantization) |
 | S3b | review follow-ups: sidecar tombstones, rollup flag generation, in-place v2→v3 | **merged** (`1d315b43`) |
-| S3c | cache validity across processes, identity covering index, committed-only `touched`, server baseline | **landed** (`perf/s3c-load-path`) |
+| S3c | cache validity across processes, identity covering index, committed-only `touched`, server baseline | **merged** (`9a16cb46`) |
 | S5 | ingest batching + `orjson` codec shim | not started |
 | S6 | merge scoping + `asyncio.to_thread` | not started |
 
