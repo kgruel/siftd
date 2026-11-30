@@ -119,11 +119,13 @@ function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Convers
     const i = of![p]!, c = corpus?.[i];
     if (!c || c.id !== a.ids[p]) continue;
     const st = steps![i]!, s = st === UNPRICED ? 1 : st;
-    grains.push({ id: c.id, title: titleOf(c), cost, x: a.x[p]!, y: a.y[p]!, r: (beads ? BEAD_R[s]! : SQUARE_HALF[s]!) * growOf(z) });
+    grains.push({ id: c.id, title: sheetTitleOf(c), cost, x: a.x[p]!, y: a.y[p]!, r: (beads ? BEAD_R[s]! : SQUARE_HALF[s]!) * growOf(z) });
   }
   return { grains, inView };
 }
 
+/** A title printed on the sheet: a sub-agent by the task its parent gave it (its opening is its brief, "You are…"). */
+const sheetTitleOf = (c: Conversation): string => (c.kin === 'subagent' && c.agentNote !== '' ? c.agentNote : titleOf(c));
 const titleOf = (c: Conversation): string => (c.opening !== '' ? c.opening.slice(0, 160) : c.agent !== '' ? `${c.agent} · ${c.name}` : c.name);
 
 const NO_CLAIM: AtlasView['claim'] = { ...NO_PAPERS, labs: [] };
