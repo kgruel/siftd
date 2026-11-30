@@ -2,19 +2,32 @@
 // its drill core: tracks on the core's own depth axis, each under a log header, formation tops ruled across
 // them, one pyrite cursor crossing them all; and the bore's papers (files, related, the swarm).
 //
-// It stands in the Reader's slot, which only the wide Reader fills (app.contract), so it is compiled once.
-// The foundation's stub: nothing while the X-Ray is off. The x-ray builder draws the rest
-// (ui/target/wave2/direction.md, "The X-Ray").
+// It stands in the Reader's slot, which only the wide Reader fills (app.contract), so it is compiled once, and
+// it takes the rail's place exactly: the list gives way, the log's frame is the rail's frame (its width, its
+// rule down the right), and the core's tray and the slab beside it do not move by a pixel. Its depth box is the
+// core's: the tray's top to its core's inner top (`LOG.head` in lib/xray.ts) above it, the core's foot below.
+// Nothing in it reads as a chart: each track is an instrument's, under a real log header (name, unit, the two
+// ends of its scale, a sample of its line), in ink by Day and chalk by Night; no lab's ore on a curve, and pyrite
+// only for the cursor.
 use Transcript, XRayView, FilesView, RelatedView from "./shapes.contract"
-use Stamp from "./parts.contract"
+use Stamp, Fact, Meta from "./parts.contract"
+
+// A failure: the core's cross-hatched notch (reader.contract `failHatch`).
+fn notchHatch(ink: string): string = `repeating-linear-gradient(45deg, ${ink} 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ${ink} 0 1px, transparent 1px 3px)`
+
+// The turn at a depth `y` (px down the depth box): the last whose band starts above it.
+fn turnAtDepth(edge: number[], y: number): number = max(0, min(edge.length - 1, edge.filter(e => e <= y).length - 1))
+
+// The families' column codes, in lib/transcript.ts `FAMILIES` order (lib/xray.ts `FAMILY_CODES`).
+fn familyCodes(): string[] = ["rn", "rd", "ed", "sr", "fe", "dl", "ot"]
 
 component XRay
   props
-    // XRAY latched. The conversation as the Reader has it (its beds give the depth axis: `top`, `span`).
+    // XRAY latched. The conversation as the Reader has it.
     open: bool
     script: Transcript
-    // The log (lib/xray.ts `turn_metrics`), the files it touched, its neighbours by meaning: each `none` when the
-    // server has not got them, never zeros.
+    // The log (lib/xray.ts: `turn_metrics` drawn for the depth box), the files it touched, its neighbours by
+    // meaning: each `none` when the server has not got them, never zeros.
     xray: XRayView
     files: FilesView
     related: RelatedView
@@ -26,10 +39,54 @@ component XRay
     papers: string
     still: bool
     dark: bool
-    // `toTurn(i)` goes to a turn as a press on the core does; `togglePaper(name)` opens or shuts a paper.
+    // The rail's width and the table's gutter (lib/table.ts): the log's frame is the rail's.
+    railW: number
+    pad: number
+    // `toTurn(i)` goes to a turn at once (a scrub step); `togglePaper(name)` opens or shuts a paper; `aimAt(i)` the
+    // turn under the pointer; `hold(on)` a press held; `fit(w, h)` the depth box as laid out.
     toTurn: action
     togglePaper: action
+    aimAt: action
+    hold: action
+    fit: action
   view
     if open
-      column flex="none" min-height=0 testId="xray"
-        text "x-ray" class=Stamp color="ink.soft" aria-hidden=true
+      // The rail's frame: from under the ribbon to the floor, its width and its rule, so the tray beside it stays
+      // where it was (the Reader's row pads 16, 28 and 20; the slot stands 20 from the tray).
+      column flex="none" box-sizing="border-box" width=(railW + 2 * pad + 1) margin="-16px 8px -20px -28px" padding="0 12px 0 16px"
+        border-right="1px solid var(--line)" background-color="page" min-height=0 role="region" aria-label="X-ray: the log of this conversation" testId="xray"
+        // The log headers, on the tray header's two stamped lines (and a third), above each track.
+        view flex="none" position="relative" height=68 aria-hidden=true testId="xray-head"
+          // CALLS: its name; each family's code over its column, staggered on two lines; the density steps.
+          view position="absolute" top=28 left=xray.lanes.callsX width=xray.lanes.callsW height=40
+            text "calls" class=Stamp color="ink.soft" position="absolute" top=0 left=0
+            // The legend: a cell at one call, two to four, five and more (lib/xray.ts `HATCH`), a column's width each.
+            svg position="absolute" top=2 right=7 width=35 height=8 viewBox="0 0 35 8"
+              path d="M5.5 0V8M14.5 0V8M17.5 0V8M20.5 0V8M25.5 0V8M27.5 0V8M29.5 0V8M31.5 0V8M33.5 0V8" fill="none" stroke="ink.soft" stroke-width=1
+            for c, f in familyCodes() key=c
+              text c class=Stamp color="ink.mute" position="absolute" top=(f % 2 == 0 ? 14 : 26) left=(f * 11 - 1)
+            view position="absolute" top=28 right=0 width=7 height=8 background-image=notchHatch("ink.soft")
+        // The depth box: the core's depth, every track laid from its beds. A press or a drag here is a scrub.
+        view flex=1 min-height=0 position="relative" id="xray-depth" resize=fit testId="xray-log"
+          // The depth grid across the tracks: fine and heavy, as the tray's ticks.
+          svg position="absolute" top=0 left=0 width="100%" height="100%" viewBox=`0 0 ${max(1, xray.w)} ${max(1, xray.h)}` preserveAspectRatio="none" aria-hidden=true
+            path d=xray.fine fill="none" stroke="line.soft" stroke-width=1 vector-effect="non-scaling-stroke"
+            path d=xray.heavyGrid fill="none" stroke="line" stroke-width=1 vector-effect="non-scaling-stroke"
+          // CALLS: seven columns in a fixed order, a cell's upright hatch denser with its count, a failure notched.
+          view position="absolute" top=-1 bottom=-1 left=(xray.lanes.callsX - 1) width=(xray.lanes.callsW + 2) box-sizing="border-box"
+            border="1px solid var(--line.strong)" aria-hidden=true testId="xray-calls"
+            svg position="absolute" top=0 left=0 width=xray.lanes.callsW height="100%" viewBox=`0 0 ${xray.lanes.callsW} ${max(1, xray.h)}` preserveAspectRatio="none"
+              path d=xray.callRules fill="none" stroke="line.soft" stroke-width=1 vector-effect="non-scaling-stroke"
+              path d=xray.calls1 fill="none" stroke="ink.soft" stroke-width=1 vector-effect="non-scaling-stroke"
+              path d=xray.calls2 fill="none" stroke="ink.soft" stroke-width=1 vector-effect="non-scaling-stroke"
+              path d=xray.calls3 fill="none" stroke="ink.soft" stroke-width=1 vector-effect="non-scaling-stroke"
+            for n in xray.notches key=n.turn
+              view position="absolute" right=0 top=n.y height=n.h width=7 box-sizing="border-box" background-color="sunk" background-image=notchHatch("ink")
+                border-left="1px solid var(--line.strong)"
+          // The cursor: the core's pyrite line carried across every track and on to the core, at the turn you are
+          // on. Framed above the depth box and moved down into it, so it never reaches past its foot.
+          if xray.mid.length > 0
+            view position="absolute" bottom="100%" left=0 height="100%" width="calc(100% + 83px)" pointer-events="none" aria-hidden=true
+              translate=`0px ${match xray.mid.at(turnAt) { case some(m) => m, case none => 0 }}px`
+              view position="absolute" bottom=-1 left=0 right=0 height=2 background-color="kept" testId="xray-cursor"
+        view flex="none" height=34

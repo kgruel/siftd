@@ -677,12 +677,92 @@ shape TurnMetric
   models: string[]
   tags: TurnTag[]
 
+// Where each track of the log stands across its depth box, in px from its left: the tops' names, CALLS (seven
+// family columns and the failures' notch), CTX and COST on one track, TIME. Fixed but CTX's, which takes the rest.
+shape XRayLanes
+  topsX: number
+  topsW: number
+  callsX: number
+  callsW: number
+  ctxX: number
+  ctxW: number
+  timeX: number
+  timeW: number
+
+// A curve's (or the bars') track, drawn: its header (name, unit, the numerals at its scale's two ends, and when it
+// has nothing to draw, why: UNPRICED, SESSION, NOT MEASURED), its paths in the track's own px (the stepped line on
+// its scale, and the stretches that left the scale and came back in from the other edge, dashed), the scale's
+// divisions, and where a wrapped stretch is stamped with how many times round (`x2`).
+shape XRayCurve
+  name: string
+  unit: string
+  lo: string
+  hi: string
+  said: string
+  solid: string
+  wrapped: string
+  divisions: string
+  heavy: string
+  marks: XRayMark[]
+
+shape XRayMark
+  x: number
+  y: number
+  label: string
+
+// A run of turns with a failed call: the notch cut into CALLS's edge, as on the core.
+shape XRayNotch
+  y: number
+  h: number
+  turn: number
+
+// A formation top: where the ground changes (kind: compacted, model, swarm, failed, spike, longest), its stamped
+// name, the turn it opens and its depth in px. Culled so no two names touch; the heaviest win.
+shape XRayTop
+  kind: string
+  name: string
+  turn: number
+  y: number
+
+// What the readout says of one turn, written out (Martian Mono): its time of day, how long, its cost, its
+// context, its calls by family and its failures, the shell's families (`tool_tags`), its model when it changed.
+shape XRayRead
+  clock: string
+  took: string
+  cost: string
+  ctx: string
+  calls: string
+  failed: string
+  shell: string
+  model: string
+
 shape XRayView
   // ready, or none (the server sent no metrics: a server from before them).
   status: string
   // responses, or session (billed by session).
   costBasis: string
   rows: TurnMetric[]
+  // The depth box the log was drawn for (px; the view reports it), its tracks, and each turn's band down it: where
+  // it starts (a press at a depth is the last turn starting above it) and its centre (the cursor's place).
+  w: number
+  h: number
+  lanes: XRayLanes
+  edge: number[]
+  mid: number[]
+  // The depth grid across every track (fine and heavy lines, as the tray's ticks), one path each.
+  fine: string
+  heavyGrid: string
+  // CALLS: a path of upright hatch a density step (one call; two to four; five and more), the column rules, notches.
+  calls1: string
+  calls2: string
+  calls3: string
+  callRules: string
+  notches: XRayNotch[]
+  ctx: XRayCurve
+  cost: XRayCurve
+  time: XRayCurve
+  tops: XRayTop[]
+  read: XRayRead[]
 
 // A file the conversation touched: how (reads, edits, writes), at which turns (0-based), and how many of the
 // other conversations that share files with it name it (the wire lists at most five paths each: at least this many).

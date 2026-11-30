@@ -322,6 +322,44 @@ test "the Reader opens as it did, its X-Ray slot empty while XRAY is off"
   clock data
   expect state turnAt == 1
   expect tree missing "xray"
+
+test "XRAY latches the log where the rail was and unlatches it; the keys still work, and nothing it binds is refused"
+  at "/c/01A"
+  clock data
+  clock settle
+  expect tree has "list"
+  expect tree has "xray-key"
+  tap "xray-key"
+  clock data
+  clock settle
+  expect state xrayOpen == true
+  expect tree has "xray"
+  expect tree has "xray-calls"
+  expect tree has "xray-cursor"
+  expect tree missing "list"
+  expect state xray.status == "ready"
+  type "reader-scroll" key "j"
+  clock data
+  expect state turnAt == 1
+  type "reader-scroll" key "k"
+  clock data
+  expect state turnAt == 0
+  tap "field-probe"
+  clock data
+  expect state probed.refused == ""
+  type "reader-scroll" key "x"
+  clock data
+  clock settle
+  expect state xrayOpen == false
+  expect tree missing "xray"
+  expect tree has "list"
+  type "reader-scroll" key "x"
+  clock data
+  expect state xrayOpen == true
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect tree has "field"
 // ---- end X-Ray
 
 // Exact unsets a computed style a row does not take and says so only in its journal (the core's wash was cut by a

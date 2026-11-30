@@ -1,14 +1,338 @@
-// The X-Ray's log: one row a turn of what the server measured (`turn_metrics`, on the Reader's own base
-// fetch with `?visible=metrics`: lib/reader.ts `conversationBase`), so latching XRAY asks the server
-// nothing more. A server from before the metrics sends none: the log then says `none` and its tracks `–`.
-// A number nobody measured is -1 here and `–` on the page, never 0.
+// The X-Ray's log: one bore's instruments run down the same hole as its drill core. Every track is laid from the
+// core's own beds (lib/transcript.ts `coreOf`: the same weights, so a bed's band in the core is the same band here;
+// a bed shared by several turns is cut into equal bands, one a turn), drawn in the px of the depth box the view
+// reports, so a 1 px line lands on a pixel. What a track draws is what the server measured (`turn_metrics`, on
+// the Reader's own base fetch with `?visible=metrics`: lib/reader.ts `conversationBase`), and the calls of each
+// turn as the narrative has them. A number nobody measured is -1 in a row, `–` on the page, and draws nothing.
+//
+// Tracks, left to right: the tops' names; CALLS (the seven families in a fixed order, a column each, the eye
+// learns them; a cell's upright hatch denser in three steps with the count; a failure notched at the edge as the
+// core notches it); CTX and COST stepped on one track, told apart by line (context solid, on a standard scale, 0
+// to 200K or 0 to 1M, that wraps when a turn leaves it; the running cost long-dashed, on the conversation's own 1-2-5 scale);
+// TIME, each turn's duration as a bar on a log scale from 1 s to 1 h.
 import type { Result, Sources } from '../app.contract.d.ts';
 import { conversationBase } from './reader';
+import { FAMILIES, coreOf, coreScale, itemsOf, parseShow, weighTurn, type Bed, type Item } from './transcript';
+import { clock, compact } from './format';
 
 type XRayView = Result<'xray'>;
 type TurnMetric = XRayView['rows'][number];
+type Curve = XRayView['ctx'];
+type Lanes = XRayView['lanes'];
+type Top = XRayView['tops'][number];
+type Read = XRayView['read'][number];
+type Mark = Curve['marks'][number];
 
-const NONE: XRayView = { status: 'none', costBasis: '', rows: [] };
+// ---- Geometry ---------------------------------------------------------------------------------------------
+/** The log's frame, in px. `head` and `foot` are the tray's: its top to its core's inner top (border, padding, the
+ *  stamped header on two lines, the gap, the core's border) and its core's inner foot to its bottom, so the depth
+ *  box stands exactly beside the core (reader.contract `CoreTray`; measured 52 and 14 at every width). */
+export const LOG = { head: 52, foot: 14, padL: 16, padR: 12, gap: 6, topsW: 70, cell: 11, notch: 7, timeW: 72, ctxMin: 72 } as const;
+/** The families' columns in CALLS, in lib/transcript.ts `FAMILIES` order, by the codes their headers stamp. */
+export const FAMILY_CODES = ['RN', 'RD', 'ED', 'SR', 'FE', 'DL', 'OT'] as const;
+/** CALLS: seven columns and the failures' notch. */
+export const CALLS_W = FAMILY_CODES.length * LOG.cell + LOG.notch;
+/** Context's scales: one of two standard ones, the common window and the long one, so a curve means the same in
+ *  every conversation on its scale (the header says which); a turn past it wraps. */
+export const CTX_MAX = 200_000;
+export const CTX_LONG = 1_000_000;
+/** Duration's scale: log, 1 s to 1 h. */
+export const TIME_LO = 1_000;
+export const TIME_HI = 3_600_000;
+/** The default depth box, before the view has reported its own. */
+const DEFAULT_W = 348, DEFAULT_H = 600;
+
+/** Where each track stands across a depth box `w` px wide. */
+export function lanesOf(w: number): Lanes {
+  const width = Math.max(w, LOG.topsW + CALLS_W + LOG.ctxMin + LOG.timeW + 3 * LOG.gap);
+  const callsX = LOG.topsW + LOG.gap;
+  const ctxX = callsX + CALLS_W + LOG.gap;
+  const timeX = width - LOG.timeW;
+  return { topsX: 0, topsW: LOG.topsW, callsX, callsW: CALLS_W, ctxX, ctxW: timeX - LOG.gap - ctxX, timeX, timeW: LOG.timeW };
+}
+
+/** Each turn's band down the log (shares, 0 to 1): its bed's, or an equal cut of a bed it shares. */
+export function bandsOf(beds: Bed[], n: number): { top: number[]; span: number[] } {
+  const top = new Array<number>(n).fill(0), span = new Array<number>(n).fill(0);
+  for (const b of beds) {
+    const k = b.last - b.first + 1;
+    for (let t = b.first; t <= b.last && t < n; t += 1) {
+      top[t] = b.top + ((t - b.first) / k) * b.span;
+      span[t] = b.span / k;
+    }
+  }
+  return { top, span };
+}
+
+const r1 = (v: number) => Math.round(v * 10) / 10;
+/** A depth in px on the pixel's middle, so a 1 px horizontal rule is one row of pixels. */
+const rowAt = (share: number, h: number) => Math.round(share * h) + 0.5;
+/** An x in px on a pixel's middle, inside [0, w]. */
+const colAt = (x: number, w: number) => Math.min(w - 0.5, Math.max(0.5, Math.floor(x + 1e-6) + 0.5));
+
+// ---- What each turn did -------------------------------------------------------------------------------------
+export interface TurnCalls { families: number[]; failed: number; delegated: number }
+
+/** Each turn's calls by family (FAMILIES order) and its failures, as the narrative has them (the core counts the same). */
+export function callsOf(items: Item[][]): TurnCalls[] {
+  return items.map((list) => {
+    const families = FAMILIES.map(() => 0);
+    let failed = 0;
+    for (const it of list) if (it.kind === 'call') {
+      families[FAMILIES.indexOf(it.family as (typeof FAMILIES)[number])] += it.count;
+      failed += it.failed;
+    }
+    return { families, failed, delegated: families[FAMILIES.indexOf('delegated')]! };
+  });
+}
+
+/** A cell's density step for `n` calls over `k` turns (a bed's): none; one a turn at most; up to four; more. */
+export const stepOf = (n: number, k = 1): number => (n <= 0 ? 0 : n <= k ? 1 : n <= 4 * k ? 2 : 3);
+/** The hatch's lines in a column, by step (px from the column's left): one; every third px (the core's own); every second. */
+const HATCH: number[][] = [[], [5.5], [2.5, 5.5, 8.5], [1.5, 3.5, 5.5, 7.5, 9.5]];
+
+/** A bed of CALLS: the core's bed, and its turns' calls by family and failures added up. */
+export interface CallBed { top: number; span: number; first: number; k: number; families: number[]; failed: number }
+
+export function callBedsOf(beds: Bed[], calls: TurnCalls[]): CallBed[] {
+  return beds.map((b) => {
+    const families = FAMILIES.map(() => 0);
+    let failed = 0;
+    for (let t = b.first; t <= b.last; t += 1) {
+      const c = calls[t];
+      if (!c) continue;
+      c.families.forEach((n, f) => { families[f]! += n; });
+      failed += c.failed;
+    }
+    return { top: b.top, span: b.span, first: b.first, k: b.last - b.first + 1, families, failed };
+  });
+}
+
+/** CALLS, a cell a bed (as the core's): a path a density step, the columns' rules, and the notches (runs of beds with a failure). */
+export function callsTrack(beds: CallBed[], h: number) {
+  const paths = ['', '', ''];
+  const notches: XRayView['notches'] = [];
+  let runEnd = -2;
+  beds.forEach((b, i) => {
+    const y0 = Math.round(b.top * h), band = Math.round((b.top + b.span) * h) - y0;
+    // A bed with room keeps a pixel of ground below it, so a column's cells read as beds.
+    const y1 = y0 + Math.max(1, band - (band >= 6 ? 1 : 0));
+    b.families.forEach((n, f) => {
+      const s = stepOf(n, b.k);
+      if (s === 0) return;
+      for (const dx of HATCH[s]!) paths[s - 1] += `M${f * LOG.cell + dx} ${y0}V${y1}`;
+    });
+    if (b.failed > 0) {
+      // A run of beds that failed is one notch, named by its first turn; never thinner than the core's (3 px).
+      const last = notches[notches.length - 1];
+      if (last && runEnd === i - 1) last.h = Math.max(3, y0 + band - last.y);
+      else notches.push({ y: y0, h: Math.max(3, band), turn: b.first });
+      runEnd = i;
+    }
+  });
+  let rules = '';
+  for (let f = 1; f < FAMILY_CODES.length; f += 1) rules += `M${f * LOG.cell + 0.5} 0V${h}`;
+  rules += `M${FAMILY_CODES.length * LOG.cell + 0.5} 0V${h}`;
+  return { calls: paths, callRules: rules, notches };
+}
+
+// ---- Curves ----------------------------------------------------------------------------------------------------
+/** A value's place on a scale, in passes of it: 0.5 is half way across, 1.3 has wrapped once and come in again. */
+export const linear = (v: number, max: number) => (max > 0 ? v / max : 0);
+export const logScale = (ms: number) => (ms <= TIME_LO ? 0 : Math.log10(ms / TIME_LO) / Math.log10(TIME_HI / TIME_LO));
+
+/**
+ * A stepped curve down the depth: each turn a constant (a vertical stroke over its band), joined across the
+ * turn's foot. Where a turn leaves the scale it wraps: it goes out at one edge and comes in at the other, and
+ * that stretch is the `wrapped` path (dashed in the view), stamped `x2` (or x3…) where it comes in. A turn with
+ * no measure (null) breaks the curve.
+ */
+export function steppedCurve(passes: (number | null)[], top: number[], span: number[], w: number, h: number): { solid: string; wrapped: string; marks: Mark[] } {
+  let solid = '', wrapped = '';
+  const marks: Mark[] = [];
+  let prev: { x: number; pass: number } | null = null;
+  const add = (pass: number, d: string) => { if (pass === 0) solid += d; else wrapped += d; };
+  passes.forEach((p, t) => {
+    if (p === null || !Number.isFinite(p) || p < 0) { prev = null; return; }
+    const pass = Math.min(9, Math.floor(p));
+    const x = colAt((p - pass) * w, w);
+    const y0 = rowAt(top[t]!, h), y1 = rowAt(top[t]! + span[t]!, h);
+    if (prev === null) add(pass, `M${x} ${y0}`);
+    else if (prev.pass === pass) add(pass, `H${x}`);
+    else {
+      const up = pass > prev.pass;
+      add(prev.pass, `H${up ? w : 0}`);
+      add(pass, `M${up ? 0 : w} ${y0}H${x}`);
+    }
+    if (pass > 0 && (prev === null || prev.pass !== pass)) marks.push({ x: 2, y: y0, label: `x${pass + 1}` });
+    add(pass, `V${y1}`);
+    prev = { x, pass };
+  });
+  // Two stamps never touch: a later one within a stamp's height of the last kept is dropped.
+  const kept: Mark[] = [];
+  for (const m of marks) if (kept.length === 0 || m.y - kept[kept.length - 1]!.y >= 14) kept.push(m);
+  return { solid, wrapped, marks: kept };
+}
+
+/** Bars from the left, one a turn (TIME): the filled bars, and their stepped edge as the curve. */
+export function barsTrack(passes: (number | null)[], top: number[], span: number[], w: number, h: number): { fill: string; solid: string; wrapped: string; marks: Mark[] } {
+  let fill = '', wrapped = '';
+  const marks: Mark[] = [];
+  passes.forEach((p, t) => {
+    if (p === null || !Number.isFinite(p) || p < 0) return;
+    const y0 = Math.round(top[t]! * h), band = Math.round((top[t]! + span[t]!) * h) - y0;
+    const y1 = y0 + Math.max(1, band - (band >= 6 ? 1 : 0));
+    const pass = Math.min(9, Math.floor(p));
+    const x = Math.max(1, Math.round((p - pass) * w));
+    if (pass === 0) fill += `M0 ${y0}H${x}V${y1}H0Z`;
+    else {
+      fill += `M0 ${y0}H${w}V${y1}H0Z`;
+      wrapped += `M0.5 ${y0 + 0.5}H${x - 0.5}V${y1 - 0.5}H0.5Z`;
+      if (marks.length === 0 || y0 - marks[marks.length - 1]!.y >= 14) marks.push({ x: 2, y: y0, label: `x${pass + 1}` });
+    }
+  });
+  return { fill, solid: '', wrapped, marks };
+}
+
+/** The scale's divisions across a track: rules at each fraction (`heavy` ones apart). */
+function divisionsOf(fractions: number[], w: number, h: number): string {
+  return fractions.map((f) => `M${colAt(f * w, w)} 0V${h}`).join('');
+}
+
+/** The smallest of 1, 2, 5 × 10^k that is at least `v`. */
+export function niceCeil(v: number): number {
+  if (!(v > 0)) return 1;
+  const k = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 2, 5, 10]) if (m * k >= v * 0.9999999) return m * k;
+  return 10 * k;
+}
+
+/** Dollars as a scale's numeral: `$0.50`, `$4`, `$150`, `$1.2K`. */
+export function money(v: number): string {
+  if (v >= 1000) return `$${r1(v / 1000)}K`;
+  if (v >= 10) return `$${Math.round(v)}`;
+  if (v >= 1) return `$${r1(v)}`;
+  return `$${v.toFixed(2)}`;
+}
+
+/** A duration as the readout and the tops say it: `0.4s`, `12s`, `4m 12s`, `1h 04m`. */
+export function took(ms: number): string {
+  if (!(ms >= 0)) return '–';
+  if (ms < 1000) return `${(ms / 1000).toFixed(1)}s`;
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+  return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
+}
+
+/** A model's short word for a top: `claude-opus-5-5` OPUS, `gpt-6.2-astra` GPT-6.2. */
+export function modelWord(m: string): string {
+  const s = m.toLowerCase().replace(/^[a-z]+\//, '').replace(/^claude-/, '');
+  const parts = s.split(/[-_ ]+/).filter(Boolean);
+  let w = parts[0] ?? '';
+  if (['gpt', 'gemini', 'o', 'qwen', 'glm', 'kimi', 'grok'].includes(w) && parts[1]) w = `${w}-${parts[1]}`;
+  return w.toUpperCase().slice(0, 7);
+}
+
+// ---- Formation tops ---------------------------------------------------------------------------------------------
+/** How much each kind of top weighs when two would touch: the heaviest wins. */
+export const TOP_WEIGHT: Record<string, number> = { compacted: 6, model: 5, swarm: 4, failed: 3, spike: 2, longest: 1 };
+/** A top's name hangs below its rule on a 12 px line; two closer than this would touch. */
+export const TOP_ROOM = 15;
+
+export interface TopCandidate { kind: string; name: string; turn: number; weight: number }
+
+const median = (xs: number[]) => { if (xs.length === 0) return 0; const s = [...xs].sort((a, b) => a - b); return s[Math.floor((s.length - 1) / 2)]!; };
+
+/** Where the ground changes, every candidate, before culling. */
+export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string): TopCandidate[] {
+  const out: TopCandidate[] = [];
+  // A compaction: context falls to under half of what it was, from 20K or more.
+  let lastCtx = -1;
+  rows.forEach((r, t) => {
+    if (r.context < 0) return;
+    if (lastCtx >= 20_000 && r.context < lastCtx * 0.5) out.push({ kind: 'compacted', name: 'COMPACTED', turn: t, weight: TOP_WEIGHT.compacted! + lastCtx / 1e8 });
+    lastCtx = r.context;
+  });
+  // A change of model: a model this turn that the last turn with one did not use.
+  let lastModels: string[] = [];
+  rows.forEach((r, t) => {
+    if (r.models.length === 0) return;
+    const fresh = r.models.filter((m) => !lastModels.includes(m));
+    if (lastModels.length > 0 && fresh.length > 0) out.push({ kind: 'model', name: `TO ${modelWord(fresh[fresh.length - 1]!)}`, turn: t, weight: TOP_WEIGHT.model! });
+    lastModels = r.models;
+  });
+  // A swarm sent out: three or more delegated calls in one turn.
+  calls.forEach((c, t) => {
+    if (c.delegated >= 3) out.push({ kind: 'swarm', name: `SWARM ${c.delegated}`, turn: t, weight: TOP_WEIGHT.swarm! + c.delegated / 1000 });
+  });
+  // A run of failures: consecutive turns that each failed a call, three or more failures in all (the metrics' count
+  // when there are metrics, the narrative's otherwise).
+  const fails = calls.map((c, t) => Math.max(rows[t]?.errors ?? 0, c.failed));
+  for (let t = 0; t < fails.length;) {
+    if (fails[t]! <= 0) { t += 1; continue; }
+    let z = t, n = 0;
+    while (z < fails.length && fails[z]! > 0) { n += fails[z]!; z += 1; }
+    if (n >= 3) out.push({ kind: 'failed', name: `FAILED ${n}`, turn: t, weight: TOP_WEIGHT.failed! + n / 1000 });
+    t = z;
+  }
+  // A cost spike: a turn that cost five times the median priced turn, and a dollar or more.
+  if (costBasis !== 'session') {
+    const priced = rows.filter((r) => r.cost >= 0).map((r) => r.cost);
+    const mid = median(priced);
+    rows.forEach((r, t) => {
+      if (r.cost >= 1 && mid > 0 && r.cost >= 5 * mid) out.push({ kind: 'spike', name: `SPIKE ${money(r.cost)}`, turn: t, weight: TOP_WEIGHT.spike! + r.cost / 1e6 });
+    });
+  }
+  // The longest turn, when it stands out: a minute or more, and three times the median.
+  const measured = rows.filter((r) => r.duration >= 0);
+  if (measured.length >= 2) {
+    const longest = measured.reduce((a, b) => (b.duration > a.duration ? b : a));
+    const t = rows.indexOf(longest);
+    if (longest.duration >= 60_000 && longest.duration >= 3 * median(measured.map((r) => r.duration))) {
+      out.push({ kind: 'longest', name: `LONG ${took(longest.duration).replace(/ /g, '').replace(/00?s$/, '').toUpperCase()}`, turn: t, weight: TOP_WEIGHT.longest! });
+    }
+  }
+  return out;
+}
+
+/** The tops that fit: heaviest first, each kept only if its name stays clear of every name kept; then by depth. */
+export function cullTops(cands: TopCandidate[], top: number[], h: number): Top[] {
+  const kept: Top[] = [];
+  const byWeight = [...cands].sort((a, b) => b.weight - a.weight || a.turn - b.turn);
+  for (const c of byWeight) {
+    const y = rowAt(top[c.turn] ?? 0, h) - 0.5;
+    if (kept.some((k) => k.turn === c.turn || Math.abs(k.y - y) < TOP_ROOM)) continue;
+    kept.push({ kind: c.kind, name: c.name.slice(0, 10), turn: c.turn, y });
+  }
+  return kept.sort((a, b) => a.turn - b.turn);
+}
+
+// ---- The readout ---------------------------------------------------------------------------------------------------
+const FAMILY_WORDS = ['ran', 'read', 'edited', 'searched', 'fetched', 'delegated', 'other'];
+
+export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prevModels: string[], at: number, offset: number, costBasis: string): Read {
+  const families = c ? c.families.map((n, f) => (n > 0 ? `${FAMILY_WORDS[f]} ${n}` : '')).filter(Boolean).join(' · ') : '';
+  const shell = (r?.tags ?? []).filter((g) => g.name.startsWith('shell:')).map((g) => `${g.name.slice(6)} ${g.calls}`).join(' · ');
+  const models = r?.models ?? [];
+  return {
+    clock: at > 0 ? clock(at, offset) : '–',
+    took: r ? took(r.duration) : '–',
+    cost: costBasis === 'session' ? 'session' : r && r.cost >= 0 ? (r.cost >= 1000 ? money(r.cost) : `$${r.cost.toFixed(2)}`) : '–',
+    ctx: r && r.context >= 0 ? compact(r.context) : '–',
+    calls: families === '' ? 'no calls' : families,
+    failed: c && c.failed > 0 ? `${c.failed} failed` : '',
+    shell,
+    model: models.length > 0 && models.some((m) => !prevModels.includes(m)) ? models.join(', ') : '',
+  };
+}
+
+// ---- The source ---------------------------------------------------------------------------------------------------
+const NONE_CURVE: Curve = { name: '', unit: '', lo: '', hi: '', said: '', solid: '', wrapped: '', divisions: '', heavy: '', marks: [] };
+const NONE: XRayView = {
+  status: 'none', costBasis: '', rows: [], w: 0, h: 0, lanes: lanesOf(DEFAULT_W), edge: [], mid: [], fine: '', heavyGrid: '',
+  calls1: '', calls2: '', calls3: '', callRules: '', notches: [], ctx: NONE_CURVE, cost: NONE_CURVE, time: NONE_CURVE, tops: [], read: [],
+};
 
 const measured = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : -1);
 const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0);
@@ -34,13 +358,88 @@ export function metricOf(r: any): TurnMetric {
   };
 }
 
-/** A conversation as the base fetch brought it: its log, or `none`. */
-export function xrayOf(conv: any): XRayView {
-  const m = conv?.turn_metrics;
-  if (m === null || typeof m !== 'object' || !Array.isArray(m.rows)) return NONE;
-  return { status: 'ready', costBasis: typeof m.cost_basis === 'string' ? m.cost_basis : '', rows: m.rows.map(metricOf) };
+/** The depth grid: a fine rule every tenth of the core's depth step (at least every turn), a heavy one at each step. */
+function gridOf(n: number, top: number[], lanes: Lanes, h: number): { fine: string; heavy: string } {
+  const { step } = coreScale(n);
+  const fineStep = Math.max(1, Math.round(step / 10));
+  const spans: [number, number][] = [[lanes.callsX, lanes.callsX + lanes.callsW], [lanes.ctxX, lanes.ctxX + lanes.ctxW], [lanes.timeX, lanes.timeX + lanes.timeW]];
+  let fine = '', heavy = '';
+  for (let t = fineStep; t < n; t += fineStep) {
+    const y = rowAt(top[t]!, h);
+    const d = spans.map(([a, b]) => `M${a} ${y}H${b}`).join('');
+    if (t % step === 0) heavy += d; else fine += d;
+  }
+  return { fine, heavy };
 }
 
-export const xray: Sources['xray'] = async ([id]) => {
-  try { return xrayOf(await conversationBase(id)); } catch { return NONE; }
+/** A conversation as the base fetch brought it, drawn for a depth box `w` by `h` px: its log, or `none` without metrics. */
+export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0): XRayView {
+  const m = conv?.turn_metrics;
+  const turns: any[] = Array.isArray(conv?.turns) ? conv.turns : [];
+  const hasMetrics = m !== null && typeof m === 'object' && Array.isArray(m.rows);
+  if (!hasMetrics && turns.length === 0) return NONE;
+  const W = w > 0 ? w : DEFAULT_W, H = h > 0 ? h : DEFAULT_H;
+  const costBasis = hasMetrics && typeof m.cost_basis === 'string' ? m.cost_basis : '';
+  const rows: TurnMetric[] = hasMetrics ? m.rows.map(metricOf) : [];
+  // The core's own beds, from the same weights (lib/transcript.ts `toTranscript`): a turn's band is its bed's.
+  const items = turns.map((t) => itemsOf(Array.isArray(t?.narrative) ? t.narrative : []));
+  const show = parseShow('');
+  const beds = coreOf(items.map((it, i) => weighTurn(typeof turns[i]?.prompt === 'string' ? turns[i].prompt : '', it, show)), []);
+  const n = Math.max(turns.length, rows.length);
+  const { top, span } = bandsOf(beds, n);
+  const byTurn = (t: number) => rows.find((r) => r.turn === t) ?? rows[t];
+  const metric = Array.from({ length: n }, (_, t) => byTurn(t));
+  const lanes = lanesOf(W);
+  const calls = callsOf(items);
+  while (calls.length < n) calls.push({ families: FAMILIES.map(() => 0), failed: 0, delegated: 0 });
+
+  const said = !hasMetrics ? 'NOT MEASURED' : '';
+  // CTX: what the model was sent at the turn's last response, on a fixed scale.
+  const ctxMax = metric.some((r) => r && r.context > CTX_MAX) ? CTX_LONG : CTX_MAX;
+  const ctxPasses = metric.map((r) => (r && r.context >= 0 ? linear(r.context, ctxMax) : null));
+  const ctxLine = steppedCurve(ctxPasses, top, span, lanes.ctxW, H);
+  const ctx: Curve = {
+    name: 'CTX', unit: 'TOK', lo: '0', hi: compact(ctxMax).replace('.0', '').toUpperCase(), said: said || (ctxPasses.every((p) => p === null) ? 'NOT MEASURED' : ''),
+    ...ctxLine, divisions: divisionsOf([0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9], lanes.ctxW, H), heavy: divisionsOf([0.5], lanes.ctxW, H),
+  };
+  // COST: the conversation's running cost, on its own 1-2-5 scale (so it never wraps).
+  const unpriced = hasMetrics && costBasis !== 'session' && metric.every((r) => !r || r.cumulative < 0);
+  const costMax = niceCeil(Math.max(0, ...metric.map((r) => (r ? r.cumulative : -1))));
+  const costLine = costBasis === 'session' || unpriced || !hasMetrics ? { solid: '', wrapped: '', marks: [] } : steppedCurve(metric.map((r) => (r && r.cumulative >= 0 ? linear(r.cumulative, costMax) : null)), top, span, lanes.ctxW, H);
+  const cost: Curve = {
+    name: 'COST', unit: 'USD', lo: '$0', hi: money(costMax), said: said || (costBasis === 'session' ? 'SESSION' : unpriced ? 'UNPRICED' : ''),
+    ...costLine, divisions: '', heavy: '',
+  };
+  if (cost.said !== '') { cost.lo = ''; cost.hi = ''; }
+  // TIME: each turn's duration, a bar on a log scale.
+  const timeBars = barsTrack(metric.map((r) => (r && r.duration >= 0 ? logScale(r.duration) : null)), top, span, lanes.timeW, H);
+  const time: Curve = {
+    name: 'TIME', unit: 'LOG', lo: '1S', hi: '1H', said: said || (metric.every((r) => !r || r.duration < 0) ? 'NOT MEASURED' : ''),
+    solid: timeBars.fill, wrapped: timeBars.wrapped, marks: timeBars.marks,
+    // The rules at 10 s, 1 m and 10 m; 1 m heavy.
+    divisions: divisionsOf([logScale(10_000), logScale(600_000)], lanes.timeW, H), heavy: divisionsOf([logScale(60_000)], lanes.timeW, H),
+  };
+
+  const grid = gridOf(n, top, lanes, H);
+  const track = callsTrack(callBedsOf(beds, calls), H);
+  const tops = cullTops(topsOf(metric.map((r, t) => r ?? metricOf({ turn: t })), calls, costBasis), top, H);
+  let prevModels: string[] = [];
+  const read = Array.from({ length: n }, (_, t) => {
+    const r = metric[t];
+    const at = r?.at || Date.parse(String(turns[t]?.timestamp ?? '')) || 0;
+    const out = readOf(r, calls[t], t === 0 ? (r?.models ?? []) : prevModels, at, offset, costBasis);
+    if (r && r.models.length > 0) prevModels = r.models;
+    return out;
+  });
+  return {
+    status: hasMetrics ? 'ready' : 'none', costBasis, rows, w: W, h: H, lanes,
+    edge: top.map((t0) => r1(t0 * H)),
+    mid: top.map((t0, t) => Math.round((t0 + span[t]! / 2) * H)),
+    fine: grid.fine, heavyGrid: grid.heavy, calls1: track.calls[0]!, calls2: track.calls[1]!, calls3: track.calls[2]!, callRules: track.callRules, notches: track.notches,
+    ctx, cost, time, tops, read,
+  };
+}
+
+export const xray: Sources['xray'] = async ([id, offset, w, h]) => {
+  try { return xrayOf(await conversationBase(id), w, h, offset); } catch { return NONE; }
 };
