@@ -148,3 +148,25 @@ class TestRelated:
         archive.embed_db.unlink()
         body = client.get(f"/api/v1/conversations/{archive.ids['orchard0']}/related").json()
         assert (body["status"], body["related"]) == ("no_index", [])
+
+
+class TestFiles:
+    def test_a_conversations_files_have_the_wires_shape(self, archive, client, monkeypatch):
+        from siftd.api import files
+
+        files.clear_files_cache()
+        monkeypatch.setattr(files, "WAIT_SECONDS", 30)  # however loaded the machine, wait for the index
+        cid = archive.ids["lighthouse0"]
+        body = client.get(f"/api/v1/conversations/{cid}/files").json()
+        assert list(body) == ["id", "files", "shared", "shared_status", "coverage"]
+        assert body["id"] == cid and body["shared_status"] == "ready"
+        lamp = next(f for f in body["files"] if f["basename"] == "lamp.py")
+        assert list(lamp) == ["path", "basename", "ops", "turns", "first_at", "last_at"]
+        assert lamp["ops"] == {"r": 1, "e": 1, "w": 0} and lamp["turns"] == [0, 1]
+        assert all(list(s) == ["id", "files", "paths", "last_at"] for s in body["shared"])
+        assert body["coverage"] == {"harness": "claude_code", "recorded": True, "note": None}
+        codex = client.get(f"/api/v1/conversations/{archive.ids['orchard0']}/files").json()
+        assert codex["files"] == [] and codex["coverage"]["recorded"] is False
+
+    def test_an_unknown_id_is_404(self, client):
+        assert client.get("/api/v1/conversations/NOPE/files").status_code == 404

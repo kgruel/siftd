@@ -33,6 +33,7 @@ See [Storage](../../../docs/concepts/storage.md) for where data lives, deduplica
 | [economy.py](economy.py) | Usage priced by token class: per-class dollars, the cache dividend, and the scoped totals the economy reads. |
 | [embeddings.py](embeddings.py) | Embeddings storage for semantic search. |
 | [events.py](events.py) | Writer and reader functions for the polymorphic events schema (schema v4). |
+| [file_touches.py](file_touches.py) | File touches: the one reading of which file a tool call read, edited or wrote, over every harness's spelling. |
 | [filters.py](filters.py) | Dynamic WHERE clause builder for conversation filters. |
 | [fts.py](fts.py) | FTS5 full-text search operations for siftd storage. |
 | [links.py](links.py) | Conversation lineage edges: write parents, resolve parents and children at read time (schema v13). |

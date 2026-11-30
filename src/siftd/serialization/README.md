@@ -18,6 +18,7 @@ can run independently of those formatters.
 | [backfill.py](backfill.py) | Backfill result serialization helpers. |
 | [conversations.py](conversations.py) | Canonical JSON serialization for conversation objects. |
 | [events.py](events.py) | JSON serialization for event detail. |
+| [files.py](files.py) | JSON for a conversation's files (``GET /api/v1/conversations/{id}/files``). |
 | [health.py](health.py) | Canonical JSON serialization for serve health status. |
 | [ingest.py](ingest.py) | Ingest result serialization helpers. |
 | [narrative.py](narrative.py) | Narrative walker and JSON emitter — shared decision logic for serializing narratives. |

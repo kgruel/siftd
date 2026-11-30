@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 216 | 3794 |
+| `tests/` | 217 | 3805 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 18 | 103 |
 | `tests/cli/` | 31 | 700 |
@@ -196,6 +196,7 @@ docstring so its row is meaningful.
 | [test_export.py](test_export.py) | 40 | Tests for the export API and formatter-driven rendering. |
 | [test_export_elements.py](test_export_elements.py) | 7 | WS6: element export (siftd export --view elements --tag X). |
 | [test_file_refs.py](test_file_refs.py) | 4 | — |
+| [test_files.py](test_files.py) | 9 | A conversation's files: the three path spellings, turns, coverage per harness, the shared list and its path index. |
 | [test_findability_review.py](test_findability_review.py) | 6 | — |
 | [test_fixture_redaction.py](test_fixture_redaction.py) | 2 | Adapter fixtures carry no personal data, so captured transcripts can be committed. |
 | [test_follow.py](test_follow.py) | 23 | Tests for siftd.peek.follow — live session following utilities. |
@@ -302,7 +303,7 @@ docstring so its row is meaningful.
 | [test_serve_swiss_shell.py](test_serve_swiss_shell.py) | 84 | Serve-lane tests for the Swiss shell + folio/stub routes (Phase B slice 1). |
 | [test_serve_tags_visible.py](test_serve_tags_visible.py) | 2 | Route test: GET /api/v1/tags?visible=activity enriches with the activity spark. |
 | [test_serve_ui.py](test_serve_ui.py) | 35 | Tests for the prebuilt web UI: its static host and the row data it asks for. |
-| [test_serve_wave2.py](test_serve_wave2.py) | 9 | Routes the web UI's atlas and X-Ray read: per-turn metrics, the atlas, related, files and an unlogged search. |
+| [test_serve_wave2.py](test_serve_wave2.py) | 11 | Routes the web UI's atlas and X-Ray read: per-turn metrics, the atlas, related, files and an unlogged search. |
 | [test_serve_workspace_detail_route.py](test_serve_workspace_detail_route.py) | 3 | Route test for GET /api/v1/workspaces/{id} (workspace-detail Operation). |
 | [test_serve_workspaces_view.py](test_serve_workspaces_view.py) | 7 | Serve-lane smoke for the Swiss Workspaces view (master ledger + detail). |
 | [test_sessions.py](test_sessions.py) | 28 | Tests for live session tracking and pending tag storage. |

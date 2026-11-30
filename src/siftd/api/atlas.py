@@ -184,6 +184,15 @@ class _Ground:
     fingerprint: tuple
     ids: list[str]
     digest: str
+    visible: frozenset[str] | None = None
+
+
+def visible_conversation_ids(db: Path, owner: str | None) -> frozenset[str]:
+    """Every conversation ``owner`` may see (all with no owner), cached until the conversation table changes."""
+    ground = _ground(db, owner)
+    if ground.visible is None:
+        ground.visible = frozenset(ground.ids)
+    return ground.visible
 
 
 def _ground(db: Path, owner: str | None) -> _Ground:

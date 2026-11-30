@@ -145,8 +145,8 @@ def calls_for(topic: str, n: int, ws_path: str) -> list[tuple[str, dict]]:
         if n == 0:
             out.append(("file.write", {"file_path": f"{ws_path}/wick.md"}))
         return out
-    if topic == "compiler":  # pi_agent spells the path ``path``
-        return [("file.read", {"path": lamp if n == 0 else f"{ws_path}/parser.py"})]
+    if topic == "compiler":  # pi_agent spells the path ``path``; compiler0 reads alpha's lamp too
+        return [("file.read", {"path": "/home/u/alpha/lamp.py" if n == 0 else f"{ws_path}/parser.py"})]
     if topic == "glacier":  # antigravity_cli: its own tool name and ``Path``
         return [("read_file", {"Path": lamp if n == 0 else f"{ws_path}/firn.txt"})]
     return [("shell.execute", {"raw": "cat orchard.py"})]  # codex_cli: files only through the shell

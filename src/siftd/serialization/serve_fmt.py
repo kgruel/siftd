@@ -53,6 +53,13 @@ def render_related(related: Any, fidelity: Fidelity) -> dict:
     return serialize_related(related)
 
 
+def render_files(result: Any, fidelity: Fidelity) -> dict:
+    """Serialize a conversation's files (``GET /api/v1/conversations/{id}/files``)."""
+    from siftd.serialization.files import serialize_conversation_files
+
+    return serialize_conversation_files(result)
+
+
 def render_workspaces(rows: list, fidelity: Fidelity) -> dict:
     """Serialize workspace rows to JSON-safe dict."""
     return {

@@ -302,6 +302,7 @@ def index() -> dict:
             {"method": "GET", "path": "/api/v1/events/{id}", "description": "Get a single event by ID"},
             {"method": "GET", "path": "/api/v1/atlas", "description": "Every conversation on one sheet by meaning, its places named"},
             {"method": "GET", "path": "/api/v1/conversations/{id}/related", "description": "A conversation's nearest neighbours by meaning"},
+            {"method": "GET", "path": "/api/v1/conversations/{id}/files", "description": "The files a conversation touched, and who else touched them"},
         ],
     }
 
@@ -1056,6 +1057,25 @@ def conversation_related(
         "/api/v1/conversations/{id}/related", "GET", related_conversations,
         {"id": id, "db_path": db_path, "n": n, "kin": kin, "owner": owner},
         "related", db_path,
+    )
+
+
+@get("/api/v1/conversations/{id:str}/files", sync_to_thread=True)
+def conversation_files_route(request: Request, db_path: Path, id: str) -> dict | Response:
+    """The files a conversation read, edited and wrote, at which turns, and the conversations that touched them too.
+
+    Its own files answer at once; ``shared`` comes from a path index that a
+    large archive builds off the request (``shared_status: "building"``
+    meanwhile). ``coverage`` says whether its harness records file calls at all.
+    404 for an unknown id.
+    """
+    from siftd.api.files import conversation_files
+
+    owner = _effective_owner(request, None)
+    return _dispatch(
+        "/api/v1/conversations/{id}/files", "GET", conversation_files,
+        {"id": id, "db_path": db_path, "owner": owner},
+        "files", db_path,
     )
 
 

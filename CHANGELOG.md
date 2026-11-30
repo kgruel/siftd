@@ -29,9 +29,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `GET /api/v1/conversations/{id}/related` lists a conversation's nearest conversations by meaning on the atlas's vectors, each with its score and its kin (`parent`, `child`, `fork`, `sibling`, or null). `kin=exclude` leaves kin out; `n` takes 1 to 50 (default 12). A neighbour that is a copy of the conversation or of a nearer neighbour is collapsed and counted in `dropped.duplicate`. 404 for an unknown id; 200 with a `status` and no neighbours when there are no vectors.
 
+- `GET /api/v1/conversations/{id}/files` lists the files a conversation read, edited and wrote: for each, how many times by operation, the turns that touched it, and when it was first and last touched; then the other conversations that touched the same files (`shared`, at most 50, by files shared and then recency), and `coverage`, which says whether the conversation's harness records file calls at all (Codex CLI edits through the shell and records none). The conversation's own files answer at once; on a large archive `shared` waits for an index built in the background, and `shared_status` says `building` meanwhile. 404 for an unknown id.
+
 - `GET /api/v1/stats/economy` reports the archive's token and cost economy: tokens and cost by class, the cache hit rate, the cache dividend per model and in total with the priced share stated, cost coverage, reasoning and cache-write tier tokens, failed tool calls by tool, tool-call tag counts, and the daily, hourly and weekday distributions. `model` and `workspace_id` scope it.
 
 ### Fixed
+
+- A search result's file references now include Pi's file calls (which name the path `path`) and Antigravity's (`read_file`, `edit_file`, `write_file`, with `Path`), not only Claude Code's: about a third of the file touches on a real archive were missing.
 
 - `GET /api/v1/conversations?search=` answers 400 with an error body, instead of 500, when the search is not a valid FTS5 expression (an unbalanced parenthesis or quote, a bare `AND`).
 

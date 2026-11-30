@@ -45,6 +45,7 @@ the tag" respectively).
 | [export.py](export.py) | Export API for siftd. |
 | [fetch.py](fetch.py) | Compose explicit export imports into the raw mirror; no database access. |
 | [file_refs.py](file_refs.py) | File reference queries for search results. |
+| [files.py](files.py) | A conversation's files: what it read, edited and wrote, at which turns, and which other conversations touched them too. |
 | [inbox.py](inbox.py) | Sync inbox — stage received payloads for deferred merge. |
 | [ingest.py](ingest.py) | Ingest API wrappers. |
 | [merge.py](merge.py) | Merge an external SQLite database (slice) into the main siftd database. |

@@ -1,0 +1,142 @@
+"""A conversation's files: the three path spellings, turns, coverage per harness, the shared list and its path index."""
+
+import json
+import time
+
+import pytest
+from fakes.archive import build_archive
+
+from siftd.api import files as files_api
+from siftd.api.atlas import clear_atlas_cache
+from siftd.storage.sqlite import (
+    get_or_create_tool,
+    insert_conversation,
+    insert_prompt,
+    insert_response,
+    insert_tool_call,
+    open_database,
+)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_memory(monkeypatch):
+    # Wait for the path index however loaded the machine is; the building test opts out.
+    monkeypatch.setattr(files_api, "WAIT_SECONDS", 30)
+    files_api.clear_files_cache()
+    clear_atlas_cache()
+    yield
+    files_api.clear_files_cache()
+    clear_atlas_cache()
+
+
+@pytest.fixture
+def archive(tmp_path):
+    return build_archive(tmp_path)
+
+
+def _files(arch, name, **kwargs):
+    return files_api.conversation_files(arch.ids[name], db_path=arch.db, **kwargs)
+
+
+LAMP = "/home/u/alpha/lamp.py"
+
+
+def test_own_files_with_ops_turns_and_times(archive):
+    r = _files(archive, "lighthouse0")
+    by_path = {f.path: f for f in r.files}
+    assert set(by_path) == {LAMP, "/home/u/alpha/wick.md"}
+    lamp = by_path[LAMP]
+    assert (lamp.basename, lamp.ops, lamp.turns) == ("lamp.py", {"r": 1, "e": 1, "w": 0}, [0, 1])
+    assert lamp.first_at == "2026-11-01T10:00:06Z" and lamp.last_at == "2026-11-01T10:10:06Z"
+    wick = by_path["/home/u/alpha/wick.md"]
+    assert (wick.ops, wick.turns) == ({"r": 0, "e": 0, "w": 1}, [0])
+    assert r.coverage.harness == "claude_code" and r.coverage.recorded and r.coverage.note is None
+
+
+@pytest.mark.parametrize(("name", "harness"), [("compiler0", "pi_agent"), ("glacier0", "antigravity_cli")])
+def test_every_harness_spelling_of_a_path_is_read(archive, name, harness):
+    """pi_agent keys the path ``path``; antigravity_cli calls ``read_file`` with ``Path``."""
+    r = _files(archive, name)
+    assert [(f.path, f.ops["r"]) for f in r.files] == [(LAMP, 1)]
+    assert r.coverage.harness == harness and r.coverage.recorded
+
+
+def test_a_harness_that_records_no_file_calls_says_so(archive):
+    r = _files(archive, "orchard0")
+    assert r.files == []
+    assert r.coverage.harness == "codex_cli" and r.coverage.recorded is False
+    assert "shell" in r.coverage.note
+
+
+def test_the_shared_list_ranks_by_files_shared_then_recency(archive):
+    r = _files(archive, "lighthouse0")
+    assert r.shared_status == "ready"
+    shared = {s.id: s for s in r.shared}
+    ids = archive.ids
+    expected = {ids[f"lighthouse{n}"] for n in range(1, 9)} | {ids["compiler0"], ids["glacier0"]}
+    assert set(shared) == expected
+    assert all(s.files == 1 and s.paths == [LAMP] for s in r.shared)
+    stamps = [s.last_at for s in r.shared]
+    assert stamps == sorted(stamps, reverse=True)
+
+
+def test_shared_respects_the_owner(tmp_path):
+    arch = build_archive(tmp_path, owners=True)
+    r = files_api.conversation_files(arch.ids["lighthouse0"], db_path=arch.db, owner="alice")
+    assert arch.ids["glacier0"] not in {s.id for s in r.shared}  # bob's
+    assert files_api.conversation_files(arch.ids["glacier0"], db_path=arch.db, owner="alice") is None
+
+
+def test_an_unknown_id_is_none(archive):
+    assert files_api.conversation_files("NOPE", db_path=archive.db) is None
+
+
+def test_the_path_index_is_built_off_the_request(archive, monkeypatch):
+    import threading
+
+    release = threading.Event()
+    real = files_api._build
+    monkeypatch.setattr(files_api, "_build", lambda db: release.wait(30) and real(db))
+    monkeypatch.setattr(files_api, "WAIT_SECONDS", 0)
+    first = _files(archive, "lighthouse0")
+    assert first.shared_status == "building" and first.shared == []
+    assert {f.path for f in first.files} == {LAMP, "/home/u/alpha/wick.md"}  # its own files answer at once
+    release.set()
+    deadline = time.monotonic() + 30
+    while files_api.index_building() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    second = _files(archive, "lighthouse0")
+    assert second.shared_status == "ready" and len(second.shared) == 10
+
+
+def test_the_index_takes_in_new_touches_without_a_rebuild(archive, monkeypatch):
+    _files(archive, "lighthouse0")
+    builds = []
+    real = files_api._build
+    monkeypatch.setattr(files_api, "_build", lambda db: builds.append(db) or real(db))
+    conn = open_database(archive.db)
+    harness, ws = conn.execute(
+        "SELECT harness_id, workspace_id FROM conversations WHERE id = ?", (archive.ids["lighthouse1"],),
+    ).fetchone()
+    cid = insert_conversation(conn, "claude_code::late", harness, ws, "2026-11-20T10:00:00Z")
+    pid = insert_prompt(conn, cid, "p-late", "2026-11-20T10:00:00Z")
+    rid = insert_response(conn, cid, pid, None, None, "r-late", "2026-11-20T10:00:05Z")
+    insert_tool_call(conn, rid, cid, get_or_create_tool(conn, "file.edit"), "t-late",
+                     json.dumps({"file_path": LAMP}), None, "success", "2026-11-20T10:00:06Z")
+    conn.commit()
+    conn.close()
+    r = _files(archive, "lighthouse0")
+    assert builds == []
+    assert r.shared[0].id == cid and r.shared[0].last_at == "2026-11-20T10:00:06Z"
+
+
+def test_search_file_refs_read_every_spelling_too(archive):
+    from siftd.api.file_refs import fetch_turn_file_refs
+
+    conn = open_database(archive.db, read_only=True)
+    try:
+        for name in ("lighthouse0", "compiler0", "glacier0"):
+            refs = fetch_turn_file_refs(conn, archive.ids[name], [0])[0]
+            assert LAMP in {ref.path for ref in refs}, name
+    finally:
+        conn.close()
