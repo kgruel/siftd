@@ -179,6 +179,17 @@ neighbouring kept conversation, and Escape closes a tool call, then returns to
 the pan. On the assay Escape closes the floor opened last, then the next, then
 returns to the pan.
 
+Wave 2's keys. In a conversation (wide) `x` latches the X-Ray's log, and with
+it on `[` and `]` step the cursor from one formation top (or sitting) to the
+next; `j`/`k` and the arrows move it, and the readout follows. On `/atlas`, with
+the sheet focused, `+` and `-` zoom (a step of 1.5, one glide), `0` is the
+whole sheet, the arrows pan, `j` and `k` walk the loupe through the kept grains
+in view (costliest first), Return opens the one under it and Escape comes back
+to the same view and grain; Shift and drag, or `CLAIM` latched and drag, stakes
+a claim; in the gazetteer the arrows walk, Return glides to a place and Space
+writes it into the draft. The wheel zooms about the pointer; a drag pans 1 to
+1.
+
 Writing a mesh that is the opposite of one already standing turns that one
 over. A mesh that looks like a filter but does not parse (`on:banana`) is read
 as words and says so on its nameplate.
@@ -208,16 +219,16 @@ field is a short strip of the grains instead of the stage.
 | `lib/field/` | The field: `sim.ts` (the mass-weighted springs), `draw.ts` (the surfaces: still, fly, the loupe's own, the narrow strip), `store.ts` (what a sift writes for the draw, by sequence number), `grid.ts` (hit-testing), `lens.ts` (the loupe, its reveal of the dense pan's real grains, and the nearest-grain rule), `strata.ts` (the one strata renderer: the dense horizon, a bay's sediment, the plate's drift, and their morph), `ghosts.ts` (where a bay's grains would land were its mesh lifted: the sample, the arcs, the counts), `clock.ts` (the time axis, the brush and the crosshair's reading), `palette.ts` (the field's colours, copied from `app.tamber`, one ramp a lab, and by Night the held paper), `card.ts` (the loupe's card: its facts, its counted size, where it stands), `sources.ts` (what the draw cannot say to the view: the card, the brush, the probe), `index.ts`. |
 | `lib/reader.ts`, `lib/transcript.ts` | The `transcript`, `callDetail` and `tag` sources; a conversation as events, layers, folds and strata. |
 | `lib/assay.ts` | The `assay` source. |
-| `lib/atlas/` | The atlas: `data.ts` (`/api/v1/atlas` loaded once into columns under a `seq`, in sheet units, 0 to 1000 a side; the index grid), `sources.ts` (`atlasView`, `atlasLens`, `atlasProbe`), `mesh.ts` (the atlas mesh: its token, its found set, its plate), `index.ts` (its canvases). |
-| `lib/xray.ts`, `lib/files.ts`, `lib/related.ts` | The X-Ray's log (`turn_metrics` from the Reader's own base fetch) and the bore's papers (`/files`, `/related`). |
+| `lib/atlas/` | The atlas: `data.ts` (`/api/v1/atlas` loaded once into columns under a `seq`, in sheet units, 0 to 1000 a side; the index grid), `view.ts` (the fit, zoom about a point, the clamp, the 160 ms glide), `relief.ts` (the density, the contours at doubling levels, the sun's side, the summits), `names.ts` (where each place's name stands at a zoom, and which print), `sheet.ts` (what the sheet keeps of a survey: the relief, the hit grid, the cost steps, the point-to-corpus map), `draw.ts` and `draw-sizes.ts` (the two canvases and a grain's drawn size), `lens.ts` (the loupe's pick and its threads), `claim.ts` (a drawn claim and its papers), `sources.ts` (`atlasView`, `atlasLens`, `atlasProbe`), `mesh.ts` (the atlas mesh: its token, its found set, its plate), `index.ts` (its canvases). |
+| `lib/xray.ts`, `lib/files.ts`, `lib/related.ts`, `lib/lineage.ts` | The X-Ray's log (`turn_metrics` from the Reader's own base fetch: the tracks, the tops, the sittings, the readout) and the bore's papers: `/files`, `/related`, and the swarm (`lineage.ts`: the corpus's `parent` and `kin`, drawn as a bore). |
 | `lib/economy.ts`, `lib/alluvial.ts`, `lib/days.ts`, `lib/dial.ts` | The almanac's numbers, with no clock and no drawing: the cache dividend and token ledger, the five-stage flow, the dot calendar, the 24-hour dial. |
 | `lib/plates/` | The assay's canvases: one file a plate (`one.ts` the ledger, `flow.ts`, `time.ts` the calendar and dial, `swarm.ts` the floors), `card.ts` the struck certificate and its hallmark, and what they share (`frame.ts` a plate's crop margin, corner marks and scale; `ink.ts` the section hatches and the type; `glyphs.ts`, `ease.ts`, `palette.ts`, `store.ts`). |
 | `lib/opening.ts` | A conversation's title as a person would give it: a harness's wrapping taken off. |
 | `lib/format.ts`, `lib/marks.ts` | Numbers and dates; which mark and name a service or lab goes by. |
 | `lib/type.ts` | The four type roles' font stacks for the canvases, and their advance tables, so the data module can lay out text it cannot measure (`sansWidth`, `monoWidth`, `stampWidth`). |
 | `MOTION.md` | The timing sheet: what moves, how long, on which curve, the flight's mass and springs, and what deliberately does not. |
-| `server.ts` | A five-conversation stand-in for `siftd serve`, for the tests only. A journey that needs a big pan posts `{"n": N}` to `/__fixture` and reloads: N more deterministic rows until it posts 0. |
-| `tools/` | A 20,000-conversation stand-in, a frame sampler, a screenshot tool, the specimen card's PNG saver (`card.mjs`) and the sound generator (`gen-sounds.ts`); see `tools/README.md`. |
+| `server.ts`, `server-wave2.ts` | A five-conversation stand-in for `siftd serve`, for the tests only. A journey that needs a big pan posts `{"n": N}` to `/__fixture` and reloads: N more deterministic rows until it posts 0. `server-wave2.ts` answers Wave 2's routes for its five rows; `POST /__index {"on": false}` takes the index away so a journey can reach the empty sheet. |
+| `tools/` | A 20,000-conversation stand-in (`standin.ts`, with `standin-atlas.ts` and `standin-detail.ts` for Wave 2's routes), `check-wire.ts` (does any server answer Wave 2's wire: GET only, names, types and invariants), a frame sampler, a screenshot tool, the specimen card's PNG saver (`card.mjs`) and the sound generator (`gen-sounds.ts`); see `tools/README.md`. |
 | `app.test.contract`, `tests/` | Browser journeys; unit tests (`tests/pass2-*.test.ts` are the independent test writer's, below). |
 | `assets/fonts/` | Static cuts of the four roles, each with its SIL OFL 1.1 licence beside it ("Identity", below, says where they came from and what was done to them). |
 | `assets/brand/` | The mark: `siftd-mark.svg` (the 64 px master) and `favicon.svg` (the 16 px snap under 24 px, the master from 24 px; follows the scheme). |
@@ -1054,6 +1065,238 @@ fallback faces until the next answer (`font-display: optional`); the saved PNG
 waits for the faces. Syne's tabular zero is a ring, so a count of 0 reads near
 an O.
 
+## Sanity checks: Wave 2 (November 29 to 30, 2026)
+
+Wave 2 ("The Sheet and the Log") was built on `ui/wave2`, off `82d66d00`: the
+Atlas (`/atlas`), the Session X-Ray (`XRAY` in the Reader), the routes they
+read, and a load-path slice so the owner's own archive of 21,094 conversations
+opens. It was built by a foundation (the seams: the route, the fences, the
+atlas mesh, `LoupeCard`, the Reader's slot), then in parallel by a backend, a
+stand-in, a load-path, an Atlas and an X-Ray builder, each in its own worktree
+and its own fence of the shared files. A capture agent made the pictures the
+critics judged. Critics that built nothing judged them, and the director ruled
+on every finding. The briefs, the builders' reports, the captures, the critics'
+verdicts and the rulings are in `ui/target/wave2/` on the machine that built it
+(not in the repository; `direction.md`, `reports/`, `shots/`).
+
+**Suites.** `./dev ui --test` on the merged tree: 915 unit tests across 42
+files, and 70 journeys, all passing (`merged3-ui-test.log`, `[OK] UI tests
+passed`). At the start of the wave
+it was 841 and 53 (the identity slice's figures); after the foundation 865 and
+57; the Atlas's last round ended at 913 and 70 and the X-Ray's at 910 and 70,
+each on its own branch (`reports/atlas.md`, `reports/xray.md`). New unit files:
+`tests/atlas.test.ts`, `atlas-mesh`, `atlas-sheet`, `xray`, `xray-log`,
+`xray-papers`, `xray-view` (the last reads the room, the spacers and the wrap
+off the contracts, since a journey cannot read a box), and a constraint in
+`tests/identity.test.ts` for the relief's lines. Backend and load-path:
+`tests/test_turn_metrics.py`, `test_atlas.py`, `test_files.py`,
+`test_serve_wave2.py`, `test_whole_archive_reads.py`,
+`test_serve_compression.py`, `test_serve_list_fields.py`; `./dev check` and
+`./dev check --serve` were green on each builder's last commit (base lane 5,746
+passed, serve lane 415 on the backend's; `reports/backend.md`).
+
+**The wire, and the stand-ins.** The routes (`reports/backend.md`):
+`/api/v1/atlas` (a survey computed cold once and kept; `building` while it is
+made), `/api/v1/conversations/{id}/related`, `/files`, `visible=metrics` on a
+conversation (`turn_metrics` is a key of `conversation`, beside `turns`: the
+director's ruling, not the brief's envelope), `log=false` on search, and no
+recorded open for an anchored refetch. The standing survey is the director's
+rule that the ground does not move: grains added to the index are set down at
+the mean of their nearest surveyed neighbours and no old grain moves (20,060
+conversations, 200 added: 1.49 s, 0 of 20,060 old points moved, `placed_later`
+200). `tools/check-wire.ts <base-url>` (GET only, starts nothing) checks every
+Wave 2 route's names, types, lengths and invariants; the stand-ins answer it:
+9,123 checks on the 20,000 stand-in, 8,492 on the 600, 8,209 with `--no-index`
+(`reports/standin.md`), and 475 on `server.ts` after the X-Ray builder's change
+(`reports/xray.md`). The stand-in's atlas is islands, one a workspace, not
+noise, so the sheet's relief and names are judged on ground shaped like the
+real one; its `neighbours_kept` is 0.6, the real 590's is 0.61. A real server
+has not been run through `check-wire` in this wave: it checks shapes, not
+values.
+
+**The measured budgets.** Everything below was measured on a loaded, shared
+machine (load average 11 to 18 on 10 cores over the Atlas's rounds, 11 to 15
+over the X-Ray's, from an indexing job), headless Chromium on
+a software raster, before-and-after runs interleaved on the same machine. The
+interleaved profile on a quiet machine that the identity slice ran **was not
+done for Wave 2**: compare these figures with each other, not with that
+section's. The Atlas's first figures were taken at load 1 to 2.5.
+
+| Atlas, 20,000 stand-in, scale 1 | Aim | First cut (load 1 to 2.5) | After r1 (load 13 to 18) | After r2 (load 11 to 15) |
+|---|---|---|---|---|
+| Idle | 0 and 0 | 0 draws, 0 callbacks | 0 and 0 | 0 and 0 |
+| A pointer move | under 4 ms | 1.9 ms | 4.9 to 6.4 ms | 4.0 to 5.7 ms |
+| A zoom frame, median callback | under 8 ms | 3.2 to 4.7 ms in | 5.7 to 9.8 ms in | 6.6 to 11.4 ms in |
+| A pan frame, median callback | | 1.4 to 1.6 ms | 3.4 to 3.8 ms | 3.1 to 4.0 ms |
+| The settle after the hand rests 180 ms | | 4 to 13 ms | 46 to 75 ms | 29 to 83 ms |
+| First draw after the wire's answer | 300 ms | about 640 ms (missed) | not done (A9) | not done |
+| The names alone, a new zoom | | | | 2.6 to 3.1 ms (0.3 to 6.6 ms before) |
+| The names alone, a sift, a draft, a claim | | | | 0.2 to 0.5 ms (0.2 to 9.9 ms before) |
+
+At that load both builds miss the 8 ms zoom median and the 4 ms move; the
+builder's reading is that the fixes add 1 to 2 ms a zoom frame and 1 ms a pan
+frame, that the settle is the real cost (the ground re-cut and the names
+placed clear of 20,000 grains, once), and that the round-2 figures overlap the
+judged build's from run to run (`reports/atlas.md`). On the real 21,094 the
+names cost 2.0 to 2.4 ms a new zoom (13.8 ms before). The sheet draws 14 to 17
+ms after its page mounts; the 640 ms is the App's "pouring" gate, which holds
+every page until the sift is ready and is outside the Atlas's fence.
+
+| X-Ray, 20,000 stand-in, the 420-turn conversation | Before | XRAY off | XRAY on |
+|---|---|---|---|
+| Open (ArrowDown to the transcript on the page), first cut | 320 ms | 302 ms | 125 ms (the rail is not mounted) |
+| Open, after r1 (judged build, then fixed) | | 288, 267 then 311, 246 ms | 115 to 152 then 131 to 185 ms |
+| `j`/`k`, first cut | 41.9 ms | 33.1 ms | 17.1 ms |
+| `j`/`k`, after r1 | | 32.4, 32.9 then 40.3, 31.6 ms | 13.4 to 18.3 then 13.6 to 20.0 ms |
+| A scrub step (handler and commit) | | | 26.8 ms over laid turns, 39.3 ms dragging down all 420 |
+
+A drag down 420 turns cost 139 ms a step until the transcript was laid as a
+window round the scrubbed turn. The X-Ray reports no difference beyond the
+machine's noise between the judged build and its fixes. With XRAY off the
+Reader mounts one new element, the key: 389 elements before, 392 after.
+
+`app.js` gzip -9: 345,915 B on the identity build, 353,358 B after the
+foundation, 379,496 B with the Atlas (+26.1 KB of 40), 379,602 B with the
+X-Ray (+26.2 KB of 30), 413,688 B on the merged tree after the r1 fixes (the
+Atlas's share about 31.3 KB of 40, the X-Ray's about 29.3 of 30). The round-2
+reports state no bundle size; the director will state the final one.
+
+**The owner's real archive.** Kyle's server holds 21,094 conversations; this
+machine held 590. A disposable copy of the 21,094 (1,800,434 events, per the
+scout) was pulled to `ui/target/wave2/archive` and served on :8796 for the
+builders and critics (590 on :8792); 
+Before the slice the UI's own list request (`visible=opening,harness,lineage,
+timing,economy`, 23,201,143 bytes) took 23.6 to 95.2 s, median 56.7 s, on 11
+runs (`reports/recon-loadpath.md`), and the corpus load failed on the real
+archive unless its timeout was raised. After it: 14.8 to 15.4 s down to 4.8 to 5.7 s warm in
+process, the same bytes, the same sha256 (`10831b51...a338dd`, before and after;
+`reports/loadpath.md`), and 4,179,859 B on the wire with gzip level 1. The
+slice has four commits: a whole-corpus ask reads each table once (tag counts,
+openings, the unpriced names, the preamble set), gzip, `fields=id` (all 21,094
+ids in 0.05 to 0.1 s, 332,256 B gzipped) and `omit=token_coverage` (1.75 MB
+less raw). The cold read of a cold page cache was not measured. The embeddings
+index for the real archive was still building when this was written: the
+critic found 11,109 of 21,094 on the wire, and the Atlas builder 11,740 a day
+later. The sheet says so (N5, below) and the owner's server would need its own
+index before the Atlas works there.
+
+**The judgment.** Agents that built nothing judged captures at device scale 2,
+Day and Night, on the 20,000 stand-in and on the real previews. "Verdict" is
+the critic's: `yes`, `nearly` or `no`.
+
+| Round | Judges | Verdict |
+|---|---|---|
+| r1 | two critics, on `a000d759`: material and craft (M1 to M21), truth and use (T1 to T13) | `yes`: the empty sheet, the scrub readout (material), the short, unpriced and session logs, the Reader with XRAY off, a claim (truth). `no`: the zoomed sheet (the ground was not re-cut), the sifted sheet by Day (the kept were lost among the held), the SWARM paper (a horizontal rule and a fan). The rest `nearly` |
+| r2 | one independent critic, rechecking every ruling on `502a1a85` | of the 16 rulings 12 met, 4 partly (A2, A3, A5, X4), 0 failed; nothing protected was broken. Atlas `nearly`, X-Ray `nearly, close to yes`; ten findings, R1 to R10 |
+| r3 | none | no independent judge saw the round-2 fixes |
+
+Round r1, the director's rulings (`reports/rulings-r1.md`), the builders'
+outcome (`reports/atlas.md`, `reports/xray.md`) and the recheck's verdict:
+
+| Ruling | What | Outcome | Recheck |
+|---|---|---|---|
+| A1 | Held grains are matte, no lab hue, by Day as by Night | done (`5085c89c`): OKLab chroma 0.011, held under 0.02 | met |
+| A2 | Every contour is a whole line, one table for the sheet and the legend | done (`313ec10f`) except Night's ordinary line: `ink.faint` is Lc 16.4 and the ruling asked 25, no bath token lies between 25 and 55; the builder kept the token and the test holds 15 | partly; the director then amended the floor to Lc 15 |
+| A3 | The ground re-cut with zoom, smooth | done (`1c449851`): Chaikin twice, re-cut on settle, fit padded three bandwidths, deepest zoom clamped so the closest view is a hillside (`a cell: 107 px here` at 20k) | partly: the legend's cell is 33 to 107 px against a 12 px aim; the director amended A3: the levels count grains per survey cell at every zoom |
+| A4 | The summit shows through the grains | done (`23a54072`) | met |
+| A5 | A name never covers a grain; names on open ground; hierarchy | done (`026f6e17`, `c0133eb9`) | partly: names stood far from their place and moved with a sift (R1, R2, R5, R6) |
+| A6 | The ground takes the keyboard (`j`, `k`, Return, Escape) | done (`719b3986`) | met |
+| A7 | The loupe is the Pan's reticle, exported, not forked | done (`0117c83d`): one word, `export`, in `lib/field/draw.ts` | met |
+| A8 | The margin: wrapped gazetteer, the list's selected row, `THE DRAFT`, the grid on the fitted extent | done (`b22f1f03`) | met |
+| A9 | The sheet's first draw at 20k | not done: the page mounts inside the App's "pouring" gate; it would take mounting the atlas branch outside it | not rechecked |
+| X1 | Every name on the log is a measurement (`SWARM n`, whole tops, no `x2` on TIME, `PART PRICED`, the foot's `over`) | done (`1d1d41f0`) | met |
+| X2 | The cursor never strikes a name: a 6 px stub in the TOPS lane | done (`433ebd61`) | met |
+| X3 | Sittings kept, demoted to one faint zigzag; every drawn break is a stop | done (`342cfb74`; `610a68d2` kept two names apart near the foot) | met |
+| X4 | The readout follows `j`, `k`, `[`, `]` | done (`9d580f30`) | partly: it left the log's box (R3) and stayed after the pointer moved (R9) |
+| X5 | The papers' keys open things, in one place; `RELATED –`; a workspace on each row | done (`11696209`) | met |
+| X6 | `FILES`: `50+`, a plain `shared`, colliding basenames told apart, each strip a control | done (`25b44869`) | met |
+| X7 | The `SWARM` paper is a bore drawn down, a comb at each depth | done (`c2949258`) | met |
+| X8 | `XRAY` seated inside the tray; 4 px inside every header box | done (`97ffe86a`) | met |
+
+Round r2 (`reports/rulings-r2.md`): findings R1 to R10 from the recheck
+(`reports/critic-r2.md`), the director's rulings N1 to N7 and X9, and the
+builders' outcome (`reports/atlas.md`, "Round r2 fixes"; `reports/xray.md`).
+
+| Finding | Ruling | Outcome (no independent judge has seen it) |
+|---|---|---|
+| R1 A sift moves 14 of 40 names | N1 A sift never moves a name | done (`24d2cc39`, `3b6410dd`): placed against every grain's largest footprint, cached on survey, size and zoom; 27 of 27 name boxes identical with and without a sift, a draft or a claim |
+| R2 A name far from its place, its leader across other ground | N2 A name stays within reach (48 px of the place's contour, leader 64 px at most, no crossing) | done (`24d2cc39`). The cost: names print where the rule lets them: 27 of 40 places at `0` on the 20k stand-in (was 40), 11 of 40 on the real 21,094 (was 33) |
+| R3 The readout cut by the window's edge | X9 The readout never leaves the log's box | done (`c35d8e1e`): the case that was at x = -17 is at `[24, 399, 340, 98]` against a log at `[16, 168, 348, 662]`; 60 stops and 11 pointer depths probed at two window sizes; held by `tests/xray-view.test.ts`. Not checked on the real 21,094 |
+| R4 The sheet does not say half the archive is missing | N5 State how much is surveyed | done (`24d2cc39`): `11,740 OF 21,094 SURVEYED`, the loud figure of the surveyed, `9354 NOT YET SURVEYED: siftd embed` |
+| R5 No hierarchy on real ground | N3 Rank sets the size, truth sets the face | done (`24d2cc39`): the five largest are large, as a 22 px stamp when workspace-led, as 15 px Martian Mono when term-only; on the real 21,094 two of five are at 15 px, one fell back to 11, two have no position within 64 px |
+| R6 Names cut with an invented full stop | N4 Never cut | done (`24d2cc39`): wrapped to a second line or not printed |
+| R7 Under a narrow sift the kept cannot be found | N6 Beads by the kept in view | done (`07408579`): 1,200 or fewer kept in view are beads with the Day shadow over matte held squares; 136 kept at `0` on `by:anthropic|7d` |
+| R8 Ordinary rings under dense grains read as stipple | not this round | open (see "Not here yet") |
+| R9 The keyed readout stays after the pointer moves | amended: stays until the pointer next comes to the log or a key moves the cursor | as built |
+| R10 No place is named at the clamp in the densest island | N7 Only if cheap: the title block says `IN VIEW: siftd / argument` | done (`24d2cc39`) |
+
+Round two's numbers are in the table above. Tests moved 908 to 913 unit on the
+Atlas's branch (journeys 70) and 908 to 910 on the X-Ray's.
+
+**What the builders invented beyond the brief.**
+
+- **Sittings** (the X-Ray). The log's axis is turns, so a second's pause and a
+  night away lie the same. Where the next turn began 45 minutes or more after
+  the last ended, the log draws a gap in the record: a wavy rule across every
+  track (after r1, one faint zigzag), a top named `AWAY 3H` that `[` and `]`
+  step to, and a foot that says `5 sittings · 5h 39m at work · over 38h 32m`
+  (work is the turns' own durations). On the real archive's longest it is
+  three compactions inside five sittings over a day and a half.
+- **The transcript's window** (the X-Ray). A scrub lays the transcript as a
+  window round the scrubbed turn, so a step deep in a long conversation is
+  one action, one commit and no fetch.
+- **The Atlas's collar**: the index grid's letters and numbers between the 2 px
+  rule and the hairline; the gazetteer and a claim's plate cite the same
+  squares. **A straight stroke stakes a box.** **The loupe's card stands in the
+  corner that crosses fewest threads.** **A sub-agent's title on the sheet is
+  its parent's task for it.** **The legend draws the cell at the current
+  zoom.** **An atlas mesh in the title block reads in its nameplate's words**
+  (`claim E1 to G3`).
+- **The stand-ins' extras**: `--no-index`, `POST /__index` on the journeys'
+  server to take the index away and back, `GET /events/:id` and `POST
+  /tag` on the 20,000 stand-in.
+
+**What the director decided.** The "Expression Axis" (`Stark`, `Instrument`,
+`Folio`) was not built: one identity is locked, and it is a question for Kyle.
+`XRAY` takes the rail's place: the log stands in the rail's slot with the
+rail's width, so the tray and the slab do not move a pixel. `turn_metrics` is
+inside `conversation`. The standing survey is defining. The files route's
+`shared_status` (`ready` or `building`) was the director's addition. On names,
+**rank sets the size and truth sets the face**: the five largest places are
+large whatever their face, and the 22 px stamp is used only when the name
+begins with its workspace (A5, N3). The Night contour floor and the legend's
+cell were amended, not fixed (above). `SWARM n` counts the sub-agents linked
+to the turn where the archive links any, else its spawn calls: the builder also
+counts Codex's `spawn_agent` and Antigravity's `invoke_subagent`, where the
+ruling said `task.spawn` only, and no ruling answered that.
+
+**Said plainly: what was not judged.** No independent judge saw the round-2
+fixes: the Atlas's names (N1 to N7) and the readout (X9) were looked at by
+their builders, on the 20,000 stand-in and the real preview, Day and Night, and
+by tests. The X-Ray's keyed readout and
+the strip's keys rest on journeys. No fourth pass was run. **What could not be
+run:** `bun exact.mjs verify`. It passed on the Atlas's first cut (63 passed, 0
+failed, the same 2 compiler warnings and 1 run-time refusal) and ran cleanly
+on the foundation (57); at the X-Ray's last commits, twice, the machine's load
+made Chromium not answer and the semantic difftest's `lean` die, (load average 25 to 130, another user's embedding job) so only its
+static checks ran (158 fixed-type findings, no new kind, no refusal). It was not
+run after the r1 and r2 fixes. The director adds the landing checks below.
+
+### Landing checks
+
+- `./dev ui --test` on the merged `ui/wave2` (`350409dc`): 915 unit tests and 70 journeys, green.
+- `./dev check --serve` on the same tree: lint, spec, tests, serve tests and docs all passed.
+- `bun exact.mjs verify` has not run whole on Wave 2. The builders could not finish it on the loaded
+  machine (their reports). A last run on the merged branch, with the index build stopped, was ended
+  part way by the session's low-memory guard: its `lean` difference test takes about 5 GB a process
+  on this 15 GB machine. The same journeys pass in `./dev ui --test`. Run it where there is room
+  before a release.
+- Not done: the interleaved profile against the identity build at 20,000 on a quiet machine. Not
+  judged: no independent judge has seen the round r2 fixes (N1 to N7, X9); the director looked at
+  the fixers' own captures.
+- The director's answer to the one open question: `SWARM n` counts agents sent, which includes
+  Codex's `spawn_agent` and Antigravity's `invoke_subagent` beside `task.spawn`.
+
 ## Exact
 
 Exact is pre-1.0 and has no packaged release: this app runs from a checkout,
@@ -1133,8 +1376,10 @@ main thread):
 
 ## Not here yet
 
-- **Live sessions.** The server has no JSON route for them.
-- **Sign-in.** The UI sends no token. It works against `siftd serve --no-auth`
+- **Live sessions.** The server has no JSON route for them. A ride-along of
+  Wave 2, cut.
+- **Sign-in.** The UI sends no token (so the Atlas, which asks the server, is
+  also closed on an authenticated one). It works against `siftd serve --no-auth`
   or a server with no `[serve.auth]`; against an authenticated server every read
   is refused and the page says the archive is not answering.
 - **Packaging.** `ui/dist` is not in the wheel. Shipping it means either
@@ -1143,25 +1388,64 @@ main thread):
 - **Scrubbing a standing brush.** A brush writes a range into the draft; once
   stood up as a mesh it cannot be dragged.
 - **The hopper's finder.** Left for later; the hopper is still only the count.
-- **A faster list.** The server's list takes about 14 seconds for 20,000
-  conversations with every `visible` value on.
-- **The dense pan's other arrangements** (Wave 2). Above 1,200 kept, `PLATE`,
-  `WHERE`, `VIA` and `BY` are still the dense field's small squares; only `WHEN`
-  is a horizon with jewels. Arranging 20,000 onto `PLATE` costs the field's
-  frame callback 16 to 17 ms a frame (median), over its 8 ms aim; it was left
-  for the redraw of dense `PLATE`.
+- **A lean first request.** The load-path slice took the list from 14.8 to 15.4
+  seconds to about 5 warm for the owner's 21,094 (the same bytes), and
+  `fields=id` answers all the ids in 0.1 s, but the UI still asks for the whole
+  list with every `visible` value on before it draws. Asking for ids first and
+  the rest after is next, since about 21,000 is the real case.
+- **The dense pan's other arrangements.** Above 1,200 kept, `PLATE`, `WHERE`,
+  `VIA` and `BY` are still the dense field's small squares; only `WHEN` is a
+  horizon with jewels. Arranging 20,000 onto `PLATE` costs the field's frame
+  callback 16 to 17 ms a frame (median), over its 8 ms aim. Not done in Wave 2;
+  next, with the virtual list, since about 21,000 is the real case.
 - **Dates on the narrow strip and the specimen card's calendar band.** The strip
   has ticks and the band has dots, with no date at either end.
 - **The unpriced in the pan's head.** Its `$` total is of the priced
   conversations and does not say how many are unpriced.
 - **A virtual list.** The list keeps its rows mounted (120, and 240 more a
   press), which puts a pointer move over its 4 ms aim ("Sanity checks: Wave 1").
-  Virtualizing it is a Wave 2 candidate.
-- **The Session X-Ray.** The Reader's drill core says what each turn is made of
-  and where you are; the cost curve, the shell strata and the replay are Wave 2's.
-- **A search that writes no log, on the server.** A word mesh's passages are now
-  asked with `log=false`; a server from before the flag still writes a row for
-  each, as you type.
+  Not done in Wave 2; next.
+- **The tool-station replay.** The X-Ray is the log beside the core; the
+  orbital replay of a conversation's tools was a ride-along and was cut.
+- **Tag rename and delete.** A global rename or delete of a label was a
+  ride-along and was cut.
+- **Soundings, the locator inset, tagging a claim.** The Atlas's three
+  ride-alongs were not started.
+- **The Atlas on touch.** A two-finger pinch cannot be done in Exact: its web
+  input gives a handler one pointer at a time and sends two fingers to its own
+  drag gesture, which would also take the one-finger pan and the claim.
+- **Contour labels in the line.** The relief's levels are in the legend, not
+  printed along the lines.
+- **Ordinary rings under dense grains read as stipple.** Inside the first index
+  contour a plain ring under 2 px squares shows as a row of dashes among them
+  (the recheck's R8). Either redraw them over the grains or skip them where
+  most of the ring lies under grains.
+- **Names are sparse at the whole view on real ground.** Under the reach rule
+  (a name within 48 px of its place, its leader 64 px at most) the owner's sheet
+  at `0` prints 11 of 40 names; most summits lie deep in one large island,
+  farther than 64 px from open ground. The gazetteer names them and zooming in
+  names them; two of the five largest places stand unnamed there.
+- **The sheet's first draw at 20,000.** About 640 ms after the wire's answer
+  against a 300 ms aim. The sheet itself draws 14 to 17 ms after its page
+  mounts; the page mounts inside the App's "pouring" gate, which holds every
+  page until the sift is ready. Mounting the atlas branch outside the gate
+  (`atlas.status` deciding its own empty state) is one structural change to
+  the App's view.
+- **Zoom on the log.** A long conversation is 1.7 px a turn at 1440 wide; the
+  scrub and the readout resolve it, the tracks do not.
+- **The `file:` mesh.** The `file=` list filter was not built, so a file's
+  `+n others` in the `FILES` paper is a count, not a key.
+- **The transcript's foot sentinel with XRAY off.** `reader.contract` asks
+  `turnsShown < script.turns.length`, which is never true, so a long
+  conversation scrolls through its first six turns and stops. With the log on
+  it uses `script.total` and works; with it off it was left as it was to keep
+  the budget. One word mends it.
+- **Ingest: titles and workspace names.** A Codex conversation's title can be
+  its raw `<environment_context>` block, and some workspace names are encoded
+  paths such as `-users-kaygee-code-siftd--7`; both reach the sheet and the
+  list as they are.
+- **The Atlas on the owner's server.** It needs its own embeddings index (about
+  half was built when this was written), and the UI a way to sign in.
 - **Display-P3 field canvases.** Tried and reverted ("Exact"): a P3 bitmap cost
   a pointer move about 1.5 ms more at device scale 2.
 - **Isolated preview services.** The preview services share the project's

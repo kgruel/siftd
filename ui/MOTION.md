@@ -598,6 +598,45 @@ that they should not. Amended again with the identity: the core's strata
 faded over 200 ms at 25%; the drill core's beds switch at once, as the
 blocks do, since a key that waits on its own fade is a queue.)
 
+### 11. The atlas: a jump, the hand, and the settle (Wave 2)
+
+The sheet's grains and relief are two canvases redrawn on every frame the view
+moves; its names are DOM. Source: `lib/atlas/view.ts`, `lib/atlas/draw.ts`,
+`atlas.contract`, and the `atlasSet`, `atlasWheelBy` and `atlasSettle` actions in
+`app.contract`.
+
+| Element | Role | Starts | Duration | Motion | Relationship |
+|---|---|---|---|---|---|
+| The view, on a jump (`+`, `-`, `0`, the boxed keys, a name pressed, Return in the gazetteer) | Lead | 0 | 160 `out` (`GLIDE_MS`; `ease` is the app's own curve) | one glide from the view shown to the target, as the single similarity that moves every point in a straight line (`between`): the scale goes from k to k2 on the curve and the centre so that the transform's fixed point stays put | the grains, relief and names on the same straight paths at the same pace |
+| The names, on a jump | Support | 0 | 160 `cubic-bezier(0.23, 1, 0.32, 1)` | a CSS transition of `translate` (`atlas.contract`: `gliding and not still`), so it follows the canvases without a redraw | together |
+| The view, in the hand (a drag past 3 px, the wheel, a trackpad's ctrl-wheel pinch) | Lead | 0 | 0 | 1 to 1, no ease: the wheel zooms about the pointer (`z2 = z (1 - d) / (1 + d)`, `d` clamped to 0.5: 0.0011 a pixel, 0.04 a line, 0.01 a pixel of a pinch); the names have no transition | the pointer |
+| A wheel during a glide | Support | 0 | | the glide's target moves with the hand: it aims at the target as it is now, never restarts | |
+| The ground's contours and the names that print | Static | 180 after the view rests | 0 | re-cut and re-chosen once for the settled view (`after(180, atlasSettle)`) and redrawn in that frame; while the hand moves, the last cut is drawn | the answer |
+| The loupe's ring, threads and card | Static | | | not drawn while a glide runs (`draw.ts`: the sheet owns the glide, the loupe waits for it); then the shared card, which never slides | "The loupe" |
+| A claim being drawn | Static | 0 | 0 | the pyrite line follows the pointer 1 to 1, a vertex each 4 px | the pointer |
+| A sift, a draft, a claim standing | Static | 0 | 0 | the grains' ink changes in that frame; no name moves (they are placed on the survey, the size and the zoom step alone) | the answer |
+
+At rest the sheet draws nothing: 0 draws and 0 frame callbacks
+(`reports/atlas.md`, on the 20,000 stand-in). A survey still being made is asked
+for again every 4 s with no spinner and no skeleton.
+
+### 12. The X-Ray (Wave 2)
+
+`xray.contract` declares one transition, the papers' keys'. The log, its cursor,
+its readout and the papers' sections declare none and are cut.
+
+| Element | Role | Starts | Duration | Motion | Relationship |
+|---|---|---|---|---|---|
+| `XRAY` latching (the key, or `x`) | Feedback | 0 | 70 `out` (`reader.contract`, `LayerKey`) | down its shadow: `translate` 2 px and the 2 px shadow closing, latched down while the log is out | the boxed key |
+| The rail and the log | Static | 0 | 0 | the rail is unmounted and the log mounted in its slot in one frame; the tray and the slab do not move | a cut |
+| A paper's key (`FILES`, `RELATED`, `SWARM`) | Feedback | 0 | 70 `out` (`xray.contract`, `PaperKey`) | the same travel, latched down while its paper is open | the boxed key |
+| A paper's section opening or closing | Static | 0 | 0 | there at once, at the top of the transcript | |
+| The cursor and the scrub (a press or drag on the log, `j`, `k`, `[`, `]`) | Static | 0 | 0 | the pyrite line stands at the turn at once; one action, one commit and no fetch a step | the pointer or the key |
+| The readout | Static | 0 | 0 | drawn at the turn it reads on each step; text is never animated in a scrub, so no fade, no slide and no digit roll | the cursor |
+
+The X-Ray's budget is the keyboard's, not the eye's: 17.1 ms for `j`/`k` with the
+log on at 20,000 (`reports/xray.md`, loaded machine), 0 ms of motion.
+
 ## What does not move, and why
 
 1. Rows. They are the interface; a stagger on a list that is redrawn per
@@ -611,6 +650,11 @@ blocks do, since a key that waits on its own fade is a queue.)
 
 6. The assay's bars, the list beside a tray, the list becoming the rail, the
    reader leaving: cuts, for the reasons given at each.
+
+7. The sheet in the hand (Wave 2). A wheel, a drag and a pinch are 1 to 1: an
+   ease on them would trail the pointer, so only a jump glides.
+8. The log's cursor, readout and sections (Wave 2). A scrub is a pointer held
+   down the log; text that fades or slides while it is read is a queue.
 
 Also declined, knowingly: anticipation, ambient loops, hover lift, the 100 to
 200 ms "stillness after a sequence" (LottieFiles) that would swallow the next
@@ -626,7 +670,8 @@ pour, the toss, the streaks and the wire's ring are not played; the field's
 springs are solved to rest in one step and the strata do not morph; the loupe
 does not distort or ease (the dense pan's pane opens at once), its ring and
 card stay; the ghost arcs, which never move, are the same; sound plays only a
-commit, a lift and a turn-over. A boxed key still goes down and a switch still
+commit, a lift and a turn-over. The atlas's jumps do not glide (the view goes to its
+target at once, the names' transition is `none`). A boxed key still goes down and a switch still
 latches, with no travel between; the die does not strike and a struck plate
 arrives cool. Colour changes on hover and selection stay, because they are
 state, not motion. The list, the keyboard and the screen
