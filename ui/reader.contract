@@ -373,8 +373,12 @@ component Reader
                                       text call.output class=Fact font-size=11.5 line-height=1.55 white-space="pre-wrap" overflow-wrap="anywhere" color="ink.soft" testId="call-output"
                                   if call.cut > 0
                                     text `${call.cut} more characters not shown` class=Meta font-size=11 color="ink.soft"
-                // Below what is laid, the next turns are laid when it comes near (6 more each time).
-                if to < script.total and lazy
+                // Below what is laid, the next turns are laid when it comes near (6 more each time). With the X-Ray off
+                // this is as it was before Wave 2, which never lays it: `turnsShown < script.turns.length` is never true,
+                // since the transcript holds only the turns shown (lib/transcript.ts `toTranscript`), so a long
+                // conversation scrolls through its first six turns and stops. With the log out it works (`script.total`):
+                // a scrub's window needs its foot. Whether to mend it everywhere is a question for the director.
+                if (xrayOpen and to < script.total or turnsShown < script.turns.length) and lazy
                   for boundary in [to] key=boundary
                     view intersect=moreTurns intersect-margin="0px 0px 900px 0px" height=1 testId="more-turns"
 
