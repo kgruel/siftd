@@ -887,6 +887,7 @@ class TestSchemaStability:
         # Migration-ensured
         "conversation_stats",
         "usage_by_conv_model",  # keystone usage rollup (schema v9); conversation_stats' source
+        "tool_usage_by_conv",  # per-conversation tool counts; the statistics sweep's source
         "active_sessions",
         "pending_tags",
         "conversation_owners",

@@ -21,6 +21,7 @@ from siftd.api.stats import (
     dict_to_stats,
     db_witness,
     effective_db_mtime_ns,
+    get_stats,
     read_stats_cache,
     stats_cache_path,
     write_stats_cache,
@@ -440,10 +441,17 @@ class TestWalWitness:
         assert read_stats_cache(db_path=db_file, require_fresh=True) is None
 
 
-class TestIngestWritesCache:
-    """Integration: cmd_ingest writes the stats cache."""
+class TestIngestLeavesTheCacheToReaders:
+    """Integration: ingest no longer warms the stats cache (S7).
 
-    def test_ingest_creates_cache(self, tmp_path, monkeypatch):
+    It used to: every ingest paid a full sweep to spare the next reader one. The
+    sweep now reads the derived tier (~30 ms warm, ~270 ms cold), so the warm-up
+    cost more than the reader it anticipated — and a one-conversation ingest was
+    295 ms, of which 245 ms was the warm-up. The CLI is a tiered reader: serve,
+    then cache, then compute.
+    """
+
+    def test_ingest_does_not_write_a_cache_and_reading_still_works(self, tmp_path, monkeypatch):
         from siftd.cli import main
 
         monkeypatch.setattr("siftd.api.stats.cache_dir", lambda: tmp_path / "cache")
@@ -457,12 +465,14 @@ class TestIngestWritesCache:
         sources.mkdir()
         assert main(["--db", str(db), "ingest", "--adapter", "codex_cli", "--path", str(sources), "--quiet"]) == 0
 
-        cache = tmp_path / "cache" / "stats.json"
-        assert cache.exists()
+        assert not (tmp_path / "cache" / "stats.json").exists(), (
+            "ingest warmed the cache again: it should leave that to the reader"
+        )
 
-        restored = read_stats_cache(db_path=db)
-        assert restored is not None
-        assert restored.counts.conversations == 1
+        # ... and a reader computes the same numbers without it.
+        stats = get_stats(db_path=db)
+        assert stats.counts.conversations == 1
+        assert read_stats_cache(db_path=db) is None
 
 
 def test_refresh_uses_pre_sweep_witness_and_owner(tmp_path, monkeypatch):

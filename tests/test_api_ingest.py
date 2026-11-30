@@ -38,7 +38,7 @@ class _FakeConn:
         self.closed = True
 
 
-def test_run_ingest_returns_result_and_writes_stats_cache(tmp_path, monkeypatch):
+def test_run_ingest_returns_result_without_warming_the_stats_cache(tmp_path, monkeypatch):
     db = tmp_path / "ingest.db"
     conn = _FakeConn()
     stats = IngestStats(files_found=2, files_ingested=1)
@@ -78,7 +78,9 @@ def test_run_ingest_returns_result_and_writes_stats_cache(tmp_path, monkeypatch)
     assert result.scan_paths == []
     assert result.stats is stats
     assert result.elapsed_ms >= 0
-    assert cache_calls == [{"db": str(db)}]
+    # It used to warm the cache here; that is now the reader's job (the sweep is
+    # ~30 ms warm from the derived tier, and warming it was most of this call).
+    assert cache_calls == []
     # The #80 hook still runs before the connection closes; what it analyzes —
     # and what it skips when nothing changed — is tests/test_planner_stats.py.
     assert refreshed == [conn]

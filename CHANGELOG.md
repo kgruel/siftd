@@ -18,6 +18,11 @@ pays for it once:
   merge rebuilds exactly what it wrote. The other direction is safe too — a slice
   built here carries its own `derived_state`, and a merge never adopts it. The
   sync protocol itself is unchanged.
+- **The first write after upgrading rebuilds the derived tier once**, because the
+  statistics tier gained a table and a column: ~19 s cold on a 21k-conversation,
+  7.8 GB database (the usage rollup, which was already rebuilt by the first write,
+  is 15 s of it). Statistics read correctly afterwards; until then they are the
+  ones the rebuild wrote.
 - **The first push into an upgraded server database takes ~40-50 s** on a
   21k-conversation, 7.8 GB database with a cold page cache: one write-open, the
   derived-tier tables, one full usage-rollup build and one `ANALYZE` of the query
@@ -120,6 +125,17 @@ pays for it once:
 - `/api/v1/stats` reads through the per-owner stats cache instead of running the
   full statistics sweep per request: ~1.3 s becomes 0.3 ms, with the same
   freshness a reader had before.
+- Statistics cost what the corpus knows, not what it holds: on a
+  21k-conversation, 7.8 GB database the sweep drops from 12 s to 0.27 s cold and
+  from 0.8 s to 0.03 s warm, and the per-owner form the server's dashboard uses
+  from 10 s to 0.57 s cold and from 2.6 s to 0.2 s warm. The tool fan-out, the
+  three event-kind counts and the scoped model list now read the derived tier
+  ingest already maintains — one row per conversation and tool, and one column
+  per conversation — instead of walking every event. First write after upgrading
+  rebuilds that tier once.
+- `siftd ingest` no longer refreshes the statistics cache. With the sweep at
+  ~30 ms, the warm-up cost more than the read it anticipated: a one-conversation
+  ingest drops from ~295 ms to ~32 ms, and the statistics are computed on demand.
 - The dashboard and `/api/v1/stats` no longer show totals from before a push. The
   stats cache decided freshness from the main database file, which a commit does
   not change in WAL mode while any other connection is open — and a server always

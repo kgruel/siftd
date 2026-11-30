@@ -12,6 +12,7 @@ pytestmark = pytest.mark.serve
 from litestar.testing import TestClient
 
 from siftd.serve.app import create_app
+from siftd.storage.usage_rollup import rebuild_rollups
 from siftd.storage.sqlite import (
     create_database,
     get_or_create_harness,
@@ -48,6 +49,10 @@ def _make_team_db(path, *, conversations=None):
         )
         insert_response_content(conn, rid, 0, "text", '{"text": "hi"}')
 
+    # The derived tier, as every real bulk writer leaves it: the statistics reads
+    # (kind counts, top tools) come from it, so a fixture that skips this measures
+    # an empty tier rather than a corpus.
+    rebuild_rollups(conn)
     conn.commit()
     conn.close()
     return path

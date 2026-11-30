@@ -10,6 +10,7 @@ Two harnesses live here, and they answer different questions:
 | server under load (`serve_push.py`) | *does the server still answer while a push merges?* | `bench/serve_push.py` |
 | upgrade rehearsal (`release_rehearsal.py`) | *what does the first open of an older database cost, and does it block the loop?* | `bench/release_rehearsal.py` |
 | push cost per statement (`merge_scope.py`) | *is a push proportional to the slice or to the target?* | `bench/merge_scope.py` |
+| statistics sweep (`stats_cost.py`) | *which statement in `/api/v1/stats` costs what, and what would fix it?* | `bench/stats_cost.py` |
 | quantization spike (`quant_spike.py`) | *would a smaller vector dtype be faster, and at what accuracy?* | `bench/quant_spike.py` |
 
 Cost numbers are inputs to `docs/dev/perf-audit-2026-11-29.md` and its fix plan.
@@ -89,6 +90,19 @@ statement:
 ./dev perf-merge push --size 100 --cold --owners
 ./dev perf-merge plans
 ./dev perf-merge yardstick --cold
+```
+
+`stats_cost.py` is the same treatment for the statistics sweep: every statement
+of `get_stats` with its own cost, cold and warm, unscoped and per owner, plus the
+candidate rewrites measured side by side on the same cold copy (an index is only
+worth its build if the query can use it; `top-tools` and `kind-counts` show the
+two shapes, `index` builds the indexes cold and reports what they buy).
+
+```console
+./dev perf-stats trace        # every statement of get_stats
+./dev perf-stats sweep        # the tier rebuild, then the sweep (cold + warm)
+./dev perf-stats sweep --owners
+./dev perf-stats ingest       # the client yardstick: one conversation, run_ingest
 ```
 
 `release_rehearsal.py upgrade` is the upgrade path: it copies the server anchor,

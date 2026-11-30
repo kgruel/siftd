@@ -33,6 +33,7 @@ import sqlite3
 
 import pytest
 
+from _plans import _CORPUS_TABLES, _main_scans
 from conftest import make_db
 from siftd.api.merge import _FK_COVERAGE, merge_database
 from siftd.storage.fts import rebuild_fts_index
@@ -63,17 +64,16 @@ _CORPUS_TABLES = frozenset({
 #: keyed by `event_content.rowid` — an index redesign, deferred in S6b's write-up.
 _FTS_EXEMPT = "content_fts"
 
-_PAREN = re.compile(r"\(.*?\)")
 _SKIP_PREFIXES = ("ATTACH", "DETACH", "BEGIN", "COMMIT", "PRAGMA", "CREATE TEMP", "DROP")
 
 
 def _merge_with_plans(target, source, **kwargs):
-    """Run the merge, recording every statement and its plan as it executes.
+    """Run the merge, recording every statement and its plan afterwards.
 
-    The plan is taken *on the connection that runs it*, inside the trace callback:
-    a merge statement refers to temp tables (`_id_map`, `_fts_scope`) that only
-    exist for the duration of the transaction and to the source attached as `src`,
-    so re-planning captured text afterwards asks a different question.
+    Plans are taken on a *fresh* connection per distinct statement: a merge
+    statement refers to temp tables that only exist inside its transaction, and
+    planning on a connection that has already run part of the merge returns
+    unrelated plans (measured — it was reporting the rollup statements' plans).
     """
     statements: list[str] = []
     real_connect = sqlite3.connect
@@ -93,10 +93,6 @@ def _merge_with_plans(target, source, **kwargs):
         for conn in calls:
             conn.close()
 
-    # Planned afterwards, one *fresh* connection per distinct statement: a merge
-    # statement refers to temp tables that only exist inside its transaction, and
-    # planning on a connection that has already run part of the merge returns
-    # unrelated plans (measured — it was reporting the rollup statements' plans).
     plans: list[tuple[str, list[str]]] = []
     seen: set[str] = set()
     for sql in statements:
@@ -123,9 +119,6 @@ def _explain(target, source, sql: str) -> list[str]:
             "CREATE TEMP TABLE IF NOT EXISTS _eligible_convs (conversation_id TEXT PRIMARY KEY)"
         )
         conn.execute("CREATE TEMP TABLE IF NOT EXISTS _fts_scope (id TEXT PRIMARY KEY)")
-        # The merge fills this with the conversations it is indexing; an *empty*
-        # scope makes the plan a different question (the IN-subquery becomes a
-        # filter over a full scan of `events`), which is not what the merge runs.
         conn.execute("INSERT OR IGNORE INTO _fts_scope SELECT id FROM main.conversations")
         try:
             return [row[-1] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}")]
@@ -133,49 +126,6 @@ def _explain(target, source, sql: str) -> list[str]:
             return [f"unplannable: {exc}"]
     finally:
         conn.close()
-
-
-def _relations(sql: str) -> dict[str, tuple[str, str]]:
-    """alias (or bare name) -> (schema, table) for the FROM/JOIN items in `sql`."""
-    found: dict[str, tuple[str, str]] = {}
-    for match in re.finditer(
-        r"\b(?:FROM|JOIN)\s+(?:(src|main)\s*\.\s*)?([A-Za-z_]\w*)"
-        r"(?:\s+(?:AS\s+)?([A-Za-z_]\w*))?",
-        sql,
-        re.I,
-    ):
-        schema, table, alias = match.group(1), match.group(2), match.group(3)
-        if alias and alias.upper() in {
-            "ON", "USING", "WHERE", "LEFT", "JOIN", "CROSS", "INNER", "GROUP", "ORDER",
-            "LIMIT", "SELECT", "AND", "OUTER", "NATURAL", "UNION", "AS",
-        }:
-            alias = None
-        found[(alias or table).lower()] = (schema.lower() if schema else "", table.lower())
-    return found
-
-
-def _main_scans(sql: str, plan: list[str]) -> list[str]:
-    """Plan lines that SCAN a relation this module treats as corpus-sized."""
-    relations = _relations(sql)
-    src_tables = {table for schema, table in relations.values() if schema == "src"}
-    scans: list[str] = []
-    for line in plan:
-        if not line.upper().startswith("SCAN"):
-            continue
-        item = _PAREN.sub("", line[4:]).strip().split()[0].rstrip(",").lower()
-        if item in {"(", "constant", "row", "1"} or item.isdigit():
-            continue
-        schema, table = relations.get(item, ("main", item))
-        if table == _FTS_EXEMPT or schema == "src":
-            continue
-        if schema == "" and table in src_tables and f"main.{table}" not in sql.lower():
-            # An un-aliased `src.x` prints bare, exactly like a `main.x` would; a
-            # statement that references both without aliases would be ambiguous
-            # here, and is treated as main (the conservative reading).
-            continue
-        if table in _CORPUS_TABLES:
-            scans.append(f"{line}  [{' '.join(sql.split())[:90]}]")
-    return scans
 
 
 def _conversation_count(db) -> int:
@@ -245,7 +195,7 @@ class TestMergePlans:
         assert plans, "the merge ran no plannable statements"
         bad: list[str] = []
         for sql, lines in plans:
-            bad.extend(_main_scans(sql, lines))
+            bad.extend(_main_scans(sql, lines, exempt=frozenset({_FTS_EXEMPT})))
         assert not bad, "corpus-sized scans in the push path:\n" + "\n".join(bad)
 
     def test_no_corpus_table_is_scanned_when_owner_scoped(self, scoped_pair):
@@ -253,7 +203,7 @@ class TestMergePlans:
         assert plans, "the merge ran no plannable statements"
         bad: list[str] = []
         for sql, lines in plans:
-            bad.extend(_main_scans(sql, lines))
+            bad.extend(_main_scans(sql, lines, exempt=frozenset({_FTS_EXEMPT})))
         assert not bad, "corpus-sized scans in the owner-scoped push path:\n" + "\n".join(bad)
 
     def test_the_check_can_see_a_scan_when_there_is_one(self):
