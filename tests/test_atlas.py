@@ -347,3 +347,27 @@ class TestStandingSurvey:
 
 def _names() -> list[str]:
     return [f"{topic}{n}" for topic in TOPICS for n in range(9)]
+
+
+def test_a_conversations_first_chunks_are_found_through_its_own_index(archive):
+    """Through ``idx_chunks_type`` each lookup walks every chunk of the type (minutes at 20,000 conversations)."""
+    from siftd.storage.atlas_vectors import CHUNK_HEADS_SQL
+
+    conn = open_embeddings_db(archive.embed_db, read_only=True)
+    try:
+        plan = " ".join(row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + CHUNK_HEADS_SQL, ("x", "exchange", 3)))
+    finally:
+        conn.close()
+    assert "idx_chunks_conversation" in plan and "idx_chunks_type" not in plan
+
+
+def test_a_workspace_named_like_an_id_never_leads_a_name():
+    from siftd.api.atlas import _place_name
+    from siftd.embeddings.atlas import reads_as_name
+
+    assert not reads_as_name("agent-ae4c166f39f9c6792") and reads_as_name("web3-app") and reads_as_name("siftd")
+    name = _place_name(None, ["vectors", "index"], {"name": "agent-ae4c166f39f9c6792"}, {"name": "claude_code"}, set())
+    assert name == "vectors / index"
+    taken = {"vectors / index"}
+    assert _place_name(None, ["vectors", "index"], {"name": "agent-ae4c166f39f9c6792"}, {"name": "claude_code"}, taken) \
+        == "vectors / index / claude_code"

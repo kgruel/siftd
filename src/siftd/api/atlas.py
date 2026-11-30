@@ -586,7 +586,7 @@ def _survey_places(view: _View, M, Y, labels, db: Path, embed: Path) -> list[dic
         workspace = {"name": leaf, "path": ws, "share": round(ws_n / size, 2)} if ws else None
         harness = {"name": hs, "share": round(hs_n / size, 2)} if hs else None
         shares[c] = (workspace, harness)
-        leads[c] = leaf if ws and ws_n / size >= 0.6 else None
+        leads[c] = leaf if ws and ws_n / size >= 0.6 and maths.reads_as_name(leaf) else None
         strike_own[c] = set(maths.WORD.findall(leaf or "")) | ({leaf} if leaf else set())
         named_by = nearest[c][:SAMPLE_TERMS_FROM]
         docs[c] = [person_opening(text) for r in named_by for text in heads.get(ids[r], [])]
@@ -629,8 +629,10 @@ def _place_name(
         return a in b or b in a
 
     candidates: list[str] = []
+    from siftd.embeddings.atlas import reads_as_name
+
     for word in [*words, (workspace or {}).get("name"), (harness or {}).get("name")]:
-        if word and not any(same(word, c) for c in [*candidates, *([lead] if lead else [])]):
+        if word and reads_as_name(word) and not any(same(word, c) for c in [*candidates, *([lead] if lead else [])]):
             candidates.append(word)
     terms = [w for w in candidates if w in words]
     parts = [lead, *terms[:1]] if lead else terms[:2]

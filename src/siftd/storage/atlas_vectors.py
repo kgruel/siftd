@@ -24,6 +24,13 @@ from siftd.storage.sql_helpers import batched_in_query, table_exists
 
 _REQUIRED_COLUMNS = frozenset({"conversation_id", "chunk_type", "embedding", "text"})
 
+#: The unary ``+`` keeps ``idx_chunks_type`` out of the plan: with it, SQLite walks
+#: every chunk of the type in rowid order to find one conversation's (measured: about
+#: ten minutes for 2,000 lookups on a 455,838-chunk index, against milliseconds).
+CHUNK_HEADS_SQL = (
+    "SELECT text FROM chunks WHERE conversation_id = ? AND +chunk_type = ? ORDER BY rowid LIMIT ?"
+)
+
 
 def index_meta(conn: sqlite3.Connection) -> dict[str, str]:
     """The identity keys of the index (``built_at``, ``backend``, ``model``, ``dimension``, ``schema_version``)."""
@@ -171,17 +178,11 @@ def fetch_chunk_heads(
 ) -> dict[str, list[str]]:
     """The text of each conversation's first ``per`` chunks of ``chunk_type``, in stored order.
 
-    One indexed lookup a conversation, reading only the texts it returns.
+    One lookup a conversation on its index, reading only the texts it returns.
     """
     out: dict[str, list[str]] = {}
     for cid in conversation_ids:
-        texts = [
-            row[0]
-            for row in conn.execute(
-                "SELECT text FROM chunks WHERE conversation_id = ? AND chunk_type = ? ORDER BY rowid LIMIT ?",
-                (cid, chunk_type, per),
-            )
-        ]
+        texts = [row[0] for row in conn.execute(CHUNK_HEADS_SQL, (cid, chunk_type, per))]
         if texts:
             out[cid] = texts
     return out

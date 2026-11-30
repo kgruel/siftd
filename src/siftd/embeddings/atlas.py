@@ -427,6 +427,11 @@ def place_terms(
     return out
 
 
+def reads_as_name(word: str | None) -> bool:
+    """False for a word that is mostly an id (an agent worktree's ``agent-ae4c166f39f9c6792``): over four digits."""
+    return bool(word) and sum(ch.isdigit() for ch in word or "") <= 4
+
+
 def ascii_leaf(path: str | None) -> str | None:
     """A workspace path's last component, ASCII only, lowercase; None when nothing is left."""
     if not path:

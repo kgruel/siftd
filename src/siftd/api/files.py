@@ -5,9 +5,9 @@ conversation's own files are read on the request (one indexed query). The
 conversations that touched the same files come from an in-memory path index
 built once from every file touch in the archive and then brought up to date
 with the touches added since (``events`` rows past its high-water mark). The
-first build always runs off the request; a request waits at most
-:data:`WAIT_SECONDS` for it, then answers ``shared_status: "building"`` with
-``shared`` empty until it is ready.
+first build always runs off the request; the request that starts it waits at
+most :data:`WAIT_SECONDS` for it, and every answer until it is ready says
+``shared_status: "building"`` with ``shared`` empty.
 
 Coverage is stated, not hidden: a harness that records no file tool calls
 (Codex CLI edits through the shell) says ``recorded: false`` with a note.
@@ -145,6 +145,7 @@ def _path_index(conn, db: Path) -> _PathIndex | None:
                 index.add(rows, harnesses_of(conn, {r["conversation_id"] for r in rows}))
                 index.high_water = high_water
                 return index
+    started = None
     with _LOCK:
         running = _BUILDS.get(key)
         if running is None or not running.is_alive():
@@ -159,10 +160,11 @@ def _path_index(conn, db: Path) -> _PathIndex | None:
                     with _LOCK:
                         _BUILDS.pop(key, None)
 
-            running = threading.Thread(target=build, name="siftd-path-index", daemon=True)
-            _BUILDS[key] = running
-            running.start()
-    running.join(WAIT_SECONDS)
+            started = threading.Thread(target=build, name="siftd-path-index", daemon=True)
+            _BUILDS[key] = started
+            started.start()
+    if started is not None:
+        started.join(WAIT_SECONDS)  # only the request that starts the build waits for it
     with _LOCK:
         return _INDEXES.get(key)
 

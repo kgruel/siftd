@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 217 | 3807 |
+| `tests/` | 217 | 3809 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 18 | 103 |
 | `tests/cli/` | 31 | 700 |
@@ -150,7 +150,7 @@ docstring so its row is meaningful.
 | [test_api_tags_edges.py](test_api_tags_edges.py) | 2 | — |
 | [test_api_tags_mutation.py](test_api_tags_mutation.py) | 13 | — |
 | [test_assembled_storage.py](test_assembled_storage.py) | 4 | What the assembler produces is what storage can keep, in the order it arrived. |
-| [test_atlas.py](test_atlas.py) | 26 | The atlas survey and related conversations over a tiny embeddings index: statuses, shape, kin, names, caches, owners. |
+| [test_atlas.py](test_atlas.py) | 28 | The atlas survey and related conversations over a tiny embeddings index: statuses, shape, kin, names, caches, owners. |
 | [test_attributes.py](test_attributes.py) | 6 | Tests for storage/attributes.py — set_attribute / get_attributes and downstream consumers. |
 | [test_auth.py](test_auth.py) | 4 | Tests for siftd.api.auth — token acquisition. |
 | [test_auto_index_hook.py](test_auto_index_hook.py) | 22 | Tests for the post-ingest auto-index hook (base lane — collaborators stubbed). |
