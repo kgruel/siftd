@@ -83,7 +83,8 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S6b | scope the merge: per-row parent/owner probes, generated FK channel, FTS prune skip | **merged** (`f543b928`) |
 | S7 | the stats calculation: derived tier for counts and tool fan-out; ingest stops warming the cache | **merged** (`9b0b4969`) |
 | S7b | upgrade reads: column probes + a real 0.14.0 fixture across the read surface | **merged** (`95fd45ac`) |
-| **S8** | **keyword search at server scale** (6,352 statements per query; audit #14's recall `GROUP BY` + `OR` fallback) | queued |
+| S8a | search at server scale: paged recall, tag-chip index, statement/plan pins | **merged** (`perf/s8a-search-scale`) |
+| **S8b** | **the FTS prune** (carried from S6b) — design settled below, not built | **next** | (6,352 statements per query; audit #14's recall `GROUP BY` + `OR` fallback) | queued |
 | S5 | ingest batching + `orjson` codec shim | queued |
 | wrap-up | whole suite on the server anchor, cold, under a 4 GB `systemd-run --scope` cap; re-rank audit #10–#21 and Tier 2 | queued |
 
@@ -485,52 +486,152 @@ The tier rebuild is what the first push gained (~19 s cold, of which the tool ta
 is 3 s), and S6b is what the second push lost. Health stayed off the loop
 throughout: 162 ms worst gap against a 10 s container timeout.
 
-### S8 — keyword search at server scale (+ the FTS prune, carried from S6b)
+### S8a — landed: the recall path stops reading content, and the tag chips stop scanning
 
-**Defining, carried from S6b:** the `content_fts` prune is Θ(index).
-`content_fts.conversation_id` is FTS5 UNINDEXED, so the delete that replaces a
-conversation — the server's *most common* push, a live session re-sent — scans the
-whole index. Measured by the reviewer on `perf-merge push --size 1 --mode replace
---runs 2`: 188 ms warm total, of which **147.5 ms is one `content_fts_content`
-range scan**; cold, one such scan was 2.65 s in the S6b Δ=1 measurements. The fix
-is an external-content FTS table keyed by `event_content.rowid`, which turns the
-prune into a rowid `IN` (and shrinks the index by dropping the duplicated text).
-Measure it in **replace mode, cold**, and report the before/after the same way S6b
-did.
+#### What the 6,352 statements actually were
 
-**Also defining:** `server.search.fts` is 6,352 statements per query on the server
-anchor — a per-hit enrichment loop issuing one statement per row. Statement count
-is the CI-visible signal here; wall time is 163-172 ms warm, much worse cold on the
-server's disk.
+The audit's "6,352 statements per query, a per-hit loop" was a misdiagnosis, and
+the trace says so plainly. For `search_view("error handling", mode="fts")` on the
+server anchor, 5,823 of the 6,355 statements were FTS5's own
+`SELECT sz FROM content_fts_docsize WHERE id=?` — **one per matching row**, because
+bm25 scores every candidate and each score needs that document's length. Another
+50 read `content_fts_content` (the returned rows, for `snippet()`). Our own code
+issued ~430, and almost all of those were the create-if-missing write-open that
+`_capture_search` pays when search logging is on.
 
-**Ride-along:** the audit's deferred #14 — the recall path's `GROUP BY MIN(rank)`
-with `OR` fallback and `conversation_id` unindexed in the FTS index.
+So the count is O(matching rows) — a function of the query's selectivity (and the
+index), not of the corpus and not of the limit — and it is the floor for exact
+bm25. What we *can* change is how much content has to be read to answer, and that
+is where the recall path was burning itself.
 
-**Plan question to answer before starting: what kind of migration is an
-external-content `content_fts`?** It replaces the table, so it is not a
-create-if-missing side table. The three options, and the reasoning to settle first:
+#### The recall path (audit #14): `GROUP BY MIN(rank)` read the index's content
 
-* **Schema-version bump** is the honest label if the *shape* of a user-visible
-  index changes and old and new code cannot share a file — that is the case here:
-  a HEAD build reading a v16 database would find an FTS table it does not
-  understand (or worse, treat a `content=`-backed table as the plain one). But a
-  bump costs every user a migration pause on first open, and this campaign has
-  kept `SCHEMA_VERSION` at 16 deliberately.
-* **Lazy rebuild** (`derived_state` flag + rebuild on next write) is S2a's
-  machinery and is probably the right vehicle: the index is derived data, a dirty
-  flag already covers it, and `doctor`'s `fts-tripwire` already counts drift. The
-  cost is one 1.26M-row reindex on the server, which currently takes ~11 s warm /
-  more cold — measurable with `bench/stats_cost.py`-style tracing, and it can ride
-  the same first-write rebuild that S7 just made routine.
-* **Create-if-missing** is *not* enough by itself: it would leave the old table in
-  place for anyone who reads before writing, and the new name would have to
-  coexist with the old one, doubling the disk.
+`SELECT conversation_id … GROUP BY conversation_id ORDER BY MIN(rank) LIMIT n` is
+the direct expression of "best hit per conversation", but `conversation_id` is an
+FTS5 **UNINDEXED** column: reading it means fetching that row's content from
+`content_fts_content` (307 MB on the anchor). Grouping therefore read the content
+of *every match*. Head to head on the anchor, one common two-token query (5,823
+matches):
 
-Open sub-question for the version-skew story: `_populate_slice` carries
-`content_fts` rows? It does not (the slice rebuilds FTS locally), so a slice built
-by an old client carries no index and the receiving build rebuilds it — which is
-why the FTS shape can change without a protocol change. Confirm that before
-choosing, because it is what makes a lazy rebuild safe across skew.
+| shape | cold | warm | statements |
+|---|---|---|---|
+| `GROUP BY conversation_id ORDER BY MIN(rank) LIMIT 80` | 1,324 ms | 29.2 ms | 11,587 |
+| paged `ORDER BY rank LIMIT 320`, de-duplicated in `_fts5_conversation_ids_ordered` | **147 ms** | **9.0 ms** | **6,132** |
+
+Same conversations, same order, same distinctness (the oracle in
+`tests/test_search_scale.py` compares against the grouped query). A rare term is
+unchanged: 11 statements either way, 2.6 → 0.0 ms.
+
+#### `enrich_tags` scanned every tag assignment
+
+`WHERE ta.target_id IN (…)` cannot use the index it has, `(target_kind, target_id)`
+— a leading-column miss — so attaching chips to ten hits read all 272k tag rows:
+**82 ms** of a 216 ms search. Adding `target_kind IN ('prompt','response',
+'tool_call','exchange')` makes it index-driven (ULIDs are unique across tables, so
+the predicate can only exclude rows that could never match a chunk's `event_id`).
+
+#### After, on the server anchor
+
+| | before | after |
+|---|---|---|
+| `search_view("error handling")`, cold | 1,159 ms † | 390 ms |
+| `search_view("error handling")`, warm | 216 ms | **43 ms** |
+| `search_view("zeugma")` (rare), cold | 138 ms † | 150 ms |
+| `search_view("zeugma")`, warm | 29 ms | 26 ms |
+| `fts5_recall_details("error handling", 80)` | 1,324 ms cold / 11,587 stmts | **147 ms / 6,132** |
+
+† measured before the change on the same anchor, page cache cold between runs.
+Rare-term numbers are unchanged by design: with no matches there is nothing to
+read.
+
+#### Pinned, not measured
+
+`tests/test_search_scale.py` (8): the paged recall equals the grouped oracle;
+the result limit is respected and conversations are distinct; a no-match query
+says so; our own statement count does not grow with the corpus (8 vs 40
+conversations, identical) and grows with `n` at a bounded slope; FTS5's own
+statements are bounded by `matches + 400`; and no statement of ours scans a corpus
+table **except one, asserted by name** (`test_the_exemption_is_the_one_recorded_scan`).
+
+#### Deferrals from this slice
+
+- **The derivative-tag default materialises every conversation id.** Excluding a
+  few hundred derivative conversations builds the set of all 20,668 remaining ids
+  (one `SCAN conversations`, ~12 ms, plus a 20k-element set) and then post-filters
+  a `n*5` window. The fix is to pass an *exclusion* through `resolve_candidates`
+  into the vector path, whose `conversation_ids` argument is an include-set — a
+  type change in the filter contract, not a query tweak. It is the single exemption
+  the plan test allows, and the test fails if a second appears.
+- **`search_view` write-opens when search logging is on** (`_capture_search`), which
+  costs the create-if-missing chain (~250 statements) plus a write lock on a read
+  path. Logging is config-gated and the cost is O(1), so it is only listed here.
+
+### S8b — the prune: design note (not built)
+
+The problem, unchanged: `content_fts.conversation_id` is FTS5 UNINDEXED, so the
+delete that replaces a conversation — the server's most common push, a live session
+re-sent — scans the whole index. Measured by the reviewer on `perf-merge push
+--size 1 --mode replace --runs 2`: 188 ms warm total, **147.5 ms in one
+`content_fts_content` range scan**; cold, one such scan was 2.65 s in S6b's Δ=1
+measurements. Disk on the anchor (`dbstat`): `content_fts_content` 307 MB,
+`content_fts_data` 87 MB, `event_content` 1,891 MB.
+
+Three routes, and what was measured for each.
+
+**(1) External content (drop the 307 MB).** Converted the anchor copy for real:
+a view over `event_content` (because `text_content` is *derived* —
+`json_extract(content, '$.text')` — not a stored column), then
+`content='event_content_text', content_rowid='rowid'` and a 1.26M-row rebuild. It
+works: 1,264,847 docs, matches unchanged. But:
+
+- **`text_content` is computed, not stored**, so `snippet()`/`highlight()` would
+  re-`json_extract` on every read, and the view has to be maintained forever (any
+  future column becomes a view change).
+- **Rollback is the open question.** The server image is `:latest` from `main`;
+  the safety net is redeploying an older sha, and 0.14.0 refuses a newer
+  `user_version`. Shape detection leaves the version at 16, so an old build *would*
+  open the file. I tested 0.14.0's **insert** into the converted table on a
+  synthetic copy (`uvx --from siftd==0.14.0`, v0.14.0 fixture): it did not error,
+  indexed the new rows, and `integrity-check` passed — but *only because the FTS
+  auto-rowids happened to keep pace with `event_content`'s*, which is luck rather
+  than contract. The **delete** half (`DELETE FROM content_fts WHERE
+  conversation_id = ?` after the content rows are gone) I could not exercise: my
+  fixture's ingest kept skipping the replacement as a duplicate path. **So the one
+  answer that decides this option — "does an old build silently corrupt the index
+  when it deletes" — is still unmeasured, and until it is, external content cannot
+  be called rollback-safe.**
+
+**(3) Rowid alignment (keep the table's shape).** If each FTS row's rowid equals
+its `event_content.rowid`, the prune is `DELETE FROM content_fts WHERE rowid IN
+(<the conversation's content rowids, captured before the cascade>)` — FTS5 rowid
+lookups, O(conversation), and the table definition never changes, so an old build
+keeps working (slow, correct). The measurement that matters: **on the anchor the
+two rowid spaces are already identical** — both 1,264,847 rows, `min/max` 1/1,264,847
+each, and sampled rows name the same content row — because a pull appends to both
+in lockstep. Nothing enforces it (the insert does not set rowids; today's index has
+never lost an `event_content` row), so it is coincidence that survives only until
+a replacement deletes content. Making it a contract means: insert with explicit
+`rowid = ec.rowid`, rebuild with explicit rowids, and mark the alignment in
+`derived_state` so a rebuild after an old build drifted it re-aligns.
+
+**(2) Version bump.** The loud option: it makes a rollback fail *visibly* instead
+of silently, at the cost of a migration pause on first open for everyone, and this
+campaign has held `SCHEMA_VERSION` at 16 deliberately.
+
+**Recommendation: (3), with (1) revisited only if the 307 MB matters later.**
+
+- (3) keeps the file shape, so the rollback story stays "old build opens it and is
+  slow", which is a property that can be *demonstrated* today (0.14.0's plain
+  insert and delete are both valid on the plain table — that is what it does now).
+- (1) needs the delete-compatibility experiment before it can be called safe, pays
+  a permanent view for a derived column, and re-extracts JSON on every snippet.
+- (2) is the fallback if (1) is ever chosen; it is not needed for (3).
+
+Before building (3): verify `INSERT INTO content_fts(rowid, …)` keeps FTS5 happy
+with explicit rowids under `INSERT OR IGNORE`/dedup, and that the one-time reindex
+can be done lazily (marker + rebuild at the first write) — the same vehicle S7 used,
+whose cost on the anchor is ~20 s cold for the whole tier and would be one FTS
+rebuild (~11 s warm for 1.26M rows) here.
 
 ### S5 — ingest batching + the `orjson` shim
 

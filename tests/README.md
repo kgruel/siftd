@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 220 | 3900 |
+| `tests/` | 221 | 3908 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 18 | 103 |
 | `tests/cli/` | 31 | 699 |
@@ -281,6 +281,7 @@ docstring so its row is meaningful.
 | [test_search_log.py](test_search_log.py) | 14 | Tests for search-log storage: search_events + search_opens side tables. |
 | [test_search_render.py](test_search_render.py) | 12 | Tests for the painted search renderer (painted_bridge.render_search_block). |
 | [test_search_rrf.py](test_search_rrf.py) | 26 | Slice-4 RRF hybrid engine: fusion, threshold rewire, fts normalization, degrade. |
+| [test_search_scale.py](test_search_scale.py) | 8 | What a search costs, and what it must not start costing. |
 | [test_search_serializer_drift.py](test_search_serializer_drift.py) | 5 | Anti-drift tests for search dataclass serialization. |
 | [test_serialization_ingest_backfill.py](test_serialization_ingest_backfill.py) | 3 | Anti-drift tests for ingest/backfill result serialization. |
 | [test_serialization_tags.py](test_serialization_tags.py) | 3 | — |

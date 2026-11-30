@@ -24,7 +24,7 @@ from siftd.domain.search_types import (
     SearchView,
 )
 from siftd.errors import UserInputError
-from siftd.storage.filters import EVENT_TAG_KINDS
+from siftd.storage.filters import ELEMENT_TAG_KINDS, EVENT_TAG_KINDS
 from siftd.storage.queries import (
     ExchangeRow,
     fetch_all_conversation_ids,
@@ -482,10 +482,18 @@ def enrich_tags(conn: sqlite3.Connection, results: list[SearchChunk]) -> None:
     if not event_ids:
         return
     placeholders = ",".join("?" * len(event_ids))
+    elements = ",".join(f"'{kind}'" for kind in sorted(ELEMENT_TAG_KINDS))
+    # The kind predicate is load-bearing, not decorative: the index is
+    # (target_kind, target_id), so filtering on target_id alone cannot use it and
+    # the read becomes a scan of every tag assignment (82 ms on the production
+    # anchor, for ten ids). A chunk's event_id is an event, and events are exactly
+    # these kinds — ULIDs are unique across tables, so the predicate can only
+    # exclude rows that could never have matched.
     rows = conn.execute(
         f"SELECT ta.target_id, tg.name FROM tag_assignments ta "
         f"JOIN tags tg ON tg.id = ta.tag_id "
-        f"WHERE ta.target_id IN ({placeholders}) ORDER BY tg.name",
+        f"WHERE ta.target_id IN ({placeholders}) "
+        f"AND ta.target_kind IN ({elements}) ORDER BY tg.name",
         event_ids,
     ).fetchall()
     by_id: dict[str, list[str]] = {}

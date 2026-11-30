@@ -65,6 +65,13 @@ pays for it once:
   from 759 ms to 59 ms in-process and from 1,155 ms to ~500 ms end to end. It no
   longer parses live session logs to exclude active conversations — it asks the
   scanner which paths are live and resolves them through the database.
+- Keyword search stopped reading the search index's content to rank it: the
+  recall path (`GROUP BY conversation_id ORDER BY MIN(rank)`) read the *content*
+  row of every match, because `conversation_id` is an FTS5 UNINDEXED column. On a
+  21k-conversation, 7.8 GB database a common two-token query's recall drops from
+  1.3 s to 0.15 s cold (11,587 statements to 6,132), and a full keyword search
+  from ~216 ms to ~43 ms warm. Tag chips on results no longer scan every tag
+  assignment (82 ms to ~1 ms).
 - Keyword search no longer audits the whole FTS index on every query: ~510 ms
   down to ~260-310 ms end to end and 7.5 MB less peak RSS. Triggers record
   whether a write has landed that no indexer covered, and the `fts-stale` caveat
