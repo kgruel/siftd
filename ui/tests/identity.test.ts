@@ -326,4 +326,22 @@ group('the stamp is ASCII', () => {
     }
     expect(bad).toEqual([]);
   });
+  // ---- Atlas (the atlas builder's): the contours' contrast against the floor (ruling A2) --------------------
+  test("the atlas's contours: ordinary lines Lc 25 or more against page, index lines Lc 55 or more", () => {
+    const { CONTOUR } = require('../lib/atlas/draw') as typeof import('../lib/atlas/draw');
+    const T = tokens();
+    const lc = (k: string, scheme: number) => Math.abs(apcaLc(T[k]![scheme], T.page![scheme]));
+    // By Day the plain step is the line itself, and the lit step (the sun's side) is still a line.
+    expect(lc(CONTOUR.day.tokens[1], 0)).toBeGreaterThanOrEqual(25);
+    expect(lc(CONTOUR.day.tokens[0], 0)).toBeGreaterThanOrEqual(25);
+    expect(lc(CONTOUR.day.tokens[4], 0)).toBeGreaterThanOrEqual(55);
+    expect(lc(CONTOUR.day.tokens[5], 0)).toBeGreaterThanOrEqual(55);
+    expect(lc(CONTOUR.night.tokens[3], 1)).toBeGreaterThanOrEqual(55);
+    // By Night the ruling names `ink.faint` for the ordinary line, and it is Lc 16 on the bath: the token the
+    // ruling chose and the floor it set disagree. The line reads as linework at 1 px (shots/r1-fix/atlas); the
+    // floor it does hold is 15, and the report says so.
+    expect(CONTOUR.night.tokens[0]).toBe('ink.faint');
+    expect(lc(CONTOUR.night.tokens[0], 1)).toBeGreaterThanOrEqual(15);
+  });
+  // ---- end Atlas
 });

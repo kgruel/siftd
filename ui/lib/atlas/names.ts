@@ -1,18 +1,28 @@
 // The names on the sheet: which print, and where, at the view as it last settled. Pure: no clock, no drawing.
 //
-// A place's name is a stamp at its summit with its spot height under it (a small triangle and the count of
-// grains there, in Martian Mono). Large places first; one prints only where it overlaps nothing printed
-// before it and stands inside the map; zoomed in, more find room. Close in (or with few grains in view),
-// the costliest few kept grains in view carry their titles, set beside the grain where they overlap nothing.
-// The view places each block from its anchor in sheet units and the offsets here, so a name moves with the
-// ground under the hand and only the choice of which print waits for the view to settle.
+// A place's name stands on open ground beside its place: clear of every grain by NAME_CLEAR px, of every other
+// name, of the sheet's keys and of the neatline. The positions round the place are tried the sun's side first
+// (upper left), then round the compass, and the first clear one is taken; a name that cannot stand clear at this
+// view does not print at it (the gazetteer still names it). So no name ever covers a grain, and nothing is cut
+// from a grain to make room: the sheet knocks out its linework alone behind a name (draw.ts), 2 px round it.
+//
+// Which: first every island (a connected piece of the first level's ground) is named by its largest place, the
+// islands largest first; then every other place by size. No quota: the only limit is collision.
+//
+// How: a place whose name begins with its workspace (`siftd / pan`) sets the workspace as the stamp (capitals,
+// spaced) and the term beneath; any other name is terms both (`lean / interop`), set on the term line alone in
+// the telemetry face, with no stamp. The five largest places on the survey are stamped at 22 px, the rest at 11.
+// The spot height's figure is the term line's last word; its triangle is on the ground at the place's summit, and
+// a 1 px leader joins the name to it (draw.ts), since the name stands off the summit.
 import { monoWidth, sansWidth, stampWidth } from '../type';
 import { COLLAR, toPxX, toPxY, type View } from './view';
 
-/** A name's block: the stamp's line, the gap, the spot height's line (px). */
-export const NAME_LINE = 12, HEIGHT_LINE = 13, NAME_PAD = 2, NAME_GAP = 1;
-/** Room left between two names (px), and the map's area a name is given (px²): the whole sheet prints about one name a square this size, so it stays a map to read, not a list. */
-export const NAME_ROOM = 6, NAME_AREA = 42000;
+/** A name's distance from any grain (px), and from another name. */
+export const NAME_CLEAR = 6, NAME_ROOM = 4;
+/** The name block: padding inside its 1.5 px (transparent at rest) border, the stamp's line at 11 and at 22, the term line. */
+export const BLOCK_PAD_X = 4, BLOCK_PAD_Y = 2, BLOCK_BORDER = 1.5, STAMP_LINE = 12, BIG_LINE = 24, TERM_LINE = 13, LINE_GAP = 1;
+/** The rare large stamp: this many of the largest places on the survey, at 22 px, spaced 4 px. */
+export const BIG = 5, BIG_PX = 22, BIG_TRACK = 4;
 /** A title: Schibsted Grotesk 500 at 12 px on a 15 px line, at most this wide. */
 export const TITLE_PX = 12, TITLE_LINE = 15, TITLE_MAX = 230;
 /** Titles print zoomed in past this, at most TITLES of them; a title that is a bare command (`/clear`) or a word or two is not one. */
@@ -20,26 +30,42 @@ export const TITLE_ZOOM = 3, TITLES = 6;
 export const titled = (s: string): boolean => { const t = s.trim(); return t.length >= 12 && !t.startsWith('/') && t.split(/\s+/).length >= 3; };
 /** The sheet's keys stand in its lower left corner (atlas.contract `atlas-keys`): no name prints over them (px, from the box's corner). */
 export const KEYS_BOX = { left: 28, bottom: 28, w: 200, h: 26 } as const;
+/** The raster grains are entered in to keep names clear of them (px a cell). */
+export const RASTER = 2;
 
 export interface PlaceIn {
   id: number;
   name: string;
+  /** Its workspace's name ('' when none holds most of it). */
+  workspace: string;
   size: number;
-  /** Its summit, sheet units. */
+  /** Its summit (the spot height), sheet units. */
   x: number;
   y: number;
+  /** The box round its grains, and round its island's (the places sharing its ground), sheet units: a name stands outside the island. */
+  box: [number, number, number, number];
+  around: [number, number, number, number];
+  /** Its island (connected first-level ground; a place on none is its own). */
+  island: number;
   token: string;
   on: boolean;
+  /** Among the BIG largest on the survey. */
+  big: boolean;
 }
 export interface GrainIn { id: string; title: string; cost: number; x: number; y: number; r: number }
+/** A grain in view as drawn: its place in px and its half-size. */
+export interface Spot { x: number; y: number; r: number }
 
 export interface Label {
   key: string;
   kind: string;
   place: number;
   id: string;
+  /** The stamp ('' when the name is terms only), the term line's words. */
   text: string;
+  term: string;
   token: string;
+  /** The anchor: the summit (a place) or the grain (a title), sheet units; the block's offset from it (px) and size. */
   x: number;
   y: number;
   dx: number;
@@ -47,58 +73,54 @@ export interface Label {
   w: number;
   h: number;
   track: number;
+  /** The stamp's size (11 or 22) and its line. */
+  px: number;
   tone: string;
   height: string;
   on: boolean;
-  /** A two-part name's second part (its distinctive term), set quieter under the stamp; ''. */
-  term: string;
 }
 
 type Box = [number, number, number, number];
 const overlaps = (a: Box, b: Box, room: number) => a[0] < b[2] + room && b[0] < a[2] + room && a[1] < b[3] + room && b[1] < a[3] + room;
 
 /** The longest stamp and term a name sets (characters); longer is cut at a word or a hyphen and ends in `.`. */
-export const STAMP_MAX = 18, TERM_MAX = 24;
+export const STAMP_MAX = 18, TERM_MAX = 28;
 const cut = (s: string, max: number): string => {
   if (s.length <= max) return s;
   const at = Math.max(s.lastIndexOf('-', max - 1), s.lastIndexOf(' ', max - 1));
   return `${(at >= max / 2 ? s.slice(0, at) : s.slice(0, max - 1)).trim()}.`;
 };
-/**
- * A place's name as the sheet sets it. The wire's name is lowercase, its parts joined by ` / ` (the workspace
- * first when one holds most of the place, then a distinctive term): the first part is the stamp (Departure
- * Mono's ASCII capitals), the rest the term, set quieter beneath it in the telemetry face, as written.
- */
-export function nameParts(name: string): { stamp: string; term: string } {
-  const parts = name.split(' / ').map((p) => p.replace(/\s+/g, ' ').trim()).filter((p) => p !== '');
-  if (parts.length === 0) return { stamp: '', term: '' };
-  // ASCII only on the stamp: anything else is dropped (the face has no glyph for it).
-  const stamp = cut(parts[0]!.toUpperCase().replace(/[^\x20-\x7e]/g, ''), STAMP_MAX);
-  return { stamp, term: cut(parts.slice(1).join(' / '), TERM_MAX) };
-}
-export const stampOf = (name: string): string => nameParts(name).stamp;
 
-/** The tracking a name is spaced by, by its place's size against the largest: wide for the big, tight for the small (whole px); a long name is never spaced. */
+/**
+ * A place's name as the sheet sets it. The stamp is used only for a workspace: when the name begins with the
+ * place's workspace and ` / `, that workspace is the stamp (ASCII capitals) and the rest the term; any other
+ * name is terms throughout and sets no stamp.
+ */
+export function nameParts(name: string, workspace = ''): { stamp: string; term: string } {
+  const clean = name.replace(/\s+/g, ' ').trim();
+  if (workspace !== '' && clean.startsWith(`${workspace} / `)) {
+    const stamp = cut(workspace.toUpperCase().replace(/[^\x20-\x7e]/g, ''), STAMP_MAX);
+    return { stamp, term: cut(clean.slice(workspace.length + 3), TERM_MAX) };
+  }
+  return { stamp: '', term: cut(clean, TERM_MAX) };
+}
+export const stampOf = (name: string, workspace = ''): string => nameParts(name, workspace).stamp;
+
+/** The tracking an 11 px stamp is spaced by, by its place's size against the largest (whole px); a long name is never spaced wide. */
 export function trackOf(size: number, largest: number, chars = 0): number {
   const share = largest > 0 ? size / largest : 0;
   if (chars > 12) return share >= 0.5 ? 1 : 0;
   return share >= 0.5 ? 3 : share >= 0.2 ? 1 : 0;
 }
 
-/** The name's key: the stamp in a 20 px box, 4 px padding and a 1.5 px border each side (atlas.contract `AtlasName`). */
-export const KEY_PAD = 4 + 1.5;
-/** The second line: the term (Martian Mono 11), a gap, the triangle (7 px), 2 px, the count. */
-export const TERM_GAP = 5, TRIANGLE = 7;
-
-/** A name's block: its width and height, and its offset from the summit (the second line's middle is the summit). */
-export function nameBlock(text: string, height: string, track: number, term = ''): { w: number; h: number; dx: number; dy: number } {
-  // The stamp's last letter carries no tracking after it (the view sets it on every letter but the box is counted so).
-  const sw = stampWidth(text) + track * [...text].length + 2 * KEY_PAD;
-  const hw = (term !== '' ? monoWidth(term, 11) + TERM_GAP : 0) + TRIANGLE + 2 + monoWidth(height, 11) + 4;
-  const w = Math.ceil(Math.max(sw, hw)) + 2 * NAME_PAD;
-  const h = NAME_LINE + NAME_GAP + HEIGHT_LINE + 2 * NAME_PAD;
-  // Centred on the summit across; the spot height's triangle sits on the summit, its line's middle there.
-  return { w, h, dx: -Math.round(w / 2), dy: -(NAME_PAD + NAME_LINE + NAME_GAP + Math.round(HEIGHT_LINE / 2)) };
+/** A name's block: its width and height (border box), counted as the view sets it. */
+export function nameBlock(stamp: string, term: string, height: string, track: number, px = 11): { w: number; h: number } {
+  const line = px === BIG_PX ? BIG_LINE : STAMP_LINE;
+  const sw = stamp === '' ? 0 : stampWidth(stamp, px) + track * [...stamp].length;
+  const tw = (term !== '' ? monoWidth(term, 11) + 5 : 0) + monoWidth(height, 11);
+  const w = Math.ceil(Math.max(sw, tw)) + 2 * (BLOCK_PAD_X + BLOCK_BORDER);
+  const h = (stamp === '' ? 0 : line + LINE_GAP) + TERM_LINE + 2 * (BLOCK_PAD_Y + BLOCK_BORDER);
+  return { w, h };
 }
 
 /** A title cut to whole words so it fits TITLE_MAX (an ellipsis where it was cut). */
@@ -112,40 +134,98 @@ export function fitTitle(s: string): string {
     if (sansWidth(`${next}…`, TITLE_PX, 500) > TITLE_MAX) break;
     out = next;
   }
-  if (out === '') {
-    // One long word: cut it by characters.
-    for (const ch of clean) { if (sansWidth(`${out}${ch}…`, TITLE_PX, 500) > TITLE_MAX) break; out += ch; }
-  }
+  if (out === '') for (const ch of clean) { if (sansWidth(`${out}${ch}…`, TITLE_PX, 500) > TITLE_MAX) break; out += ch; }
   return `${out}…`;
 }
 
-/** Which names and titles print at a settled view, and where. */
-export function labelsAt(v: View, places: readonly PlaceIn[], grains: readonly GrainIn[], z: number, inView: number): Label[] {
+/** Where every grain in view lies, as cells of RASTER px, grown by `clear` px: a box is clear if it touches none. */
+export class Raster {
+  readonly cols: number; readonly rows: number; readonly bits: Uint8Array;
+  constructor(readonly w: number, readonly h: number) {
+    this.cols = Math.ceil(w / RASTER) + 1; this.rows = Math.ceil(h / RASTER) + 1;
+    this.bits = new Uint8Array(this.cols * this.rows);
+  }
+  private sat: Int32Array | null = null;
+  mark(x: number, y: number, r: number) {
+    this.sat = null;
+    const c0 = Math.max(0, Math.floor((x - r) / RASTER)), c1 = Math.min(this.cols - 1, Math.floor((x + r) / RASTER));
+    const r0 = Math.max(0, Math.floor((y - r) / RASTER)), r1 = Math.min(this.rows - 1, Math.floor((y + r) / RASTER));
+    for (let j = r0; j <= r1; j++) this.bits.fill(1, j * this.cols + c0, j * this.cols + c1 + 1);
+  }
+  /** Whether a box touches no marked cell: one lookup in a summed-area table, made once the marks are in. */
+  clear(b: Box): boolean {
+    const W = this.cols + 1;
+    if (!this.sat) {
+      const t = new Int32Array(W * (this.rows + 1));
+      for (let j = 0; j < this.rows; j++) {
+        let row = 0;
+        for (let i = 0; i < this.cols; i++) { row += this.bits[j * this.cols + i]!; t[(j + 1) * W + i + 1] = t[j * W + i + 1]! + row; }
+      }
+      this.sat = t;
+    }
+    const c0 = Math.max(0, Math.floor(b[0] / RASTER)), c1 = Math.min(this.cols - 1, Math.floor(b[2] / RASTER));
+    const r0 = Math.max(0, Math.floor(b[1] / RASTER)), r1 = Math.min(this.rows - 1, Math.floor(b[3] / RASTER));
+    if (c1 < c0 || r1 < r0) return true;
+    const t = this.sat;
+    return t[(r1 + 1) * W + c1 + 1]! - t[r0 * W + c1 + 1]! - t[(r1 + 1) * W + c0]! + t[r0 * W + c0]! === 0;
+  }
+}
+
+/** How far past its own half-diagonal a name may stand from its summit (px), in rings this far apart. */
+export const REACH = 220, RING = 6;
+/** A title reads best beside its grain: right first, then left, then the rest of the compass. */
+const TITLE_COMPASS: readonly (readonly [number, number])[] = [[1, 0], [-1, 0], [1, -1], [-1, -1], [1, 1], [-1, 1], [0, -1], [0, 1]];
+/** The compass round a place, the sun's side (upper left) first: unit steps across and down. */
+const COMPASS: readonly (readonly [number, number])[] = [[-1, -1], [0, -1], [-1, 0], [1, -1], [-1, 1], [1, 0], [0, 1], [1, 1]];
+
+/** Which names and titles print at a settled view, and where. `spots` are every grain in view as drawn. */
+export function labelsAt(v: View, places: readonly PlaceIn[], grains: readonly GrainIn[], z: number, spots: readonly Spot[]): Label[] {
   const x0 = COLLAR + 2, y0 = COLLAR + 2, x1 = v.w - COLLAR - 2, y1 = v.h - COLLAR - 2;
+  const raster = new Raster(v.w, v.h);
+  for (const s of spots) raster.mark(s.x, s.y, s.r + NAME_CLEAR);
   const placed: Box[] = [[KEYS_BOX.left - 4, v.h - KEYS_BOX.bottom - KEYS_BOX.h - 4, KEYS_BOX.left + KEYS_BOX.w, v.h - KEYS_BOX.bottom + 4]];
   const out: Label[] = [];
   const largest = places.reduce((m, p) => Math.max(m, p.size), 0);
-  const ranked = [...places].sort((p, q) => q.size - p.size || p.id - q.id);
-  const most = Math.max(4, Math.round(((x1 - x0) * (y1 - y0)) / NAME_AREA));
-  for (const p of ranked) {
-    if (out.length >= most) break;
-    const { stamp: text, term } = nameParts(p.name);
-    if (text === '') continue;
-    const track = trackOf(p.size, largest, text.length);
+  // Islands first, by their largest place, the islands largest first; then every other place by size.
+  const byIsland = new Map<number, PlaceIn[]>();
+  for (const p of places) { const l = byIsland.get(p.island); if (l) l.push(p); else byIsland.set(p.island, [p]); }
+  const islands = [...byIsland.values()].map((ps) => ps.sort((p, q) => q.size - p.size || p.id - q.id))
+    .sort((a, b) => b.reduce((n, p) => n + p.size, 0) - a.reduce((n, p) => n + p.size, 0) || a[0]!.id - b[0]!.id);
+  const first = islands.map((ps) => ps[0]!);
+  const rest = places.filter((p) => !first.includes(p)).sort((p, q) => q.size - p.size || p.id - q.id);
+  const inMap = (b: Box) => b[0] >= x0 && b[1] >= y0 && b[2] <= x1 && b[3] <= y1;
+  for (const p of [...first, ...rest]) {
+    const { stamp, term } = nameParts(p.name, p.workspace);
+    if (stamp === '' && term === '') continue;
+    const sx = Math.round(toPxX(v, p.x)), sy = Math.round(toPxY(v, p.y));
+    if (sx < x0 || sx > x1 || sy < y0 || sy > y1) continue;
     const height = String(p.size);
-    const b = nameBlock(text, height, track, term);
-    const ax = Math.round(toPxX(v, p.x)), ay = Math.round(toPxY(v, p.y));
-    const box: Box = [ax + b.dx, ay + b.dy, ax + b.dx + b.w, ay + b.dy + b.h];
-    if (box[0] < x0 || box[1] < y0 || box[2] > x1 || box[3] > y1) continue;
-    if (placed.some((q) => overlaps(box, q, NAME_ROOM))) continue;
-    placed.push(box);
-    const share = largest > 0 ? p.size / largest : 0;
+    // The large stamp first for the largest places; where it finds no open ground, the ordinary one.
+    let at: Box | null = null, px = 11, track = 0, b = { w: 0, h: 0 };
+    for (const size of p.big && stamp !== '' ? [BIG_PX, 11] : [11]) {
+      px = size;
+      track = px === BIG_PX ? BIG_TRACK : trackOf(p.size, largest, stamp.length);
+      b = nameBlock(stamp, term, height, track, px);
+      // Outward from the summit in rings, the sun's side first round each: the nearest open ground that holds the
+      // whole block clear of every grain, every name and the neatline. Its leader is then as short as it can be.
+      const start = Math.hypot(b.w, b.h) / 2;
+      for (let d = start; d <= start + REACH && !at; d += RING) {
+        for (const [ux, uy] of COMPASS) {
+          const n = Math.hypot(ux, uy), cx = sx + (ux / n) * d, cy = sy + (uy / n) * d;
+          const box: Box = [Math.round(cx - b.w / 2), Math.round(cy - b.h / 2), Math.round(cx - b.w / 2) + b.w, Math.round(cy - b.h / 2) + b.h];
+          if (!inMap(box) || !raster.clear(box) || placed.some((q) => overlaps(box, q, NAME_ROOM))) continue;
+          at = box; break;
+        }
+      }
+      if (at) break;
+    }
+    if (!at) continue;
+    placed.push(at);
     out.push({
-      key: `p${p.id}`, kind: 'place', place: p.id, id: '', text, token: p.token, x: p.x, y: p.y, dx: b.dx, dy: b.dy, w: b.w, h: b.h,
-      track, tone: share >= 0.2 ? 'ink' : 'ink.soft', height, on: p.on, term,
+      key: `p${p.id}`, kind: 'place', place: p.id, id: '', text: stamp, term, token: p.token, x: p.x, y: p.y,
+      dx: at[0] - sx, dy: at[1] - sy, w: b.w, h: b.h, track, px, tone: p.size / Math.max(1, largest) >= 0.2 ? 'ink' : 'ink.soft', height, on: p.on,
     });
   }
-  void inView;
   if (z >= TITLE_ZOOM) {
     const costliest = grains.filter((g) => Number.isFinite(g.cost) && titled(g.title)).sort((p, q) => q.cost - p.cost || (p.id < q.id ? -1 : 1));
     let n = 0;
@@ -153,19 +233,24 @@ export function labelsAt(v: View, places: readonly PlaceIn[], grains: readonly G
       if (n >= TITLES) break;
       const text = fitTitle(g.title);
       if (text === '') continue;
-      const w = Math.ceil(sansWidth(text, TITLE_PX, 500)) + 2 * NAME_PAD, h = TITLE_LINE + 2 * NAME_PAD;
-      const gx = toPxX(v, g.x), gy = toPxY(v, g.y);
-      // Right of the grain, its line's middle on the grain; else left.
-      const tries: [number, number][] = [[Math.round(gx + g.r + 4), Math.round(gy - h / 2)], [Math.round(gx - g.r - 4 - w), Math.round(gy - h / 2)]];
-      for (const [bx, by] of tries) {
-        const box: Box = [bx, by, bx + w, by + h];
-        if (box[0] < x0 || box[1] < y0 || box[2] > x1 || box[3] > y1) continue;
-        if (placed.some((q) => overlaps(box, q, 3))) continue;
-        placed.push(box);
-        out.push({ key: `g${g.id}`, kind: 'title', place: -1, id: g.id, text, token: '', x: g.x, y: g.y, dx: bx - Math.round(gx), dy: by - Math.round(gy), w, h, track: 0, tone: 'ink', height: '', on: false, term: '' });
-        n++;
-        break;
+      const w = Math.ceil(sansWidth(text, TITLE_PX, 500)) + 2 * BLOCK_PAD_Y, h = TITLE_LINE + 2 * BLOCK_PAD_Y;
+      const gx = Math.round(toPxX(v, g.x)), gy = Math.round(toPxY(v, g.y));
+      // Like a name: on the nearest open ground clear of every grain, outward from its grain, the sun's side
+      // first; a leader joins it to its grain (draw.ts). In a dense core that may be beyond the island's edge.
+      let at: Box | null = null;
+      const start = g.r + 4 + Math.hypot(w, h) / 2;
+      for (let d = start; d <= start + REACH && !at; d += RING) {
+        for (const [ux, uy] of TITLE_COMPASS) {
+          const n = Math.hypot(ux, uy), cx = gx + (ux / n) * d, cy = gy + (uy / n) * d;
+          const box: Box = [Math.round(cx - w / 2), Math.round(cy - h / 2), Math.round(cx - w / 2) + w, Math.round(cy - h / 2) + h];
+          if (!inMap(box) || !raster.clear(box) || placed.some((q) => overlaps(box, q, NAME_ROOM))) continue;
+          at = box; break;
+        }
       }
+      if (!at) continue;
+      placed.push(at);
+      out.push({ key: `g${g.id}`, kind: 'title', place: -1, id: g.id, text, term: '', token: '', x: g.x, y: g.y, dx: at[0] - gx, dy: at[1] - gy, w, h, track: 0, px: TITLE_PX, tone: 'ink', height: '', on: false });
+      n++;
     }
   }
   return out;

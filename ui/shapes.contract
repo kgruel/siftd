@@ -647,6 +647,8 @@ shape AtlasLabel
   height: string
   on: bool
   term: string
+  // The stamp's size: 11, or 22 for the five largest places (a title's is its own, 12).
+  px: number
 
 // A claim drawn on the sheet: its token, and its papers (grains inside, the kept of them, their cost and labs).
 shape AtlasClaim
@@ -685,6 +687,8 @@ shape AtlasView
   homeY: number
   spanX: number
   spanY: number
+  // The deepest zoom in this box: the map's shorter side still spans six of the ground's bandwidths (lib/atlas/relief.ts).
+  zoomMax: number
   // The relief's legend: a cell's side (sheet units), the doubling levels as written (`1 2 4 8 16`), the index level.
   cell: number
   levels: string
@@ -692,6 +696,8 @@ shape AtlasView
   // The datum note, stamped (`KNN-FORCE OF 384 DIMS`, `60% OF NEIGHBOURS KEPT`).
   datum: string
   kept10: string
+  // The kept grains in the settled view, costliest first (at most 200 conversation ids): `j` and `k` walk the loupe through them.
+  walk: string[]
   // The names and titles that print at the settled view, and the claim being drawn (its papers).
   labels: AtlasLabel[]
   claim: AtlasClaim

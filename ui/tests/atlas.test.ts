@@ -72,8 +72,8 @@ test('a place counts what the sift keeps there and what that cost, ranked by it;
   expect([...pointsOf(a, t.ids)]).toEqual([3, 0, 1, 2, -1]);
   const places = placesOf(a, t);
   expect(places.map((p) => [p.id, p.kept, p.size, p.cost, p.square, p.token])).toEqual([
-    [0, 1, 3, '$2.50', 'B4', 'atlas:c0@5f1c9a'],
-    [1, 1, 3, '–', 'I7', 'atlas:c1@5f1c9a'],
+    [0, 1, 3, '$2.50', 'B2', 'atlas:c0@5f1c9a'],
+    [1, 1, 3, '–', 'H9', 'atlas:c1@5f1c9a'],
   ]);
   expect(placesOf(a, undefined).map((p) => p.kept)).toEqual([3, 3]);
 });
@@ -88,9 +88,16 @@ test('the view answers exactly its shape, ready or not, with a claim or without'
   const v = viewOf(toAtlas(WIRE, 2));
   expect([v.seq, v.status, v.points, v.unplaced, v.places.length, v.neighboursKept]).toEqual([2, 'ready', 6, 1, 2, 0.61]);
   expect([v.datum, v.kept10]).toEqual(['KNN-FORCE OF 384 DIMS', '61% OF 10 NEAREST KEPT']);
-  exactly(await atlasLens([0, 0, 500, 500, 1, 2, 0, 0, 1000, 700] as never, undefined as never, undefined as never, undefined as never), 'Lens', 'lens');
+  exactly(await atlasLens([0, 0, 500, 500, 1, 2, 0, 0, 1000, 700, ''] as never, undefined as never, undefined as never, undefined as never), 'Lens', 'lens');
   seedCorpus(null);
   exactly(atlasProbe([0] as never, undefined as never, undefined as never, undefined as never), 'AtlasProbe', 'probe');
+});
+
+test('the index grid lies on the fitted extent: its corners are A1 and J10, a square a tenth of it each way', () => {
+  const e = { cx: 500, cy: 400, hx: 300, hy: 100 };
+  expect([squareOf(200, 300, e), squareOf(799.9, 499.9, e), squareOf(261, 319, e), squareOf(10, 900, e)]).toEqual(['A1', 'J10', 'B1', 'A10']);
+  // At the whole sheet every square is in view: the extent is what the fit fills.
+  expect(squareOf(500, 400, e)).toBe('F6');
 });
 
 test('the index grid cites a square, letters across and numbers down', () => {
@@ -107,7 +114,7 @@ test('the atlas is loaded once; a seeded one answers without the network', async
 });
 
 test('the third family of canvases: the sheet and its overlay; an unknown surface draws nothing', () => {
-  expect(atlasSurfaces).toEqual({ atlasSheet: 12, atlasOver: 12 });
+  expect(atlasSurfaces).toEqual({ atlasSheet: 12, atlasOver: 13 });
   expect(drawAtlas('none', [], undefined as never, undefined as never)).toBe(false);
 });
 

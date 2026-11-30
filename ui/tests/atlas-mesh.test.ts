@@ -87,7 +87,7 @@ test('end to end: a place stands as a mesh, keeps its members, is named on its p
   // A claim around the b's, as a draft: it sifts before it is stood up.
   const claim = await sifted('', 'atlas:700,500,1010,500,1010,700,700,700@5f1c9a', EPOCH, 0);
   expect(ids(claim.kept)).toEqual(['b1', 'b2', 'b3']);
-  expect(plateOf(claim.specs[0]!, { draft: true })).toEqual({ kind: 'claim', value: 'H6 to J8' });
+  expect(plateOf(claim.specs[0]!, { draft: true })).toEqual({ kind: 'claim', value: 'G7 to J10' });
 });
 
 test('drawn on another survey: it keeps nothing, turned over or not, and its plate says RESURVEYED', async () => {

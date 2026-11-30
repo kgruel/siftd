@@ -3,12 +3,15 @@
 // The wire and the sources are tests/atlas.test.ts; the mesh is tests/atlas-mesh.test.ts.
 import { expect, test } from 'bun:test';
 import { COLLAR, between, clampCentre, ease, extentOf, fitScale, frameBox, toPxX, toPxY, toSheetX, toSheetY, viewOf, zoomAbout } from '../lib/atlas/view';
-import { LIT, PLAIN, SHADE, cellFor, contours, densityAt, densityGrid, facingOf, isIndex, levelsUpTo, reliefOf, simplify } from '../lib/atlas/relief';
+import { LIT, PLAIN, SHADE, cellFor, chaikin, contours, densityAt, densityGrid, facingOf, isIndex, levelsUpTo, reliefOf, sampleAt, simplify, zoomMaxOf } from '../lib/atlas/relief';
 import { fitTitle, labelsAt, nameBlock, nameParts, trackOf, type PlaceIn } from '../lib/atlas/names';
 import { claimOf, closeClaim, papersOf } from '../lib/atlas/claim';
 import { CLAIM_MAX, claimToken, inPolygon, readAtlasToken } from '../lib/atlas/mesh';
 import { corpusOf, costSteps, keeps, UNPRICED } from '../lib/atlas/sheet';
-import { claimsIn } from '../lib/atlas/draw';
+import { claimsIn, heldOf, CONTOUR, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { oklchOf, PAPER, LIGHT } from '../lib/field/palette';
 import { squareOf, toAtlas } from '../lib/atlas/data';
 import { blankTargets, HELD } from '../lib/field/store';
 import { stampWidth } from '../lib/type';
@@ -31,7 +34,10 @@ test('the fit: the survey inside the collar with one scale for both axes, the na
   expect(toSheetY(v, toPxY(v, 333))).toBeCloseTo(333, 9);
   // The extent of points: their box, padded 5%, never thinner than 50 a side.
   const ex = extentOf(new Float32Array([100, 300]), new Float32Array([500, 500]), 2);
-  expect([ex.cx, ex.cy, ex.hx, ex.hy]).toEqual([200, 500, 105, 50]);
+  expect([ex.cx, ex.cy, ex.hx, ex.hy]).toEqual([200, 500, 102, 50]);
+  // Padded by the relief's reach (three bandwidths) so no first contour meets the neatline at the whole sheet.
+  const padded = extentOf(new Float32Array([100, 300]), new Float32Array([500, 500]), 2, 30);
+  expect([padded.hx, padded.hy]).toEqual([130 * 1.02, 50 * 1]);
 });
 
 test('zoom about a point keeps the sheet point under it, and the clamp keeps the map on the survey', () => {
@@ -111,6 +117,8 @@ test('marching squares on a known cone: one ring a level, unclosed (it ends wher
     const R = q === 0 ? 32 : 16;
     for (let i = a; i <= b; i++) expect(Math.abs(Math.hypot(lines.xy[2 * i]! - 50, lines.xy[2 * i + 1]! - 50) - R)).toBeLessThan(0.6);
   }
+  // The inner ring holds no ring of a higher level: it is the summit's; the outer one is not.
+  expect([...lines.top]).toEqual([0, 1]);
   // Simplifying keeps a ring's ends and drops what lies within the tolerance.
   const raw = [0, 0, 1, 0.01, 2, 0, 3, 0.01, 4, 0];
   expect(simplify(raw, 0.1)).toEqual([0, 0, 4, 0]);
@@ -157,43 +165,56 @@ test('a survey’s relief: rings round a place of many grains, none round a grai
   expect(r.cell).toBeLessThan(Math.sqrt(4 * Math.PI) * r.sigma);
 });
 
-test('a two-part name sets its first part as the stamp and the rest beneath; a long one is cut, never past the face', () => {
-  expect(nameParts('siftd / pan')).toEqual({ stamp: 'SIFTD', term: 'pan' });
-  expect(nameParts('stream-archiver / youtube')).toEqual({ stamp: 'STREAM-ARCHIVER', term: 'youtube' });
-  expect(nameParts('lean / interop / proof')).toEqual({ stamp: 'LEAN', term: 'interop / proof' });
-  expect(nameParts('one')).toEqual({ stamp: 'ONE', term: '' });
-  expect(nameParts('a-very-long-workspace-name / x').stamp).toBe('A-VERY-LONG.');
-  expect(nameParts('café / x').stamp).toBe('CAF');
+test('a name stamps its workspace only when it begins with it; any other name is terms throughout, set with no stamp', () => {
+  expect(nameParts('siftd / pan', 'siftd')).toEqual({ stamp: 'SIFTD', term: 'pan' });
+  expect(nameParts('stream-archiver / youtube', 'stream-archiver')).toEqual({ stamp: 'STREAM-ARCHIVER', term: 'youtube' });
+  // `lean / interop`: the workspace holds under 60% of the place, so both words are terms.
+  expect(nameParts('lean / interop', 'core')).toEqual({ stamp: '', term: 'lean / interop' });
+  expect(nameParts('lean / interop')).toEqual({ stamp: '', term: 'lean / interop' });
+  expect(nameParts('a-very-long-workspace-name / x', 'a-very-long-workspace-name').stamp).toBe('A-VERY-LONG.');
+  expect(nameParts('café / x', 'café').stamp).toBe('CAF');
   expect(trackOf(100, 100)).toBe(3);
   expect(trackOf(30, 100)).toBe(1);
   expect(trackOf(10, 100)).toBe(0);
   expect(trackOf(100, 100, 15)).toBe(1);
-  // The block is counted as the view sets it: the key's padding and border, the stamp tracked on every letter.
-  const b = nameBlock('SIFTD', '93', 3, 'pan');
-  expect(b.w).toBe(Math.ceil(Math.max(stampWidth('SIFTD') + 15 + 11, 3 * 7.15 + 5 + 7 + 2 + 2 * 7.15 + 4)) + 4);
+  // The block is counted as the view sets it: padding 2 by 4 inside a 1.5 px border, the stamp tracked on every letter.
+  const b = nameBlock('SIFTD', 'pan', '93', 3);
+  expect(b.w).toBe(Math.ceil(Math.max(stampWidth('SIFTD') + 15, 3 * 7.15 + 5 + 2 * 7.15)) + 11);
+  expect(b.h).toBe(12 + 1 + 13 + 7);
+  expect(nameBlock('', 'lean / interop', '61', 0).h).toBe(13 + 7);
+  expect(nameBlock('SIFTD', 'pan', '93', 4, 22).h).toBe(24 + 1 + 13 + 7);
   expect(fitTitle('short')).toBe('short');
   expect(fitTitle('word '.repeat(80)).endsWith('…')).toBe(true);
 });
 
-test('names print large places first, never two overlapping, all inside the map; zoomed in, more find room', () => {
-  const v1 = viewOf(E, 1000, 500, -1, -1, 1);
-  const places: PlaceIn[] = Array.from({ length: 30 }, (_, i) => ({ id: i, name: `place${i} / term`, size: 300 - i * 7, x: 300 + (i % 6) * 20, y: 300 + Math.floor(i / 6) * 20, token: `atlas:c${i}@abc`, on: false }));
-  const at1 = labelsAt(v1, places, [], 1, 20000);
-  const boxes = at1.map((l) => [Math.round(toPxX(v1, l.x)) + l.dx, Math.round(toPxY(v1, l.y)) + l.dy, l.w, l.h] as const);
-  for (let i = 0; i < boxes.length; i++) {
-    const [x, y, w, h] = boxes[i]!;
-    expect(x).toBeGreaterThanOrEqual(COLLAR);
-    expect(y).toBeGreaterThanOrEqual(COLLAR);
-    expect(x + w).toBeLessThanOrEqual(1000 - COLLAR);
-    expect(y + h).toBeLessThanOrEqual(500 - COLLAR);
-    for (let j = 0; j < i; j++) {
-      const [a, b, c, d] = boxes[j]!;
-      expect(x < a + c && a < x + w && y < b + d && b < y + h).toBe(false);
+test('a name never covers a grain: it stands clear of every grain by 6 px, of every name and the neatline, or does not print', () => {
+  const v = viewOf(E, 1000, 500, -1, -1, 1);
+  // Two islands of grains, a dense one and a small one, as drawn (px), and their places.
+  const spots: { x: number; y: number; r: number }[] = [];
+  for (let i = 0; i < 400; i++) spots.push({ x: 300 + (i % 20) * 6, y: 200 + Math.floor(i / 20) * 6, r: 1.5 });
+  for (let i = 0; i < 9; i++) spots.push({ x: 700 + (i % 3) * 5, y: 300 + Math.floor(i / 3) * 5, r: 1.5 });
+  const sheet = (px: number, py: number) => [toSheetX(v, px), toSheetY(v, py)] as const;
+  const [ax, ay] = sheet(357, 257), [bx, by] = sheet(705, 305), [cx, cy] = sheet(330, 230);
+  const box = (x0: number, y0: number, x1: number, y1: number): [number, number, number, number] => { const [a0, b0] = sheet(x0, y0), [a1, b1] = sheet(x1, y1); return [a0, b0, a1, b1]; };
+  const places: PlaceIn[] = [
+    { id: 0, name: 'siftd / argument', workspace: 'siftd', size: 300, x: ax, y: ay, box: box(300, 200, 414, 314), around: box(300, 200, 414, 314), island: 1, token: 't0', on: false, big: true },
+    { id: 1, name: 'siftd / step', workspace: 'siftd', size: 100, x: cx, y: cy, box: box(300, 200, 360, 260), around: box(300, 200, 414, 314), island: 1, token: 't1', on: false, big: false },
+    { id: 2, name: 'lean / interop', workspace: 'core', size: 9, x: bx, y: by, box: box(700, 300, 710, 310), around: box(700, 300, 710, 310), island: 2, token: 't2', on: false, big: false },
+  ];
+  const at = labelsAt(v, places, [], 1, spots);
+  // Every island named; the small island's place is named though a larger place of the first island exists.
+  expect(at.map((l) => l.place).sort()).toContain(2);
+  expect(at.find((l) => l.place === 0)!.px).toBe(22);
+  expect(at.find((l) => l.place === 2)!.text).toBe('');
+  for (const l of at) {
+    const x = Math.round(toPxX(v, l.x)) + l.dx, y = Math.round(toPxY(v, l.y)) + l.dy;
+    for (const s of spots) {
+      const dx = Math.max(x - s.x, 0, s.x - (x + l.w)), dy = Math.max(y - s.y, 0, s.y - (y + l.h));
+      expect(Math.hypot(dx, dy)).toBeGreaterThanOrEqual(s.r + 6 - 2.5);
     }
+    expect(x).toBeGreaterThanOrEqual(COLLAR);
+    expect(y + l.h).toBeLessThanOrEqual(500 - COLLAR);
   }
-  expect(at1[0]!.place).toBe(0);
-  const v4 = viewOf(E, 1000, 500, 350, 340, 4);
-  expect(labelsAt(v4, places, [], 4, 2000).length).toBeGreaterThan(at1.length);
 });
 
 test('a claim is closed and simplified to at most 24 vertices, and its token survives canon() and reads back', () => {
@@ -240,4 +261,53 @@ test('a claim’s papers: the grains inside, the kept of them, their cost; the c
   const steps = costSteps(Float32Array.from([NaN, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
   expect(steps[0]).toBe(UNPRICED);
   expect([...steps.slice(1)]).toEqual([0, 0, 0, 0, 1, 1, 1, 2, 2, 3]);
+});
+
+test('held is matte, by Day as by Night: one neutral for every lab, with no hue by Day (OKLab chroma under 0.02)', () => {
+  expect(heldOf(false)).toBe(HELD_DAY);
+  expect(heldOf(true)).toBe(HELD_NIGHT);
+  expect(HELD_DAY).toBe(LIGHT.line);
+  expect(oklchOf(HELD_DAY)[1]).toBeLessThan(0.02);
+  // By Night the unexposed print: the paper (chalk over the bath), at half strength, the same for every lab.
+  expect(HELD_NIGHT.startsWith('rgba(') || HELD_NIGHT.startsWith('#')).toBe(true);
+  expect(oklchOf(PAPER)[1]).toBeLessThan(0.05);
+});
+
+test("the legend draws the contours with the sheet's own tokens and widths, Day and Night", () => {
+  const src = readFileSync(join(import.meta.dir, '..', 'atlas.contract'), 'utf8');
+  const block = src.slice(src.indexOf("---- The contours' samples"), src.indexOf("---- end the contours' samples"));
+  const D = CONTOUR.day, N = CONTOUR.night;
+  // Ordinary: Day's lit (with its highlight) and shade, Night's one chalk.
+  expect(block).toContain(`stroke="var(--${D.highlight})" stroke-width=1`);
+  expect(block).toContain(`stroke="var(--${D.tokens[0]})" stroke-width=${D.widths[0]}`);
+  expect(block).toContain(`stroke=(dark ? "var(--${N.tokens[2]})" : "var(--${D.tokens[2]})") stroke-width=(dark ? ${N.widths[2]} : ${D.widths[2]})`);
+  // Index: Day's lit and shade, Night's one.
+  expect(block).toContain(`stroke=(dark ? "var(--${N.tokens[3]})" : "var(--${D.tokens[3]})") stroke-width=(dark ? ${N.widths[3]} : ${D.widths[3]})`);
+  expect(block).toContain(`stroke=(dark ? "var(--${N.tokens[5]})" : "var(--${D.tokens[5]})") stroke-width=(dark ? ${N.widths[5]} : ${D.widths[5]})`);
+  // Every contour is opaque and a whole line: no step is the floor's own colour or under 1 px.
+  for (const K of [D, N]) for (const w of K.widths) expect(w).toBeGreaterThanOrEqual(1);
+  expect(D.tokens.includes('raised' as never)).toBe(false);
+  // An index line is heavier than the ordinary in each step.
+  for (const K of [D, N]) for (let s = 0; s < 3; s++) expect(K.widths[s + 3]!).toBeGreaterThan(K.widths[s]!);
+});
+
+test('the ground is re-cut with zoom: sampled at the survey cell halved or doubled to 6 to 12 px on screen, on the one anchored grid; smoothed twice', () => {
+  // A cell of 8 units: at 1.15 px a unit it is 9.2 px (kept); at 4 px a unit 32 px, halved twice to 8 px; at 0.4, doubled to 6.4 px.
+  expect(sampleAt(8, 1.15)).toBe(8);
+  expect(sampleAt(8, 4)).toBe(2);
+  expect(sampleAt(8, 0.4)).toBe(16);
+  for (const k of [0.3, 0.9, 1.7, 3.3, 9, 27]) { const s = sampleAt(8, k); expect(s * k).toBeGreaterThanOrEqual(6); expect(s * k).toBeLessThanOrEqual(12); expect(Math.abs(Math.log2(s / 8) % 1)).toBe(0); }
+  // It changes only when the zoom crosses a doubling.
+  expect(sampleAt(8, 2.0)).toBe(sampleAt(8, 2.9));
+  // Chaikin: a ring stays a ring (it ends where it began), corners are cut, an open line keeps its ends.
+  const square = [0, 0, 10, 0, 10, 10, 0, 10, 0, 0];
+  const ring = chaikin(square, 2);
+  expect(ring.length / 2).toBe(2 * 2 * 4 + 1);
+  expect([ring[0], ring[1]]).toEqual([ring[ring.length - 2], ring[ring.length - 1]]);
+  for (let i = 0; i < ring.length; i += 2) expect(Math.hypot(ring[i]! - 5, ring[i + 1]! - 5)).toBeLessThan(Math.hypot(5, 5));
+  const open = chaikin([0, 0, 10, 0, 10, 10], 1);
+  expect([open[0], open[1], open[open.length - 2], open[open.length - 1]]).toEqual([0, 0, 10, 10]);
+  // The deepest zoom: the map's shorter side still spans six bandwidths.
+  expect(zoomMaxOf(9, 1.15, 724)).toBeCloseTo(724 / (6 * 9 * 1.15), 9);
+  expect(zoomMaxOf(9, 1.15, 50)).toBe(2);
 });
