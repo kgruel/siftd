@@ -5,16 +5,30 @@
 // It stands in the Reader's slot, which only the wide Reader fills (app.contract), so it is compiled once.
 // The foundation's stub: nothing while the X-Ray is off. The x-ray builder draws the rest
 // (ui/target/wave2/direction.md, "The X-Ray").
-use Transcript from "./shapes.contract"
+use Transcript, XRayView, FilesView, RelatedView from "./shapes.contract"
 use Stamp from "./parts.contract"
 
 component XRay
   props
+    // XRAY latched. The conversation as the Reader has it (its beds give the depth axis: `top`, `span`).
     open: bool
     script: Transcript
+    // The log (lib/xray.ts `turn_metrics`), the files it touched, its neighbours by meaning: each `none` when the
+    // server has not got them, never zeros.
+    xray: XRayView
+    files: FilesView
+    related: RelatedView
+    // The turn you are on (the core's pyrite line), the turn under the pointer on the log (-1 none), a scrub held.
     turnAt: number
+    aim: number
+    down: bool
+    // The papers open (files, related, swarm), as a comma list.
+    papers: string
     still: bool
+    dark: bool
+    // `toTurn(i)` goes to a turn as a press on the core does; `togglePaper(name)` opens or shuts a paper.
     toTurn: action
+    togglePaper: action
   view
     if open
       column flex="none" min-height=0 testId="xray"

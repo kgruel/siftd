@@ -50,7 +50,7 @@ test('without call layers the plain narrative is fetched once per conversation',
   const { reader, log } = setup();
   const a = await reader.transcript(['c1', '', 8, 0, 0]);
   await reader.transcript(['c1', 'thought', 8, 0, 0]);
-  expect(log).toEqual(['/api/v1/conversations/c1?include_thinking=true']);
+  expect(log).toEqual(['/api/v1/conversations/c1?include_thinking=true&visible=metrics']);
   expect(a.via).toBe('claude_code');
   expect(a.viaName).toBe('Claude Code');
   expect(a.by).toBe('anthropic');
@@ -62,7 +62,7 @@ test('a call layer fetches rich blocks of six turns that cover what is shown, on
   const { reader, log } = setup(8);
   const t = await reader.transcript(['c1', 'calls', 2, 0, 0]);
   expect(log).toEqual([
-    '/api/v1/conversations/c1?include_thinking=true',
+    '/api/v1/conversations/c1?include_thinking=true&visible=metrics',
     '/api/v1/conversations/c1?include_thinking=true&include_tool_content=true&anchor=at_turn&anchor_value=0&window_start=0&window_end=5',
   ]);
   expect(t.turns).toHaveLength(2);

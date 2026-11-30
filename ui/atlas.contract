@@ -2,28 +2,64 @@
 // its meaning puts it; where many lie together the ground rises. A drafted sheet in a double neatline,
 // and beside it the margin: the title block reading the sift, the legend, the gazetteer.
 //
-// The foundation's stub: the neatline, the margin's title block, and the sheet with nothing surveyed on
-// it. The atlas builder draws the rest (ui/target/wave2/direction.md, "The Atlas").
-use Sieve from "./shapes.contract"
+// The foundation's stub: the neatline, the margin's title block, and the sheet when nothing is surveyed.
+// The atlas builder draws the rest (ui/target/wave2/direction.md, "The Atlas"). Everything it is handed is
+// the App's (app.contract, the `---- Atlas` fences): the sheet's answer (`atlas`, lib/atlas), the grain
+// under the pointer (`at`, a Lens for the shared `LoupeCard`), the sift, the view and the pointer, and the
+// actions that write them.
+use Sieve, Lens, AtlasView from "./shapes.contract"
 use Stamp, Fact, Display, PanMark, grouped, plural from "./parts.contract"
 use Mark from "./marks.contract"
 
 component AtlasPage
   props
+    // The sheet (lib/atlas `atlasView`): its status and datum, its places, and the `seq` its canvases draw.
+    atlas: AtlasView
+    // The grain under the pointer, for the loupe's card (parts.contract `LoupeCard`).
+    at: Lens
     sieve: Sieve
+    // The sift as written (the address's `m`), and the address's query to carry on a link.
     stack: string
+    query: string
+    // The view: centre in sheet units, zoom (1 is the whole sheet); the pointer in the sheet's px; a press held.
+    ax: number
+    ay: number
+    az: number
+    apx: number
+    apy: number
+    adown: bool
+    // CLAIM latched, the claim drawn so far (`x,y,…` in sheet units), the place picked (-1 none).
+    claiming: bool
+    claim: string
+    placeAt: number
     still: bool
+    dark: bool
+    // The sheet's pointer (`move(e)`, `press(e)`, `release(e)` with a PointerEvent; `leave(on)` a hover's bool),
+    // its wheel (`wheel(e)`, a WheelEvent), `zoom(factor)`, `home`, `claimKey` (CLAIM), `place(id)` (the
+    // gazetteer's pick) and `write(token)` (a place's or a claim's mesh into the draft).
+    move: action
+    press: action
+    release: action
+    leave: action
+    wheel: action
+    zoom: action
+    home: action
+    claimKey: action
+    place: action
+    write: action
   view
     row flex=1 min-height=0 min-width=0 align-items="stretch" gap=20 padding="16px 28px 20px 28px" box-sizing="border-box" testId="atlas-page"
       // The sheet: a hairline inside a 2 px rule, the double neatline, on the floor's own ground.
       view flex="1 1 0px" min-width=0 min-height=0 display="flex" box-sizing="border-box" padding=3 border="2px solid var(--line.strong)" background-color="page" testId="atlas-sheet"
         column flex=1 min-width=0 min-height=0 position="relative" align-items="center" justify-content="center" border="1px solid var(--line.strong)" testId="atlas-neatline"
-          // Nothing surveyed: the neatline, the empty pan, and what to run. No relief is faked.
-          row align-items="center" gap=12 color="ink.soft" testId="atlas-empty"
-            PanMark(size=32, state="empty")
-            row align-items="baseline" gap=6
-              text "Nothing is surveyed: run" font-size=13.5 color="ink.soft"
-              text "siftd embed" class=Fact font-size=13 color="ink" testId="atlas-hint"
+          // Nothing surveyed (or the survey not there): the neatline, the empty pan, and what to run. No relief is faked.
+          if atlas.status != "" and atlas.status != "ready"
+            row align-items="center" gap=12 color="ink.soft" testId="atlas-empty"
+              PanMark(size=32, state="empty")
+              row align-items="baseline" gap=6
+                text atlas.said font-size=13.5 color="ink.soft" testId="atlas-said"
+                if atlas.run != ""
+                  text atlas.run class=Fact font-size=13 color="ink" testId="atlas-hint"
       // The margin: the title block (the sift as written, kept of total, the priced cost, the labs).
       column flex="none" width=304 min-height=0 gap=14 box-sizing="border-box" testId="atlas-margin"
         column flex="none" box-sizing="border-box" border="1.5px solid var(--line.strong)" background-color="raised" testId="atlas-title-block"

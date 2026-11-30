@@ -590,3 +590,142 @@ shape Assay
   labels: LabelRow[]
   heaviest: Row[]
   footnotes: string[]
+
+// ---- Atlas (the atlas builder's) ----------------------------------------------------------------
+// The survey sheet (`/atlas`, atlas.contract). lib/atlas loads /api/v1/atlas once into columns kept
+// under `seq` (lib/atlas/data.ts); these are the small answers the view reads. A place on the sheet is
+// in sheet units: the wire's x and y (-1 to 1) as `(v + 1) × 500`, so 0 to 1000 on both axes.
+
+// A named place: the gazetteer's line, and where its name stands.
+shape AtlasPlace
+  // Its cluster on the wire, and the mesh that keeps it (`atlas:c7@5f1c9a`).
+  id: number
+  token: string
+  name: string
+  // Its distinctive words, and the workspace and service that dominate it ('' when none does).
+  terms: string[]
+  workspace: string
+  via: string
+  // How many grains lie there, how many of them the sift keeps, and what the kept cost (`–` when none is priced).
+  size: number
+  kept: number
+  cost: string
+  // Where its name stands (a real member near its middle), in sheet units, and the index grid's square there (`C4`).
+  x: number
+  y: number
+  square: string
+
+// The sheet: its survey's status and datum, its places, and the answer kept in module state under `seq`.
+shape AtlasView
+  // The atlas in module state (lib/atlas/data.ts `atlasFor(seq)`): points, places, neighbours. 0 before one loads.
+  seq: number
+  // ready, no_index, empty, needs_rebuild, building (the wire's), missing (no route, or it failed), '' before the answer.
+  status: string
+  // When not ready: the line the sheet says, and the command it names (`siftd embed`), or ''.
+  said: string
+  run: string
+  // The standing survey, what drew it (`knn-force`), over how many dimensions, and the datum: the share of each
+  // grain's ten nearest by meaning that stay its neighbours on the sheet (0 to 1; -1 unknown).
+  survey: string
+  method: string
+  dims: number
+  neighboursKept: number
+  // Grains on the sheet; conversations indexed and in all; set down since the survey; not placed at all.
+  points: number
+  indexed: number
+  total: number
+  placedLater: number
+  unplaced: number
+  // Every named place, ranked by what the sift keeps there.
+  places: AtlasPlace[]
+
+// What the atlas's draw knows, for the journeys (a canvas has no text to read).
+shape AtlasProbe
+  seq: number
+  status: string
+  points: number
+  places: number
+  // Draws since the page loaded, and grains still moving (0 at rest).
+  draws: number
+  awake: number
+// ---- end Atlas
+
+// ---- X-Ray (the x-ray builder's) ----------------------------------------------------------------
+// The Session X-Ray (the Reader, XRAY latched): the log of one bore, on the core's own depth axis, and
+// its papers. A number nobody measured is -1 here and `–` on the page, never 0.
+
+// A tag of a turn's calls (`shell:vcs`) and how many carried it.
+shape TurnTag
+  name: string
+  calls: number
+
+// One turn's measurements (`turn_metrics` on `?visible=metrics`).
+shape TurnMetric
+  // Its ordinal (0-based), its start (epoch ms, 0 unknown) and how long it ran (ms).
+  turn: number
+  at: number
+  duration: number
+  // What the model was sent at the turn's last response, in tokens.
+  context: number
+  // The turn's cost, and the conversation's through it, in dollars (-1 unpriced; every one -1 when billed by session).
+  cost: number
+  cumulative: number
+  responses: number
+  calls: number
+  errors: number
+  // Model names, not ids.
+  models: string[]
+  tags: TurnTag[]
+
+shape XRayView
+  // ready, or none (the server sent no metrics: a server from before them).
+  status: string
+  // responses, or session (billed by session).
+  costBasis: string
+  rows: TurnMetric[]
+
+// A file the conversation touched: how (reads, edits, writes), at which turns (0-based), and how many of the
+// other conversations that share files with it name it (the wire lists at most five paths each: at least this many).
+shape FileRow
+  path: string
+  basename: string
+  reads: number
+  edits: number
+  writes: number
+  turns: number[]
+  others: number
+
+// Another conversation that touched some of the same files: how many, which (at most five), and when last.
+shape SharedRow
+  id: string
+  files: number
+  paths: string[]
+  last: string
+
+shape FilesView
+  // ready, or none (no route, or it failed).
+  status: string
+  files: FileRow[]
+  shared: SharedRow[]
+  // Whether its service records file calls at all; if not, what the server says of it.
+  recorded: bool
+  note: string
+
+// A near neighbour by meaning, with what the corpus knows of it.
+shape RelatedRow
+  id: string
+  // Cosine similarity, 0 to 1.
+  score: number
+  // sibling, parent, child, fork, or '' (the wire's `kin`).
+  kin: string
+  title: string
+  when: string
+  via: string
+  by: string
+  ore: string
+
+shape RelatedView
+  // ready, no_index, not_indexed (the wire's), or none (no route, or it failed).
+  status: string
+  related: RelatedRow[]
+// ---- end X-Ray

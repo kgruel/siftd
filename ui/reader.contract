@@ -83,6 +83,9 @@ component Reader
     stack: string
     // Where the close key (and Escape) returns: "the pan", or "the atlas" for a conversation opened from it.
     backTo: string
+    // XRAY (the x-ray builder lays its key on the core's tray; wide only): latched, and the press that latches it.
+    xrayOpen: bool
+    toggleXray: action
     leave: action
     words: action
     layer: action

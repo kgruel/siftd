@@ -146,7 +146,9 @@ export function makeReader(deps: Deps) {
   const base = (id: string): Promise<any> => {
     let p = bases.get(id);
     if (!p) {
-      p = deps.getJson<{ conversation: any }>(`/api/v1/conversations/${encodeURIComponent(id)}?include_thinking=true`).then((r) => r.conversation);
+      // `visible=metrics` adds `turn_metrics` (the X-Ray's log, lib/xray.ts reads it from here); a server from
+      // before it ignores the word, and the payload is as it was.
+      p = deps.getJson<{ conversation: any }>(`/api/v1/conversations/${encodeURIComponent(id)}?include_thinking=true&visible=metrics`).then((r) => r.conversation);
       bases.set(id, p);
       p.catch(() => { if (bases.get(id) === p) bases.delete(id); });
     }
@@ -243,10 +245,12 @@ export function makeReader(deps: Deps) {
     }
   };
 
-  return { transcript, callDetail, tag };
+  return { transcript, callDetail, tag, base };
 }
 
 const reader = makeReader({ getJson, postJson, findConversation, setTags, oreOf });
 export const transcript: Sources['transcript'] = reader.transcript;
 export const callDetail: Sources['callDetail'] = reader.callDetail;
 export const tag: Sources['tag'] = reader.tag;
+/** A conversation's base fetch (every turn, thinking on, tools collapsed, `turn_metrics`), asked once and kept: the X-Ray reads it too. */
+export const conversationBase: (id: string) => Promise<any> = reader.base;

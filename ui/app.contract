@@ -11,7 +11,7 @@
 // app.ts answers each sift from memory. lib/table.ts decides every length, so
 // the columns drawn here and the grains flying over them land on the same
 // numbers. MOTION.md is the timing sheet for everything that moves.
-use Time, Viewport, Geo, Mesh, Share, Bin, Decade, Row, Hint, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Quote, Transcript, Call, Reply, Assay, Aim, FloorSheet from "./shapes.contract"
+use Time, Viewport, Geo, Mesh, Share, Bin, Decade, Row, Hint, Sieve, Lens, Brush, FieldProbe, Landings, SoundHit, Quote, Transcript, Call, Reply, Assay, Aim, FloorSheet, AtlasView, AtlasProbe, XRayView, FilesView, RelatedView from "./shapes.contract"
 use Stamp, Fact, Meta, Display, Key, Slab, KeyButton, KeySwitch, KeyPick, KeyOpen, KeyLink, KeyGlyph, KeyGlyphSwitch, KeyAim, KeyName, Glyph, Rivets, PanMark, plural, grouped, monoW, RowLine, Caret, KeyHeavy, LoupeCard from "./parts.contract"
 use Mark from "./marks.contract"
 use Reader from "./reader.contract"
@@ -218,8 +218,30 @@ component App
   state floorsOpen = ""
   // Swarms the person folded or unfolded, over the default: "+id" open, "-id" closed, as a comma list.
   state unfolded = "" persist
-  // ---- X-Ray (the x-ray builder's) ----
+  // ---- Atlas (the atlas builder's): the sheet's view, the pointer on it, a claim being drawn ---------------
+  // The view: its centre in sheet units (0 to 1000 a side, lib/atlas/data.ts) and its zoom (1 shows the whole
+  // sheet). The App's, so a conversation opened from the sheet comes back to it exactly as it was left.
+  state ax = 500
+  state ay = 500
+  state az = 1
+  // The pointer on the sheet, in its own px (-1 off it), and a press held there.
+  state apx = -1
+  state apy = -1
+  state adown = false
+  // CLAIM latched, and the claim drawn so far: its vertices in sheet units, `x,y,x,y,…`.
+  state claiming = false
+  state claim = ""
+  // The place glided to or picked in the gazetteer (its cluster id), -1 for none.
+  state placeAt = -1
+  // ---- end Atlas
+  // ---- X-Ray (the x-ray builder's): the log beside the core, and the bore's papers --------------------------
+  // XRAY latched (wide only; off, the Reader is as it was).
   state xrayOpen = false
+  // The pointer on the log: held for a scrub, and the turn under it for the readout (-1 none).
+  state xrayDown = false
+  state xrayAim = -1
+  // The papers open at the top of the transcript (files, related, swarm), as a comma list.
+  state papers = ""
   // ---- end X-Ray
 
   resource sieve = sift(stack, live, tray, limit, arrange, openId, viewport.width, viewport.height, time.utcOffset, unfolded) with time.epochAtZero as shape Sieve else empty()
@@ -239,6 +261,16 @@ component App
   resource brush = fieldBrush(bx, px, sieve.fieldSeq) when down and dragged as shape Brush else empty()
   resource landing = fieldLandings(sieve.fieldSeq) when soundOn and not still as shape Landings else empty()
   resource probed = fieldProbe(probeTick) as shape FieldProbe else empty()
+  // ---- Atlas (the atlas builder's): the sheet, the grain under its pointer, its probe; only on /atlas ------
+  resource atlas = atlasView(sieve.fieldSeq) when mapping as shape AtlasView else empty()
+  resource atlasAt = atlasLens(apx, apy, ax, ay, az, atlas.seq, sieve.fieldSeq, time.utcOffset) when mapping and apx >= 0 as shape Lens else empty()
+  resource atlasProbed = atlasProbe(probeTick) when mapping as shape AtlasProbe else empty()
+  // ---- end Atlas
+  // ---- X-Ray (the x-ray builder's): the open conversation's log and papers, only while XRAY is latched ------
+  resource xray = xray(openId) when openId != "" and xrayOpen as shape XRayView else empty()
+  resource files = files(openId) when openId != "" and xrayOpen as shape FilesView else empty()
+  resource related = related(openId, time.utcOffset) with time.epochAtZero when openId != "" and xrayOpen as shape RelatedView else empty()
+  // ---- end X-Ray
   // What the rows and the cursor read of the card: they change when the grain does, not on every move.
   derive lensId = lens.id
   // Where the cost is stamped at the plate's scale while a grain is under the loupe (its height), or nowhere:
@@ -706,6 +738,55 @@ component App
   action byLabel(name: string)
     toggle(`tag:${name}`)
 
+  // ---- Atlas (the atlas builder's): the sheet's pointer, its view, a place or a claim written as a mesh ------
+  // The pointer on the sheet, in its own px. The table's pointer does nothing on /atlas (`aim`, `grab`, `drop`),
+  // so a press here need not stop its bubbling.
+  action atlasMove(e: PointerEvent)
+    apx = e.offsetX
+    apy = e.offsetY
+  action atlasPress(e: PointerEvent)
+    adown = true
+    apx = e.offsetX
+    apy = e.offsetY
+  // A press let go on a grain opens it, stacked on the sheet (`follow`).
+  action atlasRelease(e: PointerEvent)
+    adown = false
+    if atlasAt.near and atlasAt.id != ""
+      follow(path("conv", atlasAt.id) + query)
+  action atlasLeave(on: bool)
+    if not on and not adown
+      apx = -1
+      apy = -1
+  // The wheel zooms (a trackpad's pinch arrives as a wheel with ctrlKey), never the page.
+  action atlasWheel(e: WheelEvent)
+    preventDefault()
+    az = min(64, max(1, az * (e.deltaY < 0 ? 1.25 : 0.8)))
+  action atlasZoom(f: number)
+    az = min(64, max(1, az * f))
+  // `0`: the whole sheet.
+  action atlasHome
+    ax = 500
+    ay = 500
+    az = 1
+  action atlasClaim
+    claiming = not claiming
+    claim = ""
+  action atlasPlace(id: number)
+    placeAt = id
+  // A place or a claim written into the draft, as the brush writes its span: Return stands it up.
+  action atlasDraft(token: string)
+    draft = token
+    sel = -1
+    hintAt = -1
+  // ---- end Atlas
+  // ---- X-Ray (the x-ray builder's): the XRAY key and the papers ------------------------------------------
+  action toggleXray
+    xrayOpen = not xrayOpen
+  action togglePaper(name: string)
+    let open = papers == "" ? [] : papers.split(",")
+    papers = (open.includes(name) ? open.filter(n => n != name) : open.concat([name])).join(",")
+  // ---- end X-Ray
+
   // One keyboard for the whole instrument. A field keeps its letters; the
   // keys it has no use for (the arrows, Escape, Tab) work the list and the stack.
   action onKey(k: string)
@@ -928,10 +1009,11 @@ component App
                               text "Lift a mesh, or turn one over to keep what it was holding." class=Fact color="ink.mute"
                       column flex="1 1 0px" min-width=0 min-height=0 background-color="page" role="region" aria-labelledby="reader-title" testId="reader"
                         animation=(still ? "none" : "arrive 220ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                        Reader(script=script, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnAt, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, exportHref=`/export?id=${openId}&format=md`, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"),
+                        Reader(script=script, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnAt, still=still, wide=true, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, exportHref=`/export?id=${openId}&format=md`, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
                           leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, labelOn=labelOn, labelOff=labelOff, moreTurns=moreTurns)
                           // ---- X-Ray (the x-ray builder's): the log, in the slot only the wide Reader fills
-                          XRay(open=xrayOpen, script=script, turnAt=turnAt, still=still, toTurn=seekTurn)
+                          XRay(open=xrayOpen, script=script, xray=xray, files=files, related=related, turnAt=turnAt, aim=xrayAim, down=xrayDown, papers=papers, still=still, dark=dark,
+                            toTurn=seekTurn, togglePaper=togglePaper)
                           // ---- end X-Ray
                   if weighing
                     column position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 padding=`0 ${geo.pad}px` background-color="page" testId="assay"
@@ -943,7 +1025,8 @@ component App
                   if mapping
                     view position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 display="flex" background-color="page" testId="atlas"
                       animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                      AtlasPage(sieve=sieve, stack=stack, still=still)
+                      AtlasPage(atlas=atlas, at=atlasAt, sieve=sieve, stack=stack, query=query, ax=ax, ay=ay, az=az, apx=apx, apy=apy, adown=adown, claiming=claiming, claim=claim, placeAt=placeAt, still=still, dark=dark,
+                        move=atlasMove, press=atlasPress, release=atlasRelease, leave=atlasLeave, wheel=atlasWheel, zoom=atlasZoom, home=atlasHome, claimKey=atlasClaim, place=atlasPlace, write=atlasDraft)
                   // ---- end Atlas
                 else
                   // The hopper: where everything comes from. Its key lifts every mesh, so it sits flush
@@ -1194,7 +1277,7 @@ component App
               main flex=1 min-height=0 display="flex" flex-direction="column" testId="table"
                 if reading
                   column flex=1 min-height=0 role="region" aria-labelledby="reader-title"
-                    Reader(script=script, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnAt, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, exportHref=`/export?id=${openId}&format=md`, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"),
+                    Reader(script=script, missing=failed(script), loading=(not current(script)), call=call, callOpen=callOpen, callPending=(callOpen != "" and not current(call)), turnsShown=turnsShown, turnAt=turnAt, still=still, wide=false, prevId=sieve.prevId, nextId=sieve.nextId, at=sieve.openAt, kept=sieve.kept, labelDraft=labelDraft, labelError=labelError, labelNew=labelNew, labelling=labelling, exportHref=`/export?id=${openId}&format=md`, show=show, stack=stack, backTo=(fromAtlas ? "the atlas" : "the pan"), xrayOpen=xrayOpen, toggleXray=toggleXray,
                           leave=leave, words=words, layer=layer, unfold=unfold, openCall=openCall, toTurn=seekTurn, prev=step(sieve.prevId), next=step(sieve.nextId), editLabel=editLabel, addLabel=addLabel, dropLabel=dropLabel, byLabel=byLabel, labelOn=labelOn, labelOff=labelOff, moreTurns=moreTurns)
                 else if mapping
                   // The atlas is wide only: here it says so, and nothing else stands in for it.

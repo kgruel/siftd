@@ -982,6 +982,7 @@ test "the atlas is a third face in the bar: it latches, the sheet stands under t
   tap "field-probe"
   clock data
   expect state probed.refused == ""
+  expect tree has "atlas-neatline"
   type "field" key "Escape"
   clock data
   clock settle
