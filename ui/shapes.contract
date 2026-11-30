@@ -685,6 +685,8 @@ shape AtlasView
   homeY: number
   spanX: number
   spanY: number
+  // The deepest zoom in this box: the map's shorter side still spans six of the ground's bandwidths (lib/atlas/relief.ts).
+  zoomMax: number
   // The relief's legend: a cell's side (sheet units), the doubling levels as written (`1 2 4 8 16`), the index level.
   cell: number
   levels: string

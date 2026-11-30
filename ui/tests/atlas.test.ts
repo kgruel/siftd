@@ -72,8 +72,8 @@ test('a place counts what the sift keeps there and what that cost, ranked by it;
   expect([...pointsOf(a, t.ids)]).toEqual([3, 0, 1, 2, -1]);
   const places = placesOf(a, t);
   expect(places.map((p) => [p.id, p.kept, p.size, p.cost, p.square, p.token])).toEqual([
-    [0, 1, 3, '$2.50', 'B4', 'atlas:c0@5f1c9a'],
-    [1, 1, 3, '–', 'I7', 'atlas:c1@5f1c9a'],
+    [0, 1, 3, '$2.50', 'B3', 'atlas:c0@5f1c9a'],
+    [1, 1, 3, '–', 'H7', 'atlas:c1@5f1c9a'],
   ]);
   expect(placesOf(a, undefined).map((p) => p.kept)).toEqual([3, 3]);
 });

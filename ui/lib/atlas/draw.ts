@@ -19,7 +19,7 @@ import { STAMP } from '../type';
 import { atlasFor, latestAtlas, type AtlasData } from './data';
 import { readAtlasToken } from './mesh';
 import { LIT, PLAIN, SHADE, isIndex, type Lines } from './relief';
-import { UNPRICED, WINDOW_ZOOM, corpusOf, costSteps, surveyOf, windowOf, type Survey } from './sheet';
+import { UNPRICED, corpusOf, costSteps, covers, cutFor, surveyOf, type Cut, type Survey, zMaxOf } from './sheet';
 import { COLLAR, GLIDE_MS, between, ease, fitScale, mapRect, toPxX, toPxY, toSheetX, toSheetY, viewOf, type View } from './view';
 import { seen } from './sources';
 import { hotOf, lensCard, threadsOf } from './lens';
@@ -442,6 +442,7 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
 // ---- atlasSheet -----------------------------------------------------------------------------------------
 
 const sheetLast = { key: '', args: '' };
+let lastCut: Cut | null = null;
 
 export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   const [seq, fieldSeq, ax, ay, az, vx, vy, vz, glideN, still, stack, draft] = args as [number, number, number, number, number, number, number, number, number, boolean, string, string];
@@ -451,7 +452,7 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
     sheetLast.key = ''; sheetLast.args = '';
     return false;
   }
-  const target = viewOf(a.extent, frame.width, frame.height, ax, ay, az);
+  const target = viewOf(a.extent, frame.width, frame.height, ax, ay, az, zMaxOf(a, frame.width, frame.height));
   // An args draw only retargets (a glide starts now) and asks for the frame, where the painting is done:
   // a burst of wheel events paints once a frame.
   if (argsOnly(frame)) {
@@ -476,11 +477,12 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   c.beginPath();
   c.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
   c.clip();
-  // The settled view zoomed in has its window contoured afresh; while moving, the survey's own lines.
+  // The ground is re-cut for the view once it settles (sheet.ts `cutFor`); while the hand moves, the last cut
+  // where it covers the view, else the whole sheet's.
   const settled = !gliding && Math.abs(vx - ax) < 1e-6 && Math.abs(vy - ay) < 1e-6 && Math.abs(vz - az) < 1e-6;
-  const lines = settled && az >= WINDOW_ZOOM
-    ? windowOf(a, s, toSheetX(v, r.x0), toSheetY(v, r.y0), toSheetX(v, r.x1), toSheetY(v, r.y1), v.k)
-    : s.relief.lines;
+  const home = viewOf(a.extent, frame.width, frame.height, -1, -1, 1, zMaxOf(a, frame.width, frame.height));
+  if (settled || !lastCut || lastCut.key.split('|')[0] !== String(a.seq)) lastCut = cutFor(a, s, settled ? v : home);
+  const lines = lastCut && covers(lastCut, v) ? lastCut.lines : cutFor(a, s, home).lines;
   seen.segments = drawRelief(c, P, G, v, lines);
   for (const k of claimsIn(stack, draft, a.survey)) drawClaim(c, G, v, k.poly, k.draft, k.negate, frame.scale);
   const pass = drawGrains(c, P, a, t, v, v.k / fitScale(a.extent, frame.width, frame.height), frame.scale);
@@ -507,7 +509,7 @@ export function drawOver(c: C, args: any[], frame: Frame): boolean {
   void glideN; void still;
   const a = atlasFor(seq);
   if (!a || a.status !== 'ready') { c.clearRect(0, 0, frame.width, frame.height); overLast.key = ''; return false; }
-  const target = viewOf(a.extent, frame.width, frame.height, ax, ay, az);
+  const target = viewOf(a.extent, frame.width, frame.height, ax, ay, az, zMaxOf(a, frame.width, frame.height));
   // The sheet owns the glide; the loupe waits for it (none while the ground moves).
   const v = gliding() ? null : shownView() ?? target;
   const view = v ?? target;

@@ -7,6 +7,7 @@
 // written in these units (lib/atlas/mesh.ts), so a token means the same place whatever the window.
 import { getJson } from '../corpus';
 import { extentOf, type Extent } from './view';
+import { sigmaOf } from './relief';
 
 /** One named place (a cluster on the wire). */
 export interface AtlasCluster {
@@ -106,7 +107,7 @@ export function toAtlas(body: any, seq: number): AtlasData {
   }).filter((c) => c.id >= 0);
   const layout = body?.layout ?? {}, idx = body?.index ?? {}, unplaced = body?.unplaced ?? {};
   return {
-    seq, status, hint, n, ids, x, y, cluster, nn, clusters, index, extent: extentOf(x, y, n),
+    seq, status, hint, n, ids, x, y, cluster, nn, clusters, index, extent: extentOf(x, y, n, 3 * sigmaOf(n)),
     survey: str(layout.survey),
     surveyedAt: str(layout.surveyed_at),
     method: str(layout.method),

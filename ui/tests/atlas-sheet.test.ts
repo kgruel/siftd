@@ -3,7 +3,7 @@
 // The wire and the sources are tests/atlas.test.ts; the mesh is tests/atlas-mesh.test.ts.
 import { expect, test } from 'bun:test';
 import { COLLAR, between, clampCentre, ease, extentOf, fitScale, frameBox, toPxX, toPxY, toSheetX, toSheetY, viewOf, zoomAbout } from '../lib/atlas/view';
-import { LIT, PLAIN, SHADE, cellFor, contours, densityAt, densityGrid, facingOf, isIndex, levelsUpTo, reliefOf, simplify } from '../lib/atlas/relief';
+import { LIT, PLAIN, SHADE, cellFor, chaikin, contours, densityAt, densityGrid, facingOf, isIndex, levelsUpTo, reliefOf, sampleAt, simplify, zoomMaxOf } from '../lib/atlas/relief';
 import { fitTitle, labelsAt, nameBlock, nameParts, trackOf, type PlaceIn } from '../lib/atlas/names';
 import { claimOf, closeClaim, papersOf } from '../lib/atlas/claim';
 import { CLAIM_MAX, claimToken, inPolygon, readAtlasToken } from '../lib/atlas/mesh';
@@ -34,7 +34,10 @@ test('the fit: the survey inside the collar with one scale for both axes, the na
   expect(toSheetY(v, toPxY(v, 333))).toBeCloseTo(333, 9);
   // The extent of points: their box, padded 5%, never thinner than 50 a side.
   const ex = extentOf(new Float32Array([100, 300]), new Float32Array([500, 500]), 2);
-  expect([ex.cx, ex.cy, ex.hx, ex.hy]).toEqual([200, 500, 105, 50]);
+  expect([ex.cx, ex.cy, ex.hx, ex.hy]).toEqual([200, 500, 102, 50]);
+  // Padded by the relief's reach (three bandwidths) so no first contour meets the neatline at the whole sheet.
+  const padded = extentOf(new Float32Array([100, 300]), new Float32Array([500, 500]), 2, 30);
+  expect([padded.hx, padded.hy]).toEqual([130 * 1.02, 50 * 1]);
 });
 
 test('zoom about a point keeps the sheet point under it, and the clamp keeps the map on the survey', () => {
@@ -271,4 +274,25 @@ test("the legend draws the contours with the sheet's own tokens and widths, Day 
   expect(D.tokens.includes('raised' as never)).toBe(false);
   // An index line is heavier than the ordinary in each step.
   for (const K of [D, N]) for (let s = 0; s < 3; s++) expect(K.widths[s + 3]!).toBeGreaterThan(K.widths[s]!);
+});
+
+test('the ground is re-cut with zoom: sampled at the survey cell halved or doubled to 6 to 12 px on screen, on the one anchored grid; smoothed twice', () => {
+  // A cell of 8 units: at 1.15 px a unit it is 9.2 px (kept); at 4 px a unit 32 px, halved twice to 8 px; at 0.4, doubled to 6.4 px.
+  expect(sampleAt(8, 1.15)).toBe(8);
+  expect(sampleAt(8, 4)).toBe(2);
+  expect(sampleAt(8, 0.4)).toBe(16);
+  for (const k of [0.3, 0.9, 1.7, 3.3, 9, 27]) { const s = sampleAt(8, k); expect(s * k).toBeGreaterThanOrEqual(6); expect(s * k).toBeLessThanOrEqual(12); expect(Math.abs(Math.log2(s / 8) % 1)).toBe(0); }
+  // It changes only when the zoom crosses a doubling.
+  expect(sampleAt(8, 2.0)).toBe(sampleAt(8, 2.9));
+  // Chaikin: a ring stays a ring (it ends where it began), corners are cut, an open line keeps its ends.
+  const square = [0, 0, 10, 0, 10, 10, 0, 10, 0, 0];
+  const ring = chaikin(square, 2);
+  expect(ring.length / 2).toBe(2 * 2 * 4 + 1);
+  expect([ring[0], ring[1]]).toEqual([ring[ring.length - 2], ring[ring.length - 1]]);
+  for (let i = 0; i < ring.length; i += 2) expect(Math.hypot(ring[i]! - 5, ring[i + 1]! - 5)).toBeLessThan(Math.hypot(5, 5));
+  const open = chaikin([0, 0, 10, 0, 10, 10], 1);
+  expect([open[0], open[1], open[open.length - 2], open[open.length - 1]]).toEqual([0, 0, 10, 10]);
+  // The deepest zoom: the map's shorter side still spans six bandwidths.
+  expect(zoomMaxOf(9, 1.15, 724)).toBeCloseTo(724 / (6 * 9 * 1.15), 9);
+  expect(zoomMaxOf(9, 1.15, 50)).toBe(2);
 });

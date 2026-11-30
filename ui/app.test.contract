@@ -1217,8 +1217,8 @@ test "a grain pressed on the sheet opens it, and Escape brings the sheet back ex
   type "gaz-2" key "Enter"
   clock +400
   expect state placeAt == 2
-  expect state az == 16
-  tap "atlas-ground" drag 1 0 from 528 166 mouse
+  expect state azdeep == true
+  tap "atlas-ground" drag 1 0 from 528 380 mouse
   clock data
   clock settle
   expect state reading == true
@@ -1228,7 +1228,7 @@ test "a grain pressed on the sheet opens it, and Escape brings the sheet back ex
   clock data
   clock settle
   expect state mapping == true
-  expect state az == 16
+  expect state azdeep == true
   expect state placeAt == 2
   expect tree has "atlas-grains"
 

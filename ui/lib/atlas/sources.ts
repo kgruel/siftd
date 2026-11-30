@@ -17,7 +17,7 @@ import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, type AtlasData } 
 import { placeToken, readAtlasToken } from './mesh';
 import { claimOf, closeClaim, papersOf, NO_PAPERS } from './claim';
 import { labelsAt, type GrainIn, type PlaceIn } from './names';
-import { corpusOf, costSteps, keeps, surveyOf, UNPRICED } from './sheet';
+import { corpusOf, costSteps, keeps, surveyOf, UNPRICED, zMaxOf } from './sheet';
 import { BEAD_R, SQUARE_HALF, growOf, BEADS } from './draw-sizes';
 import { drawnHalf, hotOf, lensCard, placeCard, ON_GRAIN, threadsOf } from './lens';
 import { fitScale, frameBox, mapRect, toSheetX, toSheetY, viewOf, type View } from './view';
@@ -138,7 +138,7 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
   const places = ready ? placesOf(a, t, w, h, on) : [];
   let labels: AtlasView['labels'] = [];
   if (ready && w > 0 && h > 0) {
-    const v = viewOf(a.extent, w, h, vx, vy, vz);
+    const v = viewOf(a.extent, w, h, vx, vy, vz, zMaxOf(a, w, h));
     const z = v.k / fitScale(a.extent, w, h);
     const { grains, inView } = grainsIn(a, t, corpus, v, z);
     const ins: PlaceIn[] = places.map((p) => ({ id: p.id, name: p.name, size: p.size, x: p.x, y: p.y, token: p.token, on: p.on }));
@@ -166,6 +166,7 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     homeY: a.extent.cy,
     spanX: 2 * a.extent.hx,
     spanY: 2 * a.extent.hy,
+    zoomMax: ready && w > 0 && h > 0 ? zMaxOf(a, w, h) : 64,
     cell: s ? s.relief.cell : 0,
     levels: s ? s.relief.levels.join(' ') : '',
     index: s && s.relief.levels.length >= 5 ? s.relief.levels[4]! : 0,
@@ -212,7 +213,7 @@ function lensOf([px, py, ax, ay, az, seq, fieldSeq, offset, w, h]: number[], all
   const a = atlasFor(seq);
   if (!a || a.status !== 'ready' || px < 0 || !(w > 0)) { seen.hot = ''; return NO_LENS; }
   const t = targetsFor(fieldSeq);
-  const v = viewOf(a.extent, w, h, ax, ay, az);
+  const v = viewOf(a.extent, w, h, ax, ay, az, zMaxOf(a, w, h));
   const p = hotOf(a, t, v, px, py);
   if (p < 0) { seen.hot = ''; return NO_LENS; }
   const of = t ? corpusOf(a, t) : null;

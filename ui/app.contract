@@ -303,13 +303,16 @@ component App
   // inside the 18 px collar with one scale), at this zoom, the half view in sheet units, and the centre clamped
   // so the map never shows past the survey's edge.
   derive ak0 = aw > 36 and ah > 36 and atlas.spanX > 0 and atlas.spanY > 0 ? min((aw - 36) / atlas.spanX, (ah - 36) / atlas.spanY) : 1
-  derive ak = ak0 * az
+  // The zoom held to the deepest the survey allows (lib/atlas/relief.ts `zoomMaxOf`), however it was set.
+  derive azc = min(max(az, 1), atlas.zoomMax > 0 ? atlas.zoomMax : 64)
+  derive ak = ak0 * azc
   derive ahw = (aw - 36) / (2 * ak)
   derive ahh = (ah - 36) / (2 * ak)
   derive acx = ax < 0 or ahw >= atlas.spanX / 2 ? atlas.homeX : min(max(ax, atlas.homeX - atlas.spanX / 2 + ahw), atlas.homeX + atlas.spanX / 2 - ahw)
   derive acy = ay < 0 or ahh >= atlas.spanY / 2 ? atlas.homeY : min(max(ay, atlas.homeY - atlas.spanY / 2 + ahh), atlas.homeY + atlas.spanY / 2 - ahh)
-  // For the journeys: the sheet is zoomed in (az is a float a wheel leaves anywhere).
+  // For the journeys: the sheet is zoomed in (az is a float a wheel leaves anywhere), or as deep as it goes.
   derive azoomed = az > 1
+  derive azdeep = azc >= atlas.zoomMax
   // A claim is shown while it is drawn or while its token is the draft.
   derive claimShown = aclaimDrag or (atlas.claim.token != "" and draft == atlas.claim.token) ? claim : ""
   // ---- end Atlas
@@ -794,7 +797,7 @@ component App
   // and the names' transition read). When the view has rested 180 ms it is written as settled (`atlasSettle`):
   // the names that print and a zoomed window's contours are made for the settled view only.
   action atlasSet(x: number, y: number, z: number, glide: bool)
-    let zz = min(64, max(1, z))
+    let zz = min(atlas.zoomMax > 0 ? atlas.zoomMax : 64, max(1, z))
     let hw = (aw - 36) / (2 * ak0 * zz)
     let hh = (ah - 36) / (2 * ak0 * zz)
     ax = hw >= atlas.spanX / 2 ? atlas.homeX : min(max(x, atlas.homeX - atlas.spanX / 2 + hw), atlas.homeX + atlas.spanX / 2 - hw)
@@ -808,12 +811,12 @@ component App
     every(4000, atlasAsk)
   action atlasAsk
     refresh atlas
-  task atlasSettles when mapping and (acx != avx or acy != avy or az != avz) key=`${acx}|${acy}|${az}|${aw}|${ah}`
+  task atlasSettles when mapping and (acx != avx or acy != avy or azc != avz) key=`${acx}|${acy}|${azc}|${aw}|${ah}`
     after(180, atlasSettle)
   action atlasSettle
     avx = acx
     avy = acy
-    avz = az
+    avz = azc
     agliding = false
   action atlasSize(w: number, h: number)
     aw = floor(w)
@@ -832,7 +835,7 @@ component App
       else
         if adragged or max(e.offsetX - adx, adx - e.offsetX) + max(e.offsetY - ady, ady - e.offsetY) > 3
           adragged = true
-          atlasSet(aox - (e.offsetX - adx) / ak, aoy - (e.offsetY - ady) / ak, az, false)
+          atlasSet(aox - (e.offsetX - adx) / ak, aoy - (e.offsetY - ady) / ak, azc, false)
   action atlasPress(e: PointerEvent)
     if e.button == 0
       adown = true
@@ -882,11 +885,11 @@ component App
       atlasWheelBy(e)
   action atlasWheelBy(e: WheelEvent)
     let d = max(-0.5, min(0.5, e.deltaY * (e.ctrlKey ? 0.01 : (e.deltaMode == 1 ? 0.04 : 0.0011))))
-    let z2 = min(64, max(1, az * (1 - d) / (1 + d)))
-    atlasSet(acx + ((e.offsetX - aw / 2) / ak0) * (1 / az - 1 / z2), acy + ((e.offsetY - ah / 2) / ak0) * (1 / az - 1 / z2), z2, false)
+    let z2 = min(atlas.zoomMax, max(1, azc * (1 - d) / (1 + d)))
+    atlasSet(acx + ((e.offsetX - aw / 2) / ak0) * (1 / azc - 1 / z2), acy + ((e.offsetY - ah / 2) / ak0) * (1 / azc - 1 / z2), z2, false)
   // The boxed keys and `+` `-`: a step of 1.5 in (1) or out (-1), about the middle of the sheet, one glide.
   action atlasZoom(step: number)
-    atlasSet(acx, acy, step > 0 ? az * 1.5 : az / 1.5, true)
+    atlasSet(acx, acy, step > 0 ? azc * 1.5 : azc / 1.5, true)
   // `0`: the whole sheet.
   action atlasHome
     atlasSet(atlas.homeX, atlas.homeY, 1, true)
@@ -903,16 +906,16 @@ component App
       atlasHome()
     if k == "ArrowLeft"
       preventDefault()
-      atlasSet(acx - ahw / 2, acy, az, true)
+      atlasSet(acx - ahw / 2, acy, azc, true)
     if k == "ArrowRight"
       preventDefault()
-      atlasSet(acx + ahw / 2, acy, az, true)
+      atlasSet(acx + ahw / 2, acy, azc, true)
     if k == "ArrowUp"
       preventDefault()
-      atlasSet(acx, acy - ahh / 2, az, true)
+      atlasSet(acx, acy - ahh / 2, azc, true)
     if k == "ArrowDown"
       preventDefault()
-      atlasSet(acx, acy + ahh / 2, az, true)
+      atlasSet(acx, acy + ahh / 2, azc, true)
   action atlasClaim
     claiming = not claiming
     claim = ""
@@ -1257,7 +1260,7 @@ component App
                   if mapping
                     view position="absolute" top=geo.ribbonH bottom=0 left=0 right=0 min-width=0 display="flex" background-color="page" testId="atlas"
                       animation=(still ? "none" : "appear 180ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                      AtlasPage(atlas=atlas, at=atlasAt, sieve=sieve, stack=stack, query=query, draft=draft, ax=acx, ay=acy, az=az, k=ak, aw=aw, ah=ah, vx=avx, vy=avy, vz=avz, glideN=aglide, gliding=agliding,
+                      AtlasPage(atlas=atlas, at=atlasAt, sieve=sieve, stack=stack, query=query, draft=draft, ax=acx, ay=acy, az=azc, k=ak, aw=aw, ah=ah, vx=avx, vy=avy, vz=avz, glideN=aglide, gliding=agliding,
                         apx=apx, apy=apy, adown=adown, overName=aname, claiming=claiming, claim=claimShown, claimDrag=aclaimDrag, placeAt=placeAt, still=still, dark=dark,
                         move=atlasMove, press=atlasPress, release=atlasRelease, leave=atlasLeave, wheel=atlasWheel, zoom=atlasZoom, home=atlasHome, claimKey=atlasClaim, place=atlasPlace, write=atlasDraft,
                         size=atlasSize, keyed=atlasKey, nameOver=atlasName)
