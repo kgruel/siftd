@@ -15,6 +15,13 @@ database (`bench/runs/anchor-server`, 21k conversations / 1.8M events / 7.8 GB):
   owner-scoping statements, the FTS delete/rebuild, the write-opens, the blob
   copy, the rollup rebuild, everything else. Also ``push --replace``, where the
   conversation already exists and must be replaced.
+* ``servepush`` — what the *serve* push route makes the server do per push:
+  ``receive_database`` (the merge, then planner statistics), the push_log write,
+  and the stats-cache refresh. S6a moved the last two around; this reports the
+  blocking half and the refresh separately, so the response time and the work
+  scheduled behind it are both visible.
+* ``stats`` — the ``get_stats`` sweep statement by statement, and what a
+  read-through cache hit costs instead (it is the most expensive read route).
 
 Method: every statement executed by any connection opened inside the block is
 timestamped by a trace callback, so each statement's cost is the gap to the next
@@ -30,6 +37,8 @@ Usage:
     .venv/bin/python bench/server_scale.py upgrade [--keep]
     .venv/bin/python bench/server_scale.py noop --runs 3
     .venv/bin/python bench/server_scale.py push --runs 3 [--replace]
+    .venv/bin/python bench/server_scale.py servepush --runs 3 [--replace]
+    .venv/bin/python bench/server_scale.py stats
 
 Writes only to copies under `bench/runs/server-scale/`. The anchor itself is
 opened read-only or not at all.
@@ -38,6 +47,7 @@ opened read-only or not at all.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import sqlite3
@@ -174,6 +184,22 @@ def scratch_copy(name: str) -> Path:
     return dest
 
 
+def drop_page_cache(path: Path) -> None:
+    """Evict a file from the page cache without root (POSIX_FADV_DONTNEED).
+
+    The same helper `bench/quant_spike.py` uses for its cold lane: a *copy* keeps
+    its own pages, so evicting the anchor does not make the copy cold.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+    finally:
+        os.close(fd)
+
+
 def anchor_check() -> None:
     EMPTY_CORPUS.mkdir(parents=True, exist_ok=True)
     if not SERVER_DB.exists():
@@ -266,10 +292,12 @@ def cmd_noop(args: argparse.Namespace) -> None:
                scan_paths=[str(EMPTY_CORPUS)], no_fetch=True)
 
     for run in range(args.runs):
+        if args.cold:
+            drop_page_cache(db)
         with TracedCall() as traced:
             run_ingest(db_path=db, adapter_names=["claude_code"],
                        scan_paths=[str(EMPTY_CORPUS)], no_fetch=True)
-        traced.result.report(f"no-op ingest run {run + 1}")
+        traced.result.report(f"no-op ingest run {run + 1}{' (cold)' if args.cold else ''}")
 
 
 # ---------------------------------------------------------------------------
@@ -303,6 +331,84 @@ def cmd_push(args: argparse.Namespace) -> None:
         )
 
 
+# ---------------------------------------------------------------------------
+# servepush — the blocking half of the serve route
+# ---------------------------------------------------------------------------
+
+def cmd_servepush(args: argparse.Namespace) -> None:
+    """What the HTTP push costs before it can answer, then what it scheduled.
+
+    The route now spools the body, runs this in a worker thread and answers; the
+    stats-cache refresh happens after the response. The two are measured apart so
+    "how long is the client waiting" and "what does the server still owe" are
+    not confused — the second one used to be inside the first.
+    """
+    from siftd.api.receive import receive_database
+    from siftd.api.serve_status import record_push_log
+    from siftd.api.stats import schedule_stats_refresh, wait_for_stats_refresh
+    from siftd.ids import ulid
+    from siftd.storage.sqlite import open_database
+
+    label = "replace" if args.replace else "new"
+    db = scratch_copy(f"servepush-{label}")
+    open_database(db).close()  # untimed: the steady-state open, not the upgrade
+    for run in range(args.runs):
+        source = push_slice(args.replace, str(run))
+        size_bytes = source.stat().st_size
+        push_id = ulid()
+        if args.cold:
+            drop_page_cache(db)
+        with TracedCall() as traced:
+            result = receive_database(source, db, user_id="bench", push_id=push_id)
+            record_push_log(
+                db_path=db, identity="bench", conversations=result["conversations"],
+                size_bytes=size_bytes, source_ip="127.0.0.1", push_id=push_id,
+            )
+            if args.inline_stats:
+                # The pre-S6a shape: the sweep inside the response, on the loop.
+                from siftd.api.stats import warm_stats_cache
+
+                warm_stats_cache(db)
+        cold = " (cold target)" if run == 0 else ""
+        if args.cold:
+            cold = " (cold io)"
+        traced.result.report(
+            f"serve push response ({label}{cold}): {result['conversations']} conv / "
+            f"{size_bytes / 1e3:.0f} kB into {state_size(db)} conversations"
+        )
+        with TracedCall() as traced:
+            schedule_stats_refresh(db)
+            drained = wait_for_stats_refresh(timeout=600)
+        traced.result.report(
+            "stats refresh scheduled behind it"
+            f"{' (already paid inline above)' if args.inline_stats else ''} (drained={drained})"
+        )
+
+
+# ---------------------------------------------------------------------------
+# stats — the sweep behind /api/v1/stats and the dashboard
+# ---------------------------------------------------------------------------
+
+def cmd_stats(args: argparse.Namespace) -> None:  # noqa: ARG001
+    from siftd.api.stats import get_stats, read_stats_cache, refresh_stats_cache
+
+    db = scratch_copy("stats")
+    refresh_stats_cache(db)  # warm pass, untimed
+    for run in range(2):
+        with TracedCall() as traced:
+            get_stats(db_path=db)
+        traced.result.report(f"get_stats sweep {run + 1} (the uncached read)")
+
+    with TracedCall() as traced:
+        refresh_stats_cache(db)
+    traced.result.report("refresh_stats_cache (what warm_stats_cache costs a push)")
+
+    with TracedCall() as traced:
+        cached = read_stats_cache(db_path=db, require_fresh=True)
+    traced.result.report("read_stats_cache(require_fresh=True) — the read-through hit")
+    print(f"  served from cache: {cached is not None}")
+
+
 def state_size(db: Path) -> str:
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
@@ -321,12 +427,26 @@ def main(argv: list[str] | None = None) -> int:
 
     noop = sub.add_parser("noop", help="an ingest run with nothing to read")
     noop.add_argument("--runs", type=int, default=2)
+    noop.add_argument("--cold", action="store_true", help="evict the copy's pages before each run")
     noop.set_defaults(func=cmd_noop)
 
     push = sub.add_parser("push", help="one merge_database push, bucketed")
     push.add_argument("--runs", type=int, default=1)
     push.add_argument("--replace", action="store_true")
     push.set_defaults(func=cmd_push)
+
+    servepush = sub.add_parser("servepush", help="the whole blocking half of an HTTP push")
+    servepush.add_argument("--runs", type=int, default=1)
+    servepush.add_argument("--replace", action="store_true")
+    servepush.add_argument("--cold", action="store_true", help="evict the copy's pages before each run")
+    servepush.add_argument(
+        "--inline-stats", action="store_true",
+        help="also pay the stats sweep inside the response (the pre-S6a shape)",
+    )
+    servepush.set_defaults(func=cmd_servepush)
+
+    stats = sub.add_parser("stats", help="the get_stats sweep, statement by statement")
+    stats.set_defaults(func=cmd_stats)
 
     args = parser.parse_args(argv)
     anchor_check()

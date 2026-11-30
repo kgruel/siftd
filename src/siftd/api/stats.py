@@ -4,6 +4,8 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -418,6 +420,71 @@ def warm_stats_cache(db_path: Path) -> None:
     except Exception:
         # The database write already succeeded. A later reader can recompute.
         pass
+
+
+# A stats sweep is O(corpus) — one grouped count over the tool-call events and
+# three event-kind counts, ~1.4 s at 21k conversations, 7.8 GB — so a *server*
+# must not pay it inside a write request's response. The sweep stays as it is for
+# `siftd ingest` (a CLI process whose next act is usually a read that would pay
+# it instead); `serve` schedules this and answers the push immediately.
+_warm_lock = threading.Lock()
+_warm_worker: threading.Thread | None = None
+_warm_pending: set[Path] = set()
+
+
+def _warm_stats_worker() -> None:
+    """Drain scheduled refreshes, one database at a time, until none are left.
+
+    Bursts coalesce: a database scheduled while its own refresh is running is
+    refreshed once more afterwards, and N pushes during one sweep cost one
+    sweep (not N). The thread exits when the queue is empty, so an idle server
+    holds no thread — and there is no shutdown hook to get wrong.
+    """
+    global _warm_worker
+    while True:
+        with _warm_lock:
+            if not _warm_pending:
+                _warm_worker = None
+                return
+            path = _warm_pending.pop()
+        warm_stats_cache(path)
+
+
+def schedule_stats_refresh(db_path: Path) -> None:
+    """Refresh the stats cache off the calling thread; cheap and coalescing.
+
+    Readers are unaffected in correctness: :func:`read_stats_cache` is stamped
+    with the pre-sweep database mtime, so until this refresh lands a
+    ``require_fresh`` reader recomputes rather than serving the previous
+    numbers, exactly as if the write path had never warmed the cache at all.
+    """
+    global _warm_worker
+    with _warm_lock:
+        _warm_pending.add(db_path)
+        if _warm_worker is None:
+            _warm_worker = threading.Thread(
+                target=_warm_stats_worker, name="siftd-stats-refresh", daemon=True,
+            )
+            _warm_worker.start()
+
+
+def wait_for_stats_refresh(db_path: Path | None = None, timeout: float = 30.0) -> bool:
+    """Block until scheduled refreshes finish. Returns whether the queue drained.
+
+    For tests and for callers that must observe the refreshed cache (a bench, a
+    shutdown path). Production readers never wait: they read through.
+    """
+    del db_path  # the queue is process-wide; kept for a readable call site
+    deadline = time.monotonic() + timeout
+    while True:
+        with _warm_lock:
+            worker = _warm_worker
+        if worker is None:
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        worker.join(remaining)
 
 
 def get_stats(*, db_path: Path | None = None, owner: str | None = None) -> DatabaseStats:

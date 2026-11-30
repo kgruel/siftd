@@ -319,14 +319,23 @@ def push_slice(db: Path, *, replace: bool, tag: str = "0") -> Path:
         conn = _sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         try:
             row = conn.execute(
-                "SELECT harness_id, external_id, ended_at FROM conversations"
-                " ORDER BY ended_at DESC LIMIT 1"
+                "SELECT c.harness_id, h.id, h.name, h.source, h.log_format, c.external_id"
+                " FROM conversations c JOIN harnesses h ON h.id = c.harness_id"
+                " ORDER BY c.ended_at DESC LIMIT 1"
             ).fetchone()
         finally:
             conn.close()
-        harness_id, external_id, ended_at = row
+        harness_id, _target_h_id, h_name, h_source, h_format, external_id = row
         conn = _sqlite3.connect(dest)
         try:
+            # The slice must be self-consistent: pointing its conversation at the
+            # *target's* harness id without that harness row is an FK violation,
+            # which the receive preflight rejects before any merge happens.
+            conn.execute(
+                "INSERT OR IGNORE INTO harnesses (id, name, source, log_format)"
+                " VALUES (?, ?, ?, ?)",
+                (harness_id, h_name, h_source, h_format),
+            )
             conn.execute(
                 "UPDATE conversations SET harness_id = ?, external_id = ?, ended_at = ?",
                 (harness_id, external_id, "2099-01-01T00:00:00Z"),

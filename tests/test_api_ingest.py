@@ -10,6 +10,16 @@ from siftd.api import ingest as ingest_api
 from siftd.ingestion import IngestStats
 
 
+@pytest.fixture(autouse=True)
+def _no_planner_stats(monkeypatch):
+    """Planner statistics are a real-connection concern (tests/test_planner_stats.py).
+
+    Every test here stands a fake in for the ingestion connection, and the
+    refresh reads a page count back off it.
+    """
+    monkeypatch.setattr(ingest_api, "refresh_planner_stats_after_write", lambda _conn: None)
+
+
 class _FakeConn:
     """Stands in for the ingest connection; records the SQL run on it directly."""
 
@@ -55,6 +65,10 @@ def test_run_ingest_returns_result_and_writes_stats_cache(tmp_path, monkeypatch)
         "siftd.api.stats.write_stats_cache",
         lambda payload, **_kw: cache_calls.append(payload),
     )
+    refreshed = []
+    monkeypatch.setattr(
+        ingest_api, "refresh_planner_stats_after_write", lambda conn: refreshed.append(conn),
+    )
 
     result = ingest_api.run_ingest(db_path=db, adapter_names=["claude_code"])
 
@@ -65,8 +79,9 @@ def test_run_ingest_returns_result_and_writes_stats_cache(tmp_path, monkeypatch)
     assert result.stats is stats
     assert result.elapsed_ms >= 0
     assert cache_calls == [{"db": str(db)}]
-    # A statless database gets its planner statistics before the connection closes (#80).
-    assert "ANALYZE" in conn.executed
+    # The #80 hook still runs before the connection closes; what it analyzes —
+    # and what it skips when nothing changed — is tests/test_planner_stats.py.
+    assert refreshed == [conn]
     assert conn.closed is True
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import shutil
 import sqlite3
@@ -314,11 +315,26 @@ def health(db_path: Path) -> dict:
 
 @get("/api/v1/stats", sync_to_thread=True)
 def stats_route(request: Request, db_path: Path) -> dict | Response:
-    """Return database statistics. Server has DB warm, so this is fast."""
-    from siftd.api.stats import get_stats
+    """Return database statistics, read through the per-owner stats cache.
+
+    The sweep behind it is O(corpus) (~1.4 s at 21k conversations), so serving
+    it raw made this the most expensive read on a production server. The cache
+    is stamped with the database mtime and read with ``require_fresh``, so a
+    reader never sees numbers older than this route served before — the same
+    contract ``/dashboard`` has always had; it only stops paying for a sweep per
+    request.
+    """
+    from siftd.api.stats import read_stats_cache, refresh_stats_cache
 
     owner = _effective_owner(request, None)
-    return _dispatch("/api/v1/stats", "GET", get_stats, {"db_path": db_path, "owner": owner}, "stats", db_path)
+
+    def stats_read():
+        cached = read_stats_cache(db_path=db_path, owner=owner, require_fresh=True)
+        if cached is not None:
+            return cached
+        return refresh_stats_cache(db_path, owner=owner)
+
+    return _dispatch("/api/v1/stats", "GET", stats_read, {}, "stats", db_path)
 
 
 @get("/api/v1/workspaces", sync_to_thread=True)
@@ -700,39 +716,105 @@ def export_route(
     )
 
 
+#: Bytes buffered before the push body spool hands a write to a worker thread.
+#: Larger is fewer thread hops; it is the memory a slow client can pin.
+_SPOOL_FLUSH_BYTES = 4 * 1024 * 1024
+
+
+def _push_lock(request: Request) -> asyncio.Lock:
+    """One merge at a time per app; the rest wait in order.
+
+    A push is a writer, so two concurrent pushes would fight over the same
+    write lock and the loser would surface as a 503. Queueing them keeps the
+    response contract (`_database_busy` still maps a *different* writer's lock
+    contention) while making back-to-back pushes from two machines behave like
+    a sequence. Per app instance, so tests with several app objects — and the
+    lock's event loop — stay independent.
+    """
+    state = request.app.state
+    lock = state.get("push_lock")
+    if lock is None:
+        lock = asyncio.Lock()
+        state["push_lock"] = lock
+    return lock
+
+
+def _receive_and_log(
+    tmp_path: Path, db_path: Path, identity: str, push_id: str,
+    size_bytes: int, source_ip: str | None,
+) -> dict:
+    """The blocking half of a push: merge, attribute it, then drop the upload.
+
+    Runs in a worker thread. It owns the temporary file: a client that
+    disconnects mid-merge leaves the route's frame (and its ``finally``) but this
+    call is still reading that path, so cleanup has to happen where the merge
+    ends, not where the request does.
+    """
+    from siftd.api.receive import receive_database
+
+    try:
+        result = receive_database(
+            tmp_path, db_path, user_id=identity, push_id=push_id,
+        )
+        _record_push_log(
+            db_path, identity, result["conversations"], size_bytes,
+            push_id=push_id, source_ip=source_ip,
+        )
+        return result
+    finally:
+        remove_database(tmp_path)
+
+
 @post("/api/v1/push")
 async def push(request: Request, db_path: Path) -> Response | dict:
-    """Receive a pushed slice and merge into team DB."""
+    """Receive a pushed slice and merge into team DB.
+
+    The merge, the push-log write and the stats-cache refresh all block for
+    seconds to minutes at production scale, and this runs on the event loop: a
+    push used to stall every other request (health checks, the UI, the other
+    machine's push) for its whole duration. The body is spooled with buffered
+    thread writes, the blocking half runs in a worker thread behind a
+    per-app lock, and the stats refresh — the one cost that is not part of the
+    merge — is scheduled instead of awaited.
+    """
     from siftd.serve.auth import require_write
 
     require_write(request)
 
     tmp_path: Path | None = None
+    handed_off = False
     try:
+        buffer = bytearray()
         with tempfile.NamedTemporaryFile(
             prefix="siftd-serve-push-", suffix=".db", delete=False,
         ) as tmp:
             tmp_path = Path(tmp.name)
             size_bytes = 0
             async for chunk in request.stream():
-                tmp.write(chunk)
+                buffer += chunk
                 size_bytes += len(chunk)
+                if len(buffer) >= _SPOOL_FLUSH_BYTES:
+                    await asyncio.to_thread(tmp.write, bytes(buffer))
+                    buffer.clear()
+            if buffer:
+                await asyncio.to_thread(tmp.write, bytes(buffer))
 
         if size_bytes < 16:
             return Response(content={"error": "empty or invalid slice"}, status_code=400)
 
-        from siftd.api.receive import receive_database
         from siftd.ids import ulid
 
         identity = _get_push_identity(request)
         push_id = ulid()
+        source_ip = _client_ip(request)
 
         try:
-            result = receive_database(
-                tmp_path, db_path,
-                user_id=identity,
-                push_id=push_id,
-            )
+            async with _push_lock(request):
+                handed_off = True
+                result = await asyncio.to_thread(
+                    _receive_and_log,
+                    tmp_path, db_path, identity, push_id, size_bytes, source_ip,
+                )
         except Exception as exc:
             # Map deterministic, client-fixable failures to structured 4xx/409/
             # 503 with an error_type the client parses — instead of an opaque
@@ -762,16 +844,11 @@ async def push(request: Request, db_path: Path) -> Response | dict:
                 return Response(content={"error": msg, "error_type": et}, status_code=409)
             raise
 
-        # Attribution: record push in push_log
-        _record_push_log(
-            db_path, identity, result["conversations"], size_bytes, request,
-            push_id=push_id,
-        )
+        # The stats cache is refreshed off the response path: the sweep is
+        # O(corpus) and the merge just paid for the corpus it would re-read.
+        from siftd.api.stats import schedule_stats_refresh
 
-        # Refresh stats cache (server has DB warm from the merge)
-        from siftd.api.stats import warm_stats_cache
-
-        warm_stats_cache(db_path)
+        schedule_stats_refresh(db_path)
 
         status_code = 201 if result["status"] == "created" else 200
         content = {
@@ -785,7 +862,10 @@ async def push(request: Request, db_path: Path) -> Response | dict:
             content["owned"] = result["owned"]
         return Response(content=content, status_code=status_code)
     finally:
-        if tmp_path:
+        # Once the merge thread has the path it owns the cleanup (see
+        # _receive_and_log); deleting here would pull the file out from under a
+        # merge that outlived a cancelled request.
+        if tmp_path and not handed_off:
             remove_database(tmp_path)
 
 
@@ -1158,8 +1238,8 @@ def _get_push_identity(request: Request) -> str:
 
 
 def _record_push_log(
-    db_path: Path, identity: str, conversations: int, size_bytes: int, request: Request,
-    *, push_id: str | None = None,
+    db_path: Path, identity: str, conversations: int, size_bytes: int,
+    *, push_id: str | None = None, source_ip: str | None = None,
 ) -> None:
     """Record a push event in the push_log table."""
     from siftd.api import record_push_log
@@ -1169,6 +1249,6 @@ def _record_push_log(
         identity=identity,
         conversations=conversations,
         size_bytes=size_bytes,
-        source_ip=_client_ip(request),
+        source_ip=source_ip,
         push_id=push_id,
     )

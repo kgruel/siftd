@@ -7,6 +7,7 @@ Two harnesses live here, and they answer different questions:
 | search quality (`stage1/`, `ab_rrf.py`, `strategies/`) | *did ranking change, and is it better?* | `bench/stage1/fidelity_gate.py`, `sweep.py` |
 | cost (`latency.py`) | *what does a path cost in wall time, memory, and SQL statements?* | `./dev perf` |
 | production breakdown (`server_scale.py`) | *where does the time go on the real 7.8 GB database?* | `bench/server_scale.py` |
+| server under load (`serve_push.py`) | *does the server still answer while a push merges?* | `bench/serve_push.py` |
 | quantization spike (`quant_spike.py`) | *would a smaller vector dtype be faster, and at what accuracy?* | `bench/quant_spike.py` |
 
 Cost numbers are inputs to `docs/dev/perf-audit-2026-11-29.md` and its fix plan.
@@ -64,6 +65,23 @@ A push is measured here and not in `./dev perf`, because that harness repeats on
 prepared operation: a second merge of the same slice into the same target is a
 no-op. `push --runs N` pushes N *different* conversations into one shared copy, so
 the first run is the cold number and the later ones are steady state.
+
+`servepush` measures what the HTTP route makes the server do — the merge, the
+push-log write, and then the stats refresh it schedules behind the response —
+without an HTTP stack in the way. `--inline-stats` puts the refresh back inside
+the response (the pre-S6a shape), so a before/after pair comes from one binary;
+`--cold` evicts the copy's pages first. `stats` profiles the `get_stats` sweep
+against a warm cache hit.
+
+The HTTP-level question — *is the server still answering?* — needs a real server,
+so it has its own harness: `serve_push.py` starts uvicorn on a copy of the
+production database, pushes from one thread and polls `/api/v1/health` from
+another, and reports the health distribution while the push is in flight. It
+needs the `serve` extra:
+
+```console
+/tmp/siftd-serve-venv/bin/python bench/serve_push.py --runs 2 [--replace] [--base-url URL]
+```
 
 ## Running the quantization spike
 
