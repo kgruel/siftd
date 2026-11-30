@@ -85,7 +85,7 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S7b | upgrade reads: column probes + a real 0.14.0 fixture across the read surface | **merged** (`95fd45ac`) |
 | S8a | search at server scale: paged recall, tag-chip index, statement/plan pins | **merged** (`8da5776b`) |
 | S8b | the FTS prune: rowid-addressed, self-checking, one-time realignment | **merged** (`c36a0737`) |
-| S8c | the realignment moved off the read path; search logging lean, default off | **merged** |
+| S8c | the realignment moved off the read path; search logging lean, default off | **merged** (`067b9630`) |
 | **S5** | **ingest batching + `orjson`** — measure first | **next** | (6,352 statements per query; audit #14's recall `GROUP BY` + `OR` fallback) | queued |
 | S5 | ingest batching + `orjson` codec shim | queued |
 | wrap-up | whole suite on the server anchor, cold, under a 4 GB `systemd-run --scope` cap; re-rank audit #10–#21 and Tier 2 | queued |
