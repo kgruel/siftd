@@ -16,6 +16,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -2763,10 +2764,74 @@ def ensure_content_blobs_table(conn: sqlite3.Connection) -> None:
 # Measured ~1ms on the full schema (67 indexes) at 1M events.
 _ANALYSIS_LIMIT = 400
 
+#: Re-analyze once the file has changed size by this share since the last
+#: analyze. On a 7.8 GB corpus that is ~800 MB of new content between refreshes,
+#: which is where the row-count estimates start to describe a different shape;
+#: below it the planner's join order does not move.
+_PLANNER_GROWTH_SHARE = 0.10
+
+#: ...and at least this often while writes are landing, so a corpus that grows a
+#: little, or shifts distribution without growing, is still refreshed.
+_PLANNER_MAX_AGE_S = 24 * 3600
+
+#: The refresh's own one-row bookkeeping: excluded from the missing-stats sweep,
+#: which would otherwise analyze it on every run to no effect on any plan.
+_PLANNER_STATS_TABLE = "planner_stats"
+
+
+def ensure_planner_stats_table(conn: sqlite3.Connection) -> None:
+    """Create the one-row record of the last planner-statistics refresh."""
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS {_PLANNER_STATS_TABLE} (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            pages INTEGER NOT NULL,
+            analyzed_at INTEGER NOT NULL
+        )
+    """)
+
+
+def _last_planner_stats(conn: sqlite3.Connection) -> tuple[int, int] | None:
+    row = conn.execute(
+        f"SELECT pages, analyzed_at FROM {_PLANNER_STATS_TABLE} ORDER BY id LIMIT 1"
+    ).fetchone()
+    return (int(row[0]), int(row[1])) if row else None
+
+
+def _tables_without_stats(conn: sqlite3.Connection) -> list[str]:
+    """Non-empty tables the planner has no statistics for.
+
+    ``ANALYZE`` records a ``sqlite_stat1`` row per analyzed table (``idx`` NULL)
+    and per index, but nothing at all for an empty table — so "statless and
+    non-empty" is exactly the set a refresh has to cover, and it includes the
+    table that was empty when the last whole-schema analyze ran. Empty tables are
+    skipped on purpose: there is nothing to sample, and they re-enter this set
+    the moment they hold a row. Virtual tables are skipped too: their statistics
+    come from the module, not from ANALYZE.
+    """
+    missing = [
+        row[0]
+        for row in conn.execute(f"""
+            SELECT m.name
+            FROM sqlite_master m
+            WHERE m.type = 'table'
+              AND m.name NOT LIKE 'sqlite_%'
+              AND m.sql NOT LIKE 'CREATE VIRTUAL%'
+              AND m.name != '{_PLANNER_STATS_TABLE}'
+              AND NOT EXISTS (
+                  SELECT 1 FROM sqlite_stat1 s WHERE s.tbl = m.name
+              )
+            ORDER BY m.name
+        """)
+    ]
+    return [
+        name for name in missing
+        if conn.execute(f'SELECT 1 FROM "{name}" LIMIT 1').fetchone() is not None
+    ]
+
 
 def refresh_planner_stats(
     conn: sqlite3.Connection, *, full: bool = False, commit: bool = False,
-) -> None:
+) -> bool:
     """Keep ``sqlite_stat1`` present and roughly current, so join order is
     chosen from the table shapes rather than from defaults (#80).
 
@@ -2775,18 +2840,59 @@ def refresh_planner_stats(
     per conversation until it pinned its order with CROSS JOIN. Callers are the
     write paths that change the corpus's size: ingest, merge, receive.
 
-    Always a bounded ``ANALYZE`` (``analysis_limit``), never ``PRAGMA optimize``:
-    before SQLite 3.46, optimize skips a table it has never analyzed, so a table
-    that was empty at the first refresh would stay statless however much it
-    grew. ``full=True`` lifts the bound, for the explicit ``db vacuum``.
+    A ``full`` ``ANALYZE`` costs O(corpus) — every index of every table, 0.8 s
+    warm and ~95 s cold on a 7.8 GB corpus — so it is not payable per write. Two
+    things are checked instead, both O(1): a table has no statistics at all
+    (analyzed alone, which is what a new table or a table that was empty at the
+    last refresh needs), and the file has changed size past
+    :data:`_PLANNER_GROWTH_SHARE` or aged past :data:`_PLANNER_MAX_AGE_S` (one
+    bounded ``ANALYZE``). ``full=True`` skips both checks, for ``db vacuum``.
+
+    ``PRAGMA optimize`` is not used: beyond the pre-3.46 gap the docstring here
+    used to name (a table it has never analyzed is skipped, which the
+    missing-stats check now covers on every version), its growth heuristic is a
+    factor of 25 *in pages*, and measured on SQLite 3.53.1 it analyzed a table
+    that had grown 47x in pages only on its *second* invocation. A trigger that
+    fires unpredictably is worse than one whose threshold is stated.
 
     Caller controls the commit, as everywhere in storage: ANALYZE writes
-    ``sqlite_stat1``, so callers on a write path pass ``commit=True``.
+    ``sqlite_stat1``, so callers on a write path pass ``commit=True``. Returns
+    whether a full ``ANALYZE`` ran.
     """
+    ensure_planner_stats_table(conn)
     conn.execute(f"PRAGMA analysis_limit = {0 if full else _ANALYSIS_LIMIT}")
-    conn.execute("ANALYZE")
+
+    analyzed = False
+    if full:
+        conn.execute("ANALYZE")
+        analyzed = True
+    else:
+        pages = int(conn.execute("PRAGMA page_count").fetchone()[0])
+        last = _last_planner_stats(conn)
+        stale = last is None or (
+            pages > last[0] * (1 + _PLANNER_GROWTH_SHARE)
+            or pages < last[0] * (1 - _PLANNER_GROWTH_SHARE)
+            or time.time() - last[1] > _PLANNER_MAX_AGE_S
+        )
+        if stale:
+            conn.execute("ANALYZE")
+            analyzed = True
+        else:
+            # A one-table repair does *not* move the marker: stamping it here
+            # would reset the growth baseline and let every other table drift a
+            # further _PLANNER_GROWTH_SHARE before anyone noticed.
+            for table in _tables_without_stats(conn):
+                conn.execute(f'ANALYZE "{table}"')
+
+    if analyzed:
+        conn.execute(
+            f"INSERT OR REPLACE INTO {_PLANNER_STATS_TABLE} (id, pages, analyzed_at) "
+            "VALUES (1, ?, ?)",
+            (int(conn.execute("PRAGMA page_count").fetchone()[0]), int(time.time())),
+        )
     if commit:
         conn.commit()
+    return analyzed
 
 
 def repair_blob_refcounts(conn: sqlite3.Connection, *, commit: bool = False) -> tuple[int, int]:

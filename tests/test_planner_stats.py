@@ -101,9 +101,9 @@ def test_receive_create_leaves_stats(tmp_path):
 
 
 def test_fresh_connection_gets_stats(tmp_path):
-    """Before SQLite 3.46, ``PRAGMA optimize`` only considers tables the
-    connection has already queried, so on a fresh one it stamps nothing. The
-    statless case therefore has to ANALYZE outright."""
+    """Stats are ensured by the refresh itself, not by whatever the connection
+    happened to query (which is all ``PRAGMA optimize`` can see on an old
+    SQLite, and it never analyzes a table it has not seen stats for)."""
     _tagged_corpus(tmp_path / "t.db", n=10).close()
 
     conn = open_database(tmp_path / "t.db")
@@ -113,9 +113,9 @@ def test_fresh_connection_gets_stats(tmp_path):
 
 
 def test_table_empty_at_first_refresh_is_analyzed_once_it_grows(tmp_path):
-    """Before SQLite 3.46, PRAGMA optimize skips a table it has never analyzed,
-    so a refresh built on it left a table that was empty at the first refresh
-    statless forever. The bounded ANALYZE runs every time instead."""
+    """A table that was empty at the first refresh records no statistics, so it
+    stays in the "missing stats" set and is analyzed on the run after it gains
+    rows — however little the file grew."""
     conn = open_database(tmp_path / "t.db")
     refresh_planner_stats(conn, commit=True)
     assert not conn.execute("SELECT 1 FROM sqlite_stat1 WHERE tbl = 'tags'").fetchone()
@@ -138,3 +138,99 @@ def test_write_path_refresh_is_best_effort(tmp_path, caplog):
         refresh_planner_stats_after_write(conn)
 
     assert "Planner statistics not refreshed" in caplog.text
+
+
+# --- the refresh schedule: O(1) checks, O(corpus) ANALYZE only when warranted ---
+
+
+def _analyzed_statements(conn):
+    """Wrap the connection so a test can see which statements a refresh ran."""
+    seen: list[str] = []
+    conn.set_trace_callback(seen.append)
+    return seen
+
+
+def test_an_unchanged_database_is_not_analyzed(tmp_path):
+    """The whole point: a write path that changed nothing must not pay O(corpus)."""
+    conn = _tagged_corpus(tmp_path / "t.db", n=10)
+    assert refresh_planner_stats(conn, commit=True) is True  # first time: no marker
+
+    seen = _analyzed_statements(conn)
+    assert refresh_planner_stats(conn, commit=True) is False
+    conn.set_trace_callback(None)
+    assert not [sql for sql in seen if sql.strip().upper().startswith("ANALYZE")], seen
+    conn.close()
+
+
+def test_growth_past_the_threshold_reanalyzes(tmp_path):
+    conn = _tagged_corpus(tmp_path / "t.db", n=10)
+    refresh_planner_stats(conn, commit=True)
+    before = conn.execute("SELECT pages FROM planner_stats").fetchone()[0]
+
+    # Grow the file well past _PLANNER_GROWTH_SHARE without touching statistics.
+    conn.execute("CREATE TABLE ballast (pad BLOB)")
+    conn.executemany(
+        "INSERT INTO ballast VALUES (?)", [(b"x" * 4096,) for _ in range(before * 4)],
+    )
+    conn.commit()
+    assert conn.execute("PRAGMA page_count").fetchone()[0] > before * 1.10
+
+    assert refresh_planner_stats(conn, commit=True) is True
+    assert conn.execute("SELECT pages FROM planner_stats").fetchone()[0] > before
+    conn.close()
+
+
+def test_a_shrunken_file_reanalyzes(tmp_path):
+    conn = _tagged_corpus(tmp_path / "t.db", n=10)
+    refresh_planner_stats(conn, commit=True)
+    # A vacuum (or a delete plus page reuse) can leave the file smaller than the
+    # page count recorded at the last analyze.
+    conn.execute("UPDATE planner_stats SET pages = pages * 4")
+    conn.commit()
+    assert refresh_planner_stats(conn, commit=True) is True
+    conn.close()
+
+
+def test_stats_older_than_the_floor_are_reanalyzed(tmp_path, monkeypatch):
+    monkeypatch.setattr("siftd.storage.sqlite._PLANNER_MAX_AGE_S", -1)
+    conn = _tagged_corpus(tmp_path / "t.db", n=10)
+    refresh_planner_stats(conn, commit=True)
+    assert refresh_planner_stats(conn, commit=True) is True
+    conn.close()
+
+
+def test_a_new_table_is_analyzed_alone_and_keeps_the_growth_baseline(tmp_path):
+    conn = _tagged_corpus(tmp_path / "t.db", n=10)
+    refresh_planner_stats(conn, commit=True)
+    pages = conn.execute("SELECT pages FROM planner_stats").fetchone()[0]
+
+    conn.execute("CREATE TABLE brand_new (a TEXT)")
+    conn.executemany("INSERT INTO brand_new VALUES (?)", [(f"v{i}",) for i in range(20)])
+    conn.commit()
+    assert not conn.execute("SELECT 1 FROM sqlite_stat1 WHERE tbl = 'brand_new'").fetchone()
+
+    seen = _analyzed_statements(conn)
+    assert refresh_planner_stats(conn, commit=True) is False
+    conn.set_trace_callback(None)
+
+    assert conn.execute("SELECT 1 FROM sqlite_stat1 WHERE tbl = 'brand_new'").fetchone()
+    analyzed = [sql for sql in seen if sql.strip().upper().startswith("ANALYZE")]
+    assert analyzed == ['ANALYZE "brand_new"']
+    # A one-table repair must not reset the whole-schema baseline.
+    assert conn.execute("SELECT pages FROM planner_stats").fetchone()[0] == pages
+    conn.close()
+
+
+def test_full_refresh_analyzes_everything_regardless(tmp_path, monkeypatch):
+    monkeypatch.setattr("siftd.storage.sqlite._PLANNER_GROWTH_SHARE", 100.0)
+    monkeypatch.setattr("siftd.storage.sqlite._PLANNER_MAX_AGE_S", 10**9)
+    conn = _tagged_corpus(tmp_path / "t.db", n=10)
+    refresh_planner_stats(conn, commit=True)
+    assert refresh_planner_stats(conn, commit=True) is False
+
+    seen = _analyzed_statements(conn)
+    assert refresh_planner_stats(conn, full=True, commit=True) is True
+    conn.set_trace_callback(None)
+    assert [sql for sql in seen if sql.strip().upper() == "ANALYZE"]
+    assert conn.execute("SELECT COUNT(*) FROM planner_stats").fetchone()[0] == 1
+    conn.close()

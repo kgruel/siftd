@@ -62,7 +62,8 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S3b | review follow-ups: sidecar tombstones, rollup flag generation, in-place v2→v3 | **merged** (`1d315b43`) |
 | S3c | cache validity across processes, identity covering index, committed-only `touched`, server baseline | **merged** (`9a16cb46`) |
 | S5 | ingest batching + `orjson` codec shim | not started |
-| S6 | merge scoping + `asyncio.to_thread` | not started |
+| S6a | the server around the merge: push off the loop, scheduled stats cache, O(1) planner stats | **landed** (`perf/s6a-push-server`) |
+| S6b | inside `merge_database`: `_eligible_convs`, `foreign_key_check` scope, `tag_assignments` fan-out, FTS delete | not started |
 
 ### S1 — done, with what each item actually measured
 
@@ -755,6 +756,177 @@ the audit did not have: the `tag_assignments` `INSERT … SELECT` fan-out and
 the server's steady state is faster — but the *shares* are what S6 has to attack,
 and they are corpus-sized, exactly as #5 predicted.
 
+### S6a — the server stops stalling on a push (and stops analyzing on every write)
+
+The S3c baseline showed two different kinds of cost in a push: what the *server*
+does around the merge (all of it on the event loop) and what the merge does
+inside itself. This slice takes the first. S6b takes the second, and its baseline
+is the bucket table at the end of this section.
+
+#### 1. The push owned the event loop (high)
+
+`@post("/api/v1/push")` was an `async def` that ran the body spool, the whole
+merge, the push-log insert and a 1.3 s stats sweep synchronously. Since the
+server takes pushes continually from two machines, every push froze health
+checks, the web UI, and the *other* machine's push for its duration.
+
+Measured with `bench/serve_push.py` (a real uvicorn on a copy of the production
+database, one thread pushing, another polling `/api/v1/health` every 20 ms):
+
+| | 1 push | health checks during it | median / p95 / max |
+|---|---|---|---|
+| before | 67.8 s | **7** | 8.6 / 12.8 / 12.8 ms |
+| after | 74.3 s | **2 278** | 10.7 / 24.4 / 81.3 ms |
+| after (new conversation) | 80.7 s | **2 466** | 10.9 / 24.6 / 110.3 ms |
+
+Seven samples is not "the health check is fast" — it is the loop being free only
+between the body's chunks (the 479 kB spool is 7–8 chunks), after which nothing
+ran at all. The 20 ms poll interval would have produced ~3 400 samples.
+
+The shape now: the body is accumulated and handed to a worker thread every 4 MiB
+(`_SPOOL_FLUSH_BYTES`), then one `asyncio.to_thread` runs merge + push log, and a
+stats refresh is *scheduled* rather than awaited. Three details carry the load:
+
+* **Serialization is an `asyncio.Lock` in the app's state**, not a module global:
+  pushes queue in submission order and the second one no longer races the first
+  into `_database_busy` (a 503), while tests that build several apps stay
+  independent. Lock contention from *other* writers still maps to 503 — the
+  error mapping is untouched, and the lock is only ever taken by a push.
+* **The worker owns the temporary file.** A client that disconnects mid-merge
+  cancels the route's frame; the `finally` that unlinks the upload would then
+  pull the file out from under a merge that is still reading it. Cleanup moved
+  into `_receive_and_log`'s own `finally`, and the route only cleans up when it
+  never handed the path over.
+* **The IP is resolved before the hand-off**: `_record_push_log` takes
+  `source_ip` instead of `request`, so nothing touches the request object from a
+  thread.
+
+Tests are in `tests/test_serve_push_concurrency.py`, against a real server:
+`AsyncTestClient` drives the app through a blocking portal, so *every* request
+blocks the caller regardless of what the app does — it can prove correctness, not
+concurrency. The slow push is a patched `receive_database` that blocks on an
+`Event`; the health check must answer while it is blocked. On the pre-slice code
+that test fails with a client read timeout, which is exactly the bug.
+
+#### 2. The stats sweep: what it is, and where it went (medium)
+
+26 statements, **1.0–1.3 s warm** at 21k conversations, and one of them is ~70%
+of it:
+
+| statement | ms |
+|---|---|
+| `SELECT t.name, counts.uses FROM (SELECT etc.tool_id, COUNT(*) … FROM events e JOIN event_tool_call etc …)` (`fetch_top_tools`) | **680–1 045** |
+| `SELECT COUNT(*) FROM events WHERE kind = 'prompt' / 'response' / 'tool_call'` | 75–150 each |
+| everything else (13 statements) | ~100 total |
+
+`fetch_top_tools` scans all 1.8M `events` and probes `event_tool_call` per row
+(`EXPLAIN QUERY PLAN`: `SCAN e`, no index on `tool_call(tool_id)`, two temp
+b-trees). Making it incremental from what a merge touched would mean a new
+per-tool rollup table — that is a derived-tier change, not a server one — so this
+slice moves the *cost* instead:
+
+* a push schedules the refresh (`schedule_stats_refresh`) and answers; the worker
+  thread coalesces bursts (N pushes during one sweep cost one more sweep) and
+  exits when the queue is empty, so an idle server holds no thread;
+* **`/api/v1/stats` now reads through the cache** the dashboard already used
+  (`read_stats_cache(require_fresh=True)` → `refresh_stats_cache` on a miss):
+  **1.3 s → 0.3 ms / 0 statements** on a hit;
+* the freshness contract is unchanged: the cache is stamped with the database's
+  *pre-sweep* mtime, so a reader that lands between a commit and the refresh
+  recomputes rather than serving pre-push numbers. It pays ~1.1 s in a worker
+  thread then (measured), not on the loop, and not more often than a push.
+
+Left on the table, deliberately: the sweep itself is still O(corpus). A push now
+pays 0 s for it and a dashboard read ~0 s, but a reader inside the ~1 s refresh
+window still pays the sweep once. The lead for whoever takes it: drop the `events`
+join in the unscoped case (every `event_tool_call` row belongs to a
+`kind='tool_call'` event by construction — verify before relying on it) and give
+`event_tool_call` a `(tool_id)` index; that is a ~700 ms → ~50 ms change, but it
+changes what the number *means*, so it wants its own slice and its own review.
+
+`run_ingest` keeps its inline warm: it is a CLI process whose next act is usually
+a read, and a background thread would not survive the process. At server scale
+that is 1.3 s of every `siftd ingest`, which the no-op numbers below include.
+
+#### 3. `ANALYZE` after every write is not affordable (medium)
+
+`refresh_planner_stats` ran a bounded `ANALYZE` at the end of every ingest and
+merge: **0.6–3.1 s warm, 50.7 s cold** at 21k conversations / 7.8 GB. Two probes
+decided the replacement, both on this SQLite (3.53.1):
+
+* `PRAGMA optimize` **is not usable as the trigger.** Its growth heuristic is 25x
+  *in pages* (a live corpus will not see it), and it is not even deterministic:
+  in a fresh connection on a table that had grown 1 000 → 50 000 rows (47x in
+  pages), the first `PRAGMA optimize` did nothing and the *second* analyzed it.
+  Pre-3.46 it also skips a table it has never analyzed, which is the gap the old
+  docstring named.
+* A per-table `COUNT(*)` sweep to compare against `sqlite_stat1` costs
+  **15.2 s cold** on this database (`attributes` 3.8 s, `content_fts_content`
+  3.5 s, `events` 2.5 s, …) against **0.03 ms** for `PRAGMA page_count`.
+
+So the policy is O(1) checks with the expensive action behind them:
+
+| condition | action |
+|---|---|
+| `full=True` (`siftd db vacuum`) | `ANALYZE`, unconditionally (unchanged) |
+| a table has no `sqlite_stat1` row and is non-empty | `ANALYZE "<table>"` — covers a new table and one that was empty at the last refresh, on every SQLite version |
+| file size moved ≥10% since the last analyze, or that was >24 h ago | bounded `ANALYZE` |
+| otherwise | two catalog lookups + `PRAGMA page_count` + `sqlite_stat1` probe |
+
+State lives in a one-row `planner_stats(id, pages, analyzed_at)` table, created
+create-if-missing (no `SCHEMA_VERSION` bump: no stored row changes meaning). A
+one-table repair deliberately does not move the marker, so it cannot reset the
+growth baseline and let the rest of the schema drift another 10%. Empty tables are
+skipped by the sweep — they record nothing when analyzed and re-enter the set the
+moment they hold a row.
+
+| no-op ingest on the server anchor | before | after |
+|---|---|---|
+| warm, first run of a session | 4 369 ms (`ANALYZE` 3 136) | 1 657 ms |
+| warm, steady state | 1 901 ms (`ANALYZE` 584) | 1 352 ms |
+| **cold page cache** | **56 247 ms** (`ANALYZE` 50 737) | **11 648 ms** |
+| statements | 774 | 785 (13 O(1) checks) |
+
+`./dev perf --only 'server.ingest.*'` after the change: `server.ingest.noop`
+**12 027 → 1 135 ms**, `server.ingest.one` **539 → 309 ms**. A *changed* database
+still pays one analyze when the file has grown ≥10% (or once a day), and the
+first push into a freshly upgraded database pays one because it has no marker yet
+(measured: 8–12 s cold, 0.6–1.0 s warm, once).
+
+Tests: `tests/test_planner_stats.py` — an unchanged database runs no `ANALYZE` at
+all (asserted from the statement trace, not a timer), growth/shrink/age each
+trigger one, a new table is analyzed alone without moving the marker,
+`full=True` analyzes regardless, and the marker stays a single row.
+
+#### Measurement conditions
+
+The box was **contended** for most of this slice (load average 13–29 from other
+work on the machine; 15 GB RAM against a 7.8 GB database plus scratch copies), so
+absolute wall times move by up to 3x between runs of the same command — one
+`servepush` run reported 199.8 s where the next reported 49.3 s for the identical
+operation. Every before/after pair above was taken back to back under the same
+load, and the load-independent facts (statement counts, the presence or absence of
+`ANALYZE`, health samples per push) are what the decisions rest on. The
+differences S6a claims are structural: 7 → 2 278 health samples during a push,
+50.7 s of `ANALYZE` → 0, 26 statements of sweep off the response path.
+
+#### S6b baseline: what a push still costs inside `merge_database`
+
+One push, cold I/O, 21,095 conversations (`server_scale.py servepush --cold`,
+load ~14): 55.5–69.6 s of which
+
+| bucket | run 1 (cold, first push into a fresh copy) |
+|---|---|
+| `_eligible_convs` (owner scoping, 31 statements) | 17–37 s |
+| `tag_assignments` fan-out (`INSERT OR IGNORE … SELECT`) | 13–30 s |
+| `foreign_key_check` | 6–8.3 s |
+| FTS delete/rebuild | 4–11 s |
+| rollup | 12–18 s on the first push, ~10 ms on later ones (S2b delta) |
+| bounded `ANALYZE` (first push only, no marker) | 8–12 s |
+
+Nothing in that list is S6a's; the push still *takes* that long. What changed is
+that the server is answering while it does.
+
 ### S4 — quantization spike: measured, deferred (spike only; `src/` untouched)
 
 `bench/quant_spike.py` (new; ~870 lines, `ruff`/`ty` clean) plus `bench/README.md`.
@@ -958,6 +1130,19 @@ the first scan reads from disk (~11 s at 460k) and would otherwise be reported a
 the refresh cost. They also bypass `_vector_op`'s preamble on purpose: loading the
 anchor's matrix first evicts the copy's pages and tripled the measured refresh.
 
+`bench/server_scale.py` also covers the serve side: `servepush` (the blocking half
+of an HTTP push, then the stats refresh it scheduled — `--inline-stats` restores
+the pre-S6a shape so a before/after pair can be taken from one binary, `--cold`
+evicts the copy's pages) and `stats` (the `get_stats` sweep statement by
+statement, plus the read-through hit). `bench/serve_push.py` is the end-to-end
+one: a real uvicorn on a copy of the production database, a push from one thread
+and `/api/v1/health` polled from another, reporting the health distribution
+during the push. It needs the serve extra, so run it with the serve venv:
+
+```console
+/tmp/siftd-serve-venv/bin/python bench/serve_push.py --runs 2 [--replace]
+```
+
 For "where does the time go" rather than "how long", `bench/server_scale.py`
 classifies every statement a call executes into the audit's buckets
 (`upgrade` / `noop` / `push`). The `push` numbers only live there: a harness
@@ -1034,6 +1219,32 @@ Candidate-selection or score changes → gate + determinism check. Quantization 
   chunk ids are 26-char ULIDs, so this is a documented bound, not a live risk.
 - `./dev perf --only 'a,b'` does not split on commas: it is a glob/regex-ish
   match per argument. Use two `--only` flags or a wildcard.
+- **The box has other tenants.** For most of S6a the load average sat between 13
+  and 29 (another worktree's pytest suite, a Lean `difftest`, chromium) and one
+  command could report 199.8 s where the next reported 49.3 s for the identical
+  operation. Take before/after pairs back to back, prefer counts (statements,
+  health samples per push, presence of `ANALYZE`) over wall time, and write the
+  load average next to any wall time that survives into a report.
+- **`litestar.testing.AsyncTestClient` cannot show concurrency.** It drives the
+  app through a blocking portal (`start_blocking_portal`), so `await
+  client.post(...)` blocks the caller's loop for the whole request — a ticker
+  started before the request does not tick until it returns, and
+  `asyncio.to_thread` inside a handler looks synchronous from outside. Correctness
+  tests are fine on it; anything about responsiveness needs a real server
+  (`bench/serve_push.py`, or the uvicorn fixture in
+  `tests/test_serve_push_concurrency.py`).
+- **The serve lane needs its own venv.** `litestar`/`uvicorn` are the `serve`
+  extra, and `./dev check` syncs the base extras, which uninstalls them. Create
+  `/tmp/siftd-serve-venv` with `UV_PROJECT_ENVIRONMENT=… uv sync --extra dev
+  --extra serve` and run `-m "serve and not embeddings"` there — the `embeddings`
+  marker is what excludes the semantic-search tests that need `fastembed`.
+- `bench/latency.py::push_slice(replace=True)` used to point the slice's
+  conversation at the *target's* harness id without copying the harness row, so
+  every `--replace` push died in preflight with an FK violation. Fixed; the fix
+  is why `--replace` works at all now.
+- The **first** push or ingest into an upgraded database still pays one bounded
+  `ANALYZE` (8–12 s cold at 21k conversations): the new `planner_stats` marker
+  does not exist yet. Only the first.
 - `ingest.noop` now takes one **untimed** pass over its copy before measuring.
   A copy of the anchor has never recorded its derived-tier state, so the first
   pass pays the one-time upgrade rebuild; measuring that as "no-op" made the

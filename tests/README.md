@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 215 | 3843 |
+| `tests/` | 216 | 3856 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 18 | 103 |
 | `tests/cli/` | 31 | 699 |
@@ -252,7 +252,7 @@ docstring so its row is meaningful.
 | [test_peek.py](test_peek.py) | 48 | Tests for the peek module. |
 | [test_peek_follow.py](test_peek_follow.py) | 46 | Tests for peek follow mode: parsing, rendering, and hint extraction. |
 | [test_pi_identity_preflight.py](test_pi_identity_preflight.py) | 57 | Disposable P1–P4 fixtures for the private Pi identity diagnostic. |
-| [test_planner_stats.py](test_planner_stats.py) | 7 | Planner statistics are a maintained state, not something a user has to ask for (#80). |
+| [test_planner_stats.py](test_planner_stats.py) | 13 | Planner statistics are a maintained state, not something a user has to ask for (#80). |
 | [test_plugin_discovery.py](test_plugin_discovery.py) | 30 | Tests for siftd.plugin_discovery module. |
 | [test_portable_filenames.py](test_portable_filenames.py) | 1 | Every tracked path is a legal filename on every platform siftd ships to. |
 | [test_preflight.py](test_preflight.py) | 12 | Unit tests for siftd.api.database preflight functions. |
@@ -298,6 +298,7 @@ docstring so its row is meaningful.
 | [test_serve_fmt.py](test_serve_fmt.py) | 8 | Tests for siftd.serialization.serve_fmt — serve-side JSON renderers. |
 | [test_serve_html_routes_edges.py](test_serve_html_routes_edges.py) | 8 | — |
 | [test_serve_html_routes_stepup.py](test_serve_html_routes_stepup.py) | 9 | — |
+| [test_serve_push_concurrency.py](test_serve_push_concurrency.py) | 7 | A push must not own the server's event loop, and must not queue behind itself. |
 | [test_serve_routes_edges.py](test_serve_routes_edges.py) | 25 | — |
 | [test_serve_routes_stepup.py](test_serve_routes_stepup.py) | 8 | — |
 | [test_serve_swiss_shell.py](test_serve_swiss_shell.py) | 84 | Serve-lane tests for the Swiss shell + folio/stub routes (Phase B slice 1). |
