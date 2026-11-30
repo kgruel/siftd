@@ -189,12 +189,11 @@ def _pricing_caveats(op, summaries, ctx: ProducerContext) -> list[Finding]:
     if not any(s.cost is None for s in summaries):
         return []
 
-    from siftd.storage.sqlite import get_models_without_pricing
+    from siftd.storage.unpriced import unpriced_model_names
 
-    unpriced_rows = get_models_without_pricing(ctx.db())
-    if not unpriced_rows:
+    unpriced_models = unpriced_model_names(ctx.db())
+    if not unpriced_models:
         return []
-    unpriced_models = {r["model_name"] for r in unpriced_rows}
 
     return [
         Finding(

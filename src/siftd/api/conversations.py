@@ -23,7 +23,7 @@ from siftd.storage.conversation_stats import (
     get_conversation_cost,
     has_conversation_stats_table,
 )
-from siftd.storage.economy import fetch_conversation_economy, fetch_detail_tokens
+from siftd.storage.economy import WHOLE_ARCHIVE_AT, fetch_conversation_economy, fetch_detail_tokens
 from siftd.storage.filters import WhereBuilder
 from siftd.storage.fts import fts5_first_event_in_conversation, fts5_query_error
 from siftd.storage.fts import sanitize_fts5_query as sanitize_fts5_query  # re-export for the api boundary
@@ -618,6 +618,7 @@ def _list_conversations_impl(
             conv_ids.extend(frontier)
 
     placeholders = ",".join("?" * len(conv_ids))
+    has_preamble = _has_preamble_sql(len(conv_ids))
     use_stats = has_conversation_stats_table(conn)
 
     live_tokens = _LIVE_TOKENS_SQL
@@ -643,7 +644,7 @@ def _list_conversations_impl(
                     COALESCE(cs.response_count,
                         (SELECT COUNT(*) FROM events WHERE kind = 'response' AND conversation_id = c.id)
                     ) AS responses,
-                    {_HAS_PREAMBLE_SQL} AS has_preamble,
+                    {has_preamble} AS has_preamble,
                     COALESCE(cs.total_tokens, {live_tokens}) AS tokens,
                     COALESCE(cs.model_name, {live_model}) AS model,
                     cs.cost
@@ -671,7 +672,7 @@ def _list_conversations_impl(
                     c.started_at, c.external_id AS external_id,
                     (SELECT COUNT(*) FROM events WHERE kind = 'prompt' AND conversation_id = c.id) AS prompts,
                     (SELECT COUNT(*) FROM events WHERE kind = 'response' AND conversation_id = c.id) AS responses,
-                    {_HAS_PREAMBLE_SQL} AS has_preamble,
+                    {has_preamble} AS has_preamble,
                     {live_tokens} AS tokens,
                     NULL AS cost
                 FROM conversations c
@@ -847,6 +848,16 @@ _LIVE_TOKENS_SQL = (
 )
 
 _HAS_PREAMBLE_SQL = f"EXISTS (SELECT 1 FROM events WHERE {PREAMBLE_RESPONSE_SQL} AND conversation_id = c.id)"
+# The same predicate for a whole-archive ask: the parentless responses read once
+# as a set (the index on parent_id is usable here, and the `+` above is what turns
+# it off for the per-row form). At a handful of rows the set costs more than the probes.
+_HAS_PREAMBLE_SET_SQL = (
+    "c.id IN (SELECT conversation_id FROM events WHERE parent_id IS NULL AND kind = 'response')"
+)
+
+
+def _has_preamble_sql(row_count: int) -> str:
+    return _HAS_PREAMBLE_SET_SQL if row_count >= WHOLE_ARCHIVE_AT else _HAS_PREAMBLE_SQL
 
 def _fetch_subagent_parents(
     conn, conversation_ids: list[str], *, owner: str | None = None,

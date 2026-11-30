@@ -45,5 +45,6 @@ See [Storage](../../../docs/concepts/storage.md) for where data lives, deduplica
 | [sqlite.py](sqlite.py) | SQLite storage adapter for siftd. |
 | [tags.py](tags.py) | Tag CRUD operations for siftd storage. |
 | [turns.py](turns.py) | The one fold from stored events to turns, and the one turn ordinal. |
+| [unpriced.py](unpriced.py) | Which models have responses no price covers, read from the usage rollup. |
 | [usage_rollup.py](usage_rollup.py) | Usage rollup — the keystone derived-tier fact table. |
 <!-- gen:end -->
