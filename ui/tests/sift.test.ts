@@ -74,7 +74,7 @@ group('the corpus', () => {
     seedCorpus(null);
     const list = await loadCorpus();
     expect(list.map((c) => c.id)).toEqual(['01A', '01B', '01C', '01D', '01E']);
-    expect(asked).toEqual(['/api/v1/conversations?n=1000000&visible=opening,harness,lineage,timing,economy']);
+    expect(asked).toEqual(['/api/v1/conversations?n=1000000&visible=opening,harness,lineage,timing,economy&omit=token_coverage']);
     await loadCorpus();
     expect(asked).toHaveLength(1);
     expect((await findConversation('01C'))?.workspace).toBe('/home/ada/code/portal');

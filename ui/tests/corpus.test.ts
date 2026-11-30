@@ -85,7 +85,7 @@ group('what lineage, timing and economy add to a conversation', () => {
   test('the one corpus request asks for all five', async () => {
     seedCorpus(null);
     await loadCorpus();
-    expect(asked).toEqual(['/api/v1/conversations?n=1000000&visible=opening,harness,lineage,timing,economy']);
+    expect(asked).toEqual(['/api/v1/conversations?n=1000000&visible=opening,harness,lineage,timing,economy&omit=token_coverage']);
   });
 });
 

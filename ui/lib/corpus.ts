@@ -227,7 +227,7 @@ function keep(list: Conversation[]): Conversation[] {
 
 /** Every conversation, newest first. Kept once loaded; a failed load is not. */
 export function loadCorpus(): Promise<Conversation[]> {
-  corpus ??= getJson<{ conversations?: unknown[] }>('/api/v1/conversations?n=1000000&visible=opening,harness,lineage,timing,economy', CORPUS_WAIT).then(
+  corpus ??= getJson<{ conversations?: unknown[] }>('/api/v1/conversations?n=1000000&visible=opening,harness,lineage,timing,economy&omit=token_coverage', CORPUS_WAIT).then(
     (body) => keep((Array.isArray(body?.conversations) ? body.conversations : []).map(toConversation)),
     (error) => { corpus = null; throw error; },
   );
@@ -275,7 +275,7 @@ export function matching(text: string): Promise<Set<string>> {
   let found = matches.get(query);
   if (!found) {
     found = getJson<{ conversations: { id: string }[] }>(
-      `/api/v1/conversations?n=1000000&search=${encodeURIComponent(query)}`,
+      `/api/v1/conversations?n=1000000&fields=id&search=${encodeURIComponent(query)}`,
     ).then((body) => new Set(body.conversations.map((c) => String(c.id))));
     found.catch(() => matches.delete(query));
     matches.set(query, found);
