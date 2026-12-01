@@ -869,21 +869,30 @@ takes ~103 s** from a pristine copy at both 2G and 1G (102.2 s / 104.8 s), with 
 health gap and no OOM. The earlier "88 s at 2G, 161 s at 1G" does not reproduce from the
 restored copy and is withdrawn.
 
-**Recommendation: 2 GB for siftd's server, and 1 GB is survivable but visibly slower
-on pushes.** Decomposed, for a box that already hosts five other services:
+**The trade, for you to choose.** Pushes are background sync: a slower push does not
+slow a page, it holds the write lock longer and queues the next client. Reads stay
+warm down to 512M, a logged search no longer write-opens (S8c), and the lean capture
+skips rather than waits on a held lock. So the only cost of a small VM is push latency
+and the lock hold it implies.
 
-* **~0.6-0.7 GB anon during maintenance** (the `ANALYZE` sorts, the tier rebuilds, the
-  FTS rewrite). That is the number to keep free: it is a hard requirement for the
-  upgrade push and it does not shrink with the cache. 1 GB leaves ~300 MB of headroom
-  over it, which is why 1G completed but with cgroup peak at 1,074 MB.
-* **~1.5 GB file cache at 3.5G** of which only 568 MB was *active*: the read paths
-  keep themselves warm at any cap, so extra RAM above 2 GB mostly sits inactive.
-* **The push path is what buys the next GB**: Δ=1 replace pushes are 281 ms at 3.5G,
-  1.76 s at 2G, 2.7-2.8 s at 1G and 512M. Between 2 GB and 3.5 GB pushes are 6× faster;
-  below 2 GB the curve is flat, so spending down there buys nothing.
+| budget | push p50 / p95 | what it means for concurrent clients |
+|---|---|---|
+| 3.5G | 110 / 206 ms | 5-6 pushes/s fits in one core; no queueing below ~4 clients |
+| 2G | 114 / 241 ms | same median; one push in twenty costs 3.4 s and reads 377 MB, so two clients can collide on the lock for seconds |
+| 1G | 106 / 1,447 ms | median fine, tail 1.4 s; three concurrent clients will queue behind the tail |
+| 512M | 1,365 / 3,112 ms | every push is seconds and re-reads 176 MB; treat as one client at a time |
 
-So: 2 GB is the knee. Above it, only concurrent pushes benefit; below it, every push
-pays ~2.8 s instead of ~0.3 s, which on a busy server queues.
+siftd's own budget, decomposed: **~0.5-0.7 GB anon** during maintenance (the `ANALYZE`
+sorts, the tier rebuilds, the FTS rewrite — the part that does not shrink with the
+cache, and without which the upgrade push cannot finish), plus **~0.5-1.5 GB of file
+cache** that keeps the read paths warm (only 568 MB of it was active at 3.5G). If the
+VM has 2 GB to spare, siftd is a comfortable tenant with cold-cache tolerance on push
+tails; at 1 GB it is still correct and pages stay fast, with multi-second push tails;
+at 512 MB it is a single-client service.
+
+For reference, the one-time upgrade push is **~103 s at either 2G or 1G** (from the
+restored copy), unchanged by the cap within that band, and it is the peak-RSS step
+(~624 MB during `ANALYZE`) — so the anon floor matters there more than the cache.
 
 
 ### The anchor was mutated in place (found in review, fixed here)
@@ -930,9 +939,28 @@ Re-measured from the restored copy (single cold run each, load 2.8 / 1.5):
 The mutation had been hiding ~3-5 s of write-open and ~14 s of push. The earlier
 1G-vs-2G push spread (88 s vs 161 s) does not reproduce: on a pristine copy both caps
 land at ~103 s, so that spread was an artifact of the partly-upgraded file, not of RAM.
-The first conversation list after that push is the audit's 13-18 s — reproduced, and
-**not yet explained** (see the re-rank; it is not the list query, which is 46 ms cold on
-an already-upgraded database, so something the push leaves behind is involved).
+The first conversation list after that push is the audit's 13-18 s, and it is now
+explained: it is **not the list**. Traced per statement right after the push at 2G
+(`bench/wrapup_list_trace.py`, then the route through `TestClient`):
+
+* `list_conversations` itself: **34 ms** immediately after the push, 4.2 MB read, WAL
+  0 MB — so it is not eviction, not a WAL drain, not a plan change (the plan is
+  `SCAN c USING INDEX idx_conversations_ended` on both sides of the push);
+* `GET /api/v1/conversations`: **13,251 ms**, of which **13,146 ms is one statement** —
+  `get_models_without_pricing()`, the model/provider facet the page offers:
+  `SELECT DISTINCT m.name, p.name FROM (SELECT DISTINCT model_id, provider_id FROM
+  event_response JOIN events …) …`. It **scans `event_response`** (1.8M rows) and builds
+  a temp B-tree for the inner `DISTINCT`; the second call is 1.8 s because the pages
+  are then cached. There is no index on `event_response(model_id)` (only the PK on
+  `event_id`), and the S7 tier (`usage_by_conv_model`, 19.7k rows) already holds the
+  same pairs.
+
+Proposed slice ("conversation-list model facet"): drive the facet from the tier —
+`SELECT DISTINCT m.name, p.name FROM usage_by_conv_model u JOIN models m … JOIN
+providers p …` — with the raw `event_response` form as the fallback when the tier
+column is missing (the S7b probe), and add `idx_event_response_model` only if the
+fallback still shows up in traces. Expected: 13.1 s → tens of ms cold; the plan pin is
+"no `SCAN event_response` on a conversation-list request".
 
 ### Steady state under each cap (the curve that sizes a VM)
 
@@ -950,14 +978,32 @@ one untimed upgrade push, reporting p50/p95 of the last third.
 | conversation detail | 6.5 / 16 | 6.9 / 16 | 9.4 / 25 | 9.3 / 25 |
 | search, common | 36 / 243 | 36 / 239 | 36 / 242 | 37 / 244 |
 | search, rare | 16 / 18 | 16 / 18 | 16 / 18 | 16 / 22 |
-| **Δ=1 replace push** | **281** | **1,758** | **2,746** | **2,843** |
+| Δ=1 replace push (one sample) | 281 | 1,758 | 2,746 | 2,843 |
 | peak RSS | 557 | 557 | 620 | 502 |
 | `memory.stat` anon / file | 439 / 1,523 MB | 495 / 1,424 | 470 / 556 | 278 / 234 |
 
 Reads stay warm all the way down to 512M — their active file set is 75-568 MB, so a
-small scope keeps what they touch. **The push is where the cap bites**: 281 ms → 2.8 s,
-a 10× regression that appears between 3.5G and 2G and then flattens. That is the
-memory curve, and it is the only place the sweep finds one.
+small scope keeps what they touch.
+
+The single-sample push column above was misleading (one push landed in "the last
+third", right after the upgrade, and that was the cold one). Re-run with **12 pushes
+per cap** in steady state, each with its own page reads:
+
+| cap | p50 | p95 | min | max | reads/push (p50, max) |
+|---|---|---|---|---|---|
+| 3500M | **110 ms** | 206 | 25 | 656 | 0.0 MB (22.5) |
+| 3G | 120 ms | 234 | 40 | 1,113 | 0.0 MB (65.9) |
+| 2.5G | 101 ms | 193 | 25 | 1,694 | 0.0 MB (81.4) |
+| 2G | 114 ms | 241 | 37 | 3,402 | 0.0 MB (377.3) |
+| 1G | 106 ms | **1,447** | 26 | 3,716 | 0.0 MB (383.0) |
+| 512M | **1,365 ms** | 3,112 | 24 | 3,772 | **175.6 MB** (400.9) |
+
+So the median push is ~110 ms from 3.5G down to 1G, and the *distribution* is what
+breaks: by 1G one push in twenty costs 1.4 s, at 512M the median is 1.4 s and each
+push re-reads ~176 MB. The knee for the median is between **1G and 512M**; for the tail
+it is between **2.5G and 2G** (the first multi-second, 377 MB-read push appears there).
+Neither is where the earlier single sample put it — the correction is the 12-sample run,
+not a reinterpretation.
 
 ### What the ~1 GB peak is
 
@@ -997,6 +1043,25 @@ new dependency). Per decision 2 (shim, adopt only if material, byte-identical ou
 where a hash depends on it) the honest verdict is **decline**: the store dominates,
 and there is no measured case where JSON decode does.
 
+### Housekeeping: what `bench/runs/` holds (nothing deleted — your call)
+
+`bench/runs` is 65 GB of a 7.8 GB anchor copied repeatedly; the disk is at 88% with
+~27 GB free. Each row is a copy of the production anchor:
+
+| path | size | still needed? |
+|---|---|---|
+| `wrapup/work-{3500M,3G,2500M,2G,1G,512M}/` | 7.4 GB each (44 GB) | **no** — the sweep's JSONL is the record; these are the per-cap copies that were meant to be temporary |
+| `wrapup/investig, wrapup/route-trace` | 7.4 GB each | **no** — the traces are in this doc |
+| `server-scale/*.db` (5 files) | 7.3 GB each (37 GB) | **the `noop.db` and `push-*.db` pair are the S6b/S7 harness scratch**; regenerable from the anchor, no unique data |
+| `anchor-server/` | 15 GB | **yes** — the pristine anchor (7.8 GB), the mutated evidence copy (7.8 GB, keep until the campaign closes), the copies made by the guard |
+| `anchors/` | 2.3 GB | **yes** — synthetic anchors `a`/`b`/`b-power` |
+| `ingest-noop*.db`, `server-*-scratch.db` (5 files) | 1.4-7.4 GB (~13 GB) | **no** — regenerable ingest/push scratch |
+| `corpora/`, `quant-spike/` | 0.6 GB / 1.1 GB | **yes** — reproducible inputs, and `quant-spike` is the S4 record |
+| `scratch/` (push slices, anchor copy) | 147 MB | **yes** — cheap, and the cached slices make the harness fast |
+
+Deleting the "no" rows frees ~55 GB and leaves the anchor, the synthetic anchors, the
+push slices and every number in this document.
+
 ### Re-rank of the deferred list
 
 | item | verdict | the number that decided it |
@@ -1013,8 +1078,8 @@ and there is no measured case where JSON decode does.
 | embeddings quantization (S4 deferral) | **decline** (stands) | the spike in S4 found no accuracy/memory case that justified it, and the server image has no embeddings extra |
 | `skew` subcommand, synthetic v2 vectors, `db remote add http://` | **decline** (stand) | recorded at S6a-gate as unexercised edges, not costs |
 | ownership fidelity on `db pull`/`db slice` (`conversation_owners` not copied) | **needs your decision, not a slice** | it is a data-vs-server-local-fact question (S6b/S7 finding); no perf reading changes it |
-| bounded `ANALYZE` (`PRAGMA analysis_limit`) + one temp store per maintenance run | **take on** (proposed) | 624 MB peak during `ANALYZE` on the upgrade push; it is SQLite's sorter, not a `fetchall` |
-| the first conversation list right after an upgrade push (6.1 s at 2G, 15.0 s at 1G) | **take on** (proposed, measure first) | reproduced from a pristine copy; the list query alone is 46 ms, so the push leaves something behind — needs a plan + page-read trace before a fix is proposed |
+| bounded `ANALYZE` (`PRAGMA analysis_limit`) + one temp store per maintenance run | **take on** (proposed) | 624 MB peak during `ANALYZE` on the upgrade push; it is SQLite's sorter, not a `fetchall`. **Caveat: it changes `sqlite_stat1`, so the plan pins must be regenerated against stats produced with the limit** — otherwise the pins guard a plan the build no longer produces |
+| conversation-list model facet (`get_models_without_pricing` scans `event_response`) | **take on** (proposed, sized above) | 13.1 s of a 13.3 s first `GET /api/v1/conversations`; the tier already holds the answer in 19.7k rows |
 | tool-call-kind trigger | **decline** | the tautology is proven by the writer (S7: 690,361 rows, 0 violations); a trigger would add a write cost to defend a schema-level hypothetical |
 
 ### S1 — done, with what each item actually measured
