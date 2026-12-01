@@ -258,16 +258,17 @@ component AtlasPage
                       translate=`${round((l.x - ax) * k + aw / 2) + l.dx - 18}px ${round((l.y - ay) * k + ah / 2) + l.dy - 18}px`
                       transition=(gliding and not still ? "translate 160ms cubic-bezier(0.23, 1, 0.32, 1)" : "none")
                       press=write(l.token) pointerdown=holdName hover=nameHover(l.place) title=`Sift by ${l.text != "" ? `${l.text} / ` : ""}${l.term}${l.term2 != "" ? ` ${l.term2}` : ""}` testId=`atlas-name-${l.place}`
-                      // The names answer the sift: the figure reads kept of size, in a room kept for the widest it can read
-                      // (right-aligned, so the term never moves); a place the sift keeps nothing of is set quiet, ink.mute.
+                      // The names answer the sift: the figure reads kept of size. It follows its term at one word space, the
+                      // room kept for the widest it can read lying empty after it, so a sift's figure grows rightward into
+                      // it and the term never moves; a place the sift keeps nothing of is set quiet, ink.mute.
                       if l.text != ""
                         text l.text font-family="Departure Mono, Martian Mono, monospace" font-size=l.px line-height=(l.px > 11 ? "24px" : "12px") letter-spacing=`${l.track}px` text-transform="uppercase" color=(l.on ? "kept.ink" : l.none ? "ink.mute" : l.tone)
                       if l.term2 != ""
                         text l.term class=Fact font-size=l.termPx line-height=(l.termPx > 11 ? "18px" : "13px") height=(l.termPx > 11 ? 18 : 13) flex="none" color=(l.on ? "kept.ink" : l.none ? "ink.mute" : l.termPx > 11 ? "ink" : "ink.soft")
                       row align-items="baseline" height=(l.termPx > 11 ? 18 : 13) flex="none"
                         if (l.term2 != "" ? l.term2 : l.term) != ""
-                          text (l.term2 != "" ? l.term2 : l.term) class=Fact font-size=l.termPx line-height=(l.termPx > 11 ? "18px" : "13px") color=(l.on ? "kept.ink" : l.none ? "ink.mute" : l.termPx > 11 ? "ink" : "ink.soft") margin-right=5
-                        text l.figure class=Fact font-size=11 line-height="13px" width=l.fw text-align="right" flex="none" color=(l.none ? "ink.mute" : "ink.soft") testId=`atlas-figure-${l.place}`
+                          text (l.term2 != "" ? l.term2 : l.term) class=Fact font-size=l.termPx line-height=(l.termPx > 11 ? "18px" : "13px") color=(l.on ? "kept.ink" : l.none ? "ink.mute" : l.termPx > 11 ? "ink" : "ink.soft") margin-right=l.space
+                        text l.figure class=Fact font-size=11 line-height="13px" width=l.fw text-align="left" flex="none" color=(l.none ? "ink.mute" : "ink.soft") testId=`atlas-figure-${l.place}`
                   else
                     view position="absolute" left=0 top=0 width=l.w height=l.h padding="2px" box-sizing="border-box" pointer-events="none"
                       translate=`${round((l.x - ax) * k + aw / 2) + l.dx - 18}px ${round((l.y - ay) * k + ah / 2) + l.dy - 18}px`

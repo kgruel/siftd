@@ -4,7 +4,7 @@
 import { expect, test } from 'bun:test';
 import { COLLAR, between, clampCentre, ease, extentOf, fitScale, frameBox, toPxX, toPxY, toSheetX, toSheetY, viewOf, zoomAbout, type View } from '../lib/atlas/view';
 import { LIT, PLAIN, SHADE, cellFor, chaikin, contours, densityAt, densityGrid, facingOf, isIndex, levelsUpTo, peaksOf, reliefOf, sampleAt, simplify, zoomMaxOf } from '../lib/atlas/relief';
-import { CLEARING_HIDES, fitTitle, labelsAt, leaderOf, nameBlock, nameParts, placeNames, segmentInBox, segmentsCross, termLines, trackOf, type Label, type Pieces, type PlaceIn, type ViewChance } from '../lib/atlas/names';
+import { CLEARING_HIDES, figureRoom, fitTitle, labelsAt, leaderOf, nameBlock, nameParts, placeNames, segmentInBox, segmentsCross, termLines, trackOf, wordSpace, type Label, type Pieces, type PlaceIn, type ViewChance } from '../lib/atlas/names';
 import { veilOf } from '../lib/atlas/draw-sizes';
 import { sheetView, shownOf } from '../lib/atlas/sources';
 import { buildGrid } from '../lib/field/grid';
@@ -499,6 +499,28 @@ test('the names answer the sift: kept of size under a sift or a draft, quiet whe
   }
   // The room is the widest figure's: the block holds `size/size` beside the term.
   for (const l of rest) expect(l.fw).toBe(Math.ceil(monoWidth(`${a.clusters.find((c) => c.id === l.place)!.size}/${a.clusters.find((c) => c.id === l.place)!.size}`, 11)));
+});
+
+test('a name’s figure follows its term at one word space; the room kept for the widest figure lies empty after it', () => {
+  // One space of the term line's face: 0.65 em at 11 px, and at 15 for a large term-only name.
+  expect(wordSpace(11)).toBeCloseTo(monoWidth(' ', 11), 9);
+  expect(wordSpace(15)).toBeCloseTo(0.65 * 15, 9);
+  // The block is the term, the word space and the room, and no more (the padding and the border either side).
+  expect(nameBlock('', 'lean / interop', figureRoom(663), 0).w).toBe(Math.ceil(monoWidth('lean / interop', 11) + wordSpace(11) + monoWidth('663/663', 11)) + 2 * (4 + 1.5));
+  expect(nameBlock('', 'warmup / ready', figureRoom(1056), 0, 11, 15).w).toBe(Math.ceil(monoWidth('warmup / ready', 15) + wordSpace(15) + monoWidth('1056/1056', 11)) + 2 * (4 + 1.5));
+  const a = toAtlas(WIRE, 26);
+  const labels = sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '').labels.filter((l) => l.kind === 'place');
+  expect(labels.length).toBeGreaterThan(0);
+  for (const l of labels) expect(l.space).toBeCloseTo(wordSpace(l.termPx), 9);
+  // The view: the term's margin is that space, and the figure starts at its left in its room (never right-aligned,
+  // which stood it off its term across the room).
+  const src = readFileSync(join(import.meta.dir, '..', 'atlas.contract'), 'utf8');
+  const figure = src.split('\n').find((s) => s.includes('testId=`atlas-figure-'))!;
+  expect(figure).toContain('width=l.fw');
+  expect(figure).toContain('text-align="left"');
+  expect(figure).not.toContain('text-align="right"');
+  const term = src.split('\n')[src.split('\n').indexOf(figure) - 1]!;
+  expect(term).toContain('margin-right=l.space');
 });
 
 test('the place of attention: every one of its grains in view ringed in pyrite, and nothing else', () => {

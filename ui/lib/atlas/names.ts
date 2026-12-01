@@ -165,11 +165,14 @@ export function trackOf(size: number, largest: number, chars = 0): number {
   return share >= 0.5 ? 3 : share >= 0.2 ? 1 : 0;
 }
 
+/** The word space by which a name's figure follows its term: one space of the term line's face at its size (px). */
+export const wordSpace = (termPx: number): number => monoWidth(' ', termPx);
+
 /** A name's block: its width and height (border box), counted as the view sets it. */
 export function nameBlock(stamp: string, term: string, height: string, track: number, px = 11, termPx = 11, term2 = ''): { w: number; h: number } {
   const line = px === BIG_PX ? BIG_LINE : STAMP_LINE, termLine = termPx > 11 ? BIG_TERM_LINE : TERM_LINE;
   const sw = stamp === '' ? 0 : stampWidth(stamp, px) + track * [...stamp].length;
-  const end = (s: string) => (s !== '' ? monoWidth(s, termPx) + 5 : 0) + monoWidth(height, 11);
+  const end = (s: string) => (s !== '' ? monoWidth(s, termPx) + wordSpace(termPx) : 0) + monoWidth(height, 11);
   const tw = term2 === '' ? end(term) : Math.max(monoWidth(term, termPx), end(term2));
   const w = Math.ceil(Math.max(sw, tw)) + 2 * (BLOCK_PAD_X + BLOCK_BORDER);
   const h = (stamp === '' ? 0 : line + LINE_GAP) + (term2 === '' ? 0 : termLine + LINE_GAP) + termLine + 2 * (BLOCK_PAD_Y + BLOCK_BORDER);

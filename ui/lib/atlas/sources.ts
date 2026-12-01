@@ -17,7 +17,7 @@ import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, tallyOf, type Atl
 import { placeToken, readAtlasToken } from './mesh';
 import { cardsOf, inViewRoom, labsOf } from './place';
 import { claimOf, closeClaim, papersOf, NO_PAPERS } from './claim';
-import { CLEARING_HIDES, KEYS_BOX, figureOf, labelsAt, placeNames, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
+import { CLEARING_HIDES, KEYS_BOX, figureOf, labelsAt, placeNames, wordSpace, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
 import { eachIn } from '../field/grid';
 import { groundsOf } from './relief';
 import { corpusOf, costSteps, keeps, surveyOf, UNPRICED, zMaxOf, type Survey } from './sheet';
@@ -258,7 +258,7 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
       const p = keptIn.get(l.place), kept = p ? p.kept : 0, size = p ? p.size : 0;
       return {
         key: l.key, kind: l.kind, place: l.place, id: l.id, text: l.text, token: l.token, x: l.x, y: l.y, dx: l.dx, dy: l.dy, w: l.w, h: l.h, track: l.track, tone: l.tone,
-        height: l.height, figure: l.kind === 'place' ? figureOf(kept, size, sifted) : '', fw: l.fw, none: l.kind === 'place' && sifted && kept === 0,
+        height: l.height, figure: l.kind === 'place' ? figureOf(kept, size, sifted) : '', fw: l.fw, space: l.kind === 'place' ? wordSpace(l.termPx) : 0, none: l.kind === 'place' && sifted && kept === 0,
         on: l.on, term: l.term, term2: l.term2, px: l.px, termPx: l.termPx, clearing: l.clearing,
       };
     });
