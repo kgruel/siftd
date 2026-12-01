@@ -192,14 +192,14 @@ test('the largest swarm on a log is named: 20 agents or more outrank a gap and a
     const v = xrayOf(c, 348, h, 0, linked);
     const at6 = v.tops.find((t) => t.turn === 6);
     expect([h, at6?.kind, at6?.name]).toEqual([h, 'swarm', 'SWARM 174']);
-    expect(v.read[6]!.top).toBe('SWARM 174 · AWAY 1H');
+    expect(v.read[6]!.top).toBe('SWARM\u00a0174 ·\u00a0AWAY\u00a01H');
     // A turn with one kind names it as before.
     expect(v.read[14]!.top).toBe(v.tops.some((t) => t.turn === 14) ? 'TO OPUS' : '');
   }
   // A swarm under 20 still gives way to a gap on its turn.
   const small = xrayOf(c, 348, 2000, 0, new Map([[6, 12]]));
   expect(small.tops.find((t) => t.turn === 6)?.name).toBe('AWAY 1H');
-  expect(small.read[6]!.top).toBe('AWAY 1H · SWARM 12');
+  expect(small.read[6]!.top).toBe('AWAY\u00a01H ·\u00a0SWARM\u00a012');
   // A compaction still outranks the largest swarm.
   const comp = conv([{ ctx: 150_000 }, { ctx: 20_000 }, { ctx: 30_000 }]);
   expect(xrayOf(comp, 348, 2000, 0, new Map([[1, 40]])).tops.map((t) => [t.turn, t.name])).toEqual([[1, 'COMPACTED']]);
@@ -287,11 +287,12 @@ test('a turn only the harness answered (`<synthetic>`: an API error, an interrup
   expect(real.tops.map((t) => [t.turn, t.name])).toEqual([[2, 'COMPACTED']]);
 });
 
-test('the readout\'s family lines wrap inside the log only after a family\'s dot: a family and its count stay whole (X9)', () => {
+test('the readout\'s family lines wrap inside the log only before a family\'s dot: a family and its count stay whole (X9, X14)', () => {
   const r = readOf(undefined, { families: [4, 2, 2, 3, 1, 0, 0], failed: 0 } as never, [], 0, 0, 'turn');
-  expect(r.calls).toBe('ran 4 · read 2 · edited 2 · searched 3 · fetched 1');
-  // The only places a line may break are the spaces after the dots.
-  expect(r.calls.split(' ')).toEqual(['ran 4 ·', 'read 2 ·', 'edited 2 ·', 'searched 3 ·', 'fetched 1']);
+  expect(r.calls.replace(/\u00a0/g, ' ')).toBe('ran 4 · read 2 · edited 2 · searched 3 · fetched 1');
+  // The only places a line may break are the spaces before the dots, so a dot heads a line and never ends one (X14).
+  expect(r.calls.split(' ')).toEqual(['ran\u00a04', '·\u00a0read\u00a02', '·\u00a0edited\u00a02', '·\u00a0searched\u00a03', '·\u00a0fetched\u00a01']);
+  for (const piece of r.calls.split(' ')) expect(piece.endsWith('·')).toBe(false);
 });
 
 test('no tops where nothing changes: a short steady conversation has none, and its log still stands', () => {

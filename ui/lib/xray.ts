@@ -415,9 +415,10 @@ export const nameTop = (y: number, h: number) => (y + 2 > h - 14 ? y - 13 : y + 
 const FAMILY_WORDS = ['ran', 'read', 'edited', 'searched', 'fetched', 'delegated', 'other'];
 
 // The readout's lines wrap inside the log's box (ruling X9), so each family and its count is held whole (a no-break
-// space) and a line breaks only after a family's dot.
+// space) and a line breaks only before a family's dot, so a wrapped line never ends in a dangling `·`: the dot heads
+// the next line (ruling X14).
 const NB = ' ';
-const SEP = `${NB}· `;
+const SEP = ` ·${NB}`;
 
 export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prevModels: string[], at: number, offset: number, costBasis: string): Read {
   const families = c ? c.families.map((n, f) => (n > 0 ? `${FAMILY_WORDS[f]}${NB}${n}` : '')).filter(Boolean).join(SEP) : '';
