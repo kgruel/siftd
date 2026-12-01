@@ -15,6 +15,18 @@ and link bases arrive as render-context kwargs from the caller. The HTML routes 
 The CLI and REST JSON formatters share the result projections in
 [serialization](../serialization/).
 
+Live output is a second axis, and it has one path: a producer emits
+`ProgressEvent`s (see [domain/progress.py](../domain/progress.py)) and
+[progress_view.py](progress_view.py)'s `ProgressConsumer` renders them over
+[live.py](live.py)'s `LiveRegion` — two block shapes (`bars`, `steps`), one
+degrade gate, one throttle, one heartbeat. Commands do not write their own
+spinners; a single blocking call uses the `blocking_step` helper. Two
+invariants hold the in-place tier together, both ratcheted by tests: a frame
+never exceeds the terminal's **width or height** (it elides with `… +k more`),
+and **nothing else writes to the stream while a frame is painting** — the
+`siftd` logger is quiesced and replayed afterwards, and every `status.*` line
+goes through `live.notice`, which clears the frame, writes, and repaints.
+
 <!-- gen:begin modules -->
 <sub>generated from module docstrings — run <code>./dev docs</code></sub>
 
