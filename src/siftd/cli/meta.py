@@ -347,102 +347,110 @@ def cmd_path(args) -> int:
     return 0
 
 
-def cmd_config(args) -> int:
-    """View or modify config settings."""
-    from siftd.config import (
-        _validate_config,
-        append_config_list,
-        get_config,
-        get_tag_prefixes,
-        load_config,
-        remove_config_list,
-        set_config,
-    )
+def cmd_config_path(args) -> int:
+    """Show the config file path."""
+    print(config_file())
+    return 0
 
-    # siftd config path
-    if args.action == "path":
-        print(config_file())
+
+def cmd_config_tag_prefixes(args) -> int:
+    """Show the resolved tag-prefix convention table."""
+    from siftd.config import get_tag_prefixes
+
+    prefixes = get_tag_prefixes()
+    if args.json:
+        print(json.dumps(prefixes, indent=2, sort_keys=True))
         return 0
-
-    # siftd config tag-prefixes [--json]
-    if args.action == "tag-prefixes":
-        prefixes = get_tag_prefixes()
-        if getattr(args, "json", False):
-            print(json.dumps(prefixes, indent=2, sort_keys=True))
-            return 0
-        if not prefixes:
-            status.info("No tag prefixes defined.")
-            return 0
-        from siftd.output.listing import print_definitions
-
-        # Sorted name → prefix mapping, one aligned pair per line.
-        print_definitions([(name, prefixes[name]) for name in sorted(prefixes)])
+    if not prefixes:
+        status.info("No tag prefixes defined.")
         return 0
+    from siftd.output.listing import print_definitions
 
-    # siftd config get <key>
-    if args.action == "get":
-        if not args.key:
-            print("Usage: siftd config get <key>")
-            print("Example: siftd config get serve.host")
-            return 1
-        value = get_config(args.key)
-        if value is None:
-            status.error(f"Key not set: {args.key}")
-            return 1
+    # Sorted name → prefix mapping, one aligned pair per line.
+    print_definitions([(name, prefixes[name]) for name in sorted(prefixes)])
+    return 0
+
+
+def cmd_config_get(args) -> int:
+    """Get a config value; falls back to the schema default when unset.
+
+    The default prints with a visible ``(default)`` marker on a TTY (so an
+    interactive user knows it's not something they set) and plain on a pipe
+    (so a script substituting the value doesn't have to strip it).
+    """
+    import sys
+
+    from siftd.config import get_config, get_schema_default
+
+    value = get_config(args.key)
+    if value is not None:
         print(value)
         return 0
+    default = get_schema_default(args.key)
+    if default is None:
+        status.error(
+            f"Key not set: {args.key}",
+            hint="siftd config set <key> <value> — or see docs/reference/config.md for the schema.",
+        )
+        return 1
+    if sys.stdout.isatty():
+        print(f"{default} (default)")
+    else:
+        print(default)
+    return 0
 
-    # siftd config set <key> <value>
-    if args.action == "set":
-        if not args.key or not args.value:
-            print("Usage: siftd config set <key> <value>")
-            print("Example: siftd config set serve.port 9090")
-            return 1
-        try:
-            set_config(args.key, args.value)
-        except ValueError as exc:
-            status.error(str(exc))
-            return 1
-        # Re-read to show stored value (confirms type coercion)
-        stored = get_config(args.key)
-        status.confirm(f"Set {args.key} = {stored}")
-        return 0
 
-    # siftd config append <key> <value>
-    if args.action == "append":
-        if not args.key or args.value is None:
-            print("Usage: siftd config append <key> <value>")
-            print("Example: siftd config append adapters.claude_code.locations ~/.claude/projects")
-            return 1
-        try:
-            changed = append_config_list(args.key, args.value)
-        except ValueError as exc:
-            status.error(str(exc))
-            return 1
-        if changed:
-            status.confirm(f"Appended {args.value} to {args.key}")
-        else:
-            status.info(f"Value already present for {args.key}")
-        return 0
+def cmd_config_set(args) -> int:
+    """Set a config value."""
+    from siftd.config import get_config, set_config
 
-    # siftd config remove <key> <value>
-    if args.action == "remove":
-        if not args.key or args.value is None:
-            print("Usage: siftd config remove <key> <value>")
-            print("Example: siftd config remove adapters.claude_code.locations ~/.claude/projects")
-            return 1
-        try:
-            changed = remove_config_list(args.key, args.value)
-        except ValueError as exc:
-            status.error(str(exc))
-            return 1
-        if not changed:
-            status.error(f"Value not found for {args.key}: {args.value}")
-            return 1
-        status.confirm(f"Removed {args.value} from {args.key}")
-        return 0
+    try:
+        set_config(args.key, args.value)
+    except ValueError as exc:
+        status.error(str(exc))
+        return 1
+    # Re-read to show stored value (confirms type coercion)
+    stored = get_config(args.key)
+    status.confirm(f"Set {args.key} = {stored}")
+    return 0
 
-    # siftd config (show all)
+
+def cmd_config_append(args) -> int:
+    """Append a value to a list-valued config key."""
+    from siftd.config import append_config_list
+
+    try:
+        changed = append_config_list(args.key, args.value)
+    except ValueError as exc:
+        status.error(str(exc))
+        return 1
+    if changed:
+        status.confirm(f"Appended {args.value} to {args.key}")
+    else:
+        status.info(f"Value already present for {args.key}")
+    return 0
+
+
+def cmd_config_remove(args) -> int:
+    """Remove a value from a list-valued config key."""
+    from siftd.config import remove_config_list
+
+    try:
+        changed = remove_config_list(args.key, args.value)
+    except ValueError as exc:
+        status.error(str(exc))
+        return 1
+    if not changed:
+        status.error(f"Value not found for {args.key}: {args.value}")
+        return 1
+    status.confirm(f"Removed {args.value} from {args.key}")
+    return 0
+
+
+def cmd_config(args) -> int:
+    """Show the full config file (``siftd config`` with no subcommand)."""
+    from siftd.config import _validate_config, load_config
+
     path = config_file()
     if not path.exists():
         status.info("No config file found.", hint=f"Create one at: {path}")
@@ -523,39 +531,77 @@ def cmd_adapters(args) -> int:
 
 
 def build_meta_parser(subparsers) -> None:
-    """Add 'config' and 'adapters' subparsers."""
+    """Add 'config' and 'adapters' subparsers.
+
+    'config' is itself a branch: each action (get/set/path/append/remove/
+    tag-prefixes) is a proper subparser rather than a hand-validated positional,
+    so a missing required 'key'/'value' is an ordinary argparse usage error
+    (exit 2, the standard 'usage: siftd config get ...' line) instead of a
+    hand-printed 'Usage:' string — one help grammar, not a second one for
+    config. Bare 'siftd config' (no sub-action) falls through to cmd_config,
+    which dumps the whole file; that default lives on the branch parser itself
+    (set_defaults on p_config), since an unset sub-action leaves the branch's
+    own defaults in effect.
+    """
     # config
     p_config = subparsers.add_parser(
         "config",
         help="View or modify config settings",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""examples:
-  siftd config                        # show all config
-  siftd config path                   # show config file path
-  siftd config get serve.host             # get specific value
-  siftd config set serve.port 9090        # set value
-  siftd config append adapters.claude_code.locations ~/.claude/projects
-  siftd config remove adapters.claude_code.locations ~/.claude/projects
-  siftd config tag-prefixes               # show resolved tag-prefix table
-  siftd config tag-prefixes --json        # same, as JSON""",
-    )
-    p_config.add_argument(
-        "action",
-        nargs="?",
-        choices=["get", "set", "path", "append", "remove", "tag-prefixes"],
-        help="Action to perform",
-    )
-    p_config.add_argument("key", nargs="?", help="Config key (dotted path, e.g., serve.host)")
-    p_config.add_argument(
-        "value",
-        nargs="?",
-        help="Value to use (for 'set', 'append', 'remove')",
-    )
-    p_config.add_argument(
-        "--json", action="store_true",
-        help="JSON output (currently used by 'tag-prefixes')",
+        description="View or modify config settings. With no sub-command, show the whole file.",
     )
     p_config.set_defaults(func=cmd_config)
+    config_sub = p_config.add_subparsers(dest="config_command")
+
+    p_get = config_sub.add_parser(
+        "get",
+        help="Get a config value (the schema default if unset)",
+        epilog="example:\n  siftd config get serve.host",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_get.add_argument("key", help="Config key (dotted path, e.g., serve.host)")
+    p_get.set_defaults(func=cmd_config_get)
+
+    p_set = config_sub.add_parser(
+        "set",
+        help="Set a config value",
+        epilog="example:\n  siftd config set serve.port 9090",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_set.add_argument("key", help="Config key (dotted path, e.g., serve.host)")
+    p_set.add_argument("value", help="Value to set")
+    p_set.set_defaults(func=cmd_config_set)
+
+    p_append = config_sub.add_parser(
+        "append",
+        help="Append a value to a list-valued config key",
+        epilog="example:\n  siftd config append adapters.claude_code.locations ~/logs",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_append.add_argument("key", help="Config key (dotted path)")
+    p_append.add_argument("value", help="Value to append")
+    p_append.set_defaults(func=cmd_config_append)
+
+    p_remove = config_sub.add_parser(
+        "remove",
+        help="Remove a value from a list-valued config key",
+        epilog="example:\n  siftd config remove adapters.claude_code.locations ~/logs",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_remove.add_argument("key", help="Config key (dotted path)")
+    p_remove.add_argument("value", help="Value to remove")
+    p_remove.set_defaults(func=cmd_config_remove)
+
+    p_path = config_sub.add_parser("path", help="Show the config file path")
+    p_path.set_defaults(func=cmd_config_path)
+
+    p_tagpref = config_sub.add_parser(
+        "tag-prefixes",
+        help="Show the resolved tag-prefix convention table",
+        epilog="example:\n  siftd config tag-prefixes --json",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_tagpref.add_argument("--json", action="store_true", help="JSON output")
+    p_tagpref.set_defaults(func=cmd_config_tag_prefixes)
 
     # adapters
     p_adapters = subparsers.add_parser("adapters", help="List discovered adapters")

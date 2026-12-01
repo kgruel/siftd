@@ -169,6 +169,32 @@ class TestSchema:
         _validate_config(tomlkit.parse('[serve]\nhost = "0.0.0.0"\n'))
         assert capsys.readouterr().err == ""
 
+    def test_validate_does_not_warn_on_siftds_own_sync_state_keys(self, capsys):
+        """P4: the cursor keys update_last_push/pull/sent write
+        (config_sync._update_cursor's '<key>_filters' sibling) must be in the
+        schema, or every 'siftd db push/pull' to a configured remote prints a
+        spurious 'Unknown config key' warning about a key siftd itself wrote."""
+        doc = tomlkit.parse(
+            "[sync.remotes.homelab]\n"
+            'host = "alcove"\n'
+            'path = "/data/siftd/team.db"\n'
+            'last_push = "2026-01-01T00:00:00Z"\n'
+            'last_push_filters = "abc123"\n'
+            'last_pull = "2026-01-01T00:00:00Z"\n'
+            'last_pull_filters = ""\n'
+            'last_sent = "2026-01-01T00:00:00Z"\n'
+            'last_sent_filters = ""\n'
+        )
+        _validate_config(doc)
+        assert capsys.readouterr().err == ""
+
+    def test_get_schema_default(self):
+        from siftd.config import get_schema_default
+
+        assert get_schema_default("ui.theme") == "siftd"
+        assert get_schema_default("embed.backend") is None  # known key, no default
+        assert get_schema_default("totally.unknown.key") is None
+
     def test_ensure_parent(self):
         doc = tomlkit.document()
         _ensure_parent_table(doc, ["sync", "remotes", "leaf"])

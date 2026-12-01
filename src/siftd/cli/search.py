@@ -597,7 +597,7 @@ examples:
   siftd search -w myproject "auth flow"           # filter by workspace
   siftd search --since 7d "testing"               # filter by date
   siftd search "design decision" --view thread    # narrative: top conversations
-  siftd search "why X" --around why --turns -2:+2 # window around a phrase match
+  siftd search "why X" --around why --turns -2:+2  # window around a phrase match
   siftd search -l research: "auth flow"           # search within tagged conversations
 
 (--context was removed; use --around PHRASE --turns -N:+N)""",

@@ -649,8 +649,20 @@ CANONICAL_PYTHON = (3, 12)
 
 
 def run_help(args: list[str]) -> str:
-    """Run siftd CLI with given args and capture help output."""
+    """Run siftd CLI with given args and capture help output.
+
+    The root ``--db`` option's help text bakes in ``db_path()``'s live-resolved
+    default, and the root footer's config pointer bakes in ``config_file()``'s —
+    both follow ``XDG_DATA_HOME``/``XDG_CONFIG_HOME``, so generating under
+    pytest's autouse DB sandbox (which redirects them to a throwaway dir) would
+    render different, non-reproducible paths than a plain ``./dev docs`` run.
+    Popping them here — the same normalization ``tests/snapshots/test_help.py``'s
+    ``run_siftd`` already applies for the same reason — pins the doc to the
+    canonical ``~/.local/share/siftd``/``~/.config/siftd`` defaults regardless of
+    caller env.
+    """
     import io
+    import os
     from contextlib import redirect_stderr, redirect_stdout
 
     from siftd.cli import main as cli_main
@@ -659,11 +671,16 @@ def run_help(args: list[str]) -> str:
     stdout = io.StringIO()
     stderr = io.StringIO()
 
+    saved = {k: os.environ.pop(k, None) for k in ("XDG_DATA_HOME", "XDG_CONFIG_HOME")}
     try:
         with redirect_stdout(stdout), redirect_stderr(stderr):
             cli_main(args)
     except SystemExit:
         pass  # argparse exits after --help
+    finally:
+        for k, v in saved.items():
+            if v is not None:
+                os.environ[k] = v
 
     return stdout.getvalue() or stderr.getvalue()
 
@@ -786,6 +803,34 @@ def generate_config_docs() -> str:
         "# Disable update checks",
         "siftd config set update.check false",
         "```",
+        "",
+    ])
+
+    # Terminal output: the settings governing colour, glyphs, and width live
+    # outside [ui] too (env vars, not config keys) — one place for all of them,
+    # since they were previously undocumented (NO_COLOR) or only in `ui.theme`'s
+    # own table row.
+    lines.extend([
+        "## Terminal output",
+        "",
+        "Settings that shape how siftd renders to a terminal — colour, theme, glyphs,",
+        "and width — in one place:",
+        "",
+        "| Setting | Kind | Effect |",
+        "|---------|------|--------|",
+        "| `ui.theme` | config | Colour palette (`siftd` or `nord`); see the [ui] table above. |",
+        "| `ui.ascii` | config | Force ASCII glyphs instead of Unicode; see the [ui] table above. |",
+        "| `--color auto\\|always\\|never` | CLI flag | Force colour on/off regardless of TTY/`NO_COLOR` (`auto` is the default: colour on a TTY, off when piped). |",
+        "| `NO_COLOR` | env | Disables colour even on a TTY when set to any non-empty value (https://no-color.org). Overridden by an explicit `--color`. |",
+        "| `SIFTD_ASCII` | env | Force ASCII glyphs instead of Unicode (`1`/`true` to force on, `0`/`false` to force off); overrides `ui.ascii`. |",
+        "| `COLUMNS` / `LINES` | env | Pin the terminal width/height siftd renders to (tables, help, live progress), overriding the detected size. |",
+        "",
+        "Without an explicit override, siftd degrades to ASCII glyphs automatically",
+        "when stdout isn't a TTY (piped output) or can't encode the Unicode glyph set",
+        "(e.g. a non-UTF-8 locale) — `SIFTD_ASCII=1` / `ui.ascii = true` forces that",
+        "degradation even on a capable terminal (a font missing the glyphs despite a",
+        "UTF-8 locale), and `SIFTD_ASCII=0` forces Unicode even where detection would",
+        "otherwise degrade.",
         "",
     ])
 

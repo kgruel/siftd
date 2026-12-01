@@ -124,6 +124,9 @@ _CONFIG_SCHEMA: list[_SchemaEntry] = [
     # UI
     _SchemaEntry("ui.theme", "string", _is_str,
                  "Terminal colour theme (values: siftd, nord); terminal only — does not affect the web UI", "siftd"),
+    _SchemaEntry("ui.ascii", "bool", _is_bool_like,
+                 "Force ASCII glyphs instead of Unicode, overriding TTY/locale detection "
+                 "(same effect as SIFTD_ASCII=1; unset auto-detects)", ""),
     # Embeddings — semantic search backend selection. Configuring a remote backend is the
     # data-egress opt-in; unset falls back to the local fastembed backend if installed.
     _SchemaEntry("embed.backend", "string", _is_str,
@@ -251,6 +254,12 @@ _CONFIG_SCHEMA: list[_SchemaEntry] = [
                  "Timestamp of last pull (managed by siftd)", ""),
     _SchemaEntry("sync.remotes.*.last_sent", "string", _is_str,
                  "Timestamp of last staged delivery (managed by siftd)", ""),
+    _SchemaEntry("sync.remotes.*.last_push_filters", "string", _is_str,
+                 "Filter signature that produced last_push (managed by siftd)", ""),
+    _SchemaEntry("sync.remotes.*.last_pull_filters", "string", _is_str,
+                 "Filter signature that produced last_pull (managed by siftd)", ""),
+    _SchemaEntry("sync.remotes.*.last_sent_filters", "string", _is_str,
+                 "Filter signature that produced last_sent (managed by siftd)", ""),
     _SchemaEntry("sync.remotes.*.connect_timeout_s", "int", _is_int_like,
                  "Per-remote connection timeout override", ""),
     _SchemaEntry("sync.remotes.*.command_timeout_s", "int", _is_int_like,
@@ -356,6 +365,22 @@ def get_config(key: str) -> str | None:
     if isinstance(current, (dict, list)):
         return None
     return str(current) if current is not None else None
+
+
+def get_schema_default(key: str) -> str | None:
+    """The schema's documented default for a dotted key, or ``None``.
+
+    ``None`` covers two cases the caller must treat the same way: an unknown key
+    (no schema entry) and a known key with no meaningful default (e.g.
+    ``embed.backend``, whose "default" is simply unconfigured). Used by
+    ``siftd config get`` to answer with the schema default instead of exiting 1
+    when a key is unset — the same table :func:`generate_config_docs` renders,
+    so the two can never drift apart.
+    """
+    entry = _match_schema(key)
+    if entry is None or not entry.default:
+        return None
+    return entry.default
 
 
 def get_config_table(prefix: str) -> dict | None:

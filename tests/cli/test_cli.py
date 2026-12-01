@@ -48,6 +48,25 @@ def test_main_keeps_unicode_icons_on_capable_tty(test_db, monkeypatch):
     assert current_icons() == IconSet()
 
 
+def test_version_capability_line_degrades_bullets_in_ascii_mode(capsys, monkeypatch):
+    """P6: the --version capability line's ' · ' separators must degrade the same
+    way the sentence's em dash does — they used to stay Unicode in ASCII mode."""
+    monkeypatch.setattr("siftd.output.terminal.prefers_ascii", lambda *a, **k: True)
+    with pytest.raises(SystemExit):
+        main(["--version"])
+    out = capsys.readouterr().out
+    assert "·" not in out
+    assert " - " in out
+
+
+def test_version_capability_line_keeps_bullets_on_capable_tty(capsys, monkeypatch):
+    monkeypatch.setattr("siftd.output.terminal.prefers_ascii", lambda *a, **k: False)
+    with pytest.raises(SystemExit):
+        main(["--version"])
+    out = capsys.readouterr().out
+    assert "·" in out
+
+
 def test_unknown_subcommand():
     """Unknown subcommand prints help and exits non-zero."""
     with pytest.raises(SystemExit) as exc_info:

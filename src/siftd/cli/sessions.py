@@ -77,7 +77,8 @@ def build_sessions_parser(subparsers) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""examples:
   siftd register --session abc123 --adapter claude_code
-  siftd register --session abc123 --adapter claude_code --workspace /path/to/project""",
+  siftd register --session abc123 --adapter claude_code \\
+      --workspace /path/proj""",
     )
     p_register.add_argument("--session", "-s", required=True, metavar="ID", help="Harness session ID")
     p_register.add_argument("--adapter", "-a", required=True, metavar="NAME", help="Adapter name (e.g., claude_code)")
