@@ -264,7 +264,8 @@ component ScaleHead
 
 // ---- The bore's papers ------------------------------------------------------------------------------------------
 // Opened from their keys in the slab's head (FILES, RELATED, SWARM, beside the layer keys), each a plain ruled
-// section at the top of the transcript, inside the slab: no card in a card, and its rows plain (the Reader is
+// section at the top of the transcript, inside the slab (or, opened with that top out of sight, a sheet under the
+// head over the transcript: reader.contract `paper`): no card in a card, and its rows plain (the Reader is
 // compiled twice, so they cost twice).
 
 // A paper's key: a key that opens something (the identity's `KeyOpen`: `aria-expanded`, down in pyrite while open),

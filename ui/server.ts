@@ -325,6 +325,15 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
     EXTRA = extras(n);
     return send({ extra: EXTRA.length });
   },
+  // `{"on": true}` makes 01A a long log (30 turns, the ones after its third asked and answered with no calls), so a
+  // journey can read deep in it; `{"on": false}` puts its three back.
+  '/__long': async (req) => {
+    if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
+    const body: any = await req.json().catch(() => undefined);
+    if (typeof body?.on !== 'boolean') return send({ error: 'on must be true or false' }, 400);
+    TURNS['01A'] = body.on ? 30 : 3;
+    return send({ turns: TURNS['01A'] });
+  },
   '/api/v1/conversations/:id': async (req) => {
     const c = find(req.params.id), q = new URL(req.url).searchParams;
     return c ? W2.withMetrics(c, q, detail(c, q)) : send({ error: 'conversation not found' }, 404);

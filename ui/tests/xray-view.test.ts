@@ -58,3 +58,19 @@ test('seats and padding: the XRAY key sits in a foot of the tray, in its flow; e
   expect(lineOf(xray, 'text "calls" class=Stamp')).toContain('left=4');
   expect(lineOf(xray, 'text c class=Stamp color="ink.mute"')).toContain('left=max(4, f * 11)');
 });
+
+test('a paper opened out of sight is a sheet under the head (X11): over the transcript, opaque, its own scroll, at most 60%; the transcript never moves', () => {
+  // A paper's key decides: the ruled section at the transcript's top while that is in view, else the sheet.
+  expect(reader).toContain('press=paper(p))');
+  expect(reader).toContain('sheet = frame("reader-flow").y < frame("reader-scroll").y + 17');
+  expect(lineOf(reader, 'column gap=36 opacity=(loading ? 0.45 : 1)')).toContain('id="reader-flow"');
+  expect(reader).toContain('if wide and xrayOpen and papers != "" and not sheet');
+  // The sheet: absolute in the transcript's room, under its rule, the slab's ground, a hairline at its foot, its own
+  // scroll that does not hand the wheel on, never more than 60% of the window or of the room.
+  const sheet = reader.slice(reader.indexOf('if sheeted'), reader.indexOf('testId="paper-sheet"') + 30);
+  expect(sheet).toContain('scroll position="absolute" top=1 left=0 right=0 max-height="min(60vh, 60%)"');
+  expect(sheet).toContain('background-color="raised" border-bottom="1px solid var(--line.strong)" overscroll-behavior="contain"');
+  expect(sheet).toContain('resize=sheetFit');
+  // A turn gone to while it is out lands below it; the transcript's own padding is untouched.
+  expect(lineOf(reader, 'testId="reader-scroll"')).toContain('padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") scroll-padding-top=(sheeted ? sheetH : 0)');
+});

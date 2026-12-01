@@ -145,10 +145,33 @@ component Reader
     if i >= script.turns.length
       pendingAt = i
     toTurn(i)
+  // A paper opened while the transcript's top is out of sight (the ruled section's place) is laid as a sheet under
+  // the head, over the transcript (ruling X11): opaque, a hairline at its foot, its own scroll, at most 60% of the
+  // window and of the transcript's own room (at 1440 by 900 the bank can leave the transcript 530 px, which 60% of
+  // the window would cover whole). The transcript beneath does not move, so putting the paper away leaves the turn
+  // you were reading where it was. Opened at the top, the papers stand in their ruled section there, as before. A turn gone to while the sheet
+  // is out lands below it: `sheetH` is the sheet's height, the scroller's `scroll-padding-top`.
+  state sheet = false
+  state sheetH = 0
+  derive sheeted = wide and xrayOpen and papers != "" and sheet
+  action paper(p: string)
+    let open = papers == "" ? [] : papers.split(",")
+    if open.includes(p)
+      if open.length == 1
+        sheet = false
+    else
+      if not sheet
+        // The flow stands 19 px down the scroller (its rule and padding) when it is at its top.
+        sheet = frame("reader-flow").y < frame("reader-scroll").y + 17
+    togglePaper(p)
+  // The sheet's content box, measured: its height with the padding (18 and 20) and the hairline.
+  action sheetFit(w: number, h: number)
+    sheetH = ceil(h) + 39
   action arrived(i: number, entry: IntersectionObserverEntry)
     if pendingAt == i
       pendingAt = -1
-      if not entry.isIntersecting
+      // The top sixth of the scroller is under the sheet while it is out: there the turn is gone to as well.
+      if not entry.isIntersecting or sheeted
         if still
           scrollIntoView(`turn-${i}`)
         else
@@ -248,14 +271,15 @@ component Reader
                     view flex="none" width=monoBox(grouped(l.count), 11)
                       text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
               // The bore's papers, with the X-Ray latched: keys that open, each with its count, opening a ruled section at
-              // the top of the transcript; one with nothing to open sits flush. One fixed place whatever the bank's
+              // the top of the transcript, or a sheet under the head when that top is out of sight (`paper`); one with
+              // nothing to open sits flush. One fixed place whatever the bank's
               // length: the right end of its first row, after a 1 px rule, in the room the bank keeps for them.
               if wide and xrayOpen
                 row position="absolute" top=10 right=16 height=24 gap=4 align-items="center" padding="0 0 0 10px" border-left="1px solid var(--line)"
                   role="group" aria-label="The bore's papers" testId="papers"
                   for p in ["files", "related", "swarm"] key=p
                     PaperKey(name=`paper-${p}`, said=`${p}: ${paperCount(p, files, related, swarm)}. ${passes(papers, p) ? "Put it away." : "Open it."}`, tid=`paper-${p}`, open=passes(papers, p),
-                      off=paperOff(p, files, related, swarm), still=still, press=togglePaper(p))
+                      off=paperOff(p, files, related, swarm), still=still, press=paper(p))
                       text p
                       view flex="none" width=monoBox(paperCount(p, files, related, swarm), 11)
                         text paperCount(p, files, related, swarm) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(passes(papers, p) ? "kept.ink" : "ink.soft")
@@ -271,127 +295,135 @@ component Reader
                           text l.name
                           view flex="none" width=monoBox(grouped(l.count), 11)
                             text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
-            scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0
-              border-top="1px solid var(--line)" padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") testId="reader-scroll"
-              column gap=36 opacity=(loading ? 0.45 : 1)
-                if wide and xrayOpen and papers != ""
-                  Papers(papers=papers, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, still=still, toTurn=seek, onSheet=onSheet)
-                // Its labels: each a key that sifts the pan by it, beside the key that takes it off.
-                row align-items="center" column-gap=10 row-gap=8 flex-wrap="wrap" role="group" aria-label="Labels" testId="labels"
-                  for tag in script.tags key=tag
-                    row align-items="center" gap=4 max-width="100%" testId=`label-${tag}`
-                      animation=(still or tag != labelNew ? "none" : "labelIn 120ms cubic-bezier(0.23, 1, 0.32, 1) both")
-                      KeySwitch(label=tag, said=`Label ${tag}. ${stack.split("|").includes(`tag:${tag}`) ? "Lift this mesh." : "Sift by it."}`, tip="", tid=`sift-${tag}`, on=stack.split("|").includes(`tag:${tag}`), still=still, press=byLabel(tag))
-                      KeyGlyph(glyph="shut", said=`Remove the label ${tag}`, tip="", tid=`unlabel-${tag}`, still=still, press=dropLabel(tag))
-                  // Where the next label goes: a slot's dashed wire, pyrite while it has the keys.
-                  row align-items="center" gap=6 height=24 box-sizing="border-box" padding="0 8px" border-radius=2 background-color="sunk"
-                    border=(labelling ? "1.5px solid var(--kept.ink)" : "1.5px dashed var(--ink.faint)")
-                    input id="label" value=labelDraft input=editLabel submit=addLabel focus=labelOn blur=labelOff placeholder="label it" aria-label="Add a label" maxlength=48 testId="label-field"
-                      autocomplete="off" autocapitalize="off" appearance="none" border="none" outline="none" background-color="transparent" color="ink" caret-color="kept"
-                      font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=12 width=112
-                      ::placeholder
-                        color="ink.soft"
-                  if labelError != ""
-                    text labelError font-size=12.5 font-style="italic" color="ink.soft" role="alert" testId="label-error"
+            column flex=1 min-width=0 min-height=0 position="relative"
+              scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0
+                border-top="1px solid var(--line)" padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") scroll-padding-top=(sheeted ? sheetH : 0) testId="reader-scroll"
+                column gap=36 opacity=(loading ? 0.45 : 1) id="reader-flow"
+                  if wide and xrayOpen and papers != "" and not sheet
+                    Papers(papers=papers, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, still=still, toTurn=seek, onSheet=onSheet)
+                  // Its labels: each a key that sifts the pan by it, beside the key that takes it off.
+                  row align-items="center" column-gap=10 row-gap=8 flex-wrap="wrap" role="group" aria-label="Labels" testId="labels"
+                    for tag in script.tags key=tag
+                      row align-items="center" gap=4 max-width="100%" testId=`label-${tag}`
+                        animation=(still or tag != labelNew ? "none" : "labelIn 120ms cubic-bezier(0.23, 1, 0.32, 1) both")
+                        KeySwitch(label=tag, said=`Label ${tag}. ${stack.split("|").includes(`tag:${tag}`) ? "Lift this mesh." : "Sift by it."}`, tip="", tid=`sift-${tag}`, on=stack.split("|").includes(`tag:${tag}`), still=still, press=byLabel(tag))
+                        KeyGlyph(glyph="shut", said=`Remove the label ${tag}`, tip="", tid=`unlabel-${tag}`, still=still, press=dropLabel(tag))
+                    // Where the next label goes: a slot's dashed wire, pyrite while it has the keys.
+                    row align-items="center" gap=6 height=24 box-sizing="border-box" padding="0 8px" border-radius=2 background-color="sunk"
+                      border=(labelling ? "1.5px solid var(--kept.ink)" : "1.5px dashed var(--ink.faint)")
+                      input id="label" value=labelDraft input=editLabel submit=addLabel focus=labelOn blur=labelOff placeholder="label it" aria-label="Add a label" maxlength=48 testId="label-field"
+                        autocomplete="off" autocapitalize="off" appearance="none" border="none" outline="none" background-color="transparent" color="ink" caret-color="kept"
+                        font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=12 width=112
+                        ::placeholder
+                          color="ink.soft"
+                    if labelError != ""
+                      text labelError font-size=12.5 font-style="italic" color="ink.soft" role="alert" testId="label-error"
 
-                // Above a window laid deep in the conversation, the turns before it are laid when its top comes near.
-                if from > 0 and lazy
-                  for boundary in [from] key=boundary
-                    view intersect=earlier intersect-margin="900px 0px 0px 0px" height=1 testId="earlier-turns"
-                for t, j in script.turns.slice(from, to) key=t.key
-                  if t.prompt != "" or t.events.length > 0
-                    column id=`turn-${from + j}` gap=14 scroll-margin-top=18 testId=t.key
-                      // The pressed turn has arrived: seen only in the top sixth of the scroller, so one left low by
-                      // the App's scroll is not where it belongs.
-                      if pendingAt == from + j
-                        view intersect=arrived(from + j) intersect-margin="0px 0px -84% 0px" height=0 aria-hidden=true
-                      // Its heading: the plug cut from its bed, its depth, its time; a section line; its weight.
-                      row align-items="center" gap=8 min-width=0
-                        Plug(b=t.plug, show=show)
-                        text `turn ${t.n}` class=Stamp color=(turnAt == from + j ? "kept.ink" : "ink.soft") white-space="nowrap" role="heading" aria-level=2 id=`turn-${from + j}-n` tabindex=-1 outline="none" aria-label=`Turn ${t.n}, ${t.when}`
-                        text t.when class=Meta font-size=11 color="ink.soft" aria-hidden=true
-                        view flex=1 min-width=12 height=1 background-color="line" aria-hidden=true
-                        if t.calls > 0
-                          text `${t.calls} ${t.calls == 1 ? "call" : "calls"}` class=Stamp color="ink.soft" white-space="nowrap"
-                        if t.failed > 0
-                          row align-items="center" gap=5 flex="none"
-                            view width=8 height=8 background-image=failHatch("ink") aria-hidden=true
-                            text `${t.failed} failed` class=Stamp color="ink.soft" white-space="nowrap"
-                      if t.prompt != ""
-                        // What was asked: heavier, and under the solid ink rule the core opens each bed with.
-                        column gap=0 padding="1px 0 1px 14px" border-left="3px solid var(--ink)" max-width="35rem"
-                          text "Asked" role="heading" aria-level=3 position="absolute" width="0.1rem" height="0.1rem" overflow="hidden" clip-path="path('M0 0 Z')"
-                          text t.prompt markup="markdown" font-size=17 font-weight=500 line-height=1.45 color="ink" overflow-wrap="anywhere"
-                      for e, j in t.events key=e.key
-                        if e.kind == "said"
-                          column gap=0 max-width="35rem"
-                            if startsSaying(t.events, j)
-                              text "Answered" role="heading" aria-level=3 position="absolute" width="0.1rem" height="0.1rem" overflow="hidden" clip-path="path('M0 0 Z')"
-                            text e.body markup="markdown" font-size=16 line-height=1.6 color="ink" overflow-wrap="anywhere"
-                        if e.kind == "thought"
-                          // Thinking: Schibsted's true italic, quieter, ruled in moss, the one living accent.
-                          column gap=6 padding="0 0 0 14px" border-left="2px solid var(--moss)" max-width="35rem" testId=`thought-${e.key}`
-                            text "thought" class=Stamp color="moss"
-                            text e.body font-style="italic" font-size=15 line-height=1.55 color="ink.soft" white-space="pre-wrap" overflow-wrap="anywhere"
-                        if e.kind == "fold"
-                          // What this turn's sieve is holding back, as one line: press it and it passes.
-                          button press=unfold(e.body) appearance="none" cursor="pointer" display="flex" gap=8 align-items="center" align-self="flex-start" max-width="100%" box-sizing="border-box"
-                            padding="4px 8px 4px 4px" border-radius=2 text-align="left" testId=`fold-${e.key}`
-                            aria-label=`Held back: ${e.body}. Show them.`
-                            :hover
-                              background-color="sunk"
-                            row flex="none" width=12 justify-content="center" color="ink.soft" aria-hidden=true
-                              Arrow(name="right")
-                            text "held" class=Stamp color="ink.soft" flex="none"
-                            text e.body class=Fact font-size=11.5 color="ink.soft" min-width=0 overflow-wrap="anywhere"
-                            if e.failed > 0
-                              view width=8 height=8 flex="none" background-image=failHatch("ink") aria-hidden=true
-                              text `${e.failed} failed` class=Stamp color="ink.soft" flex="none"
-                        if e.kind == "call"
-                          // A call, folded to one line of telemetry: its family stamped, what it was given.
-                          column gap=0 margin=(afterCall(t.events, j) ? "-14px 0 0" : "0")
-                            button press=openCall(e.callId) appearance="none" cursor=(e.callId == "" ? "default" : "pointer") disabled=(e.callId == "") display="flex" gap=10 align-items="center" box-sizing="border-box" min-height=26
-                              padding="4px 10px 4px 10px" text-align="left" testId=`call-${e.key}` aria-expanded=(callOpen == e.callId and e.callId != "")
-                              border="1px solid var(--line)" border-top-width=(afterCall(t.events, j) ? 0 : 1)
-                              background-color=(callOpen == e.callId and e.callId != "" ? "kept.wash" : "sunk")
-                              box-shadow=(callOpen == e.callId and e.callId != "" ? "inset 3px 0 0 var(--kept)" : "none")
+                  // Above a window laid deep in the conversation, the turns before it are laid when its top comes near.
+                  if from > 0 and lazy
+                    for boundary in [from] key=boundary
+                      view intersect=earlier intersect-margin="900px 0px 0px 0px" height=1 testId="earlier-turns"
+                  for t, j in script.turns.slice(from, to) key=t.key
+                    if t.prompt != "" or t.events.length > 0
+                      column id=`turn-${from + j}` gap=14 scroll-margin-top=18 testId=t.key
+                        // The pressed turn has arrived: seen only in the top sixth of the scroller, so one left low by
+                        // the App's scroll is not where it belongs.
+                        if pendingAt == from + j
+                          view intersect=arrived(from + j) intersect-margin="0px 0px -84% 0px" height=0 aria-hidden=true
+                        // Its heading: the plug cut from its bed, its depth, its time; a section line; its weight.
+                        row align-items="center" gap=8 min-width=0
+                          Plug(b=t.plug, show=show)
+                          text `turn ${t.n}` class=Stamp color=(turnAt == from + j ? "kept.ink" : "ink.soft") white-space="nowrap" role="heading" aria-level=2 id=`turn-${from + j}-n` tabindex=-1 outline="none" aria-label=`Turn ${t.n}, ${t.when}`
+                          text t.when class=Meta font-size=11 color="ink.soft" aria-hidden=true
+                          view flex=1 min-width=12 height=1 background-color="line" aria-hidden=true
+                          if t.calls > 0
+                            text `${t.calls} ${t.calls == 1 ? "call" : "calls"}` class=Stamp color="ink.soft" white-space="nowrap"
+                          if t.failed > 0
+                            row align-items="center" gap=5 flex="none"
+                              view width=8 height=8 background-image=failHatch("ink") aria-hidden=true
+                              text `${t.failed} failed` class=Stamp color="ink.soft" white-space="nowrap"
+                        if t.prompt != ""
+                          // What was asked: heavier, and under the solid ink rule the core opens each bed with.
+                          column gap=0 padding="1px 0 1px 14px" border-left="3px solid var(--ink)" max-width="35rem"
+                            text "Asked" role="heading" aria-level=3 position="absolute" width="0.1rem" height="0.1rem" overflow="hidden" clip-path="path('M0 0 Z')"
+                            text t.prompt markup="markdown" font-size=17 font-weight=500 line-height=1.45 color="ink" overflow-wrap="anywhere"
+                        for e, j in t.events key=e.key
+                          if e.kind == "said"
+                            column gap=0 max-width="35rem"
+                              if startsSaying(t.events, j)
+                                text "Answered" role="heading" aria-level=3 position="absolute" width="0.1rem" height="0.1rem" overflow="hidden" clip-path="path('M0 0 Z')"
+                              text e.body markup="markdown" font-size=16 line-height=1.6 color="ink" overflow-wrap="anywhere"
+                          if e.kind == "thought"
+                            // Thinking: Schibsted's true italic, quieter, ruled in moss, the one living accent.
+                            column gap=6 padding="0 0 0 14px" border-left="2px solid var(--moss)" max-width="35rem" testId=`thought-${e.key}`
+                              text "thought" class=Stamp color="moss"
+                              text e.body font-style="italic" font-size=15 line-height=1.55 color="ink.soft" white-space="pre-wrap" overflow-wrap="anywhere"
+                          if e.kind == "fold"
+                            // What this turn's sieve is holding back, as one line: press it and it passes.
+                            button press=unfold(e.body) appearance="none" cursor="pointer" display="flex" gap=8 align-items="center" align-self="flex-start" max-width="100%" box-sizing="border-box"
+                              padding="4px 8px 4px 4px" border-radius=2 text-align="left" testId=`fold-${e.key}`
+                              aria-label=`Held back: ${e.body}. Show them.`
                               :hover
-                                background-color="line.soft"
-                              view width=4 height=12 flex="none" background-image=toolsHatch("ink.soft") aria-hidden=true
-                              text familyWord(e.family) class=Stamp flex="none" width=76 color="ink.soft"
-                              text (e.body == "" ? e.name : e.body) class=Fact font-size=11.5 color="ink" min-width=0 flex=1 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                              if e.count > 1
-                                text `×${e.count}` class=Fact font-size=11.5 flex="none"
+                                background-color="sunk"
+                              row flex="none" width=12 justify-content="center" color="ink.soft" aria-hidden=true
+                                Arrow(name="right")
+                              text "held" class=Stamp color="ink.soft" flex="none"
+                              text e.body class=Fact font-size=11.5 color="ink.soft" min-width=0 overflow-wrap="anywhere"
                               if e.failed > 0
                                 view width=8 height=8 flex="none" background-image=failHatch("ink") aria-hidden=true
-                                text "failed" class=Stamp color="ink" flex="none"
-                            if callOpen == e.callId and e.callId != ""
-                              // Opened: what it was given and what came back, under the open row's pyrite rule.
-                              column gap=10 padding="12px 12px 14px 16px" border="1px solid var(--line)" border-top-width=0 box-shadow="inset 3px 0 0 var(--kept)" testId="call-detail"
-                                if callPending
-                                  text "opening" class=Stamp color="ink.soft"
-                                else
-                                  row gap=10 align-items="center" class=Meta font-size=11 color="ink.soft"
-                                    text call.name color="ink"
-                                    if call.status != "success"
-                                      view width=8 height=8 flex="none" background-image=failHatch("ink") aria-hidden=true
-                                    text call.status
-                                    if call.took != ""
-                                      text call.took
-                                  text call.input class=Fact font-size=12 line-height=1.55 white-space="pre-wrap" overflow-wrap="anywhere" color="ink"
-                                    padding="8px 10px" background-color="sunk" border="1px solid var(--line)" border-radius=2 testId="call-input"
-                                  if call.output != ""
-                                    scroll max-height=320 padding="8px 10px" background-color="sunk" border="1px solid var(--line)" border-radius=2 tabindex=0 role="group" aria-label="What came back"
-                                      text call.output class=Fact font-size=11.5 line-height=1.55 white-space="pre-wrap" overflow-wrap="anywhere" color="ink.soft" testId="call-output"
-                                  if call.cut > 0
-                                    text `${call.cut} more characters not shown` class=Meta font-size=11 color="ink.soft"
-                // Below what is laid, the next turns are laid when it comes near (6 more each time). The transcript
-                // holds only the turns laid (lib/transcript.ts `toTranscript`), so the question is asked of the
-                // conversation's own length (`script.total`), not of `script.turns`: asked of that it was never true,
-                // and a long conversation scrolled through its first six turns and stopped.
-                if to < script.total and lazy
-                  for boundary in [to] key=boundary
-                    view intersect=moreTurns intersect-margin="0px 0px 900px 0px" height=1 testId="more-turns"
+                                text `${e.failed} failed` class=Stamp color="ink.soft" flex="none"
+                          if e.kind == "call"
+                            // A call, folded to one line of telemetry: its family stamped, what it was given.
+                            column gap=0 margin=(afterCall(t.events, j) ? "-14px 0 0" : "0")
+                              button press=openCall(e.callId) appearance="none" cursor=(e.callId == "" ? "default" : "pointer") disabled=(e.callId == "") display="flex" gap=10 align-items="center" box-sizing="border-box" min-height=26
+                                padding="4px 10px 4px 10px" text-align="left" testId=`call-${e.key}` aria-expanded=(callOpen == e.callId and e.callId != "")
+                                border="1px solid var(--line)" border-top-width=(afterCall(t.events, j) ? 0 : 1)
+                                background-color=(callOpen == e.callId and e.callId != "" ? "kept.wash" : "sunk")
+                                box-shadow=(callOpen == e.callId and e.callId != "" ? "inset 3px 0 0 var(--kept)" : "none")
+                                :hover
+                                  background-color="line.soft"
+                                view width=4 height=12 flex="none" background-image=toolsHatch("ink.soft") aria-hidden=true
+                                text familyWord(e.family) class=Stamp flex="none" width=76 color="ink.soft"
+                                text (e.body == "" ? e.name : e.body) class=Fact font-size=11.5 color="ink" min-width=0 flex=1 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                                if e.count > 1
+                                  text `×${e.count}` class=Fact font-size=11.5 flex="none"
+                                if e.failed > 0
+                                  view width=8 height=8 flex="none" background-image=failHatch("ink") aria-hidden=true
+                                  text "failed" class=Stamp color="ink" flex="none"
+                              if callOpen == e.callId and e.callId != ""
+                                // Opened: what it was given and what came back, under the open row's pyrite rule.
+                                column gap=10 padding="12px 12px 14px 16px" border="1px solid var(--line)" border-top-width=0 box-shadow="inset 3px 0 0 var(--kept)" testId="call-detail"
+                                  if callPending
+                                    text "opening" class=Stamp color="ink.soft"
+                                  else
+                                    row gap=10 align-items="center" class=Meta font-size=11 color="ink.soft"
+                                      text call.name color="ink"
+                                      if call.status != "success"
+                                        view width=8 height=8 flex="none" background-image=failHatch("ink") aria-hidden=true
+                                      text call.status
+                                      if call.took != ""
+                                        text call.took
+                                    text call.input class=Fact font-size=12 line-height=1.55 white-space="pre-wrap" overflow-wrap="anywhere" color="ink"
+                                      padding="8px 10px" background-color="sunk" border="1px solid var(--line)" border-radius=2 testId="call-input"
+                                    if call.output != ""
+                                      scroll max-height=320 padding="8px 10px" background-color="sunk" border="1px solid var(--line)" border-radius=2 tabindex=0 role="group" aria-label="What came back"
+                                        text call.output class=Fact font-size=11.5 line-height=1.55 white-space="pre-wrap" overflow-wrap="anywhere" color="ink.soft" testId="call-output"
+                                    if call.cut > 0
+                                      text `${call.cut} more characters not shown` class=Meta font-size=11 color="ink.soft"
+                  // Below what is laid, the next turns are laid when it comes near (6 more each time). The transcript
+                  // holds only the turns laid (lib/transcript.ts `toTranscript`), so the question is asked of the
+                  // conversation's own length (`script.total`), not of `script.turns`: asked of that it was never true,
+                  // and a long conversation scrolled through its first six turns and stopped.
+                  if to < script.total and lazy
+                    for boundary in [to] key=boundary
+                      view intersect=moreTurns intersect-margin="0px 0px 900px 0px" height=1 testId="more-turns"
+              // The papers as a sheet (`paper`): laid under the head, over the transcript, from below its rule; the
+              // slab's own ground, a hairline at its foot, its own scroll that never hands a wheel on to the transcript.
+              if sheeted
+                scroll position="absolute" top=1 left=0 right=0 max-height="min(60vh, 60%)" box-sizing="border-box"
+                  padding="18px 24px 20px 24px" background-color="raised" border-bottom="1px solid var(--line.strong)" overscroll-behavior="contain"
+                  tabindex=0 outline="none" role="region" aria-label="The bore's papers" resize=sheetFit testId="paper-sheet"
+                  Papers(papers=papers, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, still=still, toTurn=seek, onSheet=onSheet)
 
 keyframes labelIn
   from opacity=0 scale=0.95
