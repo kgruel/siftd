@@ -646,6 +646,11 @@ shape AtlasLabel
   track: number
   tone: string
   height: string
+  // The figure it reads: the spot height, or under a standing sift or a draft kept of size (`43/663`); the room
+  // (px) that figure always keeps, the widest it can read; and whether the sift keeps nothing there (then quiet).
+  figure: string
+  fw: number
+  none: bool
   on: bool
   term: string
   // A long term line's second line ('' when it stands on one): a name on the sheet is never cut.

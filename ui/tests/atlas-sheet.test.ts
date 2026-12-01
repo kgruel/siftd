@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { oklchOf, PAPER, LIGHT } from '../lib/field/palette';
 import { squareOf, toAtlas } from '../lib/atlas/data';
 import { blankTargets, HELD } from '../lib/field/store';
-import { stampWidth } from '../lib/type';
+import { monoWidth, stampWidth } from '../lib/type';
 import { ATLAS_WIRE as WIRE } from './fixtures';
 
 // canon() as app.contract writes it: a token lowercased, its spaces taken out.
@@ -476,6 +476,29 @@ test('a grain under a name’s clearing is not drawn, whole; every other grain i
   drawGrains(ctx, P, a, undefined, v, 1, 1, [veil]);
   expect(arcs.length).toBe((all / a.n) * (a.n - 1));
   for (const [x, y] of arcs) expect(x! < veil[0]! - 1 || x! > veil[2]! + 1 || y! < veil[1]! - 1 || y! > veil[3]! + 1).toBe(true);
+});
+
+test('the names answer the sift: kept of size under a sift or a draft, quiet where nothing is kept, in a room kept for the widest figure', () => {
+  const a = toAtlas(WIRE, 24);
+  const t = blankTargets(5);
+  (t as { ids: readonly string[] }).ids = ['b1', 'a1', 'a2', 'a3', 'x'];
+  // The sift keeps a2 of place 0 and nothing of place 1 (the rest in a bay).
+  t.f.set([HELD, HELD, 0, HELD, 0]);
+  t.bay.set([0, 0, -1, 0, -1]);
+  const names = (tt: typeof t | undefined, stack = '', draft = '') => sheetView(a, tt, null, 1000, 700, -1, -1, 1, '', stack, draft).labels.filter((l) => l.kind === 'place');
+  const rest = names(undefined), sifted = names(t, '7d'), drafted = names(t, '', 'in:siftd');
+  expect(rest.length).toBe(2);
+  expect(rest.map((l) => [l.place, l.figure, l.none])).toEqual([[0, '3', false], [1, '3', false]].filter(([id]) => rest.some((l) => l.place === id)));
+  for (const got of [sifted, drafted]) {
+    expect(got.find((l) => l.place === 0)!.figure).toBe('1/3');
+    expect(got.find((l) => l.place === 0)!.none).toBe(false);
+    expect(got.find((l) => l.place === 1)!.figure).toBe('0/3');
+    expect(got.find((l) => l.place === 1)!.none).toBe(true);
+    // No name moves or changes its box.
+    expect(got.map((l) => [l.key, l.dx, l.dy, l.w, l.h])).toEqual(rest.map((l) => [l.key, l.dx, l.dy, l.w, l.h]));
+  }
+  // The room is the widest figure's: the block holds `size/size` beside the term.
+  for (const l of rest) expect(l.fw).toBe(Math.ceil(monoWidth(`${a.clusters.find((c) => c.id === l.place)!.size}/${a.clusters.find((c) => c.id === l.place)!.size}`, 11)));
 });
 
 test('a sift never moves a name: the names stand where the survey, the size and the zoom put them', () => {

@@ -48,6 +48,10 @@ export const OUTSIDE = 48, LEADER_MAX = 64, GAP = 4;
 export const KNOCK = 2, LEAD_FROM = 4, LEAD_MIN = 6;
 /** A term line longer than this (characters, its figure included) wraps to a second line. */
 export const TERM_MAX = 28;
+/** The widest figure a place's name can read: kept of size with all of it kept (`663/663`), the room every name keeps. */
+export const figureRoom = (size: number): string => `${size}/${size}`;
+/** The figure a name reads: its size, or under a standing sift or a draft what it keeps of it (`43/663`). */
+export const figureOf = (kept: number, size: number, sifted: boolean): string => (sifted ? `${kept}/${size}` : String(size));
 
 /**
  * A clearing hides at most this many grains: those within the largest a grain is drawn of its box, every grain the
@@ -99,7 +103,9 @@ export interface Label {
   px: number;
   termPx: number;
   tone: string;
+  /** The spot height (the place's size), and the room its figure keeps (px): the widest it can read, `size/size`. */
   height: string;
+  fw: number;
   on: boolean;
   /** The name stands on a clearing: the grains within its reach (`hides` of them) are not drawn. */
   clearing: boolean;
@@ -442,8 +448,10 @@ function placeIn(f: Frame, places: readonly PlaceIn[], A: Against, room: Room): 
     const sx = Math.round(p.x * k + f.ox), sy = Math.round(p.y * k + f.oy);
     if (sx < f.x0 || sx > f.x1 || sy < f.y0 || sy > f.y1) return null;
     const own = pieces ? pieceAt(pieces, p.x, p.y) : -1;
-    const height = String(p.size);
-    const [t1, t2] = termLines(term, height);
+    // Room for the widest figure the name can ever read (`size/size`, under a sift that keeps it all), so a sift
+    // that turns the spot height into kept of size moves nothing and changes no box.
+    const height = String(p.size), widest = figureRoom(p.size);
+    const [t1, t2] = termLines(term, widest);
     // Ground: no sample of the box on another place's drawn ground; along the leader none either, and no more
     // than OUTSIDE px of it off the place's own.
     const onOther = (x: number, y: number) => { const q = pieceAt(pieces!, x, y); return q >= 0 && q !== own && pieces!.drawn[q] === 1; };
@@ -466,12 +474,12 @@ function placeIn(f: Frame, places: readonly PlaceIn[], A: Against, room: Room): 
     };
     // Rank sets the size, truth sets the face: a large place tries its large setting first, then the ordinary one.
     const sizes: [number, number][] = p.big ? (stamp !== '' ? [[BIG_PX, 11], [11, 11]] : [[11, BIG_TERM_PX], [11, 11]]) : [[11, 11]];
-    return { stamp, sx, sy, height, t1, t2, groundOk, sizes };
+    return { stamp, sx, sy, height, widest, t1, t2, groundOk, sizes };
   };
   const labelOf = (p: PlaceIn, s: NonNullable<ReturnType<typeof setting>>, at: Box, px: number, termPx: number, track: number, w: number, h: number): Label => ({
     key: `p${p.id}`, kind: 'place', place: p.id, id: '', text: s.stamp, term: s.t1, term2: s.t2, token: p.token, x: p.x, y: p.y,
     dx: at[0] - s.sx, dy: at[1] - s.sy, w, h, track, px, termPx,
-    tone: termPx > 11 ? 'ink' : p.size / Math.max(1, largest) >= 0.2 ? 'ink' : 'ink.soft', height: s.height, on: p.on, clearing: false, hides: 0,
+    tone: termPx > 11 ? 'ink' : p.size / Math.max(1, largest) >= 0.2 ? 'ink' : 'ink.soft', height: s.height, fw: Math.ceil(monoWidth(s.widest, 11)), on: p.on, clearing: false, hides: 0,
   });
   const named = new Set<number>();
   for (const p of [...first, ...rest]) {
@@ -479,7 +487,7 @@ function placeIn(f: Frame, places: readonly PlaceIn[], A: Against, room: Room): 
     if (!s) continue;
     for (const [px, termPx] of s.sizes) {
       const track = px === BIG_PX ? BIG_TRACK : trackOf(p.size, largest, s.stamp.length);
-      const b = nameBlock(s.stamp, s.t1, s.height, track, px, termPx, s.t2);
+      const b = nameBlock(s.stamp, s.t1, s.widest, track, px, termPx, s.t2);
       const at = seek(s.sx, s.sy, b.w, b.h, COMPASS, (box) => inFrame(box) && !occ.any(box, reach), (box, lead) => room.clear(box, lead) && s.groundOk(box, lead));
       if (!at) continue;
       room.take(at, leaderOf(s.sx, s.sy, at));
@@ -511,7 +519,7 @@ function placeIn(f: Frame, places: readonly PlaceIn[], A: Against, room: Room): 
     if (!s) continue;
     for (const [px, termPx] of s.sizes) {
       const track = px === BIG_PX ? BIG_TRACK : trackOf(p.size, largest, s.stamp.length);
-      const b = nameBlock(s.stamp, s.t1, s.height, track, px, termPx, s.t2);
+      const b = nameBlock(s.stamp, s.t1, s.widest, track, px, termPx, s.t2);
       const bare = bareOf(s.sx, s.sy, b.w, b.h);
       census ??= new Census(f.x0, f.y0, f.x1 - f.x0, f.y1 - f.y0, A.xs, A.ys, A.n, k, f.ox, f.oy);
       const best = seekLeast(s.sx, s.sy, b.w, b.h, occ, census, A.veil, A.cap, inFrame, (box, lead) => bare(box) && room.clear(box, lead) && s.groundOk(box, lead));
@@ -598,7 +606,7 @@ export function labelsAt(v: View, names: readonly Label[], grains: readonly Grai
       const at = seek(gx, gy, w, h, TITLE_COMPASS, (box) => inMap(box) && !occ.any(box, reach), (box, lead) => room.clear(box, lead));
       if (!at) continue;
       room.take(at, leaderOf(gx, gy, at));
-      out.push({ key: `g${g.id}`, kind: 'title', place: -1, id: g.id, text, term: '', term2: '', token: '', x: g.x, y: g.y, dx: at[0] - gx, dy: at[1] - gy, w, h, track: 0, px: TITLE_PX, termPx: TITLE_PX, tone: 'ink', height: '', on: false, clearing: false, hides: 0 });
+      out.push({ key: `g${g.id}`, kind: 'title', place: -1, id: g.id, text, term: '', term2: '', token: '', x: g.x, y: g.y, dx: at[0] - gx, dy: at[1] - gy, w, h, track: 0, px: TITLE_PX, termPx: TITLE_PX, tone: 'ink', height: '', fw: 0, on: false, clearing: false, hides: 0 });
       n++;
     }
   }
