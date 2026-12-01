@@ -24,9 +24,10 @@ from siftd.domain.stats import (
 )
 from siftd.paths import cache_dir
 from siftd.paths import db_path as default_db_path
-from siftd.storage.conversation_stats import CostCoverage
+from siftd.storage.conversation_stats import CostCoverage, stats_rollups_current
 from siftd.storage.queries import (
     fetch_conversation_time_window,
+    fetch_event_kind_counts,
     fetch_harness_conversation_counts,
     fetch_harnesses,
     fetch_last_ingest_time,
@@ -107,8 +108,7 @@ def list_models(
         conn = open_database(db, read_only=True)
         should_close = True
     try:
-        owner_kw = {"owner": owner} if owner else {}
-        return fetch_model_names(conn, **owner_kw)
+        return fetch_model_names(conn, owner=owner)
     finally:
         if should_close:
             conn.close()
@@ -143,8 +143,7 @@ def list_tools(
         conn = open_database(db, read_only=True)
         should_close = True
     try:
-        owner_kw = {"owner": owner} if owner else {}
-        return [row["name"] for row in fetch_top_tools(conn, limit=n, **owner_kw)]
+        return [row["name"] for row in fetch_top_tools(conn, limit=n, owner=owner)]
     finally:
         if should_close:
             conn.close()
@@ -325,6 +324,8 @@ def effective_db_mtime_ns(db_path: Path | None = None) -> int:
 # keeps doing so until a checkpoint, which a busy server may never reach.
 # `-shm` is deliberately absent: it moves on every reader's read mark.
 _Witness = tuple[int, int, int, int]
+# Earlier caches could contain statistics computed from unmaintained rollups.
+_STATS_CACHE_VERSION = 1
 
 
 def _pair_stat(path: Path) -> tuple[int, int]:
@@ -368,6 +369,7 @@ def write_stats_cache(
     """
     payload = {
         "_meta": {
+            "version": _STATS_CACHE_VERSION,
             "computed_at": datetime.now(UTC).isoformat(),
             "db_mtime_ns": effective_db_mtime_ns(stats.db_path),
             "db_witness": list(
@@ -400,10 +402,8 @@ def read_stats_cache(
     """Read cached stats if the cache exists and matches.
 
     Returns None if cache is missing, corrupt, or the db_path doesn't match.
-    With require_fresh, also returns None when the DB file changed since the
-    cache was computed (db_mtime_ns mismatch) — the CLI's tiered fallback
-    prefers a possibly-stale answer over a cold recompute, but the serve
-    dashboard must reflect a push-ingest, so it opts in.
+    With require_fresh, require the current cache version and a matching
+    database and WAL witness.
     """
     path = stats_cache_path(owner)
     if not path.exists():
@@ -420,9 +420,10 @@ def read_stats_cache(
         return None
 
     if require_fresh:
-        # A cache written before the witness existed (0.14.0 and earlier, or any
-        # older local cache) cannot certify anything: recompute once.
-        stamped = data.get("_meta", {}).get("db_witness")
+        meta = data.get("_meta", {})
+        if not isinstance(meta, dict) or meta.get("version") != _STATS_CACHE_VERSION:
+            return None
+        stamped = meta.get("db_witness")
         if not isinstance(stamped, list) or list(db_witness(effective_db)) != stamped:
             return None
 
@@ -485,7 +486,7 @@ def schedule_stats_refresh(db_path: Path) -> None:
     """Refresh the stats cache off the calling thread; cheap and coalescing.
 
     Readers are unaffected in correctness: :func:`read_stats_cache` is stamped
-    with the pre-sweep database mtime, so until this refresh lands a
+    with the pre-sweep database witness, so until this refresh lands a
     ``require_fresh`` reader recomputes rather than serving the previous
     numbers, exactly as if the write path had never warmed the cache at all.
     """
@@ -537,6 +538,8 @@ def get_stats(*, db_path: Path | None = None, owner: str | None = None) -> Datab
 
     conn = open_database(db, read_only=True)
     try:
+        # Check validity and read all counts in the same SQLite snapshot.
+        conn.execute("BEGIN")
         if owner and not has_conversation_owners_table(conn):
             empty_counts = TableCounts(
                 conversations=0, prompts=0, responses=0, tool_calls=0,
@@ -559,20 +562,22 @@ def get_stats(*, db_path: Path | None = None, owner: str | None = None) -> Datab
             )
 
         owner_kw = {"owner": owner} if owner else {}
+        rollups_current = stats_rollups_current(conn)
 
         # Table counts
         table_names = [
             "conversations",
-            "prompts",
-            "responses",
-            "tool_calls",
             "harnesses",
             "workspaces",
             "tools",
             "models",
             "ingested_files",
         ]
-        count_values = {name: fetch_table_count(conn, name, **owner_kw) for name in table_names}
+        count_values = fetch_event_kind_counts(conn, owner=owner, rollups_current=rollups_current)
+        count_values.update({
+            name: fetch_table_count(conn, name, owner=owner, rollups_current=rollups_current)
+            for name in table_names
+        })
         counts = TableCounts(**count_values)
 
         # Harnesses
@@ -600,10 +605,10 @@ def get_stats(*, db_path: Path | None = None, owner: str | None = None) -> Datab
         ]
 
         # Models
-        models = fetch_model_names(conn, **owner_kw)
+        models = fetch_model_names(conn, owner=owner, rollups_current=rollups_current)
 
         # Top tools by usage
-        tool_rows = fetch_top_tools(conn, limit=10, **owner_kw)
+        tool_rows = fetch_top_tools(conn, limit=10, owner=owner, rollups_current=rollups_current)
         top_tools = [
             ToolStats(name=row["name"], usage_count=row["uses"]) for row in tool_rows
         ]
@@ -620,13 +625,17 @@ def get_stats(*, db_path: Path | None = None, owner: str | None = None) -> Datab
         top_tags = [TagStats(name=row["name"], count=row["count"]) for row in tag_rows]
 
         # Token coverage
-        total_responses, responses_with_tokens = fetch_response_token_coverage(conn, **owner_kw)
+        total_responses, responses_with_tokens = fetch_response_token_coverage(
+            conn, owner=owner, rollups_current=rollups_current,
+        )
         pct_with_tokens = (
             round((responses_with_tokens / total_responses) * 100, 2)
             if total_responses
             else 0.0
         )
-        harness_rows = fetch_token_coverage_by_harness(conn, **owner_kw)
+        harness_rows = fetch_token_coverage_by_harness(
+            conn, owner=owner, rollups_current=rollups_current,
+        )
         token_by_harness = []
         for row in harness_rows:
             responses = row["responses"]

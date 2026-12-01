@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 225 | 3944 |
+| `tests/` | 225 | 3949 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 19 | 105 |
 | `tests/cli/` | 31 | 700 |
@@ -315,8 +315,8 @@ docstring so its row is meaningful.
 | [test_shell_categorization.py](test_shell_categorization.py) | 7 | Tests for categorize_shell_command — pure function with 15 categories. |
 | [test_slice.py](test_slice.py) | 16 | Tests for siftd db slice — filtered database export. |
 | [test_sql_helper_hygiene.py](test_sql_helper_hygiene.py) | 16 | H4: SQL helper hygiene — table and column allowlist tests. |
-| [test_stats_cache.py](test_stats_cache.py) | 20 | Tests for stats cache (write at ingest, read in db stats). |
-| [test_stats_tier.py](test_stats_tier.py) | 11 | The statistics sweep reads the derived tier; these pin what that must not change. |
+| [test_stats_cache.py](test_stats_cache.py) | 21 | Tests for the statistics cache and the standalone CLI read-through. |
+| [test_stats_tier.py](test_stats_tier.py) | 12 | The statistics sweep reads the derived tier; these pin what that must not change. |
 | [test_stats_usage_owner_scope.py](test_stats_usage_owner_scope.py) | 5 | Owner-scoping regression tests for the /stats usage breakdowns. |
 | [test_status.py](test_status.py) | 11 | Contract tests for the status vocabulary (output/status.py). |
 | [test_storage.py](test_storage.py) | 99 | Tests for siftd storage layer coverage. |
@@ -339,7 +339,7 @@ docstring so its row is meaningful.
 | [test_transcript_tags.py](test_transcript_tags.py) | 3 | WS3: element tag chips in CLI conversation-detail transcripts. |
 | [test_turn_fold.py](test_turn_fold.py) | 40 | One fold from stored events to turns, and the preamble made visible on every read surface. |
 | [test_unified_search.py](test_unified_search.py) | 20 | Tests for unified search command with auto-selection. |
-| [test_upgrade_reads.py](test_upgrade_reads.py) | 16 | Reads must work on a database the current build has never written. |
+| [test_upgrade_reads.py](test_upgrade_reads.py) | 19 | Reads must work on a database the current build has never written. |
 | [test_usage_read_sites.py](test_usage_read_sites.py) | 7 | Read-site regressions for the S2 rollup re-point (api.stats). |
 | [test_usage_rollup.py](test_usage_rollup.py) | 10 | Tests for the usage_by_conv_model rollup — the keystone derived tier. |
 | [test_usage_rollup_cache.py](test_usage_rollup_cache.py) | 6 | v10 cache-coherence: the rollup folds Anthropic cache tokens into the usage |

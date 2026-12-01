@@ -26,16 +26,17 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
-
 from painted import Fidelity
 
 from siftd.api import (
     get_conversation,
     list_conversations,
     open_database,
+    receive_database,
     run_checks,
     run_ingest,
     search_chunks,
@@ -149,6 +150,63 @@ class TestTheReleasedDatabaseBeforeAnyWrite:
 
 class TestAfterOneWrite:
     """One write upgrades the file; the answers must still be the same answers."""
+
+    def test_write_open_without_maintenance_keeps_statistics(self, old_db):
+        before = get_stats(db_path=old_db)
+        open_database(old_db).close()
+        after = get_stats(db_path=old_db)
+
+        assert after.counts == before.counts
+        assert after.top_tools == before.top_tools
+
+    def test_first_receive_maintains_old_slice_statistics(self, old_db, tmp_path):
+        from siftd.storage.derived_state import ROLLUPS, is_dirty
+
+        target = tmp_path / "received.db"
+        assert receive_database(old_db, target, user_id="alice")["status"] == "created"
+        with closing(open_database(target, read_only=True)) as conn:
+            assert not is_dirty(conn, ROLLUPS)
+            assert conn.execute("SELECT SUM(uses) FROM tool_usage_by_conv").fetchone()[0] == TOOL_CALLS
+        _assert_the_numbers(get_stats(db_path=target))
+        _assert_the_numbers(get_stats(db_path=target, owner="alice"))
+
+    def test_noop_ingest_repairs_a_legacy_local_writer(self, old_db, tmp_path):
+        from siftd.storage.derived_state import ROLLUPS, is_dirty
+
+        def ingest_without_sources():
+            return run_ingest(db_path=old_db, adapter_names=["claude_code"],
+                              scan_paths=[str(tmp_path / "empty")], no_fetch=True)
+
+        ingest_without_sources()
+        with closing(sqlite3.connect(old_db)) as legacy:
+            legacy.execute("PRAGMA foreign_keys = ON")
+            assert not is_dirty(legacy, ROLLUPS)
+            cid = legacy.execute("SELECT id FROM conversations ORDER BY id LIMIT 1").fetchone()[0]
+            survivors = legacy.execute(
+                "SELECT rowid, event_content_id FROM content_fts WHERE conversation_id != ? "
+                "ORDER BY rowid", (cid,),
+            ).fetchall()
+            # 0.14.0 deletes the conversation's FTS rows and cascades its data,
+            # then rebuilds conversation_stats using only the released columns.
+            # After a deletion those column values are unchanged for survivors.
+            legacy.execute("DELETE FROM content_fts WHERE conversation_id = ?", (cid,))
+            legacy.execute("DELETE FROM conversations WHERE id = ?", (cid,))
+            columns = "conversation_id, prompt_count, response_count, total_tokens, model_name, cost"
+            legacy.execute(f"CREATE TEMP TABLE legacy_stats AS SELECT {columns} FROM conversation_stats")
+            legacy.execute("DELETE FROM conversation_stats")
+            legacy.execute(f"INSERT INTO conversation_stats ({columns}) SELECT {columns} FROM legacy_stats")
+            legacy.commit()
+            assert legacy.execute(
+                "SELECT rowid, event_content_id FROM content_fts ORDER BY rowid"
+            ).fetchall() == survivors
+
+        before_repair = get_stats(db_path=old_db)
+        ingest_without_sources()
+        with closing(open_database(old_db, read_only=True)) as conn:
+            assert not is_dirty(conn, ROLLUPS)
+            assert conn.execute("SELECT SUM(tool_call_count) FROM conversation_stats").fetchone()[0] == 6
+        assert before_repair.counts.tool_calls == 6
+        assert get_stats(db_path=old_db).counts.tool_calls == 6
 
     def test_the_write_upgrades_the_tier_and_the_reads_agree(self, old_db, tmp_path):
         # A no-op ingest is the smallest write that goes through the real path

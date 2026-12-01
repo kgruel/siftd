@@ -514,8 +514,8 @@ def rebuild_rollups(conn: sqlite3.Connection, *, commit: bool = False) -> int:
     count = rebuild_conversation_stats(conn)
     rebuild_tool_usage(conn)
     # A rebuild derives every row, so it may clear the delta path's flag outright
-    # (the scope rule in ``dirty_scope`` does not apply). Readers do not consult
-    # this flag; it only decides whether the next ingest may skip the rollup work.
+    # (the scope rule in ``dirty_scope`` does not apply). The stats sweep and
+    # subsequent maintenance can use the resulting projections directly.
     mark_clean(conn, ROLLUPS)
     if commit:
         conn.commit()

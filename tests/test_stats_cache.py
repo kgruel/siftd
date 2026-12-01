@@ -1,12 +1,14 @@
-"""Tests for stats cache (write at ingest, read in db stats)."""
+"""Tests for the statistics cache and the standalone CLI read-through."""
 
 import json
 import sqlite3
 from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
+import pytest
 from conftest import make_db
 
+from siftd.api import open_database, run_ingest
 from siftd.api.stats import (
     DatabaseStats,
     HarnessCount,
@@ -18,14 +20,14 @@ from siftd.api.stats import (
     ToolStats,
     WorkspaceStats,
     _dict_to_stats,
-    dict_to_stats,
     db_witness,
-    effective_db_mtime_ns,
+    dict_to_stats,
     get_stats,
     read_stats_cache,
     stats_cache_path,
     write_stats_cache,
 )
+from siftd.cli import main
 from siftd.serialization.stats import serialize_stats
 
 
@@ -76,6 +78,46 @@ def _make_stats(db_path: Path) -> DatabaseStats:
         activity_window=("2024-01-01T00:00:00Z", "2024-06-01T10:00:00Z"),
         last_ingest_at="2024-06-01T12:00:00Z",
     )
+
+
+@pytest.mark.parametrize("cache_state", ["legacy", "changed_db", "previous_version"])
+def test_standalone_stats_replaces_stale_cache(tmp_path, monkeypatch, capsys, cache_state):
+    db = tmp_path / "local.db"
+    open_database(db).close()
+    empty = get_stats(db_path=db)
+    assert empty.counts.conversations == 0
+    write_stats_cache(empty)
+    if cache_state == "legacy":
+        cache = stats_cache_path()
+        payload = json.loads(cache.read_text())
+        payload["_meta"].pop("version", None)
+        payload["_meta"].pop("db_witness")
+        cache.write_text(json.dumps(payload))
+
+    corpus = Path(__file__).parent / "fixtures" / "v014" / "corpus"
+    run_ingest(db_path=db, adapter_names=["claude_code"], scan_paths=[str(corpus)], no_fetch=True)
+    if cache_state == "previous_version":
+        # A previous build could cache incorrect stats even with a fresh witness.
+        cache = stats_cache_path()
+        payload = json.loads(cache.read_text())
+        payload["_meta"]["db_witness"] = list(db_witness(db))
+        payload["_meta"].pop("version", None)
+        cache.write_text(json.dumps(payload))
+    monkeypatch.setattr("siftd.serve.delegation.try_serve", lambda op: None)
+    args = ["--db", str(db), "db", "stats", "--json"]
+
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["counts"]["conversations"] == 3
+    refreshed = read_stats_cache(db_path=db, require_fresh=True)
+    assert refreshed is not None and refreshed.counts.conversations == 3
+
+    def unexpected_sweep(**kw):
+        pytest.fail("A fresh cache should satisfy the second invocation")
+
+    monkeypatch.setattr("siftd.api.stats.get_stats", unexpected_sweep)
+    monkeypatch.setattr("siftd.api.get_stats", unexpected_sweep)
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["counts"]["conversations"] == 3
 
 
 class TestStatsRoundTrip:

@@ -9,20 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrading
 
-No database schema version changed (still 16). Everything new is a table, an
-index or a file that is created on demand, and the first command that needs it
-pays for it once:
+The database schema version stays at 16. The new tables, columns, indexes,
+triggers and files are created on demand:
 
 - **Upgrade the server before the clients.** A server running this release
   accepts slices from the previous one: they carry no derived-tier tables, and a
   merge rebuilds exactly what it wrote. The other direction is safe too — a slice
   built here carries its own `derived_state`, and a merge never adopts it. The
   sync protocol itself is unchanged.
-- **The first write after upgrading rebuilds the derived tier once**, because the
-  statistics tier gained a table and a column: ~19 s cold on a 21k-conversation,
-  7.8 GB database (the usage rollup, which was already rebuilt by the first write,
-  is 15 s of it). Statistics read correctly afterwards; until then they come from
-  the raw tables, which is slower but correct.
+- **The first ingest or push after upgrading rebuilds the derived tier once**,
+  to populate the new statistics projections. On a cold 21k-conversation,
+  7.8 GB database, rebuilding takes ~19 s, including ~15 s for the usage rollup.
 - **The first push into an upgraded server database takes ~110 s** on a
   21k-conversation, 7.8 GB database with a cold page cache: one write-open, the
   derived-tier tables, one full usage-rollup build, one rebuild of the search index
@@ -37,10 +34,9 @@ pays for it once:
   rebuild could land inside a web search, holding the write lock.)
   Requests stay off the event loop throughout, so health checks and other readers
   keep answering (worst gap 108 ms) while it runs.
-- **Reads before that first write still work, and are slower.** A statistics read
-  on an un-upgraded database falls back to the raw tables (~5.6 s cold on the
-  same database) because the derived counts it would read do not exist yet; after
-  the first write the same read is ~0.3 s.
+- **Statistics use the raw tables until maintenance completes.** A statistics
+  read can take ~5.6 s cold on an un-upgraded database. After the first ingest
+  or push the same read takes ~0.3 s.
 - **A v2 embeddings index upgrades in place on the next `siftd embed`**, keeping
   every vector and needing no model: ~2 minutes at 460k chunks × 1536, seconds at
   a single-machine index. Until then semantic search says the index needs
@@ -176,8 +172,7 @@ pays for it once:
   from 10 s to 0.57 s cold and from 2.6 s to 0.2 s warm. The tool fan-out, the
   three event-kind counts and the scoped model list now read the derived tier
   ingest already maintains — one row per conversation and tool, and one column
-  per conversation — instead of walking every event. First write after upgrading
-  rebuilds that tier once.
+  per conversation — instead of walking every event.
 - `siftd ingest` no longer refreshes the statistics cache. With the sweep at
   ~30 ms, the warm-up cost more than the read it anticipated: a one-conversation
   ingest drops from ~295 ms to ~32 ms, and the statistics are computed on demand.
@@ -200,6 +195,13 @@ pays for it once:
   ingest into a full rebuild.
 - An FTS dirty flag that no longer describes any drift is re-verified at the end
   of the next `siftd ingest` instead of charging every search the exact anti-join.
+
+### Fixed
+
+- Global and owner-scoped statistics fall back to raw records when the derived
+  tables need maintenance, including after a local 0.14.0 writer rewrites an
+  upgraded database. A no-op ingest repairs the derived statistics.
+- Standalone `siftd db stats` refreshes stale cache entries and reuses fresh ones.
 
 ## [0.14.0] - 2026-11-28
 
