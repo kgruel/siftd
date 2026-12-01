@@ -455,16 +455,23 @@ def _groups_block(groups: tuple[Group, ...], width: int):
     command group.
     """
     from painted import Block, join_vertical
+    from painted.core._text_width import display_width
 
+    # Command groups (the root's lanes) share one name column, so every
+    # description starts at the same x across lanes rather than per-lane.
+    cmd_w = max(
+        (display_width(c.name) for g in groups if g.is_command for c in g.commands),
+        default=0,
+    )
     parts: list[Block] = []
     for i, g in enumerate(groups):
         if i and not (g.is_command and groups[i - 1].is_command):
             parts.append(Block.empty(0, 1))
-        parts.append(_group_block(g, width))
+        parts.append(_group_block(g, width, min_left=cmd_w if g.is_command else 0))
     return join_vertical(*parts)
 
 
-def _group_block(group: Group, width: int):
+def _group_block(group: Group, width: int, *, min_left: int = 0):
     """One group: a bold-cream label over its aligned, wrapping rows."""
     from painted import join_vertical
 
@@ -486,7 +493,7 @@ def _group_block(group: Group, width: int):
                 left += [(" ", None), (o.metavar, ds.summary)]
                 left_text = f"{o.token} {o.metavar}"
             rows.append((left, left_text, _style_help(o.help, ds)))
-    return join_vertical(label, _rows_block(rows, width))
+    return join_vertical(label, _rows_block(rows, width, min_left=min_left))
 
 
 def _style_help(text: str, ds) -> list[tuple[str, object]]:
@@ -515,7 +522,7 @@ def _style_help(text: str, ds) -> list[tuple[str, object]]:
     return segs or [(text, ds.summary)]
 
 
-def _rows_block(rows, width: int, *, indent: int = 2, gutter: int = 2):
+def _rows_block(rows, width: int, *, indent: int = 2, gutter: int = 2, min_left: int = 0):
     """Two-column rows: a styled left column, a wrapping help column aligned under it.
 
     Each row is ``(left_segments, left_text, help_segments)``. The left column is
@@ -530,7 +537,7 @@ def _rows_block(rows, width: int, *, indent: int = 2, gutter: int = 2):
     from siftd.output.row import wrap_segments
 
     plain = Style()
-    leftw = max((display_width(lt) for _, lt, _ in rows), default=0)
+    leftw = max(min_left, max((display_width(lt) for _, lt, _ in rows), default=0))
     blocks = []
     for left_segs, left_text, help_segs in rows:
         align = " " * (leftw - display_width(left_text))

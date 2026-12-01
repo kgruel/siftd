@@ -86,28 +86,28 @@
                <command> ...
   
   EXPLORE
-    query   List and filter conversations by metadata
-    search  Search conversations (auto-selects FTS5 or semantic based on
-            embed.backend)
-    show    Read one conversation (or event) in detail
-    report  Run saved SQL reports (parameterized .sql queries)
-    peek    Inspect live sessions from disk (bypasses SQLite)
+    query     List and filter conversations by metadata
+    search    Search conversations (auto-selects FTS5 or semantic based on
+              embed.backend)
+    show      Read one conversation (or event) in detail
+    report    Run saved SQL reports (parameterized .sql queries)
+    peek      Inspect live sessions from disk (bypasses SQLite)
   CURATE
-    tag     Manage tags: apply, remove, list, rename, delete
-    export  Export conversations as markdown or JSON
+    tag       Manage tags: apply, remove, list, rename, delete
+    export    Export conversations as markdown or JSON
   INGEST
     ingest    Ingest logs from all sources
     adapters  List discovered adapters
   MAINTAIN
-    doctor  Run health checks and maintenance
-    db      Container-level operations on the siftd database
-    embed   Build and inspect the semantic-search index
+    doctor    Run health checks and maintenance
+    db        Container-level operations on the siftd database
+    embed     Build and inspect the semantic-search index
   SHARE
-    serve  Start the HTTP team sync server
-    auth   Acquire and manage a bearer token for a remote siftd serve
+    serve     Start the HTTP team sync server
+    auth      Acquire and manage a bearer token for a remote siftd serve
   SETUP
-    install  Install optional dependencies or bundled components
-    config   View or modify config settings
+    install   Install optional dependencies or bundled components
+    config    View or modify config settings
   
   OPTIONS
     --version                    show program's version number and exit
