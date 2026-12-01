@@ -18,7 +18,11 @@ What each number is, and what it is not:
   a sum of its responses, so ``cost_basis`` is ``"session"`` and every cost is null.
 - ``started_at`` is the turn's earliest recorded time (its prompt), ``ended_at``
   its latest (a response, a call, or a call's result), compared as instants, not
-  strings. A turn that recorded nothing after its prompt has no end and no duration.
+  strings, and sent UTC with ``Z`` whatever form the log stored them in. A turn
+  that recorded nothing after its prompt (a prompt with no response) has no end
+  and no duration, no tokens, models, context or cost, and carries the running
+  cost; its prompt may be stamped after the next turn's (recorded order is the
+  order).
 """
 
 from __future__ import annotations
@@ -26,7 +30,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 
 from siftd.dateparse import to_utc
 from siftd.storage.turn_metrics import fetch_response_ledger, fetch_tool_call_times
@@ -74,18 +78,26 @@ def _instant(stamp: str | None) -> datetime | None:
         return None
 
 
+def _wire(instant: datetime, stamp: str) -> str:
+    """``stamp`` in the wire's form, UTC with ``Z``: a call's ``completed_at`` may be stored as ``…638000+00:00``."""
+    if stamp.endswith("Z"):
+        return stamp
+    utc = instant.astimezone(UTC)
+    return utc.strftime("%Y-%m-%dT%H:%M:%S") + (f".{utc.microsecond // 1000:03d}" if utc.microsecond else "") + "Z"
+
+
 def _span(start: str | None, later: Iterable[str | None]) -> tuple[str | None, str | None, int | None]:
     """``(started_at, ended_at, duration_ms)`` from the prompt's stamp and every later one."""
     stamps = [(m, s) for s in later if (m := _instant(s)) is not None]
     first = _instant(start)
     if first is None and stamps:
         first, start = min(stamps)
-    if first is None:
+    if first is None or start is None:
         return None, None, None
     if not stamps:
-        return start, None, None
+        return _wire(first, start), None, None
     last, end = max(stamps)
-    return start, end, max(0, round((last - first).total_seconds() * 1000))
+    return _wire(first, start), _wire(last, end), max(0, round((last - first).total_seconds() * 1000))
 
 
 def build_turn_metrics(

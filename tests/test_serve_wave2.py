@@ -98,7 +98,9 @@ class TestAtlas:
         assert list(body) == ["status", "index", "layout", "points", "clusters", "unplaced"]
         assert body["status"] == "ready"
         assert set(body["index"]) == {"built_at", "model", "dimension", "conversations_indexed",
-                                      "conversations_total", "chunks"}
+                                      "conversations_empty", "conversations_total", "chunks"}
+        index = body["index"]
+        assert index["conversations_indexed"] + index["conversations_empty"] <= index["conversations_total"]
         assert set(body["layout"]) == {"method", "version", "k", "epochs", "seed", "survey", "surveyed_at",
                                        "placed_later", "neighbours_kept"}
         points = body["points"]

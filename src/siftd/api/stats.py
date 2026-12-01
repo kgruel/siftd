@@ -2,8 +2,10 @@
 
 import sqlite3
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from siftd.domain.stats import (
     DatabaseStats,
@@ -308,30 +310,52 @@ def db_witness(db_path: Path | None = None) -> _Witness:
     return (*_pair_stat(path), wal_mtime if wal_size else 0, wal_size)
 
 
-# Process-local stats cache for long-lived servers (`serve`). Keyed by resolved
-# database path and owner so tenants stay isolated, stamped with the pre-sweep
-# db_witness so cross-process writes (e.g. local `siftd ingest`) invalidate
-# automatically and a write landing mid-sweep cannot certify stale data.
+# Process-local cache of the whole-archive reads (stats, economy) for long-lived
+# servers (`serve`). Keyed by resolved database path, owner, read and scope so
+# tenants stay isolated, stamped with the pre-sweep db_witness so cross-process
+# writes (e.g. local `siftd ingest`) invalidate automatically and a write landing
+# mid-sweep cannot certify stale data. Storing an entry drops the database's
+# entries a write has already outdated, so scopes asked once do not pile up.
 _stats_cache_lock = threading.Lock()
-_stats_cache: dict[tuple[Path, str | None], tuple[_Witness, DatabaseStats]] = {}
+_stats_cache: dict[tuple[Path, str | None, str, tuple], tuple[_Witness, Any]] = {}
 
 
-def get_cached_stats(db_path: Path, *, owner: str | None = None) -> DatabaseStats:
-    """Return process-cached stats for ``(db_path, owner)``, recomputing on write."""
-    key = (db_path.resolve(), owner)
+def _cached[T](db_path: Path, owner: str | None, read: str, scope: tuple, compute: Callable[[], T]) -> T:
+    key = (db_path.resolve(), owner, read, scope)
     witness = db_witness(db_path)
     with _stats_cache_lock:
         entry = _stats_cache.get(key)
         if entry is not None and entry[0] == witness:
             return entry[1]
-    stats = get_stats(db_path=db_path, owner=owner)
+    value = compute()
     with _stats_cache_lock:
-        _stats_cache[key] = (witness, stats)
-    return stats
+        for stale in [k for k, (w, _) in _stats_cache.items() if k[0] == key[0] and w != witness]:
+            del _stats_cache[stale]
+        _stats_cache[key] = (witness, value)
+    return value
+
+
+def get_cached_stats(db_path: Path, *, owner: str | None = None) -> DatabaseStats:
+    """Return process-cached stats for ``(db_path, owner)``, recomputing on write."""
+    return _cached(db_path, owner, "stats", (), lambda: get_stats(db_path=db_path, owner=owner))
+
+
+def get_cached_economy(
+    db_path: Path,
+    *,
+    owner: str | None = None,
+    model_name: str | None = None,
+    workspace_id: str | None = None,
+) -> "EconomyReport":
+    """:func:`get_economy` for ``(db_path, owner)`` and the scope, cached as :func:`get_cached_stats` is."""
+    return _cached(
+        db_path, owner, "economy", (model_name, workspace_id),
+        lambda: get_economy(db_path=db_path, owner=owner, model_name=model_name, workspace_id=workspace_id),
+    )
 
 
 def invalidate_stats_cache(db_path: Path | None = None) -> None:
-    """Drop in-memory stats cache entries for ``db_path`` (or all databases)."""
+    """Drop in-memory stats and economy cache entries for ``db_path`` (or all databases)."""
     with _stats_cache_lock:
         if db_path is None:
             _stats_cache.clear()

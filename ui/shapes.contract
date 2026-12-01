@@ -606,10 +606,12 @@ shape AtlasPlace
   terms: string[]
   workspace: string
   via: string
-  // How many grains lie there, how many of them the sift keeps, and what the kept cost (`–` when none is priced).
+  // How many grains lie there, how many of them the sift keeps, and what the kept cost (`–` when none is priced;
+  // `spent` the same in dollars, -1 when none is priced: the gazetteer orders by it).
   size: number
   kept: number
   cost: string
+  spent: number
   // Where its triangle and name stand (its summit: its own peak, the member with the most of its own grains round
   // it), in sheet units, and the index grid's square there (`C4`).
   x: number
@@ -662,6 +664,42 @@ shape AtlasLabel
   // The name stands on a clearing: the grains within reach of its box are not drawn (lib/atlas/names.ts).
   clearing: bool
 
+// A place's card (lib/atlas/place.ts `cardsOf`): what it is, in measured things only, laid over the legend while the
+// place has attention. A fact that is not known, or not held (an opening that begins under half of it), is ''.
+shape AtlasCard
+  id: number
+  // Its name in its two parts as the gazetteer has them (`head` stamped only when the name begins with its workspace),
+  // and its square.
+  head: string
+  term: string
+  square: string
+  // Kept of size (`43 of 663`), and the cost (`$412 of $13,189` under a sift or a draft, `$13,189` without; `–`).
+  kept: string
+  cost: string
+  // The wire's workspace (its leaf) and harness with their shares; the share with a parent; the opening (its first
+  // words, whole, at most 28 characters, quoted) half or more of it begins with, and that share.
+  workspace: string
+  workspaceShare: string
+  harness: string
+  harnessShare: string
+  agents: string
+  opens: string
+  opensShare: string
+  // When its first and its last conversation began (epoch ms; 0 unknown): the view writes the days at its offset.
+  first: number
+  last: number
+  // Its exemplars (the wire's three nearest its middle) as rows that open the Reader.
+  exemplars: AtlasExemplar[]
+
+// An exemplar's row: its title (its opening's first words that fit the row, whole, or its workspace when the opening
+// is a harness's preamble), its cost, and where the row ends, counted from the card's top (px, the card's foot rule
+// in): the view lays only the rows that end inside the legend's box.
+shape AtlasExemplar
+  id: string
+  title: string
+  cost: string
+  bottom: number
+
 // A claim drawn on the sheet: its token, and its papers (grains inside, the kept of them, their cost and labs).
 shape AtlasClaim
   token: string
@@ -692,13 +730,23 @@ shape AtlasView
   total: number
   placedLater: number
   unplaced: number
-  // The kept grains the sheet can show; while the survey covers less than the archive, the datum's stamped line
-  // (`11,109 OF 21,094 SURVEYED`, else '') and how many are not yet on the sheet.
+  // The kept grains the sheet can show; the datum's stamped line (`11,109 OF 20,504 SURVEYED` while some are
+  // pending, `20,504 SURVEYED` when only empties are off the sheet, else ''); how many are not yet surveyed
+  // (`siftd embed` would place them), and how many are empty (no exchange: nothing to survey).
   shown: number
   surveyed: string
   unsurveyed: number
-  // When no place's name prints at the settled view, the place holding the most grains in it ('' otherwise).
+  empty: number
+  // The labs of the grains the sheet shows (kept and surveyed): the largest five, and the rest as one share with no
+  // token (`+N`), so the title block's row sums to its loud figure (lib/atlas/place.ts `labsOf`).
+  labs: Share[]
+  // The place holding the most kept grains in the settled view ('' when none is kept there) and how many it holds;
+  // the line's room in px, kept whether or not it says anything: the most lines any place's name and count take.
   inView: string
+  inViewKept: number
+  inViewRoom: number
+  // Each place's card, in the places' order (lib/atlas/place.ts `cardsOf`; [] until the corpus is known).
+  cards: AtlasCard[]
   // Every named place, ranked by what the sift keeps there.
   places: AtlasPlace[]
   // The survey's home centre and padded extents, sheet units: app.contract fits the view with them (lib/atlas/view.ts).

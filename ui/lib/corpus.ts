@@ -285,8 +285,9 @@ export function matching(text: string): Promise<Set<string>> {
 
 // ---- Meshes of meaning --------------------------------------------------------------
 // `~text` asks /api/v1/search (mode=auto) once, when the mesh is committed, and
-// keeps the answer by its text for the session. Every search writes a row to the
-// owner's search log, so a draft never asks. The server's order is the rank.
+// keeps the answer by its text for the session. A search writes a row to the
+// owner's search log when the server keeps one (`search.log`, off by default since
+// 0.15.0), so a draft never asks. The server's order is the rank.
 
 export interface Near {
   /** Conversation ids, best first. */

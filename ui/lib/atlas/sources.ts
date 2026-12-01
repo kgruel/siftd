@@ -9,12 +9,13 @@
 //   atlasProbe  what the atlas's draw knows, for the journeys
 import type { Result, Sources } from '../../app.contract.d.ts';
 import { kinOf, loadCorpus, type Conversation } from '../corpus';
-import { compact, dollars, group, longWhen } from '../format';
+import { compact, dollars, longWhen } from '../format';
 import { CARD, fitCard } from '../field/card';
 import { HELD, targetsFor, type Targets } from '../field/store';
 import { harnessKey, harnessName } from '../table';
-import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, type AtlasData } from './data';
+import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, tallyOf, type AtlasData } from './data';
 import { placeToken, readAtlasToken } from './mesh';
+import { cardsOf, inViewRoom, labsOf } from './place';
 import { claimOf, closeClaim, papersOf, NO_PAPERS } from './claim';
 import { CLEARING_HIDES, KEYS_BOX, figureOf, labelsAt, placeNames, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
 import { eachIn } from '../field/grid';
@@ -85,6 +86,7 @@ export function placesOf(a: AtlasData, t: Targets | undefined, w = 0, h = 0, on:
         size: c.size,
         kept: t ? kept.get(c.id) ?? 0 : c.size,
         cost: (priced.get(c.id) ?? 0) > 0 ? dollars(cost.get(c.id)!) : '–',
+        spent: (priced.get(c.id) ?? 0) > 0 ? Math.round(cost.get(c.id)! * 100) / 100 : -1,
         x, y,
         square: squareOf(x, y, a.extent),
         gx: Math.round(g.x * 1000) / 1000, gy: Math.round(g.y * 1000) / 1000, gz: Math.round(g.z * 1000) / 1000,
@@ -108,8 +110,8 @@ export function shownOf(a: AtlasData, t: Targets | undefined): number {
   return n;
 }
 
-/** The costliest kept grains in a view, how many grains are in it, and the place that holds the most of them (-1 none). */
-function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, v: View, z: number): { grains: GrainIn[]; inView: number; most: number; walk: string[] } {
+/** The costliest kept grains in a view, how many grains are in it, and the place holding the most kept there (-1 none) with how many. */
+function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, v: View, z: number): { grains: GrainIn[]; inView: number; most: number; mostN: number; walk: string[] } {
   const r = mapRect(v.w, v.h);
   const x0 = toSheetX(v, r.x0), x1 = toSheetX(v, r.x1), y0 = toSheetY(v, r.y0), y1 = toSheetY(v, r.y1);
   const of = t ? corpusOf(a, t) : null;
@@ -122,10 +124,12 @@ function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Convers
     const x = a.x[p]!, y = a.y[p]!;
     if (x < x0 || x > x1 || y < y0 || y > y1) continue;
     inView++;
-    const c = a.cluster[p]!;
-    if (c >= 0) count.set(c, (count.get(c) ?? 0) + 1);
+    // The kept in view, by place (every grain before the sift answers): IN VIEW names the place holding the most.
     const i = of ? of[p]! : -1;
-    if (!t || i < 0 || t.f[i]! & HELD) continue;
+    const kept = !t || (i >= 0 && !(t.f[i]! & HELD));
+    const c = a.cluster[p]!;
+    if (c >= 0 && kept) count.set(c, (count.get(c) ?? 0) + 1);
+    if (!t || !kept) continue;
     if (!Number.isFinite(t.cost[i]!)) { unpriced.push(p); continue; }
     cand.push({ p, cost: t.cost[i]! });
   }
@@ -141,7 +145,7 @@ function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Convers
   }
   // The keys' walk: the kept in view, costliest first, the unpriced after them.
   const walk = [...cand.map((c) => c.p), ...unpriced].slice(0, 200).map((p) => a.ids[p]!);
-  return { grains, inView, most, walk };
+  return { grains, inView, most, mostN, walk };
 }
 
 /** The largest a grain is ever drawn at a zoom (px from its centre): a kept bead of the costliest step, and its 1 px Day shadow. */
@@ -231,11 +235,12 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
   let labels: AtlasView['labels'] = [];
   let walk: string[] = [];
   let inView = '';
+  let inViewKept = 0;
   let hidden = 0;
   if (ready && w > 0 && h > 0) {
     const v = viewOf(a.extent, w, h, vx, vy, vz, zMaxOf(a, w, h));
     const z = v.k / fitScale(a.extent, w, h);
-    const { grains, most, walk: walking } = grainsIn(a, t, corpus, v, z);
+    const { grains, most, mostN, walk: walking } = grainsIn(a, t, corpus, v, z);
     walk = walking;
     // Where the names stand is the survey's, the size's and the zoom's (and, at the view's edge, the view's); only
     // whether a name is in the sift is the sift's.
@@ -257,8 +262,10 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
         on: l.on, term: l.term, term2: l.term2, px: l.px, termPx: l.termPx, clearing: l.clearing,
       };
     });
-    // No place named in view: the title block says whose ground it is.
-    if (most >= 0 && !at.some((l) => l.kind === 'place')) inView = a.clusters.find((c) => c.id === most)?.name ?? '';
+    // The title block says whose ground the view is, at every view whether names print or not (F15): the place holding
+    // the most kept grains here.
+    inView = most >= 0 ? a.clusters.find((c) => c.id === most)?.name ?? '' : '';
+    inViewKept = most >= 0 ? mostN : 0;
   }
   const poly = closeClaim(claimOf(claim));
   const papers = ready && poly.length >= 6 ? papersOf(poly, a, t, corpus, (x, y) => squareOf(x, y, a.extent)) : NO_CLAIM;
@@ -278,8 +285,16 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     placedLater: a.placedLater,
     unplaced: a.unplaced.length,
     shown: ready ? shownOf(a, t) : 0,
-    surveyed: ready && a.indexed < a.total ? `${group(a.indexed)} OF ${group(a.total)} SURVEYED` : '',
-    unsurveyed: ready ? Math.max(0, a.total - a.indexed) : 0,
+    // What the sheet does not show: pending (`siftd embed` would place it) and empty (nothing to survey).
+    surveyed: ready ? tallyOf(a).surveyed : '',
+    unsurveyed: ready ? tallyOf(a).pending : 0,
+    empty: ready ? tallyOf(a).empty : 0,
+    // The margin's own readings (lib/atlas/place.ts): the labs of the grains the sheet shows, the IN VIEW line's
+    // count and room, and each place's card.
+    labs: ready ? labsOf(a, t, corpus) : [],
+    inViewKept,
+    inViewRoom: ready ? inViewRoom(a) : 0,
+    cards: ready ? cardsOf(a, corpus, places, stack !== '' || draft !== '') : [],
     inView,
     places,
     homeX: a.extent.cx,

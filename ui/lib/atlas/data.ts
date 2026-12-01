@@ -6,6 +6,7 @@
 // sheet keeps them as `(v + 1) × 500`, 0 to 1000 on both axes, y as the wire has it. A claim's polygon is
 // written in these units (lib/atlas/mesh.ts), so a token means the same place whatever the window.
 import { getJson } from '../corpus';
+import { group } from '../format';
 import { extentOf, type Extent } from './view';
 import { sigmaOf } from './relief';
 
@@ -40,6 +41,8 @@ export interface AtlasData {
   neighboursKept: number;
   indexed: number;
   total: number;
+  /** Conversations with no exchange to embed (`index.conversations_empty`; 0 from a server that does not say). */
+  empty: number;
   placedLater: number;
   unplaced: string[];
   /** The points: n of them, by index. */
@@ -68,7 +71,7 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 export function emptyAtlas(status: string, hint = ''): AtlasData {
   return {
     seq: 0, status, hint, survey: '', surveyedAt: '', method: '', model: '', dims: 0, neighboursKept: -1,
-    indexed: 0, total: 0, placedLater: 0, unplaced: [], n: 0, ids: [], x: new Float32Array(0), y: new Float32Array(0),
+    indexed: 0, total: 0, empty: 0, placedLater: 0, unplaced: [], n: 0, ids: [], x: new Float32Array(0), y: new Float32Array(0),
     cluster: new Int32Array(0), nn: new Int32Array(0), clusters: [], index: new Map(), extent: { cx: 500, cy: 500, hx: 500, hy: 500 },
   };
 }
@@ -116,6 +119,7 @@ export function toAtlas(body: any, seq: number): AtlasData {
     neighboursKept: num(layout.neighbours_kept, -1),
     indexed: Math.trunc(num(idx.conversations_indexed, n)),
     total: Math.trunc(num(idx.conversations_total, n)),
+    empty: Math.max(0, Math.trunc(num(idx.conversations_empty, 0))),
     placedLater: Math.trunc(num(layout.placed_later, 0)),
     unplaced: list(unplaced.ids).map(String),
   };
@@ -181,6 +185,27 @@ export function placeOf(a: AtlasData, id: string): AtlasCluster | undefined {
   if (i === undefined) return undefined;
   const c = a.cluster[i]!;
   return a.clusters.find((k) => k.id === c);
+}
+
+// ---- What the survey covers ------------------------------------------------------------------------------
+// A conversation the sheet does not show is either empty (no exchange to embed: `siftd embed` will never place
+// it) or pending (the index has not reached it yet: `siftd embed` would). Only pending is work to do.
+
+export interface Tally {
+  /** Not yet surveyed: what `siftd embed` would still place. */
+  pending: number;
+  /** Nothing to survey. */
+  empty: number;
+  /** The datum note's stamped line: `X OF Y SURVEYED` (Y the total less the empty) while some are pending, else
+   *  `X SURVEYED` when some are empty (the view adds `· N EMPTY`), else ''. */
+  surveyed: string;
+}
+
+export function tallyOf(a: AtlasData): Tally {
+  const empty = Math.min(a.empty, Math.max(0, a.total - a.indexed));
+  const pending = Math.max(0, a.total - a.indexed - empty);
+  const surveyed = pending > 0 ? `${group(a.indexed)} OF ${group(a.total - empty)} SURVEYED` : empty > 0 ? `${group(a.indexed)} SURVEYED` : '';
+  return { pending, empty, surveyed };
 }
 
 // ---- The index grid ----------------------------------------------------------------------------------

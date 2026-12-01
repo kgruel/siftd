@@ -342,13 +342,13 @@ def stats_economy_route(
 
     ``model`` scopes to one canonical model name (as ``/api/v1/stats`` lists
     them) and ``workspace_id`` to one workspace's ULID; both optional. Owner-scoped
-    like every other read.
+    like every other read, and read through the same per-owner cache as stats.
     """
-    from siftd.api.stats import get_economy
+    from siftd.api.stats import get_cached_economy
 
     owner = _effective_owner(request, None)
     return _dispatch(
-        "/api/v1/stats/economy", "GET", get_economy,
+        "/api/v1/stats/economy", "GET", get_cached_economy,
         {"db_path": db_path, "owner": owner,
          "model_name": model if isinstance(model, str) and model else None,
          "workspace_id": workspace_id if isinstance(workspace_id, str) and workspace_id else None},
