@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 227 | 4007 |
+| `tests/` | 227 | 4008 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 21 | 109 |
 | `tests/cli/` | 32 | 710 |
@@ -228,7 +228,7 @@ docstring so its row is meaningful.
 | [test_lazy_imports.py](test_lazy_imports.py) | 4 | Import-budget assertions: the CLI start path must stay cheap. |
 | [test_listing.py](test_listing.py) | 26 | Tests for siftd.output.listing — the aligned key:value report atom. |
 | [test_listing_plan.py](test_listing_plan.py) | 2 | The listing's per-row preamble check stays a per-conversation lookup. |
-| [test_live.py](test_live.py) | 27 | Tests for the live-render policy (output/live.py). |
+| [test_live.py](test_live.py) | 28 | Tests for the live-render policy (output/live.py). |
 | [test_live_tagging.py](test_live_tagging.py) | 29 | Integration tests for live session tagging flow. |
 | [test_maker_pricing.py](test_maker_pricing.py) | 14 | A response is priced at its serving provider's rate, else at its model maker's. |
 | [test_markdown_render.py](test_markdown_render.py) | 21 | Tests for terminal markdown rendering of transcript bodies. |

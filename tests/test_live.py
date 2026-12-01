@@ -393,6 +393,20 @@ def test_notice_during_a_region_clears_the_frame_and_repaints(clearing_spy):
     assert renderer.finalized is not None
 
 
+def test_notice_restores_a_block_frame_too(clearing_spy):
+    """doctor's live panel paints Blocks, not builders — a notice must restore those too."""
+    from siftd.output.live import notice
+
+    region = LiveRegion(stream=_FakeTTY())
+    with region:
+        frame = text_row([("panel", None)])
+        region.update(frame, force=True)
+        renderer = clearing_spy[0]
+        notice(lambda: None)
+        assert renderer.renders[-1] is frame
+        region.finalize(frame)
+
+
 def test_notice_after_finalize_is_a_plain_write(clearing_spy):
     """Once the final frame is deposited there is nothing to protect."""
     from siftd.output.live import notice

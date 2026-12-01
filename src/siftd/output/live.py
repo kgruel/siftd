@@ -202,8 +202,9 @@ class LiveRegion:
         self._lock = threading.RLock()
         self._hb_stop: threading.Event | None = None
         self._hb_thread: threading.Thread | None = None
-        # The last builder painted, so an interjected notice can restore the frame.
-        self._last_build: Callable[[], Block] | None = None
+        # The last frame painted (a Block or a builder), so an interjected notice
+        # can restore it — doctor's panel paints Blocks, consumers paint builders.
+        self._last_frame: Block | Callable[[], Block] | None = None
 
     @property
     def painting(self) -> bool:
@@ -262,8 +263,7 @@ class LiveRegion:
             ):
                 return
             self._last_paint = now
-            if callable(block):
-                self._last_build = block
+            self._last_frame = block
             self._renderer.render(block() if callable(block) else block)  # type: ignore[attr-defined]
 
     def interject(self, emit: Callable[[], None]) -> None:
@@ -285,8 +285,9 @@ class LiveRegion:
                 emit()
             finally:
                 self._stream.flush()
-                if self._last_build is not None:
-                    renderer.render(self._last_build())  # type: ignore[attr-defined]
+                frame = self._last_frame
+                if frame is not None:
+                    renderer.render(frame() if callable(frame) else frame)  # type: ignore[attr-defined]
 
     def start_heartbeat(self, build: Callable[[], Block], interval: float = TICK) -> None:
         """Repaint ``build()`` every ``interval`` seconds until the region closes.
@@ -335,7 +336,7 @@ class LiveRegion:
             if self._renderer is not None:
                 self._renderer.finalize(block() if callable(block) else block)  # type: ignore[attr-defined]
                 self._renderer = None
-                self._last_build = None
+                self._last_frame = None
         _unregister(self)
 
 
