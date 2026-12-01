@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `orphaned-chunks` doctor check prescribed a multi-hour `siftd embed --rebuild`
+  for chunks left behind by deleted conversations, even though a plain `siftd embed`
+  already prunes them on every incremental run (the indexer's `to_prune` sweep in
+  `embeddings/indexer.py`, before it even checks whether there's anything new to
+  index). The fix now names the cheap command, sharing `storage/embeddings.py`'s
+  `EMBED_UPGRADE_COMMAND` constant instead of hardcoding its own string.
+- A delegated `siftd search` only sent the server its already-*resolved* engine
+  (`mode`), so the server's "install embeddings" nudge re-derived explicitness
+  from that resolved value and disagreed with the client whenever client-side and
+  server-side embeddings availability differed (an `auto` request that resolved to
+  `fts` locally could be mistaken for an explicit `--mode fts` once delegated, or
+  vice versa). The client's literal choice now travels as its own `requested_mode`
+  wire field; an older client or server that doesn't know about it falls back to
+  the previous (resolved-mode) behavior, so the wire protocol stays backward
+  compatible in both directions.
 - `siftd doctor --help` no longer says `fix` "shows fix commands" (it applies every
   cached fix — ingest, FTS rebuild, `embed --rebuild`, etc.) or that `fixes` is
   "same as 'fix'" (it only previews the commands `fix` would run). The epilog now

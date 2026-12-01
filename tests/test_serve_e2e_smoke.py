@@ -883,6 +883,41 @@ class TestSearchModeWireContract:
             f"mode=fts must return 200 without embeddings; got {resp.status_code}: {resp.text}"
         )
 
+    def test_install_nudge_honors_explicit_requested_mode_on_the_wire(self, tmp_path):
+        """I7 over HTTP: a delegated search that explicitly chose fts must not be
+        nudged to install embeddings, but one that only resolved to fts because
+        the CLIENT had no embeddings (requested 'auto') still should be — and the
+        server, with no embeddings of its own either, can only tell the two
+        apart from the ``requested_mode`` wire field (the fix under test).
+        """
+        db, _ = _make_multi_turn_db(tmp_path / "team.db")
+        app = create_app(db_path=db, auth_config=None)
+        with TestClient(app) as client:
+            explicit = client.get(
+                "/api/v1/search",
+                params={"q": "alpha", "mode": "fts", "requested_mode": "fts"},
+            )
+            resolved = client.get(
+                "/api/v1/search",
+                params={"q": "alpha", "mode": "fts", "requested_mode": "auto"},
+            )
+            older_client = client.get(
+                "/api/v1/search",
+                params={"q": "alpha", "mode": "fts"},  # no requested_mode at all
+            )
+        assert explicit.status_code == resolved.status_code == older_client.status_code == 200
+
+        def _nudged(resp) -> bool:
+            caveats = resp.json().get("caveats") or []
+            return any(c.get("check") == "search-mode-degraded" for c in caveats)
+
+        assert _nudged(explicit) is False, "explicit fts must never be sold embeddings"
+        assert _nudged(resolved) is True, "an auto request resolved to fts should still be nudged"
+        # An older client that never sent requested_mode falls back to treating
+        # the resolved `mode` it sent as the literal choice — the pre-fix
+        # behavior, preserved for backward compat.
+        assert _nudged(older_client) is False
+
 
 class TestEventDetailRoute:
     """`GET /api/v1/events/{id}` — it resolves outside `_dispatch`, so its

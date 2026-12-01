@@ -190,6 +190,7 @@ def test_search_op_keys_accepted_by_route():
             "db_path": _Path("/tmp/x"),
             "n": 10,
             "mode": "hybrid",                    # now travels on the wire (ST-4a)
+            "requested_mode": "auto",            # I7 explicitness, now travels too
             # Optionals are set non-None so to_wire() (which drops None) emits
             # them — the inverse parity check below needs the full sendable set.
             "workspace": "ws",
