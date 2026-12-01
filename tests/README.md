@@ -120,7 +120,7 @@ docstring so its row is meaningful.
 | `tests/` | 232 | 3998 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 22 | 111 |
-| `tests/cli/` | 32 | 712 |
+| `tests/cli/` | 32 | 713 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
 
@@ -421,7 +421,7 @@ docstring so its row is meaningful.
 
 | File | Tests | Summary |
 |------|-------|---------|
-| [cli/test_cli.py](cli/test_cli.py) | 29 | CLI smoke tests — verify commands parse and run without import errors. |
+| [cli/test_cli.py](cli/test_cli.py) | 30 | CLI smoke tests — verify commands parse and run without import errors. |
 | [cli/test_cli_errors.py](cli/test_cli_errors.py) | 8 | The main() taxonomy backstop: SiftdError renders clean, never a traceback. |
 | [cli/test_cli_pipe.py](cli/test_cli_pipe.py) | 3 | Exercise the CLI's real EPIPE and interruption backstops. |
 | [cli/test_cmd_embed.py](cli/test_cmd_embed.py) | 11 | CLI tests for 'siftd embed' — build / rebuild / status / error surfaces. |

@@ -487,3 +487,23 @@ class TestRelaxOutputEncoding:
         monkeypatch.setattr(sys, "stdout", NoReconfigure())
         monkeypatch.setattr(sys, "stderr", RejectsReconfigure())
         _relax_output_encoding()  # must return cleanly, no exception
+
+
+def test_cli_logging_follows_the_current_stderr(monkeypatch):
+    """The siftd log handler writes to whatever sys.stderr is now, not the stream
+    captured when it was installed (a swapped/closed stderr used to raise
+    "--- Logging error ---" tracebacks)."""
+    import io
+    import logging
+
+    from siftd.cli import _configure_cli_logging
+
+    _configure_cli_logging()
+    first = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", first)
+    logging.getLogger("siftd.test").info("one")
+    first.close()  # the old stream is gone, as after a capture swap
+    second = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", second)
+    logging.getLogger("siftd.test").info("two")
+    assert second.getvalue() == "two\n"
