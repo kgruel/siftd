@@ -164,10 +164,11 @@ component AtlasPage
   // pyrite on the overlay and its card stands in the margin; when it goes, the sheet is exactly as it was.
   state nameAt = -1
   derive attend = nameAt >= 0 ? nameAt : heed
-  // Each change of attention hands it up (the App's atlasView prints the attended name ahead of the rest). An action's
-  // writes land when it ends, so each passes the values it is about to write.
+  // Each change of attention hands it up (the App's atlasView prints the attended name ahead of the rest), with
+  // whether the focus holds it (a row or the card: Escape then lets it go before it leaves). An action's writes land
+  // when it ends, so each passes the values it is about to write.
   action heedWith(n: number, go: number, gi: number, oc: bool, ic: bool, ca: number)
-    heedTo(n >= 0 ? n : go >= 0 ? go : gi >= 0 ? gi : (oc or ic) ? ca : -1)
+    heedTo(n >= 0 ? n : go >= 0 ? go : gi >= 0 ? gi : (oc or ic) ? ca : -1, gi >= 0 or ic)
   action nameHover(id: number, on: bool)
     let n = on ? id : (nameAt == id ? -1 : nameAt)
     let ca = on ? id : cardAt

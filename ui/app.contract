@@ -250,6 +250,8 @@ component App
   // opened from it: back from the Reader, the focus goes home to the ground (G7).
   state aheed = -1
   state aground = false
+  // Whether that attention is held by the focus (a gazetteer row, the place card): Escape lets it go first (A12).
+  state aheld = false
   // CLAIM latched; the claim drawn so far (vertices in sheet units, `x,y,x,y,…`); drawn by hand now, its last vertex (px).
   state claiming = false
   state claim = ""
@@ -660,8 +662,9 @@ component App
   action focusAtlas
     focus(aground ? "atlas-ground" : "atlas")
     aground = false
-  action atlasHeed(id: number)
+  action atlasHeed(id: number, held: bool)
     aheed = id
+    aheld = held
   action focusTally
     focus("tally")
   action focusReader
@@ -1172,9 +1175,14 @@ component App
                     sel = -1
                     focus("field")
                   else
-                    if weighing or mapping
-                      toPan()
-                      focus("field")
+                    if mapping and aheld
+                      // On the atlas a gazetteer row or the place card holds a place: Escape lets it go and gives the
+                      // ground the focus; a second Escape leaves (A12).
+                      focus("atlas-ground")
+                    else
+                      if weighing or mapping
+                        toPan()
+                        focus("field")
     if k == "Backspace" and typing and draft == "" and stack != ""
       liftLast()
 
