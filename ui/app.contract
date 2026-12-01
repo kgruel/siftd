@@ -1659,7 +1659,10 @@ component Well
 
 // The hopper's key: every conversation, and the press that lifts every mesh. With nothing standing
 // it cannot act, so it sits flush (down, no shadow, out of the Tab order); the first mesh to stand
-// raises it, and lifting the last lets it down again.
+// raises it, and lifting the last lets it down again. It is as wide as its count with 3 px of air inside
+// each border, never under 44 (ruling K1; lib/table.ts `hopperKeyW`, whose `hopperOf` widens the stage's
+// hopper to hold it): 21,094 and 1,000,000 whole.
+fn hopperKeyW(total: number): number = max(44, monoW(grouped(total), 12) + 9)
 component HopperKey
   props
     total: number
@@ -1670,7 +1673,7 @@ component HopperKey
   view
     button press=press class=KeyHeavy disabled=(not live) testId="hopper"
       aria-label=(live ? `All ${plural(total, "conversation", "conversations")}: lift every mesh` : `All ${plural(total, "conversation", "conversations")}`)
-      flex-direction="column" gap=(tall ? 4 : 2) width=44 height=(tall ? 38 : 34) padding=0 flex="none"
+      flex-direction="column" gap=(tall ? 4 : 2) width=hopperKeyW(total) height=(tall ? 38 : 34) padding=0 flex="none"
       cursor=(live ? "pointer" : "default")
       translate=(not live ? "2px 2px" : "0px 0px")
       box-shadow=(not live ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
@@ -1721,7 +1724,7 @@ component MeshRibbon
     lift: action
   view
     row position="absolute" top=0 left=0 right=0 height=h box-sizing="border-box" align-items="center" gap=16 padding="0 28px 0 0" background-color="sunk" border-bottom="1px solid var(--line)" overflow-x="auto" testId="ribbon"
-      column flex="none" width=56 height=h box-sizing="border-box" align-items="center" justify-content="center" padding="0 2px 2px 0" border-right="1px solid var(--line)"
+      column flex="none" width=max(56, hopperKeyW(total) + 12) height=h box-sizing="border-box" align-items="center" justify-content="center" padding="0 2px 2px 0" border-right="1px solid var(--line)"
         HopperKey(total=total, live=(stack != ""), still=still, tall=false, press=liftAll)
       // With no mesh standing and none being written, the ribbon says so: the slot's dashed wire, where the
       // next mesh will stand, and a stamp for the state. Not a key, so not boxed.
