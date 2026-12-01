@@ -73,6 +73,15 @@ test('a RELATED row\'s workspace is never cut (X13): its column the longest show
   expect(lineOf(papers, 'testId=`related-${r.id}`') + lineOf(papers, 'link href=`/c/${r.id}${query}`')).toContain('min-height=30');
 });
 
+test('the readout\'s figures keep their units, and the row is dropped when all three are missing (X21)', () => {
+  const room = xray.slice(xray.indexOf('testId="xray-readout-room"'), xray.indexOf('// The foot:'));
+  const figures = room.slice(room.indexOf('if r.took != "–"'), room.indexOf('if r.said != ""'));
+  // The condition is exactly lib/xray.ts readOf's three missing marks: `–`, `$–`, `–`.
+  expect(figures.split('\n')[0]!.trim()).toBe('if r.took != "–" or r.cost != "$–" or r.ctx != "–"');
+  expect(figures).toContain('testId="xray-readout-figures"');
+  expect(figures).toContain('text `${r.ctx} ctx`');
+});
+
 test('FILES not recorded says so in the paper\'s head too (X18): no counts, no other conversations; the note follows', () => {
   const papers = xray.slice(xray.indexOf('component Papers'), xray.indexOf('// How a file was touched'));
   expect(lineOf(papers, 'PaperHead(name="files"')).toContain('facts=filesFacts(files.status, files.recorded, files.files.length, files.sharing, files.shared.length)');

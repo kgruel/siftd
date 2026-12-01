@@ -136,10 +136,15 @@ test('a missing number draws nothing: an unpriced conversation has no cost curve
   const session = xrayOf(conv([{}, {}], 'session'), 348, 600);
   expect([session.costBasis, session.cost.said, session.cost.solid]).toEqual(['session', 'SESSION', '']);
   expect(session.read[0]!.cost).toBe('session');
-  // One unpriced turn breaks the running cost there, and its readout says –.
+  // One unpriced turn breaks the running cost there, and its readout says $–: a missing figure keeps its unit (X21).
   const gap = xrayOf(conv([{}, { cost: null }, {}]), 348, 600);
   expect(gap.cost.solid.match(/M/g)!.length).toBe(2);
-  expect(gap.read[1]!.cost).toBe('–');
+  expect(gap.read[1]!.cost).toBe('$–');
+  // A prompt nobody answered has none of the three: the view drops the row (xray.contract), and says why beneath.
+  const asked = conv([{}, { ms: null, ctx: null, cost: null, models: [] }]);
+  Object.assign(asked.turn_metrics.rows[1] as any, { responses: 0, ended_at: null });
+  const r = xrayOf(asked, 348, 600).read[1]!;
+  expect([r.took, r.cost, r.ctx, r.said]).toEqual(['–', '$–', '–', 'no response']);
   // A turn with no context or duration measured draws nothing on those tracks; a log with no context left says the
   // log did not record it (X19).
   const none = xrayOf(conv([{ ctx: null, ms: null }]), 348, 600);

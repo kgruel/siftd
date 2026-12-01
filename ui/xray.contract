@@ -222,10 +222,13 @@ component XRay
                       text r.top class=Stamp color="ink" testId="xray-readout-top"
                     text `turn ${shown + 1}` class=Stamp color="kept.ink" white-space="nowrap"
                     text r.clock class=Fact font-size=11.5 color="ink.soft" white-space="nowrap"
-                  row flex-wrap="wrap" align-items="baseline" column-gap=10 row-gap=2 class=Fact font-size=12 color="ink" white-space="nowrap"
-                    text r.took
-                    text r.cost font-weight=500
-                    text `${r.ctx} ctx`
+                  // Its figures, each missing one keeping its unit (`$–`, `– ctx`); when all three are missing the row
+                  // is dropped, since the line beneath says why (ruling X21).
+                  if r.took != "–" or r.cost != "$–" or r.ctx != "–"
+                    row flex-wrap="wrap" align-items="baseline" column-gap=10 row-gap=2 class=Fact font-size=12 color="ink" white-space="nowrap" testId="xray-readout-figures"
+                      text r.took
+                      text r.cost font-weight=500
+                      text `${r.ctx} ctx`
                   if r.said != ""
                     text r.said class=Stamp color="ink.soft" testId="xray-readout-said"
                   if r.calls != ""

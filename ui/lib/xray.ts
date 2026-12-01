@@ -455,7 +455,8 @@ export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prev
   return {
     clock: at > 0 ? clock(at, offset) : '–',
     took: r ? took(r.duration) : '–',
-    cost: costBasis === 'session' ? 'session' : r && r.cost >= 0 ? (r.cost >= 1000 ? money(r.cost) : `$${r.cost.toFixed(2)}`) : '–',
+    // A missing figure keeps its unit, so each dash says which figure it is (`$–`, `– ctx`; X21).
+    cost: costBasis === 'session' ? 'session' : r && r.cost >= 0 ? (r.cost >= 1000 ? money(r.cost) : `$${r.cost.toFixed(2)}`) : '$–',
     ctx: r && r.context >= 0 ? compact(r.context) : '–',
     calls: families === '' ? 'no calls' : families,
     failed: c && c.failed > 0 ? `${c.failed} failed` : '',
