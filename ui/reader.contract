@@ -233,12 +233,15 @@ component Reader
               line-clamp=2 overflow="hidden" overflow-wrap="anywhere" role="heading" aria-level=1 id="reader-title" testId="reader-title"
             if not missing
               // Each run of telemetry in a box of whole pixels, so `EXPORT .MD` after them starts on one.
+              // A conversation with no opening is titled by its workspace: the line then leaves it out and begins with
+              // the tokens, so the head never says it twice (ruling X26).
               row align-items="baseline" column-gap=10 row-gap=6 flex-wrap="wrap" class=Fact font-size=12 color="ink.soft" opacity=(loading ? 0.45 : 1)
-                view flex="none" width=monoBox(script.workspace, 12)
-                  text script.workspace color="ink" title=script.path
-                if wide
-                  view flex="none" width=monoBox("·", 12) aria-hidden=true
-                    text "·" color="ink.mute"
+                if script.title != script.workspace
+                  view flex="none" width=monoBox(script.workspace, 12) testId="reader-workspace"
+                    text script.workspace color="ink" title=script.path
+                  if wide
+                    view flex="none" width=monoBox("·", 12) aria-hidden=true
+                      text "·" color="ink.mute"
                 view flex="none" width=monoBox(`${script.tokens} tokens`, 12)
                   text `${script.tokens} tokens`
                 if script.cost != ""

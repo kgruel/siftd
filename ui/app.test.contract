@@ -896,6 +896,17 @@ test "a conversation that is not in the archive says so"
   clock data
   expect tree has "missing"
 
+// Ruling X26: a conversation with no opening is titled by its workspace, and the line beneath does not say it again.
+test "a conversation with no opening is titled by its workspace, and the line beneath begins with the tokens"
+  at "/c/01E"
+  clock data
+  expect text "reader-title" == "archive"
+  expect tree missing "reader-workspace"
+  tap "reader-prev"
+  clock data
+  expect text "reader-title" == "Does the sqlite cache survive a restart?"
+  expect tree has "reader-workspace"
+
 // Armed before the first load on purpose: this is the page opened while siftd is down.
 test "an archive that does not answer is said in words, and can be tried again"
   fail fetch "http://127.0.0.1"
