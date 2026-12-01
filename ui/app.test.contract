@@ -1251,6 +1251,29 @@ test "a place has a card over the legend while its gazetteer row has attention, 
   clock settle
   expect state mapping == true
 
+// The gazetteer's order (ruling M5): GRAINS (the default) or COST, two keys, one latched. Under `-via:claude_code` each
+// place keeps one grain: by grains `portal / cache` (place 0, the larger) leads and `archive` (2) is last; by cost
+// `siftd / adapter` ($0.40) and `archive` ($0.10) lead and portal (unpriced) is last. So ArrowDown from archive's row
+// stays on archive by grains and lands on portal by cost, and the card says which place has the focus.
+test "the gazetteer orders its places by the grains the sift keeps or by what they cost"
+  at "/atlas?m=-via%3Aclaude_code"
+  clock data
+  clock +1500
+  type "gaz-2" key "ArrowDown"
+  clock data
+  expect text "atlas-card-kept" == "1 of 1"
+  tap "gaz-by-cost"
+  clock data
+  type "gaz-2" key "ArrowDown"
+  clock data
+  expect text "atlas-card-kept" == "1 of 2"
+  expect text "atlas-card-cost" == "– of $22.00"
+  tap "gaz-by-grains"
+  clock data
+  type "gaz-2" key "ArrowDown"
+  clock data
+  expect text "atlas-card-kept" == "1 of 1"
+
 test "the keys glide the sheet in and out, 0 shows the whole of it, and a wheel zooms it"
   at "/atlas"
   clock data

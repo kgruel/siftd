@@ -13,7 +13,7 @@
 // and the actions that write them. The view's numbers: `ax`, `ay` the centre (sheet units, clamped), `az` the
 // zoom, `k` px a unit, `aw`, `ah` the box; lib/atlas/view.ts does the same sums, and COLLAR is 18 px there.
 use Sieve, Lens, Mesh, AtlasView, AtlasPlace, AtlasLabel from "./shapes.contract"
-use Stamp, Fact, Display, PanMark, KeyHeavy, LoupeCard, grouped, plural from "./parts.contract"
+use Stamp, Fact, Display, PanMark, KeyHeavy, KeySwitch, LoupeCard, grouped, plural from "./parts.contract"
 use Mark from "./marks.contract"
 
 // The sift as written, but an atlas mesh in its nameplate's words (`claim E1 to G3`, `in siftd / pan`): its
@@ -195,6 +195,12 @@ component AtlasPage
       }
   action legendBox(w: number, h: number)
     boxH = h
+  // The gazetteer's order: `grains` (what the sift keeps, the default) or `cost` (what the kept cost).
+  state order = "grains"
+  action byGrains
+    order = "grains"
+  action byCost
+    order = "cost"
   action groundIn(e: FocusEvent)
     focused = e.target == "atlas-ground"
   action groundOut(e: FocusEvent)
@@ -294,13 +300,14 @@ component AtlasPage
             text "the atlas" class=Stamp color="kept.ink" role="heading" aria-level=1 id="atlas" tabindex=-1 outline="none"
               aria-label=`The atlas of ${plural(sieve.kept, "conversation", "conversations")}`
             text (atlas.survey != "" ? `survey ${atlas.survey.slice(0, 6)}` : "sheet 1") class=Stamp color="ink.soft" aria-hidden=true
-          // The sift as it stands, or while a draft is live the draft: its words and the loud figure name one sift.
+          // The sift as it stands, or while a draft is live the draft: its words and the loud figure name one sift. One line
+          // of it is 20 px whatever it says (`everything`, a mesh, a dashed draft), so standing a sift moves nothing below.
           column gap=5 padding="9px 10px 10px" border-bottom="1px solid var(--line)"
             text (draft != "" ? "the draft" : "the sift") class=Stamp color=(draft != "" ? "kept.ink" : "ink.soft") testId="atlas-sift-head"
             if stack == "" and draft == ""
-              text "everything" class=Stamp color="ink" testId="atlas-sift"
+              text "everything" class=Stamp color="ink" line-height="20px" testId="atlas-sift"
             else
-              row flex-wrap="wrap" column-gap=6 row-gap=3 align-items="baseline"
+              row flex-wrap="wrap" column-gap=6 row-gap=3 align-items="baseline" min-height=20
                 if stack != ""
                   text stack.split("|").map((t, i) => writtenAs(t, i, sieve.meshes)).join("  ") class=Fact font-size=12 line-height=1.45 color="ink" overflow-wrap="anywhere" testId="atlas-sift"
                 if draft != ""
@@ -473,14 +480,20 @@ component AtlasPage
                     text grouped(s.count) class=Fact font-size=11 color="ink.soft"
               text (claimDrag ? "Let go to close it." : "Return stands it as a mesh; Esc lets it go.") font-size=12.5 line-height=1.35 color="ink.soft"
           else
-            // The gazetteer: every named place, ranked by what the sift keeps there, with its square, kept of all, cost.
+            // The gazetteer: every named place, ranked by what the sift keeps there (or by what that cost), with its square,
+            // kept of all, cost.
             column flex="1 1 0px" min-height=0 gap=4 testId="atlas-gazetteer"
-              row align-items="center" justify-content="space-between" padding="0 2px"
-                text "gazetteer" class=Stamp color="ink.soft"
-                text "kept of all" class=Stamp color="ink.soft" aria-hidden=true
+              // Its head: the stamp, what the figures are (telemetry, so it never reads as a key), and the order as a pick of
+              // two keys, one latched: by the grains the sift keeps (the default) or by what they cost (where the money went).
+              row align-items="center" gap=8 padding="0 2px 2px"
+                text "gazetteer" class=Stamp color="ink.soft" flex="none"
+                text "kept of all" class=Fact font-size=11 color="ink.mute" flex=1 min-width=0 aria-hidden=true
+                row gap=6 flex="none" role="group" aria-label="Order the places"
+                  KeySwitch(label="grains", said="Order the places by the grains the sift keeps there", tip="", tid="gaz-by-grains", on=(order != "cost"), still=still, press=byGrains)
+                  KeySwitch(label="cost", said="Order the places by what the kept cost", tip="", tid="gaz-by-cost", on=(order == "cost"), still=still, press=byCost)
               scroll flex="1 1 0px" min-height=0 border-top="1px solid var(--line.strong)" role="listbox" aria-label="The places on the sheet: arrows walk them, Return goes there, Space sifts by it"
                 column
-                  for p, i in atlas.places key=p.id
+                  for p, i in (order == "cost" ? sortBy(atlas.places, q => q.spent, "desc") : atlas.places) key=p.id
                     // Focus and selection are one look, the list's: `kept.wash` and a 3 px pyrite rule (the row with the focus,
                     // else the place last glided to). A name too long for its line wraps; the figures stay on the first.
                     view class=GazRow id=`gaz-${i}` tabindex=(i == 0 ? 0 : -1) role="option" aria-selected=((gazAt >= 0 ? gazAt : placeAt) == p.id)
