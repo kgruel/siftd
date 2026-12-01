@@ -252,6 +252,12 @@ component App
   state aground = false
   // Whether that attention is held by the focus (a gazetteer row, the place card): Escape lets it go first (A12).
   state aheld = false
+  // Whether it is a printed name's under the pointer, and the attention without that name (a row's or the card's):
+  // a hovered name prints only where it prints, and when it stops printing it is let go as if the pointer had left
+  // it (R5-1); `alet` counts those let-goes, so AtlasPage drops the name it held.
+  state anamed = false
+  state arest = -1
+  state alet = 0
   // CLAIM latched; the claim drawn so far (vertices in sheet units, `x,y,x,y,…`); drawn by hand now, its last vertex (px).
   state claiming = false
   state claim = ""
@@ -308,7 +314,7 @@ component App
   resource landing = fieldLandings(sieve.fieldSeq) when soundOn and not still as shape Landings else empty()
   resource probed = fieldProbe(probeTick) as shape FieldProbe else empty()
   // ---- Atlas (the atlas builder's): the sheet, the grain under its pointer, its probe; only on /atlas ------
-  resource atlas = atlasView(sieve.fieldSeq, aw, ah, avx, avy, avz, claim, stack, draft, aheed) when mapping as shape AtlasView else empty()
+  resource atlas = atlasView(sieve.fieldSeq, aw, ah, avx, avy, avz, claim, stack, draft, aheed, (anamed ? arest : aheed)) when mapping as shape AtlasView else empty()
   resource atlasAt = atlasLens(apx, apy, acx, acy, azc, atlas.seq, sieve.fieldSeq, time.utcOffset, aw, ah, akey) when mapping and (apx >= 0 or akey != "") and not aname as shape Lens else empty()
   resource atlasProbed = atlasProbe(probeTick) when mapping as shape AtlasProbe else empty()
   // The view's sums (lib/atlas/view.ts `fitScale`, `clampCentre`): px a sheet unit at zoom 1 (the survey fitted
@@ -662,9 +668,22 @@ component App
   action focusAtlas
     focus(aground ? "atlas-ground" : "atlas")
     aground = false
-  action atlasHeed(id: number, held: bool)
+  action atlasHeed(id: number, held: bool, named: bool, rest: number)
     aheed = id
     aheld = held
+    anamed = named
+    arest = rest
+  // A hovered name the view no longer prints (a zoom or a sift stepped it down under the pointer) fires no leave:
+  // let it go here, card and rings with it, and the loupe follows the pointer again (R5-1).
+  derive anameGone = mapping and anamed and aheed >= 0 and atlas.status == "ready" and atlas.labels.filter(l => l.kind == "place" and l.place == aheed).length == 0
+  task nameGone when anameGone key=aheed
+    after(1, atlasLetName)
+  action atlasLetName
+    if anamed
+      aheed = arest
+      anamed = false
+      aname = false
+      alet = alet + 1
   action focusTally
     focus("tally")
   action focusReader
@@ -1320,7 +1339,7 @@ component App
                       AtlasPage(atlas=atlas, at=atlasAt, sieve=sieve, stack=stack, query=query, draft=draft, ax=acx, ay=acy, az=azc, k=ak, aw=aw, ah=ah, vx=avx, vy=avy, vz=avz, glideN=aglide, gliding=agliding,
                         apx=apx, apy=apy, adown=adown, overName=aname, claiming=claiming, claim=claimShown, claimDrag=aclaimDrag, placeAt=placeAt, still=still, dark=dark, offset=time.utcOffset,
                         move=atlasMove, press=atlasPress, release=atlasRelease, leave=atlasLeave, wheel=atlasWheel, zoom=atlasZoom, home=atlasHome, claimKey=atlasClaim, place=atlasPlace, write=atlasDraft,
-                        size=atlasSize, keyed=atlasKey, nameOver=atlasName, heedTo=atlasHeed, walked=akey)
+                        size=atlasSize, keyed=atlasKey, nameOver=atlasName, heedTo=atlasHeed, letGo=alet, walked=akey)
                   // ---- end Atlas
                 else
                   // The hopper: where everything comes from. Its key lifts every mesh, so it sits flush

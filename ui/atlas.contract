@@ -142,8 +142,13 @@ component AtlasPage
     size: action
     keyed: action
     nameOver: action
-    // `heedTo(id)`: the place of attention handed up to the App (-1 none), so the sheet prints its name first (G4).
+    // `heedTo(id, held, named, rest)`: the place of attention handed up to the App (-1 none), whether the focus holds
+    // it, whether it is a printed name's under the pointer, and the attention without that name; the App prints the
+    // held place's name first (G4).
     heedTo: action
+    // How many hovered names the App has let go because they stopped printing (R5-1): a name hovered before the last
+    // of these no longer has attention.
+    letGo: number
     // The grain the keys' walk has the loupe on ('' none).
     walked: string
   // The ground has the focus (its own, not a name's): a ring shows it.
@@ -162,17 +167,23 @@ component AtlasPage
   derive heed = gazOver >= 0 ? gazOver : gazIn >= 0 ? gazIn : (onCard or inCard) ? cardAt : -1
   // The place of attention (G4): a printed name under the pointer, else the gazetteer's (`heed`). Its grains are lit in
   // pyrite on the overlay and its card stands in the margin; when it goes, the sheet is exactly as it was.
+  // A name that stops printing under the pointer (a zoom or a sift steps it down) fires no leave: the App lets it go
+  // (R5-1), and a name hovered before that let-go no longer counts.
   state nameAt = -1
-  derive attend = nameAt >= 0 ? nameAt : heed
-  // Each change of attention hands it up (the App's atlasView prints the attended name ahead of the rest), with
-  // whether the focus holds it (a row or the card: Escape then lets it go before it leaves). An action's writes land
-  // when it ends, so each passes the values it is about to write.
+  state nameLet = 0
+  derive nameLive = nameAt >= 0 and nameLet == letGo ? nameAt : -1
+  derive attend = nameLive >= 0 ? nameLive : heed
+  // Each change of attention hands it up (the App's atlasView prints a held place's name ahead of the rest; a hovered
+  // name prints only where it prints), with whether the focus holds it (a row or the card: Escape then lets it go
+  // before it leaves). An action's writes land when it ends, so each passes the values it is about to write.
   action heedWith(n: number, go: number, gi: number, oc: bool, ic: bool, ca: number)
-    heedTo(n >= 0 ? n : go >= 0 ? go : gi >= 0 ? gi : (oc or ic) ? ca : -1, gi >= 0 or ic)
+    let rest = go >= 0 ? go : gi >= 0 ? gi : (oc or ic) ? ca : -1
+    heedTo(n >= 0 ? n : rest, gi >= 0 or ic, n >= 0, rest)
   action nameHover(id: number, on: bool)
-    let n = on ? id : (nameAt == id ? -1 : nameAt)
+    let n = on ? id : (nameLive == id ? -1 : nameLive)
     let ca = on ? id : cardAt
     nameAt = n
+    nameLet = letGo
     cardAt = ca
     nameOver(on)
     heedWith(n, gazOver, gazIn, onCard, inCard, ca)
@@ -180,7 +191,7 @@ component AtlasPage
     gazAt = id
     gazIn = id
     cardAt = id
-    heedWith(nameAt, gazOver, id, onCard, inCard, id)
+    heedWith(nameLive, gazOver, id, onCard, inCard, id)
   // The focus leaving a row for another row or for the card keeps the place; anywhere else lets it go.
   action gazBlur(e: FocusEvent)
     let gi = match e.relatedTarget {
@@ -188,19 +199,19 @@ component AtlasPage
       case none => -1
     }
     gazIn = gi
-    heedWith(nameAt, gazOver, gi, onCard, inCard, cardAt)
+    heedWith(nameLive, gazOver, gi, onCard, inCard, cardAt)
   action gazHover(id: number, on: bool)
     let go = on ? id : (gazOver == id ? -1 : gazOver)
     let ca = on ? id : (gazIn >= 0 ? gazIn : cardAt)
     gazOver = go
     cardAt = ca
-    heedWith(nameAt, go, gazIn, onCard, inCard, ca)
+    heedWith(nameLive, go, gazIn, onCard, inCard, ca)
   action cardHover(on: bool)
     onCard = on
-    heedWith(nameAt, gazOver, gazIn, on, inCard, cardAt)
+    heedWith(nameLive, gazOver, gazIn, on, inCard, cardAt)
   action cardIn(e: FocusEvent)
     inCard = true
-    heedWith(nameAt, gazOver, gazIn, onCard, true, cardAt)
+    heedWith(nameLive, gazOver, gazIn, onCard, true, cardAt)
   // The focus leaving the card for another of its rows keeps it; for a gazetteer row, the row takes it; else it goes.
   action cardOut(e: FocusEvent)
     let held = match e.relatedTarget {
@@ -213,7 +224,7 @@ component AtlasPage
     }
     inCard = held
     gazIn = gi
-    heedWith(nameAt, gazOver, gi, onCard, held, cardAt)
+    heedWith(nameLive, gazOver, gi, onCard, held, cardAt)
   action legendBox(w: number, h: number)
     boxH = h
   // The gazetteer's order: `grains` (what the sift keeps, the default) or `cost` (what the kept cost).

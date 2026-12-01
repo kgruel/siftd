@@ -1420,6 +1420,46 @@ test "Escape on a gazetteer row lets the place go and gives the ground the focus
   clock settle
   expect state mapping == false
 
+// Attention never sticks (R5-1): a name stepped down under the pointer by a change of view fires no leave, so the App
+// lets its place go as if the pointer had left it, card and rings with it; a row's attention is not affected.
+test "a hovered name that stops printing lets its place go; a row's attention stays"
+  at "/atlas"
+  clock data
+  clock +1500
+  tap "atlas-name-2" hover
+  clock data
+  expect state aheed == 2
+  expect state anamed == true
+  expect tree has "atlas-card"
+  type "atlas-ground" key "+"
+  clock +400
+  type "atlas-ground" key "+"
+  clock +400
+  type "atlas-ground" key "+"
+  clock +400
+  type "atlas-ground" key "+"
+  clock +400
+  clock data
+  expect tree missing "atlas-name-2"
+  expect state aheed == -1
+  expect state anamed == false
+  expect state aname == false
+  expect tree missing "atlas-card"
+  type "atlas-ground" key "0"
+  clock +400
+  clock data
+  tap "atlas-name-2" hover
+  clock data
+  expect state aheed == 2
+  type "gaz-0" key "Enter"
+  clock +400
+  clock data
+  expect tree missing "atlas-name-2"
+  expect state anamed == false
+  expect state aheed == 0
+  expect state aheld == true
+  expect tree has "atlas-card"
+
 // The gazetteer's order (ruling M5): GRAINS (the default) or COST, two keys, one latched. Under `-via:claude_code` each
 // place keeps one grain: by grains `portal / cache` (place 0, the larger) leads and `archive` (2) is last; by cost
 // `siftd / adapter` ($0.40) and `archive` ($0.10) lead and portal (unpriced) is last. So ArrowDown from archive's row

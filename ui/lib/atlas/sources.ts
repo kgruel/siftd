@@ -316,7 +316,7 @@ export function siftedNames(labels: readonly Label[], kept: ReturnType<typeof ke
   return { labels: out, keptHidden: under.size };
 }
 
-export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, w: number, h: number, vx: number, vy: number, vz: number, claim: string, stack: string, draft: string, attend = -1): AtlasView {
+export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, w: number, h: number, vx: number, vy: number, vz: number, claim: string, stack: string, draft: string, attend = -1, ahead = attend): AtlasView {
   const say = sayOf(a.status, a.hint);
   const ready = a.status === 'ready' && a.n > 0;
   const s = ready ? surveyOf(a) : null;
@@ -343,10 +343,12 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     // would hide one does not print here; the rest stand where they stood.
     const sifted = stack !== '' || draft !== '', keptIn = new Map(places.map((p) => [p.id, p]));
     const kept = sifted ? keptPx(a, t, v) : null, g = veilOf(z);
-    // The place of attention (G4, A13) prints ahead of every other name while it has it, on a clearing if need be,
-    // under A10's rule like any name (a clearing over a narrow sift's kept is passed over for the next least). The
-    // canvases draw the names this view files (`names`), so its clearing's grains are left out with it.
-    const heeded = attend >= 0 ? named.ins.find((p) => p.id === attend) : undefined;
+    // The place a row or the card holds (`ahead`; G4, A13) prints ahead of every other name while it has it, on a
+    // clearing if need be, under A10's rule like any name (a clearing over a narrow sift's kept is passed over for the
+    // next least). A name attended under the pointer is not placed again: it prints where it prints, and when it
+    // steps down the App lets it go (R5-1). The canvases draw the names this view files (`names`), so its clearing's
+    // grains are left out with it.
+    const heeded = ahead >= 0 ? named.ins.find((p) => p.id === ahead) : undefined;
     const forbid = kept && kept.n <= BEADS_OFF ? (b: readonly number[]) => keptUnder(kept, [b[0]! - g, b[1]! - g, b[2]! + g, b[3]! + g], 1) > 0 : undefined;
     const shown = heeded ? precede(v, printed, heeded, named.ins, s!.hits, footOf(z), piecesOf(a, s!), g, forbid) : printed;
     const sift = kept ? siftedNames(shown, kept, v, g) : null;
@@ -424,13 +426,13 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
 let known: readonly Conversation[] | null = null;
 
 export const atlasView: Sources['atlasView'] = (args) => {
-  const [fieldSeq, w, h, vx, vy, vz, claim, stack, draft, attend] = args as unknown as [number, number, number, number, number, number, string, string, string, number | undefined];
+  const [fieldSeq, w, h, vx, vy, vz, claim, stack, draft, attend, ahead] = args as unknown as [number, number, number, number, number, number, string, string, string, number | undefined, number | undefined];
   // The sheet does not wait for the corpus: it is drawn as soon as the atlas is in (every grain kept, in slate,
   // until the sift answers), and the titles and a claim's labs follow when the corpus is known.
   if (!known) void loadCorpus().then((all) => { known = all; });
   const a = latestAtlas();
-  if (a.seq > 0 && a.status !== 'building') return sheetView(a, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft, attend ?? -1);
-  return loadAtlas().then((b) => sheetView(b, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft, attend ?? -1));
+  if (a.seq > 0 && a.status !== 'building') return sheetView(a, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft, attend ?? -1, ahead ?? attend ?? -1);
+  return loadAtlas().then((b) => sheetView(b, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft, attend ?? -1, ahead ?? attend ?? -1));
 };
 
 // ---- The card ---------------------------------------------------------------------------------------------
