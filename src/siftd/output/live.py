@@ -24,8 +24,7 @@ if TYPE_CHECKING:
 
     from painted import Block, InPlaceRenderer, Style
 
-# Animation clock: one frame per TICK seconds of wall time. Shared by the
-# heartbeat cadence and the frame counter so each heartbeat advances one frame.
+# One frame per TICK seconds of wall time (heartbeat cadence).
 TICK = 0.1
 
 
@@ -75,13 +74,8 @@ class _LogQuiesce:
         return False
 
 
-# --- the live-region registry behind ``notice`` -----------------------------
-#
-# A status line can be emitted from anywhere (``status.info`` deep inside a fix
-# step), far from whichever region owns the terminal. Rather than thread a sink
-# through every layer, regions register themselves while they paint and the one
-# ``notice`` funnel finds the innermost one. Nested regions are not a thing
-# today, but a stack costs nothing and makes "innermost" well defined.
+# Regions register themselves while painting so ``notice`` can find the
+# innermost one without threading a sink through every caller.
 _registry_lock = threading.Lock()
 _active_regions: list[LiveRegion] = []
 
@@ -98,16 +92,10 @@ def _unregister(region: LiveRegion) -> None:
 
 
 def notice(emit: Callable[[], None]) -> bool:
-    """Emit a one-off terminal write safely with respect to any live frame.
+    """Run ``emit`` safely with respect to any painting live region.
 
-    ``emit`` writes whatever it wants (a ``status`` callout, a plain line). If a
-    live region is painting, the write is interjected through it — frame cleared,
-    text written, frame repainted — so the in-place repaint never tears. With no
-    region running, ``emit`` simply runs. Returns True iff a region handled it.
-
-    This is the single door every non-logger write during a live region goes
-    through (``output.status`` routes all of its callouts here), so nobody has to
-    know whether a bar happens to be on screen.
+    If a region is painting, interject through it so the frame never tears;
+    otherwise ``emit`` just runs. Returns True iff a region handled it.
     """
     with _registry_lock:
         region = next((r for r in reversed(_active_regions) if r.painting), None)
@@ -119,15 +107,10 @@ def notice(emit: Callable[[], None]) -> bool:
 
 
 def chrome_line(text: str = "") -> None:
-    """Write one line of live chrome (not data) — the plain tier of a live region.
+    """Write one line of live chrome to stderr, same stream as the in-place frames.
 
-    A progress line is chrome whichever tier draws it, so the degraded (non-TTY)
-    tier lands on the same stream the in-place frames would have: **stderr**.
-    That is what keeps ``siftd ingest > log`` honest — the narration and the
-    per-phase lines stay on the terminal, the summary table stays in the file —
-    and what makes a ``plain=`` sink interchangeable with the live frames it
-    replaces. Routed through ``notice`` so a line emitted while some *other*
-    region is painting still can't tear its frame.
+    Keeps ``siftd ingest > log`` honest: narration stays on the terminal, data
+    stays in the file. Routed through ``notice`` so it can't tear a live frame.
     """
     notice(lambda: print(text, file=sys.stderr))
 
@@ -209,9 +192,8 @@ class LiveRegion:
     def update(self, block: Block | Callable[[], Block], *, force: bool = False) -> None:
         """Repaint in place, throttled to ``min_interval`` unless ``force``.
 
-        ``block`` is a Block or a zero-arg builder; a builder is only called
-        when the paint actually happens (under the paint lock), so a throttled
-        update costs no block assembly and no paint can race a newer one.
+        ``block`` may be a zero-arg builder, called only when the paint actually
+        happens (under the paint lock), so a throttled update skips assembly too.
 
         ``force`` is for terminal moments (an item finishing, an error) that must
         not be dropped by the throttle; the steady event stream rides the
@@ -237,12 +219,9 @@ class LiveRegion:
             self._last_paint = now
 
     def interject(self, emit: Callable[[], None]) -> None:
-        """Write ``emit``'s output into scrollback without tearing the live frame.
-
-        Clears the painted frame, lets ``emit`` write (a status callout, a
-        warning), then repaints the frame below it — all under the paint lock, so
-        neither the producer thread nor the heartbeat can paint into the gap. A
-        no-op wrapper when no renderer is running: ``emit`` just runs.
+        """Clear the frame, run ``emit``, repaint — all under the paint lock so
+        the producer thread or heartbeat can't paint into the gap. No-op (``emit``
+        just runs) when no renderer is active.
         """
         with self._lock:
             renderer = self._renderer
@@ -264,10 +243,9 @@ class LiveRegion:
     def start_heartbeat(self, build: Callable[[], Block], interval: float = TICK) -> None:
         """Repaint ``build()`` every ``interval`` seconds until the region closes.
 
-        For blocks whose content moves with wall time (spinners, sweeps): the
-        producer may block for minutes without emitting, and the frame must not
-        freeze. A no-op when inactive. ``build`` runs on the heartbeat thread
-        under the paint lock, so it must only read state its owner guards.
+        For content that moves with wall time while the producer may block
+        without emitting. ``build`` runs on the heartbeat thread under the paint
+        lock, so it must only read state its owner guards.
         """
         if self._renderer is None or self._hb_thread is not None:
             return
@@ -488,9 +466,7 @@ def sweep_row(
     pal_default = Style()
     pal = current_palette()
     ic = current_icons()
-    # Same colour logic as bar_row's live-fill / muted-empty: the lit window
-    # rides the ambient palette's LIVE role by default (motion, not meaning); a
-    # consumer wanting the metric thread passes ``fill_style=domain_styles().metric``.
+    # Same colour logic as bar_row: live role by default (motion, not meaning).
     fill = fill_style or live_style()
     track = track_style or pal.muted
     fill_ch = filled_char or ic.progress_fill
@@ -540,10 +516,7 @@ def text_row(segments: list[tuple[str, Style | None]], *, indent: str = "") -> B
 def spinner_glyph(frame: int = 0) -> str:
     """The ambient IconSet's spinner frame (``⠋`` family; ASCII ``-\\|/`` degraded).
 
-    ``frame`` selects the animation step; live consumers pass the wall-clock
-    frame (``ProgressConsumer`` + the region heartbeat) so the mark turns even
-    while the producer blocks. A caller with no clock gets frame 0, a fixed
-    "in progress" mark.
+    ``frame`` selects the animation step; a caller with no clock gets frame 0.
     """
     from painted import current_icons
 

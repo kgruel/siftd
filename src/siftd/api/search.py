@@ -936,9 +936,7 @@ def build_index(
         embed_db_path: Path to embeddings database. Uses default if not specified.
         rebuild: If True, clear and rebuild from scratch.
         verbose: Log the backend identity and per-stage notes.
-        on_progress: Optional ``ProgressEvent`` sink — a determinate chunk bar
-            for the caller to render (``siftd embed``'s live bar, a phase line
-            inside a ``doctor fix`` step, a plain line when piped).
+        on_progress: Optional ``ProgressEvent`` sink for the caller to render.
 
     Returns:
         Dict with add/remove counts and backend identity.
@@ -2100,13 +2098,10 @@ def search_view(
         executed_mode = "fts"
         chunks = _run_engine("fts")
     except IndexCompatError as exc:
-        # An unusable embeddings index (stale schema, backend drift) is drift the
-        # user must fix — but it is not a reason to refuse an answer the keyword
-        # engine can give. Hybrid degrades and the caveats layer names the remedy;
-        # `--mode semantic` still raises, because semantic is the one request that
-        # asks for vector ranking *instead of* keyword ranking, so serving keyword
-        # results would answer a different question (the CLI's explicit-mode
-        # contract: semantic without a usable index is an error, not a fallback).
+        # An unusable embeddings index is not a reason to refuse an answer the
+        # keyword engine can give, so hybrid degrades to fts and the caveats layer
+        # names the remedy. `--mode semantic` still raises: it explicitly asked for
+        # vector ranking, so a keyword result would answer a different question.
         if mode != "hybrid":
             raise
         executed_mode = "fts"

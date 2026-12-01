@@ -325,14 +325,10 @@ def _iter_config_items(obj: object, prefix: str = "") -> Iterable[tuple[str, obj
 def _warn_validation(message: str) -> None:
     """Report a config-file validation problem through the ``siftd`` logger.
 
-    A hand-rolled ``print("Warning: …")`` was the one caution in the CLI that did
-    not behave like one: it could not degrade, it ignored the live tier (a raw
-    write during an in-place frame shears every later repaint), and nothing could
-    silence or redirect it. ``config`` is a *utilities*-layer module and may not
-    import ``output`` (tests/architecture/test_imports.py), so the remedy here is
-    the other half of the house rule the lower layers already follow: log it. The
-    CLI's handler puts ``siftd`` records on stderr, and ``output.live._LogQuiesce``
-    holds them until a live frame has been deposited.
+    ``config`` is a utilities-layer module and may not import ``output``
+    (tests/architecture/test_imports.py), so this logs rather than prints;
+    the CLI's handler routes ``siftd`` records to stderr and quiesces them
+    during a live-region frame.
     """
     logging.getLogger("siftd.config").warning(message)
 
@@ -383,12 +379,9 @@ def get_config(key: str) -> str | None:
 def get_schema_default(key: str) -> str | None:
     """The schema's documented default for a dotted key, or ``None``.
 
-    ``None`` covers two cases the caller must treat the same way: an unknown key
-    (no schema entry) and a known key with no meaningful default (e.g.
-    ``embed.backend``, whose "default" is simply unconfigured). Used by
-    ``siftd config get`` to answer with the schema default instead of exiting 1
-    when a key is unset — the same table :func:`generate_config_docs` renders,
-    so the two can never drift apart.
+    ``None`` covers both an unknown key and a known key with no meaningful
+    default (e.g. ``embed.backend``). Used by ``siftd config get`` to answer
+    with the schema default instead of exiting 1 when a key is unset.
     """
     entry = _match_schema(key)
     if entry is None or not entry.default:

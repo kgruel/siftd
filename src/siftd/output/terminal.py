@@ -4,11 +4,7 @@ import os
 import sys
 from typing import TextIO
 
-# Process-wide overrides, set once at startup (``cli.__init__.main``) from a
-# ``--color`` flag / ``SIFTD_ASCII`` env / ``ui.ascii`` config — the two single
-# capability decision points (``should_use_ansi``, ``prefers_ascii``) stay the
-# only places that *compute* colour/glyph policy; an override just short-circuits
-# the computation rather than adding a second code path at every call site.
+# Process-wide overrides, set once at startup from --color / SIFTD_ASCII / ui.ascii.
 _color_override: str | None = None  # "always" | "never" | None (auto-detect)
 _ascii_override: bool | None = None  # True/False force, None auto-detect
 
@@ -16,8 +12,7 @@ _ascii_override: bool | None = None  # True/False force, None auto-detect
 def set_color_override(mode: str | None) -> None:
     """Force (or release) the colour decision — ``--color=always|never``.
 
-    ``mode`` is ``"always"``/``"never"`` to force, anything else (including
-    ``"auto"`` or ``None``) releases the override back to the TTY/``NO_COLOR``
+    Anything other than ``"always"``/``"never"`` releases the override back to
     auto-detection in :func:`should_use_ansi`.
     """
     global _color_override
@@ -27,8 +22,7 @@ def set_color_override(mode: str | None) -> None:
 def set_ascii_override(value: bool | None) -> None:
     """Force (or release) the ASCII-glyph decision — ``SIFTD_ASCII``/``ui.ascii``.
 
-    ``None`` releases the override back to the TTY/locale auto-detection in
-    :func:`prefers_ascii`.
+    ``None`` releases the override back to auto-detection in :func:`prefers_ascii`.
     """
     global _ascii_override
     _ascii_override = value
@@ -64,17 +58,10 @@ def prefers_ascii(stream: "TextIO | None" = None) -> bool:
 def ellipsis(stream: "TextIO | None" = None, *, as_ascii: bool | None = None) -> str:
     """The truncation marker for ``stream``: ``…``, or ``...`` when it can't.
 
-    One marker for the terminal. The tables ellipsize with painted's ``…``, the
-    search snippets chose per call site, and ``truncate_text`` appended ``...``
-    unconditionally — so a single screen could show a value cut three characters
-    wide and another cut one. The ASCII form is not a style choice but the same
-    degradation gate every glyph takes: a non-UTF-8 stream cannot encode ``…``.
-
-    File/machine surfaces (markdown export, HTML) keep their own literal ``...``:
-    they are not rendering to this terminal, and their text is a contract.
-
-    ``as_ascii`` overrides the gate for a renderer that already resolved it for
-    the stream it is drawing to, so the decision is still made once per render.
+    Uses the same ASCII degradation gate as every other glyph (a non-UTF-8
+    stream can't encode ``…``). File/machine surfaces (markdown export, HTML)
+    keep their own literal ``...`` regardless — their text is a wire contract.
+    ``as_ascii`` lets a caller that already resolved the gate skip recomputing it.
     """
     ascii_mode = prefers_ascii(stream) if as_ascii is None else as_ascii
     return "..." if ascii_mode else "…"
@@ -91,9 +78,8 @@ def should_use_ansi(stream: "TextIO | None" = None) -> bool:
     does not. Callers pass the result as ``print_block(..., use_ansi=...)``.
     ``stream`` defaults to ``sys.stdout``.
 
-    A process-wide override (``--color=always|never``, set once at startup via
-    :func:`set_color_override`) wins over both the TTY check and ``NO_COLOR`` —
-    an explicit flag is the clearer signal of intent.
+    A ``--color=always|never`` override (:func:`set_color_override`) wins over
+    both the TTY check and ``NO_COLOR``.
     """
     if _color_override == "always":
         return True

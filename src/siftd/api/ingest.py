@@ -22,20 +22,18 @@ from siftd.ingestion import IngestEvent, IngestStats, ingest_all
 
 logger = logging.getLogger(__name__)
 
-# The group an ingest's pre-adapter work reports under. Acquisition, adapter
-# discovery and the database open all happen before the first ``IngestEvent``,
-# and on a large corpus that silence is the longest part of the run.
+# Group for ingest's pre-adapter work (acquisition, adapter discovery, db open),
+# which happens before the first ``IngestEvent`` and can be the longest silence.
 _SETUP_GROUP = "preparing"
-# … and the group the post-ingest auto-index reports under (``build_index``
-# emits its own ``embed`` group; relabelled so one bar block reads as one run).
+# Group the post-ingest auto-index reports under (relabelled from build_index's
+# own "embed" group so one bar block reads as one run).
 _INDEX_GROUP = "embedding"
 
 
 class _SetupProgress:
     """Phase reporter for ingest's pre-adapter work (an indeterminate sweep row).
 
-    Best-effort like every other producer here: a sink that raises stops being
-    called rather than failing the ingest.
+    Best-effort: a sink that raises stops being called rather than failing the ingest.
     """
 
     def __init__(self, sink: ProgressSink | None) -> None:
@@ -349,8 +347,6 @@ def _run_ingest_locked(
 
     dropin_failures: list[tuple[Path, str]] = []
     disabled_adapters: list[str] = []
-    # Schema creation/migration happens inside create_database and can take a
-    # while on a large database — the longest stretch of the old silence.
     setup.phase("preparing the schema")
     conn = create_database(path)
     try:
@@ -411,9 +407,7 @@ def _maybe_auto_index(
     embedding failure is isolated onto ``report.error`` and never propagates. ``on_notice`` is
     invoked with the remote first-egress disclosure BEFORE the embedding call (so it precedes
     the egress); the shown-once flag is persisted only after that emission. ``on_progress``
-    receives the indexer's own event stream (relabelled to the ``embedding`` group) so the
-    tail of an ingest keeps showing progress instead of going silent once the adapter bars
-    have settled.
+    receives the indexer's event stream, relabelled to the ``embedding`` group.
     """
     from siftd.config import get_embed_auto_index
 

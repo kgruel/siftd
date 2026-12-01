@@ -25,8 +25,7 @@ if TYPE_CHECKING:
 
 # The narrowest bar still worth drawing; below this, tally cells drop instead.
 _MIN_BAR = 6
-# Rows left to the surrounding command output (its preamble, the shell prompt)
-# when deriving the frame's height budget from the terminal.
+# Rows reserved for the surrounding command output when sizing to the terminal.
 _HEIGHT_RESERVE = 4
 # Columns the bar gives up so an in-flight phase message stays readable.
 _PHASE_RESERVE = 16
@@ -73,12 +72,7 @@ def _plain_line(g: _GroupState, shape: str) -> str:
 
 
 class _Step:
-    """Handle a blocking command holds while :func:`blocking_step` runs.
-
-    ``phase`` updates the spinner's text as the work moves through stages;
-    ``finish`` sets the text the resolved ✓ row carries. Both are best-effort
-    no-ops when nothing is rendering.
-    """
+    """Handle a blocking command holds while :func:`blocking_step` runs."""
 
     def __init__(self, consumer: ProgressConsumer, group: str) -> None:
         self._consumer = consumer
@@ -95,12 +89,7 @@ class _Step:
         self._feed(text, "progress")
 
     def sink(self, prefix: str | None = None) -> ProgressSink:
-        """A ``ProgressSink`` that folds an inner producer's stream into this step.
-
-        Lets a step that calls a producer (``doctor fix`` running ``build_index``)
-        surface the inner progress as its own phase text, so there is still one
-        consumer and one block rather than a nested region.
-        """
+        """A ``ProgressSink`` that folds an inner producer's stream into this step's phase text."""
         def _sink(event: ProgressEvent) -> None:
             if event.status != "progress":
                 return
@@ -140,17 +129,13 @@ def blocking_step(
     )
     step = _Step(consumer, label)
     with consumer:
-        # Enter with no phase text: the live row shows the label beside its
-        # spinner, and the plain path stays silent until there is something to
-        # say (a bare label line is noise in a log).
+        # No phase text on entry: a bare label line is noise in a plain-path log.
         step._feed(None, "progress")
         try:
             yield step
         except BaseException:
             step._feed(f"{label}: failed", "error")
             raise
-        # ``None`` when the caller set no closing text: the live row resolves to
-        # ✓ beside the label, and the plain path prints nothing extra.
         step._feed(step._final, "done")
 
 
@@ -195,8 +180,7 @@ class ProgressConsumer:
         self._plain_last: float | None = None
         self._plain_prev: str | None = None
         self._t0 = clock()
-        # Guards _groups: feed() runs on the producer thread, _block() also
-        # runs on the heartbeat thread.
+        # Guards _groups: feed() runs on the producer thread, _block() on the heartbeat thread.
         self._state_lock = threading.Lock()
 
     @property
@@ -241,12 +225,10 @@ class ProgressConsumer:
             if event.tally:
                 g.tally = dict(event.tally)
             g.status = event.status
-            # ``message`` is the group's *current* phase: an event without one
-            # clears it, so a stale "uploading 40%" never outlives its phase.
             g.message = event.message
         if self._live.active:
             # Pass the builder, not a block: the region builds it under its paint
-            # lock (only if the throttle lets it through).
+            # lock, only if the throttle lets it through.
             self._live.update(self._block, force=event.terminal)
         elif self._plain is not None:
             self._feed_plain(event)
@@ -254,18 +236,10 @@ class ProgressConsumer:
     # --- the plain (non-TTY) path ------------------------------------------
 
     def _feed_plain(self, event: ProgressEvent) -> None:
-        """One line per resolved group, plus a slow heartbeat line while working.
-
-        The degraded tier is not "no feedback": a piped ``siftd embed`` or a cron
-        ``ingest`` still wants to see that something is happening and what it
-        finished with. Resolutions (done / error / skipped) always print; in-flight
-        events print at most every ``plain_interval`` seconds, so a producer that
-        emits per batch does not flood a log file.
-        """
+        """One line per resolved group; in-flight lines rate-limited to ``plain_interval``."""
         assert self._plain is not None
-        # ``steps`` phases are discrete stages a few per operation, so each new
-        # one prints; ``bars`` events arrive per batch, so in-flight ones are
-        # rate-limited. Either way a repeat of the last line is dropped.
+        # ``bars`` events arrive per batch, so rate-limit in-flight lines; ``steps``
+        # phases are already a few per operation, so each one prints.
         if event.status == "progress" and self.shape != "steps":
             now = self._clock()
             if self._plain_last is not None and (now - self._plain_last) < self._plain_interval:
@@ -345,12 +319,9 @@ class ProgressConsumer:
                 tally_w[key] = max(tally_w.get(key, 0), display_width(text))
         count_w = max((len(f"{g.index or 0}/{g.total}") for g in items if g.total), default=0)
 
-        # Width budget from the real trailing cells, not a fixed guess: a row
-        # wider than the terminal soft-wraps and every relative-addressed repaint
-        # then lands a row off (the tear). Keep the last column spare (autowrap),
-        # give the bar what is left (capped at 28), and if even a minimum bar
-        # does not fit, drop tally cells from the end — the leftmost cells are
-        # the producer's most important.
+        # A row wider than the terminal soft-wraps, tearing every relative-addressed
+        # repaint. Size the bar to the real trailing cells (capped at 28) and drop
+        # tally cells from the end, leftmost first, if even a minimum bar won't fit.
         budget = width - 1
         keys = list(tally_w)
 
@@ -369,11 +340,10 @@ class ProgressConsumer:
 
         label_width = min(label_width, max(1, budget - 2 - _MIN_BAR - _max_trail([], phase=False)))
         fixed = label_width + 2
-        # Tally cells drop only for lack of room for themselves (a phase is
-        # truncated, never the reason a count disappears) …
+        # Tally cells drop for lack of room for themselves; the bar yields length
+        # to the phase text before the phase gets truncated.
         while keys and fixed + _MIN_BAR + _max_trail(keys, phase=False) > budget:
             keys.pop()
-        # … but the bar yields length to the phase before the phase is cut.
         bar_width = self._bar_width or max(_MIN_BAR, min(28, budget - fixed - _max_trail(keys, phase=True)))
         shown = set(keys)
 
@@ -452,12 +422,7 @@ class ProgressConsumer:
         used: int,
         width: int,
     ) -> list[tuple[str, Style | None]]:
-        """Trailing cells for an in-flight bar: ``<segments>  <spinner> <phase>``.
-
-        The group's ``message`` is its current phase (push: ``uploading 43%`` /
-        ``remote merging``) and rides after the spinner, muted, truncated to the
-        terminal width — an over-wide row wraps and tears the in-place frame.
-        """
+        """Trailing cells for an in-flight bar: ``<segments>  <spinner> <phase>``, truncated to width."""
         from painted import current_icons, current_palette
         from painted.core._text_width import display_width, truncate_ellipsis
 

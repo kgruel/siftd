@@ -4,13 +4,8 @@ from siftd.doctor.contract import CheckContext, CheckCost, Finding
 class OrphanedChunksCheck:
     """Detects embedding chunks whose conversations no longer exist in the main DB.
 
-    Not an index-compat verdict (`index_compat_issues` doesn't cover it -- a
-    schema-current index can still carry orphaned chunks), but the fix shares
-    `storage.embeddings`'s cheap command: a plain `siftd embed` prunes every
-    conversation missing from the main DB on every incremental run, before it
-    decides whether there is anything new to index (the indexer's `to_prune`
-    sweep). A full `--rebuild` re-embeds the whole corpus for nothing a plain
-    run doesn't already do here.
+    A plain `siftd embed` already prunes these on every incremental run, so the
+    fix is that cheap command, not a full `--rebuild`.
     """
 
     name = "orphaned-chunks"

@@ -167,12 +167,8 @@ def error(subject: str, *, detail: str | None = None, hint: str | None = None,
 
 
 # --- interruption ----------------------------------------------------------
-#
-# Ctrl+C can land in any command, but only the command knows whether anything
-# survives the interruption worth resuming. Rather than teach ``main``'s handler
-# about every command, a command wraps the stretch where a resume claim could be
-# true; the hint is resolved as the interrupt passes through (the block has
-# unwound long before the handler runs) and parked here for ``interrupted``.
+# A command wraps the stretch where a resume claim could be true; the hint is
+# resolved as the interrupt passes through and parked here for ``interrupted``.
 _pending_hint: str | None = None
 
 
@@ -180,12 +176,9 @@ _pending_hint: str | None = None
 def interrupt_hint(provider: Callable[[], str | None]) -> Iterator[None]:
     """Offer a resume hint for a Ctrl+C raised inside this block.
 
-    ``provider`` is consulted when the interrupt passes — not at registration —
-    so it can answer from state the run has since accumulated: push only claims
-    a resume once a window has actually been delivered and its revisions
-    recorded. Returning ``None`` means "nothing truthful to say" and the
-    interrupted line goes out bare. The innermost block to produce a hint wins;
-    an outer block's hint survives an inner one that had nothing to say.
+    ``provider`` is called when the interrupt passes (not at registration), so
+    it can answer from accumulated state; ``None`` means no hint. The innermost
+    block to produce a hint wins.
     """
     global _pending_hint
     try:
@@ -199,12 +192,7 @@ def interrupt_hint(provider: Callable[[], str | None]) -> Iterator[None]:
 
 
 def interrupted() -> None:
-    """The one line a Ctrl+C leaves behind (⚠, stderr), plus any resume hint.
-
-    Exiting 130 in silence left the user unable to tell a finished run from an
-    abandoned one — especially behind a live region, whose settled frame stays on
-    screen looking like a result.
-    """
+    """The one line a Ctrl+C leaves behind (⚠, stderr), plus any resume hint."""
     global _pending_hint
     hint, _pending_hint = _pending_hint, None
     warning("Interrupted.", hint=hint)

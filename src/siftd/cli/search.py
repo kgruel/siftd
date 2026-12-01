@@ -211,8 +211,7 @@ def cmd_search(args) -> int:
             "db_path": db,
             "n": args.limit,
             "mode": search_mode,
-            # Annotation (stripped before the call and off the wire): what the user
-            # asked for, so caveats can tell a chosen engine from a resolved one.
+            # What the user asked for, so caveats can tell a chosen engine from a resolved one.
             "requested_mode": requested_mode,
             "workspace": filters.workspace,
             "model": filters.model,
@@ -319,9 +318,7 @@ def cmd_search(args) -> int:
     from siftd.output.painted_bridge import emit_output
 
     emit_output(output)
-    # Caveats ride the status vocabulary on stderr (the same call the
-    # empty-result branch above makes) for the terminal rendering only: json and
-    # markdown carry their caveats inside the payload they just printed.
+    # Terminal rendering only; json/markdown carry caveats inside their payload.
     if not isinstance(output, (str, dict)):
         status.caveats(caveats)
 

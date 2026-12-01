@@ -82,18 +82,13 @@ class OpSpec:
 # ``around``/``turns``/``view``/``sort``/``select``/``threshold``/``full`` ARE
 # recipe params on ``search_view`` (Slice 4), so they are not excluded locally
 # and travel on the wire.
-# ``requested_mode`` is an annotation, not an argument: the engine selector as the
-# user *asked for it* (auto|fts|semantic|hybrid), kept beside the resolved ``mode``
-# so the caveats layer can tell a chosen FTS search from a resolved one (I7).
-# search_view doesn't take it (local_excludes), but it DOES travel on the wire
-# (not in wire_excludes below): without it the server only sees the already-
-# *resolved* ``mode`` and re-derives explicitness from that, which disagrees
-# with the client whenever the client pre-resolved "auto" against its own
-# (possibly different) embeddings availability before delegating. An older
-# server that doesn't declare the param drops it silently (Litestar's
-# undeclared-query-param behavior); an older client that doesn't send it
-# leaves the server's own ``requested_mode = mode`` fallback in place — see
-# ``serve/routes.py:search_route``.
+# ``requested_mode`` is an annotation, not an argument: the engine the user asked
+# for (auto|fts|...), kept beside the resolved ``mode`` so caveats can tell a
+# chosen engine from a resolved one. search_view doesn't take it (local_excludes)
+# but it DOES travel on the wire (not in wire_excludes below) — the server needs
+# it to re-derive explicitness rather than just seeing the resolved ``mode``. An
+# older server drops it silently; an older client leaves the server's own
+# ``requested_mode = mode`` fallback in place — see ``serve/routes.py:search_route``.
 _LOCAL_FN_EXCLUDE_SEARCH = frozenset({"action", "requested_mode"})
 _WIRE_EXCLUDE_COMMON = frozenset({"db_path", "around"})
 

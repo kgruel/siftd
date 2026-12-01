@@ -337,18 +337,9 @@ def embedding_egress_notice(embed_db: Path | None = None) -> Iterator[None]:
 
 
 def usage_error(subject: str, *forms: str) -> int:
-    """Report a malformed invocation: one ✗ status line plus the accepted forms.
+    """Report a malformed invocation: one ✗ status line plus the accepted forms, on stderr.
 
-    The commands whose arguments argparse can't type-check — ``tag``'s positional
-    grammar, ``copy``'s resource/name pair — each hand-wrote a block of
-    ``print("Usage: …")`` lines on **stdout**, which is both a different
-    vocabulary from every other failure (no glyph, no colour, no ASCII
-    degradation) and the wrong stream: a usage error is not the answer, and a
-    script piping ``siftd tag …`` would have parsed it as one.
-
-    One call expresses both halves — what is wrong (``status.error``) and what
-    the accepted calls look like (an indented listing) — both on stderr. Returns
-    1, the exit code these sites already used.
+    Returns 1.
     """
     import sys
 

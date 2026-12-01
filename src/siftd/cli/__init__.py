@@ -30,11 +30,8 @@ from siftd.paths import db_path
 class _StderrHandler(logging.StreamHandler):
     """A StreamHandler bound to *the current* ``sys.stderr``, not the one at creation.
 
-    ``logging.StreamHandler()`` captures ``sys.stderr`` once. Anything that later
-    swaps the stream (pytest's capture between tests, a caller redirecting
-    stderr) leaves the handler writing to a stale — possibly closed — object,
-    surfacing as "--- Logging error ---" tracebacks. Resolving per emit is the
-    stream every other stderr write here (``status.*``) already uses.
+    Plain ``StreamHandler()`` captures ``sys.stderr`` once, so a later stream
+    swap (pytest's capture, a redirect) leaves it writing to a stale object.
     """
 
     @property  # type: ignore[override]
@@ -234,8 +231,7 @@ def _render_version() -> None:
     p = current_palette()
     ds = domain_styles()
     dash = " - " if as_ascii else " — "
-    # The capability line's separator degrades the same way the sentence's dash
-    # does (P6: it used to stay " · " in ASCII mode while the dash degraded).
+    # The capability line's separator degrades the same way the sentence's dash.
     bullet = " - " if as_ascii else " · "
 
     sentence = row_line([
@@ -330,12 +326,8 @@ def _build_parser() -> argparse.ArgumentParser:
 def _prescan_color_flag(argv: list[str]) -> str | None:
     """Pull ``--color``'s value out of ``argv`` without a full parse.
 
-    ``--color`` has to take effect before ``-h``/``--help`` render — and
-    argparse's built-in help action exits *inside* ``parse_known_args``, before
-    ``main`` ever sees the parsed namespace. This mirrors the existing ascii/theme
-    setup, which already runs before ``_build_parser()`` for the same reason. The
-    full parser still declares ``--color`` (for ``--help`` listing and validation
-    of a bad value); this prescan only needs to catch a *valid* mode early.
+    Needed because argparse's ``-h``/``--help`` exits inside ``parse_known_args``,
+    before ``main`` sees the parsed namespace.
     """
     mode = None
     for i, tok in enumerate(argv):
@@ -349,10 +341,7 @@ def _prescan_color_flag(argv: list[str]) -> str | None:
 
 
 def _resolve_ascii_override() -> bool | None:
-    """``SIFTD_ASCII`` env, then ``ui.ascii`` config — first set wins; else ``None``
-    (auto-detect). Resolved once at startup (like ``--color``'s prescan) rather
-    than per-call, so a config read doesn't happen on every glyph decision.
-    """
+    """``SIFTD_ASCII`` env, then ``ui.ascii`` config — first set wins; else ``None`` (auto-detect)."""
     import os
 
     env = os.environ.get("SIFTD_ASCII")

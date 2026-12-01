@@ -75,8 +75,7 @@ def _summary_segments(
     return segments
 
 
-# Rows the live panel keeps for its own chrome and the surrounding command
-# output: the progress bar, the blank separator, and headroom for the prompt.
+# Rows reserved for the panel's own chrome (bar + separator) and prompt headroom.
 _PANEL_RESERVE = 5
 
 

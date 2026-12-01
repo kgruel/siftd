@@ -66,14 +66,7 @@ _logger = logging.getLogger(__name__)
 
 
 class _IndexProgress:
-    """Emits ``ProgressEvent``\\s for an embeddings build (the ``_PushProgress`` shape).
-
-    The build used to narrate itself with ``print()`` straight to stdout — a
-    lower layer deciding what a terminal looks like, invisible to ``--json``,
-    unaware of the live tier, and doubled by the CLI's own completion line. It
-    now emits the one typed stream instead and every surface renders it: the
-    determinate chunk bar for ``siftd embed``, a phase line inside a
-    ``doctor fix`` step, a plain line per interval when piped.
+    """Emits ``ProgressEvent``\\s for an embeddings build.
 
     One group (``"embed"``), ``index``/``total`` in chunks, and a tally of
     chunks stored / conversations completed. Emission is best-effort: a sink
@@ -138,9 +131,7 @@ class IncrementalCompatError(DriftError):
 
     Covers a stale schema (v1), a partial/undescribed index (chunks with no identity
     metadata), and a backend/model mismatch — each remediated by config change or a
-    rebuild, never a silent mix. Facts in the message, remedy on ``hint``, both from
-    :func:`siftd.storage.embeddings.index_compat_issues` — the same source `search`,
-    `embed --status` and `doctor` read.
+    rebuild, never a silent mix.
     """
 
     def __init__(self, message: str, *, hint: str | None = None, kind: str | None = None):
@@ -175,8 +166,8 @@ class EmbedIndexStatus:
     configured_usable: bool
     configured_reason: str
     index_exists: bool
-    # True when the index's remedy actually re-embeds the corpus. A v2 index
-    # (upgradable in place by `siftd embed`) is NOT a rebuild — see ``compat``.
+    # True only when the remedy actually re-embeds the corpus — a v2 index
+    # upgrades in place and is NOT a rebuild (see ``compat``).
     needs_rebuild: bool
     stored_backend: str | None
     stored_model: str | None
@@ -191,9 +182,8 @@ class EmbedIndexStatus:
     # The ``embed.backend`` config token for the stored backend (``remote:`` stripped),
     # so a mismatch hint can name the exact value to restore.
     stored_backend_config: str | None = None
-    # Every incompatibility of the built index, worst-first, each carrying the one
-    # remedy (:func:`siftd.storage.embeddings.index_remedy`) that `search` and
-    # `doctor` also report. Empty for a healthy or unbuilt index.
+    # Every incompatibility of the built index, worst-first. Empty for a healthy
+    # or unbuilt index.
     compat: list = field(default_factory=list)
     chunk_counts: dict[str, int] = field(default_factory=dict)
     conversations_indexed: int = 0
@@ -228,11 +218,9 @@ def build_embeddings_index(
         db_path: Path to the main database. Uses the configured default if omitted.
         embed_db_path: Path to the embeddings database. Uses the default if omitted.
         rebuild: If True, clear everything and rebuild from scratch.
-        verbose: Log the backend identity and per-stage notes (``siftd`` logger,
-            never stdout — the terminal shape is the caller's to choose).
-        on_progress: Optional ``ProgressEvent`` sink — a determinate chunk bar
-            (``index``/``total`` chunks, tally of chunks + conversations) with a
-            phase message per stage.
+        verbose: Log the backend identity and per-stage notes via the ``siftd``
+            logger (never stdout).
+        on_progress: Optional ``ProgressEvent`` sink for a determinate chunk bar.
 
     Returns:
         IndexStats with add/remove counts and backend identity.
@@ -445,9 +433,7 @@ def build_embeddings_index(
             conversations_pruned=len(to_prune),
         )
     except BaseException:
-        # Resolve the bar to ✗ rather than leaving a spinner frozen mid-fill in
-        # scrollback (the consumer deposits whatever the last frame said).
-        progress.failed()
+        progress.failed()  # resolve the bar to ✗ rather than leaving it frozen
         raise
     finally:
         # The seed is this RUN's expectation, not the backend's own knowledge: the backend
@@ -545,12 +531,8 @@ def _validate_incremental_compat(conn, backend) -> str | None:
 
     stored_schema = get_meta(conn, "schema_version")
 
-    # Upgrade first, then validate what's left: the write path CAN perform the
-    # cheap remedy the read paths only name (v2 → v3 derives `chunk_events` from
-    # `source_ids`), so a described v2 index converges to current here and raises
-    # nothing. The dimension comparison runs before the build re-stamps the
-    # current dimension over the stored one; a remote backend that hasn't learned
-    # its width yet (None) can't conflict and is seeded by the caller.
+    # Upgrade first, then validate what's left: a described v2 index converges
+    # to current here (in place) and raises nothing.
     upgrade: str | None = None
     if stored_schema is not None and int(stored_schema) < SCHEMA_VERSION:
         try:
@@ -637,12 +619,9 @@ def embed_index_status(
         stored_dim = get_meta(embed_conn, "dimension")
         indexed_state = get_indexed_state(embed_conn)
 
-        # Tri-state honesty: an empty index (no chunks) is "unbuilt", never incompatible —
-        # an incremental `siftd embed` suffices — so compat is evaluated only for a
-        # *populated* index. The verdict comes from index_compat_issues, the same source
-        # `search` and `doctor` read, so --status can't prescribe a different remedy (B3)
-        # or report "healthy" moments before IncrementalCompatError. No live backend is
-        # resolved here (status stays cheap), so no dimension is compared.
+        # An empty index (no chunks) is "unbuilt", never incompatible, so compat is
+        # evaluated only for a *populated* index. No live backend is resolved here
+        # (status stays cheap), so no dimension is compared.
         compat = (
             index_compat_issues(
                 current_schema_version=SCHEMA_VERSION,
@@ -655,8 +634,8 @@ def embed_index_status(
             if populated
             else []
         )
-        # needs_rebuild is now the honest question — does the remedy re-embed the corpus?
-        # A v2 index upgrades in place (`siftd embed`), so it is NOT a rebuild.
+        # needs_rebuild: does the remedy re-embed the corpus? A v2 index upgrades
+        # in place, so it is NOT a rebuild.
         needs_rebuild = any(issue.remedy.rebuilds for issue in compat)
         backend_mismatch = any(
             issue.kind in ("backend-mismatch", "model-mismatch") for issue in compat

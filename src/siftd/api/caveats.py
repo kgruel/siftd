@@ -676,14 +676,11 @@ def _fts_stale_caveats(op, result, ctx: ProducerContext) -> list[Finding]:
 # ---------------------------------------------------------------------------
 
 def _should_nudge_install(op) -> bool:
-    """Is "install embeddings" an honest suggestion for this FTS-mode search? (I7)
+    """Is "install embeddings" an honest suggestion for this FTS-mode search?
 
     Only when the user *didn't choose* keyword search and semantic ranking is
-    genuinely out of reach. ``mode`` is the resolved engine, so it can't answer
-    this alone: ``requested_mode`` carries what was asked for (``"auto"`` or
-    absent = the engine was resolved for the user). An installed-but-unindexed
-    backend is the ``embeddings-stale`` producer's nudge (``siftd embed``), not
-    this one's.
+    genuinely out of reach. ``requested_mode`` carries what was literally asked
+    for, since ``mode`` is the already-resolved engine.
     """
     requested = op.params.get("requested_mode")
     if requested is not None and requested != "auto":
@@ -731,7 +728,7 @@ def _search_mode_degraded_caveats(op, result, ctx: ProducerContext) -> list[Find
     the same install-embeddings nudge plus turn-position provenance, so they're
     mutually exclusive at the producer level (avoids hint-cap collision). Also
     suppressed when FTS was the user's own choice or embeddings are installed
-    (I7) — see :func:`_should_nudge_install`.
+    (see :func:`_should_nudge_install`).
 
     ``result`` is the ``SearchView``; ``.results`` is the post-recipe row set.
     """
@@ -741,7 +738,7 @@ def _search_mode_degraded_caveats(op, result, ctx: ProducerContext) -> list[Find
         return []
     if op.params.get("around") is not None:
         return []
-    # I7: don't sell what the user declined or already owns.
+    # Don't sell what the user declined or already owns.
     if not _should_nudge_install(op):
         return []
 
@@ -764,9 +761,8 @@ def _search_degraded_unreachable_caveats(op, result, ctx: ProducerContext) -> li
     ``SearchView.executed_mode == "fts"`` while the requested mode stayed
     hybrid/semantic. The two are mutually exclusive on ``op.params["mode"]``.
 
-    Also distinct from ``search-index-incompatible``: that degrade records a
-    ``degraded_reason``, and the backend may be perfectly reachable, so this
-    producer yields rather than misattribute the cause.
+    Also distinct from ``search-index-incompatible`` (that degrade records a
+    ``degraded_reason`` and the backend may be reachable).
 
     Owner-scoped requests receive no caveats at all (the multi-tenant guard blanks
     them), so for those the envelope ``mode`` field is the only honest channel — this
@@ -777,7 +773,7 @@ def _search_degraded_unreachable_caveats(op, result, ctx: ProducerContext) -> li
     if op.params.get("mode") not in ("hybrid", "semantic"):
         return []
     if getattr(result, "degraded_reason", None):
-        return []  # an unusable index, not an unreachable backend — see above
+        return []  # an unusable index, not an unreachable backend
     return [Finding(
         check="search-degraded-unreachable",
         severity="warning",
@@ -804,8 +800,7 @@ def _search_fts5_around_turn_index_caveats(op, result, ctx: ProducerContext) -> 
     if op.params.get("around") is None:
         return []
 
-    # The provenance is always worth stating; the install nudge only when it's
-    # honest (I7 — same gate as search-mode-degraded).
+    # The provenance is always worth stating; the install nudge only when honest.
     message = (
         "Turn positions for --around derived from FTS5 match position (no embeddings). "
         "In semantic mode these may differ"

@@ -137,13 +137,7 @@ def _install_commands(extra: str, *, source_path: str | None = None) -> dict[str
 
 
 def _outcome(subject: str, lead: str, steps: list[str]) -> None:
-    """A ✓ line plus the commands that follow from it.
-
-    The shape every install outcome wanted: one status line (glyph, colour,
-    stdout) and an indented listing of next steps — instead of a single
-    embedded-newline `print` whose second line looked like nothing else in the
-    CLI and whose indentation was hand-typed.
-    """
+    """A ✓ line plus an indented listing of next steps."""
     from siftd.output.listing import print_lines
 
     status.confirm(subject)

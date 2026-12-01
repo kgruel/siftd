@@ -15,11 +15,8 @@ logger = logging.getLogger(__name__)
 def _warn(message: str) -> None:
     """A plugin-load caution through the ``siftd`` logger.
 
-    Replaces hand-rolled ``print("Warning: …", file=sys.stderr)`` lines: same
-    severity and stream, but silenceable, and held off an in-place progress frame
-    by ``output.live._LogQuiesce`` instead of tearing it. Discovery is a
-    utilities-layer module and may not import ``output``, so logging — not the
-    status vocabulary — is its half of the house rule.
+    Discovery is a utilities-layer module and may not import ``output``, so
+    this logs rather than printing.
     """
     logger.warning(message)
 

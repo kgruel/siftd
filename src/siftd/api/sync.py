@@ -81,11 +81,8 @@ class _PushProgress:
     The ``conversations``/``bytes`` tally counts up across windows either way.
 
     Within a window it reports the *phase* as the event message — ``slicing``,
-    ``uploading 43%``, ``remote merging`` — because one window (local slice,
-    upload, server-side merge) can take minutes, and a bar that only moves at
-    window boundaries reads as a hang. Phase events are non-terminal (they ride
-    the renderer's throttle); the renderer's heartbeat keeps the spinner turning
-    in between.
+    ``uploading 43%``, ``remote merging`` — since a single window can take
+    minutes and a bar that only moves at window boundaries reads as a hang.
 
     Emission is best-effort: a sink that raises must never break a push (the
     transport is the point, the bar is decoration), so ``_emit`` swallows.
@@ -160,14 +157,9 @@ class _PushProgress:
 class _PullProgress:
     """Emits ``ProgressEvent``\\s for a pull — one indeterminate sweep with phases.
 
-    Pull transfers one streamed blob, so there is no honest denominator and no
-    per-window tick; what it does have is a sequence of long stages, and the
-    transports report them through :meth:`phase` (``connecting``, ``receiving``,
-    ``merging``). Bytes received ride the tally as they grow, so even a long
-    single-phase stretch shows motion.
-
-    Best-effort, like ``_PushProgress``: a sink that raises is dropped rather
-    than allowed to fail the transfer.
+    Pull transfers one streamed blob, so there is no honest denominator, only a
+    sequence of stages reported through :meth:`phase` (connecting/receiving/merging).
+    Best-effort, like ``_PushProgress``: a sink that raises is dropped.
     """
 
     def __init__(self, sink: ProgressSink | None) -> None:
@@ -213,10 +205,8 @@ class _PullProgress:
 def is_http_target(path: str) -> bool:
     """True if a sync target string is an HTTP(S) URL rather than a host:path pair.
 
-    The one place that knows an HTTP remote stores its URL in ``path`` with
-    ``host`` left ``None`` — callers outside this module (the CLI's ``db
-    remote add``/``list``) reuse this instead of re-deriving the ``host is
-    None`` heuristic, which can't tell "local path" from "URL remote" apart.
+    An HTTP remote stores its URL in ``path`` with ``host`` left ``None``; this
+    is the one place that distinction is made, reused by callers outside this module.
     """
     return path.startswith(("http://", "https://"))
 
@@ -786,9 +776,8 @@ def _push_slice_http(
     """Stream-POST a pre-built slice file. Returns the httpx Response.
 
     Raises SyncError on ConnectError; callers check status_code for 4xx/5xx.
-    With ``progress``, reports upload percentage per chunk and flips to
-    ``remote merging`` once the body is fully sent (the server is then working
-    on it — the wait that otherwise looks like a hang).
+    With ``progress``, reports upload percentage per chunk, then "remote merging"
+    once the body is fully sent.
     """
     import httpx
 
@@ -1088,12 +1077,8 @@ def sync_pull(
     effective_since = _resolve_pull_since(since, pull_all, remote, current_sig)
     should_update_last_pull = since is None
 
-    # Pull has no per-window granularity (one streamed blob), so it is one
-    # indeterminate sweep that resolves to the count — but the sweep alone said
-    # nothing about *which* minutes-long stage was running. The transports now
-    # report their phase (connecting / receiving / merging), which is the only
-    # honest progress a single streamed transfer has. Best-effort: a rendering
-    # fault must not break the transfer (mirrors _PushProgress._emit).
+    # One indeterminate sweep (no per-window granularity); transports report
+    # their phase (connecting / receiving / merging). Best-effort, like _PushProgress.
     progress = _PullProgress(on_progress)
 
     progress.phase("connecting", terminal=True)
@@ -1215,9 +1200,7 @@ async def _pull_ssh(
     try:
         progress.phase(f"connecting to {hostname}", terminal=True)
         async with asyncssh.connect(hostname, **connect_opts) as conn:
-            # One await covers the remote slice and the whole transfer: asyncssh's
-            # run() exposes no byte-level granularity, so the phase is the
-            # feedback and the renderer's heartbeat keeps it moving.
+            # asyncssh's run() exposes no byte-level granularity; one phase covers it.
             progress.phase("receiving", terminal=True)
             result = await conn.run(
                 send_cmd, encoding=None, timeout=command_timeout,
@@ -1400,9 +1383,7 @@ def _pull_http(
                     ) as tmp:
                         tmp_path = Path(tmp.name)
                         size_bytes = 0
-                        # The one place a pull has real byte-level progress. These
-                        # events are non-terminal, so they ride the renderer's
-                        # throttle instead of forcing a paint per MiB.
+                        # Non-terminal events ride the renderer's throttle, not a paint per MiB.
                         for chunk in resp.iter_bytes(chunk_size=SYNC_HTTP_CHUNK_SIZE):
                             tmp.write(chunk)
                             size_bytes += len(chunk)
