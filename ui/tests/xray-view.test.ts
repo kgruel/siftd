@@ -73,6 +73,18 @@ test('a RELATED row\'s workspace is never cut (X13): its column the longest show
   expect(lineOf(papers, 'testId=`related-${r.id}`') + lineOf(papers, 'link href=`/c/${r.id}${query}`')).toContain('min-height=30');
 });
 
+test('FILES not recorded says so in the paper\'s head too (X18): no counts, no other conversations; the note follows', () => {
+  const papers = xray.slice(xray.indexOf('component Papers'), xray.indexOf('// How a file was touched'));
+  expect(lineOf(papers, 'PaperHead(name="files"')).toContain('facts=filesFacts(files.status, files.recorded, files.files.length, files.sharing, files.shared.length)');
+  const fn = xray.slice(xray.indexOf('fn filesFacts('), xray.indexOf('// How a file was touched'));
+  // Not recorded is decided before any count is written.
+  expect(fn).toContain('not recorded ? "not recorded" : `${n} touched');
+  expect(fn.indexOf('not recorded ?')).toBeLessThan(fn.indexOf('touched'));
+  // The note stands right under the head.
+  const files = papers.slice(papers.indexOf('testId="paper-files-open"'), papers.indexOf('for f in files.files'));
+  expect(files.indexOf('PaperHead(name="files"')).toBeLessThan(files.indexOf('if not files.recorded'));
+});
+
 test('a paper opened out of sight is a sheet under the head (X11): over the transcript, opaque, its own scroll, at most 60%; the transcript never moves', () => {
   // A paper's key decides: the ruled section at the transcript's top while that is in view, else the sheet.
   expect(reader).toContain('press=paper(p))');

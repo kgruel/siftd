@@ -327,7 +327,7 @@ component Papers
     column gap=22 testId="papers-open"
       if papers.split(",").includes("files")
         column gap=0 testId="paper-files-open"
-          PaperHead(name="files", facts=(files.status != "ready" ? "the server keeps no record of files" : `${files.files.length} touched (r read, e edited, w written) · ${sharedSaid(files.sharing, files.shared.length)}`))
+          PaperHead(name="files", facts=filesFacts(files.status, files.recorded, files.files.length, files.sharing, files.shared.length))
           if not files.recorded
             text (files.note != "" ? files.note : "This service edits files through the shell; no file calls are recorded.") font-size=13 font-style="italic" color="ink.soft" padding="8px 0" border-bottom="1px solid var(--line.soft)"
           for f in files.files.slice(0, 40) key=f.path
@@ -394,6 +394,12 @@ component Papers
                   text s.title font-size=13.5 color=(s.self ? "kept.ink" : "ink") flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
                   text `${s.turns} ${s.turns == 1 ? "turn" : "turns"}` class=Fact font-size=11 color="ink.soft" flex="none"
                   text s.cost class=Fact font-size=11.5 color="ink" flex="none" width=60 text-align="right"
+
+// The FILES paper's head. Where the service does not record which files it touched (Codex edits through the shell),
+// the head says so and nothing else: no counts, no other conversations (a count of nothing recorded reads as a
+// measurement of none). The note beneath says why (ruling X18).
+fn filesFacts(status: string, recorded: bool, n: number, sharing: string, shared: number): string =
+  status != "ready" ? "the server keeps no record of files" : not recorded ? "not recorded" : `${n} touched (r read, e edited, w written) · ${sharedSaid(sharing, shared)}`
 
 // How a file was touched, compactly (the paper's head says r, e and w): `12r 4e 1w`.
 fn opsOf(r: number, e: number, w: number): string = [r > 0 ? `${r}r` : "", e > 0 ? `${e}e` : "", w > 0 ? `${w}w` : ""].filter(x => x != "").join(" ")
