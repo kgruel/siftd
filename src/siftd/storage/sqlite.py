@@ -4330,6 +4330,69 @@ def get_models_without_pricing(conn: sqlite3.Connection) -> list[dict]:
     return [{"model_name": row[0], "provider_name": row[1]} for row in cur.fetchall()]
 
 
+def unpriced_models_for_conversations(
+    conn: sqlite3.Connection, conversation_ids: list[str]
+) -> list[dict]:
+    """Which models of *these* conversations the pricing table cannot price.
+
+    The list-page caveat only needs the rows it is about to show, but
+    `get_models_without_pricing` answers corpus-wide: it scans `event_response`
+    (1.8M rows on the production anchor) and builds a temp B-tree for the inner
+    `DISTINCT` — 13.1 s cold / 1.8 s warm on the server, on every list page that has
+    an unpriced row.
+
+    Same price rule, same fragments (`usage_model_id_sql`, `price_join_sql`,
+    `price_is_complete_sql`, the `conversation_model_usage` union), so "unpriced" here
+    still cannot disagree with `cost IS NULL` in the rollup. The only difference is
+    the predicate: this form asks about the page's conversations, the global form asks
+    about the corpus. That is stricter (a model unpriced only in *other* conversations
+    no longer flags these rows), which is the right question for a caveat explaining
+    *this* row's missing cost.
+
+    `usage_model_id_sql(correlated=True)` because this is the scoped shape: the set
+    form reads every attribute row of the billed-model keys no matter how few
+    conversations are asked about (see its docstring).
+
+    Not answered from the S7 tier (`usage_by_conv_model`): the tier is a cache, and
+    while `rollups` is dirty — an old build's write, or before the first write after an
+    upgrade — it can be empty or stale, which would make the caveat disappear rather
+    than become slow. The raw form reads committed rows.
+    """
+    if not conversation_ids or not table_exists(conn, "pricing"):
+        return []
+
+    ids = list(dict.fromkeys(conversation_ids))
+    marks = ", ".join("?" * len(ids))
+    session_models = ""
+    if table_exists(conn, "conversation_model_usage"):
+        session_models = f"""UNION SELECT u.model_id, p.id, h.source
+            FROM conversation_model_usage u
+            JOIN conversations c ON c.id = u.conversation_id
+            JOIN harnesses h ON h.id = c.harness_id
+            LEFT JOIN providers p ON p.name = h.source
+            WHERE u.conversation_id IN ({marks})"""
+    params = [*ids, *ids] if session_models else [*ids]
+    cur = conn.execute(f"""
+        SELECT DISTINCT m.name AS model_name, COALESCE(p.name, 'unknown') AS provider_name
+        FROM (
+            SELECT DISTINCT {usage_model_id_sql("er", correlated=True)} AS model_id,
+                   er.provider_id, h.source AS source
+            FROM event_response er
+            JOIN events e ON e.id = er.event_id
+            LEFT JOIN conversations c ON c.id = e.conversation_id
+            LEFT JOIN harnesses h ON h.id = c.harness_id
+            WHERE e.conversation_id IN ({marks})
+            {session_models}
+        ) r
+        JOIN models m ON m.id = r.model_id
+        LEFT JOIN providers p ON p.id = r.provider_id
+        {price_join_sql("r", "pr")}
+        WHERE NOT {price_is_complete_sql("pr")}
+        ORDER BY provider_name, m.name
+    """, params)
+    return [{"model_name": row[0], "provider_name": row[1]} for row in cur.fetchall()]
+
+
 def get_priced_models_without_provenance(conn: sqlite3.Connection) -> list[dict]:
     """Get models that are priced but whose pricing row has no reference provenance.
 

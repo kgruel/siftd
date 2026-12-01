@@ -1042,6 +1042,54 @@ new dependency). Per decision 2 (shim, adopt only if material, byte-identical ou
 where a hash depends on it) the honest verdict is **decline**: the store dominates,
 and there is no measured case where JSON decode does.
 
+### S9 — the pricing caveat asks about the page, not the corpus
+
+`_pricing_caveats` (`api/caveats.py`) runs whenever a listed row has `cost is None` at
+depth ≥3, and it answered with `get_models_without_pricing(conn)`: `SELECT DISTINCT`
+over `event_response` (1.8M rows on the anchor) plus a temp B-tree, then priced. On a
+server where some model is unpriced — common — every such list page paid that. The
+audit's 13-18 s "first conversation list" was this statement: of a 13,251 ms
+`GET /api/v1/conversations` right after an upgrade push, **13,146 ms was the facet**,
+and the list query itself was 34 ms.
+
+**Scoped form** (`storage/sqlite.py::unpriced_models_for_conversations`): same price
+rule and the same fragments (`usage_model_id_sql`, `price_join_sql`,
+`price_is_complete_sql`, the `conversation_model_usage` union), with the predicate
+restricted to the page's conversations. `usage_model_id_sql(correlated=True)`, because
+the scoped shape must not read every attribute row of the billed-model keys — measured
+below.
+
+| anchor, 20-conversation page | warm | cold |
+|---|---|---|
+| global (`get_models_without_pricing`) | 6,179 ms | 9,067 ms |
+| scoped, `correlated=True` (**chosen**) | **70 ms** | **196 ms** |
+| scoped, set-form (`correlated=False`) | 7,401 ms | 7,631 ms |
+| the S7 tier (`usage_by_conv_model`) | 0.5 ms | — |
+
+The tier is clearly faster, and **rejected anyway**: it is a cache, and while `rollups`
+is dirty — an old build's write, or before the first write after an upgrade — it is
+empty or stale, so the caveat would vanish instead of load. It also stores
+(conversation, model) pairs without the provider the price rule needs. The raw scoped
+form has no staleness question, works on the 0.14.0 copy before its first write
+(`tests/test_upgrade_reads.py`), and is 90× / 46× faster than what it replaced. The
+set-form variant confirms the fragment's docstring: for a page it reads every attribute
+row of those keys (7.4 s).
+
+**Behaviour change, deliberate and small.** The global form flags a model unpriced
+*anywhere*; the scoped form flags it when it is unpriced in *these* conversations. The
+scoped question is the one a caveat explaining this row's missing cost should ask. The
+global query stays as the test oracle, and the property pinned is scoped ⊆ global
+(`tests/test_pricing_scope.py`, 8). On the anchor, over 400 conversations with
+`cost IS NULL`, 0 conversations gained or lost a caveat.
+
+**Numbers.** `GET /api/v1/conversations` on a post-upgrade-push copy, 2G cap, cold:
+**41 ms** (was 13,251 ms), top statement now 15.7 ms; warm **31 ms** (was 1,784 ms).
+The facet statement is 4.0 ms there because the page's unpriced candidates are few —
+the 70/196 ms above is the 20-conversation worst case taken directly.
+
+`get_models_without_pricing` keeps its behaviour and callers (the maker-pricing report
+and the CLI); nothing else needs scoping because nothing else runs per request.
+
 ### Housekeeping: what `bench/runs/` holds (nothing deleted — your call)
 
 `bench/runs` is 65 GB of a 7.8 GB anchor copied repeatedly; the disk is at 88% with
@@ -1049,17 +1097,20 @@ and there is no measured case where JSON decode does.
 
 | path | size | still needed? |
 |---|---|---|
-| `wrapup/work-{3500M,3G,2500M,2G,1G,512M}/` | 7.4 GB each (44 GB) | **no** — the sweep's JSONL is the record; these are the per-cap copies that were meant to be temporary |
-| `wrapup/investig, wrapup/route-trace` | 7.4 GB each | **no** — the traces are in this doc |
-| `server-scale/*.db` (5 files) | 7.3 GB each (37 GB) | **the `noop.db` and `push-*.db` pair are the S6b/S7 harness scratch**; regenerable from the anchor, no unique data |
+| `wrapup/work-{3500M,3G,2500M,2G,1G,512M}/` | 44 GB | **deleted** (user, after this slice's review) — the sweep JSONL is the record |
+| `wrapup/investig, wrapup/route-trace` | 15 GB | **deleted** — the traces are in this doc |
+| `server-scale/*.db` (5 files) | 37 GB | **deleted** (kept `empty-corpus/`) — regenerable from the anchor |
 | `anchor-server/` | 15 GB | **yes** — the pristine anchor (7.8 GB), the mutated evidence copy (7.8 GB, keep until the campaign closes), the copies made by the guard |
 | `anchors/` | 2.3 GB | **yes** — synthetic anchors `a`/`b`/`b-power` |
-| `ingest-noop*.db`, `server-*-scratch.db` (5 files) | 1.4-7.4 GB (~13 GB) | **no** — regenerable ingest/push scratch |
+| `ingest-noop*.db`, `server-one-scratch.db` | ~13 GB | **deleted** (kept `server-push-*.db`, `ingest-cold.db`) |
 | `corpora/`, `quant-spike/` | 0.6 GB / 1.1 GB | **yes** — reproducible inputs, and `quant-spike` is the S4 record |
 | `scratch/` (push slices, anchor copy) | 147 MB | **yes** — cheap, and the cached slices make the harness fast |
 
-Deleting the "no" rows frees ~55 GB and leaves the anchor, the synthetic anchors, the
-push slices and every number in this document.
+The deletion above took the disk from 93% to 65% (134 GB free) and left the anchor, the
+mutated evidence copy, the synthetic anchors, `corpora/`, `quant-spike/`, `scratch/`,
+`wrapup/sweep.jsonl`, `wrapup/corpus-100*`, `server-push-*.db` and `ingest-cold.db`.
+Every per-run 7.8 GB copy made by S9 is deleted when its run ends (`--keep` is off by
+default, and `/tmp/s9.db` is removed in the same way).
 
 ### Re-rank of the deferred list
 
@@ -1078,7 +1129,7 @@ push slices and every number in this document.
 | `skew` subcommand, synthetic v2 vectors, `db remote add http://` | **decline** (stand) | recorded at S6a-gate as unexercised edges, not costs |
 | ownership fidelity on `db pull`/`db slice` (`conversation_owners` not copied) | **needs your decision, not a slice** | it is a data-vs-server-local-fact question (S6b/S7 finding); no perf reading changes it |
 | bounded `ANALYZE` (`PRAGMA analysis_limit`) + one temp store per maintenance run | **take on** (proposed) | 624 MB peak during `ANALYZE` on the upgrade push; it is SQLite's sorter, not a `fetchall`. **Caveat: it changes `sqlite_stat1`, so the plan pins must be regenerated against stats produced with the limit** — otherwise the pins guard a plan the build no longer produces |
-| conversation-list model facet (`get_models_without_pricing` scans `event_response`) | **take on** (proposed, sized above) | 13.1 s of a 13.3 s first `GET /api/v1/conversations`; the tier already holds the answer in 19.7k rows |
+| conversation-list model facet (`get_models_without_pricing` scans `event_response`) | **done (S9)** | 13.1 s of a 13.3 s `GET /api/v1/conversations` → 41 ms cold, 31 ms warm |
 | tool-call-kind trigger | **decline** | the tautology is proven by the writer (S7: 690,361 rows, 0 violations); a trigger would add a write cost to defend a schema-level hypothetical |
 
 ### S1 — done, with what each item actually measured

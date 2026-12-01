@@ -285,3 +285,40 @@ class TestTheRowidClaimIsNotEstablishedByARead:
             assert rowids_aligned(conn) is True, "ingest is the vehicle and it did not run"
         finally:
             conn.close()
+
+
+class TestThePricingCaveatOnAnUnUpgradedDatabase:
+    """The facet answers before the first write, through the raw form.
+
+    The scoped facet deliberately does not read the S7 tier: while `rollups` is dirty
+    (an old build's write, or before the first write after an upgrade) the tier can be
+    empty, and a caveat that silently disappears is worse than a slow one.
+    """
+
+    def test_the_scoped_facet_works_before_any_write(self, old_db):
+        from siftd.storage.sqlite import (
+            get_models_without_pricing,
+            unpriced_models_for_conversations,
+        )
+
+        conn = open_database(old_db, read_only=True)
+        try:
+            listed = list_conversations(fidelity=Fidelity(), db_path=old_db)
+            ids = [getattr(c, "id", None) or c["id"] for c in listed]
+            scoped = unpriced_models_for_conversations(conn, ids)
+            assert isinstance(scoped, list)
+            # Agreement with the oracle on an old schema: the scoped answer is a
+            # subset of the corpus-wide answer.
+            global_ = {r["model_name"] for r in get_models_without_pricing(conn)}
+            assert {r["model_name"] for r in scoped} <= global_
+        finally:
+            conn.close()
+        conn = open_database(old_db, read_only=True)
+        try:
+            rows = conn.execute("SELECT COUNT(*) FROM derived_state").fetchone()[0] if (
+                conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='derived_state'")
+                .fetchone()[0]
+            ) else 0
+            assert rows == 0, "a read created the derived tier"
+        finally:
+            conn.close()
