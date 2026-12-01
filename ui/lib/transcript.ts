@@ -543,9 +543,12 @@ export function toTranscript(c: any, h: Helpers) {
   });
 
   const path = String(c?.workspace ?? '');
-  // The title is the list's: the first prompt with the harness's wrapping taken off.
+  // The title is the list's: the first prompt with the harness's wrapping taken off, by the one rule the Pan's rows
+  // use (`cleanOpening`, ruling X25), whatever the wrapping begins with (a tag, a workflow's preamble, a caveat).
+  // Where it takes nothing off, the prompt keeps its lines and the title is its first.
   const firstPrompt = all.map((t) => (typeof t?.prompt === 'string' ? t.prompt : '')).find((p) => p.trim() !== '');
-  const cleaned = firstPrompt?.trimStart().startsWith('<') ? cleanOpening(firstPrompt) : firstPrompt;
+  const opening = firstPrompt === undefined ? undefined : cleanOpening(firstPrompt);
+  const cleaned = opening === firstPrompt?.replace(/\s+/g, ' ').trim() ? firstPrompt : opening;
   const firstLine = cleaned?.split('\n').map((l: string) => l.trim()).find(Boolean) ?? '';
   const title = firstLine ? (firstLine.length > 140 ? `${firstLine.slice(0, 139)}…` : firstLine) : baseName(path);
   return {
