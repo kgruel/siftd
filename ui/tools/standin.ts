@@ -539,10 +539,13 @@ function notable() {
   if (unpriced) out.unpriced = unpriced.id;
   for (const c of [...CORPUS].filter((x) => x.prompts >= 6 && !x.parent).sort((a, b) => b.prompts - a.prompts).slice(0, 400)) {
     const plan = planOf(asD(c), dctx), rows = plan.metrics.rows;
-    if (!out.compaction && rows.some((r, i) => i > 0 && r.context_tokens < rows[i - 1]!.context_tokens * 0.5)) out.compaction = c.id;
+    const ctxs = rows.map((r) => r.context_tokens).filter((v): v is number => v !== null);
+    if (!out.compaction && ctxs.some((v, i) => i > 0 && v < ctxs[i - 1]! * 0.5)) out.compaction = c.id;
     if (!out.model_change && rows.some((r) => r.models.length > 1)) out.model_change = c.id;
     if (!out.failed_run && plan.failRun && c.harness === 'claude_code') out.failed_run = c.id;
-    if (out.compaction && out.model_change && out.failed_run) break;
+    const open = rows.findIndex((r) => r.responses === 0);
+    if (!out.unanswered && open >= 0) out.unanswered = `${c.id} (turn ${open}: a prompt with no response)`;
+    if (out.compaction && out.model_change && out.failed_run && out.unanswered) break;
   }
   return out;
 }

@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 234 | 4074 |
+| `tests/` | 234 | 4076 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 20 | 106 |
 | `tests/cli/` | 31 | 701 |
@@ -345,7 +345,7 @@ docstring so its row is meaningful.
 | [test_tool_presenters.py](test_tool_presenters.py) | 39 | Tests for painted bridge tool-specific presenters and fidelity integration. |
 | [test_transcript_tags.py](test_transcript_tags.py) | 3 | WS3: element tag chips in CLI conversation-detail transcripts. |
 | [test_turn_fold.py](test_turn_fold.py) | 40 | One fold from stored events to turns, and the preamble made visible on every read surface. |
-| [test_turn_metrics.py](test_turn_metrics.py) | 7 | Per-turn metrics on the conversation detail (``visible=metrics``): time, context, cost and calls per turn. |
+| [test_turn_metrics.py](test_turn_metrics.py) | 9 | Per-turn metrics on the conversation detail (``visible=metrics``): time, context, cost and calls per turn. |
 | [test_unified_search.py](test_unified_search.py) | 20 | Tests for unified search command with auto-selection. |
 | [test_upgrade_reads.py](test_upgrade_reads.py) | 18 | Reads must work on a database the current build has never written. |
 | [test_usage_read_sites.py](test_usage_read_sites.py) | 7 | Read-site regressions for the S2 rollup re-point (api.stats). |
