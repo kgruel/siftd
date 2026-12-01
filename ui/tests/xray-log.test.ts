@@ -140,9 +140,10 @@ test('a missing number draws nothing: an unpriced conversation has no cost curve
   const gap = xrayOf(conv([{}, { cost: null }, {}]), 348, 600);
   expect(gap.cost.solid.match(/M/g)!.length).toBe(2);
   expect(gap.read[1]!.cost).toBe('–');
-  // A turn with no context or duration measured draws nothing on those tracks.
+  // A turn with no context or duration measured draws nothing on those tracks; a log with no context left says the
+  // log did not record it (X19).
   const none = xrayOf(conv([{ ctx: null, ms: null }]), 348, 600);
-  expect([none.ctx.solid, none.time.fill, none.ctx.said, none.time.said]).toEqual(['', '', 'NOT MEASURED', 'NOT MEASURED']);
+  expect([none.ctx.solid, none.time.fill, none.ctx.said, none.time.said]).toEqual(['', '', 'NOT RECORDED', 'NOT MEASURED']);
   expect([none.read[0]!.ctx, none.read[0]!.took]).toEqual(['–', '–']);
   // A server from before the metrics: CALLS from the narrative, the curves not measured.
   const old = xrayOf({ ...conv([{ calls: [call('file.read', 2)] }]), turn_metrics: undefined }, 348, 600);
@@ -285,6 +286,30 @@ test('a turn only the harness answered (`<synthetic>`: an API error, an interrup
   // A real compaction across a harness's turn still stands: the measured turns either side are compared.
   const real = xrayOf(conv([opus(180_000), SYN, opus(30_000)]), 348, 2000);
   expect(real.tops.map((t) => [t.turn, t.name])).toEqual([[2, 'COMPACTED']]);
+});
+
+test('a context that was not recorded is not drawn (X19): under 1,000 tokens is no reading, draws nothing, reads – ctx, makes no top', () => {
+  // 01KFMBEE: Claude Code recorded only the uncached tail (8 or 10 tokens a turn), and one turn of 21,198 among them;
+  // its turns 1 to 3 and 10 nobody answered.
+  const ctxs: (number | null)[] = [null, null, null, 8, 10, 8, 8, 10, 8, null, 8, 8, 8, 8, 8, 10, 21_198, 8, 10, 10, 8, 8, 8, 8];
+  const shape = (cs: (number | null)[]) => {
+    const c = conv(cs.map((ctx) => (ctx === null ? { ctx: null, ms: null, cost: null, models: [] } : { ctx, models: ['claude-opus-4-5'] })));
+    cs.forEach((ctx, i) => { if (ctx === null) Object.assign(c.turn_metrics.rows[i] as any, { responses: 0, ended_at: null }); });
+    return c;
+  };
+  const v = xrayOf(shape(ctxs), 348, 2000);
+  expect(v.tops.filter((t) => t.kind === 'compacted')).toEqual([]);
+  expect(v.rows[17]!.context).toBe(-1);
+  expect([v.read[16]!.ctx, v.read[17]!.ctx, v.read[3]!.ctx]).toEqual(['21.2k', '–', '–']);
+  // The one reading is drawn, alone (one step, nothing on 0), and the scale stands.
+  expect(v.ctx.solid.match(/M/g)?.length).toBe(1);
+  expect(v.ctx.said).toBe('');
+  // A log with no reading left says NOT RECORDED where its scale would stand; every readout reads – ctx.
+  const bare = xrayOf(shape(ctxs.map((c) => (c === 21_198 ? 9 : c))), 348, 2000);
+  expect([bare.ctx.said, bare.ctx.solid, bare.tops.filter((t) => t.kind === 'compacted').length]).toEqual(['NOT RECORDED', '', 0]);
+  expect(new Set(bare.read.map((r) => r.ctx))).toEqual(new Set(['–']));
+  // 999 is no reading; 1,000 is.
+  expect(xrayOf(conv([{ ctx: 999 }, { ctx: 1000 }]), 348, 600).read.map((r) => r.ctx)).toEqual(['–', '1.0k']);
 });
 
 test('the readout\'s family lines wrap inside the log only before a family\'s dot: a family and its count stay whole (X9, X14)', () => {

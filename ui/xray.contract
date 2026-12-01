@@ -242,7 +242,7 @@ component XRay
           text xray.sittings class=Fact font-size=11 color="ink.soft" position="absolute" top=9 left=0 white-space="nowrap" testId="xray-sittings"
 
 // A curve's scale in its log header: its two numerals with a sample of its line between them (solid, or the dash it
-// is drawn in); a curve with nothing to draw says why instead (UNPRICED, SESSION, NOT MEASURED).
+// is drawn in); a curve with nothing to draw says why instead (UNPRICED, SESSION, NOT RECORDED, NOT MEASURED).
 component ScaleHead
   props
     lo: string

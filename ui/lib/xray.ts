@@ -475,14 +475,20 @@ export function replyOf(r: any): 'model' | 'none' | 'held' {
   return r?.context_tokens === 0 ? 'held' : 'model';
 }
 
-/** One row of `turn_metrics.rows`, field by field. A `<synthetic>` is no model, and its context no reading. */
+/** Under this a context is no reading (X19). About 950 older Claude Code logs recorded only the uncached tail of each
+ *  turn (7 to 10 tokens), never the context; a model is never sent less than its own instructions. */
+export const CTX_FLOOR = 1_000;
+
+/** One row of `turn_metrics.rows`, field by field. A `<synthetic>` is no model, and its context no reading; nor is a
+ *  context under `CTX_FLOOR`, so neither draws, reads in the readout, or starts or ends a top. */
 export function metricOf(r: any): TurnMetric {
   const tags = r?.tool_tags !== null && typeof r?.tool_tags === 'object' && !Array.isArray(r.tool_tags) ? Object.entries(r.tool_tags as Record<string, unknown>) : [];
+  const context = replyOf(r) === 'model' ? measured(r?.context_tokens) : -1;
   return {
     turn: typeof r?.turn === 'number' ? Math.trunc(r.turn) : -1,
     at: Date.parse(String(r?.started_at ?? '')) || 0,
     duration: measured(r?.duration_ms),
-    context: replyOf(r) === 'model' ? measured(r?.context_tokens) : -1,
+    context: context >= CTX_FLOOR ? context : -1,
     cost: measured(r?.cost),
     cumulative: measured(r?.cumulative_cost),
     responses: count(r?.responses),
@@ -543,8 +549,9 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
     return (replies.get(r) ?? 'model') !== 'model' ? lastPass : null;
   });
   const ctxLine = steppedCurve(ctxPasses, top, span, lanes.ctxW, H);
+  // A log with no reading left says so where its scale would stand, as UNPRICED does (X19).
   const ctx: Curve = {
-    name: 'CTX', unit: 'TOK', lo: '0', hi: compact(ctxMax).replace('.0', '').toUpperCase(), said: said || (ctxPasses.every((p) => p === null) ? 'NOT MEASURED' : ''),
+    name: 'CTX', unit: 'TOK', lo: '0', hi: compact(ctxMax).replace('.0', '').toUpperCase(), said: said || (ctxPasses.every((p) => p === null) ? 'NOT RECORDED' : ''),
     ...ctxLine, fill: '', divisions: divisionsOf([0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9], lanes.ctxW, H), heavy: divisionsOf([0.5], lanes.ctxW, H),
   };
   // COST: the conversation's running cost, on its own 1-2-5 scale (so it never wraps).
