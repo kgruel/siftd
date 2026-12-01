@@ -103,19 +103,24 @@ class TestMMRRerank:
         assert reranked[0]["breakdown"].mmr_rank == 1
         assert reranked[0]["breakdown"].mmr_penalty == 0.0
 
-    def test_same_conv_penalty_tracked(self):
-        """With high lambda (pure relevance), same-conv items can both be selected."""
+    def test_lambda_one_keeps_duplicate_conversations_and_reports_no_penalty(self):
+        """λ=1.0 is a pure relevance list: the penalty term has zero weight.
+
+        Both same-conversation chunks are selected (dedup is a separate stage in
+        the RRF pipeline), and `mmr_penalty` is 0.0 because no penalty was
+        applied - the old value of 1.0 was a side effect of computing a penalty
+        that was then multiplied by zero.
+        """
         results = [
             {"conversation_id": "c1", "score": 0.95, "embedding": [1.0, 0.0],
              "breakdown": ScoreBreakdown(embedding_sim=0.95)},
             {"conversation_id": "c1", "score": 0.90, "embedding": [0.99, 0.1],
              "breakdown": ScoreBreakdown(embedding_sim=0.90)},
         ]
-        # lambda_=1.0 means pure relevance, no diversity penalty applied
         reranked = mmr_rerank(results, [1.0, 0.0], lambda_=1.0, limit=2)
         assert len(reranked) == 2
-        # Second result should have penalty=1.0 (same conv as first)
-        assert reranked[1]["breakdown"].mmr_penalty == 1.0
+        assert [r["breakdown"].mmr_penalty for r in reranked] == [0.0, 0.0]
+        assert [r["breakdown"].final_score for r in reranked] == [0.95, 0.90]
 
     def test_limit(self):
         results = [
@@ -212,13 +217,40 @@ class TestGetActiveConversationIds:
         db = tmp_path / "test.db"
         conn = open_database(db)
         conn.close()
-        # Mock scanner to return no sessions
+        # Mock scanner to return no live paths
         monkeypatch.setattr(
-            "siftd.peek.scanner.list_active_sessions",
+            "siftd.peek.scanner.list_active_session_paths",
             lambda **kw: [],
         )
         result = get_active_conversation_ids(db)
         assert result == set()
+
+    def test_never_assembles_live_sessions(self, tmp_path, monkeypatch):
+        """The active-set needs file identity only: assembling is discarded work.
+
+        Discovery answers "which paths are live" from one stat each; building a
+        SessionInfo additionally parses every file (94% of a keyword search's
+        wall time before this seam existed). Assert the parse path is unreachable
+        from here, so a future edit cannot silently reintroduce it.
+        """
+        import siftd.search
+        from siftd.peek import scanner
+        from siftd.search import get_active_conversation_ids
+        from siftd.storage.sqlite import open_database
+
+        siftd.search._active_ids_cache = None
+        db = tmp_path / "test.db"
+        conn = open_database(db)
+        conn.close()
+
+        def boom(*_args, **_kwargs):
+            raise AssertionError("search must not assemble live session files")
+
+        monkeypatch.setattr(scanner, "list_active_sessions", boom)
+        monkeypatch.setattr(scanner, "_scan_session_file", boom)
+        monkeypatch.setattr(scanner, "list_active_session_paths", lambda **kw: [])
+        assert get_active_conversation_ids(db) == set()
+        siftd.search._active_ids_cache = None
 
     def test_cache_hit(self, tmp_path, monkeypatch):
         import time as _time
@@ -514,3 +546,67 @@ class TestAPIHybridSearchBranches:
         assert len(out) == 1 and out[0]["conversation_id"] == "c0"
         # outward score is the MMR-adjusted final.
         assert out[0]["score"] == pytest.approx(0.95)
+
+
+class TestPureRelevanceFastPath:
+    """λ=1.0 must be a sort, not a greedy loop with a zero-weighted penalty.
+
+    The fast path is only safe if it reproduces the loop's *selection* exactly,
+    including its tie-break, so these tests compare against a reference
+    implementation of the loop rather than against hand-written expectations.
+    """
+
+    @staticmethod
+    def _reference(results, limit):
+        """The MMR loop at λ=1.0: greedy max of (score, chunk_id)."""
+        remaining = set(range(len(results)))
+        selected = []
+        chunk_ids = [r.get("chunk_id", "") for r in results]
+        while remaining and len(selected) < limit:
+            best = max(
+                remaining,
+                key=lambda i: (results[i]["score"], chunk_ids[i]),
+            )
+            remaining.remove(best)
+            selected.append(best)
+        return [dict(results[i]) for i in selected]
+
+    def test_matches_the_loop_including_ties(self):
+        import random
+
+        rng = random.Random(20261129)
+        for _ in range(200):
+            n = rng.randint(1, 12)
+            results = [
+                {
+                    # Deliberately coarse scores so exact ties happen often.
+                    "conversation_id": f"c{rng.randint(0, 3)}",
+                    "score": round(rng.choice([0.9, 0.5, 0.5, 0.1]), 2),
+                    "chunk_id": f"{rng.randint(0, 99):03d}",
+                    "embedding": [rng.uniform(-1, 1) for _ in range(4)],
+                }
+                for _ in range(n)
+            ]
+            limit = rng.randint(1, n)
+            got = mmr_rerank(results, [1.0, 0.0, 0.0, 0.0], lambda_=1.0, limit=limit)
+            want = self._reference(results, limit)
+            assert [r["chunk_id"] for r in got] == [r["chunk_id"] for r in want]
+            assert "embedding" not in got[0]
+
+    def test_does_not_touch_the_embedding_matrix(self, monkeypatch):
+        """No matrix setup at all: the penalty cannot influence a λ=1.0 selection.
+
+        Guarding `np.vstack` rather than `np.dot` covers the whole vectorized
+        preamble (stack, norm, normalize), so a future λ<1 vectorization that
+        uses `@` instead of `np.dot` still cannot leak into this path.
+        """
+        import numpy as np
+
+        results = [
+            {"conversation_id": "c1", "score": 0.9, "embedding": [1.0, 0.0]},
+            {"conversation_id": "c2", "score": 0.8, "embedding": [0.0, 1.0]},
+        ]
+        monkeypatch.setattr(
+            np, "vstack", lambda *a, **k: (_ for _ in ()).throw(AssertionError("λ=1.0 built a matrix"))
+        )
+        assert len(mmr_rerank(results, [1.0, 0.0], lambda_=1.0, limit=2)) == 2

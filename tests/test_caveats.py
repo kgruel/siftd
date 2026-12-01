@@ -455,8 +455,8 @@ class TestPricingProducer:
             "siftd.api.database.open_database", lambda *a, **kw: FakeConn(),
         )
         monkeypatch.setattr(
-            "siftd.storage.unpriced.unpriced_model_names",
-            lambda conn: {"claude-opus-4-7"},
+            "siftd.storage.sqlite.unpriced_models_for_conversations",
+            lambda conn, ids: [{"model_name": "claude-opus-4-7", "provider_name": "anthropic"}],
         )
 
         op = _make_op(fn=list_conversations, fidelity=Fidelity(depth=3))
@@ -492,8 +492,8 @@ class TestPricingProducer:
             "siftd.api.database.open_database", lambda *a, **kw: FakeConn(),
         )
         monkeypatch.setattr(
-            "siftd.storage.unpriced.unpriced_model_names",
-            lambda conn: {"m1"},
+            "siftd.storage.sqlite.unpriced_models_for_conversations",
+            lambda conn, ids: [{"model_name": "m1", "provider_name": "p"}],
         )
 
         op = _make_op(fn=list_conversations, fidelity=Fidelity(depth=3))

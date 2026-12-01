@@ -14,7 +14,6 @@ from siftd.storage.queries import (
 from siftd.storage.sql_helpers import batched_in_query, event_order
 from siftd.storage.sqlite import (
     create_database,
-    get_models_without_pricing,
     get_or_create_harness,
     get_or_create_model,
     get_or_create_provider,
@@ -26,7 +25,6 @@ from siftd.storage.sqlite import (
     insert_tool_call,
 )
 from siftd.storage.tags import apply_tag, get_or_create_tag
-from siftd.storage.unpriced import unpriced_model_names
 from siftd.storage.usage_rollup import rebuild_rollups
 
 
@@ -167,14 +165,3 @@ def test_preamble_set_form_equals_the_per_row_form(conn):
 
     assert flags(_HAS_PREAMBLE_SET_SQL) == flags(_HAS_PREAMBLE_SQL)
     assert flags(_HAS_PREAMBLE_SQL)[conn.ids["noprompt"]] == 1
-
-
-def test_unpriced_models_from_the_rollup_equal_the_response_scan(conn):
-    scanned = {r["model_name"] for r in get_models_without_pricing(conn)}
-    assert scanned == {"unpriced-model"}
-    assert unpriced_model_names(conn) == scanned
-
-
-def test_unpriced_models_without_a_rollup_take_the_scan(conn):
-    conn.execute("DROP TABLE usage_by_conv_model")
-    assert unpriced_model_names(conn) == {"unpriced-model"}

@@ -90,3 +90,26 @@ def test_hybrid_defaults_for_backend():
     for name in ("fastembed", "remote:gemini", "remote:ollama", "remote:nonesuch", ""):
         weak = presets.hybrid_defaults_for_backend(name)
         assert (weak.strategy, weak.recall) == ("narrow", 40)
+
+
+def test_load_presets_parses_the_shipped_file_once(monkeypatch):
+    """One process resolves presets 2-3x per search; the parse is cached.
+
+    Parsing is not the point - a search that resolves mode, dimension and
+    provider should not read and TOML-parse the same package resource three
+    times. Counted rather than timed: the count is the invariant, the parse cost
+    is a timing.
+    """
+    calls = []
+    real = presets._parse_toml
+    presets._shipped_presets.cache_clear()
+    monkeypatch.setattr(presets, "_parse_toml", lambda text: calls.append(1) or real(text))
+    try:
+        first = presets.load_presets()
+        second = presets.load_presets()
+        assert len(calls) == 1
+        assert first == second
+        first.clear()  # a caller mutating its copy must not poison the cache
+        assert presets.load_presets(), "cached preset set was mutated through a returned dict"
+    finally:
+        presets._shipped_presets.cache_clear()

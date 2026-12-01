@@ -61,11 +61,15 @@ class TestStatus:
         a = _atlas(archive)
         assert (a.status, a.hint) == ("needs_rebuild", "siftd embed --rebuild")
 
-    def test_a_newer_schema_version_whose_chunks_read_is_still_ready(self, archive):
+    @pytest.mark.parametrize("version", ["2", "4"])
+    def test_any_schema_version_whose_chunks_read_is_ready(self, archive, version):
+        """A v2 index ``siftd embed`` has not yet upgraded (or a newer one) still gives the sheet."""
         conn = open_embeddings_db(archive.embed_db)
-        set_meta(conn, "schema_version", "3")
+        set_meta(conn, "schema_version", version)
         conn.close()
         assert _atlas(archive).status == "ready"
+        r = atlas_api.related_conversations(archive.ids["orchard0"], db_path=archive.db, embed_db=archive.embed_db)
+        assert r.status == "ready" and r.related
 
     def test_a_missing_database_is_an_error_not_a_status(self, tmp_path):
         with pytest.raises(FileNotFoundError):
@@ -347,6 +351,59 @@ class TestStandingSurvey:
 
 def _names() -> list[str]:
     return [f"{topic}{n}" for topic in TOPICS for n in range(9)]
+
+
+def _blob_means(embed_db) -> dict[str, "object"]:
+    """The oracle: each conversation's mean decoded straight from its blobs (exchange rows, else all)."""
+    import numpy as np
+
+    conn = open_embeddings_db(embed_db, read_only=True)
+    try:
+        rows = conn.execute("SELECT conversation_id, chunk_type, embedding FROM chunks").fetchall()
+    finally:
+        conn.close()
+    grouped: dict[str, list] = {}
+    for cid, kind, blob in rows:
+        v = np.frombuffer(blob, dtype="<f4").astype(np.float64)
+        grouped.setdefault(cid, []).append((kind, v / np.linalg.norm(v)))
+    out = {}
+    for cid, vs in grouped.items():
+        pick = [v for k, v in vs if k == "exchange"] or [v for _, v in vs]
+        total = np.sum(pick, axis=0)
+        out[cid] = (total / np.linalg.norm(total), len(vs))
+    return out
+
+
+@pytest.mark.parametrize("sidecar", [False, True])
+def test_the_vectors_are_the_means_of_the_matrix_search_scores(archive, sidecar):
+    """Read from the loaded matrix (the sidecar's memory map when there is one), equal to the blobs' own means."""
+    import numpy as np
+
+    from siftd.storage import embeddings as estore
+    from siftd.storage.vector_sidecar import refresh
+
+    if sidecar:
+        conn = open_embeddings_db(archive.embed_db)
+        assert refresh(conn, archive.embed_db) == "rewritten"
+        conn.close()
+    estore._embedding_cache.invalidate()
+    conn = open_embeddings_db(archive.embed_db, read_only=True)
+    try:
+        got = {cid: (vec, n) for cid, vec, n in estore.conversation_vectors(conn)}
+        some = sorted(got)[:5]
+        assert {cid: n for cid, _, n in estore.conversation_vectors(conn, [*some, "absent"])} == {
+            cid: got[cid][1] for cid in some
+        }
+        snap = estore._ensure_cache_loaded(conn)
+        assert isinstance(snap.matrix, np.memmap) == sidecar
+    finally:
+        conn.close()
+        estore._embedding_cache.invalidate()
+    oracle = _blob_means(archive.embed_db)
+    assert set(got) == set(oracle)
+    for cid, (vec, n) in got.items():
+        assert vec.dtype == np.float32 and n == oracle[cid][1]
+        assert np.allclose(vec, oracle[cid][0], atol=1e-6)
 
 
 def test_a_conversations_first_chunks_are_found_through_its_own_index(archive):

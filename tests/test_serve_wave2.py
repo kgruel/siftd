@@ -183,6 +183,11 @@ def _rows(db, table: str) -> int:
 
 
 class TestSearchLog:
+    @pytest.fixture(autouse=True)
+    def _log_on(self, monkeypatch):
+        """Capture is opt-in (``search.log``, default false since 0.15.0); ``log=false`` matters when it is on."""
+        monkeypatch.setattr("siftd.config.get_search_log_enabled", lambda: True)
+
     def test_log_false_runs_the_search_and_records_nothing(self, archive, client):
         before = _rows(archive.db, "search_events")
         r = client.get("/api/v1/search", params={"q": "lamp", "mode": "fts", "log": "false"})

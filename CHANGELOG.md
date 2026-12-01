@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `GET /api/v1/conversations/{id}?visible=metrics` adds `turn_metrics`: one row for every turn, whatever the anchor or window asked for, with when it started and ended and how long it took, its responses, tokens by class, `context_tokens` (the true input of the turn's last response, the size of what the model was sent), its cost and the running cost, its models, and its tool calls, failures and tool-call tags. A turn's cost is null when any of its responses is unpriced; a conversation billed by session says `cost_basis: "session"` and has no per-turn cost. Each narrative `tool_call` block also carries its calls' `tags`. The default response is unchanged.
 
-- `GET /api/v1/atlas` sets every conversation down on one survey sheet by meaning: each conversation's mean vector, centred on the archive's, laid out by a nearest-neighbour force layout and grouped into places by spherical k-means, with fixed seeds, so the same index gives the same sheet. The points travel columnar (`ids`, `x`, `y` with the long axis along `x` and one scale, `cluster`, and `nn`: each conversation's three nearest by meaning that are not its kin). Each place carries a name made with no model call (the workspace when it holds the place, then its most distinctive words; never a tool's name), its workspace and harness shares, where its name stands and three exemplars. `layout.neighbours_kept` states how much of each conversation's neighbourhood the sheet keeps. The survey is cached in memory and in the cache directory; a large one is computed in the background and the route answers `building` meanwhile. A missing, empty or unreadable index answers 200 with a `status` and a `hint`. It reads the stored vectors only, so it needs no embedding backend.
+- `GET /api/v1/atlas` sets every conversation down on one survey sheet by meaning: each conversation's mean vector, centred on the archive's, laid out by a nearest-neighbour force layout and grouped into places by spherical k-means, with fixed seeds, so the same index gives the same sheet. The points travel columnar (`ids`, `x`, `y` with the long axis along `x` and one scale, `cluster`, and `nn`: each conversation's three nearest by meaning that are not its kin). Each place carries a name made with no model call (the workspace when it holds the place, then its most distinctive words; never a tool's name), its workspace and harness shares, where its name stands and three exemplars. `layout.neighbours_kept` states how much of each conversation's neighbourhood the sheet keeps. The survey is cached in memory and in the cache directory; a large one is computed in the background and the route answers `building` meanwhile. A missing, empty or unreadable index answers 200 with a `status` and a `hint`. It averages the vectors search already loads (the float32 sidecar's memory map when there is one), so it needs no embedding backend, and it reads an index `siftd embed` has not yet upgraded to schema 3.
 
 - The atlas keeps its ground when conversations are added: every surveyed conversation stays exactly where it was, and each new one is set down at the mean position of its nearest surveyed neighbours, in the place most of them belong to, without a new survey. `layout.placed_later` counts them. A new survey (a new `layout.survey`) is made only when the index's model or dimension changes or when more than a quarter of the sheet was placed later; on a large archive the old sheet is served until the new one is ready.
 
@@ -41,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Listing the whole archive reads each table once. A listing of 2,000 or more conversations counts tool-call tags and finds the rows with a preamble turn in one pass over their tables, the `pricing-missing` caveat reads the unpriced models from the usage rollup instead of scanning every response, and an opening finds the first prompt from events alone before it reads that prompt's text. The answers are unchanged; on a 21,000-conversation archive `GET /api/v1/conversations?visible=opening,harness,lineage,timing,economy` does a third of the CPU work.
+- Listing the whole archive reads each table once. A listing of 2,000 or more conversations counts tool-call tags and finds the rows with a preamble turn in one pass over their tables, and an opening finds the first prompt from events alone before it reads that prompt's text. The answers are unchanged; on a 21,000-conversation archive `GET /api/v1/conversations?visible=opening,harness,lineage,timing,economy` does a third of the CPU work.
 
 - `siftd serve` gzips its responses (level 1) for a client that sends `Accept-Encoding: gzip`, and sets `Vary: Accept-Encoding`. The UI's opening request, 23 MB of JSON on a 21,000-conversation archive, is about 4 MB on the wire. A client that does not ask gets the same bytes as before.
 
@@ -52,6 +52,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GET /api/v1/conversations/{id}` no longer records an "opened" signal for a refetch of a window of the conversation (`anchor` set): the web reader asks for windows of a conversation it already has open, and each was being counted as another open of whatever search had last listed it.
 
 - `GET /api/v1/conversations?search=` answers 400 with an error body, instead of 500, when the search is not a valid FTS5 expression (an unbalanced parenthesis or quote, a bare `AND`).
+
+## [0.15.1] - 2026-12-01
+
+### Fixed
+
+- Regenerated `docs/reference/api.md` and `docs/reference/cli.md` under canonical
+  Python 3.12 so CI docs checks pass.
+- Updated embeddings lifecycle tests to assert the v3 embeddings schema version
+  introduced in 0.15.0 (`publish.yml` gated `v0.15.0` before PyPI release).
+
+## [0.15.0] - 2026-12-01
+
+### Upgrading
+
+Schema version stays at 16; new derived tables, columns, indexes, triggers, and
+files are created on demand:
+
+- **Upgrade the server before clients.** A 0.15.0 server accepts 0.14.0 sync
+  slices (and vice versa). Running an older 0.14.0 binary directly against a
+  locally upgraded database is unsupported (`siftd ingest --rebuild-rollups`
+  recovers if needed).
+- **One-time cold maintenance on first push or ingest** (~78 s cold on a
+  21k-conversation, 7.8 GB DB): populates the new statistics projections (~22 s),
+  realigns FTS rowids (~31 s), and runs one `ANALYZE` (~21 s). Reads never
+  trigger or pay for this; health checks and readers stay responsive throughout.
+- **Statistics fall back to raw tables until maintenance completes** (a no-op
+  `siftd ingest` completes the upgrade).
+- **Embeddings upgrade in place on the next `siftd embed`** (v2 → v3, no model
+  required; v1 still needs `--rebuild`). The float32 vector sidecar
+  (`embeddings.vectors.f32` / `.rows`) roughly doubles index disk usage; set
+  `SIFTD_VECTOR_SIDECAR=off` to keep SQLite-only streaming.
+
+### Added
+
+- `siftd doctor` checks `fts-tripwire` (independent FTS drift count) and
+  `derived-rollups` (usage/tool rollup sync check), plus `siftd ingest
+  --rebuild-rollups`.
+- `./dev perf` benchmark harness (`bench/latency.py`, `perf-merge`, `perf-stats`).
+
+### Changed
+
+- **Listing & caveats:** Page-scoped pricing caveat cuts cold list latency on a
+  21k-conversation DB from 13.1 s to 41 ms (warm 1.8 s → 31 ms). Caveats now
+  reflect models on the current page rather than corpus-wide unpriced models.
+- **Push & merge (`serve` and sync):** Scoped merge probes only rows in the
+  incoming slice (Δ=1 cold push: 28 s → 89 ms; Δ=1 replace: 28 s → 59 ms;
+  Δ=1,000: 30 s → ~1.3 s). `serve` runs merges off the event loop, serializes
+  overlapping pushes safely even on client cancel, and skips FTS pruning for new
+  conversations.
+- **Statistics:** Tool fan-out (`tool_usage_by_conv`), event-kind counts
+  (`conversation_stats.tool_call_count`), and scoped model lists now read the
+  incrementally maintained derived tier (cold sweep 12 s → 0.27 s; warm 817 ms →
+  31 ms; owner-scoped 10.2 s → 0.57 s cold / 216 ms warm).
+- **Stats cache:** Replaced the on-disk JSON cache (`stats*.json`) and
+  background refresh thread with a process-local, WAL-witnessed per-owner cache
+  in `serve` (`get_cached_stats` / `invalidate_stats_cache`). `siftd ingest` no
+  longer warms stats (one-conv warm ingest 295 ms → 32 ms), and standalone
+  `siftd db stats` computes directly (~31 ms warm).
+- **Keyword search & FTS:** Paged FTS recall (1.3 s → 0.15 s cold), indexed tag
+  chips (82 ms → ~1 ms), live-session exclusion via scanner paths instead of
+  log parsing (759 ms → 59 ms), trigger-backed FTS dirty flag instead of
+  per-query anti-joins, and rowid-aligned self-checking FTS prune (fallback to
+  ownership-checked scan on unproven alignment or mismatch; `db vacuum` drops
+  alignment).
+- **Search logging:** Now **off by default** — opt in with
+  `siftd config set search.log true`. Existing history remains readable via
+  `siftd search --history`; when enabled, logging uses a lightweight separate
+  connection instead of a full write-open.
+- **Semantic search & embeddings:** Append-only mmap float32 vector sidecar
+  with tombstones (200k × 1536 load: 4.7 s / 5.0 GB RSS → ~0.4 s / ~0.1 GB),
+  zero-copy active-session masking (246 ms → 40 ms), deterministic ranking,
+  indexed `chunk_events` bridge (680 ms → 1.5 ms), partial covering identity
+  index (15.7 s → 0.96 s at 460k), and WAL-aware cross-process cache witness.
+- **Ingest, reads & startup:** Delta-maintained rollups (no-op ingest 2.2 s →
+  0.1–0.5 s), per-run lookup memo, growth-gated `ANALYZE`, read-only `siftd show`
+  and user SQL queries (8 MiB page cache), and lazy SSH/caveat imports
+  (`siftd query` startup 288 ms → ~205 ms).
 
 ## [0.14.0] - 2026-11-28
 
@@ -2278,7 +2355,9 @@ Initial public release.
 
 ---
 
-[Unreleased]: https://github.com/kgruel/siftd/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/kgruel/siftd/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/kgruel/siftd/compare/v0.15.0...v0.15.1
+[0.15.0]: https://github.com/kgruel/siftd/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/kgruel/siftd/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/kgruel/siftd/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/kgruel/siftd/compare/v0.12.4...v0.13.0

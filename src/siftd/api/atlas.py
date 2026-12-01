@@ -1,15 +1,20 @@
 """The atlas: every indexed conversation set down on one survey sheet by meaning, its places named, its kin known.
 
 ``GET /api/v1/atlas`` reads :func:`get_atlas`; ``GET /api/v1/conversations/{id}/related``
-reads :func:`related_conversations`. Both read the same per-conversation vectors
-(:mod:`siftd.storage.atlas_vectors`), which need no embedding backend: only a
-query needs one, and neither asks one.
+reads :func:`related_conversations`. Both read the same per-conversation vectors,
+averaged from the index's loaded matrix (the one search scores:
+:func:`siftd.storage.embeddings.conversation_vectors`), which needs no embedding
+backend: only a query needs one, and neither asks one. Nor do they need the
+index's current schema: an index ``siftd embed`` has not yet upgraded is read as
+it is (:mod:`siftd.storage.atlas_vectors`).
 
 **Two cached layers, in memory and in** ``paths.cache_dir()``:
 
 1. *Vectors*: each indexed conversation's mean exchange vector, keyed by the
    index's content fingerprint. When the index changes, only the conversations
-   whose ``indexed_state`` changed are read again.
+   whose ``indexed_state`` changed are averaged again (the matrix itself is
+   loaded once a process and kept for search; on an index with a trustworthy
+   sidecar that load is a memory map).
 2. *The survey*: positions, places, names and neighbours, per owner. It is
    computed cold once, from the vectors centred on their mean (the step that
    makes islands), with a kNN force layout and a spherical k-means
@@ -325,7 +330,8 @@ def _refresh_vectors(conn, key: str, fp: tuple, base: _Vectors | None) -> _Vecto
     """Layer 1 for fingerprint ``fp``: from memory or the cache file, reading only what changed."""
     import numpy as np
 
-    from siftd.storage.atlas_vectors import conversation_states, iter_conversation_vectors
+    from siftd.storage.atlas_vectors import conversation_states
+    from siftd.storage.embeddings import conversation_vectors
 
     path = _cache_file(f"atlas-vectors-{key}.npz")
     if base is None:
@@ -336,11 +342,11 @@ def _refresh_vectors(conn, key: str, fp: tuple, base: _Vectors | None) -> _Vecto
     if base is not None and states is not None and base.states is not None:
         changed = sorted(cid for cid, state in states.items() if base.states.get(cid) != state)
         keep = [cid for cid in base.ids if cid in states and cid not in set(changed)]
-        fresh = list(iter_conversation_vectors(conn, changed)) if changed else []
+        fresh = list(conversation_vectors(conn, changed)) if changed else []
         rows = {cid: (base.raw[base.pos[cid]], int(base.chunks[base.pos[cid]])) for cid in keep}
         rows.update({cid: (vec, n) for cid, vec, n in fresh})
     else:
-        rows = {cid: (vec, n) for cid, vec, n in iter_conversation_vectors(conn)}
+        rows = {cid: (vec, n) for cid, vec, n in conversation_vectors(conn)}
     ids = sorted(rows)
     dim = len(next(iter(rows.values()))[0]) if rows else 0
     raw = np.array([rows[c][0] for c in ids], dtype=np.float32).reshape(len(ids), dim)

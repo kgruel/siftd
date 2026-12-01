@@ -749,6 +749,46 @@ class TestListActiveSessions:
         sessions = list_active_sessions()
         assert len(sessions) == 0
 
+    def test_paths_only_projection_never_parses(self, session_dir, monkeypatch):
+        """list_active_session_paths returns file identity without assembling.
+
+        Search's active-session exclusion keys off ingested_files.path; asking
+        the scanner for SessionInfo records would parse every live file (a full
+        JSONL decode) to project metadata that call site throws away.
+        """
+        path = session_dir / "live.jsonl"
+        _write_session(path, [_make_user_record("live")])
+        plugin = _make_fake_plugin("test", [str(session_dir.parent)])
+        monkeypatch.setattr(
+            "siftd.peek.scanner.load_all_adapters",
+            lambda: [plugin],
+        )
+
+        def boom(*_args, **_kwargs):
+            raise AssertionError("path discovery must not parse session files")
+
+        monkeypatch.setattr("siftd.peek.scanner._scan_session_file", boom)
+        from siftd.peek.scanner import list_active_session_paths
+
+        assert list_active_session_paths() == [path]
+
+    def test_paths_only_excludes_old(self, session_dir, monkeypatch):
+        """The path projection honours the same mtime threshold as the full scan."""
+        import os
+
+        from siftd.peek.scanner import list_active_session_paths
+
+        path = session_dir / "old.jsonl"
+        _write_session(path, [_make_user_record("old")])
+        old_time = time.time() - 10800
+        os.utime(path, (old_time, old_time))
+        plugin = _make_fake_plugin("test", [str(session_dir.parent)])
+        monkeypatch.setattr(
+            "siftd.peek.scanner.load_all_adapters",
+            lambda: [plugin],
+        )
+        assert list_active_session_paths() == []
+
     def test_include_inactive_shows_old(self, session_dir, monkeypatch):
         """--all flag includes old sessions."""
         import os

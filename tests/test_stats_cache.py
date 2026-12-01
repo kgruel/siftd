@@ -1,11 +1,14 @@
-"""Tests for stats cache (write at ingest, read in db stats)."""
+"""Tests for stats serialization and the process-local stats cache."""
 
 import json
+import sqlite3
 from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
+import pytest
 from conftest import make_db
 
+from siftd.api import open_database, run_ingest
 from siftd.api.stats import (
     DatabaseStats,
     HarnessCount,
@@ -17,13 +20,21 @@ from siftd.api.stats import (
     ToolStats,
     WorkspaceStats,
     _dict_to_stats,
+    db_witness,
     dict_to_stats,
-    effective_db_mtime_ns,
-    read_stats_cache,
-    stats_cache_path,
-    write_stats_cache,
+    get_cached_stats,
+    get_stats,
+    invalidate_stats_cache,
 )
+from siftd.cli import main
 from siftd.serialization.stats import serialize_stats
+
+
+@pytest.fixture(autouse=True)
+def _clear_stats_cache():
+    invalidate_stats_cache()
+    yield
+    invalidate_stats_cache()
 
 
 def _make_stats(db_path: Path) -> DatabaseStats:
@@ -121,200 +132,136 @@ class TestStatsRoundTrip:
             f.name for f in dataclass_fields(TokenCoverageByHarness)
         }
 
-    def test_write_read_roundtrip(self, tmp_path, monkeypatch):
-        db_file = tmp_path / "siftd.db"
-        db_file.write_bytes(b"x" * 1024)
-        stats = _make_stats(db_file)
 
-        monkeypatch.setattr("siftd.api.stats.cache_dir", lambda: tmp_path / "cache")
-        monkeypatch.setattr("siftd.api.stats.default_db_path", lambda: db_file)
+class TestStandaloneCliStats:
+    """Standalone `siftd db stats` computes fresh stats directly without a disk cache."""
 
-        write_stats_cache(stats)
+    def test_standalone_stats_reflects_ingest_immediately(self, tmp_path, monkeypatch, capsys):
+        db = tmp_path / "local.db"
+        open_database(db).close()
+        assert get_stats(db_path=db).counts.conversations == 0
 
-        cache = stats_cache_path()
-        payload = json.loads(cache.read_text())
-        del payload["_meta"]
-        assert payload == serialize_stats(stats)
+        corpus = Path(__file__).parent / "fixtures" / "v014" / "corpus"
+        run_ingest(db_path=db, adapter_names=["claude_code"], scan_paths=[str(corpus)], no_fetch=True)
+        monkeypatch.setattr("siftd.serve.delegation.try_serve", lambda op: None)
 
-        restored = read_stats_cache(db_path=db_file)
-        assert restored is not None
-        assert restored.counts.conversations == 10
-        assert restored.models == ["claude-3-opus", "gpt-4"]
-
-    def test_write_read_with_none_activity_window(self, tmp_path, monkeypatch):
-        db_file = tmp_path / "siftd.db"
-        db_file.write_bytes(b"x" * 1024)
-        stats = _make_stats(db_file)
-        # Override with None values
-        stats = DatabaseStats(
-            **{**stats.__dict__, "activity_window": (None, None), "last_ingest_at": None}
-        )
-
-        monkeypatch.setattr("siftd.api.stats.cache_dir", lambda: tmp_path / "cache")
-        monkeypatch.setattr("siftd.api.stats.default_db_path", lambda: db_file)
-
-        write_stats_cache(stats)
-        restored = read_stats_cache(db_path=db_file)
-        assert restored is not None
-        assert restored.activity_window == (None, None)
-        assert restored.last_ingest_at is None
+        assert main(["--db", str(db), "db", "stats", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["counts"]["conversations"] == 3
 
 
-class TestCacheMiss:
-    """Cases where read_stats_cache returns None."""
+class TestInMemoryStatsCache:
+    """Process-local cache: per-(db, owner), WAL-witnessed, explicit invalidation."""
 
-    def test_missing_cache_returns_none(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("siftd.api.stats.cache_dir", lambda: tmp_path / "no-such-dir")
-        assert read_stats_cache() is None
-
-    def test_corrupt_cache_returns_none(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("siftd.api.stats.cache_dir", lambda: tmp_path)
-        cache = tmp_path / "stats.json"
-        cache.write_text("not valid json {{{")
-        assert read_stats_cache() is None
-
-    def test_wrong_db_path_returns_none(self, tmp_path, monkeypatch):
-        db_file = tmp_path / "siftd.db"
-        db_file.write_bytes(b"x" * 1024)
-        stats = _make_stats(db_file)
-
-        monkeypatch.setattr("siftd.api.stats.cache_dir", lambda: tmp_path / "cache")
-        write_stats_cache(stats)
-
-        # Read with a different db_path
-        other_db = tmp_path / "other.db"
-        other_db.write_bytes(b"y" * 512)
-        assert read_stats_cache(db_path=other_db) is None
-
-
-class TestCacheMeta:
-    """Cache file includes metadata for staleness detection."""
-
-    def test_cache_has_meta(self, tmp_path, monkeypatch):
-        db_file = tmp_path / "siftd.db"
-        db_file.write_bytes(b"x" * 1024)
-        stats = _make_stats(db_file)
-
-        monkeypatch.setattr("siftd.api.stats.cache_dir", lambda: tmp_path / "cache")
-        write_stats_cache(stats)
-
-        raw = json.loads((tmp_path / "cache" / "stats.json").read_text())
-        assert "_meta" in raw
-        assert "computed_at" in raw["_meta"]
-        assert "db_mtime_ns" in raw["_meta"]
-        assert isinstance(raw["_meta"]["db_mtime_ns"], int)
-
-
-class TestCacheOwnerAndFreshness:
-    """Per-owner cache files + opt-in db-mtime staleness check."""
-
-    def test_owner_scoped_cache_is_separate_file(self, tmp_path, monkeypatch):
-        db_file = tmp_path / "siftd.db"
-        db_file.write_bytes(b"x" * 1024)
-        stats = _make_stats(db_file)
-        monkeypatch.setattr("siftd.api.stats.cache_dir", lambda: tmp_path / "cache")
-        monkeypatch.setattr("siftd.api.stats.default_db_path", lambda: db_file)
-
-        write_stats_cache(stats)
-        write_stats_cache(stats, owner="alice@example.com")
-
-        assert stats_cache_path() != stats_cache_path("alice@example.com")
-        # An owner never reads the unscoped (cross-tenant) file, and vice versa.
-        assert read_stats_cache(db_path=db_file, owner="alice@example.com") is not None
-        assert read_stats_cache(db_path=db_file, owner="bob@example.com") is None
-        assert read_stats_cache(db_path=db_file) is not None
-
-    def test_require_fresh_rejects_changed_db(self, tmp_path, monkeypatch):
-        db_file = tmp_path / "siftd.db"
-        db_file.write_bytes(b"x" * 1024)
-        stats = _make_stats(db_file)
-        monkeypatch.setattr("siftd.api.stats.cache_dir", lambda: tmp_path / "cache")
-        monkeypatch.setattr("siftd.api.stats.default_db_path", lambda: db_file)
-
-        write_stats_cache(stats)
-        assert read_stats_cache(db_path=db_file, require_fresh=True) is not None
-
-        # Touch the DB: the loose read still serves; the fresh read refuses.
-        import os
-        st = db_file.stat()
-        os.utime(db_file, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
-        assert read_stats_cache(db_path=db_file) is not None
-        assert read_stats_cache(db_path=db_file, require_fresh=True) is None
-
-    def test_pre_read_mtime_defeats_the_mid_recompute_race(self, tmp_path, monkeypatch):
-        """A write landing mid-recompute must not be certified fresh.
-
-        Stamping mtime at write time (the default) pins the POST-write mtime onto
-        PRE-write content, so require_fresh wrongly serves stale. Threading the
-        mtime captured BEFORE the read (effective_db_mtime_ns) leaves the stamp
-        older than the live mtime, so the next fresh read recomputes instead."""
-        import os
-
-        db_file = tmp_path / "siftd.db"
-        db_file.write_bytes(b"x" * 1024)
-        stats = _make_stats(db_file)
-        monkeypatch.setattr("siftd.api.stats.cache_dir", lambda: tmp_path / "cache")
-        monkeypatch.setattr("siftd.api.stats.default_db_path", lambda: db_file)
-
-        # Capture mtime, THEN a concurrent writer advances the DB mid-"read".
-        captured = effective_db_mtime_ns(db_file)
-        st = db_file.stat()
-        os.utime(db_file, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
-
-        # Default (stamp-at-write) certifies the now-stale content as fresh — the bug.
-        write_stats_cache(stats)
-        assert read_stats_cache(db_path=db_file, require_fresh=True) is not None
-
-        # Threading the pre-read mtime leaves the stamp stale → fresh read recomputes.
-        write_stats_cache(stats, db_mtime_ns=captured)
-        assert read_stats_cache(db_path=db_file, require_fresh=True) is None
-
-
-class TestIngestWritesCache:
-    """Integration: cmd_ingest writes the stats cache."""
-
-    def test_ingest_creates_cache(self, tmp_path, monkeypatch):
-        from siftd.cli import main
-
-        monkeypatch.setattr("siftd.api.stats.cache_dir", lambda: tmp_path / "cache")
-        db = tmp_path / "test.db"
-
-        # Create a DB with a conversation so ingest has something to count
+    def test_cache_hit_and_owner_isolation(self, tmp_path, monkeypatch):
+        db = tmp_path / "siftd.db"
         make_db(db, conversations=[{"external_id": "c1"}])
 
-        # Exercise a no-op ingest without discovering the developer's personal logs.
-        sources = tmp_path / "sessions"
-        sources.mkdir()
-        assert main(["--db", str(db), "ingest", "--adapter", "codex_cli", "--path", str(sources), "--quiet"]) == 0
+        calls: list[str | None] = []
+        real_get_stats = get_stats
 
-        cache = tmp_path / "cache" / "stats.json"
-        assert cache.exists()
+        def counting_get_stats(*, db_path=None, owner=None):
+            calls.append(owner)
+            return real_get_stats(db_path=db_path, owner=owner)
 
-        restored = read_stats_cache(db_path=db)
-        assert restored is not None
-        assert restored.counts.conversations == 1
+        monkeypatch.setattr("siftd.api.stats.get_stats", counting_get_stats)
 
+        first = get_cached_stats(db)
+        second = get_cached_stats(db)
+        assert second is first
+        assert calls == [None]
 
-def test_refresh_uses_pre_sweep_stamp_and_owner(tmp_path, monkeypatch):
-    db = tmp_path / "test.db"
-    db.write_bytes(b"db")
-    stats = _make_stats(db)
-    stamps = iter([100, 200])
-    written = []
-    monkeypatch.setattr("siftd.api.stats.effective_db_mtime_ns", lambda path: next(stamps))
+        alice = get_cached_stats(db, owner="alice")
+        assert alice is not first
+        assert calls == [None, "alice"]
+        assert get_cached_stats(db, owner="alice") is alice
+        assert calls == [None, "alice"]
 
-    def sweep(*, db_path, owner):
-        assert (db_path, owner) == (db, "alice")
-        assert next(stamps) == 200
-        return stats
+    def test_invalidate_drops_entries_for_db(self, tmp_path, monkeypatch):
+        db1 = tmp_path / "one.db"
+        db2 = tmp_path / "two.db"
+        make_db(db1, conversations=[{"external_id": "c1"}])
+        make_db(db2, conversations=[{"external_id": "c2"}])
 
-    def cache(result, *, owner, db_mtime_ns):
-        written.append((result, owner, db_mtime_ns))
-        raise OSError("cache unavailable")
+        calls: list[Path] = []
+        real_get_stats = get_stats
 
-    from siftd.api.stats import refresh_stats_cache
+        def counting_get_stats(*, db_path=None, owner=None):
+            calls.append(db_path)
+            return real_get_stats(db_path=db_path, owner=owner)
 
-    monkeypatch.setattr("siftd.api.stats.get_stats", sweep)
-    monkeypatch.setattr("siftd.api.stats.write_stats_cache", cache)
-    assert refresh_stats_cache(db, owner="alice") is stats
-    assert written == [(stats, "alice", 100)]
+        monkeypatch.setattr("siftd.api.stats.get_stats", counting_get_stats)
+
+        get_cached_stats(db1)
+        get_cached_stats(db2)
+        assert len(calls) == 2
+
+        invalidate_stats_cache(db1)
+        get_cached_stats(db1)
+        get_cached_stats(db2)
+        assert calls == [db1, db2, db1]
+
+    def test_wal_commit_invalidates_while_reader_open(self, tmp_path):
+        db = tmp_path / "wal.db"
+        make_db(db, conversations=[{"external_id": "c1"}])
+
+        # Hold a read connection open so the writer's commit stays in the WAL.
+        reader = open_database(db, read_only=True)
+        try:
+            before = get_cached_stats(db)
+            assert before.counts.conversations == 1
+
+            writer = open_database(db)
+            try:
+                from siftd.storage.sqlite import get_or_create_harness, get_or_create_workspace, insert_conversation
+
+                h = get_or_create_harness(writer, "claude_code", source="anthropic", log_format="jsonl")
+                w = get_or_create_workspace(writer, "/proj", "2024-01-01T00:00:00Z")
+                insert_conversation(writer, "c2", h, w, "2024-01-02T00:00:00Z")
+                writer.commit()
+            finally:
+                writer.close()
+
+            after = get_cached_stats(db)
+            assert after.counts.conversations == 2
+        finally:
+            reader.close()
+
+    def test_write_mid_sweep_is_not_certified_fresh(self, tmp_path, monkeypatch):
+        db = tmp_path / "race.db"
+        make_db(db, conversations=[{"external_id": "c1"}])
+
+        witnesses = iter([(1, 100, 0, 0), (1, 100, 2, 4096), (1, 100, 2, 4096)])
+        monkeypatch.setattr("siftd.api.stats.db_witness", lambda path: next(witnesses))
+
+        calls = 0
+        real_get_stats = get_stats
+
+        def counting_get_stats(*, db_path=None, owner=None):
+            nonlocal calls
+            calls += 1
+            return real_get_stats(db_path=db_path, owner=owner)
+
+        monkeypatch.setattr("siftd.api.stats.get_stats", counting_get_stats)
+
+        get_cached_stats(db)  # stamps pre-sweep witness (1, 100, 0, 0)
+        get_cached_stats(db)  # sees (1, 100, 2, 4096) -> recomputes
+        get_cached_stats(db)  # sees (1, 100, 2, 4096) -> hits cache
+        assert calls == 2
+
+    def test_empty_wal_normalizes_to_zero(self, tmp_path):
+        db = tmp_path / "empty_wal.db"
+        db.write_bytes(b"sqlite")
+        wal = Path(f"{db}-wal")
+
+        without_wal = db_witness(db)
+        wal.write_bytes(b"")
+        with_empty_wal = db_witness(db)
+        assert with_empty_wal == without_wal
+
+        wal.write_bytes(b"frame")
+        with_live_wal = db_witness(db)
+        assert with_live_wal != without_wal
+        assert with_live_wal[3] == 5
+
+    def test_missing_db_witness_is_zero(self, tmp_path):
+        assert db_witness(tmp_path / "missing.db") == (0, 0, 0, 0)
