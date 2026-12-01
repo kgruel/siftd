@@ -1645,10 +1645,10 @@ def _doctor_run_plain(args, check_names, show_fixes, db, deep=False, fast=False)
     info_count = sum(1 for f in findings if f.severity == "info")
     print()
     print(
-        f"Found {fmt_count(len(findings))} {pluralize(len(findings), 'issue')}: "
-        f"{fmt_count(error_count)} {pluralize(error_count, 'error')}, "
-        f"{fmt_count(warning_count)} {pluralize(warning_count, 'warning')}, "
-        f"{fmt_count(info_count)} {pluralize(info_count, 'info', 'info')}"
+        f"Found {pluralize(len(findings), 'issue')}: "
+        f"{pluralize(error_count, 'error')}, "
+        f"{pluralize(warning_count, 'warning')}, "
+        f"{pluralize(info_count, 'info', plural='info')}"
     )
 
     if show_fixes:

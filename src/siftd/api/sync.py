@@ -157,9 +157,20 @@ class _PushProgress:
         self._emit(terminal=True, status="done")
 
 
+def is_http_target(path: str) -> bool:
+    """True if a sync target string is an HTTP(S) URL rather than a host:path pair.
+
+    The one place that knows an HTTP remote stores its URL in ``path`` with
+    ``host`` left ``None`` — callers outside this module (the CLI's ``db
+    remote add``/``list``) reuse this instead of re-deriving the ``host is
+    None`` heuristic, which can't tell "local path" from "URL remote" apart.
+    """
+    return path.startswith(("http://", "https://"))
+
+
 def _is_http_remote(remote: SyncRemote) -> bool:
     """Check if remote uses HTTP transport (URL-based detection)."""
-    return remote.path.startswith(("http://", "https://"))
+    return is_http_target(remote.path)
 
 
 def _receive_or_sync_error(

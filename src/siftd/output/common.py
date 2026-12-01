@@ -8,6 +8,7 @@ from datetime import tzinfo
 from pathlib import Path
 
 from siftd.dateparse import to_utc
+from siftd.domain.progress import ByteCount
 from siftd.domain.search_types import MATCH_CLOSE, MATCH_OPEN
 from siftd.domain.stats import ConversationTokenCoverage
 from siftd.output.terminal import prefers_ascii as prefers_ascii
@@ -102,6 +103,17 @@ def fmt_tokens(n: int) -> str:
     return str(n)
 
 
+def pluralize(n: int, noun: str, *, plural: str | None = None) -> str:
+    """``"<n> <noun>"`` with the correct singular/plural form: 1 exchange, 2 exchanges.
+
+    The house pluralizer — one point of control so a count-plus-noun phrase never
+    leaks the raw ``f"{n} {noun}s"`` singular bug (``1 exchanges``). Pass ``plural``
+    for irregular forms; the default is the regular English ``+s``.
+    """
+    word = noun if n == 1 else (plural or f"{noun}s")
+    return f"{n} {word}"
+
+
 def fmt_count(n: int) -> str:
     """Format an exact integer for display with digit grouping: 46590 -> '46,590'.
 
@@ -111,18 +123,6 @@ def fmt_count(n: int) -> str:
     (``fmt_count(5) == '5'``).
     """
     return f"{n:,}"
-
-
-def pluralize(n: int, word: str, plural: str | None = None) -> str:
-    """Return ``word`` in the form matching ``n`` — the singular/plural sibling
-    of ``fmt_count`` for counted-noun prose ("1 warning", "2 warnings").
-
-    Defaults to appending an ``s``; pass ``plural`` for irregular forms
-    (``pluralize(n, "box", "boxes")``).
-    """
-    if n == 1:
-        return word
-    return plural if plural is not None else f"{word}s"
 
 
 def fmt_workspace(path: str | None) -> str:
@@ -142,6 +142,10 @@ def fmt_ago(seconds: float) -> str:
         120 -> "2m ago"
         3700 -> "1h 1m ago"
         7200 -> "2h ago"
+        2592000 -> "30d ago"
+
+    Caps out at days (there is no month/year unit) — a day unit is what keeps a
+    30-day gap from reading as "720h ago".
     """
     minutes = int(seconds / 60)
     if minutes < 1:
@@ -149,10 +153,51 @@ def fmt_ago(seconds: float) -> str:
     if minutes < 60:
         return f"{minutes}m ago"
     hours = minutes // 60
+    if hours >= 24:
+        days = hours // 24
+        remaining_hours = hours % 24
+        if remaining_hours:
+            return f"{days}d {remaining_hours}h ago"
+        return f"{days}d ago"
     remaining = minutes % 60
     if remaining:
         return f"{hours}h {remaining}m ago"
     return f"{hours}h ago"
+
+
+def fmt_duration(seconds: float) -> str:
+    """Format a span of seconds for display: '48s', '13h 31m', '2d 3h'.
+
+    The spans sibling of ``fmt_ago`` — a duration between two points, not a
+    distance from now, so it carries no trailing "ago" and never collapses to
+    "just now". Rolls over through s/m/h/d; each tier shows at most two units
+    (the coarser one plus its remainder), dropping the remainder when it is
+    zero (``3600`` -> ``"1h"``, not ``"1h 0m"``).
+    """
+    total = int(seconds)
+    if total < 60:
+        return f"{total}s"
+    if total < 3600:
+        minutes, secs = divmod(total, 60)
+        return f"{minutes}m {secs}s" if secs else f"{minutes}m"
+    if total < 86400:
+        hours, rem = divmod(total, 3600)
+        minutes = rem // 60
+        return f"{hours}h {minutes}m" if minutes else f"{hours}h"
+    days, rem = divmod(total, 86400)
+    hours = rem // 3600
+    return f"{days}d {hours}h" if hours else f"{days}d"
+
+
+def fmt_bytes(n: int) -> str:
+    """Format a byte count for display: 954408960 -> '910.2 MiB'.
+
+    The one formatter for every byte quantity the CLI surfaces — db size,
+    backup/vacuum/restore/slice totals, embed index size, the freelist check
+    — delegating to ``ByteCount`` (the push/pull tally's own humanizer) so the
+    rule lives in exactly one place regardless of which layer renders it.
+    """
+    return str(ByteCount(n))
 
 
 def fmt_timestamp(

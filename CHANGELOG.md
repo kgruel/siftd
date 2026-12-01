@@ -20,9 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   JSON mode now emits `{"error": "..."}` on stdout and nothing else; the other two
   modes route through `status.error` (stderr).
 - `siftd doctor`'s summary line and settled report pluralized nothing ("2
-  warning", "1 error"); added a `pluralize` helper to `output/common.py` and used
-  it for the error/warning counts in both the plain-text summary and the painted
-  report's tally ("info" stays uncountable by design).
+  warning", "1 error"); both now use `output.common.pluralize` for the
+  error/warning counts in the plain-text summary and the painted report's
+  tally ("info" stays uncountable by design).
 - Live progress no longer freezes while work blocks between events: the live
   region repaints on a heartbeat and animation runs on wall time, so the
   spinner (previously always frame 0), sweep and shimmer keep moving during
@@ -33,6 +33,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a fixed 44-column guess, so a frame no longer exceeds the terminal (push and
   ingest were 82–84 columns wide at 80, wrapping and tearing every repaint).
   When space is short the bar shrinks first, then trailing tally cells drop.
+- Piping `siftd` output into a reader that exits early (`siftd query -n 500 |
+  head -1`) no longer prints `Exception ignored on flushing sys.stdout:
+  BrokenPipeError`; the CLI backstop now catches `BrokenPipeError`, redirects
+  stdout to `/dev/null` before interpreter shutdown, and exits 141 (128 +
+  SIGPIPE, matching the existing 130 = 128 + SIGINT convention for Ctrl+C).
+- `db remote list`/`add` no longer label an `http(s)://` remote `(local)`: an
+  HTTP(S) remote stores its URL in `path` with `host` left `None`, which the
+  old `host is None` ⇒ "local" heuristic mislabeled. Both commands now reuse
+  the domain notion of an HTTP target (`siftd.api.sync.is_http_target`); the
+  empty-state hint and `remote add --help` now mention the URL form too.
+- `db stats` no longer prints a leaked Python `None` for adapters with no
+  recorded log format (`chatgpt_web (openai, None)` → `chatgpt_web (openai)`),
+  and its "Harnesses" labels now say "Adapters", matching the term the rest
+  of the CLI uses.
+- `peek` no longer prints `1 exchanges` for a single-exchange session; a new
+  `pluralize` helper in `output/common.py` fixes the singular/plural noun and
+  is available to other call sites with the same shape.
+- `db push`/`db pull` confirmation counts (conversations, owned) now render
+  through `fmt_count` for digit-grouping, matching every other count in the
+  CLI.
+
+### Changed
+
+- Byte counts now render through one house formatter (`fmt_bytes`, 1024-based
+  B/KiB/MiB/GiB/TiB) everywhere the CLI prints a size: `db info`, `db stats`,
+  `db vacuum`/`backup`/`restore`/`slice`/`push`/`pull`, `embed --status`
+  (dropping its private `_human_size`), and the doctor `freelist` check
+  (previously `932040.0 KB` with no scaling, or `KB`/`MB` with no space).
+- `fmt_ago` gains a days unit, so a month-old timestamp reads `30d ago`
+  instead of `720h ago`. A new `fmt_duration` formats spans (`13h 31m`, `48s`)
+  and replaces doctor's raw-seconds `adapter-stale` message
+  (`48663s newer…` → `13h 31m newer…`). `db remote list` timestamps render
+  through the house `fmt_timestamp` (local time, minute precision) instead of
+  a raw `isoformat()` with microseconds.
 
 ## [0.15.1] - 2026-12-01
 

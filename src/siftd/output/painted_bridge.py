@@ -16,6 +16,7 @@ from siftd.output.common import (
     fmt_workspace,
     format_refs_annotation,
     live_input_tokens,
+    pluralize,
     preamble_heading,
     role_label,
     split_match_segments,
@@ -1008,7 +1009,7 @@ def render_peek_list_block(
 
     def _exchanges(s) -> str:
         if s.preview_available:
-            return f"{s.exchange_count} exchanges"
+            return pluralize(s.exchange_count, "exchange")
         return "(preview unavailable)"
 
     def _suffix(s) -> str:

@@ -108,8 +108,8 @@ def _summary_segments(
             glyph, style = severity_mark(sev)
             # "info" is uncountable ("2 info", not "2 infos") — only error/warning
             # take the regular plural.
-            label = pluralize(count, sev, sev) if sev == "info" else pluralize(count, sev)
-            parts.append((f"{glyph} {count} {label}", style))
+            text = pluralize(count, sev, plural="info") if sev == "info" else pluralize(count, sev)
+            parts.append((f"{glyph} {text}", style))
     passed = total_checks - len({f.check for f in findings})
     if passed > 0:
         glyph, style = severity_mark(None)
