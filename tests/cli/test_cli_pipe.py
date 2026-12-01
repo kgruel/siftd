@@ -72,3 +72,36 @@ class TestBrokenPipeBackstop:
         assert "BrokenPipeError" not in stderr
         assert "Exception ignored" not in stderr
         assert "Traceback" not in stderr
+
+
+class TestInterruptBackstop:
+    """P5: Ctrl+C leaves one line behind, on stderr, with exit 130.
+
+    In-process: ``main`` catches ``KeyboardInterrupt`` from the handler, so a
+    command that raises it exercises the same path a real SIGINT takes.
+    """
+
+    def test_interrupt_reports_and_exits_130(self, monkeypatch, capsys):
+        from siftd.cli import main
+
+        def boom(_args):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr("siftd.cli.data.cmd_doctor", boom)
+        rc = main(["doctor"])
+        out, err = capsys.readouterr()
+        assert rc == 130  # 128 + SIGINT
+        assert "Interrupted." in err
+        assert out == ""  # never on the answer stream
+
+    def test_a_commands_resume_hint_rides_the_interrupt_line(self, monkeypatch, capsys):
+        from siftd.cli import main
+        from siftd.output import status
+
+        def boom(_args):
+            with status.interrupt_hint(lambda: "Re-run 'siftd db push box' to continue"):
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr("siftd.cli.data.cmd_doctor", boom)
+        assert main(["doctor"]) == 130
+        assert "Re-run 'siftd db push box' to continue" in capsys.readouterr().err

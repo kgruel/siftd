@@ -372,7 +372,12 @@ def main(argv=None) -> int:
         os.close(devnull)
         return 141
     except KeyboardInterrupt:
-        # Exit cleanly on Ctrl+C (130 = 128 + SIGINT)
+        # Exit cleanly on Ctrl+C (130 = 128 + SIGINT) — but say so. The live
+        # region has already settled its frame and put the cursor below it
+        # (LiveRegion.__exit__), so this line lands under the bars rather than
+        # on top of them, and a command that registered an interrupt_hint gets
+        # to add its resume line.
+        status.interrupted()
         return 130
     except SiftdError as e:
         # Taxonomy backstop (siftd/errors.py): any user-facing error can fire

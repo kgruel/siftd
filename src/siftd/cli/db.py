@@ -892,9 +892,33 @@ def cmd_db_push(args) -> int:
 
     # Live transfer bar only on a real run (a dry-run does no per-window work).
     live, on_progress = _transfer_progress(enabled=not dry_run)
+
+    # Ctrl+C mid-push: a resume is only truthful once a window has completed,
+    # because that is when the sender records the delivered revisions
+    # (storage/push_receipts) and a re-run skips them. Before the first window
+    # there is nothing recorded, so the hint stays silent rather than promising
+    # a resume that would really be a restart. ``index`` is windows-done.
+    windows_done = 0
+
+    def _track(event) -> None:
+        nonlocal windows_done
+        if event.group == "windows" and event.index:
+            windows_done = event.index
+        if on_progress is not None:
+            on_progress(event)
+
+    def _resume_hint() -> str | None:
+        if not windows_done:
+            return None
+        return (
+            f"Re-run 'siftd db push {args.name}' to continue: "
+            f"{fmt_count(windows_done)} delivered window(s) are recorded and "
+            "are not re-sent."
+        )
+
     started = perf_counter()
     try:
-        with live:
+        with status.interrupt_hint(_resume_hint), live:
             result = sync_push(
                 db_path=db,
                 remote=remote,
@@ -905,7 +929,7 @@ def cmd_db_push(args) -> int:
                 no_tag=getattr(args, "no_tag", None),
                 owner=getattr(args, "owner", None),
                 dry_run=dry_run,
-                on_progress=on_progress,
+                on_progress=_track if on_progress is not None else None,
             )
     except SyncError as e:
         status.error(f"Push failed: {e}")

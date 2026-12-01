@@ -259,11 +259,21 @@ class LiveRegion:
     def __exit__(self, *exc: object) -> bool:
         self._stop_heartbeat()
         _unregister(self)
-        # Restore the cursor even on an exception that skipped finalize() …
+        # Restore the cursor even on an exception that skipped finalize() — and
+        # settle the frame first. painted's ``__exit__`` only *shows* the cursor;
+        # it does not move it, so after an in-place repaint the cursor still sits
+        # inside the frame and the next write (a SiftdError callout, the
+        # "interrupted" line after Ctrl+C) would land on top of the bars.
+        # Finalizing with the last painted frame deposits what the run actually
+        # reached and leaves the cursor below it. ``finalize(None)`` — nothing
+        # was ever painted — is the old behaviour.
         with self._lock:
             if self._renderer is not None:
+                frame = self._last_frame
+                self._renderer.finalize(frame() if callable(frame) else frame)  # type: ignore[attr-defined]
                 self._renderer.__exit__(*exc)  # type: ignore[attr-defined]
                 self._renderer = None
+                self._last_frame = None
         # … then replay buffered logs, now below the final (deposited) frame.
         if self._quiesce is not None:
             self._quiesce.__exit__(*exc)
