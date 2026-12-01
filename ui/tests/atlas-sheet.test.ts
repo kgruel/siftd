@@ -892,18 +892,23 @@ test('a closed ring under three strokes across is not drawn; a larger ring and a
 
 test('a title is fitted to the room found for it: whole, or its first words whole on two lines or one, never an ellipsis; a harness preamble is no title', () => {
   expect(titleSettings('short').map((t) => t.text)).toEqual(['short']);
-  const long = titleSettings('word '.repeat(80));
-  expect(long.length).toBe(2);
-  expect(long[0]!.text.split('\n').length).toBe(2);
-  expect(long[1]!.text.split('\n').length).toBe(1);
-  for (const t of long) {
-    expect(t.text).not.toContain('…');
-    for (const line of t.text.split('\n')) expect(sansWidth(line, 12, 500)).toBeLessThanOrEqual(TITLE_MAX);
-    expect(t.h).toBe(t.text.split('\n').length * 15 + 4);
-  }
-  for (const p of ['Warmup', '/clear', '[SUGGESTION MODE: Suggest the next', '<environment_context> cwd here', '<command-name>/model</command-name> x', '<teammate-message> from a peer', '<recommended_plugins> a b c', '# AGENTS.md for the whole repo', 'This session is being continued from a previous', 'Implement the following plan: # the plan']) {
+  // Whole or not at all (A14): a title too long for two lines is left out, never its first words alone.
+  expect(titleSettings('word '.repeat(80))).toEqual([]);
+  const two = titleSettings('Excited to try working with the new survey sheet on the whole archive today');
+  expect(two.length).toBe(1);
+  expect(two[0]!.text.split('\n').length).toBe(2);
+  expect(two[0]!.text.replace('\n', ' ')).toBe('Excited to try working with the new survey sheet on the whole archive today');
+  for (const line of two[0]!.text.split('\n')) expect(sansWidth(line, 12, 500)).toBeLessThanOrEqual(TITLE_MAX);
+  expect(two[0]!.h).toBe(2 * 15 + 4);
+  for (const p of ['Warmup', '/clear', '[SUGGESTION MODE: Suggest the next', '<environment_context> cwd here', '<command-name>/model</command-name> x', '<teammate-message> from a peer', '<recommended_plugins> a b c', '# AGENTS.md for the whole repo', 'This session is being continued from a previous', 'Implement the following plan: # the plan',
+    '[Request interrupted by user for tool use]', '# Eval Context You are working in an Obsidian vault', '{ "file": "a.md" }',
+    // A listed tag that carries attributes is the same tag.
+    '<teammate-message teammate_id="team-lead" color="blue"> the plan is', '  <environment_context cwd="/x">']) {
     expect(isPreamble(p)).toBe(true);
     expect(titled(p)).toBe(false);
   }
+  // An unlisted tag, or a listed one's name as a prefix of another, is not.
+  expect(isPreamble('<teammate-messages> plural')).toBe(false);
+  expect(isPreamble('<div class="x"> hello there friend')).toBe(false);
   expect(titled('Fix the warmup in the scheduler')).toBe(true);
 });

@@ -18,7 +18,7 @@ import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, tallyOf, type Atl
 import { placeToken, readAtlasToken } from './mesh';
 import { cardsOf, inViewRoom, labsOf, underNames } from './place';
 import { claimOf, closeClaim, papersOf, NO_PAPERS } from './claim';
-import { CLEARING_HIDES, KEYS_BOX, KNOCK, figureOf, labelsAt, ownersOf, placeNames, precede, wordSpace, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
+import { CLEARING_HIDES, KEYS_BOX, KNOCK, figureOf, labelsAt, ownersOf, placeNames, precede, titled, wordSpace, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
 import { eachIn } from '../field/grid';
 import { groundsOf } from './relief';
 import { corpusOf, costSteps, keeps, surveyOf, UNPRICED, zMaxOf, type Survey } from './sheet';
@@ -494,8 +494,10 @@ function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
   const near = key !== '' || Math.hypot(gx - px!, gy - py!) <= Math.max(ON_GRAIN, drawnHalf(t, of, p, z, false) + 3);
   if (card.seq !== a.seq || card.p !== p || lensCard(a.seq, p) === null) {
     const kids = kinOf(all).get(c.id)?.length ?? 0;
+    // Its title through `titled()`, as the sheet's are: a harness preamble (or a bare command) shows the workspace.
+    const said = titleOf(c);
     const fitted = fitCard({
-      title: titleOf(c).slice(0, 120),
+      title: (titled(said) ? said : c.name).slice(0, 120),
       via: c.harness === 'unknown' ? '' : harnessName(c.harness),
       model: c.model === 'unknown' ? '' : c.model,
       workspace: c.name,

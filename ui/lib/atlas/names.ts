@@ -204,13 +204,13 @@ export function nameBlock(stamp: string, term: string, height: string, track: nu
   return { w, h };
 }
 
-/** A title whole on one line when it is at most this wide (px); else its first words, whole, on two lines of TITLE_MAX or one. */
+/** A title whole on one line when it is at most this wide (px); else whole on two lines of TITLE_MAX. */
 export const TITLE_WIDE = 360;
 
 /**
- * The settings a title may take, most of it first: whole on one line (at most TITLE_WIDE); its first words, whole,
- * on two lines of at most TITLE_MAX; on one. Never an ellipsis: what is left off is left off whole, and a title
- * with room for none of these is not printed. Each is its lines ('\n' between) and its block's size.
+ * The settings a title may take: whole on one line (at most TITLE_WIDE), or whole on two lines of at most
+ * TITLE_MAX. Whole or not at all (A14): a title that fits neither is not printed, so none ends mid-phrase. Each is
+ * its lines ('\n' between) and its block's size.
  */
 export function titleSettings(s: string): { text: string; w: number; h: number }[] {
   const clean = s.replace(/\s+/g, ' ').trim();
@@ -219,15 +219,14 @@ export function titleSettings(s: string): { text: string; w: number; h: number }
   const out: { text: string; w: number; h: number }[] = [];
   if (clean === '') return out;
   if (width(clean) <= TITLE_WIDE) out.push(set([clean]));
-  const words = clean.split(' '), lines: string[] = [];
-  for (const w of words) {
+  const lines: string[] = [];
+  for (const w of clean.split(' ')) {
     const last = lines.length - 1;
     if (last >= 0 && width(`${lines[last]} ${w}`) <= TITLE_MAX) lines[last] = `${lines[last]} ${w}`;
     else if (width(w) <= TITLE_MAX && lines.length < 2) lines.push(w);
-    else break;
+    else return out;
   }
   if (lines.length === 2) out.push(set(lines));
-  if (lines.length >= 1 && lines[0] !== clean) out.push(set([lines[0]!]));
   return out;
 }
 
