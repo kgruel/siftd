@@ -55,13 +55,19 @@ async function main() {
     ok(isStr(A.hint) && A.hint.length > 0, 'a hint says what to run');
     ok(Object.values(A.points).every((v) => Array.isArray(v) && v.length === 0), 'every points array is empty');
     ok(Array.isArray(A.clusters) && A.clusters.length === 0, 'clusters is []');
-    ok(A.unplaced && A.unplaced.count === 0, 'unplaced.count is 0');
+    // Nothing is placed: the server lists every conversation as unplaced (none while `building`).
+    ok(isInt(A.unplaced?.count) && Array.isArray(A.unplaced?.ids) && A.unplaced.ids.length === A.unplaced.count, 'unplaced.count is the length of unplaced.ids');
+    if (A.index) ok(!isInt(A.index.conversations_empty) || A.index.conversations_indexed + A.index.conversations_empty <= A.index.conversations_total, 'indexed + empty <= total');
   } else {
     ready = true;
     const P = A.points, n: number = P.ids.length;
     atlasIds = new Set(P.ids);
-    keysOf(A.index, ['built_at', 'model', 'dimension', 'conversations_indexed', 'conversations_total', 'chunks'], 'index');
-    ok(isIso(A.index.built_at) && isStr(A.index.model) && isInt(A.index.dimension) && isInt(A.index.conversations_indexed) && isInt(A.index.conversations_total) && isInt(A.index.chunks), 'index fields have their types');
+    keysOf(A.index, ['built_at', 'model', 'dimension', 'conversations_indexed', 'conversations_empty', 'conversations_total', 'chunks'], 'index');
+    const I = A.index;
+    ok(isIso(I.built_at) && isStr(I.model) && isInt(I.dimension) && isInt(I.conversations_indexed) && isInt(I.conversations_empty) && isInt(I.conversations_total) && isInt(I.chunks), 'index fields have their types');
+    // The empty have no exchange to embed: never placed, so among the unplaced; what is left is what `siftd embed` would place.
+    ok(I.conversations_indexed + I.conversations_empty <= I.conversations_total, `indexed + empty <= total (${I.conversations_indexed} + ${I.conversations_empty} of ${I.conversations_total})`);
+    ok(I.conversations_empty >= 0 && I.conversations_empty <= A.unplaced?.count, `the empty are among the unplaced (${I.conversations_empty} of ${A.unplaced?.count})`);
     keysOf(A.layout, ['method', 'version', 'k', 'epochs', 'seed', 'survey', 'surveyed_at', 'placed_later', 'neighbours_kept'], 'layout');
     const L = A.layout;
     ok(isStr(L.method) && isInt(L.version) && isInt(L.k) && isInt(L.epochs) && isInt(L.seed) && isStr(L.survey) && L.survey.length > 0 && isIso(L.surveyed_at) && isInt(L.placed_later), 'layout fields have their types');
@@ -195,7 +201,7 @@ async function main() {
 
   // ---- the detail with visible=metrics
   const detailIds = new Set<string>([sorted[0]!.id, ...rows.filter((r) => r.cost === null && r.prompts >= 2).slice(0, 1).map((r) => r.id), ...rows.filter((r) => r.parent_id === undefined && r.prompts >= 3).slice(0, 3).map((r) => r.id), ...[...picks].slice(0, 4), ...['opencode', 'copilot_cli', 'antigravity_cli'].flatMap((h) => rows.filter((r) => r.harness === h && r.prompts >= 2).slice(0, 1).map((r) => r.id))]);
-  let sawSession = false, sawNull = false, sawCliff = false, sawTags = false;
+  let sawSession = false, sawNull = false, sawCliff = false, sawTags = false, sawOpen = false;
   for (const id of detailIds) {
     scope = `/conversations/${id}?visible=metrics`;
     const plain = await get(`/api/v1/conversations/${id}`);
@@ -208,28 +214,47 @@ async function main() {
     if (!T) continue;
     ok(T.rows.length === plain.body.conversation.turns.length, `one row per turn (${T.rows.length} rows, ${plain.body.conversation.turns.length} turns)`);
     const unpriced = byId.get(id)?.cost === null;
-    let prevCum: number | null = 0, prevTok = 0, prevCtx = 0, prevEnd = 0;
+    let prevCum: number | null = null, prevTok = 0, prevCtx = 0, prevEnd = 0;
     T.rows.forEach((r: any, i: number) => {
       if (i === 0) keysOf(r, ['turn', 'started_at', 'ended_at', 'duration_ms', 'responses', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_creation_tokens', 'context_tokens', 'cost', 'cumulative_cost', 'cumulative_tokens', 'models', 'tool_calls', 'tool_errors', 'tool_tags'], 'a row');
       ok(r.turn === i, `row ${i} is turn ${i}`);
-      ok(isIso(r.started_at) && isIso(r.ended_at) && r.started_at <= r.ended_at, 'started_at is not after ended_at');
-      ok(isInt(r.duration_ms) && r.duration_ms >= 0 && Math.abs(r.duration_ms - (Date.parse(r.ended_at) - Date.parse(r.started_at))) <= 1000, 'duration_ms is the span');
-      ok(isInt(r.responses) && r.responses >= 1, 'responses is a count');
-      ok([r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_creation_tokens, r.context_tokens, r.cumulative_tokens, r.tool_calls, r.tool_errors].every((v) => isInt(v) && v >= 0), 'token and call counts are whole numbers');
-      ok(r.context_tokens <= r.input_tokens, 'the last response\'s context is no more than the turn\'s input');
+      ok(isIso(r.started_at), 'started_at is a time');
+      // A turn that recorded nothing after its prompt (a prompt with no response) has no end and no duration.
+      if (r.ended_at === null) {
+        sawOpen = true;
+        ok(r.duration_ms === null, 'a turn with no end has no duration');
+        ok(r.responses === 0 && r.tool_calls === 0, 'only a turn that recorded nothing after its prompt has no end');
+      } else {
+        ok(isIso(r.ended_at) && Date.parse(r.started_at) <= Date.parse(r.ended_at), 'started_at is not after ended_at');
+        ok(isInt(r.duration_ms) && r.duration_ms >= 0 && Math.abs(r.duration_ms - (Date.parse(r.ended_at) - Date.parse(r.started_at))) <= 1000, 'duration_ms is the span');
+      }
+      ok(isInt(r.responses) && r.responses >= 0, 'responses is a count');
+      ok([r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_creation_tokens, r.cumulative_tokens, r.tool_calls, r.tool_errors].every((v) => isInt(v) && v >= 0), 'token and call counts are whole numbers');
+      // context is null when no response of the turn recorded its input (always so with no response).
+      ok(r.context_tokens === null ? r.input_tokens === 0 : isInt(r.context_tokens) && r.context_tokens >= 0 && r.context_tokens <= r.input_tokens, 'context is the last response\'s input, no more than the turn\'s, or null when none was recorded');
+      if (r.responses === 0) {
+        ok(r.input_tokens + r.output_tokens + r.cache_read_tokens + r.cache_creation_tokens === 0 && r.models.length === 0 && r.cost === null && r.context_tokens === null, 'a turn with no response has no tokens, models, context or cost');
+        ok(r.cumulative_cost === prevCum, 'a turn with no response carries the running cost');
+      }
       ok(r.tool_errors <= r.tool_calls, 'errors are no more than calls');
-      ok(r.cost === null || (isNum(r.cost) && r.cost > 0), 'cost is null or a positive number, never 0');
+      // 0 only where it is the price: a priced turn that used no tokens (a reply with no usage).
+      ok(r.cost === null || (isNum(r.cost) && (r.cost > 0 || r.input_tokens + r.output_tokens === 0)), 'cost is null or a positive number, 0 only for a turn of no tokens');
       ok(r.cumulative_cost === null || (isNum(r.cumulative_cost) && r.cumulative_cost >= (prevCum ?? 0) - 1e-9), 'cumulative cost never falls');
-      ok(r.cost !== null || r.cumulative_cost === null, 'an unpriced turn has no cumulative cost');
+      ok(prevCum === null || r.cumulative_cost !== null, 'once something is priced the running cost stays');
+      ok(r.cost === null || (r.cumulative_cost !== null && Math.abs(r.cumulative_cost - ((prevCum ?? 0) + r.cost)) < 1e-5), 'a priced turn adds its cost to the running cost');
       ok(r.cumulative_tokens >= prevTok, 'cumulative tokens never fall');
       ok(Array.isArray(r.models) && r.models.every(isStr), 'models are names');
       ok(r.tool_tags && typeof r.tool_tags === 'object' && Object.entries(r.tool_tags).every(([k, v]) => k.startsWith('shell:') && isInt(v) && (v as number) > 0), 'tool_tags are shell:* counts');
       ok(Object.values(r.tool_tags as Record<string, number>).reduce((a, b) => a + b, 0) <= r.tool_calls, 'tagged calls are no more than calls');
-      ok(i === 0 || Date.parse(r.started_at) >= prevEnd - 1000, 'a turn starts after the last one ended');
-      if (r.cost !== null) prevCum = r.cumulative_cost; else if (r.cost === null) sawNull = true;
-      if (i > 0 && r.context_tokens < prevCtx * 0.5) sawCliff = true;
+      // Against the last turn that ended: a prompt with no response can be stamped after the prompt recorded
+      // next (a real one: a compaction's summary, stamped 1m 46s after the next turn's prompt).
+      ok(i === 0 || Date.parse(r.started_at) >= prevEnd - 1000, 'a turn starts after the last one that ended');
+      if (r.cost === null && r.responses > 0) sawNull = true;
+      if (i > 0 && r.context_tokens !== null && r.context_tokens < prevCtx * 0.5) sawCliff = true;
       if (Object.keys(r.tool_tags).length) sawTags = true;
-      prevTok = r.cumulative_tokens; prevCtx = r.context_tokens; prevEnd = Date.parse(r.ended_at);
+      prevCum = r.cumulative_cost; prevTok = r.cumulative_tokens;
+      if (r.context_tokens !== null) prevCtx = r.context_tokens;
+      if (r.ended_at !== null) prevEnd = Date.parse(r.ended_at);
     });
     if (T.cost_basis === 'session') { sawSession = true; ok(T.rows.every((r: any) => r.cost === null), 'a session-billed conversation has every cost null'); }
     if (unpriced) ok(T.rows.every((r: any) => r.cost === null), 'an unpriced conversation has every cost null, not 0');
@@ -254,7 +279,7 @@ async function main() {
       ok(ev.status === 200 && ev.body.kind === 'tool_call' && isStr(ev.body.tool_call?.tool_name), 'a tool_call_id opens its event');
     }
   }
-  console.log(`  metrics sample: ${detailIds.size} conversations; session ${sawSession}, a null cost ${sawNull}, a context cliff ${sawCliff}, shell tags ${sawTags}`);
+  console.log(`  metrics sample: ${detailIds.size} conversations; session ${sawSession}, a null cost ${sawNull}, a context cliff ${sawCliff}, shell tags ${sawTags}, a prompt with no response ${sawOpen}`);
 
   // ---- search takes log=
   scope = '/api/v1/search?log=';

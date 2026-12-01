@@ -3,16 +3,18 @@
 Harnesses name the same act differently. Claude Code and Pi call the canonical
 ``file.read`` / ``file.edit`` / ``file.write``, keyed ``file_path`` (Claude
 Code) or ``path`` (Pi); Antigravity calls ``read_file`` / ``edit_file`` /
-``write_file`` keyed ``Path``. Codex CLI has no file tool at all (it edits
-through the shell), so its touches are not recorded as calls. This module is
-the only place those spellings are written down: :func:`fetch_file_touches`
-reads every touch, by conversation, by call, or since an event row.
+``write_file`` keyed ``Path``. Codex CLI works mostly through the shell; its
+``apply_patch`` is a ``file.edit`` whose paths are inside the patch, and only
+its ``view_image`` names a path. This module is the only place those spellings
+are written down: :func:`fetch_file_touches` reads every touch, by
+conversation, by call, or since an event row, and :func:`unnamed_file_work`
+counts the calls that may touch files without naming them.
 """
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 
 from siftd.storage.sql_helpers import batched_in_query, event_order
 
@@ -23,6 +25,8 @@ FILE_TOOLS: dict[str, str] = {
 }
 #: The input keys a file tool names its path by, in the order they are tried.
 PATH_KEYS = ("file_path", "path", "Path")
+#: The canonical name every harness's shell command is recorded under.
+SHELL_TOOL = "shell.execute"
 
 _PATH_SQL = (
     "CASE WHEN json_valid(etc.input) THEN COALESCE("
@@ -72,6 +76,24 @@ def fetch_file_touches(
     raise ValueError("fetch_file_touches needs conversation_id, call_ids or after_rowid")
 
 
+def unnamed_file_work(conn: sqlite3.Connection, conversation_id: str) -> tuple[int, int]:
+    """``(shell commands, file calls that name no path)`` in ``conversation_id``.
+
+    These are the calls that may read or change files :func:`fetch_file_touches`
+    cannot name: a shell command's files are in its command line, an
+    ``apply_patch``'s inside its patch. One indexed pass over the conversation's
+    own tool calls.
+    """
+    row = conn.execute(
+        "SELECT COUNT(CASE WHEN t.name = ? THEN 1 END),"
+        f" COUNT(CASE WHEN t.name IN ({_TOOLS_SQL}) AND COALESCE({_PATH_SQL}, '') = '' THEN 1 END)"
+        " FROM events e JOIN event_tool_call etc ON etc.event_id = e.id JOIN tools t ON t.id = etc.tool_id"
+        " WHERE e.conversation_id = ? AND e.kind = 'tool_call'",
+        (SHELL_TOOL, conversation_id),
+    ).fetchone()
+    return int(row[0]), int(row[1])
+
+
 def events_high_water(conn: sqlite3.Connection) -> tuple[int, int]:
     """``(last event rowid, conversations)``: changes whenever a conversation's events are written or removed."""
     rowid = conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0] or 0
@@ -86,14 +108,3 @@ def conversation_harness(conn: sqlite3.Connection, conversation_id: str) -> str 
         (conversation_id,),
     ).fetchone()
     return row[0] if row else None
-
-
-def harnesses_of(conn: sqlite3.Connection, conversation_ids: Iterable[str]) -> dict[str, str]:
-    """``conversation id -> harness name``."""
-    rows = batched_in_query(
-        conn,
-        "SELECT c.id, h.name FROM conversations c JOIN harnesses h ON h.id = c.harness_id"
-        " WHERE c.id IN ({placeholders})",
-        list(conversation_ids),
-    )
-    return {row[0]: row[1] for row in rows}

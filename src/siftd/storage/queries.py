@@ -323,6 +323,33 @@ def fetch_conversation_exchanges(
     return result
 
 
+# The characters ``str.strip()`` removes (``str.isspace``), for SQLite's ``trim``.
+_BLANK = "".join(c for c in map(chr, range(0x3001)) if c.isspace())
+
+
+def conversations_without_exchange(conn: sqlite3.Connection, conversation_ids: Sequence[str]) -> set[str]:
+    """Of ``conversation_ids``, those :func:`fetch_conversation_exchanges` yields nothing for.
+
+    An exchange needs text: a ``text`` block on a prompt or a response that is not
+    blank once stripped (every prompt and response belongs to a turn, so this is
+    "no turn has text"). A conversation with no events, a prompt with no text and
+    no answer, or only tool calls has nothing for the embedding chunker to make an
+    exchange from, so ``siftd embed`` never places it however often it runs. One
+    ``EXISTS`` per conversation, which stops at its first text block.
+    """
+    ids = list(dict.fromkeys(conversation_ids))
+    with_text = batched_in_query(
+        conn,
+        "SELECT c.id FROM conversations c WHERE c.id IN ({placeholders}) AND EXISTS ("
+        " SELECT 1 FROM events e JOIN event_content ec ON ec.event_id = e.id"
+        " WHERE e.conversation_id = c.id AND e.kind IN ('prompt', 'response')"
+        " AND ec.block_type = 'text' AND trim(json_extract(ec.content, '$.text'), ?) != '')",
+        ids,
+        suffix_params=(_BLANK,),
+    )
+    return set(ids) - {row[0] for row in with_text}
+
+
 def fetch_conversation_fingerprints(conn: sqlite3.Connection) -> dict[str, str]:
     """Return a cheap staleness fingerprint per conversation.
 

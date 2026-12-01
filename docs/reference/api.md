@@ -1208,7 +1208,7 @@ def get_cached_stats(db_path: Path, *, owner: str | None = ...) -> DatabaseStats
 
 ### invalidate_stats_cache
 
-Drop in-memory stats cache entries for ``db_path`` (or all databases).
+Drop in-memory stats and economy cache entries for ``db_path`` (or all databases).
 
 ```python
 def invalidate_stats_cache(db_path: pathlib.Path | None = ...) -> None
