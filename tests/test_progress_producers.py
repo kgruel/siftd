@@ -1,116 +1,54 @@
-"""Producer-side contract tests for the ProgressEvent stream (base lane).
+"""Progress producers emit typed phases, terminal outcomes, and no stdout chrome."""
 
-The sibling of ``test_sync_progress.py`` (which pins push's stream): every
-long-running command is supposed to say what it is doing through the one typed
-stream, so these pin what each producer *emits* — the shape a renderer can rely
-on — rather than how a terminal happens to draw it.
-
-What a producer owes its renderer:
-  - a terminal event at the start, so the row exists before the work blocks;
-  - phase messages for stages that can take minutes;
-  - a resolved (``done``) or ``error`` event, so nothing is deposited into
-    scrollback still spinning;
-  - never a raised exception out of the sink (decoration must not break work).
-"""
-
-from __future__ import annotations
+from types import SimpleNamespace
 
 import pytest
+from conftest import make_db
+from fakes.embeddings import FakeBackend
 
 from siftd.domain.progress import ProgressEvent
 from siftd.embeddings import indexer as ix
-from siftd.storage.sqlite import (
-    create_database,
-    get_or_create_harness,
-    get_or_create_model,
-    get_or_create_workspace,
-    insert_conversation,
-    insert_prompt,
-    insert_prompt_content,
-    insert_response,
-    insert_response_content,
-)
-
-
-class FakeBackend:
-    name = "fake"
-    model = "fake-model"
-    dimension = 3
-
-    def embed_documents(self, texts):
-        return [[0.1, 0.2, 0.3] for _ in texts]
-
-    def embed_query(self, text):
-        return [0.1, 0.2, 0.3]
 
 
 @pytest.fixture
 def fake_backend(monkeypatch):
     backend = FakeBackend()
-    monkeypatch.setattr(ix, "get_backend", lambda **_k: backend)
+    monkeypatch.setattr(ix, "get_backend", lambda **_: backend)
     return backend
 
 
 def _make_main_db(path, count=3):
-    conn = create_database(path)
-    h = get_or_create_harness(conn, "t", source="t", log_format="jsonl")
-    m = get_or_create_model(conn, "test-model")
-    w = get_or_create_workspace(conn, "/proj", "2024-01-01T00:00:00Z")
-    for i in range(count):
-        cid = insert_conversation(
-            conn, external_id=f"c{i}", harness_id=h, workspace_id=w,
-            started_at="2024-01-01T00:00:00Z",
-        )
-        pid = insert_prompt(conn, cid, f"c{i}-p", "2024-01-01T00:00:01Z")
-        insert_prompt_content(conn, pid, 0, "text", '{"text": "a question about things"}')
-        rid = insert_response(
-            conn, cid, pid, m, None, f"c{i}-r", "2024-01-01T00:00:02Z",
-            input_tokens=5, output_tokens=10,
-        )
-        insert_response_content(conn, rid, 0, "text", '{"text": "an answer about things"}')
-    conn.commit()
-    conn.close()
+    return make_db(path, conversations=[
+        dict(external_id=f"c{i}", prompt_text="a question about things",
+             response_text="an answer about things") for i in range(count)
+    ])
 
 
 class TestEmbeddingsIndexProgress:
     """``build_embeddings_index`` replaced its ``print()`` narration with events."""
 
-    def test_build_emits_phases_and_resolves_done(self, tmp_path, fake_backend):
-        _make_main_db(tmp_path / "main.db")
+    def test_build_reports_monotone_phases_and_leaves_stdout_to_the_cli(self, tmp_path, fake_backend, capsys):
         events: list[ProgressEvent] = []
-
         stats = ix.build_embeddings_index(
-            db_path=tmp_path / "main.db",
+            db_path=_make_main_db(tmp_path / "main.db", count=4),
             embed_db_path=tmp_path / "e.db",
             on_progress=events.append,
+            verbose=True,
         )
 
+        assert capsys.readouterr().out == ""
         assert stats.chunks_added > 0
         assert events[0].terminal, "the row must exist before the first stage blocks"
-        assert events[-1].status == "done", "the deposited frame must be resolved, not spinning"
-        phases = [e.message for e in events if e.message]
-        for expected in ("scanning conversations", "chunking", "embedding", "writing vectors"):
-            assert expected in phases, f"missing phase: {expected}"
-        # One group throughout: the whole build is one bar, not a row per stage.
-        assert {e.group for e in events} == {"embed"}
-
-    def test_chunk_counts_are_determinate_and_monotonic(self, tmp_path, fake_backend):
-        _make_main_db(tmp_path / "main.db", count=4)
-        events: list[ProgressEvent] = []
-
-        ix.build_embeddings_index(
-            db_path=tmp_path / "main.db",
-            embed_db_path=tmp_path / "e.db",
-            on_progress=events.append,
-        )
+        assert events[-1].status == "done", "the final frame must not be spinning"
+        phases = ("scanning conversations", "chunking", "embedding", "writing vectors")
+        messages = [event.message for event in events]
+        assert [messages.index(phase) for phase in phases] == sorted(messages.index(phase) for phase in phases)
+        assert {e.group for e in events} == {"embed"}  # One bar, not one row per stage.
 
         sized = [e for e in events if e.total]
-        assert sized, "the chunk set is known up front, so the bar is determinate"
-        total = sized[-1].total
         indexes = [e.index for e in sized]
-        assert indexes == sorted(indexes), "progress must never go backwards"
-        assert sized[-1].index == total, "the resolved frame is a full bar"
-        assert sized[-1].tally["chunks"] == total
+        assert indexes == sorted(indexes)
+        assert sized[-1].index == sized[-1].total == sized[-1].tally["chunks"]
         assert sized[-1].tally["conversations"] == 4
 
     def test_a_failing_sink_never_fails_the_build(self, tmp_path, fake_backend):
@@ -140,16 +78,6 @@ class TestEmbeddingsIndexProgress:
                 on_progress=events.append,
             )
         assert events[-1].status == "error"
-
-    def test_lower_layers_no_longer_print(self, tmp_path, fake_backend, capsys):
-        """The build narrates through events; stdout belongs to the command."""
-        _make_main_db(tmp_path / "main.db")
-        ix.build_embeddings_index(
-            db_path=tmp_path / "main.db",
-            embed_db_path=tmp_path / "e.db",
-            verbose=True,
-        )
-        assert capsys.readouterr().out == ""
 
 
 class TestIngestProgress:
@@ -191,11 +119,11 @@ class TestIngestProgress:
         monkeypatch.setattr("siftd.config.get_embed_auto_index", lambda: True)
         monkeypatch.setattr(
             "siftd.embeddings.availability.embedding_status",
-            lambda: type("S", (), {"usable": True, "backend": "fake"})(),
+            lambda: SimpleNamespace(usable=True, backend="fake"),
         )
         monkeypatch.setattr(
             "siftd.api.search.embed_status",
-            lambda **_k: type("St", (), {"conversations_stale": 1, "total_chunks": 10})(),
+            lambda **_k: SimpleNamespace(conversations_stale=1, total_chunks=10),
         )
         monkeypatch.setattr("siftd.embeddings.egress.pending_egress_notice", lambda *a, **k: None)
         monkeypatch.setattr("siftd.api.search.build_index", fake_build_index)
@@ -219,7 +147,7 @@ class TestPullProgress:
         remote_db = tmp_path / "remote.db"
         _make_main_db(remote_db, count=2)
         local_db = tmp_path / "local.db"
-        create_database(local_db).close()
+        make_db(local_db)
 
         monkeypatch.setattr("siftd.config_sync.update_last_pull", lambda *a, **k: None)
         result = sync.sync_pull(
@@ -237,7 +165,7 @@ class TestPullProgress:
         assert events[-1].status == "done"
         assert events[-1].tally["conversations"] == 2
 
-    def test_a_failing_transfer_resolves_to_error(self, tmp_path, monkeypatch):
+    def test_a_failing_transfer_resolves_to_error(self, tmp_path):
         from siftd.api import sync
 
         events: list[ProgressEvent] = []
