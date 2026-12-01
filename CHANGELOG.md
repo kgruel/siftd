@@ -34,7 +34,10 @@ triggers and files are created on demand:
   rebuild could land inside a web search, holding the write lock.)
   Requests stay off the event loop throughout, so health checks and other readers
   keep answering (worst gap 108 ms) while it runs.
-- **Statistics use the raw tables until maintenance completes.** A statistics
+- **Statistics use the raw tables until maintenance completes.** This also
+  covers 0.14.0 ingest or merge commits that are interrupted before rebuilding
+  statistics, including prompts and tool calls without text. A current ingest
+  repairs the projections even if it has no new files to import. A statistics
   read can take ~5.6 s cold on an un-upgraded database. After the first ingest
   or push the same read takes ~0.3 s.
 - **A v2 embeddings index upgrades in place on the next `siftd embed`**, keeping

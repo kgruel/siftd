@@ -29,7 +29,18 @@ from siftd.ids import ulid as _ulid
 from siftd.model_names import parse_model_name
 from siftd.storage.attributes import set_attribute
 from siftd.storage.blobs import reset_blob_batch
-from siftd.storage.derived_state import FTS, ROLLUPS, dirty_scope, ensure_derived_state, is_dirty, mark_dirty
+from siftd.storage.derived_state import (
+    FTS,
+    ROLLUPS,
+    dirty_scope,
+    ensure_derived_state,
+    ensure_derived_state_table,
+    ensure_rollup_writer_guard,
+    is_dirty,
+    mark_dirty,
+    record_rollup_store,
+    uncovered_rollup_inputs,
+)
 from siftd.storage.events import (
     ensure_event_tool_call_triggers,
     ensure_polymorphic_cleanup_triggers,
@@ -457,6 +468,10 @@ def open_database(
             _migrate_add_file_stat_columns(conn)
             _migrate_add_branch_column(conn)
             ensure_fts_table(conn)
+            # An out-of-band DROP may have removed the flag table but left
+            # triggers on pricing (and other inputs) referring to it. Restore
+            # the table before mutating any protected inputs.
+            ensure_derived_state_table(conn)
             prices_changed = ensure_pricing_table(conn)
             ensure_canonical_tools(conn)
             ensure_content_blobs_table(conn)
@@ -506,11 +521,9 @@ def open_database(
                 if conn.execute("SELECT 1 FROM content_fts LIMIT 1").fetchone() is None:
                     mark_rowids_aligned(conn)
 
-            # Install the trigger only after migrations and the flag table exist.
+            # Install the witnesses only after migrations and the flag table exist.
             # An empty projection or a previously unguarded tier needs a full
             # rebuild. Leave that to maintenance even on a non-ingest write-open.
-            from siftd.storage.conversation_stats import ensure_rollup_writer_guard
-
             guard_added = ensure_rollup_writer_guard(conn)
 
             # A changed price re-derives cost for every conversation that uses the
@@ -3623,6 +3636,13 @@ def store_conversation(
             conn, conversation.workspace_path, conversation.started_at, _identity_cache=_workspace_cache
         )
 
+    # Claim only the input witness raised by *this* conversation. The snapshot
+    # must be under the writer lock, and after vocabulary writes: a change to
+    # existing harness/model metadata is not local to this conversation.
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    was_uncovered = uncovered_rollup_inputs(conn)
+
     # Create conversation
     conversation_id = insert_conversation(
         conn,
@@ -3688,11 +3708,9 @@ def store_conversation(
     index_conversations(conn, [conversation_id], scope=fts_scope)
     fts_scope.settle(conn, own_bumps=0)
 
-    # This conversation's usage rows are not in the rollup yet. Flag it here as
-    # well as at the end of a batch, because the caller commits content before it
-    # maintains the tier: a run killed in between would otherwise leave committed
-    # conversations that nothing records as needing a rollup.
-    mark_dirty(conn, ROLLUPS)
+    # The caller can commit before maintaining the tier. Leave one generation
+    # bump behind for this conversation and preserve any earlier unknown write.
+    record_rollup_store(conn, was_uncovered=was_uncovered)
 
     if commit:
         conn.commit()

@@ -1044,17 +1044,6 @@ def ingest_all(
                 known_hash=current_hash, known_stat=st,
             )
 
-    # Price the models this run created: the projection ran at open, before ingest
-    # made them (and, for a maker, before its providers row existed), so without this
-    # the rebuild below would materialize NULL cost for every new model and only a
-    # later open + rebuild would price it. A price that changed *before* this open
-    # (a reference update) reaches conversations this run never touched, so
-    # ``open_database`` flags the rollups dirty and the maintenance below rebuilds.
-    ensure_pricing_table(conn)
-
-    # Maintain the derived tier: usage_by_conv_model rollup, then conversation_stats
-    # (its model/provider-dropped cache) re-derived from it. Proportional to what
-    # this run touched unless the flag says the tier is not current.
     _maintain_rollups(conn, run.touched, run.rollups)
 
     # An FTS flag that was already dirty when the run began may now describe
@@ -1742,7 +1731,16 @@ def _maintain_rollups(conn: sqlite3.Connection, touched: set[str], scope: DirtyS
     """
     from siftd.storage.usage_rollup import rebuild_rollups, refresh_rollups
 
-    if scope.was_dirty or _delta_is_wasteful(conn, touched):
+    # Hold the writer lock for the current-state check and settlement. The
+    # initial projection ran before ingest made its models/providers; a new
+    # price can also reach earlier conversations, so don't settle it as a delta.
+    _hold_write_lock(conn)
+    prices_changed = bool(ensure_pricing_table(conn))
+
+    if (
+        scope.was_dirty or prices_changed or _delta_is_wasteful(conn, touched)
+        or (not touched and is_dirty(conn, ROLLUPS))
+    ):
         rebuild_rollups(conn)
     elif touched:
         refresh_rollups(conn, touched)

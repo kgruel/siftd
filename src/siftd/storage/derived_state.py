@@ -57,6 +57,11 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 
+from siftd.domain.models import (
+    BILLED_MODEL_ATTRIBUTE,
+    SESSION_COVERED_RESPONSE_ATTRIBUTE,
+    UNALLOCATED_SESSION_USAGE_ATTRIBUTE,
+)
 from siftd.storage.sql_helpers import table_exists
 
 # The derived products this table tracks. `name` is a column rather than a fixed
@@ -64,8 +69,8 @@ from siftd.storage.sql_helpers import table_exists
 #
 #   fts      the FTS5 index, flagged by triggers on `event_content`
 #   rollups  usage_by_conv_model, conversation_stats and tool_usage_by_conv.
-#            Maintained by writers at conversation grain. A conversation_stats
-#            trigger flags rebuilds by legacy writers that omit the new fields.
+#            Maintained by writers at conversation grain. Triggers witness input
+#            writes and legacy rewrites that do not maintain the new tool stats.
 FTS = "fts"
 ROLLUPS = "rollups"
 
@@ -119,6 +124,142 @@ _TRIGGERS: dict[str, str] = {
 
 TRIGGER_NAMES: tuple[str, ...] = tuple(_TRIGGERS)
 
+# Rollups distinguish a normal generation bump (a HEAD store intending to
+# refresh its conversation) from an input write no maintainer has claimed.
+# The latter must bump even if a HEAD ingest already has work pending. Once
+# recorded, it is sticky until a covering rebuild, so a million legacy inserts
+# cost one flag write, not a million. Both states answer `is_dirty`.
+_UNCOVERED = 2
+_OLD_ROLLUP_TRIGGER = "tr_conversation_stats_legacy_insert"
+
+
+def _rollup_trigger_sql() -> dict[str, str]:
+    triggers: dict[str, str] = {}
+
+    def add(table: str, op: str, condition: str = "1") -> None:
+        name = f"tr_{table}_rollups_{op.split()[0].lower()}"
+        triggers[name] = f"""
+            CREATE TRIGGER {name} AFTER {op} ON {table}
+            WHEN ({condition}) AND NOT EXISTS (
+                SELECT 1 FROM derived_state WHERE name = '{ROLLUPS}' AND dirty = {_UNCOVERED}
+            )
+            BEGIN
+                INSERT INTO derived_state (name, dirty, generation) VALUES ('{ROLLUPS}', {_UNCOVERED}, 1)
+                    ON CONFLICT(name) DO UPDATE SET dirty = excluded.dirty, generation = generation + 1;
+            END
+        """
+
+    def changed(table: str, columns: str, condition: str = "1") -> None:
+        changes = " OR ".join(f"NEW.{c} IS NOT OLD.{c}" for c in columns.split(", "))
+        add(table, f"UPDATE OF {columns}", f"({changes}) AND ({condition})")
+
+    def parent_exists(table: str, key: str, parent: str) -> str:
+        return f"EXISTS (SELECT 1 FROM {table} WHERE id = {parent}.{key})"
+
+    def usage_attribute(row: str) -> str:
+        return f"""({row}.target_kind = 'response' AND {row}.key IN (
+                    'cache_read_input_tokens', 'cache_creation_input_tokens',
+                    '{BILLED_MODEL_ATTRIBUTE}', '{SESSION_COVERED_RESPONSE_ATTRIBUTE}'))
+                OR ({row}.target_kind = 'conversation' AND {row}.scope = 'analyzer'
+                    AND {row}.key = '{UNALLOCATED_SESSION_USAGE_ATTRIBUTE}')"""
+
+    # A whole-conversation FK cascade also deletes the derived rows, so it is
+    # already covered. Direct child deletes still need a witness. A cascade
+    # from a single event is witnessed by the events trigger, not its payload.
+    add("conversations", "INSERT")  # even a conversation with no events
+    changed("conversations", "harness_id")
+    for table, parent, key, columns in (
+        ("events", "conversations", "conversation_id", "kind, conversation_id"),
+        ("event_response", "events", "event_id", "event_id, model_id, provider_id, input_tokens, output_tokens"),
+        ("event_tool_call", "events", "event_id", "event_id, tool_id"),
+        ("conversation_model_usage", "conversations", "conversation_id",
+         "conversation_id, model_id, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens"),
+    ):
+        add(table, "INSERT")
+        add(table, "DELETE", parent_exists(parent, key, "OLD"))
+        changed(table, columns)
+
+    add("attributes", "INSERT", usage_attribute("NEW"))
+    add("attributes", "DELETE", f"""({usage_attribute('OLD')}) AND (
+        (OLD.target_kind = 'response' AND {parent_exists('events', 'target_id', 'OLD')}) OR
+        (OLD.target_kind = 'conversation' AND {parent_exists('conversations', 'target_id', 'OLD')}))""")
+    changed("attributes", "target_kind, target_id, key, value, scope",
+            f"({usage_attribute('NEW')}) OR ({usage_attribute('OLD')})")
+    add("pricing", "INSERT")
+    add("pricing", "DELETE")
+    # 0.14.0 UPSERTs on every write-open even if the rates did not change.
+    changed("pricing", "model_id, provider_id, input_per_mtok, output_per_mtok, "
+            "cache_read_per_mtok, cache_creation_per_mtok")
+    changed("harnesses", "source")
+    changed("models", "name, creator")
+    changed("providers", "name")
+
+    # A completed legacy rebuild can damage tool stats even with no input writes.
+    add("conversation_stats", "INSERT", "NEW.maintains_tool_stats = 0")
+    return triggers
+
+
+_ROLLUP_TRIGGERS = _rollup_trigger_sql()
+_ROLLUP_TRIGGER_PLACEHOLDERS = ", ".join("?" for _ in _ROLLUP_TRIGGERS)
+_ROLLUP_STATE_SQL = f"""
+    SELECT dirty OR (SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'
+                     AND name IN ({_ROLLUP_TRIGGER_PLACEHOLDERS})) != {len(_ROLLUP_TRIGGERS)}, generation
+    FROM derived_state WHERE name = '{ROLLUPS}'
+"""
+
+
+def ensure_rollup_writer_guard(conn: sqlite3.Connection) -> bool:
+    """Install missing witnesses on write-open, after the tables and columns exist."""
+    existing = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
+    if _OLD_ROLLUP_TRIGGER in existing:
+        conn.execute(f"DROP TRIGGER {_OLD_ROLLUP_TRIGGER}")
+    missing = _ROLLUP_TRIGGERS.keys() - existing
+    for name in sorted(missing):
+        conn.execute(_ROLLUP_TRIGGERS[name])
+    return bool(missing)
+
+
+def _rollup_state(conn: sqlite3.Connection) -> tuple[bool, int]:
+    """One snapshot of the flag, witness coverage and the generation it refers to."""
+    try:
+        row = conn.execute(_ROLLUP_STATE_SQL, tuple(_ROLLUP_TRIGGERS)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if _is_missing_table(exc):
+            return True, 0
+        raise
+    return (bool(row[0]), int(row[1])) if row else (True, 0)
+
+
+def uncovered_rollup_inputs(conn: sqlite3.Connection) -> bool:
+    """Whether an unclaimed mutation was recorded before the caller's own writes."""
+    return conn.execute(
+        "SELECT 1 FROM derived_state WHERE name = ? AND dirty = ?", (ROLLUPS, _UNCOVERED),
+    ).fetchone() is not None
+
+
+def record_rollup_store(conn: sqlite3.Connection, *, was_uncovered: bool) -> None:
+    """Claim exactly one store's generation bump, without clearing earlier drift.
+
+    The caller holds the writer lock from the snapshot of `was_uncovered` until
+    this call. It wrote exactly one conversation's inputs. If a witness was set
+    in that interval it belongs to this conversation; adopt its bump as the
+    store's. An earlier witness must stay sticky, separately from this store.
+    """
+    if was_uncovered:
+        mark_dirty(conn, ROLLUPS)
+    else:
+        conn.execute(
+            "INSERT INTO derived_state (name, dirty, generation) VALUES (?, 1, 1)"
+            " ON CONFLICT(name) DO UPDATE SET dirty = 1,"
+            " generation = generation + (dirty != ?)",
+            (ROLLUPS, _UNCOVERED),
+        )
+
+
+def ensure_derived_state_table(conn: sqlite3.Connection) -> None:
+    """Restore the tripwires' table before any of their inputs are written."""
+    conn.execute(_TABLE_DDL)
+
 
 def ensure_derived_state(conn: sqlite3.Connection) -> bool:
     """Create the flag table and the ``event_content`` triggers where either is missing.
@@ -144,7 +285,7 @@ def ensure_derived_state(conn: sqlite3.Connection) -> bool:
     for a fact that has not changed.
     """
     created = not table_exists(conn, "derived_state")
-    conn.execute(_TABLE_DDL)
+    ensure_derived_state_table(conn)
     _add_generation_column(conn)
 
     existing = {
@@ -197,9 +338,11 @@ def _is_missing_table(exc: sqlite3.OperationalError) -> bool:
 def is_dirty(conn: sqlite3.Connection, name: str) -> bool:
     """Whether ``name``'s derived product needs verification.
 
-    Absent table or absent row answers True — see the module docstring's
-    "absence is dirty". A read-only connection may call this; it never writes.
+    Absent table or row answers True. Rollups also need every witness trigger
+    before their flag can be trusted. This never writes.
     """
+    if name == ROLLUPS:
+        return _rollup_state(conn)[0]
     try:
         row = conn.execute("SELECT dirty FROM derived_state WHERE name = ?", (name,)).fetchone()
     except sqlite3.OperationalError as exc:
@@ -227,7 +370,7 @@ def mark_dirty(conn: sqlite3.Connection, name: str) -> bool:
     try:
         conn.execute(
             "INSERT INTO derived_state (name, dirty, generation) VALUES (?, 1, 1)"
-            " ON CONFLICT(name) DO UPDATE SET dirty = 1,"
+            " ON CONFLICT(name) DO UPDATE SET dirty = MAX(derived_state.dirty, 1),"
             " generation = derived_state.generation + 1",
             (name,),
         )
@@ -310,11 +453,19 @@ class DirtyScope:
             return False
         if own_bumps is not None and generation(conn, self.name) != self.generation + own_bumps:
             return False
+        # A concurrent full rebuild can reset the generation between commits.
+        # An unclaimed input witness is never this run's, even if the count
+        # happens to match after such a reset.
+        if self.name == ROLLUPS and uncovered_rollup_inputs(conn):
+            return False
         return mark_clean(conn, self.name)
 
 
 def dirty_scope(conn: sqlite3.Connection, name: str) -> DirtyScope:
     """Snapshot ``name``'s flag and generation for a scope that will cover its own writes."""
+    if name == ROLLUPS:
+        was_dirty, started_at = _rollup_state(conn)
+        return DirtyScope(name=name, was_dirty=was_dirty, generation=started_at)
     return DirtyScope(
         name=name, was_dirty=is_dirty(conn, name), generation=generation(conn, name)
     )
