@@ -42,8 +42,10 @@ from siftd.storage.embeddings import (
     delete_indexed_conversations,
     get_indexed_state,
     get_meta,
+    index_compat_issues,
     migrate_schema,
     open_embeddings_db,
+    read_index_identity,
     set_meta,
     store_chunk,
     upsert_indexed_state,
@@ -137,8 +139,19 @@ class IncrementalCompatError(DriftError):
 
     Covers a stale schema (v1), a partial/undescribed index (chunks with no identity
     metadata), and a backend/model mismatch — each remediated by config change or a
-    rebuild, never a silent mix.
+    rebuild, never a silent mix. Facts in the message, remedy on ``hint``, both from
+    :func:`siftd.storage.embeddings.index_compat_issues` — the same source `search`,
+    `embed --status` and `doctor` read.
     """
+
+    def __init__(self, message: str, *, hint: str | None = None, kind: str | None = None):
+        super().__init__(message)
+        self.hint = hint
+        self.kind = kind
+
+    @classmethod
+    def from_issue(cls, issue) -> "IncrementalCompatError":
+        return cls(issue.message, hint=issue.remedy.hint, kind=issue.kind)
 
 
 @dataclass
@@ -163,6 +176,8 @@ class EmbedIndexStatus:
     configured_usable: bool
     configured_reason: str
     index_exists: bool
+    # True when the index's remedy actually re-embeds the corpus. A v2 index
+    # (upgradable in place by `siftd embed`) is NOT a rebuild — see ``compat``.
     needs_rebuild: bool
     stored_backend: str | None
     stored_model: str | None
@@ -177,6 +192,10 @@ class EmbedIndexStatus:
     # The ``embed.backend`` config token for the stored backend (``remote:`` stripped),
     # so a mismatch hint can name the exact value to restore.
     stored_backend_config: str | None = None
+    # Every incompatibility of the built index, worst-first, each carrying the one
+    # remedy (:func:`siftd.storage.embeddings.index_remedy`) that `search` and
+    # `doctor` also report. Empty for a healthy or unbuilt index.
+    compat: list = field(default_factory=list)
     chunk_counts: dict[str, int] = field(default_factory=dict)
     conversations_indexed: int = 0
     conversations_total: int = 0
@@ -525,72 +544,35 @@ def _validate_incremental_compat(conn, backend) -> str | None:
         return None
 
     stored_schema = get_meta(conn, "schema_version")
-    stored_backend = get_meta(conn, "backend")
-    stored_model = get_meta(conn, "model")
 
+    # Upgrade first, then validate what's left: the write path CAN perform the
+    # cheap remedy the read paths only name (v2 → v3 derives `chunk_events` from
+    # `source_ids`), so a described v2 index converges to current here and raises
+    # nothing. The dimension comparison runs before the build re-stamps the
+    # current dimension over the stored one; a remote backend that hasn't learned
+    # its width yet (None) can't conflict and is seeded by the caller.
     upgrade: str | None = None
     if stored_schema is not None and int(stored_schema) < SCHEMA_VERSION:
         try:
             upgrade = migrate_schema(conn, current=SCHEMA_VERSION)
         except IndexSchemaTooOld as exc:
-            raise IncrementalCompatError(str(exc)) from exc
-    if stored_schema is None or int(stored_schema) > SCHEMA_VERSION or (
-        upgrade is None and int(stored_schema) != SCHEMA_VERSION
-    ):
-        stored_ver = stored_schema or "1 (pre-versioning)"
-        raise IncrementalCompatError(
-            f"Embeddings index needs rebuilding (schema v{stored_ver} → v{SCHEMA_VERSION}).\n\n"
-            f"Run `siftd embed` to upgrade a v{SCHEMA_VERSION - 1} index in place;\n"
-            f"an older index has no migration path:\n"
-            f"  siftd embed --rebuild"
-        )
+            raise IncrementalCompatError.from_issue(
+                index_compat_issues(
+                    current_schema_version=SCHEMA_VERSION, stored_schema=stored_schema
+                )[0]
+            ) from exc
 
-    if stored_backend is None or stored_model is None:
-        raise IncrementalCompatError(
-            "Embeddings index is missing identity metadata (partial or corrupt index).\n\n"
-            "Rebuild to restore a consistent index:\n"
-            "  siftd embed --rebuild"
-        )
-
-    if stored_backend != backend.name:
-        raise IncrementalCompatError(
-            f"Cannot add to an index built with a different backend.\n\n"
-            f"  Index backend:    {stored_backend} ({stored_model})\n"
-            f"  Current backend:  {backend.name} ({backend.model})\n\n"
-            f"Restore the matching backend in config:\n"
-            f"  embed.backend = {config_backend_name(stored_backend)}\n\n"
-            f"Or rebuild with the current backend:\n"
-            f"  siftd embed --rebuild"
-        )
-
-    if stored_model != backend.model:
-        raise IncrementalCompatError(
-            f"Cannot add to an index built with a different model.\n\n"
-            f"  Index model:    {stored_model}\n"
-            f"  Current model:  {backend.model}\n\n"
-            f"Different models produce incompatible embeddings; rebuild to switch:\n"
-            f"  siftd embed --rebuild"
-        )
-
-    # Dimension: a same-model narrowing (e.g. embed.dimensions 1536 → 512 via matryoshka
-    # truncation) would mix vector widths in one index. Checked here, before build stamps
-    # the current dimension over the stored one — a remote backend that hasn't learned its
-    # dimension yet (None) can't conflict and is seeded from the stored value by the caller.
-    stored_dim = get_meta(conn, "dimension")
-    if (
-        stored_dim is not None
-        and backend.dimension is not None
-        and int(stored_dim) != backend.dimension
-    ):
-        raise IncrementalCompatError(
-            f"Cannot add to an index with a different embedding dimension.\n\n"
-            f"  Index dimension:    {stored_dim}\n"
-            f"  Current dimension:  {backend.dimension}\n\n"
-            f"Set embed.dimensions to match the index:\n"
-            f"  embed.dimensions = {stored_dim}\n\n"
-            f"Or rebuild at the current dimension:\n"
-            f"  siftd embed --rebuild"
-        )
+    identity = read_index_identity(conn)
+    identity.pop("chunk_count")
+    issues = index_compat_issues(
+        current_schema_version=SCHEMA_VERSION,
+        backend_name=backend.name,
+        backend_model=backend.model,
+        backend_dimension=backend.dimension,
+        **identity,
+    )
+    if issues:
+        raise IncrementalCompatError.from_issue(issues[0])
 
     return upgrade
 
@@ -655,21 +637,29 @@ def embed_index_status(
         stored_dim = get_meta(embed_conn, "dimension")
         indexed_state = get_indexed_state(embed_conn)
 
-        # Tri-state honesty: an empty index (no chunks) is "unbuilt", never rebuild-worthy —
-        # an incremental `siftd embed` suffices. needs_rebuild fires only for a *populated*
-        # index whose schema no longer matches. backend_mismatch mirrors the check the next
-        # incremental build would hit (name or model differs from the configured backend),
-        # so --status can't report "healthy" moments before IncrementalCompatError.
-        needs_rebuild = populated and schema_version != SCHEMA_VERSION
-        backend_mismatch = bool(
-            populated
-            and not needs_rebuild
-            and stored_backend
-            and st.backend
-            and (
-                stored_backend != st.backend
-                or (stored_model and st.model and stored_model != st.model)
+        # Tri-state honesty: an empty index (no chunks) is "unbuilt", never incompatible —
+        # an incremental `siftd embed` suffices — so compat is evaluated only for a
+        # *populated* index. The verdict comes from index_compat_issues, the same source
+        # `search` and `doctor` read, so --status can't prescribe a different remedy (B3)
+        # or report "healthy" moments before IncrementalCompatError. No live backend is
+        # resolved here (status stays cheap), so no dimension is compared.
+        compat = (
+            index_compat_issues(
+                current_schema_version=SCHEMA_VERSION,
+                stored_schema=stored_schema,
+                stored_backend=stored_backend,
+                stored_model=stored_model,
+                backend_name=st.backend,
+                backend_model=st.model,
             )
+            if populated
+            else []
+        )
+        # needs_rebuild is now the honest question — does the remedy re-embed the corpus?
+        # A v2 index upgrades in place (`siftd embed`), so it is NOT a rebuild.
+        needs_rebuild = any(issue.remedy.rebuilds for issue in compat)
+        backend_mismatch = any(
+            issue.kind in ("backend-mismatch", "model-mismatch") for issue in compat
         )
         # Staleness is the fingerprint diff against indexed_state — this stays correct for
         # a built-but-empty index (contentless conversations carry an indexed_state row and
@@ -695,6 +685,7 @@ def embed_index_status(
             built_at=get_meta(embed_conn, "built_at"),
             total_chunks=total_chunks,
             backend_mismatch=backend_mismatch,
+            compat=compat,
             stored_backend_config=config_backend_name(stored_backend) if stored_backend else None,
             chunk_counts=chunk_counts_by_type(embed_conn),
             conversations_indexed=len(indexed_state),

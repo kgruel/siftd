@@ -700,6 +700,7 @@ Post-processed, render-ready search output — the recipe's single product.
 | `empty_reason` | `str \| None` |  |
 | `executed_mode` | `str \| None` |  |
 | `search_event_id` | `str \| None` |  |
+| `degraded_reason` | `str \| None` |  |
 
 ### ScoreBreakdown
 
@@ -1409,6 +1410,7 @@ Snapshot for ``siftd embed --status`` — configured backend + built-index stats
 | `total_chunks` | `int` |  |
 | `backend_mismatch` | `bool` |  |
 | `stored_backend_config` | `str \| None` |  |
+| `compat` | `list` |  |
 | `chunk_counts` | `dict[str, int]` |  |
 | `conversations_indexed` | `int` |  |
 | `conversations_total` | `int` |  |

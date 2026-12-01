@@ -22,6 +22,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 
@@ -1103,7 +1104,280 @@ def _decode_embedding_numpy(blob: bytes) -> np.ndarray:
 
 
 class IndexCompatError(DriftError):
-    """Raised when index metadata is incompatible with current backend configuration."""
+    """Raised when index metadata is incompatible with current backend configuration.
+
+    Message = the facts, one line, no layout. The remediation rides ``hint``
+    (rendered by the CLI backstop as ``↳``), so a painted callout cannot flatten an
+    indented block into one run-on line. ``kind`` names the condition, so a
+    degrading caller (``search_view``) can re-derive the same remedy.
+    """
+
+    def __init__(self, message: str, *, hint: str | None = None, kind: str | None = None):
+        super().__init__(message)
+        self.hint = hint
+        self.kind = kind
+
+    @classmethod
+    def from_issue(cls, issue: "IndexCompatIssue") -> "IndexCompatError":
+        return cls(issue.message, hint=issue.remedy.hint, kind=issue.kind)
+
+
+# ---------------------------------------------------------------------------
+# Index compatibility — ONE source for "what should the user run?"
+# ---------------------------------------------------------------------------
+#
+# Three surfaces report this condition (`siftd search`, `siftd embed --status`,
+# `siftd doctor` + `doctor fix`). They each used to phrase their own remedy, and
+# disagreed: a v2 index that `siftd embed` upgrades in place, keeping every
+# vector, was sent to `--rebuild` — a full re-embed of the corpus — by two of
+# the three. The remedy is decided here, once; the surfaces only render it.
+
+#: Every way a *populated* index can be incompatible with this build/config.
+#: Enumerable on purpose: the ratchet test walks it and asserts each surface
+#: routes through :func:`index_remedy` (tests/test_index_remedy.py).
+INDEX_COMPAT_KINDS: tuple[str, ...] = (
+    "schema-upgradable",
+    "schema-too-old",
+    "schema-newer",
+    "missing-metadata",
+    "backend-mismatch",
+    "model-mismatch",
+    "dimension-mismatch",
+)
+
+
+@dataclass(frozen=True)
+class IndexRemedy:
+    """What the user should do about one incompatibility kind.
+
+    ``command`` is set only when a single command is unambiguously the fix — it is
+    what ``doctor fix`` would *execute*, so it stays None whenever the cheaper path
+    is a config decision siftd must not make on the user's behalf (backend/model/
+    dimension drift: restoring `embed.backend` costs nothing, re-embedding costs
+    hours). ``hint`` always names the whole remedy, including the options a single
+    command cannot express.
+    """
+
+    kind: str
+    hint: str
+    command: str | None
+    severity: Literal["info", "warning"]
+    rebuilds: bool  # True when the remedy re-embeds the corpus from scratch
+
+
+@dataclass(frozen=True)
+class IndexCompatIssue:
+    """One incompatibility: the facts (``message``) plus its :class:`IndexRemedy`."""
+
+    kind: str
+    message: str
+    remedy: IndexRemedy
+    context: dict
+
+    @property
+    def hint(self) -> str:
+        return self.remedy.hint
+
+    @property
+    def command(self) -> str | None:
+        return self.remedy.command
+
+    def line(self) -> str:
+        """Facts + remedy on one line — for surfaces with no hint channel."""
+        return f"{self.message} {self.remedy.hint}"
+
+
+_REBUILD = "siftd embed --rebuild"
+_UPGRADE = "siftd embed"
+
+
+def index_remedy(kind: str, *, stored_backend_config: str | None = None) -> IndexRemedy:
+    """The one remedy for an incompatibility ``kind``.
+
+    ``schema-upgradable`` is the cheap path, and the reason this function exists:
+    a described v2 index gains v3's ``chunk_events`` bridge from data already in
+    the file (:func:`_upgrade_v2_to_v3`), and a plain ``siftd embed`` performs it
+    (:func:`siftd.embeddings.indexer._validate_incremental_compat` →
+    :func:`migrate_schema`) — no model, no re-embedding, every vector kept.
+    """
+    if kind == "schema-upgradable":
+        return IndexRemedy(
+            kind,
+            hint=f"Upgrade it in place, keeping every vector: {_UPGRADE}",
+            command=_UPGRADE,
+            severity="info",
+            rebuilds=False,
+        )
+    if kind == "schema-too-old":
+        return IndexRemedy(
+            kind,
+            hint=f"This version has no in-place upgrade path; re-embed: {_REBUILD}",
+            command=_REBUILD,
+            severity="warning",
+            rebuilds=True,
+        )
+    if kind == "schema-newer":
+        return IndexRemedy(
+            kind,
+            hint=f"Upgrade siftd — or re-embed with this build: {_REBUILD}",
+            command=None,  # upgrading siftd is not something `doctor fix` can run
+            severity="warning",
+            rebuilds=False,
+        )
+    if kind == "missing-metadata":
+        return IndexRemedy(
+            kind,
+            hint=f"Re-embed to restore a self-describing index: {_REBUILD}",
+            command=_REBUILD,
+            severity="warning",
+            rebuilds=True,
+        )
+    if kind in ("backend-mismatch", "model-mismatch", "dimension-mismatch"):
+        restore = {
+            "backend-mismatch": f"embed.backend = {stored_backend_config or '<backend>'}",
+            "model-mismatch": "embed.model to the index's model",
+            "dimension-mismatch": "embed.model / embed.dimensions to match the index",
+        }[kind]
+        return IndexRemedy(
+            kind,
+            hint=(
+                f"Restore {restore} and run '{_UPGRADE}', "
+                f"or re-embed with the configured one: {_REBUILD}"
+            ),
+            command=None,  # a config decision: never start a re-embed on the user's behalf
+            severity="warning",
+            rebuilds=False,
+        )
+    raise ValueError(f"unknown index compat kind: {kind!r}")
+
+
+def index_compat_issues(
+    *,
+    current_schema_version: int,
+    stored_schema: str | int | None,
+    stored_backend: str | None = None,
+    stored_model: str | None = None,
+    stored_dimension: str | int | None = None,
+    backend_name: str | None = None,
+    backend_model: str | None = None,
+    backend_dimension: int | None = None,
+) -> list[IndexCompatIssue]:
+    """Every incompatibility of a *populated* index, worst-first.
+
+    Callers pass raw ``index_meta`` values plus whatever they know about the
+    configured backend; a comparison is skipped for anything passed as None, so
+    ``siftd embed --status`` (which resolves no live backend, and therefore knows
+    no dimension) runs the same function as ``search`` and ``doctor``. An empty
+    index has nothing to be incompatible with — callers early-out on chunk count.
+
+    The first element is what a single-remedy surface reports; ``doctor`` reports
+    them all.
+    """
+    issues: list[IndexCompatIssue] = []
+
+    stored_ver = int(stored_schema) if stored_schema is not None else None
+    if stored_ver != current_schema_version:
+        if stored_ver is None:
+            kind = "schema-too-old"
+            facts = (
+                f"Embeddings index predates schema versioning (v1); "
+                f"this build writes v{current_schema_version}."
+            )
+        elif stored_ver > current_schema_version:
+            kind = "schema-newer"
+            facts = (
+                f"Embeddings index is at schema v{stored_ver}, newer than this "
+                f"build's v{current_schema_version}."
+            )
+        else:
+            kind = "schema-upgradable" if stored_ver in _MIGRATION_STEPS else "schema-too-old"
+            facts = (
+                f"Embeddings index is at schema v{stored_ver}; "
+                f"this build uses v{current_schema_version}."
+            )
+        issues.append(IndexCompatIssue(
+            kind=kind,
+            message=facts,
+            remedy=index_remedy(kind),
+            context={"stored_version": stored_ver, "current_version": current_schema_version},
+        ))
+
+    missing = [
+        key for key, value in (("backend", stored_backend), ("model", stored_model))
+        if value is None
+    ]
+    if missing:
+        issues.append(IndexCompatIssue(
+            kind="missing-metadata",
+            message=f"Embeddings index is missing identity metadata: {', '.join(missing)}.",
+            remedy=index_remedy("missing-metadata"),
+            context={"missing_keys": missing},
+        ))
+
+    backend_differs = (
+        stored_backend is not None
+        and backend_name is not None
+        and stored_backend != backend_name
+    )
+    if backend_differs:
+        stored_model_display = f" ({stored_model})" if stored_model else ""
+        current_display = f" ({backend_model})" if backend_model else ""
+        issues.append(IndexCompatIssue(
+            kind="backend-mismatch",
+            message=(
+                f"Embeddings index was built with backend {stored_backend}"
+                f"{stored_model_display}; the configured backend is "
+                f"{backend_name}{current_display}."
+            ),
+            remedy=index_remedy(
+                "backend-mismatch",
+                stored_backend_config=config_backend_name(stored_backend),
+            ),
+            context={"stored_backend": stored_backend, "current_backend": backend_name},
+        ))
+    elif (
+        stored_model is not None
+        and backend_model is not None
+        and stored_model != backend_model
+    ):
+        # Only when the backend itself matches — a backend swap already explains the
+        # model difference, and two findings for one cause is noise.
+        issues.append(IndexCompatIssue(
+            kind="model-mismatch",
+            message=(
+                f"Embeddings index was built with model {stored_model}; "
+                f"the configured model is {backend_model}."
+            ),
+            remedy=index_remedy("model-mismatch"),
+            context={"stored_model": stored_model, "current_model": backend_model},
+        ))
+
+    if stored_dimension is not None and backend_dimension is not None:
+        stored_dim = int(stored_dimension)
+        if stored_dim != backend_dimension:
+            issues.append(IndexCompatIssue(
+                kind="dimension-mismatch",
+                message=(
+                    f"Embeddings index vectors are {stored_dim}-dimensional; "
+                    f"{backend_name or 'the configured backend'} produces "
+                    f"{backend_dimension}."
+                ),
+                remedy=index_remedy("dimension-mismatch"),
+                context={"stored_dimension": stored_dim, "current_dimension": backend_dimension},
+            ))
+
+    return issues
+
+
+def read_index_identity(conn: sqlite3.Connection) -> dict:
+    """Stored identity metadata + chunk count — the input to :func:`index_compat_issues`."""
+    return {
+        "stored_schema": get_meta(conn, "schema_version"),
+        "stored_backend": get_meta(conn, "backend"),
+        "stored_model": get_meta(conn, "model"),
+        "stored_dimension": get_meta(conn, "dimension"),
+        "chunk_count": conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0],
+    }
 
 
 def validate_index_compat(
@@ -1113,99 +1387,31 @@ def validate_index_compat(
     backend_dimension: int,
     current_schema_version: int,
 ) -> None:
-    """Validate that stored index metadata is compatible with the current backend.
+    """Raise if the stored index is incompatible with the current backend.
 
-    Args:
-        conn: Embeddings database connection.
-        backend_name: Current backend name (e.g., "fastembed", "ollama").
-        backend_model: Current backend model (e.g., "BAAI/bge-small-en-v1.5").
-        backend_dimension: Current embedding dimension.
-        current_schema_version: Current schema version constant.
+    The read path: it cannot write, so it reports the remedy :func:`index_remedy`
+    decides (facts in the message, remediation on ``hint``) rather than performing
+    it. An empty index (no chunks) has nothing to be incompatible with — a freshly
+    created DB carries no identity metadata until build time — so only a
+    *populated* index is validated.
 
     Raises:
-        IndexCompatError: If metadata indicates incompatibility with actionable message.
-
-    Note:
-        The active backend is config-driven (``embed.backend``), so remediations name
-        a config change (or a rebuild) rather than a search flag. A version-less index
-        is a v1 (pre-schema-v2) index and is treated as rebuild-required.
+        IndexCompatError: carrying ``.hint`` (the remedy) and ``.kind`` (the
+            condition, so ``search_view`` can degrade and name the same remedy).
     """
-    # An empty index (no chunks) has nothing to be incompatible with: a freshly
-    # created v2 DB carries no metadata yet (backend identity + schema_version are
-    # written at build time, not schema-creation time). Only a *populated* index is
-    # validated — a populated version-less index is the real v1 → rebuild.
-    chunk_count = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
-    if chunk_count == 0:
+    identity = read_index_identity(conn)
+    if identity.pop("chunk_count") == 0:
         return
 
-    stored_backend = get_meta(conn, "backend")
-    stored_model = get_meta(conn, "model")
-    stored_dimension = get_meta(conn, "dimension")
-    stored_schema = get_meta(conn, "schema_version")
-
-    # Schema version mismatch. A *described* older index (v2 → v3 adds the
-    # `chunk_events` bridge, derived from data already in the file) is upgraded in
-    # place by `siftd embed` — no re-embedding, no model needed. A v1 (or
-    # version-less) index has no per-chunk event identity to derive from, so
-    # rebuild is its only remediation. This is the read path and cannot write, so
-    # it names the command rather than upgrading.
-    if stored_schema is None or int(stored_schema) != current_schema_version:
-        stored_ver = stored_schema or "1 (pre-versioning)"
-        upgradable = stored_schema is not None and int(stored_schema) in _MIGRATION_STEPS
-        remedy = (
-            "The index format changed; this database can upgrade it in place, keeping "
-            "every vector:\n  siftd embed\n\n"
-            "Rebuild only if that reports the index is too old:\n  siftd embed --rebuild"
-            if upgradable
-            else "The index format changed and is too old to upgrade in place:\n"
-                 "  siftd embed --rebuild"
-        )
-        raise IndexCompatError(
-            f"Embeddings index needs upgrading.\n\n"
-            f"  Index schema version:   {stored_ver}\n"
-            f"  Current schema version: {current_schema_version}\n\n"
-            f"{remedy}"
-        )
-
-    # Backend mismatch — the active backend is config, so the fix is a config change
-    # (point embed.backend back at the stored backend) or a rebuild.
-    if stored_backend is not None and stored_backend != backend_name:
-        stored_model_display = f" ({stored_model})" if stored_model else ""
-        raise IndexCompatError(
-            f"Embedding backend mismatch.\n\n"
-            f"  Index backend:    {stored_backend}{stored_model_display}\n"
-            f"  Current backend:  {backend_name} ({backend_model})\n\n"
-            f"To search the existing index, restore the matching backend in config:\n"
-            f"  embed.backend = {config_backend_name(stored_backend)}\n\n"
-            f"Or rebuild with the current backend:\n"
-            f"  siftd embed --rebuild"
-        )
-
-    # Model mismatch (same backend, different model)
-    if stored_model is not None and stored_model != backend_model:
-        stored_dim = int(stored_dimension) if stored_dimension else "?"
-        raise IndexCompatError(
-            f"Embedding model mismatch.\n\n"
-            f"  Index model:    {stored_model} ({stored_dim} dims)\n"
-            f"  Current model:  {backend_model} ({backend_dimension} dims)\n\n"
-            f"Different models produce incompatible embeddings; rebuild to switch:\n"
-            f"  siftd embed --rebuild"
-        )
-
-    # Dimension mismatch (covers cases where model isn't stored but dimensions differ)
-    if stored_dimension is not None:
-        stored_dim = int(stored_dimension)
-        if stored_dim != backend_dimension:
-            stored_backend_display = stored_backend or "unknown"
-            stored_model_display = stored_model or "unknown"
-            raise IndexCompatError(
-                f"Embedding dimension mismatch.\n\n"
-                f"  Index dimension:   {stored_dim} ({stored_backend_display}/{stored_model_display})\n"
-                f"  Current backend:   {backend_dimension} ({backend_name}/{backend_model})\n\n"
-                f"The index was built with a different embedding model. To search:\n"
-                f"  1. Restore the matching backend:  embed.backend = {config_backend_name(stored_backend_display)}\n"
-                f"  2. Or rebuild the index:          siftd embed --rebuild"
-            )
+    issues = index_compat_issues(
+        current_schema_version=current_schema_version,
+        backend_name=backend_name,
+        backend_model=backend_model,
+        backend_dimension=backend_dimension,
+        **identity,
+    )
+    if issues:
+        raise IndexCompatError.from_issue(issues[0])
 
 
 def config_backend_name(stored_backend: str | None) -> str:

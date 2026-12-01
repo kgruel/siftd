@@ -2087,8 +2087,10 @@ def search_view(
     # local, REST route, HTML pane), so ``executed_mode`` on the SearchView is the
     # owner-safe channel that reports what actually ran.
     from siftd.embeddings.contract import EmbeddingTransientError
+    from siftd.storage.embeddings import IndexCompatError
 
     executed_mode = mode
+    degraded_reason: str | None = None
     try:
         chunks = _run_engine(mode)
     except EmbeddingTransientError:
@@ -2096,11 +2098,26 @@ def search_view(
             raise  # fts never embeds — not our failure to swallow
         executed_mode = "fts"
         chunks = _run_engine("fts")
+    except IndexCompatError as exc:
+        # An unusable embeddings index (stale schema, backend drift) is drift the
+        # user must fix — but it is not a reason to refuse an answer the keyword
+        # engine can give. Hybrid degrades and the caveats layer names the remedy;
+        # `--mode semantic` still raises, because semantic is the one request that
+        # asks for vector ranking *instead of* keyword ranking, so serving keyword
+        # results would answer a different question (the CLI's explicit-mode
+        # contract: semantic without a usable index is an error, not a fallback).
+        if mode != "hybrid":
+            raise
+        executed_mode = "fts"
+        degraded_reason = getattr(exc, "kind", None)
+        chunks = _run_engine("fts")
 
     degraded = executed_mode if executed_mode != mode else None
 
     if not chunks:
-        sv = SearchView(results=[], view=view, executed_mode=degraded)
+        sv = SearchView(
+            results=[], view=view, executed_mode=degraded, degraded_reason=degraded_reason
+        )
         search_event_id = _capture_search(
             q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
             recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,
@@ -2134,7 +2151,7 @@ def search_view(
     if degraded is not None:
         import dataclasses
 
-        sv = dataclasses.replace(sv, executed_mode=degraded)
+        sv = dataclasses.replace(sv, executed_mode=degraded, degraded_reason=degraded_reason)
     search_event_id = _capture_search(
         q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
         recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,

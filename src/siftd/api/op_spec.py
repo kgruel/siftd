@@ -82,7 +82,12 @@ class OpSpec:
 # ``around``/``turns``/``view``/``sort``/``select``/``threshold``/``full`` ARE
 # recipe params on ``search_view`` (Slice 4), so they are not excluded locally
 # and travel on the wire.
-_LOCAL_FN_EXCLUDE_SEARCH = frozenset({"action"})
+# ``requested_mode`` is an annotation, not an argument: the engine selector as the
+# user *asked for it* (auto|fts|semantic|hybrid), kept beside the resolved ``mode``
+# so the caveats layer can tell a chosen FTS search from a resolved one (I7).
+# search_view doesn't take it, and the wire carries the resolved ``mode`` already
+# (the server re-derives its own from the request).
+_LOCAL_FN_EXCLUDE_SEARCH = frozenset({"action", "requested_mode"})
 _WIRE_EXCLUDE_COMMON = frozenset({"db_path", "around"})
 
 
@@ -101,7 +106,7 @@ SPECS: dict[tuple[str, str], OpSpec] = {
         # from the search op (index management moved to `siftd embed`; the backend is
         # config). Unlike the common set, ``around`` is NOT excluded — it is a real
         # ``search_view`` recipe param that must travel on the wire (Slice 4).
-        wire_excludes=frozenset({"db_path"}),
+        wire_excludes=frozenset({"db_path", "requested_mode"}),
         wire_remaps={"lambda_": "lambda"},
     ),
     ("/api/v1/stats", "GET"): OpSpec(

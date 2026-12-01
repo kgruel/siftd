@@ -349,8 +349,12 @@ def test_v1_index_detected_rebuild_required(tmp_path, fake_backend):
     raw.commit()
     raw.close()
 
-    with pytest.raises(ix.IncrementalCompatError, match="rebuild"):
+    with pytest.raises(ix.IncrementalCompatError, match="at schema v1") as exc:
         ix.build_embeddings_index(db_path=db, embed_db_path=edb)
+    # B4: facts in the message, remedy on the hint channel (no layout in either).
+    assert exc.value.kind == "schema-too-old"
+    assert exc.value.hint == "This version has no in-place upgrade path; re-embed: siftd embed --rebuild"
+    assert "\n" not in str(exc.value)
 
     # Rebuild recovers.
     s = ix.build_embeddings_index(db_path=db, embed_db_path=edb, rebuild=True)
@@ -384,8 +388,10 @@ def test_backend_mismatch_incremental_refused(tmp_path, fake_backend, monkeypatc
     other.model = "voyage-4-lite"
     monkeypatch.setattr(ix, "get_backend", lambda **_k: other)
 
-    with pytest.raises(ix.IncrementalCompatError, match="different backend"):
+    with pytest.raises(ix.IncrementalCompatError, match="built with backend fake") as exc:
         ix.build_embeddings_index(db_path=db, embed_db_path=edb)
+    assert exc.value.kind == "backend-mismatch"
+    assert "embed.backend = fake" in exc.value.hint
 
 
 def test_dimension_mismatch_incremental_refused(tmp_path, fake_backend, monkeypatch):
@@ -400,8 +406,9 @@ def test_dimension_mismatch_incremental_refused(tmp_path, fake_backend, monkeypa
     narrowed.dimension = 5  # same name/model, different width
     monkeypatch.setattr(ix, "get_backend", lambda **_k: narrowed)
 
-    with pytest.raises(ix.IncrementalCompatError, match="different embedding dimension"):
+    with pytest.raises(ix.IncrementalCompatError, match="3-dimensional") as exc:
         ix.build_embeddings_index(db_path=db, embed_db_path=edb)
+    assert exc.value.kind == "dimension-mismatch"
 
 
 def test_incremental_seeds_backend_dimension_from_stored(tmp_path, fake_backend, monkeypatch):

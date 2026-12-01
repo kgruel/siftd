@@ -26,6 +26,14 @@ Because the local backend is optional, its tests carry
 (`test_embeddings_base_edges.py`, `test_embeddings_remote_edges.py`) exercise
 resolution and the remote backend with fakes and no fastembed installed.
 
+An index that doesn't match this build or this config is reported, never
+re-decided: `indexer` reads `storage.embeddings.index_compat_issues` for both
+its own refusal (`IncrementalCompatError`) and the `EmbedIndexStatus.compat`
+list `siftd embed --status` renders, so the remedy is the one `search` and
+`doctor` give. `needs_rebuild` on that status means exactly "the remedy
+re-embeds the corpus" — a v2 index, which `build_index` upgrades in place via
+`migrate_schema`, is not one.
+
 Provider presets are reference data, not code: `data/embed_presets.toml`
 (loaded by `presets.py`) supplies per-provider model/dimension defaults for the
 remote backend. For the conceptual model of hybrid search and the index

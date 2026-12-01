@@ -53,6 +53,17 @@ classify the same rows, they should share the classifier rather than agree by
 inspection (`checks/pending_tags.py` and
 `storage.sessions.count_orphaned_pending_tags` are the worked example).
 
+The same rule applies to the *remedy*, and harder: `fix_command` is the key
+`cli/data.py`'s `_FIX_REGISTRY` looks up when `siftd doctor fix` runs, so a
+check that invents its own command can make `fix` do expensive work the
+condition never required. Where another surface reports the same condition, the
+remedy comes from one function both read — `checks/embeddings_compat.py` is the
+worked example: it renders `storage.embeddings.index_remedy`, which is also what
+`siftd search` and `siftd embed --status` report, and which sends a v2 index to
+the in-place `siftd embed` rather than a multi-hour re-embed. A remedy that is a
+config decision carries no `fix_command` at all: `doctor fix` must not choose
+between a one-line config change and hours of recomputation on the user's behalf.
+
 `cost` is a lane, not a label: `runner.py` runs only `fast` checks under
 `--fast`, includes `deep` checks (the expensive DB-integrity walks) only when
 explicitly asked, and runs `fast` + `slow` by default. `view.py` renders
