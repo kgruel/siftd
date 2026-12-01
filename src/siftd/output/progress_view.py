@@ -386,7 +386,7 @@ class ProgressConsumer:
         from painted import current_icons, current_palette, join_vertical
 
         from siftd.output.terminal import term_width
-        from siftd.output.theme import domain_styles
+        from siftd.output.theme import body_style, domain_styles, live_style
 
         pal = current_palette()
         ic = current_icons()
@@ -468,7 +468,7 @@ class ProgressConsumer:
                 rows.append(bar_row(
                     g.label, 1.0, label_width=label_width, bar_width=bar_width,
                     segments=[*lead, *segments], glyph=ic.ok, glyph_style=pal.success,
-                    label_style=pal.muted, fill_style=ds.metric,
+                    label_style=pal.muted, fill_style=live_style(),
                     filled_char="━", empty_char="─",
                 ))
             elif g.total is None:
@@ -483,7 +483,7 @@ class ProgressConsumer:
                 rows.append(sweep_row(
                     g.label, frame, label_width=label_width, bar_width=bar_width,
                     segments=tail, glyph=glyph, glyph_style=gstyle,
-                    label_style=pal.muted, fill_style=ds.metric,
+                    label_style=pal.muted, fill_style=live_style(),
                     filled_char="━", empty_char="─",  # match the determinate thin rule
                 ))
             elif g.status == "error":
@@ -491,7 +491,7 @@ class ProgressConsumer:
                 rows.append(bar_row(
                     g.label, (g.index or 0) / g.total, label_width=label_width, bar_width=bar_width,
                     segments=[*lead, *segments], glyph=ic.error, glyph_style=pal.error,
-                    label_style=pal.muted, fill_style=ds.metric,
+                    label_style=pal.muted, fill_style=live_style(),
                     filled_char="━", empty_char="─",
                 ))
             else:
@@ -502,8 +502,8 @@ class ProgressConsumer:
                     segments=self._in_flight_tail(
                         g, [*lead, *segments], frame, label_width + 2 + bar_width, width,
                     ),
-                    label_style=pal.muted, frame=frame, fill_style=ds.metric,
-                    empty_style=pal.muted, shimmer_style=ds.metric_strong,
+                    label_style=pal.muted, frame=frame, fill_style=live_style(),
+                    empty_style=pal.muted, shimmer_style=body_style(),
                     filled_char="━", empty_char="─",  # a thin rule, not a full block
                 ))
         return join_vertical(*rows)

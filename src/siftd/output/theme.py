@@ -222,8 +222,10 @@ class SiftdPalette(Palette):
     # LIVE chrome — spinners, the progress fill, the shimmer window: motion, not
     # meaning. Parted from `accent` so a theme can say "this is alive" (moss, in the
     # bath themes) without recolouring structure, and so a glow stays reserved for
-    # what is kept. Never an ore: a lab's colour means a lab, everywhere.
-    live: Style = field(default_factory=lambda: Style(bold=True))
+    # what is kept. Never an ore: a lab's colour means a lab, everywhere. Obsidian
+    # keeps the tone its progress bars already used (the inline metric amber), so
+    # the role names what it was already doing.
+    live: Style = field(default_factory=lambda: Style(fg="#a8884a"))
     # The ORES, in `_ORE_ORDER` (clay, jade, lapis, slate) — a model's lab, the one
     # categorical hue family in the vocabulary. Never chrome. The warm themes have
     # no lab colours, so they set all four to their `secondary` and a model name
@@ -369,7 +371,7 @@ SIFTD_NORD_PALETTE = SiftdPalette(
     literal=Style(fg="#d08770"),            # Aurora orange — the literal hue
     literal_soft=Style(fg="#d08770"),       # nord has one literal weight, like warm
     kept=Style(fg="#81a1c1", bold=True),    # = accent: nord has no "glow" hue
-    live=Style(fg="#81a1c1", bold=True),    # = accent: chrome stays Frost blue
+    live=Style(fg="#d0a85f"),               # the tone nord's bars already used
     ores=(                                  # no lab colours — all four = secondary
         Style(fg="#9aa3b4"), Style(fg="#9aa3b4"),
         Style(fg="#9aa3b4"), Style(fg="#9aa3b4"),

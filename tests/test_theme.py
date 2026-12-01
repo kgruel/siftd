@@ -185,12 +185,14 @@ def test_live_is_parted_from_accent_so_structure_never_moves():
 
 def test_the_warm_themes_keep_their_accent_for_kept_and_live():
     # Parting the roles must be a no-op for the themes that have no glow hue:
-    # obsidian and nord render byte-identically to before the split.
+    # `kept` stays their structural accent, and `live` takes the tone their
+    # progress bars already passed by hand, so both render as they did before.
     with use_theme(SIFTD_THEME):
-        assert kept_style() == live_style() == current_palette().accent == Style(bold=True)
+        assert kept_style() == current_palette().accent == Style(bold=True)
+        assert live_style() == domain_styles().metric == Style(fg="#a8884a")
     with use_theme(SIFTD_NORD_THEME):
-        assert kept_style() == live_style() == current_palette().accent
-        assert current_palette().accent == Style(fg=NORD_ACCENT, bold=True)
+        assert kept_style() == current_palette().accent == Style(fg=NORD_ACCENT, bold=True)
+        assert live_style() == domain_styles().metric == Style(fg="#d0a85f")
 
 
 # --- The ores: a lab, never chrome -------------------------------------------
@@ -371,7 +373,7 @@ def test_domain_styles_falls_back_to_warm_on_bare_palette():
     with use_palette(MONO_PALETTE):
         ds = domain_styles()
         assert kept_style() == Style(bold=True)       # the warm preset's roles
-        assert live_style() == Style(bold=True)
+        assert live_style() == Style(fg="#a8884a")
         assert model_style("gpt-5") == Style(fg=SECONDARY)
     assert ds.code == Style(fg=TERRACOTTA)
     assert ds.tag == Style(fg="#5ba8a0")
