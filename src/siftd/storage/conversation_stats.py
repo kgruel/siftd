@@ -10,10 +10,19 @@ import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from siftd.storage.derived_state import ROLLUPS, is_dirty
 from siftd.storage.sql_helpers import fallback_session_model_sql, scoped_conversations, table_exists
 
 _TABLE = "conversation_stats"
 _ROLLUP = "usage_by_conv_model"
+_LEGACY_INSERT_TRIGGER = "tr_conversation_stats_legacy_insert"
+
+# Older writers name their columns, so this defaults to 0 on every legacy
+# rebuild. Current writers explicitly store 1, including for zero tool calls.
+_ADDITIVE_COLUMNS = {
+    "tool_call_count": "INTEGER NOT NULL DEFAULT 0",
+    "maintains_tool_stats": "INTEGER NOT NULL DEFAULT 0",
+}
 
 _CREATE_SQL = f"""
 CREATE TABLE IF NOT EXISTS {_TABLE} (
@@ -23,7 +32,8 @@ CREATE TABLE IF NOT EXISTS {_TABLE} (
     tool_call_count INTEGER NOT NULL DEFAULT 0,
     total_tokens    INTEGER NOT NULL DEFAULT 0,
     model_name      TEXT,
-    cost            REAL
+    cost            REAL,
+    maintains_tool_stats INTEGER NOT NULL DEFAULT 0
 )
 """
 
@@ -31,16 +41,52 @@ CREATE TABLE IF NOT EXISTS {_TABLE} (
 def ensure_conversation_stats_table(conn: sqlite3.Connection, *, commit: bool = False) -> bool:
     """Create the table if absent, and add any column the schema has grown.
 
-    Returns whether a column had to be added — i.e. whether the rows that exist
-    are (partly) stale and the tier needs a rebuild. The open path turns that into
-    the ``rollups`` flag; a delta that finds it cannot proceed and rebuilds (see
-    ``usage_rollup.refresh_rollups``).
+    Returns whether a table or column had to be created. The write-open path
+    flags that projection for maintenance.
     """
-    conn.execute(_CREATE_SQL)
-    added = add_tool_call_count_column(conn)
+    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({_TABLE})")}
+    if not columns:
+        conn.execute(_CREATE_SQL)
+    else:
+        for column, definition in _ADDITIVE_COLUMNS.items():
+            if column not in columns:
+                conn.execute(f"ALTER TABLE {_TABLE} ADD COLUMN {column} {definition}")
     if commit:
         conn.commit()
-    return added
+    return not _ADDITIVE_COLUMNS.keys() <= columns
+
+
+def _has_rollup_writer_guard(conn: sqlite3.Connection) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?",
+        (_LEGACY_INSERT_TRIGGER,),
+    ).fetchone() is not None
+
+
+def ensure_rollup_writer_guard(conn: sqlite3.Connection) -> bool:
+    """Install the legacy writer trigger after the rollup flag table exists."""
+    if _has_rollup_writer_guard(conn):
+        return False
+    ensure_conversation_stats_table(conn)
+    # Advance the generation even if ingest has already marked the tier
+    # dirty. Its pending delta cannot vouch for the legacy writer's changes.
+    conn.execute(f"""
+        CREATE TRIGGER {_LEGACY_INSERT_TRIGGER}
+        AFTER INSERT ON {_TABLE}
+        WHEN NEW.maintains_tool_stats = 0
+        BEGIN
+            INSERT INTO derived_state (name, dirty, generation) VALUES ('{ROLLUPS}', 1, 1)
+                ON CONFLICT(name) DO UPDATE SET dirty = 1, generation = generation + 1;
+        END
+    """)
+    return True
+
+
+def stats_rollups_current(conn: sqlite3.Connection) -> bool:
+    """Whether stats may read the rollups without checking the source events."""
+    # A clean flag from a database without the trigger offers no protection
+    # against a legacy rewrite that happened before this version opened it.
+    return not is_dirty(conn, ROLLUPS) and _has_rollup_writer_guard(conn)
 
 
 def has_tool_call_count_column(conn: sqlite3.Connection) -> bool:
@@ -64,27 +110,6 @@ def has_conversation_stats_column(conn: sqlite3.Connection, column: str) -> bool
 
 def _has_column(conn: sqlite3.Connection, column: str) -> bool:
     return any(row[1] == column for row in conn.execute(f"PRAGMA table_info({_TABLE})"))
-
-
-def add_tool_call_count_column(conn: sqlite3.Connection) -> bool:
-    """Add ``tool_call_count`` to an existing table; True when it was added.
-
-    The statistics sweep reads the corpus-wide prompt/response/tool-call counts
-    out of this table (three ``SUM``s over one row per conversation) instead of
-    three scans of the event table, so the counts have to be derived here, once
-    per conversation, by the same pass that already counts its prompts.
-
-    Adding a column to a table of precomputed numbers makes every existing row
-    wrong (0), so the caller must flag the tier for a rebuild — a create-if-missing
-    migration with a stated repair, the same shape as the rollup's own columns.
-    Returns whether the column was added, so the caller can flag only then.
-    """
-    if not table_exists(conn, _TABLE) or _has_column(conn, "tool_call_count"):
-        return False
-    conn.execute(
-        f"ALTER TABLE {_TABLE} ADD COLUMN tool_call_count INTEGER NOT NULL DEFAULT 0"
-    )
-    return True
 
 
 def has_conversation_stats_table(conn: sqlite3.Connection) -> bool:
@@ -174,7 +199,7 @@ def _insert_stats(conn: sqlite3.Connection, *, scope: str | None = None) -> int:
     where = f" WHERE c.id IN (SELECT id FROM {scope})" if scope else ""
     return conn.execute(f"""
         INSERT INTO {_TABLE} (conversation_id, prompt_count, response_count,
-                              tool_call_count, total_tokens, model_name, cost)
+                              tool_call_count, total_tokens, model_name, cost, maintains_tool_stats)
         SELECT
             c.id,
             (SELECT COUNT(*) FROM events WHERE kind = 'prompt' AND conversation_id = c.id),
@@ -191,7 +216,8 @@ def _insert_stats(conn: sqlite3.Connection, *, scope: str | None = None) -> int:
              GROUP BY m.name
              ORDER BY COUNT(*) DESC, (m.name IS NULL), m.name LIMIT 1),
             (SELECT ROUND(SUM(u.cost), 4) FROM {_ROLLUP} u
-             WHERE u.conversation_id = c.id)
+             WHERE u.conversation_id = c.id),
+            1
         FROM conversations c{where}
     """).rowcount
 

@@ -63,10 +63,9 @@ from siftd.storage.sql_helpers import table_exists
 # row because each tier has its own writer set and its own cost of being wrong:
 #
 #   fts      the FTS5 index, flagged by triggers on `event_content`
-#   rollups  usage_by_conv_model + conversation_stats, flagged by the writers
-#            that touch them (ingest, merge) because the alternative -- triggers
-#            on `events`/`event_response` -- costs a probe per event row, which
-#            is the cost this slice exists to remove
+#   rollups  usage_by_conv_model, conversation_stats and tool_usage_by_conv.
+#            Maintained by writers at conversation grain. A conversation_stats
+#            trigger flags rebuilds by legacy writers that omit the new fields.
 FTS = "fts"
 ROLLUPS = "rollups"
 

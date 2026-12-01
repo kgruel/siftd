@@ -458,9 +458,9 @@ def open_database(
             ensure_workspace_pins_table(conn)
             _ensure_git_remote_index(conn)
             _ensure_ingested_files_conversation_index(conn)
-            _ensure_usage_by_conv_model_table(conn)
-            _ensure_conversation_stats_table(conn)
-            _ensure_tool_usage_table(conn)
+            usage_changed = _ensure_usage_by_conv_model_table(conn)
+            stats_changed = _ensure_conversation_stats_table(conn)
+            tools_changed = _ensure_tool_usage_table(conn)
             ensure_conversation_owners_table(conn)
             ensure_sync_inbox_table(conn)
             ensure_search_log_tables(conn)
@@ -507,12 +507,19 @@ def open_database(
                 ):
                     mark_rowids_aligned(conn)
 
+            # Install the trigger only after migrations and the flag table exist.
+            # An empty projection or a previously unguarded tier needs a full
+            # rebuild. Leave that to maintenance even on a non-ingest write-open.
+            from siftd.storage.conversation_stats import ensure_rollup_writer_guard
+
+            guard_added = ensure_rollup_writer_guard(conn)
+
             # A changed price re-derives cost for every conversation that uses the
             # model, not just the ones a later write touches, so it is a rollup
             # input change the delta path cannot see. Flag it here (this is the
             # open that changed it) and the next ingest repairs it with a full
             # rebuild -- the same place a pricing edit lands today.
-            if prices_changed:
+            if usage_changed or stats_changed or tools_changed or guard_added or prices_changed:
                 mark_dirty(conn, ROLLUPS)
 
             # Stamp schema version after successful migrations
@@ -2963,36 +2970,32 @@ def _ensure_ingested_files_conversation_index(conn: sqlite3.Connection) -> None:
     )
 
 
-def _ensure_conversation_stats_table(conn: sqlite3.Connection) -> None:
-    """Create the conversation_stats materialized table. Idempotent."""
+def _ensure_conversation_stats_table(conn: sqlite3.Connection) -> bool:
+    """Ensure conversation_stats and report whether it needs maintenance."""
     from siftd.storage.conversation_stats import ensure_conversation_stats_table
 
-    if ensure_conversation_stats_table(conn):
-        # Every existing row predates the column and reads 0, so the tier cannot
-        # answer the statistics until it is rebuilt. Flagged, not rebuilt here:
-        # the flag is what a write-open may set cheaply, and the next ingest (or
-        # the serve path's rebuild) pays for the derivation once.
-        from siftd.storage.derived_state import ROLLUPS, mark_dirty
-
-        mark_dirty(conn, ROLLUPS)
+    return ensure_conversation_stats_table(conn)
 
 
-def _ensure_tool_usage_table(conn: sqlite3.Connection) -> None:
-    """Create the per-conversation tool-usage table. Idempotent.
+def _ensure_tool_usage_table(conn: sqlite3.Connection) -> bool:
+    """Ensure the per-conversation tool-usage table, reporting creation."""
+    from siftd.storage.tool_usage import ensure_tool_usage_table, has_tool_usage_table
 
-    Derived-tier create-if-missing: a database that predates it gets the table
-    empty, and the ``rollups`` flag decides whether the next writer fills it.
-    """
-    from siftd.storage.tool_usage import ensure_tool_usage_table
-
+    missing = not has_tool_usage_table(conn)
     ensure_tool_usage_table(conn)
+    return missing
 
 
-def _ensure_usage_by_conv_model_table(conn: sqlite3.Connection) -> None:
-    """Create the usage_by_conv_model rollup table. Idempotent."""
-    from siftd.storage.usage_rollup import ensure_usage_by_conv_model_table
+def _ensure_usage_by_conv_model_table(conn: sqlite3.Connection) -> bool:
+    """Ensure usage_by_conv_model, reporting creation."""
+    from siftd.storage.usage_rollup import (
+        ensure_usage_by_conv_model_table,
+        has_usage_by_conv_model_table,
+    )
 
+    missing = not has_usage_by_conv_model_table(conn)
     ensure_usage_by_conv_model_table(conn)
+    return missing
 
 
 def ensure_push_log_table(conn: sqlite3.Connection) -> None:

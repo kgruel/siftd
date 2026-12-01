@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 225 | 3944 |
+| `tests/` | 225 | 3952 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 19 | 105 |
 | `tests/cli/` | 31 | 700 |
@@ -224,7 +224,7 @@ docstring so its row is meaningful.
 | [test_ingest_vocab_cache_rollback.py](test_ingest_vocab_cache_rollback.py) | 1 | A failed source can roll back newly created vocabulary and workspace rows. |
 | [test_ingestion.py](test_ingestion.py) | 53 | Tests for ingestion orchestration utility functions. |
 | [test_integration.py](test_integration.py) | 14 | End-to-end integration tests. |
-| [test_lazy_imports.py](test_lazy_imports.py) | 3 | Import-budget assertions: the CLI start path must stay cheap. |
+| [test_lazy_imports.py](test_lazy_imports.py) | 4 | Import-budget assertions: the CLI start path must stay cheap. |
 | [test_listing.py](test_listing.py) | 26 | Tests for siftd.output.listing — the aligned key:value report atom. |
 | [test_listing_plan.py](test_listing_plan.py) | 2 | The listing's per-row preamble check stays a per-conversation lookup. |
 | [test_live.py](test_live.py) | 23 | Tests for the live-render policy (output/live.py). |
@@ -304,7 +304,7 @@ docstring so its row is meaningful.
 | [test_serve_fmt.py](test_serve_fmt.py) | 8 | Tests for siftd.serialization.serve_fmt — serve-side JSON renderers. |
 | [test_serve_html_routes_edges.py](test_serve_html_routes_edges.py) | 8 | — |
 | [test_serve_html_routes_stepup.py](test_serve_html_routes_stepup.py) | 9 | — |
-| [test_serve_push_concurrency.py](test_serve_push_concurrency.py) | 7 | A push must not own the server's event loop, and must not queue behind itself. |
+| [test_serve_push_concurrency.py](test_serve_push_concurrency.py) | 8 | A push must not own the server's event loop, and must not queue behind itself. |
 | [test_serve_routes_edges.py](test_serve_routes_edges.py) | 25 | — |
 | [test_serve_routes_stepup.py](test_serve_routes_stepup.py) | 8 | — |
 | [test_serve_swiss_shell.py](test_serve_swiss_shell.py) | 84 | Serve-lane tests for the Swiss shell + folio/stub routes (Phase B slice 1). |
@@ -315,8 +315,8 @@ docstring so its row is meaningful.
 | [test_shell_categorization.py](test_shell_categorization.py) | 7 | Tests for categorize_shell_command — pure function with 15 categories. |
 | [test_slice.py](test_slice.py) | 16 | Tests for siftd db slice — filtered database export. |
 | [test_sql_helper_hygiene.py](test_sql_helper_hygiene.py) | 16 | H4: SQL helper hygiene — table and column allowlist tests. |
-| [test_stats_cache.py](test_stats_cache.py) | 20 | Tests for stats cache (write at ingest, read in db stats). |
-| [test_stats_tier.py](test_stats_tier.py) | 11 | The statistics sweep reads the derived tier; these pin what that must not change. |
+| [test_stats_cache.py](test_stats_cache.py) | 21 | Tests for the statistics cache and the standalone CLI read-through. |
+| [test_stats_tier.py](test_stats_tier.py) | 12 | The statistics sweep reads the derived tier; these pin what that must not change. |
 | [test_stats_usage_owner_scope.py](test_stats_usage_owner_scope.py) | 5 | Owner-scoping regression tests for the /stats usage breakdowns. |
 | [test_status.py](test_status.py) | 11 | Contract tests for the status vocabulary (output/status.py). |
 | [test_storage.py](test_storage.py) | 99 | Tests for siftd storage layer coverage. |
@@ -339,12 +339,12 @@ docstring so its row is meaningful.
 | [test_transcript_tags.py](test_transcript_tags.py) | 3 | WS3: element tag chips in CLI conversation-detail transcripts. |
 | [test_turn_fold.py](test_turn_fold.py) | 40 | One fold from stored events to turns, and the preamble made visible on every read surface. |
 | [test_unified_search.py](test_unified_search.py) | 20 | Tests for unified search command with auto-selection. |
-| [test_upgrade_reads.py](test_upgrade_reads.py) | 16 | Reads must work on a database the current build has never written. |
+| [test_upgrade_reads.py](test_upgrade_reads.py) | 19 | Reads must work on a database the current build has never written. |
 | [test_usage_read_sites.py](test_usage_read_sites.py) | 7 | Read-site regressions for the S2 rollup re-point (api.stats). |
 | [test_usage_rollup.py](test_usage_rollup.py) | 10 | Tests for the usage_by_conv_model rollup — the keystone derived tier. |
 | [test_usage_rollup_cache.py](test_usage_rollup_cache.py) | 6 | v10 cache-coherence: the rollup folds Anthropic cache tokens into the usage |
 | [test_usage_tool_lifecycle.py](test_usage_tool_lifecycle.py) | 12 | Raw harness fixture answers through the CLI's storage lifecycle. |
-| [test_vector_loader.py](test_vector_loader.py) | 46 | S3 — vector loader, candidate masking, cache safety, determinism. |
+| [test_vector_loader.py](test_vector_loader.py) | 47 | S3 — vector loader, candidate masking, cache safety, determinism. |
 | [test_version_skew.py](test_version_skew.py) | 4 | Slices travel between releases, so a merge may not assume anything about them. |
 | [test_wire_form_roundtrip.py](test_wire_form_roundtrip.py) | 32 | Round-trip tests for the wire-form deserializers. |
 | [test_workspace_detail.py](test_workspace_detail.py) | 7 | Behavioral tests for the workspace-detail Operation (api.stats.workspace_detail). |

@@ -22,13 +22,14 @@ Three things must stay true, and none of them is "it got faster":
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 
 import pytest
-
 from _plans import _main_scans
 from conftest import make_db
+
 from siftd.api.stats import get_stats
-from siftd.storage.conversation_stats import ensure_conversation_stats_table
+from siftd.storage.derived_state import ROLLUPS, mark_dirty
 from siftd.storage.queries import (
     _fetch_top_tools_raw,
     fetch_model_names,
@@ -99,6 +100,22 @@ def _raw_kind_count(conn, kind: str, owner: str | None = None) -> int:
 
 
 class TestDerivedCountsAgreeWithTheRawRows:
+    @pytest.mark.parametrize("owner", [None, "bench"])
+    def test_dirty_tier_falls_back_to_raw_statistics(self, corpus, owner):
+        expected = get_stats(db_path=corpus, owner=owner)
+        with closing(open_database(corpus)) as conn:
+            conn.execute("DELETE FROM conversation_stats")
+            conn.execute("DELETE FROM tool_usage_by_conv")
+            conn.execute("DELETE FROM usage_by_conv_model")
+            mark_dirty(conn, ROLLUPS)
+            conn.commit()
+
+        actual = get_stats(db_path=corpus, owner=owner)
+        assert actual.counts == expected.counts
+        assert actual.top_tools == expected.top_tools
+        assert actual.models == expected.models
+        assert actual.token_coverage == expected.token_coverage
+
     @pytest.mark.parametrize("owner", [None, "bench", "someone-else", "nobody"])
     def test_kind_counts(self, corpus, owner):
         conn = open_database(corpus, read_only=True)
@@ -307,13 +324,8 @@ class TestTheSweep:
         assert not bad, "corpus-sized scans in the statistics sweep:\n" + "\n".join(bad)
 
     def test_the_statement_count_is_pinned(self, corpus):
-        """A number, so a new corpus-sized read cannot slip in unnoticed.
-
-        It is allowed to *drop* — that is the point of the derived reads — but a
-        step up means a statement was added to the sweep, and the plan test above
-        is the one that decides whether it belongs.
-        """
+        """The validity probes cost less than the three separate kind counts."""
         _statements, unscoped = self._sweep_plans(corpus, None)
         _scoped_statements, scoped = self._sweep_plans(corpus, "bench")
-        assert len(unscoped) == 23, f"the unscoped sweep is {len(unscoped)} statements, not 23"
-        assert len(scoped) == 26, f"the owner-scoped sweep is {len(scoped)} statements, not 26"
+        assert len(unscoped) == 22
+        assert len(scoped) == 25

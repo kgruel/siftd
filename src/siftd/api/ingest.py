@@ -330,7 +330,7 @@ def _run_ingest_locked(
     # derived tier, while a one-conversation ingest was ~295 ms, of which the
     # warm-up was ~245 ms — every ingest paying eight times what the reader it
     # anticipated would spend. A reader that finds the cache missing or stale
-    # computes it itself (`read_stats_cache` then `get_stats`), and `serve`
+    # refreshes it itself, and `serve`
     # schedules its own refresh off the write path.
 
     return IngestRunResult(
