@@ -29,6 +29,8 @@ class AdapterStaleCheck:
     cost: CheckCost = "slow"  # Runs discover() on ingested adapters (shared via ctx)
 
     def run(self, ctx: CheckContext) -> list[Finding]:
+        from siftd.output.common import fmt_duration
+
         conn = ctx.get_db_conn()
 
         # file_mtime arrived by migration; older DBs can't compare.
@@ -87,7 +89,7 @@ class AdapterStaleCheck:
                         severity="warning",
                         message=(
                             f"Adapter '{plugin.name}': newest file on disk is "
-                            f"{gap:.0f}s newer than the last ingest"
+                            f"{fmt_duration(gap)} newer than the last ingest"
                         ),
                         fix_available=True,
                         fix_command="siftd ingest",

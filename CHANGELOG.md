@@ -20,6 +20,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ingest were 82–84 columns wide at 80, wrapping and tearing every repaint).
   When space is short the bar shrinks first, then trailing tally cells drop.
 
+### Changed
+
+- Byte counts now render through one house formatter (`fmt_bytes`, 1024-based
+  B/KiB/MiB/GiB/TiB) everywhere the CLI prints a size: `db info`, `db stats`,
+  `db vacuum`/`backup`/`restore`/`slice`/`push`/`pull`, `embed --status`
+  (dropping its private `_human_size`), and the doctor `freelist` check
+  (previously `932040.0 KB` with no scaling, or `KB`/`MB` with no space).
+- `fmt_ago` gains a days unit, so a month-old timestamp reads `30d ago`
+  instead of `720h ago`. A new `fmt_duration` formats spans (`13h 31m`, `48s`)
+  and replaces doctor's raw-seconds `adapter-stale` message
+  (`48663s newer…` → `13h 31m newer…`). `db remote list` timestamps render
+  through the house `fmt_timestamp` (local time, minute precision) instead of
+  a raw `isoformat()` with microseconds.
+
 ## [0.15.1] - 2026-12-01
 
 ### Fixed

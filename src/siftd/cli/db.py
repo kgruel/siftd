@@ -21,7 +21,7 @@ from siftd.cli._common import resolve_db
 from siftd.cli._filters import date_arg
 from siftd.dateparse import DATE_VOCABULARY
 from siftd.errors import SiftdError
-from siftd.output import fmt_count, status
+from siftd.output import fmt_bytes, fmt_count, fmt_timestamp, status
 
 
 def cmd_db_info(args) -> int:
@@ -46,7 +46,7 @@ def cmd_db_info(args) -> int:
         {
             "Path": str(db),
             "Size": [
-                (f"{info.size_bytes / 1024:.1f} KB (", None),
+                (f"{fmt_bytes(info.size_bytes)} (", None),
                 (fmt_count(info.size_bytes), ds.metric),
                 (" bytes)", None),
             ],
@@ -182,11 +182,11 @@ def cmd_db_vacuum(args) -> int:
     from siftd.output.listing import StatusReport
 
     pairs = {
-        "Before": f"{size_before / 1024:.1f} KB",
-        "After": f"{size_after / 1024:.1f} KB",
+        "Before": fmt_bytes(size_before),
+        "After": fmt_bytes(size_after),
     }
     if saved > 0:
-        pairs["Saved"] = f"{saved / 1024:.1f} KB ({saved / size_before * 100:.1f}%)"
+        pairs["Saved"] = f"{fmt_bytes(saved)} ({saved / size_before * 100:.1f}%)"
     report = StatusReport()
     report.preamble(pairs)
     if saved <= 0:
@@ -216,7 +216,7 @@ def cmd_db_backup(args) -> int:
     backup_database(db, target)
 
     size = target.stat().st_size
-    status.confirm(f"Backed up to: {target} ({size / 1024:.1f} KB)")
+    status.confirm(f"Backed up to: {target} ({fmt_bytes(size)})")
     return 0
 
 
@@ -288,7 +288,7 @@ def cmd_db_restore(args) -> int:
 
     restore_database(source, db, overwrite=args.force)
     size = db.stat().st_size
-    status.confirm(f"Restored to: {db} ({size / 1024:.1f} KB)")
+    status.confirm(f"Restored to: {db} ({fmt_bytes(size)})")
     return 0
 
 
@@ -337,7 +337,7 @@ def cmd_db_slice(args) -> int:
 
     count = result["conversations"]
     size = result["size_bytes"]
-    status.confirm(f"Sliced {count} conversation(s) to: {target} ({size / 1024:.1f} KB)")
+    status.confirm(f"Sliced {count} conversation(s) to: {target} ({fmt_bytes(size)})")
     return 0
 
 
@@ -713,12 +713,12 @@ def cmd_db_pull(args) -> int:
         status.confirm(f"Nothing new to pull from {args.name}.")
         return 0
 
-    size_kb = result.size_bytes / 1024
+    size = fmt_bytes(result.size_bytes)
 
     if result.dry_run:
-        status.confirm(f"Would pull {result.conversations} conversations from {args.name} ({size_kb:.1f} KB)")
+        status.confirm(f"Would pull {result.conversations} conversations from {args.name} ({size})")
     else:
-        status.confirm(f"Pulled {result.conversations} conversations ({size_kb:.1f} KB)")
+        status.confirm(f"Pulled {result.conversations} conversations ({size})")
     return 0
 
 
@@ -769,9 +769,9 @@ def cmd_db_remote_list(args) -> int:
         location = f"{r['host']}:{r['path']}" if r["host"] else f"{r['path']} (local)"
         pairs.append((r["name"], location))
         if r["last_push"]:
-            pairs.append(("", f"last push: {r['last_push']}"))
+            pairs.append(("", f"last push: {fmt_timestamp(r['last_push'])}"))
         if r.get("last_pull"):
-            pairs.append(("", f"last pull: {r['last_pull']}"))
+            pairs.append(("", f"last pull: {fmt_timestamp(r['last_pull'])}"))
 
     from siftd.output.listing import print_definitions
 
@@ -870,19 +870,19 @@ def cmd_db_push(args) -> int:
         status.confirm(f"Nothing new to push to {args.name}.")
         return 0
 
-    size_kb = result.size_bytes / 1024
+    size = fmt_bytes(result.size_bytes)
     suffix = " (new remote database)" if not result.remote_existed else ""
 
     if result.dry_run:
         window_hint = f" in {result.windows} windows" if result.windows > 1 else ""
-        status.confirm(f"Would push {result.conversations} conversations to {args.name} ({size_kb:.1f} KB){window_hint}")
+        status.confirm(f"Would push {result.conversations} conversations to {args.name} ({size}){window_hint}")
     else:
         window_hint = f" ({result.windows} windows)" if result.windows > 1 else ""
         # Server-stamped ownership count: only authenticated HTTP pushes to a
         # server that reports it set this — None (older server, no auth,
         # local/SSH transport) omits the suffix rather than showing a fake 0.
         owned_hint = f", {result.owned} owned" if result.owned is not None else ""
-        status.confirm(f"Pushed {result.conversations} conversations ({size_kb:.1f} KB{owned_hint}){suffix}{window_hint}")
+        status.confirm(f"Pushed {result.conversations} conversations ({size}{owned_hint}){suffix}{window_hint}")
         if result.windows > 1 and not result.last_push_updated:
             status.warning(
                 "Partial push — some windows may not have completed.",

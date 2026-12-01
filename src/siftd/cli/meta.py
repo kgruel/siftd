@@ -6,7 +6,7 @@ from pathlib import Path
 
 from siftd.api import list_workspaces
 from siftd.cli._common import resolve_db
-from siftd.output import fmt_count, status
+from siftd.output import fmt_bytes, fmt_count, status
 from siftd.paths import cache_dir, config_dir, config_file, data_dir, db_path
 
 
@@ -130,7 +130,7 @@ def cmd_status(args) -> int:
     report.preamble(
         {
             "Database": str(stats.db_path),
-            "Size": f"{stats.db_size_bytes / 1024:.1f} KB",
+            "Size": fmt_bytes(stats.db_size_bytes),
         }
     )
     # Counts join the amber metric thread (consistent with the query/peek lists
