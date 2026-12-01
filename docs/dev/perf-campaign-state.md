@@ -89,12 +89,43 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S5 | per-run lookup memo (batched `executemany` + batch commits deferred, sized) | **merged** (`ae6dd3ad`) |
 | wrap-up | memory curve, push curve, the 13 s list, `orjson` verdict, re-rank | **merged** (`c53bf2cc`) |
 | S9 | pricing caveat scoped to the page: 13.1 s → 41 ms on a list page | **merged** (`59f16407`) |
+| Pre-merge review, first batch | upgrade-safe stats reads and local cache refresh, SSH loading and push cancellation, trailing vector tombstones | **merged** (`2ebcbd89`) |
 
 **Where to start, for a fresh reviewer:** the wrap-up section's VM-sizing table and
 recommendation, then the re-rank (what is taken on vs declined and the number that
 decided each), then S9 for the last behavioural change. Everything measured is in
 `bench/runs/wrapup/sweep.jsonl`; the anchor is pristine and guarded, and the mutated
 evidence copy is kept beside it.
+
+### Pre-merge review: what the first batch established
+
+The review found failures at boundaries between slices that a correct steady-state
+answer did not exercise. `2ebcbd89` makes stats fall back to raw data when the
+new tier is unpopulated, refreshes stale standalone CLI caches, and notices a
+*completed* 0.14.0 rebuild of a newer stats table. The same merge repairs SSH
+loading in a fresh process, keeps an active push serialized through upload cleanup
+after request cancellation, and trims trailing dead vectors from an identity-mapped
+sidecar. The combined base and serve lanes passed. These are campaign commits,
+not a deployment.
+
+Three acceptance cases distinguish the rest of the review from the original slice
+measurements. Use disposable databases; none needs the production anchor:
+
+- Build a one-conversation slice with the **released client**, using the
+  conversation owning the first FTS document in `tests/fixtures/v014/v0.14.0.db`.
+  Push into an untouched copy of that fixture and repeat the push. Check HTTP
+  status, public statistics, and all surviving indexed documents. On `2ebcbd89`
+  the first push returned HTTP 500 before its end-of-merge realignment.
+- On a HEAD-maintained copy, use the released `store_conversation(commit=True)`
+  to add a prompt, response and tool call with no text blocks. Exit the 0.14.0
+  process **before** running rollup maintenance. On `2ebcbd89` the raw call count
+  was 10 but `get_stats()` returned 9 with a clean flag. Check both the read
+  before maintenance and the result of a no-op HEAD ingest.
+- Measure the **entire** `delete_conversations` call for an aligned conversation
+  as unrelated index rows grow, not the guarded DELETE alone. With 0, 10k and
+  100k unrelated text rows in the released fixture, the old closure performed
+  about 5k, 265k and 2.6M SQLite VM steps, respectively. The leftover query
+  accounts for the linear growth hidden by the original 1 ms measurement.
 
 ## Findings outside perf (for the user)
 
