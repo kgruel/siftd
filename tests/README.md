@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 232 | 4084 |
+| `tests/` | 232 | 4094 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 22 | 112 |
 | `tests/cli/` | 32 | 716 |
@@ -180,7 +180,7 @@ docstring so its row is meaningful.
 | [test_dispatch.py](test_dispatch.py) | 6 | Tests for siftd.api.dispatch — Operation IR and execution. |
 | [test_doctor.py](test_doctor.py) | 125 | Tests for the doctor module. |
 | [test_doctor_freelist_edges.py](test_doctor_freelist_edges.py) | 1 | — |
-| [test_doctor_view.py](test_doctor_view.py) | 14 | Tests for the painted doctor progress view (siftd/doctor/view.py). |
+| [test_doctor_view.py](test_doctor_view.py) | 13 | Tests for the painted doctor progress view (siftd/doctor/view.py). |
 | [test_domain_conversation.py](test_domain_conversation.py) | 3 | ``Conversation`` keeps the positional constructor v1 adapters were written against. |
 | [test_embeddings.py](test_embeddings.py) | 20 | Tests for the embeddings subsystem. |
 | [test_embeddings_availability.py](test_embeddings_availability.py) | 14 | Embedding availability — status-driven (config/installed), not reachability. |
@@ -228,7 +228,7 @@ docstring so its row is meaningful.
 | [test_lazy_imports.py](test_lazy_imports.py) | 4 | Import-budget assertions: the CLI start path must stay cheap. |
 | [test_listing.py](test_listing.py) | 26 | Tests for siftd.output.listing — the aligned key:value report atom. |
 | [test_listing_plan.py](test_listing_plan.py) | 2 | The listing's per-row preamble check stays a per-conversation lookup. |
-| [test_live.py](test_live.py) | 33 | Tests for the live-render policy (output/live.py). |
+| [test_live.py](test_live.py) | 39 | Tests for the live-render policy (output/live.py). |
 | [test_live_tagging.py](test_live_tagging.py) | 29 | Integration tests for live session tagging flow. |
 | [test_maker_pricing.py](test_maker_pricing.py) | 14 | A response is priced at its serving provider's rate, else at its model maker's. |
 | [test_markdown_render.py](test_markdown_render.py) | 21 | Tests for terminal markdown rendering of transcript bodies. |
@@ -252,7 +252,7 @@ docstring so its row is meaningful.
 | [test_output_help.py](test_output_help.py) | 24 | Unit tests for siftd.output.help — the one help grammar. |
 | [test_output_narrative.py](test_output_narrative.py) | 9 | — |
 | [test_output_painted_bridge_edges.py](test_output_painted_bridge_edges.py) | 2 | — |
-| [test_output_terminal.py](test_output_terminal.py) | 15 | Tests for siftd.output.terminal's process-wide colour/ascii overrides. |
+| [test_output_terminal.py](test_output_terminal.py) | 17 | Tests for siftd.output.terminal's process-wide colour/ascii overrides. |
 | [test_output_terminal_fmt.py](test_output_terminal_fmt.py) | 1 | — |
 | [test_painted_bridge.py](test_painted_bridge.py) | 1 | — |
 | [test_peek.py](test_peek.py) | 48 | Tests for the peek module. |
@@ -268,7 +268,7 @@ docstring so its row is meaningful.
 | [test_probe.py](test_probe.py) | 33 | Conservation probe (scripts/probe.py): native raw-file counts vs parse() output. |
 | [test_progress.py](test_progress.py) | 5 | Tests for the ProgressEvent contract (domain/progress.py). |
 | [test_progress_producers.py](test_progress_producers.py) | 9 | Producer-side contract tests for the ProgressEvent stream (base lane). |
-| [test_progress_view.py](test_progress_view.py) | 30 | Tests for the generic ProgressEvent consumer (output/progress_view.py). |
+| [test_progress_view.py](test_progress_view.py) | 32 | Tests for the generic ProgressEvent consumer (output/progress_view.py). |
 | [test_push_error_mapping.py](test_push_error_mapping.py) | 5 | I1 — push failures surface a structured, actionable error (client side). |
 | [test_push_windowing.py](test_push_windowing.py) | 22 | HTTP push batching, progress, retry and capability negotiation. |
 | [test_queries.py](test_queries.py) | 30 | Tests for storage/queries.py correctness and efficiency. |
@@ -337,7 +337,7 @@ docstring so its row is meaningful.
 | [test_tags_temporal.py](test_tags_temporal.py) | 5 | Tests for list_tags temporal filtering. |
 | [test_target_ref.py](test_target_ref.py) | 27 | Tests for TargetRef — the unified parse → resolve → alias tag-target layer. |
 | [test_temporal_weighting.py](test_temporal_weighting.py) | 17 | Tests for temporal weighting in search.py. |
-| [test_terminal_bg.py](test_terminal_bg.py) | 20 | Tests for ``ui.theme = auto``'s background detection. |
+| [test_terminal_bg.py](test_terminal_bg.py) | 21 | Tests for ``ui.theme = auto``'s background detection. |
 | [test_theme.py](test_theme.py) | 29 | Tests for siftd.output.theme — the bath palettes (night/day) + domain styles. |
 | [test_theme_contrast.py](test_theme_contrast.py) | 3 | Contrast ratchet for the bath palettes — APCA Lc, not WCAG. |
 | [test_theme_tokens.py](test_theme_tokens.py) | 2 | Parity: the CLI's copy of the web identity's tokens equals ``ui/app.tamber``. |

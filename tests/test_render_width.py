@@ -145,12 +145,10 @@ RENDERERS = {
 def test_rendered_surface_fits_the_terminal(monkeypatch, columns, name):
     from painted.core._text_width import display_width
 
-    # COLUMNS is the real lever (term_width reads it through
-    # shutil.get_terminal_size), so every renderer sees the same width however it
-    # imported the helper.
+    # COLUMNS reaches every renderer without patching its width helper.
     monkeypatch.setenv("COLUMNS", str(columns))
     monkeypatch.setattr("sys.stdout", _FakeTTY())
-    monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
+    monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda *_: True)
 
     block = RENDERERS[name](columns)
     assert block is not None

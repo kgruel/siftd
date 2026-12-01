@@ -1,65 +1,8 @@
 """Live-render policy over painted's ``InPlaceRenderer``.
 
-painted owns the ephemeral-live MECHANISM: ``InPlaceRenderer`` re-paints Block
-frames in place in the scrollback (row-diffed, DEC-2026 synchronized atomic
-writes) and ``finalize()`` deposits the final frame as static history. Per
-painted's two-tier contract (``docs/LIVE_DELIVERY_DESIGN.md``) this is the tier
-for "spinners, progress bars, short-lived status — anything where the final
-state belonging to terminal history is the point, and nobody scrolls mid-run":
-exactly a finite ``ingest`` / ``doctor --fix`` run, where the terminal is ours
-alone for the duration and the final summary belongs in scrollback.
-
-This module owns the siftd POLICY painted has no concept of:
-
-  - **the stream** — live chrome is not the answer, so a region paints on
-    **stderr** by default (the ``status`` notice rule, one stream policy for
-    everything that is not data). ``siftd ingest | tee log`` keeps its bars on
-    the terminal and its summary in the file; ``siftd db push x > out`` was
-    already written this way. A caller passes ``stream=`` only to redirect a
-    region somewhere else (tests).
-  - **the degrade gate** — drive the renderer only on a Unicode-capable TTY
-    (``not prefers_ascii(stream)``, the same gate doctor and status use), asked
-    of *the stream being painted*, never of stdout. A pipe / ``--json`` /
-    non-UTF-8 locale leaves ``active`` False and the caller renders its existing
-    plain path; the live region never fires. The glyph set follows the same
-    stream: ``cli.main`` installs ASCII icons globally when **stdout** can't
-    render them, which is right for the tables and rails that print there and
-    wrong for a bar on a Unicode stderr — so an active region scopes the
-    Unicode IconSet back on for its own frames.
-  - **throttling** — a fast event source (``ingest`` emits far faster than the
-    eye can track; skips dominate) repaints at most every ``min_interval``
-    seconds. Terminal moments (an adapter finishing, an error) pass
-    ``force=True`` and always paint.
-  - **cursor safety** — the cursor is restored even if the body raises.
-  - **notice interjection** — ``_LogQuiesce`` holds back the *logger*, but a
-    status line written straight to the stream mid-frame still tears it (the
-    ``doctor fix`` ingest notice, the embedding first-egress disclosure).
-    ``notice(emit)`` routes any such write through the owning region: the frame
-    is cleared, the text is written into plain scrollback, and the frame is
-    repainted below it — all under the paint lock. Interjecting rather than
-    *deferring* is deliberate: the one notice that must not move is the remote
-    first-egress disclosure, contracted to precede the egress it describes
-    (``api.ingest._maybe_auto_index``); replaying it after the final frame would
-    make the disclosure retrospective. Either way the invariant is the same —
-    no write ever lands inside a painted frame.
-  - **the heartbeat** — painted has no timer, so a region that only repaints on
-    events freezes whenever the producer blocks (push spends minutes inside one
-    window). ``start_heartbeat(build)`` runs a daemon thread that re-builds and
-    repaints every ``interval`` seconds, so time-driven motion (spinner, sweep,
-    shimmer) keeps going between events. All painting is serialized by one
-    lock, and the block is *built under that lock*, so a heartbeat can never
-    paint a snapshot older than one an event already painted.
-
-The one consumer over this policy is the generic ``ProgressConsumer``
-(``output.progress_view``); its two block **shapes** cover every caller —
-``"bars"`` (``ingest``'s per-adapter progress, push/pull's transfer) and
-``"steps"`` (``doctor --fix``'s spinner step-log, migrate's). The shared
-substance is the InPlaceRenderer-driving policy, not the block shapes — so the
-row builders here (``bar_row`` for a determinate fraction, ``sweep_row`` for an
-indeterminate sweep, ``text_row`` for a step line) are thin compositions of
-painted primitives (``progress_bar`` / ``Line`` / ``Cell``) the consumer fills
-in. The bars and glyphs inherit the ambient palette + IconSet, so colour and
-ASCII degradation come for free.
+Chrome paints on stderr. One lock serializes frames and notices because
+relative cursor addressing would otherwise break when a notice scrolls the
+viewport. The first-egress disclosure must be interjected, not buffered.
 """
 
 from __future__ import annotations
@@ -67,17 +10,19 @@ from __future__ import annotations
 import logging
 import sys
 import threading
+from contextlib import ExitStack
+from contextvars import copy_context
 from time import perf_counter
 from typing import TYPE_CHECKING
 
-from siftd.output.terminal import prefers_ascii
+from siftd.output import terminal
+from siftd.output.terminal import prefers_ascii, should_use_ansi
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from contextlib import AbstractContextManager
     from typing import TextIO
 
-    from painted import Block, Style
+    from painted import Block, InPlaceRenderer, Style
 
 # Animation clock: one frame per TICK seconds of wall time. Shared by the
 # heartbeat cadence and the frame counter so each heartbeat advances one frame.
@@ -190,24 +135,7 @@ def chrome_line(text: str = "") -> None:
 
 
 class LiveRegion:
-    """siftd's gate + throttle + lifecycle over painted's ``InPlaceRenderer``.
-
-    Usage::
-
-        live = LiveRegion(enabled=not quiet)
-        if live.active:
-            with live:
-                for ev in events:
-                    ...update state...
-                    live.update(build_block())          # throttled
-                live.finalize(build_block(done=True))    # deposit final frame
-        else:
-            ...caller's existing plain path...
-
-    ``active`` folds the whole gate (enabled + Unicode TTY) into one question so
-    the caller branches once. Entering the context is safe either way: when
-    inactive, ``__enter__`` / ``update`` / ``finalize`` are no-ops.
-    """
+    """Gate, throttle and settle a finite live region in terminal scrollback."""
 
     def __init__(
         self,
@@ -216,23 +144,17 @@ class LiveRegion:
         min_interval: float = 0.08,
         enabled: bool = True,
     ) -> None:
-        # Resolve sys.stdout at call time, not at def time — a default-arg
-        # binding would capture a stale (possibly closed/redirected) handle.
         self._stream = stream if stream is not None else sys.stderr
         self._min_interval = min_interval
-        self._active = bool(enabled) and not prefers_ascii(self._stream)
-        self._renderer: object | None = None
-        self._quiesce: _LogQuiesce | None = None
-        self._last_paint: float | None = None  # None → the first update always paints
-        # Serializes every renderer call (event thread vs heartbeat thread).
-        self._lock = threading.RLock()
-        # Scoped IconSet override, if any (see _scoped_icons).
-        self._icons: AbstractContextManager[None] | None = None
-        self._hb_stop: threading.Event | None = None
+        # Forcing Unicode is not permission to send cursor controls to a pipe.
+        self._active = enabled and self._stream.isatty() and not prefers_ascii(self._stream)
+        self._renderer: InPlaceRenderer | None = None
+        self._stack = ExitStack()
+        self._last_paint: float | None = None
+        self._lock = threading.RLock()  # a frame builder can emit a notice
+        self._hb_stop = threading.Event()
         self._hb_thread: threading.Thread | None = None
-        # The last frame painted (a Block or a builder), so an interjected notice
-        # can restore it — doctor's panel paints Blocks, consumers paint builders.
-        self._last_frame: Block | Callable[[], Block] | None = None
+        self._last_frame: Block | None = None
 
     @property
     def painting(self) -> bool:
@@ -244,64 +166,47 @@ class LiveRegion:
         """True iff this region is driving the live renderer (enabled + Unicode TTY)."""
         return self._active
 
+    @property
+    def width(self) -> int:
+        return terminal.term_width(stream=self._stream)
+
+    @property
+    def height(self) -> int:
+        return terminal.term_height(stream=self._stream)
+
     def __enter__(self) -> LiveRegion:
         if self._active:
-            from painted import InPlaceRenderer
+            from painted import IconSet, InPlaceRenderer, use_icons
 
-            self._icons = self._scoped_icons()  # Unicode frames on a capable stream
-            self._quiesce = _LogQuiesce().__enter__()  # hold logs off the frame
-            renderer = InPlaceRenderer(self._stream)
-            renderer.__enter__()
-            self._renderer = renderer
-            _register(self)
+            with ExitStack() as stack:
+                stack.enter_context(use_icons(IconSet()))
+                stack.enter_context(_LogQuiesce())
+                self._renderer = stack.enter_context(InPlaceRenderer(self._stream))
+                self._last_paint = None
+                stack.callback(_unregister, self)
+                _register(self)
+                self._stack = stack.pop_all()
         return self
 
     def __exit__(self, *exc: object) -> bool:
-        self._stop_heartbeat()
-        _unregister(self)
-        # Restore the cursor even on an exception that skipped finalize() — and
-        # settle the frame first. painted's ``__exit__`` only *shows* the cursor;
-        # it does not move it, so after an in-place repaint the cursor still sits
-        # inside the frame and the next write (a SiftdError callout, the
-        # "interrupted" line after Ctrl+C) would land on top of the bars.
-        # Finalizing with the last painted frame deposits what the run actually
-        # reached and leaves the cursor below it. ``finalize(None)`` — nothing
-        # was ever painted — is the old behaviour.
-        with self._lock:
-            if self._renderer is not None:
-                frame = self._last_frame
-                self._renderer.finalize(frame() if callable(frame) else frame)  # type: ignore[attr-defined]
-                self._renderer.__exit__(*exc)  # type: ignore[attr-defined]
-                self._renderer = None
-                self._last_frame = None
-        # … then replay buffered logs, now below the final (deposited) frame.
-        if self._quiesce is not None:
-            self._quiesce.__exit__(*exc)
-            self._quiesce = None
-        if self._icons is not None:
-            self._icons.__exit__(None, None, None)  # restores the ambient IconSet
-            self._icons = None
+        try:
+            # Keep the last successful frame as history, even on Ctrl+C.
+            self._finish(settle=True)
+        finally:
+            self._stack.close()
         return False
 
-    def _scoped_icons(self) -> AbstractContextManager[None] | None:
-        """Restore the Unicode IconSet for this region when stdout forced ASCII.
+    def _styled(self, block: Block) -> Block:
+        if should_use_ansi(self._stream):
+            return block
+        # painted renders ANSI in this tier. Remove styles, not cursor controls.
+        from painted import Block, Cell, Style
 
-        ``cli.main`` picks the ambient glyph set from **stdout** — correct for the
-        tables and rails printed there. A region is active only when *its* stream
-        is a Unicode TTY, so when the two disagree (``siftd db push x > out``:
-        stdout a file, stderr the terminal) the ambient ASCII set would draw an
-        ``#``-filled bar on a terminal that can render ``█``. Scope the Unicode
-        set over the region's lifetime and drop it again on exit.
-        """
-        from painted import IconSet, use_icons
-
-        from siftd.output.terminal import prefers_ascii as _prefers_ascii
-
-        if self._stream is sys.stdout or not _prefers_ascii(sys.stdout):
-            return None
-        scope = use_icons(IconSet())
-        scope.__enter__()
-        return scope
+        style = Style()
+        return Block(
+            [[Cell(cell.char, style) for cell in block.row(y)] for y in range(block.height)],
+            block.width,
+        )
 
     def update(self, block: Block | Callable[[], Block], *, force: bool = False) -> None:
         """Repaint in place, throttled to ``min_interval`` unless ``force``.
@@ -324,9 +229,14 @@ class LiveRegion:
                 and (now - self._last_paint) < self._min_interval
             ):
                 return
+            frame = self._styled(block() if callable(block) else block)
+            if frame.height:
+                self._renderer.render(frame)
+                self._last_frame = frame
+            elif self._last_frame is not None:
+                self._renderer.clear()
+                self._last_frame = None
             self._last_paint = now
-            self._last_frame = block
-            self._renderer.render(block() if callable(block) else block)  # type: ignore[attr-defined]
 
     def interject(self, emit: Callable[[], None]) -> None:
         """Write ``emit``'s output into scrollback without tearing the live frame.
@@ -341,15 +251,17 @@ class LiveRegion:
             if renderer is None:
                 emit()
                 return
-            renderer.clear()  # type: ignore[attr-defined]
-            self._stream.flush()
+            frame, self._last_frame = self._last_frame, None
+            if frame is None:
+                emit()
+                return
+            renderer.clear()
             try:
                 emit()
             finally:
                 self._stream.flush()
-                frame = self._last_frame
-                if frame is not None:
-                    renderer.render(frame() if callable(frame) else frame)  # type: ignore[attr-defined]
+                renderer.render(frame)
+                self._last_frame = frame
 
     def start_heartbeat(self, build: Callable[[], Block], interval: float = TICK) -> None:
         """Repaint ``build()`` every ``interval`` seconds until the region closes.
@@ -361,63 +273,61 @@ class LiveRegion:
         """
         if self._renderer is None or self._hb_thread is not None:
             return
-        stop = threading.Event()
+        self._hb_stop.clear()
 
         def _beat() -> None:
-            while not stop.wait(interval):
+            while not self._hb_stop.wait(interval):
                 try:
                     self.update(build, force=True)
-                except Exception:  # noqa: BLE001 — decoration must never kill the run
+                except Exception:  # noqa: BLE001 — decoration must not kill the run
                     return
 
-        self._hb_stop = stop
-        self._hb_thread = threading.Thread(target=_beat, name="siftd-live-heartbeat", daemon=True)
+        self._hb_thread = threading.Thread(
+            target=copy_context().run, args=(_beat,), name="siftd-live-heartbeat", daemon=True,
+        )
         self._hb_thread.start()
 
     def _stop_heartbeat(self) -> None:
-        if self._hb_thread is None:
-            return
-        assert self._hb_stop is not None
-        self._hb_stop.set()
-        # A paint in flight finishes under the lock; never join from the beat itself.
-        if self._hb_thread is not threading.current_thread():
-            self._hb_thread.join(timeout=1.0)
-        self._hb_thread = None
-        self._hb_stop = None
+        if self._hb_thread is not None:
+            self._hb_stop.set()
+            if self._hb_thread.ident is not None and self._hb_thread is not threading.current_thread():
+                self._hb_thread.join()
+            self._hb_thread = None
+
+    def _finish(
+        self, block: Block | Callable[[], Block] | None = None, *,
+        clear: bool = False, settle: bool = False,
+    ) -> None:
+        self._stop_heartbeat()
+        with self._lock:
+            renderer = self._renderer
+            if renderer is None:
+                return
+            try:
+                if clear:
+                    renderer.clear()
+                if settle:
+                    frame = self._last_frame
+                else:
+                    built = block() if callable(block) else block
+                    frame = self._styled(built) if built is not None else None
+                if frame is not None and not frame.height:
+                    # A zero-height diff emits CSI 0A/0B (one row on real terminals).
+                    if self._last_frame is not None:
+                        renderer.clear()
+                    frame = None
+                renderer.finalize(frame)
+            finally:
+                self._renderer = None
+                self._last_frame = None
 
     def finalize(self, block: Block | Callable[[], Block] | None = None) -> None:
-        """Lock ``block`` into scrollback as static history and restore the cursor.
-
-        Always renders ``block`` (it bypasses the throttle), so the final frame
-        is never the one the throttle happened to drop. Stops the heartbeat
-        first so no beat can repaint over the deposited frame. A no-op when
-        inactive.
-        """
-        self._stop_heartbeat()
-        with self._lock:
-            if self._renderer is not None:
-                self._renderer.finalize(block() if callable(block) else block)  # type: ignore[attr-defined]
-                self._renderer = None
-                self._last_frame = None
-        _unregister(self)
+        """Deposit the final frame in scrollback, bypassing the throttle."""
+        self._finish(block)
 
     def dismiss(self) -> None:
-        """Erase the live frame and close the region, leaving nothing in scrollback.
-
-        ``finalize`` deposits a frame because the frame is worth keeping (the
-        resolved bars of an ingest). A region whose frame was only *chrome* for
-        an answer printed afterwards — doctor's progress panel ahead of its
-        findings report — wants the opposite: wipe the panel, print the answer
-        where it started. A no-op when inactive.
-        """
-        self._stop_heartbeat()
-        with self._lock:
-            if self._renderer is not None:
-                self._renderer.clear()  # type: ignore[attr-defined]
-                self._renderer.finalize(None)  # type: ignore[attr-defined]
-                self._renderer = None
-                self._last_frame = None
-        _unregister(self)
+        """Erase chrome before its separate answer is printed."""
+        self._finish(clear=True)
 
 
 # --- row builders: thin compositions of painted primitives -----------------

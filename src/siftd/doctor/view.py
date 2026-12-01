@@ -1,30 +1,8 @@
-"""Painted rendering for doctor checks — the live activity bar and the report.
-
-Two surfaces, both single-column and typographic (no borders):
-
-  - ``render_progress_block`` — the **live panel**: one determinate activity bar
-    whose label narrates the check that most recently resolved, with a spinner
-    glyph that advances per resolved check (settling to ✓), over an issue feed
-    (warnings / info / errors) that builds up beneath as checks land. No
-    passed/pending lists and no running tally — those belong to the report. The
-    bar is replaced by the report on finalize, so it "disappears when finished".
-  - ``render_findings_block`` — the **settled report**, composed as a
-    :class:`~siftd.output.listing.StatusReport` and deposited as the final frame,
-    so doctor's verdict reads as one family with ``cmd_status`` et al.
-
-The bar is the shared live primitive (``output.live.bar_row``, the same one
-push/pull and ingest use); the severity vocabulary (glyph + style + order) is the
-shared one in ``output.status``. Doctor is just a consumer of both.
-
-Dropping the old two-column ROUNDED-bordered layout also dissolved a crash class:
-that layout derived column widths by subtraction (``left_width = tw - …``), which
-went negative on a degenerate pty (0 reported columns) and crashed painted. A
-single-column feed has no subtraction-derived widths, so the crash cannot recur,
-and the non-Unicode border-garbling disappears with the border.
-"""
+"""Painted progress and findings reports for doctor checks."""
 
 from __future__ import annotations
 
+import sys
 from typing import TYPE_CHECKING
 
 from siftd.output.common import pluralize
@@ -34,7 +12,7 @@ from siftd.output.row import row_line
 # callout severity map) so every surface that lays out its own marks reaches it
 # without a ``cli -> doctor`` import; doctor is just another consumer.
 from siftd.output.status import severity_glyph, severity_mark, severity_rank
-from siftd.output.terminal import term_width
+from siftd.output.terminal import term_height, term_width
 
 if TYPE_CHECKING:
     from painted import Block, Style
@@ -56,32 +34,6 @@ def _fit(segments: list[tuple[str, Style | None]], width: int) -> Block:
 
     line = row_line(segments)
     return truncate(line.to_block(line.width), width)
-
-
-def _clip(text: str, width: int) -> str:
-    """Truncate a bar label to ``width`` display columns with the IconSet ellipsis.
-
-    ``bar_row`` left-pads the label but does not truncate it, so a long check name
-    would push the bar off the right edge; this clips it first (display-width
-    correct, not ``len()``).
-    """
-    from painted import current_icons
-    from painted.core._text_width import display_width
-
-    if display_width(text) <= width:
-        return text
-    ellipsis = current_icons().ellipsis
-    budget = width - display_width(ellipsis)
-    if budget <= 0:
-        return ellipsis if width >= display_width(ellipsis) else ""
-    out, used = "", 0
-    for ch in text:
-        cw = display_width(ch)
-        if used + cw > budget:
-            break
-        out += ch
-        used += cw
-    return out + ellipsis
 
 
 def _issue_segments(finding: Finding) -> list[tuple[str, Style | None]]:
@@ -134,24 +86,9 @@ def render_progress_block(
     *,
     current: str | None = None,
 ):
-    """The live progress panel — a determinate activity bar over an issue feed.
-
-    Layout (constrained to terminal width, no borders)::
-
-        cost-coverage  ━━━━━━━━━━━━━─────────  11/17  ⠋
-
-        ⚠ ingest-errors: 8 file(s) failed
-        ℹ blob-migration: Legacy blob layout detected; migrate when convenient
-
-    ``current`` is the check that most recently resolved (checks run concurrently,
-    so this is the latest activity, not a single in-flight check). The bar fills to
-    the fraction done; the trailing glyph is a spinner (advancing once per resolved
-    check) until the run settles to ✓. Warnings/info/errors accumulate beneath it.
-    Repainted per check completion; ``finalize`` then replaces the whole panel with
-    the settled report, so the bar disappears when finished.
-    """
-    from painted import Block, current_icons, current_palette, join_vertical
-    from painted.core._text_width import display_width
+    """Show check completions and an abridged issue feed on stderr."""
+    from painted import Block, current_icons, current_palette, join_vertical, truncate
+    from painted.core._text_width import display_width, truncate_ellipsis
 
     from siftd.output.live import bar_row, spinner_glyph
     from siftd.output.theme import live_style
@@ -159,7 +96,10 @@ def render_progress_block(
     pal = current_palette()
     ic = current_icons()
 
-    tw = max(term_width(), 20)
+    tw = term_width(stream=sys.stderr) - 1
+    height = term_height(stream=sys.stderr)
+    if tw <= 0 or height <= 1:
+        return Block.empty(0, 0)
     total = len(check_names)
     done = len(completed)
     fraction = done / total if total > 0 else 0.0
@@ -185,7 +125,7 @@ def render_progress_block(
         label_width = max(1, tw - reserve - 6)
         bar_width = max(1, tw - label_width - reserve)
 
-    label = _clip(current if current else "checking…", label_width)
+    label = truncate_ellipsis(current or f"checking{ic.ellipsis}", label_width, ellipsis=ic.ellipsis)
     bar = bar_row(
         label, frac, label_width=label_width, bar_width=bar_width,
         segments=[(count, pal.muted)], glyph=glyph, glyph_style=glyph_style,
@@ -199,24 +139,15 @@ def render_progress_block(
         (f for fs in completed.values() for f in fs),
         key=lambda f: (severity_rank(f.severity), f.check),
     )
-    if issues:
-        # Height budget: the bar, a blank, and the "+k more" line all live inside
-        # the viewport, because the in-place renderer addresses rows relatively —
-        # a frame taller than the terminal scrolls its own top away and every
-        # later repaint lands off by the overflow. Nothing is lost: ``finalize``
-        # replaces this panel with the complete settled report.
-        from siftd.output.terminal import term_height
-
-        room = max(1, term_height() - _PANEL_RESERVE)
-        shown, hidden = issues, 0
-        if len(issues) > room:
-            shown, hidden = issues[: max(1, room - 1)], len(issues) - max(1, room - 1)
+    room = min(height - 3, max(1, height - _PANEL_RESERVE))
+    if issues and room > 0:
+        keep = room if len(issues) <= room else room - 1
         parts.append(Block.empty(0, 1))
-        parts.extend(_fit(_issue_segments(f), tw) for f in shown)
-        if hidden:
-            parts.append(_fit([(f"  \u2026 +{hidden} more", pal.muted)], tw))
+        parts.extend(_fit(_issue_segments(f), tw) for f in issues[:keep])
+        if hidden := len(issues) - keep:
+            parts.append(_fit([(f"  {ic.ellipsis} +{hidden} more", pal.muted)], tw))
 
-    return join_vertical(*parts)
+    return truncate(join_vertical(*parts), tw)
 
 
 def render_findings_block(

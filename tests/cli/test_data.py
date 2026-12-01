@@ -261,7 +261,7 @@ class TestIngestTextRenderer:
         # The active live path: handle_event feeds the ProgressConsumer, which
         # drives the REAL InPlaceRenderer (against a fake-TTY sink); `with
         # consumer` deposits the final bar frame on a clean exit.
-        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
+        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda *_: True)
         stream = _FakeTTY()
         consumer = ProgressConsumer(shape="bars", live=LiveRegion(stream=stream))
         assert consumer.active
@@ -288,7 +288,7 @@ class TestIngestTextRenderer:
 
         # Active but zero adapters fed → the deposited final block is empty; the
         # clean-exit finalize on an empty Block must not raise.
-        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
+        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda *_: True)
         active = ProgressConsumer(shape="bars", live=LiveRegion(stream=_FakeTTY()))
         renderer.attach_consumer(active)
         with active:
@@ -1345,8 +1345,8 @@ class TestDataDirectBranches:
     def test_run_fix_steps_active_paints_spinner_log(self, monkeypatch, capsys):
         # Active TTY: the dissolved spinner paints through the real InPlaceRenderer
         # (pending → resolved in place) rather than the plain per-step print.
-        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
-        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda *_: True)
+        monkeypatch.setattr("sys.stderr.isatty", lambda: True)
 
         def boom(conn, db, phase):
             raise RuntimeError("nope")
@@ -1355,10 +1355,10 @@ class TestDataDirectBranches:
             [("Good", lambda conn, db, phase: "ok"), ("Bad", boom)], conn=None, db=None
         )
         assert (errors, not_applied) == (1, 0)
-        out = capsys.readouterr().out
-        assert "Good: ok" in out and "Bad: nope" in out
-        # A live frame was painted (spinner and/or resolved glyph), not a plain log.
-        assert "⠋" in out or "✓" in out
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Good: ok" in captured.err and "Bad: nope" in captured.err
+        assert "\x1b[?25l" in captured.err
 
     def test_copy_query_and_formatter_branches(self, monkeypatch, capsys):
         monkeypatch.setattr("siftd.api.list_builtin_queries", lambda: [])
@@ -1608,7 +1608,7 @@ class TestDataDirectBranches:
         redirected ``siftd doctor > report.txt`` collects it."""
         from siftd.doctor.checks import Finding
 
-        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
+        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda *_: True)
         stream = _FakeTTY()
         chrome = _FakeTTY()
         monkeypatch.setattr("sys.stdout", stream)

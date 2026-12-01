@@ -46,7 +46,7 @@ QUERY = "\x1b]11;?\x07\x1b[c"
 
 # ``rgb:RRRR/GGGG/BBBB`` — xterm's answer, with 1-4 hex digits per component
 # (4 is universal, but the spec allows fewer and some emulators send 2).
-_OSC11_RE = re.compile(r"rgb:([0-9a-fA-F]{1,4})/([0-9a-fA-F]{1,4})/([0-9a-fA-F]{1,4})")
+_OSC11_RE = re.compile(r"\x1b\]11;rgb:([0-9a-fA-F]{1,4})/([0-9a-fA-F]{1,4})/([0-9a-fA-F]{1,4})(?:\x07|\x1b\\)")
 # DA1: ``CSI ? ... c``. Its arrival ends the read.
 DA1_RE = re.compile(r"\x1b\[\?[0-9;]*c")
 
@@ -102,13 +102,14 @@ def scheme_from_env(env: Mapping[str, str]) -> Scheme | None:
     one ("fg;bg", or "fg;cursor;bg"), an ANSI colour index.
     """
     raw = env.get("COLORFGBG", "")
-    parts = [p.strip() for p in raw.split(";") if p.strip()]
-    if len(parts) < 2:
+    _, sep, background = raw.rpartition(";")
+    index = background.strip()
+    if not sep or not re.fullmatch(r"[0-9]{1,3}", index) or int(index) > 255:
         return None
-    return "light" if parts[-1] in _LIGHT_BG_INDICES else "dark"
+    return "light" if index in _LIGHT_BG_INDICES else "dark"
 
 
-def _is_foreground(fd: int, *, tcgetpgrp=os.tcgetpgrp, getpgrp=os.getpgrp) -> bool:
+def _is_foreground(fd: int) -> bool:
     """Whether this process owns the terminal (is its foreground process group).
 
     A background job (``siftd query &``) that touches the tty's attributes is
@@ -116,8 +117,8 @@ def _is_foreground(fd: int, *, tcgetpgrp=os.tcgetpgrp, getpgrp=os.getpgrp) -> bo
     job may ask the terminal anything.
     """
     try:
-        return tcgetpgrp(fd) == getpgrp()
-    except OSError:
+        return os.tcgetpgrp(fd) == os.getpgrp()
+    except (AttributeError, OSError):  # process groups are POSIX-only
         return False
 
 

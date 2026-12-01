@@ -32,6 +32,7 @@ from ``LiveRegion`` / the ambient theme, unchanged.
 
 from __future__ import annotations
 
+import sys
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -66,23 +67,11 @@ __all__ = [
 ]
 
 
-def _fit_height(items: list[_GroupState]) -> tuple[list[_GroupState], int]:
-    """Clip the group list to the terminal's height budget; return ``(shown, hidden)``.
-
-    The ephemeral tier addresses its rows relatively, so a frame taller than the
-    viewport scrolls its own top away and every later repaint lands off by the
-    overflow — the same tear an over-wide row causes. Twenty discovered ingest
-    adapters on a 12-row terminal is not hypothetical, so the block keeps what
-    fits and says how many it elided. Nothing is lost: the per-group detail the
-    command reports after the region closes is unaffected.
-    """
-    from siftd.output.terminal import term_height
-
-    budget = max(1, term_height() - _HEIGHT_RESERVE)
+def _fit_height(items: list[_GroupState], height: int) -> tuple[list[_GroupState], int]:
+    budget = max(1, height - _HEIGHT_RESERVE)
     if len(items) <= budget:
         return items, 0
-    # One row goes to the "+k more" line itself.
-    keep = max(1, budget - 1)
+    keep = budget - 1  # one row for "+k more"
     return items[:keep], len(items) - keep
 
 
@@ -270,18 +259,21 @@ class ProgressConsumer:
 
     def __enter__(self) -> ProgressConsumer:
         self._live.__enter__()
-        self._t0 = self._clock()
-        if self._heartbeat is not None:
-            self._live.start_heartbeat(self._block, self._heartbeat)
+        try:
+            self._t0 = self._clock()
+            if self._heartbeat is not None:
+                self._live.start_heartbeat(self._block, self._heartbeat)
+        except BaseException:
+            self._live.__exit__(*sys.exc_info())
+            raise
         return self
 
     def __exit__(self, *exc: object) -> bool:
-        # Deposit the final frame before the region restores the cursor, so the
-        # resolved bars/steps land in scrollback (skipped on an exception path,
-        # where there is no clean final frame to deposit).
-        if self._live.active and exc == (None, None, None):
-            self._live.finalize(self._block)
-        self._live.__exit__(*exc)
+        try:
+            if exc == (None, None, None):
+                self._live.finalize(self._block)
+        finally:
+            self._live.__exit__(*exc)
         return False
 
     def feed(self, event: ProgressEvent) -> None:
@@ -346,20 +338,21 @@ class ProgressConsumer:
     # --- block assembly ----------------------------------------------------
 
     def _block(self) -> Block:
-        from painted import Block
+        from painted import Block, current_icons, current_palette, join_vertical, truncate
 
         with self._state_lock:
             items = [_GroupState(**vars(g)) for g in self._groups.values()]
-        if not items:
+        height, width = self._live.height, self._live.width
+        if not items or height <= 1 or width <= 1:
             return Block.empty(0, 0)
-        items, hidden = _fit_height(items)
-        block = self._steps_block(items) if self.shape == "steps" else self._bars_block(items)
+        items, hidden = _fit_height(items, height)
+        block = Block.empty(0, 0)
+        if items:
+            block = self._steps_block(items) if self.shape == "steps" else self._bars_block(items, width)
         if hidden:
-            from painted import current_palette, join_vertical
-
-            more = text_row([(f"  \u2026 +{hidden} more", current_palette().muted)])
+            more = text_row([(f"  {current_icons().ellipsis} +{hidden} more", current_palette().muted)])
             block = join_vertical(block, more)
-        return block
+        return truncate(block, width - 1)
 
     def _steps_block(self, items: list[_GroupState]) -> Block:
         from painted import current_icons, current_palette, join_vertical
@@ -382,20 +375,17 @@ class ProgressConsumer:
                 rows.append(text_row([(f"  {ic.ok} ", pal.success), (text, None)]))
         return join_vertical(*rows)
 
-    def _bars_block(self, items: list[_GroupState]) -> Block:
+    def _bars_block(self, items: list[_GroupState], width: int) -> Block:
         from painted import current_icons, current_palette, join_vertical
+        from painted.core._text_width import display_width, truncate_ellipsis
 
-        from siftd.output.terminal import term_width
         from siftd.output.theme import body_style, domain_styles, live_style
 
         pal = current_palette()
         ic = current_icons()
         ds = domain_styles()
 
-        from painted.core._text_width import display_width
-
         label_width = self._label_width or max(12, max(display_width(g.label) for g in items))
-        width = term_width()
         frame = self._frame()
 
         # Shared column widths so a multi-group block (ingest's per-adapter rows)
@@ -431,6 +421,7 @@ class ProgressConsumer:
         def _max_trail(shown: list[str], phase: bool) -> int:
             return max(_trail(g, shown, phase) for g in items)
 
+        label_width = min(label_width, max(1, budget - 2 - _MIN_BAR - _max_trail([], phase=False)))
         fixed = label_width + 2
         # Tally cells drop only for lack of room for themselves (a phase is
         # truncated, never the reason a count disappears) …
@@ -442,6 +433,7 @@ class ProgressConsumer:
 
         rows = []
         for g in items:
+            label = truncate_ellipsis(g.label, label_width, ellipsis=ic.ellipsis)
             # Trailing tally cells: the metric thread (the dc.html "kept 37"),
             # each value right-aligned to its column's shared width. A free
             # mapping — every cell is formatted; nobody branches on keys.
@@ -466,12 +458,12 @@ class ProgressConsumer:
                 # shimmer and no sweep. push now emits done (it used to leave a
                 # spinner stuck at 100%); pull already did.
                 rows.append(bar_row(
-                    g.label, 1.0, label_width=label_width, bar_width=bar_width,
+                    label, 1.0, label_width=label_width, bar_width=bar_width,
                     segments=[*lead, *segments], glyph=ic.ok, glyph_style=pal.success,
                     label_style=pal.muted, fill_style=live_style(),
                     filled_char="━", empty_char="─",
                 ))
-            elif g.total is None:
+            elif not g.total:
                 # Indeterminate: a solid window sweeping an empty track. An error
                 # freezes it with ✗; otherwise it animates with the spinner mark.
                 if g.status == "error":
@@ -481,7 +473,7 @@ class ProgressConsumer:
                         g, segments, frame, label_width + 2 + bar_width, width,
                     ), "", None
                 rows.append(sweep_row(
-                    g.label, frame, label_width=label_width, bar_width=bar_width,
+                    label, frame, label_width=label_width, bar_width=bar_width,
                     segments=tail, glyph=glyph, glyph_style=gstyle,
                     label_style=pal.muted, fill_style=live_style(),
                     filled_char="━", empty_char="─",  # match the determinate thin rule
@@ -489,7 +481,7 @@ class ProgressConsumer:
             elif g.status == "error":
                 # Determinate but failed: freeze the bare fill (no shimmer) with ✗.
                 rows.append(bar_row(
-                    g.label, (g.index or 0) / g.total, label_width=label_width, bar_width=bar_width,
+                    label, (g.index or 0) / g.total, label_width=label_width, bar_width=bar_width,
                     segments=[*lead, *segments], glyph=ic.error, glyph_style=pal.error,
                     label_style=pal.muted, fill_style=live_style(),
                     filled_char="━", empty_char="─",
@@ -498,7 +490,7 @@ class ProgressConsumer:
                 # Determinate, in flight: the fill shows progress and the brighter
                 # shimmer window rides across it (the dc.html loading + sweep).
                 rows.append(bar_row(
-                    g.label, (g.index or 0) / g.total, label_width=label_width, bar_width=bar_width,
+                    label, (g.index or 0) / g.total, label_width=label_width, bar_width=bar_width,
                     segments=self._in_flight_tail(
                         g, [*lead, *segments], frame, label_width + 2 + bar_width, width,
                     ),
@@ -523,17 +515,18 @@ class ProgressConsumer:
         ``remote merging``) and rides after the spinner, muted, truncated to the
         terminal width — an over-wide row wraps and tears the in-place frame.
         """
-        from painted import current_palette
-        from painted.core._text_width import display_width
+        from painted import current_icons, current_palette
+        from painted.core._text_width import display_width, truncate_ellipsis
+
+        from siftd.output.theme import live_style
 
         pal = current_palette()
-        from siftd.output.theme import live_style
 
         tail: list[tuple[str, Style | None]] = [*segments, ("  ", None), (spinner_glyph(frame), live_style())]
         if g.message:
             # bar_row adds a leading "  " before the segments; keep one column spare.
             room = width - used - 2 - sum(display_width(t) for t, _ in tail) - 2
             if room >= 4:
-                msg = g.message if display_width(g.message) <= room else g.message[: room - 1] + "…"
+                msg = truncate_ellipsis(g.message, room, ellipsis=current_icons().ellipsis)
                 tail.append((f" {msg}", pal.muted))
         return tail

@@ -56,7 +56,10 @@ def test_parse_osc11_handles_every_component_width(reply, expected):
     assert parse_osc11(reply) == expected
 
 
-@pytest.mark.parametrize("reply", ["", DA1_REPLY, "garbage", "\x1b]11;?\x07"])
+@pytest.mark.parametrize("reply", [
+    "", DA1_REPLY, "garbage", "\x1b]11;?\x07", "rgb:ff/ff/ff",
+    "\x1b]10;rgb:ff/ff/ff\x07", "\x1b]11;rgb:ff/ff/ff",
+])
 def test_parse_osc11_rejects_a_non_reply(reply):
     assert parse_osc11(reply) is None
 
@@ -98,7 +101,7 @@ def test_colorfgbg_is_read_before_anything_is_written(value, expected):
     assert scheme_from_env({"COLORFGBG": value}) == expected
 
 
-@pytest.mark.parametrize("value", ["", "7", "   "])
+@pytest.mark.parametrize("value", ["", "7", "   ", "0;default", "0;broken", "0;15;"])
 def test_an_unusable_colorfgbg_falls_through_to_the_query(value):
     assert scheme_from_env({"COLORFGBG": value}) is None
     assert detect_scheme(env={"COLORFGBG": value}, query=lambda *_: osc11("#ffffff")) == "light"
@@ -253,14 +256,32 @@ def test_auto_scheme_runs_when_only_stderr_is_a_tty(monkeypatch):
     assert auto_scheme() == "light"
 
 
-def test_a_background_job_never_touches_the_tty():
+def test_module_imports_without_posix_process_groups(monkeypatch):
+    import os
+    import runpy
+
+    from siftd.output import terminal_bg
+
+    monkeypatch.delattr(os, "tcgetpgrp", raising=False)
+    monkeypatch.delattr(os, "getpgrp", raising=False)
+    module = runpy.run_path(terminal_bg.__file__)
+    assert module["_is_foreground"](3) is False
+
+
+def test_a_background_job_never_touches_the_tty(monkeypatch):
     # SIGTTOU would stop `siftd query &` the moment it changed tty attributes.
+    import os
+
     from siftd.output.terminal_bg import _is_foreground
 
-    assert _is_foreground(3, tcgetpgrp=lambda fd: 100, getpgrp=lambda: 100)
-    assert not _is_foreground(3, tcgetpgrp=lambda fd: 100, getpgrp=lambda: 200)
+    monkeypatch.setattr(os, "tcgetpgrp", lambda fd: 100, raising=False)
+    monkeypatch.setattr(os, "getpgrp", lambda: 100, raising=False)
+    assert _is_foreground(3)
+    monkeypatch.setattr(os, "getpgrp", lambda: 200)
+    assert not _is_foreground(3)
 
     def no_tty(fd):
         raise OSError("not a tty")
 
-    assert not _is_foreground(3, tcgetpgrp=no_tty, getpgrp=lambda: 1)
+    monkeypatch.setattr(os, "tcgetpgrp", no_tty)
+    assert not _is_foreground(3)

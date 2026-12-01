@@ -61,7 +61,7 @@ class _FakeRenderer:
 def spy(monkeypatch):
     """Force the region active and swap in a recording renderer."""
     made: list[_FakeRenderer] = []
-    monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
+    monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda *_: True)
     monkeypatch.setattr(
         "painted.InPlaceRenderer", lambda stream: made.append(_FakeRenderer(stream)) or made[-1]
     )
@@ -77,13 +77,13 @@ def test_inactive_when_not_a_tty():
 
 
 def test_inactive_when_disabled(monkeypatch):
-    monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
+    monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda *_: True)
     region = LiveRegion(stream=_FakeTTY(), enabled=False)
     assert region.active is False
 
 
 def test_inactive_without_unicode(monkeypatch):
-    monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: False)
+    monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda *_: False)
     region = LiveRegion(stream=_FakeTTY())
     assert region.active is False
 
@@ -95,6 +95,38 @@ def test_inactive_region_is_all_noops():
         region.update(text_row([("hi", None)]), force=True)
         region.finalize(text_row([("done", None)]))
     assert stream.getvalue() == ""  # nothing painted, no cursor codes
+
+
+def test_unicode_override_does_not_enable_in_place_on_a_pipe(monkeypatch):
+    monkeypatch.setattr("siftd.output.terminal._ascii_override", False)
+    assert LiveRegion(stream=io.StringIO()).active is False
+
+
+def test_live_respects_no_color_without_disabling_motion(spy, monkeypatch):
+    from painted import Block, Style
+
+    # Use the actual painted renderer, not the fixture's recorder.
+    from painted.inplace import InPlaceRenderer as Renderer
+
+    monkeypatch.setattr("painted.InPlaceRenderer", Renderer)
+    monkeypatch.setenv("NO_COLOR", "1")
+    stream = _FakeTTY()
+    with LiveRegion(stream=stream) as region:
+        region.update(Block.text("working", Style(fg="red")), force=True)
+    assert "\x1b[?25l" in stream.getvalue()
+    assert "working" in stream.getvalue()
+    assert "\x1b[31m" not in stream.getvalue()
+
+
+def test_empty_frames_never_reach_in_place_renderer(spy):
+    from painted import Block
+
+    with LiveRegion(stream=_FakeTTY()) as region:
+        for _ in range(2):
+            region.update(Block.empty(0, 0), force=True)
+        region.finalize(Block.empty(0, 0))
+    assert spy[0].renders == []
+    assert spy[0].finalized is None
 
 
 def test_active_on_unicode_tty(spy):
@@ -203,6 +235,76 @@ def test_cursor_restored_on_exception(spy):
 
 
 # --- log quiescing (terminal-tear prevention) ------------------------------
+
+
+def test_builder_notice_restores_last_painted_frame_without_recursing(clearing_spy):
+    from siftd.output.live import notice
+
+    written = []
+    old = text_row([("old", None)])
+    new = text_row([("new", None)])
+
+    def build():
+        notice(lambda: written.append("notice"))
+        return new
+
+    with LiveRegion(stream=_FakeTTY()) as region:
+        region.update(old, force=True)
+        region.update(build, force=True)
+    assert written == ["notice"]
+    assert clearing_spy[0].renders == [old, old, new]
+    assert clearing_spy[0].finalized is new
+
+
+def test_failed_final_builder_releases_region(spy):
+    import logging
+
+    from siftd.output.live import notice
+    from siftd.output.progress_view import ProgressConsumer
+
+    class FailedFinal(ProgressConsumer):
+        def _block(self):
+            raise RuntimeError("bad final frame")
+
+    log = logging.getLogger("siftd")
+    handlers = log.handlers
+    region = LiveRegion(stream=_FakeTTY())
+    try:
+        with pytest.raises(RuntimeError, match="bad final frame"):
+            with FailedFinal(live=region, heartbeat=None):
+                pass
+        assert spy[0].exited
+        assert not region.painting
+        assert log.handlers == handlers
+        assert notice(lambda: None) is False
+    finally:
+        # Keep the failed regression from contaminating unrelated tests.
+        if region.painting:
+            region.__exit__(None, None, None)
+
+
+def test_heartbeat_inherits_the_run_theme(spy):
+    import threading
+
+    from painted import current_palette, use_theme
+
+    from siftd.output.theme import resolve_theme
+
+    seen = []
+    painted = threading.Event()
+
+    def build():
+        seen.append(current_palette())
+        painted.set()
+        return text_row([("tick", None)])
+
+    with use_theme(resolve_theme("day")):
+        expected = current_palette()
+        with LiveRegion(stream=_FakeTTY()) as region:
+            region.start_heartbeat(build, interval=0.001)
+            assert painted.wait(2)
+    assert seen and all(palette is expected for palette in seen)
+    assert region._hb_thread is None
 
 
 def test_log_quiesce_buffers_during_region_and_replays_after(spy):
@@ -418,7 +520,7 @@ class _ClearingRenderer(_FakeRenderer):
 @pytest.fixture
 def clearing_spy(monkeypatch):
     made: list[_ClearingRenderer] = []
-    monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
+    monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda *_: True)
     monkeypatch.setattr(
         "painted.InPlaceRenderer",
         lambda stream: made.append(_ClearingRenderer(stream)) or made[-1],

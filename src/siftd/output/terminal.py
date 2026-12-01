@@ -1,7 +1,6 @@
 """Terminal capabilities used by renderers and CLI stream policy."""
 
 import os
-import shutil
 import sys
 from typing import TextIO
 
@@ -35,15 +34,10 @@ def set_ascii_override(value: bool | None) -> None:
     _ascii_override = value
 
 
-def supports_unicode() -> bool:
-    """Whether stdout can encode the Unicode glyphs the painted UI draws.
-
-    A terminal under a non-UTF-8 locale (e.g. ``LANG=C``) is a TTY but can't
-    render box-drawing/check glyphs; callers route it to a plain ASCII path
-    instead of crashing or garbling. Evaluated against the live ``sys.stdout``
-    (not cached) so redirected/captured streams are respected.
-    """
-    enc = getattr(sys.stdout, "encoding", None) or "ascii"
+def supports_unicode(stream: TextIO | None = None) -> bool:
+    """Whether this stream can encode the terminal UI glyphs."""
+    out = stream if stream is not None else sys.stdout
+    enc = getattr(out, "encoding", None) or "ascii"
     try:
         # The full glyph surface the painted UI draws: severity marks, the
         # progress bar fill, rounded box corners, separators, the search rank
@@ -58,23 +52,13 @@ def supports_unicode() -> bool:
 def prefers_ascii(stream: "TextIO | None" = None) -> bool:
     """Whether ``stream`` should get the plain ASCII glyph/rule forms.
 
-    The single capability gate behind ASCII degradation: a non-TTY (a pipe) or a
-    non-UTF-8 TTY (``LANG=C``) can't render — or shouldn't be sent — the painted
-    Unicode set (severity marks, the ``─`` rules, box corners), so it gets the
-    ``-``/``x``/``!`` forms instead. This is the ``not (isatty and
-    supports_unicode())`` couplet the status, doctor, and table surfaces each
-    used to compute by hand, named once. ``stream`` defaults to ``sys.stdout``.
-
-    A process-wide override (``SIFTD_ASCII``/``ui.ascii``, set once at startup via
-    :func:`set_ascii_override`) wins over detection either direction — forcing
-    ASCII on a Unicode-capable TTY (a terminal whose font lacks the glyphs despite
-    reporting UTF-8), or forcing Unicode when the locale heuristic would otherwise
-    degrade.
+    The explicit SIFTD_ASCII/ui.ascii choice wins; otherwise only a Unicode
+    TTY gets terminal glyphs. ``stream`` defaults to ``sys.stdout``.
     """
     if _ascii_override is not None:
         return _ascii_override
     out = stream if stream is not None else sys.stdout
-    return not (out.isatty() and supports_unicode())
+    return not (out.isatty() and supports_unicode(out))
 
 
 def ellipsis(stream: "TextIO | None" = None, *, as_ascii: bool | None = None) -> str:
@@ -120,26 +104,25 @@ def should_use_ansi(stream: "TextIO | None" = None) -> bool:
     return isatty and not os.environ.get("NO_COLOR")
 
 
-def term_width(fallback: int = 80) -> int:
-    """Current terminal width in columns.
+def _terminal_dimension(stream: TextIO | None, axis: int, name: str, fallback: int) -> int:
+    try:
+        override = int(os.environ.get(name, "0"))
+    except ValueError:
+        override = 0
+    if override > 0:
+        return override
+    try:
+        out = stream if stream is not None else sys.stdout
+        return os.get_terminal_size(out.fileno())[axis] or fallback
+    except (AttributeError, OSError, ValueError):
+        return fallback
 
-    The single terminal-width helper for the whole output layer (tables,
-    search snippets, doctor progress). Uses ``shutil.get_terminal_size`` so the
-    ``COLUMNS`` env var is honored — which lets callers and tests pin a width
-    (e.g. eyeballing at ``COLUMNS=80``) and degenerate ptys fall back cleanly
-    instead of reporting 0.
-    """
-    return shutil.get_terminal_size((fallback, 24)).columns
+
+def term_width(fallback: int = 80, *, stream: TextIO | None = None) -> int:
+    """Columns of the painted stream, overridden by COLUMNS."""
+    return _terminal_dimension(stream, 0, "COLUMNS", fallback)
 
 
-def term_height(fallback: int = 24) -> int:
-    """Current terminal height in rows.
-
-    The companion of :func:`term_width`, for live frames that must stay inside
-    the viewport: the ephemeral in-place tier addresses its rows *relatively*,
-    so a frame taller than the terminal scrolls its own top rows away and every
-    later repaint lands off by the overflow. Callers derive a height budget from
-    this and elide the remainder (``+k more``). ``LINES`` is honoured the same
-    way ``COLUMNS`` is, so tests can pin a short terminal.
-    """
-    return shutil.get_terminal_size((80, fallback)).lines
+def term_height(fallback: int = 24, *, stream: TextIO | None = None) -> int:
+    """Rows of the painted stream, overridden by LINES."""
+    return _terminal_dimension(stream, 1, "LINES", fallback)
