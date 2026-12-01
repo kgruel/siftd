@@ -213,6 +213,12 @@ export function exemplarTitle(c: Conversation): string {
   return firstWords(text, fits) || firstWords(c.name, fits) || c.name;
 }
 
+/** An exemplar's cost: unpriced `–`; above nothing but under a cent `<$0.01`, never `$0.00` (R5-4); else in dollars. */
+export function exemplarCost(cost: number | null): string {
+  if (cost === null) return '–';
+  return cost > 0 && cost < 0.01 ? '<$0.01' : dollars(cost);
+}
+
 /** How many 14 px lines a place's name takes beside its square: the workspace's stamp, then `/ term` in Fact at
  *  11.5, which wraps beneath it when the two do not share a line. */
 export function nameLines(head: string, term: string): number {
@@ -268,8 +274,17 @@ export function cardsOf(a: AtlasData, corpus: readonly Conversation[] | null, pl
     if (card.first > 0) lines.push(1);
     const top = CARD.border + CARD.padTop + lines.reduce((h, n) => h + (n === 0 ? CARD.rule : n * CARD.line), 0) + (lines.length - 1) * CARD.gap + CARD.padBottom;
     const row = CARD.rowRule + 2 * CARD.rowPad + CARD.rowLine;
-    const exemplars = c.exemplars.flatMap((id) => (ids.has(id) ? [ids.get(id)!] : [])).slice(0, 3).map((e, i) => ({
-      id: e.id, title: exemplarTitle(e), cost: e.cost === null ? '–' : dollars(e.cost), bottom: top + (i + 1) * row + CARD.border,
+    // Never two rows that read the same (R5-4): where an exemplar's title repeats one above, the next with a title of
+    // its own takes the row; fewer distinct, fewer rows.
+    const said = new Set<string>();
+    const distinct = c.exemplars.flatMap((id) => (ids.has(id) ? [ids.get(id)!] : [])).flatMap((e) => {
+      const title = exemplarTitle(e);
+      if (said.has(title)) return [];
+      said.add(title);
+      return [{ e, title }];
+    });
+    const exemplars = distinct.slice(0, 3).map(({ e, title }, i) => ({
+      id: e.id, title, cost: exemplarCost(e.cost), bottom: top + (i + 1) * row + CARD.border,
     }));
     return { ...card, under: '', exemplars };
   });

@@ -4,7 +4,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seedAtlas, tallyOf, toAtlas } from '../lib/atlas/data';
-import { cardsOf, exemplarTitle, isPreamble, labsOf, monoLines, openingKey, pctOf } from '../lib/atlas/place';
+import { cardsOf, exemplarCost, exemplarTitle, isPreamble, labsOf, monoLines, openingKey, pctOf } from '../lib/atlas/place';
 import { placesOf, sheetView, shownOf } from '../lib/atlas/sources';
 import { seedCorpus } from '../lib/corpus';
 import { blankTargets, HELD } from '../lib/field/store';
@@ -140,9 +140,10 @@ test('the card does not overstate: a leading workspace or harness under 40% name
 test('an exemplar is a row that opens: its opening\'s first words whole, a preamble shown as its workspace, a sub-agent by its task', () => {
   const a = toAtlas(WIRE, 1), corpus = corpusOf();
   const [p0, p1] = cardsOf(a, corpus, placesOf(a, undefined), false);
-  // The wire's exemplars in its order: a2 (Warmup, a preamble: its workspace), a1 (the same), a3 (cut at a whole word).
-  expect(p0!.exemplars.map((e) => [e.id, e.title, e.cost])).toEqual([['a2', 'siftd', '$2.00'], ['a1', 'siftd', '$1.00'], ['a3', p0!.exemplars[2]!.title, '–']]);
-  const title = p0!.exemplars[2]!.title;
+  // The wire's exemplars in its order: a2 (Warmup, a preamble: its workspace), a1 (the same: it reads as a2 does, so
+  // it gives way, R5-4), a3 (cut at a whole word).
+  expect(p0!.exemplars.map((e) => [e.id, e.title, e.cost])).toEqual([['a2', 'siftd', '$2.00'], ['a3', p0!.exemplars[1]!.title, '–']]);
+  const title = p0!.exemplars[1]!.title;
   expect('fix the ranking of the vertex search in the sheet'.startsWith(title)).toBe(true);
   expect(title).not.toContain('…');
   expect(title.split(' ').length).toBeGreaterThan(3);
@@ -152,10 +153,26 @@ test('an exemplar is a row that opens: its opening\'s first words whole, a pream
   // Each row ends 25 px below the last (a rule, 4 + 16 + 4), the first below the counted top part; the view lays
   // only the rows that end inside the legend's box.
   const b = p0!.exemplars.map((e) => e.bottom);
-  expect([b[1]! - b[0]!, b[2]! - b[1]!]).toEqual([25, 25]);
+  expect([b[1]! - b[0]!]).toEqual([25]);
   // The top part: 1.5 rule, 7, the name (1 line), the figures, a hairline, four facts (workspace, harness, sub-agents,
   // opens, days: five), 7, and the foot's 1.5 rule after the row.
   expect(b[0]).toBe(1.5 + 7 + 14 + 3 + 14 + 3 + 1 + 3 + (5 * 14 + 4 * 3) + 7 + 25 + 1.5);
+});
+
+test('the card\'s rows never read as a glitch: no label twice, the next distinct one takes the row, and a fraction of a cent is <$0.01 (R5-4)', () => {
+  // warmup / ready on the real archive: its exemplars were two `.config` rows at $0.0029 and $0.0026, read `$0.00`.
+  const wire = structuredClone(WIRE);
+  wire.clusters[0]!.exemplars = ['a1', 'a2', 'a3'];
+  const corpus = corpusOf().map((c) => (c.id === 'a1' ? { ...c, cost: 0.0029 } : c.id === 'a2' ? { ...c, cost: 0.0026 } : c));
+  const a = toAtlas(wire, 1);
+  const p0 = cardsOf(a, corpus, placesOf(a, undefined), false).find((c) => c.id === 0)!;
+  expect(p0.exemplars.map((e) => [e.id, e.cost])).toEqual([['a1', '<$0.01'], ['a3', '–']]);
+  expect(new Set(p0.exemplars.map((e) => e.title)).size).toBe(p0.exemplars.length);
+  // Fewer distinct, fewer rows: with every exemplar reading `siftd`, one row.
+  const same = corpus.map((c) => (c.id === 'a3' ? { ...c, opening: 'Warmup' } : c));
+  expect(cardsOf(a, same, placesOf(a, undefined), false).find((c) => c.id === 0)!.exemplars.map((e) => e.title)).toEqual(['siftd']);
+  // Nothing spent is $0.00; a cent or more in dollars.
+  expect([exemplarCost(0), exemplarCost(0.004), exemplarCost(0.0099), exemplarCost(0.01), exemplarCost(null)]).toEqual(['$0.00', '<$0.01', '<$0.01', '$0.01', '–']);
 });
 
 test('a share never says all or none when it is not, and an opening is its first words whole, at most 28 characters', () => {
