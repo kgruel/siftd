@@ -34,12 +34,8 @@ from siftd.storage.derived_state import (
     ROLLUPS,
     dirty_scope,
     ensure_derived_state,
-    ensure_derived_state_table,
-    ensure_rollup_writer_guard,
     is_dirty,
     mark_dirty,
-    record_rollup_store,
-    uncovered_rollup_inputs,
 )
 from siftd.storage.events import (
     ensure_event_tool_call_triggers,
@@ -468,10 +464,6 @@ def open_database(
             _migrate_add_file_stat_columns(conn)
             _migrate_add_branch_column(conn)
             ensure_fts_table(conn)
-            # An out-of-band DROP may have removed the flag table but left
-            # triggers on pricing (and other inputs) referring to it. Restore
-            # the table before mutating any protected inputs.
-            ensure_derived_state_table(conn)
             prices_changed = ensure_pricing_table(conn)
             ensure_canonical_tools(conn)
             ensure_content_blobs_table(conn)
@@ -521,17 +513,11 @@ def open_database(
                 if conn.execute("SELECT 1 FROM content_fts LIMIT 1").fetchone() is None:
                     mark_rowids_aligned(conn)
 
-            # Install the witnesses only after migrations and the flag table exist.
-            # An empty projection or a previously unguarded tier needs a full
-            # rebuild. Leave that to maintenance even on a non-ingest write-open.
-            guard_added = ensure_rollup_writer_guard(conn)
-
             # A changed price re-derives cost for every conversation that uses the
             # model, not just the ones a later write touches, so it is a rollup
-            # input change the delta path cannot see. Flag it here (this is the
-            # open that changed it) and the next ingest repairs it with a full
-            # rebuild -- the same place a pricing edit lands today.
-            if usage_changed or stats_changed or tools_changed or guard_added or prices_changed:
+            # input change the delta path cannot see. An empty or newly grown
+            # derived projection likewise needs maintenance before readers trust it.
+            if usage_changed or stats_changed or tools_changed or prices_changed:
                 mark_dirty(conn, ROLLUPS)
 
             # Stamp schema version after successful migrations
@@ -3636,13 +3622,6 @@ def store_conversation(
             conn, conversation.workspace_path, conversation.started_at, _identity_cache=_workspace_cache
         )
 
-    # Claim only the input witness raised by *this* conversation. The snapshot
-    # must be under the writer lock, and after vocabulary writes: a change to
-    # existing harness/model metadata is not local to this conversation.
-    if not conn.in_transaction:
-        conn.execute("BEGIN IMMEDIATE")
-    was_uncovered = uncovered_rollup_inputs(conn)
-
     # Create conversation
     conversation_id = insert_conversation(
         conn,
@@ -3708,9 +3687,11 @@ def store_conversation(
     index_conversations(conn, [conversation_id], scope=fts_scope)
     fts_scope.settle(conn, own_bumps=0)
 
-    # The caller can commit before maintaining the tier. Leave one generation
-    # bump behind for this conversation and preserve any earlier unknown write.
-    record_rollup_store(conn, was_uncovered=was_uncovered)
+    # This conversation's usage rows are not in the rollup yet. Flag it here as
+    # well as at the end of a batch, because the caller commits content before it
+    # maintains the tier: a run killed in between would otherwise leave committed
+    # conversations that nothing records as needing a rollup.
+    mark_dirty(conn, ROLLUPS)
 
     if commit:
         conn.commit()

@@ -16,11 +16,8 @@ from siftd.storage.sql_helpers import fallback_session_model_sql, scoped_convers
 _TABLE = "conversation_stats"
 _ROLLUP = "usage_by_conv_model"
 
-# Older writers name their columns, so this defaults to 0 on every legacy
-# rebuild. Current writers explicitly store 1, including for zero tool calls.
 _ADDITIVE_COLUMNS = {
     "tool_call_count": "INTEGER NOT NULL DEFAULT 0",
-    "maintains_tool_stats": "INTEGER NOT NULL DEFAULT 0",
 }
 
 _CREATE_SQL = f"""
@@ -31,8 +28,7 @@ CREATE TABLE IF NOT EXISTS {_TABLE} (
     tool_call_count INTEGER NOT NULL DEFAULT 0,
     total_tokens    INTEGER NOT NULL DEFAULT 0,
     model_name      TEXT,
-    cost            REAL,
-    maintains_tool_stats INTEGER NOT NULL DEFAULT 0
+    cost            REAL
 )
 """
 
@@ -170,7 +166,7 @@ def _insert_stats(conn: sqlite3.Connection, *, scope: str | None = None) -> int:
     where = f" WHERE c.id IN (SELECT id FROM {scope})" if scope else ""
     return conn.execute(f"""
         INSERT INTO {_TABLE} (conversation_id, prompt_count, response_count,
-                              tool_call_count, total_tokens, model_name, cost, maintains_tool_stats)
+                              tool_call_count, total_tokens, model_name, cost)
         SELECT
             c.id,
             (SELECT COUNT(*) FROM events WHERE kind = 'prompt' AND conversation_id = c.id),
@@ -187,8 +183,7 @@ def _insert_stats(conn: sqlite3.Connection, *, scope: str | None = None) -> int:
              GROUP BY m.name
              ORDER BY COUNT(*) DESC, (m.name IS NULL), m.name LIMIT 1),
             (SELECT ROUND(SUM(u.cost), 4) FROM {_ROLLUP} u
-             WHERE u.conversation_id = c.id),
-            1
+             WHERE u.conversation_id = c.id)
         FROM conversations c{where}
     """).rowcount
 

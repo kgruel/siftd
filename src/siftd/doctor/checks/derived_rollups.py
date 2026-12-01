@@ -19,10 +19,12 @@ class DerivedRollupsCheck:
       maintain the tier — a raw ``INSERT INTO events``, a writer outside ingest,
       or a crash between content and maintenance.
 
-    Neither question consults the ``rollups`` dirty flag: it measures the projection
-    independently, including damage by a writer that bypassed the witnesses.
-    A dirty flag with matching counts still needs maintenance: a write can change
-    costs or tokens without changing any row counts.
+    Neither question consults the ``rollups`` dirty flag, and that is the point:
+    the flag is an *intention* recorded by the writers that maintain the tier, and
+    a writer that never records one would otherwise leave the tier quietly stale.
+    This check is the tripwire for that class of bug; the flag is what keeps the
+    common path cheap. A dirty flag with matching counts still needs maintenance:
+    a write can change costs or tokens without changing any row counts.
     """
 
     name = "derived-rollups"
@@ -124,8 +126,8 @@ class DerivedRollupsCheck:
                 check=self.name,
                 severity="info",
                 message=(
-                    "Usage rollups are flagged for maintenance (an uncovered input write, "
-                    "a changed price, or missing witness triggers). The statistics sweep "
+                    "Usage rollups are flagged for maintenance (a stored conversation, "
+                    "a changed price, or an un-upgraded tier). The statistics sweep "
                     "uses raw data; reports based on the usage tier can still be out of "
                     "date until `siftd ingest` rebuilds it."
                 ),

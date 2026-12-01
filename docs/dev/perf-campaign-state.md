@@ -90,7 +90,7 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | wrap-up | memory curve, push curve, the 13 s list, `orjson` verdict, re-rank | **merged** (`c53bf2cc`) |
 | S9 | pricing caveat scoped to the page: 13.1 s → 41 ms on a list page | **merged** (`59f16407`) |
 | Pre-merge review, first batch | upgrade-safe stats reads and local cache refresh, SSH loading and push cancellation, trailing vector tombstones | **merged** (`2ebcbd89`) |
-| Pre-merge review, closeout | collision-safe scoped FTS writes and bounded prune, transactional stats witnesses for interrupted old writers | `2cbb6ff6`, `b793b9e4` — verified together |
+| Pre-merge review, closeout | collision-safe scoped FTS writes and bounded prune; dropped 22-trigger local-downgrade rollup witness (one-way local upgrade + 0.14.0 sync slices supported) | `2cbb6ff6`, simplified after `cd05c713` |
 
 **Where to start, for a fresh reviewer:** the wrap-up section's VM-sizing table and
 recommendation, then the re-rank (what is taken on vs declined and the number that
@@ -119,12 +119,16 @@ measurements. Use disposable databases; none needs the production anchor:
   the first push returned HTTP 500 before its end-of-merge realignment. With
   `2cbb6ff6` both pushes returned 200; all indexed documents and statistics
   agreed with the pre-upgrade data, and the target passed `foreign_key_check`.
-- On a HEAD-maintained copy, use the released `store_conversation(commit=True)`
-  to add a prompt, response and tool call with no text blocks. Exit the 0.14.0
-  process **before** running rollup maintenance. On `2ebcbd89` the raw call count
-  was 10 but `get_stats()` returned 9 with a clean flag. With `b793b9e4` the
-  committed write flags the inputs as uncovered: stats returns 10 before
-  maintenance, then a no-op ingest repairs the tier and returns the same 10.
+- **Decision on local mixed-version writes (review finding #4):** `b793b9e4`
+  prototyped 22 SQLite triggers across 11 tables, a 3-state `dirty` flag
+  (`0/1/2`), and a `maintains_tool_stats` sentinel column solely to support a
+  0.14.0 binary locally co-writing a HEAD-upgraded database file at schema v16.
+  Because production skew is 0.14.0 clients pushing/pulling sync slices (not
+  downgrading and co-writing a local DB), that machinery was removed: schema
+  version stays at 16 for sync compatibility, upgrade-time write-opens mark
+  `rollups` dirty and fall back to raw stats until maintenance completes, and
+  running 0.14.0 directly against a locally upgraded DB is explicitly
+  unsupported (`siftd doctor` / `siftd ingest --rebuild-rollups` recovers it).
 - Measure the **entire** `delete_conversations` call for an aligned conversation
   as unrelated index rows grow, not the guarded DELETE alone. With 0, 10k and
   100k unrelated text rows in the released fixture, the old closure performed

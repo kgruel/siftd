@@ -324,7 +324,7 @@ class TestTheSweep:
         assert not bad, "corpus-sized scans in the statistics sweep:\n" + "\n".join(bad)
 
     def test_the_statement_count_is_pinned(self, corpus):
-        """The flag and all its witnesses are checked in one statement."""
+        """The rollup dirty check runs in one statement before the sweep reads."""
         _statements, unscoped = self._sweep_plans(corpus, None)
         _scoped_statements, scoped = self._sweep_plans(corpus, "bench")
         assert len(unscoped) == 21

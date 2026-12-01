@@ -457,8 +457,9 @@ class RollupSyncStatus:
 def rollup_sync_status(conn: sqlite3.Connection) -> RollupSyncStatus:
     """Counts that say whether the derived usage tier still describes the raw rows.
 
-    It derives the answer without consulting the ``rollups`` dirty flag, so
-    damage that bypassed the witness triggers can still be visible.
+    The counterpart of :func:`siftd.storage.fts.fts_flag_and_drift`, for the tier
+    that has no triggers: it derives the answer without consulting the ``rollups``
+    dirty flag, so a write that never recorded itself is still visible.
 
     ``rollup_rows`` is ``SUM(usage_by_conv_model.response_count)``, not a row count —
     the table is at (conversation, model, provider) grain, while every response

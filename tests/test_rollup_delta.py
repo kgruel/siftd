@@ -682,8 +682,7 @@ class TestIngestPath:
 
         derived = [
             sql for sql in seen
-            if "usage_by_conv_model" in sql
-            or ("conversation_stats" in sql and "sqlite_master" not in sql)
+            if "usage_by_conv_model" in sql or "conversation_stats" in sql
         ]
         assert derived == []
         assert _snapshot(conn) == before
@@ -777,47 +776,6 @@ class TestConcurrentWriters:
         ingest_all(conn, [_aider_at(project)])
         assert is_dirty(conn, ROLLUPS) is False
         _assert_matches_rebuild(conn)
-
-    @pytest.mark.parametrize("outcome", ["commit", "rollback", "reset-then-commit"])
-    def test_legacy_commit_during_a_current_delta(self, tmp_path, project, outcome):
-        from contextlib import closing
-
-        db = tmp_path / "siftd.db"
-        with closing(sq.create_database(db)) as conn:
-            ingest_all(conn, [_aider_at(project)])
-            cid = conn.execute("SELECT id FROM conversations").fetchone()[0]
-            assert not is_dirty(conn, ROLLUPS)
-            _append(project, _SESSION_TWO)
-            ran = False
-
-            def legacy_write(source, status):
-                nonlocal ran
-                if ran or status.startswith("skipped"):
-                    return
-                ran = True
-                assert is_dirty(conn, ROLLUPS), "the current writer already has a pending delta"
-                if outcome == "reset-then-commit":
-                    # A current rebuild in another process can reset generations.
-                    # The legacy write's bump can then match the live delta's
-                    # expected count, but it is still not covered by that delta.
-                    with closing(sq.open_database(db)) as rebuild:
-                        rebuild_rollups(rebuild, commit=True)
-                with closing(sqlite3.connect(db)) as legacy:
-                    legacy.execute(
-                        "INSERT INTO events (id, conversation_id, kind, timestamp)"
-                        " VALUES ('legacy-prompt', ?, 'prompt', '2026-01-01')", (cid,),
-                    )
-                    if outcome == "rollback":
-                        legacy.rollback()
-                    else:
-                        legacy.commit()
-
-            ingest_all(conn, [_aider_at(project)], on_file=legacy_write)
-            assert ran
-            assert is_dirty(conn, ROLLUPS) == (outcome != "rollback")
-            ingest_all(conn, [_aider_at(project)])  # no-op on disk
-            assert not is_dirty(conn, ROLLUPS)
-            _assert_matches_rebuild(conn)
 
     def test_an_untouched_scope_still_settles(self, tmp_path, project):
         """The common case keeps clearing: no other connection, clean at entry."""

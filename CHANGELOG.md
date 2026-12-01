@@ -34,12 +34,12 @@ triggers and files are created on demand:
   rebuild could land inside a web search, holding the write lock.)
   Requests stay off the event loop throughout, so health checks and other readers
   keep answering (worst gap 108 ms) while it runs.
-- **Statistics use the raw tables until maintenance completes.** This also
-  covers 0.14.0 ingest or merge commits that are interrupted before rebuilding
-  statistics, including prompts and tool calls without text. A current ingest
+- **Statistics use the raw tables until maintenance completes.** A current ingest
   repairs the projections even if it has no new files to import. A statistics
   read can take ~5.6 s cold on an un-upgraded database. After the first ingest
-  or push the same read takes ~0.3 s.
+  or push the same read takes ~0.3 s. (Running an older 0.14.0 binary directly
+  against a locally upgraded database is unsupported; 0.14.0 sync slices remain
+  compatible.)
 - **A v2 embeddings index upgrades in place on the next `siftd embed`**, keeping
   every vector and needing no model: ~2 minutes at 460k chunks × 1536, seconds at
   a single-machine index. Until then semantic search says the index needs
@@ -202,8 +202,8 @@ triggers and files are created on demand:
 ### Fixed
 
 - Global and owner-scoped statistics fall back to raw records when the derived
-  tables need maintenance, including after a local 0.14.0 writer rewrites an
-  upgraded database. A no-op ingest repairs the derived statistics.
+  tables need maintenance (including after a plain write-open on an upgraded
+  database). A no-op ingest repairs the derived statistics.
 - Standalone `siftd db stats` refreshes stale cache entries and reuses fresh ones.
 - SSH sync loads its transport when push, pull, preflight or remote processing starts.
 - HTTP pushes stay serialized until the active merge and upload cleanup finish,
