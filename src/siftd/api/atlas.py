@@ -1,15 +1,20 @@
 """The atlas: every indexed conversation set down on one survey sheet by meaning, its places named, its kin known.
 
 ``GET /api/v1/atlas`` reads :func:`get_atlas`; ``GET /api/v1/conversations/{id}/related``
-reads :func:`related_conversations`. Both read the same per-conversation vectors
-(:mod:`siftd.storage.atlas_vectors`), which need no embedding backend: only a
-query needs one, and neither asks one.
+reads :func:`related_conversations`. Both read the same per-conversation vectors,
+averaged from the index's loaded matrix (the one search scores:
+:func:`siftd.storage.embeddings.conversation_vectors`), which needs no embedding
+backend: only a query needs one, and neither asks one. Nor do they need the
+index's current schema: an index ``siftd embed`` has not yet upgraded is read as
+it is (:mod:`siftd.storage.atlas_vectors`).
 
 **Two cached layers, in memory and in** ``paths.cache_dir()``:
 
 1. *Vectors*: each indexed conversation's mean exchange vector, keyed by the
    index's content fingerprint. When the index changes, only the conversations
-   whose ``indexed_state`` changed are read again.
+   whose ``indexed_state`` changed are averaged again (the matrix itself is
+   loaded once a process and kept for search; on an index with a trustworthy
+   sidecar that load is a memory map).
 2. *The survey*: positions, places, names and neighbours, per owner. It is
    computed cold once, from the vectors centred on their mean (the step that
    makes islands), with a kNN force layout and a spherical k-means
@@ -325,7 +330,8 @@ def _refresh_vectors(conn, key: str, fp: tuple, base: _Vectors | None) -> _Vecto
     """Layer 1 for fingerprint ``fp``: from memory or the cache file, reading only what changed."""
     import numpy as np
 
-    from siftd.storage.atlas_vectors import conversation_states, iter_conversation_vectors
+    from siftd.storage.atlas_vectors import conversation_states
+    from siftd.storage.embeddings import conversation_vectors
 
     path = _cache_file(f"atlas-vectors-{key}.npz")
     if base is None:
@@ -336,11 +342,11 @@ def _refresh_vectors(conn, key: str, fp: tuple, base: _Vectors | None) -> _Vecto
     if base is not None and states is not None and base.states is not None:
         changed = sorted(cid for cid, state in states.items() if base.states.get(cid) != state)
         keep = [cid for cid in base.ids if cid in states and cid not in set(changed)]
-        fresh = list(iter_conversation_vectors(conn, changed)) if changed else []
+        fresh = list(conversation_vectors(conn, changed)) if changed else []
         rows = {cid: (base.raw[base.pos[cid]], int(base.chunks[base.pos[cid]])) for cid in keep}
         rows.update({cid: (vec, n) for cid, vec, n in fresh})
     else:
-        rows = {cid: (vec, n) for cid, vec, n in iter_conversation_vectors(conn)}
+        rows = {cid: (vec, n) for cid, vec, n in conversation_vectors(conn)}
     ids = sorted(rows)
     dim = len(next(iter(rows.values()))[0]) if rows else 0
     raw = np.array([rows[c][0] for c in ids], dtype=np.float32).reshape(len(ids), dim)
@@ -853,7 +859,28 @@ def survey_building() -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _index_block(info: _IndexInfo, ground: _Ground, view: _View | None) -> dict | None:
+def _empty_count(db: Path, ground: _Ground, view: _View | None) -> int:
+    """How many of the conversations ``ground`` sees, and the index does not place, have no exchange to embed.
+
+    They are not waiting for ``siftd embed``: the chunker makes nothing of them
+    (:func:`siftd.storage.queries.conversations_without_exchange`), so
+    ``conversations_total - conversations_indexed - conversations_empty`` is what
+    ``siftd embed`` would still place.
+    """
+    from siftd.storage.queries import conversations_without_exchange
+    from siftd.storage.sqlite import open_database
+
+    unplaced = [c for c in ground.ids if view is None or c not in view.pos]
+    if not unplaced:
+        return 0
+    conn = open_database(db, read_only=True)
+    try:
+        return len(conversations_without_exchange(conn, unplaced))
+    finally:
+        conn.close()
+
+
+def _index_block(info: _IndexInfo, ground: _Ground, view: _View | None, db: Path) -> dict | None:
     if info.status == "no_index":
         return None
     meta = info.meta
@@ -864,6 +891,7 @@ def _index_block(info: _IndexInfo, ground: _Ground, view: _View | None) -> dict 
         "model": meta.get("model"),
         "dimension": int(dimension) if dimension and dimension.isdigit() else None,
         "conversations_indexed": None if unknown else (len(view.ids) if view else 0),
+        "conversations_empty": None if unknown else _empty_count(db, ground, view),
         "conversations_total": len(ground.ids),
         "chunks": None if unknown else (view.chunks if view else 0),
     }
@@ -891,33 +919,38 @@ def get_atlas(
     ground = _ground(db, owner)
     info = _read_index(embed, background=True)
     if info.status == "building":
-        return Atlas(status="building", index=_index_block(info, ground, None))
+        return Atlas(status="building", index=_index_block(info, ground, None, db))
     if info.status != "ready" or info.vectors is None:
         hint = HINT_REBUILD if info.status == "needs_rebuild" else HINT_EMBED
-        return Atlas(status=info.status, hint=hint, index=_index_block(info, ground, None), unplaced=list(ground.ids))
+        return Atlas(status=info.status, hint=hint, index=_index_block(info, ground, None, db),
+                     unplaced=list(ground.ids))
     vectors = info.vectors
     view = _view(vectors, ground)
     if not view.ids:
-        return Atlas(status="empty", hint=HINT_EMBED, index=_index_block(info, ground, view), unplaced=list(ground.ids))
+        return Atlas(status="empty", hint=HINT_EMBED, index=_index_block(info, ground, view, db),
+                     unplaced=list(ground.ids))
+
+    from siftd.api.stats import db_witness
 
     key = _survey_key(vectors.key, owner)
-    basis = (vectors.fingerprint, ground.digest)
+    # Any write to the database can give an empty conversation an exchange (the count in `index`).
+    basis = (vectors.fingerprint, ground.digest, db_witness(db))
     with _LOCK:
         cached = _ANSWERS.get(key)
     if cached is not None and cached[0] == basis:
         return cached[1]
     survey = _standing_survey(view, ground, vectors, db, embed, owner)
     if survey is None:
-        return Atlas(status="building", index=_index_block(info, ground, view),
+        return Atlas(status="building", index=_index_block(info, ground, view, db),
                      unplaced=[c for c in ground.ids if c not in view.pos])
-    atlas = _compose(survey, info, ground, view)
+    atlas = _compose(survey, info, ground, view, db)
     with _LOCK:
         if _SURVEYS.get(key) is survey:
             _ANSWERS[key] = (basis, atlas)
     return atlas
 
 
-def _compose(survey: _Survey, info: _IndexInfo, ground: _Ground, view: _View) -> Atlas:
+def _compose(survey: _Survey, info: _IndexInfo, ground: _Ground, view: _View, db: Path) -> Atlas:
     sizes = Counter(survey.cluster)
     placed = set(survey.ids)
     places = [
@@ -935,7 +968,7 @@ def _compose(survey: _Survey, info: _IndexInfo, ground: _Ground, view: _View) ->
     }
     return Atlas(
         status="ready",
-        index=_index_block(info, ground, view),
+        index=_index_block(info, ground, view, db),
         layout=layout,
         ids=list(survey.ids),
         x=survey.x, y=survey.y, cluster=survey.cluster,

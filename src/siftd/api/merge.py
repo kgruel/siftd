@@ -13,6 +13,7 @@ import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 
+from siftd.storage.derived_state import FTS, ROLLUPS, dirty_scope, is_dirty, mark_clean
 from siftd.storage.fts import rebuild_fts_index
 from siftd.storage.replacement import (
     ConversationCarryover,
@@ -141,7 +142,16 @@ def merge_database(
             conn.execute("BEGIN")
         conn.execute("PRAGMA defer_foreign_keys = ON")
 
+        # Snapshot the FTS dirty flag before the merge's own content writes, so
+        # the scoped rebuild below can clear it: the scope is derived from the
+        # content the merge just inserted, so it covers exactly that. Clean at
+        # entry is the precondition (see storage/derived_state.py) — a merge
+        # cannot vouch for writes it did not make.
+        fts_scope = dirty_scope(conn, FTS)
+        rollups_were_dirty = is_dirty(conn, ROLLUPS)
+
         stats = _merge_attached(conn, replace=replace, user_id=user_id)
+        rollup_ids = stats.pop("_rollup_conversation_ids", [])
 
         # Index what this merge wrote, in the merge's own transaction —
         # unconditional (#49). In-transaction
@@ -157,13 +167,59 @@ def merge_database(
         # still adds the source's blocks to it. Scoping by conversation
         # bookkeeping left exactly that case unsearchable.
         if not dry_run:
-            rebuild_fts_index(conn, conversation_ids=[
+            fts_ids = [
                 row[0] for row in conn.execute("""
                     SELECT DISTINCT e.conversation_id
-                    FROM main.events e
-                    WHERE e.id IN (SELECT event_id FROM src.event_content)
+                    FROM src.event_content sec
+                    CROSS JOIN main.events e
+                    WHERE e.id = sec.event_id
                 """).fetchall()
-            ])
+            ]
+            # Pruning costs a scan of the whole index (`content_fts.conversation_id`
+            # is FTS5 UNINDEXED): 2.7 s cold, ~0.14 s warm, for a push that may be
+            # re-indexing twenty rows. It is also usually pointless, and that is
+            # decidable without touching the index: a conversation that is new to
+            # the target has no index rows to prune, and a replaced one had its
+            # rows removed by the delete that replaced it (`delete_conversations`
+            # clears `content_fts` itself). Only a conversation present under the
+            # same id — neither new nor replaced, whose blocks this merge adds to —
+            # can have rows that must go before the insert, which is what keeps it
+            # from duplicating.
+            already_indexed = set(stats["new_conversation_ids"]) | set(
+                stats["replaced_conversation_ids"]
+            )
+            rebuild_fts_index(
+                conn,
+                conversation_ids=fts_ids,
+                prune=not set(fts_ids) <= already_indexed,
+                scope=fts_scope,
+            )
+            # Content triggers only toggle the flag. A nested replacement prune
+            # can discover an alignment mismatch and bump its generation; that
+            # finding must survive this scoped write.
+            fts_scope.settle(conn, own_bumps=0)
+
+        # Maintain the derived usage tier for what this merge wrote, in this same
+        # transaction when the tier was current at entry: the delta covers exactly
+        # the conversations the merge touched, so it can vouch for them the way the
+        # FTS scope above vouches for its index rows. If the flag was already
+        # dirty (a writer that indexes nothing, an upgrade, a changed price) the
+        # merge cannot know what else is stale -- leave it set and let the
+        # post-commit rebuild repair the whole tier.
+        if not dry_run and rollup_ids and not rollups_were_dirty:
+            from siftd.storage.usage_rollup import refresh_rollups
+
+            refresh_rollups(conn, rollup_ids)
+            mark_clean(conn, ROLLUPS)
+
+        # Partial writes above use FTS5 allocation until alignment is proven.
+        # Establish it here, where Θ(corpus) upgrade work is accepted, not in
+        # whoever's next search. If a scoped write found drift, leave the flags
+        # for the repair path instead of claiming the rest of the index is sound.
+        if not dry_run:
+            from siftd.storage.fts import realign_fts_rowids
+
+            realign_fts_rowids(conn)
 
         # Validate FK integrity before committing (so failures are atomic), on
         # the dry run too. A dry run's whole job is to say what the real run
@@ -171,7 +227,18 @@ def merge_database(
         # it made the one prediction worth having the one it could not make.
         # It was skipped because with foreign keys off both paths were equally
         # blind; now that the real path checks, parity is one condition.
-        violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+        #
+        # This used to be `PRAGMA foreign_key_check`, which walks every table in
+        # the database — Θ(corpus) per push, 5-14 s on the production database,
+        # to re-prove that a 7.8 GB database with no violations has none. The
+        # rows this merge can make dangling are the slice's, and `_fk_violations`
+        # asks about exactly those (see the coverage declaration below). COMMIT is
+        # still the backstop for anything the declaration misses: the pragma above
+        # sets `defer_foreign_keys`, so a violation anywhere in this transaction —
+        # including one a trigger's delete left behind — fails the commit and
+        # leaves the push with nothing, which is the same outcome with a worse
+        # message.
+        violations = _fk_violations(conn)
         if violations:
             if dry_run:
                 conn.execute("ROLLBACK TO merge_dry_run")
@@ -197,23 +264,22 @@ def merge_database(
     finally:
         conn.close()
 
-    # Rebuild the derived tier after a real merge.
-    # The merge copies raw rows via INSERT...SELECT but never touches the
-    # derived tier, so usage_by_conv_model / conversation_stats would go stale —
-    # the live sync/receive path merges new conversations that would otherwise
-    # never reach the rollup, silently undercounting server stats.  Mirrors the
-    # ingest invariant.  Unconditional, as the FTS write above now is too.
-    # Full rebuild — correct but O(corpus); an incremental per-conversation
-    # upsert is a deferred optimization.  Post-commit, unlike the FTS write
-    # above: a failure here leaves the tier stale rather than aborting the
-    # merge, and a rollup is re-derivable where a missing index row is not.
+    # The derived tier is current here unless the flag says otherwise: a merge
+    # maintains it inside its own transaction (see above) whenever it was clean at
+    # entry. A dirty flag means someone else's uncovered write (a raw edit, a
+    # concurrent writer, an upgrade) or a price change noticed by the write-open
+    # below, and only a full rebuild can repair that. Post-commit because it is
+    # the repair path, not the common one: a failure here leaves the tier stale
+    # and the flag set, so the next maintainer tries again.
     if not dry_run:
         post_conn = open_database(target_db)
         try:
             from siftd.api.database import refresh_planner_stats_after_write
             from siftd.storage.usage_rollup import rebuild_rollups
 
-            rebuild_rollups(post_conn, commit=True)
+            if is_dirty(post_conn, ROLLUPS):
+                rebuild_rollups(post_conn)
+                post_conn.commit()
             # A receive-only server grows by merges alone; nothing else
             # would ever give its planner statistics (#80).
             refresh_planner_stats_after_write(post_conn)
@@ -234,6 +300,12 @@ def _merge_attached(conn, *, replace: bool = True, user_id: str | None = None) -
     the eligible sets below resolve to "all rows" and behavior is unchanged.
     """
     owner_scoped = bool(user_id) and has_conversation_owners_table(conn)
+    if owner_scoped and conn.execute("SELECT 1 FROM conversation_owners LIMIT 1").fetchone() is None:
+        # Nothing is owned, so every conversation is eligible and the guard has
+        # nothing to partition. Not a shortcut around the rule: this is the rule
+        # evaluated once instead of once per conversation, and it is the state a
+        # server is in until its first multi-tenant write.
+        owner_scoped = False
 
     # --- Step 1: Vocabulary ID mapping ---
     conn.execute("""
@@ -288,8 +360,27 @@ def _merge_attached(conn, *, replace: bool = True, user_id: str | None = None) -
 
     # --- Step 2: Core tables with FK remapping ---
 
-    # Snapshot existing conversation IDs for diff after INSERT
-    conn.execute("CREATE TEMP TABLE _pre_merge_conv_ids AS SELECT id FROM conversations")
+    # The conversations this merge creates: source ids with no target row yet
+    # *and* no target row already claiming their natural key (the harness +
+    # external_id unique index is the other way an insert deduplicates, and
+    # `replace=False` leans on it). This used to be a temp-table copy of every
+    # target conversation plus a `NOT IN` diff over it — Θ(target) work, per push,
+    # however small the push. Two indexed anti-joins answer it over the slice.
+    new_conversation_ids = [
+        row[0]
+        for row in conn.execute("""
+            SELECT sc.id FROM src.conversations sc
+            LEFT JOIN _id_map hm ON hm.table_name = 'harnesses' AND hm.source_id = sc.harness_id
+            WHERE NOT EXISTS (SELECT 1 FROM main.conversations mc WHERE mc.id = sc.id)
+              AND NOT EXISTS (
+                    SELECT 1 FROM main.conversations mc
+                    WHERE mc.harness_id = COALESCE(hm.target_id, sc.harness_id)
+                      AND mc.external_id = sc.external_id)
+        """)
+    ]
+    new_conversations = len(new_conversation_ids)
+    src_conv_count = conn.execute("SELECT COUNT(*) FROM src.conversations").fetchone()[0]
+    skipped_conversations = src_conv_count - new_conversations
 
     # conversations — remap harness_id, workspace_id
     conn.execute("""
@@ -308,61 +399,92 @@ def _merge_attached(conn, *, replace: bool = True, user_id: str | None = None) -
         LEFT JOIN _id_map wm ON wm.table_name = 'workspaces' AND wm.source_id = sc.workspace_id
     """)
 
-    # Compute new conversation IDs via diff
-    new_conv_id_rows = conn.execute("""
-        SELECT id FROM conversations
-        WHERE id NOT IN (SELECT id FROM _pre_merge_conv_ids)
-    """).fetchall()
-    new_conversation_ids = [r[0] for r in new_conv_id_rows]
-    new_conversations = len(new_conversation_ids)
-    conn.execute("DROP TABLE _pre_merge_conv_ids")
-
-    src_conv_count = conn.execute("SELECT COUNT(*) FROM src.conversations").fetchone()[0]
-    skipped_conversations = src_conv_count - new_conversations
-
     # --- Step 1c: Owner-eligible target sets (multi-tenant write-IDOR guard) ---
     # Every child-row insert below confines itself to these sets instead of the
     # whole DB. When owner_scoped, eligible = conversations the pusher owns OR
     # that are unowned (the just-inserted source conversations are unowned here —
     # they're stamped to the pusher in receive's before_commit — so the pusher's
     # own new content lands, while another tenant's owned conversations are
-    # excluded). When not scoped, eligible = all rows, so behavior is unchanged.
-    if owner_scoped:
-        conn.execute(
-            "CREATE TEMP TABLE _eligible_convs AS "
-            "SELECT id AS conversation_id FROM main.conversations "
-            "WHERE id IN (SELECT conversation_id FROM conversation_owners WHERE user_id = ?) "
-            "   OR id NOT IN (SELECT conversation_id FROM conversation_owners)",
-            (user_id,),
-        )
-    else:
-        conn.execute(
-            "CREATE TEMP TABLE _eligible_convs AS "
-            "SELECT id AS conversation_id FROM main.conversations"
+    # excluded). Unscoped, every row is eligible, so no set is materialised and
+    # no filter is emitted at all: the copy of every target conversation that
+    # used to back "all rows" was a scan of the whole table for a predicate that
+    # is trivially true.
+    # The two parent predicates every child insert needs. Both were set expressions
+    # over the target — `column IN (SELECT id FROM main.events WHERE conversation_id
+    # IN …)`, i.e. a full scan of `main.events` (1.8M rows on the production
+    # database) per statement — and both are per-row questions the slice can ask:
+    # does this parent exist here, and may this pusher touch it? Asked as `EXISTS`
+    # they are primary-key probes, one per slice row.
+    #
+    # The owner guard lives *inside* the probe rather than in a materialised set of
+    # eligible conversations. That set was a copy of `main.conversations` — every
+    # conversation the server has, on every push — built to answer a question two
+    # index lookups answer per row: `conversation_owners` is keyed on
+    # conversation_id, so "owned by this pusher" and "owned by nobody" are the same
+    # primary-key lookup.
+    def owner_ok(column: str) -> str:
+        """`AND (owned by this pusher OR unowned)`, emitted only when scoped."""
+        if not owner_scoped:
+            return ""
+        return (
+            f" AND (EXISTS (SELECT 1 FROM conversation_owners o"
+            f" WHERE o.conversation_id = {column} AND o.user_id = :merge_user)"
+            f" OR NOT EXISTS (SELECT 1 FROM conversation_owners o2"
+            f" WHERE o2.conversation_id = {column}))"
         )
 
-    # content_blobs — SHA256 PK, INSERT OR IGNORE handles dedup
-    blob_before = conn.execute("SELECT COUNT(*) FROM content_blobs").fetchone()[0]
+    def conv_exists(column: str) -> str:
+        """The conversation this row belongs to is in the target (and eligible)."""
+        return f"EXISTS (SELECT 1 FROM main.conversations c WHERE c.id = {column}{owner_ok(column)})"
+
+    def event_exists(column: str) -> str:
+        """The event this row belongs to is in the target (and eligible)."""
+        return (
+            f"EXISTS (SELECT 1 FROM main.events e WHERE e.id = {column}"
+            f"{owner_ok('e.conversation_id')})"
+        )
+
+    scope_bind = {"merge_user": user_id} if owner_scoped else {}
+
+    def where(*clauses: str) -> str:
+        live = [c for c in clauses if c]
+        return f"WHERE {' AND '.join(live)}" if live else ""
+
+    # content_blobs — SHA256 PK, INSERT OR IGNORE handles dedup.
+    # `changes()` is the insert's own count: the two `COUNT(*)` scans this used to
+    # sandwich the statement with were Θ(blobs) each (515k rows on the production
+    # database) to learn a number the write already knows.
     conn.execute("""
         INSERT OR IGNORE INTO content_blobs
         SELECT * FROM src.content_blobs
     """)
-    blob_after = conn.execute("SELECT COUNT(*) FROM content_blobs").fetchone()[0]
+    blob_added = conn.execute("SELECT changes()").fetchone()[0]
 
     # --- Step 2b: Polymorphic event tables (v4 schema, present in all DBs opened since slice 1) ---
-
+    #
+    # The child inserts below used to say "the parent is in the target *and* its
+    # conversation is eligible", spelled as
+    #   event_id IN (SELECT id FROM main.events WHERE conversation_id IN (...))
+    # which scanned `main.events` — 1.8M rows on the production database — once
+    # per statement, to re-derive a set the slice already carries. Two facts make
+    # the scan unnecessary: the merge inserts the slice's events just above (so an
+    # event id that landed is in the target by construction), and under owner
+    # scoping the eligible event set is the slice's own events that belong to an
+    # eligible conversation — one indexed probe per slice event, not per event in
+    # the database. What the scan used to *guarantee* — a child row never points
+    # at a parent this merge did not put there — is now the FK channel below.
     if table_exists(conn, "events", schema="src"):
-        # events — explicit columns; filter by conversations already in target
-        conn.execute("""
+        # events — explicit columns
+        conn.execute(f"""
             INSERT OR IGNORE INTO events
                 (id, kind, conversation_id, parent_id, external_id, timestamp, sequence)
             SELECT se.id, se.kind, se.conversation_id, se.parent_id, se.external_id, se.timestamp,
                    se.sequence
             FROM src.events se
-            WHERE se.conversation_id IN (SELECT conversation_id FROM _eligible_convs)
-        """)
-        # event_response — remap model_id, provider_id; filter to events that landed in main
-        conn.execute("""
+            {where(conv_exists("se.conversation_id"))}
+        """, scope_bind)
+        # event_response — remap model_id, provider_id
+        conn.execute(f"""
             INSERT OR IGNORE INTO event_response
                 (event_id, model_id, provider_id, input_tokens, output_tokens)
             SELECT
@@ -374,13 +496,10 @@ def _merge_attached(conn, *, replace: bool = True, user_id: str | None = None) -
             FROM src.event_response ser
             LEFT JOIN _id_map mm ON mm.table_name = 'models' AND mm.source_id = ser.model_id
             LEFT JOIN _id_map pm ON pm.table_name = 'providers' AND pm.source_id = ser.provider_id
-            WHERE ser.event_id IN (
-                SELECT id FROM main.events
-                WHERE conversation_id IN (SELECT conversation_id FROM _eligible_convs)
-            )
-        """)
-        # event_tool_call — remap tool_id; filter to events that landed in main
-        conn.execute("""
+            {where(event_exists("ser.event_id"))}
+        """, scope_bind)
+        # event_tool_call — remap tool_id
+        conn.execute(f"""
             INSERT OR IGNORE INTO event_tool_call
                 (event_id, tool_id, input, result_hash, status)
             SELECT
@@ -391,58 +510,53 @@ def _merge_attached(conn, *, replace: bool = True, user_id: str | None = None) -
                 setc.status
             FROM src.event_tool_call setc
             LEFT JOIN _id_map tm ON tm.table_name = 'tools' AND tm.source_id = setc.tool_id
-            WHERE setc.event_id IN (
-                SELECT id FROM main.events
-                WHERE conversation_id IN (SELECT conversation_id FROM _eligible_convs)
-            )
-        """)
+            {where(event_exists("setc.event_id"))}
+        """, scope_bind)
 
     # A session total is one snapshot across all its models. A repeat or older
     # merge must not mix in extra models when the target already has a snapshot.
-    conn.execute("""
+    conn.execute(f"""
         INSERT INTO conversation_model_usage
             (conversation_id, model_id, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens)
         SELECT u.conversation_id, mm.target_id, u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_creation_tokens
         FROM src.conversation_model_usage u
         JOIN _id_map mm ON mm.table_name = 'models' AND mm.source_id = u.model_id
-        WHERE u.conversation_id IN (SELECT conversation_id FROM _eligible_convs)
-          AND u.conversation_id NOT IN (SELECT conversation_id FROM main.conversation_model_usage)
-    """)
+        {where(conv_exists("u.conversation_id"),
+               "u.conversation_id NOT IN (SELECT conversation_id FROM main.conversation_model_usage)")}
+    """, scope_bind)
 
     # conversation_links — keyed by the child, parent held as an external_id, so
     # nothing to remap and a parent that never lands is just a dangling edge.
     # Confined to eligible conversations like every other child row.
-    conn.execute("""
+    conn.execute(f"""
         INSERT OR IGNORE INTO conversation_links
             (conversation_id, kind, parent_external_id, anchor)
         SELECT sl.conversation_id, sl.kind, sl.parent_external_id, sl.anchor
         FROM src.conversation_links sl
-        WHERE sl.conversation_id IN (SELECT conversation_id FROM _eligible_convs)
-    """)
+        {where(conv_exists("sl.conversation_id"))}
+    """, scope_bind)
 
     # --- Step 3: Content + Attribute tables ---
 
     if table_exists(conn, "event_content", schema="src"):
-        conn.execute("""
+        conn.execute(f"""
             INSERT OR IGNORE INTO event_content
                 (id, event_id, block_index, block_type, content)
             SELECT sec.id, sec.event_id, sec.block_index, sec.block_type, sec.content
             FROM src.event_content sec
-            WHERE sec.event_id IN (
-                SELECT id FROM main.events
-                WHERE conversation_id IN (SELECT conversation_id FROM _eligible_convs)
-            )
-        """)
+            {where(event_exists("sec.event_id"))}
+        """, scope_bind)
 
-    conn.execute("""
+    # Polymorphic attributes: kept only when their target is here, which is what
+    # the merge has always done — as two `IN (SELECT …)` sets over the target's
+    # conversations and events, i.e. two full scans of `main.events` per push.
+    # The same question asked of the slice is one primary-key probe per attribute
+    # row: exists as a conversation, or exists as an event.
+    conn.execute(f"""
         INSERT OR IGNORE INTO attributes
-        SELECT * FROM src.attributes
-        WHERE target_id IN (SELECT conversation_id FROM _eligible_convs)
-           OR target_id IN (
-                SELECT id FROM main.events
-                WHERE conversation_id IN (SELECT conversation_id FROM _eligible_convs)
-           )
-    """)
+        SELECT * FROM src.attributes a
+        {where(f"{conv_exists('a.target_id')} OR {event_exists('a.target_id')}")}
+    """, scope_bind)
 
     # --- Step 4: Tag junction tables (remap tag_id) ---
 
@@ -455,8 +569,15 @@ def _merge_attached(conn, *, replace: bool = True, user_id: str | None = None) -
 
     # --- tag_assignments (polymorphic, added slice 5) ---
     # Workspace target_ids are remapped via _id_map; conversation/event IDs are preserved.
+    #
+    # The question this filter answers is per row — "is this tag's target here, and
+    # may this pusher touch it?" — but it used to be asked four times as a set: three
+    # `IN (SELECT id FROM main.events WHERE conversation_id IN …)` (three full scans
+    # of `main.events`) plus a join scan of `event_content` into `events`. On the
+    # production database that was ~11 s for a push carrying **three** tag rows.
+    # Asked per row it is a handful of primary-key probes over the slice's rows.
     if table_exists(conn, "tag_assignments", schema="src"):
-        conn.execute("""
+        conn.execute(f"""
             INSERT OR IGNORE INTO tag_assignments (id, target_kind, target_id, tag_id, applied_at)
             SELECT
                 sta.id,
@@ -471,26 +592,21 @@ def _merge_attached(conn, *, replace: bool = True, user_id: str | None = None) -
             FROM src.tag_assignments sta
             LEFT JOIN _id_map tag_map ON tag_map.table_name = 'tags'       AND tag_map.source_id = sta.tag_id
             LEFT JOIN _id_map ws_map  ON ws_map.table_name  = 'workspaces' AND ws_map.source_id  = sta.target_id
-            WHERE
-                (sta.target_kind = 'conversation'
-                 AND sta.target_id IN (SELECT conversation_id FROM _eligible_convs))
-                OR
-                (sta.target_kind = 'workspace'
-                 AND COALESCE(ws_map.target_id, sta.target_id) IN (SELECT id FROM main.workspaces))
-                OR
-                (sta.target_kind IN ('prompt','response','tool_call','exchange')
-                 AND sta.target_id IN (
-                     SELECT id FROM main.events
-                     WHERE conversation_id IN (SELECT conversation_id FROM _eligible_convs)
-                 ))
-                OR
-                (sta.target_kind = 'block'
-                 AND sta.target_id IN (
-                     SELECT ec.id FROM main.event_content ec
-                     JOIN main.events e ON e.id = ec.event_id
-                     WHERE e.conversation_id IN (SELECT conversation_id FROM _eligible_convs)
-                 ))
-        """)
+            WHERE CASE sta.target_kind
+                WHEN 'conversation' THEN {conv_exists("sta.target_id")}
+                WHEN 'workspace' THEN
+                    EXISTS (SELECT 1 FROM main.workspaces w
+                            WHERE w.id = COALESCE(ws_map.target_id, sta.target_id))
+                WHEN 'block' THEN
+                    EXISTS (SELECT 1 FROM main.event_content ec JOIN main.events e ON e.id = ec.event_id
+                            WHERE ec.id = sta.target_id{owner_ok("e.conversation_id")})
+                WHEN 'prompt' THEN {event_exists("sta.target_id")}
+                WHEN 'response' THEN {event_exists("sta.target_id")}
+                WHEN 'tool_call' THEN {event_exists("sta.target_id")}
+                WHEN 'exchange' THEN {event_exists("sta.target_id")}
+                ELSE 0
+            END
+        """, scope_bind)
 
     # --- Step 4b: Re-attach what the replaced conversations carried ---
     # Here, not beside the delete, because a carryover re-points onto rows that
@@ -500,12 +616,11 @@ def _merge_attached(conn, *, replace: bool = True, user_id: str | None = None) -
     # halves apart is how one of them comes to be dropped: that split is exactly
     # what #77 was, in mirror image of #54.
     #
-    # Deferring ownership past `_eligible_convs` does not widen the merge's
-    # owner gate. Under `owner_scoped` the stale match already confined itself
-    # to conversations the pusher owns or that are unowned, so the replacement
-    # is eligible either way — as the pusher's own row before, as an unowned row
-    # now, which is the branch the comment at `_eligible_convs` already
-    # describes for every other source conversation.
+    # Deferring ownership past the child inserts does not widen the merge's owner
+    # gate. Under `owner_scoped` the stale match already confined itself to
+    # conversations the pusher owns or that are unowned, so the replacement is
+    # eligible either way — as the pusher's own row before, as an unowned row now,
+    # which is the branch `owner_ok` describes for every other source conversation.
     #
     # The ordering this depends on is not only asserted here:
     # `test_replace_carries_tags_and_ownership` re-points an element tag onto
@@ -542,13 +657,26 @@ def _merge_attached(conn, *, replace: bool = True, user_id: str | None = None) -
         WHERE ref_count = 0
           AND hash IN (SELECT hash FROM src.content_blobs)
     """)
-    # Recompute the net blob delta after GC so the stat reflects blobs that
-    # actually landed and are referenced, not transient orphans.
-    blob_after = conn.execute("SELECT COUNT(*) FROM content_blobs").fetchone()[0]
+    blob_deleted = conn.execute("SELECT changes()").fetchone()[0]
+
+    # Every conversation whose events this merge could have added to or changed:
+    # the ones it just created, the ones it replaced, and the ones already present
+    # under the same id that received the source's new blocks (the copy below is
+    # INSERT OR IGNORE per event, so a re-push of a grown conversation lands rows in
+    # a pre-existing conversation). A superset is fine -- refreshing a conversation
+    # whose rows did not change recomputes the same values -- so this is the set of
+    # source conversations that exist in the target, not a diff of what landed.
+    # Owner-excluded conversations are in it too and are recomputed harmlessly.
+    rollup_conversation_ids = [
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT sc.id FROM src.conversations sc"
+            " CROSS JOIN main.conversations mc WHERE mc.id = sc.id"
+        )
+    ]
 
     # Clean up
     conn.execute("DROP TABLE _id_map")
-    conn.execute("DROP TABLE _eligible_convs")
 
     return {
         "conversations": new_conversations - replaced_conversations,
@@ -556,9 +684,15 @@ def _merge_attached(conn, *, replace: bool = True, user_id: str | None = None) -
         "skipped_conversations": skipped_conversations,
         "new_conversation_ids": new_conversation_ids,
         "replaced_conversation_ids": replaced_conversation_ids,
-        "content_blobs": blob_after - blob_before,
+        # The net blob delta after GC: what landed and is referenced, not transient
+        # orphans. Both numbers come from the statements themselves (`changes()`),
+        # so nothing scans `content_blobs` to count it.
+        "content_blobs": blob_added - blob_deleted,
         "tags": new_tags,
         "workspaces_matched": workspaces_matched,
+        # Private: consumed by merge_database's derived-tier maintenance and
+        # removed before the caller sees the stats. Not part of the public shape.
+        "_rollup_conversation_ids": rollup_conversation_ids,
     }
 
 
@@ -594,20 +728,28 @@ def _replace_stale_conversations(
     match_params: tuple = ()
     if owner_scoped:
         owner_predicate = (
-            " AND (m.id IN (SELECT conversation_id FROM conversation_owners WHERE user_id = ?)"
-            "      OR m.id NOT IN (SELECT conversation_id FROM conversation_owners))"
+            " AND (EXISTS (SELECT 1 FROM conversation_owners o"
+            "      WHERE o.conversation_id = m.id AND o.user_id = ?)"
+            "      OR NOT EXISTS (SELECT 1 FROM conversation_owners o2"
+            "      WHERE o2.conversation_id = m.id))"
         )
         match_params = (user_id,)
+    # `CROSS JOIN`, i.e. "the slice is the outer loop", stated explicitly: left to
+    # itself the analyzer scans `main.conversations` (every conversation in the
+    # database) and looks the slice up through the unique index, for a push that
+    # carries a handful. The condition is in the WHERE clause for the same reason a
+    # comma join is: an ON clause over an expression on the target side is what
+    # talked it out of the index in the first place.
     stale_rows = conn.execute(f"""
         SELECT m.id AS target_id, s.id AS source_id
         FROM src.conversations s
-        JOIN main.conversations m
-            ON m.harness_id = COALESCE(
+        CROSS JOIN main.conversations m
+        WHERE m.harness_id = COALESCE(
                 (SELECT im.target_id FROM _id_map im
                  WHERE im.table_name = 'harnesses' AND im.source_id = s.harness_id),
                 s.harness_id)
-            AND m.external_id = s.external_id
-        WHERE s.id > m.id{owner_predicate}
+          AND m.external_id = s.external_id
+          AND s.id > m.id{owner_predicate}
     """, match_params).fetchall()
 
     if not stale_rows:
@@ -769,3 +911,101 @@ def _map_tool_aliases(conn) -> None:
     """)
 
 
+
+
+#: Every foreign key a merge can populate, per table it writes: the child table,
+#: the column whose value comes from the slice (so "the rows this push could have
+#: written" is one primary-key join away), and each FK column with the parent
+#: table and column it points at.
+#:
+#: `_fk_violations` is generated from this, so this dict — not the SQL below — is
+#: the single statement of what a merge has to keep consistent.
+#: `tests/test_merge_fk_coverage.py` holds it to `PRAGMA foreign_key_list` for
+#: every table listed here, so a column added to the schema without a line in
+#: this dict fails the suite instead of silently escaping the check. That is the
+#: failure this campaign found twice already (#20, #51): merge kept a private
+#: copy of the schema, the schema grew, and nothing compared the two.
+_FK_COVERAGE: dict[str, tuple[str, tuple[tuple[str, str, str], ...]]] = {
+    "conversations": ("id", (
+        ("harness_id", "harnesses", "id"),
+        ("workspace_id", "workspaces", "id"),
+    )),
+    "events": ("id", (
+        ("conversation_id", "conversations", "id"),
+        ("parent_id", "events", "id"),
+    )),
+    "event_response": ("event_id", (
+        ("event_id", "events", "id"),
+        ("model_id", "models", "id"),
+        ("provider_id", "providers", "id"),
+    )),
+    "event_tool_call": ("event_id", (
+        ("event_id", "events", "id"),
+        ("tool_id", "tools", "id"),
+        ("result_hash", "content_blobs", "hash"),
+    )),
+    "event_content": ("id", (
+        ("event_id", "events", "id"),
+    )),
+    "conversation_model_usage": ("conversation_id", (
+        ("conversation_id", "conversations", "id"),
+        ("model_id", "models", "id"),
+    )),
+    "conversation_links": ("conversation_id", (
+        ("conversation_id", "conversations", "id"),
+    )),
+    "tag_assignments": ("id", (
+        ("tag_id", "tags", "id"),
+    )),
+    "tool_aliases": ("id", (
+        ("harness_id", "harnesses", "id"),
+        ("tool_id", "tools", "id"),
+    )),
+    "tool_usage_by_conv": ("conversation_id", (
+        ("conversation_id", "conversations", "id"),
+        ("tool_id", "tools", "id"),
+    )),
+    "usage_by_conv_model": ("conversation_id", (
+        ("conversation_id", "conversations", "id"),
+        ("model_id", "models", "id"),
+        ("provider_id", "providers", "id"),
+    )),
+    "conversation_stats": ("conversation_id", (
+        ("conversation_id", "conversations", "id"),
+    )),
+}
+
+
+def _fk_violations(conn) -> list[tuple[str, str]]:
+    """(table, column) pairs where the merged rows point at a parent that is gone.
+
+    Only the rows this push could have written are examined — the slice's rows,
+    joined to their landed counterparts by primary key — so the cost is a handful
+    of index probes per slice row rather than a walk of every table in a
+    multi-gigabyte database. A row the insert deduplicated or filtered out is not
+    this merge's business, and is not examined.
+
+    Returns ``[(table, column)]``; empty means the merge is consistent as far as
+    the declaration covers it. ``merge_database`` treats a non-empty answer the
+    way it treated a `PRAGMA foreign_key_check` violation: roll back, raise.
+    """
+    found: list[tuple[str, str]] = []
+    for table, (key, fks) in _FK_COVERAGE.items():
+        if not table_exists(conn, table, schema="main") or not table_exists(conn, table, schema="src"):
+            continue
+        for column, parent, parent_key in fks:
+            # Driven from the slice, explicitly: `CROSS JOIN` pins the order, because
+            # left to the analyzer these queries happily scanned `main.event_response`
+            # (1M rows) as the outer loop and probed the slice for each row — the
+            # corpus-sized plan this check exists to avoid.
+            dangling = conn.execute(f"""
+                SELECT 1 FROM src.{table} s
+                CROSS JOIN main.{table} m
+                WHERE m.{key} = s.{key}
+                  AND m.{column} IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM main.{parent} p WHERE p.{parent_key} = m.{column})
+                LIMIT 1
+            """).fetchone()
+            if dangling is not None:
+                found.append((table, column))
+    return found

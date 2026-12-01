@@ -61,11 +61,60 @@ def test_every_harness_spelling_of_a_path_is_read(archive, name, harness):
     assert r.coverage.harness == harness and r.coverage.recorded
 
 
-def test_a_harness_that_records_no_file_calls_says_so(archive):
+def test_a_conversation_that_worked_through_the_shell_says_its_files_are_not_known(archive):
     r = _files(archive, "orchard0")
     assert r.files == []
     assert r.coverage.harness == "codex_cli" and r.coverage.recorded is False
-    assert "shell" in r.coverage.note
+    assert r.coverage.note == "which files it touched is not recorded: codex_cli worked through 1 shell command"
+
+
+def _conversation(arch, name: str, harness_of: str, calls: list[tuple[str, dict]]) -> str:
+    """A new conversation of ``harness_of``'s harness: one prompt, one response making ``calls``."""
+    conn = open_database(arch.db)
+    harness, ws = conn.execute(
+        "SELECT harness_id, workspace_id FROM conversations WHERE id = ?", (arch.ids[harness_of],),
+    ).fetchone()
+    cid = insert_conversation(conn, f"x::{name}", harness, ws, "2026-11-21T10:00:00Z")
+    pid = insert_prompt(conn, cid, f"p-{name}", "2026-11-21T10:00:00Z")
+    rid = insert_response(conn, cid, pid, None, None, f"r-{name}", "2026-11-21T10:00:05Z")
+    for k, (tool, payload) in enumerate(calls):
+        insert_tool_call(conn, rid, cid, get_or_create_tool(conn, tool), f"t-{name}-{k}", json.dumps(payload), None,
+                         "success", f"2026-11-21T10:00:0{6 + k}Z")
+    conn.commit()
+    conn.close()
+    return cid
+
+
+def test_coverage_is_the_conversations_own_not_its_harnesses(archive):
+    """F14: once one Codex conversation names a file (``view_image``), the rest that worked through the shell still say not recorded."""
+    viewed = _conversation(archive, "viewer", "orchard0", [("file.read", {"path": "/home/u/beta/plot.png"}),
+                                                          ("shell.execute", {"command": "ls"})])
+    r = files_api.conversation_files(viewed, db_path=archive.db)
+    assert [f.path for f in r.files] == ["/home/u/beta/plot.png"]
+    assert r.coverage.recorded is True and r.coverage.note is None
+    for n in range(9):
+        assert _files(archive, f"orchard{n}").coverage.recorded is False
+
+
+def test_any_harness_that_only_ran_the_shell_is_not_recorded(archive):
+    cid = _conversation(archive, "bash", "lighthouse0", [("shell.execute", {"command": "pytest"})] * 3)
+    r = files_api.conversation_files(cid, db_path=archive.db)
+    assert r.files == [] and r.coverage.recorded is False
+    assert r.coverage.note == "which files it touched is not recorded: claude_code worked through 3 shell commands"
+
+
+def test_a_file_call_that_names_no_path_is_not_a_record(archive):
+    """Codex's ``apply_patch`` is a ``file.edit`` whose paths are inside the patch."""
+    cid = _conversation(archive, "patch", "orchard0", [("file.edit", {"input": "*** Begin Patch\n"})])
+    r = files_api.conversation_files(cid, db_path=archive.db)
+    assert r.files == [] and r.coverage.recorded is False
+    assert r.coverage.note.endswith("codex_cli worked through 1 file call that names no path")
+
+
+def test_a_conversation_that_called_nothing_touched_nothing(archive):
+    cid = _conversation(archive, "chat", "orchard0", [])
+    r = files_api.conversation_files(cid, db_path=archive.db)
+    assert r.files == [] and r.coverage.recorded is True and r.coverage.note is None
 
 
 def test_the_shared_list_ranks_by_files_shared_then_recency(archive):

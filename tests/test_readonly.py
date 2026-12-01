@@ -248,6 +248,10 @@ class TestReadOnlyMode:
         conn = open_database(db_path, read_only=True)
         try:
             assert conn.execute("SELECT count(*) FROM conversations").fetchone()[0] == 0
+            # The fallback branch must carry the reader tuning too: read-only
+            # media (a mounted snapshot, a snapshot restore) is not a reason to
+            # lose it, and this is the only test that reaches that branch.
+            assert conn.execute("PRAGMA cache_size").fetchone()[0] == -8000
         finally:
             conn.close()
         assert not (readonly_media.path / "frozen.db-shm").exists(), (
@@ -494,3 +498,24 @@ class TestSearchReadOnlyMode:
         finally:
             os.chmod(db_path, stat.S_IRUSR | stat.S_IWUSR)
 
+
+class TestReaderPragmas:
+    """The 8 MiB reader cache is a measurement, not a preference.
+
+    bench/reader_pragmas.py holds the numbers (next to _READER_PRAGMAS in
+    storage/sqlite.py too). This pins that a plain read-only open applies the
+    setting, so a future "SQLite defaults are fine" cleanup has to argue with the
+    measurement rather than delete a line.
+    """
+
+    def test_plain_read_only_open_sets_reader_cache(self, tmp_path):
+        db_path = tmp_path / "test.db"
+        open_database(db_path).close()
+        conn = connect_read_only(db_path)
+        try:
+            assert conn.execute("PRAGMA cache_size").fetchone()[0] == -8000
+            assert conn.execute("PRAGMA temp_store").fetchone()[0] == 0, (
+                "temp_store was measured as neutral and rejected; don't reintroduce it"
+            )
+        finally:
+            conn.close()

@@ -170,7 +170,7 @@ def write_index(path: Path, archive: Archive, names_or_ids: list[str], *, built_
             upsert_indexed_state(conn, cid, f"fp-{cid}", 4)
         conn.commit()
         for key, value in (("backend", "fastembed"), ("model", MODEL), ("dimension", str(DIM)),
-                           ("schema_version", "2"), ("built_at", built_at)):
+                           ("schema_version", "3"), ("built_at", built_at)):
             set_meta(conn, key, value)
     finally:
         conn.close()

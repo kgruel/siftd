@@ -87,6 +87,8 @@ def test_embed_status_human(main_db, tmp_path, capsys):
 
 
 def test_embed_status_json(main_db, tmp_path, capsys):
+    from siftd.embeddings.indexer import SCHEMA_VERSION
+
     edb = tmp_path / "embed.db"
     cmd_embed(make_args(db=str(main_db), embed_db=str(edb)))
     capsys.readouterr()
@@ -97,7 +99,7 @@ def test_embed_status_json(main_db, tmp_path, capsys):
     assert data["stored_backend"] == "fastembed"
     assert data["conversations_total"] == 2
     assert data["conversations_indexed"] == 2
-    assert data["schema_version"] == 2
+    assert data["schema_version"] == SCHEMA_VERSION
 
 
 def test_embed_status_no_index(main_db, tmp_path, capsys):

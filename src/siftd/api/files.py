@@ -9,10 +9,13 @@ first build always runs off the request; the request that starts it waits at
 most :data:`WAIT_SECONDS` for it, and every answer until it is ready says
 ``shared_status: "building"`` with ``shared`` empty.
 
-Coverage is stated, not hidden: a harness that records no file tool calls
-(Codex CLI edits through the shell) says ``recorded: false`` with a note.
-Paths are as the harness recorded them (absolute); a worktree's copy of a file
-is a different path.
+Coverage is stated, not hidden, and per conversation: one that names no file
+in any call but worked through calls that touch files without naming them
+(shell commands; a file call whose path is inside its input, like Codex's
+``apply_patch``) says ``recorded: false`` with a note, since "no files" would
+be a guess. One that named a file answers what it named; one that made neither
+kind of call touched none. Paths are as the harness recorded them (absolute);
+a worktree's copy of a file is a different path.
 """
 
 from __future__ import annotations
@@ -32,10 +35,6 @@ _logger = logging.getLogger(__name__)
 WAIT_SECONDS = 0.25
 SHARED_MAX = 50
 SHARED_PATHS = 5
-#: What a harness that records no file calls does instead.
-UNRECORDED = {
-    "codex_cli": "codex_cli edits files through shell commands; no file tool calls are recorded",
-}
 
 
 @dataclass
@@ -62,7 +61,7 @@ class SharedConversation:
 
 @dataclass
 class FileCoverage:
-    """Whether the conversation's harness records file tool calls at all."""
+    """Whether the files the conversation touched are known: false when its calls touched files without naming them."""
 
     harness: str | None
     recorded: bool
@@ -84,16 +83,13 @@ class ConversationFiles:
 class _PathIndex:
     high_water: tuple[int, int]
     by_path: dict[str, dict[str, str | None]] = field(default_factory=dict)  # path -> {conversation: last touch}
-    harnesses: set[str] = field(default_factory=set)  # harnesses with at least one file call
 
-    def add(self, rows: Iterable, harness_of: dict[str, str]) -> None:
+    def add(self, rows: Iterable) -> None:
         for row in rows:
             seen = self.by_path.setdefault(row["path"], {})
             cid = row["conversation_id"]
             if cid not in seen or _later(row["timestamp"], seen[cid]):
                 seen[cid] = row["timestamp"]
-            if (h := harness_of.get(cid)) is not None:
-                self.harnesses.add(h)
 
 
 _LOCK = threading.RLock()
@@ -114,15 +110,13 @@ def index_building() -> bool:
 
 
 def _build(db: Path) -> _PathIndex:
-    from siftd.storage.file_touches import events_high_water, fetch_file_touches, harnesses_of
+    from siftd.storage.file_touches import events_high_water, fetch_file_touches
     from siftd.storage.sqlite import open_database
 
     conn = open_database(db, read_only=True)
     try:
-        high_water = events_high_water(conn)
-        rows = fetch_file_touches(conn, after_rowid=0)
-        index = _PathIndex(high_water)
-        index.add(rows, harnesses_of(conn, {r["conversation_id"] for r in rows}))
+        index = _PathIndex(events_high_water(conn))
+        index.add(fetch_file_touches(conn, after_rowid=0))
         return index
     finally:
         conn.close()
@@ -130,7 +124,7 @@ def _build(db: Path) -> _PathIndex:
 
 def _path_index(conn, db: Path) -> _PathIndex | None:
     """The path index, current to the archive; None while its first build runs off the request."""
-    from siftd.storage.file_touches import events_high_water, fetch_file_touches, harnesses_of
+    from siftd.storage.file_touches import events_high_water, fetch_file_touches
 
     key = str(db)
     high_water = events_high_water(conn)
@@ -141,8 +135,7 @@ def _path_index(conn, db: Path) -> _PathIndex | None:
                 return index
             if high_water[0] >= index.high_water[0]:
                 # Only what was written since: the touches past the high-water mark.
-                rows = fetch_file_touches(conn, after_rowid=index.high_water[0])
-                index.add(rows, harnesses_of(conn, {r["conversation_id"] for r in rows}))
+                index.add(fetch_file_touches(conn, after_rowid=index.high_water[0]))
                 index.high_water = high_water
                 return index
     started = None
@@ -189,12 +182,22 @@ def _later(a: str | None, b: str | None) -> bool:
         return False
 
 
+def _unrecorded_note(harness: str | None, shell: int, unnamed: int) -> str:
+    """Why the files are not known, in counts: ``which files it touched is not recorded: codex_cli worked through 1,864 shell commands``."""
+    ways = []
+    if shell:
+        ways.append(f"{shell:,} shell command{'s' if shell != 1 else ''}")
+    if unnamed:
+        ways.append(f"{unnamed:,} file call{'s' if unnamed != 1 else ''} that name{'' if unnamed != 1 else 's'} no path")
+    return f"which files it touched is not recorded: {harness or 'its harness'} worked through {' and '.join(ways)}"
+
+
 def conversation_files(id: str, *, db_path: Path | None = None, owner: str | None = None) -> ConversationFiles | None:
     """The files ``id`` touched and the conversations ``owner`` may see that touched them too; None for no such id."""
     from siftd.api.atlas import visible_conversation_ids
     from siftd.api.conversations import resolve_entity_id
     from siftd.paths import db_path as default_db_path
-    from siftd.storage.file_touches import conversation_harness, fetch_file_touches
+    from siftd.storage.file_touches import conversation_harness, fetch_file_touches, unnamed_file_work
     from siftd.storage.sqlite import open_database
     from siftd.storage.turns import load_turns, ordinals_by_event
 
@@ -207,6 +210,8 @@ def conversation_files(id: str, *, db_path: Path | None = None, owner: str | Non
         if not cid:
             return None
         touches = fetch_file_touches(conn, conversation_id=cid)
+        # Only a conversation that named no file can have touched some unseen.
+        shell, unnamed = (0, 0) if touches else unnamed_file_work(conn, cid)
         ordinal = ordinals_by_event(load_turns(conn, cid))
         harness = conversation_harness(conn, cid)
         index = _path_index(conn, db)
@@ -232,11 +237,8 @@ def conversation_files(id: str, *, db_path: Path | None = None, owner: str | Non
     for entry in files.values():
         entry.turns.sort()
 
-    if index is not None:
-        recorded = harness in index.harnesses or harness not in UNRECORDED
-    else:
-        recorded = harness not in UNRECORDED
-    note = None if recorded else UNRECORDED.get(harness or "", f"{harness} records no file tool calls")
+    recorded = not (shell or unnamed)
+    note = None if recorded else _unrecorded_note(harness, shell, unnamed)
     result = ConversationFiles(
         id=cid, files=list(files.values()), coverage=FileCoverage(harness=harness, recorded=recorded, note=note),
     )

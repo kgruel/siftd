@@ -1,26 +1,26 @@
-"""Per-conversation vectors for the atlas and related conversations, read from the embeddings index.
+"""What the atlas and related conversations ask of the embeddings index besides its vectors.
 
-Every read of a vector for those two routes goes through
-:func:`iter_conversation_vectors`, so pointing them at another store of the same
-matrix is a change in one place.
+The vectors themselves come from the index's loaded matrix
+(:func:`siftd.storage.embeddings.conversation_vectors`, the reader search
+uses). This module holds the cheap probes around it: the index's identity, whether
+its chunks can be read, a content fingerprint that says when to read again, each
+conversation's indexed state, and the text of a conversation's first chunks.
 
-What this module assumes about the index, and nothing more: a ``chunks`` table
-with ``conversation_id``, ``chunk_type`` and ``embedding`` columns, where
+What it assumes about the index, and nothing more: a ``chunks`` table with
+``conversation_id``, ``chunk_type``, ``text`` and ``embedding`` columns, where
 ``embedding`` is a little-endian float32 blob of ``index_meta.dimension``
 values, and optionally ``index_meta`` keys (``built_at``, ``backend``,
 ``model``, ``dimension``, ``schema_version``) and an ``indexed_state`` table
 (``conversation_id``, ``fingerprint``, ``indexed_at``). The schema version is
-reported, never required: an index whose chunks read this way is readable.
+reported, never required: a v2 index not yet upgraded by ``siftd embed`` reads
+as one that has been.
 """
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
 
-import numpy as np
-
-from siftd.storage.sql_helpers import batched_in_query, table_exists
+from siftd.storage.sql_helpers import table_exists
 
 _REQUIRED_COLUMNS = frozenset({"conversation_id", "chunk_type", "embedding", "text"})
 
@@ -98,75 +98,6 @@ def conversation_states(conn: sqlite3.Connection) -> dict[str, str] | None:
         row[0]: f"{row[1]}|{row[2]}"
         for row in conn.execute("SELECT conversation_id, fingerprint, indexed_at FROM indexed_state")
     }
-
-
-def iter_conversation_vectors(
-    conn: sqlite3.Connection,
-    conversation_ids: list[str] | None = None,
-    *,
-    chunk_type: str = "exchange",
-    batch: int = 8192,
-) -> Iterator[tuple[str, np.ndarray, int]]:
-    """THE vector reader: each conversation's mean vector, a conversation at a time, ``(id, vector, chunks)``.
-
-    The mean of its ``chunk_type`` chunks, each normalised first, the mean then
-    normalised (float32); a conversation with no chunk of that type falls back
-    to all of its chunks. ``chunks`` counts every chunk it has. One pass ordered
-    by conversation, decoded ``batch`` rows at a time, so memory stays one
-    batch plus one vector per conversation, never every chunk at once.
-    ``conversation_ids`` restricts the pass to those.
-    """
-    sql = "SELECT conversation_id, chunk_type, embedding FROM chunks WHERE embedding IS NOT NULL"
-    if conversation_ids is None:
-        cursor = conn.execute(sql + " ORDER BY conversation_id")
-
-        def batches() -> Iterator[list]:
-            while rows := cursor.fetchmany(batch):
-                yield rows
-    else:
-        found = batched_in_query(
-            conn, sql + " AND conversation_id IN ({placeholders}) ORDER BY conversation_id",
-            sorted(conversation_ids),
-        )
-        found.sort(key=lambda row: row[0])  # batches each come ordered; the whole must be too
-
-        def batches() -> Iterator[list]:
-            for i in range(0, len(found), batch):
-                yield found[i:i + batch]
-
-    carry: list | None = None  # the batch's last conversation, which may go on in the next
-    for rows in batches():
-        ids = [row[0] for row in rows]
-        typed = np.fromiter((row[1] == chunk_type for row in rows), dtype=bool, count=len(rows))
-        X = np.frombuffer(b"".join(row[2] for row in rows), dtype="<f4").reshape(len(rows), -1).astype(np.float64)
-        norms = np.linalg.norm(X, axis=1, keepdims=True)
-        X /= np.where(norms > 0, norms, 1.0)
-        starts = [0] + [i for i in range(1, len(ids)) if ids[i] != ids[i - 1]]
-        everything = np.add.reduceat(X, starts)
-        of_type = np.add.reduceat(X * typed[:, None], starts)
-        n_typed = np.add.reduceat(typed.astype(np.int64), starts)
-        n_all = np.diff([*starts, len(ids)])
-        for j, at in enumerate(starts):
-            run = [ids[at], of_type[j], everything[j], int(n_typed[j]), int(n_all[j])]
-            if carry is not None:
-                if carry[0] == run[0]:
-                    run = [run[0], carry[1] + run[1], carry[2] + run[2], carry[3] + run[3], carry[4] + run[4]]
-                else:
-                    yield _mean(carry)
-                carry = None
-            if j == len(starts) - 1:
-                carry = run
-            else:
-                yield _mean(run)
-    if carry is not None:
-        yield _mean(carry)
-
-
-def _mean(run: list) -> tuple[str, np.ndarray, int]:
-    """``(id, normalised mean, chunks)`` from a run's sums: of the asked type when it has any, else of all."""
-    cid, of_type, everything, n_typed, n_all = run
-    total = of_type if n_typed else everything
-    return str(cid), (total / (np.linalg.norm(total) or 1.0)).astype(np.float32), n_all
 
 
 def fetch_chunk_heads(

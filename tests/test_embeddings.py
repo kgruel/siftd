@@ -245,8 +245,8 @@ class TestBuildEmbeddingsIndex:
             )
 
     def test_v2_lifecycle_end_to_end(self, main_db_with_tool_calls, tmp_path):
-        """Real-backend v2 build: identity meta, indexed_state, append re-index, status."""
-        from siftd.embeddings.indexer import embed_index_status
+        """Real-backend build: identity meta, indexed_state, append re-index, status."""
+        from siftd.embeddings.indexer import SCHEMA_VERSION, embed_index_status
         from siftd.storage.embeddings import get_indexed_state, get_meta
 
         db_path = main_db_with_tool_calls["db_path"]
@@ -257,7 +257,7 @@ class TestBuildEmbeddingsIndex:
 
         conn = open_embeddings_db(embed_db_path, read_only=True)
         try:
-            assert get_meta(conn, "schema_version") == "2"
+            assert get_meta(conn, "schema_version") == str(SCHEMA_VERSION)
             assert get_meta(conn, "backend") == "fastembed"
             assert conv_id in get_indexed_state(conn)
         finally:

@@ -125,6 +125,36 @@ def test_one_row_per_turn_with_its_span_measured_as_instants(metrics_db):
     assert (last["ended_at"], last["duration_ms"], last["context_tokens"], last["cost"]) == (None, None, None, None)
 
 
+def test_a_prompt_nobody_answered_is_a_turn_that_carries_the_running_cost(metrics_db):
+    path, ids = metrics_db
+    rows = _metrics(path, ids["claude"])["turn_metrics"]["rows"]
+    last = rows[2]
+    assert (last["responses"], last["input_tokens"], last["output_tokens"], last["models"], last["tool_calls"]) == (
+        0, 0, 0, [], 0,
+    )
+    assert last["cumulative_cost"] == rows[1]["cumulative_cost"] and last["cumulative_tokens"] == rows[1]["cumulative_tokens"]
+
+
+@pytest.mark.parametrize(("stored", "sent"), [
+    ("2024-02-03T10:00:07.250000+00:00", "2024-02-03T10:00:07.250Z"),
+    ("2024-02-03T12:00:07+02:00", "2024-02-03T10:00:07Z"),
+])
+def test_every_stamp_is_sent_utc_with_z_whatever_form_it_was_stored_in(metrics_db, stored, sent):
+    """A call's ``completed_at`` is the turn's end when it came back last; some adapters store it with an offset."""
+    from siftd.storage.sqlite import open_database
+
+    path, ids = metrics_db
+    conn = open_database(path)
+    rid = conn.execute("SELECT id FROM events WHERE external_id = 'c-r1'").fetchone()[0]
+    call = insert_tool_call(conn, rid, ids["codex"], get_or_create_tool(conn, "shell.execute"), "c-t1", "{}", None,
+                            "success", "2024-02-03T10:00:06Z")
+    set_attribute(conn, "tool_call", call, "completed_at", stored)
+    conn.commit()
+    conn.close()
+    row = _metrics(path, ids["codex"])["turn_metrics"]["rows"][0]
+    assert (row["started_at"], row["ended_at"], row["duration_ms"]) == ("2024-02-03T10:00:00Z", sent, 7_250 if "." in sent else 7_000)
+
+
 def test_context_is_the_true_input_of_the_turns_last_response(metrics_db):
     path, ids = metrics_db
     rows = _metrics(path, ids["claude"])["turn_metrics"]["rows"]

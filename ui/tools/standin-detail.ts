@@ -64,8 +64,8 @@ export interface MetricsConv {
   cliffs: number[]; spikes: number[];
 }
 export interface MetricsRow {
-  turn: number; started_at: string; ended_at: string; duration_ms: number; responses: number; input_tokens: number; output_tokens: number;
-  cache_read_tokens: number; cache_creation_tokens: number; context_tokens: number; cost: number | null; cumulative_cost: number | null; cumulative_tokens: number;
+  turn: number; started_at: string; ended_at: string | null; duration_ms: number | null; responses: number; input_tokens: number; output_tokens: number;
+  cache_read_tokens: number; cache_creation_tokens: number; context_tokens: number | null; cost: number | null; cumulative_cost: number | null; cumulative_tokens: number;
   models: string[]; tool_calls: number; tool_errors: number; tool_tags: Record<string, number>;
 }
 
@@ -74,6 +74,8 @@ export interface MetricsRow {
  * context climbs through each segment between cliffs and falls to a summary at each cliff; the costs of the priced
  * turns sum to the conversation's cost, with a spike where asked. A cost is null (never 0) where unpriced, and then
  * so is the cumulative cost; `cost_basis` is "session" when the session is billed, with every cost null.
+ * A turn of no response (a prompt nobody answered) is what the real route sends: no end, no duration, no tokens,
+ * models, context or cost, and the running cost carried across it.
  */
 export function turnMetrics(c: MetricsConv, turns: TurnSkel[]): { cost_basis: 'responses' | 'session'; rows: MetricsRow[] } {
   const T = turns.length, r = mulberry32(c.seed ^ 0x6a09e667);
@@ -105,6 +107,14 @@ export function turnMetrics(c: MetricsConv, turns: TurnSkel[]): { cost_basis: 'r
     const cliff = c.cliffs.includes(i);
     const created = !hasCache ? 0 : cliff ? Math.min(input, ctx) : Math.min(input, Math.max(Math.round(ctx * 0.04), ctx - prevCtx) + Math.round((t.responses - 1) * 0.02 * ctx));
     const read = c.harness === 'antigravity_cli' ? 0 : Math.max(0, Math.round((input - created) * (claude ? 0.985 : 0.9)));
+    if (t.responses === 0) {
+      rows.push({
+        turn: i, started_at: iso(t.start), ended_at: null, duration_ms: null, responses: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0,
+        cache_creation_tokens: 0, context_tokens: null, cost: null, cumulative_cost: rows[i - 1]?.cumulative_cost ?? null, cumulative_tokens: cumTok,
+        models: [], tool_calls: 0, tool_errors: 0, tool_tags: {},
+      });
+      continue;
+    }
     cumTok += input + output; prevCtx = ctx;
     let cost: number | null = null;
     if (priced && c.models[i] !== null) { cost = last ? Math.max(0, Math.round(costLeft * 1e6) / 1e6) : Math.round(((c.cost! * cw[i]!) / CW) * 1e6) / 1e6; costLeft -= cost; }
@@ -169,7 +179,7 @@ export interface DCtx {
 
 type Item = { k: 'thinking'; g: number } | { k: 'call'; g: number; call: PCall } | { k: 'text'; g: number; final: boolean };
 export interface PCall { ord: number; name: string; status: 'success' | 'error'; tag: string; cmd: string; file: string; op: 'r' | 'e' | 'w' | ''; at: number; dur: number; turn: number }
-interface PTurn { start: number; end: number; items: Item[]; groups: number; calls: PCall[] }
+interface PTurn { start: number; end: number; items: Item[]; groups: number; calls: PCall[]; answered: boolean }
 export interface Plan { turns: PTurn[]; metrics: { cost_basis: 'responses' | 'session'; rows: MetricsRow[] }; session: boolean; swarmTurn: number; failRun: [number, number] | null }
 
 const CROCK = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
@@ -230,7 +240,14 @@ export function planOf(c: DConv, ctx: DCtx): Plan {
 
   const turns: PTurn[] = [];
   const failLen = 3 + Math.floor(r() * 5);
+  // One in five conversations of four turns or more has a prompt nobody answered (an interrupt, a compaction's
+  // summary): the real logs have them, with no response, no end and no duration. Never the first or last turn.
+  const unanswered = T >= 4 && hash32(c.id + 'unanswered') % 5 === 0 ? 1 + (hash32(c.id + 'u') % (T - 2)) : -1;
   for (let i = 0; i < T; i++) {
+    if (i === unanswered && i !== swarmTurn && i !== failTurn) {
+      turns.push({ start: starts[i]!, end: starts[i]!, items: [], groups: 0, calls: [], answered: false });
+      continue;
+    }
     const items: Item[] = [], calls: PCall[] = [];
     const G = groups[i]!;
     const tr = mulberry32(c.seed ^ Math.imul(i + 1, 0x9e3779b1));
@@ -262,7 +279,7 @@ export function planOf(c: DConv, ctx: DCtx): Plan {
       if (tr() < 0.25) items.push({ k: 'text', g, final: false });
     }
     items.push({ k: 'text', g: G, final: true });
-    turns.push({ start: starts[i]!, end: starts[i]! + d[i]!, items, groups: G, calls });
+    turns.push({ start: starts[i]!, end: starts[i]! + d[i]!, items, groups: G, calls, answered: true });
   }
 
   // metrics: cliffs in the long, a change of model in some, a spike or two
@@ -282,7 +299,7 @@ export function planOf(c: DConv, ctx: DCtx): Plan {
       const tags: Record<string, number> = {};
       let errors = 0;
       for (const k of t.calls) { if (k.tag) tags[k.tag] = (tags[k.tag] ?? 0) + 1; if (k.status === 'error') errors++; }
-      return { start: t.start, end: t.end, responses: t.groups + 1, calls: t.calls.length, errors, tags };
+      return { start: t.start, end: t.end, responses: t.answered ? t.groups + 1 : 0, calls: t.calls.length, errors, tags };
     }),
   );
   const plan: Plan = { turns, metrics, session, swarmTurn, failRun: failTurn >= 0 ? [failTurn, failLen] : null };
@@ -419,7 +436,7 @@ function turnJson(c: DConv, plan: Plan, i: number, o: DetailOpts, ctx: DCtx) {
   return {
     timestamp: isoS(t.start), prompt, ...(prompt ? { prompt_id: idOf(c, 'P', i * 256) } : { preamble: true }),
     tokens: { input: row.input_tokens, output: row.output_tokens },
-    response_ids: Array.from({ length: t.groups + 1 }, (_, g) => resp(g)),
+    response_ids: t.answered ? Array.from({ length: t.groups + 1 }, (_, g) => resp(g)) : [],
     tool_call_ids: t.calls.map((k) => idOf(c, 'C', k.ord)),
     narrative,
   };

@@ -1,7 +1,9 @@
 // A big stand-in for `siftd serve --ui <dist>`: the static files of a build plus
 // the JSON API the UI reads, on one origin, over a deterministic synthetic archive.
-//   bun ui/tools/standin.ts --n 20000 --dist ui/dist.next --port 8794 [--seed 7] [--no-index]
+//   bun ui/tools/standin.ts --n 20000 --dist ui/dist.next --port 8794 [--seed 7] [--no-index] [--empty 590] [--pending 40]
 // --no-index: /api/v1/atlas answers status "no_index" (and /related too), so the empty sheet can be captured.
+// --empty, --pending: the atlas leaves that many conversations unplaced, drawn by id: the empty have no exchange
+// to embed (`index.conversations_empty`), the pending wait for `siftd embed`; /related answers `not_indexed` for both.
 // No Math.random, no clock: "now" is fixed, so the same flags give the same bytes.
 import { existsSync, statSync } from 'node:fs';
 import { join, normalize, resolve, sep } from 'node:path';
@@ -18,6 +20,7 @@ const PORT = Number(flag('port', '8794'));
 const SEED = Number(flag('seed', '7'));
 const DIST = resolve(flag('dist', 'ui/dist'));
 const NO_INDEX = args.includes('--no-index');
+const HELD = { empty: Math.max(0, Math.floor(Number(flag('empty', '0')))), pending: Math.max(0, Math.floor(Number(flag('pending', '0')))) };
 const NOW = Date.parse('2026-11-28T12:00:00Z');
 
 // ---- PRNG ----------------------------------------------------------------
@@ -259,7 +262,7 @@ const dctx: DCtx = {
 };
 const asD = (c: Conv) => c as DConv;
 const atlasConvs = CORPUS.map((c) => ({ id: c.id, workspace: c.workspace, harness: c.harness, title: c.opening, parent: c.parent?.id ?? null }));
-const wave2 = atlasHandlers({ convs: () => atlasConvs, seed: SEED, noIndex: NO_INDEX, json: (b, st) => json(b, st) });
+const wave2 = atlasHandlers({ convs: () => atlasConvs, seed: SEED, noIndex: NO_INDEX, held: HELD, json: (b, st) => json(b, st) });
 
 // ---- API ------------------------------------------------------------------
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
@@ -536,10 +539,13 @@ function notable() {
   if (unpriced) out.unpriced = unpriced.id;
   for (const c of [...CORPUS].filter((x) => x.prompts >= 6 && !x.parent).sort((a, b) => b.prompts - a.prompts).slice(0, 400)) {
     const plan = planOf(asD(c), dctx), rows = plan.metrics.rows;
-    if (!out.compaction && rows.some((r, i) => i > 0 && r.context_tokens < rows[i - 1]!.context_tokens * 0.5)) out.compaction = c.id;
+    const ctxs = rows.map((r) => r.context_tokens).filter((v): v is number => v !== null);
+    if (!out.compaction && ctxs.some((v, i) => i > 0 && v < ctxs[i - 1]! * 0.5)) out.compaction = c.id;
     if (!out.model_change && rows.some((r) => r.models.length > 1)) out.model_change = c.id;
     if (!out.failed_run && plan.failRun && c.harness === 'claude_code') out.failed_run = c.id;
-    if (out.compaction && out.model_change && out.failed_run) break;
+    const open = rows.findIndex((r) => r.responses === 0);
+    if (!out.unanswered && open >= 0) out.unanswered = `${c.id} (turn ${open}: a prompt with no response)`;
+    if (out.compaction && out.model_change && out.failed_run && out.unanswered) break;
   }
   return out;
 }

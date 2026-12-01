@@ -189,11 +189,21 @@ def _pricing_caveats(op, summaries, ctx: ProducerContext) -> list[Finding]:
     if not any(s.cost is None for s in summaries):
         return []
 
-    from siftd.storage.unpriced import unpriced_model_names
+    # Scoped to the page: the corpus-wide form scanned `event_response` (1.8M rows,
+    # 13.1 s cold / 1.8 s warm on the server) to answer a question about at most the
+    # rows on screen. Only the unpriced row's own conversations are asked about, and
+    # the answer uses the same price rule, so it cannot disagree with `cost IS NULL`.
+    from siftd.storage.sqlite import unpriced_models_for_conversations
 
-    unpriced_models = unpriced_model_names(ctx.db())
-    if not unpriced_models:
+    candidates = [s for s in summaries if s.model and s.cost is None]
+    if not candidates:
         return []
+    unpriced_rows = unpriced_models_for_conversations(
+        ctx.db(), [s.id for s in candidates]
+    )
+    if not unpriced_rows:
+        return []
+    unpriced_models = {r["model_name"] for r in unpriced_rows}
 
     return [
         Finding(
@@ -204,8 +214,8 @@ def _pricing_caveats(op, summaries, ctx: ProducerContext) -> list[Finding]:
             context={"model": s.model},
             target=s.id,
         )
-        for s in summaries
-        if s.model and s.model in unpriced_models and s.cost is None
+        for s in candidates
+        if s.model in unpriced_models
     ]
 
 

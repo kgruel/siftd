@@ -19,6 +19,12 @@ def _events(test_db):
 
 
 @pytest.fixture(autouse=True)
+def _logging_on(monkeypatch):
+    """Capture is opt-in (`search.log`, default false) — these tests exercise it."""
+    monkeypatch.setattr("siftd.config.get_search_log_enabled", lambda: True)
+
+
+@pytest.fixture(autouse=True)
 def _fts_ready(test_db):
     """These tests need FTS-searchable content — test_db's fixture data isn't
     guaranteed to be indexed yet."""
@@ -84,3 +90,59 @@ class TestCaptureOnFtsSearch:
         search_view("Python", db_path=test_db, mode="fts", issuer="web")
         rows = _events(test_db)
         assert rows[0]["issuer"] == "agent"
+
+
+class TestCaptureIsLean:
+    """A logged search is one insert on its own connection, not a write-open.
+
+    Logging is opt-in, but a user who turns it on should not pay ~250 statements and
+    a write lock — contended with pushes on a server — for each search.
+    """
+
+    def test_a_logged_search_does_not_take_a_write_open(self, test_db, monkeypatch):
+        import siftd.storage.sqlite as sq
+
+        seen = []
+        real = sq.open_database
+
+        def spy(path, **kwargs):
+            seen.append(bool(kwargs.get("read_only")))
+            return real(path, **kwargs)
+
+        monkeypatch.setattr(sq, "open_database", spy)
+        search_view("zzznonexistentqueryzzz", db_path=test_db, mode="fts")
+        assert seen.count(False) == 0, f"the capture took a write open: {seen}"
+        assert len(_events(test_db)) == 1
+
+    def test_a_logged_search_issues_a_handful_of_statements(self, test_db, monkeypatch):
+        import siftd.storage.search_log as sl
+
+        statements = []
+        real = sl.capture_connection
+
+        def spy(db_path, **kwargs):
+            conn, needs = real(db_path, **kwargs)
+            conn.set_trace_callback(statements.append)
+            return conn, needs
+
+        monkeypatch.setattr(sl, "capture_connection", spy)
+        search_view("zzznonexistentqueryzzz", db_path=test_db, mode="fts")
+        assert len(statements) <= 6, f"capture statements: {statements}"
+        assert any("insert into search_events" in s.lower() for s in statements)
+
+    def test_the_fallback_is_a_full_open_when_the_table_is_absent(self, tmp_path, monkeypatch):
+        """A database this build has never written still gets its tables made."""
+        from conftest import make_db
+
+        path = tmp_path / "fresh.db"
+        make_db(path, conversations=[{"external_id": "c1", "prompt_text": "x", "response_text": "y"}])
+        import sqlite3
+
+        conn = sqlite3.connect(str(path))
+        conn.execute("DROP TABLE search_events")
+        conn.commit()
+        conn.close()
+
+        search_view("x", db_path=path, mode="fts")
+        assert has_search_log_table(open_database(path, read_only=True))
+        assert len(_events(path)) == 1

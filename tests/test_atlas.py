@@ -61,11 +61,15 @@ class TestStatus:
         a = _atlas(archive)
         assert (a.status, a.hint) == ("needs_rebuild", "siftd embed --rebuild")
 
-    def test_a_newer_schema_version_whose_chunks_read_is_still_ready(self, archive):
+    @pytest.mark.parametrize("version", ["2", "4"])
+    def test_any_schema_version_whose_chunks_read_is_ready(self, archive, version):
+        """A v2 index ``siftd embed`` has not yet upgraded (or a newer one) still gives the sheet."""
         conn = open_embeddings_db(archive.embed_db)
-        set_meta(conn, "schema_version", "3")
+        set_meta(conn, "schema_version", version)
         conn.close()
         assert _atlas(archive).status == "ready"
+        r = atlas_api.related_conversations(archive.ids["orchard0"], db_path=archive.db, embed_db=archive.embed_db)
+        assert r.status == "ready" and r.related
 
     def test_a_missing_database_is_an_error_not_a_status(self, tmp_path):
         with pytest.raises(FileNotFoundError):
@@ -85,7 +89,8 @@ class TestSurvey:
         mean_x, mean_y = sum(a.x) / n, sum(a.y) / n
         assert sum((v - mean_x) ** 2 for v in a.x) >= sum((v - mean_y) ** 2 for v in a.y)
         assert a.index == {"built_at": "2026-11-29T18:01:34Z", "model": "BAAI/bge-small-en-v1.5", "dimension": 16,
-                           "conversations_indexed": n, "conversations_total": n, "chunks": 4 * n}
+                           "conversations_indexed": n, "conversations_empty": 0, "conversations_total": n,
+                           "chunks": 4 * n}
         assert a.layout["method"] == "knn-force" and a.layout["placed_later"] == 0
         assert 0 <= a.layout["neighbours_kept"] <= 1 and len(a.layout["survey"]) == 8
 
@@ -174,6 +179,7 @@ class TestCache:
         first = _atlas(archive)
         assert first.status == "building" and first.ids == [] and first.places == []
         assert first.index["conversations_indexed"] is None and first.index["chunks"] is None  # not counted yet
+        assert first.index["conversations_empty"] is None
         answers = [first.status]
         deadline = time.monotonic() + 30
         while answers[-1] == "building" and time.monotonic() < deadline:
@@ -256,6 +262,93 @@ class TestRelated:
         ids = [x.id for x in r.related]
         assert r.duplicates == 1 and len(ids) == 20
         assert (archive.ids["orchard1"] in ids) != (archive.ids["orchard2"] in ids)
+
+
+def _add_unplaceable(arch) -> dict[str, str]:
+    """Conversations the index does not hold: four with no exchange to embed, one waiting for ``siftd embed``."""
+    from siftd.storage.sqlite import (
+        get_or_create_harness,
+        get_or_create_tool,
+        insert_conversation,
+        insert_prompt,
+        insert_prompt_content,
+        insert_response,
+        insert_tool_call,
+        open_database,
+    )
+
+    conn = open_database(arch.db)
+    harness = get_or_create_harness(conn, "claude_code", source="anthropic", log_format="jsonl")
+    at = "2026-11-20T09:00:00Z"
+    made = {name: insert_conversation(conn, f"claude_code::{name}", harness, None, at)
+            for name in ("bare", "mute", "blank", "tools", "waiting")}
+    # mute: one prompt with no text (an image), never answered.
+    insert_prompt_content(conn, insert_prompt(conn, made["mute"], "p-mute", at), 0, "image", json.dumps({"data": "x"}))
+    # blank: text that strips to nothing (a no-break space is whitespace to the chunker).
+    insert_prompt_content(conn, insert_prompt(conn, made["blank"], "p-blank", at), 0, "text",
+                          json.dumps({"text": "  \n\t"}))
+    # tools: a response that only called a tool.
+    rid = insert_response(conn, made["tools"], None, None, None, "r-tools", at)
+    insert_tool_call(conn, rid, made["tools"], get_or_create_tool(conn, "shell.execute"), "t-tools", "{}", None,
+                     "success", at)
+    # waiting: a real prompt, not yet indexed.
+    insert_prompt_content(conn, insert_prompt(conn, made["waiting"], "p-waiting", at), 0, "text",
+                          json.dumps({"text": "Look after the lamp"}))
+    conn.commit()
+    conn.close()
+    return made
+
+
+class TestEmpty:
+    """``conversations_empty``: what the index does not hold and ``siftd embed`` never will."""
+
+    def test_empty_conversations_are_counted_apart_from_the_waiting(self, archive):
+        made = _add_unplaceable(archive)
+        index = _atlas(archive).index
+        assert (index["conversations_indexed"], index["conversations_empty"], index["conversations_total"]) == (
+            36, 4, 41,
+        )
+        # The remainder is what `siftd embed` would still place: the one with a prompt to embed.
+        waiting = index["conversations_total"] - index["conversations_indexed"] - index["conversations_empty"]
+        assert waiting == 1 and made["waiting"] in _atlas(archive).unplaced
+
+    def test_a_conversation_answered_since_is_no_longer_empty(self, archive):
+        """A write that gives one an exchange moves it to the waiting, though neither the index nor the conversation table changed."""
+        from siftd.storage.sqlite import insert_response, insert_response_content, open_database
+
+        made = _add_unplaceable(archive)
+        assert _atlas(archive).index["conversations_empty"] == 4
+        conn = open_database(archive.db)
+        prompt = conn.execute("SELECT id FROM events WHERE conversation_id = ?", (made["mute"],)).fetchone()[0]
+        rid = insert_response(conn, made["mute"], prompt, None, None, "r-mute", "2026-11-20T09:00:05Z")
+        insert_response_content(conn, rid, 0, "text", json.dumps({"text": "A picture of a lighthouse."}))
+        conn.commit()
+        conn.close()
+        assert _atlas(archive).index["conversations_empty"] == 3
+
+    def test_with_no_chunks_every_empty_one_is_still_counted(self, tmp_path):
+        arch = build_archive(tmp_path, indexed=[])
+        _add_unplaceable(arch)
+        a = _atlas(arch)
+        assert a.status == "empty"
+        assert (a.index["conversations_indexed"], a.index["conversations_empty"], a.index["conversations_total"]) == (
+            0, 4, 41,
+        )
+
+    def test_empty_is_exactly_what_the_chunker_makes_no_exchange_from(self, archive):
+        from siftd.embeddings.chunker import extract_exchange_window_chunks
+        from siftd.storage.queries import conversations_without_exchange
+        from siftd.storage.sqlite import open_database
+
+        made = _add_unplaceable(archive)
+        conn = open_database(archive.db, read_only=True)
+        try:
+            every = [row[0] for row in conn.execute("SELECT id FROM conversations")]
+            chunked = {c["conversation_id"] for c in extract_exchange_window_chunks(conn)}
+            assert conversations_without_exchange(conn, every) == set(every) - chunked
+            assert conversations_without_exchange(conn, every) == {made[n] for n in ("bare", "mute", "blank", "tools")}
+        finally:
+            conn.close()
 
 
 def test_write_index_helper_indexes_a_subset(tmp_path):
@@ -347,6 +440,59 @@ class TestStandingSurvey:
 
 def _names() -> list[str]:
     return [f"{topic}{n}" for topic in TOPICS for n in range(9)]
+
+
+def _blob_means(embed_db) -> dict[str, "object"]:
+    """The oracle: each conversation's mean decoded straight from its blobs (exchange rows, else all)."""
+    import numpy as np
+
+    conn = open_embeddings_db(embed_db, read_only=True)
+    try:
+        rows = conn.execute("SELECT conversation_id, chunk_type, embedding FROM chunks").fetchall()
+    finally:
+        conn.close()
+    grouped: dict[str, list] = {}
+    for cid, kind, blob in rows:
+        v = np.frombuffer(blob, dtype="<f4").astype(np.float64)
+        grouped.setdefault(cid, []).append((kind, v / np.linalg.norm(v)))
+    out = {}
+    for cid, vs in grouped.items():
+        pick = [v for k, v in vs if k == "exchange"] or [v for _, v in vs]
+        total = np.sum(pick, axis=0)
+        out[cid] = (total / np.linalg.norm(total), len(vs))
+    return out
+
+
+@pytest.mark.parametrize("sidecar", [False, True])
+def test_the_vectors_are_the_means_of_the_matrix_search_scores(archive, sidecar):
+    """Read from the loaded matrix (the sidecar's memory map when there is one), equal to the blobs' own means."""
+    import numpy as np
+
+    from siftd.storage import embeddings as estore
+    from siftd.storage.vector_sidecar import refresh
+
+    if sidecar:
+        conn = open_embeddings_db(archive.embed_db)
+        assert refresh(conn, archive.embed_db) == "rewritten"
+        conn.close()
+    estore._embedding_cache.invalidate()
+    conn = open_embeddings_db(archive.embed_db, read_only=True)
+    try:
+        got = {cid: (vec, n) for cid, vec, n in estore.conversation_vectors(conn)}
+        some = sorted(got)[:5]
+        assert {cid: n for cid, _, n in estore.conversation_vectors(conn, [*some, "absent"])} == {
+            cid: got[cid][1] for cid in some
+        }
+        snap = estore._ensure_cache_loaded(conn)
+        assert isinstance(snap.matrix, np.memmap) == sidecar
+    finally:
+        conn.close()
+        estore._embedding_cache.invalidate()
+    oracle = _blob_means(archive.embed_db)
+    assert set(got) == set(oracle)
+    for cid, (vec, n) in got.items():
+        assert vec.dtype == np.float32 and n == oracle[cid][1]
+        assert np.allclose(vec, oracle[cid][0], atol=1e-6)
 
 
 def test_a_conversations_first_chunks_are_found_through_its_own_index(archive):

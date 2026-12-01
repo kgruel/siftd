@@ -98,7 +98,9 @@ class TestAtlas:
         assert list(body) == ["status", "index", "layout", "points", "clusters", "unplaced"]
         assert body["status"] == "ready"
         assert set(body["index"]) == {"built_at", "model", "dimension", "conversations_indexed",
-                                      "conversations_total", "chunks"}
+                                      "conversations_empty", "conversations_total", "chunks"}
+        index = body["index"]
+        assert index["conversations_indexed"] + index["conversations_empty"] <= index["conversations_total"]
         assert set(body["layout"]) == {"method", "version", "k", "epochs", "seed", "survey", "surveyed_at",
                                        "placed_later", "neighbours_kept"}
         points = body["points"]
@@ -183,6 +185,11 @@ def _rows(db, table: str) -> int:
 
 
 class TestSearchLog:
+    @pytest.fixture(autouse=True)
+    def _log_on(self, monkeypatch):
+        """Capture is opt-in (``search.log``, default false since 0.15.0); ``log=false`` matters when it is on."""
+        monkeypatch.setattr("siftd.config.get_search_log_enabled", lambda: True)
+
     def test_log_false_runs_the_search_and_records_nothing(self, archive, client):
         before = _rows(archive.db, "search_events")
         r = client.get("/api/v1/search", params={"q": "lamp", "mode": "fts", "log": "false"})

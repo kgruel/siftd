@@ -65,7 +65,7 @@ export interface Atlas {
   x: number[]; y: number[]; cluster: number[]; nn: number[];
   clusters: unknown[];
   layout: { method: string; version: number; k: number; epochs: number; seed: number; survey: string; surveyed_at: string; placed_later: number; neighbours_kept: number };
-  index: { built_at: string; model: string; dimension: number; conversations_indexed: number; conversations_total: number; chunks: number };
+  index: { built_at: string; model: string; dimension: number; conversations_indexed: number; conversations_empty: number; conversations_total: number; chunks: number };
   parent: Int32Array;
   index_of: Map<string, number>;
   grid: { cells: Int32Array; start: Int32Array; size: number };
@@ -96,13 +96,25 @@ function grainAt(s: Island, t: number, g: number) {
   return [p.x + p.nx * off, p.y + p.ny * off] as const;
 }
 
-export function buildAtlas(convs: AtlasConv[], seed: number): Atlas {
+/** Conversations the index does not place: `empty` have no exchange to embed, `pending` wait for `siftd embed`. */
+export interface Held { empty: number; pending: number }
+
+export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty: 0, pending: 0 }): Atlas {
   const t0 = performance.now();
+  // The held are drawn by a hash of the id (never the whole archive: one grain is always placed).
+  const nEmpty = Math.max(0, Math.min(held.empty, all.length - 1));
+  const nPending = Math.max(0, Math.min(held.pending, all.length - 1 - nEmpty));
+  const drawn = all.map((c) => c.id).sort((a, b) => hash32(`${a}:held:${seed}`) - hash32(`${b}:held:${seed}`) || (a < b ? -1 : 1));
+  const emptyIds = new Set(drawn.slice(0, nEmpty)), pendingIds = new Set(drawn.slice(nEmpty, nEmpty + nPending));
+  const convs = all.filter((c) => !emptyIds.has(c.id) && !pendingIds.has(c.id));
+  const unplaced = all.map((c) => c.id).filter((id) => emptyIds.has(id) || pendingIds.has(id)).sort();
   const n = convs.length;
   const ids = convs.map((c) => c.id);
   const index_of = new Map(ids.map((id, i) => [id, i]));
   const parent = new Int32Array(n).fill(-1);
-  convs.forEach((c, i) => { if (c.parent && index_of.has(c.parent)) parent[i] = index_of.get(c.parent)!; });
+  // A parent left unplaced is -2, -3, …: no grain, but its children are still siblings (-1 is no parent).
+  const heldAt = new Map(unplaced.map((id, k) => [id, -2 - k]));
+  convs.forEach((c, i) => { if (c.parent) parent[i] = index_of.get(c.parent) ?? heldAt.get(c.parent) ?? -1; });
   const r0 = mulberry32(seed * 2654435761 + 17);
 
   // --- workspaces, islands, lobes, satellites
@@ -308,16 +320,19 @@ export function buildAtlas(convs: AtlasConv[], seed: number): Atlas {
   const built_ms = performance.now() - t0;
   const survey = (hash32(`${seed}:${n}:${ids[0] ?? ''}:${ids[n - 1] ?? ''}`).toString(16).padStart(8, '0'));
   const layout = { method: 'knn-force', version: 1, k: 15, epochs: 200, seed, survey, surveyed_at: '2026-11-28T12:30:00Z', placed_later: 0, neighbours_kept: Math.round((0.56 + 0.08 * mulberry32(seed + 3)()) * 100) / 100 };
-  const index = { built_at: '2026-11-28T12:00:00Z', model: 'BAAI/bge-small-en-v1.5', dimension: 384, conversations_indexed: n, conversations_total: n, chunks: n * 22 };
+  const index = {
+    built_at: '2026-11-28T12:00:00Z', model: 'BAAI/bge-small-en-v1.5', dimension: 384,
+    conversations_indexed: n, conversations_empty: nEmpty, conversations_total: all.length, chunks: n * 22,
+  };
   const out: Atlas = {
     n, ids, x, y, cluster, nn, clusters, layout, index, parent, index_of, grid: { cells, start, size: G }, built_ms, json: '',
   };
-  out.json = JSON.stringify({ status: 'ready', index, layout, points: { ids, x, y, cluster, nn }, clusters, unplaced: { count: 0, ids: [] } });
+  out.json = JSON.stringify({ status: 'ready', index, layout, points: { ids, x, y, cluster, nn }, clusters, unplaced: { count: unplaced.length, ids: unplaced } });
   return out;
 }
 
-const isKin = (parent: Int32Array, i: number, j: number) => parent[i] === j || parent[j] === i || (parent[i]! >= 0 && parent[i] === parent[j]);
-const kinOf = (parent: Int32Array, i: number, j: number) => (parent[i] === j ? 'parent' : parent[j] === i ? 'child' : parent[i]! >= 0 && parent[i] === parent[j] ? 'sibling' : null);
+const isKin = (parent: Int32Array, i: number, j: number) => parent[i] === j || parent[j] === i || (parent[i] !== -1 && parent[i] === parent[j]);
+const kinOf = (parent: Int32Array, i: number, j: number) => (parent[i] === j ? 'parent' : parent[j] === i ? 'child' : parent[i] !== -1 && parent[i] === parent[j] ? 'sibling' : null);
 
 /** The `want` nearest grains to i on the sheet, nearest first: [index, distance]. Kin are skipped unless `withKin`. */
 function nearest(a: Atlas, i: number, want: number, withKin: boolean): [number, number][] {
@@ -352,14 +367,15 @@ function nearest(a: Atlas, i: number, want: number, withKin: boolean): [number, 
 
 // ---- the routes ----------------------------------------------------------------------------------
 
-export interface AtlasHost { convs: () => AtlasConv[]; seed: number; noIndex: boolean; json: (body: unknown, status?: number) => Response }
+/** `held`: how many conversations the index leaves unplaced, empty and pending (none by default). */
+export interface AtlasHost { convs: () => AtlasConv[]; seed: number; noIndex: boolean; held?: Held; json: (body: unknown, status?: number) => Response }
 
 export function atlasHandlers(host: AtlasHost) {
   let kept: { sig: string; atlas: Atlas } | null = null;
   const get = () => {
-    const cs = host.convs();
-    const sig = `${cs.length}:${cs[0]?.id}:${cs[cs.length - 1]?.id}`;
-    if (!kept || kept.sig !== sig) kept = { sig, atlas: buildAtlas(cs, host.seed) };
+    const cs = host.convs(), held = host.held ?? { empty: 0, pending: 0 };
+    const sig = `${cs.length}:${cs[0]?.id}:${cs[cs.length - 1]?.id}:${held.empty}:${held.pending}`;
+    if (!kept || kept.sig !== sig) kept = { sig, atlas: buildAtlas(cs, host.seed, held) };
     return kept.atlas;
   };
   const hint = 'siftd embed';
@@ -385,7 +401,9 @@ export function atlasHandlers(host: AtlasHost) {
       const kin = q.get('kin') ?? 'flag';
       if (kin !== 'flag' && kin !== 'exclude') return host.json({ error: 'kin must be flag or exclude' }, 400);
       if (host.noIndex) return host.json({ id, status: 'no_index', basis: 'conversation-mean-centred', index: null, related: [] });
-      const a = get(), i = a.index_of.get(id)!;
+      const a = get(), i = a.index_of.get(id);
+      const index = { built_at: a.index.built_at, model: a.index.model };
+      if (i === undefined) return host.json({ id, status: 'not_indexed', basis: 'conversation-mean-centred', index, related: [] });
       const found = nearest(a, i, n, kin === 'flag');
       const related = found.map(([j, d], k) => ({
         id: a.ids[j]!, score: Math.round((0.82 - 0.019 * k - 0.006 * ((hash32(a.ids[j]! + id) % 100) / 100) - Math.min(0.08, d * 0.05)) * 1000) / 1000, kin: kinOf(a.parent, i, j),

@@ -2,6 +2,7 @@
 
 import sqlite3
 from collections.abc import Iterable
+from contextlib import contextmanager
 from typing import Any
 
 from siftd.domain.models import (
@@ -35,6 +36,32 @@ def has_conversation_owners_table(conn: sqlite3.Connection) -> bool:
     This is used to keep owner scoping safe on pre-migration databases.
     """
     return table_exists(conn, "conversation_owners")
+
+
+SCOPE_TABLE = "_writing_convs"
+
+
+@contextmanager
+def scoped_conversations(conn: sqlite3.Connection, conversation_ids: Iterable[str]):
+    """Populate ``SCOPE_TABLE`` with the conversations a delta write covers.
+
+    A temp table rather than an ``IN (...)`` list because the same scope is
+    consulted by several statements (delete, insert, override) and because a
+    reparse run can carry more ids than ``SQLITE_MAX_VARIABLE_NUMBER``. The
+    statements that read it are written once and shared between the full and
+    delta paths, so the delta path cannot drift from the rebuild SQL: the only
+    difference is this predicate.
+    """
+    conn.execute(f"CREATE TEMP TABLE IF NOT EXISTS {SCOPE_TABLE} (id TEXT PRIMARY KEY)")
+    conn.execute(f"DELETE FROM {SCOPE_TABLE}")
+    conn.executemany(
+        f"INSERT OR IGNORE INTO {SCOPE_TABLE} VALUES (?)",
+        [(cid,) for cid in dict.fromkeys(conversation_ids)],
+    )
+    try:
+        yield SCOPE_TABLE
+    finally:
+        conn.execute(f"DROP TABLE IF EXISTS {SCOPE_TABLE}")
 
 
 def owner_predicate(conversation_id_expr: str) -> str:
@@ -177,9 +204,37 @@ def uncached_input_sql(response_alias: str = "r", *, harness_name: str | None = 
     )
 
 
-def usage_model_id_sql(response_alias: str = "er") -> str:
-    """Charge to the identified billed model; multi-model response aggregates remain unallocated."""
-    # The indexed lists are normally empty. Only an alternate model needs a raw-name lookup.
+def usage_model_id_sql(response_alias: str = "er", *, correlated: bool = False) -> str:
+    """Charge to the identified billed model; multi-model response aggregates remain unallocated.
+
+    The indexed lists are normally empty. Only an alternate model needs a raw-name lookup.
+
+    ``correlated`` swaps the corpus-wide ``IN (SELECT target_id FROM attributes ...)``
+    lists for per-response ``EXISTS`` probes on ``idx_attributes_key``. The
+    whole-corpus rebuild keeps the set form (three materialized lists amortized over
+    every response); a scoped refresh MUST pass ``correlated=True`` — the set form
+    reads every attribute row of those keys no matter how few conversations the
+    refresh covers, which measured 52 ms for a ONE-conversation refresh on the real
+    anchor. Both forms evaluate to the same model id per response.
+    """
+    if correlated:
+        aliased = f"{response_alias}.event_id"
+
+        def has(key_sql: str) -> str:
+            return (
+                "EXISTS (SELECT 1 FROM attributes a_u"
+                f" WHERE a_u.target_kind = 'response' AND a_u.target_id = {aliased}"
+                f" AND a_u.scope = 'provider' AND a_u.key {key_sql})"
+            )
+
+        billed = has(f"= '{BILLED_MODEL_ATTRIBUTE}'")
+        unallocated = has(f"IN ('{UNALLOCATED_MODEL_USAGE_ATTRIBUTE}', '{SESSION_COVERED_RESPONSE_ATTRIBUTE}')")
+        return f"""CASE WHEN {unallocated} THEN NULL
+        WHEN {billed} THEN (
+            SELECT m_bill.id FROM attributes a_bill JOIN models m_bill ON m_bill.raw_name = a_bill.value
+            WHERE a_bill.target_kind = 'response' AND a_bill.target_id = {aliased}
+              AND a_bill.key = '{BILLED_MODEL_ATTRIBUTE}' AND a_bill.scope = 'provider'
+        ) ELSE {response_alias}.model_id END"""
     return f"""CASE WHEN {response_alias}.event_id IN (
         SELECT target_id FROM attributes
         WHERE key IN ('{UNALLOCATED_MODEL_USAGE_ATTRIBUTE}', '{SESSION_COVERED_RESPONSE_ATTRIBUTE}') AND target_kind = 'response' AND scope = 'provider'
@@ -208,15 +263,16 @@ def true_input_sql(response_alias: str = "r") -> str:
     return f"(({uncached}) + {r}.cache_read + {r}.cache_creation)"
 
 
-def response_usage_sql(where: str) -> str:
+def response_usage_sql(where: str, *, correlated_model_ids: bool = False) -> str:
     """A flatten of response events with the columns :func:`true_input_sql` reads.
 
     Use as ``FROM ({response_usage_sql("e.conversation_id = ?")}) r``. The cache
     components are correlated lookups on ``idx_attributes_key``, so a flatten scoped
     to one conversation reads only its responses' attributes (the whole-corpus
     rollup keeps its grouped joins). Exposes ``id``, ``conversation_id``,
-    ``parent_id``, ``timestamp``, ``sequence``, ``input_tokens``, ``output_tokens``,
-    ``source``, ``harness_name``, ``cache_read`` and ``cache_creation``.
+    ``parent_id``, ``timestamp``, ``sequence``, ``billed_model_id``,
+    ``provider_id``, ``input_tokens``, ``output_tokens``, ``source``,
+    ``harness_name``, ``cache_read`` and ``cache_creation``.
 
     ``where`` sees the response as ``e`` (and ``er``). The joined tables use
     ``usage_``-prefixed aliases so a correlated caller's ``c`` (``e.conversation_id
@@ -232,8 +288,9 @@ def response_usage_sql(where: str) -> str:
 
     return (
         "SELECT e.id, e.conversation_id, e.parent_id, e.timestamp, e.sequence,"
-        f" {usage_model_id_sql()} AS billed_model_id,"
-        " er.input_tokens, er.output_tokens, usage_h.source AS source, usage_h.name AS harness_name,"
+        f" {usage_model_id_sql(correlated=correlated_model_ids)} AS billed_model_id,"
+        " er.input_tokens, er.output_tokens, er.provider_id, usage_h.source AS source,"
+        " usage_h.name AS harness_name,"
         f" {cache('cache_read_input_tokens')} AS cache_read,"
         f" {cache('cache_creation_input_tokens')} AS cache_creation"
         " FROM events e JOIN event_response er ON er.event_id = e.id"
@@ -243,14 +300,20 @@ def response_usage_sql(where: str) -> str:
     )
 
 
-def model_usage_sql(conversation_filter: str) -> str:
+def model_usage_sql(conversation_filter: str, *, correlated_model_ids: bool = False) -> str:
     """Live response counts and per-model usage, overlaid with whole-session observations.
 
     The filter is a SQL comparison on a conversation ID (e.g. `= ?1` or `= c.id`).
     Summaries can supply a model that has no response. Each observed direction,
     including a measured zero, takes precedence independently.
+
+    ``correlated_model_ids`` reaches :func:`response_usage_sql`: pass it when the
+    filter scopes to a handful of conversations, or the billed-model lookups read
+    every attribute row of their keys regardless of the scope.
     """
-    response_facts = response_usage_sql(f"e.conversation_id {conversation_filter}")
+    response_facts = response_usage_sql(
+        f"e.conversation_id {conversation_filter}", correlated_model_ids=correlated_model_ids
+    )
     return f"""
         WITH facts AS (
             SELECT r.conversation_id, r.billed_model_id AS model_id,

@@ -611,6 +611,10 @@ def test_db(tmp_path):
     )
     insert_response_content(conn, response2_id, 0, "text", '{"text": "Python is a programming language."}')
 
+    # The derived tier, as every real bulk writer leaves it: the statistics reads
+    # (counts, top tools) come from it, so a fixture that skips this measures an
+    # empty tier rather than a corpus. `make_db` does the same for the same reason.
+    rebuild_rollups(conn)
     conn.commit()
     conn.close()
 
