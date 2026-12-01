@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.1] - 2026-12-01
+
+### Fixed
+
+- Regenerated `docs/reference/api.md` and `docs/reference/cli.md` under canonical
+  Python 3.12 so CI docs checks pass.
+- Updated embeddings lifecycle tests to assert the v3 embeddings schema version
+  introduced in 0.15.0 (`publish.yml` gated `v0.15.0` before PyPI release).
+
 ## [0.15.0] - 2026-12-01
 
 ### Upgrading
@@ -2298,7 +2307,8 @@ Initial public release.
 
 ---
 
-[Unreleased]: https://github.com/kgruel/siftd/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/kgruel/siftd/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/kgruel/siftd/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/kgruel/siftd/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/kgruel/siftd/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/kgruel/siftd/compare/v0.13.0...v0.13.1
