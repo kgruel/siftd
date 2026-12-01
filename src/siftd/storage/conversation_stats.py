@@ -15,7 +15,6 @@ from siftd.storage.sql_helpers import fallback_session_model_sql, scoped_convers
 
 _TABLE = "conversation_stats"
 _ROLLUP = "usage_by_conv_model"
-_LEGACY_INSERT_TRIGGER = "tr_conversation_stats_legacy_insert"
 
 # Older writers name their columns, so this defaults to 0 on every legacy
 # rebuild. Current writers explicitly store 1, including for zero tool calls.
@@ -56,37 +55,9 @@ def ensure_conversation_stats_table(conn: sqlite3.Connection, *, commit: bool = 
     return not _ADDITIVE_COLUMNS.keys() <= columns
 
 
-def _has_rollup_writer_guard(conn: sqlite3.Connection) -> bool:
-    return conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?",
-        (_LEGACY_INSERT_TRIGGER,),
-    ).fetchone() is not None
-
-
-def ensure_rollup_writer_guard(conn: sqlite3.Connection) -> bool:
-    """Install the legacy writer trigger after the rollup flag table exists."""
-    if _has_rollup_writer_guard(conn):
-        return False
-    ensure_conversation_stats_table(conn)
-    # Advance the generation even if ingest has already marked the tier
-    # dirty. Its pending delta cannot vouch for the legacy writer's changes.
-    conn.execute(f"""
-        CREATE TRIGGER {_LEGACY_INSERT_TRIGGER}
-        AFTER INSERT ON {_TABLE}
-        WHEN NEW.maintains_tool_stats = 0
-        BEGIN
-            INSERT INTO derived_state (name, dirty, generation) VALUES ('{ROLLUPS}', 1, 1)
-                ON CONFLICT(name) DO UPDATE SET dirty = 1, generation = generation + 1;
-        END
-    """)
-    return True
-
-
 def stats_rollups_current(conn: sqlite3.Connection) -> bool:
     """Whether stats may read the rollups without checking the source events."""
-    # A clean flag from a database without the trigger offers no protection
-    # against a legacy rewrite that happened before this version opened it.
-    return not is_dirty(conn, ROLLUPS) and _has_rollup_writer_guard(conn)
+    return not is_dirty(conn, ROLLUPS)
 
 
 def has_tool_call_count_column(conn: sqlite3.Connection) -> bool:

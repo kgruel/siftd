@@ -492,13 +492,18 @@ class TestIngestPath:
         assert is_dirty(conn, ROLLUPS) is False
         _assert_matches_rebuild(conn)
 
-    def test_incremental_ingest_matches_a_rebuild(self, tmp_path, project):
+    def test_incremental_ingest_matches_a_rebuild(self, tmp_path, project, monkeypatch):
         conn = sq.create_database(tmp_path / "siftd.db")
         ingest_all(conn, [_aider_at(project)])
         before = _snapshot(conn)
 
+        def unexpected_rebuild(*args, **kwargs):
+            pytest.fail("a clean ingest should use a conversation-scoped delta")
+
         _append(project, _SESSION_TWO)  # a new session, one new conversation
-        ingest_all(conn, [_aider_at(project)])
+        with monkeypatch.context() as patch:
+            patch.setattr("siftd.storage.usage_rollup.rebuild_rollups", unexpected_rebuild)
+            ingest_all(conn, [_aider_at(project)])
 
         after = _snapshot(conn)
         assert after != before, "the new conversation must reach the tier"
@@ -677,7 +682,8 @@ class TestIngestPath:
 
         derived = [
             sql for sql in seen
-            if "usage_by_conv_model" in sql or "conversation_stats" in sql
+            if "usage_by_conv_model" in sql
+            or ("conversation_stats" in sql and "sqlite_master" not in sql)
         ]
         assert derived == []
         assert _snapshot(conn) == before
@@ -772,6 +778,47 @@ class TestConcurrentWriters:
         assert is_dirty(conn, ROLLUPS) is False
         _assert_matches_rebuild(conn)
 
+    @pytest.mark.parametrize("outcome", ["commit", "rollback", "reset-then-commit"])
+    def test_legacy_commit_during_a_current_delta(self, tmp_path, project, outcome):
+        from contextlib import closing
+
+        db = tmp_path / "siftd.db"
+        with closing(sq.create_database(db)) as conn:
+            ingest_all(conn, [_aider_at(project)])
+            cid = conn.execute("SELECT id FROM conversations").fetchone()[0]
+            assert not is_dirty(conn, ROLLUPS)
+            _append(project, _SESSION_TWO)
+            ran = False
+
+            def legacy_write(source, status):
+                nonlocal ran
+                if ran or status.startswith("skipped"):
+                    return
+                ran = True
+                assert is_dirty(conn, ROLLUPS), "the current writer already has a pending delta"
+                if outcome == "reset-then-commit":
+                    # A current rebuild in another process can reset generations.
+                    # The legacy write's bump can then match the live delta's
+                    # expected count, but it is still not covered by that delta.
+                    with closing(sq.open_database(db)) as rebuild:
+                        rebuild_rollups(rebuild, commit=True)
+                with closing(sqlite3.connect(db)) as legacy:
+                    legacy.execute(
+                        "INSERT INTO events (id, conversation_id, kind, timestamp)"
+                        " VALUES ('legacy-prompt', ?, 'prompt', '2026-01-01')", (cid,),
+                    )
+                    if outcome == "rollback":
+                        legacy.rollback()
+                    else:
+                        legacy.commit()
+
+            ingest_all(conn, [_aider_at(project)], on_file=legacy_write)
+            assert ran
+            assert is_dirty(conn, ROLLUPS) == (outcome != "rollback")
+            ingest_all(conn, [_aider_at(project)])  # no-op on disk
+            assert not is_dirty(conn, ROLLUPS)
+            _assert_matches_rebuild(conn)
+
     def test_an_untouched_scope_still_settles(self, tmp_path, project):
         """The common case keeps clearing: no other connection, clean at entry."""
         db = tmp_path / "siftd.db"
@@ -784,12 +831,16 @@ class TestConcurrentWriters:
 
 
 class TestMergePath:
-    def test_a_new_conversation_matches_a_rebuild(self, tmp_path):
-        target = tmp_path / "target.db"
-        make_db(target, conversations=[{"external_id": "existing"}])
+    def test_a_new_conversation_matches_a_rebuild(self, tmp_path, monkeypatch):
+        target = _merge_source(tmp_path / "target.db", ["existing"])
         source = _merge_source(tmp_path / "source.db", ["incoming"])
 
-        stats = merge_database(target, source)
+        def unexpected_rebuild(*args, **kwargs):
+            pytest.fail("a clean merge should use a conversation-scoped delta")
+
+        with monkeypatch.context() as patch:
+            patch.setattr("siftd.storage.usage_rollup.rebuild_rollups", unexpected_rebuild)
+            stats = merge_database(target, source)
 
         assert stats["conversations"] == 1
         assert "_rollup_conversation_ids" not in stats, "the private key must not leak"

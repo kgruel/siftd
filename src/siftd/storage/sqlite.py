@@ -29,7 +29,18 @@ from siftd.ids import ulid as _ulid
 from siftd.model_names import parse_model_name
 from siftd.storage.attributes import set_attribute
 from siftd.storage.blobs import reset_blob_batch
-from siftd.storage.derived_state import FTS, ROLLUPS, dirty_scope, ensure_derived_state, mark_dirty
+from siftd.storage.derived_state import (
+    FTS,
+    ROLLUPS,
+    dirty_scope,
+    ensure_derived_state,
+    ensure_derived_state_table,
+    ensure_rollup_writer_guard,
+    is_dirty,
+    mark_dirty,
+    record_rollup_store,
+    uncovered_rollup_inputs,
+)
 from siftd.storage.events import (
     ensure_event_tool_call_triggers,
     ensure_polymorphic_cleanup_triggers,
@@ -38,7 +49,14 @@ from siftd.storage.events import (
     insert_event_response,
     insert_event_tool_call,
 )
-from siftd.storage.fts import ensure_fts_table, index_conversations, reconcile_fts_state
+from siftd.storage.fts import (
+    ROWID_ALIGNMENT,
+    ensure_fts_table,
+    index_conversations,
+    mark_rowids_aligned,
+    prune_deleted_conversations,
+    reconcile_fts_state,
+)
 from siftd.storage.links import insert_conversation_link
 from siftd.storage.queries import ensure_workspace_pins_table
 from siftd.storage.search_log import ensure_search_log_tables
@@ -450,6 +468,10 @@ def open_database(
             _migrate_add_file_stat_columns(conn)
             _migrate_add_branch_column(conn)
             ensure_fts_table(conn)
+            # An out-of-band DROP may have removed the flag table but left
+            # triggers on pricing (and other inputs) referring to it. Restore
+            # the table before mutating any protected inputs.
+            ensure_derived_state_table(conn)
             prices_changed = ensure_pricing_table(conn)
             ensure_canonical_tools(conn)
             ensure_content_blobs_table(conn)
@@ -488,30 +510,20 @@ def open_database(
             # content writes, so rollback keeps them in step, and re-counting on
             # every write-open would charge each search's capture open for a
             # fact a rebuild has to resolve anyway.
-            # Before the reconcile: a database whose index predates rowid
-            # alignment asks for the rebuild that establishes it, and this is the
-            # open that honours that kind of request (see the helper).
             if ensure_derived_state(conn):
+                # Reconciliation checks coverage, not rowids. Missing triggers
+                # can hide an old writer's unaligned inserts even when FTS is clean.
+                if not is_dirty(conn, ROWID_ALIGNMENT):
+                    mark_dirty(conn, ROWID_ALIGNMENT)
                 reconcile_fts_state(conn)
-                # A freshly created index is aligned by definition — no documents to
-                # renumber, and every later write carries an explicit rowid. Record
-                # the claim so a new database (and every test fixture) never pays a
-                # verification pass for an index that has nothing to prove. Two O(1)
-                # probes; no rebuild, no drift count, so this stays a cheap open.
-                from siftd.storage.fts import mark_rowids_aligned, rowids_aligned
-
-                if (
-                    not rowids_aligned(conn)
-                    and conn.execute("SELECT 1 FROM content_fts LIMIT 1").fetchone()
-                    is None
-                ):
+                # An empty index has no documents to renumber. Non-empty indexes
+                # get their alignment claim only on a maintenance path.
+                if conn.execute("SELECT 1 FROM content_fts LIMIT 1").fetchone() is None:
                     mark_rowids_aligned(conn)
 
-            # Install the trigger only after migrations and the flag table exist.
+            # Install the witnesses only after migrations and the flag table exist.
             # An empty projection or a previously unguarded tier needs a full
             # rebuild. Leave that to maintenance even on a non-ingest write-open.
-            from siftd.storage.conversation_stats import ensure_rollup_writer_guard
-
             guard_added = ensure_rollup_writer_guard(conn)
 
             # A changed price re-derives cost for every conversation that uses the
@@ -717,10 +729,7 @@ def vacuum_database(path: Path) -> None:
         # VACUUM may renumber the rowids of a table without an INTEGER PRIMARY KEY,
         # and `event_content` has a TEXT one — so a vacuum is exactly the event that
         # can move content rowids out from under an index that recorded them. Drop
-        # the claim rather than verify it: the next write rebuilds and re-records.
-        from siftd.storage.derived_state import FTS, mark_dirty
-        from siftd.storage.fts import ROWID_ALIGNMENT
-
+        # the claim rather than verify it: maintenance can rebuild and re-record it.
         mark_dirty(conn, ROWID_ALIGNMENT)
         mark_dirty(conn, FTS)
         refresh_planner_stats(conn, full=True, commit=True)
@@ -3595,6 +3604,10 @@ def store_conversation(
             next call returns an id that no longer exists. Ingest clears it on every
             rollback (``_Run.invalidate_lookups``).
     """
+    # Take the writer lock before trusting the FTS snapshot. Ingest already
+    # holds it; standalone stores may arrive without an active transaction.
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     model_cache = _lookup_cache
     harness_id = harness_id_for_conversation(conn, conversation, _cache=model_cache)
 
@@ -3622,6 +3635,13 @@ def store_conversation(
         workspace_id = get_or_create_workspace(
             conn, conversation.workspace_path, conversation.started_at, _identity_cache=_workspace_cache
         )
+
+    # Claim only the input witness raised by *this* conversation. The snapshot
+    # must be under the writer lock, and after vocabulary writes: a change to
+    # existing harness/model metadata is not local to this conversation.
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    was_uncovered = uncovered_rollup_inputs(conn)
 
     # Create conversation
     conversation_id = insert_conversation(
@@ -3685,14 +3705,12 @@ def store_conversation(
 
     # One index write for the whole conversation, after every event_content row
     # it owns exists. Insert-only: this conversation id was minted above.
-    index_conversations(conn, [conversation_id])
-    fts_scope.settle(conn)
+    index_conversations(conn, [conversation_id], scope=fts_scope)
+    fts_scope.settle(conn, own_bumps=0)
 
-    # This conversation's usage rows are not in the rollup yet. Flag it here as
-    # well as at the end of a batch, because the caller commits content before it
-    # maintains the tier: a run killed in between would otherwise leave committed
-    # conversations that nothing records as needing a rollup.
-    mark_dirty(conn, ROLLUPS)
+    # The caller can commit before maintaining the tier. Leave one generation
+    # bump behind for this conversation and preserve any earlier unknown write.
+    record_rollup_store(conn, was_uncovered=was_uncovered)
 
     if commit:
         conn.commit()
@@ -3860,94 +3878,23 @@ def delete_conversations(conn: sqlite3.Connection, conversation_ids: Sequence[st
         return
     ids = [(cid,) for cid in conversation_ids]
 
-    # This closure removes a conversation's content *and* its index rows, so it
-    # leaves the index a function of what remains — it can settle the flag it
-    # set. Same rule as ``store_conversation``: only if the flag was clean
-    # entering, since anything already dirty is someone else's uncovered write.
-    fts_scope = dirty_scope(conn, FTS)
-
-    # One temp table, and each DELETE below runs exactly once against it. Both
-    # halves of that matter. It sidesteps SQLITE_MAX_VARIABLE_NUMBER (a
-    # replacing merge can carry thousands of ids against a historical floor of
-    # 999), and — the expensive half — it keeps the `content_fts` delete to a
-    # single pass. `content_fts.conversation_id` is FTS5 UNINDEXED, so any
-    # predicate on it scans the whole index; chunking the ids would multiply
-    # that scan by the number of chunks rather than dividing the work. #49
-    # measured that exact mistake at 34 passes ≈ 6-10s against one pass ≈ 0.2s,
-    # and the first cut of this function reproduced it.
+    # One staged scope avoids the bind limit and keeps even the unaligned FTS
+    # fallback to a single pass. Prune before the cascade, while ownership can
+    # still be checked against the content rows.
     conn.execute("CREATE TEMP TABLE IF NOT EXISTS _deleting_convs (id TEXT PRIMARY KEY)")
-    conn.execute("DELETE FROM _deleting_convs")
-    conn.executemany("INSERT OR IGNORE INTO _deleting_convs VALUES (?)", ids)
-
-    from siftd.storage.fts import ROWID_ALIGNMENT, rowids_aligned
-
-    aligned = rowids_aligned(conn)
-    if aligned:
-        # The cheap half: capture (rowid, content id) *before* the cascade removes
-        # the content rows. The index insert writes `content_fts.rowid =
-        # event_content.rowid`, so afterwards these rowids name exactly the rows to
-        # delete — FTS5 rowid lookups, O(conversation), instead of a predicate on
-        # the UNINDEXED `conversation_id`, which reads the whole index.
-        conn.execute("DROP TABLE IF EXISTS temp._deleting_content")
-        conn.execute(
-            "CREATE TEMP TABLE _deleting_content (rowid INTEGER PRIMARY KEY, id TEXT NOT NULL)"
-        )
-        conn.execute(
-            "INSERT INTO _deleting_content (rowid, id)"
-            " SELECT ec.rowid, ec.id FROM event_content ec"
-            " JOIN events e ON e.id = ec.event_id"
-            " WHERE e.conversation_id IN (SELECT id FROM _deleting_convs)"
-        )
     try:
-        # FTS index entries first: a virtual table supports neither CASCADE nor
-        # triggers, and is invisible to `PRAGMA foreign_key_check`, so nothing
-        # would ever report these rows as orphaned.
-        if aligned:
-            # The delete checks itself. `event_content_id` must be one of *our*
-            # captured content ids, so a rowid that names some other conversation's
-            # index row — alignment broken by an old build, a VACUUM that renumbered
-            # `event_content`, a rebuild that died halfway — is left alone rather
-            # than deleted. Worst case is a stale row this pass did not remove,
-            # which the leftovers check below turns into a dirty flag; deleting a
-            # stranger's row would be silent search corruption, which is worse than
-            # any amount of slowness.
-            conn.execute(
-                "DELETE FROM content_fts WHERE rowid IN (SELECT rowid FROM _deleting_content)"
-                " AND event_content_id IN (SELECT id FROM _deleting_content)"
-            )
-        else:
-            conn.execute(
-                "DELETE FROM content_fts"
-                " WHERE conversation_id IN (SELECT id FROM _deleting_convs)"
-            )
-        # CASCADE handles events and all event_* children;
-        # tr_polymorphic_conversations_cleanup cleans tag_assignments/attributes for the
-        # conversation row, and tr_polymorphic_events_cleanup fires for each cascaded event row.
+        conn.execute("DELETE FROM _deleting_convs")
+        conn.executemany("INSERT OR IGNORE INTO _deleting_convs VALUES (?)", ids)
+        # Only clear our own cascade's dirty flag, never an earlier write or a
+        # mismatch the prune finds. The temp writes above start the transaction.
+        fts_scope = dirty_scope(conn, FTS)
+        prune_deleted_conversations(conn, "_deleting_convs")
         conn.execute(
             "DELETE FROM conversations WHERE id IN (SELECT id FROM _deleting_convs)"
         )
-        leftover = 0
-        if aligned:
-            # Anything of ours still indexed means the rowid path did not reach it
-            # (misalignment, or a row that could not be matched). Counted here and
-            # acted on *after* the scope settles, so the close of this function is
-            # not the thing that clears the flag it just raised.
-            leftover = conn.execute(
-                "SELECT COUNT(*) FROM content_fts"
-                " WHERE event_content_id IN (SELECT id FROM _deleting_content)"
-            ).fetchone()[0]
     finally:
-        conn.execute("DROP TABLE _deleting_convs")
-        conn.execute("DROP TABLE IF EXISTS temp._deleting_content")
-    fts_scope.settle(conn)
-    if aligned and leftover:
-        # The index is no longer trustworthy for rowid addressing: flag the drift
-        # and the alignment so the repair path (a full rebuild with explicit
-        # rowids) runs and re-establishes both.
-        from siftd.storage.derived_state import mark_dirty
-
-        mark_dirty(conn, FTS)
-        mark_dirty(conn, ROWID_ALIGNMENT)
+        conn.execute("DROP TABLE temp._deleting_convs")
+    fts_scope.settle(conn, own_bumps=0)
 
 
 def delete_conversation(conn: sqlite3.Connection, conversation_id: str) -> None:

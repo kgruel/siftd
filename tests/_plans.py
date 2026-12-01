@@ -51,8 +51,8 @@ def _relations(sql: str) -> dict[str, tuple[str, str]]:
 def _main_scans(sql: str, plan: list[str], *, exempt: frozenset[str] = frozenset()) -> list[str]:
     """Plan lines that SCAN a relation this module treats as corpus-sized.
 
-    ``exempt`` names relations the caller has a stated reason to allow (the merge
-    tests exempt the FTS index, which has no rowid mapping to prune by).
+    ``exempt`` names relations the caller has a stated reason to allow. The
+    merge tests check FTS separately: SQLite labels its rowid seeks as SCAN.
     """
     relations = _relations(sql)
     src_tables = {table for schema, table in relations.values() if schema == "src"}

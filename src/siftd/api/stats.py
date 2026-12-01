@@ -324,8 +324,8 @@ def effective_db_mtime_ns(db_path: Path | None = None) -> int:
 # keeps doing so until a checkpoint, which a busy server may never reach.
 # `-shm` is deliberately absent: it moves on every reader's read mark.
 _Witness = tuple[int, int, int, int]
-# Earlier caches could contain statistics computed from unmaintained rollups.
-_STATS_CACHE_VERSION = 1
+# Earlier caches could contain statistics computed before input writes were witnessed.
+_STATS_CACHE_VERSION = 2
 
 
 def _pair_stat(path: Path) -> tuple[int, int]:

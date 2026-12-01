@@ -148,6 +148,7 @@ def merge_database(
         # entry is the precondition (see storage/derived_state.py) — a merge
         # cannot vouch for writes it did not make.
         fts_scope = dirty_scope(conn, FTS)
+        rollups_were_dirty = is_dirty(conn, ROLLUPS)
 
         stats = _merge_attached(conn, replace=replace, user_id=user_id)
         rollup_ids = stats.pop("_rollup_conversation_ids", [])
@@ -191,8 +192,12 @@ def merge_database(
                 conn,
                 conversation_ids=fts_ids,
                 prune=not set(fts_ids) <= already_indexed,
+                scope=fts_scope,
             )
-            fts_scope.settle(conn)
+            # Content triggers only toggle the flag. A nested replacement prune
+            # can discover an alignment mismatch and bump its generation; that
+            # finding must survive this scoped write.
+            fts_scope.settle(conn, own_bumps=0)
 
         # Maintain the derived usage tier for what this merge wrote, in this same
         # transaction when the tier was current at entry: the delta covers exactly
@@ -201,15 +206,16 @@ def merge_database(
         # dirty (a writer that indexes nothing, an upgrade, a changed price) the
         # merge cannot know what else is stale -- leave it set and let the
         # post-commit rebuild repair the whole tier.
-        if not dry_run and rollup_ids and not is_dirty(conn, ROLLUPS):
+        if not dry_run and rollup_ids and not rollups_were_dirty:
             from siftd.storage.usage_rollup import refresh_rollups
 
             refresh_rollups(conn, rollup_ids)
             mark_clean(conn, ROLLUPS)
 
-        # A database pulled from a server that predates the rowid claim arrives
-        # unaligned; a push is where Θ(corpus) is already accepted, so establish it
-        # here rather than in whoever's next search. A no-op probe once aligned.
+        # Partial writes above use FTS5 allocation until alignment is proven.
+        # Establish it here, where Θ(corpus) upgrade work is accepted, not in
+        # whoever's next search. If a scoped write found drift, leave the flags
+        # for the repair path instead of claiming the rest of the index is sound.
         if not dry_run:
             from siftd.storage.fts import realign_fts_rowids
 

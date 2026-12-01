@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 225 | 3952 |
+| `tests/` | 225 | 3961 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 19 | 105 |
 | `tests/cli/` | 31 | 700 |
@@ -202,7 +202,7 @@ docstring so its row is meaningful.
 | [test_follow.py](test_follow.py) | 23 | Tests for siftd.peek.follow — live session following utilities. |
 | [test_formatters.py](test_formatters.py) | 43 | Tests for output formatters and format registry. |
 | [test_fts_h1.py](test_fts_h1.py) | 37 | Tests for H1: R9 (FTS5 sanitization), H11 (short tokens), H28 (exception narrowing). |
-| [test_fts_prune.py](test_fts_prune.py) | 13 | The rowid-addressed FTS prune: fast, and incapable of deleting a stranger. |
+| [test_fts_prune.py](test_fts_prune.py) | 16 | The rowid-addressed FTS prune: fast, and incapable of deleting a stranger. |
 | [test_fts_rebuild_on_push.py](test_fts_rebuild_on_push.py) | 9 | Merged content is searchable, on every path and at every setting. |
 | [test_gen_docs_cli.py](test_gen_docs_cli.py) | 4 | Tests for the cli target of scripts/gen_docs.py (parser-introspection generator). |
 | [test_gen_docs_exceptions.py](test_gen_docs_exceptions.py) | 4 | Tests for the exceptions target of scripts/gen_docs.py (taxonomy reference). |
@@ -235,7 +235,7 @@ docstring so its row is meaningful.
 | [test_merge.py](test_merge.py) | 41 | Tests for siftd db merge — importing a slice into the main database. |
 | [test_merge_blob_gc.py](test_merge_blob_gc.py) | 2 | D2 — orphan content_blob GC on merge. |
 | [test_merge_owner_scope.py](test_merge_owner_scope.py) | 3 | Multi-tenant write-IDOR guard for the merge path (S0/S1/D1). |
-| [test_merge_scope.py](test_merge_scope.py) | 10 | A push must cost what the slice costs, not what the database costs. |
+| [test_merge_scope.py](test_merge_scope.py) | 13 | A push must cost what the slice costs, not what the database costs. |
 | [test_migrations.py](test_migrations.py) | 74 | Tests for siftd storage migration paths. |
 | [test_mmr.py](test_mmr.py) | 12 | Tests for MMR diversity reranking in search.py. |
 | [test_mmr_focus.py](test_mmr_focus.py) | 1 | — |
@@ -275,7 +275,7 @@ docstring so its row is meaningful.
 | [test_readonly.py](test_readonly.py) | 21 | Tests for read-only database mode. |
 | [test_receive.py](test_receive.py) | 18 | Tests for siftd db receive — create-or-merge from a source database. |
 | [test_resources.py](test_resources.py) | 16 | Tests for siftd.api.resources — adapter/query/formatter copy operations. |
-| [test_rollup_delta.py](test_rollup_delta.py) | 45 | Delta-maintained rollups must equal what a full rebuild derives, row for row. |
+| [test_rollup_delta.py](test_rollup_delta.py) | 46 | Delta-maintained rollups must equal what a full rebuild derives, row for row. |
 | [test_row.py](test_row.py) | 14 | Tests for siftd.output.row — the shared row atom. |
 | [test_safecall.py](test_safecall.py) | 6 | Tests for siftd.safecall — safe operations with structured error handling. |
 | [test_scanner.py](test_scanner.py) | 30 | Tests for siftd.peek.scanner — session discovery utilities. |
@@ -339,7 +339,7 @@ docstring so its row is meaningful.
 | [test_transcript_tags.py](test_transcript_tags.py) | 3 | WS3: element tag chips in CLI conversation-detail transcripts. |
 | [test_turn_fold.py](test_turn_fold.py) | 40 | One fold from stored events to turns, and the preamble made visible on every read surface. |
 | [test_unified_search.py](test_unified_search.py) | 20 | Tests for unified search command with auto-selection. |
-| [test_upgrade_reads.py](test_upgrade_reads.py) | 19 | Reads must work on a database the current build has never written. |
+| [test_upgrade_reads.py](test_upgrade_reads.py) | 21 | Reads must work on a database the current build has never written. |
 | [test_usage_read_sites.py](test_usage_read_sites.py) | 7 | Read-site regressions for the S2 rollup re-point (api.stats). |
 | [test_usage_rollup.py](test_usage_rollup.py) | 10 | Tests for the usage_by_conv_model rollup — the keystone derived tier. |
 | [test_usage_rollup_cache.py](test_usage_rollup_cache.py) | 6 | v10 cache-coherence: the rollup folds Anthropic cache tokens into the usage |

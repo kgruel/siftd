@@ -352,7 +352,10 @@ class TestAbsence:
         conv_id = _scaffold(db)
         rebuild_fts_index(db)
         assert get_fts_sync_status(db) == {"orphaned_count": 0, "missing_count": 0}
-        for name in TRIGGER_NAMES:
+        triggers = db.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%derived_state%'"
+        ).fetchall()
+        for (name,) in triggers:
             db.execute(f"DROP TRIGGER {name}")
         db.execute("DROP TABLE derived_state")
         db.execute("DELETE FROM conversations WHERE id = ?", (conv_id,))

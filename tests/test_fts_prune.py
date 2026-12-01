@@ -12,9 +12,8 @@ and the tests here are mostly about what happens when it is false:
 
 * a rowid that names someone else's index row must not be deleted (`TestMisaligned`)
   — the delete carries `event_content_id IN (<ours>)` and a stranger cannot pass it;
-* a leftover in our own set means the fast path did not do its job, so both the
-  drift flag and the alignment marker go dirty and the repair path rebuilds
-  (`TestLeftovers`);
+* a failed ownership/coverage probe falls back to a scoped scan and dirties
+  both flags, even inside a replacement (`TestPruneMismatch`);
 * `siftd db vacuum` may renumber `event_content` (TEXT primary key, so its rowids
   are not stable), and drops the claim rather than guessing (`TestVacuum`).
 """
@@ -22,18 +21,28 @@ and the tests here are mostly about what happens when it is false:
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 
 import pytest
+from conftest import make_conversation, make_db, make_test_adapter
 
-from conftest import make_db
+from siftd.api import search_chunks
+from siftd.ingestion.orchestration import ingest_all
 from siftd.storage.derived_state import FTS, is_dirty, mark_dirty
 from siftd.storage.fts import (
     ROWID_ALIGNMENT,
     realign_fts_rowids,
     rebuild_fts_index,
+    reconcile_fts_state,
     rowids_aligned,
 )
-from siftd.storage.sqlite import delete_conversations, open_database, vacuum_database
+from siftd.storage.sqlite import (
+    delete_conversations,
+    insert_prompt_content,
+    open_database,
+    store_conversation,
+    vacuum_database,
+)
 
 
 def _corpus(path, conversations) -> None:
@@ -164,7 +173,7 @@ class TestMisaligned:
             # The victim's rows had been replaced by the thief's, so nothing of the
             # victim was actually indexed: the guarded delete must remove *nothing*.
             assert after == before, "the fast path deleted rows it did not own"
-            # ... and the leftovers of its own set are what it reports.
+            # The mismatch stays recorded even if the scope started clean.
             assert is_dirty(conn, FTS) is True
             assert is_dirty(conn, ROWID_ALIGNMENT) is True
         finally:
@@ -218,9 +227,9 @@ class TestMisaligned:
             conn.close()
 
 
-class TestLeftovers:
-    def test_a_leftover_dirty_flags_both_markers(self, db):
-        """If the fast path leaves one of ours behind, the repair path must run."""
+class TestPruneMismatch:
+    def test_a_displaced_doc_falls_back_and_dirties_both_markers(self, db):
+        """A bounded probe misses one of ours; the scan still removes it."""
         conn = open_database(db)
         try:
             victim = _conv_id(db, "c1")
@@ -236,18 +245,85 @@ class TestLeftovers:
             conn.commit()
             assert is_dirty(conn, FTS) is True
             assert is_dirty(conn, ROWID_ALIGNMENT) is True
+            assert not conn.execute(
+                "SELECT 1 FROM content_fts WHERE conversation_id = ?", (victim,)
+            ).fetchone()
         finally:
             conn.close()
 
     def test_a_clean_delete_leaves_the_flags_clean(self, db):
         conn = open_database(db)
         try:
-            delete_conversations(conn, [_conv_id(db, "c1")])
+            victim = _conv_id(db, "c1")
+            prompt = conn.execute(
+                "SELECT id FROM events WHERE conversation_id = ? AND kind = 'prompt'", (victim,)
+            ).fetchone()[0]
+            insert_prompt_content(conn, prompt, 1, "text", "not-json")
+            insert_prompt_content(conn, prompt, 2, "text", '{"text": ""}')
+            rebuild_fts_index(conn)
+            delete_conversations(conn, [victim])
             conn.commit()
             assert is_dirty(conn, FTS) is False
             assert is_dirty(conn, ROWID_ALIGNMENT) is False
         finally:
             conn.close()
+
+
+@pytest.mark.parametrize("claimed", [False, True], ids=["unproven", "bad-claim"])
+def test_a_store_cannot_clobber_or_drop_a_colliding_document(db, claimed):
+    with closing(open_database(db)) as conn, conn:
+        # The next store writes two text blocks. The first rowid is free; the
+        # second already belongs to a different FTS document. A failed explicit
+        # statement must not leak its first insert into the implicit retry.
+        collision = conn.execute("SELECT max(rowid) + 2 FROM event_content").fetchone()[0]
+        conn.execute("UPDATE content_fts SET rowid = ? WHERE text_content = 'zeta'", (collision,))
+        if not claimed:
+            mark_dirty(conn, ROWID_ALIGNMENT)
+        foreign = tuple(conn.execute("SELECT rowid, * FROM content_fts WHERE rowid = ?", (collision,)).fetchone())
+        new_id = store_conversation(conn, make_conversation(prompt_text="addedsafely"))
+        assert conn.execute("""
+            SELECT count(*), count(DISTINCT event_content_id) FROM content_fts
+            WHERE conversation_id = ?
+        """, (new_id,)).fetchone()[:] == (2, 2)
+        assert tuple(conn.execute("SELECT rowid, * FROM content_fts WHERE rowid = ?", (collision,)).fetchone()) == foreign
+        assert is_dirty(conn, FTS) is claimed
+        assert is_dirty(conn, ROWID_ALIGNMENT)
+    assert {hit.conversation_id for hit in search_chunks("addedsafely", db_path=db, mode="fts")} == {new_id}
+
+
+def test_reparse_preserves_a_nested_prune_mismatch(db, tmp_path):
+    source = tmp_path / "chat.jsonl"
+    source.write_text("{}")
+    revision = make_conversation(external_id="reparse", prompt_text="beforeparse")
+    adapter = make_test_adapter(source, parse_fn=lambda _: iter([revision]), harness_log_format="jsonl")
+    with closing(open_database(db)) as conn:
+        assert ingest_all(conn, [adapter]).files_ingested == 1
+        old_id = _conv_id(db, "reparse")
+        assert rowids_aligned(conn)
+        with conn:
+            conn.execute("UPDATE content_fts SET rowid = rowid + 1000 WHERE conversation_id = ?", (old_id,))
+            # Occupy a replacement rowid with an unrelated doc. The nested
+            # delete now sees a foreign row where it expected one of ours.
+            collision = conn.execute("SELECT max(rowid) FROM event_content").fetchone()[0]
+            conn.execute("UPDATE content_fts SET rowid = ? WHERE text_content = 'zeta'", (collision,))
+        revision.prompts[0].content[0].content["text"] = "afterparse"
+        stats = ingest_all(conn, [adapter], reparse=True)
+        assert stats.conversations_replaced == 1 and stats.files_errored == 0
+        assert is_dirty(conn, FTS) and is_dirty(conn, ROWID_ALIGNMENT)
+        assert conn.execute("SELECT text_content FROM content_fts WHERE rowid = ?", (collision,)).fetchone()[0] == "zeta"
+    assert not search_chunks("beforeparse", db_path=db, mode="fts")
+    assert search_chunks("afterparse", db_path=db, mode="fts")
+
+
+def test_coverage_reconciliation_does_not_recertify_an_old_writers_rowids(db):
+    with closing(open_database(db)) as conn, conn:
+        # Simulate a released writer: the content trigger fires, but it writes
+        # an FTS rowid of its own and leaves the existing alignment marker alone.
+        conn.execute("UPDATE event_content SET content = content WHERE rowid = 1")
+        conn.execute("UPDATE content_fts SET rowid = rowid + 1000 WHERE rowid = 1")
+        assert is_dirty(conn, FTS) and not is_dirty(conn, ROWID_ALIGNMENT)
+        assert reconcile_fts_state(conn) is False
+        assert not rowids_aligned(conn)
 
 
 class TestVacuum:

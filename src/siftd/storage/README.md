@@ -4,17 +4,31 @@ This is the only layer that talks to SQLite directly. Everything above it — `a
 
 Three invariants govern any change in this folder. First, write functions take `commit=False` by default: the caller controls the transaction, so batch operations stay atomic — don't sprinkle `conn.commit()` inside store helpers. Second, primary keys are ULIDs everywhere except `content_blobs`, which is keyed by the SHA256 hash of its content (that is what makes deduplication content-addressable). Third, schema changes follow a fixed process: bump `SCHEMA_VERSION` in [sqlite.py](sqlite.py) (currently 16), update [schema.sql](schema.sql), and register a function in the `MIGRATIONS` dict where version *N* migrates a database from *N-1* to *N*; migrations run automatically and idempotently on open. Note that derived-tier tables ([usage_rollup.py](usage_rollup.py), [conversation_stats.py](conversation_stats.py)) are rebuildable projections of the event facts, not sources of truth — treat them accordingly.
 
-Statistics read the derived tier in a single snapshot after checking its dirty
-flag and legacy writer trigger. The trigger uses a defaulted column in
-`conversation_stats` to recognize inserts from 0.14.0, which omit the tool
-statistics fields. It flags those inserts in the same transaction. The first
-write-open installs the trigger and flags the previous projection. Statistics
-use the raw event tables until a full rebuild clears the flag. The additive
-derived schema keeps version 16 so 0.14.0 can still open and write the database.
+The statistics sweep uses the raw tables if the rollup flag is dirty or any
+witness trigger is missing. It checks both in the same snapshot as its reads.
+Write-open installs the witnesses and flags any previously unguarded projection.
+The additive derived schema stays at version 16 so 0.14.0 can still open and
+write the database.
+
+The witnesses cover supported store/replace/merge inputs: conversation and
+event rows (even without content blocks), response and tool payloads, session
+usage and its attributes, and pricing inputs. A whole-conversation deletion
+with foreign keys on cascades the derived rows too, so it needs no repair. A
+separate witness catches completed 0.14.0 stats rebuilds that omit the new tool
+fields, even if nothing in the input changed. Each witness records uncovered
+work in the same transaction as the mutation, once until it is covered; this
+includes a legacy commit made while a current ingest already has a delta
+pending. The current store adopts only its own witness under the writer lock;
+merge covers its slice in the same transaction if the tier was clean at entry.
+A rollback undoes both the facts and their witness. A full rebuild clears an
+uncovered witness, and the next ingest can do that even with no new sources.
+This is not an integrity check for arbitrary edits to the derived tables or
+writes that bypass triggers or foreign keys; doctor compares the projections
+against the raw row counts independently.
 
 A fourth invariant governs reads: every read-only connection in siftd — here, in `embeddings.py`, and in `doctor/` — is opened by `connect_read_only()` in [sqlite.py](sqlite.py), which **derives** immutability from the medium instead of asserting it. Do not hand-roll a `mode=ro` URI. `immutable=1` tells SQLite the file cannot change and to skip all locking and change detection, which is a promise this codebase cannot make about its own database: a reader that asserted it silently answered from the last checkpoint whenever a writer held un-checkpointed commits, and reported corruption in healthy databases when a writer checkpointed mid-scan. The helper tries a plain `mode=ro` open, falls back to `immutable=1` only when the `-shm` sidecar cannot be created — a medium no writer can reach — and refuses even that when a `-wal` or hot `-journal` alongside the file holds state the fallback would silently drop, since `immutable=1` reads only the main file. That last check is deliberately conservative for the WAL and will occasionally refuse a database that would have read fine: whether a WAL's frames are already backfilled is recorded in the `-shm`, which is by definition the file that could not be created, so the bytes alone cannot distinguish a current database from one missing every commit. SQLite resolves the same ambiguity the same way. `tests/architecture/test_readonly_opens.py` enforces the routing rule directly: it enumerates every literal `mode=ro` or `immutable=1` URI under `src/siftd/` and fails on any that is not `connect_read_only` itself or the adapters-SDK carve-out, which stays hand-rolled so the adapter boundary holds. Backups route through the helper too — a backup is precisely the read that must not copy a stale snapshot.
 
-A fifth governs the FTS index: `content_fts` is written only through [fts.py](fts.py), and "is this block indexable" is decided once, by `_INDEXABLE`, for every writer and for the drift check. Ingest's `index_conversations` is insert-only, so a caller that may re-index an existing conversation uses `rebuild_fts_index(conversation_ids=...)`. Every writer of `event_content` must name the function that indexes its rows; `tests/architecture/test_content_index_pairing.py` holds that population by equality.
+A fifth governs the FTS index: `content_fts` is written only through [fts.py](fts.py), and "is this block indexable" is decided once, by `_INDEXABLE`, for every writer and for the drift check. Ingest's `index_conversations` is insert-only, so a caller that may re-index an existing conversation uses `rebuild_fts_index(conversation_ids=...)`. Every writer of `event_content` must name the function that indexes its rows; `tests/architecture/test_content_index_pairing.py` holds that population by equality. Partial writers use explicit content rowids only while the alignment claim is valid; otherwise FTS5 allocates free rowids until maintenance can establish alignment. Deletion verifies ownership and expected coverage at the scoped rowids before pruning, and scans only for unproven alignment or a mismatch. A nested mismatch bumps the FTS generation so an enclosing transaction cannot clear it as part of its own writes.
 
 A sixth governs turns: a turn is an optional prompt plus the responses (and their tool calls) that follow it, and the fold from events to turns, the turn ordinal, and the exchange number live only in [turns.py](turns.py). Membership is the stored parent link (never position or timestamp), order is recorded order, and responses with no parent prompt form the preamble turn, always first. Readers that group events into turns, count them, or map an event to a turn number call it; `tests/architecture/test_turn_fold.py` holds the SQL sites that still ask "which events are prompts" by equality.
 
