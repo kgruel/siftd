@@ -429,6 +429,7 @@ export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prev
     shell,
     model: models.length > 0 && models.some((m) => !prevModels.includes(m)) ? models.join(', ') : '',
     top: '',
+    said: '',
   };
 }
 
@@ -442,20 +443,33 @@ const NONE: XRayView = {
 const measured = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : -1);
 const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0);
 
-/** One row of `turn_metrics.rows`, field by field. */
+/** The harness's own response (Claude Code's `<synthetic>`: an API error, an interrupt): no model wrote it, so it is
+ *  never a model, and the context it reports (0) is no reading. */
+export const SYNTHETIC = '<synthetic>';
+
+/** Who replied in a row: a model (`model`); only the harness (`none`: its context unmeasured, its curve held, the
+ *  readout saying so); or a model whose turn the harness's response closed, its context the harness's 0 (`held`). */
+export function replyOf(r: any): 'model' | 'none' | 'held' {
+  const all: unknown[] = Array.isArray(r?.models) ? r.models : [];
+  if (!all.includes(SYNTHETIC)) return 'model';
+  if (all.every((m) => m === SYNTHETIC)) return 'none';
+  return r?.context_tokens === 0 ? 'held' : 'model';
+}
+
+/** One row of `turn_metrics.rows`, field by field. A `<synthetic>` is no model, and its context no reading. */
 export function metricOf(r: any): TurnMetric {
   const tags = r?.tool_tags !== null && typeof r?.tool_tags === 'object' && !Array.isArray(r.tool_tags) ? Object.entries(r.tool_tags as Record<string, unknown>) : [];
   return {
     turn: typeof r?.turn === 'number' ? Math.trunc(r.turn) : -1,
     at: Date.parse(String(r?.started_at ?? '')) || 0,
     duration: measured(r?.duration_ms),
-    context: measured(r?.context_tokens),
+    context: replyOf(r) === 'model' ? measured(r?.context_tokens) : -1,
     cost: measured(r?.cost),
     cumulative: measured(r?.cumulative_cost),
     responses: count(r?.responses),
     calls: count(r?.tool_calls),
     errors: count(r?.tool_errors),
-    models: Array.isArray(r?.models) ? r.models.map(String) : [],
+    models: Array.isArray(r?.models) ? r.models.map(String).filter((m: string) => m !== SYNTHETIC) : [],
     tags: tags
       .filter(([, n]) => typeof n === 'number' && n > 0)
       .sort((a, b) => (b[1] as number) - (a[1] as number) || (a[0] < b[0] ? -1 : 1))
@@ -486,6 +500,8 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
   const W = w > 0 ? w : DEFAULT_W, H = h > 0 ? h : DEFAULT_H;
   const costBasis = hasMetrics && typeof m.cost_basis === 'string' ? m.cost_basis : '';
   const rows: TurnMetric[] = hasMetrics ? m.rows.map(metricOf) : [];
+  // Who replied in each row (`replyOf`): a turn the harness's response closed is not measured, its curve held.
+  const replies = new Map<TurnMetric | undefined, 'model' | 'none' | 'held'>(rows.map((r, i) => [r, replyOf(m.rows[i])]));
   // The core's own beds, from the same weights (lib/transcript.ts `toTranscript`): a turn's band is its bed's.
   const items = turns.map((t) => itemsOf(Array.isArray(t?.narrative) ? t.narrative : []));
   const show = parseShow('');
@@ -501,7 +517,12 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
   const said = !hasMetrics ? 'NOT MEASURED' : '';
   // CTX: what the model was sent at the turn's last response, on a fixed scale.
   const ctxMax = metric.some((r) => r && r.context > CTX_MAX) ? CTX_LONG : CTX_MAX;
-  const ctxPasses = metric.map((r) => (r && r.context >= 0 ? linear(r.context, ctxMax) : null));
+  // Across a turn the harness closed (an API error, an interrupt) the curve holds its last reading, never dropping to 0.
+  let lastPass: number | null = null;
+  const ctxPasses = metric.map((r) => {
+    if (r && r.context >= 0) return (lastPass = linear(r.context, ctxMax));
+    return (replies.get(r) ?? 'model') !== 'model' ? lastPass : null;
+  });
   const ctxLine = steppedCurve(ctxPasses, top, span, lanes.ctxW, H);
   const ctx: Curve = {
     name: 'CTX', unit: 'TOK', lo: '0', hi: compact(ctxMax).replace('.0', '').toUpperCase(), said: said || (ctxPasses.every((p) => p === null) ? 'NOT MEASURED' : ''),
@@ -546,6 +567,10 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
     const at = r?.at || Date.parse(String(turns[t]?.timestamp ?? '')) || 0;
     const out = readOf(r, calls[t], t === 0 ? (r?.models ?? []) : prevModels, at, offset, costBasis);
     out.top = named.get(t) ?? '';
+    if (replies.get(r) === 'none') {
+      out.said = 'no model reply';
+      if (out.calls === 'no calls') out.calls = '';
+    }
     if (r && r.models.length > 0) prevModels = r.models;
     return out;
   });

@@ -226,7 +226,10 @@ component XRay
                     text r.took
                     text r.cost font-weight=500
                     text `${r.ctx} ctx`
-                  text r.calls class=Fact font-size=11 color="ink.soft"
+                  if r.said != ""
+                    text r.said class=Stamp color="ink.soft" testId="xray-readout-said"
+                  if r.calls != ""
+                    text r.calls class=Fact font-size=11 color="ink.soft"
                   if r.failed != ""
                     text r.failed class=Fact font-size=11 color="ink"
                   if r.shell != ""

@@ -226,6 +226,41 @@ test('formation tops: a compaction, a change of model, a swarm, a run of failure
   expect(tall.read[6]!.calls).toBe('delegated 4');
 });
 
+test('a turn only the harness answered (`<synthetic>`: an API error, an interrupt) is not measured: no top, the curve held, the readout says so (X10)', () => {
+  const SYN: Spec = { models: ['<synthetic>'], ctx: 0, cost: null, ms: 500 };
+  const fable = (ctx: number): Spec => ({ ctx, models: ['claude-fable-5-1'] });
+  const opus = (ctx: number): Spec => ({ ctx, models: ['claude-opus-5-5'] });
+  // The three shapes of the owner's logs: 358,576 / synthetic / 359,955; opus / synthetic / opus; 234K / synthetic 0 /
+  // 266K, the last with a run of them and an empty turn among them, as 01M626BM has at its turns 208 to 218.
+  const shapes: Spec[][] = [
+    [fable(300_000), fable(358_576), SYN, fable(359_955), fable(361_000)],
+    [opus(80_000), opus(82_344), SYN, opus(86_702), opus(91_691)],
+    [opus(230_595), opus(234_232), SYN, { ctx: null, cost: null, models: [] }, SYN, SYN, SYN, opus(266_287), opus(268_787)],
+  ];
+  for (const specs of shapes) {
+    const v = xrayOf(conv(specs), 348, 2000);
+    expect(v.tops.filter((t) => t.kind === 'compacted' || t.kind === 'model'), JSON.stringify(specs[1])).toEqual([]);
+    // The curve never drops to its scale's 0 at the harness's turn: it holds the reading before it.
+    expect(v.ctx.solid).not.toMatch(/(M|H)0\.5[ V]/);
+    const r = v.read[2]!;
+    expect([r.ctx, r.model, r.said, r.calls]).toEqual(['–', '', 'no model reply', '']);
+    // The turn after it is compared with the turn before: the same model, no change to name.
+    expect(v.read[3]!.model).toBe('');
+  }
+  // Held: the synthetic turn's step stands where the turn before it stood.
+  const held = xrayOf(conv(shapes[0]!), 348, 2000);
+  const xs = [...held.ctx.solid.matchAll(/H([0-9.]+)V/g)].map((m) => m[1]);
+  expect(xs[1]).toBe(xs[0]);
+  // A model's turn that the harness's response closed keeps its model, but its context of 0 is the harness's: held too.
+  const mixed = xrayOf(conv([opus(150_000), { ctx: 0, models: ['claude-opus-5-5', '<synthetic>'] }, opus(152_000)]), 348, 2000);
+  expect(mixed.tops).toEqual([]);
+  expect([mixed.read[1]!.ctx, mixed.read[1]!.said]).toEqual(['–', '']);
+  expect(mixed.rows[1]!.models).toEqual(['claude-opus-5-5']);
+  // A real compaction across a harness's turn still stands: the measured turns either side are compared.
+  const real = xrayOf(conv([opus(180_000), SYN, opus(30_000)]), 348, 2000);
+  expect(real.tops.map((t) => [t.turn, t.name])).toEqual([[2, 'COMPACTED']]);
+});
+
 test('the readout\'s family lines wrap inside the log only after a family\'s dot: a family and its count stay whole (X9)', () => {
   const r = readOf(undefined, { families: [4, 2, 2, 3, 1, 0, 0], failed: 0 } as never, [], 0, 0, 'turn');
   expect(r.calls).toBe('ran 4 · read 2 · edited 2 · searched 3 · fetched 1');
