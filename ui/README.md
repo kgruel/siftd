@@ -1434,6 +1434,33 @@ its 30 KB aim. Its papers' sheet first cost 10.3 KB gzip because the Reader
 was compiled twice; as one box the round's X-Ray growth was 4.3 KB. The builders' figures of 265 to 270 KB are the
 journeys' `web-dist` build, which is a different artefact; do not compare them.
 
+**Profile.** Taken afterwards on a quiet machine (load 0.9 to 2.5 for the finished
+build's three runs; the landed Wave 2's third run was at 7.6, from someone else's
+tests), headless Chromium 1440x900, both builds served by the 20,000 stand-in,
+interleaved old, new, old, new, old, new; best of three (median of three).
+Placement is `sheetView` at a new zoom, best of 15, on the sheet's 1056x760. Headless
+frames sit at 16.7 ms, so what tells the builds apart is the count of late frames
+(over 25 ms). Scripts and raw figures: `ui/target/finish/profile/`, `reports/profile-r5.md`.
+
+| | Landed Wave 2 | Finished |
+|---|---|---|
+| Placement: whole, 3, 6, 10 notches | 2.3, 1.8, 1.6, 1.7 ms | 8.3, 5.2, 4.1, 4.2 ms |
+| Placement under `7d` (142 kept) | 2.5, 1.9, 1.8, 1.8 ms | 9.7, 6.0, 5.3, 4.8 ms |
+| Late frames in a ten-notch wheel run | 0 to 3 of about 120 | 3 to 5 |
+| The same with a place held (p95) | 0 to 3 late (16.8 ms) | 6 late (33.3 ms) |
+| Atlas, navigation to settled sheet | 993 ms | 993 ms |
+| X-Ray `j` x 50: late frames | 0 | 0 |
+| Papers FILES, RELATED, SWARM | 5.2, 3.5, 5.6 ms | 6.3, 3.7, 6.9 ms |
+| Pan: first rows; fast-scroll late frames | 903 ms; 2 | 903 ms; 4 |
+
+The names' placement is about two and a half to three and a half times the old
+build's and **misses the 6 ms aim at the whole view (8.3 ms) and at 3 notches in
+under a sift (6.0 ms)**; the other steps are under it, so the figures taken under
+load above were not load. A place held while zooming doubles the p95 frame, and the
+two papers are about 1 ms slower. The settle, the X-Ray's stepping, the Pan, and
+every other frame measure the same as before within the machine's noise. `app.js`
+is 5.2% larger.
+
 ## Exact
 
 Exact is pre-1.0 and has no packaged release: this app runs from a checkout,
