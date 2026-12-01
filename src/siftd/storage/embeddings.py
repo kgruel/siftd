@@ -1104,11 +1104,7 @@ def _decode_embedding_numpy(blob: bytes) -> np.ndarray:
 
 
 class IndexCompatError(DriftError):
-    """Raised when index metadata is incompatible with current backend configuration.
-
-    The terminal presents the remedy separately; REST keeps it inline in its
-    existing error field. Hybrid fallback carries the kind and contextual hint.
-    """
+    """Raised when index metadata is incompatible with current backend configuration."""
 
     def __init__(self, message: str, *, hint: str | None = None, kind: str | None = None):
         super().__init__(message)
@@ -1124,19 +1120,10 @@ class IndexCompatError(DriftError):
         return cls(issue.message, hint=issue.remedy.hint, kind=issue.kind)
 
 
-# ---------------------------------------------------------------------------
-# Index compatibility — ONE source for "what should the user run?"
-# ---------------------------------------------------------------------------
-#
-# Three surfaces report this condition (`siftd search`, `siftd embed --status`,
-# `siftd doctor` + `doctor fix`). They each used to phrase their own remedy, and
-# disagreed: a v2 index that `siftd embed` upgrades in place, keeping every
-# vector, was sent to `--rebuild` — a full re-embed of the corpus — by two of
-# the three. The remedy is decided here, once; the surfaces only render it.
+# `siftd search`, `siftd embed --status`, and `siftd doctor` used to phrase
+# their own remedy for the same condition and disagreed; it is decided here, once.
 
 #: Every way a *populated* index can be incompatible with this build/config.
-#: Enumerable on purpose: the ratchet test walks it and asserts each surface
-#: routes through :func:`index_remedy` (tests/test_index_remedy.py).
 INDEX_COMPAT_KINDS: tuple[str, ...] = (
     "schema-upgradable",
     "schema-too-old",
@@ -1152,12 +1139,9 @@ INDEX_COMPAT_KINDS: tuple[str, ...] = (
 class IndexRemedy:
     """What the user should do about one incompatibility kind.
 
-    ``command`` is set only when a single command is unambiguously the fix — it is
-    what ``doctor fix`` would *execute*, so it stays None whenever the cheaper path
-    is a config decision siftd must not make on the user's behalf (backend/model/
-    dimension drift: restoring `embed.backend` costs nothing, re-embedding costs
-    hours). ``hint`` always names the whole remedy, including the options a single
-    command cannot express.
+    ``command`` is set only when a single command is unambiguously the fix; it
+    stays None when the cheaper path is a config decision siftd must not make
+    on the user's behalf. ``hint`` always names the whole remedy.
     """
 
     kind: str
@@ -1189,9 +1173,8 @@ class IndexCompatIssue:
         return f"{self.message} {self.remedy.hint}"
 
 
-#: Shared command vocabulary. Public so a remedy for a *different* condition
-#: (e.g. orphaned chunks, not an index-compat verdict) can still name the same
-#: two commands instead of phrasing its own string.
+#: Shared command vocabulary, so other remedies (e.g. orphaned chunks) can
+#: name the same commands instead of phrasing their own string.
 EMBED_UPGRADE_COMMAND = "siftd embed"
 EMBED_REBUILD_COMMAND = "siftd embed --rebuild"
 _REBUILD = EMBED_REBUILD_COMMAND
@@ -1201,11 +1184,8 @@ _UPGRADE = EMBED_UPGRADE_COMMAND
 def index_remedy(kind: str, *, stored_backend_config: str | None = None) -> IndexRemedy:
     """The one remedy for an incompatibility ``kind``.
 
-    ``schema-upgradable`` is the cheap path, and the reason this function exists:
-    a described v2 index gains v3's ``chunk_events`` bridge from data already in
-    the file (:func:`_upgrade_v2_to_v3`), and a plain ``siftd embed`` performs it
-    (:func:`siftd.embeddings.indexer._validate_incremental_compat` →
-    :func:`migrate_schema`) — no model, no re-embedding, every vector kept.
+    ``schema-upgradable`` is the cheap path: a plain ``siftd embed`` migrates the
+    index in place (:func:`migrate_schema`), no re-embedding, every vector kept.
     """
     if kind == "schema-upgradable":
         return IndexRemedy(
@@ -1271,12 +1251,8 @@ def index_compat_issues(
 ) -> list[IndexCompatIssue]:
     """Every incompatibility of a *populated* index, worst-first.
 
-    Callers pass raw ``index_meta`` values plus whatever they know about the
-    configured backend; a comparison is skipped for anything passed as None, so
-    ``siftd embed --status`` (which resolves no live backend, and therefore knows
-    no dimension) runs the same function as ``search`` and ``doctor``. An empty
-    index has nothing to be incompatible with — callers early-out on chunk count.
-
+    A comparison is skipped for any arg passed as None, so callers that don't
+    resolve a live backend (e.g. ``siftd embed --status``) can still call this.
     The first element is what a single-remedy surface reports; ``doctor`` reports
     them all.
     """
@@ -1396,15 +1372,11 @@ def validate_index_compat(
 ) -> None:
     """Raise if the stored index is incompatible with the current backend.
 
-    The read path: it cannot write, so it reports the remedy :func:`index_remedy`
-    decides (facts in the message, remediation on ``hint``) rather than performing
-    it. An empty index (no chunks) has nothing to be incompatible with — a freshly
-    created DB carries no identity metadata until build time — so only a
-    *populated* index is validated.
+    An empty index (no chunks) is never validated — a freshly created DB
+    carries no identity metadata until build time.
 
     Raises:
-        IndexCompatError: carrying ``.hint`` (the remedy) and ``.kind`` (the
-            condition, so ``search_view`` can degrade and name the same remedy).
+        IndexCompatError: carrying ``.hint`` (the remedy) and ``.kind``.
     """
     identity = read_index_identity(conn)
     if identity.pop("chunk_count") == 0:

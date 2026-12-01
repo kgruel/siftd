@@ -80,10 +80,8 @@ def get_backend(verbose: bool = False) -> EmbeddingBackend:
         require_embeddings("Semantic search")  # status-aware message; raises
         raise EmbeddingConfigError("no embedding backend is configured")
     if verbose:
-        # Logged, never printed: a bare stderr write during a live progress frame
-        # scrolls the viewport and shears the in-place repaint, whereas the
-        # ``siftd`` logger is quiesced for the duration of a region and replayed
-        # below the final frame (``output.live._LogQuiesce``).
+        # Logged, not printed: a bare stderr write would scroll a live progress
+        # frame; the logger is quiesced and replayed below it instead.
         _logger.info("Using embedding backend: %s (%s)", backend.name, backend.model)
     return backend
 

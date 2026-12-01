@@ -145,11 +145,8 @@ class ConfigValidCheck:
         """Validate that the ui.theme name is a known terminal theme."""
         from siftd.output.theme import _THEME_ALIASES, THEME_NAMES
 
-        # Normalize exactly as theme_for_name() does (.strip().lower(), then the
-        # legacy-alias map) so the check mirrors the resolver — otherwise
-        # `ui.theme = "Nord"` renders fine but the doctor spuriously flags it, the
-        # inverse of the check's purpose. The aliases resolve but stay out of the
-        # advertised list: one name per theme in the message.
+        # Normalize exactly as theme_for_name() does (.strip().lower() + alias map)
+        # so the check mirrors the resolver, else a valid aliased name is flagged.
         normalized = theme_name.strip().lower()
         if _THEME_ALIASES.get(normalized, normalized) not in THEME_NAMES:
             return [

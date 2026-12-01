@@ -1146,11 +1146,9 @@ def search_route(
     # Engine selector: auto|fts|semantic|hybrid. 'auto' resolves to hybrid when
     # this server has embeddings, else fts (resolve_search_mode is shared with the CLI).
     mode: str = Parameter(query="mode", default="auto"),
-    # What the user literally asked for (annotation, not an engine selector): the
-    # CLI resolves 'auto' against its OWN embeddings availability before sending
-    # `mode`, so `mode` alone can't tell a chosen FTS search from a resolved one
-    # (I7's nudge). None means an older client that doesn't send this yet — the
-    # fallback below (`requested_mode = mode`) reproduces that behavior.
+    # What the user literally asked for, vs `mode` which the CLI may have already
+    # resolved against its own embeddings availability. None means an older
+    # client that doesn't send this yet; falls back to `mode` below.
     requested_mode: str | None = Parameter(query="requested_mode", default=None),
     # Post-processing recipe controls (Slice 4): the route runs the same
     # search_view recipe the CLI does, so REST/HTML inherit the full view

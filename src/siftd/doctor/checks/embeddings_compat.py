@@ -4,14 +4,10 @@ from siftd.doctor.contract import CheckContext, CheckCost, Finding
 class EmbeddingsCompatCheck:
     """Validates embedding index compatibility with current backend configuration.
 
-    Reports, never decides: the condition set and the remedy both come from
-    :func:`siftd.storage.embeddings.index_compat_issues` — the same source
-    ``siftd search`` and ``siftd embed --status`` read (B3). That matters most
-    for ``doctor fix``, which *executes* ``fix_command``: a v2 index resolves to
-    ``siftd embed`` (an in-place upgrade that keeps every vector), not to a
-    multi-hour ``--rebuild``, and a backend/model/dimension mismatch carries no
-    executable fix at all, because restoring config is the cheap path and siftd
-    must not choose a re-embed on the user's behalf.
+    Reports, never decides: the condition set and remedy both come from
+    :func:`siftd.storage.embeddings.index_compat_issues`, so ``doctor fix``
+    executes the cheap in-place upgrade when one exists rather than a
+    multi-hour ``--rebuild``.
     """
 
     name = "embeddings-compat"
@@ -35,14 +31,12 @@ class EmbeddingsCompatCheck:
 
         embed_conn = ctx.get_embed_conn()
         identity = read_index_identity(embed_conn)
-        # An empty index is unbuilt, not incompatible — identity metadata is
-        # stamped at build time, so there is nothing to compare yet.
+        # An empty index is unbuilt, not incompatible.
         if identity.pop("chunk_count") == 0:
             return []
 
-        # The live backend is what the next build would use; when it can't be
-        # resolved (missing extra, bad config — a different check's finding), the
-        # schema verdict still stands, so compare only what's known.
+        # Backend may be unresolvable (missing extra, bad config); compare only
+        # what's known rather than failing this check.
         from siftd.embeddings.contract import EmbeddingError
 
         backend_name = backend_model = backend_dimension = None
@@ -69,8 +63,8 @@ class EmbeddingsCompatCheck:
             Finding(
                 check=self.name,
                 severity=issue.remedy.severity,
-                # No hint channel on a Finding: when the remedy isn't a single
-                # runnable command, it rides the message instead of vanishing.
+                # No hint channel on a Finding: fold the remedy into the message
+                # when there's no single command to run.
                 message=issue.message if issue.command else issue.line(),
                 fix_available=issue.command is not None,
                 fix_command=issue.command,
