@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 227 | 4008 |
+| `tests/` | 227 | 4013 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 21 | 109 |
 | `tests/cli/` | 32 | 710 |
@@ -301,8 +301,8 @@ docstring so its row is meaningful.
 | [test_serve_client_edges.py](test_serve_client_edges.py) | 16 | — |
 | [test_serve_delegation.py](test_serve_delegation.py) | 19 | Tests for serve/delegation.py — generalized CLI-to-serve delegation policy. |
 | [test_serve_delegation_edges.py](test_serve_delegation_edges.py) | 21 | — |
-| [test_serve_delegation_wire.py](test_serve_delegation_wire.py) | 15 | Tests for wire-format expansion + parity between CLI op params and serve routes. |
-| [test_serve_e2e_smoke.py](test_serve_e2e_smoke.py) | 46 | E2E smoke tests for the serve HTTP path. |
+| [test_serve_delegation_wire.py](test_serve_delegation_wire.py) | 19 | Tests for wire-format expansion + parity between CLI op params and serve routes. |
+| [test_serve_e2e_smoke.py](test_serve_e2e_smoke.py) | 47 | E2E smoke tests for the serve HTTP path. |
 | [test_serve_fmt.py](test_serve_fmt.py) | 8 | Tests for siftd.serialization.serve_fmt — serve-side JSON renderers. |
 | [test_serve_html_routes_edges.py](test_serve_html_routes_edges.py) | 8 | — |
 | [test_serve_html_routes_stepup.py](test_serve_html_routes_stepup.py) | 9 | — |

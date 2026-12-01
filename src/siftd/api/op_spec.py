@@ -85,8 +85,15 @@ class OpSpec:
 # ``requested_mode`` is an annotation, not an argument: the engine selector as the
 # user *asked for it* (auto|fts|semantic|hybrid), kept beside the resolved ``mode``
 # so the caveats layer can tell a chosen FTS search from a resolved one (I7).
-# search_view doesn't take it, and the wire carries the resolved ``mode`` already
-# (the server re-derives its own from the request).
+# search_view doesn't take it (local_excludes), but it DOES travel on the wire
+# (not in wire_excludes below): without it the server only sees the already-
+# *resolved* ``mode`` and re-derives explicitness from that, which disagrees
+# with the client whenever the client pre-resolved "auto" against its own
+# (possibly different) embeddings availability before delegating. An older
+# server that doesn't declare the param drops it silently (Litestar's
+# undeclared-query-param behavior); an older client that doesn't send it
+# leaves the server's own ``requested_mode = mode`` fallback in place — see
+# ``serve/routes.py:search_route``.
 _LOCAL_FN_EXCLUDE_SEARCH = frozenset({"action", "requested_mode"})
 _WIRE_EXCLUDE_COMMON = frozenset({"db_path", "around"})
 
@@ -106,7 +113,7 @@ SPECS: dict[tuple[str, str], OpSpec] = {
         # from the search op (index management moved to `siftd embed`; the backend is
         # config). Unlike the common set, ``around`` is NOT excluded — it is a real
         # ``search_view`` recipe param that must travel on the wire (Slice 4).
-        wire_excludes=frozenset({"db_path", "requested_mode"}),
+        wire_excludes=frozenset({"db_path"}),
         wire_remaps={"lambda_": "lambda"},
     ),
     ("/api/v1/stats", "GET"): OpSpec(

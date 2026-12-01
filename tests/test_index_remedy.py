@@ -323,9 +323,6 @@ class TestEverySurfaceAgrees:
             "cli/install.py",         # install flow's own guidance
             "embeddings/base.py",     # docstring prose about switching backends
             "cli/search.py",          # removed-flag note pointing at `siftd embed`
-            # A different condition (orphaned chunks), not an index-compat verdict.
-            # Shrink-only: a new entry here means a surface decided a remedy itself.
-            "doctor/checks/orphaned_chunks.py",
         }
         offenders = [
             str(p.relative_to(root))
@@ -484,8 +481,12 @@ class TestInstallNudge:
         assert "FTS5 match position" in finding.message
         assert "siftd install embed" not in finding.message
 
-    def test_requested_mode_never_reaches_the_api_or_the_wire(self):
-        """It's an annotation for the caveats layer, not a search_view argument."""
+    def test_requested_mode_never_reaches_the_api_fn_but_does_reach_the_wire(self):
+        """An annotation for the caveats layer, not a search_view argument — but it
+        DOES travel on the wire: the server's own nudge decision needs the literal
+        choice, not the resolved engine the client already decided on (I7 across
+        delegation; see serve/routes.py:search_route and op_spec.py).
+        """
         from painted import Fidelity
 
         from siftd.api.dispatch import Operation
@@ -498,7 +499,7 @@ class TestInstallNudge:
             render_method="search", fidelity=Fidelity(), db=Path("/x/db"),
         )
         assert "requested_mode" not in op.to_local()
-        assert "requested_mode" not in op.to_wire()
+        assert op.to_wire()["requested_mode"] == "auto"
 
 
 def _op(params: dict | None = None):

@@ -1338,6 +1338,12 @@ class TestOrphanedChunksCheck:
         assert findings[0].fix_available is True
         assert findings[0].context["chunk_count"] == 1
         assert findings[0].context["conversation_count"] == 1
+        # The incremental command already prunes conversations missing from the
+        # main DB (the indexer's `to_prune` sweep) — no need for a full re-embed.
+        assert findings[0].fix_command == "siftd embed"
+        from siftd.cli.data import _FIX_REGISTRY
+
+        assert findings[0].fix_command in _FIX_REGISTRY
 
 
 class TestFreelistCheck:

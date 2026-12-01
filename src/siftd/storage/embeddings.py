@@ -1187,8 +1187,13 @@ class IndexCompatIssue:
         return f"{self.message} {self.remedy.hint}"
 
 
-_REBUILD = "siftd embed --rebuild"
-_UPGRADE = "siftd embed"
+#: Shared command vocabulary. Public so a remedy for a *different* condition
+#: (e.g. orphaned chunks, not an index-compat verdict) can still name the same
+#: two commands instead of phrasing its own string.
+EMBED_UPGRADE_COMMAND = "siftd embed"
+EMBED_REBUILD_COMMAND = "siftd embed --rebuild"
+_REBUILD = EMBED_REBUILD_COMMAND
+_UPGRADE = EMBED_UPGRADE_COMMAND
 
 
 def index_remedy(kind: str, *, stored_backend_config: str | None = None) -> IndexRemedy:

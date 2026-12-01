@@ -2,7 +2,16 @@ from siftd.doctor.contract import CheckContext, CheckCost, Finding
 
 
 class OrphanedChunksCheck:
-    """Detects embedding chunks whose conversations no longer exist in the main DB."""
+    """Detects embedding chunks whose conversations no longer exist in the main DB.
+
+    Not an index-compat verdict (`index_compat_issues` doesn't cover it -- a
+    schema-current index can still carry orphaned chunks), but the fix shares
+    `storage.embeddings`'s cheap command: a plain `siftd embed` prunes every
+    conversation missing from the main DB on every incremental run, before it
+    decides whether there is anything new to index (the indexer's `to_prune`
+    sweep). A full `--rebuild` re-embeds the whole corpus for nothing a plain
+    run doesn't already do here.
+    """
 
     name = "orphaned-chunks"
     description = "Embedding chunks referencing deleted conversations"
@@ -23,7 +32,7 @@ class OrphanedChunksCheck:
         conn = ctx.get_db_conn()
         embed_conn = ctx.get_embed_conn()
 
-        from siftd.storage.embeddings import get_indexed_conversation_ids
+        from siftd.storage.embeddings import EMBED_UPGRADE_COMMAND, get_indexed_conversation_ids
 
         embed_ids = get_indexed_conversation_ids(embed_conn)
         if not embed_ids:
@@ -50,7 +59,7 @@ class OrphanedChunksCheck:
                 severity="warning",
                 message=f"{count} orphaned chunk(s) from {len(orphaned_ids)} deleted conversation(s)",
                 fix_available=True,
-                fix_command="siftd embed --rebuild",
+                fix_command=EMBED_UPGRADE_COMMAND,
                 context={"chunk_count": count, "conversation_count": len(orphaned_ids)},
             )
         ]
