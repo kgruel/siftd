@@ -512,7 +512,7 @@ def cmd_adapters(args) -> int:
         ]
         for a in adapters
     ]
-    print_table(["NAME", "ORIGIN", "TIER", "LOCATIONS", "MIRROR"], str_rows)
+    print_table(["name", "origin", "tier", "locations", "mirror"], str_rows)
 
     # Deprecations are named under the listing, where the adapter is shown.
     for a in adapters:

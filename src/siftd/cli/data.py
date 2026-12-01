@@ -194,17 +194,17 @@ class _IngestTextRenderer:
             or h.get("responses") or h.get("tool_calls")
         ]
         # The per-adapter counts join the amber metric thread, consistent with the
-        # query/peek lists; the ADAPTER name stays plain (the row label) and the
+        # query/peek lists; the adapter name stays plain (the row label) and the
         # totals recap below stays muted (a sentence, not a single headline figure).
         cols = [
-            Col("ADAPTER", lambda it: it[0], fill=True, min_width=10),
-            Col("CONVERSATIONS", lambda it: str(it[1].get("conversations", 0)),
+            Col("adapter", lambda it: it[0], fill=True, min_width=10),
+            Col("conversations", lambda it: str(it[1].get("conversations", 0)),
                 align=Align.END, style=ds.metric),
-            Col("PROMPTS", lambda it: str(it[1].get("prompts", 0)),
+            Col("prompts", lambda it: str(it[1].get("prompts", 0)),
                 align=Align.END, style=ds.metric),
-            Col("RESPONSES", lambda it: str(it[1].get("responses", 0)),
+            Col("responses", lambda it: str(it[1].get("responses", 0)),
                 align=Align.END, style=ds.metric),
-            Col("TOOL_CALLS", lambda it: str(it[1].get("tool_calls", 0)),
+            Col("tool_calls", lambda it: str(it[1].get("tool_calls", 0)),
                 align=Align.END, style=ds.metric),
         ]
 
@@ -1367,7 +1367,7 @@ def _doctor_list(args) -> int:
         [c.name, c.description, "[fix]" if c.has_fix else ""]
         for c in checks
     ]
-    print_table(["CHECK", "DESCRIPTION", "FIX"], rows)
+    print_table(["check", "description", "fix"], rows)
     return 0
 
 

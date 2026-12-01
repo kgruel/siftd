@@ -70,8 +70,27 @@ class Col:
     ellipsis_left: bool = False
 
 
+def header_label(text: str) -> str:
+    """The one casing rule for a CLI table header: lowercase, ``_`` → space.
+
+    Three casings were in use — lowercase snake (``query``/``peek``:
+    ``started_at``), UPPER (``adapters``, the ingest summary, ``doctor --list``:
+    ``TOOL_CALLS``) and Title — so two tables from the same command could
+    disagree about what a column name looks like. One rule, applied by the table
+    atom rather than at each call site, means a new table cannot pick a fourth:
+    a header is a quiet label, not a shout, and an underscore is a schema
+    artefact, not a word break.
+    """
+    return text.replace("_", " ").lower()
+
+
 def render_table(
-    cols: list[Col], items: list, *, width: int | None, as_ascii: bool = False
+    cols: list[Col],
+    items: list,
+    *,
+    width: int | None,
+    as_ascii: bool = False,
+    verbatim_headers: bool = False,
 ) -> Block:
     """Render ``items`` as a width-honest painted table from ``Col`` specs.
 
@@ -84,6 +103,12 @@ def render_table(
     dropped. ``ellipsis_left`` keeps the tail (a workspace leaf survives);
     otherwise the head is kept (prose). ``as_ascii`` degrades the header rule to
     ``-`` for a non-Unicode target (``print_table`` decides it at the stream).
+
+    Headers are normalised by :func:`header_label` — the single casing rule for
+    CLI tables. ``verbatim_headers=True`` is the one documented exception: where
+    the headers are *document content* rather than a column name the renderer
+    chose (``markdown_render`` drawing a table lifted out of a markdown file),
+    rewriting them would be editing the user's text.
     """
     from painted import Align, Line, Span, Style
     from painted.views import AUTO, Column, EllipsisSide, Fill, Overflow, TableState, table
@@ -91,9 +116,10 @@ def render_table(
     style_for = lambda c: c.style if c.style is not None else Style()  # noqa: E731
     align_for = lambda c: c.align if c.align is not None else Align.START  # noqa: E731
 
+    label = (lambda h: h) if verbatim_headers else header_label
     columns = [
         Column(
-            header=Line(spans=(Span(c.header, Style()),)),
+            header=Line(spans=(Span(label(c.header), Style()),)),
             width=Fill() if c.fill else AUTO,
             align=align_for(c),
             min_width=c.min_width,
@@ -121,7 +147,12 @@ def render_table(
 
 
 def render_string_table(
-    headers: list[str], rows: list[list[str]], *, width: int | None, as_ascii: bool = False
+    headers: list[str],
+    rows: list[list[str]],
+    *,
+    width: int | None,
+    as_ascii: bool = False,
+    verbatim_headers: bool = False,
 ) -> Block:
     """Render pre-stringified columns as a table, inferring the width policy.
 
@@ -163,7 +194,9 @@ def render_string_table(
         )
         for j in range(ncols)
     ]
-    return render_table(cols, rows, width=width, as_ascii=as_ascii)
+    return render_table(
+        cols, rows, width=width, as_ascii=as_ascii, verbatim_headers=verbatim_headers
+    )
 
 
 def table_budget() -> tuple[int | None, bool]:

@@ -221,9 +221,12 @@ class TestIngestTextRenderer:
         )
         renderer.print_summary(stats)
         out = capsys.readouterr().out
-        for header in ("ADAPTER", "CONVERSATIONS", "PROMPTS", "RESPONSES", "TOOL_CALLS"):
+        # One header casing for every CLI table (output.table.header_label):
+        # lowercase, underscores spelled as spaces.
+        for header in ("adapter", "conversations", "prompts", "responses", "tool calls"):
             assert header in out
-        assert "NEW" not in out and "SKIPPED" not in out  # no longer file disposition
+        assert "TOOL_CALLS" not in out
+        assert "new" not in out and "skipped" not in out  # no longer file disposition
         assert "claude_code" in out and "aider" in out
         assert "3 conversations" in out  # grand-total footer
 
