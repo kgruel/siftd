@@ -47,12 +47,54 @@ if TYPE_CHECKING:
 
 # The narrowest bar still worth drawing; below this, tally cells drop instead.
 _MIN_BAR = 6
+# Rows left to the surrounding command output (its preamble, the shell prompt)
+# when deriving the frame's height budget from the terminal.
+_HEIGHT_RESERVE = 4
 # Columns the bar gives up so an in-flight phase message stays readable.
 _PHASE_RESERVE = 16
 
 # Re-exported so a CLI consumer (which may import ``output`` but not ``domain``
 # per the layering) gets the consumer and the event it feeds from one module.
 __all__ = ["ProgressConsumer", "ProgressEvent", "ProgressSink"]
+
+
+def _fit_height(items: list[_GroupState]) -> tuple[list[_GroupState], int]:
+    """Clip the group list to the terminal's height budget; return ``(shown, hidden)``.
+
+    The ephemeral tier addresses its rows relatively, so a frame taller than the
+    viewport scrolls its own top away and every later repaint lands off by the
+    overflow — the same tear an over-wide row causes. Twenty discovered ingest
+    adapters on a 12-row terminal is not hypothetical, so the block keeps what
+    fits and says how many it elided. Nothing is lost: the per-group detail the
+    command reports after the region closes is unaffected.
+    """
+    from siftd.output.terminal import term_height
+
+    budget = max(1, term_height() - _HEIGHT_RESERVE)
+    if len(items) <= budget:
+        return items, 0
+    # One row goes to the "+k more" line itself.
+    keep = max(1, budget - 1)
+    return items[:keep], len(items) - keep
+
+
+def _plain_line(g: _GroupState) -> str:
+    """One-line text form of a group's state, for the non-TTY path.
+
+    The same information the bar carries — label, phase, count, tally — in the
+    order a reader scans it, so a log file and a terminal tell the same story.
+    """
+    parts = [g.label]
+    if g.message:
+        parts.append(g.message)
+    if g.total:
+        parts.append(f"{g.index or 0}/{g.total}")
+    elif g.index:
+        parts.append(str(g.index))
+    parts.extend(f"{k} {v}" for k, v in g.tally.items())
+    if g.status in ("error", "skipped"):
+        parts.append(f"({g.status})")
+    return " · ".join(parts)
 
 
 @dataclass
@@ -92,6 +134,8 @@ class ProgressConsumer:
         bar_width: int | None = None,
         heartbeat: float | None = TICK,
         clock: Callable[[], float] = perf_counter,
+        plain: Callable[[str], None] | None = None,
+        plain_interval: float = 2.0,
     ) -> None:
         if shape not in ("bars", "steps"):
             raise ValueError(f"unknown progress shape: {shape!r}")
@@ -102,6 +146,9 @@ class ProgressConsumer:
         self._groups: dict[str, _GroupState] = {}
         self._heartbeat = heartbeat
         self._clock = clock
+        self._plain = plain
+        self._plain_interval = plain_interval
+        self._plain_last: float | None = None
         self._t0 = clock()
         # Guards _groups: feed() runs on the producer thread, _block() also
         # runs on the heartbeat thread.
@@ -153,6 +200,31 @@ class ProgressConsumer:
             # Pass the builder, not a block: the region builds it under its paint
             # lock (only if the throttle lets it through).
             self._live.update(self._block, force=event.terminal)
+        elif self._plain is not None:
+            self._feed_plain(event)
+
+    # --- the plain (non-TTY) path ------------------------------------------
+
+    def _feed_plain(self, event: ProgressEvent) -> None:
+        """One line per resolved group, plus a slow heartbeat line while working.
+
+        The degraded tier is not "no feedback": a piped ``siftd embed`` or a cron
+        ``ingest`` still wants to see that something is happening and what it
+        finished with. Resolutions (done / error / skipped) always print; in-flight
+        events print at most every ``plain_interval`` seconds, so a producer that
+        emits per batch does not flood a log file.
+        """
+        assert self._plain is not None
+        if event.status == "progress":
+            now = self._clock()
+            if self._plain_last is not None and (now - self._plain_last) < self._plain_interval:
+                return
+            self._plain_last = now
+        with self._state_lock:
+            g = self._groups[event.group]
+            line = _plain_line(g)
+        if line:
+            self._plain(line)
 
     def _frame(self) -> int:
         """The wall-clock animation frame (one per ``TICK`` since entry)."""
@@ -167,9 +239,14 @@ class ProgressConsumer:
             items = [_GroupState(**vars(g)) for g in self._groups.values()]
         if not items:
             return Block.empty(0, 0)
-        if self.shape == "steps":
-            return self._steps_block(items)
-        return self._bars_block(items)
+        items, hidden = _fit_height(items)
+        block = self._steps_block(items) if self.shape == "steps" else self._bars_block(items)
+        if hidden:
+            from painted import current_palette, join_vertical
+
+            more = text_row([(f"  \u2026 +{hidden} more", current_palette().muted)])
+            block = join_vertical(block, more)
+        return block
 
     def _steps_block(self, items: list[_GroupState]) -> Block:
         from painted import current_icons, current_palette, join_vertical

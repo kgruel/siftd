@@ -20,6 +20,17 @@ This module owns the siftd POLICY painted has no concept of:
     seconds. Terminal moments (an adapter finishing, an error) pass
     ``force=True`` and always paint.
   - **cursor safety** — the cursor is restored even if the body raises.
+  - **notice interjection** — ``_LogQuiesce`` holds back the *logger*, but a
+    status line written straight to the stream mid-frame still tears it (the
+    ``doctor fix`` ingest notice, the embedding first-egress disclosure).
+    ``notice(emit)`` routes any such write through the owning region: the frame
+    is cleared, the text is written into plain scrollback, and the frame is
+    repainted below it — all under the paint lock. Interjecting rather than
+    *deferring* is deliberate: the one notice that must not move is the remote
+    first-egress disclosure, contracted to precede the egress it describes
+    (``api.ingest._maybe_auto_index``); replaying it after the final frame would
+    make the disclosure retrospective. Either way the invariant is the same —
+    no write ever lands inside a painted frame.
   - **the heartbeat** — painted has no timer, so a region that only repaints on
     events freezes whenever the producer blocks (push spends minutes inside one
     window). ``start_heartbeat(build)`` runs a daemon thread that re-builds and
@@ -109,6 +120,49 @@ class _LogQuiesce:
         return False
 
 
+# --- the live-region registry behind ``notice`` -----------------------------
+#
+# A status line can be emitted from anywhere (``status.info`` deep inside a fix
+# step), far from whichever region owns the terminal. Rather than thread a sink
+# through every layer, regions register themselves while they paint and the one
+# ``notice`` funnel finds the innermost one. Nested regions are not a thing
+# today, but a stack costs nothing and makes "innermost" well defined.
+_registry_lock = threading.Lock()
+_active_regions: list[LiveRegion] = []
+
+
+def _register(region: LiveRegion) -> None:
+    with _registry_lock:
+        _active_regions.append(region)
+
+
+def _unregister(region: LiveRegion) -> None:
+    with _registry_lock:
+        if region in _active_regions:
+            _active_regions.remove(region)
+
+
+def notice(emit: Callable[[], None]) -> bool:
+    """Emit a one-off terminal write safely with respect to any live frame.
+
+    ``emit`` writes whatever it wants (a ``status`` callout, a plain line). If a
+    live region is painting, the write is interjected through it — frame cleared,
+    text written, frame repainted — so the in-place repaint never tears. With no
+    region running, ``emit`` simply runs. Returns True iff a region handled it.
+
+    This is the single door every non-logger write during a live region goes
+    through (``output.status`` routes all of its callouts here), so nobody has to
+    know whether a bar happens to be on screen.
+    """
+    with _registry_lock:
+        region = next((r for r in reversed(_active_regions) if r.painting), None)
+    if region is None:
+        emit()
+        return False
+    region.interject(emit)
+    return True
+
+
 class LiveRegion:
     """siftd's gate + throttle + lifecycle over painted's ``InPlaceRenderer``.
 
@@ -148,6 +202,13 @@ class LiveRegion:
         self._lock = threading.RLock()
         self._hb_stop: threading.Event | None = None
         self._hb_thread: threading.Thread | None = None
+        # The last builder painted, so an interjected notice can restore the frame.
+        self._last_build: Callable[[], Block] | None = None
+
+    @property
+    def painting(self) -> bool:
+        """True while a renderer owns the terminal (between ``__enter__`` and finalize)."""
+        return self._renderer is not None
 
     @property
     def active(self) -> bool:
@@ -162,10 +223,12 @@ class LiveRegion:
             renderer = InPlaceRenderer(self._stream)
             renderer.__enter__()
             self._renderer = renderer
+            _register(self)
         return self
 
     def __exit__(self, *exc: object) -> bool:
         self._stop_heartbeat()
+        _unregister(self)
         # Restore the cursor even on an exception that skipped finalize() …
         with self._lock:
             if self._renderer is not None:
@@ -199,7 +262,31 @@ class LiveRegion:
             ):
                 return
             self._last_paint = now
+            if callable(block):
+                self._last_build = block
             self._renderer.render(block() if callable(block) else block)  # type: ignore[attr-defined]
+
+    def interject(self, emit: Callable[[], None]) -> None:
+        """Write ``emit``'s output into scrollback without tearing the live frame.
+
+        Clears the painted frame, lets ``emit`` write (a status callout, a
+        warning), then repaints the frame below it — all under the paint lock, so
+        neither the producer thread nor the heartbeat can paint into the gap. A
+        no-op wrapper when no renderer is running: ``emit`` just runs.
+        """
+        with self._lock:
+            renderer = self._renderer
+            if renderer is None:
+                emit()
+                return
+            renderer.clear()  # type: ignore[attr-defined]
+            self._stream.flush()
+            try:
+                emit()
+            finally:
+                self._stream.flush()
+                if self._last_build is not None:
+                    renderer.render(self._last_build())  # type: ignore[attr-defined]
 
     def start_heartbeat(self, build: Callable[[], Block], interval: float = TICK) -> None:
         """Repaint ``build()`` every ``interval`` seconds until the region closes.
@@ -248,6 +335,8 @@ class LiveRegion:
             if self._renderer is not None:
                 self._renderer.finalize(block() if callable(block) else block)  # type: ignore[attr-defined]
                 self._renderer = None
+                self._last_build = None
+        _unregister(self)
 
 
 # --- row builders: thin compositions of painted primitives -----------------

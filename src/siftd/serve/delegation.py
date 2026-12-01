@@ -180,7 +180,13 @@ def note_local_fallback(base_url: str, reason: str) -> None:
     """
     import sys
 
-    print(f"siftd: {base_url} didn't answer ({reason}); answering from the local database", file=sys.stderr)
+    from siftd.output.live import notice
+
+    text = f"siftd: {base_url} didn't answer ({reason}); answering from the local database"
+    # Through the live funnel: with a progress frame on screen this is interjected
+    # above it instead of scrolling the viewport mid-repaint; with none (the usual
+    # case for a delegated query) it is the same bare stderr line as before.
+    notice(lambda: print(text, file=sys.stderr))
 
 
 def try_delegate(

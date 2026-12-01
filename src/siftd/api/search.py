@@ -17,6 +17,7 @@ from pathlib import Path
 from statistics import mean as _mean
 from typing import TYPE_CHECKING, Any
 
+from siftd.domain.progress import ProgressSink
 from siftd.domain.search_types import (
     ConversationSearchSummary,
     ScoreBreakdown,
@@ -923,6 +924,7 @@ def build_index(
     embed_db_path: Path | None = None,
     rebuild: bool = False,
     verbose: bool = False,
+    on_progress: ProgressSink | None = None,
 ) -> dict:
     """Build or incrementally update the embeddings index.
 
@@ -933,7 +935,10 @@ def build_index(
         db_path: Path to main database. Uses default if not specified.
         embed_db_path: Path to embeddings database. Uses default if not specified.
         rebuild: If True, clear and rebuild from scratch.
-        verbose: Print progress messages.
+        verbose: Log the backend identity and per-stage notes.
+        on_progress: Optional ``ProgressEvent`` sink — a determinate chunk bar
+            for the caller to render (``siftd embed``'s live bar, a phase line
+            inside a ``doctor fix`` step, a plain line when piped).
 
     Returns:
         Dict with add/remove counts and backend identity.
@@ -955,6 +960,7 @@ def build_index(
         embed_db_path=embed_db_path,
         rebuild=rebuild,
         verbose=verbose,
+        on_progress=on_progress,
     )
     return {
         "chunks_added": stats.chunks_added,

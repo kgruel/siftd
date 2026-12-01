@@ -10,7 +10,7 @@ installed, else no backend.
 
 from __future__ import annotations
 
-import sys
+import logging
 
 from siftd.embeddings.contract import BackendSettings, read_backend_settings
 from siftd.embeddings.contract import EmbeddingBackend as EmbeddingBackend
@@ -22,6 +22,8 @@ from siftd.embeddings.contract import EmbeddingTransientError as EmbeddingTransi
 # after a runtime failure. A bare fastembed model load is expensive; remote construction
 # is cheap but harmless to cache.
 _backend_cache: dict[BackendSettings, EmbeddingBackend | None] = {}
+
+_logger = logging.getLogger(__name__)
 
 
 def resolve_backend() -> EmbeddingBackend | None:
@@ -78,7 +80,11 @@ def get_backend(verbose: bool = False) -> EmbeddingBackend:
         require_embeddings("Semantic search")  # status-aware message; raises
         raise EmbeddingConfigError("no embedding backend is configured")
     if verbose:
-        print(f"Using embedding backend: {backend.name} ({backend.model})", file=sys.stderr)
+        # Logged, never printed: a bare stderr write during a live progress frame
+        # scrolls the viewport and shears the in-place repaint, whereas the
+        # ``siftd`` logger is quiesced for the duration of a region and replayed
+        # below the final frame (``output.live._LogQuiesce``).
+        _logger.info("Using embedding backend: %s (%s)", backend.name, backend.model)
     return backend
 
 

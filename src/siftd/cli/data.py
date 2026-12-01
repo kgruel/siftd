@@ -64,6 +64,7 @@ class _IngestTextRenderer:
         self._counts: dict[str, _AdapterCounts] = {}
         self._started: set[str] = set()
         self._consumer: ProgressConsumer | None = None  # attached for the TTY bars
+        self._elapsed_ms: int | None = None  # wall time of the run, for the totals line
 
     def attach_consumer(self, consumer: ProgressConsumer) -> None:
         """Attach the progress consumer whose bars replace per-file streaming on a TTY."""
@@ -143,8 +144,9 @@ class _IngestTextRenderer:
             summary += f" ({reasons})"
         print(f"  totals: {summary}")
 
-    def print_summary(self, stats: IngestStats) -> None:
-        """Print final ingestion summary."""
+    def print_summary(self, stats: IngestStats, *, elapsed_ms: int | None = None) -> None:
+        """Print final ingestion summary (with how long the run took, when known)."""
+        self._elapsed_ms = elapsed_ms
         has_content = (
             stats.conversations or stats.prompts
             or stats.responses or stats.tool_calls
@@ -227,14 +229,19 @@ class _IngestTextRenderer:
             return None
         return ", ".join(f"{reason} {count}" for reason, count in sorted(all_reasons.items()))
 
-    @staticmethod
-    def _format_totals_line(stats: IngestStats) -> str:
-        return (
+    def _format_totals_line(self, stats: IngestStats) -> str:
+        line = (
             f"{fmt_count(stats.conversations)} conversations"
             f"  {fmt_count(stats.prompts)} prompts"
             f"  {fmt_count(stats.responses)} responses"
             f"  {fmt_count(stats.tool_calls)} tool_calls"
         )
+        # Sub-second runs say nothing useful with a duration, so they omit it.
+        if self._elapsed_ms is not None and self._elapsed_ms >= 1000:
+            from siftd.output import fmt_duration
+
+            line += f"  in {fmt_duration(self._elapsed_ms / 1000)}"
+        return line
 
     def _format_line(self, event: IngestEvent) -> str:
         progress = (
@@ -501,7 +508,14 @@ def cmd_ingest(args) -> int:
     from siftd.output.live import LiveRegion
     from siftd.output.progress_view import ProgressConsumer
 
-    consumer = ProgressConsumer(shape="bars", live=LiveRegion(enabled=not quiet and not json_mode))
+    consumer = ProgressConsumer(
+        shape="bars",
+        live=LiveRegion(enabled=not quiet and not json_mode),
+        # Degraded tier: -v asks to be told what is happening, so the setup /
+        # auto-index phases print as plain lines there too. Auto-quiet (any
+        # non-TTY) stays silent, as it already did for the per-file stream.
+        plain=(print if args.verbose and not quiet and not json_mode else None),
+    )
     if not json_mode:
         renderer.attach_consumer(consumer)  # type: ignore[union-attr]
 
@@ -521,6 +535,10 @@ def cmd_ingest(args) -> int:
                 scan_paths=args.path,
                 on_event=renderer.handle_event,
                 on_notice=_on_egress_notice,
+                # Phases for the work that brackets the adapter bars: source
+                # acquisition, schema prep and adapter discovery before the first
+                # event, and the auto-index tail after the bars settle.
+                on_progress=consumer.feed if not json_mode else None,
                 reparse=args.reparse,
                 force=args.force,
                 imports=args.import_path,
@@ -562,7 +580,7 @@ def cmd_ingest(args) -> int:
     if json_mode:
         renderer.handle_summary(stats)
     else:
-        renderer.print_summary(stats)
+        renderer.print_summary(stats, elapsed_ms=result.elapsed_ms)
     if args.reparse:
         _report_reparse(stats, renderer=renderer if json_mode else None)
 

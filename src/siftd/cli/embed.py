@@ -6,11 +6,18 @@ unlike search's shared-data query surface. Imports flow only through ``siftd.api
 """
 
 import argparse
+import sys
 from pathlib import Path
+from time import perf_counter
 
 from siftd.cli._common import embedding_awaiting_message, resolve_db
-from siftd.output import fmt_bytes, fmt_count, status
+from siftd.output import fmt_bytes, fmt_count, fmt_duration, status
 from siftd.paths import embeddings_db_path
+
+
+def _plain_progress(line: str) -> None:
+    """Degraded progress line (pipe / non-Unicode locale) — stderr, so stdout stays the answer."""
+    print(line, file=sys.stderr)
 
 
 def cmd_embed(args) -> int:
@@ -54,10 +61,22 @@ def cmd_embed(args) -> int:
     if notice:
         status.info(notice)
 
+    # One live bar over the build's ProgressEvent stream (the lower layers no
+    # longer print): a determinate chunks done/total bar with the current phase
+    # on a Unicode TTY, a plain line every couple of seconds when piped.
+    from siftd.output.progress_view import ProgressConsumer
+
+    started = perf_counter()
+    consumer = ProgressConsumer(shape="bars", plain=_plain_progress)
     try:
-        result = build_index(
-            db_path=db, embed_db_path=embed_db, rebuild=args.rebuild, verbose=True
-        )
+        with consumer:
+            result = build_index(
+                db_path=db,
+                embed_db_path=embed_db,
+                rebuild=args.rebuild,
+                verbose=True,
+                on_progress=consumer.feed,
+            )
     except FileNotFoundError as e:
         status.error(str(e), hint="Run 'siftd ingest' to create it.")
         return 1
@@ -71,6 +90,7 @@ def cmd_embed(args) -> int:
     if notice:
         mark_egress_notified(embed_db_path=embed_db)
 
+    elapsed = fmt_duration(perf_counter() - started)
     added = result["chunks_added"]
     removed = result["chunks_removed"]
     pruned = result["conversations_pruned"]
@@ -80,6 +100,9 @@ def cmd_embed(args) -> int:
         status.confirm(f"Index is up to date. ({fmt_count(total)} chunks)")
         return 0
 
+    # The one completion line for the whole build (the indexer used to print its
+    # own "Done. Index has …" underneath this one), now carrying how long it took.
+
     parts: list[str] = []
     if added:
         parts.append(f"{fmt_count(added)} chunk(s) added")
@@ -87,7 +110,9 @@ def cmd_embed(args) -> int:
         parts.append(f"{fmt_count(removed)} chunk(s) removed")
     if pruned:
         parts.append(f"{pruned} conversation(s) pruned")
-    status.confirm(f"{', '.join(parts)}. Index has {fmt_count(total)} chunks.")
+    status.confirm(
+        f"{', '.join(parts)}. Index has {fmt_count(total)} chunks in {elapsed}."
+    )
     return 0
 
 

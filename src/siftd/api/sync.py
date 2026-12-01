@@ -157,6 +157,59 @@ class _PushProgress:
         self._emit(terminal=True, status="done")
 
 
+class _PullProgress:
+    """Emits ``ProgressEvent``\\s for a pull — one indeterminate sweep with phases.
+
+    Pull transfers one streamed blob, so there is no honest denominator and no
+    per-window tick; what it does have is a sequence of long stages, and the
+    transports report them through :meth:`phase` (``connecting``, ``receiving``,
+    ``merging``). Bytes received ride the tally as they grow, so even a long
+    single-phase stretch shows motion.
+
+    Best-effort, like ``_PushProgress``: a sink that raises is dropped rather
+    than allowed to fail the transfer.
+    """
+
+    def __init__(self, sink: ProgressSink | None) -> None:
+        self._sink = sink
+        self._phase: str | None = None
+        self._convs = 0
+        self._bytes = 0
+
+    def _emit(self, *, terminal: bool, status: str = "progress") -> None:
+        if self._sink is None:
+            return
+        from siftd.domain.progress import ByteCount, ProgressEvent
+
+        try:
+            self._sink(ProgressEvent(
+                group="pull", total=None, status=status, terminal=terminal,
+                tally={"conversations": self._convs, "bytes": ByteCount(self._bytes)},
+                message=self._phase if status == "progress" else None,
+            ))
+        except Exception:  # noqa: BLE001 — decoration must not fail the pull
+            self._sink = None
+
+    def phase(
+        self, text: str | None, *, received: int | None = None, terminal: bool = False,
+    ) -> None:
+        """Report the current stage, optionally with the bytes received so far."""
+        self._phase = text
+        if received is not None:
+            self._bytes = received
+        self._emit(terminal=terminal)
+
+    def done(self, conversations: int, size_bytes: int) -> None:
+        """The transfer landed — the resolved (✓) frame with the final counts."""
+        self._convs = conversations
+        self._bytes = size_bytes
+        self._emit(terminal=True, status="done")
+
+    def failed(self) -> None:
+        """The transfer raised — freeze the sweep with ✗ instead of mid-sweep."""
+        self._emit(terminal=True, status="error")
+
+
 def is_http_target(path: str) -> bool:
     """True if a sync target string is an HTTP(S) URL rather than a host:path pair.
 
@@ -1035,40 +1088,32 @@ def sync_pull(
     effective_since = _resolve_pull_since(since, pull_all, remote, current_sig)
     should_update_last_pull = since is None
 
-    # Pull has no per-window granularity (one streamed blob); surface it as a
-    # single indeterminate sweep that resolves to the count. Best-effort: a
-    # rendering fault must not break the transfer (mirrors _PushProgress._emit).
-    def _emit_pull(status: str, conversations: int = 0, size_bytes: int = 0) -> None:
-        if on_progress is None:
-            return
-        from siftd.domain.progress import ByteCount, ProgressEvent
+    # Pull has no per-window granularity (one streamed blob), so it is one
+    # indeterminate sweep that resolves to the count — but the sweep alone said
+    # nothing about *which* minutes-long stage was running. The transports now
+    # report their phase (connecting / receiving / merging), which is the only
+    # honest progress a single streamed transfer has. Best-effort: a rendering
+    # fault must not break the transfer (mirrors _PushProgress._emit).
+    progress = _PullProgress(on_progress)
 
-        try:
-            on_progress(ProgressEvent(
-                group="pull", total=None, status=status, terminal=True,
-                tally={"conversations": conversations, "bytes": ByteCount(size_bytes)},
-            ))
-        except Exception:  # noqa: BLE001 — decoration must not fail the pull
-            pass
-
-    _emit_pull("progress")
+    progress.phase("connecting", terminal=True)
     try:
         if _is_http_remote(remote):
             conversations, size_bytes = _pull_http(
-                remote, db_path, effective_since, filters, dry_run,
+                remote, db_path, effective_since, filters, dry_run, progress,
             )
         elif remote.host:
             conversations, size_bytes = asyncio.run(
-                _pull_ssh(remote, db_path, effective_since, filters, dry_run)
+                _pull_ssh(remote, db_path, effective_since, filters, dry_run, progress)
             )
         else:
             conversations, size_bytes = _pull_local(
-                remote, db_path, effective_since, filters, dry_run,
+                remote, db_path, effective_since, filters, dry_run, progress,
             )
     except Exception:
-        _emit_pull("error")
+        progress.failed()
         raise
-    _emit_pull("done", conversations, size_bytes)
+    progress.done(conversations, size_bytes)
 
     if conversations == 0:
         return PullResult(
@@ -1129,6 +1174,7 @@ async def _pull_ssh(
     since: str | None,
     filters: dict,
     dry_run: bool,
+    progress: _PullProgress | None = None,
 ) -> tuple[int, int]:
     """Pull via asyncssh by running ``siftd db send`` on the remote.
 
@@ -1156,6 +1202,7 @@ async def _pull_ssh(
     if owner is not None:
         send_cmd += f" --owner {shlex.quote(owner)}"
 
+    progress = progress or _PullProgress(None)
     hostname, connect_opts = _build_ssh_options(remote)
 
     from siftd.config_sync import get_sync_timeouts
@@ -1166,7 +1213,12 @@ async def _pull_ssh(
         connect_opts["connect_timeout"] = connect_timeout
 
     try:
+        progress.phase(f"connecting to {hostname}", terminal=True)
         async with asyncssh.connect(hostname, **connect_opts) as conn:
+            # One await covers the remote slice and the whole transfer: asyncssh's
+            # run() exposes no byte-level granularity, so the phase is the
+            # feedback and the renderer's heartbeat keeps it moving.
+            progress.phase("receiving", terminal=True)
             result = await conn.run(
                 send_cmd, encoding=None, timeout=command_timeout,
             )
@@ -1212,6 +1264,7 @@ async def _pull_ssh(
         raw_bytes = raw_bytes[8:]
 
     size_bytes = len(raw_bytes)
+    progress.phase("received", received=size_bytes)
 
     if dry_run:
         return conversations, size_bytes
@@ -1224,6 +1277,7 @@ async def _pull_ssh(
 
     try:
         tmp_path.write_bytes(raw_bytes)
+        progress.phase("merging", terminal=True)
         _receive_or_sync_error(tmp_path, local_db)
         return conversations, size_bytes
     finally:
@@ -1236,6 +1290,7 @@ def _pull_local(
     since: str | None,
     filters: dict,
     dry_run: bool,
+    progress: _PullProgress | None = None,
 ) -> tuple[int, int]:
     """Pull from a local-path remote. Returns (conversations, size_bytes)."""
     source = Path(remote.path)
@@ -1244,8 +1299,10 @@ def _pull_local(
 
     from siftd.api.slice import slice_database
 
+    progress = progress or _PullProgress(None)
     with tempfile.TemporaryDirectory(prefix="siftd-pull-") as tmp:
         slice_path = Path(tmp) / "pull-slice.db"
+        progress.phase("slicing the remote database", terminal=True)
         result = slice_database(
             source_db=source,
             target_path=slice_path,
@@ -1263,6 +1320,7 @@ def _pull_local(
         if dry_run:
             return conversations, size_bytes
 
+        progress.phase("merging", received=size_bytes, terminal=True)
         _receive_or_sync_error(slice_path, local_db)
         return conversations, size_bytes
 
@@ -1273,6 +1331,7 @@ def _pull_http(
     since: str | None,
     filters: dict,
     dry_run: bool,
+    progress: _PullProgress | None = None,
 ) -> tuple[int, int]:
     """Pull via HTTP GET from remote /api/v1/pull endpoint.
 
@@ -1283,6 +1342,7 @@ def _pull_http(
     from siftd.api.auth import resolve_sync_bearer
     from siftd.config_sync import get_sync_remote
 
+    progress = progress or _PullProgress(None)
     remote_cfg = get_sync_remote(remote.name)
     auth = remote_cfg.get("auth") if remote_cfg else None
     headers: dict[str, str] = {}
@@ -1322,6 +1382,7 @@ def _pull_http(
                 pool=connect_timeout,
             ),
         ) as client:
+            progress.phase(f"connecting to {remote.path}", terminal=True)
             with client.stream("GET", url, params=params, headers=headers) as resp:
                 resp.raise_for_status()
                 conversations = int(resp.headers.get("X-Siftd-Conversations", 0))
@@ -1339,10 +1400,15 @@ def _pull_http(
                     ) as tmp:
                         tmp_path = Path(tmp.name)
                         size_bytes = 0
+                        # The one place a pull has real byte-level progress. These
+                        # events are non-terminal, so they ride the renderer's
+                        # throttle instead of forcing a paint per MiB.
                         for chunk in resp.iter_bytes(chunk_size=SYNC_HTTP_CHUNK_SIZE):
                             tmp.write(chunk)
                             size_bytes += len(chunk)
+                            progress.phase("receiving", received=size_bytes)
 
+                    progress.phase("merging", received=size_bytes, terminal=True)
                     _receive_or_sync_error(tmp_path, local_db)
                     return conversations, size_bytes
                 finally:
