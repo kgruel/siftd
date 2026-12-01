@@ -1610,6 +1610,12 @@ component App
                               text "Nothing got through." class=Display font-size=20 color="ink"
                             text "Lift a mesh, or turn one over to keep what it was holding." class=Fact color="ink.mute"
 
+// The well's placeholder: its examples, whole, from the left, as many as fit a field `w` px wide (Martian Mono 14)
+// with 12 px of air; the rest are dropped from the right, never cut mid-word (ruling K2). All of them before it is
+// measured.
+fn wellHint(w: number): string =
+  match [7, 6, 5, 4, 3, 2, 1].map(n => ["a word", "in:name", "via:service", "by:lab", "#label", "7d", "$>5"].slice(0, n).join(", ")).filter(h => w <= 0 or monoW(h, 14) + 12 <= w).at(0) { case some(h) => h, case none => "" }
+
 // The well you pour into: sunk into the bar, its lip casting the sun's 2 px into it by Day (in the bath
 // nothing casts). Its rim is pyrite while it has the focus: the live place on the page. On a wide window
 // it is the middle of the bar's one row; on a narrow one it is the bar's second row, at full width.
@@ -1628,6 +1634,10 @@ component Well
     commit: action
     began: action
     ended: action
+  // The field's width as laid out, for its placeholder (`wellHint`); 0 until it is measured.
+  state fieldW = 0
+  action fieldFit(w: number, h: number)
+    fieldW = w
   view
     row align-items="center" gap=(wide ? 10 : 7) flex=(wide ? 1 : "none") min-width=0 height=34 box-sizing="border-box" padding=(wide ? "0 10px 0 6px" : "0 6px")
       background-color="sunk" border-radius=2
@@ -1639,7 +1649,7 @@ component Well
       text "sift" class=Stamp aria-hidden=true flex="none" padding="3px 5px 2px" border-radius=1 background-color=(draft != "" ? "kept.ink" : "key.on") color=(draft != "" ? "page" : "key.on.ink") testId="die"
         animation=(still or strikes == 0 ? "none" : `${strikes % 2 == 0 ? "strike" : "strikeAgain"} 170ms cubic-bezier(0.23, 1, 0.32, 1)`)
       input id="field" value=draft input=edit submit=commit focus=began blur=ended autofocus=(not reading)
-        placeholder="a word, in:name, via:service, by:lab, #label, 7d, $>5" aria-label="Add a mesh" testId="field"
+        placeholder=wellHint(fieldW) resize=fieldFit aria-label="Add a mesh" testId="field"
         autocomplete="off" autocapitalize="off"
         appearance="none" border="none" outline="none" background-color="transparent" color="ink" caret-color="kept"
         font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=14 flex=1 min-width=0

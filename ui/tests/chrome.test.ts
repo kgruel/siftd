@@ -80,6 +80,19 @@ group('the boxed keys', () => {
     expect(block(app, 'HopperKey')).toMatch(/width=hopperKeyW\(total\) height=\(tall \? 38 : 34\)/);
   });
 
+  test('the well\'s placeholder is never cut mid-word (K2): whole examples from the left, as many as fit with 12 px of air', () => {
+    expect(block(app, 'Well')).toContain('placeholder=wellHint(fieldW) resize=fieldFit');
+    const fn = app.slice(app.indexOf('fn wellHint'), app.indexOf('component Well'));
+    expect(fn).toContain('["a word", "in:name", "via:service", "by:lab", "#label", "7d", "$>5"].slice(0, n).join(", ")');
+    expect(fn).toContain('.filter(h => w <= 0 or monoW(h, 14) + 12 <= w)');
+    expect(fn).not.toContain('…');
+    // The rule, at the field's widths measured at 1440 and 1280 (Martian Mono 14: 9.1 px a letter).
+    const EX = ['a word', 'in:name', 'via:service', 'by:lab', '#label', '7d', '$>5'];
+    const hint = (w: number) => [7, 6, 5, 4, 3, 2, 1].map((n) => EX.slice(0, n).join(', ')).find((h) => Math.ceil(h.length * 0.65 * 14) + 12 <= w) ?? '';
+    expect(hint(1200)).toBe(EX.join(', '));
+    expect(hint(486)).toBe('a word, in:name, via:service, by:lab, #label, 7d');
+  });
+
   test('the hopper\'s count fits its key at any count, and its column holds the key (K1): 21,094 and 1,000,000', async () => {
     const { hopperKeyW, hopperOf, HOPPER } = await import('../lib/table');
     // The contract's rule and the table's are one rule.
