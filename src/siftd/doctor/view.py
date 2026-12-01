@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from siftd.output.common import pluralize
 from siftd.output.row import row_line
 
 # The severity vocabulary lives in the output layer (output.status, beside the
@@ -105,7 +106,10 @@ def _summary_segments(
         count = sum(1 for f in findings if f.severity == sev)
         if count:
             glyph, style = severity_mark(sev)
-            parts.append((f"{glyph} {count} {sev}", style))
+            # "info" is uncountable ("2 info", not "2 infos") — only error/warning
+            # take the regular plural.
+            text = pluralize(count, sev, plural="info") if sev == "info" else pluralize(count, sev)
+            parts.append((f"{glyph} {text}", style))
     passed = total_checks - len({f.check for f in findings})
     if passed > 0:
         glyph, style = severity_mark(None)

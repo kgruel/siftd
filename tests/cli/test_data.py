@@ -867,6 +867,22 @@ class TestCmdDoctor:
         out = capsys.readouterr().out
         assert "ingest-pending" in out
 
+    def test_doctor_help_does_not_claim_fix_only_shows_commands(self, capsys):
+        """B2: 'fix' applies every cached fix; the help text must not call it a
+        preview, and must not claim 'fixes' is 'same as fix' (it only previews)."""
+        with pytest.raises(SystemExit):
+            main(["doctor", "--help"])
+        out = capsys.readouterr().out
+        assert "siftd doctor fix " in out
+        fix_line = next(line for line in out.splitlines() if line.strip().startswith("siftd doctor fix "))
+        assert "show fix commands" not in fix_line
+        assert "apply" in fix_line.lower()
+        assert "same as 'fix'" not in out
+        fixes_line = next(line for line in out.splitlines() if line.strip().startswith("siftd doctor fixes"))
+        assert "preview" in fixes_line.lower()
+        # The expensive-fix warning should point back at the preview command.
+        assert "siftd doctor fixes" in out
+
 
 class TestDoctorFixPendingTagsRecovery:
     """`doctor fix --pending-tags` applies queued tags; it never deletes silently.
@@ -1479,16 +1495,30 @@ class TestDataDirectBranches:
         # status.info writes to stderr.
         assert "Uploading conversation content" in capsys.readouterr().err
 
-    def test_doctor_run_json_plain_and_painted_error_paths(self, test_db, monkeypatch):
+    def test_doctor_run_json_plain_and_painted_error_paths(self, test_db, monkeypatch, capsys):
         args = SimpleNamespace(db=str(test_db), json=False, strict=False)
 
         monkeypatch.setattr("siftd.api.run_checks", lambda **k: (_ for _ in ()).throw(FileNotFoundError("missing")))
         assert data_cli._doctor_run_json(args, None, False, Path(test_db)) == 1
+        out, err = capsys.readouterr()
+        assert json.loads(out) == {"error": "missing"}
+        assert err == ""
+
         assert data_cli._doctor_run_plain(args, None, False, Path(test_db)) == 1
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert "missing" in err
 
         monkeypatch.setattr("siftd.api.run_checks", lambda **k: (_ for _ in ()).throw(ValueError("bad")))
         assert data_cli._doctor_run_json(args, None, False, Path(test_db)) == 1
+        out, err = capsys.readouterr()
+        assert json.loads(out) == {"error": "bad"}
+        assert err == ""
+
         assert data_cli._doctor_run_plain(args, None, False, Path(test_db)) == 1
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert "bad" in err
 
         # The painted path with a non-TTY stdout: LiveRegion is inactive, so it
         # paints nothing and just returns the exit code (run_checks → no findings
@@ -1497,6 +1527,51 @@ class TestDataDirectBranches:
         monkeypatch.setattr("siftd.api.run_checks", lambda **k: [])
         monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", lambda findings: None)
         assert data_cli._doctor_run_painted(args, ["c1"], False, Path(test_db)) == 0
+
+    def test_doctor_run_painted_error_path_goes_to_stderr(self, test_db, monkeypatch, capsys):
+        """The painted error branch (B10) routes through status.error, not print
+        — plain text on stderr, nothing on stdout."""
+        args = SimpleNamespace(db=str(test_db), json=False, strict=False)
+        monkeypatch.setattr("siftd.api.run_checks", lambda **k: (_ for _ in ()).throw(FileNotFoundError("missing db")))
+        assert data_cli._doctor_run_painted(args, None, False, Path(test_db)) == 1
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert "missing db" in err
+
+    def test_doctor_summary_pluralizes_counts(self, test_db, monkeypatch, capsys):
+        """'2 warning' (I6) — the plain-path summary line must pluralize each
+        severity count independently of the others."""
+        from siftd.doctor.checks import Finding
+
+        findings = [
+            Finding(check="c1", severity="warning", message="m1", fix_available=False),
+            Finding(check="c2", severity="warning", message="m2", fix_available=False),
+            Finding(check="c3", severity="error", message="m3", fix_available=False),
+        ]
+        monkeypatch.setattr("siftd.api.run_checks", lambda **k: findings)
+        monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", lambda findings: None)
+        args = SimpleNamespace(db=str(test_db), json=False, strict=False)
+        assert data_cli._doctor_run_plain(args, None, False, Path(test_db)) == 1
+        out, _err = capsys.readouterr()
+        assert "2 warnings" in out
+        assert "1 error," in out
+        assert "0 info" in out
+        assert "0 infos" not in out
+
+    def test_doctor_painted_summary_pluralizes_counts(self):
+        """Same bug (I6), painted surface: ``_summary_segments`` builds the
+        '<n> <severity>' tally shown in the settled report."""
+        from siftd.doctor.checks import Finding
+        from siftd.doctor.view import _summary_segments
+
+        findings = [
+            Finding(check="c1", severity="warning", message="m1", fix_available=False),
+            Finding(check="c2", severity="warning", message="m2", fix_available=False),
+        ]
+        segments = _summary_segments(findings, total_checks=5)
+        text = "".join(t for t, _ in segments)
+        assert "2 warnings" in text
+        assert "2 warning " not in text.replace("2 warnings", "")
 
     def test_doctor_run_painted_active_paints_panel_and_report(self, monkeypatch):
         """The active live path: a real LiveRegion + the real view renderers paint
@@ -1765,11 +1840,18 @@ class TestDataDirectBranches:
         monkeypatch.setattr("siftd.api.run_checks", _run_checks_ok)
         assert data_cli._doctor_run_painted(SimpleNamespace(strict=False), ["c1"], False, Path(test_db)) == 0
 
+        # The error branch routes through status.error (B10), not a raw print
+        # against the fake painted module stubbed above — stub that call too.
+        errors_seen = []
+        monkeypatch.setattr("siftd.cli.data.status.error", lambda msg, **k: errors_seen.append(msg))
+
         monkeypatch.setattr("siftd.api.run_checks", lambda **k: (_ for _ in ()).throw(FileNotFoundError("missing")))
         assert data_cli._doctor_run_painted(SimpleNamespace(strict=False), ["c1"], False, Path(test_db)) == 1
+        assert errors_seen[-1] == "missing"
 
         monkeypatch.setattr("siftd.api.run_checks", lambda **k: (_ for _ in ()).throw(ValueError("bad")))
         assert data_cli._doctor_run_painted(SimpleNamespace(strict=False), ["c1"], False, Path(test_db)) == 1
+        assert errors_seen[-1] == "bad"
 
     def test_last_missing_branches(self, test_db, monkeypatch, capsys):
         # migrate merge non-dry-run summary lines (505/506)
