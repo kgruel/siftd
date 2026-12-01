@@ -11,10 +11,21 @@ alone for the duration and the final summary belongs in scrollback.
 
 This module owns the siftd POLICY painted has no concept of:
 
+  - **the stream** — live chrome is not the answer, so a region paints on
+    **stderr** by default (the ``status`` notice rule, one stream policy for
+    everything that is not data). ``siftd ingest | tee log`` keeps its bars on
+    the terminal and its summary in the file; ``siftd db push x > out`` was
+    already written this way. A caller passes ``stream=`` only to redirect a
+    region somewhere else (tests).
   - **the degrade gate** — drive the renderer only on a Unicode-capable TTY
-    (``not prefers_ascii(stream)``, the same gate doctor and status use).
-    A pipe / ``--json`` / non-UTF-8 locale leaves ``active`` False and the
-    caller renders its existing plain path; the live region never fires.
+    (``not prefers_ascii(stream)``, the same gate doctor and status use), asked
+    of *the stream being painted*, never of stdout. A pipe / ``--json`` /
+    non-UTF-8 locale leaves ``active`` False and the caller renders its existing
+    plain path; the live region never fires. The glyph set follows the same
+    stream: ``cli.main`` installs ASCII icons globally when **stdout** can't
+    render them, which is right for the tables and rails that print there and
+    wrong for a bar on a Unicode stderr — so an active region scopes the
+    Unicode IconSet back on for its own frames.
   - **throttling** — a fast event source (``ingest`` emits far faster than the
     eye can track; skips dominate) repaints at most every ``min_interval``
     seconds. Terminal moments (an adapter finishing, an error) pass
@@ -63,6 +74,7 @@ from siftd.output.terminal import prefers_ascii
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from contextlib import AbstractContextManager
     from typing import TextIO
 
     from painted import Block, Style
@@ -163,6 +175,20 @@ def notice(emit: Callable[[], None]) -> bool:
     return True
 
 
+def chrome_line(text: str = "") -> None:
+    """Write one line of live chrome (not data) — the plain tier of a live region.
+
+    A progress line is chrome whichever tier draws it, so the degraded (non-TTY)
+    tier lands on the same stream the in-place frames would have: **stderr**.
+    That is what keeps ``siftd ingest > log`` honest — the narration and the
+    per-phase lines stay on the terminal, the summary table stays in the file —
+    and what makes a ``plain=`` sink interchangeable with the live frames it
+    replaces. Routed through ``notice`` so a line emitted while some *other*
+    region is painting still can't tear its frame.
+    """
+    notice(lambda: print(text, file=sys.stderr))
+
+
 class LiveRegion:
     """siftd's gate + throttle + lifecycle over painted's ``InPlaceRenderer``.
 
@@ -192,7 +218,7 @@ class LiveRegion:
     ) -> None:
         # Resolve sys.stdout at call time, not at def time — a default-arg
         # binding would capture a stale (possibly closed/redirected) handle.
-        self._stream = stream if stream is not None else sys.stdout
+        self._stream = stream if stream is not None else sys.stderr
         self._min_interval = min_interval
         self._active = bool(enabled) and not prefers_ascii(self._stream)
         self._renderer: object | None = None
@@ -200,6 +226,8 @@ class LiveRegion:
         self._last_paint: float | None = None  # None → the first update always paints
         # Serializes every renderer call (event thread vs heartbeat thread).
         self._lock = threading.RLock()
+        # Scoped IconSet override, if any (see _scoped_icons).
+        self._icons: AbstractContextManager[None] | None = None
         self._hb_stop: threading.Event | None = None
         self._hb_thread: threading.Thread | None = None
         # The last frame painted (a Block or a builder), so an interjected notice
@@ -220,6 +248,7 @@ class LiveRegion:
         if self._active:
             from painted import InPlaceRenderer
 
+            self._icons = self._scoped_icons()  # Unicode frames on a capable stream
             self._quiesce = _LogQuiesce().__enter__()  # hold logs off the frame
             renderer = InPlaceRenderer(self._stream)
             renderer.__enter__()
@@ -230,16 +259,49 @@ class LiveRegion:
     def __exit__(self, *exc: object) -> bool:
         self._stop_heartbeat()
         _unregister(self)
-        # Restore the cursor even on an exception that skipped finalize() …
+        # Restore the cursor even on an exception that skipped finalize() — and
+        # settle the frame first. painted's ``__exit__`` only *shows* the cursor;
+        # it does not move it, so after an in-place repaint the cursor still sits
+        # inside the frame and the next write (a SiftdError callout, the
+        # "interrupted" line after Ctrl+C) would land on top of the bars.
+        # Finalizing with the last painted frame deposits what the run actually
+        # reached and leaves the cursor below it. ``finalize(None)`` — nothing
+        # was ever painted — is the old behaviour.
         with self._lock:
             if self._renderer is not None:
+                frame = self._last_frame
+                self._renderer.finalize(frame() if callable(frame) else frame)  # type: ignore[attr-defined]
                 self._renderer.__exit__(*exc)  # type: ignore[attr-defined]
                 self._renderer = None
+                self._last_frame = None
         # … then replay buffered logs, now below the final (deposited) frame.
         if self._quiesce is not None:
             self._quiesce.__exit__(*exc)
             self._quiesce = None
+        if self._icons is not None:
+            self._icons.__exit__(None, None, None)  # restores the ambient IconSet
+            self._icons = None
         return False
+
+    def _scoped_icons(self) -> AbstractContextManager[None] | None:
+        """Restore the Unicode IconSet for this region when stdout forced ASCII.
+
+        ``cli.main`` picks the ambient glyph set from **stdout** — correct for the
+        tables and rails printed there. A region is active only when *its* stream
+        is a Unicode TTY, so when the two disagree (``siftd db push x > out``:
+        stdout a file, stderr the terminal) the ambient ASCII set would draw an
+        ``#``-filled bar on a terminal that can render ``█``. Scope the Unicode
+        set over the region's lifetime and drop it again on exit.
+        """
+        from painted import IconSet, use_icons
+
+        from siftd.output.terminal import prefers_ascii as _prefers_ascii
+
+        if self._stream is sys.stdout or not _prefers_ascii(sys.stdout):
+            return None
+        scope = use_icons(IconSet())
+        scope.__enter__()
+        return scope
 
     def update(self, block: Block | Callable[[], Block], *, force: bool = False) -> None:
         """Repaint in place, throttled to ``min_interval`` unless ``force``.
@@ -335,6 +397,24 @@ class LiveRegion:
         with self._lock:
             if self._renderer is not None:
                 self._renderer.finalize(block() if callable(block) else block)  # type: ignore[attr-defined]
+                self._renderer = None
+                self._last_frame = None
+        _unregister(self)
+
+    def dismiss(self) -> None:
+        """Erase the live frame and close the region, leaving nothing in scrollback.
+
+        ``finalize`` deposits a frame because the frame is worth keeping (the
+        resolved bars of an ingest). A region whose frame was only *chrome* for
+        an answer printed afterwards — doctor's progress panel ahead of its
+        findings report — wants the opposite: wipe the panel, print the answer
+        where it started. A no-op when inactive.
+        """
+        self._stop_heartbeat()
+        with self._lock:
+            if self._renderer is not None:
+                self._renderer.clear()  # type: ignore[attr-defined]
+                self._renderer.finalize(None)  # type: ignore[attr-defined]
                 self._renderer = None
                 self._last_frame = None
         _unregister(self)

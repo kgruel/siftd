@@ -22,6 +22,7 @@ from siftd.output.common import (
     split_match_segments,
     truncate_text,
 )
+from siftd.output.terminal import ellipsis as term_ellipsis
 from siftd.output.terminal import prefers_ascii, term_width
 
 if TYPE_CHECKING:
@@ -108,7 +109,7 @@ def _append_multiline(
     text_style: Style,
     limit: int,
 ) -> None:
-    rendered = truncate_text(text.strip(), limit)
+    rendered = truncate_text(text.strip(), limit, suffix=term_ellipsis())
     if not rendered:
         return
     split = rendered.splitlines() or [rendered]
@@ -142,7 +143,7 @@ def _body_parts(text: str, ds: DomainStyles, *, width: int, ascii_mode: bool, li
     from siftd.output.markdown_render import render_markdown
 
     _, Line, _, _, _, _, _ = _painted()
-    rendered = truncate_text(text.strip(), limit)
+    rendered = truncate_text(text.strip(), limit, suffix=term_ellipsis())
     if not rendered:
         return []
     parts: list = []
@@ -960,17 +961,25 @@ def render_list_block(
             ellipsis_left=True,
         ),
     ]
+    # drop_rank: what the list can lose first when the terminal is too narrow to
+    # hold every column (highest first). The id, when it ran and where are the
+    # list itself and carry no rank; the deeper a column was added, the sooner
+    # it goes — a -v column is an extra, not the answer.
     if depth >= 1:
         cols.extend([
-            Col("model", lambda c: fmt_model(c.model) if c.model else "", style=ds.model),
-            Col("turns", lambda c: fmt_count(c.turn_count), style=ds.metric, align=Align.END),
-            Col("tokens", lambda c: fmt_tokens(c.total_tokens), style=ds.metric, align=Align.END),
+            Col("model", lambda c: fmt_model(c.model) if c.model else "", style=ds.model,
+                drop_rank=4),
+            Col("turns", lambda c: fmt_count(c.turn_count), style=ds.metric, align=Align.END,
+                drop_rank=3),
+            Col("tokens", lambda c: fmt_tokens(c.total_tokens), style=ds.metric, align=Align.END,
+                drop_rank=2),
         ])
     if depth >= 3:
         cols.extend([
-            Col("cost", lambda c: _fmt_cost(c), style=ds.metric, align=Align.END),
-            Col("responses", lambda c: fmt_count(c.response_count), style=ds.metric, align=Align.END),
-            Col("tags", lambda c: ", ".join(c.tags) if c.tags else "", style=ds.tag),
+            Col("cost", lambda c: _fmt_cost(c), style=ds.metric, align=Align.END, drop_rank=7),
+            Col("responses", lambda c: fmt_count(c.response_count), style=ds.metric,
+                align=Align.END, drop_rank=6),
+            Col("tags", lambda c: ", ".join(c.tags) if c.tags else "", style=ds.tag, drop_rank=5),
         ])
 
     width, as_ascii = table_budget()
@@ -1016,14 +1025,19 @@ def render_peek_list_block(
         child_count = len(children_by_parent.get(s.session_id, []))
         return f"+{child_count} agents" if child_count > 0 else ""
 
+    # Seven columns don't fit a narrow terminal: the fill column alone cannot
+    # absorb the shortfall (at COLUMNS=60 the table used to render ~100 wide and
+    # wrap). ``drop_rank`` names what peek can live without, dropped highest
+    # first — the session id, its workspace and how long ago it moved are what
+    # the list is *for*, so they carry no rank and never go.
     cols: list[Col] = [
         Col("session", lambda s: short_id(s.session_id), style=ds.identifier),
         Col("workspace", _workspace, fill=True, min_width=12, ellipsis_left=True),
         Col("activity", lambda s: fmt_ago(now - s.last_activity), style=ds.temporal),
-        Col("exchanges", _exchanges, style=ds.metric),
-        Col("model", lambda s: fmt_model(s.model), style=ds.model),
-        Col("adapter", lambda s: s.adapter_name or "", style=ds.adapter),
-        Col("agents", _suffix, style=ds.agent),
+        Col("exchanges", _exchanges, style=ds.metric, drop_rank=2),
+        Col("model", lambda s: fmt_model(s.model), style=ds.model, drop_rank=3),
+        Col("adapter", lambda s: s.adapter_name or "", style=ds.adapter, drop_rank=4),
+        Col("agents", _suffix, style=ds.agent, drop_rank=5),
     ]
 
     width, as_ascii = table_budget()
@@ -1136,7 +1150,8 @@ def _snippet_block(
     _, Line, _, _, _, join_vertical, _ = _painted()
     from painted import truncate
 
-    ellipsis = "..." if ascii_mode else "…"
+    # One marker for the terminal (output.terminal.ellipsis), ASCII-degrading.
+    ellipsis = term_ellipsis(as_ascii=ascii_mode)
 
     if oneline:
         flat = " ".join(text.split())
@@ -1408,7 +1423,12 @@ def render_search_block(
             out.append(_railed(join_vertical(*rows), rank, expand))
             out.append(_blank_block())
 
-    for c in caveats:
-        out.append(_line_block(_line((f"note: {c.message}", ds.separator))))
-
+    # Caveats are NOT rendered here. They are narration about the answer (a
+    # stale index, a degraded engine), and the house rule puts narration on
+    # stderr through the status vocabulary — ``cli.search`` replays them with
+    # ``status.caveats`` after the block is printed, exactly as its empty-result
+    # branch already did. The machine formatters (json, markdown) still own
+    # their caveats in-band; only this terminal block stopped writing ``note:``
+    # lines onto a piped stdout. The parameter stays in the signature because
+    # every formatter's ``render_search`` shares one call shape.
     return join_vertical(*out) if out else _blank_block()

@@ -134,6 +134,28 @@ def fmt_workspace(path: str | None) -> str:
     return Path(path).name
 
 
+def fmt_path(path: str | Path | None) -> str:
+    """Format a filesystem path for display, contracting ``$HOME`` to ``~``.
+
+    The one place the CLI decides how a path *looks*. ``adapters`` listed some
+    locations as ``~/.claude/projects`` (the configured string, untouched) and
+    others as ``/home/me/.codex/sessions`` (resolved), in one column — the same
+    directory written two ways. Contracting here means every surface shows the
+    shorter, home-relative form regardless of which end of the config the string
+    came from, and narrow terminals spend fewer columns on a prefix the reader
+    already knows.
+    """
+    if path is None:
+        return ""
+    text = str(path)
+    if not text:
+        return ""
+    home = str(Path.home()).rstrip("/")
+    if home and (text == home or text.startswith(home + "/")):
+        return "~" + text[len(home):]
+    return text
+
+
 def fmt_ago(seconds: float) -> str:
     """Format seconds as a human-readable 'ago' string.
 
@@ -243,6 +265,13 @@ def fmt_timestamp(
 
 def truncate_text(text: str, limit: int, *, suffix: str = "...") -> str:
     """Truncate text to limit characters, adding suffix if truncated.
+
+    The default ``...`` is the *file/machine* marker (markdown export, HTML):
+    their text is a contract and must not vary with the terminal that happens to
+    be attached. Terminal renderers pass ``suffix=output.terminal.ellipsis()``,
+    the one marker the tables and snippets already use (``…``, degrading to
+    ``...`` on a non-UTF-8 stream) — so a single screen stops showing one value
+    cut with ``…`` and another with ``...``.
 
     Args:
         text: Text to truncate

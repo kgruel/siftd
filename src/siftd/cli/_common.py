@@ -320,6 +320,30 @@ def embedding_awaiting_message(count: int) -> tuple[str, str]:
     return (f"{fmt_count(count)} conversation(s) awaiting embedding.", "Run 'siftd embed'.")
 
 
+def usage_error(subject: str, *forms: str) -> int:
+    """Report a malformed invocation: one ✗ status line plus the accepted forms.
+
+    The commands whose arguments argparse can't type-check — ``tag``'s positional
+    grammar, ``copy``'s resource/name pair — each hand-wrote a block of
+    ``print("Usage: …")`` lines on **stdout**, which is both a different
+    vocabulary from every other failure (no glyph, no colour, no ASCII
+    degradation) and the wrong stream: a usage error is not the answer, and a
+    script piping ``siftd tag …`` would have parsed it as one.
+
+    One call expresses both halves — what is wrong (``status.error``) and what
+    the accepted calls look like (an indented listing) — both on stderr. Returns
+    1, the exit code these sites already used.
+    """
+    import sys
+
+    from siftd.output import status
+    from siftd.output.listing import print_lines
+
+    status.error(subject)
+    print_lines(forms, stream=sys.stderr)
+    return 1
+
+
 def _get_version() -> str:
     """Get package version from metadata."""
     try:

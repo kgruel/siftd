@@ -186,12 +186,15 @@ def test_cmd_adapters_json_and_table(monkeypatch, capsys):
     assert cmd_adapters(_args(json=True)) == 0
 
     printed = []
-    monkeypatch.setattr("siftd.output.print_table", lambda h, r: printed.append((h, r)))
+    monkeypatch.setattr(
+        "siftd.output.table.print_string_table",
+        lambda h, r, **_: printed.append((h, r)),
+    )
     assert cmd_adapters(_args(json=False)) == 0
     assert printed
     headers, table_rows = printed[0]
-    assert "TIER" in headers
-    assert table_rows[0][headers.index("TIER")] == "core"
+    assert "tier" in headers  # one header casing: output.table.header_label
+    assert table_rows[0][headers.index("tier")] == "core"
 
 
 def test_cmd_adapters_reports_mirror_inventory(monkeypatch, capsys):
@@ -220,7 +223,7 @@ def test_cmd_adapters_reports_mirror_inventory(monkeypatch, capsys):
 
     assert cmd_adapters(_args()) == 0
     assert capsys.readouterr().out == (
-        "NAME         ORIGIN   TIER     LOCATIONS  MIRROR\n"
+        "name         origin   tier     locations  mirror\n"
         "-----------  -------  -------  ---------  -----------------\n"
         "chatgpt_web  builtin  contrib  -          2 files (present)\n"
         "claude_web   builtin  contrib  -          0 files (absent)\n"

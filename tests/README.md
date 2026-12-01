@@ -117,10 +117,10 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 228 | 4031 |
+| `tests/` | 229 | 4045 |
 | `tests/adapters/` | 24 | 509 |
-| `tests/architecture/` | 21 | 109 |
-| `tests/cli/` | 32 | 714 |
+| `tests/architecture/` | 22 | 112 |
+| `tests/cli/` | 32 | 716 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
 
@@ -228,7 +228,7 @@ docstring so its row is meaningful.
 | [test_lazy_imports.py](test_lazy_imports.py) | 4 | Import-budget assertions: the CLI start path must stay cheap. |
 | [test_listing.py](test_listing.py) | 26 | Tests for siftd.output.listing — the aligned key:value report atom. |
 | [test_listing_plan.py](test_listing_plan.py) | 2 | The listing's per-row preamble check stays a per-conversation lookup. |
-| [test_live.py](test_live.py) | 28 | Tests for the live-render policy (output/live.py). |
+| [test_live.py](test_live.py) | 33 | Tests for the live-render policy (output/live.py). |
 | [test_live_tagging.py](test_live_tagging.py) | 29 | Integration tests for live session tagging flow. |
 | [test_maker_pricing.py](test_maker_pricing.py) | 14 | A response is priced at its serving provider's rate, else at its model maker's. |
 | [test_markdown_render.py](test_markdown_render.py) | 21 | Tests for terminal markdown rendering of transcript bodies. |
@@ -277,6 +277,7 @@ docstring so its row is meaningful.
 | [test_reader_edges.py](test_reader_edges.py) | 3 | — |
 | [test_readonly.py](test_readonly.py) | 21 | Tests for read-only database mode. |
 | [test_receive.py](test_receive.py) | 18 | Tests for siftd db receive — create-or-merge from a source database. |
+| [test_render_width.py](test_render_width.py) | 1 | Width ratchet: a settled render fits the terminal it claims to fit. |
 | [test_resources.py](test_resources.py) | 16 | Tests for siftd.api.resources — adapter/query/formatter copy operations. |
 | [test_rollup_delta.py](test_rollup_delta.py) | 45 | Delta-maintained rollups must equal what a full rebuild derives, row for row. |
 | [test_row.py](test_row.py) | 14 | Tests for siftd.output.row — the shared row atom. |
@@ -321,7 +322,7 @@ docstring so its row is meaningful.
 | [test_stats_cache.py](test_stats_cache.py) | 10 | Tests for stats serialization and the process-local stats cache. |
 | [test_stats_tier.py](test_stats_tier.py) | 12 | The statistics sweep reads the derived tier; these pin what that must not change. |
 | [test_stats_usage_owner_scope.py](test_stats_usage_owner_scope.py) | 5 | Owner-scoping regression tests for the /stats usage breakdowns. |
-| [test_status.py](test_status.py) | 11 | Contract tests for the status vocabulary (output/status.py). |
+| [test_status.py](test_status.py) | 16 | Contract tests for the status vocabulary (output/status.py). |
 | [test_storage.py](test_storage.py) | 99 | Tests for siftd storage layer coverage. |
 | [test_store_preamble.py](test_store_preamble.py) | 3 | A response that precedes every prompt is stored with no parent, not dropped. |
 | [test_sync.py](test_sync.py) | 84 | Tests for siftd.api.sync — sync protocol utilities. |
@@ -329,7 +330,7 @@ docstring so its row is meaningful.
 | [test_sync_http_streaming.py](test_sync_http_streaming.py) | 20 | Tests for Y3: HTTP streaming for sync push and pull. |
 | [test_sync_progress.py](test_sync_progress.py) | 14 | Tests for push/pull progress emission (api/sync.py). |
 | [test_sync_transport.py](test_sync_transport.py) | 15 | Tests for SSH transport in siftd.api.sync using FakeSSH. |
-| [test_table.py](test_table.py) | 13 | Tests for siftd.output.table — the one width-budgeted painted table. |
+| [test_table.py](test_table.py) | 16 | Tests for siftd.output.table — the one width-budgeted painted table. |
 | [test_tag_activity_enrichment.py](test_tag_activity_enrichment.py) | 3 | Fidelity-gated tag activity enrichment (api.tags.list_tags + 'activity' tag). |
 | [test_tag_pins.py](test_tag_pins.py) | 8 | Tag pins: owner-scoped pin state, idempotent writes, the pinned flag surfaced |
 | [test_tags_index_kinds.py](test_tags_index_kinds.py) | 7 | WS5: web tags index surfaces element-kind breakdown, quiet for conv-only tags. |
@@ -407,6 +408,7 @@ docstring so its row is meaningful.
 | [architecture/test_replacement_carry.py](architecture/test_replacement_carry.py) | 10 | A conversation replacement is answerable to one list of what it must carry. |
 | [architecture/test_rollback_is_one_door.py](architecture/test_rollback_is_one_door.py) | 2 | Every rollback in the ingest loop goes through `_rollback`. |
 | [architecture/test_shared_mechanics.py](architecture/test_shared_mechanics.py) | 2 | One module in `tests/architecture/` locates the source tree; the rest import it. |
+| [architecture/test_status_vocabulary.py](architecture/test_status_vocabulary.py) | 3 | Ratchet: nobody hand-writes a status line that ``output.status`` already owns. |
 | [architecture/test_timestamp_converters.py](architecture/test_timestamp_converters.py) | 2 | `dateparse` is the only module that turns a timestamp string into a datetime. |
 | [architecture/test_timestamps.py](architecture/test_timestamps.py) | 2 | Every timestamp an adapter emits carries a UTC designator. |
 | [architecture/test_tool_aliases.py](architecture/test_tool_aliases.py) | 3 | Raw tool names reach canonical `category.action` forms, or are listed as not doing so. |
@@ -418,7 +420,7 @@ docstring so its row is meaningful.
 |------|-------|---------|
 | [cli/test_cli.py](cli/test_cli.py) | 32 | CLI smoke tests — verify commands parse and run without import errors. |
 | [cli/test_cli_errors.py](cli/test_cli_errors.py) | 8 | The main() taxonomy backstop: SiftdError renders clean, never a traceback. |
-| [cli/test_cli_pipe.py](cli/test_cli_pipe.py) | 1 | B5: an ordinary ``\| head`` pipeline must exit quietly, not with a traceback. |
+| [cli/test_cli_pipe.py](cli/test_cli_pipe.py) | 3 | B5: an ordinary ``\| head`` pipeline must exit quietly, not with a traceback. |
 | [cli/test_cmd_embed.py](cli/test_cmd_embed.py) | 11 | CLI tests for 'siftd embed' — build / rebuild / status / error surfaces. |
 | [cli/test_cmd_peek.py](cli/test_cmd_peek.py) | 41 | Tests for siftd peek command (cmd_peek). |
 | [cli/test_cmd_search.py](cli/test_cmd_search.py) | 30 | Integration tests for 'siftd search' semantic search CLI. |

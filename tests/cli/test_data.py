@@ -221,9 +221,12 @@ class TestIngestTextRenderer:
         )
         renderer.print_summary(stats)
         out = capsys.readouterr().out
-        for header in ("ADAPTER", "CONVERSATIONS", "PROMPTS", "RESPONSES", "TOOL_CALLS"):
+        # One header casing for every CLI table (output.table.header_label):
+        # lowercase, underscores spelled as spaces.
+        for header in ("adapter", "conversations", "prompts", "responses", "tool calls"):
             assert header in out
-        assert "NEW" not in out and "SKIPPED" not in out  # no longer file disposition
+        assert "TOOL_CALLS" not in out
+        assert "new" not in out and "skipped" not in out  # no longer file disposition
         assert "claude_code" in out and "aider" in out
         assert "3 conversations" in out  # grand-total footer
 
@@ -446,18 +449,19 @@ class TestCmdIngest:
         ])
 
         assert rc == 0
-        out = capsys.readouterr().out
-        # Quiet mode: no "Creating database" or per-file lines
-        assert "Creating database" not in out
+        out, err = capsys.readouterr()
+        # Quiet mode: no "Creating database" or per-file lines, on either stream
+        assert "Creating database" not in out + err
 
     def test_ingest_rebuild_fts(self, test_db, capsys, monkeypatch):
-        """--rebuild-fts rebuilds index without ingesting."""
-        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        """--rebuild-fts rebuilds index without ingesting (its step log is chrome → stderr)."""
+        monkeypatch.setattr("sys.stderr.isatty", lambda: True)
         rc = main(["--db", str(test_db), "ingest", "--rebuild-fts"])
         assert rc == 0
-        out = capsys.readouterr().out
-        assert "Rebuilding FTS index" in out
-        assert "FTS index rebuilt" in out
+        out, err = capsys.readouterr()
+        assert "Rebuilding FTS index" in err
+        assert "FTS index rebuilt" in err
+        assert "Rebuilding FTS index" not in out
 
     def test_ingest_rebuild_fts_json(self, test_db, capsys):
         """--rebuild-fts --json emits JSON events."""
@@ -470,7 +474,7 @@ class TestCmdIngest:
 
     def test_ingest_rebuild_fts_auto_quiet_emits_hint(self, test_db, capsys, monkeypatch):
         """When piped, --rebuild-fts is quiet by default and emits the behavior-change hint."""
-        monkeypatch.setattr("sys.stdout.isatty", lambda: False)
+        monkeypatch.setattr("sys.stderr.isatty", lambda: False)
         rc = main(["--db", str(test_db), "ingest", "--rebuild-fts"])
         assert rc == 0
         out, err = capsys.readouterr()
@@ -495,7 +499,7 @@ class TestCmdIngestAlreadyRunning:
     def test_reports_and_exits_zero(self, tmp_path, capsys, monkeypatch):
         from siftd.api import ingest as ingest_api
 
-        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        monkeypatch.setattr("sys.stderr.isatty", lambda: True)
         db_path = tmp_path / "test.db"
         with ingest_api._ingest_lock(db_path) as held:
             assert held is True
@@ -507,7 +511,7 @@ class TestCmdIngestAlreadyRunning:
     def test_quiet_says_nothing(self, tmp_path, capsys, monkeypatch):
         from siftd.api import ingest as ingest_api
 
-        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        monkeypatch.setattr("sys.stderr.isatty", lambda: True)
         db_path = tmp_path / "test.db"
         with ingest_api._ingest_lock(db_path):
             rc = main(self._args(db_path, ["--quiet"]))
@@ -526,7 +530,7 @@ class TestCmdIngestAlreadyRunning:
         """
         from siftd.api import ingest as ingest_api
 
-        monkeypatch.setattr("sys.stdout.isatty", lambda: False)
+        monkeypatch.setattr("sys.stderr.isatty", lambda: False)
         db_path = tmp_path / "test.db"
         with ingest_api._ingest_lock(db_path):
             rc = main(self._args(db_path, []))
@@ -563,7 +567,8 @@ class TestCmdIngestQuietDefaults:
     """Auto-quiet: quiet by default when not a TTY; verbose by default when TTY."""
 
     def _run(self, tmp_path, extra_args, monkeypatch, isatty):
-        monkeypatch.setattr("sys.stdout.isatty", lambda: isatty)
+        # The gate follows the stream the chrome is painted on: stderr.
+        monkeypatch.setattr("sys.stderr.isatty", lambda: isatty)
         db_path = tmp_path / "test.db"
         return main([
             "--db", str(db_path),
@@ -577,9 +582,9 @@ class TestCmdIngestQuietDefaults:
         """When not a TTY and no flags, per-file output is suppressed."""
         rc = self._run(tmp_path, [], monkeypatch, isatty=False)
         assert rc == 0
-        out = capsys.readouterr().out
-        assert "Creating database" not in out
-        assert "Ingesting" not in out
+        out, err = capsys.readouterr()
+        assert "Creating database" not in out + err
+        assert "Ingesting" not in out + err
 
     def test_piped_auto_quiet_emits_hint_to_stderr(self, tmp_path, capsys, monkeypatch):
         """Auto-quiet emits a one-time behavior-change hint to stderr."""
@@ -590,12 +595,17 @@ class TestCmdIngestQuietDefaults:
         assert "-v" in err
 
     def test_tty_verbose_by_default(self, tmp_path, capsys, monkeypatch):
-        """When stdout is a TTY, verbose behavior is unchanged (no hint)."""
+        """When stderr is a TTY, verbose behavior is unchanged (no hint).
+
+        The narration itself is chrome and rides stderr, so ``siftd ingest >
+        out`` still shows what is happening while ``out`` collects the summary.
+        """
         rc = self._run(tmp_path, [], monkeypatch, isatty=True)
         assert rc == 0
         out, err = capsys.readouterr()
-        assert "Creating database" in out
-        assert "Ingesting" in out
+        assert "Creating database" in err
+        assert "Ingesting" in err
+        assert "Creating database" not in out
         assert "quieted" not in err
 
     def test_explicit_quiet_suppresses_hint(self, tmp_path, capsys, monkeypatch):
@@ -610,8 +620,8 @@ class TestCmdIngestQuietDefaults:
         rc = self._run(tmp_path, ["-v"], monkeypatch, isatty=False)
         assert rc == 0
         out, err = capsys.readouterr()
-        assert "Creating database" in out
-        assert "Ingesting" in out
+        assert "Creating database" in err
+        assert "Ingesting" in err
         assert "quieted" not in err
 
 
@@ -632,8 +642,10 @@ class TestCmdBackfill:
         """--filter-binary --dry-run previews without changing data."""
         rc = main(["--db", str(test_db), "backfill", "--filter-binary", "--dry-run"])
         assert rc == 0
-        out = capsys.readouterr().out
-        assert "dry run" in out.lower()
+        out, err = capsys.readouterr()
+        # The "(dry run)" phase rides the step log on stderr; stdout keeps the tally.
+        assert "dry run" in err.lower()
+        assert "Filtered" in out
 
     def test_backfill_filter_binary(self, test_db, capsys):
         """--filter-binary runs without error."""
@@ -689,15 +701,15 @@ class TestCmdCopy:
         """siftd copy adapter (no name) lists available adapters."""
         rc = main(["copy", "adapter"])
         assert rc == 1
-        out = capsys.readouterr().out
-        assert "Available adapters:" in out
+        err = capsys.readouterr().err
+        assert "Available adapters:" in err
 
     def test_copy_query_no_name_lists_available(self, capsys):
         """siftd copy query (no name) lists available queries."""
         rc = main(["copy", "query"])
         assert rc == 1
-        out = capsys.readouterr().out
-        assert "Usage:" in out
+        err = capsys.readouterr().err
+        assert "siftd copy query <name> [--force]" in err
 
     def test_copy_adapter_by_name(self, tmp_path, monkeypatch, capsys):
         """siftd copy adapter <name> copies to config dir."""
@@ -1357,7 +1369,7 @@ class TestDataDirectBranches:
         monkeypatch.setattr("siftd.api.copy_query", lambda n, force=False: f"/tmp/{n}.sql")
         rc = data_cli.cmd_copy(SimpleNamespace(resource_type="query", name=None, force=False, all=False))
         assert rc == 1
-        assert "Available queries" in capsys.readouterr().out
+        assert "Available queries" in capsys.readouterr().err
 
         rc = data_cli.cmd_copy(SimpleNamespace(resource_type="query", name="cost", force=False, all=False))
         assert rc == 0
@@ -1591,13 +1603,16 @@ class TestDataDirectBranches:
 
     def test_doctor_run_painted_active_paints_panel_and_report(self, monkeypatch):
         """The active live path: a real LiveRegion + the real view renderers paint
-        to a fake TTY. on_check_done drives the panel frames; finalize deposits the
-        settled findings report (the check name + tally land in the stream)."""
+        to fake TTYs. on_check_done drives the panel frames on **stderr** (chrome);
+        the settled findings report is printed to **stdout** (the answer), so a
+        redirected ``siftd doctor > report.txt`` collects it."""
         from siftd.doctor.checks import Finding
 
         monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
         stream = _FakeTTY()
+        chrome = _FakeTTY()
         monkeypatch.setattr("sys.stdout", stream)
+        monkeypatch.setattr("sys.stderr", chrome)
 
         warning = Finding(
             check="ingest-errors", severity="warning",
@@ -1623,9 +1638,12 @@ class TestDataDirectBranches:
 
         assert rc == 0  # a warning, non-strict → does not fail
         out = stream.getvalue()
-        assert "ingest-errors" in out  # the issue surfaced (panel + report)
+        assert "ingest-errors" in out  # the issue surfaced in the report
         assert "passed" in out  # the report's severity tally (a report-only token)
-        assert "1 passed" in out  # tally counts the clean check → the report deposited
+        assert "1 passed" in out  # tally counts the clean check → the report printed
+        # The live panel painted on stderr and never on the answer stream.
+        assert "ingest-errors" in chrome.getvalue()
+        assert "1 passed" not in chrome.getvalue()
         assert saved == [[warning]]  # the filtered findings were cached for `doctor fix`
 
     def test_doctor_run_painted_return_codes(self, monkeypatch):
@@ -1903,8 +1921,8 @@ class TestDataDirectBranches:
         monkeypatch.setattr("siftd.api.list_builtin_formatters", lambda: ["markdown", "json"])
         rc = data_cli.cmd_copy(SimpleNamespace(resource_type="formatter", name=None, force=False, all=False))
         assert rc == 1
-        out = capsys.readouterr().out
-        assert "Usage: siftd copy formatter" in out and "markdown" in out
+        err = capsys.readouterr().err
+        assert "siftd copy formatter <name> [--force]" in err and "markdown" in err
 
         # doctor fix pending tags non-json report: applied + pruned on stdout,
         # the kept-not-deleted warning on stderr.

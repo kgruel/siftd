@@ -26,9 +26,15 @@ def run_report(name: str | None, var: list[str] | None, db: Path | None) -> int:
         if not query_files:
             status.info(f"No reports found in {queries_dir()}")
             return 0
-        for qf in query_files:
-            suffix = f"  (vars: {', '.join(qf.variables)})" if qf.variables else "  (no vars)"
-            print(f"{qf.name}{suffix}")
+        # An aligned name → variables listing (the shared report atom) rather
+        # than a hand-spaced "name  (vars: …)" line whose second column drifted
+        # with every report name length.
+        from siftd.output.listing import print_definitions
+
+        print_definitions(
+            (qf.name, f"vars: {', '.join(qf.variables)}" if qf.variables else "no vars")
+            for qf in query_files
+        )
         return 0
 
     # Run mode: parse variables.

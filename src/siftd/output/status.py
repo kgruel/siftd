@@ -25,12 +25,13 @@ stdout payload.
 from __future__ import annotations
 
 import sys
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from siftd.output.terminal import prefers_ascii, should_use_ansi
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable, Iterator
     from pathlib import Path
     from typing import TextIO
 
@@ -177,6 +178,50 @@ def error(subject: str, *, detail: str | None = None, hint: str | None = None,
           stream: TextIO | None = None) -> None:
     """An action failed (✗, stderr)."""
     _emit(subject, "error", detail=detail, hint=hint, stream=stream)
+
+
+# --- interruption ----------------------------------------------------------
+#
+# Ctrl+C can land in any command, but only the command knows whether anything
+# survives the interruption worth resuming. Rather than teach ``main``'s handler
+# about every command, a command wraps the stretch where a resume claim could be
+# true; the hint is resolved as the interrupt passes through (the block has
+# unwound long before the handler runs) and parked here for ``interrupted``.
+_pending_hint: str | None = None
+
+
+@contextmanager
+def interrupt_hint(provider: Callable[[], str | None]) -> Iterator[None]:
+    """Offer a resume hint for a Ctrl+C raised inside this block.
+
+    ``provider`` is consulted when the interrupt passes — not at registration —
+    so it can answer from state the run has since accumulated: push only claims
+    a resume once a window has actually been delivered and its revisions
+    recorded. Returning ``None`` means "nothing truthful to say" and the
+    interrupted line goes out bare. The innermost block to produce a hint wins;
+    an outer block's hint survives an inner one that had nothing to say.
+    """
+    global _pending_hint
+    try:
+        yield
+    except KeyboardInterrupt:
+        try:
+            _pending_hint = provider() or _pending_hint
+        except Exception:  # noqa: BLE001 — a hint must never mask the interrupt
+            pass
+        raise
+
+
+def interrupted() -> None:
+    """The one line a Ctrl+C leaves behind (⚠, stderr), plus any resume hint.
+
+    Exiting 130 in silence left the user unable to tell a finished run from an
+    abandoned one — especially behind a live region, whose settled frame stays on
+    screen looking like a result.
+    """
+    global _pending_hint
+    hint, _pending_hint = _pending_hint, None
+    warning("Interrupted.", hint=hint)
 
 
 def db_missing(db: str | Path, *, stream: TextIO | None = None) -> None:

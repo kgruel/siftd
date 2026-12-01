@@ -27,6 +27,25 @@ from siftd.errors import SiftdError, UserInputError
 from siftd.paths import db_path
 
 
+class _StderrHandler(logging.StreamHandler):
+    """A StreamHandler bound to *the current* ``sys.stderr``, not the one at creation.
+
+    ``logging.StreamHandler()`` captures ``sys.stderr`` once. Anything that later
+    swaps the stream (pytest's capture between tests, a caller redirecting
+    stderr) leaves the handler writing to a stale — possibly closed — object,
+    surfacing as "--- Logging error ---" tracebacks. Resolving per emit is the
+    stream every other stderr write here (``status.*``) already uses.
+    """
+
+    @property  # type: ignore[override]
+    def stream(self):  # noqa: D102
+        return sys.stderr
+
+    @stream.setter
+    def stream(self, _value) -> None:  # StreamHandler.__init__ assigns; ignore it
+        pass
+
+
 def _configure_cli_logging() -> None:
     """Route siftd.* INFO logs to stderr so users see auto-upgrade / migration progress.
 
@@ -36,7 +55,7 @@ def _configure_cli_logging() -> None:
     """
     logger = logging.getLogger("siftd")
     if not any(getattr(h, "_siftd_cli", False) for h in logger.handlers):
-        handler = logging.StreamHandler()
+        handler = _StderrHandler()
         handler.setFormatter(logging.Formatter("%(message)s"))
         handler._siftd_cli = True  # type: ignore[attr-defined]
         logger.addHandler(handler)
@@ -427,7 +446,12 @@ def main(argv=None) -> int:
         os.close(devnull)
         return 141
     except KeyboardInterrupt:
-        # Exit cleanly on Ctrl+C (130 = 128 + SIGINT)
+        # Exit cleanly on Ctrl+C (130 = 128 + SIGINT) — but say so. The live
+        # region has already settled its frame and put the cursor below it
+        # (LiveRegion.__exit__), so this line lands under the bars rather than
+        # on top of them, and a command that registered an interrupt_hint gets
+        # to add its resume line.
+        status.interrupted()
         return 130
     except SiftdError as e:
         # Taxonomy backstop (siftd/errors.py): any user-facing error can fire

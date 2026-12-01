@@ -28,7 +28,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence  # noqa: F401
 
     from painted import Block, Style
 
@@ -224,6 +224,34 @@ def print_definitions(
     )
 
 
+def print_lines(
+    items: Iterable[ValueCell],
+    *,
+    indent: int = 2,
+    style: Style | None = None,
+    stream: object | None = None,
+) -> None:
+    """Render and print an indented free-form listing (stdout by default).
+
+    The ``print_definitions`` sibling for keyless content — the next-step command
+    lines ``install`` prints after a status line, the accepted call forms a usage
+    error lists, a bare list of names — so a caller need not reach for ``lines``
+    + ``print_block`` (and quietly skip the ``should_use_ansi`` / ``NO_COLOR``
+    policy) to put a list on screen. ``stream`` follows the status rule: a
+    listing that explains an error rides ``sys.stderr`` with it.
+    """
+    import sys
+
+    from painted import print_block
+
+    from siftd.output.terminal import should_use_ansi
+
+    out = stream if stream is not None else sys.stdout
+    block = lines(items, indent=indent, style=style)
+    if block.height > 0:
+        print_block(block, out, use_ansi=should_use_ansi(out))  # type: ignore[arg-type]
+
+
 class StatusReport:
     """Accumulator that composes the report-structure atoms into one report.
 
@@ -264,6 +292,39 @@ class StatusReport:
     def lines_section(self, title: str, items: Iterable[ValueCell]) -> None:
         """A titled free-form section — ``heading`` over a ``lines`` body."""
         self._append_titled(title, lines(items))
+
+    def table_section(
+        self,
+        title: str,
+        headers: Sequence[str],
+        rows: Sequence[Sequence[str]],
+        *,
+        keep_tail: Sequence[str] = (),
+    ) -> None:
+        """A titled section whose body is the width-budgeted table atom.
+
+        For a section whose rows are genuinely tabular — ``db stats``'s top
+        workspaces, where a ``definitions`` listing left the counts ragged and
+        let a 140-column path run off the terminal. The table budgets itself to
+        the width (``table_budget``) and ellipsizes the path column from the
+        left, so the workspace leaf survives; piped output keeps natural widths
+        like every other table.
+        """
+        from painted import pad
+
+        from siftd.output.table import render_string_table, table_budget
+
+        if not rows:
+            return
+        width, as_ascii = table_budget()
+        body = render_string_table(
+            list(headers),
+            [list(r) for r in rows],
+            width=None if width is None else max(width - 2, 20),
+            as_ascii=as_ascii,
+            keep_tail=keep_tail,
+        )
+        self._append_titled(title, pad(body, left=2))
 
     def note(self, *items: ValueCell) -> None:
         """A trailing free-form line (or lines), set off by the unit blank."""

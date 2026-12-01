@@ -311,14 +311,21 @@ def test_finalize_deposits_final_frame_on_clean_exit(spy):
     assert spy[0].finalized is not None and spy[0].finalized != "<unset>"
 
 
-def test_no_finalize_on_exception(spy):
+def test_exception_settles_the_frame_it_had_rather_than_building_a_new_one(spy):
+    """On an error / Ctrl+C the consumer builds no fresh frame, but the region
+    still *settles* the last one it painted (LiveRegion.__exit__).
+
+    painted's renderer ``__exit__`` only shows the cursor — it does not move it —
+    so an abandoned frame left the cursor inside the bars and the next write (the
+    error callout, the "Interrupted." line) landed on top of them.
+    """
     c = ProgressConsumer(shape="steps", live=LiveRegion(stream=_FakeTTY()))
     with pytest.raises(RuntimeError):
         with c:
             c.feed(ProgressEvent(group="g", status="progress", message="g", terminal=True))
             raise RuntimeError("boom")
-    # No clean final frame to deposit on an exception path.
-    assert spy[0].finalized == "<unset>"
+    assert spy[0].finalized != "<unset>"  # finalize() ran → cursor below the frame
+    assert _render(spy[0].finalized) == _render(spy[0].renders[-1])  # the frame it had
 
 
 def test_unknown_shape_rejected():

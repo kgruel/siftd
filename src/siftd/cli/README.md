@@ -13,6 +13,14 @@ the [`api/`](../api/) layer and hand the result to a formatter from
 [`output/`](../output/); importing `siftd.storage` or `siftd.search` directly is
 rejected by the architecture tests
 ([`test_cli_no_direct_storage_import`, `test_cli_and_serve_no_direct_search_import`](../../../tests/architecture/test_hard_rules.py)).
+Handlers never hand-write a status line: `output.status` owns severities and
+streams (notices and live chrome on stderr, the answer on stdout), and
+[`_common.usage_error`](_common.py) owns "you called this wrong" — a `✗` line
+plus the accepted forms, on stderr. A `print("Error: …")`/`"Usage: …"` in
+`src/` fails
+[`tests/architecture/test_status_vocabulary.py`](../../../tests/architecture/test_status_vocabulary.py)
+(shrink-only allowlist).
+
 Note that this argparse layer is where parse-time behavior (defaults, mutually
 exclusive groups, type coercion) actually lives, so CLI tests should drive
 `main()`/the parser rather than calling handlers with hand-built args.

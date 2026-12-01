@@ -159,15 +159,24 @@ class TestSchema:
         assert "serve" in keys and "serve.host" in keys
         assert list(_iter_config_items("not a dict")) == []
 
-    def test_validate_warns(self, capsys):
-        doc = tomlkit.parse('unknown_key = "v"\n[query]\nlimit = "x"\n')
-        _validate_config(doc)
-        err = capsys.readouterr().err
-        assert "Unknown config key" in err and "expects int" in err
+    def test_validate_warns(self, caplog):
+        """Validation cautions are logged, not printed.
 
-    def test_validate_clean(self, capsys):
-        _validate_config(tomlkit.parse('[serve]\nhost = "0.0.0.0"\n'))
-        assert capsys.readouterr().err == ""
+        ``config`` is a utilities-layer module: it may not import the status
+        vocabulary, and a raw write would tear an in-place progress frame. The
+        CLI's ``siftd`` handler puts these records on stderr; the live region
+        holds them until its frame is deposited.
+        """
+        doc = tomlkit.parse('unknown_key = "v"\n[query]\nlimit = "x"\n')
+        with caplog.at_level("WARNING", logger="siftd.config"):
+            _validate_config(doc)
+        messages = " ".join(r.getMessage() for r in caplog.records)
+        assert "Unknown config key" in messages and "expects int" in messages
+
+    def test_validate_clean(self, caplog):
+        with caplog.at_level("WARNING", logger="siftd.config"):
+            _validate_config(tomlkit.parse('[serve]\nhost = "0.0.0.0"\n'))
+        assert caplog.records == []
 
     def test_validate_does_not_warn_on_siftds_own_sync_state_keys(self, capsys):
         """P4: the cursor keys update_last_push/pull/sent write
@@ -209,13 +218,15 @@ class TestSchema:
 
 
 class TestConfigCRUD:
-    def test_load(self, config_dir, capsys):
+    def test_load(self, config_dir, caplog):
         assert len(load_config()) == 0
         _w(config_dir, '[serve]\nhost = "localhost"\n')
         assert load_config()["serve"]["host"] == "localhost"
         _w(config_dir, "invalid [ toml")
-        assert len(load_config()) == 0
-        assert "Warning" in capsys.readouterr().err
+        with caplog.at_level("WARNING", logger="siftd.config"):
+            assert len(load_config()) == 0
+        # Logged rather than printed (see TestSchema.test_validate_warns).
+        assert any("Invalid config file" in r.getMessage() for r in caplog.records)
 
     @pytest.mark.parametrize("key,expected", [
         ("serve.host", "localhost"), ("serve.nonexistent", None),

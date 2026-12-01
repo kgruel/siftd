@@ -3,7 +3,6 @@
 import ast
 import importlib.util
 import logging
-import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +10,19 @@ from types import ModuleType
 from typing import Literal
 
 logger = logging.getLogger(__name__)
+
+
+def _warn(message: str) -> None:
+    """A plugin-load caution through the ``siftd`` logger.
+
+    Replaces hand-rolled ``print("Warning: …", file=sys.stderr)`` lines: same
+    severity and stream, but silenceable, and held off an in-place progress frame
+    by ``output.live._LogQuiesce`` instead of tearing it. Discovery is a
+    utilities-layer module and may not import ``output``, so logging — not the
+    status vocabulary — is its half of the house rule.
+    """
+    logger.warning(message)
+
 
 # Type alias for validator functions
 Validator = Callable[[ModuleType, str], str | None]
@@ -117,7 +129,7 @@ def load_dropin_modules(
         try:
             spec = importlib.util.spec_from_file_location(module_name, py_file)
             if spec is None or spec.loader is None:
-                print(f"Warning: {origin}: could not create module spec", file=sys.stderr)
+                _warn(f"{origin}: could not create module spec")
                 if failures_out is not None:
                     failures_out.append((py_file, "could not create module spec"))
                 continue
@@ -127,7 +139,7 @@ def load_dropin_modules(
 
             error = validate(module, origin)
             if error:
-                print(f"Warning: {error}", file=sys.stderr)
+                _warn(error)
                 if failures_out is not None:
                     failures_out.append((py_file, error))
                 continue
@@ -143,7 +155,7 @@ def load_dropin_modules(
             )
 
         except Exception as e:
-            print(f"Warning: {origin}: import failed: {e}", file=sys.stderr)
+            _warn(f"{origin}: import failed: {e}")
             if failures_out is not None:
                 failures_out.append((py_file, f"import failed: {e}"))
 
@@ -187,7 +199,7 @@ def load_entrypoint_modules(
             module = ep.load()
             error = validate(module, origin)
             if error:
-                print(f"Warning: {error}", file=sys.stderr)
+                _warn(error)
                 continue
 
             name = get_name(module) if get_name else ep.name
@@ -200,7 +212,7 @@ def load_entrypoint_modules(
                 )
             )
         except Exception as e:
-            print(f"Warning: {origin}: load failed: {e}", file=sys.stderr)
+            _warn(f"{origin}: load failed: {e}")
 
     return plugins
 

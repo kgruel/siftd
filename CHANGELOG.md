@@ -142,6 +142,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   terminal height with a `… +k more` line; a tall frame used to scroll its own
   top rows away, after which relative addressing could not reach them. The
   settled report is still complete.
+- Ctrl+C no longer exits in silence: the CLI prints one `Interrupted.` line to
+  stderr (exit stays 130), below a live frame that is now settled first —
+  previously the cursor was left inside the frame, so the next write landed on
+  top of the bars. An interrupted `db push` adds a resume line only once a
+  window has actually been delivered, which is when its revisions are recorded
+  and a re-run will skip them.
+- `peek`'s session list no longer renders ~100 columns wide at `COLUMNS=60`:
+  tables now name the columns they can live without (`Col.drop_rank`) and shed
+  them, widest-terminal-first, instead of overflowing. `query` and `adapters`
+  degrade the same way. `db stats`' top-workspace list becomes a budgeted table
+  (aligned counts, paths ellipsized from the left so the leaf survives) instead
+  of ragged 140-column rows.
+- `siftd adapters` no longer mixes `~/.claude/projects` with
+  `/home/you/.codex/sessions` in one column — a new `fmt_path` contracts `$HOME`
+  wherever the CLI prints a path.
 
 ### Changed
 
@@ -163,6 +178,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   caller. An architecture ratchet (`tests/architecture/`) keeps it that way;
   its allowlist is currently empty. `storage.vector_sidecar.refresh` drops its
   now-unused `verbose` parameter.
+- **One stream rule: live chrome on stderr, answers on stdout.** Progress
+  regions (`ingest`, `doctor`, `migrate`, `doctor fix` — `db push`/`pull`
+  already did), their plain-tier fallback lines, and ingest's narration now
+  paint on stderr, so `siftd ingest > log` keeps its bars on the terminal and
+  collects only the summary. Ingest's auto-quiet gate and glyph degradation ask
+  the stream being painted rather than stdout, so a redirected stdout no longer
+  draws an ASCII bar on a Unicode stderr. `doctor`'s findings report prints to
+  stdout instead of being deposited as a live frame.
+- Status lines all speak one vocabulary. `search`'s inline `note: …` caveats
+  move from stdout to `status.caveats` on stderr (`--json`/`--format markdown`
+  keep theirs in-band); `tag`'s and `copy`'s hand-written `Usage:` blocks become
+  a `✗` line plus the accepted forms on stderr; `install` and `report` use the
+  status and listing atoms; config/plugin-load warnings are logged rather than
+  printed. A shrink-only ratchet flags any new `print("Error…/Warning…/Usage…")`.
+- One header casing for CLI tables: lowercase with underscores spelled out
+  (`TOOL_CALLS` → `tool calls`, `started_at` → `started at`), applied by the
+  table atom so `adapters`, `doctor --list`, the ingest summary, `query` and
+  `peek` agree. `--format markdown` / `--json` output is unchanged. The terminal
+  also settles on one truncation marker (`…`, ASCII `...`).
 
 ## [0.15.1] - 2026-12-01
 

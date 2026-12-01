@@ -193,7 +193,12 @@ def _table(tok, width, ascii_mode, indent):
     # painted ellipsize overflow with its hardcoded ``…``, which would crash a
     # strict-ASCII TTY — the same sidestep ``table.print_table`` makes.
     avail = None if (ascii_mode or width is None) else max(10, width - len(indent))
-    block = render_string_table(headers, rows, width=avail, as_ascii=ascii_mode)
+    # verbatim_headers: these headers are the document's own words, not column
+    # names this renderer picked, so the house lowercase-header rule is not ours
+    # to apply here.
+    block = render_string_table(
+        headers, rows, width=avail, as_ascii=ascii_mode, verbatim_headers=True
+    )
     return pad(block, left=len(indent)) if indent else block
 
 

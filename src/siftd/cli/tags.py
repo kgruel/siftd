@@ -16,7 +16,7 @@ from siftd.api import (
 from siftd.api.sessions import is_session_registered
 from siftd.api.sessions import queue_tag as queue_pending_tag
 from siftd.api.target_ref import LAST_MARKER_KINDS
-from siftd.cli._common import print_ambiguous_error, resolve_db
+from siftd.cli._common import print_ambiguous_error, resolve_db, usage_error
 from siftd.output import fmt_count, status
 from siftd.output._id_format import short_id
 from siftd.paths import ensure_dirs, session_id_file
@@ -105,11 +105,13 @@ def _tag_session(args, db: Path, session_id: str) -> int:
     # Parse tag names from positional args
     tag_names = args.positional or []
     if not tag_names:
-        print("Usage: siftd tag --session <id> <tag> [tag2 ...]")
-        print("       siftd tag --session <id> --exchange <index> <tag> [tag2 ...]")
-        print("       siftd tag --session <id> --last-response <tag> [tag2 ...]")
         conn.close()
-        return 1
+        return usage_error(
+            "siftd tag --session needs at least one tag name.",
+            "siftd tag --session <id> <tag> [tag2 ...]",
+            "siftd tag --session <id> --exchange <index> <tag> [tag2 ...]",
+            "siftd tag --session <id> --last-response <tag> [tag2 ...]",
+        )
 
     # Check if session is registered (warn but proceed)
     if not is_session_registered(conn, session_id):
@@ -417,8 +419,10 @@ def _cmd_tag_rename(args, db: Path) -> int:
     positional = args.positional or []
     # positional[0] is "rename", [1] is old, [2] is new
     if len(positional) < 3:
-        print("Usage: siftd tag rename <old> <new>")
-        return 1
+        return usage_error(
+            "siftd tag rename needs both the old and the new name.",
+            "siftd tag rename <old> <new>",
+        )
 
     old_name, new_name = positional[1], positional[2]
 
@@ -476,8 +480,10 @@ def _cmd_tag_delete(args, db: Path) -> int:
     positional = args.positional or []
     # positional[0] is "delete", [1] is name
     if len(positional) < 2:
-        print("Usage: siftd tag delete <name> [--force]")
-        return 1
+        return usage_error(
+            "siftd tag delete needs a tag name.",
+            "siftd tag delete <name> [--force]",
+        )
 
     tag_name = positional[1]
 
@@ -664,8 +670,10 @@ def cmd_tag(args) -> int:
         if _ref is not None:
             _tag_names = positional[1:]
             if not _tag_names:
-                print("Usage: siftd tag <conv>:<kind>:<n> <tag> [tag2 ...]")
-                return 1
+                return usage_error(
+                    "An element target needs at least one tag name.",
+                    "siftd tag <conv>:<kind>:<n> <tag> [tag2 ...]",
+                )
             _conn = open_database(db)
             try:
                 try:
@@ -804,8 +812,10 @@ def cmd_tag(args) -> int:
                 n = 1
 
         if not positional:
-            print("Usage: siftd tag --last [N] <tag> [tag2 ...]")
-            return 1
+            return usage_error(
+                "siftd tag --last needs at least one tag name.",
+                "siftd tag --last [N] <tag> [tag2 ...]",
+            )
 
         tag_names: list[str] = [str(t) for t in positional]
         if n < 1:
@@ -859,20 +869,26 @@ def cmd_tag(args) -> int:
     else:
         parsed = _parse_tag_args(positional)
     if not parsed:
-        print("Usage: siftd tag <id> <tag> [tag2 ...]")
-        print("       siftd tag apply <id> <tag> [tag2 ...]")
-        print("       siftd tag remove <id> <tag> [tag2 ...]")
-        print("       siftd tag <entity_type> <id> <tag> [tag2 ...]")
-        print("       siftd tag <conv>:<kind>:<n> <tag> [tag2 ...]")
-        print("       siftd tag --last [N] <tag> [tag2 ...]")
-        print("       siftd tag --session <id> <tag> [tag2 ...]")
-        print("       siftd tag --remove <id> <tag> [tag2 ...]")
-        print("       siftd tag list [--prefix PREFIX] [name]")
-        print("       siftd tag rename <old> <new>")
-        print("       siftd tag delete <name> [--force]")
-        print("\nTip: Use --session to queue tags for live sessions before ingest.", file=sys.stderr)
-        print("\nEntity types: conversation (default), workspace, tool_call, prompt, response, exchange, block")
-        return 1
+        rc = usage_error(
+            "siftd tag needs a target and at least one tag name.",
+            "siftd tag <id> <tag> [tag2 ...]",
+            "siftd tag apply <id> <tag> [tag2 ...]",
+            "siftd tag remove <id> <tag> [tag2 ...]",
+            "siftd tag <entity_type> <id> <tag> [tag2 ...]",
+            "siftd tag <conv>:<kind>:<n> <tag> [tag2 ...]",
+            "siftd tag --last [N] <tag> [tag2 ...]",
+            "siftd tag --session <id> <tag> [tag2 ...]",
+            "siftd tag --remove <id> <tag> [tag2 ...]",
+            "siftd tag list [--prefix PREFIX] [name]",
+            "siftd tag rename <old> <new>",
+            "siftd tag delete <name> [--force]",
+        )
+        status.info(
+            "Entity types: conversation (default), workspace, tool_call, prompt, "
+            "response, exchange, block",
+            hint="Use --session to queue tags for live sessions before ingest.",
+        )
+        return rc
 
     entity_type, entity_id, tag_names = parsed
 
