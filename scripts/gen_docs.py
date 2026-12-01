@@ -818,7 +818,8 @@ def generate_config_docs() -> str:
         "",
         "| Setting | Kind | Effect |",
         "|---------|------|--------|",
-        "| `ui.theme` | config | Colour palette (`siftd` or `nord`); see the [ui] table above. |",
+        "| `ui.theme` | config | Colour palette (`auto`, `night`, `day`, `obsidian`, `nord`); "
+        "`auto` follows the terminal's background. See the [ui] table above. |",
         "| `ui.ascii` | config | Force ASCII glyphs instead of Unicode; see the [ui] table above. |",
         "| `--color auto\\|always\\|never` | CLI flag | Force colour on/off regardless of TTY/`NO_COLOR` (`auto` is the default: colour on a TTY, off when piped). |",
         "| `NO_COLOR` | env | Disables colour even on a TTY when set to any non-empty value (https://no-color.org). Overridden by an explicit `--color`. |",

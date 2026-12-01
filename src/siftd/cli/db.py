@@ -41,7 +41,7 @@ def cmd_db_info(args) -> int:
     info = inspect_database(db)
     ds = domain_styles()
     report = StatusReport()
-    # Counts ride the amber metric thread (the page/byte tallies); the KB size
+    # Counts ride the metric thread (the page/byte tallies); the KB size
     # stays plain to match the sibling ``db vacuum`` report. Path / mode / version
     # are plain facts.
     report.preamble(

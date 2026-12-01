@@ -482,22 +482,24 @@ def bar_row(
     """One labelled progress-bar row: ``label  [====----]  <segments>  <glyph>``.
 
     ``fraction`` is clamped to 0..1; ``fill_style`` / ``empty_style`` colour the
-    fill / track (default: the ambient palette's accent / muted), and apply in
+    fill / track (default: the ambient palette's live / muted roles), and apply in
     both the plain and the shimmer modes. ``filled_char`` / ``empty_char`` override
     the IconSet glyphs (default ``█``/``░``) — pass e.g. ``━``/``─`` for a lighter,
     thinner rule. ``segments`` is a list of ``(text, style)`` so trailing stats
     can be individually themed; ``glyph`` is the trailing status mark.
 
     Pass ``frame`` *and* ``shimmer_style`` to add the dc.html "loading + sweep"
-    treatment: a brighter window (``shimmer_style`` — the loud amber tier) slides
+    treatment: a brighter window (``shimmer_style`` — the loud metric tier) slides
     across the determinate fill, recolouring whatever it covers (fill *or* track)
     to the brighter tier with the cell's char preserved. The fill shows progress;
     the band shows live activity. ``fill_style`` / ``empty_style`` set the base
-    fill / track colours (default accent / muted). Without both ``frame`` and
+    fill / track colours (default live / muted). Without both ``frame`` and
     ``shimmer_style`` the bar renders exactly as before (painted's ``progress_bar``).
     """
     from painted import Block, Cell, Line, Span, Style, current_icons, current_palette, join_horizontal
     from painted.views import ProgressState, progress_bar
+
+    from siftd.output.theme import live_style
 
     plain = Style()
     pal = current_palette()
@@ -513,7 +515,7 @@ def bar_row(
         fill_count = round(max(0.0, min(1.0, fraction)) * width)
         win = max(1, min(width, round(width * shimmer_window)))
         lit = _sweep_window(frame, width, win)
-        base_fill = fill_style or pal.accent
+        base_fill = fill_style or live_style()
         base_empty = empty_style or pal.muted
         cells = [
             Cell(
@@ -573,13 +575,15 @@ def sweep_row(
     """
     from painted import Block, Cell, Line, Span, Style, current_icons, current_palette, join_horizontal
 
+    from siftd.output.theme import live_style
+
     pal_default = Style()
     pal = current_palette()
     ic = current_icons()
-    # Same colour logic as bar_row's accent-fill / muted-empty: the lit window
-    # rides the ambient palette by default; a consumer wanting the amber "gold"
-    # thread (the dc.html sweep) passes ``fill_style=domain_styles().metric``.
-    fill = fill_style or pal.accent
+    # Same colour logic as bar_row's live-fill / muted-empty: the lit window
+    # rides the ambient palette's LIVE role by default (motion, not meaning); a
+    # consumer wanting the metric thread passes ``fill_style=domain_styles().metric``.
+    fill = fill_style or live_style()
     track = track_style or pal.muted
     fill_ch = filled_char or ic.progress_fill
     empty_ch = empty_char or ic.progress_empty

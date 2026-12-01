@@ -154,7 +154,7 @@ def render_progress_block(
     from painted.core._text_width import display_width
 
     from siftd.output.live import bar_row, spinner_glyph
-    from siftd.output.theme import domain_styles
+    from siftd.output.theme import domain_styles, live_style
 
     pal = current_palette()
     ic = current_icons()
@@ -175,7 +175,7 @@ def render_progress_block(
     else:
         # The spinner advances once per resolved check (done) — discrete activity
         # tied to real progress, not a faked continuous animation.
-        glyph, glyph_style, frac = spinner_glyph(done), pal.accent, fraction
+        glyph, glyph_style, frac = spinner_glyph(done), live_style(), fraction
     count = f"{done}/{total}"
     # leading gap + two trailing gaps around segments + the trailing glyph.
     reserve = display_width(count) + display_width(glyph) + 6

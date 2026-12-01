@@ -127,7 +127,7 @@ def _heading(tok, ds, width, ascii_mode, indent):
     _, _, _, Style, current_palette, _ = _pp()
     p = current_palette()
     level = tok.get("attrs", {}).get("level", 1)
-    # A heading is the body tone + weight (so it tracks the cream body, not the
+    # A heading is the body tone + weight (so it tracks the body substrate, not the
     # hue-less accent); the top two levels add an underline so they read as
     # headings rather than mere inline bold.
     base = ds.assistant.merge(p.accent)

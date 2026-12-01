@@ -145,7 +145,7 @@ def cmd_status(args) -> int:
             "Size": fmt_bytes(stats.db_size_bytes),
         }
     )
-    # Counts join the amber metric thread (consistent with the query/peek lists
+    # Counts join the metric thread (consistent with the query/peek lists
     # and the ingest summary table). Conversations — the primary entity every
     # other count is a child or dimension of — takes the bright grand-total tier.
     report.section(
@@ -314,7 +314,7 @@ def cmd_workspaces(args) -> int:
     from siftd.output.listing import print_definitions
     from siftd.output.theme import domain_styles
 
-    # Aligned workspace -> count listing; the conversation count joins the amber
+    # Aligned workspace -> count listing; the conversation count joins the
     # metric thread (consistent with query/peek and the status Workspaces section).
     ds = domain_styles()
     pairs = []

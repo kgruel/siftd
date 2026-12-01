@@ -123,7 +123,9 @@ _CONFIG_SCHEMA: list[_SchemaEntry] = [
                  "Max characters for tool content in detail view", "120"),
     # UI
     _SchemaEntry("ui.theme", "string", _is_str,
-                 "Terminal colour theme (values: siftd, nord); terminal only — does not affect the web UI", "siftd"),
+                 "Terminal colour theme (values: auto, night, day, obsidian, nord); auto follows the "
+                 "terminal's background, falling back to night; terminal only — does not affect the web UI",
+                 "auto"),
     _SchemaEntry("ui.ascii", "bool", _is_bool_like,
                  "Force ASCII glyphs instead of Unicode, overriding TTY/locale detection "
                  "(same effect as SIFTD_ASCII=1; unset auto-detects)", ""),

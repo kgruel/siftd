@@ -2,14 +2,14 @@
 
 The one identity atom. The wordmark the ``--version`` lockup and the ``--help``
 masthead lead with: "sift" and "d" pop by WEIGHT (the structure role — bold over
-the cream body substrate, the theme's "structure pops by weight, not colour"
+the body substrate, the theme's "structure pops by weight, not colour"
 law), and the grain between them is the single gold speck — the metric ("sifting
 for gold") tone spent once on identity. The mark literally enacts the brand:
 sift → ▪ (the gold) → the thing surfaced.
 
 Composition, not chrome: it builds ``(text, style)`` segments for the shared
 ``output.row`` atom out of roles the theme already defines —
-``palette.text.merge(palette.accent)`` is bold cream (substrate + weight, no new
+``palette.text.merge(palette.accent)`` is the body tone + weight (no new
 role) and ``domain_styles().metric_strong`` is the gold the metric thread already
 reserves. No new colour, no new role, no painted change.
 
@@ -45,7 +45,7 @@ CHEVRON = "›"
 def wordmark_segments(*, as_ascii: bool | None = None) -> list[tuple[str, Style | None]]:
     """The ``sift▪d`` wordmark as ``(text, style)`` segments for ``row_line``.
 
-    The letters take bold cream — ``palette.text`` (the body substrate) merged
+    The letters take the body tone + weight — ``palette.text`` (the substrate) merged
     with ``palette.accent`` (the structure weight) — so the mark composes two
     roles the theme already owns rather than naming a new one. The grain takes
     the gold ``metric_strong`` tone (the unified-gold decision: identity and the
@@ -58,7 +58,7 @@ def wordmark_segments(*, as_ascii: bool | None = None) -> list[tuple[str, Style 
     from siftd.output.theme import domain_styles, structure_style
 
     ascii_form = prefers_ascii() if as_ascii is None else as_ascii
-    letters = structure_style()            # the structure role — bold cream (substrate + weight)
+    letters = structure_style()            # the structure role — the body tone + weight
     grain = domain_styles().metric_strong  # the gold speck
     return [
         ("sift", letters),
@@ -81,7 +81,7 @@ def breadcrumb_segments(
 
     The mark leads (the grain still the one gold speck), then each path step after
     the program name follows a muted ``›`` chevron, the step itself in the
-    structure role — bold cream, ``palette.text.merge(palette.accent)``, the same
+    structure role — body tone + weight, ``palette.text.merge(palette.accent)``, the same
     weight the lane labels and group titles take. ``tail`` is the path *below*
     ``siftd`` (``("search",)`` for a leaf, ``("db", "restore")`` for a nested
     branch). With an empty ``tail`` this is just the mark. The chevron degrades to
@@ -92,7 +92,7 @@ def breadcrumb_segments(
     from siftd.output.theme import domain_styles, structure_style
 
     ascii_form = prefers_ascii() if as_ascii is None else as_ascii
-    structure = structure_style()  # bold cream — the structure role
+    structure = structure_style()  # body tone + weight — the structure role
     chevron = domain_styles().faint  # the recessive tier, below muted
     sep = f" {'>' if ascii_form else CHEVRON} "
     segments = wordmark_segments(as_ascii=ascii_form)
