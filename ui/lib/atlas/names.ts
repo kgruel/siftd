@@ -137,7 +137,7 @@ export interface Label {
   hides: number;
 }
 
-type Box = [number, number, number, number];
+export type Box = [number, number, number, number];
 const overlaps = (a: Box, b: Box, room: number) => a[0] < b[2] + room && b[0] < a[2] + room && a[1] < b[3] + room && b[1] < a[3] + room;
 
 /** A workspace in the stamp's face (ASCII capitals): accents taken off, never a letter dropped; '' when it cannot be set whole. */
@@ -458,7 +458,7 @@ interface Frame { k: number; ox: number; oy: number; x0: number; y0: number; x1:
  * clearing's (`veil`), the most a clearing may hide, the ground's pieces, the survey's largest place, and every
  * place (whose triangles no clearing covers).
  */
-interface Against { occ: Occupancy; xs: ArrayLike<number>; ys: ArrayLike<number>; n: number; foot: number; veil: number; cap: number; pieces: Pieces | null; largest: number; all: readonly PlaceIn[] }
+interface Against { occ: Occupancy; xs: ArrayLike<number>; ys: ArrayLike<number>; n: number; foot: number; veil: number; cap: number; pieces: Pieces | null; largest: number; all: readonly PlaceIn[]; forbid?: (b: Box) => boolean }
 
 /**
  * Where every place's name stands at a zoom of `k` px a sheet unit: placed in sheet px (sheet units times k),
@@ -580,7 +580,7 @@ function placeIn(f: Frame, places: readonly PlaceIn[], A: Against, room: Room): 
       const track = px === BIG_PX ? BIG_TRACK : trackOf(p.size, largest, s.stamp.length);
       const b = nameBlock(s.stamp, s.t1, s.widest, track, px, termPx, s.t2);
       const bare = bareOf(s.sx, s.sy, b.w, b.h);
-      const best = seekLeast(s.sx, s.sy, b.w, b.h, occ, census, A.veil, A.cap, inFrame, (box, lead) => bare(box) && room.clear(box, lead) && s.groundOk(box, lead));
+      const best = seekLeast(s.sx, s.sy, b.w, b.h, occ, census, A.veil, A.cap, inFrame, (box, lead) => bare(box) && room.clear(box, lead) && s.groundOk(box, lead) && !(A.forbid?.(box) ?? false));
       if (!best) continue;
       room.take(best.at, leaderOf(s.sx, s.sy, best.at));
       out.push({ ...labelOf(p, s, best.at, px, termPx, track, b.w, b.h), clearing: true, hides: best.hides });
@@ -602,9 +602,10 @@ export interface ViewChance { places: readonly PlaceIn[]; pieces: Pieces | null;
  * The place of attention's name ahead of every other (G4): when the place `p` (its summit in view) is not among
  * the names `printed` at a view, it is placed first, in an empty room, by the zoom's rules (open ground first, else
  * a clearing whatever it hides), and every printed name or title its box or leader would meet steps aside for as
- * long as it has attention. Pure: with no attention the caller keeps `printed` as it was.
+ * long as it has attention. Pure: with no attention the caller keeps `printed` as it was. `forbid`: a clearing's box
+ * (view px) that may not be taken, whatever it hides (a narrow sift's kept under it: A10); the next least is tried.
  */
-export function precede(v: View, printed: readonly Label[], p: PlaceIn, all: readonly PlaceIn[], hits: HitGrid, foot: number, pieces: Pieces | null, veil: number): Label[] {
+export function precede(v: View, printed: readonly Label[], p: PlaceIn, all: readonly PlaceIn[], hits: HitGrid, foot: number, pieces: Pieces | null, veil: number, forbid?: (b: Box) => boolean): Label[] {
   if (printed.some((l) => l.kind === 'place' && l.place === p.id)) return [...printed];
   const x0 = COLLAR + 2, y0 = COLLAR + 2, x1 = v.w - COLLAR - 2, y1 = v.h - COLLAR - 2;
   const keys: Box = [KEYS_BOX.left - 4, v.h - KEYS_BOX.bottom - KEYS_BOX.h - 4, KEYS_BOX.left + KEYS_BOX.w, v.h - KEYS_BOX.bottom + 4];
@@ -614,7 +615,7 @@ export function precede(v: View, printed: readonly Label[], p: PlaceIn, all: rea
   const reach = foot + NAME_CLEAR, { xs, ys, n } = allOf(hits);
   const occ = new Occupancy(0, -reach - 1, v.h + 2 * reach + 2, xs, ys, n, v.k, f.ox, f.oy);
   const largest = all.reduce((m, q) => Math.max(m, q.size), 0);
-  const got = placeIn(f, [p], { occ, xs, ys, n, foot, veil, cap: Infinity, pieces, largest, all }, room);
+  const got = placeIn(f, [p], { occ, xs, ys, n, foot, veil, cap: Infinity, pieces, largest, all, forbid }, room);
   if (got.length === 0) return [...printed];
   const own = got[0]!, ax = Math.round(toPxX(v, own.x)), ay = Math.round(toPxY(v, own.y));
   const at = new Room(), b: Box = [ax + own.dx, ay + own.dy, ax + own.dx + own.w, ay + own.dy + own.h];

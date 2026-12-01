@@ -339,15 +339,17 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     const printed = labelsAt(v, zoomNames, grains, z, s!.hits, footOf(z), chance);
     const zoom = new Map(zoomNames.map((l) => [l.place, l]));
     viewed = { key: named.key, labels: printed.filter((l) => l.kind === 'place' && zoom.get(l.place) !== l) };
-    // The place of attention (G4) is to print ahead of every other name while it has it (names.ts `precede`, tested).
-    // NOT YET ON: in the browser the sheet's canvas went on drawing grains and lines under the attended name's
-    // clearing (reports/atlas-ground-r3b.md), and text never stands on grains. `attend` reaches here and is echoed as
-    // `heed`; switching it on is `precede(v, printed, heeded, …)` in place of `printed` once the draw honours it.
-    const shown = printed;
     // Under a standing sift or a draft, a narrow sift's kept grains are never hidden (A10): a name whose clearing
     // would hide one does not print here; the rest stand where they stood.
     const sifted = stack !== '' || draft !== '', keptIn = new Map(places.map((p) => [p.id, p]));
-    const sift = sifted ? siftedNames(shown, keptPx(a, t, v), v, veilOf(z)) : null;
+    const kept = sifted ? keptPx(a, t, v) : null, g = veilOf(z);
+    // The place of attention (G4, A13) prints ahead of every other name while it has it, on a clearing if need be,
+    // under A10's rule like any name (a clearing over a narrow sift's kept is passed over for the next least). The
+    // canvases draw the names this view files (`names`), so its clearing's grains are left out with it.
+    const heeded = attend >= 0 ? named.ins.find((p) => p.id === attend) : undefined;
+    const forbid = kept && kept.n <= BEADS_OFF ? (b: readonly number[]) => keptUnder(kept, [b[0]! - g, b[1]! - g, b[2]! + g, b[3]! + g], 1) > 0 : undefined;
+    const shown = heeded ? precede(v, printed, heeded, named.ins, s!.hits, footOf(z), piecesOf(a, s!), g, forbid) : printed;
+    const sift = kept ? siftedNames(shown, kept, v, g) : null;
     const at = (sift ? sift.labels : shown).map((l) => (l.kind !== 'place' || on.has(l.place) === l.on ? l : { ...l, on: on.has(l.place) }));
     names = fileNames(a.seq, at);
     hidden = hiddenIn(s!, at, v, z);

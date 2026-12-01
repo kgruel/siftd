@@ -811,6 +811,56 @@ test('the sheet prints the attended name and lets it go: with attention gone the
   }
 });
 
+/** A wire whose one large place lies in ground too dense for any clearing under the cap (place 0), and an island (1). */
+function denseWire() {
+  const ids: string[] = [], x: number[] = [], y: number[] = [], cluster: number[] = [];
+  for (let i = 0; i < 10000; i++) { ids.push(`d${i}`); x.push(-0.2 + (i % 100) * 0.002); y.push(-0.2 + Math.floor(i / 100) * 0.002); cluster.push(0); }
+  for (let i = 0; i < 100; i++) { ids.push(`k${i}`); x.push(-0.1 + (i % 10) * 0.0003); y.push(-0.1 + Math.floor(i / 10) * 0.0003); cluster.push(0); }
+  for (let i = 0; i < 9; i++) { ids.push(`s${i}`); x.push(0.6 + (i % 3) * 0.01); y.push(-0.4 + Math.floor(i / 3) * 0.01); cluster.push(1); }
+  return { ...blockWire(), points: { ids, x, y, cluster, nn: [] }, index: { ...WIRE.index, conversations_indexed: ids.length, conversations_total: ids.length } };
+}
+
+test('the place of attention prints its name, on a clearing if need be, and no grain is painted under it; the draw asks for the frame', () => {
+  seedAtlas(denseWire());
+  const a = latestAtlas();
+  const plain = sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '');
+  expect(plain.labels.some((l) => l.place === 0)).toBe(false);
+  const lit = sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '', 0);
+  const own = lit.labels.find((l) => l.place === 0)!;
+  expect(own.clearing).toBe(true);
+  expect(lit.hidden - plain.hidden).toBeGreaterThan(CLEARING_HIDES);
+  expect(lit.names).not.toBe(plain.names);
+  // No grain painted under the attended clearing.
+  const v = viewOf(a.extent, 1000, 700, -1, -1, 1), b = veilBox(own, v, veilOf(1));
+  const marks: number[][] = [];
+  const ctx: any = new Proxy({ fillStyle: '', strokeStyle: '', lineWidth: 1 }, {
+    get(target, k) { if (k in target) return (target as any)[k]; return (...args: number[]) => { if (k === 'fillRect' || k === 'arc') marks.push(args); }; },
+    set(target, k, val) { (target as any)[k] = val; return true; },
+  });
+  const pass = drawGrains(ctx, paint(false), a, undefined, v, 1, 1, clearingsIn(v, a.seq, 1, lit.names));
+  expect(pass.painted).toBeLessThan(pass.inView);
+  for (const [x, y, w, h] of marks) {
+    const cx = Math.round(x! + (w ?? 0) / 2), cy = Math.round(y! + (h ?? 0) / 2);
+    expect(cx >= b[0] + 1 && cx <= b[2] - 1 && cy >= b[1] + 1 && cy <= b[3] - 1).toBe(false);
+  }
+  // The sheet's draw asks for a frame when only the attention and its names change (it once did not: A13).
+  const frame = (causes: string[]) => ({ causes, time: 0, width: 1000, height: 700, scale: 1, mounted: true, cause: causes[0], pixelWidth: 1000, pixelHeight: 700 }) as any;
+  const args = (heed: number, names: number) => [a.seq, -1, -1, -1, 1, -1, -1, 1, 0, true, '', '', heed, names];
+  drawSheet(ctx, args(-1, plain.names), frame(['mount']));
+  expect(drawSheet(ctx, args(0, lit.names), frame(['args']))).toBe(true);
+  // Under a narrow sift keeping grains under that clearing, the attended name takes the next least that hides none
+  // of them (A10's rule, like any name's).
+  const keptThere = a.ids.filter((_, p) => { const px = Math.round(toPxX(v, a.x[p]!)), py = Math.round(toPxY(v, a.y[p]!)); return px >= b[0] && px <= b[2] && py >= b[1] && py <= b[3]; }).slice(0, 3);
+  expect(keptThere.length).toBe(3);
+  const narrow = sheetView(a, keptOf(a, keptThere), null, 1000, 700, -1, -1, 1, '', '7d', '', 0);
+  const moved = narrow.labels.find((l) => l.place === 0)!;
+  expect(moved.clearing).toBe(true);
+  expect(narrow.hiddenKept).toBe(0);
+  // With attention gone every name is where it was.
+  expect(sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '').labels).toEqual(plain.labels);
+  seedAtlas(null);
+});
+
 test('the loupe card says the place a grain is in: its name, square and size, broken at spaces, never cut', () => {
   const a = toAtlas(WIRE, 28);
   const p = a.cluster.findIndex((c) => c >= 0);
