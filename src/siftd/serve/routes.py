@@ -1150,7 +1150,7 @@ def search_route(
     # CLI resolves 'auto' against its OWN embeddings availability before sending
     # `mode`, so `mode` alone can't tell a chosen FTS search from a resolved one
     # (I7's nudge). None means an older client that doesn't send this yet — the
-    # pre-ST-? fallback below (`requested_mode = mode`) reproduces that behavior.
+    # fallback below (`requested_mode = mode`) reproduces that behavior.
     requested_mode: str | None = Parameter(query="requested_mode", default=None),
     # Post-processing recipe controls (Slice 4): the route runs the same
     # search_view recipe the CLI does, so REST/HTML inherit the full view
