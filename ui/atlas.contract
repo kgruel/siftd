@@ -459,6 +459,9 @@ component AtlasPage
                     text c.kept class=Fact font-size=11.5 line-height="14px" color="ink" flex="none" testId="atlas-card-kept"
                     text "·" class=Fact font-size=11 line-height="14px" color="ink.soft" flex="none" width=20 text-align="center" aria-hidden=true
                     text c.cost class=Fact font-size=11.5 line-height="14px" color="ink" flex="none" testId="atlas-card-cost"
+                  // How many of its grains in view the names cover: their rings are left out whole (A11).
+                  if c.under != ""
+                    text c.under class=Fact font-size=11 line-height="14px" height=14 color="ink.soft" white-space="nowrap" testId="atlas-card-under"
                   view height=1 flex="none" background-color="line"
                   // The facts: a stamped label (72 px), the value (Fact 11), the share (32 px); one 14 px line each unless a
                   // value wraps, as place.ts counts.

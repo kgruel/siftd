@@ -694,6 +694,9 @@ shape AtlasCard
   // When its first and its last conversation began (epoch ms; 0 unknown): the view writes the days at its offset.
   first: number
   last: number
+  // While it has attention: how many of its grains in view the names cover (`5 under names`; their rings are left
+  // out whole, A11), '' when none.
+  under: string
   // Its exemplars (the wire's three nearest its middle) as rows that open the Reader.
   exemplars: AtlasExemplar[]
 

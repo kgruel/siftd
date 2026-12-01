@@ -250,6 +250,16 @@ export function cardsOf(a: AtlasData, corpus: readonly Conversation[] | null, pl
     const exemplars = c.exemplars.flatMap((id) => (ids.has(id) ? [ids.get(id)!] : [])).slice(0, 3).map((e, i) => ({
       id: e.id, title: exemplarTitle(e), cost: e.cost === null ? '–' : dollars(e.cost), bottom: top + (i + 1) * row + CARD.border,
     }));
-    return { ...card, exemplars };
+    return { ...card, under: '', exemplars };
   });
+}
+
+/**
+ * The attended place's card says how many of its grains in view the names cover (their rings are left out whole:
+ * A11), `5 under names`, on a line of its own beneath its figures; its exemplars end that much lower.
+ */
+export function underNames(cards: AtlasCard[], attend: number, under: number): AtlasCard[] {
+  if (attend < 0 || under <= 0) return cards;
+  const by = CARD.line + CARD.gap;
+  return cards.map((c) => (c.id !== attend ? c : { ...c, under: `${group(under)} under names`, exemplars: c.exemplars.map((e) => ({ ...e, bottom: e.bottom + by })) }));
 }

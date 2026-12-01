@@ -16,13 +16,13 @@ import { HELD, targetsFor, type Targets } from '../field/store';
 import { harnessKey, harnessName } from '../table';
 import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, tallyOf, type AtlasData } from './data';
 import { placeToken, readAtlasToken } from './mesh';
-import { cardsOf, inViewRoom, labsOf } from './place';
+import { cardsOf, inViewRoom, labsOf, underNames } from './place';
 import { claimOf, closeClaim, papersOf, NO_PAPERS } from './claim';
-import { CLEARING_HIDES, KEYS_BOX, figureOf, labelsAt, ownersOf, placeNames, wordSpace, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
+import { CLEARING_HIDES, KEYS_BOX, KNOCK, figureOf, labelsAt, ownersOf, placeNames, precede, wordSpace, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
 import { eachIn } from '../field/grid';
 import { groundsOf } from './relief';
 import { corpusOf, costSteps, keeps, surveyOf, UNPRICED, zMaxOf, type Survey } from './sheet';
-import { BEAD_R, BEADS_OFF, SQUARE_HALF, growOf, veilOf } from './draw-sizes';
+import { BEAD_R, BEADS_OFF, SQUARE_HALF, WHOLE_Z, growOf, veilOf } from './draw-sizes';
 import { drawnHalf, hotOf, lensCard, placeCard, ON_GRAIN, threadsOf } from './lens';
 import { COLLAR, fitScale, frameBox, mapRect, toPxX, toPxY, toSheetX, toSheetY, viewOf, type View } from './view';
 
@@ -255,6 +255,26 @@ export function hiddenIn(s: Survey, labels: readonly Label[], v: View, z: number
 }
 
 /**
+ * The place of attention's rings at a view (A11): a square round each of its grains inside the map, at the largest
+ * a grain is drawn at this zoom and 1.5 px more (`h` from the centre). Drawn whole or not at all: a ring whose square
+ * meets a printed name's box grown by KNOCK px is left out, and counted (`under`), so the place card can say so.
+ */
+export function ringsOf(a: AtlasData, v: View, place: number, z: number, labels: readonly Label[]): { at: number[]; h: number; under: number } {
+  const r = mapRect(v.w, v.h), h = Math.max(SQUARE_HALF[3]! * growOf(z), z <= WHOLE_Z ? 1 : 0) + 1.5;
+  const boxes = labels.map((l) => { const x = Math.round(toPxX(v, l.x)) + l.dx, y = Math.round(toPxY(v, l.y)) + l.dy; return [x - KNOCK, y - KNOCK, x + l.w + KNOCK, y + l.h + KNOCK] as const; });
+  const at: number[] = [];
+  let under = 0;
+  for (let p = 0; p < a.n; p++) {
+    if (a.cluster[p] !== place) continue;
+    const x = toPxX(v, a.x[p]!), y = toPxY(v, a.y[p]!);
+    if (x < r.x0 || x > r.x1 || y < r.y0 || y > r.y1) continue;
+    if (boxes.some((b) => x + h >= b[0] && x - h <= b[2] && y + h >= b[1] && y - h <= b[3])) { under++; continue; }
+    at.push(x, y);
+  }
+  return { at, h, under };
+}
+
+/**
  * The kept grains in a view as the draw counts them for its beads (draw.ts `drawGrains`): every grain the sift keeps
  * (all of them before it answers) whose centre lies within the map and 6 px round it, as rounded px.
  */
@@ -306,7 +326,7 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
   let walk: string[] = [];
   let inView = '';
   let inViewKept = 0;
-  let hidden = 0, hiddenKept = -1, names = 0;
+  let hidden = 0, hiddenKept = -1, names = 0, heedUnder = 0;
   if (ready && w > 0 && h > 0) {
     const v = viewOf(a.extent, w, h, vx, vy, vz, zMaxOf(a, w, h));
     const z = v.k / fitScale(a.extent, w, h);
@@ -332,6 +352,8 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     names = fileNames(a.seq, at);
     hidden = hiddenIn(s!, at, v, z);
     hiddenKept = sift ? sift.keptHidden : -1;
+    // The place of attention's grains whose rings the names cover (A11): its card says how many.
+    if (attend >= 0) heedUnder = ringsOf(a, v, attend, z, at).under;
     // The names answer the sift: under a standing sift or a draft, kept of size; a place keeping nothing is quiet.
     labels = at.map((l) => {
       const p = keptIn.get(l.place), kept = p ? p.kept : 0, size = p ? p.size : 0;
@@ -373,7 +395,7 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     labs: ready ? labsOf(a, t, corpus) : [],
     inViewKept,
     inViewRoom: ready ? inViewRoom(a) : 0,
-    cards: ready ? cardsOf(a, corpus, places, stack !== '' || draft !== '') : [],
+    cards: ready ? underNames(cardsOf(a, corpus, places, stack !== '' || draft !== ''), attend, heedUnder) : [],
     inView,
     places,
     homeX: a.extent.cx,

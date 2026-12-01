@@ -6,18 +6,19 @@ import { COLLAR, between, clampCentre, ease, extentOf, fitScale, frameBox, toPxX
 import { LIT, PLAIN, SHADE, spansOf, cellFor, chaikin, contours, densityAt, densityGrid, facingOf, isIndex, levelsUpTo, peaksOf, reliefOf, sampleAt, simplify, zoomMaxOf } from '../lib/atlas/relief';
 import { CLEARING_HIDES, TITLE_MAX, figureRoom, labelsAt, leaderOf, nameBlock, nameParts, ownersOf, placeNames, precede, segmentInBox, segmentsCross, termLines, titleSettings, titled, trackOf, wordSpace, type Label, type Pieces, type PlaceIn, type ViewChance } from '../lib/atlas/names';
 import { veilOf } from '../lib/atlas/draw-sizes';
-import { placeLineOf, sheetView, shownOf } from '../lib/atlas/sources';
+import { placeLineOf, ringsOf, sheetView, shownOf, veilBox } from '../lib/atlas/sources';
+import { underNames } from '../lib/atlas/place';
 import { isPreamble } from '../lib/opening';
 import { buildGrid } from '../lib/field/grid';
 import { claimOf, closeClaim, papersOf } from '../lib/atlas/claim';
 import { CLAIM_MAX, claimToken, inPolygon, readAtlasToken } from '../lib/atlas/mesh';
 import { corpusOf, costSteps, keeps, UNPRICED } from '../lib/atlas/sheet';
-import { blot, claimsIn, clearingsIn, drawAttention, drawGrains, heldOf, CONTOUR, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
+import { blot, claimsIn, clearingsIn, drawAttention, drawGrains, drawSheet, heldOf, CONTOUR, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
 import { paint } from '../lib/field/palette';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { oklchOf, PAPER, LIGHT } from '../lib/field/palette';
-import { squareOf, toAtlas } from '../lib/atlas/data';
+import { latestAtlas, seedAtlas, squareOf, toAtlas } from '../lib/atlas/data';
 import { blankTargets, HELD } from '../lib/field/store';
 import { monoWidth, sansWidth, stampWidth } from '../lib/type';
 import { ATLAS_WIRE as WIRE } from './fixtures';
@@ -586,6 +587,20 @@ test('the place of attention: every one of its grains in view ringed in pyrite, 
   expect(ctx.strokeStyle).toBe(P.t.kept);
   // Each ring stands round one of place 1's grains (b1, b2, b3), centred on it.
   for (const [x, y, w, h] of rects) expect([3, 4, 5].some((p) => Math.abs(x! + w! / 2 - toPxX(v, a.x[p]!)) < 1e-6 && Math.abs(y! + h! / 2 - toPxY(v, a.y[p]!)) < 1e-6)).toBe(true);
+  // Whole or not at all (A11): a name's box over b2 leaves its ring out, and no ring drawn meets the box grown by 2 px.
+  const bx = Math.round(toPxX(v, a.x[4]!)) - 3, by = Math.round(toPxY(v, a.y[4]!)) - 5;
+  const name = { key: 'p0', kind: 'place', place: 0, id: '', text: '', term: 'x', term2: '', token: '', x: toSheetX(v, bx), y: toSheetY(v, by), dx: 0, dy: 0, w: 40, h: 14, track: 0, px: 11, termPx: 11, tone: 'ink', height: '3', fw: 0, on: false, clearing: false, hides: 0 } as Label;
+  rects.length = 0;
+  expect(drawAttention(ctx, P, a, v, 1, 1, [name])).toBe(2);
+  const nb = [Math.round(toPxX(v, name.x)) - 2, Math.round(toPxY(v, name.y)) - 2, Math.round(toPxX(v, name.x)) + 42, Math.round(toPxY(v, name.y)) + 16];
+  for (const [x, y, w, h] of rects) expect(x! + w! < nb[0]! || x! > nb[2]! || y! + h! < nb[1]! || y! > nb[3]!).toBe(true);
+  expect(ringsOf(a, v, 1, 1, [name]).under).toBe(1);
+  // The card says so, on a line of its own, and its exemplars end that much lower; with none under, nothing changes.
+  const card = { id: 1, head: '', term: 'x', square: 'A1', kept: '3 of 3', cost: '–', workspace: '', workspaceShare: '', harness: '', harnessShare: '', agents: '', opens: '', opensShare: '', first: 0, last: 0, under: '', exemplars: [{ id: 'b2', title: 't', cost: '–', bottom: 100 }] };
+  expect(underNames([card], 1, 5)[0]!.under).toBe('5 under names');
+  expect(underNames([card], 1, 5)[0]!.exemplars[0]!.bottom).toBe(117);
+  expect(underNames([card], 1, 0)).toEqual([card]);
+  expect(underNames([card], 2, 5)).toEqual([card]);
 });
 
 test('a sift never moves a name: the names that print under it are the unsifted ones, each in its own box, or fewer', () => {

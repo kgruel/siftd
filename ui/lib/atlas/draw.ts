@@ -21,7 +21,8 @@ import { readAtlasToken } from './mesh';
 import { LIT, PLAIN, SHADE, isIndex, type Lines } from './relief';
 import { UNPRICED, corpusOf, costSteps, covers, cutFor, surveyOf, type Cut, type Survey, zMaxOf } from './sheet';
 import { COLLAR, GLIDE_MS, between, ease, fitScale, mapRect, toPxX, toPxY, toSheetX, toSheetY, viewOf, type View } from './view';
-import { placedNames, seen } from './sources';
+import { placedNames, ringsOf, seen } from './sources';
+import type { Label } from './names';
 import { drawnHalf as drawnHalfFor, hotOf, lensCard, threadsOf } from './lens';
 import { RETICLE as PAN_RETICLE, reticle as panReticle } from '../field/draw';
 import { claimOf, closeClaim } from './claim';
@@ -674,11 +675,23 @@ export function drawOver(c: C, args: any[], frame: Frame): boolean {
       c.stroke();
     } else drawClaim(c, G, view, poly, true, false, frame.scale);
   }
+  c.restore();
   // The place of attention (a name under the pointer, the gazetteer's row): its grains lit in pyrite, the selection.
-  if (attend >= 0) drawAttention(c, P, a, view, attend, view.k / fitScale(a.extent, frame.width, frame.height));
+  // Outside the names' clip, each ring whole: one a name would cut is left out (A11).
+  const z = view.k / fitScale(a.extent, frame.width, frame.height);
+  if (attend >= 0) {
+    const r = mapRect(view.w, view.h);
+    c.save();
+    c.beginPath();
+    c.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+    c.clip();
+    drawAttention(c, P, a, view, attend, z, placedNames(a.seq, names));
+    c.restore();
+  }
+  c.save();
+  knockout(c, view, a.seq, names);
   // A grain under a name's clearing is not drawn on the sheet, but the loupe on it draws it, over the clearing:
   // its threads stay out from behind the names, its reticle and itself do not.
-  const z = view.k / fitScale(a.extent, frame.width, frame.height);
   const hx = hot >= 0 ? Math.round(toPxX(view, a.x[hot]!)) : 0, hy = hot >= 0 ? Math.round(toPxY(view, a.y[hot]!)) : 0;
   const under = hot >= 0 && clearingsIn(view, a.seq, z, names).some((b) => hx >= b[0] && hx <= b[2] && hy >= b[1] && hy <= b[3]);
   if (hot >= 0) drawThreads(c, P, a, t, view, hot);
@@ -690,23 +703,18 @@ export function drawOver(c: C, args: any[], frame: Frame): boolean {
 
 /**
  * A place with attention: each of its grains in view ringed in pyrite (`kept`, the identity's selection), a 1.5 px
- * square round the largest it is drawn at this zoom, so every grain of the place is found and none is covered.
+ * square round the largest it is drawn at this zoom, so every grain of the place is found and none is covered. Whole
+ * or not at all: a ring whose square meets a printed name's box (`labels`) grown by 2 px is left out (sources.ts
+ * `ringsOf`, which the place card counts by). Returns how many are drawn.
  */
-export function drawAttention(c: C, P: Paint, a: AtlasData, v: View, place: number, z: number): number {
-  const r = mapRect(v.w, v.h), h = Math.max(SQUARE_HALF[3]! * growOf(z), z <= WHOLE_Z ? 1 : 0) + 1.5;
+export function drawAttention(c: C, P: Paint, a: AtlasData, v: View, place: number, z: number, labels: readonly Label[] = []): number {
+  const { at, h } = ringsOf(a, v, place, z, labels);
   c.strokeStyle = P.t.kept;
   c.lineWidth = 1.5;
   c.beginPath();
-  let n = 0;
-  for (let p = 0; p < a.n; p++) {
-    if (a.cluster[p] !== place) continue;
-    const x = toPxX(v, a.x[p]!), y = toPxY(v, a.y[p]!);
-    if (x < r.x0 || x > r.x1 || y < r.y0 || y > r.y1) continue;
-    c.rect(x - h, y - h, 2 * h, 2 * h);
-    n++;
-  }
+  for (let i = 0; i < at.length; i += 2) c.rect(at[i]! - h, at[i + 1]! - h, 2 * h, 2 * h);
   c.stroke();
-  return n;
+  return at.length / 2;
 }
 
 /** The loupe's threads, under its reticle, each starting at the ring (as the leader does). */
