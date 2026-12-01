@@ -316,24 +316,13 @@ def health(db_path: Path) -> dict:
 
 @get("/api/v1/stats", sync_to_thread=True)
 def stats_route(request: Request, db_path: Path) -> dict | Response:
-    """Return database statistics, read through the per-owner stats cache.
-
-    The sweep behind it is O(corpus) (~1.4 s at 21k conversations), so serving
-    it raw made this the most expensive read on a production server. The cache
-    is stamped with the database mtime and read with ``require_fresh``, so a
-    reader never sees numbers older than this route served before — the same
-    contract ``/dashboard`` has always had; it only stops paying for a sweep per
-    request.
-    """
-    from siftd.api.stats import read_stats_cache, refresh_stats_cache
+    """Return database statistics, read through the process-local per-owner cache."""
+    from siftd.api.stats import get_cached_stats
 
     owner = _effective_owner(request, None)
 
     def stats_read():
-        cached = read_stats_cache(db_path=db_path, owner=owner, require_fresh=True)
-        if cached is not None:
-            return cached
-        return refresh_stats_cache(db_path, owner=owner)
+        return get_cached_stats(db_path, owner=owner)
 
     return _dispatch("/api/v1/stats", "GET", stats_read, {}, "stats", db_path)
 
@@ -508,10 +497,10 @@ async def tag_write_route(request: Request, db_path: Path) -> dict | Response:
         source_ip=_client_ip(request),
     )
 
-    # Refresh stats cache
-    from siftd.api.stats import warm_stats_cache
+    # Drop cached stats so the next read reflects the tag change.
+    from siftd.api.stats import invalidate_stats_cache
 
-    warm_stats_cache(db_path)
+    invalidate_stats_cache(db_path)
     return payload
 
 
@@ -862,11 +851,10 @@ async def push(request: Request, db_path: Path) -> Response | dict:
                 return Response(content={"error": msg, "error_type": et}, status_code=409)
             raise
 
-        # The stats cache is refreshed off the response path: the sweep is
-        # O(corpus) and the merge just paid for the corpus it would re-read.
-        from siftd.api.stats import schedule_stats_refresh
+        # Drop cached stats in memory; the next reader recomputes lazily.
+        from siftd.api.stats import invalidate_stats_cache
 
-        schedule_stats_refresh(db_path)
+        invalidate_stats_cache(db_path)
 
         status_code = 201 if result["status"] == "created" else 200
         content = {

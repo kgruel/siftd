@@ -345,7 +345,7 @@ def cmd_servepush(args: argparse.Namespace) -> None:
     """
     from siftd.api.receive import receive_database
     from siftd.api.serve_status import record_push_log
-    from siftd.api.stats import schedule_stats_refresh, wait_for_stats_refresh
+    from siftd.api.stats import get_stats, invalidate_stats_cache
     from siftd.ids import ulid
     from siftd.storage.sqlite import open_database
 
@@ -364,24 +364,16 @@ def cmd_servepush(args: argparse.Namespace) -> None:
                 db_path=db, identity="bench", conversations=result["conversations"],
                 size_bytes=size_bytes, source_ip="127.0.0.1", push_id=push_id,
             )
+            invalidate_stats_cache(db)
             if args.inline_stats:
                 # The pre-S6a shape: the sweep inside the response, on the loop.
-                from siftd.api.stats import warm_stats_cache
-
-                warm_stats_cache(db)
+                get_stats(db_path=db)
         cold = " (cold target)" if run == 0 else ""
         if args.cold:
             cold = " (cold io)"
         traced.result.report(
             f"serve push response ({label}{cold}): {result['conversations']} conv / "
             f"{size_bytes / 1e3:.0f} kB into {state_size(db)} conversations"
-        )
-        with TracedCall() as traced:
-            schedule_stats_refresh(db)
-            drained = wait_for_stats_refresh(timeout=600)
-        traced.result.report(
-            "stats refresh scheduled behind it"
-            f"{' (already paid inline above)' if args.inline_stats else ''} (drained={drained})"
         )
 
 
@@ -390,22 +382,24 @@ def cmd_servepush(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------
 
 def cmd_stats(args: argparse.Namespace) -> None:  # noqa: ARG001
-    from siftd.api.stats import get_stats, read_stats_cache, refresh_stats_cache
+    from siftd.api.stats import get_cached_stats, get_stats, invalidate_stats_cache
 
     db = scratch_copy("stats")
-    refresh_stats_cache(db)  # warm pass, untimed
+    invalidate_stats_cache(db)
+    get_cached_stats(db)  # warm pass, untimed
     for run in range(2):
         with TracedCall() as traced:
             get_stats(db_path=db)
         traced.result.report(f"get_stats sweep {run + 1} (the uncached read)")
 
+    invalidate_stats_cache(db)
     with TracedCall() as traced:
-        refresh_stats_cache(db)
-    traced.result.report("refresh_stats_cache (what warm_stats_cache costs a push)")
+        get_cached_stats(db)
+    traced.result.report("get_cached_stats (cache miss)")
 
     with TracedCall() as traced:
-        cached = read_stats_cache(db_path=db, require_fresh=True)
-    traced.result.report("read_stats_cache(require_fresh=True) — the read-through hit")
+        cached = get_cached_stats(db)
+    traced.result.report("get_cached_stats (in-memory hit)")
     print(f"  served from cache: {cached is not None}")
 
 

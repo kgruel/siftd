@@ -1,13 +1,8 @@
 """Database statistics API."""
 
-import json
-import os
 import sqlite3
-import tempfile
 import threading
-import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 
 from siftd.domain.stats import (
@@ -20,9 +15,7 @@ from siftd.domain.stats import (
     TokenCoverageByHarness,
     ToolStats,
     WorkspaceStats,
-    serialize_stats,
 )
-from siftd.paths import cache_dir
 from siftd.paths import db_path as default_db_path
 from siftd.storage.conversation_stats import CostCoverage, stats_rollups_current
 from siftd.storage.queries import (
@@ -241,22 +234,6 @@ def set_workspace_pin(
         conn.close()
 
 
-def stats_cache_path(owner: str | None = None) -> Path:
-    """Return path to the stats cache file.
-
-    The cache is owner-dimensional: ingest writes the unscoped (owner=None)
-    file; owner-scoped consumers (the serve dashboard) get their own file so
-    a tenant never reads cross-tenant totals. Owner is hashed into the name —
-    it is an identity string (email/sub), not filesystem-safe.
-    """
-    if owner is None:
-        return cache_dir() / "stats.json"
-    import hashlib
-
-    digest = hashlib.sha256(owner.encode()).hexdigest()[:16]
-    return cache_dir() / f"stats.{digest}.json"
-
-
 def dict_to_stats(data: dict) -> DatabaseStats:
     """Deserialize a JSON dict back to DatabaseStats."""
     c = data["counts"]
@@ -301,31 +278,12 @@ def _dict_to_stats(data: dict) -> DatabaseStats:
     return dict_to_stats(data)
 
 
-def effective_db_mtime_ns(db_path: Path | None = None) -> int:
-    """DB mtime in nanoseconds for stats-cache staleness, 0 if missing/unreadable.
-
-    Kept for callers that only want "has the file been touched"; freshness itself
-    uses :func:`db_witness`, because the main file's mtime does not move for a
-    commit in WAL mode. Resolves None to the default path, matching
-    :func:`read_stats_cache`'s comparison.
-    """
-    path = db_path or default_db_path()
-    try:
-        return path.stat().st_mtime_ns
-    except OSError:
-        return 0
-
-
 # (mtime_ns, size) of the main database and of its WAL, in that order. The WAL is
 # the half that sees a commit: in WAL mode a writer appends to `-wal` and leaves
 # the main file untouched until a checkpoint copies pages back, which does not
 # happen while any other connection is open — and `serve` always has some open.
-# A witness over the main file alone therefore calls pre-push totals fresh, and
-# keeps doing so until a checkpoint, which a busy server may never reach.
 # `-shm` is deliberately absent: it moves on every reader's read mark.
 _Witness = tuple[int, int, int, int]
-# Earlier caches could contain statistics computed from unmaintained rollups.
-_STATS_CACHE_VERSION = 1
 
 
 def _pair_stat(path: Path) -> tuple[int, int]:
@@ -339,184 +297,46 @@ def _pair_stat(path: Path) -> tuple[int, int]:
 def db_witness(db_path: Path | None = None) -> _Witness:
     """A stamp that changes whenever anything writes (db, -wal), and only then.
 
-    Four ``stat`` calls: tens of microseconds against a sweep measured in
-    hundreds of milliseconds. Serialisable as a JSON list in the cache's ``_meta``.
-
     An empty or absent WAL normalises to ``(0, 0)``: SQLite truncates the WAL when
     the last connection closes, and a checkpoint of nothing must not look like a
-    write. Without that, a server whose connections are per-request would
-    invalidate its own cache between requests and recompute on every read.
+    write.
     """
     path = db_path or default_db_path()
     wal_mtime, wal_size = _pair_stat(Path(f"{path}-wal"))
     return (*_pair_stat(path), wal_mtime if wal_size else 0, wal_size)
 
 
-def write_stats_cache(
-    stats: DatabaseStats,
-    *,
-    owner: str | None = None,
-    witness: _Witness | None = None,
-) -> None:
-    """Atomically write stats to the cache file (per-owner when scoped).
-
-    Includes the write witness and a computed_at timestamp. Pass ``witness``
-    captured BEFORE the get_stats read (see :func:`db_witness`) so a write landing
-    mid-sweep cannot stamp post-write state onto pre-write content — that case is
-    how a coalescing refresh would otherwise certify a pre-push sweep as fresh.
-    When omitted the witness is taken at write time, which is only correct when
-    nothing wrote during the read.
-    """
-    payload = {
-        "_meta": {
-            "version": _STATS_CACHE_VERSION,
-            "computed_at": datetime.now(UTC).isoformat(),
-            "db_mtime_ns": effective_db_mtime_ns(stats.db_path),
-            "db_witness": list(
-                witness if witness is not None else db_witness(stats.db_path)
-            ),
-        },
-        **serialize_stats(stats),
-    }
-    dest = stats_cache_path(owner)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=dest.parent, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(payload, f)
-        os.replace(tmp, dest)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+# Process-local stats cache for long-lived servers (`serve`). Keyed by resolved
+# database path and owner so tenants stay isolated, stamped with the pre-sweep
+# db_witness so cross-process writes (e.g. local `siftd ingest`) invalidate
+# automatically and a write landing mid-sweep cannot certify stale data.
+_stats_cache_lock = threading.Lock()
+_stats_cache: dict[tuple[Path, str | None], tuple[_Witness, DatabaseStats]] = {}
 
 
-def read_stats_cache(
-    *,
-    db_path: Path | None = None,
-    owner: str | None = None,
-    require_fresh: bool = False,
-) -> DatabaseStats | None:
-    """Read cached stats if the cache exists and matches.
-
-    Returns None if cache is missing, corrupt, or the db_path doesn't match.
-    With require_fresh, require the current cache version and a matching
-    database and WAL witness.
-    """
-    path = stats_cache_path(owner)
-    if not path.exists():
-        return None
-    try:
-        data = json.loads(path.read_text())
-    except (json.JSONDecodeError, OSError):
-        return None
-
-    # Verify db_path matches (prevents stale cache from a different DB)
-    effective_db = db_path or default_db_path()
-    cached_db = Path(data.get("db_path", ""))
-    if cached_db.resolve() != effective_db.resolve():
-        return None
-
-    if require_fresh:
-        meta = data.get("_meta", {})
-        if not isinstance(meta, dict) or meta.get("version") != _STATS_CACHE_VERSION:
-            return None
-        stamped = meta.get("db_witness")
-        if not isinstance(stamped, list) or list(db_witness(effective_db)) != stamped:
-            return None
-
-    return dict_to_stats(data)
-
-
-def refresh_stats_cache(db_path: Path, *, owner: str | None = None) -> DatabaseStats:
-    """Compute stats and cache them with the witness captured before the sweep.
-
-    A caller requesting statistics still gets its result if the cache directory
-    is unwritable. Errors computing the statistics propagate to the caller.
-    """
+def get_cached_stats(db_path: Path, *, owner: str | None = None) -> DatabaseStats:
+    """Return process-cached stats for ``(db_path, owner)``, recomputing on write."""
+    key = (db_path.resolve(), owner)
     witness = db_witness(db_path)
+    with _stats_cache_lock:
+        entry = _stats_cache.get(key)
+        if entry is not None and entry[0] == witness:
+            return entry[1]
     stats = get_stats(db_path=db_path, owner=owner)
-    try:
-        write_stats_cache(stats, owner=owner, witness=witness)
-    except OSError:
-        pass
+    with _stats_cache_lock:
+        _stats_cache[key] = (witness, stats)
     return stats
 
 
-def warm_stats_cache(db_path: Path) -> None:
-    """Best-effort unscoped refresh after a successful write."""
-    try:
-        refresh_stats_cache(db_path)
-    except Exception:
-        # The database write already succeeded. A later reader can recompute.
-        pass
-
-
-# A stats sweep is O(corpus) — one grouped count over the tool-call events and
-# three event-kind counts, ~1.4 s at 21k conversations, 7.8 GB — so a *server*
-# must not pay it inside a write request's response. The sweep stays as it is for
-# `siftd ingest` (a CLI process whose next act is usually a read that would pay
-# it instead); `serve` schedules this and answers the push immediately.
-_warm_lock = threading.Lock()
-_warm_worker: threading.Thread | None = None
-_warm_pending: set[Path] = set()
-
-
-def _warm_stats_worker() -> None:
-    """Drain scheduled refreshes, one database at a time, until none are left.
-
-    Bursts coalesce: a database scheduled while its own refresh is running is
-    refreshed once more afterwards, and N pushes during one sweep cost one
-    sweep (not N). The thread exits when the queue is empty, so an idle server
-    holds no thread — and there is no shutdown hook to get wrong.
-    """
-    global _warm_worker
-    while True:
-        with _warm_lock:
-            if not _warm_pending:
-                _warm_worker = None
-                return
-            path = _warm_pending.pop()
-        warm_stats_cache(path)
-
-
-def schedule_stats_refresh(db_path: Path) -> None:
-    """Refresh the stats cache off the calling thread; cheap and coalescing.
-
-    Readers are unaffected in correctness: :func:`read_stats_cache` is stamped
-    with the pre-sweep database witness, so until this refresh lands a
-    ``require_fresh`` reader recomputes rather than serving the previous
-    numbers, exactly as if the write path had never warmed the cache at all.
-    """
-    global _warm_worker
-    with _warm_lock:
-        _warm_pending.add(db_path)
-        if _warm_worker is None:
-            _warm_worker = threading.Thread(
-                target=_warm_stats_worker, name="siftd-stats-refresh", daemon=True,
-            )
-            _warm_worker.start()
-
-
-def wait_for_stats_refresh(db_path: Path | None = None, timeout: float = 30.0) -> bool:
-    """Block until scheduled refreshes finish. Returns whether the queue drained.
-
-    For tests and for callers that must observe the refreshed cache (a bench, a
-    shutdown path). Production readers never wait: they read through.
-    """
-    del db_path  # the queue is process-wide; kept for a readable call site
-    deadline = time.monotonic() + timeout
-    while True:
-        with _warm_lock:
-            worker = _warm_worker
-        if worker is None:
-            return True
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return False
-        worker.join(remaining)
+def invalidate_stats_cache(db_path: Path | None = None) -> None:
+    """Drop in-memory stats cache entries for ``db_path`` (or all databases)."""
+    with _stats_cache_lock:
+        if db_path is None:
+            _stats_cache.clear()
+        else:
+            resolved = db_path.resolve()
+            for key in [k for k in _stats_cache if k[0] == resolved]:
+                del _stats_cache[key]
 
 
 def get_stats(*, db_path: Path | None = None, owner: str | None = None) -> DatabaseStats:

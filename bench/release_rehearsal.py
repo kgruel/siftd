@@ -346,13 +346,10 @@ def upgrade(args) -> int:
                 body=response.text[:120], health_samples=samples,
                 max_health_gap_ms=f"{gap:.0f}", max_health_ms=f"{worst:.0f}")
 
-        # Let the scheduled refresh land, then show that reads are cheap again.
-        from siftd.api.stats import wait_for_stats_refresh
-
+        # First stats read warms the in-memory cache; second hits it.
         started = time.perf_counter()
-        drained = wait_for_stats_refresh(timeout=120)
-        row("scheduled stats refresh", drained=drained,
-            ms=f"{(time.perf_counter() - started) * 1000:.0f}")
+        httpx.get(f"{base}/api/v1/stats", timeout=600)
+        row("first /api/v1/stats", ms=f"{(time.perf_counter() - started) * 1000:.1f}")
         started = time.perf_counter()
         httpx.get(f"{base}/api/v1/stats", timeout=600)
         row("cached /api/v1/stats", ms=f"{(time.perf_counter() - started) * 1000:.1f}")

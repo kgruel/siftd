@@ -663,26 +663,21 @@ def ui_dashboard(
         return red
 
     from siftd.api.stats import (
+        get_cached_stats,
         get_cost_coverage,
         get_input_economy,
         get_usage_by_model,
         get_usage_by_workspace,
         get_usage_distributions,
         get_usage_summary,
-        read_stats_cache,
-        refresh_stats_cache,
     )
     from siftd.output.html_fmt import render_dashboard
 
     owner = _effective_owner(request, None)
 
-    # The usage_* reads hit the rollup (cheap); get_stats is the full-table
-    # sweep (~10s cold on a large DB). Read-through the per-owner stats cache:
-    # require_fresh ties it to db mtime so a push-ingest invalidates it, and a
-    # miss pays the sweep once, then writes back. Ingest pre-warms owner=None.
-    stats = read_stats_cache(db_path=db_path, owner=owner, require_fresh=True)
-    if stats is None:
-        stats = refresh_stats_cache(db_path, owner=owner)
+    # Read-through the process-local per-owner stats cache (stamped with the
+    # DB/WAL witness so any write invalidates it cleanly).
+    stats = get_cached_stats(db_path, owner=owner)
 
     by_model = get_usage_by_model(db_path=db_path, owner=owner)
     # Chart-brushing: a ?model= is honoured only when it names a real (canonical)

@@ -1190,28 +1190,20 @@ Detail for one workspace, addressed by its stable ULID (workspaces.id).
 def workspace_detail(workspace_id: str, *, fidelity, db_path: Union[Path, None] = ..., owner: Union[str, None] = ..., recent_n: int = ...) -> Union[WorkspaceDetail, None]
 ```
 
-### stats_cache_path
+### get_cached_stats
 
-Return path to the stats cache file.
+Return process-cached stats for ``(db_path, owner)``, recomputing on write.
 
 ```python
-def stats_cache_path(owner: Union[str, None] = ...) -> Path
+def get_cached_stats(db_path: Path, *, owner: Union[str, None] = ...) -> DatabaseStats
 ```
 
-### write_stats_cache
+### invalidate_stats_cache
 
-Atomically write stats to the cache file (per-owner when scoped).
-
-```python
-def write_stats_cache(stats: DatabaseStats, *, owner: Union[str, None] = ..., witness: Union[tuple[int, int, int, int], None] = ...) -> None
-```
-
-### read_stats_cache
-
-Read cached stats if the cache exists and matches.
+Drop in-memory stats cache entries for ``db_path`` (or all databases).
 
 ```python
-def read_stats_cache(*, db_path: Union[Path, None] = ..., owner: Union[str, None] = ..., require_fresh: bool = ...) -> Union[DatabaseStats, None]
+def invalidate_stats_cache(db_path: Union[Path, None] = ...) -> None
 ```
 
 ## Export

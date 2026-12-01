@@ -1,15 +1,11 @@
 import sqlite3
 
-import pytest
-from test_stats_cache import _make_stats
-
 from siftd.api.stats import (
     get_cost_coverage,
     get_usage_by_model,
     get_usage_by_workspace,
     get_usage_summary,
     list_workspaces,
-    write_stats_cache,
 )
 
 
@@ -21,7 +17,7 @@ class _SeqConn:
     def close(self): self.closed = True
 
 
-def test_open_close_and_cache_cleanup_paths(monkeypatch, tmp_path):
+def test_open_close_paths(monkeypatch, tmp_path):
     c = _SeqConn([None])
     monkeypatch.setattr("siftd.storage.sqlite.open_database", lambda *a, **k: c)
     assert get_cost_coverage(db_path=tmp_path / "db.sqlite") is None and c.closed
@@ -30,14 +26,6 @@ def test_open_close_and_cache_cleanup_paths(monkeypatch, tmp_path):
     monkeypatch.setattr("siftd.api.stats.open_database", lambda *a, **k: c2)
     monkeypatch.setattr("siftd.api.stats.fetch_top_workspaces", lambda conn, limit=10, **k: [{"path": "p", "convs": 1}])
     assert list_workspaces(n=1, db_path=tmp_path / "db.sqlite") and c2.closed
-
-    db = tmp_path / "s.db"
-    db.write_text("x")
-    monkeypatch.setattr("siftd.api.stats.cache_dir", lambda: tmp_path / "cache")
-    monkeypatch.setattr("siftd.api.stats.os.replace", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
-    monkeypatch.setattr("siftd.api.stats.os.unlink", lambda *a, **k: (_ for _ in ()).throw(OSError("nope")))
-    with pytest.raises(RuntimeError):
-        write_stats_cache(_make_stats(db))
 
 
 def test_usage_functions_with_stats_table(tmp_path):

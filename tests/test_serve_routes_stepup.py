@@ -124,15 +124,14 @@ def test_push_and_pull_light_paths(monkeypatch, tmp_path):
     monkeypatch.setattr("siftd.api.receive.receive_database", _fake_receive)
     monkeypatch.setattr(routes, "_get_push_identity", lambda _r: "u")
     monkeypatch.setattr(routes, "_record_push_log", lambda *a, **k: None)
-    # The stats cache is refreshed off the response path: the push schedules it
-    # rather than paying an O(corpus) sweep inline.
-    scheduled = []
-    monkeypatch.setattr("siftd.api.stats.schedule_stats_refresh", scheduled.append)
+    # The push invalidates the in-memory stats cache rather than sweeping inline.
+    invalidated = []
+    monkeypatch.setattr("siftd.api.stats.invalidate_stats_cache", invalidated.append)
     ok_req = _Req(b"x" * 32, client=SimpleNamespace(host="127.0.0.1"))
     ok = _run(routes.push.fn(ok_req, db))
     assert ok.status_code == 201
     assert "rebuild_fts" not in received_kwargs
-    assert scheduled == [db]
+    assert invalidated == [db]
 
     # pull empty slice path
     monkeypatch.setattr("siftd.api.slice.slice_database", lambda **k: {"conversations": 0})

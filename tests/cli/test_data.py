@@ -1671,7 +1671,6 @@ class TestDataDirectBranches:
             lambda conn, adapters, on_event=None, filter_binary=None, reparse=False, force=False: FakeStats(),
         )
         monkeypatch.setattr("siftd.api.stats.get_stats", lambda **k: {})
-        monkeypatch.setattr("siftd.api.stats.write_stats_cache", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("x")))
         monkeypatch.setattr("siftd.paths.ensure_dirs", lambda: None)
         rc = main(["--db", str(test_db), "ingest", "--json", "--adapter", "ok"])
         assert rc == 0

@@ -140,11 +140,13 @@ measurements. Use disposable databases; none needs the production anchor:
   Misalignment still deliberately pays for the ownership-checked scan; this
   bound is for the healthy path.
 
-The combined candidate passed `./dev check --serve` and 218 targeted tests on
-SQLite 3.46.1. Both released-client rehearsals above used the installed 0.14.0
-package and disposable copies of the small released fixture, not the production
-anchor. The cold VM sizing and first-upgrade wall times earlier in this document
-were not remeasured for this review.
+- **Decision on stats cache (review finding #6):** With rollups bringing the
+  local sweep to ~31 ms warm, the on-disk JSON stats cache (`stats*.json`) and
+  background refresh thread were replaced by a process-local per-`(db, owner)`
+  in-memory cache (`get_cached_stats` / `invalidate_stats_cache`) stamped with
+  the `(db, -wal)` witness. Standalone CLI `siftd db stats` delegates to a
+  running server or computes directly without writing cache files; `serve`
+  invalidates in-memory on push/tag.
 
 ## Findings outside perf (for the user)
 

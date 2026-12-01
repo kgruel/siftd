@@ -160,14 +160,15 @@ triggers and files are created on demand:
   to a table and a column. A push of a conversation the server has never seen
   also stops scanning the search index to prune rows that cannot exist.
 - A push to a `siftd serve` team server no longer stalls every other request
-  while it merges: the merge, the push-log write and the stats refresh run off
-  the event loop, and a second machine's push waits its turn instead of failing.
+  while it merges: the merge and push-log write run off the event loop, the
+  in-memory stats cache is invalidated immediately instead of running a sweep,
+  and a second machine's push waits its turn instead of failing.
   On a 21k-conversation, 7.8 GB database a health check polled during a 74 s push
   answered 2,278 times (median 11 ms, p95 25 ms); the same poll during a 68 s
   push before this change got 7 answers.
-- `/api/v1/stats` reads through the per-owner stats cache instead of running the
-  full statistics sweep per request: ~1.3 s becomes 0.3 ms, with the same
-  freshness a reader had before.
+- `/api/v1/stats` and `/dashboard` read through a process-local per-owner stats
+  cache stamped with the database and WAL witness (four `stat` calls, ~11 µs)
+  instead of running the sweep per request or writing JSON cache files to disk.
 - Statistics cost what the corpus knows, not what it holds: on a
   21k-conversation, 7.8 GB database the sweep drops from 12 s to 0.27 s cold and
   from 0.8 s to 0.03 s warm, and the per-owner form the server's dashboard uses
@@ -175,14 +176,11 @@ triggers and files are created on demand:
   three event-kind counts and the scoped model list now read the derived tier
   ingest already maintains — one row per conversation and tool, and one column
   per conversation — instead of walking every event.
-- `siftd ingest` no longer refreshes the statistics cache. With the sweep at
-  ~30 ms, the warm-up cost more than the read it anticipated: a one-conversation
-  ingest drops from ~295 ms to ~32 ms, and the statistics are computed on demand.
-- The dashboard and `/api/v1/stats` no longer show totals from before a push. The
-  stats cache decided freshness from the main database file, which a commit does
-  not change in WAL mode while any other connection is open — and a server always
-  has some open. Freshness now also covers the write-ahead log (four `stat`
-  calls, ~11 µs).
+- Removed the on-disk JSON stats cache (`stats.json` / `stats.<owner>.json`) and
+  background refresh thread: `siftd ingest` no longer warms stats (a
+  one-conversation ingest drops from ~295 ms to ~32 ms), and standalone
+  `siftd db stats` computes fresh statistics directly (~31 ms warm) when not
+  delegating to a running server.
 - Semantic search no longer serves a stale vector index when `siftd embed` runs
   in another process while `siftd serve` is up: its cache covers the embeddings
   database, its WAL and both sidecar files, so a commit that the main file's
@@ -204,7 +202,6 @@ triggers and files are created on demand:
 - Global and owner-scoped statistics fall back to raw records when the derived
   tables need maintenance (including after a plain write-open on an upgraded
   database). A no-op ingest repairs the derived statistics.
-- Standalone `siftd db stats` refreshes stale cache entries and reuses fresh ones.
 - SSH sync loads its transport when push, pull, preflight or remote processing starts.
 - HTTP pushes stay serialized until the active merge and upload cleanup finish,
   even if the client cancels its request.

@@ -57,13 +57,10 @@ def test_run_ingest_returns_result_without_warming_the_stats_cache(tmp_path, mon
         ),
     )
 
-    cache_calls = []
-    monkeypatch.setattr("siftd.api.stats.get_stats", lambda db_path, **_kw: {"db": str(db_path)})
-    # write_stats_cache now takes a db_mtime_ns kwarg (captured before the sweep);
-    # the mock must absorb it or the call raises and the cache refresh is swallowed.
+    stats_calls = []
     monkeypatch.setattr(
-        "siftd.api.stats.write_stats_cache",
-        lambda payload, **_kw: cache_calls.append(payload),
+        "siftd.api.stats.get_stats",
+        lambda db_path, **_kw: stats_calls.append(db_path) or {"db": str(db_path)},
     )
     refreshed = []
     monkeypatch.setattr(
@@ -78,9 +75,8 @@ def test_run_ingest_returns_result_without_warming_the_stats_cache(tmp_path, mon
     assert result.scan_paths == []
     assert result.stats is stats
     assert result.elapsed_ms >= 0
-    # It used to warm the cache here; that is now the reader's job (the sweep is
-    # ~30 ms warm from the derived tier, and warming it was most of this call).
-    assert cache_calls == []
+    # Ingest does not sweep stats; readers compute on demand.
+    assert stats_calls == []
     # The #80 hook still runs before the connection closes; what it analyzes —
     # and what it skips when nothing changed — is tests/test_planner_stats.py.
     assert refreshed == [conn]
@@ -112,7 +108,6 @@ def test_run_ingest_with_scan_paths_wraps_adapters(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ingest_api, "ingest_all", _fake_ingest)
     monkeypatch.setattr("siftd.api.stats.get_stats", lambda db_path, **_kw: {})
-    monkeypatch.setattr("siftd.api.stats.write_stats_cache", lambda payload, **_kw: None)
 
     result = ingest_api.run_ingest(db_path=db, scan_paths=["/logs"])
 
@@ -167,7 +162,6 @@ def test_run_ingest_skips_disabled_adapter_and_reports_it(tmp_path, monkeypatch)
 
     monkeypatch.setattr(ingest_api, "ingest_all", _fake_ingest)
     monkeypatch.setattr("siftd.api.stats.get_stats", lambda db_path, **_kw: {})
-    monkeypatch.setattr("siftd.api.stats.write_stats_cache", lambda payload, **_kw: None)
 
     result = ingest_api.run_ingest(db_path=db)
 

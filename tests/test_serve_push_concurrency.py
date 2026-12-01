@@ -211,7 +211,7 @@ def test_cancelled_push_holds_merge_lock_until_upload_cleanup(tmp_path, monkeypa
         monkeypatch.setattr(routes.tempfile, "tempdir", str(tmp_path))
         monkeypatch.setattr(routes, "_record_push_log", lambda *a, **k: None)
         monkeypatch.setattr("siftd.api.receive.receive_database", receive)
-        monkeypatch.setattr("siftd.api.stats.schedule_stats_refresh", lambda _: None)
+        monkeypatch.setattr("siftd.api.stats.invalidate_stats_cache", lambda _: None)
 
         app = create_app(db_path=tmp_path / "team.db", rate_limit_per_minute=None)
         lock = ObservedLock()
@@ -247,49 +247,21 @@ def test_cancelled_push_holds_merge_lock_until_upload_cleanup(tmp_path, monkeypa
     asyncio.run(scenario())
 
 
-def test_the_push_does_not_wait_for_the_stats_sweep(tmp_path, monkeypatch):
-    """The stats warm is O(corpus); it is scheduled, so the response goes first."""
-    swept = threading.Event()
-
-    def slow_sweep(*_args, **_kwargs):
-        swept.set()
-        time.sleep(0.4)
-        raise FileNotFoundError("no stats")  # the scheduler swallows failures
-
-    monkeypatch.setattr("siftd.api.stats.get_stats", slow_sweep)
-    monkeypatch.setattr("siftd.serve.auth.require_write", lambda _request: None)
-    monkeypatch.setattr("siftd.serve.routes._record_push_log", lambda *a, **k: None)
-    monkeypatch.setattr(
-        "siftd.api.receive.receive_database",
-        lambda *_a, **_k: {"status": "merged", "conversations": 1},
-    )
-
-    async def scenario():
-        app = create_app(db_path=_make_team_db(tmp_path / "team.db"), auth_config=None)
-        async with AsyncTestClient(app) as client:
-            started = time.monotonic()
-            response = await client.post("/api/v1/push", content=SLICE_BYTES, headers=HEADERS)
-            return response, (time.monotonic() - started) * 1000
-
-    from siftd.api.stats import wait_for_stats_refresh
-
-    response, elapsed_ms = asyncio.run(scenario())
-
-    assert response.status_code == 200
-    assert elapsed_ms < 350, f"the push waited {elapsed_ms:.0f} ms for the stats sweep"
-    assert wait_for_stats_refresh(timeout=10)
-    assert swept.is_set()
-
-
-def test_the_stats_cache_is_populated_after_a_push(tmp_path, monkeypatch):
-    """Scheduling the refresh still leaves a fresh cache behind it."""
-    from siftd.api.stats import (
-        read_stats_cache,
-        schedule_stats_refresh,
-        wait_for_stats_refresh,
-    )
+def test_the_push_invalidates_stats_cache_without_sweeping(tmp_path, monkeypatch):
+    """A push drops cached stats in memory instead of sweeping stats inline."""
+    from siftd.api.stats import get_cached_stats, invalidate_stats_cache
 
     db = _make_team_db(tmp_path / "team.db")
+    invalidate_stats_cache(db)
+    get_cached_stats(db)  # populate cache before push
+
+    sweeps = []
+
+    def fail_if_swept(*_args, **_kwargs):
+        sweeps.append(1)
+        raise AssertionError("push must not sweep stats")
+
+    monkeypatch.setattr("siftd.api.stats.get_stats", fail_if_swept)
     monkeypatch.setattr("siftd.serve.auth.require_write", lambda _request: None)
     monkeypatch.setattr("siftd.serve.routes._record_push_log", lambda *a, **k: None)
     monkeypatch.setattr(
@@ -302,34 +274,23 @@ def test_the_stats_cache_is_populated_after_a_push(tmp_path, monkeypatch):
         async with AsyncTestClient(app) as client:
             return await client.post("/api/v1/push", content=SLICE_BYTES, headers=HEADERS)
 
-    assert asyncio.run(scenario()).status_code == 200
-    assert wait_for_stats_refresh(timeout=10)
-    assert read_stats_cache(db_path=db, require_fresh=True) is not None
+    response = asyncio.run(scenario())
+    assert response.status_code == 200
+    assert sweeps == []
 
-    # And a reader after the push sees the post-push corpus, not a stale count.
-    schedule_stats_refresh(db)
-    assert wait_for_stats_refresh(timeout=10)
-
-
-def test_bursts_coalesce_into_one_sweep(tmp_path, monkeypatch):
-    calls = []
-    monkeypatch.setattr("siftd.api.stats.get_stats", lambda *a, **k: calls.append(1) or (_ for _ in ()).throw(RuntimeError("x")))
-
-    from siftd.api.stats import schedule_stats_refresh, wait_for_stats_refresh
-
-    db = _make_team_db(tmp_path / "team.db")
-    for _ in range(5):
-        schedule_stats_refresh(db)
-    assert wait_for_stats_refresh(timeout=10)
-    assert len(calls) <= 2, "pushes during a sweep must not each pay for one"
+    # The cache entry was dropped, so the next read recomputes.
+    with pytest.raises(AssertionError, match="push must not sweep stats"):
+        get_cached_stats(db)
+    invalidate_stats_cache(db)
 
 
 def test_the_stats_route_reads_through_the_cache(tmp_path, monkeypatch):
-    """The sweep is O(corpus); a request for stats must not run it every time."""
-    from siftd.api.stats import refresh_stats_cache
+    """Repeat /api/v1/stats requests hit the process-local cache without resweeping."""
+    from siftd.api.stats import get_cached_stats, invalidate_stats_cache
 
     db = _make_team_db(tmp_path / "team.db")
-    refresh_stats_cache(db)
+    invalidate_stats_cache(db)
+    get_cached_stats(db)
 
     def boom(*_args, **_kwargs):
         raise AssertionError("/api/v1/stats swept instead of reading the cache")
@@ -344,14 +305,16 @@ def test_the_stats_route_reads_through_the_cache(tmp_path, monkeypatch):
     response = asyncio.run(scenario())
     assert response.status_code == 200
     assert response.json()["counts"]["conversations"] == 0
+    invalidate_stats_cache(db)
 
 
 def test_a_stale_cache_is_recomputed_not_served(tmp_path, monkeypatch):
     """Read-through never widens the freshness contract: a write invalidates."""
-    from siftd.api.stats import refresh_stats_cache
+    from siftd.api.stats import get_cached_stats, invalidate_stats_cache
 
     db = _make_team_db(tmp_path / "team.db")
-    refresh_stats_cache(db)
+    invalidate_stats_cache(db)
+    get_cached_stats(db)
     with closing(sqlite3.connect(db)) as conn:
         conn.execute("PRAGMA user_version = 16")
         conn.commit()
@@ -377,3 +340,4 @@ def test_a_stale_cache_is_recomputed_not_served(tmp_path, monkeypatch):
 
     assert asyncio.run(scenario()).status_code == 200
     assert seen, "a pushed-to database must not be served from the old cache"
+    invalidate_stats_cache(db)
