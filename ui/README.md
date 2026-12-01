@@ -1423,13 +1423,14 @@ narrow sift steps down and never moves (the ruling asked both); `SIFTD pan 93`
 on the 590 was withdrawn as a defect (what read as a clearing's edge is the 2 px
 knockout of the linework).
 
-**Suites.** `./dev ui --test` on `82dde0e1`: 962 unit tests and 78 journeys,
-green (from 915 and 70). `./dev check --serve` was green on `ffa8f702`, and only
+**Suites.** `./dev ui --test` on `eec7888e` (after the performance pass): 964 unit
+tests and 78 journeys, green (962 and 78 on `82dde0e1`; 915 and 70 before the
+finishing passes). `./dev check --serve` was green on `ffa8f702`, and only
 `ui/` changed after it. `bun exact.mjs verify` was not run in this slice.
 
-**Bundle.** `app.js` gzip -9 from `web-build` on `82dde0e1`: 437,808 B, against
-416,164 B on the landed Wave 2 (+21.6 KB; most of it the Atlas's and the margin's
-work). The X-Ray's own growth is about 4.8 KB, which puts it at about 34 KB against
+**Bundle.** `app.js` gzip -9 from `web-build` on `eec7888e`: 438,778 B (437,808 B
+on `82dde0e1`), against 416,164 B on the landed Wave 2 (+22.6 KB; most of it the
+Atlas's and the margin's work). The X-Ray's own growth is about 4.8 KB, which puts it at about 34 KB against
 its 30 KB aim. Its papers' sheet first cost 10.3 KB gzip because the Reader
 was compiled twice; as one box the round's X-Ray growth was 4.3 KB. The builders' figures of 265 to 270 KB are the
 journeys' `web-dist` build, which is a different artefact; do not compare them.
@@ -1460,6 +1461,35 @@ load above were not load. A place held while zooming doubles the p95 frame, and 
 two papers are about 1 ms slower. The settle, the X-Ray's stepping, the Pan, and
 every other frame measure the same as before within the machine's noise. `app.js`
 is 5.2% larger.
+
+**After the performance pass.** The pass made the Atlas's name placement about
+two thirds the time without changing a name, a box or a figure: occupancy rows come
+out sorted without a sort and carry a bucket index, the search around a place reuses
+its boxes, repeated occupancies are reused, and the last twelve zooms placed are
+kept. `tests/atlas-pin.test.ts` pins the printed names, their boxes, the figures and
+the lit rings at 45 views (four zooms, plain, under `7d`, with places held, panned)
+and passed unchanged. The held place's late frames were found and **knowingly left**:
+they are the stroke of its rings (about 1,100 a view) under software rasterisation,
+2 to 3 more late frames in a 20-notch wheel run with nothing recomputed per frame, and
+every cure offered draws something else while the hand moves (rings only at the
+settle, a lighter mark, a cap on the squares). A lit place that blinks or thins
+while it is zoomed is worse than two late frames. Measured on `eec7888e` on a quiet
+machine (load 0.7 to 1.7; the preview stopped), the same scripts, three runs; best
+(median of the three runs' bests). Raw figures: `reports/profile-r6.md`.
+
+| | Before (`b3ce5ac4`) | After (`eec7888e`) |
+|---|---|---|
+| Placement, plain: whole, 3, 6, 10 notches | 8.3, 5.2, 4.1, 4.2 ms | 4.4, 2.9, 2.8, 2.8 ms (4.7, 3.1, 2.8, 2.9) |
+| Placement under `7d` | 9.7, 6.0, 5.3, 4.8 ms | 5.3, 3.5, 3.0, 3.1 ms (5.7, 3.6, 3.5, 3.2) |
+| Placement, a place held | 7.7, 5.6, 4.4, 4.9 ms | 4.4, 3.4, 2.9, 2.9 ms (4.9, 3.4, 3.2, 3.1) |
+| Wheel in and out: late frames of about 115 | 3 to 5 | 2 (median 4) |
+| Drag: late frames | 2 | 1 (median 2) |
+| Wheel under `7d`: late frames | 3 to 4 | 2 (median 3) |
+| Wheel, a place held: p95; late frames | 33.3 ms; 6 | 16.8 ms; 5 (every run) |
+
+The slowest of the twelve cells is 5.3 ms, so every one is under the 6 ms aim.
+The held place still has the most late frames of the four runs. Navigation to the
+settled sheet was 1,078 ms best (1,113 median; the first run, 1,562 ms, was cold).
 
 ## Exact
 
@@ -1577,6 +1607,12 @@ main thread):
   ride-along and was cut.
 - **Soundings, the locator inset, tagging a claim.** The Atlas's three
   ride-alongs were not started.
+- **The held place's late frames.** With a place held, zooming draws about 1,100
+  rings a view, and their stroke under software rasterisation costs a wheel run
+  5 late frames of about 115 (2 to 3 more than without). Left on purpose: every
+  cure offered draws something else while the hand moves. If it shows on real
+  hardware, try a ring drawn once to a sprite and laid down per grain, which keeps
+  the picture.
 - **The Atlas on touch.** A two-finger pinch cannot be done in Exact: its web
   input gives a handler one pointer at a time and sends two fingers to its own
   drag gesture, which would also take the one-finger pan and the claim.
