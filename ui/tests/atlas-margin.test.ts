@@ -93,7 +93,7 @@ test('a place card says what a place is, only in measured things: the wire\'s sh
   const a = toAtlas(WIRE, 1), corpus = corpusOf();
   const [p0, p1] = cardsOf(a, corpus, placesOf(a, undefined), false);
   expect(p0).toMatchObject({
-    id: 0, head: 'siftd', term: 'sieve', kept: '3 of 3', cost: '$3.00',
+    id: 0, head: 'siftd', term: 'sieve', kept: '3 of 3', cost: '$3.00 · 1 unpriced', unpriced: '',
     workspace: 'siftd', workspaceShare: '83%', harness: 'Claude Code', harnessShare: '60%',
     agents: '33%', opens: '"Warmup"', opensShare: '67%', first: T0, last: T0 + 9 * DAY,
   });
@@ -109,6 +109,32 @@ test('a place card says what a place is, only in measured things: the wire\'s sh
   expect([sifted.kept, sifted.cost]).toEqual(['2 of 3', '$4.50 of $104.50']);
   // Not known yet: no cards rather than empty ones.
   expect(cardsOf(a, null, placesOf(a, undefined), false)).toEqual([]);
+});
+
+test('the card does not overstate: a leading workspace or harness under 40% names the two leading with their shares; the unpriced are said', () => {
+  const wire = structuredClone(WIRE);
+  wire.clusters[0]!.workspace!.share = 0.34;
+  wire.clusters[0]!.harness!.share = 0.34;
+  const a = toAtlas(wire, 1);
+  const corpus = corpusOf().map((c) => (c.id === 'a3' ? { ...c, workspace: '/w/loops', name: 'loops', harness: 'codex_cli' } : c.id.startsWith('a') ? { ...c, workspace: '/w/siftd', name: 'siftd', harness: 'claude_code' } : c));
+  const p0 = cardsOf(a, corpus, placesOf(a, undefined), false).find((c) => c.id === 0)!;
+  // Each share is bound to its leaf (a no-break space), so a wrap never leaves a share alone on a line.
+  expect([p0.workspace, p0.workspaceShare]).toEqual(['siftd 67% · loops 33%', '']);
+  expect([p0.harness, p0.harnessShare]).toEqual(['Claude Code 67% · Codex CLI 33%', '']);
+  // At 40% or more the wire's leader stands alone with its share.
+  const whole = cardsOf(toAtlas(WIRE, 1), corpus, placesOf(toAtlas(WIRE, 1), undefined), false).find((c) => c.id === 0)!;
+  expect([whole.workspace, whole.workspaceShare]).toEqual(['siftd', '83%']);
+  // The unpriced: on the figures' line when it fits there whole, else on a line of its own, and the rows below end lower.
+  expect(p0.cost).toBe('$3.00 · 1 unpriced');
+  const t = blankTargets(corpus.length);
+  (t as { ids: readonly string[] }).ids = corpus.map((c) => c.id);
+  t.cost.set(corpus.map((c) => c.cost ?? NaN));
+  const big = placesOf(a, t).map((p) => (p.id === 0 ? { ...p, kept: 123456, size: 123456, spent: 1234567.89 } : p));
+  const long = cardsOf(a, corpus, big, true).find((c) => c.id === 0)!;
+  expect(long.unpriced).toBe('1 unpriced');
+  expect(long.cost).not.toContain('unpriced');
+  const short = cardsOf(a, corpus, placesOf(a, t), true).find((c) => c.id === 0)!;
+  expect(long.exemplars[0]!.bottom - short.exemplars[0]!.bottom).toBe(14 + 3);
 });
 
 test('an exemplar is a row that opens: its opening\'s first words whole, a preamble shown as its workspace, a sub-agent by its task', () => {

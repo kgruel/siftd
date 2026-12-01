@@ -41,8 +41,14 @@ const WORKFLOW = /^\s*\[Workflow harness\s*[—–-][^\]]*\]\s*/i;
  * The harness's own preambles: an opening that begins with one is the harness speaking, not the owner, so it is not
  * a title (the sheet's titles, a place card's exemplars and OPENS). One list, for the whole app.
  */
-export const PREAMBLES = ['Warmup', '/clear', '[SUGGESTION MODE', '<environment_context>', '<command-name>', '<teammate-message>', '<recommended_plugins>', '# AGENTS.md', 'This session is being continued', 'Implement the following plan'] as const;
-export const isPreamble = (t: string): boolean => { const s = t.trimStart(); return PREAMBLES.some((p) => s.startsWith(p)); };
+export const PREAMBLES = ['Warmup', '/clear', '[SUGGESTION MODE', '<environment_context>', '<command-name>', '<teammate-message>', '<recommended_plugins>', '# AGENTS.md', 'This session is being continued', 'Implement the following plan', '[Request interrupted', '# Eval Context', '{'] as const;
+/** A leading tag read without its attributes: `<teammate-message teammate_id="…">` is `<teammate-message>`. */
+const LEADING_TAG = /^<([A-Za-z_][\w:.-]*)(?=[\s/>])[^>]*>/;
+export const isPreamble = (t: string): boolean => {
+  const s = t.trimStart(), tag = LEADING_TAG.exec(s);
+  const bare = tag ? `<${tag[1]}>${s.slice(tag[0].length)}` : s;
+  return PREAMBLES.some((p) => s.startsWith(p) || bare.startsWith(p));
+};
 
 /** Where each workflow preamble hands over to the words it carries. */
 const WORKFLOW_HANDOVER = /\b(?:this request wins|task text follows)\s*:\s*/i;

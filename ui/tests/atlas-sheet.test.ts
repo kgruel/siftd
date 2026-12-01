@@ -6,18 +6,19 @@ import { COLLAR, between, clampCentre, ease, extentOf, fitScale, frameBox, toPxX
 import { LIT, PLAIN, SHADE, spansOf, cellFor, chaikin, contours, densityAt, densityGrid, facingOf, isIndex, levelsUpTo, peaksOf, reliefOf, sampleAt, simplify, zoomMaxOf } from '../lib/atlas/relief';
 import { CLEARING_HIDES, TITLE_MAX, figureRoom, labelsAt, leaderOf, nameBlock, nameParts, ownersOf, placeNames, precede, segmentInBox, segmentsCross, termLines, titleSettings, titled, trackOf, wordSpace, type Label, type Pieces, type PlaceIn, type ViewChance } from '../lib/atlas/names';
 import { veilOf } from '../lib/atlas/draw-sizes';
-import { placeLineOf, sheetView, shownOf } from '../lib/atlas/sources';
+import { placeLineOf, ringsOf, sheetView, shownOf, veilBox } from '../lib/atlas/sources';
+import { underNames } from '../lib/atlas/place';
 import { isPreamble } from '../lib/opening';
 import { buildGrid } from '../lib/field/grid';
 import { claimOf, closeClaim, papersOf } from '../lib/atlas/claim';
 import { CLAIM_MAX, claimToken, inPolygon, readAtlasToken } from '../lib/atlas/mesh';
 import { corpusOf, costSteps, keeps, UNPRICED } from '../lib/atlas/sheet';
-import { blot, claimsIn, drawAttention, drawGrains, heldOf, CONTOUR, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
+import { blot, claimsIn, clearingsIn, drawAttention, drawGrains, drawSheet, heldOf, CONTOUR, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
 import { paint } from '../lib/field/palette';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { oklchOf, PAPER, LIGHT } from '../lib/field/palette';
-import { squareOf, toAtlas } from '../lib/atlas/data';
+import { latestAtlas, seedAtlas, squareOf, toAtlas } from '../lib/atlas/data';
 import { blankTargets, HELD } from '../lib/field/store';
 import { monoWidth, sansWidth, stampWidth } from '../lib/type';
 import { ATLAS_WIRE as WIRE } from './fixtures';
@@ -586,9 +587,23 @@ test('the place of attention: every one of its grains in view ringed in pyrite, 
   expect(ctx.strokeStyle).toBe(P.t.kept);
   // Each ring stands round one of place 1's grains (b1, b2, b3), centred on it.
   for (const [x, y, w, h] of rects) expect([3, 4, 5].some((p) => Math.abs(x! + w! / 2 - toPxX(v, a.x[p]!)) < 1e-6 && Math.abs(y! + h! / 2 - toPxY(v, a.y[p]!)) < 1e-6)).toBe(true);
+  // Whole or not at all (A11): a name's box over b2 leaves its ring out, and no ring drawn meets the box grown by 2 px.
+  const bx = Math.round(toPxX(v, a.x[4]!)) - 3, by = Math.round(toPxY(v, a.y[4]!)) - 5;
+  const name = { key: 'p0', kind: 'place', place: 0, id: '', text: '', term: 'x', term2: '', token: '', x: toSheetX(v, bx), y: toSheetY(v, by), dx: 0, dy: 0, w: 40, h: 14, track: 0, px: 11, termPx: 11, tone: 'ink', height: '3', fw: 0, on: false, clearing: false, hides: 0 } as Label;
+  rects.length = 0;
+  expect(drawAttention(ctx, P, a, v, 1, 1, [name])).toBe(2);
+  const nb = [Math.round(toPxX(v, name.x)) - 2, Math.round(toPxY(v, name.y)) - 2, Math.round(toPxX(v, name.x)) + 42, Math.round(toPxY(v, name.y)) + 16];
+  for (const [x, y, w, h] of rects) expect(x! + w! < nb[0]! || x! > nb[2]! || y! + h! < nb[1]! || y! > nb[3]!).toBe(true);
+  expect(ringsOf(a, v, 1, 1, [name]).under).toBe(1);
+  // The card says so, on a line of its own, and its exemplars end that much lower; with none under, nothing changes.
+  const card = { id: 1, head: '', term: 'x', square: 'A1', kept: '3 of 3', cost: '–', workspace: '', workspaceShare: '', harness: '', harnessShare: '', agents: '', opens: '', opensShare: '', first: 0, last: 0, under: '', exemplars: [{ id: 'b2', title: 't', cost: '–', bottom: 100 }] };
+  expect(underNames([card], 1, 5)[0]!.under).toBe('5 under names');
+  expect(underNames([card], 1, 5)[0]!.exemplars[0]!.bottom).toBe(117);
+  expect(underNames([card], 1, 0)).toEqual([card]);
+  expect(underNames([card], 2, 5)).toEqual([card]);
 });
 
-test('a sift never moves a name: the names stand where the survey, the size and the zoom put them', () => {
+test('a sift never moves a name: the names that print under it are the unsifted ones, each in its own box, or fewer', () => {
   const a = toAtlas(WIRE, 23);
   const t = blankTargets(5);
   (t as { ids: readonly string[] }).ids = ['b1', 'a1', 'a2', 'a3', 'x'];
@@ -597,8 +612,62 @@ test('a sift never moves a name: the names stand where the survey, the size and 
     sheetView(a, tt, null, 1000, 700, -1, -1, 1, claim, stack, draft).labels.filter((l) => l.kind === 'place').map((l) => [l.key, l.dx, l.dy, l.w, l.h]);
   const whole = at(undefined);
   expect(whole.length).toBeGreaterThan(0);
+  // Names on open ground are untouched by any sift.
   expect(at(t)).toEqual(whole);
   expect(at(t, '-0.9,-0.5,0.2,-0.5,0.2,0.5', 'by:anthropic|7d', 'in:siftd')).toEqual(whole);
+  // On a sheet with a clearing: under a narrow sift that keeps a grain under it, that name steps down and no other
+  // moves; under a broad one nothing steps down.
+  const b = toAtlas(blockWire(), 43);
+  const box = (tt: ReturnType<typeof blankTargets> | undefined, stack: string) => sheetView(b, tt, null, 1000, 700, -1, -1, 1, '', stack, '').labels.filter((l) => l.kind === 'place').map((l) => JSON.stringify([l.key, l.dx, l.dy, l.w, l.h]));
+  const plain = box(undefined, '');
+  for (const tt of [keptOf(b, underClearing(b).slice(0, 3)), keptOf(b, b.ids.slice())]) for (const l of box(tt, '7d')) expect(plain).toContain(l);
+  expect(box(keptOf(b, underClearing(b).slice(0, 3)), '7d').length).toBe(plain.length - 1);
+  expect(box(keptOf(b, b.ids.slice()), '7d')).toEqual(plain);
+});
+
+/** Targets keeping exactly `ids` (every other grain of the sheet held). */
+function keptOf(a: ReturnType<typeof toAtlas>, ids: string[]) {
+  const t = blankTargets(ids.length);
+  (t as { ids: readonly string[] }).ids = ids;
+  return t;
+}
+/** The grains under the unsifted sheet's clearings at the whole view (1000 by 700), as the draw leaves them out. */
+function underClearing(a: ReturnType<typeof toAtlas>): string[] {
+  const view = sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '');
+  const v = viewOf(a.extent, 1000, 700, -1, -1, 1), g = veilOf(1), out: string[] = [];
+  for (let p = 0; p < a.n; p++) {
+    const px = Math.round(toPxX(v, a.x[p]!)), py = Math.round(toPxY(v, a.y[p]!));
+    if (view.labels.some((l) => { if (!l.clearing) return false; const x0 = Math.round(toPxX(v, l.x)) + l.dx, y0 = Math.round(toPxY(v, l.y)) + l.dy; return px >= x0 - g && px <= x0 + l.w + g && py >= y0 - g && py <= y0 + l.h + g; })) out.push(a.ids[p]!);
+  }
+  return out;
+}
+
+test('a narrow sift’s kept grains are never hidden: every kept bead in view is painted, and the legend says how many kept a broad one hides', () => {
+  const a = toAtlas(blockWire(), 44);
+  const under = underClearing(a);
+  expect(under.length).toBeGreaterThan(3);
+  const v = viewOf(a.extent, 1000, 700, -1, -1, 1);
+  const ctx: any = new Proxy({ fillStyle: '', strokeStyle: '', lineWidth: 1 }, {
+    get(target, k) { if (k in target) return (target as any)[k]; return () => {}; },
+    set(target, k, val) { (target as any)[k] = val; return true; },
+  });
+  // Narrow: three kept under the clearing and one on the island. Every one of them is painted, as beads.
+  const narrow = keptOf(a, [...under.slice(0, 3), 's0']);
+  const sifted = sheetView(a, narrow, null, 1000, 700, -1, -1, 1, '', '7d', '');
+  expect(sifted.hiddenKept).toBe(0);
+  const pass = drawGrains(ctx, paint(false), a, narrow, v, 1, 1, clearingsIn(v, a.seq, 1, sifted.names));
+  expect(pass.beads).toBe(true);
+  expect(pass.keptInView).toBe(4);
+  expect(pass.keptPainted).toBe(pass.keptInView);
+  // A draft is a sift too.
+  expect(sheetView(a, narrow, null, 1000, 700, -1, -1, 1, '', '', 'in:siftd').labels.length).toBe(sifted.labels.length);
+  // Broad (every grain kept, past the beads' count): the clearings stand, and the legend counts the kept they hide.
+  const broad = keptOf(a, a.ids.slice());
+  const wide = sheetView(a, broad, null, 1000, 700, -1, -1, 1, '', '7d', '');
+  expect(wide.hidden).toBeGreaterThan(0);
+  expect(wide.hiddenKept).toBe(wide.hidden);
+  // With no sift standing the legend says nothing of the kept.
+  expect(sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '').hiddenKept).toBe(-1);
 });
 
 test('the sheet says how much of the archive is on it: the surveyed of all, the kept it can show, the rest', () => {
@@ -742,6 +811,56 @@ test('the sheet prints the attended name and lets it go: with attention gone the
   }
 });
 
+/** A wire whose one large place lies in ground too dense for any clearing under the cap (place 0), and an island (1). */
+function denseWire() {
+  const ids: string[] = [], x: number[] = [], y: number[] = [], cluster: number[] = [];
+  for (let i = 0; i < 10000; i++) { ids.push(`d${i}`); x.push(-0.2 + (i % 100) * 0.002); y.push(-0.2 + Math.floor(i / 100) * 0.002); cluster.push(0); }
+  for (let i = 0; i < 100; i++) { ids.push(`k${i}`); x.push(-0.1 + (i % 10) * 0.0003); y.push(-0.1 + Math.floor(i / 10) * 0.0003); cluster.push(0); }
+  for (let i = 0; i < 9; i++) { ids.push(`s${i}`); x.push(0.6 + (i % 3) * 0.01); y.push(-0.4 + Math.floor(i / 3) * 0.01); cluster.push(1); }
+  return { ...blockWire(), points: { ids, x, y, cluster, nn: [] }, index: { ...WIRE.index, conversations_indexed: ids.length, conversations_total: ids.length } };
+}
+
+test('the place of attention prints its name, on a clearing if need be, and no grain is painted under it; the draw asks for the frame', () => {
+  seedAtlas(denseWire());
+  const a = latestAtlas();
+  const plain = sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '');
+  expect(plain.labels.some((l) => l.place === 0)).toBe(false);
+  const lit = sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '', 0);
+  const own = lit.labels.find((l) => l.place === 0)!;
+  expect(own.clearing).toBe(true);
+  expect(lit.hidden - plain.hidden).toBeGreaterThan(CLEARING_HIDES);
+  expect(lit.names).not.toBe(plain.names);
+  // No grain painted under the attended clearing.
+  const v = viewOf(a.extent, 1000, 700, -1, -1, 1), b = veilBox(own, v, veilOf(1));
+  const marks: number[][] = [];
+  const ctx: any = new Proxy({ fillStyle: '', strokeStyle: '', lineWidth: 1 }, {
+    get(target, k) { if (k in target) return (target as any)[k]; return (...args: number[]) => { if (k === 'fillRect' || k === 'arc') marks.push(args); }; },
+    set(target, k, val) { (target as any)[k] = val; return true; },
+  });
+  const pass = drawGrains(ctx, paint(false), a, undefined, v, 1, 1, clearingsIn(v, a.seq, 1, lit.names));
+  expect(pass.painted).toBeLessThan(pass.inView);
+  for (const [x, y, w, h] of marks) {
+    const cx = Math.round(x! + (w ?? 0) / 2), cy = Math.round(y! + (h ?? 0) / 2);
+    expect(cx >= b[0] + 1 && cx <= b[2] - 1 && cy >= b[1] + 1 && cy <= b[3] - 1).toBe(false);
+  }
+  // The sheet's draw asks for a frame when only the attention and its names change (it once did not: A13).
+  const frame = (causes: string[]) => ({ causes, time: 0, width: 1000, height: 700, scale: 1, mounted: true, cause: causes[0], pixelWidth: 1000, pixelHeight: 700 }) as any;
+  const args = (heed: number, names: number) => [a.seq, -1, -1, -1, 1, -1, -1, 1, 0, true, '', '', heed, names];
+  drawSheet(ctx, args(-1, plain.names), frame(['mount']));
+  expect(drawSheet(ctx, args(0, lit.names), frame(['args']))).toBe(true);
+  // Under a narrow sift keeping grains under that clearing, the attended name takes the next least that hides none
+  // of them (A10's rule, like any name's).
+  const keptThere = a.ids.filter((_, p) => { const px = Math.round(toPxX(v, a.x[p]!)), py = Math.round(toPxY(v, a.y[p]!)); return px >= b[0] && px <= b[2] && py >= b[1] && py <= b[3]; }).slice(0, 3);
+  expect(keptThere.length).toBe(3);
+  const narrow = sheetView(a, keptOf(a, keptThere), null, 1000, 700, -1, -1, 1, '', '7d', '', 0);
+  const moved = narrow.labels.find((l) => l.place === 0)!;
+  expect(moved.clearing).toBe(true);
+  expect(narrow.hiddenKept).toBe(0);
+  // With attention gone every name is where it was.
+  expect(sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '').labels).toEqual(plain.labels);
+  seedAtlas(null);
+});
+
 test('the loupe card says the place a grain is in: its name, square and size, broken at spaces, never cut', () => {
   const a = toAtlas(WIRE, 28);
   const p = a.cluster.findIndex((c) => c >= 0);
@@ -773,18 +892,23 @@ test('a closed ring under three strokes across is not drawn; a larger ring and a
 
 test('a title is fitted to the room found for it: whole, or its first words whole on two lines or one, never an ellipsis; a harness preamble is no title', () => {
   expect(titleSettings('short').map((t) => t.text)).toEqual(['short']);
-  const long = titleSettings('word '.repeat(80));
-  expect(long.length).toBe(2);
-  expect(long[0]!.text.split('\n').length).toBe(2);
-  expect(long[1]!.text.split('\n').length).toBe(1);
-  for (const t of long) {
-    expect(t.text).not.toContain('…');
-    for (const line of t.text.split('\n')) expect(sansWidth(line, 12, 500)).toBeLessThanOrEqual(TITLE_MAX);
-    expect(t.h).toBe(t.text.split('\n').length * 15 + 4);
-  }
-  for (const p of ['Warmup', '/clear', '[SUGGESTION MODE: Suggest the next', '<environment_context> cwd here', '<command-name>/model</command-name> x', '<teammate-message> from a peer', '<recommended_plugins> a b c', '# AGENTS.md for the whole repo', 'This session is being continued from a previous', 'Implement the following plan: # the plan']) {
+  // Whole or not at all (A14): a title too long for two lines is left out, never its first words alone.
+  expect(titleSettings('word '.repeat(80))).toEqual([]);
+  const two = titleSettings('Excited to try working with the new survey sheet on the whole archive today');
+  expect(two.length).toBe(1);
+  expect(two[0]!.text.split('\n').length).toBe(2);
+  expect(two[0]!.text.replace('\n', ' ')).toBe('Excited to try working with the new survey sheet on the whole archive today');
+  for (const line of two[0]!.text.split('\n')) expect(sansWidth(line, 12, 500)).toBeLessThanOrEqual(TITLE_MAX);
+  expect(two[0]!.h).toBe(2 * 15 + 4);
+  for (const p of ['Warmup', '/clear', '[SUGGESTION MODE: Suggest the next', '<environment_context> cwd here', '<command-name>/model</command-name> x', '<teammate-message> from a peer', '<recommended_plugins> a b c', '# AGENTS.md for the whole repo', 'This session is being continued from a previous', 'Implement the following plan: # the plan',
+    '[Request interrupted by user for tool use]', '# Eval Context You are working in an Obsidian vault', '{ "file": "a.md" }',
+    // A listed tag that carries attributes is the same tag.
+    '<teammate-message teammate_id="team-lead" color="blue"> the plan is', '  <environment_context cwd="/x">']) {
     expect(isPreamble(p)).toBe(true);
     expect(titled(p)).toBe(false);
   }
+  // An unlisted tag, or a listed one's name as a prefix of another, is not.
+  expect(isPreamble('<teammate-messages> plural')).toBe(false);
+  expect(isPreamble('<div class="x"> hello there friend')).toBe(false);
   expect(titled('Fix the warmup in the scheduler')).toBe(true);
 });

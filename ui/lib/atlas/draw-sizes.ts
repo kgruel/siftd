@@ -2,6 +2,8 @@
 
 /** Beads when about this many grains or fewer are in view (with a little hysteresis either side). */
 export const BEADS = 1200;
+/** The hysteresis: the kept turn to beads at BEADS_ON or fewer in view, and back to squares past BEADS_OFF. */
+export const BEADS_ON = BEADS * 0.9, BEADS_OFF = BEADS * 1.1;
 /** A grain's half-size at zoom 1, by cost step: squares and beads (px). */
 export const SQUARE_HALF = [0.8, 1.1, 1.6, 2.2] as const;
 export const BEAD_R = [1.7, 2.2, 2.9, 3.8] as const;

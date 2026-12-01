@@ -694,6 +694,12 @@ shape AtlasCard
   // When its first and its last conversation began (epoch ms; 0 unknown): the view writes the days at its offset.
   first: number
   last: number
+  // How many of it are unpriced (`356 unpriced`) when that does not fit whole on the figures' line, where `cost`
+  // then carries it (`$13.40 · 356 unpriced`); '' when all are priced or it is on that line.
+  unpriced: string
+  // While it has attention: how many of its grains in view the names cover (`5 under names`; their rings are left
+  // out whole, A11), '' when none.
+  under: string
   // Its exemplars (the wire's three nearest its middle) as rows that open the Reader.
   exemplars: AtlasExemplar[]
 
@@ -776,8 +782,13 @@ shape AtlasView
   walk: string[]
   // The names and titles that print at the settled view, and the claim being drawn (its papers).
   labels: AtlasLabel[]
-  // The grains the names' clearings hide at the settled view (none drawn, every one still picked and walked).
+  // The grains the names' clearings hide at the settled view (none drawn, every one still picked and walked), and of
+  // them the kept under a standing sift or a draft (-1 with none standing; 0 whenever the kept are beads: A10).
   hidden: number
+  hiddenKept: number
+  // The number the names that print are filed under (lib/atlas/sources.ts `placedNames`): the canvases are handed it,
+  // so each draw lays exactly these names.
+  names: number
   claim: AtlasClaim
 
 // What the atlas's draw knows, for the journeys (a canvas has no text to read).
