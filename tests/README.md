@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 234 | 4072 |
+| `tests/` | 234 | 4074 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 20 | 106 |
 | `tests/cli/` | 31 | 701 |
@@ -314,7 +314,7 @@ docstring so its row is meaningful.
 | [test_serve_routes_stepup.py](test_serve_routes_stepup.py) | 8 | — |
 | [test_serve_swiss_shell.py](test_serve_swiss_shell.py) | 84 | Serve-lane tests for the Swiss shell + folio/stub routes (Phase B slice 1). |
 | [test_serve_tags_visible.py](test_serve_tags_visible.py) | 2 | Route test: GET /api/v1/tags?visible=activity enriches with the activity spark. |
-| [test_serve_ui.py](test_serve_ui.py) | 35 | Tests for the prebuilt web UI: its static host and the row data it asks for. |
+| [test_serve_ui.py](test_serve_ui.py) | 36 | Tests for the prebuilt web UI: its static host and the row data it asks for. |
 | [test_serve_wave2.py](test_serve_wave2.py) | 13 | Routes the web UI's atlas and X-Ray read: per-turn metrics, the atlas, related, files and an unlogged search. |
 | [test_serve_workspace_detail_route.py](test_serve_workspace_detail_route.py) | 3 | Route test for GET /api/v1/workspaces/{id} (workspace-detail Operation). |
 | [test_serve_workspaces_view.py](test_serve_workspaces_view.py) | 7 | Serve-lane smoke for the Swiss Workspaces view (master ledger + detail). |
@@ -322,7 +322,7 @@ docstring so its row is meaningful.
 | [test_shell_categorization.py](test_shell_categorization.py) | 7 | Tests for categorize_shell_command — pure function with 15 categories. |
 | [test_slice.py](test_slice.py) | 16 | Tests for siftd db slice — filtered database export. |
 | [test_sql_helper_hygiene.py](test_sql_helper_hygiene.py) | 16 | H4: SQL helper hygiene — table and column allowlist tests. |
-| [test_stats_cache.py](test_stats_cache.py) | 10 | Tests for stats serialization and the process-local stats cache. |
+| [test_stats_cache.py](test_stats_cache.py) | 11 | Tests for stats serialization and the process-local stats cache. |
 | [test_stats_tier.py](test_stats_tier.py) | 12 | The statistics sweep reads the derived tier; these pin what that must not change. |
 | [test_stats_usage_owner_scope.py](test_stats_usage_owner_scope.py) | 5 | Owner-scoping regression tests for the /stats usage breakdowns. |
 | [test_status.py](test_status.py) | 11 | Contract tests for the status vocabulary (output/status.py). |

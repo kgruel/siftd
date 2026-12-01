@@ -655,6 +655,23 @@ class TestEconomy:
         assert eco["tool_calls"]["by_tool"][0] == {"tool": "shell.execute", "calls": 3, "errors": 1, "error_pct": 33.33}
         assert eco["scope"] == {"model": None, "workspace_id": None}
 
+    def test_the_economy_route_reads_through_the_stats_cache(self, archive_db, monkeypatch):
+        """Computed once per owner and scope until the database is written (``get_cached_economy``)."""
+        from siftd.api import stats as stats_api
+
+        path, _, _ = archive_db
+        stats_api.invalidate_stats_cache(path)
+        calls: list[tuple] = []
+        real = stats_api.get_economy
+        monkeypatch.setattr("siftd.api.stats.get_economy",
+                            lambda **kw: calls.append((kw["model_name"], kw["workspace_id"])) or real(**kw))
+        with TestClient(create_app(db_path=path, auth_config=None)) as c:
+            bodies = [c.get("/api/v1/stats/economy").json() for _ in range(3)]
+            c.get("/api/v1/stats/economy?model=claude-x")
+            c.get("/api/v1/stats/economy?model=claude-x")
+        assert calls == [(None, None), ("claude-x", None)]
+        assert bodies[0] == bodies[1] == bodies[2]
+
     def test_model_and_workspace_scopes(self, archive_db):
         path, ids, workspaces = archive_db
         with TestClient(create_app(db_path=path, auth_config=None)) as c:

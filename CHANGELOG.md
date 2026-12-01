@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `GET /api/v1/search?log=false` runs the search without writing it to the search log, for a draft that has not been committed. The default (`log=true`) is unchanged.
 
-- `GET /api/v1/stats/economy` reports the archive's token and cost economy: tokens and cost by class, the cache hit rate, the cache dividend per model and in total with the priced share stated, cost coverage, reasoning and cache-write tier tokens, failed tool calls by tool, tool-call tag counts, and the daily, hourly and weekday distributions. `model` and `workspace_id` scope it.
+- `GET /api/v1/stats/economy` reports the archive's token and cost economy: tokens and cost by class, the cache hit rate, the cache dividend per model and in total with the priced share stated, cost coverage, reasoning and cache-write tier tokens, failed tool calls by tool, tool-call tag counts, and the daily, hourly and weekday distributions. `model` and `workspace_id` scope it. Like `/api/v1/stats`, each owner's answer for each scope is kept in the server's memory until the database is next written, so a repeated call costs milliseconds.
 
 - `GET /api/v1/conversations?fields=id` answers only the ids, `{"conversations": [{"id": "..."}]}`, in the order the full list has, for the same filters, `search`, `oldest` and `n`. None of the per-row reads run, so a client that only filters by id does not wait for them. `fields` takes no other value (400). Without it the response is unchanged.
 

@@ -226,6 +226,48 @@ class TestInMemoryStatsCache:
         finally:
             reader.close()
 
+    def test_economy_is_cached_per_owner_and_scope_until_a_write(self, tmp_path, monkeypatch):
+        """``GET /api/v1/stats/economy`` reads through the same witnessed cache as stats."""
+        from siftd.api import stats as stats_api
+        from siftd.storage.sqlite import get_or_create_harness, get_or_create_workspace, insert_conversation
+
+        db = tmp_path / "economy.db"
+        make_db(db, conversations=[{"external_id": "c1"}])
+        calls: list[tuple] = []
+        real = stats_api.get_economy
+
+        def counting(*, db_path=None, owner=None, model_name=None, workspace_id=None):
+            calls.append((owner, model_name))
+            return real(db_path=db_path, owner=owner, model_name=model_name, workspace_id=workspace_id)
+
+        monkeypatch.setattr("siftd.api.stats.get_economy", counting)
+        first = stats_api.get_cached_economy(db)
+        assert stats_api.get_cached_economy(db) is first
+        scoped = stats_api.get_cached_economy(db, model_name="m")
+        alice = stats_api.get_cached_economy(db, owner="alice")
+        assert scoped is not first and alice is not first
+        assert stats_api.get_cached_economy(db, model_name="m") is scoped
+        assert calls == [(None, None), (None, "m"), ("alice", None)]
+
+        reader = open_database(db, read_only=True)  # the commit stays in the WAL, as under serve
+        try:
+            writer = open_database(db)
+            try:
+                h = get_or_create_harness(writer, "claude_code", source="anthropic", log_format="jsonl")
+                w = get_or_create_workspace(writer, "/proj", "2024-01-01T00:00:00Z")
+                insert_conversation(writer, "c2", h, w, "2024-01-02T00:00:00Z")
+                writer.commit()
+            finally:
+                writer.close()
+            after = stats_api.get_cached_economy(db)
+        finally:
+            reader.close()
+        assert after is not first and calls[-1] == (None, None)
+        # Storing the fresh answer dropped the answers the write outdated.
+        assert {k[3] for k in stats_api._stats_cache if k[2] == "economy"} == {(None, None)}
+        invalidate_stats_cache(db)
+        assert not stats_api._stats_cache
+
     def test_write_mid_sweep_is_not_certified_fresh(self, tmp_path, monkeypatch):
         db = tmp_path / "race.db"
         make_db(db, conversations=[{"external_id": "c1"}])
