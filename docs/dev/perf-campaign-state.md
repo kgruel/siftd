@@ -88,6 +88,13 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S8c | the realignment moved off the read path; search logging lean, default off | **merged** (`067b9630`) |
 | S5 | per-run lookup memo (batched `executemany` + batch commits deferred, sized) | **merged** (`ae6dd3ad`) |
 | wrap-up | memory curve, push curve, the 13 s list, `orjson` verdict, re-rank | **merged** (`c53bf2cc`) |
+| S9 | pricing caveat scoped to the page: 13.1 s → 41 ms on a list page | **merged** (`59f16407`) |
+
+**Where to start, for a fresh reviewer:** the wrap-up section's VM-sizing table and
+recommendation, then the re-rank (what is taken on vs declined and the number that
+decided each), then S9 for the last behavioural change. Everything measured is in
+`bench/runs/wrapup/sweep.jsonl`; the anchor is pristine and guarded, and the mutated
+evidence copy is kept beside it.
 
 ## Findings outside perf (for the user)
 
