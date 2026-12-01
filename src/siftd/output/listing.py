@@ -224,6 +224,34 @@ def print_definitions(
     )
 
 
+def print_lines(
+    items: Iterable[ValueCell],
+    *,
+    indent: int = 2,
+    style: Style | None = None,
+    stream: object | None = None,
+) -> None:
+    """Render and print an indented free-form listing (stdout by default).
+
+    The ``print_definitions`` sibling for keyless content — the next-step command
+    lines ``install`` prints after a status line, the accepted call forms a usage
+    error lists, a bare list of names — so a caller need not reach for ``lines``
+    + ``print_block`` (and quietly skip the ``should_use_ansi`` / ``NO_COLOR``
+    policy) to put a list on screen. ``stream`` follows the status rule: a
+    listing that explains an error rides ``sys.stderr`` with it.
+    """
+    import sys
+
+    from painted import print_block
+
+    from siftd.output.terminal import should_use_ansi
+
+    out = stream if stream is not None else sys.stdout
+    block = lines(items, indent=indent, style=style)
+    if block.height > 0:
+        print_block(block, out, use_ansi=should_use_ansi(out))  # type: ignore[arg-type]
+
+
 class StatusReport:
     """Accumulator that composes the report-structure atoms into one report.
 

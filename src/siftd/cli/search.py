@@ -319,6 +319,11 @@ def cmd_search(args) -> int:
     from siftd.output.painted_bridge import emit_output
 
     emit_output(output)
+    # Caveats ride the status vocabulary on stderr (the same call the
+    # empty-result branch above makes) for the terminal rendering only: json and
+    # markdown carry their caveats inside the payload they just printed.
+    if not isinstance(output, (str, dict)):
+        status.caveats(caveats)
 
     # --refs content dump (post-processor, not part of formatter)
     if args.refs and args.view != "conversations":
@@ -499,6 +504,8 @@ def _search_fts_only(args, db: Path, query: str, filters=None) -> int:
         from siftd.output.painted_bridge import emit_output
 
         emit_output(output)
+        if not isinstance(output, str):  # terminal block → caveats to stderr
+            status.caveats(caveats)
 
     return 0
 

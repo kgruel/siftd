@@ -119,7 +119,7 @@ docstring so its row is meaningful.
 |-----------|------------|----------------|
 | `tests/` | 227 | 4013 |
 | `tests/adapters/` | 24 | 509 |
-| `tests/architecture/` | 21 | 109 |
+| `tests/architecture/` | 22 | 112 |
 | `tests/cli/` | 32 | 710 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
@@ -406,6 +406,7 @@ docstring so its row is meaningful.
 | [architecture/test_replacement_carry.py](architecture/test_replacement_carry.py) | 10 | A conversation replacement is answerable to one list of what it must carry. |
 | [architecture/test_rollback_is_one_door.py](architecture/test_rollback_is_one_door.py) | 2 | Every rollback in the ingest loop goes through `_rollback`. |
 | [architecture/test_shared_mechanics.py](architecture/test_shared_mechanics.py) | 2 | One module in `tests/architecture/` locates the source tree; the rest import it. |
+| [architecture/test_status_vocabulary.py](architecture/test_status_vocabulary.py) | 3 | Ratchet: nobody hand-writes a status line that ``output.status`` already owns. |
 | [architecture/test_timestamp_converters.py](architecture/test_timestamp_converters.py) | 2 | `dateparse` is the only module that turns a timestamp string into a datetime. |
 | [architecture/test_timestamps.py](architecture/test_timestamps.py) | 2 | Every timestamp an adapter emits carries a UTC designator. |
 | [architecture/test_tool_aliases.py](architecture/test_tool_aliases.py) | 3 | Raw tool names reach canonical `category.action` forms, or are listed as not doing so. |

@@ -524,10 +524,9 @@ def cmd_db_receive(args) -> int:
             from siftd.api.inbox import stage_payload
 
             if getattr(args, "no_preflight", False):
-                print(
-                    "Note: --no-preflight is ignored when staging; "
-                    "preflight runs at process time.",
-                    file=sys.stderr,
+                status.info(
+                    "--no-preflight is ignored when staging; "
+                    "preflight runs at process time."
                 )
             result = stage_payload(tmp_path, db)
             print(json.dumps(result))

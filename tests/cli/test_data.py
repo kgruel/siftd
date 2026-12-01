@@ -698,15 +698,15 @@ class TestCmdCopy:
         """siftd copy adapter (no name) lists available adapters."""
         rc = main(["copy", "adapter"])
         assert rc == 1
-        out = capsys.readouterr().out
-        assert "Available adapters:" in out
+        err = capsys.readouterr().err
+        assert "Available adapters:" in err
 
     def test_copy_query_no_name_lists_available(self, capsys):
         """siftd copy query (no name) lists available queries."""
         rc = main(["copy", "query"])
         assert rc == 1
-        out = capsys.readouterr().out
-        assert "Usage:" in out
+        err = capsys.readouterr().err
+        assert "siftd copy query <name> [--force]" in err
 
     def test_copy_adapter_by_name(self, tmp_path, monkeypatch, capsys):
         """siftd copy adapter <name> copies to config dir."""
@@ -1353,7 +1353,7 @@ class TestDataDirectBranches:
         monkeypatch.setattr("siftd.api.copy_query", lambda n, force=False: f"/tmp/{n}.sql")
         rc = data_cli.cmd_copy(SimpleNamespace(resource_type="query", name=None, force=False, all=False))
         assert rc == 1
-        assert "Available queries" in capsys.readouterr().out
+        assert "Available queries" in capsys.readouterr().err
 
         rc = data_cli.cmd_copy(SimpleNamespace(resource_type="query", name="cost", force=False, all=False))
         assert rc == 0
@@ -1905,8 +1905,8 @@ class TestDataDirectBranches:
         monkeypatch.setattr("siftd.api.list_builtin_formatters", lambda: ["markdown", "json"])
         rc = data_cli.cmd_copy(SimpleNamespace(resource_type="formatter", name=None, force=False, all=False))
         assert rc == 1
-        out = capsys.readouterr().out
-        assert "Usage: siftd copy formatter" in out and "markdown" in out
+        err = capsys.readouterr().err
+        assert "siftd copy formatter <name> [--force]" in err and "markdown" in err
 
         # doctor fix pending tags non-json report: applied + pruned on stdout,
         # the kept-not-deleted warning on stderr.

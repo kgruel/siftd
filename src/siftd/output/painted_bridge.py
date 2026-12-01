@@ -1408,7 +1408,12 @@ def render_search_block(
             out.append(_railed(join_vertical(*rows), rank, expand))
             out.append(_blank_block())
 
-    for c in caveats:
-        out.append(_line_block(_line((f"note: {c.message}", ds.separator))))
-
+    # Caveats are NOT rendered here. They are narration about the answer (a
+    # stale index, a degraded engine), and the house rule puts narration on
+    # stderr through the status vocabulary — ``cli.search`` replays them with
+    # ``status.caveats`` after the block is printed, exactly as its empty-result
+    # branch already did. The machine formatters (json, markdown) still own
+    # their caveats in-band; only this terminal block stopped writing ``note:``
+    # lines onto a piped stdout. The parameter stays in the signature because
+    # every formatter's ``render_search`` shares one call shape.
     return join_vertical(*out) if out else _blank_block()

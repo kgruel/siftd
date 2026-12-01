@@ -774,7 +774,14 @@ class TestTerminalRenderSearch:
         assert "<<<" not in output
         assert "error" in output
 
-    def test_caveats_note_appended(self):
+    def test_caveats_are_not_written_onto_the_terminal_answer(self):
+        """Caveats are narration: the CLI replays them with status.caveats (stderr).
+
+        The terminal block used to append "note: …" lines to stdout while every
+        other surface (query, the empty-result branch of search itself) routed
+        the same findings through the status vocabulary. The block now carries
+        results only; json/markdown keep their caveats in-band.
+        """
         from siftd.doctor.checks import Finding
         from siftd.output.terminal_fmt import render_search
 
@@ -787,7 +794,8 @@ class TestTerminalRenderSearch:
         output = _search_text(
             render_search([_chunk_result()], Fidelity(depth=1), query="q", caveats=[caveat])
         )
-        assert "note: Embeddings index is stale — run siftd ingest" in output
+        assert "note:" not in output
+        assert "Embeddings index is stale" not in output
 
     def test_no_caveats_no_note(self):
         from siftd.output.terminal_fmt import render_search
@@ -795,7 +803,7 @@ class TestTerminalRenderSearch:
         output = _search_text(render_search([_chunk_result()], Fidelity(depth=1), query="q"))
         assert "note:" not in output
 
-    def test_caveats_note_in_conversations_mode(self):
+    def test_caveats_stay_off_the_answer_in_conversations_mode(self):
         from siftd.doctor.checks import Finding
         from siftd.output.terminal_fmt import render_search
 
@@ -807,7 +815,7 @@ class TestTerminalRenderSearch:
                 [_conv_result()], Fidelity(depth=1), query="q", mode="conversations", caveats=[caveat]
             )
         )
-        assert "note: FTS stale" in output
+        assert "FTS stale" not in output
 
 
 class TestHtmlRenderSearch:

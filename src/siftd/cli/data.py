@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from siftd.api import open_database
-from siftd.cli._common import embedding_awaiting_message, resolve_db
+from siftd.cli._common import embedding_awaiting_message, resolve_db, usage_error
 from siftd.errors import UserInputError
 from siftd.output import fmt_count, fmt_model, fmt_workspace, pluralize, status
 from siftd.output.live import LiveRegion, chrome_line
@@ -1076,6 +1076,32 @@ def cmd_migrate(args) -> int:
     return 0
 
 
+def _copy_usage_error(resource: str, available: list[str]) -> int:
+    """``siftd copy <resource>`` with no name: the two call forms + what exists.
+
+    One shape for all three resources (adapter / query / formatter), in the
+    shared usage vocabulary — a ✗ line and the accepted forms on stderr — with
+    the names that would be valid listed beneath, the way ``report`` already
+    lists its reports when one is not found.
+    """
+    import sys
+
+    from siftd.output.listing import print_lines
+
+    rc = usage_error(
+        f"siftd copy {resource} needs a name (or --all).",
+        f"siftd copy {resource} <name> [--force]",
+        f"siftd copy {resource} --all [--force]",
+    )
+    plural = {"adapter": "adapters", "query": "queries", "formatter": "formatters"}[resource]
+    if available:
+        status.info(f"Available {plural}:")
+        print_lines(available, stream=sys.stderr)
+    else:
+        status.info(f"No built-in {plural} available.")
+    return rc
+
+
 def cmd_copy(args) -> int:
     """Copy built-in resources to config directory for customization."""
     from siftd.api import (
@@ -1115,12 +1141,7 @@ def cmd_copy(args) -> int:
             return 0
 
         if not name:
-            print("Usage: siftd copy adapter <name> [--force]")
-            print("       siftd copy adapter --all [--force]")
-            print("\nAvailable adapters:")
-            for n in list_builtin_adapters():
-                print(f"  {n}")
-            return 1
+            return _copy_usage_error("adapter", list_builtin_adapters())
 
         try:
             dest = copy_adapter(name, force=force)
@@ -1151,16 +1172,7 @@ def cmd_copy(args) -> int:
             return 0
 
         if not name:
-            available = list_builtin_queries()
-            print("Usage: siftd copy query <name> [--force]")
-            print("       siftd copy query --all [--force]")
-            if available:
-                print("\nAvailable queries:")
-                for n in available:
-                    print(f"  {n}")
-            else:
-                print("\nNo built-in queries available.")
-            return 1
+            return _copy_usage_error("query", list_builtin_queries())
 
         try:
             dest = copy_query(name, force=force)
@@ -1191,12 +1203,7 @@ def cmd_copy(args) -> int:
             return 0
 
         if not name:
-            print("Usage: siftd copy formatter <name> [--force]")
-            print("       siftd copy formatter --all [--force]")
-            print("\nAvailable formatters:")
-            for n in list_builtin_formatters():
-                print(f"  {n}")
-            return 1
+            return _copy_usage_error("formatter", list_builtin_formatters())
 
         try:
             dest = copy_formatter(name, force=force)

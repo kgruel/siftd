@@ -7,8 +7,8 @@ Example config:
     formatter = "verbose"
 """
 
+import logging
 import re
-import sys
 from collections.abc import Callable, Iterable
 from typing import NamedTuple, cast
 
@@ -312,7 +312,18 @@ def _iter_config_items(obj: object, prefix: str = "") -> Iterable[tuple[str, obj
 
 
 def _warn_validation(message: str) -> None:
-    print(f"Warning: {message}", file=sys.stderr)
+    """Report a config-file validation problem through the ``siftd`` logger.
+
+    A hand-rolled ``print("Warning: …")`` was the one caution in the CLI that did
+    not behave like one: it could not degrade, it ignored the live tier (a raw
+    write during an in-place frame shears every later repaint), and nothing could
+    silence or redirect it. ``config`` is a *utilities*-layer module and may not
+    import ``output`` (tests/architecture/test_imports.py), so the remedy here is
+    the other half of the house rule the lower layers already follow: log it. The
+    CLI's handler puts ``siftd`` records on stderr, and ``output.live._LogQuiesce``
+    holds them until a live frame has been deposited.
+    """
+    logging.getLogger("siftd.config").warning(message)
 
 
 def _validate_config(doc: TOMLDocument) -> None:
