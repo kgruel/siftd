@@ -9,7 +9,7 @@ import { loadAtlas } from './atlas/data';
 
 type RelatedView = Result<'related'>;
 
-const NONE: RelatedView = { status: 'none', related: [], x: -1, y: -1 };
+const NONE: RelatedView = { status: 'none', related: [], x: -1, y: -1, wsW: 0 };
 const list = (v: unknown): any[] => (Array.isArray(v) ? v : []);
 
 export interface Neighbour { id: string; score: number; kin: string }
@@ -48,5 +48,11 @@ export const related: Sources['related'] = async ([id, offset, epoch]) => {
     rows.push({ id: r.id, score: r.score, kin: r.kin, workspace: c.name, title: c.opening !== '' ? c.opening : c.name, when: shortWhen(c.at, epoch, offset), via: harnessKey(c.harness), by: c.vendor, ore: c.ore });
   }
   const [x, y] = await sheet;
-  return { status: answer.status, related: rows, x: x!, y: y! };
+  return { status: answer.status, related: rows, x: x!, y: y!, wsW: workspaceW(rows.map((r) => r.workspace)) };
 };
+
+/** RELATED's workspace column (X13): as wide as the longest workspace shown, in Martian Mono 11 (parts.contract
+ *  `monoW`: 0.65 em a letter, whole px) and a pixel for rounding, so none is cut; 0 with no rows. */
+export function workspaceW(names: string[]): number {
+  return names.reduce((w, s) => Math.max(w, Math.ceil(s.length * 0.65 * 11) + 1), 0);
+}

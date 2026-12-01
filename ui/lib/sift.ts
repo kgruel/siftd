@@ -4,7 +4,7 @@
 import type { Result, Sources } from '../app.contract.d.ts';
 import { agentParents, kinOf, quoting, sifted, splitStack, oreOf, type Conversation, type Near } from './corpus';
 import { describe, dowOf, markOf, parseDays, parseMesh, passes, spanAt, type MeshSpec } from './mesh';
-import { SCREEN, harnessKey, harnessName, layoutTable, sizer, unitWidth } from './table';
+import { SCREEN, harnessKey, harnessName, hopperOf, layoutTable, sizer, unitWidth } from './table';
 import { compact, dollars, group, shortWhen } from './format';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
 import { atlasPlate, atlasWhy } from './atlas/mesh';
@@ -512,7 +512,7 @@ export const sift: Sources['sift'] = async ([stack, draft, tray, limit, arrange,
   }
   // The readouts come before the field, which keeps the plate's beads clear of each one's whole width.
   // A unit is as wide as layoutTable makes it: one per standing mesh and the draft.
-  const unit = unitWidth(width, Math.max(0, specs.length - 1));
+  const unit = unitWidth(width, Math.max(0, specs.length - 1), hopperOf(all.length));
   // One readout format across the stage's bays (A8): the word `held` only if every bay has room for it.
   const word = specs.every((_, m) => m >= committed || wordFits(heldBy[m]!, unit));
   const reads = specs.map((_, m) => readoutOf(heldBy[m]!, unit, {

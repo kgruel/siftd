@@ -58,3 +58,35 @@ test('seats and padding: the XRAY key sits in a foot of the tray, in its flow; e
   expect(lineOf(xray, 'text "calls" class=Stamp')).toContain('left=4');
   expect(lineOf(xray, 'text c class=Stamp color="ink.mute"')).toContain('left=max(4, f * 11)');
 });
+
+test('a RELATED row\'s workspace is never cut (X13): its column the longest shown, at most a third of the row, a longer one wrapping in its cell', async () => {
+  const papers = xray.slice(xray.indexOf('component Papers'), xray.indexOf('// How a file was touched'));
+  const ws = lineOf(papers, 'text r.workspace');
+  expect(ws).toContain('width=related.wsW max-width="33%" overflow-wrap="anywhere"');
+  // The column is computed once, in the source (a row never walks the list): the longest name, whole, at 0.65 em.
+  const { workspaceW } = await import('../lib/related');
+  expect(workspaceW([])).toBe(0);
+  expect(workspaceW(['pile', 'charming-kalam-77afa8', 'data-atlas'])).toBe(Math.ceil(21 * 0.65 * 11) + 1);
+  expect(ws).not.toContain('ellipsis');
+  expect(ws).not.toContain('nowrap');
+  // The row grows for a wrapped workspace rather than clip it.
+  expect(lineOf(papers, 'testId=`related-${r.id}`') + lineOf(papers, 'link href=`/c/${r.id}${query}`')).toContain('min-height=30');
+});
+
+test('a paper opened out of sight is a sheet under the head (X11): over the transcript, opaque, its own scroll, at most 60%; the transcript never moves', () => {
+  // A paper's key decides: the ruled section at the transcript's top while that is in view, else the sheet.
+  expect(reader).toContain('press=paper(p))');
+  expect(reader).toContain('sheet = frame("reader-flow").y < frame("reader-scroll").y + 17');
+  expect(lineOf(reader, 'column gap=36 opacity=(loading ? 0.45 : 1)')).toContain('id="reader-flow"');
+  // One box (the papers compiled once a Reader): above the transcript at its top, else a sheet laid over it, absolute
+  // in the transcript's room under its rule, the slab's ground, a hairline at its foot, its own scroll that does not
+  // hand the wheel on, never more than 60% of the window or of the room.
+  expect(reader.match(/Papers\(papers=papers/g)?.length).toBe(1);
+  const box = reader.slice(reader.indexOf('if wide and xrayOpen and papers != ""\n'), reader.indexOf('scroll id="reader-scroll"'));
+  expect(box).toContain('scroll flex="none" position=(sheet ? "absolute" : "relative") top=(sheet ? 1 : 0) left=0 right=0 z-index=1 max-height="min(60vh, 60%)"');
+  expect(box).toContain('background-color="raised" overscroll-behavior="contain"');
+  expect(box).toContain('border-bottom=(sheet ? "1px solid var(--line.strong)" : "none")');
+  expect(box).toContain('resize=sheetFit testId=(sheet ? "paper-sheet" : "papers-inline")');
+  // A turn gone to while it is out lands below it; the transcript's own padding is untouched.
+  expect(lineOf(reader, 'testId="reader-scroll"')).toContain('padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") scroll-padding-top=(sheeted ? sheetH : 0)');
+});

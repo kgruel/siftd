@@ -37,6 +37,17 @@ export const BAR_NARROW = 94;
 /** Below this the table is a strip. */
 export const WIDE = 900;
 export const HOPPER = 56;
+/** The hopper's count as its key shows it (parts.contract `grouped`: plain under 10,000 and from 1,000,000). */
+const hopperFigure = (n: number): string => (n < 10_000 || n >= 1_000_000 ? `${n}` : n.toLocaleString('en-US'));
+/** The hopper's key (ruling K1): its count in Martian Mono 12 (0.65 em a figure, whole px) with 3 px of air inside each
+ *  1.5 px border, never under 44; app.contract `hopperKeyW` is the same rule, so it holds 21,094 and 1,000,000 whole. */
+export function hopperKeyW(total: number): number {
+  return Math.max(44, Math.ceil(hopperFigure(total).length * 0.65 * 12) + 9);
+}
+/** The hopper's column: `HOPPER`, or its key with 6 px a side once the key outgrows that. */
+export function hopperOf(total: number): number {
+  return Math.max(HOPPER, hopperKeyW(total) + 12);
+}
 export const UNIT_MIN = 72;
 /** The widest a bay stands. A nameplate is the unit less 19 (its insets), its border and padding take 13 more: at 124 it has 92 px, the 13 stamped letters of `not used tool` (91) whole. */
 export const UNIT_MAX = 124;
@@ -232,8 +243,8 @@ export interface Table {
 
 // ---- Horizontal -----------------------------------------------------------------
 
-export function unitWidth(width: number, committed: number): number {
-  return clamp(UNIT_MIN, Math.floor((0.4 * width - HOPPER) / (committed + 1)), UNIT_MAX);
+export function unitWidth(width: number, committed: number, hopper = HOPPER): number {
+  return clamp(UNIT_MIN, Math.floor((0.4 * width - hopper) / (committed + 1)), UNIT_MAX);
 }
 
 /** The field band's height for a window: 160 px, less on a short one. */
@@ -692,8 +703,10 @@ export function layoutTable(input: TableInput): Table {
   const arrange = normaliseArrange(input.arrange);
   const n = input.committed + 1;
   const meshCount = input.committed + (input.drafting ? 1 : 0);
-  // Every standing mesh and a draft has a bay; with no draft the slot is a slim wire.
-  const unit = unitWidth(W, Math.max(0, meshCount - 1));
+  // Every standing mesh and a draft has a bay; with no draft the slot is a slim wire. The hopper is as wide as its
+  // key's count needs (`hopperOf`).
+  const HOPPER = hopperOf(input.items.length);
+  const unit = unitWidth(W, Math.max(0, meshCount - 1), HOPPER);
   const slotW = input.drafting ? unit : SLOT_W;
   const panX = wide ? HOPPER + input.committed * unit + slotW : 0;
   const panW = W - panX;

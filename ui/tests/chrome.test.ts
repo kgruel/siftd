@@ -75,8 +75,41 @@ group('the boxed keys', () => {
     expect(style).toContain('height=24');
     expect(style).toContain('min-width=24');
     for (const name of ['KeyGlyph', 'KeyGlyphSwitch', 'KeyAim']) expect([name, block(parts, name).includes('width=24 padding=0')]).toEqual([name, true]);
-    // The hopper's key is taller (a stamp over its count) and wider than its count at 20,000 in Martian Mono 12 (5 x 7.8 px).
-    expect(block(app, 'HopperKey')).toMatch(/width=44 height=\(tall \? 38 : 34\)/);
+    // The hopper's key is taller (a stamp over its count) and as wide as its count needs (K1): `21,094` is six figures
+    // of 7.8 px in Martian Mono 12, wider than the 44 px it had.
+    expect(block(app, 'HopperKey')).toMatch(/width=hopperKeyW\(total\) height=\(tall \? 38 : 34\)/);
+  });
+
+  test('the well\'s placeholder is never cut mid-word (K2): whole examples from the left, as many as fit with 12 px of air', () => {
+    expect(block(app, 'Well')).toContain('placeholder=wellHint(fieldW) resize=fieldFit');
+    const fn = app.slice(app.indexOf('fn wellHint'), app.indexOf('component Well'));
+    expect(fn).toContain('["a word", "in:name", "via:service", "by:lab", "#label", "7d", "$>5"].slice(0, n).join(", ")');
+    expect(fn).toContain('.filter(h => w <= 0 or monoW(h, 14) + 12 <= w)');
+    expect(fn).not.toContain('…');
+    // The rule, at the field's widths measured at 1440 and 1280 (Martian Mono 14: 9.1 px a letter).
+    const EX = ['a word', 'in:name', 'via:service', 'by:lab', '#label', '7d', '$>5'];
+    const hint = (w: number) => [7, 6, 5, 4, 3, 2, 1].map((n) => EX.slice(0, n).join(', ')).find((h) => Math.ceil(h.length * 0.65 * 14) + 12 <= w) ?? '';
+    expect(hint(1200)).toBe(EX.join(', '));
+    expect(hint(486)).toBe('a word, in:name, via:service, by:lab, #label, 7d');
+  });
+
+  test('the hopper\'s count fits its key at any count, and its column holds the key (K1): 21,094 and 1,000,000', async () => {
+    const { hopperKeyW, hopperOf, HOPPER } = await import('../lib/table');
+    // The contract's rule and the table's are one rule.
+    expect(app).toContain('fn hopperKeyW(total: number): number = max(44, monoW(grouped(total), 12) + 9)');
+    expect(block(app, 'MeshRibbon')).toContain('column flex="none" width=max(56, hopperKeyW(total) + 12)');
+    expect(app).toContain('width=geo.hopper box-sizing="border-box" align-items="center"');
+    // The figure as the key shows it (parts.contract `grouped`), 0.65 em a figure at 12 px, inside two 1.5 px borders.
+    const shown = (n: number) => (n < 10_000 || n >= 1_000_000 ? `${n}` : n.toLocaleString('en-US'));
+    for (const n of [590, 9_999, 20_000, 21_094, 999_999, 1_000_000]) {
+      const figure = shown(n).length * 0.65 * 12;
+      expect([n, hopperKeyW(n) - 3 - figure >= 6]).toEqual([n, true]);
+      // The column holds the key and its 2 px shadow with room at both sides.
+      expect([n, hopperOf(n) - hopperKeyW(n) >= 12]).toEqual([n, true]);
+    }
+    // Under 10,000 nothing moves: the key 44 and the hopper 56, as before.
+    expect([hopperKeyW(590), hopperOf(590), hopperKeyW(9_999), hopperOf(9_999)]).toEqual([44, HOPPER, 44, HOPPER]);
+    expect([hopperKeyW(21_094), hopperOf(21_094), hopperKeyW(1_000_000), hopperOf(1_000_000)]).toEqual([56, 68, 64, 76]);
   });
 
   test('each pressable in the chrome is one of the keys, so none is a flat stamp or a rounded platform button', () => {

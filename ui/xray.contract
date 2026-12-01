@@ -226,7 +226,10 @@ component XRay
                     text r.took
                     text r.cost font-weight=500
                     text `${r.ctx} ctx`
-                  text r.calls class=Fact font-size=11 color="ink.soft"
+                  if r.said != ""
+                    text r.said class=Stamp color="ink.soft" testId="xray-readout-said"
+                  if r.calls != ""
+                    text r.calls class=Fact font-size=11 color="ink.soft"
                   if r.failed != ""
                     text r.failed class=Fact font-size=11 color="ink"
                   if r.shell != ""
@@ -261,7 +264,8 @@ component ScaleHead
 
 // ---- The bore's papers ------------------------------------------------------------------------------------------
 // Opened from their keys in the slab's head (FILES, RELATED, SWARM, beside the layer keys), each a plain ruled
-// section at the top of the transcript, inside the slab: no card in a card, and its rows plain (the Reader is
+// section at the top of the transcript, inside the slab (or, opened with that top out of sight, a sheet under the
+// head over the transcript: reader.contract `paper`): no card in a card, and its rows plain (the Reader is
 // compiled twice, so they cost twice).
 
 // A paper's key: a key that opens something (the identity's `KeyOpen`: `aria-expanded`, down in pyrite while open),
@@ -344,13 +348,15 @@ component Papers
             if related.x >= 0
               KeyButton(label="atlas", said="This conversation on the atlas", tip="", tid="paper-atlas", still=still, press=onSheet)
           for r in related.related key=r.id
-            link href=`/c/${r.id}${query}` display="flex" align-items="center" gap=10 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
+            link href=`/c/${r.id}${query}` display="flex" align-items="center" gap=10 min-height=30 box-sizing="border-box" padding="4px 0" border-bottom="1px solid var(--line.soft)" min-width=0
               text-decoration="none" color="ink" testId=`related-${r.id}`
               :hover
                 background-color="sunk"
               row flex="none" color=r.ore
                 Mark(name=r.via, size=12)
-              text r.workspace class=Meta font-size=11 color="ink.soft" flex="none" max-width=140 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+              // Its workspace: the column as wide as the longest shown (lib/related.ts `workspaceW`), held to a third of
+              // the row, where a longer one wraps inside its own cell. Never cut (ruling X13).
+              text r.workspace class=Meta font-size=11 color="ink.soft" flex="none" width=related.wsW max-width="33%" overflow-wrap="anywhere" testId=`related-ws-${r.id}`
               text r.title font-size=13.5 color="ink" flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
               if r.kin != ""
                 text r.kin class=Stamp color="ink.soft" flex="none"

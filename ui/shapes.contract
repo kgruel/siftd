@@ -879,6 +879,8 @@ shape XRayRead
   model: string
   // The top at this turn, if one is drawn there (a culled break's name too): the readout names it.
   top: string
+  // `no model reply` where only the harness answered (`<synthetic>`: an API error, an interrupt), else ''.
+  said: string
 
 shape XRayView
   // ready, or none (the server sent no metrics: a server from before them).
@@ -970,6 +972,8 @@ shape RelatedView
   // Where this bore lies on the atlas's sheet (sheet units, 0 to 1000), -1 when it is not on it.
   x: number
   y: number
+  // The workspace column's width, px: the longest workspace shown, whole (lib/related.ts `workspaceW`).
+  wsW: number
 
 // A depth the swarm left the bore at, and how many sidetracks left there.
 shape SwarmSent

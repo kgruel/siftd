@@ -179,6 +179,32 @@ test('every name on the log is a measurement: SWARM counts agents sent (linked c
   expect(linked.tops.filter((t) => t.kind === 'swarm').map((t) => [t.turn, t.name])).toEqual([[2, 'SWARM 4']]);
 });
 
+test('the largest swarm on a log is named: 20 agents or more outrank a gap and a change of model; the readout names both kinds on one turn (X12)', () => {
+  // The shape of 01M3ESSG (F8): 174 agents sent at turn 7, which began an hour after turn 6 ended; swarms of 4 and 18
+  // later, and a change of model between.
+  const specs: Spec[] = Array.from({ length: 27 }, (_, i) => ({ ms: 60_000, models: [i >= 14 ? 'claude-opus-5-5' : 'claude-fable-5-1'] }));
+  const c = conv(specs);
+  const rows = c.turn_metrics.rows;
+  let at = Date.parse(rows[0]!.started_at);
+  rows.forEach((r, i) => { if (i > 0) at += i === 6 ? 60_000 + 3_600_000 : 120_000; r.started_at = new Date(at).toISOString(); });
+  const linked = new Map([[6, 174], [15, 4], [20, 18]]);
+  for (const h of [2000, 600, 300]) {
+    const v = xrayOf(c, 348, h, 0, linked);
+    const at6 = v.tops.find((t) => t.turn === 6);
+    expect([h, at6?.kind, at6?.name]).toEqual([h, 'swarm', 'SWARM 174']);
+    expect(v.read[6]!.top).toBe('SWARM\u00a0174 ·\u00a0AWAY\u00a01H');
+    // A turn with one kind names it as before.
+    expect(v.read[14]!.top).toBe(v.tops.some((t) => t.turn === 14) ? 'TO OPUS' : '');
+  }
+  // A swarm under 20 still gives way to a gap on its turn.
+  const small = xrayOf(c, 348, 2000, 0, new Map([[6, 12]]));
+  expect(small.tops.find((t) => t.turn === 6)?.name).toBe('AWAY 1H');
+  expect(small.read[6]!.top).toBe('AWAY\u00a01H ·\u00a0SWARM\u00a012');
+  // A compaction still outranks the largest swarm.
+  const comp = conv([{ ctx: 150_000 }, { ctx: 20_000 }, { ctx: 30_000 }]);
+  expect(xrayOf(comp, 348, 2000, 0, new Map([[1, 40]])).tops.map((t) => [t.turn, t.name])).toEqual([[1, 'COMPACTED']]);
+});
+
 test('a top\'s name is never cut: dollars and counts are formatted to fit the lane\'s ten letters', () => {
   const specs = Array.from({ length: 12 }, () => ({ cost: 1 } as Spec));
   specs[4] = { cost: 123.4 };
@@ -226,11 +252,47 @@ test('formation tops: a compaction, a change of model, a swarm, a run of failure
   expect(tall.read[6]!.calls).toBe('delegated 4');
 });
 
-test('the readout\'s family lines wrap inside the log only after a family\'s dot: a family and its count stay whole (X9)', () => {
+test('a turn only the harness answered (`<synthetic>`: an API error, an interrupt) is not measured: no top, the curve held, the readout says so (X10)', () => {
+  const SYN: Spec = { models: ['<synthetic>'], ctx: 0, cost: null, ms: 500 };
+  const fable = (ctx: number): Spec => ({ ctx, models: ['claude-fable-5-1'] });
+  const opus = (ctx: number): Spec => ({ ctx, models: ['claude-opus-5-5'] });
+  // The three shapes of the owner's logs: 358,576 / synthetic / 359,955; opus / synthetic / opus; 234K / synthetic 0 /
+  // 266K, the last with a run of them and an empty turn among them, as 01M626BM has at its turns 208 to 218.
+  const shapes: Spec[][] = [
+    [fable(300_000), fable(358_576), SYN, fable(359_955), fable(361_000)],
+    [opus(80_000), opus(82_344), SYN, opus(86_702), opus(91_691)],
+    [opus(230_595), opus(234_232), SYN, { ctx: null, cost: null, models: [] }, SYN, SYN, SYN, opus(266_287), opus(268_787)],
+  ];
+  for (const specs of shapes) {
+    const v = xrayOf(conv(specs), 348, 2000);
+    expect(v.tops.filter((t) => t.kind === 'compacted' || t.kind === 'model'), JSON.stringify(specs[1])).toEqual([]);
+    // The curve never drops to its scale's 0 at the harness's turn: it holds the reading before it.
+    expect(v.ctx.solid).not.toMatch(/(M|H)0\.5[ V]/);
+    const r = v.read[2]!;
+    expect([r.ctx, r.model, r.said, r.calls]).toEqual(['–', '', 'no model reply', '']);
+    // The turn after it is compared with the turn before: the same model, no change to name.
+    expect(v.read[3]!.model).toBe('');
+  }
+  // Held: the synthetic turn's step stands where the turn before it stood.
+  const held = xrayOf(conv(shapes[0]!), 348, 2000);
+  const xs = [...held.ctx.solid.matchAll(/H([0-9.]+)V/g)].map((m) => m[1]);
+  expect(xs[1]).toBe(xs[0]);
+  // A model's turn that the harness's response closed keeps its model, but its context of 0 is the harness's: held too.
+  const mixed = xrayOf(conv([opus(150_000), { ctx: 0, models: ['claude-opus-5-5', '<synthetic>'] }, opus(152_000)]), 348, 2000);
+  expect(mixed.tops).toEqual([]);
+  expect([mixed.read[1]!.ctx, mixed.read[1]!.said]).toEqual(['–', '']);
+  expect(mixed.rows[1]!.models).toEqual(['claude-opus-5-5']);
+  // A real compaction across a harness's turn still stands: the measured turns either side are compared.
+  const real = xrayOf(conv([opus(180_000), SYN, opus(30_000)]), 348, 2000);
+  expect(real.tops.map((t) => [t.turn, t.name])).toEqual([[2, 'COMPACTED']]);
+});
+
+test('the readout\'s family lines wrap inside the log only before a family\'s dot: a family and its count stay whole (X9, X14)', () => {
   const r = readOf(undefined, { families: [4, 2, 2, 3, 1, 0, 0], failed: 0 } as never, [], 0, 0, 'turn');
-  expect(r.calls).toBe('ran 4 · read 2 · edited 2 · searched 3 · fetched 1');
-  // The only places a line may break are the spaces after the dots.
-  expect(r.calls.split(' ')).toEqual(['ran 4 ·', 'read 2 ·', 'edited 2 ·', 'searched 3 ·', 'fetched 1']);
+  expect(r.calls.replace(/\u00a0/g, ' ')).toBe('ran 4 · read 2 · edited 2 · searched 3 · fetched 1');
+  // The only places a line may break are the spaces before the dots, so a dot heads a line and never ends one (X14).
+  expect(r.calls.split(' ')).toEqual(['ran\u00a04', '·\u00a0read\u00a02', '·\u00a0edited\u00a02', '·\u00a0searched\u00a03', '·\u00a0fetched\u00a01']);
+  for (const piece of r.calls.split(' ')) expect(piece.endsWith('·')).toBe(false);
 });
 
 test('no tops where nothing changes: a short steady conversation has none, and its log still stands', () => {
@@ -268,6 +330,36 @@ test('sittings: where the person went away 45 minutes or more, the record stops,
   expect(xrayOf(conv([{ ms: 60_000 }, { ms: 60_000 }]), 348, 600).sittings).toBe('1 sitting · 2m at work · over 11m');
   expect(xrayOf(conv([{ ms: 590_000 }, { ms: 600_000 }]), 348, 600).sittings).toBe('1 sitting · 19m 50s at work');
   expect(xrayOf(conv([{ ms: null }]), 348, 600).sittings).toBe('1 sitting');
+});
+
+test('a prompt nobody answered says NO RESPONSE, and neither ends a sitting nor opens a gap, though stamped after the next prompt (X15, X16)', () => {
+  // Five turns 10 minutes apart; the third nobody answered (no response, no end), as the server sends it.
+  const shape = (late: number) => {
+    const c = conv([{ ms: 60_000 }, { ms: 60_000 }, { ms: null, ctx: null, cost: null, models: [] }, { ms: 60_000 }, { ms: 60_000 }]);
+    const r = c.turn_metrics.rows as any[];
+    Object.assign(r[2], { responses: 0, ended_at: null, duration_ms: null });
+    // Its stamp `late` ms after the next prompt's (01M8G6PN's turn 39 is stamped 17:12:22, its turn 40 17:10:36).
+    r[2].started_at = new Date(Date.parse(r[3].started_at) + late).toISOString();
+    return c;
+  };
+  for (const late of [106_000, 3 * 3_600_000]) {
+    const v = xrayOf(shape(late), 348, 600);
+    // No AWAY, and the foot reads one sitting whatever the late stamp says.
+    expect([late, v.tops.filter((t) => t.kind === 'away').length, v.sittings.split(' · ')[0]]).toEqual([late, 0, '1 sitting']);
+    expect(v.read[2]!.said).toBe('no response');
+    expect(v.read[2]!.calls).toBe('');
+    expect([v.read[1]!.said, v.read[3]!.said]).toEqual(['', '']);
+  }
+  // A true gap across it is measured from the last turn that ended, and named on the next turn that began.
+  const c = shape(0);
+  const r = c.turn_metrics.rows as any[];
+  const t3 = Date.parse(r[1].started_at) + 60_000 + 4 * 3_600_000;
+  r[2].started_at = new Date(Date.parse(r[1].started_at) + 5 * 60_000).toISOString();
+  r[3].started_at = new Date(t3).toISOString();
+  r[4].started_at = new Date(t3 + 600_000).toISOString();
+  const v = xrayOf(c, 348, 600);
+  expect(v.tops.map((t) => [t.turn, t.name])).toEqual([[3, 'AWAY 4H']]);
+  expect(v.sittings.startsWith('2 sittings')).toBe(true);
 });
 
 test('every break drawn can be stepped to, named or not; none is drawn within 8 px of another top\'s rule', () => {

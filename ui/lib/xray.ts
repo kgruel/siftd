@@ -257,13 +257,18 @@ export const AWAY_MS = 45 * 60_000;
 
 export interface Gap { turn: number; ms: number }
 
-/** The gaps in the record: before each turn that began `AWAY_MS` or more after the last turn ended. */
+/** A prompt nobody answered (no response, nothing recorded after it: a compaction's summary, a prompt left): it began,
+ *  but it never ended, and its stamp may be later than the next turn's (the order is the recorded order). */
+export const unanswered = (r: TurnMetric | undefined): boolean => r !== undefined && r.responses === 0 && r.duration < 0;
+
+/** The gaps in the record: before each turn that began `AWAY_MS` or more after the last turn that ended. A prompt
+ *  nobody answered neither ends a sitting nor opens a gap (X16): the turns either side are measured against each other. */
 export function gapsOf(rows: (TurnMetric | undefined)[], starts: number[]): Gap[] {
   const out: Gap[] = [];
   let end = 0;
   rows.forEach((r, t) => {
     const at = r?.at || starts[t] || 0;
-    if (at <= 0) return;
+    if (at <= 0 || unanswered(r)) return;
     if (end > 0 && at - end >= AWAY_MS) out.push({ turn: t, ms: at - end });
     end = Math.max(end, at + Math.max(0, r?.duration ?? 0));
   });
@@ -320,6 +325,9 @@ export function modelWord(m: string): string {
 // ---- Formation tops ---------------------------------------------------------------------------------------------
 /** How much each kind of top weighs when two would touch: the heaviest wins. */
 export const TOP_WEIGHT: Record<string, number> = { compacted: 6, model: 5, away: 4.5, swarm: 4, failed: 3, spike: 2, longest: 1 };
+/** A swarm of this many agents or more weighs above a change of model and a gap, below a compaction. */
+export const BIG_SWARM = 20;
+const BIG_SWARM_WEIGHT = 5.5;
 /** A top's name hangs below its rule on a 12 px line; two closer than this would touch. */
 export const TOP_ROOM = 15;
 
@@ -347,9 +355,10 @@ export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string
   });
   // A swarm sent out: three or more agents sent in one turn. Where the archive links sub-agents to the turn, they are
   // counted (so the top and the SWARM paper agree); else the turn's spawn calls (`SPAWNS`), and nothing else.
+  // A swarm of `BIG_SWARM` or more is the biggest event on most logs: it outranks a gap and a change of model (X12).
   calls.forEach((c, t) => {
     const n = linked.get(t) ?? c.spawned;
-    if (n >= 3) out.push({ kind: 'swarm', name: `SWARM ${n}`, turn: t, weight: TOP_WEIGHT.swarm! + n / 1000 });
+    if (n >= 3) out.push({ kind: 'swarm', name: `SWARM ${n}`, turn: t, weight: (n >= BIG_SWARM ? BIG_SWARM_WEIGHT : TOP_WEIGHT.swarm!) + n / 1e5 });
   });
   // A run of failures: consecutive turns that each failed a call, three or more failures in all (the metrics' count
   // when there are metrics, the narrative's otherwise).
@@ -411,9 +420,10 @@ export const nameTop = (y: number, h: number) => (y + 2 > h - 14 ? y - 13 : y + 
 const FAMILY_WORDS = ['ran', 'read', 'edited', 'searched', 'fetched', 'delegated', 'other'];
 
 // The readout's lines wrap inside the log's box (ruling X9), so each family and its count is held whole (a no-break
-// space) and a line breaks only after a family's dot.
+// space) and a line breaks only before a family's dot, so a wrapped line never ends in a dangling `·`: the dot heads
+// the next line (ruling X14).
 const NB = ' ';
-const SEP = `${NB}· `;
+const SEP = ` ·${NB}`;
 
 export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prevModels: string[], at: number, offset: number, costBasis: string): Read {
   const families = c ? c.families.map((n, f) => (n > 0 ? `${FAMILY_WORDS[f]}${NB}${n}` : '')).filter(Boolean).join(SEP) : '';
@@ -429,6 +439,7 @@ export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prev
     shell,
     model: models.length > 0 && models.some((m) => !prevModels.includes(m)) ? models.join(', ') : '',
     top: '',
+    said: '',
   };
 }
 
@@ -442,20 +453,33 @@ const NONE: XRayView = {
 const measured = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : -1);
 const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0);
 
-/** One row of `turn_metrics.rows`, field by field. */
+/** The harness's own response (Claude Code's `<synthetic>`: an API error, an interrupt): no model wrote it, so it is
+ *  never a model, and the context it reports (0) is no reading. */
+export const SYNTHETIC = '<synthetic>';
+
+/** Who replied in a row: a model (`model`); only the harness (`none`: its context unmeasured, its curve held, the
+ *  readout saying so); or a model whose turn the harness's response closed, its context the harness's 0 (`held`). */
+export function replyOf(r: any): 'model' | 'none' | 'held' {
+  const all: unknown[] = Array.isArray(r?.models) ? r.models : [];
+  if (!all.includes(SYNTHETIC)) return 'model';
+  if (all.every((m) => m === SYNTHETIC)) return 'none';
+  return r?.context_tokens === 0 ? 'held' : 'model';
+}
+
+/** One row of `turn_metrics.rows`, field by field. A `<synthetic>` is no model, and its context no reading. */
 export function metricOf(r: any): TurnMetric {
   const tags = r?.tool_tags !== null && typeof r?.tool_tags === 'object' && !Array.isArray(r.tool_tags) ? Object.entries(r.tool_tags as Record<string, unknown>) : [];
   return {
     turn: typeof r?.turn === 'number' ? Math.trunc(r.turn) : -1,
     at: Date.parse(String(r?.started_at ?? '')) || 0,
     duration: measured(r?.duration_ms),
-    context: measured(r?.context_tokens),
+    context: replyOf(r) === 'model' ? measured(r?.context_tokens) : -1,
     cost: measured(r?.cost),
     cumulative: measured(r?.cumulative_cost),
     responses: count(r?.responses),
     calls: count(r?.tool_calls),
     errors: count(r?.tool_errors),
-    models: Array.isArray(r?.models) ? r.models.map(String) : [],
+    models: Array.isArray(r?.models) ? r.models.map(String).filter((m: string) => m !== SYNTHETIC) : [],
     tags: tags
       .filter(([, n]) => typeof n === 'number' && n > 0)
       .sort((a, b) => (b[1] as number) - (a[1] as number) || (a[0] < b[0] ? -1 : 1))
@@ -486,6 +510,8 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
   const W = w > 0 ? w : DEFAULT_W, H = h > 0 ? h : DEFAULT_H;
   const costBasis = hasMetrics && typeof m.cost_basis === 'string' ? m.cost_basis : '';
   const rows: TurnMetric[] = hasMetrics ? m.rows.map(metricOf) : [];
+  // Who replied in each row (`replyOf`): a turn the harness's response closed is not measured, its curve held.
+  const replies = new Map<TurnMetric | undefined, 'model' | 'none' | 'held'>(rows.map((r, i) => [r, replyOf(m.rows[i])]));
   // The core's own beds, from the same weights (lib/transcript.ts `toTranscript`): a turn's band is its bed's.
   const items = turns.map((t) => itemsOf(Array.isArray(t?.narrative) ? t.narrative : []));
   const show = parseShow('');
@@ -501,7 +527,12 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
   const said = !hasMetrics ? 'NOT MEASURED' : '';
   // CTX: what the model was sent at the turn's last response, on a fixed scale.
   const ctxMax = metric.some((r) => r && r.context > CTX_MAX) ? CTX_LONG : CTX_MAX;
-  const ctxPasses = metric.map((r) => (r && r.context >= 0 ? linear(r.context, ctxMax) : null));
+  // Across a turn the harness closed (an API error, an interrupt) the curve holds its last reading, never dropping to 0.
+  let lastPass: number | null = null;
+  const ctxPasses = metric.map((r) => {
+    if (r && r.context >= 0) return (lastPass = linear(r.context, ctxMax));
+    return (replies.get(r) ?? 'model') !== 'model' ? lastPass : null;
+  });
   const ctxLine = steppedCurve(ctxPasses, top, span, lanes.ctxW, H);
   const ctx: Curve = {
     name: 'CTX', unit: 'TOK', lo: '0', hi: compact(ctxMax).replace('.0', '').toUpperCase(), said: said || (ctxPasses.every((p) => p === null) ? 'NOT MEASURED' : ''),
@@ -533,19 +564,31 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
   const track = callsTrack(callBedsOf(beds, calls), H);
   const starts = turns.map((t) => Date.parse(String(t?.timestamp ?? '')) || 0);
   const gaps = gapsOf(metric, starts);
-  const tops = cullTops(topsOf(metric.map((r, t) => r ?? metricOf({ turn: t })), calls, costBasis, gaps, linked), top, H);
+  const cands = topsOf(metric.map((r, t) => r ?? metricOf({ turn: t })), calls, costBasis, gaps, linked);
+  const tops = cullTops(cands, top, H);
   // The breaks drawn, and every place `[` and `]` stop: each top kept, and each break drawn whether or not its name was.
   const breaks = drawnGaps(gaps, tops, top, H);
   const waves = wavesOf(breaks.map((g) => g.y), lanes);
   const stops = [...new Set([...tops.map((t) => t.turn), ...breaks.map((g) => g.turn)])].sort((a, b) => a - b);
   const named = new Map<number, string>(breaks.map((g) => [g.turn, `AWAY ${shortTook(g.ms)}`]));
-  for (const t of tops) named.set(t.turn, t.name);
+  // Where two kinds fall on one turn the lane prints the heavier; the readout names each, the lane's first (X12).
+  const whole = (s: string) => s.replace(/ /g, NB);
+  for (const t of tops) {
+    const also = cands.filter((c) => c.turn === t.turn && c.kind !== t.kind).sort((a, b) => b.weight - a.weight).map((c) => c.name);
+    named.set(t.turn, also.length === 0 ? t.name : [t.name, ...also].map(whole).join(SEP));
+  }
   let prevModels: string[] = [];
   const read = Array.from({ length: n }, (_, t) => {
     const r = metric[t];
     const at = r?.at || Date.parse(String(turns[t]?.timestamp ?? '')) || 0;
     const out = readOf(r, calls[t], t === 0 ? (r?.models ?? []) : prevModels, at, offset, costBasis);
     out.top = named.get(t) ?? '';
+    // Why a turn has nothing measured: only the harness answered (X10), or nothing did (X15).
+    const said = replies.get(r) === 'none' ? 'no model reply' : unanswered(r) ? 'no response' : '';
+    if (said !== '') {
+      out.said = said;
+      if (out.calls === 'no calls') out.calls = '';
+    }
     if (r && r.models.length > 0) prevModels = r.models;
     return out;
   });

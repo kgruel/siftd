@@ -1610,6 +1610,12 @@ component App
                               text "Nothing got through." class=Display font-size=20 color="ink"
                             text "Lift a mesh, or turn one over to keep what it was holding." class=Fact color="ink.mute"
 
+// The well's placeholder: its examples, whole, from the left, as many as fit a field `w` px wide (Martian Mono 14)
+// with 12 px of air; the rest are dropped from the right, never cut mid-word (ruling K2). All of them before it is
+// measured.
+fn wellHint(w: number): string =
+  match [7, 6, 5, 4, 3, 2, 1].map(n => ["a word", "in:name", "via:service", "by:lab", "#label", "7d", "$>5"].slice(0, n).join(", ")).filter(h => w <= 0 or monoW(h, 14) + 12 <= w).at(0) { case some(h) => h, case none => "" }
+
 // The well you pour into: sunk into the bar, its lip casting the sun's 2 px into it by Day (in the bath
 // nothing casts). Its rim is pyrite while it has the focus: the live place on the page. On a wide window
 // it is the middle of the bar's one row; on a narrow one it is the bar's second row, at full width.
@@ -1628,6 +1634,10 @@ component Well
     commit: action
     began: action
     ended: action
+  // The field's width as laid out, for its placeholder (`wellHint`); 0 until it is measured.
+  state fieldW = 0
+  action fieldFit(w: number, h: number)
+    fieldW = w
   view
     row align-items="center" gap=(wide ? 10 : 7) flex=(wide ? 1 : "none") min-width=0 height=34 box-sizing="border-box" padding=(wide ? "0 10px 0 6px" : "0 6px")
       background-color="sunk" border-radius=2
@@ -1639,7 +1649,7 @@ component Well
       text "sift" class=Stamp aria-hidden=true flex="none" padding="3px 5px 2px" border-radius=1 background-color=(draft != "" ? "kept.ink" : "key.on") color=(draft != "" ? "page" : "key.on.ink") testId="die"
         animation=(still or strikes == 0 ? "none" : `${strikes % 2 == 0 ? "strike" : "strikeAgain"} 170ms cubic-bezier(0.23, 1, 0.32, 1)`)
       input id="field" value=draft input=edit submit=commit focus=began blur=ended autofocus=(not reading)
-        placeholder="a word, in:name, via:service, by:lab, #label, 7d, $>5" aria-label="Add a mesh" testId="field"
+        placeholder=wellHint(fieldW) resize=fieldFit aria-label="Add a mesh" testId="field"
         autocomplete="off" autocapitalize="off"
         appearance="none" border="none" outline="none" background-color="transparent" color="ink" caret-color="kept"
         font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace" font-size=14 flex=1 min-width=0
@@ -1659,7 +1669,10 @@ component Well
 
 // The hopper's key: every conversation, and the press that lifts every mesh. With nothing standing
 // it cannot act, so it sits flush (down, no shadow, out of the Tab order); the first mesh to stand
-// raises it, and lifting the last lets it down again.
+// raises it, and lifting the last lets it down again. It is as wide as its count with 3 px of air inside
+// each border, never under 44 (ruling K1; lib/table.ts `hopperKeyW`, whose `hopperOf` widens the stage's
+// hopper to hold it): 21,094 and 1,000,000 whole.
+fn hopperKeyW(total: number): number = max(44, monoW(grouped(total), 12) + 9)
 component HopperKey
   props
     total: number
@@ -1670,7 +1683,7 @@ component HopperKey
   view
     button press=press class=KeyHeavy disabled=(not live) testId="hopper"
       aria-label=(live ? `All ${plural(total, "conversation", "conversations")}: lift every mesh` : `All ${plural(total, "conversation", "conversations")}`)
-      flex-direction="column" gap=(tall ? 4 : 2) width=44 height=(tall ? 38 : 34) padding=0 flex="none"
+      flex-direction="column" gap=(tall ? 4 : 2) width=hopperKeyW(total) height=(tall ? 38 : 34) padding=0 flex="none"
       cursor=(live ? "pointer" : "default")
       translate=(not live ? "2px 2px" : "0px 0px")
       box-shadow=(not live ? "0px 0px 0 var(--key.edge)" : "2px 2px 0 var(--key.edge)")
@@ -1721,7 +1734,7 @@ component MeshRibbon
     lift: action
   view
     row position="absolute" top=0 left=0 right=0 height=h box-sizing="border-box" align-items="center" gap=16 padding="0 28px 0 0" background-color="sunk" border-bottom="1px solid var(--line)" overflow-x="auto" testId="ribbon"
-      column flex="none" width=56 height=h box-sizing="border-box" align-items="center" justify-content="center" padding="0 2px 2px 0" border-right="1px solid var(--line)"
+      column flex="none" width=max(56, hopperKeyW(total) + 12) height=h box-sizing="border-box" align-items="center" justify-content="center" padding="0 2px 2px 0" border-right="1px solid var(--line)"
         HopperKey(total=total, live=(stack != ""), still=still, tall=false, press=liftAll)
       // With no mesh standing and none being written, the ribbon says so: the slot's dashed wire, where the
       // next mesh will stand, and a stamp for the state. Not a key, so not boxed.

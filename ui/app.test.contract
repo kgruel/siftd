@@ -434,6 +434,9 @@ test "the bore's papers: FILES, RELATED and SWARM open their ruled sections; a f
   tap "paper-files"
   clock data
   expect tree has "paper-files-open"
+  // At the transcript's top the papers stand above it, not as a sheet over it (X11).
+  expect tree missing "paper-sheet"
+  expect tree has "papers-inline"
   expect tree has "strip-migrate.py"
   type "strip-migrate.py" key "ArrowRight"
   clock data
@@ -467,6 +470,73 @@ test "the bore's papers: FILES, RELATED and SWARM open their ruled sections; a f
   clock settle
   expect state mapping == true
   expect state az == 4
+
+// X11: a paper opened deep in a long log is laid as a sheet under the head (absolute over the transcript, from just
+// below the bank: its box is in the window by construction; the grammar reads no boxes, so the measured check is in
+// reports/xray-r3.md). The transcript beneath never moves: the turn you were reading is the turn you are on after.
+test "a paper opened deep in a long log is laid as a sheet under the head; put away, the turn you were reading stays"
+  at "/c/01A"
+  clock data
+  request POST "/__long" {"on": true}
+  reload
+  clock data
+  clock settle
+  type "reader-scroll" key "x"
+  clock data
+  clock settle
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  clock data
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  clock data
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  clock data
+  clock settle
+  expect state turnAt == 18
+  tap "paper-files"
+  clock data
+  expect tree has "paper-sheet"
+  expect tree has "paper-files-open"
+  expect state turnAt == 18
+  tap "paper-files"
+  clock data
+  expect tree missing "paper-sheet"
+  expect tree missing "papers-open"
+  expect state turnAt == 18
+  tap "paper-related"
+  clock data
+  expect tree has "paper-sheet"
+  expect tree has "paper-related-open"
+  tap "paper-swarm"
+  clock data
+  expect tree has "paper-swarm-open"
+  expect state papers == "related,swarm"
+  tap "paper-related"
+  clock data
+  expect tree has "paper-sheet"
+  tap "paper-swarm"
+  clock data
+  expect tree missing "paper-sheet"
+  expect state turnAt == 18
+  expect state papers == ""
+  type "reader-scroll" key "j"
+  clock data
+  expect state turnAt == 19
+  request POST "/__long" {"on": false}
 
 test "RELATED on a bore the server has no neighbours for reads – and opens the sentence that says why"
   at "/c/01A"
