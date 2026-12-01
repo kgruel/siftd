@@ -87,7 +87,7 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | S8b | the FTS prune: rowid-addressed, self-checking, one-time realignment | **merged** (`c36a0737`) |
 | S8c | the realignment moved off the read path; search logging lean, default off | **merged** (`067b9630`) |
 | S5 | per-run lookup memo (batched `executemany` + batch commits deferred, sized) | **merged** (`ae6dd3ad`) |
-| **wrap-up** | whole suite on the server anchor cold, re-rank #10-#21 and Tier 2, the 13-18 s conversation list | **next** |
+| wrap-up | memory curve, first push under caps, `orjson` verdict, re-rank | **this slice** |
 | wrap-up | whole suite on the server anchor, cold, under a 4 GB `systemd-run --scope` cap; re-rank audit #10–#21 and Tier 2 | queued |
 
 ## Findings outside perf (for the user)
@@ -829,6 +829,99 @@ rebuild (~11 s warm for 1.26M rows) here.
 Unchanged from the audit: batch the per-row inserts in the ingest write path and
 put `orjson` behind a codec shim (importable → use it, else stdlib), measuring the
 delta before making it load-bearing (decision 2).
+
+## Wrap-up
+
+Measured on a copy of the production anchor (7.8 GB, 21,094 conversations, SQLite
+3.53.1, `python:3.13`-equivalent stack), each run cold — the anchor's pages evicted
+with `posix_fadvise(DONTNEED)` before the path and the eviction **verified by
+`/proc/self/io` read counters** (the `cold_reads` column; a zero would mean the run
+was warm and is reported as such). Cgroup v2 charges page cache to the scope, so each
+cap behaves like a VM with that RAM. Load average was 1.3-1.9 throughout (quiet box;
+the campaign's earlier runs saw 13-29) and is recorded with every run in
+`bench/runs/wrapup/sweep.jsonl`. Reads are medians of 3 cold runs; pushes and ingests
+are single cold runs (a 7.8 GB copy per repetition is the budget).
+
+### VM sizing: what each step of RAM buys
+
+| path (cold) | 3500M | 2G | 1G | 512M |
+|---|---|---|---|---|
+| stats page | 269 | 190 | 343 | 352 |
+| owner-scoped stats | 171 | 307 | 184 | 283 |
+| FTS search, common term | 228 | 240 | 247 | 243 |
+| FTS search, rare term | 123 | 112 | 119 | 118 |
+| conversation list (10 rows) | **17** | 18 | 21 | 18 |
+| conversation detail | 71 | 77 | 74 | 67 |
+| ingest 100 transcripts into the anchor | 325 | 222 | 227 | 317 |
+| **first push after upgrade** | not run | **88 s** | **161 s** | not run |
+| largest health gap during that push | — | **83 ms** | **85 ms** | — |
+| peak RSS (process high-water) | 613 MB | 997 MB | 991 MB | 511 MB |
+| cgroup `memory.peak` (incl. page cache) | 3,670 MB | 2,147 MB | **1,074 MB** | **537 MB** |
+| OOM kill | no | no | no | no |
+
+**What this says.** Reads are flat from 3.5 GB down to 512 MB: every server read path
+needs 1.7-19 MB of pages cold, and the rest of the page cache is reclaimable, so
+shrinking the VM does not slow the pages users look at. What *does* change is the
+one-time first push after an upgrade, which sorts and rewrites large tables: **88 s at
+2G, 161 s at 1G** — it is not failing, it is re-reading pages the cap evicted, so the
+next GB of RAM up to ~2 GB halves it. Peak *process* RSS is ~1 GB at 2G and 1G, which
+is why 1G is the floor that still finishes comfortably (1,074 MB cgroup peak is within
+a 1G cap only because most of that is reclaimable cache); 512 MB also completed every
+steady-state path but was not asked to do the upgrade push, and at ~511 MB peak RSS it
+has no headroom left for one.
+
+**Recommendation: 2 GB for the server, 1 GB as the hard floor.** Below 2 GB the
+steady-state paths are unchanged but every upgrade — every push to `main` restarts the
+container, and the next push or ingest then does the one-time work — takes twice as
+long. Above 2 GB buys nothing measurable for this workload: the page cache already
+holds what the queries touch, and the working set of the upgrade is temporary b-trees,
+not a cacheable dataset. The next GB buys safety margin for concurrent pushes, not
+speed.
+
+### The first conversation list after an upgrade: 46 ms, not 13-18 s
+
+Measured on a fresh copy, upgrade included: first write-open **8.1 s**, then the first
+`list_conversations` cold **46 ms** for 10 rows (1.7 MB read). The audit's 13-18 s was
+not the query: it was the **first write-open** landing in the first request that
+needed one — the derived-tier rebuild, rollup build and `ANALYZE` (S7) plus, before
+S8c, the search-index realignment. The list query itself is a bounded `ORDER BY
+ended_at DESC LIMIT n` on `idx_conversations_ended` and needs no change.
+
+Residual, and the reason this stays on the list as an investigation rather than a fix:
+a *read-shaped* command still reaches a write-open in three places (search-log
+capture, clicked-signal capture, `doctor`), and with capture now off by default the
+first of those is normally a push or an ingest — which is where that 8 s belongs. The
+open question is whether `doctor` should write-open at all, or report "unverified"
+instead; it is a one-line policy change with a test, not a perf slice.
+
+### `orjson`: declined, on a measurement
+
+Profile of a cold 100-transcript ingest (476 ms profiled): the top entries are
+`sqlite3.execute` (44 ms), the run's own import/exec overhead (38 ms) and 105 commits
+(12 ms). **`json.loads` does not appear in the top 14 at all** — under ~1% of this
+ingest. The audit's ~70 MB/s parse estimate only becomes material at its 93 MB corpus,
+which this harness has no copy of, and `orjson` is not installed here (it would be a
+new dependency). Per decision 2 (shim, adopt only if material, byte-identical output
+where a hash depends on it) the honest verdict is **decline**: the store dominates,
+and there is no measured case where JSON decode does.
+
+### Re-rank of the deferred list
+
+| item | verdict | the number that decided it |
+|---|---|---|
+| `executemany` per table per conversation | **take on** | 3,700 of 8,254 statements per 100 transcripts; no transaction-boundary change needed |
+| batch commits (one per N files) | **decline** | writers run `synchronous = NORMAL` in WAL (`sqlite.py:407`), so a commit does not fsync — only a checkpoint does. One commit per N files would buy statement/frame overhead on a path already at ~230 ms per 100 files, against real crash/poison-file/first-file-precision complexity |
+| the 13-18 s conversation list | **closed as a misattribution**, residual kept | 46 ms for the query; the 8.1 s is the first write-open, and the policy question is `doctor`'s, not the list's |
+| `doctor` write-opening to report | **take on** (tiny) | it is the last read-shaped command that pays an 8 s upgrade inline |
+| page-cache warm-up after a deploy restart | **take on** (small) | reads are 17-350 ms cold and flat across caps; a warm-up would hide the first-request cost, but the *upgrade* push cannot be warmed away (it is a write), so this is cosmetic unless it also pre-touches the indexes the reads need |
+| database size / locality | **decline** | locality is already exploited: the cold read set is 1.7-19 MB, so "smaller DB" would not move a 46 ms list or a 240 ms search |
+| duplicated text in `content_fts` | **take on** (as a design question, not a slice) | `content_fts_content` is 307 MB and `event_content` 1,891 MB; external content would remove the copy, but S8b's rowid alignment now depends on the index's own rowids, and the delete-compat measurement from S4 was never taken — the slice is "measure external-content delete cost, then decide" |
+| `fetch_top_tags` (3 ms) | **decline** | under noise; it was already left alone in S7 |
+| derivative-tag exclusion materialising all ids | **decline** | it was a deferral from S8a with no measurement behind it; nothing in the sweep makes it hot |
+| embeddings quantization (S4 deferral) | **decline** (stands) | the spike in S4 found no accuracy/memory case that justified it, and the server image has no embeddings extra |
+| `skew` subcommand, synthetic v2 vectors, `db remote add http://` | **decline** (stand) | recorded at S6a-gate as unexercised edges, not costs |
+| ownership fidelity on `db pull`/`db slice` (`conversation_owners` not copied) | **needs your decision, not a slice** | it is a data-vs-server-local-fact question (S6b/S7 finding); no perf reading changes it |
+| tool-call-kind trigger | **decline** | the tautology is proven by the writer (S7: 690,361 rows, 0 violations); a trigger would add a write cost to defend a schema-level hypothetical |
 
 ### Wrap-up — prove it on the server's shape
 
