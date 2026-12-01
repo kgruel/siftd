@@ -630,7 +630,7 @@ its readout and the papers' sections declare none and are cut.
 | `XRAY` latching (the key, or `x`) | Feedback | 0 | 70 `out` (`reader.contract`, `LayerKey`) | down its shadow: `translate` 2 px and the 2 px shadow closing, latched down while the log is out | the boxed key |
 | The rail and the log | Static | 0 | 0 | the rail is unmounted and the log mounted in its slot in one frame; the tray and the slab do not move | a cut |
 | A paper's key (`FILES`, `RELATED`, `SWARM`) | Feedback | 0 | 70 `out` (`xray.contract`, `PaperKey`) | the same travel, latched down while its paper is open | the boxed key |
-| A paper's section opening or closing | Static | 0 | 0 | there at once: at the top of the transcript while that is in view, else as a sheet under the head, over the transcript, which does not move (ruling X11) | |
+| A paper's section opening or closing | Static | 0 | 0 | there at once: above the transcript while its top is in view, else as a sheet under the head, over the transcript, which does not move (ruling X11) | |
 | The cursor and the scrub (a press or drag on the log, `j`, `k`, `[`, `]`) | Static | 0 | 0 | the pyrite line stands at the turn at once; one action, one commit and no fetch a step | the pointer or the key |
 | The readout | Static | 0 | 0 | drawn at the turn it reads on each step; text is never animated in a scrub, so no fade, no slide and no digit roll | the cursor |
 

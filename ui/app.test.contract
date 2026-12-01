@@ -434,8 +434,9 @@ test "the bore's papers: FILES, RELATED and SWARM open their ruled sections; a f
   tap "paper-files"
   clock data
   expect tree has "paper-files-open"
-  // At the transcript's top the papers stand in their ruled section there, not as a sheet (X11).
+  // At the transcript's top the papers stand above it, not as a sheet over it (X11).
   expect tree missing "paper-sheet"
+  expect tree has "papers-inline"
   expect tree has "strip-migrate.py"
   type "strip-migrate.py" key "ArrowRight"
   clock data

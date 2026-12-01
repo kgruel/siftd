@@ -149,8 +149,9 @@ component Reader
   // the head, over the transcript (ruling X11): opaque, a hairline at its foot, its own scroll, at most 60% of the
   // window and of the transcript's own room (at 1440 by 900 the bank can leave the transcript 530 px, which 60% of
   // the window would cover whole). The transcript beneath does not move, so putting the paper away leaves the turn
-  // you were reading where it was. Opened at the top, the papers stand in their ruled section there, as before. A turn gone to while the sheet
-  // is out lands below it: `sheetH` is the sheet's height, the scroller's `scroll-padding-top`.
+  // you were reading where it was. Opened at the top, the same box stands above the transcript instead, as the ruled
+  // section there did (one box, so the papers are compiled once a Reader: two cost about 12 KB gzip). A turn gone to
+  // while the sheet is out lands below it: `sheetH` is the sheet's height, the scroller's `scroll-padding-top`.
   state sheet = false
   state sheetH = 0
   derive sheeted = wide and xrayOpen and papers != "" and sheet
@@ -296,11 +297,19 @@ component Reader
                           view flex="none" width=monoBox(grouped(l.count), 11)
                             text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
             column flex=1 min-width=0 min-height=0 position="relative"
+              // The papers (`paper`), one box, its own scroll that never hands a wheel on to the transcript, at most 60%
+              // of the window and of this room: opened at the transcript's top it stands above the transcript under
+              // its own rule; opened deeper it is a sheet laid over the transcript from below that rule, a hairline at
+              // its foot, and the transcript beneath does not move.
+              if wide and xrayOpen and papers != ""
+                scroll flex="none" position=(sheet ? "absolute" : "relative") top=(sheet ? 1 : 0) left=0 right=0 z-index=1 max-height="min(60vh, 60%)"
+                  box-sizing="border-box" padding="18px 24px 20px 24px" background-color="raised" overscroll-behavior="contain"
+                  border-top=(sheet ? "none" : "1px solid var(--line)") border-bottom=(sheet ? "1px solid var(--line.strong)" : "none")
+                  tabindex=0 outline="none" role="region" aria-label="The bore's papers" resize=sheetFit testId=(sheet ? "paper-sheet" : "papers-inline")
+                  Papers(papers=papers, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, still=still, toTurn=seek, onSheet=onSheet)
               scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0
                 border-top="1px solid var(--line)" padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") scroll-padding-top=(sheeted ? sheetH : 0) testId="reader-scroll"
                 column gap=36 opacity=(loading ? 0.45 : 1) id="reader-flow"
-                  if wide and xrayOpen and papers != "" and not sheet
-                    Papers(papers=papers, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, still=still, toTurn=seek, onSheet=onSheet)
                   // Its labels: each a key that sifts the pan by it, beside the key that takes it off.
                   row align-items="center" column-gap=10 row-gap=8 flex-wrap="wrap" role="group" aria-label="Labels" testId="labels"
                     for tag in script.tags key=tag
@@ -417,13 +426,6 @@ component Reader
                   if to < script.total and lazy
                     for boundary in [to] key=boundary
                       view intersect=moreTurns intersect-margin="0px 0px 900px 0px" height=1 testId="more-turns"
-              // The papers as a sheet (`paper`): laid under the head, over the transcript, from below its rule; the
-              // slab's own ground, a hairline at its foot, its own scroll that never hands a wheel on to the transcript.
-              if sheeted
-                scroll position="absolute" top=1 left=0 right=0 max-height="min(60vh, 60%)" box-sizing="border-box"
-                  padding="18px 24px 20px 24px" background-color="raised" border-bottom="1px solid var(--line.strong)" overscroll-behavior="contain"
-                  tabindex=0 outline="none" role="region" aria-label="The bore's papers" resize=sheetFit testId="paper-sheet"
-                  Papers(papers=papers, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, still=still, toTurn=seek, onSheet=onSheet)
 
 keyframes labelIn
   from opacity=0 scale=0.95

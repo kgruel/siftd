@@ -914,6 +914,8 @@ shape RelatedView
   // Where this bore lies on the atlas's sheet (sheet units, 0 to 1000), -1 when it is not on it.
   x: number
   y: number
+  // The workspace column's width, px: the longest workspace shown, whole (lib/related.ts `workspaceW`).
+  wsW: number
 
 // A depth the swarm left the bore at, and how many sidetracks left there.
 shape SwarmSent
