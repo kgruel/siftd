@@ -1401,12 +1401,12 @@ def _run_fix_steps(steps: list, conn, db) -> tuple[int, int]:
     prints the resolved lines plainly (ascii-aware), keeping the per-step feedback
     the ``\\r`` form gave. A failing step is reported, not raised.
     """
-    from painted import ASCII_ICONS, current_icons
+    from painted import ASCII_ICONS, IconSet
 
     from siftd.output.progress_view import ProgressConsumer, ProgressEvent
-    from siftd.output.terminal import supports_unicode
+    from siftd.output.terminal import prefers_ascii
 
-    plain_icons = current_icons() if supports_unicode() else ASCII_ICONS
+    plain_icons = ASCII_ICONS if prefers_ascii(sys.stderr) else IconSet()
     errors = 0
     not_applied = 0
 
@@ -1439,7 +1439,7 @@ def _run_fix_steps(steps: list, conn, db) -> tuple[int, int]:
                 consumer.feed(ProgressEvent(group=label, message=text, status=outcome, terminal=True))
             else:
                 mark = plain_icons.ok if outcome == "done" else plain_icons.error
-                print(f"  {mark} {text}")
+                chrome_line(f"  {mark} {text}")
     return errors, not_applied
 
 
@@ -1657,14 +1657,7 @@ def _doctor_run(args, check_names: list[str] | None = None, show_fixes: bool = F
     if args.json:
         return _doctor_run_json(args, check_names, show_fixes, db, deep, fast)
 
-    # TTY with Unicode support — painted progress + themed findings
-    from siftd.output.terminal import prefers_ascii
-
-    if not prefers_ascii(sys.stdout):
-        return _doctor_run_painted(args, check_names, show_fixes, db, deep, fast)
-
-    # Piped, or a terminal that can't render the Unicode glyphs — plain ASCII.
-    return _doctor_run_plain(args, check_names, show_fixes, db, deep, fast)
+    return _doctor_run_text(args, check_names, show_fixes, db, deep, fast)
 
 
 def _doctor_run_json(args, check_names, show_fixes, db, deep=False, fast=False) -> int:
@@ -1715,23 +1708,12 @@ def _doctor_run_json(args, check_names, show_fixes, db, deep=False, fast=False) 
     return 1 if fail_count > 0 else 0
 
 
-def _doctor_run_plain(args, check_names, show_fixes, db, deep=False, fast=False) -> int:
-    from siftd.api import run_checks
-
-    try:
-        findings = run_checks(checks=check_names or None, db_path=db, deep=deep, fast=fast)
-    except (FileNotFoundError, ValueError) as e:
-        status.error(str(e))
-        return 1
-
-    findings = _filter_findings(findings, json_mode=False, drop_hints=getattr(args, "no_hints", False))
-
+def _print_doctor_findings(findings, show_fixes, error_count, warning_count) -> None:
     if not findings:
-        status.info("No issues found.")
-        return 0
+        status.info("No issues found.", stream=sys.stdout)
+        return
 
-    findings.sort(key=lambda f: (status.severity_rank(f.severity), f.check))
-
+    findings = sorted(findings, key=lambda f: (status.severity_rank(f.severity), f.check))
     from siftd.output.status import severity_glyph
 
     for finding in findings:
@@ -1740,8 +1722,6 @@ def _doctor_run_plain(args, check_names, show_fixes, db, deep=False, fast=False)
         if finding.fix_command and not show_fixes:
             print(f"    Fix: {finding.fix_command}")
 
-    error_count = sum(1 for f in findings if f.severity == "error")
-    warning_count = sum(1 for f in findings if f.severity == "warning")
     info_count = sum(1 for f in findings if f.severity == "info")
     print()
     print(
@@ -1761,93 +1741,61 @@ def _doctor_run_plain(args, check_names, show_fixes, db, deep=False, fast=False)
                     print(f"  {f.fix_command}")
                     seen_commands.add(f.fix_command)
 
-    # Cache fixable findings for `doctor fix`
-    from siftd.doctor.fixes import save_findings_cache
-
-    save_findings_cache(findings)
-
-    fail_count = error_count + warning_count if args.strict else error_count
-    return 1 if fail_count > 0 else 0
-
-
-def _doctor_run_painted(args, check_names, show_fixes, db, deep=False, fast=False) -> int:
+def _doctor_run_text(args, check_names, show_fixes, db, deep=False, fast=False) -> int:
     from siftd.api import list_checks, run_checks
+    from siftd.doctor.fixes import save_findings_cache
     from siftd.doctor.view import render_findings_block, render_progress_block
     from siftd.output.live import LiveRegion
+    from siftd.output.terminal import prefers_ascii, should_use_ansi
 
-    all_checks = list_checks()
-    if check_names:
-        all_checks = [c for c in all_checks if c.name in check_names]
-    if fast:
-        all_checks = [c for c in all_checks if c.cost == "fast"]
-    elif not deep:
-        all_checks = [c for c in all_checks if getattr(c, "cost", "") != "deep"]
-    check_names_ordered = [c.name for c in all_checks]
+    # Progress and the final answer have independent streams.
+    live = LiveRegion()
+    painted_report = not prefers_ascii()
+    names = []
+    if live.active or painted_report:
+        names = [
+            check.name for check in list_checks()
+            if (not check_names or check.name in check_names)
+            and (check.cost == "fast" if fast else deep or check.cost != "deep")
+        ]
 
     drop_hints = getattr(args, "no_hints", False)
     completed: dict[str, list] = {}
 
-    # LiveRegion brings the shared gate + throttle + log-quiesce (checks log
-    # warnings mid-run; quiesce keeps them off the relative-addressed frame). The
-    # panel repaints on each check completion (on_check_done fires on this thread
-    # from run_checks' as_completed loop — no extra threading): the bar fills, the
-    # just-resolved check rides the label, issues accumulate. force=True per
-    # event: checks finish in bursts, so each completion is a moment, not a
-    # stream to throttle.
-    #
-    # The panel is chrome and rides stderr (the house rule); the settled findings
-    # report is the command's ANSWER, so it is printed to stdout below the
-    # region instead of being deposited as the final frame — ``siftd doctor >
-    # report.txt`` collects the report on a TTY exactly as it does on a pipe.
-    live = LiveRegion()
+    def on_done(name, check_findings):
+        completed[name] = _filter_findings(check_findings, json_mode=False, drop_hints=drop_hints)
+        live.update(render_progress_block(names, completed, current=name), force=True)
+
     with live:
-
-        def on_done(name, check_findings):
-            completed[name] = _filter_findings(check_findings, json_mode=False, drop_hints=drop_hints)
-            if live.active:
-                live.update(render_progress_block(check_names_ordered, completed, current=name), force=True)
-
         if live.active:
-            # Show the empty bar from t=0 (before the first check resolves).
-            live.update(render_progress_block(check_names_ordered, completed), force=True)
-
+            live.update(render_progress_block(names, completed), force=True)
         try:
             findings = run_checks(
-                checks=check_names or None,
-                db_path=db,
-                deep=deep,
-                fast=fast,
-                on_check_done=on_done,
+                checks=check_names or None, db_path=db, deep=deep, fast=fast,
+                on_check_done=on_done if live.active else None,
             )
         except (FileNotFoundError, ValueError) as e:
             live.finalize()
             status.error(str(e))
             return 1
+        live.dismiss()
 
-        findings = _filter_findings(findings, json_mode=False, drop_hints=drop_hints)
-        live.dismiss()  # wipe the panel; the report follows on stdout
-
-    if live.active:
-        from painted import print_block
-
-        from siftd.output.terminal import should_use_ansi
-
-        print_block(
-            render_findings_block(
-                findings, show_fixes=show_fixes, total_checks=len(check_names_ordered)
-            ),
-            use_ansi=should_use_ansi(),
-        )
-
-    # Cache fixable findings for `doctor fix`
-    from siftd.doctor.fixes import save_findings_cache
-
-    save_findings_cache(findings)
-
+    findings = _filter_findings(findings, json_mode=False, drop_hints=drop_hints)
     error_count = sum(1 for f in findings if f.severity == "error")
     warning_count = sum(1 for f in findings if f.severity == "warning")
-    fail_count = error_count + warning_count if args.strict else error_count
-    return 1 if fail_count > 0 else 0
+    if painted_report:
+        from painted import print_block
+
+        print_block(
+            render_findings_block(findings, show_fixes=show_fixes, total_checks=len(names)),
+            use_ansi=should_use_ansi(),
+        )
+    else:
+        _print_doctor_findings(findings, show_fixes, error_count, warning_count)
+
+    # A clean report must clear any previously cached fixes.
+    save_findings_cache(findings)
+    return int(error_count > 0 or (args.strict and warning_count > 0))
 
 
 def cmd_doctor(args) -> int:

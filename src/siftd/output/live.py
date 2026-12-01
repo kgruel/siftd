@@ -69,9 +69,7 @@ class _LogQuiesce:
             self._logger.handlers = self._saved_handlers
             self._logger.propagate = self._saved_propagate
             for record in self._buffer:
-                for handler in self._saved_handlers:
-                    if record.levelno >= handler.level:
-                        handler.handle(record)
+                self._logger.callHandlers(record)
             self._buffer.clear()
             self._saved_handlers = None
         return False

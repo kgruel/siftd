@@ -331,6 +331,18 @@ def test_log_quiesce_buffers_during_region_and_replays_after(spy):
         log.handlers, log.level, log.propagate = saved
 
 
+def test_log_quiesce_replays_propagated_records(spy, caplog, monkeypatch):
+    import logging
+
+    log = logging.getLogger("siftd")
+    monkeypatch.setattr(log, "handlers", [])
+    monkeypatch.setattr(log, "propagate", True)
+    with LiveRegion(stream=_FakeTTY()):
+        log.warning("deferred-root-record")
+        assert "deferred-root-record" not in caplog.messages
+    assert "deferred-root-record" in caplog.messages
+
+
 # --- the row builders ------------------------------------------------------
 
 

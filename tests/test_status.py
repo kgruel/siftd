@@ -15,6 +15,8 @@ from siftd.output import status
 
 
 class _FakeTTY(io.StringIO):
+    encoding = "utf-8"
+
     def isatty(self) -> bool:
         return True
 
@@ -85,13 +87,14 @@ def test_stream_override_redirects(capsys):
 
 def test_unicode_glyph_and_color_on_a_tty(monkeypatch):
     monkeypatch.delenv("NO_COLOR", raising=False)
-    # Force the Unicode path: status now gates on prefers_ascii (the named
-    # isatty+encoding couplet), not a bare supports_unicode call.
-    monkeypatch.setattr(status, "prefers_ascii", lambda stream=None: False)
+    from painted import ASCII_ICONS, use_icons
+
     buf = _FakeTTY()
-    status.confirm("ok", stream=buf)
+    # stdout is redirected, so CLI startup selected ASCII as the ambient set.
+    with use_icons(ASCII_ICONS):
+        status.info("ok", stream=buf)
     text = buf.getvalue()
-    assert "✓" in text and "+" not in text  # Unicode glyph, not the ASCII fallback
+    assert "ℹ" in text  # Unicode glyph, not the ambient ASCII fallback
     assert "ok" in text
     assert "\x1b[" in text  # color applied for a TTY stream
 
