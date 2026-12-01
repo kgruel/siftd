@@ -1301,9 +1301,13 @@ test "a place has a card over the legend while its gazetteer row has attention, 
   clock data
   expect tree has "atlas-card"
   expect tree has "atlas-card-ex-01E"
+  // The place of attention is handed up, and its name prints (G4); when attention leaves, it is let go.
+  expect state aheed == 2
+  expect tree has "atlas-name-2"
   tap "atlas-ground" hover
   clock data
   expect tree missing "atlas-card"
+  expect state aheed == -1
   type "gaz-2" key "Shift"
   clock data
   expect tree has "atlas-card"
@@ -1454,6 +1458,10 @@ test "the ground takes the keyboard: j walks the loupe to the costliest kept gra
   clock settle
   expect state mapping == true
   expect state akey == "01C"
+  // The focus comes home to the ground, ring and all (G7).
+  clock +200
+  expect tree has "atlas-focus"
+  expect state aground == false
   tap "field-probe"
   clock data
   expect state probed.refused == ""

@@ -10,7 +10,8 @@
 import type { Result, Sources } from '../../app.contract.d.ts';
 import { kinOf, loadCorpus, type Conversation } from '../corpus';
 import { compact, dollars, longWhen } from '../format';
-import { CARD, fitCard } from '../field/card';
+import { CARD, fitCard, roomOf } from '../field/card';
+import { monoWidth } from '../type';
 import { HELD, targetsFor, type Targets } from '../field/store';
 import { harnessKey, harnessName } from '../table';
 import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, tallyOf, type AtlasData } from './data';
@@ -228,7 +229,7 @@ export function hiddenIn(s: Survey, labels: readonly Label[], v: View, z: number
   return seen.size;
 }
 
-export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, w: number, h: number, vx: number, vy: number, vz: number, claim: string, stack: string, draft: string): AtlasView {
+export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, w: number, h: number, vx: number, vy: number, vz: number, claim: string, stack: string, draft: string, attend = -1): AtlasView {
   const say = sayOf(a.status, a.hint);
   const ready = a.status === 'ready' && a.n > 0;
   const s = ready ? surveyOf(a) : null;
@@ -251,7 +252,12 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     const printed = labelsAt(v, names, grains, z, s!.hits, footOf(z), chance);
     const zoom = new Map(names.map((l) => [l.place, l]));
     viewed = { key: named.key, labels: printed.filter((l) => l.kind === 'place' && zoom.get(l.place) !== l) };
-    const at = printed.map((l) => (l.kind !== 'place' || on.has(l.place) === l.on ? l : { ...l, on: on.has(l.place) }));
+    // The place of attention (G4) is to print ahead of every other name while it has it (names.ts `precede`, tested).
+    // NOT YET ON: in the browser the sheet's canvas went on drawing grains and lines under the attended name's
+    // clearing (reports/atlas-ground-r3b.md), and text never stands on grains. `attend` reaches here and is echoed as
+    // `heed`; switching it on is `precede(v, printed, heeded, …)` in place of `printed` once the draw honours it.
+    const shown = printed;
+    const at = shown.map((l) => (l.kind !== 'place' || on.has(l.place) === l.on ? l : { ...l, on: on.has(l.place) }));
     placed = { seq: a.seq, labels: at };
     hidden = hiddenIn(s!, at, v, z);
     // The names answer the sift: under a standing sift or a draft, kept of size; a place keeping nothing is quiet.
@@ -312,6 +318,7 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     walk,
     labels,
     hidden,
+    heed: attend,
     claim: { token: papers.token, count: papers.count, kept: papers.kept, cost: papers.cost, squares: papers.squares, labs: papers.labs },
   };
 }
@@ -320,18 +327,18 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
 let known: readonly Conversation[] | null = null;
 
 export const atlasView: Sources['atlasView'] = (args) => {
-  const [fieldSeq, w, h, vx, vy, vz, claim, stack, draft] = args as unknown as [number, number, number, number, number, number, string, string, string];
+  const [fieldSeq, w, h, vx, vy, vz, claim, stack, draft, attend] = args as unknown as [number, number, number, number, number, number, string, string, string, number | undefined];
   // The sheet does not wait for the corpus: it is drawn as soon as the atlas is in (every grain kept, in slate,
   // until the sift answers), and the titles and a claim's labs follow when the corpus is known.
   if (!known) void loadCorpus().then((all) => { known = all; });
   const a = latestAtlas();
-  if (a.seq > 0 && a.status !== 'building') return sheetView(a, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft);
-  return loadAtlas().then((b) => sheetView(b, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft));
+  if (a.seq > 0 && a.status !== 'building') return sheetView(a, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft, attend ?? -1);
+  return loadAtlas().then((b) => sheetView(b, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft, attend ?? -1));
 };
 
 // ---- The card ---------------------------------------------------------------------------------------------
 
-const NO_LENS: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', cache: '', agents: '', errors: '', branch: '', kin: '', near: false, fresh: 0, spill: false, w: 0, h: 0, eh: CARD.eyebrow, cx: 0, cy: 0, lines: 1, lineage: false, cross: false };
+const NO_LENS: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', cache: '', agents: '', errors: '', branch: '', kin: '', near: false, fresh: 0, spill: false, w: 0, h: 0, eh: CARD.eyebrow, cx: 0, cy: 0, lines: 1, lineage: false, cross: false, place: '', placeLines: 0 };
 
 /** A duration in words: "40 s", "12 min", "2 h 5 min", "3 d" (as the pan's card says it). */
 export function took(ms: number): string {
@@ -347,6 +354,28 @@ export function took(ms: number): string {
 const cacheShare = (u: Conversation['usage']): string => (u && u.input > 0 ? `${Math.round((u.cacheRead / u.input) * 100)}% cache` : '');
 
 let card = { seq: -1, p: -1, fresh: 0, lens: NO_LENS };
+
+/** The loupe card's place line: the stamp `IN` (two 7 px letters) and its 6 px gap before it; the gap above it (px). */
+export const PLACE_STAMP = 20, PLACE_GAP = 4;
+
+/**
+ * The place a grain is in, as the loupe's card says it: its name, its square (where its name and triangle stand) and
+ * its size, `vertex / tick · D5 · 734`; broken at spaces into lines of at most `room` px in the 11 px telemetry face,
+ * never cut (a word longer than the room keeps its own line). No place, no line.
+ */
+export function placeLineOf(a: AtlasData, p: number, room: number): { text: string; lines: number } {
+  const id = a.cluster[p] ?? -1, c = id >= 0 ? a.clusters.find((q) => q.id === id) : undefined;
+  if (!c) return { text: '', lines: 0 };
+  const top = surveyOf(a).relief.summits.get(c.id);
+  const words = `${c.name.replace(/\s+/g, ' ').trim()} · ${squareOf(top ? top.x : c.cx, top ? top.y : c.cy, a.extent)} · ${c.size}`.split(' ');
+  const out: string[] = [];
+  for (const wd of words) {
+    const last = out.length - 1;
+    if (last >= 0 && monoWidth(`${out[last]} ${wd}`, 11) <= room) out[last] = `${out[last]} ${wd}`;
+    else out.push(wd);
+  }
+  return { text: out.join('\n'), lines: out.length };
+}
 
 function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
   const [px, py, ax, ay, az, seq, fieldSeq, offset, w, h] = args as number[];
@@ -382,16 +411,20 @@ function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
       errors: c.errors > 0 ? `${c.errors}† failed call${c.errors === 1 ? '' : 's'}` : '',
       branch: c.branch,
     });
+    // The place the grain is in (G4): `IN vertex / tick · D5 · 734`, on as many lines as its words take.
+    const pl = placeLineOf(a, p, roomOf(fitted.w) - PLACE_STAMP);
+    const ch = fitted.h + (pl.lines > 0 ? PLACE_GAP + pl.lines * CARD.row : 0);
     const th = threadsOf(a, t, p);
     const ends = [...th.near, ...th.kin].map((q) => [(a.x[q]! - v.cx) * v.k + v.w / 2, (a.y[q]! - v.cy) * v.k + v.h / 2] as const);
-    const at = placeCard(a.seq, p, Math.round(gx), Math.round(gy), fitted.w, fitted.h, w!, h!, ends);
+    const at = placeCard(a.seq, p, Math.round(gx), Math.round(gy), fitted.w, ch, w!, h!, ends);
     const f = fitted.facts;
     card = {
       seq: a.seq, p, fresh: card.fresh + 1,
       lens: {
         id: c.id, x: Math.round(gx), y: Math.round(gy), title: f.title, workspace: f.workspace, via: harnessKey(c.harness), viaName: f.via, by: c.vendor, ore: c.ore,
         model: f.model, when: f.when, took: f.took, tokens: f.tokens, cost: f.cost, cache: f.cache, agents: f.agents, errors: f.errors, branch: f.branch, kin: c.kin,
-        near: false, fresh: card.fresh + 1, spill: false, w: fitted.w, h: fitted.h, eh: CARD.eyebrow, cx: at.x, cy: at.y, lines: fitted.lines, lineage: fitted.lineage, cross: false,
+        near: false, fresh: card.fresh + 1, spill: false, w: fitted.w, h: ch, eh: CARD.eyebrow, cx: at.x, cy: at.y, lines: fitted.lines, lineage: fitted.lineage, cross: false,
+        place: pl.text, placeLines: pl.lines,
       },
     };
   }

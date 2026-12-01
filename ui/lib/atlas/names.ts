@@ -26,6 +26,7 @@
 // large: the 22 px stamp, or a term-only name's term line at 15 px in `ink`; the rest at 11. Nothing is cut: a
 // long term line wraps once, at the break nearest its middle. The spot height's figure ends the term line.
 import { monoWidth, sansWidth, stampWidth } from '../type';
+import { isPreamble } from '../opening';
 import type { Grid as HitGrid } from '../field/grid';
 import { COLLAR, toPxX, toPxY, type View } from './view';
 
@@ -39,7 +40,7 @@ export const BIG = 5, BIG_PX = 22, BIG_TRACK = 4, BIG_TERM_PX = 15, BIG_TERM_LIN
 export const TITLE_PX = 12, TITLE_LINE = 15, TITLE_MAX = 230;
 /** Titles print zoomed in past this, at most TITLES of them; a title that is a bare command (`/clear`) or a word or two is not one. */
 export const TITLE_ZOOM = 3, TITLES = 6;
-export const titled = (s: string): boolean => { const t = s.trim(); return t.length >= 12 && !t.startsWith('/') && t.split(/\s+/).length >= 3; };
+export const titled = (s: string): boolean => { const t = s.trim(); return t.length >= 12 && !t.startsWith('/') && t.split(/\s+/).length >= 3 && !isPreamble(t); };
 /** The sheet's keys stand in its lower left corner (atlas.contract `atlas-keys`): no name prints over them (px, from the box's corner). */
 export const KEYS_BOX = { left: 28, bottom: 28, w: 200, h: 26 } as const;
 /** A name's reach: within OUTSIDE px of its place's outer contour, its leader at most LEADER_MAX px; the gaps tried are GAP apart. */
@@ -203,19 +204,31 @@ export function nameBlock(stamp: string, term: string, height: string, track: nu
   return { w, h };
 }
 
-/** A title cut to whole words so it fits TITLE_MAX (an ellipsis where it was cut). */
-export function fitTitle(s: string): string {
+/** A title whole on one line when it is at most this wide (px); else its first words, whole, on two lines of TITLE_MAX or one. */
+export const TITLE_WIDE = 360;
+
+/**
+ * The settings a title may take, most of it first: whole on one line (at most TITLE_WIDE); its first words, whole,
+ * on two lines of at most TITLE_MAX; on one. Never an ellipsis: what is left off is left off whole, and a title
+ * with room for none of these is not printed. Each is its lines ('\n' between) and its block's size.
+ */
+export function titleSettings(s: string): { text: string; w: number; h: number }[] {
   const clean = s.replace(/\s+/g, ' ').trim();
-  if (sansWidth(clean, TITLE_PX, 500) <= TITLE_MAX) return clean;
-  const words = clean.split(' ');
-  let out = '';
+  const width = (t: string) => sansWidth(t, TITLE_PX, 500);
+  const set = (lines: string[]) => ({ text: lines.join('\n'), w: Math.ceil(Math.max(...lines.map(width))) + 2 * BLOCK_PAD_Y, h: lines.length * TITLE_LINE + 2 * BLOCK_PAD_Y });
+  const out: { text: string; w: number; h: number }[] = [];
+  if (clean === '') return out;
+  if (width(clean) <= TITLE_WIDE) out.push(set([clean]));
+  const words = clean.split(' '), lines: string[] = [];
   for (const w of words) {
-    const next = out === '' ? w : `${out} ${w}`;
-    if (sansWidth(`${next}…`, TITLE_PX, 500) > TITLE_MAX) break;
-    out = next;
+    const last = lines.length - 1;
+    if (last >= 0 && width(`${lines[last]} ${w}`) <= TITLE_MAX) lines[last] = `${lines[last]} ${w}`;
+    else if (width(w) <= TITLE_MAX && lines.length < 2) lines.push(w);
+    else break;
   }
-  if (out === '') for (const ch of clean) { if (sansWidth(`${out}${ch}…`, TITLE_PX, 500) > TITLE_MAX) break; out += ch; }
-  return `${out}…`;
+  if (lines.length === 2) out.push(set(lines));
+  if (lines.length >= 1 && lines[0] !== clean) out.push(set([lines[0]!]));
+  return out;
 }
 
 // ---- Room: the boxes and leaders placed so far, and the tests a new one must pass --------------------------
@@ -586,6 +599,34 @@ function placeIn(f: Frame, places: readonly PlaceIn[], A: Against, room: Room): 
 export interface ViewChance { places: readonly PlaceIn[]; pieces: Pieces | null; veil: number; cap: number; prior: readonly Label[] }
 
 /**
+ * The place of attention's name ahead of every other (G4): when the place `p` (its summit in view) is not among
+ * the names `printed` at a view, it is placed first, in an empty room, by the zoom's rules (open ground first, else
+ * a clearing whatever it hides), and every printed name or title its box or leader would meet steps aside for as
+ * long as it has attention. Pure: with no attention the caller keeps `printed` as it was.
+ */
+export function precede(v: View, printed: readonly Label[], p: PlaceIn, all: readonly PlaceIn[], hits: HitGrid, foot: number, pieces: Pieces | null, veil: number): Label[] {
+  if (printed.some((l) => l.kind === 'place' && l.place === p.id)) return [...printed];
+  const x0 = COLLAR + 2, y0 = COLLAR + 2, x1 = v.w - COLLAR - 2, y1 = v.h - COLLAR - 2;
+  const keys: Box = [KEYS_BOX.left - 4, v.h - KEYS_BOX.bottom - KEYS_BOX.h - 4, KEYS_BOX.left + KEYS_BOX.w, v.h - KEYS_BOX.bottom + 4];
+  const room = new Room();
+  room.take(keys, null);
+  const f: Frame = { k: v.k, ox: v.w / 2 - v.cx * v.k, oy: v.h / 2 - v.cy * v.k, x0, y0, x1, y1 };
+  const reach = foot + NAME_CLEAR, { xs, ys, n } = allOf(hits);
+  const occ = new Occupancy(0, -reach - 1, v.h + 2 * reach + 2, xs, ys, n, v.k, f.ox, f.oy);
+  const largest = all.reduce((m, q) => Math.max(m, q.size), 0);
+  const got = placeIn(f, [p], { occ, xs, ys, n, foot, veil, cap: Infinity, pieces, largest, all }, room);
+  if (got.length === 0) return [...printed];
+  const own = got[0]!, ax = Math.round(toPxX(v, own.x)), ay = Math.round(toPxY(v, own.y));
+  const at = new Room(), b: Box = [ax + own.dx, ay + own.dy, ax + own.dx + own.w, ay + own.dy + own.h];
+  at.take(b, leaderOf(ax, ay, b));
+  const rest = printed.filter((l) => {
+    const sx = Math.round(toPxX(v, l.x)), sy = Math.round(toPxY(v, l.y)), lb: Box = [sx + l.dx, sy + l.dy, sx + l.dx + l.w, sy + l.dy + l.h];
+    return at.clear(lb, leaderOf(sx, sy, lb));
+  });
+  return [own, ...rest];
+}
+
+/**
  * Which names print at a settled view, and the titles beside them. First every name placed for the zoom whose
  * summit and whole block are inside the neatline and clear of the keys. Then, given `chance`, every other place
  * whose summit is in view: where it printed last at this zoom if that still fits, else placed again in this
@@ -641,14 +682,16 @@ export function labelsAt(v: View, names: readonly Label[], grains: readonly Grai
     for (const g of grains) {
       if (n >= TITLES) break;
       if (!Number.isFinite(g.cost) || !titled(g.title)) continue;
-      const text = fitTitle(g.title);
-      if (text === '') continue;
-      const w = Math.ceil(sansWidth(text, TITLE_PX, 500)) + 2 * BLOCK_PAD_Y, h = TITLE_LINE + 2 * BLOCK_PAD_Y;
       const gx = Math.round(toPxX(v, g.x)), gy = Math.round(toPxY(v, g.y));
       if (gx < x0 || gx > x1 || gy < y0 || gy > y1) continue;
-      // Like a name: on the nearest open ground clear of every grain, beside its grain, a leader joining them.
-      // The grain itself is one of the grains it stands clear of.
-      const at = seek(gx, gy, w, h, TITLE_COMPASS, (box) => inMap(box) && !occ.any(box, reach), (box, lead) => room.clear(box, lead));
+      // Like a name: on the nearest open ground clear of every grain, beside its grain, a leader joining them (the
+      // grain itself is one it stands clear of). Fitted to the room found: whole if there is room for it, else its
+      // first words on two lines or one, else not printed.
+      let at: Box | null = null, text = '', w = 0, h = 0;
+      for (const t of titleSettings(g.title)) {
+        at = seek(gx, gy, t.w, t.h, TITLE_COMPASS, (box) => inMap(box) && !occ.any(box, reach), (box, lead) => room.clear(box, lead));
+        if (at) { ({ text, w, h } = t); break; }
+      }
       if (!at) continue;
       room.take(at, leaderOf(gx, gy, at));
       out.push({ key: `g${g.id}`, kind: 'title', place: -1, id: g.id, text, term: '', term2: '', token: '', x: g.x, y: g.y, dx: at[0] - gx, dy: at[1] - gy, w, h, track: 0, px: TITLE_PX, termPx: TITLE_PX, tone: 'ink', height: '', fw: 0, on: false, clearing: false, hides: 0 });

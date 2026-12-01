@@ -113,6 +113,10 @@ shape Lens
   lineage: bool
   // A grain of the pan under the loupe: it drops its crosshair to the ruler, and on the plate to the cost scale.
   cross: bool
+  // On the atlas, the place the grain is in, its square and its size (`vertex / tick · D5 · 734`, after the stamp
+  // IN), broken at spaces onto `placeLines` lines so a name is never cut; '' and 0 on the pan.
+  place: string
+  placeLines: number
 
 // A drag on the field or its ruler: the snapped span as the draft it writes.
 shape Brush
@@ -713,6 +717,9 @@ shape AtlasClaim
 
 // The sheet: its survey's status and datum, its places, and the answer kept in module state under `seq`.
 shape AtlasView
+  // The place of attention these labels were made with (-1 none): the sheet's canvas redraws on it, so the attended
+  // name's clearing leaves its grains out only once the names it lays are the ones that print (G4).
+  heed: number
   // The atlas in module state (lib/atlas/data.ts `atlasFor(seq)`): points, places, neighbours. 0 before one loads.
   seq: number
   // ready, no_index, empty, needs_rebuild, building (the wire's), missing (no route, or it failed), '' before the answer.

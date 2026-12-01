@@ -184,9 +184,18 @@ function drawCollar(c: C, P: Paint, G: Ground, v: View, scale: number) {
 
 // ---- The relief ------------------------------------------------------------------------------------------
 
+/**
+ * A closed ring under three strokes across is not drawn (C5): at that size its stroke fills it, an ink blot the
+ * legend does not explain. `span` is its larger side (sheet units, 0 for an open line), `k` px a unit, `stroke` the
+ * heaviest width it is drawn in.
+ */
+export const blot = (span: number, k: number, stroke: number): boolean => span > 0 && span * k < 3 * stroke;
+
 /** Every contour in view, one path a paint: by Day the three facings, ordinary and index; by Night two. */
 function drawRelief(c: C, P: Paint, G: Ground, v: View, lines: Lines, over = false): number {
-  const { xy, start, level, step, top } = lines;
+  const { xy, start, level, step, top, span } = lines;
+  // The heaviest stroke a line is drawn in: by Day its shade (index or ordinary), by Night its one width.
+  const heavy = (index: boolean) => G.width[P.dark ? (index ? 3 : 0) : index ? 5 : 2]!;
   const r = mapRect(v.w, v.h);
   const vx0 = toSheetX(v, r.x0) - 2 / v.k, vx1 = toSheetX(v, r.x1) + 2 / v.k, vy0 = toSheetY(v, r.y0) - 2 / v.k, vy1 = toSheetY(v, r.y1) + 2 / v.k;
   const styles = P.dark ? 2 : 6;
@@ -205,6 +214,7 @@ function drawRelief(c: C, P: Paint, G: Ground, v: View, lines: Lines, over = fal
       if (isIndex(level[q]!) !== index) continue;
       // Over the grains again: the index lines and each summit's ring, in the same paint.
       if (over && !index && !top[q]) continue;
+      if (span && blot(span[q]!, v.k, heavy(index))) continue;
       let open = false;
       for (let i = start[q]!; i < start[q + 1]! - 1; i++) {
         const ax = xy[2 * i]!, ay = xy[2 * i + 1]!, bx = xy[2 * i + 2]!, by = xy[2 * i + 3]!;
@@ -548,7 +558,8 @@ const sheetLast = { key: '', args: '' };
 let lastCut: Cut | null = null;
 
 export function drawSheet(c: C, args: any[], frame: Frame): boolean {
-  const [seq, fieldSeq, ax, ay, az, vx, vy, vz, glideN, still, stack, draft] = args as [number, number, number, number, number, number, number, number, number, boolean, string, string];
+  // `heed`: the place of attention the printed names were made with (G4): its name's clearing changes what is drawn.
+  const [seq, fieldSeq, ax, ay, az, vx, vy, vz, glideN, still, stack, draft, heed] = args as [number, number, number, number, number, number, number, number, number, boolean, string, string, number | undefined];
   const a = atlasFor(seq);
   if (!a || a.status !== 'ready' || frame.width <= 2 * COLLAR || frame.height <= 2 * COLLAR) {
     c.clearRect(0, 0, frame.width, frame.height);
@@ -564,7 +575,7 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   }
   const { v, gliding } = viewNow(target, glideN, frame.time, still);
   const dark = schemeOf(c);
-  const key = `${seq}|${fieldSeq}|${v.cx}|${v.cy}|${v.k}|${vx}|${vy}|${vz}|${stack}|${draft}|${dark}|${frame.width}|${frame.height}`;
+  const key = `${seq}|${fieldSeq}|${v.cx}|${v.cy}|${v.k}|${vx}|${vy}|${vz}|${stack}|${draft}|${dark}|${frame.width}|${frame.height}|${heed ?? -1}`;
   if (key === sheetLast.key && !whole(frame) && !gliding) return false;
   sheetLast.key = key;
   sheetLast.args = `${seq}|${fieldSeq}|${target.cx}|${target.cy}|${target.k}|${vx}|${vy}|${vz}|${stack}|${draft}`;

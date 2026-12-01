@@ -142,6 +142,8 @@ component AtlasPage
     size: action
     keyed: action
     nameOver: action
+    // `heedTo(id)`: the place of attention handed up to the App (-1 none), so the sheet prints its name first (G4).
+    heedTo: action
     // The grain the keys' walk has the loupe on ('' none).
     walked: string
   // The ground has the focus (its own, not a name's): a ring shows it.
@@ -162,46 +164,55 @@ component AtlasPage
   // pyrite on the overlay and its card stands in the margin; when it goes, the sheet is exactly as it was.
   state nameAt = -1
   derive attend = nameAt >= 0 ? nameAt : heed
+  // Each change of attention hands it up (the App's atlasView prints the attended name ahead of the rest). An action's
+  // writes land when it ends, so each passes the values it is about to write.
+  action heedWith(n: number, go: number, gi: number, oc: bool, ic: bool, ca: number)
+    heedTo(n >= 0 ? n : go >= 0 ? go : gi >= 0 ? gi : (oc or ic) ? ca : -1)
   action nameHover(id: number, on: bool)
-    nameAt = on ? id : (nameAt == id ? -1 : nameAt)
-    if on
-      cardAt = id
+    let n = on ? id : (nameAt == id ? -1 : nameAt)
+    let ca = on ? id : cardAt
+    nameAt = n
+    cardAt = ca
     nameOver(on)
+    heedWith(n, gazOver, gazIn, onCard, inCard, ca)
   action gazFocus(id: number, e: FocusEvent)
     gazAt = id
     gazIn = id
     cardAt = id
+    heedWith(nameAt, gazOver, id, onCard, inCard, id)
   // The focus leaving a row for another row or for the card keeps the place; anywhere else lets it go.
   action gazBlur(e: FocusEvent)
-    gazIn = match e.relatedTarget {
+    let gi = match e.relatedTarget {
       case some(t) => t.startsWith("gaz-") or t.startsWith("card-") ? gazIn : -1,
       case none => -1
     }
+    gazIn = gi
+    heedWith(nameAt, gazOver, gi, onCard, inCard, cardAt)
   action gazHover(id: number, on: bool)
-    if on
-      gazOver = id
-      cardAt = id
-    else
-      if gazOver == id
-        gazOver = -1
-      if gazIn >= 0
-        cardAt = gazIn
+    let go = on ? id : (gazOver == id ? -1 : gazOver)
+    let ca = on ? id : (gazIn >= 0 ? gazIn : cardAt)
+    gazOver = go
+    cardAt = ca
+    heedWith(nameAt, go, gazIn, onCard, inCard, ca)
   action cardHover(on: bool)
     onCard = on
+    heedWith(nameAt, gazOver, gazIn, on, inCard, cardAt)
   action cardIn(e: FocusEvent)
     inCard = true
+    heedWith(nameAt, gazOver, gazIn, onCard, true, cardAt)
   // The focus leaving the card for another of its rows keeps it; for a gazetteer row, the row takes it; else it goes.
   action cardOut(e: FocusEvent)
     let held = match e.relatedTarget {
       case some(t) => t.startsWith("card-"),
       case none => false
     }
+    let gi = held ? gazIn : match e.relatedTarget {
+      case some(t) => t.startsWith("gaz-") ? gazIn : -1,
+      case none => -1
+    }
     inCard = held
-    if not held
-      gazIn = match e.relatedTarget {
-        case some(t) => t.startsWith("gaz-") ? gazIn : -1,
-        case none => -1
-      }
+    gazIn = gi
+    heedWith(nameAt, gazOver, gi, onCard, held, cardAt)
   action legendBox(w: number, h: number)
     boxH = h
   // The gazetteer's order: `grains` (what the sift keeps, the default) or `cost` (what the kept cost).
@@ -243,7 +254,7 @@ component AtlasPage
               cursor=(claimDrag or claiming ? "crosshair" : adown ? "grabbing" : at.near ? "pointer" : "grab")
               role="application" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown + - 0" aria-label=`The survey sheet: ${plural(atlas.points, "conversation", "conversations")} placed by meaning, ${plural(atlas.places.length, "place", "places")}. Arrows pan, plus and minus zoom, zero shows the whole sheet; the gazetteer beside it walks the places.`
               testId="atlas-ground"
-              canvas surface=atlasSheet(atlas.seq, sieve.fieldSeq, ax, ay, az, vx, vy, vz, glideN, still, stack, draft)
+              canvas surface=atlasSheet(atlas.seq, sieve.fieldSeq, ax, ay, az, vx, vy, vz, glideN, still, stack, draft, atlas.heed)
                 position="absolute" left=0 top=0 width=aw height=ah min-height=0 pointer-events="none" aria-hidden=true color="ink" testId="atlas-grains"
               canvas surface=atlasOver(atlas.seq, sieve.fieldSeq, ax, ay, az, glideN, still, (overName ? -1 : apx), apy, adown, claim, claimDrag, walked, attend)
                 position="absolute" left=0 top=0 width=aw height=ah min-height=0 pointer-events="none" aria-hidden=true color="ink" testId="atlas-over"
@@ -273,7 +284,8 @@ component AtlasPage
                     view position="absolute" left=0 top=0 width=l.w height=l.h padding="2px" box-sizing="border-box" pointer-events="none"
                       translate=`${round((l.x - ax) * k + aw / 2) + l.dx - 18}px ${round((l.y - ay) * k + ah / 2) + l.dy - 18}px`
                       transition=(gliding and not still ? "translate 160ms cubic-bezier(0.23, 1, 0.32, 1)" : "none")
-                      text l.text font-size=12 font-weight=500 line-height="15px" color="ink" white-space="nowrap"
+                      // A title fitted to the room found for it: one line, or its first words on two; never an ellipsis.
+                      text l.text font-size=12 font-weight=500 line-height="15px" color="ink" white-space="pre"
           // Focused, the ground says so: a 2 px ring inset 2 px inside the neatline's hairline.
           if focused
             view position="absolute" left=20 top=20 right=20 bottom=20 border="2px solid var(--kept.ink)" pointer-events="none" aria-hidden=true testId="atlas-focus"

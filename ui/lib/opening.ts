@@ -37,6 +37,13 @@ const element = (tag: string) => new RegExp(`<${escape(tag)}(?:\\s[^>]*)?>([\\s\
 const elements = (tag: string) => new RegExp(element(tag).source, 'gi');
 
 const WORKFLOW = /^\s*\[Workflow harness\s*[—–-][^\]]*\]\s*/i;
+/**
+ * The harness's own preambles: an opening that begins with one is the harness speaking, not the owner, so it is not
+ * a title (the sheet's titles, a place card's exemplars and OPENS). One list, for the whole app.
+ */
+export const PREAMBLES = ['Warmup', '/clear', '[SUGGESTION MODE', '<environment_context>', '<command-name>', '<teammate-message>', '<recommended_plugins>', '# AGENTS.md', 'This session is being continued', 'Implement the following plan'] as const;
+export const isPreamble = (t: string): boolean => { const s = t.trimStart(); return PREAMBLES.some((p) => s.startsWith(p)); };
+
 /** Where each workflow preamble hands over to the words it carries. */
 const WORKFLOW_HANDOVER = /\b(?:this request wins|task text follows)\s*:\s*/i;
 

@@ -245,6 +245,11 @@ component App
   state aoy = 0
   state adragged = false
   state aname = false
+  // The atlas's place of attention (a place id, -1 none): AtlasPage hands it up so the sheet prints that place's name
+  // ahead of every other while it has attention (G4). And whether the sheet's ground had the focus when a grain was
+  // opened from it: back from the Reader, the focus goes home to the ground (G7).
+  state aheed = -1
+  state aground = false
   // CLAIM latched; the claim drawn so far (vertices in sheet units, `x,y,x,y,…`); drawn by hand now, its last vertex (px).
   state claiming = false
   state claim = ""
@@ -301,7 +306,7 @@ component App
   resource landing = fieldLandings(sieve.fieldSeq) when soundOn and not still as shape Landings else empty()
   resource probed = fieldProbe(probeTick) as shape FieldProbe else empty()
   // ---- Atlas (the atlas builder's): the sheet, the grain under its pointer, its probe; only on /atlas ------
-  resource atlas = atlasView(sieve.fieldSeq, aw, ah, avx, avy, avz, claim, stack, draft) when mapping as shape AtlasView else empty()
+  resource atlas = atlasView(sieve.fieldSeq, aw, ah, avx, avy, avz, claim, stack, draft, aheed) when mapping as shape AtlasView else empty()
   resource atlasAt = atlasLens(apx, apy, acx, acy, azc, atlas.seq, sieve.fieldSeq, time.utcOffset, aw, ah, akey) when mapping and (apx >= 0 or akey != "") and not aname as shape Lens else empty()
   resource atlasProbed = atlasProbe(probeTick) when mapping as shape AtlasProbe else empty()
   // The view's sums (lib/atlas/view.ts `fitScale`, `clampCentre`): px a sheet unit at zoom 1 (the survey fitted
@@ -653,7 +658,10 @@ component App
   task mapped when mapping and sieve.ready key="atlas"
     after(40, focusAtlas)
   action focusAtlas
-    focus("atlas")
+    focus(aground ? "atlas-ground" : "atlas")
+    aground = false
+  action atlasHeed(id: number)
+    aheed = id
   action focusTally
     focus("tally")
   action focusReader
@@ -875,6 +883,7 @@ component App
         claim = ""
     else
       if was and not adragged and atlasAt.near and atlasAt.id != ""
+        aground = true
         follow(path("conv", atlasAt.id) + query)
     adragged = false
   action atlasLeave(on: bool)
@@ -921,6 +930,7 @@ component App
       atlasStep(-1)
     if k == "Enter" and akey != ""
       preventDefault()
+      aground = true
       follow(path("conv", akey) + query)
     if k == "+" or k == "="
       preventDefault()
@@ -1302,7 +1312,7 @@ component App
                       AtlasPage(atlas=atlas, at=atlasAt, sieve=sieve, stack=stack, query=query, draft=draft, ax=acx, ay=acy, az=azc, k=ak, aw=aw, ah=ah, vx=avx, vy=avy, vz=avz, glideN=aglide, gliding=agliding,
                         apx=apx, apy=apy, adown=adown, overName=aname, claiming=claiming, claim=claimShown, claimDrag=aclaimDrag, placeAt=placeAt, still=still, dark=dark, offset=time.utcOffset,
                         move=atlasMove, press=atlasPress, release=atlasRelease, leave=atlasLeave, wheel=atlasWheel, zoom=atlasZoom, home=atlasHome, claimKey=atlasClaim, place=atlasPlace, write=atlasDraft,
-                        size=atlasSize, keyed=atlasKey, nameOver=atlasName, walked=akey)
+                        size=atlasSize, keyed=atlasKey, nameOver=atlasName, heedTo=atlasHeed, walked=akey)
                   // ---- end Atlas
                 else
                   // The hopper: where everything comes from. Its key lifts every mesh, so it sits flush

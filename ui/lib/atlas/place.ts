@@ -9,6 +9,7 @@
 //                exemplars as rows that open, each counted to where it ends so the view drops whole rows to fit
 //
 // Pure apart from what it reads of the loaded atlas, the corpus and the sift.
+import { isPreamble } from '../opening';
 import type { Result } from '../../app.contract.d.ts';
 import type { Conversation } from '../corpus';
 import { HELD, type Targets } from '../field/store';
@@ -127,8 +128,8 @@ const TITLE = CARD.width - 2 * CARD.border - CARD.rowLeft - CARD.rowRight - CARD
  * Harness preambles: an opening that begins so is the harness's, not a title (ruling G6 puts this list in
  * lib/opening.ts for the whole app; until it lands there the card keeps it here).
  */
-const PREAMBLES = ['Warmup', '/clear', '[SUGGESTION MODE', '<environment_context>', '<command-name>', '<teammate-message>', '<recommended_plugins>', '# AGENTS.md', 'This session is being continued', 'Implement the following plan'];
-export const isPreamble = (t: string): boolean => PREAMBLES.some((p) => t.startsWith(p));
+// The harness preambles are one list, in lib/opening.ts (the sheet's titles reject them too).
+export { isPreamble };
 
 /** The first words of `s`, whole, that fit `fits` ('' when not even the first does): never an ellipsis. */
 export function firstWords(s: string, fits: (t: string) => boolean): string {

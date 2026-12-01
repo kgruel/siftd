@@ -589,3 +589,8 @@ component LoupeCard
           text lens.agents color="ink.soft" flex="none" display=(lens.agents != "" ? "block" : "none")
           text lens.errors color="ink.soft" flex="none" display=(lens.errors != "" ? "block" : "none")
           text `⑂ ${lens.branch}` color="ink.mute" flex="none" display=(lens.branch != "" ? "block" : "none")
+      // On the atlas: the place the grain is in, its square and size (`IN vertex / tick · D5 · 734`); broken at its
+      // spaces onto as many 13 px lines as lens.placeLines counts, never cut.
+      row align-items="baseline" gap=6 margin-top=4 flex="none" display=(lens.place != "" ? "flex" : "none") testId="loupe-place"
+        text "in" class=Stamp color="kept.ink" flex="none"
+        text lens.place class=Fact font-size=11 line-height="13px" height=(13 * lens.placeLines) white-space="pre-line" color="ink.soft" min-width=0

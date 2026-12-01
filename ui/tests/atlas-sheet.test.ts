@@ -3,22 +3,23 @@
 // The wire and the sources are tests/atlas.test.ts; the mesh is tests/atlas-mesh.test.ts.
 import { expect, test } from 'bun:test';
 import { COLLAR, between, clampCentre, ease, extentOf, fitScale, frameBox, toPxX, toPxY, toSheetX, toSheetY, viewOf, zoomAbout, type View } from '../lib/atlas/view';
-import { LIT, PLAIN, SHADE, cellFor, chaikin, contours, densityAt, densityGrid, facingOf, isIndex, levelsUpTo, peaksOf, reliefOf, sampleAt, simplify, zoomMaxOf } from '../lib/atlas/relief';
-import { CLEARING_HIDES, figureRoom, fitTitle, labelsAt, leaderOf, nameBlock, nameParts, ownersOf, placeNames, segmentInBox, segmentsCross, termLines, trackOf, wordSpace, type Label, type Pieces, type PlaceIn, type ViewChance } from '../lib/atlas/names';
+import { LIT, PLAIN, SHADE, spansOf, cellFor, chaikin, contours, densityAt, densityGrid, facingOf, isIndex, levelsUpTo, peaksOf, reliefOf, sampleAt, simplify, zoomMaxOf } from '../lib/atlas/relief';
+import { CLEARING_HIDES, TITLE_MAX, figureRoom, labelsAt, leaderOf, nameBlock, nameParts, ownersOf, placeNames, precede, segmentInBox, segmentsCross, termLines, titleSettings, titled, trackOf, wordSpace, type Label, type Pieces, type PlaceIn, type ViewChance } from '../lib/atlas/names';
 import { veilOf } from '../lib/atlas/draw-sizes';
-import { sheetView, shownOf } from '../lib/atlas/sources';
+import { placeLineOf, sheetView, shownOf } from '../lib/atlas/sources';
+import { isPreamble } from '../lib/opening';
 import { buildGrid } from '../lib/field/grid';
 import { claimOf, closeClaim, papersOf } from '../lib/atlas/claim';
 import { CLAIM_MAX, claimToken, inPolygon, readAtlasToken } from '../lib/atlas/mesh';
 import { corpusOf, costSteps, keeps, UNPRICED } from '../lib/atlas/sheet';
-import { claimsIn, drawAttention, drawGrains, heldOf, CONTOUR, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
+import { blot, claimsIn, drawAttention, drawGrains, heldOf, CONTOUR, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
 import { paint } from '../lib/field/palette';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { oklchOf, PAPER, LIGHT } from '../lib/field/palette';
 import { squareOf, toAtlas } from '../lib/atlas/data';
 import { blankTargets, HELD } from '../lib/field/store';
-import { monoWidth, stampWidth } from '../lib/type';
+import { monoWidth, sansWidth, stampWidth } from '../lib/type';
 import { ATLAS_WIRE as WIRE } from './fixtures';
 
 // canon() as app.contract writes it: a token lowercased, its spaces taken out.
@@ -186,8 +187,8 @@ test('a name stamps its workspace only when it begins with it; any other name is
   expect(b.h).toBe(12 + 1 + 13 + 7);
   expect(nameBlock('', 'lean / interop', '61', 0).h).toBe(13 + 7);
   expect(nameBlock('SIFTD', 'pan', '93', 4, 22).h).toBe(24 + 1 + 13 + 7);
-  expect(fitTitle('short')).toBe('short');
-  expect(fitTitle('word '.repeat(80)).endsWith('…')).toBe(true);
+  expect(titleSettings('short').map((t) => t.text)).toEqual(['short']);
+  expect(titleSettings('word '.repeat(80)).every((t) => !t.text.includes('…'))).toBe(true);
 });
 
 // A sheet for the names: a dense block of grains (sheet units 300 to 414 by 200 to 314) and a small island at 700, 300.
@@ -707,4 +708,83 @@ test('the ground is re-cut with zoom: sampled at the survey cell halved or doubl
   // The deepest zoom: the map's shorter side still spans six bandwidths.
   expect(zoomMaxOf(9, 1.15, 724)).toBeCloseTo(724 / (6 * 9 * 1.15), 9);
   expect(zoomMaxOf(9, 1.15, 50)).toBe(2);
+});
+
+test('the place of attention prints its name ahead of every other, on a clearing if need be; without it the names are as they were', () => {
+  // A summit in the middle of a wide block: no open ground within reach, so only a clearing names it.
+  const all = [P(3, 'deep / inland', '', 40, 417, 317, 0), P(5, 'lean / interop', 'core', 9, 705, 305, 2)];
+  const hits = gridOf(WIDE);
+  const v: View = { cx: 500, cy: 400, k: 1, w: 1000, h: 800 };
+  const before = labelsAt(v, [], [], 1, hits, 4.8, null);
+  expect(before).toEqual([]);
+  const got = precede(v, before, all[0]!, all, hits, 4.8, null, 2);
+  expect(got.map((l) => [l.place, l.clearing])).toEqual([[3, true]]);
+  // A printed name in its way steps aside while it has attention.
+  const inWay: Label = { ...got[0]!, key: 'p5', place: 5, x: all[0]!.x, y: all[0]!.y, clearing: false };
+  expect(precede(v, [inWay], all[0]!, all, hits, 4.8, null, 2).map((l) => l.place)).toEqual([3]);
+  // A place already printed keeps its place, and the others theirs.
+  expect(precede(v, got, all[0]!, all, hits, 4.8, null, 2)).toEqual(got);
+  // A place whose summit is out of view is not printed.
+  expect(precede(v, [], P(8, 'far / away', '', 5, 5000, 5000, 1), all, hits, 4.8, null, 2)).toEqual([]);
+});
+
+test('the sheet prints the attended name and lets it go: with attention gone the labels are exactly as before', () => {
+  const a = toAtlas(WIRE, 27);
+  const names = (attend: number) => sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '', attend).labels.filter((l) => l.kind === 'place');
+  const rest = names(-1);
+  expect(rest.length).toBeGreaterThan(0);
+  for (const p of a.clusters) {
+    const lit = names(p.id);
+    // A printed name stays printed while it has attention; and with attention gone every name is where it was.
+    if (rest.some((l) => l.place === p.id)) expect(lit.some((l) => l.place === p.id)).toBe(true);
+    expect(sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '', p.id).heed).toBe(p.id);
+    expect(names(-1)).toEqual(rest);
+  }
+});
+
+test('the loupe card says the place a grain is in: its name, square and size, broken at spaces, never cut', () => {
+  const a = toAtlas(WIRE, 28);
+  const p = a.cluster.findIndex((c) => c >= 0);
+  const c = a.clusters.find((q) => q.id === a.cluster[p])!;
+  const one = placeLineOf(a, p, 1000);
+  expect(one.lines).toBe(1);
+  expect(one.text.startsWith(`${c.name} · `)).toBe(true);
+  expect(one.text.endsWith(` · ${c.size}`)).toBe(true);
+  // A narrow room breaks it at spaces: every word whole, nothing dropped.
+  const narrow = placeLineOf(a, p, 40);
+  expect(narrow.lines).toBeGreaterThan(1);
+  expect(narrow.text.split('\n').join(' ')).toBe(one.text);
+  // A grain in no place says nothing.
+  const lone = a.cluster.findIndex((q) => q < 0);
+  if (lone >= 0) expect(placeLineOf(a, lone, 1000)).toEqual({ text: '', lines: 0 });
+});
+
+test('a closed ring under three strokes across is not drawn; a larger ring and an open line are', () => {
+  // By Day an ordinary ring's heaviest stroke is 2 px: 6 px across is the least drawn.
+  expect(blot(5.9, 1, 2)).toBe(true);
+  expect(blot(6, 1, 2)).toBe(false);
+  expect(blot(3, 2, 2)).toBe(false);
+  expect(blot(0, 1, 2)).toBe(false);
+  // The contours know each ring's larger side, and 0 for an open line.
+  const ring = [0, 0, 4, 0, 4, 2, 0, 2, 0, 0], open = [0, 0, 10, 0, 10, 10];
+  const span = spansOf(Float32Array.from([...ring, ...open]), Int32Array.from([0, 5, 8]));
+  expect([...span]).toEqual([4, 0]);
+});
+
+test('a title is fitted to the room found for it: whole, or its first words whole on two lines or one, never an ellipsis; a harness preamble is no title', () => {
+  expect(titleSettings('short').map((t) => t.text)).toEqual(['short']);
+  const long = titleSettings('word '.repeat(80));
+  expect(long.length).toBe(2);
+  expect(long[0]!.text.split('\n').length).toBe(2);
+  expect(long[1]!.text.split('\n').length).toBe(1);
+  for (const t of long) {
+    expect(t.text).not.toContain('…');
+    for (const line of t.text.split('\n')) expect(sansWidth(line, 12, 500)).toBeLessThanOrEqual(TITLE_MAX);
+    expect(t.h).toBe(t.text.split('\n').length * 15 + 4);
+  }
+  for (const p of ['Warmup', '/clear', '[SUGGESTION MODE: Suggest the next', '<environment_context> cwd here', '<command-name>/model</command-name> x', '<teammate-message> from a peer', '<recommended_plugins> a b c', '# AGENTS.md for the whole repo', 'This session is being continued from a previous', 'Implement the following plan: # the plan']) {
+    expect(isPreamble(p)).toBe(true);
+    expect(titled(p)).toBe(false);
+  }
+  expect(titled('Fix the warmup in the scheduler')).toBe(true);
 });

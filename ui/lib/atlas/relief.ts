@@ -159,6 +159,21 @@ export interface Lines {
   segments: number;
   /** Per polyline, 1 when it is a summit's ring: a closed ring with no ring of the next level inside it. */
   top: Uint8Array;
+  /** Per polyline, a closed ring's larger side (sheet units), 0 for an open line: a ring too small for its stroke is not drawn (draw.ts `blot`). */
+  span: Float32Array;
+}
+
+/** Each closed ring's larger side (sheet units); 0 for an open line. */
+export function spansOf(xy: Float32Array, start: Int32Array): Float32Array {
+  const n = start.length - 1, out = new Float32Array(n);
+  for (let q = 0; q < n; q++) {
+    const a = start[q]!, b = start[q + 1]! - 1;
+    if (b <= a + 2 || xy[2 * a] !== xy[2 * b] || xy[2 * a + 1] !== xy[2 * b + 1]) continue;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = a; i <= b; i++) { const x = xy[2 * i]!, y = xy[2 * i + 1]!; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    out[q] = Math.max(x1 - x0, y1 - y0);
+  }
+  return out;
 }
 
 // The 16 cases: corners tl=8, tr=4, br=2, bl=1 above the level; edges top 0, right 1, bottom 2, left 3.
@@ -354,7 +369,7 @@ export function contours(g: Grid, levels: readonly number[], tol: number, ground
   });
   start.push(xy.length / 2);
   const XY = Float32Array.from(xy), S = Int32Array.from(start), L = Uint8Array.from(level);
-  return { xy: XY, start: S, level: L, step: Uint8Array.from(step), segments, top: summitsOf(XY, S, L) };
+  return { xy: XY, start: S, level: L, step: Uint8Array.from(step), segments, top: summitsOf(XY, S, L), span: spansOf(XY, S) };
 }
 
 /** Which polylines are a summit's ring: closed, and holding no polyline of the next level (its first vertex) inside. */
