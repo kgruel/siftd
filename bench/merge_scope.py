@@ -302,6 +302,7 @@ def _copy_anchor(name: str) -> tuple[Path, float]:
         src = Path(str(SERVER_DB) + suffix) if suffix else SERVER_DB
         if src.exists():
             shutil.copy2(src, target)
+            target.chmod(0o644)
         elif suffix == "-wal":
             Path(str(dest) + suffix).write_bytes(b"")
     return dest, (time.perf_counter() - started) * 1000
