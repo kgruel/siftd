@@ -327,7 +327,7 @@ component AtlasPage
           // The grain under the pointer, said in full on the loupe's card: mounted in a wrapper of its own.
           view position="absolute" left=0 top=0 width=0 height=0 z-index=5 pointer-events="none" aria-hidden=true
             if at.id != "" and not adown and not claimDrag
-              LoupeCard(lens=at, still=still)
+              LoupeCard(lens=at, still=still, factPx=11)
 
       // The margin: the title block, the legend, the gazetteer (or a claim's papers while one is drawn).
       column flex="none" width=304 min-height=0 gap=14 box-sizing="border-box" testId="atlas-margin"

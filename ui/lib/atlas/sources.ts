@@ -10,7 +10,7 @@
 import type { Result, Sources } from '../../app.contract.d.ts';
 import { kinOf, loadCorpus, type Conversation } from '../corpus';
 import { compact, dollars, longWhen } from '../format';
-import { CARD, fitCard, roomOf } from '../field/card';
+import { ATLAS_FACT_PX, CARD, fitCard, roomOf } from '../field/card';
 import { monoWidth } from '../type';
 import { HELD, targetsFor, type Targets } from '../field/store';
 import { harnessKey, harnessName } from '../table';
@@ -529,7 +529,7 @@ function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
       agents: kids > 0 ? `◆${kids} sub-agent${kids === 1 ? '' : 's'}` : c.kin === 'subagent' ? `sub-agent${c.agent !== '' ? `: ${c.agent}` : ''}` : '',
       errors: c.errors > 0 ? `${c.errors}† failed call${c.errors === 1 ? '' : 's'}` : '',
       branch: c.branch,
-    });
+    }, ATLAS_FACT_PX);
     // The place the grain is in (G4): `IN vertex / tick · D5 · 734`, on as many lines as its words take.
     const pl = placeLineOf(a, p, roomOf(fitted.w) - PLACE_STAMP);
     const ch = fitted.h + (pl.lines > 0 ? PLACE_GAP + pl.lines * CARD.row : 0);

@@ -7,7 +7,7 @@
 // lifted slab's 4 px offset (`Slab`: the sun's solid shadow by Day, a wireframe in `line.strong` by
 // Night, as every slab's), padding 12 by 14, at most 320 wide, in three tiers: a stamped
 // eyebrow (`LOUPE`, the harness, the model) in kept.ink; the title in Schibsted Grotesk 600 at
-// 14 px, up to two lines; telemetry in Martian Mono at 10 px (cost in ink, cache share in moss).
+// 14 px, up to two lines; telemetry in Martian Mono at 10 px, 11 on the atlas (cost in ink, cache share in moss).
 // It never cuts a word or a number: a fact is shown whole or dropped whole, in a set order.
 import { LOUPE_W } from './lens';
 import { MONO_EM, sansWidth, stampWidth } from '../type';
@@ -20,8 +20,8 @@ export const CARD = {
   border: 1.5, padX: 14, padY: 12,
   /** Tier heights (line heights; the eyebrow's the Stamp face's own size and 2 px) and the gaps between tiers and telemetry rows. */
   eyebrow: STAMP_PX + 2, title: 18, row: 13, gapEyebrow: 6, gapTitle: 5, gapRow: 2,
-  /** The title's type, the telemetry's advance (Martian Mono at 10 px), the gaps between facts. */
-  titlePx: 14, fact: MONO_EM * 10, gapFacts: 10,
+  /** The title's type, the gaps between facts (the telemetry's advance is Martian Mono's at FACT_PX). */
+  titlePx: 14, gapFacts: 10,
   /**
    * The eyebrow: a `·` between its stamps (Martian Mono at 9 px, 5.85 px, centred in a 6 px box so the
    * stamps after it still start on whole pixels), with this gap each side (the view's row gap: 5, since
@@ -47,13 +47,15 @@ export interface CardFacts {
 }
 
 const join = (parts: number[], gap: number) => parts.reduce((s, w) => s + w, 0) + gap * Math.max(0, parts.length - 1);
-const mono = (s: string) => [...s].length * CARD.fact;
+/** The telemetry's size: 10 px on the pan's card; the atlas's card sets it at 11 (R5-5), the sheet's small text. */
+export const FACT_PX = 10, ATLAS_FACT_PX = 11;
+const mono = (px: number) => (s: string) => [...s].length * MONO_EM * px;
 const dotted = () => CARD.dot + 2 * CARD.gapDot;
 export const eyebrowWidth = (f: CardFacts) =>
   stampWidth('LOUPE') + (f.via !== '' ? dotted() + stampWidth(f.via) : 0) + (f.model !== '' ? dotted() + CARD.mark + stampWidth(f.model) : 0);
-export const metaWidth = (f: CardFacts) => join([f.workspace, f.when, f.took].filter((s) => s !== '').map(mono), CARD.gapFacts);
-export const figuresWidth = (f: CardFacts) => join([f.tokens, f.cost, f.cache].filter((s) => s !== '').map(mono), CARD.gapFacts);
-export const lineageWidth = (f: CardFacts) => join([f.agents, f.errors, f.branch !== '' ? `⑂ ${f.branch}` : ''].filter((s) => s !== '').map(mono), CARD.gapFacts);
+export const metaWidth = (f: CardFacts, px = FACT_PX) => join([f.workspace, f.when, f.took].filter((s) => s !== '').map(mono(px)), CARD.gapFacts);
+export const figuresWidth = (f: CardFacts, px = FACT_PX) => join([f.tokens, f.cost, f.cache].filter((s) => s !== '').map(mono(px)), CARD.gapFacts);
+export const lineageWidth = (f: CardFacts, px = FACT_PX) => join([f.agents, f.errors, f.branch !== '' ? `⑂ ${f.branch}` : ''].filter((s) => s !== '').map(mono(px)), CARD.gapFacts);
 
 /** How many lines a title takes at `room` px, wrapping at spaces (at most `max`; a word wider than a line takes one of its own). */
 export function titleLines(title: string, room: number, max = 2): number {
@@ -76,16 +78,17 @@ export interface FittedCard { facts: CardFacts; w: number; h: number; lines: num
  * title on one line; else the widest, where the eyebrow drops the harness, the first row drops the
  * duration and then the workspace, and the third drops the branch, then the failures, then the
  * lineage, until each fits on its one line. Nothing is ever cut inside a word or a number; the title
- * takes a second line, and only past that ends in an ellipsis. Its height follows from its lines.
+ * takes a second line, and only past that ends in an ellipsis. Its height follows from its lines. `px`: the
+ * telemetry's size (its rows stay 13 px).
  */
-export function fitCard(f: CardFacts): FittedCard {
-  const fits = (g: CardFacts, room: number) => eyebrowWidth(g) <= room && metaWidth(g) <= room && figuresWidth(g) <= room && lineageWidth(g) <= room;
+export function fitCard(f: CardFacts, px = FACT_PX): FittedCard {
+  const fits = (g: CardFacts, room: number) => eyebrowWidth(g) <= room && metaWidth(g, px) <= room && figuresWidth(g, px) <= room && lineageWidth(g, px) <= room;
   let w: number = CARD.max;
   for (const cw of CARD.widths) if (fits(f, roomOf(cw)) && titleLines(f.title, roomOf(cw)) === 1) { w = cw; break; }
   const room = roomOf(w), out = { ...f };
   for (const k of EYEBROW_DROP) { if (eyebrowWidth(out) <= room) break; out[k] = ''; }
-  for (const k of META_DROP) { if (metaWidth(out) <= room) break; out[k] = ''; }
-  for (const k of FACTS_DROP) { if (lineageWidth(out) <= room) break; out[k] = ''; }
+  for (const k of META_DROP) { if (metaWidth(out, px) <= room) break; out[k] = ''; }
+  for (const k of FACTS_DROP) { if (lineageWidth(out, px) <= room) break; out[k] = ''; }
   const lines = titleLines(out.title, room);
   const lineage = out.agents !== '' || out.errors !== '' || out.branch !== '';
   const rows = lineage ? 3 : 2;

@@ -561,6 +561,8 @@ component LoupeCard
   props
     lens: Lens
     still: bool
+    // The telemetry's size (lib/field/card.ts `fitCard` counts at it): 10 on the pan, 11 on the atlas (R5-5).
+    factPx: number
   view
     column position="absolute" left=0 top=0 width=lens.w height=lens.h box-sizing="border-box" z-index=5 pointer-events="none" aria-hidden=true testId="loupe-card"
       translate=`${lens.cx}px ${lens.cy}px`
@@ -576,7 +578,7 @@ component LoupeCard
             Mark(name=lens.by, size=10)
           text lens.model class=Stamp color="kept.ink"
       text lens.title font-size=14 font-weight=600 line-height="18px" height=(18 * lens.lines) flex="none" margin-top=6 color="ink" line-clamp=lens.lines overflow="hidden" testId="loupe-title"
-      column gap=2 margin-top=5 flex="none" class=Meta
+      column gap=2 margin-top=5 flex="none" class=Meta font-size=factPx
         row align-items="center" column-gap=10 height=13 white-space="nowrap" min-width=0
           text lens.workspace color="ink.soft" flex="none" display=(lens.workspace != "" ? "block" : "none")
           text lens.when color="ink.mute" flex="none"

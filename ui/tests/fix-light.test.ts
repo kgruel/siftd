@@ -243,6 +243,23 @@ group('the hover card never cuts its own text', () => {
     expect(fitCard(facts()).lineage).toBe(true);
     expect(fitCard(facts()).h - one.h).toBe(CARD.row + CARD.gapRow);
   });
+
+  test('the atlas\'s card is read, so its telemetry is 11 px, counted at 11, its rows and height unchanged (R5-5)', () => {
+    const f = facts();
+    // Each line counted at the 11 px advance (0.65 em: 7.15 px a letter).
+    expect(metaWidth(f, 11)).toBeCloseTo([f.workspace, f.when, f.took].reduce((w, s) => w + [...s].length * 7.15, 0) + 2 * 10, 6);
+    const at10 = fitCard(f), at11 = fitCard(f, 11);
+    // Wider letters take a wider card (or drop a fact whole), never a taller one.
+    expect(at11.w).toBeGreaterThanOrEqual(at10.w);
+    expect(at11.h).toBe(at10.h);
+    for (const [line, px] of [[metaWidth, 11], [figuresWidth, 11], [lineageWidth, 11]] as const) expect(line(at11.facts, px)).toBeLessThanOrEqual(roomOf(at11.w));
+    // The view sets what is counted: the atlas's LoupeCard at 11, the pan's at 10.
+    const read = (f: string) => require('node:fs').readFileSync(require('node:path').join(import.meta.dir, '..', f), 'utf8') as string;
+    expect(read('parts.contract')).toContain('column gap=2 margin-top=5 flex="none" class=Meta font-size=factPx');
+    expect(read('atlas.contract')).toContain('LoupeCard(lens=at, still=still, factPx=11)');
+    expect(read('app.contract')).toContain('LoupeCard(lens=lens, still=still, factPx=10)');
+    expect(read('lib/atlas/sources.ts')).toContain('}, ATLAS_FACT_PX);');
+  });
 });
 
 group('the crest takes its colour from the band under it', () => {

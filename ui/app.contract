@@ -1539,7 +1539,7 @@ component App
                     if lens.id != "" and not reading and not weighing and not down
                       // The card (parts.contract `LoupeCard`, shared with the atlas): its size and place are counted, so the
                       // leader on the loupe's canvas meets its corner.
-                      LoupeCard(lens=lens, still=still)
+                      LoupeCard(lens=lens, still=still, factPx=10)
                       // On the plate the crosshair runs on to the cost scale: past the loupe's canvas (which draws it as far
                       // as it reaches) a hairline, and where it meets the scale the cost, stamped. They move with the grain only.
                       if lens.cross and arrange == "plate"
