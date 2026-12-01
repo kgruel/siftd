@@ -24,7 +24,7 @@ from siftd.domain.search_types import (
     SearchView,
 )
 from siftd.errors import UserInputError
-from siftd.storage.filters import EVENT_TAG_KINDS
+from siftd.storage.filters import ELEMENT_TAG_KINDS, EVENT_TAG_KINDS
 from siftd.storage.queries import (
     ExchangeRow,
     fetch_all_conversation_ids,
@@ -147,6 +147,7 @@ def search_similar(
     limit: int = 10,
     conversation_ids: set[str] | None = None,
     include_embeddings: bool = False,
+    exclude_conversation_ids: set[str] | None = None,
 ) -> list[dict]:
     """Search for similar chunks in the embeddings database.
 
@@ -156,6 +157,10 @@ def search_similar(
         limit: Maximum results to return.
         conversation_ids: Optional set of conversation IDs to filter by.
         include_embeddings: If True, include embedding vectors in results.
+        exclude_conversation_ids: Optional set of conversation IDs to mask out.
+            Cheaper than subtracting them from ``conversation_ids`` when the
+            positive scope would then cover most of the corpus: storage masks
+            scores instead of gathering rows into a second matrix.
 
     Returns:
         List of result dicts with score, chunk_id, conversation_id, text, etc.
@@ -168,6 +173,7 @@ def search_similar(
         limit=limit,
         conversation_ids=conversation_ids,
         include_embeddings=include_embeddings,
+        exclude_conversation_ids=exclude_conversation_ids,
     )
 
 
@@ -476,10 +482,18 @@ def enrich_tags(conn: sqlite3.Connection, results: list[SearchChunk]) -> None:
     if not event_ids:
         return
     placeholders = ",".join("?" * len(event_ids))
+    elements = ",".join(f"'{kind}'" for kind in sorted(ELEMENT_TAG_KINDS))
+    # The kind predicate is load-bearing, not decorative: the index is
+    # (target_kind, target_id), so filtering on target_id alone cannot use it and
+    # the read becomes a scan of every tag assignment (82 ms on the production
+    # anchor, for ten ids). A chunk's event_id is an event, and events are exactly
+    # these kinds — ULIDs are unique across tables, so the predicate can only
+    # exclude rows that could never have matched.
     rows = conn.execute(
         f"SELECT ta.target_id, tg.name FROM tag_assignments ta "
         f"JOIN tags tg ON tg.id = ta.tag_id "
-        f"WHERE ta.target_id IN ({placeholders}) ORDER BY tg.name",
+        f"WHERE ta.target_id IN ({placeholders}) "
+        f"AND ta.target_kind IN ({elements}) ORDER BY tg.name",
         event_ids,
     ).fetchall()
     by_id: dict[str, list[str]] = {}
@@ -2160,7 +2174,11 @@ def _capture_search(
             return None
 
         from siftd.api._search_log_capture import resolve_issuer_and_session
-        from siftd.storage.search_log import SearchEventFingerprint, record_search
+        from siftd.storage.search_log import (
+            SearchEventFingerprint,
+            capture_connection,
+            record_search,
+        )
         from siftd.storage.sqlite import open_database
 
         fp = SearchEventFingerprint(fp_mode=mode)
@@ -2185,7 +2203,13 @@ def _capture_search(
             cid for r in sv.results if (cid := r.get("conversation_id"))
         ]
 
-        conn = open_database(db_path, read_only=False)
+        # One row into one table does not need the create-if-missing chain (~250
+        # statements and a write lock, on a command the user waits on). The full open
+        # is the fallback for a database this build has never written.
+        conn, needs_full_open = capture_connection(db_path)
+        if needs_full_open:
+            conn.close()
+            conn = open_database(db_path, read_only=False)
         try:
             return record_search(
                 conn,

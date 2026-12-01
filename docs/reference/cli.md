@@ -85,16 +85,16 @@ examples:
 siftd > search
 Search conversations (auto-selects FTS5 or semantic based on embed.backend)
 
-usage: siftd search [-h] [--history [N]] [-w SUBSTR] [-m NAME] [--since DATE]
-                    [--before DATE] [-l NAME] [--all-tags NAME] [--no-tag NAME]
-                    [--on KIND] [-t NAME] [--tool-tag NAME] [--owner USER]
-                    [--json] [-n LIMIT] [-F] [-v] [--format NAME]
-                    [--around PHRASE] [--turns A:B] [--select SELECTOR]
-                    [--sort ORDER] [--view VIEW] [--refs [FILES]]
-                    [--mode ENGINE] [--recall N] [--threshold SCORE] [--raw-fts]
-                    [--no-diversity] [--lambda FLOAT] [--recency]
-                    [--recency-half-life DAYS] [--recency-max-boost MULT]
-                    [--no-exclude-active] [--include-derivative] [query ...]
+usage: siftd search [-h] [-w SUBSTR] [-m NAME] [--since DATE] [--before DATE]
+                    [-l NAME] [--all-tags NAME] [--no-tag NAME] [--on KIND]
+                    [-t NAME] [--tool-tag NAME] [--owner USER] [--json]
+                    [-n LIMIT] [-F] [-v] [--format NAME] [--around PHRASE]
+                    [--turns A:B] [--select SELECTOR] [--sort ORDER]
+                    [--view VIEW] [--refs [FILES]] [--mode ENGINE] [--recall N]
+                    [--threshold SCORE] [--raw-fts] [--no-diversity]
+                    [--lambda FLOAT] [--recency] [--recency-half-life DAYS]
+                    [--recency-max-boost MULT] [--no-exclude-active]
+                    [--include-derivative] [--history [N] | query ...]
 
 ARGUMENTS
   query  Natural language search query
@@ -468,7 +468,8 @@ siftd > ingest
 Ingest logs from all sources
 
 usage: siftd ingest [-h] [-q | -v] [-p DIR] [-a NAME] [--json] [--import PATH]
-                    [--no-fetch] [--rebuild-fts] [--reparse] [--force]
+                    [--no-fetch] [--rebuild-fts] [--rebuild-rollups] [--reparse]
+                    [--force]
 
 OPTIONS
   -q, --quiet         Only show totals line
@@ -479,6 +480,8 @@ OPTIONS
   --import PATH       Import an export file or folder (repeatable)
   --no-fetch          Skip explicit imports
   --rebuild-fts       Rebuild FTS index from existing data (skips ingestion)
+  --rebuild-rollups   Rebuild the usage rollups from existing data (skips
+                      ingestion)
   --reparse           Re-parse already-ingested sources even when unchanged, so
                       an adapter fix reaches stored conversations. Tags and
                       ownership carry over; a conversation that would lose

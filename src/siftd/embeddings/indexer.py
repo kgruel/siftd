@@ -32,6 +32,7 @@ from siftd.errors import DriftError
 from siftd.paths import db_path as default_db_path
 from siftd.paths import embeddings_db_path as default_embed_path
 from siftd.storage.embeddings import (
+    IndexSchemaTooOld,
     chunk_count,
     chunk_counts_by_type,
     clear_all,
@@ -39,6 +40,7 @@ from siftd.storage.embeddings import (
     delete_indexed_conversations,
     get_indexed_state,
     get_meta,
+    migrate_schema,
     open_embeddings_db,
     set_meta,
     store_chunk,
@@ -49,8 +51,11 @@ from siftd.storage.sqlite import open_database
 
 # Bump when index_meta keys or chunk/state table structure changes incompatibly.
 # Version 1: initial (chunks + index_meta; broken append detection).
-# Version 2: indexed_state fingerprints + widened source_ids (rebuild-only, no migration).
-SCHEMA_VERSION = 2
+# Version 2: indexed_state fingerprints + widened source_ids (upgrades to v3 in place).
+# Version 3: chunk_events (event→chunk bridge as an index instead of a per-process
+#            JSON decode). Derived data: the version gate forces a rebuild, which is
+#            the migration.
+SCHEMA_VERSION = 3
 
 _BATCH_SIZE = 64
 
@@ -160,7 +165,10 @@ def build_embeddings_index(
                 print("Clearing existing index...")
             clear_all(embed_conn)
         else:
-            _validate_incremental_compat(embed_conn, backend)
+            upgrade = _validate_incremental_compat(embed_conn, backend)
+            if upgrade and verbose:
+                print(f"Upgraded the embeddings index in place (schema {upgrade}); "
+                      f"no re-embedding.")
             # Incremental on an existing index — the index's stored dimension IS the
             # expectation. A remote backend that hasn't learned its width yet (None) is
             # seeded from it, so the RemoteBackend's own response validation enforces the
@@ -205,6 +213,10 @@ def build_embeddings_index(
             embed_conn.commit()
 
             if not to_index:
+                if n_removed or rebuild:
+                    from siftd.storage.vector_sidecar import refresh as refresh_vector_sidecar
+
+                    refresh_vector_sidecar(embed_conn, embed_db, verbose=verbose)
                 total = chunk_count(embed_conn)
                 if verbose and n_removed:
                     print(f"Pruned {n_removed} chunk(s) from {len(to_prune)} removed conversation(s).")
@@ -300,9 +312,19 @@ def build_embeddings_index(
                 upserted.add(cid)
         set_meta(embed_conn, "built_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
 
+        # The float32 vector sidecar (see storage/vector_sidecar.py): appends the
+        # rows this run added when the file's prefix survived, rewrites otherwise.
+        # A replaced conversation shifts every later row, and leaving the file
+        # stale would charge every search the streamed SQLite load until a
+        # rebuild, so there is no third outcome.
+        from siftd.storage.vector_sidecar import refresh as refresh_vector_sidecar
+
+        sidecar = refresh_vector_sidecar(embed_conn, embed_db, verbose=verbose)
+
         total = chunk_count(embed_conn)
         if verbose:
-            print(f"Done. Index has {total} chunks ({backend.name}, dim={backend.dimension}).")
+            print(f"Done. Index has {total} chunks ({backend.name}, dim={backend.dimension})."
+                  + ("" if sidecar in ("skipped",) else f" Vector sidecar: {sidecar}."))
 
         return IndexStats(
             chunks_added=n_added,
@@ -392,26 +414,40 @@ def _filter_conversations_with_tool_calls(conn, conversation_ids: set[str]) -> s
     return keep
 
 
-def _validate_incremental_compat(conn, backend) -> None:
+def _validate_incremental_compat(conn, backend) -> str | None:
     """Guard an incremental build against a stale/undescribed/mismatched index.
 
-    Empty indexes (first build) always pass. A v1 (or version-less) index is derived
-    data with no migration — rebuild. Chunks present with no identity metadata, or a
-    backend/model that differs from the stored one, are also rebuild/config situations,
-    never a silent mix.
+    Empty indexes (first build) always pass. An *older but described* index is
+    upgraded in place when a step exists (v2 → v3 adds the `chunk_events` bridge,
+    which is derived from data already in the file — no re-embedding); a v1 or
+    version-less index is derived data with no derivable identity, so it still
+    needs ``--rebuild``. Chunks present with no identity metadata, or a
+    backend/model that differs from the stored one, are rebuild/config
+    situations, never a silent mix.
+
+    Returns the upgrade it performed (``"2→3"``), or None.
     """
     if chunk_count(conn) == 0:
-        return
+        return None
 
     stored_schema = get_meta(conn, "schema_version")
     stored_backend = get_meta(conn, "backend")
     stored_model = get_meta(conn, "model")
 
-    if stored_schema is None or int(stored_schema) != SCHEMA_VERSION:
+    upgrade: str | None = None
+    if stored_schema is not None and int(stored_schema) < SCHEMA_VERSION:
+        try:
+            upgrade = migrate_schema(conn, current=SCHEMA_VERSION)
+        except IndexSchemaTooOld as exc:
+            raise IncrementalCompatError(str(exc)) from exc
+    if stored_schema is None or int(stored_schema) > SCHEMA_VERSION or (
+        upgrade is None and int(stored_schema) != SCHEMA_VERSION
+    ):
         stored_ver = stored_schema or "1 (pre-versioning)"
         raise IncrementalCompatError(
             f"Embeddings index needs rebuilding (schema v{stored_ver} → v{SCHEMA_VERSION}).\n\n"
-            f"Embeddings are derived data with no migration path:\n"
+            f"Run `siftd embed` to upgrade a v{SCHEMA_VERSION - 1} index in place;\n"
+            f"an older index has no migration path:\n"
             f"  siftd embed --rebuild"
         )
 
@@ -461,6 +497,8 @@ def _validate_incremental_compat(conn, backend) -> None:
             f"Or rebuild at the current dimension:\n"
             f"  siftd embed --rebuild"
         )
+
+    return upgrade
 
 
 def embed_index_status(

@@ -16,6 +16,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -28,6 +29,14 @@ from siftd.ids import ulid as _ulid
 from siftd.model_names import parse_model_name
 from siftd.storage.attributes import set_attribute
 from siftd.storage.blobs import reset_blob_batch
+from siftd.storage.derived_state import (
+    FTS,
+    ROLLUPS,
+    dirty_scope,
+    ensure_derived_state,
+    is_dirty,
+    mark_dirty,
+)
 from siftd.storage.events import (
     ensure_event_tool_call_triggers,
     ensure_polymorphic_cleanup_triggers,
@@ -36,7 +45,14 @@ from siftd.storage.events import (
     insert_event_response,
     insert_event_tool_call,
 )
-from siftd.storage.fts import ensure_fts_table, index_conversations
+from siftd.storage.fts import (
+    ROWID_ALIGNMENT,
+    ensure_fts_table,
+    index_conversations,
+    mark_rowids_aligned,
+    prune_deleted_conversations,
+    reconcile_fts_state,
+)
 from siftd.storage.links import insert_conversation_link
 from siftd.storage.queries import ensure_workspace_pins_table
 from siftd.storage.search_log import ensure_search_log_tables
@@ -153,10 +169,52 @@ def connect_read_only(
             raise
         conn.close()
         _refuse_immutable_over_unreplayed_sidecars(db_path, e)
-        return sqlite3.connect(
+        conn = sqlite3.connect(
             f"{uri}&immutable=1", uri=True, check_same_thread=check_same_thread, timeout=timeout
         )
+    _apply_reader_pragmas(conn)
     return conn
+
+
+# Reader pragmas. SQLite's default page cache is 2 MiB (512 pages), sized for
+# embedded writers on small databases. siftd's read paths alternate between a
+# selective FTS match plus hydration and per-conversation rollups over a 250 MB -
+# 2 GB database, so statements revisit pages the default evicts.
+#
+# Measured on the 748 MB real-corpus anchor (994 FTS hits / 4.8 MB of text, the
+# page cache dropped before every statement, 3 runs each; re-run with
+# `python bench/reader_pragmas.py --db <anchor>`):
+#
+#   statement              default   8 MiB    64 MiB   mmap 256 MiB  temp=MEMORY
+#   FTS match + join        377-412  384-408  400-423    510-553       363-385
+#   25-hit hydrate          8.4-8.8  8.1-9.0  6.9-8.2   17.8-20.5      8.9-10.8
+#   full content scan       3.56 s   3.58 s   3.45 s     2.89 s        3.44 s
+#   conv -> events rollup   4.3-5.0  2.7-2.8  2.7-2.8    6.3-7.0       4.7-5.5
+#   peak RSS                 22-25    22-31    22-90     23-253         22-25
+#
+# An 8 MiB cache is the only knob that does not regress a shape: it leaves the
+# dominant FTS join and bulk scans alone, halves the rollup, and trims the
+# hydrate - for ~6 MB of RSS. 64 MiB buys nothing more. `mmap_size` was rejected:
+# it wins 19% on a bulk scan and loses 40-140% on every selective shape, which is
+# not Pareto for a tool whose read paths alternate between them. `temp_store`
+# measured nothing and converts a bounded temp file into unbounded anonymous
+# memory on large sorts. Both were in the audit plan; this table is why only one
+# survived. (An earlier version of this comment claimed -13% for the cache on an
+# "FTS match+hydrate join"; that probe joined an integer rowid to a ULID, matched
+# zero rows and timed a full scan per hit. bench/reader_pragmas.py --check prints
+# plans and row counts so that failure cannot recur silently.)
+_READER_PRAGMAS = ("PRAGMA cache_size=-8000",)
+
+
+def _apply_reader_pragmas(conn: sqlite3.Connection) -> None:
+    """Tune a read-only connection for siftd's query shapes (see _READER_PRAGMAS).
+
+    Applied after the open probe so the `immutable=1` fallback gets the same
+    settings. These are session pragmas only; none of them touch the database
+    file, which is why they are safe on a connection SQLite would refuse to write.
+    """
+    for pragma in _READER_PRAGMAS:
+        conn.execute(pragma)
 
 
 # A WAL file is a 32-byte header followed by frames. At or below the header size
@@ -406,7 +464,7 @@ def open_database(
             _migrate_add_file_stat_columns(conn)
             _migrate_add_branch_column(conn)
             ensure_fts_table(conn)
-            ensure_pricing_table(conn)
+            prices_changed = ensure_pricing_table(conn)
             ensure_canonical_tools(conn)
             ensure_content_blobs_table(conn)
             ensure_session_tables(conn)
@@ -414,8 +472,9 @@ def open_database(
             ensure_workspace_pins_table(conn)
             _ensure_git_remote_index(conn)
             _ensure_ingested_files_conversation_index(conn)
-            _ensure_usage_by_conv_model_table(conn)
-            _ensure_conversation_stats_table(conn)
+            usage_changed = _ensure_usage_by_conv_model_table(conn)
+            stats_changed = _ensure_conversation_stats_table(conn)
+            tools_changed = _ensure_tool_usage_table(conn)
             ensure_conversation_owners_table(conn)
             ensure_sync_inbox_table(conn)
             ensure_search_log_tables(conn)
@@ -431,6 +490,35 @@ def open_database(
             ensure_event_tool_call_triggers(conn)
             # Ensure polymorphic cascade-cleanup triggers exist (idempotent).
             ensure_polymorphic_cleanup_triggers(conn)
+
+            # The FTS dirty tripwire, after the migrations that create
+            # `event_content` (v4) — its triggers are attached to that table, so
+            # an older schema reaching this line without the migration would
+            # fail here. A table, trigger or flag row created just now means the
+            # recorded value cannot be trusted, so re-derive it once here
+            # (Θ(event_content), on a write-open that already holds the write
+            # lock). A flag that was already dirty is *not* re-derived: every
+            # index-writing path settles it in the same transaction as its
+            # content writes, so rollback keeps them in step, and re-counting on
+            # every write-open would charge each search's capture open for a
+            # fact a rebuild has to resolve anyway.
+            if ensure_derived_state(conn):
+                # Reconciliation checks coverage, not rowids. Missing triggers
+                # can hide an old writer's unaligned inserts even when FTS is clean.
+                if not is_dirty(conn, ROWID_ALIGNMENT):
+                    mark_dirty(conn, ROWID_ALIGNMENT)
+                reconcile_fts_state(conn)
+                # An empty index has no documents to renumber. Non-empty indexes
+                # get their alignment claim only on a maintenance path.
+                if conn.execute("SELECT 1 FROM content_fts LIMIT 1").fetchone() is None:
+                    mark_rowids_aligned(conn)
+
+            # A changed price re-derives cost for every conversation that uses the
+            # model, not just the ones a later write touches, so it is a rollup
+            # input change the delta path cannot see. An empty or newly grown
+            # derived projection likewise needs maintenance before readers trust it.
+            if usage_changed or stats_changed or tools_changed or prices_changed:
+                mark_dirty(conn, ROLLUPS)
 
             # Stamp schema version after successful migrations
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -624,6 +712,12 @@ def vacuum_database(path: Path) -> None:
     """Compact the file and fully refresh its planner statistics."""
     with closing(open_database(path)) as conn:
         conn.execute("VACUUM")
+        # VACUUM may renumber the rowids of a table without an INTEGER PRIMARY KEY,
+        # and `event_content` has a TEXT one — so a vacuum is exactly the event that
+        # can move content rowids out from under an index that recorded them. Drop
+        # the claim rather than verify it: maintenance can rebuild and re-record it.
+        mark_dirty(conn, ROWID_ALIGNMENT)
+        mark_dirty(conn, FTS)
         refresh_planner_stats(conn, full=True, commit=True)
 
 
@@ -2319,7 +2413,7 @@ def _migrate_v10_cache_tokens(conn: sqlite3.Connection) -> None:
 MIGRATIONS[10] = _migrate_v10_cache_tokens
 
 
-def _project_pricing_reference(conn: sqlite3.Connection) -> None:
+def _project_pricing_reference(conn: sqlite3.Connection) -> int:
     """UPSERT the pricing reference (siftd/data/pricing.toml + user override) into
     the pricing table, keyed by canonical (model name, provider name).
 
@@ -2329,9 +2423,16 @@ def _project_pricing_reference(conn: sqlite3.Connection) -> None:
     out-of-band rows for models the reference doesn't cover untouched. A reference
     name may resolve to several model_ids (spelling variants that backfill_models
     canonicalized to one name) — each is priced.
+
+    The ``DO UPDATE`` carries a ``WHERE`` on the four rates and the provenance: a
+    row already at the reference value is not rewritten. That keeps the dozens of
+    per-open no-op upserts cheap and — since it is what makes a rate change
+    *observable* — lets :func:`ensure_pricing_table` report one. Returns the number
+    of pricing rows inserted or changed (0 on an up-to-date table).
     """
     from siftd.pricing import load_pricing_reference
 
+    before = conn.total_changes
     for e in load_pricing_reference():
         # A model's maker is a price source even when no response names it as the
         # serving provider (a pi-only database never sees "anthropic" serve): give
@@ -2367,14 +2468,26 @@ def _project_pricing_reference(conn: sqlite3.Connection) -> None:
                     cache_creation_per_mtok = excluded.cache_creation_per_mtok,
                     source                  = excluded.source,
                     as_of                   = excluded.as_of
+                WHERE pricing.input_per_mtok          IS NOT excluded.input_per_mtok
+                   OR pricing.output_per_mtok         IS NOT excluded.output_per_mtok
+                   OR pricing.cache_read_per_mtok     IS NOT excluded.cache_read_per_mtok
+                   OR pricing.cache_creation_per_mtok IS NOT excluded.cache_creation_per_mtok
+                   OR pricing.source                  IS NOT excluded.source
+                   OR pricing.as_of                   IS NOT excluded.as_of
                 """,
                 (_ulid(), t["model_id"], t["provider_id"], e.input_per_mtok, e.output_per_mtok,
                  e.cache_read_per_mtok, e.cache_creation_per_mtok, e.source, e.as_of),
             )
+    return conn.total_changes - before
 
 
-def ensure_pricing_table(conn: sqlite3.Connection) -> None:
+def ensure_pricing_table(conn: sqlite3.Connection) -> int:
     """Create the pricing table and project the pricing reference onto it. Idempotent.
+
+    Returns the number of price rows inserted or changed, which is a *derived-tier
+    input change*: cost is computed from this table, so a changed rate makes every
+    conversation that uses the model stale. ``open_database`` flags the rollups
+    dirty on a non-zero return for exactly that reason.
 
     The table is a *projection* of the version-controlled reference (see
     ``siftd.pricing``): prices are UPSERT-applied on every open, never frozen
@@ -2389,6 +2502,7 @@ def ensure_pricing_table(conn: sqlite3.Connection) -> None:
     table is at v10+ shape (cache columns present); on a pre-v10 table it is deferred
     to _migrate_v11's ensure call (after v10 adds the cache columns).
     """
+    changed = 0
     conn.execute("""
         CREATE TABLE IF NOT EXISTS pricing (
             id              TEXT PRIMARY KEY,
@@ -2416,7 +2530,8 @@ def ensure_pricing_table(conn: sqlite3.Connection) -> None:
             if col not in existing:
                 conn.execute(f"ALTER TABLE pricing ADD COLUMN {col} TEXT")
                 existing.add(col)
-        _project_pricing_reference(conn)
+        changed = _project_pricing_reference(conn)
+    return changed
 
 
 def recanonicalize_model_names(conn: sqlite3.Connection, *, commit: bool = False) -> int:
@@ -2677,10 +2792,74 @@ def ensure_content_blobs_table(conn: sqlite3.Connection) -> None:
 # Measured ~1ms on the full schema (67 indexes) at 1M events.
 _ANALYSIS_LIMIT = 400
 
+#: Re-analyze once the file has changed size by this share since the last
+#: analyze. On a 7.8 GB corpus that is ~800 MB of new content between refreshes,
+#: which is where the row-count estimates start to describe a different shape;
+#: below it the planner's join order does not move.
+_PLANNER_GROWTH_SHARE = 0.10
+
+#: ...and at least this often while writes are landing, so a corpus that grows a
+#: little, or shifts distribution without growing, is still refreshed.
+_PLANNER_MAX_AGE_S = 24 * 3600
+
+#: The refresh's own one-row bookkeeping: excluded from the missing-stats sweep,
+#: which would otherwise analyze it on every run to no effect on any plan.
+_PLANNER_STATS_TABLE = "planner_stats"
+
+
+def ensure_planner_stats_table(conn: sqlite3.Connection) -> None:
+    """Create the one-row record of the last planner-statistics refresh."""
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS {_PLANNER_STATS_TABLE} (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            pages INTEGER NOT NULL,
+            analyzed_at INTEGER NOT NULL
+        )
+    """)
+
+
+def _last_planner_stats(conn: sqlite3.Connection) -> tuple[int, int] | None:
+    row = conn.execute(
+        f"SELECT pages, analyzed_at FROM {_PLANNER_STATS_TABLE} ORDER BY id LIMIT 1"
+    ).fetchone()
+    return (int(row[0]), int(row[1])) if row else None
+
+
+def _tables_without_stats(conn: sqlite3.Connection) -> list[str]:
+    """Non-empty tables the planner has no statistics for.
+
+    ``ANALYZE`` records a ``sqlite_stat1`` row per analyzed table (``idx`` NULL)
+    and per index, but nothing at all for an empty table — so "statless and
+    non-empty" is exactly the set a refresh has to cover, and it includes the
+    table that was empty when the last whole-schema analyze ran. Empty tables are
+    skipped on purpose: there is nothing to sample, and they re-enter this set
+    the moment they hold a row. Virtual tables are skipped too: their statistics
+    come from the module, not from ANALYZE.
+    """
+    missing = [
+        row[0]
+        for row in conn.execute(f"""
+            SELECT m.name
+            FROM sqlite_master m
+            WHERE m.type = 'table'
+              AND m.name NOT LIKE 'sqlite_%'
+              AND m.sql NOT LIKE 'CREATE VIRTUAL%'
+              AND m.name != '{_PLANNER_STATS_TABLE}'
+              AND NOT EXISTS (
+                  SELECT 1 FROM sqlite_stat1 s WHERE s.tbl = m.name
+              )
+            ORDER BY m.name
+        """)
+    ]
+    return [
+        name for name in missing
+        if conn.execute(f'SELECT 1 FROM "{name}" LIMIT 1').fetchone() is not None
+    ]
+
 
 def refresh_planner_stats(
     conn: sqlite3.Connection, *, full: bool = False, commit: bool = False,
-) -> None:
+) -> bool:
     """Keep ``sqlite_stat1`` present and roughly current, so join order is
     chosen from the table shapes rather than from defaults (#80).
 
@@ -2689,18 +2868,59 @@ def refresh_planner_stats(
     per conversation until it pinned its order with CROSS JOIN. Callers are the
     write paths that change the corpus's size: ingest, merge, receive.
 
-    Always a bounded ``ANALYZE`` (``analysis_limit``), never ``PRAGMA optimize``:
-    before SQLite 3.46, optimize skips a table it has never analyzed, so a table
-    that was empty at the first refresh would stay statless however much it
-    grew. ``full=True`` lifts the bound, for the explicit ``db vacuum``.
+    A ``full`` ``ANALYZE`` costs O(corpus) — every index of every table, 0.8 s
+    warm and ~95 s cold on a 7.8 GB corpus — so it is not payable per write. Two
+    things are checked instead, both O(1): a table has no statistics at all
+    (analyzed alone, which is what a new table or a table that was empty at the
+    last refresh needs), and the file has changed size past
+    :data:`_PLANNER_GROWTH_SHARE` or aged past :data:`_PLANNER_MAX_AGE_S` (one
+    bounded ``ANALYZE``). ``full=True`` skips both checks, for ``db vacuum``.
+
+    ``PRAGMA optimize`` is not used: beyond the pre-3.46 gap the docstring here
+    used to name (a table it has never analyzed is skipped, which the
+    missing-stats check now covers on every version), its growth heuristic is a
+    factor of 25 *in pages*, and measured on SQLite 3.53.1 it analyzed a table
+    that had grown 47x in pages only on its *second* invocation. A trigger that
+    fires unpredictably is worse than one whose threshold is stated.
 
     Caller controls the commit, as everywhere in storage: ANALYZE writes
-    ``sqlite_stat1``, so callers on a write path pass ``commit=True``.
+    ``sqlite_stat1``, so callers on a write path pass ``commit=True``. Returns
+    whether a full ``ANALYZE`` ran.
     """
+    ensure_planner_stats_table(conn)
     conn.execute(f"PRAGMA analysis_limit = {0 if full else _ANALYSIS_LIMIT}")
-    conn.execute("ANALYZE")
+
+    analyzed = False
+    if full:
+        conn.execute("ANALYZE")
+        analyzed = True
+    else:
+        pages = int(conn.execute("PRAGMA page_count").fetchone()[0])
+        last = _last_planner_stats(conn)
+        stale = last is None or (
+            pages > last[0] * (1 + _PLANNER_GROWTH_SHARE)
+            or pages < last[0] * (1 - _PLANNER_GROWTH_SHARE)
+            or time.time() - last[1] > _PLANNER_MAX_AGE_S
+        )
+        if stale:
+            conn.execute("ANALYZE")
+            analyzed = True
+        else:
+            # A one-table repair does *not* move the marker: stamping it here
+            # would reset the growth baseline and let every other table drift a
+            # further _PLANNER_GROWTH_SHARE before anyone noticed.
+            for table in _tables_without_stats(conn):
+                conn.execute(f'ANALYZE "{table}"')
+
+    if analyzed:
+        conn.execute(
+            f"INSERT OR REPLACE INTO {_PLANNER_STATS_TABLE} (id, pages, analyzed_at) "
+            "VALUES (1, ?, ?)",
+            (int(conn.execute("PRAGMA page_count").fetchone()[0]), int(time.time())),
+        )
     if commit:
         conn.commit()
+    return analyzed
 
 
 def repair_blob_refcounts(conn: sqlite3.Connection, *, commit: bool = False) -> tuple[int, int]:
@@ -2745,18 +2965,32 @@ def _ensure_ingested_files_conversation_index(conn: sqlite3.Connection) -> None:
     )
 
 
-def _ensure_conversation_stats_table(conn: sqlite3.Connection) -> None:
-    """Create the conversation_stats materialized table. Idempotent."""
+def _ensure_conversation_stats_table(conn: sqlite3.Connection) -> bool:
+    """Ensure conversation_stats and report whether it needs maintenance."""
     from siftd.storage.conversation_stats import ensure_conversation_stats_table
 
-    ensure_conversation_stats_table(conn)
+    return ensure_conversation_stats_table(conn)
 
 
-def _ensure_usage_by_conv_model_table(conn: sqlite3.Connection) -> None:
-    """Create the usage_by_conv_model rollup table. Idempotent."""
-    from siftd.storage.usage_rollup import ensure_usage_by_conv_model_table
+def _ensure_tool_usage_table(conn: sqlite3.Connection) -> bool:
+    """Ensure the per-conversation tool-usage table, reporting creation."""
+    from siftd.storage.tool_usage import ensure_tool_usage_table, has_tool_usage_table
 
+    missing = not has_tool_usage_table(conn)
+    ensure_tool_usage_table(conn)
+    return missing
+
+
+def _ensure_usage_by_conv_model_table(conn: sqlite3.Connection) -> bool:
+    """Ensure usage_by_conv_model, reporting creation."""
+    from siftd.storage.usage_rollup import (
+        ensure_usage_by_conv_model_table,
+        has_usage_by_conv_model_table,
+    )
+
+    missing = not has_usage_by_conv_model_table(conn)
     ensure_usage_by_conv_model_table(conn)
+    return missing
 
 
 def ensure_push_log_table(conn: sqlite3.Connection) -> None:
@@ -2878,9 +3112,19 @@ _MODEL_COLS = frozenset({"name", "creator", "family", "version", "variant", "rel
 
 def _get_or_create_named(
     conn: sqlite3.Connection, table: str, name: str, attributes: dict, allowed: frozenset[str],
-    *, fill_missing: bool = False,
+    *, fill_missing: bool = False, _cache: dict | None = None,
 ) -> str:
-    """Resolve a unique name, optionally filling previously unknown attributes."""
+    """Resolve a unique name, optionally filling previously unknown attributes.
+
+    ``_cache`` memoizes ``(table, name) -> id`` for the caller's run, which turns the
+    per-event lookups into a dict hit (a 100-transcript ingest repeated the models,
+    harnesses and provider queries once per event). It is only valid while the
+    transaction that created those rows is alive: a rollback makes every id minted
+    inside it meaningless, so whoever rolls back must drop the cache (see
+    ``_Run.invalidate_lookups`` and `store_conversation`'s docstring).
+    """
+    if _cache is not None and (cached := _cache.get((table, name))) is not None:
+        return cached
     unknown = attributes.keys() - allowed
     if unknown:
         raise ValueError(f"unknown column(s) for {table}: {sorted(unknown)}; allowed: {sorted(allowed)}")
@@ -2897,6 +3141,8 @@ def _get_or_create_named(
             "ON CONFLICT(name) DO NOTHING", values,
         )
         if inserted.rowcount:
+            if _cache is not None:
+                _cache[(table, name)] = row_id
             return row_id
         row = conn.execute(lookup, (name,)).fetchone()
 
@@ -2905,15 +3151,23 @@ def _get_or_create_named(
         if missing:
             assignments = ", ".join(f"{k} = COALESCE({k}, ?)" for k in missing)
             conn.execute(f"UPDATE {table} SET {assignments} WHERE id = ?", (*missing.values(), row["id"]))
+    if _cache is not None:
+        _cache[(table, name)] = row["id"]
     return row["id"]
 
 
-def get_or_create_harness(conn: sqlite3.Connection, name: str, **kwargs) -> str:
+def get_or_create_harness(
+    conn: sqlite3.Connection, name: str, *, _cache: dict | None = None, **kwargs
+) -> str:
     """Resolve the harness and fill metadata absent from earlier observations."""
-    return _get_or_create_named(conn, "harnesses", name, kwargs, _HARNESS_COLS, fill_missing=True)
+    return _get_or_create_named(
+        conn, "harnesses", name, kwargs, _HARNESS_COLS, fill_missing=True, _cache=_cache
+    )
 
 
-def harness_id_for_conversation(conn: sqlite3.Connection, conversation) -> str:
+def harness_id_for_conversation(
+    conn: sqlite3.Connection, conversation, *, _cache: dict | None = None
+) -> str:
     """Resolve (creating if needed) the harness row a parsed conversation names.
 
     One home for the optional-field dance that every caller needing a
@@ -2927,7 +3181,9 @@ def harness_id_for_conversation(conn: sqlite3.Connection, conversation) -> str:
         harness_kwargs["log_format"] = conversation.harness.log_format
     if conversation.harness.display_name:
         harness_kwargs["display_name"] = conversation.harness.display_name
-    return get_or_create_harness(conn, conversation.harness.name, **harness_kwargs)
+    return get_or_create_harness(
+        conn, conversation.harness.name, _cache=_cache, **harness_kwargs
+    )
 
 
 def get_or_create_workspace(
@@ -2985,7 +3241,9 @@ def get_or_create_workspace(
     return row["id"]
 
 
-def get_or_create_model(conn: sqlite3.Connection, raw_name: str, **kwargs) -> str:
+def get_or_create_model(
+    conn: sqlite3.Connection, raw_name: str, *, _cache: dict | None = None, **kwargs
+) -> str:
     """Get or create model, return id (ULID).
 
     On creation, parses raw_name into structured fields (name, creator,
@@ -2997,9 +3255,13 @@ def get_or_create_model(conn: sqlite3.Connection, raw_name: str, **kwargs) -> st
         raise ValueError(
             f"unknown column(s) for models: {sorted(unknown)}; allowed: {sorted(_MODEL_COLS)}"
         )
+    if _cache is not None and (cached := _cache.get(("models", raw_name))) is not None:
+        return cached
     cur = conn.execute("SELECT id FROM models WHERE raw_name = ?", (raw_name,))
     row = cur.fetchone()
     if row:
+        if _cache is not None:
+            _cache[("models", raw_name)] = row["id"]
         return row["id"]
 
     parsed = parse_model_name(raw_name)
@@ -3016,13 +3278,20 @@ def get_or_create_model(conn: sqlite3.Connection, raw_name: str, **kwargs) -> st
         f"INSERT INTO models ({col_names}) VALUES ({placeholders}) ON CONFLICT(raw_name) DO NOTHING", vals
     )
     if inserted.rowcount:
+        if _cache is not None:
+            _cache[("models", raw_name)] = ulid
         return ulid
-    return conn.execute("SELECT id FROM models WHERE raw_name = ?", (raw_name,)).fetchone()["id"]
+    resolved = conn.execute("SELECT id FROM models WHERE raw_name = ?", (raw_name,)).fetchone()["id"]
+    if _cache is not None:
+        _cache[("models", raw_name)] = resolved
+    return resolved
 
 
-def get_or_create_provider(conn: sqlite3.Connection, name: str, **kwargs) -> str:
+def get_or_create_provider(
+    conn: sqlite3.Connection, name: str, *, _cache: dict | None = None, **kwargs
+) -> str:
     """Get or create provider, return id (ULID)."""
-    return _get_or_create_named(conn, "providers", name, kwargs, _PROVIDER_COLS)
+    return _get_or_create_named(conn, "providers", name, kwargs, _PROVIDER_COLS, _cache=_cache)
 
 
 def get_or_create_tool(conn: sqlite3.Connection, name: str, **kwargs) -> str:
@@ -3299,6 +3568,7 @@ def store_conversation(
     commit: bool = False,
     filter_binary: bool = True,
     _workspace_cache: dict[str, tuple[str | None, str]] | None = None,
+    _lookup_cache: dict[tuple[str, str], str] | None = None,
 ) -> str:
     """Store a complete Conversation domain object.
 
@@ -3314,13 +3584,30 @@ def store_conversation(
         _workspace_cache: Optional dict for caching workspace identity lookups
             across multiple calls. Pass the same dict to batch store_conversation
             calls to avoid repeated git subprocess calls.
+        _lookup_cache: Optional ``(table, name) -> id`` memo for the harness,
+            provider and model rows this conversation names. Same lifetime rule as
+            the rows themselves: drop it if you roll the transaction back, or the
+            next call returns an id that no longer exists. Ingest clears it on every
+            rollback (``_Run.invalidate_lookups``).
     """
-    harness_id = harness_id_for_conversation(conn, conversation)
+    # Take the writer lock before trusting the FTS snapshot. Ingest already
+    # holds it; standalone stores may arrive without an active transaction.
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    model_cache = _lookup_cache
+    harness_id = harness_id_for_conversation(conn, conversation, _cache=model_cache)
+
+    # Snapshot the dirty flag before this conversation's content writes, so
+    # ``index_conversations`` below can clear it: this scope covers exactly the
+    # rows it just wrote. A flag that was already dirty describes a write this
+    # indexer never saw (an out-of-band edit, a backfill), and clearing it here
+    # would hide that drift until someone rebuilt the index.
+    fts_scope = dirty_scope(conn, FTS)
 
     # Get or create provider (derived from harness source)
     provider_id = None
     if conversation.harness.source:
-        provider_id = get_or_create_provider(conn, conversation.harness.source)
+        provider_id = get_or_create_provider(conn, conversation.harness.source, _cache=model_cache)
 
     # Get or create workspace
     workspace_id = None
@@ -3353,7 +3640,7 @@ def store_conversation(
         set_attribute(conn, "conversation", conversation_id, attr_key, attr_value, scope="analyzer")
 
     for usage in conversation.session_usage:
-        model_id = get_or_create_model(conn, usage.model)
+        model_id = get_or_create_model(conn, usage.model, _cache=model_cache)
         conn.execute(
             "INSERT INTO conversation_model_usage "
             "(conversation_id, model_id, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens) "
@@ -3377,7 +3664,7 @@ def store_conversation(
 
     # Responses that precede every prompt (written first, as they came first): stored with no parent event.
     for response in conversation.preamble:
-        _store_response(conn, conversation_id, None, response, harness_id, provider_id, filter_binary, position, tool_aliases)
+        _store_response(conn, conversation_id, None, response, harness_id, provider_id, filter_binary, position, tool_aliases, model_cache)
 
     # Process prompts
     for prompt in conversation.prompts:
@@ -3392,12 +3679,19 @@ def store_conversation(
         # Process responses for this prompt
         for response in prompt.responses:
             _store_response(
-                conn, conversation_id, prompt_id, response, harness_id, provider_id, filter_binary, position, tool_aliases
+                conn, conversation_id, prompt_id, response, harness_id, provider_id, filter_binary, position, tool_aliases, model_cache
             )
 
     # One index write for the whole conversation, after every event_content row
     # it owns exists. Insert-only: this conversation id was minted above.
-    index_conversations(conn, [conversation_id])
+    index_conversations(conn, [conversation_id], scope=fts_scope)
+    fts_scope.settle(conn, own_bumps=0)
+
+    # This conversation's usage rows are not in the rollup yet. Flag it here as
+    # well as at the end of a batch, because the caller commits content before it
+    # maintains the tier: a run killed in between would otherwise leave committed
+    # conversations that nothing records as needing a rollup.
+    mark_dirty(conn, ROLLUPS)
 
     if commit:
         conn.commit()
@@ -3419,6 +3713,7 @@ def _store_response(
     filter_binary: bool,
     position: Iterator[int],
     tool_aliases: dict[str, tuple[str, str]],
+    lookup_cache: dict[tuple[str, str], str] | None = None,
 ) -> None:
     """Store one response, its content and its tool calls. ``prompt_id`` is None for a preamble response.
 
@@ -3430,12 +3725,12 @@ def _store_response(
     names none; a multi-provider harness (pi) names one per response.
     """
     if response.provider:
-        provider_id = get_or_create_provider(conn, response.provider)
+        provider_id = get_or_create_provider(conn, response.provider, _cache=lookup_cache)
     model_id = None
     if response.model:
-        model_id = get_or_create_model(conn, response.model)
+        model_id = get_or_create_model(conn, response.model, _cache=lookup_cache)
     if billed_model := response.attributes.get(BILLED_MODEL_ATTRIBUTE):
-        get_or_create_model(conn, billed_model)
+        get_or_create_model(conn, billed_model, _cache=lookup_cache)
 
     input_tokens = None
     output_tokens = None
@@ -3487,7 +3782,9 @@ def _store_response(
         for attr_key, attr_value in tool_call.attributes.items():
             set_attribute(conn, "tool_call", tool_call_id, attr_key, attr_value)
 
-        tag_shell_command(conn, tool_call_id, canonical_name, tool_call.input)
+        tag_shell_command(
+            conn, tool_call_id, canonical_name, tool_call.input, _cache=lookup_cache
+        )
         tag_derivative_conversation(
             conn, conversation_id, canonical_name, tool_call.input
         )
@@ -3562,34 +3859,23 @@ def delete_conversations(conn: sqlite3.Connection, conversation_ids: Sequence[st
         return
     ids = [(cid,) for cid in conversation_ids]
 
-    # One temp table, and each DELETE below runs exactly once against it. Both
-    # halves of that matter. It sidesteps SQLITE_MAX_VARIABLE_NUMBER (a
-    # replacing merge can carry thousands of ids against a historical floor of
-    # 999), and — the expensive half — it keeps the `content_fts` delete to a
-    # single pass. `content_fts.conversation_id` is FTS5 UNINDEXED, so any
-    # predicate on it scans the whole index; chunking the ids would multiply
-    # that scan by the number of chunks rather than dividing the work. #49
-    # measured that exact mistake at 34 passes ≈ 6-10s against one pass ≈ 0.2s,
-    # and the first cut of this function reproduced it.
+    # One staged scope avoids the bind limit and keeps even the unaligned FTS
+    # fallback to a single pass. Prune before the cascade, while ownership can
+    # still be checked against the content rows.
     conn.execute("CREATE TEMP TABLE IF NOT EXISTS _deleting_convs (id TEXT PRIMARY KEY)")
-    conn.execute("DELETE FROM _deleting_convs")
-    conn.executemany("INSERT OR IGNORE INTO _deleting_convs VALUES (?)", ids)
     try:
-        # FTS index entries first: a virtual table supports neither CASCADE nor
-        # triggers, and is invisible to `PRAGMA foreign_key_check`, so nothing
-        # would ever report these rows as orphaned.
-        conn.execute(
-            "DELETE FROM content_fts"
-            " WHERE conversation_id IN (SELECT id FROM _deleting_convs)"
-        )
-        # CASCADE handles events and all event_* children;
-        # tr_polymorphic_conversations_cleanup cleans tag_assignments/attributes for the
-        # conversation row, and tr_polymorphic_events_cleanup fires for each cascaded event row.
+        conn.execute("DELETE FROM _deleting_convs")
+        conn.executemany("INSERT OR IGNORE INTO _deleting_convs VALUES (?)", ids)
+        # Only clear our own cascade's dirty flag, never an earlier write or a
+        # mismatch the prune finds. The temp writes above start the transaction.
+        fts_scope = dirty_scope(conn, FTS)
+        prune_deleted_conversations(conn, "_deleting_convs")
         conn.execute(
             "DELETE FROM conversations WHERE id IN (SELECT id FROM _deleting_convs)"
         )
     finally:
-        conn.execute("DROP TABLE _deleting_convs")
+        conn.execute("DROP TABLE temp._deleting_convs")
+    fts_scope.settle(conn, own_bumps=0)
 
 
 def delete_conversation(conn: sqlite3.Connection, conversation_id: str) -> None:
@@ -3972,6 +4258,69 @@ def get_models_without_pricing(conn: sqlite3.Connection) -> list[dict]:
         WHERE NOT {price_is_complete_sql("pr")}
         ORDER BY provider_name, m.name
     """)
+    return [{"model_name": row[0], "provider_name": row[1]} for row in cur.fetchall()]
+
+
+def unpriced_models_for_conversations(
+    conn: sqlite3.Connection, conversation_ids: list[str]
+) -> list[dict]:
+    """Which models of *these* conversations the pricing table cannot price.
+
+    The list-page caveat only needs the rows it is about to show, but
+    `get_models_without_pricing` answers corpus-wide: it scans `event_response`
+    (1.8M rows on the production anchor) and builds a temp B-tree for the inner
+    `DISTINCT` — 13.1 s cold / 1.8 s warm on the server, on every list page that has
+    an unpriced row.
+
+    Same price rule, same fragments (`usage_model_id_sql`, `price_join_sql`,
+    `price_is_complete_sql`, the `conversation_model_usage` union), so "unpriced" here
+    still cannot disagree with `cost IS NULL` in the rollup. The only difference is
+    the predicate: this form asks about the page's conversations, the global form asks
+    about the corpus. That is stricter (a model unpriced only in *other* conversations
+    no longer flags these rows), which is the right question for a caveat explaining
+    *this* row's missing cost.
+
+    `usage_model_id_sql(correlated=True)` because this is the scoped shape: the set
+    form reads every attribute row of the billed-model keys no matter how few
+    conversations are asked about (see its docstring).
+
+    Not answered from the S7 tier (`usage_by_conv_model`): the tier is a cache, and
+    while `rollups` is dirty — an old build's write, or before the first write after an
+    upgrade — it can be empty or stale, which would make the caveat disappear rather
+    than become slow. The raw form reads committed rows.
+    """
+    if not conversation_ids or not table_exists(conn, "pricing"):
+        return []
+
+    ids = list(dict.fromkeys(conversation_ids))
+    marks = ", ".join("?" * len(ids))
+    session_models = ""
+    if table_exists(conn, "conversation_model_usage"):
+        session_models = f"""UNION SELECT u.model_id, p.id, h.source
+            FROM conversation_model_usage u
+            JOIN conversations c ON c.id = u.conversation_id
+            JOIN harnesses h ON h.id = c.harness_id
+            LEFT JOIN providers p ON p.name = h.source
+            WHERE u.conversation_id IN ({marks})"""
+    params = [*ids, *ids] if session_models else [*ids]
+    cur = conn.execute(f"""
+        SELECT DISTINCT m.name AS model_name, COALESCE(p.name, 'unknown') AS provider_name
+        FROM (
+            SELECT DISTINCT {usage_model_id_sql("er", correlated=True)} AS model_id,
+                   er.provider_id, h.source AS source
+            FROM event_response er
+            JOIN events e ON e.id = er.event_id
+            LEFT JOIN conversations c ON c.id = e.conversation_id
+            LEFT JOIN harnesses h ON h.id = c.harness_id
+            WHERE e.conversation_id IN ({marks})
+            {session_models}
+        ) r
+        JOIN models m ON m.id = r.model_id
+        LEFT JOIN providers p ON p.id = r.provider_id
+        {price_join_sql("r", "pr")}
+        WHERE NOT {price_is_complete_sql("pr")}
+        ORDER BY provider_name, m.name
+    """, params)
     return [{"model_name": row[0], "provider_name": row[1]} for row in cur.fetchall()]
 
 

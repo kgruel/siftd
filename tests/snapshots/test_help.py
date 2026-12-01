@@ -13,10 +13,14 @@ Snapshots are stored in per-Python-version subdirectories:
 Each version writes only to its own directory, so --snapshot-update on one
 version never affects another version's snapshots.
 
-When making intentional help text changes, update all supported versions:
-  uv run --python 3.12 pytest tests/snapshots/ --snapshot-update -n 0
-  uv run --python 3.13 pytest tests/snapshots/ --snapshot-update -n 0
-  uv run --python 3.14 pytest tests/snapshots/ --snapshot-update -n 0
+When making intentional help text changes, update all supported versions. The
+snapshot must be produced by the interpreter that runs the test, and `run_siftd`
+uses `sys.executable` for exactly that reason — so point `UV_PROJECT_ENVIRONMENT`
+at a venv for that version rather than letting `uv run --python X.Y` replace the
+working one:
+  uv run pytest tests/snapshots/ --snapshot-update -n 0
+  UV_PROJECT_ENVIRONMENT=/tmp/venv313 uv run --python 3.13 pytest tests/snapshots/ --snapshot-update -n 0
+  UV_PROJECT_ENVIRONMENT=/tmp/venv314 uv run --python 3.14 pytest tests/snapshots/ --snapshot-update -n 0
 
 When adding a new Python version to the CI matrix:
   1. Add the version to the matrix in .github/workflows/ci.yml.
@@ -31,6 +35,7 @@ See also: docs/guides/snapshot-policy.md
 
 import os
 import subprocess
+import sys
 
 import pytest
 
@@ -39,7 +44,20 @@ HOME = os.path.expanduser("~")
 
 
 def run_siftd(*args: str) -> str:
-    """Run siftd and return stdout."""
+    """Run siftd and return stdout.
+
+    Through **this interpreter**, not `uv run`: argparse's rendering varies by
+    Python version (3.14 moved a mutually exclusive group containing a positional
+    to the end of the usage line), which is why the snapshots are per-version. A
+    subprocess that resolved its own environment would render with whatever
+    `.venv` happened to point at — so running these tests under, say, a 3.13
+    interpreter while `uv` used a 3.14 project environment compared 3.14's output
+    against the 3.13 snapshot and blamed the snapshot.
+
+    `python -c` rather than the console script, so an editable install without its
+    generated wrapper still works: the CLI sets `prog="siftd"` itself, so the
+    rendered usage does not depend on argv[0].
+    """
     # Set fixed terminal width for consistent argparse formatting
     env = os.environ.copy()
     env["COLUMNS"] = "80"
@@ -50,7 +68,7 @@ def run_siftd(*args: str) -> str:
     # ~/.local/share/siftd/siftd.db, which the HOME→~ normalization expects.
     env.pop("XDG_DATA_HOME", None)
     result = subprocess.run(
-        ["uv", "run", "siftd", *args],
+        [sys.executable, "-c", "from siftd.cli import main; raise SystemExit(main())", *args],
         capture_output=True,
         text=True,
         timeout=30,

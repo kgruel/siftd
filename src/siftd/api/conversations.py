@@ -1006,10 +1006,23 @@ def _capture_open(
             return
 
         from siftd.api._search_log_capture import resolve_session_id
-        from siftd.storage.search_log import find_open_link, has_search_log_table, record_open
+        from siftd.storage.search_log import find_open_link, has_search_log_table
         from siftd.storage.sqlite import open_database
 
-        conn = open_database(db, read_only=False)
+        # Reads first, on a read-only connection. The write connection is what
+        # costs: a write-open runs migration checks, pragmas and the pricing
+        # bootstrap (~320 statements on every `siftd show`), and the common case
+        # here is "nothing to record" - no search-log table, or no prior search
+        # that surfaced this conversation. Paying that to discover there is
+        # nothing to write made the opened-signal instrumentation a tax on the
+        # read path it is supposed to observe (audit finding: show opened 341
+        # statements, 17 of them the actual read).
+        # resolve inside this read-only scope, then write after it closes: the
+        # capture must not hold a read connection open across the write, which
+        # matters on a non-WAL database (and keeps the two phases disjoint even
+        # though WAL would tolerate the overlap).
+        pending: tuple[str, int | None, str] | None = None
+        conn = open_database(db, read_only=True)
         try:
             if not has_search_log_table(conn):
                 return
@@ -1049,26 +1062,66 @@ def _capture_open(
                         return
                     ids = json.loads(row["result_ids"])
                     rank = ids.index(conversation_id) + 1 if conversation_id in ids else None
-                record_open(
-                    conn, search_event_id=search_event_id, conversation_id=conversation_id,
-                    rank=rank, surface="web-click", commit=True,
+                pending = (search_event_id, rank, "web-click")
+            else:
+                session_id = resolve_session_id()
+                link = find_open_link(
+                    conn, conversation_id=conversation_id, owner=owner or "", session_id=session_id,
                 )
-                return
-
-            session_id = resolve_session_id()
-            link = find_open_link(
-                conn, conversation_id=conversation_id, owner=owner or "", session_id=session_id,
-            )
-            if link is not None:
-                sid, rank = link
-                record_open(
-                    conn, search_event_id=sid, conversation_id=conversation_id,
-                    rank=rank, surface="cli-heuristic", commit=True,
-                )
+                if link is not None:
+                    sid, rank = link
+                    pending = (sid, rank, "cli-heuristic")
         finally:
             conn.close()
+
+        if pending is not None:
+            sid, rank, surface = pending
+            _record_open_signal(
+                db,
+                search_event_id=sid,
+                conversation_id=conversation_id,
+                rank=rank,
+                surface=surface,
+            )
     except Exception:
         _logger.debug("open-signal capture failed", exc_info=True)
+
+
+def _record_open_signal(
+    db: Path,
+    *,
+    search_event_id: str,
+    conversation_id: str,
+    rank: int | None,
+    surface: str,
+) -> None:
+    """Write the open, in its own write connection.
+
+    Split out so the lookup above never needs write access: this is the only
+    statement group in the capture that mutates, and the caller reaches it only
+    after a read-only probe found a search worth linking to. The probe and this
+    write are not one transaction - the capture is best-effort by contract
+    (the enclosing handler swallows failures), so a search log that disappears
+    between them records nothing rather than failing the detail view.
+    """
+    from siftd.storage.search_log import capture_connection, record_open
+    from siftd.storage.sqlite import open_database
+
+    conn, needs_full_open = capture_connection(db, table="search_opens")
+    if needs_full_open:
+        conn.close()
+        conn = open_database(db, read_only=False)
+    try:
+        record_open(
+            conn,
+            search_event_id=search_event_id,
+            conversation_id=conversation_id,
+            rank=rank,
+            surface=surface,
+            commit=True,
+        )
+    finally:
+        conn.close()
 
 
 def _fetch_conversation_event_tags(
@@ -1696,9 +1749,11 @@ def run_query_file(
     if unbound:
         raise QueryError(f"Missing parameter variables: {', '.join(sorted(unbound))}")
 
-    # 6. Execute with params (query_only prevents accidental mutation)
-    conn = open_database(db, read_only=False)
-    conn.execute("PRAGMA query_only = ON")
+    # 6. Execute with params. A user query file is arbitrary SQL, so the open is
+    # read-only rather than read-write plus `PRAGMA query_only`: mode=ro is
+    # enforced by SQLite below the statement layer, and it keeps a report from
+    # paying (or needing) the write-open's migration and pricing bootstrap.
+    conn = open_database(db, read_only=True)
 
     try:
         statements = [s.strip() for s in sql.split(";") if s.strip()]

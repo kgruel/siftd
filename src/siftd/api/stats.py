@@ -1,11 +1,8 @@
 """Database statistics API."""
 
-import json
-import os
 import sqlite3
-import tempfile
+import threading
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 
 from siftd.domain.stats import (
@@ -18,13 +15,12 @@ from siftd.domain.stats import (
     TokenCoverageByHarness,
     ToolStats,
     WorkspaceStats,
-    serialize_stats,
 )
-from siftd.paths import cache_dir
 from siftd.paths import db_path as default_db_path
-from siftd.storage.conversation_stats import CostCoverage
+from siftd.storage.conversation_stats import CostCoverage, stats_rollups_current
 from siftd.storage.queries import (
     fetch_conversation_time_window,
+    fetch_event_kind_counts,
     fetch_harness_conversation_counts,
     fetch_harnesses,
     fetch_last_ingest_time,
@@ -105,8 +101,7 @@ def list_models(
         conn = open_database(db, read_only=True)
         should_close = True
     try:
-        owner_kw = {"owner": owner} if owner else {}
-        return fetch_model_names(conn, **owner_kw)
+        return fetch_model_names(conn, owner=owner)
     finally:
         if should_close:
             conn.close()
@@ -141,8 +136,7 @@ def list_tools(
         conn = open_database(db, read_only=True)
         should_close = True
     try:
-        owner_kw = {"owner": owner} if owner else {}
-        return [row["name"] for row in fetch_top_tools(conn, limit=n, **owner_kw)]
+        return [row["name"] for row in fetch_top_tools(conn, limit=n, owner=owner)]
     finally:
         if should_close:
             conn.close()
@@ -240,22 +234,6 @@ def set_workspace_pin(
         conn.close()
 
 
-def stats_cache_path(owner: str | None = None) -> Path:
-    """Return path to the stats cache file.
-
-    The cache is owner-dimensional: ingest writes the unscoped (owner=None)
-    file; owner-scoped consumers (the serve dashboard) get their own file so
-    a tenant never reads cross-tenant totals. Owner is hashed into the name —
-    it is an identity string (email/sub), not filesystem-safe.
-    """
-    if owner is None:
-        return cache_dir() / "stats.json"
-    import hashlib
-
-    digest = hashlib.sha256(owner.encode()).hexdigest()[:16]
-    return cache_dir() / f"stats.{digest}.json"
-
-
 def dict_to_stats(data: dict) -> DatabaseStats:
     """Deserialize a JSON dict back to DatabaseStats."""
     c = data["counts"]
@@ -300,124 +278,65 @@ def _dict_to_stats(data: dict) -> DatabaseStats:
     return dict_to_stats(data)
 
 
-def effective_db_mtime_ns(db_path: Path | None = None) -> int:
-    """DB mtime in nanoseconds for stats-cache freshness, 0 if missing/unreadable.
+# (mtime_ns, size) of the main database and of its WAL, in that order. The WAL is
+# the half that sees a commit: in WAL mode a writer appends to `-wal` and leaves
+# the main file untouched until a checkpoint copies pages back, which does not
+# happen while any other connection is open — and `serve` always has some open.
+# `-shm` is deliberately absent: it moves on every reader's read mark.
+_Witness = tuple[int, int, int, int]
 
-    Read-through callers capture this BEFORE the get_stats sweep and thread it
-    into :func:`write_stats_cache`: a write that lands mid-sweep then leaves the
-    stamp older than the live mtime, so the next ``require_fresh`` read recomputes
-    instead of certifying pre-write totals. Stamping at write time (the default
-    fallback) is only correct when nothing wrote during the read. Resolves None to
-    the default path, matching :func:`read_stats_cache`'s freshness comparison.
+
+def _pair_stat(path: Path) -> tuple[int, int]:
+    try:
+        st = path.stat()
+    except OSError:
+        return (0, 0)
+    return (st.st_mtime_ns, st.st_size)
+
+
+def db_witness(db_path: Path | None = None) -> _Witness:
+    """A stamp that changes whenever anything writes (db, -wal), and only then.
+
+    An empty or absent WAL normalises to ``(0, 0)``: SQLite truncates the WAL when
+    the last connection closes, and a checkpoint of nothing must not look like a
+    write.
     """
     path = db_path or default_db_path()
-    try:
-        return path.stat().st_mtime_ns
-    except OSError:
-        return 0
+    wal_mtime, wal_size = _pair_stat(Path(f"{path}-wal"))
+    return (*_pair_stat(path), wal_mtime if wal_size else 0, wal_size)
 
 
-def write_stats_cache(
-    stats: DatabaseStats,
-    *,
-    owner: str | None = None,
-    db_mtime_ns: int | None = None,
-) -> None:
-    """Atomically write stats to the cache file (per-owner when scoped).
-
-    Includes db_mtime_ns for staleness detection and computed_at timestamp. Pass
-    ``db_mtime_ns`` captured BEFORE the get_stats read (see
-    :func:`effective_db_mtime_ns`) so a write landing mid-recompute can't stamp a
-    post-write mtime onto pre-write content; when omitted, the mtime is taken at
-    write time.
-    """
-    payload = {
-        "_meta": {
-            "computed_at": datetime.now(UTC).isoformat(),
-            "db_mtime_ns": (
-                db_mtime_ns
-                if db_mtime_ns is not None
-                else effective_db_mtime_ns(stats.db_path)
-            ),
-        },
-        **serialize_stats(stats),
-    }
-    dest = stats_cache_path(owner)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=dest.parent, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(payload, f)
-        os.replace(tmp, dest)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+# Process-local stats cache for long-lived servers (`serve`). Keyed by resolved
+# database path and owner so tenants stay isolated, stamped with the pre-sweep
+# db_witness so cross-process writes (e.g. local `siftd ingest`) invalidate
+# automatically and a write landing mid-sweep cannot certify stale data.
+_stats_cache_lock = threading.Lock()
+_stats_cache: dict[tuple[Path, str | None], tuple[_Witness, DatabaseStats]] = {}
 
 
-def read_stats_cache(
-    *,
-    db_path: Path | None = None,
-    owner: str | None = None,
-    require_fresh: bool = False,
-) -> DatabaseStats | None:
-    """Read cached stats if the cache exists and matches.
-
-    Returns None if cache is missing, corrupt, or the db_path doesn't match.
-    With require_fresh, also returns None when the DB file changed since the
-    cache was computed (db_mtime_ns mismatch) — the CLI's tiered fallback
-    prefers a possibly-stale answer over a cold recompute, but the serve
-    dashboard must reflect a push-ingest, so it opts in.
-    """
-    path = stats_cache_path(owner)
-    if not path.exists():
-        return None
-    try:
-        data = json.loads(path.read_text())
-    except (json.JSONDecodeError, OSError):
-        return None
-
-    # Verify db_path matches (prevents stale cache from a different DB)
-    effective_db = db_path or default_db_path()
-    cached_db = Path(data.get("db_path", ""))
-    if cached_db.resolve() != effective_db.resolve():
-        return None
-
-    if require_fresh:
-        try:
-            current_mtime = effective_db.stat().st_mtime_ns
-        except OSError:
-            return None
-        if data.get("_meta", {}).get("db_mtime_ns") != current_mtime:
-            return None
-
-    return dict_to_stats(data)
-
-
-def refresh_stats_cache(db_path: Path, *, owner: str | None = None) -> DatabaseStats:
-    """Compute stats and cache them with the freshness stamp from before the sweep.
-
-    A caller requesting statistics still gets its result if the cache directory
-    is unwritable. Errors computing the statistics propagate to the caller.
-    """
-    stamp = effective_db_mtime_ns(db_path)
+def get_cached_stats(db_path: Path, *, owner: str | None = None) -> DatabaseStats:
+    """Return process-cached stats for ``(db_path, owner)``, recomputing on write."""
+    key = (db_path.resolve(), owner)
+    witness = db_witness(db_path)
+    with _stats_cache_lock:
+        entry = _stats_cache.get(key)
+        if entry is not None and entry[0] == witness:
+            return entry[1]
     stats = get_stats(db_path=db_path, owner=owner)
-    try:
-        write_stats_cache(stats, owner=owner, db_mtime_ns=stamp)
-    except OSError:
-        pass
+    with _stats_cache_lock:
+        _stats_cache[key] = (witness, stats)
     return stats
 
 
-def warm_stats_cache(db_path: Path) -> None:
-    """Best-effort unscoped refresh after a successful write."""
-    try:
-        refresh_stats_cache(db_path)
-    except Exception:
-        # The database write already succeeded. A later reader can recompute.
-        pass
+def invalidate_stats_cache(db_path: Path | None = None) -> None:
+    """Drop in-memory stats cache entries for ``db_path`` (or all databases)."""
+    with _stats_cache_lock:
+        if db_path is None:
+            _stats_cache.clear()
+        else:
+            resolved = db_path.resolve()
+            for key in [k for k in _stats_cache if k[0] == resolved]:
+                del _stats_cache[key]
 
 
 def get_stats(*, db_path: Path | None = None, owner: str | None = None) -> DatabaseStats:
@@ -439,6 +358,8 @@ def get_stats(*, db_path: Path | None = None, owner: str | None = None) -> Datab
 
     conn = open_database(db, read_only=True)
     try:
+        # Check validity and read all counts in the same SQLite snapshot.
+        conn.execute("BEGIN")
         if owner and not has_conversation_owners_table(conn):
             empty_counts = TableCounts(
                 conversations=0, prompts=0, responses=0, tool_calls=0,
@@ -461,20 +382,22 @@ def get_stats(*, db_path: Path | None = None, owner: str | None = None) -> Datab
             )
 
         owner_kw = {"owner": owner} if owner else {}
+        rollups_current = stats_rollups_current(conn)
 
         # Table counts
         table_names = [
             "conversations",
-            "prompts",
-            "responses",
-            "tool_calls",
             "harnesses",
             "workspaces",
             "tools",
             "models",
             "ingested_files",
         ]
-        count_values = {name: fetch_table_count(conn, name, **owner_kw) for name in table_names}
+        count_values = fetch_event_kind_counts(conn, owner=owner, rollups_current=rollups_current)
+        count_values.update({
+            name: fetch_table_count(conn, name, owner=owner, rollups_current=rollups_current)
+            for name in table_names
+        })
         counts = TableCounts(**count_values)
 
         # Harnesses
@@ -502,10 +425,10 @@ def get_stats(*, db_path: Path | None = None, owner: str | None = None) -> Datab
         ]
 
         # Models
-        models = fetch_model_names(conn, **owner_kw)
+        models = fetch_model_names(conn, owner=owner, rollups_current=rollups_current)
 
         # Top tools by usage
-        tool_rows = fetch_top_tools(conn, limit=10, **owner_kw)
+        tool_rows = fetch_top_tools(conn, limit=10, owner=owner, rollups_current=rollups_current)
         top_tools = [
             ToolStats(name=row["name"], usage_count=row["uses"]) for row in tool_rows
         ]
@@ -522,13 +445,17 @@ def get_stats(*, db_path: Path | None = None, owner: str | None = None) -> Datab
         top_tags = [TagStats(name=row["name"], count=row["count"]) for row in tag_rows]
 
         # Token coverage
-        total_responses, responses_with_tokens = fetch_response_token_coverage(conn, **owner_kw)
+        total_responses, responses_with_tokens = fetch_response_token_coverage(
+            conn, owner=owner, rollups_current=rollups_current,
+        )
         pct_with_tokens = (
             round((responses_with_tokens / total_responses) * 100, 2)
             if total_responses
             else 0.0
         )
-        harness_rows = fetch_token_coverage_by_harness(conn, **owner_kw)
+        harness_rows = fetch_token_coverage_by_harness(
+            conn, owner=owner, rollups_current=rollups_current,
+        )
         token_by_harness = []
         for row in harness_rows:
             responses = row["responses"]

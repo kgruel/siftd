@@ -14,8 +14,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from siftd.domain.models import SessionModelUsage
+from siftd.domain.models import UNALLOCATED_SESSION_USAGE_ATTRIBUTE, SessionModelUsage
 from siftd.domain.stats import ConversationTokenCoverage
+from siftd.storage.conversation_stats import stats_rollups_current
 from siftd.storage.sql_helpers import (
     batched_in_query,
     event_order,
@@ -26,6 +27,7 @@ from siftd.storage.sql_helpers import (
     response_usage_sql,
     table_exists,
     true_input_sql,
+    usage_model_id_sql,
 )
 from siftd.storage.turns import PREAMBLE_RESPONSE_SQL, TurnSpan, fold_turns, load_turns
 
@@ -688,11 +690,57 @@ _COUNTABLE_TABLES = frozenset({
 })
 
 
+#: The statistics sweep's three event-kind counts, and where the derived tier
+#: carries them: one column per conversation in ``conversation_stats``. Summing
+#: them is one pass over 21k rows instead of counting 1.8M event index entries.
+_EVENT_KIND_COLUMNS = {
+    "prompts": ("prompt_count", "prompt"),
+    "responses": ("response_count", "response"),
+    "tool_calls": ("tool_call_count", "tool_call"),
+}
+
+
+def _use_stats_rollups(conn: sqlite3.Connection, current: bool | None) -> bool:
+    # A sweep shares one probe across its read transaction; standalone queries
+    # check the flag themselves.
+    return stats_rollups_current(conn) if current is None else current
+
+
+def fetch_event_kind_counts(
+    conn: sqlite3.Connection,
+    *,
+    names: Sequence[str] = tuple(_EVENT_KIND_COLUMNS),
+    owner: str | None = None,
+    rollups_current: bool | None = None,
+) -> dict[str, int]:
+    """Count requested event kinds in one pass, using raw events if necessary."""
+    if not names or (owner and not has_conversation_owners_table(conn)):
+        return dict.fromkeys(names, 0)
+    params: tuple = (owner,) if owner else ()
+    columns, kinds = zip(*(_EVENT_KIND_COLUMNS[name] for name in names), strict=True)
+    if _use_stats_rollups(conn, rollups_current):
+        available = {row[1] for row in conn.execute("PRAGMA table_info(conversation_stats)")}
+        if available.issuperset(columns):
+            where_sql = f" WHERE {owner_predicate('cs.conversation_id')}" if owner else ""
+            sums = ", ".join(f"COALESCE(SUM(cs.{column}), 0)" for column in columns)
+            row = conn.execute(f"SELECT {sums} FROM conversation_stats cs{where_sql}", params).fetchone()
+            return dict(zip(names, row, strict=True))
+
+    markers = ", ".join("?" for _ in kinds)
+    owner_sql = f" AND {owner_predicate('e.conversation_id')}" if owner else ""
+    counts = dict(conn.execute(
+        f"SELECT e.kind, COUNT(*) FROM events e WHERE e.kind IN ({markers}){owner_sql} GROUP BY e.kind",
+        (*kinds, *params),
+    ).fetchall())
+    return {name: counts.get(kind, 0) for name, kind in zip(names, kinds, strict=True)}
+
+
 def fetch_table_count(
     conn: sqlite3.Connection,
     table_name: str,
     *,
     owner: str | None = None,
+    rollups_current: bool | None = None,
 ) -> int:
     """Get a row count for a table, optionally scoped to an owner.
 
@@ -703,15 +751,13 @@ def fetch_table_count(
         raise ValueError(
             f"unknown table: {table_name!r}; allowed: {sorted(_COUNTABLE_TABLES)}"
         )
+    if table_name in _EVENT_KIND_COLUMNS:
+        return fetch_event_kind_counts(
+            conn, names=(table_name,), owner=owner, rollups_current=rollups_current,
+        )[table_name]
     if owner and not has_conversation_owners_table(conn):
         return 0
     if not owner:
-        if table_name == "prompts":
-            return conn.execute("SELECT COUNT(*) FROM events WHERE kind = 'prompt'").fetchone()[0]
-        if table_name == "responses":
-            return conn.execute("SELECT COUNT(*) FROM events WHERE kind = 'response'").fetchone()[0]
-        if table_name == "tool_calls":
-            return conn.execute("SELECT COUNT(*) FROM events WHERE kind = 'tool_call'").fetchone()[0]
         if table_name == "models":
             # Canonical grain: one logical model, not one raw spelling. Two
             # spellings of the same model (claude-haiku-4.5 / claude-haiku-4-5)
@@ -722,21 +768,6 @@ def fetch_table_count(
     if table_name == "conversations":
         return conn.execute(
             f"SELECT COUNT(*) FROM conversations c WHERE {owner_predicate('c.id')}",
-            (owner,),
-        ).fetchone()[0]
-    if table_name == "prompts":
-        return conn.execute(
-            f"SELECT COUNT(*) FROM events e WHERE e.kind = 'prompt' AND {owner_predicate('e.conversation_id')}",
-            (owner,),
-        ).fetchone()[0]
-    if table_name == "responses":
-        return conn.execute(
-            f"SELECT COUNT(*) FROM events e WHERE e.kind = 'response' AND {owner_predicate('e.conversation_id')}",
-            (owner,),
-        ).fetchone()[0]
-    if table_name == "tool_calls":
-        return conn.execute(
-            f"SELECT COUNT(*) FROM events e WHERE e.kind = 'tool_call' AND {owner_predicate('e.conversation_id')}",
             (owner,),
         ).fetchone()[0]
     if table_name == "harnesses":
@@ -752,6 +783,17 @@ def fetch_table_count(
             (owner,),
         ).fetchone()[0]
     if table_name == "tools":
+        from siftd.storage.tool_usage import has_tool_usage_table
+
+        if _use_stats_rollups(conn, rollups_current) and has_tool_usage_table(conn):
+            # The derived projection knows which tools each conversation used;
+            # asking it is a scan of one row per (conversation, tool) instead of a
+            # join over every tool-call event the owner has.
+            return conn.execute(
+                f"SELECT COUNT(DISTINCT u.tool_id) FROM tool_usage_by_conv u "
+                f"WHERE {owner_predicate('u.conversation_id')}",
+                (owner,),
+            ).fetchone()[0]
         return conn.execute(
             f"SELECT COUNT(DISTINCT etc.tool_id) FROM events e "
             f"JOIN event_tool_call etc ON etc.event_id = e.id "
@@ -761,7 +803,8 @@ def fetch_table_count(
         ).fetchone()[0]
     if table_name == "models":
         return conn.execute(
-            f"SELECT COUNT(DISTINCT m.name) FROM ({_owned_model_ids_sql(conn)}) ids JOIN models m ON m.id = ids.model_id",
+            f"SELECT COUNT(DISTINCT m.name) FROM ({_owned_model_ids_sql(conn, rollups_current)}) ids "
+            "JOIN models m ON m.id = ids.model_id",
             {"owner": owner},
         ).fetchone()[0]
     if table_name == "ingested_files":
@@ -1097,17 +1140,46 @@ def fetch_last_ingest_time(conn: sqlite3.Connection, *, owner: str | None = None
     return row["last_ingest"]
 
 
-def _owned_model_ids_sql(conn: sqlite3.Connection) -> str:
-    """Selected response models and session-only billed models visible to this owner."""
+def _owned_model_ids_sql(conn: sqlite3.Connection, rollups_current: bool | None) -> str:
+    """Model ids this owner's usage is attributed to, at the ledger's grain.
+
+    Read from ``usage_by_conv_model`` — one row per (conversation, model, provider)
+    that the rollup already maintains — plus ``conversation_model_usage`` (the
+    session-billing snapshot, which can name a model no single response did). The
+    event-table form this replaces joined every one of the owner's response events
+    to ``event_response`` and deduplicated: 2.0 s warm for the anchor's owner, to
+    list 80 names.
+
+    The grain is the *billed* model, which is the same id the response selected
+    unless a per-response billing attribute overrides it — and when it does, the
+    ledger those numbers sit next to attributes the usage the same way
+    (``get_usage_by_model`` also reads this table). On the production anchor the
+    two forms resolve to identical (conversation, model) pairs; the test pins that.
+    """
     owned = "IN (SELECT conversation_id FROM conversation_owners WHERE user_id = :owner)"
-    response_models = (f"SELECT er.model_id FROM events e JOIN event_response er ON er.event_id = e.id "
-                       f"WHERE e.kind = 'response' AND e.conversation_id {owned}")
+    from siftd.storage.usage_rollup import has_usage_by_conv_model_table
+
+    if not (_use_stats_rollups(conn, rollups_current) and has_usage_by_conv_model_table(conn)):
+        response_models = (
+            "SELECT model_id FROM ("
+            f"SELECT {usage_model_id_sql(correlated=True)} AS model_id FROM events e "
+            f"JOIN event_response er ON er.event_id = e.id "
+            f"WHERE e.kind = 'response' AND e.conversation_id {owned}"
+            ") WHERE model_id IS NOT NULL"
+        )
+    else:
+        response_models = (
+            f"SELECT model_id FROM usage_by_conv_model WHERE model_id IS NOT NULL"
+            f" AND conversation_id {owned}"
+        )
     if table_exists(conn, "conversation_model_usage"):
         return f"{response_models} UNION ALL SELECT model_id FROM conversation_model_usage WHERE conversation_id {owned}"
     return response_models
 
 
-def fetch_model_names(conn: sqlite3.Connection, *, owner: str | None = None) -> list[str]:
+def fetch_model_names(
+    conn: sqlite3.Connection, *, owner: str | None = None, rollups_current: bool | None = None,
+) -> list[str]:
     """Fetch model names at the v11 canonical grain, optionally scoped to an owner.
 
     Returns ``models.name`` (canonical) deduped, not ``raw_name`` (adapter spelling),
@@ -1121,7 +1193,8 @@ def fetch_model_names(conn: sqlite3.Connection, *, owner: str | None = None) -> 
     if owner:
         rows = conn.execute(
             f"SELECT DISTINCT COALESCE(m.name, m.raw_name, 'unknown') AS name "
-            f"FROM ({_owned_model_ids_sql(conn)}) ids LEFT JOIN models m ON m.id = ids.model_id ORDER BY name",
+            f"FROM ({_owned_model_ids_sql(conn, rollups_current)}) ids "
+            "LEFT JOIN models m ON m.id = ids.model_id ORDER BY name",
             {"owner": owner},
         ).fetchall()
         return [row["name"] for row in rows if row["name"]]
@@ -1137,15 +1210,69 @@ def fetch_top_tools(
     limit: int = 10,
     *,
     owner: str | None = None,
+    rollups_current: bool | None = None,
 ) -> list[sqlite3.Row]:
     """Fetch tools by usage count, ordered by count desc.
 
-    Uses subquery pattern: aggregate first on indexed column (tool_id),
-    then join only the top N rows with the tools table for names.
-    This avoids joining 100k+ rows before aggregating.
+    Reads ``tool_usage_by_conv`` — one row per (conversation, tool), maintained by
+    the same delta as the usage rollups — so the answer is O(rows of that table),
+    not a join over `events` × `event_tool_call`. On the production anchor that is
+    25 ms warm instead of 610 ms, and 35 ms cold instead of 8.7 s; the scoped form
+    is what makes the server's per-owner sweep cheap, because the owner filter is
+    a conversation probe on a 60k-row table rather than on 690k tool-call events.
+
+    Two aggregates rather than one grouped join, because they are different
+    questions: unscoped is "across the corpus" (sum the table), scoped is "over
+    this tenant's conversations" (sum the rows whose conversation they own).
+
+    The aggregation subquery keeps the shape it had — aggregate, order, take the
+    top N, then resolve names for those N — so the tools join stays small.
     """
     if owner and not has_conversation_owners_table(conn):
         return []
+    from siftd.storage.tool_usage import has_tool_usage_table
+
+    if not (_use_stats_rollups(conn, rollups_current) and has_tool_usage_table(conn)):
+        return _fetch_top_tools_raw(conn, limit, owner=owner)
+
+    where_sql = ""
+    params: list[object] = [limit]
+    if owner:
+        where_sql = f" WHERE {owner_predicate('u.conversation_id')}"
+        params = [owner, limit]
+    return conn.execute(
+        f"""
+        SELECT t.name, counts.uses
+        FROM (
+            SELECT u.tool_id, SUM(u.uses) as uses
+            FROM tool_usage_by_conv u{where_sql}
+            GROUP BY u.tool_id
+            ORDER BY uses DESC
+            LIMIT ?
+        ) counts
+        JOIN tools t ON t.id = counts.tool_id
+        ORDER BY counts.uses DESC
+        """,
+        params,
+    ).fetchall()
+
+
+def _fetch_top_tools_raw(
+    conn: sqlite3.Connection,
+    limit: int = 10,
+    *,
+    owner: str | None = None,
+) -> list[sqlite3.Row]:
+    """The pre-derived-table query: count tool calls out of the event tables.
+
+    Used when the tool projection is absent or needs maintenance, and as the
+    oracle the equivalence tests compare against.
+
+    ``e.kind = 'tool_call'`` drops nothing today — a tool-call row exists only as
+    the child of an event the one writer creates with that kind, and the child's FK
+    makes the parent exist — but it is the predicate the derived table reproduces,
+    so leaving it here keeps the two definitions visibly identical.
+    """
     where_sql = "WHERE e.kind = 'tool_call' AND etc.tool_id IS NOT NULL"
     params: list[object] = [limit]
     if owner:
@@ -1169,28 +1296,49 @@ def fetch_top_tools(
     ).fetchall()
 
 
+def _response_coverage_source(
+    conn: sqlite3.Connection, rollups_current: bool | None, *, by_harness: bool = False,
+) -> str:
+    if _use_stats_rollups(conn, rollups_current):
+        return "usage_by_conv_model"
+
+    source = """
+        SELECT e.conversation_id, 1 AS response_count,
+               (er.input_tokens IS NOT NULL OR er.output_tokens IS NOT NULL) AS responses_with_tokens
+        FROM events e JOIN event_response er ON er.event_id = e.id
+        WHERE e.kind = 'response'
+    """
+    if by_harness and table_exists(conn, "conversation_model_usage"):
+        # A harness can have session-level usage without any response events.
+        # Include it with zero response coverage, as the rollup does.
+        source += f"""
+            UNION ALL SELECT conversation_id, 0, 0 FROM conversation_model_usage
+            UNION ALL SELECT target_id, 0, 0 FROM attributes
+            WHERE target_kind = 'conversation' AND scope = 'analyzer'
+              AND key = '{UNALLOCATED_SESSION_USAGE_ATTRIBUTE}' AND json_valid(value)
+        """
+    return f"({source})"
+
+
 def fetch_response_token_coverage(
     conn: sqlite3.Connection,
     *,
     owner: str | None = None,
+    rollups_current: bool | None = None,
 ) -> tuple[int, int]:
     """Fetch total responses and count with any token usage, optionally scoped to an owner.
 
     Reads the ``usage_by_conv_model`` rollup (S3): ``response_count`` and
     ``responses_with_tokens`` are materialized from the same
     ``events JOIN event_response`` flatten this used to scan, so the totals are
-    identical — a GROUP-BY sum over the rollup instead of a full response-event
-    scan.  Every path that bulk-writes raw rows (ingest, slice, merge) rebuilds
-    the rollup, so a populated DB always has it; an empty rollup means an empty
-    corpus (correctly ``(0, 0)``), while a DB missing the table entirely is
-    malformed and surfaces a loud error rather than a silently-zero answer.
+    identical. If the rollup needs maintenance, count from the response facts.
     """
     if owner and not has_conversation_owners_table(conn):
         return 0, 0
     sql = (
         "SELECT COALESCE(SUM(response_count), 0) AS total, "
         "COALESCE(SUM(responses_with_tokens), 0) AS with_tokens "
-        "FROM usage_by_conv_model u"
+        f"FROM {_response_coverage_source(conn, rollups_current)} u"
     )
     params: tuple[object, ...] = ()
     if owner:
@@ -1204,15 +1352,15 @@ def fetch_token_coverage_by_harness(
     conn: sqlite3.Connection,
     *,
     owner: str | None = None,
+    rollups_current: bool | None = None,
 ) -> list[sqlite3.Row]:
     """Fetch response token coverage grouped by harness, optionally scoped to an owner.
 
     Reads the ``usage_by_conv_model`` rollup (S3), joined up to the harness via
     ``conversations.harness_id``.  The INNER JOINs to ``conversations`` and
     ``harnesses`` mirror the pre-rollup query, so responses on harness-less
-    conversations are dropped identically.  Like
-    :func:`fetch_response_token_coverage`, the rollup is a maintained invariant
-    of any populated DB; a missing table is malformed and errors loudly.
+    conversations are dropped identically. Reads the raw facts when the
+    rollup needs maintenance.
     """
     if owner and not has_conversation_owners_table(conn):
         return []
@@ -1226,7 +1374,7 @@ def fetch_token_coverage_by_harness(
         SELECT h.name AS harness,
                COALESCE(SUM(u.response_count), 0) AS responses,
                COALESCE(SUM(u.responses_with_tokens), 0) AS with_tokens
-        FROM usage_by_conv_model u
+        FROM {_response_coverage_source(conn, rollups_current, by_harness=True)} u
         JOIN conversations c ON c.id = u.conversation_id
         JOIN harnesses h ON h.id = c.harness_id
         {extra_where}

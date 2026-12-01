@@ -4,7 +4,10 @@ This module provides programmatic access to siftd functionality.
 CLI commands are thin wrappers over these functions.
 """
 
-from siftd.api import caveats as _caveats  # noqa: F401  — registers producers at import time
+# The caveat producers are registered on first import of siftd.api.caveats.
+# Importing it from here would make every CLI start (ingest, query, peek) pay
+# ~50 ms of doctor/storage imports for producers only dispatch can run; both
+# call sites import it themselves, right before run_producers().
 from siftd.api.adapters import (
     AdapterInfo,
     list_adapters,
@@ -75,6 +78,7 @@ from siftd.api.ingest import (
     mark_egress_notified,
     run_ingest,
     run_rebuild_fts,
+    run_rebuild_rollups,
 )
 from siftd.api.merge import (
     merge_database,
@@ -121,6 +125,7 @@ from siftd.api.stats import (
     WorkspaceDetail,
     WorkspaceStats,
     dict_to_stats,
+    get_cached_stats,
     get_cost_coverage,
     get_input_economy,
     get_stats,
@@ -128,12 +133,10 @@ from siftd.api.stats import (
     get_usage_by_workspace,
     get_usage_distributions,
     get_usage_summary,
+    invalidate_stats_cache,
     list_models,
     list_workspaces,
-    read_stats_cache,
-    stats_cache_path,
     workspace_detail,
-    write_stats_cache,
 )
 from siftd.api.sync import (
     PushResult,
@@ -288,6 +291,7 @@ __all__ = [
     "mark_egress_notified",
     "run_ingest",
     "run_rebuild_fts",
+    "run_rebuild_rollups",
     # resources
     "CopyError",
     "copy_adapter",
@@ -349,9 +353,8 @@ __all__ = [
     "list_workspaces",
     "workspace_detail",
     "WorkspaceDetail",
-    "stats_cache_path",
-    "write_stats_cache",
-    "read_stats_cache",
+    "get_cached_stats",
+    "invalidate_stats_cache",
     "get_health_status",
     "record_push_log",
     "record_audit_event",

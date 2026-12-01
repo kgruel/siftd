@@ -7,6 +7,7 @@ from siftd.doctor.checks.db_blob_orphans import DbBlobOrphansCheck
 from siftd.doctor.checks.db_blob_refcount_drift import DbBlobRefcountDriftCheck
 from siftd.doctor.checks.db_fk_integrity import DbFkIntegrityCheck
 from siftd.doctor.checks.db_trigger_presence import DbTriggerPresenceCheck
+from siftd.doctor.checks.derived_rollups import DerivedRollupsCheck
 from siftd.doctor.checks.drop_ins_valid import DropInsValidCheck
 from siftd.doctor.checks.embed_config import EmbedConfigCheck
 from siftd.doctor.checks.embeddings_available import EmbeddingsAvailableCheck
@@ -15,6 +16,7 @@ from siftd.doctor.checks.embeddings_stale import EmbeddingsStaleCheck
 from siftd.doctor.checks.freelist import FreelistCheck
 from siftd.doctor.checks.fts_integrity import FtsIntegrityCheck
 from siftd.doctor.checks.fts_stale import FtsStaleCheck
+from siftd.doctor.checks.fts_tripwire import FtsTripwireCheck
 from siftd.doctor.checks.ingest_errors import IngestErrorsCheck
 from siftd.doctor.checks.ingest_pending import IngestPendingCheck
 from siftd.doctor.checks.orphaned_chunks import OrphanedChunksCheck
@@ -48,6 +50,8 @@ BUILTIN_CHECKS: list[Check] = [
     SchemaCurrentCheck(),
     PendingTagsCheck(),
     FtsStaleCheck(),
+    FtsTripwireCheck(),
+    DerivedRollupsCheck(),
     FtsIntegrityCheck(),
     ConfigValidCheck(),
     WorkspaceIdentityCheck(),

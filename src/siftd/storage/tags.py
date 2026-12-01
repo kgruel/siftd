@@ -11,10 +11,22 @@ from siftd.storage.sql_helpers import has_conversation_owners_table, owner_predi
 _VALID_TARGET_KINDS = ALL_TAG_KINDS
 
 
-def get_or_create_tag(conn: sqlite3.Connection, name: str, description: str | None = None) -> str:
-    """Get or create a tag by name, return id (ULID)."""
+def get_or_create_tag(
+    conn: sqlite3.Connection, name: str, description: str | None = None,
+    *, _cache: dict | None = None,
+) -> str:
+    """Get or create a tag by name, return id (ULID).
+
+    ``_cache`` follows the same rule as the other memos in `store_conversation`: it
+    is only good while the transaction that created the row is. A rollback
+    invalidates it, and the caller must drop it.
+    """
+    if _cache is not None and (cached := _cache.get(("tags", name))) is not None:
+        return cached
     existing = get_tag_id(conn, name)
     if existing is not None:
+        if _cache is not None:
+            _cache[("tags", name)] = existing
         return existing
 
     ulid = _ulid()
@@ -24,9 +36,13 @@ def get_or_create_tag(conn: sqlite3.Connection, name: str, description: str | No
         (ulid, name, description, datetime.now(UTC).isoformat())
     )
     if inserted.rowcount:
+        if _cache is not None:
+            _cache[("tags", name)] = ulid
         return ulid
     existing = get_tag_id(conn, name)
     assert existing is not None
+    if _cache is not None:
+        _cache[("tags", name)] = existing
     return existing
 
 
@@ -717,6 +733,8 @@ def tag_shell_command(
     tool_call_id: str,
     tool_name: str,
     input_data: dict | None,
+    *,
+    _cache: dict | None = None,
 ) -> str | None:
     """Tag a shell.execute tool call with its category at ingest time.
 
@@ -752,7 +770,7 @@ def tag_shell_command(
 
     # Get or create tag and apply
     tag_name = f"{SHELL_TAG_PREFIX}{category}"
-    tag_id = get_or_create_tag(conn, tag_name)
+    tag_id = get_or_create_tag(conn, tag_name, _cache=_cache)
     apply_tag(conn, "tool_call", tool_call_id, tag_id)
 
     return category

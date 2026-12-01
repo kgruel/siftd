@@ -47,8 +47,9 @@ PROMPT_SELECTIONS: dict[tuple[str, str], str] = {
     ("api/search.py", "enumerate_tagged"): (
         "The first prompt's text as a hit's excerpt; it names no turn."
     ),
-    ("storage/conversation_stats.py", "rebuild_conversation_stats"): (
-        "Materializes prompt_count, a count of prompt events (not a usage fact, not a turn count)."
+    ("storage/conversation_stats.py", "_insert_stats"): (
+        "Materializes prompt_count, a count of prompt events (not a usage fact, not a turn count). "
+        "Both the rebuild and the per-conversation delta refresh insert through this one statement."
     ),
     ("storage/events.py", "get_prompts_for_conv"): (
         "The prompt-list primitive: prompt rows in recorded order, which callers hand to the fold."
@@ -60,7 +61,6 @@ PROMPT_SELECTIONS: dict[tuple[str, str], str] = {
     ("storage/queries.py", "fetch_prompts_for_conversation"): (
         "get_conversation's prompt rows, which it hands to fold_turns."
     ),
-    ("storage/queries.py", "fetch_table_count"): "Counts prompt events for the stats surface.",
     ("storage/sqlite.py", "_migrate_v4_polymorphic_schema"): "Legacy-table backfill during a v4 migration.",
     ("storage/turns.py", "conversation_ids_with_turns"): (
         "The fold's own SQL form: a conversation has a turn when it has a prompt or a preamble response."
@@ -134,12 +134,11 @@ def test_allowlists_only_shrink():
     assert set(PROMPT_SELECTIONS) == {
         ("api/conversations.py", "_list_conversations_impl"),
         ("api/search.py", "enumerate_tagged"),
-        ("storage/conversation_stats.py", "rebuild_conversation_stats"),
+        ("storage/conversation_stats.py", "_insert_stats"),
         ("storage/events.py", "get_prompts_for_conv"),
         ("storage/queries.py", "fetch_exchanges"),
         ("storage/queries.py", "fetch_prompt_timestamps"),
         ("storage/queries.py", "fetch_prompts_for_conversation"),
-        ("storage/queries.py", "fetch_table_count"),
         ("storage/sqlite.py", "_migrate_v4_polymorphic_schema"),
         ("storage/turns.py", "conversation_ids_with_turns"),
     }, "PROMPT_SELECTIONS is shrink-only: a new site needs its reason written here, where a reviewer reads it."

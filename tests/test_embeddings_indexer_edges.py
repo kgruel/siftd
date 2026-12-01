@@ -143,6 +143,168 @@ def test_append_reindexes_conversation(tmp_path, fake_backend):
     assert s.chunks_added >= 1 and s.chunks_removed >= 1 and s.conversations_indexed == 1
 
 
+def test_build_populates_the_bridge_and_writes_the_sidecar(tmp_path, fake_backend):
+    """A real build fills chunk_events and leaves a trustworthy vector sidecar."""
+    from siftd.storage.embeddings import chunks_for_events
+    from siftd.storage.vector_sidecar import read_manifest, sidecar_path
+
+    db = tmp_path / "main.db"
+    edb = tmp_path / "e.db"
+    _make_main_db(db, [("c1", [("bridge one", "bridge reply")]), ("c2", [("two", "three")])])
+    ix.build_embeddings_index(db_path=db, embed_db_path=edb)
+
+    assert sidecar_path(edb).exists()
+    conn = open_embeddings_db(edb, read_only=True)
+    try:
+        assert read_manifest(conn)["vectors_state"] == "ok"
+        event_ids = [r[0] for r in conn.execute(
+            "SELECT DISTINCT event_id FROM chunk_events LIMIT 5"
+        )]
+        assert event_ids  # the build indexed source ids
+        covering = chunks_for_events(conn, event_ids)
+        assert set(covering) == set(event_ids)
+        for chunks in covering.values():
+            for chunk in chunks:
+                assert chunk["text"]
+    finally:
+        conn.close()
+
+    # An incremental rebuild refreshes it too (replacement shifts the prefix, so
+    # this is a rewrite rather than an append — either way it must end current).
+    ix.build_embeddings_index(db_path=db, embed_db_path=edb, rebuild=True)
+    conn = open_embeddings_db(edb, read_only=True)
+    try:
+        assert read_manifest(conn)["vectors_state"] == "ok"
+    finally:
+        conn.close()
+
+
+def test_a_grown_conversation_leaves_a_usable_sidecar(tmp_path, fake_backend):
+    """Steady state: a live session grows, so an incremental embed replaces its chunks.
+
+    That delete shifts every later row of the sidecar file, so the append path is
+    closed. The build must leave the file *current* anyway — otherwise every
+    search between here and the next rebuild streams 1.7 GB out of SQLite, which
+    is the state the first (append-or-stale) policy left a real database in.
+    """
+    from siftd.storage import embeddings as estore
+    from siftd.storage.vector_sidecar import read_manifest, sidecar_path
+
+    db = tmp_path / "main.db"
+    edb = tmp_path / "e.db"
+    # Enough conversations that one replacement is a *small* share of the corpus —
+    # the shape a real database has, and the shape that made the old policy leave
+    # the file stale (a 10% rewrite threshold that a live session never crosses).
+    conn = create_database(db)
+    h = get_or_create_harness(conn, "t", source="t", log_format="jsonl")
+    m = get_or_create_model(conn, "test-model")
+    w = get_or_create_workspace(conn, "/proj", "2024-01-01T00:00:00Z")
+    ids = {}
+    for ci in range(40):
+        ext = f"c{ci}"
+        cid = insert_conversation(
+            conn, external_id=ext, harness_id=h, workspace_id=w,
+            started_at=f"2024-01-01T00:{ci:02d}:00Z",
+        )
+        ids[ext] = cid
+        pid = insert_prompt(conn, cid, f"{ext}-p0", f"2024-01-01T00:{ci:02d}:01Z")
+        insert_prompt_content(conn, pid, 0, "text", f'{{"text": {f"question {ci}"!r}}}')
+        rid = insert_response(
+            conn, cid, pid, m, None, f"{ext}-r0", f"2024-01-01T00:{ci:02d}:02Z",
+            input_tokens=5, output_tokens=10,
+        )
+        insert_response_content(conn, rid, 0, "text", f'{{"text": {f"answer {ci}"!r}}}')
+    conn.commit()
+    conn.close()
+    ix.build_embeddings_index(db_path=db, embed_db_path=edb)
+
+    # Grow c0: a new exchange changes its fingerprint, so the indexer deletes its
+    # prior chunks and inserts new ones (the indexer's "replaced" path).
+    conn = create_database(db)
+    m = get_or_create_model(conn, "test-model")
+    pid = insert_prompt(conn, ids["c0"], "c0-p1", "2024-01-01T00:10:00Z")
+    insert_prompt_content(conn, pid, 0, "text", '{"text": "a follow up question"}')
+    rid = insert_response(
+        conn, ids["c0"], pid, m, None, "c0-r1", "2024-01-01T00:10:02Z",
+        input_tokens=5, output_tokens=10,
+    )
+    insert_response_content(conn, rid, 0, "text", '{"text": "a follow up answer"}')
+    conn.commit()
+    conn.close()
+
+    s = ix.build_embeddings_index(db_path=db, embed_db_path=edb)
+    assert s.chunks_removed >= 1, "the grown conversation must have been replaced"
+
+    assert sidecar_path(edb).exists()
+    conn = open_embeddings_db(edb, read_only=True)
+    try:
+        assert read_manifest(conn)["vectors_state"] == "ok"
+        estore._embedding_cache.invalidate()
+        snap = estore._embedding_cache.snapshot(conn, str(edb))
+        assert isinstance(snap.matrix, __import__("numpy").memmap)
+        # Still lossless against the SQLite path, row for row.
+        rows = conn.execute(
+            "SELECT id, embedding FROM chunks WHERE embedding IS NOT NULL ORDER BY rowid"
+        ).fetchall()
+        import numpy as np
+
+        expected = np.stack([np.frombuffer(r[1], dtype=np.float32) for r in rows])
+        expected = expected / np.where(
+            np.linalg.norm(expected, axis=1, keepdims=True) == 0, 1,
+            np.linalg.norm(expected, axis=1, keepdims=True),
+        )
+        assert snap.chunk_ids == [r[0] for r in rows]
+        # The replaced conversation's rows are tombstones in the file, so compare
+        # through the live-row mapping.
+        live = snap.matrix if snap.positions is None else snap.matrix[snap.positions]
+        assert np.allclose(live, expected, atol=0, rtol=0)
+    finally:
+        conn.close()
+
+
+def test_a_v2_index_upgrades_in_place_without_reembedding(tmp_path, fake_backend):
+    """The v2 → v3 bump is an in-place upgrade: no model calls, no model needed.
+
+    A server with 460k chunks must not push them all back through the embedder to
+    gain an index it can derive: `chunk_events` comes from each chunk's own
+    `source_ids`, and the vectors stay byte-identical.
+    """
+    from siftd.storage.embeddings import chunks_for_events, get_meta
+
+    db = tmp_path / "main.db"
+    edb = tmp_path / "e.db"
+    _make_main_db(db, [("c1", [("one", "two")]), ("c2", [("three", "four")])])
+    ix.build_embeddings_index(db_path=db, embed_db_path=edb)
+
+    # Convert the built index to the v2 shape: no bridge, no v3 stamp, identity kept.
+    conn = open_embeddings_db(edb)
+    try:
+        vectors = {r[0]: r[1] for r in conn.execute("SELECT id, embedding FROM chunks")}
+        conn.execute("DROP TABLE chunk_events")
+        conn.execute("UPDATE index_meta SET value = '2' WHERE key = 'schema_version'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    calls_before = fake_backend.batch_calls
+    s = ix.build_embeddings_index(db_path=db, embed_db_path=edb)
+    assert fake_backend.batch_calls == calls_before, "the upgrade must not embed anything"
+    assert (s.chunks_added, s.chunks_removed) == (0, 0)
+
+    conn = open_embeddings_db(edb, read_only=True)
+    try:
+        assert get_meta(conn, "schema_version") == str(ix.SCHEMA_VERSION)
+        assert {r[0]: r[1] for r in conn.execute("SELECT id, embedding FROM chunks")} == vectors
+        event_ids = [r[0] for r in conn.execute(
+            "SELECT DISTINCT event_id FROM chunk_events LIMIT 5"
+        )]
+        assert event_ids
+        covering = chunks_for_events(conn, event_ids)
+        assert set(covering) == set(event_ids)
+    finally:
+        conn.close()
+
+
 def test_prune_removed_conversation(tmp_path, fake_backend):
     db = tmp_path / "main.db"
     edb = tmp_path / "e.db"

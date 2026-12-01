@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from siftd.domain.search_types import MATCH_CLOSE, MATCH_ELLIPSIS, MATCH_OPEN
+from siftd.storage.derived_state import FTS, DirtyScope, generation, is_dirty, mark_clean, mark_dirty
 from siftd.storage.sql_helpers import table_exists
 
 log = logging.getLogger(__name__)
@@ -118,25 +119,141 @@ _INDEXABLE = (
     " AND json_extract(ec.content, '$.text') != ''"
 )
 
-# Must end in an open WHERE clause: the scoped branch below appends to it.
-_INDEX_INSERT = f"""
-    INSERT INTO content_fts (text_content, event_content_id, event_id, conversation_id)
+# Explicit rowids enable bounded pruning. If alignment is unproven, partial
+# writes let FTS5 allocate unused rowids instead. Both modes index the same text.
+_INDEX_INSERT = """
+    INSERT INTO content_fts ({rowid_column}text_content, event_content_id, event_id, conversation_id)
     SELECT
+        {rowid_value}
         json_extract(ec.content, '$.text'),
         ec.id,
         ec.event_id,
         e.conversation_id
-    FROM event_content ec
-    JOIN events e ON e.id = ec.event_id
-    WHERE {_INDEXABLE}
+    FROM {relations}
+    WHERE {predicate}
 """
+
+#: A full rebuild has nothing to drive from, so it starts wherever it likes.
+_FULL_RELATIONS = "event_content ec JOIN events e ON e.id = ec.event_id"
+
+
+def _scoped_relations(scope_table: str) -> str:
+    """Reach the blocks of a staged scope from the *scope*, not from the corpus.
+
+    Written out rather than left to the analyzer. `events` is reached through
+    ``idx_events_conversation_kind`` when the scope is the driving relation; when it
+    is not, the alternative is a scan of either corpus table with the scope applied
+    as a filter — the whole index, per push (#52's complaint, on the insert side).
+    """
+    return (
+        f"{scope_table} sc"
+        " CROSS JOIN events e ON e.conversation_id = sc.id"
+        " CROSS JOIN event_content ec ON ec.event_id = e.id"
+    )
 
 _SCOPE_TABLE = "_fts_scope"
 
+#: `derived_state` name carrying "the index's rowids are `event_content`'s rowids".
+#: Absent or dirty means unproven, and the prune falls back to the scan — see
+#: `storage/sqlite.delete_conversations`. A full rebuild sets it; anything that can
+#: renumber one side without the other (VACUUM, an older build's insert) clears it.
+ROWID_ALIGNMENT = "fts_rowids"
+
+
+def mark_rowids_aligned(conn: sqlite3.Connection) -> None:
+    """Record that this index's rowids are the content table's rowids."""
+    mark_clean(conn, ROWID_ALIGNMENT)
+
+
+def rowids_aligned(conn: sqlite3.Connection, *, scope: DirtyScope | None = None) -> bool:
+    """Trust the alignment claim only if the index was clean before our writes.
+
+    A released writer can allocate its own rowids, but its changes to
+    `event_content` still fire the database's FTS dirty triggers. Our scoped
+    writers take a snapshot under the same transaction and can discount their
+    own triggers; a generation bump from a nested prune still invalidates it.
+    """
+    if is_dirty(conn, ROWID_ALIGNMENT):
+        return False
+    if scope is None:
+        return not is_dirty(conn, FTS)
+    return not scope.was_dirty and generation(conn, FTS) == scope.generation
+
+
+def _flag_rowid_mismatch(conn: sqlite3.Connection) -> None:
+    mark_dirty(conn, ROWID_ALIGNMENT)
+    # Bump the generation, unlike our content triggers: enclosing write scopes
+    # must not clear an integrity finding as if it was one of their own edits.
+    mark_dirty(conn, FTS)
+
+
+def _prune_by_conversation(conn: sqlite3.Connection, scope_table: str) -> None:
+    """Scan once; the conversation column is unindexed, but live ownership wins."""
+    conn.execute(f"""
+        DELETE FROM content_fts
+        WHERE conversation_id IN (SELECT id FROM {scope_table})
+          AND NOT EXISTS (
+              SELECT 1 FROM event_content ec JOIN events e ON e.id = ec.event_id
+              WHERE ec.id = content_fts.event_content_id
+                AND e.conversation_id IS NOT content_fts.conversation_id
+          )
+    """)
+
+
+def prune_deleted_conversations(conn: sqlite3.Connection, scope_table: str) -> None:
+    """Remove index rows for a staged set of conversations, before their cascade."""
+    if not rowids_aligned(conn):
+        _prune_by_conversation(conn, scope_table)
+        return
+
+    conn.execute("""
+        CREATE TEMP TABLE _deleting_content (
+            rowid INTEGER PRIMARY KEY, id TEXT NOT NULL,
+            conversation_id TEXT NOT NULL, indexable INTEGER NOT NULL
+        )
+    """)
+    try:
+        conn.execute(f"""
+            INSERT INTO _deleting_content (rowid, id, conversation_id, indexable)
+            SELECT ec.rowid, ec.id, e.conversation_id,
+                   CASE WHEN {_INDEXABLE} THEN 1 ELSE 0 END
+            FROM {_scoped_relations(scope_table)}
+        """)
+        # Probe only the staged rowids. A missing document for indexable text,
+        # an unexpected document for non-indexable content, or a foreign owner
+        # disproves the claim. Finding all expected documents is sufficient
+        # under the claim; arbitrary extra FTS-only rows are the doctor's job.
+        mismatch = conn.execute("""
+            SELECT 1 FROM _deleting_content dc
+            LEFT JOIN content_fts f ON f.rowid = dc.rowid
+            WHERE (dc.indexable AND (f.event_content_id IS NOT dc.id
+                                  OR f.conversation_id IS NOT dc.conversation_id))
+               OR (NOT dc.indexable AND f.rowid IS NOT NULL)
+            LIMIT 1
+        """).fetchone()
+        if mismatch is not None:
+            _prune_by_conversation(conn, scope_table)
+            _flag_rowid_mismatch(conn)
+            return
+
+        # Keep the ownership check in the DELETE itself. Both it and the probe
+        # above are rowid-addressed, never scans of the full FTS index.
+        conn.execute("""
+            DELETE FROM content_fts
+            WHERE rowid IN (SELECT rowid FROM _deleting_content WHERE indexable)
+              AND EXISTS (
+                  SELECT 1 FROM _deleting_content dc WHERE dc.rowid = content_fts.rowid
+                    AND dc.id = content_fts.event_content_id
+                    AND dc.conversation_id = content_fts.conversation_id
+              )
+        """)
+    finally:
+        conn.execute("DROP TABLE temp._deleting_content")
+
 
 @contextmanager
-def _staged_scope(conn: sqlite3.Connection, conversation_ids: list[str]) -> Iterator[str]:
-    """Stage ``conversation_ids`` in a temp table; yield a SQL subquery selecting them.
+def _staged_scope(conn: sqlite3.Connection, conversation_ids: list[str]) -> Iterator[None]:
+    """Stage ``conversation_ids`` in a temp table for the scoped index write.
 
     The temp table, not an ``IN (?, ?, …)`` list, is the scope carrier — see
     ``rebuild_fts_index`` for why. The table is dropped on exit whether or not
@@ -149,23 +266,98 @@ def _staged_scope(conn: sqlite3.Connection, conversation_ids: list[str]) -> Iter
             f"INSERT OR IGNORE INTO {_SCOPE_TABLE} VALUES (?)",
             [(cid,) for cid in conversation_ids],
         )
-        yield f"(SELECT id FROM {_SCOPE_TABLE})"
+        yield
     finally:
         conn.execute(f"DROP TABLE IF EXISTS temp.{_SCOPE_TABLE}")
 
 
-def _insert_index_rows(conn: sqlite3.Connection, predicate: str | None = None, params: tuple = ()) -> None:
+def _insert_index_rows(
+    conn: sqlite3.Connection,
+    predicate: str | None = None,
+    params: tuple = (),
+    relations: str | None = None,
+    *,
+    explicit_rowids: bool,
+) -> None:
     """Run the one index insert, optionally restricted by ``predicate``.
 
     ``predicate`` is an SQL condition over ``e`` (events) and ``ec`` (event_content),
-    ANDed onto the indexability filter. ``None`` inserts every indexable row. Every
-    writer goes through here, so the insert half of the index has exactly one spelling.
+    ANDed onto the indexability filter. ``None`` inserts every indexable row.
+    ``relations`` chooses how the rows are reached — the corpus, or a staged scope
+    (see ``_scoped_relations``). Every writer goes through here, so the insert half
+    of the index has exactly one spelling.
     """
-    sql = _INDEX_INSERT if predicate is None else f"{_INDEX_INSERT} AND {predicate}"
-    conn.execute(sql, params)
+    def insert(*, explicit: bool) -> None:
+        sql = _INDEX_INSERT.format(
+            rowid_column="rowid, " if explicit else "",
+            rowid_value="ec.rowid," if explicit else "",
+            relations=relations or _FULL_RELATIONS,
+            predicate=_INDEXABLE if predicate is None else f"{_INDEXABLE} AND {predicate}",
+        )
+        conn.execute(sql, params)
+
+    if explicit_rowids:
+        try:
+            insert(explicit=True)
+            return
+        except sqlite3.IntegrityError as exc:
+            # FTS5 reports a duplicate rowid as SQLITE_CONSTRAINT. The default
+            # ABORT rolls back the whole INSERT statement, not the transaction.
+            # Never ignore the row (lost text) or replace it (lost owner).
+            if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT or (
+                predicate is None and relations is None
+            ):
+                raise
+            _flag_rowid_mismatch(conn)
+    elif not is_dirty(conn, ROWID_ALIGNMENT):
+        # Do not let a later FTS coverage check re-certify these rowids.
+        mark_dirty(conn, ROWID_ALIGNMENT)
+    insert(explicit=False)
 
 
-def index_conversations(conn: sqlite3.Connection, conversation_ids: list[str]) -> None:
+def realign_fts_rowids(conn: sqlite3.Connection) -> str | None:
+    """Establish the rowid claim for this index, on a maintenance path. Idempotent.
+
+    Returns ``None`` when nothing was needed, ``"marked"`` when an empty index was
+    claimed for free, ``"rebuilt"`` when the index had to be rewritten.
+
+    Why this is not in `open_database`: it is Θ(corpus), and a write-open is reached
+    by reads-as-writes — the search-log capture, the clicked-signal capture,
+    ``doctor`` — so an upgrade would land a full index rebuild inside a web search,
+    holding the write lock that pushes need. Until it runs the scan fallback is
+    correct and merely slower, which is the trade the prune made. The work belongs
+    where Θ(corpus) is already expected: the end of an ingest run and a merge's
+    maintenance (an explicit ``siftd db rebuild-fts`` also lands the claim).
+
+    Verifying instead of rebuilding was measured and rejected. An agreeing index
+    still costs a probe per indexed row (``event_content_id`` is a column in the FTS
+    table, so this reads the index once and seeks the content table): 13.7 s cold
+    against 29.7 s to rebuild, on the 21k-conversation anchor — 2.2×, not the order
+    of magnitude that would justify a second code path. And on that anchor, whose
+    index is partial (319,898 documents for 1,264,847 content rows), verification
+    *fails*, so a verify-first design would pay both.
+    """
+    if rowids_aligned(conn):
+        return None
+    if is_dirty(conn, FTS):
+        # Someone has to rebuild the index, and that rebuild records the claim itself
+        # (`rebuild_fts_index` writes explicit rowids and marks aligned). Doing it here
+        # would be a merge or an ingest repairing drift it did not cause, which is what
+        # the tripwire exists to keep separate: the flag stays for the post-commit
+        # rebuild / `siftd db rebuild-fts`.
+        return None
+    if conn.execute("SELECT 1 FROM content_fts LIMIT 1").fetchone() is None:
+        # Nothing indexed (a fresh database, or a slice built with `--no-fts`):
+        # alignment is a property of the index, and an empty one has it.
+        mark_rowids_aligned(conn)
+        return "marked"
+    rebuild_fts_index(conn)
+    return "rebuilt"
+
+
+def index_conversations(
+    conn: sqlite3.Connection, conversation_ids: list[str], *, scope: DirtyScope | None = None
+) -> None:
     """Insert index rows for ``conversation_ids``' indexable content. Never deletes.
 
     Precondition: none of these conversations may already have ``content_fts``
@@ -181,15 +373,21 @@ def index_conversations(conn: sqlite3.Connection, conversation_ids: list[str]) -
     conversations × index size. The insert half is driven by
     ``idx_events_conversation_kind`` and does not have that problem.
 
-    Does not commit; the caller controls the transaction.
+    Pass the FTS ``scope`` taken before the transaction's content writes, so
+    their own dirty triggers do not disable explicit rowids. Does not commit.
     """
     if not conversation_ids:
         return
+    explicit = rowids_aligned(conn, scope=scope)
     if len(conversation_ids) == 1:
-        _insert_index_rows(conn, "e.conversation_id = ?", (conversation_ids[0],))
+        _insert_index_rows(
+            conn, "e.conversation_id = ?", (conversation_ids[0],), explicit_rowids=explicit,
+        )
         return
-    with _staged_scope(conn, conversation_ids) as scope:
-        _insert_index_rows(conn, f"e.conversation_id IN {scope}")
+    with _staged_scope(conn, conversation_ids):
+        _insert_index_rows(
+            conn, relations=_scoped_relations(_SCOPE_TABLE), explicit_rowids=explicit,
+        )
 
 
 def rebuild_fts_index(
@@ -197,6 +395,8 @@ def rebuild_fts_index(
     *,
     commit: bool = False,
     conversation_ids: list[str] | None = None,
+    prune: bool = True,
+    scope: DirtyScope | None = None,
 ) -> None:
     """Rebuild the FTS index from event_content blocks.
 
@@ -209,13 +409,20 @@ def rebuild_fts_index(
     the corpus (#49). ``None`` is the full rebuild; an empty list is a no-op,
     since "index what this merge touched" over an empty set has nothing to do.
 
+    ``prune=False`` skips the delete half. It is only correct when the caller
+    knows those conversations have no index rows yet — a new conversation, or one
+    whose rows a replacing delete already removed — because the delete is what
+    keeps the insert from indexing a block twice. It exists because the delete is
+    the statement's only Θ(index) part: `content_fts.conversation_id` is FTS5
+    UNINDEXED, so pruning a single conversation reads the whole index.
+
     The scope rides a temp table rather than an ``IN (?, ?, …)`` list, and that
     is not just about the bound-parameter cap. ``content_fts.conversation_id``
     is an FTS5 ``UNINDEXED`` column, so *any* predicate on it scans the whole
     index — batching the delete multiplies that scan by the batch count instead
-    of amortizing it. Measured on 16,977 conversations: 34 batches of 500 took
-    ~6-10 s, one temp-table pass ~0.2 s. The insert half needs no help; SQLite
-    drives it from ``idx_events_conversation_kind`` either way.
+    of amortizing it. The insert half is scope-driven. Pass the FTS ``scope``
+    taken before the transaction's content writes to discount their triggers
+    when deciding how to allocate rowids.
     """
     # event_content may not exist yet when called from ensure_fts_table before migration 4 runs
     if not table_exists(conn, "event_content"):
@@ -223,40 +430,132 @@ def rebuild_fts_index(
 
     if conversation_ids is None:
         conn.execute("DELETE FROM content_fts")
-        _insert_index_rows(conn)
+        _insert_index_rows(conn, explicit_rowids=True)
+        mark_rowids_aligned(conn)
+        # A full rebuild covers every row the flag could describe, so it alone
+        # may clear unconditionally. The scoped branch below does not: it covers
+        # the conversations it names, and its caller settles through a
+        # ``DirtyScope`` taken before the caller's own writes (see
+        # ``api/merge.py``).
+        mark_clean(conn, FTS)
     elif conversation_ids:
-        with _staged_scope(conn, conversation_ids) as scope:
-            conn.execute(f"DELETE FROM content_fts WHERE conversation_id IN {scope}")
-            _insert_index_rows(conn, f"e.conversation_id IN {scope}")
+        with _staged_scope(conn, conversation_ids):
+            if prune:
+                _prune_by_conversation(conn, _SCOPE_TABLE)
+            _insert_index_rows(
+                conn, relations=_scoped_relations(_SCOPE_TABLE),
+                explicit_rowids=rowids_aligned(conn, scope=scope),
+            )
 
     if commit:
         conn.commit()
+
+
+def count_fts_drift(conn: sqlite3.Connection) -> dict:
+    """Exact FTS5 drift counts: the two anti-joins the dirty flag stands in for.
+
+    Θ(event_content + content_fts), in one statement so both counts come from one
+    snapshot. This is the authority; ``get_fts_sync_status`` pays for it only
+    when the flag says the answer may be non-zero.
+    """
+    if not table_exists(conn, "content_fts"):
+        return {"orphaned_count": 0, "missing_count": 0}
+
+    row = conn.execute(f"""
+        SELECT
+            (SELECT COUNT(*) FROM content_fts
+              WHERE event_content_id NOT IN (SELECT id FROM event_content)),
+            (SELECT COUNT(*) FROM event_content ec
+              WHERE {_INDEXABLE}
+                AND ec.id NOT IN (SELECT event_content_id FROM content_fts))
+    """).fetchone()
+    return {"orphaned_count": row[0], "missing_count": row[1]}
 
 
 def get_fts_sync_status(conn: sqlite3.Connection) -> dict:
     """Detect FTS5 index sync issues with event_content.
 
     Returns dict with keys: orphaned_count, missing_count.
-    All zeros if FTS table doesn't exist.
+    All zeros if FTS table doesn't exist or the dirty flag says the index is
+    current — which is the ordinary case, and the reason this is O(1) on the
+    search path instead of two Θ(event_content) anti-joins (#3).
+
+    A clean flag is the fast path only; it is not the whole answer. An absent
+    ``derived_state`` (a database that predates the tripwire, or one no write
+    has opened yet) means nothing recorded the writes, and a dirty flag means a
+    write did — in both cases the anti-join runs, so the exact counts survive.
+
+    A raw ``DELETE FROM content_fts`` sets no flag: FTS5 virtual tables cannot
+    carry triggers. That write is invisible here by construction, which is why
+    ``doctor``'s ``fts-tripwire`` check counts drift *without* consulting the
+    flag instead of asking this function.
     """
     if not table_exists(conn, "content_fts"):
         return {"orphaned_count": 0, "missing_count": 0}
+    if not is_dirty(conn, FTS):
+        return {"orphaned_count": 0, "missing_count": 0}
+    return count_fts_drift(conn)
 
-    orphaned_count = conn.execute("""
-        SELECT COUNT(*) FROM content_fts
-        WHERE event_content_id NOT IN (SELECT id FROM event_content)
-    """).fetchone()[0]
 
-    missing_count = conn.execute(f"""
-        SELECT COUNT(*) FROM event_content ec
-        WHERE {_INDEXABLE}
-          AND ec.id NOT IN (SELECT event_content_id FROM content_fts)
-    """).fetchone()[0]
+def fts_flag_and_drift(conn: sqlite3.Connection) -> dict:
+    """The dirty flag and the exact drift counts, read in one statement.
 
+    One statement, not three: this backs a doctor check that runs against a live
+    database, and a writer committing between two reads would let a clean flag
+    sit next to non-zero drift — a false accusation of a broken tripwire. Returns
+    ``dirty=None`` when the ``derived_state`` table is absent (no tripwire to
+    compare against); the check reports that separately.
+    """
+    if not table_exists(conn, "content_fts"):
+        return {"dirty": None, "orphaned_count": 0, "missing_count": 0}
+    has_flag_table = table_exists(conn, "derived_state")
+    flag = (
+        "(SELECT dirty FROM derived_state WHERE name = 'fts')"
+        if has_flag_table
+        else "NULL"
+    )
+    row = conn.execute(f"""
+        SELECT
+            {flag},
+            (SELECT COUNT(*) FROM content_fts
+              WHERE event_content_id NOT IN (SELECT id FROM event_content)),
+            (SELECT COUNT(*) FROM event_content ec
+              WHERE {_INDEXABLE}
+                AND ec.id NOT IN (SELECT event_content_id FROM content_fts))
+    """).fetchone()
     return {
-        "orphaned_count": orphaned_count,
-        "missing_count": missing_count,
+        "dirty": None if row[0] is None else bool(row[0]),
+        "orphaned_count": row[1],
+        "missing_count": row[2],
     }
+
+
+def reconcile_fts_state(conn: sqlite3.Connection) -> bool:
+    """Re-derive the flag from an exact drift count; returns the new dirty state.
+
+    The one path that may clear a flag a partial indexer left set, because it
+    verifies the whole product rather than claiming coverage. Two callers, both
+    of which amortize Θ(event_content) over work they already pay for:
+
+    * the write-open, when ``ensure_derived_state`` created or repaired the
+      tripwire — only then is the recorded value known to be meaningless;
+    * the end of an ingest run that *found* the flag dirty, so a stale-but-clean
+      flag (a write later undone, a cascade delete that took its index rows with
+      it) stops charging every search the anti-join.
+
+    A flag the count finds dirty stays dirty: only a rebuild can cover a write no
+    indexer saw. Does not commit; the caller owns the transaction.
+    """
+    # The coverage count says nothing about rowids. A dirty index could have
+    # been maintained by an older writer, so don't revive its alignment claim.
+    if is_dirty(conn, FTS) and not is_dirty(conn, ROWID_ALIGNMENT):
+        mark_dirty(conn, ROWID_ALIGNMENT)
+    counts = count_fts_drift(conn)
+    if counts["orphaned_count"] or counts["missing_count"]:
+        mark_dirty(conn, FTS)
+        return True
+    mark_clean(conn, FTS)
+    return False
 
 
 # SQLite caps bound parameters (SQLITE_MAX_VARIABLE_NUMBER). Below this many
@@ -326,18 +625,42 @@ def search_content(
 def _fts5_conversation_ids_ordered(
     conn: sqlite3.Connection, fts_query: str, limit: int
 ) -> list[str]:
-    """Run FTS5 MATCH and return distinct conversation IDs (best-first)."""
-    cur = conn.execute(
-        """
-        SELECT conversation_id FROM content_fts
-        WHERE content_fts MATCH ?
-        GROUP BY conversation_id
-        ORDER BY MIN(rank)
-        LIMIT ?
-        """,
-        (fts_query, limit),
-    )
-    return [row["conversation_id"] for row in cur.fetchall()]
+    """Run FTS5 MATCH and return distinct conversation IDs (best-first).
+
+    Paged rather than grouped, and the difference is not cosmetic. ``GROUP BY
+    conversation_id ORDER BY MIN(rank)`` looks like the direct expression of the
+    question, but `conversation_id` is an FTS5 **UNINDEXED** column: reading it
+    means fetching the row's content from the content shadow table, so grouping
+    over every match reads the whole matched slice of a 307 MB table. On the
+    production anchor a common two-token query (5,823 matching rows) took
+    **1,187 ms and 11,587 statements** that way, against 8 ms and 5,812 for the
+    same ranking with a limit.
+
+    So the ranking is done once, over ids only, and a bounded page is materialised
+    and de-duplicated here. A short page (hits clustered in few conversations)
+    extends, and only exhausting the matches answers "fewer than `limit`". The
+    order is unchanged: the first appearance of a conversation is its best hit.
+    """
+    wanted = max(limit, 1)
+    page = max(wanted * 4, 50)
+    seen: dict[str, None] = {}
+    while True:
+        rows = conn.execute(
+            """
+            SELECT conversation_id FROM content_fts
+            WHERE content_fts MATCH ?
+            ORDER BY rank
+            LIMIT ?
+            """,
+            (fts_query, page),
+        ).fetchall()
+        for row in rows:
+            seen.setdefault(row["conversation_id"], None)
+            if len(seen) >= wanted:
+                return list(seen)
+        if len(rows) < page:
+            return list(seen)
+        page *= 4
 
 
 @dataclass(frozen=True)

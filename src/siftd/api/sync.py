@@ -22,8 +22,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import asyncssh
-
 if TYPE_CHECKING:
     from siftd.domain.progress import ProgressSink
 
@@ -44,6 +42,24 @@ from siftd.storage.push_receipts import PushReceipts
 from siftd.storage.sqlite import remove_database
 
 logger = logging.getLogger(__name__)
+
+
+def __getattr__(name: str) -> Any:
+    """Import the optional SSH dependency on first use.
+
+    ``asyncssh`` pulls in its agent, public-key and crypto modules — ~73 ms of
+    the CLI's import budget — for a transport most invocations never touch
+    (ingest, search, query, show). Keeping it module-level here made every
+    ``siftd`` start pay for it. The attribute stays reachable as
+    ``siftd.api.sync.asyncssh`` (tests patch it), it is just resolved lazily.
+    """
+    if name == "asyncssh":
+        import asyncssh as _asyncssh
+
+        globals()["asyncssh"] = _asyncssh
+        return _asyncssh
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 SYNC_HTTP_CHUNK_SIZE = 1024 * 1024  # 1 MiB
 _WINDOW_SAFETY = 0.8  # size headroom: target each window at 80% of the cap
@@ -386,6 +402,8 @@ async def _push_ssh(
 
     Returns whether the remote DB already existed (status != "created").
     """
+    import asyncssh
+
     assert remote.host is not None
 
     remote_db = shlex.quote(remote.path)
@@ -479,6 +497,8 @@ def _build_ssh_options(remote: SyncRemote) -> tuple[str, dict[str, Any]]:
 
 async def _process_remote_ssh(remote: SyncRemote) -> None:
     """Trigger ``siftd db process`` on the remote to merge staged payloads."""
+    import asyncssh
+
     assert remote.host is not None
 
     remote_db = shlex.quote(remote.path)
@@ -573,6 +593,8 @@ def _friendly_http_push_error(resp) -> str:
 
 async def _preflight_ssh(remote: SyncRemote) -> SyncStatus | None:
     """Query receiver capabilities via SSH. Returns None if unsupported."""
+    import asyncssh
+
     assert remote.host is not None
 
     remote_db = shlex.quote(remote.path)
@@ -1067,6 +1089,8 @@ async def _pull_ssh(
 
     Returns (conversations, size_bytes).
     """
+    import asyncssh
+
     assert remote.host is not None
 
     remote_db = shlex.quote(remote.path)

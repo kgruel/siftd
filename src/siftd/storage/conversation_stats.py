@@ -7,18 +7,25 @@ conversation instead of joining/aggregating the responses table.
 """
 
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 
-from siftd.storage.sql_helpers import fallback_session_model_sql, table_exists
+from siftd.storage.derived_state import ROLLUPS, is_dirty
+from siftd.storage.sql_helpers import fallback_session_model_sql, scoped_conversations, table_exists
 
 _TABLE = "conversation_stats"
 _ROLLUP = "usage_by_conv_model"
+
+_ADDITIVE_COLUMNS = {
+    "tool_call_count": "INTEGER NOT NULL DEFAULT 0",
+}
 
 _CREATE_SQL = f"""
 CREATE TABLE IF NOT EXISTS {_TABLE} (
     conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
     prompt_count    INTEGER NOT NULL DEFAULT 0,
     response_count  INTEGER NOT NULL DEFAULT 0,
+    tool_call_count INTEGER NOT NULL DEFAULT 0,
     total_tokens    INTEGER NOT NULL DEFAULT 0,
     model_name      TEXT,
     cost            REAL
@@ -26,11 +33,50 @@ CREATE TABLE IF NOT EXISTS {_TABLE} (
 """
 
 
-def ensure_conversation_stats_table(conn: sqlite3.Connection, *, commit: bool = False) -> None:
-    """Create the conversation_stats table if it doesn't exist."""
-    conn.execute(_CREATE_SQL)
+def ensure_conversation_stats_table(conn: sqlite3.Connection, *, commit: bool = False) -> bool:
+    """Create the table if absent, and add any column the schema has grown.
+
+    Returns whether a table or column had to be created. The write-open path
+    flags that projection for maintenance.
+    """
+    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({_TABLE})")}
+    if not columns:
+        conn.execute(_CREATE_SQL)
+    else:
+        for column, definition in _ADDITIVE_COLUMNS.items():
+            if column not in columns:
+                conn.execute(f"ALTER TABLE {_TABLE} ADD COLUMN {column} {definition}")
     if commit:
         conn.commit()
+    return not _ADDITIVE_COLUMNS.keys() <= columns
+
+
+def stats_rollups_current(conn: sqlite3.Connection) -> bool:
+    """Whether stats may read the rollups without checking the source events."""
+    return not is_dirty(conn, ROLLUPS)
+
+
+def has_tool_call_count_column(conn: sqlite3.Connection) -> bool:
+    """Whether the tier can answer the tool-call count (see ``refresh_rollups``)."""
+    return has_conversation_stats_column(conn, "tool_call_count")
+
+
+def has_conversation_stats_column(conn: sqlite3.Connection, column: str) -> bool:
+    """Whether the tier carries ``column`` — the capability probe every reader needs.
+
+    Absence is normal on a read-only open of an older database: the tier grows by
+    create-if-missing at the first *write*, and a read may always come first (an
+    upgraded server's first stats request, a client's `siftd db stats` before its next
+    ingest, read-only media). Readers must ask before they sum, and fall back to the
+    raw rows rather than raising or reporting zero.
+
+    One ``PRAGMA table_info`` per call, over a table with a handful of columns.
+    """
+    return table_exists(conn, _TABLE) and _has_column(conn, column)
+
+
+def _has_column(conn: sqlite3.Connection, column: str) -> bool:
+    return any(row[1] == column for row in conn.execute(f"PRAGMA table_info({_TABLE})"))
 
 
 def has_conversation_stats_table(conn: sqlite3.Connection) -> bool:
@@ -76,15 +122,57 @@ def rebuild_conversation_stats(conn: sqlite3.Connection, *, commit: bool = False
     """
     ensure_conversation_stats_table(conn)
     conn.execute(f"DELETE FROM {_TABLE}")
+    written = _insert_stats(conn)
+    if table_exists(conn, "conversation_model_usage"):
+        conn.execute(f"""UPDATE {_TABLE} AS cs SET model_name = {fallback_session_model_sql('cs.conversation_id')}
+            WHERE cs.model_name IS NULL AND EXISTS (SELECT 1 FROM conversation_model_usage u
+                WHERE u.conversation_id = cs.conversation_id)""")
+    if commit:
+        conn.commit()
+    return written
 
-    conn.execute(f"""
+
+def refresh_conversation_stats(
+    conn: sqlite3.Connection, conversation_ids: Iterable[str], *, commit: bool = False
+) -> int:
+    """Re-derive conversation_stats for ``conversation_ids`` only.
+
+    The delta form of :func:`rebuild_conversation_stats`: the same INSERT with one
+    extra predicate. A conversation with no responses still gets a row — the row
+    set comes from ``conversations``, not from the rollup — so a prompt-only
+    conversation is covered exactly as the rebuild covers it.
+
+    Returns the number of rows written.
+    """
+    ids = list(dict.fromkeys(conversation_ids))
+    if not ids:
+        return 0
+    ensure_conversation_stats_table(conn)
+    with scoped_conversations(conn, ids) as scope:
+        conn.execute(f"DELETE FROM {_TABLE} WHERE conversation_id IN (SELECT id FROM {scope})")
+        written = _insert_stats(conn, scope=scope)
+        if table_exists(conn, "conversation_model_usage"):
+            conn.execute(f"""UPDATE {_TABLE} AS cs SET model_name = {fallback_session_model_sql('cs.conversation_id')}
+                WHERE cs.model_name IS NULL AND EXISTS (SELECT 1 FROM conversation_model_usage u
+                    WHERE u.conversation_id = cs.conversation_id)
+                  AND cs.conversation_id IN (SELECT id FROM {scope})""")
+    if commit:
+        conn.commit()
+    return written
+
+
+def _insert_stats(conn: sqlite3.Connection, *, scope: str | None = None) -> int:
+    """The one conversation_stats derivation; ``scope`` restricts it to that temp table."""
+    where = f" WHERE c.id IN (SELECT id FROM {scope})" if scope else ""
+    return conn.execute(f"""
         INSERT INTO {_TABLE} (conversation_id, prompt_count, response_count,
-                              total_tokens, model_name, cost)
+                              tool_call_count, total_tokens, model_name, cost)
         SELECT
             c.id,
             (SELECT COUNT(*) FROM events WHERE kind = 'prompt' AND conversation_id = c.id),
             COALESCE((SELECT SUM(u.response_count) FROM {_ROLLUP} u
                       WHERE u.conversation_id = c.id), 0),
+            (SELECT COUNT(*) FROM events WHERE kind = 'tool_call' AND conversation_id = c.id),
             COALESCE((SELECT SUM(u.input_tokens) + SUM(u.output_tokens) FROM {_ROLLUP} u
                       WHERE u.conversation_id = c.id), 0),
             (SELECT m.name
@@ -96,15 +184,8 @@ def rebuild_conversation_stats(conn: sqlite3.Connection, *, commit: bool = False
              ORDER BY COUNT(*) DESC, (m.name IS NULL), m.name LIMIT 1),
             (SELECT ROUND(SUM(u.cost), 4) FROM {_ROLLUP} u
              WHERE u.conversation_id = c.id)
-        FROM conversations c
-    """)
-    if table_exists(conn, "conversation_model_usage"):
-        conn.execute(f"""UPDATE {_TABLE} AS cs SET model_name = {fallback_session_model_sql('cs.conversation_id')}
-            WHERE cs.model_name IS NULL AND cs.conversation_id IN (SELECT conversation_id FROM conversation_model_usage)""")
-    count = conn.execute(f"SELECT COUNT(*) FROM {_TABLE}").fetchone()[0]
-    if commit:
-        conn.commit()
-    return count
+        FROM conversations c{where}
+    """).rowcount
 
 
 @dataclass

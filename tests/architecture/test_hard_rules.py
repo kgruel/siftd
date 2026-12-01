@@ -887,12 +887,16 @@ class TestSchemaStability:
         # Migration-ensured
         "conversation_stats",
         "usage_by_conv_model",  # keystone usage rollup (schema v9); conversation_stats' source
+        "tool_usage_by_conv",  # per-conversation tool counts; the statistics sweep's source
         "active_sessions",
         "pending_tags",
         "conversation_owners",
         "sync_inbox",
         # FTS5 virtual table (shows as type='table' in sqlite_master)
         "content_fts",
+        # Derived-tier tripwire (create-if-missing on write-open, no version bump):
+        # which derived products an unindexed write has dated.
+        "derived_state",
         # Polymorphic event tables (schema v4+, legacy tables dropped in v6)
         "events",
         "event_response",

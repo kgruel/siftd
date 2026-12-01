@@ -946,6 +946,11 @@ class TestEventDetailRoute:
 
 
 class TestSearchLogWebClickLinkage:
+    @pytest.fixture(autouse=True)
+    def _logging_on(self, monkeypatch):
+        """Capture is opt-in (`search.log`, default false) — these test it."""
+        monkeypatch.setattr("siftd.config.get_search_log_enabled", lambda: True)
+
     """The Find fragment's rendered result link carries search_event_id through
     to /folio, which records the precise web-click open-signal (see
     docs/dev/search-log-design-2026-07-07.md). ``HX-Request: true`` is sent so

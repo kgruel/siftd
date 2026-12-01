@@ -43,6 +43,7 @@ from siftd.dateparse import to_utc
 from siftd.domain import Conversation, Source
 from siftd.storage.attributes import get_attribute
 from siftd.storage.blobs import reset_blob_batch
+from siftd.storage.derived_state import FTS, ROLLUPS, DirtyScope, dirty_scope, is_dirty
 from siftd.storage.replacement import (
     ConversationCarryover,
     merged_external_ids,
@@ -818,7 +819,17 @@ def ingest_all(
         registered_harnesses.add(harness_name)
 
     # Workspace identity lookups are cached across the run to avoid repeated git subprocess calls.
-    run = _Run(stats=stats, filter_binary=filter_binary, reparse=reparse, force=force)
+    run = _Run(
+        stats=stats,
+        filter_binary=filter_binary,
+        reparse=reparse,
+        force=force,
+        rollups=dirty_scope(conn, ROLLUPS),
+        # An FTS flag already set when the run starts may describe drift that no
+        # longer exists; the run re-verifies it once at the end (see below) rather
+        # than leaving every search to pay the exact anti-join until a rebuild.
+        fts_was_dirty=is_dirty(conn, FTS),
+    )
 
     for source, adapter in sources:
         harness_name = adapter.NAME
@@ -936,8 +947,7 @@ def ingest_all(
                     on_file(source, outcome)
                 emit_event(outcome, conversation=conversation)
         except sqlite3.IntegrityError as e:
-            conn.rollback()
-            reset_blob_batch()
+            _rollback(conn, run)
             error_msg = str(e)
             # Check specifically for duplicate conversation (harness_id, external_id)
             # SQLite format: "UNIQUE constraint failed: conversations.harness_id, conversations.external_id"
@@ -962,11 +972,11 @@ def ingest_all(
                     conv = _parse_source_conversation(source, adapter, file_path)
                     existing = None
                     if conv is not None:
-                        h_id = harness_id_for_conversation(conn, conv)
+                        h_id = harness_id_for_conversation(conn, conv, _cache=run.lookups)
                         existing = find_conversation_by_external_id(conn, h_id, conv.external_id)
                     if existing:
                         location = source.as_path
-                        # Upsert, not insert: the conn.rollback() above has
+                        # Upsert, not insert: the rollback above has
                         # resurrected any ingested_files row this file's
                         # transaction had deleted (the re-ingest branch DELETEs
                         # the old row before re-storing), so a row is normally
@@ -1010,7 +1020,7 @@ def ingest_all(
                         "conversation could not be resolved; leaving bookkeeping untouched"
                     )
                 except Exception as repair_error:  # noqa: BLE001 — reported, never re-raised
-                    conn.rollback()
+                    _rollback(conn, run)
                     logger.warning(
                         f"Could not repair duplicate-conversation collision on "
                         f"{file_path}: {repair_error}"
@@ -1028,24 +1038,36 @@ def ingest_all(
             )
 
         except Exception as e:
-            conn.rollback()
-            reset_blob_batch()
+            _rollback(conn, run)
             _record_file_error(
                 conn, source, adapter, file_path, str(e), stats, on_file, emit_event,
                 known_hash=current_hash, known_stat=st,
             )
 
-    # Price the models this run created: the projection ran at open, before ingest
-    # made them (and, for a maker, before its providers row existed), so without this
-    # the rebuild below would materialize NULL cost for every new model and only a
-    # later open + rebuild would price it.
-    ensure_pricing_table(conn)
+    _maintain_rollups(conn, run.touched, run.rollups)
 
-    # Rebuild the derived tier: usage_by_conv_model rollup, then conversation_stats
-    # (its model/provider-dropped cache) re-derived from it.
-    from siftd.storage.usage_rollup import rebuild_rollups
+    # An FTS flag that was already dirty when the run began may now describe
+    # nothing: our stores indexed their own rows, and whatever it was recording
+    # can have been cleaned out of band (a rebuild, a cascade delete that took its
+    # index rows with it, a block with no indexable text). A dirty flag that no
+    # longer matches drift costs every *search* the exact anti-join, so spend one
+    # count here instead — ingest holds the write lock and pays far more per file.
+    # If the count finds real drift the flag stays set: only a rebuild can cover a
+    # write no indexer saw.
+    if run.fts_was_dirty:
+        from siftd.storage.fts import reconcile_fts_state
 
-    rebuild_rollups(conn, commit=True)
+        reconcile_fts_state(conn)
+        conn.commit()
+
+    # Establish the rowid claim the prune needs, if this database predates it. Here,
+    # not on a write-open: this is the path where Θ(corpus) is expected (ingest holds
+    # the lock and pays far more per file), and the alternative was a first web
+    # search after upgrading paying a full index rebuild. A no-op probe once aligned.
+    from siftd.storage.fts import realign_fts_rowids
+
+    if realign_fts_rowids(conn) is not None:
+        conn.commit()
 
     # Restore normal settings after bulk ingest
     conn.execute("PRAGMA synchronous = NORMAL")
@@ -1203,9 +1225,50 @@ class _Run:
     filter_binary: bool
     reparse: bool
     force: bool
+    # The rollups flag as it stood before this run's first store. ``store_conversation``
+    # flags it dirty as it writes, so the end-of-run maintenance asks the snapshot,
+    # not the live flag: dirty-at-entry means someone else's uncovered write and only
+    # a rebuild can cover it.
+    rollups: DirtyScope
+    #: Whether the FTS flag was already dirty when the run began (see ``run_ingest``).
+    fts_was_dirty: bool = False
+    # Conversation ids this run *committed*; deleted ones are not listed because
+    # their rollup and stats rows cascade away with them. Only committed ids may
+    # appear: ``_maintain_rollups`` passes ``len(touched)`` as the number of flags
+    # this run raised, so a source that rolls back after storing one conversation
+    # would leave a claim whose flag no longer exists — the generation check then
+    # never matches, the rollups flag stays dirty, and every run rebuilds the
+    # whole rollup.
+    touched: set[str] = field(default_factory=set)
     workspace_cache: dict[str, tuple[str | None, str]] = field(default_factory=dict)
+    #: ``(table, name) -> id`` memo for harness/provider/model/tag rows this run has
+    #: resolved. A pure speedup until something rolls back: those ids were minted
+    #: inside the transaction that the rollback discarded, so a stale hit would write
+    #: a dangling reference that only the COMMIT-time foreign-key check would catch
+    #: (and only if that check covers the column). Every rollback in this module calls
+    #: `invalidate_lookups` for that reason.
+    lookups: dict[tuple[str, str], str] = field(default_factory=dict)
     # harness -> resolved path -> the recorded absolute paths that resolve to it
     spellings: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+
+
+def _rollback(conn: sqlite3.Connection, run: _Run) -> None:
+    """Roll back, and release everything the discarded transaction had memoized.
+
+    One door for a reason. A rollback discards two run-scoped memories that are only
+    valid while the transaction that filled them is alive -- the lookup memo
+    (``run.lookups``: harness/provider/model/tag ids, which a later write would turn
+    into dangling references that deferred foreign keys only mention at COMMIT) and
+    the blob batch (rows queued for `executemany`, which would otherwise be flushed
+    into the *next* transaction). Keeping "roll back" and "forget" at every call site
+    meant the DECLINE path was safe only by accident -- `_plan` does not touch the
+    memo today, and nothing would have caught it if it started to. Now the
+    forgetfulness is structural, and `tests/architecture/test_rollback_is_one_door.py`
+    refuses a bare ``conn.rollback()`` in this module.
+    """
+    conn.rollback()
+    run.lookups.clear()
+    reset_blob_batch()
 
 
 def _adopt_other_spellings(conn, run: _Run, harness_name: str, file_path: str, scanned_as: str) -> None:
@@ -1386,14 +1449,14 @@ def _declined_for_tags(conn, plan: _Plan, conversation, *, file_path: str, run: 
     return True
 
 
-def _adapter_harness_id(conn, adapter) -> str:
+def _adapter_harness_id(conn, adapter, *, _cache: dict | None = None) -> str:
     """Register the same declared metadata for aliases, empty files and errors."""
     metadata = {
         field: value
         for field in ("source", "log_format", "display_name")
         if (value := getattr(adapter, f"HARNESS_{field.upper()}", None)) is not None
     }
-    return get_or_create_harness(conn, adapter.NAME, **metadata)
+    return get_or_create_harness(conn, adapter.NAME, _cache=_cache, **metadata)
 
 
 def _execute(conn, adapter, conversation, plan: _Plan, *, file_path: str, run: _Run) -> str | None:
@@ -1401,7 +1464,8 @@ def _execute(conn, adapter, conversation, plan: _Plan, *, file_path: str, run: _
 
     Returns the stored conversation's id, or None when nothing was stored (a
     settled copy, a link, or a parse that yielded nothing). The caller writes the
-    bookkeeping row and commits.
+    bookkeeping row, commits, and only then records the id in ``run.touched`` —
+    a rollback must not leave a claim behind (see ``_Run.touched``).
     """
     if plan.action in (_Action.SETTLE, _Action.LINK, _Action.DECLINE):
         return None
@@ -1423,7 +1487,8 @@ def _execute(conn, adapter, conversation, plan: _Plan, *, file_path: str, run: _
             logger.warning(f"{carryover.describe()} were dropped: {file_path} no longer parses to a conversation")
         return None
     conv_id = store_conversation(
-        conn, conversation, filter_binary=run.filter_binary, _workspace_cache=run.workspace_cache
+        conn, conversation, filter_binary=run.filter_binary,
+        _workspace_cache=run.workspace_cache, _lookup_cache=run.lookups,
     )
     _restore_carryover_after_replacement(conn, conv_id, carryover, conversation.external_id)
     _apply_pending_tags(conn, adapter, conversation, conv_id)
@@ -1508,8 +1573,7 @@ def _ingest_file(
     if plan.action is _Action.DECLINE:
         # Nothing was written: release the write lock the lookup took, so a tag on
         # another connection is not held out until the next source commits.
-        conn.rollback()
-        reset_blob_batch()
+        _rollback(conn, run)
         return "skipped (tags)", None
     if plan.action is _Action.SETTLE:
         assert plan.target is not None
@@ -1533,11 +1597,13 @@ def _ingest_file(
         clear_ingested_file_error(conn, file_path)  # the row is written again below
     conv_id = _execute(conn, adapter, conversation, plan, file_path=file_path, run=run)
     if conv_id is None:
-        harness_id = _adapter_harness_id(conn, adapter)
+        harness_id = _adapter_harness_id(conn, adapter, _cache=run.lookups)
         record_empty_file(conn, file_path, file_hash, harness_id, file_mtime=file_stat.st_mtime, file_size=file_stat.st_size)
     else:
         record_ingested_file(conn, file_path, file_hash, conv_id, file_mtime=file_stat.st_mtime, file_size=file_stat.st_size)
     conn.commit()
+    if conv_id is not None:
+        run.touched.add(conv_id)  # after the commit: a rollback keeps it out
     # Counted after the commit, so a rolled-back replacement is not reported.
     if conversation is not None:
         _count_stored(run.stats, harness_name, file_path, conversation, plan)
@@ -1579,8 +1645,9 @@ def _ingest_session_source(
     harness_id = None
     declined = False
     # Counted once the container commits: it is one transaction, so a failure on
-    # a later session rolls back every earlier one and their counts go with it.
-    stored: list[tuple[Conversation, _Plan]] = []
+    # a later session rolls back every earlier one and their counts (and their
+    # `run.touched` claims) go with it.
+    stored: list[tuple[Conversation, _Plan, str]] = []
     for conversation in conversations:
         harness_id = harness_id_for_conversation(conn, conversation)
         target = _find_target(conn, conversation, pointer=None, recorded=False)
@@ -1598,28 +1665,103 @@ def _ingest_session_source(
                 "its change was not ingested"
             )
             continue
-        if _execute(conn, adapter, conversation, plan, file_path=file_path, run=run) is not None:
-            stored.append((conversation, plan))
+        conv_id = _execute(conn, adapter, conversation, plan, file_path=file_path, run=run)
+        if conv_id is not None:
+            stored.append((conversation, plan, conv_id))
 
     assert harness_id is not None  # conversations is non-empty
     record_session_file(
         conn, file_path, file_hash, harness_id, file_mtime=file_stat.st_mtime, file_size=file_stat.st_size,
     )
     conn.commit()
-    for conversation, plan in stored:
+    run.touched.update(conv_id for _conversation, _plan, conv_id in stored)
+    for conversation, plan, _conv_id in stored:
         _count_stored(run.stats, harness_name, file_path, conversation, plan)
         if plan.action is _Action.REPLACE:
             run.stats.by_harness[harness_name]["replaced"] += 1
 
     # Ingested if any new session arrived, else replaced if any moved.
     last = stored[-1][0] if stored else None
-    if any(plan.action is not _Action.REPLACE for _, plan in stored):
+    if any(plan.action is not _Action.REPLACE for _, plan, _ in stored):
         run.stats.files_ingested += 1
         return "ingested", last
     if stored:
         run.stats.files_replaced += 1
         return "replaced", last
     return ("skipped (tags)" if declined else "skipped (older)"), None
+
+
+# Below this many touched conversations the corpus count is not worth asking for:
+# the delta is cheap in absolute terms (~0.6 ms per conversation on the real anchor,
+# ~0.4 ms on the synthetic one) and the count itself is a full scan.
+_DELTA_SCOPE_FLOOR = 64
+
+# Divisor 3: a delta refresh costs ~1.3x a full rebuild per conversation (0.58 vs
+# 0.46 ms on the 548-conversation real anchor, measured 2026-11-29 — the delta pays
+# per-response index seeks where the rebuild amortizes one grouped pass), and the
+# crossover is around 80% of the corpus. Serving over a third of the corpus with one
+# grouped rebuild keeps a wide margin on a corpus whose shape might differ, and it
+# repairs as it goes. The case this exists for is a corpus-wide reparse
+# (`--reparse` after a parser fix): measured 317 ms scoped vs 252 ms rebuilt for
+# all 548.
+_DELTA_SCOPE_DIVISOR = 3
+
+
+def _maintain_rollups(conn: sqlite3.Connection, touched: set[str], scope: DirtyScope) -> None:
+    """Keep the derived usage tier current, in proportion to what this run wrote.
+
+    Three cases, in order of what they cost:
+
+    1. **Nothing touched, flag clean at entry** — the unchanged-file ingest that is
+       most runs. No derived work at all: this is the slice's whole point (the old
+       code rebuilt both tables over the full corpus on every no-op ingest).
+    2. **Flag dirty at entry** (an upgraded database that has never recorded its
+       tier, a changed price, a writer that stored conversations and never
+       maintained them, a repair) — a full rebuild, which also clears the flag.
+       Staleness cannot hide behind a delta: the delta covers this run's scope only.
+    3. **This run's scope is a small share of the corpus** — refresh exactly those
+       conversations, then settle the flag it set while writing them.
+
+    ``store_conversation`` flags the rollups dirty as it writes (a run killed
+    before this call must not look current to the next one), so the flag is read
+    through ``scope``, the snapshot taken before the first store — not live.
+
+    Deleted conversations need no visit: ``usage_by_conv_model`` and
+    ``conversation_stats`` both cascade with the conversation row.
+    """
+    from siftd.storage.usage_rollup import rebuild_rollups, refresh_rollups
+
+    # Hold the writer lock for the current-state check and settlement. The
+    # initial projection ran before ingest made its models/providers; a new
+    # price can also reach earlier conversations, so don't settle it as a delta.
+    _hold_write_lock(conn)
+    prices_changed = bool(ensure_pricing_table(conn))
+
+    if (
+        scope.was_dirty or prices_changed or _delta_is_wasteful(conn, touched)
+        or (not touched and is_dirty(conn, ROLLUPS))
+    ):
+        rebuild_rollups(conn)
+    elif touched:
+        refresh_rollups(conn, touched)
+        # The delta covers exactly the conversations this run stored, so it may
+        # clear the flag it caused — and only if nothing else flagged the tier in
+        # between (`own_bumps`, see ``DirtyScope``): the scope spans every commit
+        # of this run, and another process's price change or merge lands inside
+        # that window.
+        scope.settle(conn, own_bumps=len(touched))
+    # Commit in every branch, including the no-op one: the pricing projection above
+    # may have written, and the caller restores its pragmas next, which SQLite
+    # refuses inside an open transaction.
+    conn.commit()
+
+
+def _delta_is_wasteful(conn: sqlite3.Connection, touched: set[str]) -> bool:
+    """Whether one grouped rebuild beats a per-conversation delta for this scope."""
+    if len(touched) < _DELTA_SCOPE_FLOOR:
+        return False
+    total = conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
+    return len(touched) * _DELTA_SCOPE_DIVISOR >= total
 
 
 def _count_stored(stats: IngestStats, harness_name: str, file_path: str, conversation, plan: _Plan) -> None:

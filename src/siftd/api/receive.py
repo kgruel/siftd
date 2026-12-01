@@ -60,14 +60,21 @@ def receive_database(
         # merge, and merges never wrote the index either. There is nothing to
         # scope to — the whole file is what arrived (#49).
         from siftd.api.database import refresh_planner_stats_after_write
+        from siftd.storage.derived_state import ROLLUPS, is_dirty
         from siftd.storage.fts import rebuild_fts_index
         from siftd.storage.sqlite import open_database
-        fts_conn = open_database(target_db)
+        from siftd.storage.usage_rollup import rebuild_rollups
+
+        conn = open_database(target_db)
         try:
-            rebuild_fts_index(fts_conn, commit=True)
-            refresh_planner_stats_after_write(fts_conn)
+            # A slice written by an older client needs the current statistics
+            # projection too. A maintained slice already has it.
+            if is_dirty(conn, ROLLUPS):
+                rebuild_rollups(conn)
+            rebuild_fts_index(conn, commit=True)
+            refresh_planner_stats_after_write(conn)
         finally:
-            fts_conn.close()
+            conn.close()
         if user_id:
             conv_ids = _all_conversation_ids(target_db)
             _stamp_ownership(target_db, conv_ids, user_id, push_id)
