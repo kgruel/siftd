@@ -271,6 +271,63 @@ def cmd_warm(args, db: Path) -> None:
           f" inactive {ms.get('inactive_file', 0) / 1e6:.0f})")
 
 
+def cmd_pushes(args, db: Path) -> None:
+    """The Δ=1 replace push, many samples per cap, with its own page reads.
+
+    The mixed warm loop left one push in "the last third", which is a sample, not a
+    p50. Here every sample is a replace push after one untimed upgrade push, and each
+    records the process's own `read_bytes` delta — so a push that re-reads the same
+    pages every time (a working set that does not fit) is distinguishable from one
+    that does not.
+    """
+    import statistics as st
+
+    from bench.server_scale import push_slice
+    from siftd.api.merge import merge_database
+    from siftd.storage.sqlite import open_database
+
+    open_database(db).close()
+    # The upgrade push, untimed: it is the one-time cost, measured in --upgrade mode.
+    merge_database(db, push_slice(replace=False, tag=f"push-{args.cap}-first"))
+    slices = [push_slice(replace=True, tag=f"push-{args.cap}-{i}") for i in range(4)]
+
+    samples: list[float] = []
+    reads_per_push: list[int] = []
+    for i in range(args.pushes):
+        before = reads(db)
+        cold(db) if args.cold_pushes else None
+        started = time.perf_counter()
+        merge_database(db, slices[i % len(slices)])
+        samples.append((time.perf_counter() - started) * 1000)
+        reads_per_push.append(reads(db) - before)
+
+    ordered = sorted(samples)
+    out = [{
+        "cap": args.cap, "load": args.load, "path": "push.delta1",
+        "ms": round(st.median(ordered), 1),
+        "p50": round(st.median(ordered), 1),
+        "p95": round(ordered[int(0.95 * (len(ordered) - 1))], 1),
+        "min": round(ordered[0], 1), "max": round(ordered[-1], 1),
+        "runs": len(ordered),
+    }, {
+        "cap": args.cap, "load": args.load, "path": "push.delta1.reads",
+        "ms": None, "reads_mb_p50": round(st.median(reads_per_push) / 1e6, 1),
+        "reads_mb_min": round(min(reads_per_push) / 1e6, 1),
+        "reads_mb_max": round(max(reads_per_push) / 1e6, 1), "runs": len(reads_per_push),
+    }]
+    summary = {"cap": args.cap, "load": args.load, "peak_rss_kb": rss_kb(),
+               "cgroup_peak_bytes": cgroup_peak(), "memory_stat": memory_stat(),
+               "paths": out, "oom": False, "kind": "pushes"}
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.open("a") as fh:
+        fh.write(json.dumps(summary) + "\n")
+    print(f"  push.delta1  p50 {out[0]['p50']:.0f} ms  p95 {out[0]['p95']:.0f} ms  "
+          f"min {out[0]['min']:.0f}  max {out[0]['max']:.0f}  n={out[0]['runs']}")
+    print(f"  reads/push   p50 {out[1]['reads_mb_p50']:.1f} MB  "
+          f"({out[1]['reads_mb_min']:.1f}-{out[1]['reads_mb_max']:.1f})")
+    print(f"  peak RSS {rss_kb() / 1024:.0f} MB")
+
+
 def cmd_upgrade(args, db: Path) -> None:
     """The first write-open and the first push after an upgrade, from a pristine pull.
 
@@ -337,6 +394,10 @@ def main(argv=None) -> int:
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--read-runs", type=int, default=3)
     parser.add_argument("--first-push", action="store_true")
+    parser.add_argument("--pushes", action="store_true",
+                        help="only the Δ=1 replace push, N samples, with per-push page reads")
+    parser.add_argument("--push-samples", dest="pushes_n", type=int, default=12)
+    parser.add_argument("--cold-pushes", action="store_true")
     parser.add_argument("--warm", action="store_true",
                         help="steady-state loop under the cap (p50/p95 of the last third)")
     parser.add_argument("--warm-seconds", type=int, default=120)
@@ -354,6 +415,11 @@ def main(argv=None) -> int:
     shutil.copy2(ANCHOR, db)
     db.chmod(0o644)  # copy2 inherits the anchor's read-only guard mode
     print(f"cap {args.cap}: copied the anchor in {(time.perf_counter() - started) * 1000:.0f} ms")
+    args.pushes = args.pushes
+    if args.pushes:
+        args.pushes = args.pushes_n
+        cmd_pushes(args, db)
+        return 0
     if args.upgrade:
         cmd_upgrade(args, db)
         return 0
