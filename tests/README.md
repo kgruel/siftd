@@ -117,10 +117,10 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 227 | 4008 |
+| `tests/` | 228 | 4026 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 21 | 109 |
-| `tests/cli/` | 32 | 710 |
+| `tests/cli/` | 32 | 714 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
 
@@ -167,7 +167,7 @@ docstring so its row is meaningful.
 | [test_ci_lanes.py](test_ci_lanes.py) | 5 | CI runs every local pytest lane, unconditionally, with the same marker. |
 | [test_cli_query.py](test_cli_query.py) | 6 | Tests for siftd query CLI error handling. |
 | [test_compat_ledger.py](test_compat_ledger.py) | 3 | The compat ledger's removal versions are enforced by the release that reaches them. |
-| [test_config.py](test_config.py) | 66 | Tests for config module. |
+| [test_config.py](test_config.py) | 68 | Tests for config module. |
 | [test_content_filters.py](test_content_filters.py) | 38 | Tests for binary content filtering. |
 | [test_conversation_links.py](test_conversation_links.py) | 35 | conversation_links: lineage as a first-class edge, resolved at read time. |
 | [test_credentials.py](test_credentials.py) | 31 | Tests for client-side token acquisition (src/siftd/credentials.py). |
@@ -249,9 +249,10 @@ docstring so its row is meaningful.
 | [test_output_common.py](test_output_common.py) | 38 | Tests for siftd.output.common — pure formatting helpers. |
 | [test_output_format_registry.py](test_output_format_registry.py) | 1 | — |
 | [test_output_formats.py](test_output_formats.py) | 133 | Tests for output format rendering: lists, search, detail, narrative. |
-| [test_output_help.py](test_output_help.py) | 23 | Unit tests for siftd.output.help — the one help grammar. |
+| [test_output_help.py](test_output_help.py) | 24 | Unit tests for siftd.output.help — the one help grammar. |
 | [test_output_narrative.py](test_output_narrative.py) | 9 | — |
 | [test_output_painted_bridge_edges.py](test_output_painted_bridge_edges.py) | 2 | — |
+| [test_output_terminal.py](test_output_terminal.py) | 15 | Tests for siftd.output.terminal's process-wide colour/ascii overrides. |
 | [test_output_terminal_fmt.py](test_output_terminal_fmt.py) | 1 | — |
 | [test_painted_bridge.py](test_painted_bridge.py) | 1 | — |
 | [test_peek.py](test_peek.py) | 48 | Tests for the peek module. |
@@ -415,7 +416,7 @@ docstring so its row is meaningful.
 
 | File | Tests | Summary |
 |------|-------|---------|
-| [cli/test_cli.py](cli/test_cli.py) | 30 | CLI smoke tests — verify commands parse and run without import errors. |
+| [cli/test_cli.py](cli/test_cli.py) | 32 | CLI smoke tests — verify commands parse and run without import errors. |
 | [cli/test_cli_errors.py](cli/test_cli_errors.py) | 8 | The main() taxonomy backstop: SiftdError renders clean, never a traceback. |
 | [cli/test_cli_pipe.py](cli/test_cli_pipe.py) | 1 | B5: an ordinary ``\| head`` pipeline must exit quietly, not with a traceback. |
 | [cli/test_cmd_embed.py](cli/test_cmd_embed.py) | 11 | CLI tests for 'siftd embed' — build / rebuild / status / error surfaces. |
@@ -431,7 +432,7 @@ docstring so its row is meaningful.
 | [cli/test_ingest_reparse.py](cli/test_ingest_reparse.py) | 38 | ``siftd ingest --reparse`` through the argparse layer. |
 | [cli/test_install.py](cli/test_install.py) | 32 | Tests for 'siftd install plugin' and 'siftd install skill' commands. |
 | [cli/test_lane_grouping.py](cli/test_lane_grouping.py) | 7 | Tests for the lane-grouped top-level help (CLI UX audit, presentation slice). |
-| [cli/test_meta.py](cli/test_meta.py) | 14 | Tests for siftd.cli.meta command handlers. |
+| [cli/test_meta.py](cli/test_meta.py) | 16 | Tests for siftd.cli.meta command handlers. |
 | [cli/test_query_anchor_window.py](cli/test_query_anchor_window.py) | 37 | Tests for anchor + window axes on siftd show <id>. |
 | [cli/test_query_noembed.py](cli/test_query_noembed.py) | 6 | Additional no-embed tests for siftd.cli.query branches. |
 | [cli/test_report.py](cli/test_report.py) | 6 | Tests for `siftd report` — the canonical named-SQL runner. |

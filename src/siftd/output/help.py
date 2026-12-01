@@ -106,11 +106,9 @@ class HelpPage:
     epilog: str | None = None
     footer: str | None = None
     hidden: tuple[str, ...] = field(default_factory=tuple)
-    # Root only: the lane legend as (label, command-names), rendered terse and
-    # inline (``EXPLORE  query · search · …``). The root spends no per-command
-    # descriptions or OPTIONS block — the breadcrumb summary carries each
-    # command's one-liner one level down.
-    lanes: tuple[tuple[str, tuple[str, ...]], ...] = field(default_factory=tuple)
+    # Root only: a pointer to where terminal-output settings live (config file,
+    # theme, colour) — rendered under the footer's 'Run ... --help' pointer.
+    config_hint: str | None = None
 
     @classmethod
     def from_argparse(
@@ -126,12 +124,18 @@ class HelpPage:
 
         Three shapes off one parser:
 
-        - **root** (``lanes`` given): a terse inline lane legend + the version +
-          the hidden-plumbing line. No per-command descriptions, no OPTIONS block
-          — the breadcrumb summary carries each command's one-liner one level down.
+        - **root** (``lanes`` given): one command-group per lane (name →
+          one-liner, derived from each sub-command's own ``help=`` so it can't
+          drift), its own OPTIONS (``--db`` etc.), the version, and the
+          hidden-plumbing line.
         - **branch** (owns sub-commands): a ``commands`` listing (name → one-liner)
           + a footer pointing one level in.
         - **leaf**: its argument groups as option groups + the epilog.
+
+        Root and branch share the same command-listing/footer machinery; root's
+        only structural difference is grouping its commands by lane instead of one
+        flat list, and it includes its own top-level OPTIONS (``--db``, ``--color``,
+        …) the way a branch includes its own.
 
         Argument groups skip suppressed actions and the universal ``-h`` (it lives
         in usage). ``summary`` overrides ``parser.description`` (the root has no
@@ -149,13 +153,19 @@ class HelpPage:
         )
 
         groups: list[Group] = []
-        page_lanes: tuple[tuple[str, tuple[str, ...]], ...] = ()
         footer: str | None = None
-        if lanes is not None:  # root — terse inline lanes; no command-groups/OPTIONS
-            page_lanes = tuple(
-                (label, tuple(c for c in cmds.split() if sub_action and c in sub_action.choices))
-                for label, cmds in lanes
-            )
+        if lanes is not None:  # root — lane-grouped commands + its own OPTIONS
+            command_help = {
+                ca.dest: (ca.help or "")
+                for ca in (sub_action._choices_actions if sub_action else ())
+            }
+            for label, cmds in lanes:
+                names = [c for c in cmds.split() if sub_action and c in sub_action.choices]
+                if not names:
+                    continue
+                rows = tuple(CommandRow(n, command_help.get(n, "")) for n in names)
+                groups.append(Group(label=label, commands=rows))
+            groups.extend(_option_groups(parser))
             footer = f"Run '{' '.join(path)} <command> --help' for details."
         elif sub_action is not None:  # branch — a command listing + a deeper pointer
             rows = tuple(
@@ -168,6 +178,16 @@ class HelpPage:
         else:  # leaf — argument groups + epilog
             groups.extend(_option_groups(parser))
 
+        config_hint = None
+        if lanes is not None:  # root only — where terminal-output settings live
+            from siftd.paths import config_file
+
+            config_hint = (
+                f"Config: {config_file()} (see 'siftd config path') · "
+                "theme: ui.theme · colour: --color / NO_COLOR · "
+                "docs/reference/config.md"
+            )
+
         return cls(
             path=path,
             summary=summary,
@@ -177,7 +197,7 @@ class HelpPage:
             epilog=parser.epilog or None,
             footer=footer,
             hidden=tuple(hidden),
-            lanes=page_lanes,
+            config_hint=config_hint,
         )
 
 
@@ -288,12 +308,10 @@ def _compose(page: HelpPage, width: int, as_ascii: bool):
 
     sections: list[Block] = [_masthead(page, width, as_ascii)]
     sections.append(_usage_block(page, width))
-    if page.lanes:
-        sections.append(_lanes_block(page.lanes))
     if page.groups:
         sections.append(_groups_block(page.groups, width))
     if page.epilog:
-        sections.append(_epilog_block(page.epilog))
+        sections.append(_epilog_block(page.epilog, width))
     if page.footer:
         sections.append(_footer_block(page, width))
 
@@ -341,34 +359,6 @@ def _masthead(page: HelpPage, width: int, as_ascii: bool):
         parts += [_lb(ln) for ln in wrap_segments([(page.summary, ds.summary)], width)]
     return join_vertical(*parts)
 
-
-def _lanes_block(lanes: tuple[tuple[str, tuple[str, ...]], ...]):
-    """The terse inline lane legend (root): a muted ``lanes:`` intro over aligned
-    ``LABEL  name · name · …`` rows — label bold cream, names secondary, ``·`` faint.
-
-    The lane labels share one column (aligned to the widest), so the command lists
-    start flush; the legend reads as one unit the way the design concept's root does.
-    """
-    from painted import current_palette, join_vertical
-    from painted.core._text_width import display_width
-
-    from siftd.output.row import row_line
-    from siftd.output.theme import domain_styles, structure_style
-
-    p = current_palette()
-    ds = domain_styles()
-    structure = structure_style()
-    labelw = max((display_width(label) for label, _ in lanes), default=0)
-
-    rows = [_lb(row_line([("lanes:", p.muted)]))]
-    for label, names in lanes:
-        segs: list = [("  ", None), (label, structure), (" " * (labelw - display_width(label) + 2), None)]
-        for i, name in enumerate(names):
-            if i:
-                segs.append((" · ", ds.faint))
-            segs.append((name, ds.summary))
-        rows.append(_lb(row_line(segs)))
-    return join_vertical(*rows)
 
 
 def _usage_block(page: HelpPage, width: int):
@@ -551,30 +541,91 @@ def _rows_block(rows, width: int, *, indent: int = 2, gutter: int = 2):
     return join_vertical(*blocks)
 
 
-def _epilog_block(epilog: str):
-    """The epilog (prose + hand-aligned examples), kept verbatim but colorized.
+def _epilog_block(epilog: str, width: int):
+    """The epilog (prose + hand-aligned examples), kept verbatim where it fits,
+    wrapped where it doesn't.
 
-    Layout is preserved (the examples are hand-tuned with aligned ``#`` comments —
-    re-wrapping would break them). A line that *is* an example command (it starts
-    with ``siftd`` or ``$``) is tokenized — the command cream, flags terracotta, a
-    trailing ``# comment`` faint, the ``$`` prompt teal; every other line (prose,
-    an ``examples:`` label) recedes to secondary. One leading/trailing blank line
-    is trimmed so it spaces like any other section.
+    Hand alignment is preserved whenever the authored line already fits ``width``
+    (true at 80 columns for almost every epilog in the tree — the examples are
+    hand-tuned with aligned ``#`` comments, and re-wrapping an already-fitting line
+    would break that alignment for no reason). Only a line that overflows is
+    touched, and differently by kind:
+
+    - an **example command** (starts with ``siftd``/``$``) never breaks its
+      command/flags across lines — only its trailing ``# comment`` drops to its
+      own continuation line (word-wrapped there if it's still long);
+    - **prose** (an ``examples:`` label, a paragraph, a bullet) word-wraps like
+      any other section, continuation lines indented under the original line's
+      own leading whitespace.
+
+    One leading/trailing blank line is trimmed so it spaces like any other section.
     """
     from painted import join_vertical
 
     from siftd.output.row import row_line
-    from siftd.output.theme import domain_styles
 
-    ds = domain_styles()
     blocks = []
     for ln in epilog.strip("\n").split("\n"):
         stripped = ln.lstrip()
         if stripped.startswith(("siftd ", "$ ")):
-            blocks.append(_lb(row_line(_style_example(ln, ds))))
+            blocks.extend(_epilog_example_lines(ln, width))
+        elif stripped:
+            blocks.extend(_epilog_prose_lines(ln, width))
         else:
-            blocks.append(_lb(row_line([(ln, ds.summary if ln else None)])))
+            blocks.append(_lb(row_line([("", None)])))
     return join_vertical(*blocks)
+
+
+def _epilog_prose_lines(ln: str, width: int):
+    """One prose/label epilog line, word-wrapped to ``width`` if it overflows;
+    continuations indent under the line's own leading whitespace."""
+    from painted.core._text_width import display_width
+
+    from siftd.output.row import row_line, wrap_segments
+    from siftd.output.theme import domain_styles
+
+    ds = domain_styles()
+    if display_width(ln) <= width:
+        return [_lb(row_line([(ln, ds.summary)]))]
+    stripped = ln.lstrip()
+    indent = ln[: len(ln) - len(stripped)]
+    prefix = [(indent, None)]
+    return [_lb(wln) for wln in wrap_segments([(stripped, ds.summary)], width, prefix, prefix)]
+
+
+def _epilog_example_lines(ln: str, width: int):
+    """One example-command epilog line. If it already fits, style it verbatim
+    (preserving hand alignment); otherwise split the trailing ``# comment`` onto
+    its own continuation line rather than breaking the command."""
+    import re
+
+    from painted.core._text_width import display_width
+
+    from siftd.output.row import row_line, wrap_segments
+    from siftd.output.theme import domain_styles
+
+    ds = domain_styles()
+    if display_width(ln.rstrip()) <= width:
+        return [_lb(row_line(_style_example(ln, ds)))]
+
+    m = re.search(r"\s\s+#.*$", ln)
+    if m is None:
+        # No comment to shed — a lone over-length command/flag has no wrap point
+        # (the same oversized-token escape hatch the usage packer uses).
+        return [_lb(row_line(_style_example(ln, ds)))]
+
+    cmd = ln[: m.start()].rstrip()
+    comment = ln[m.start() :].strip()
+    stripped = ln.lstrip()
+    indent = ln[: len(ln) - len(stripped)]
+    cont = indent + "  "
+    lines = [_lb(row_line(_style_example(cmd, ds)))]
+    cont_prefix = [(cont, None)]
+    lines.extend(
+        _lb(wln)
+        for wln in wrap_segments([(comment, ds.faint)], width, cont_prefix, cont_prefix)
+    )
+    return lines
 
 
 def _style_example(ln: str, ds) -> list[tuple[str, object]]:
@@ -608,7 +659,10 @@ def _style_example(ln: str, ds) -> list[tuple[str, object]]:
 
 
 def _footer_block(page: HelpPage, width: int):
-    """The ``Run '… <command> --help'`` pointer, with the hidden-plumbing line under it."""
+    """The ``Run '… <command> --help'`` pointer, the root's config/theme/colour
+    pointer (``config_hint``), and the hidden-plumbing line — each on its own line,
+    none optional once present.
+    """
     from painted import current_palette, join_vertical
 
     from siftd.output.row import row_line, wrap_segments
@@ -616,15 +670,18 @@ def _footer_block(page: HelpPage, width: int):
 
     p = current_palette()
     ds = domain_styles()
-    pointer = _lb(
-        row_line([
-            ("Run '", p.muted),
-            (f"{' '.join(page.path)} <command> --help", ds.code),
-            ("' for details.", p.muted),
-        ])
-    )
-    if not page.hidden:
-        return pointer
-    hidden_text = "Advanced (hidden): " + ", ".join(page.hidden)
-    hidden = [_lb(ln) for ln in wrap_segments([(hidden_text, p.muted)], width)]
-    return join_vertical(pointer, *hidden)
+    lines = [
+        _lb(
+            row_line([
+                ("Run '", p.muted),
+                (f"{' '.join(page.path)} <command> --help", ds.code),
+                ("' for details.", p.muted),
+            ])
+        )
+    ]
+    if page.config_hint:
+        lines.extend(_lb(ln) for ln in wrap_segments([(page.config_hint, p.muted)], width))
+    if page.hidden:
+        hidden_text = "Advanced (hidden): " + ", ".join(page.hidden)
+        lines.extend(_lb(ln) for ln in wrap_segments([(hidden_text, p.muted)], width))
+    return join_vertical(*lines)

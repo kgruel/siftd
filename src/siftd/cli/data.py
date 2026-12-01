@@ -1981,7 +1981,7 @@ def build_data_parser(subparsers) -> None:
         epilog="""examples:
   siftd migrate                              # show workspace identity status
   siftd migrate --merge-workspaces           # backfill git remotes and merge duplicates
-  siftd migrate --merge-workspaces --dry-run # preview what would be merged
+  siftd migrate --merge-workspaces --dry-run  # preview what would be merged
   siftd migrate --merge-workspaces -v        # verbose output""",
     )
     p_migrate.add_argument(

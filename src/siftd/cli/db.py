@@ -947,11 +947,9 @@ def build_db_parser(subparsers) -> None:
     """Add the 'db' subparser with nested subcommands."""
     p_db = subparsers.add_parser(
         "db",
-        help="Database operations (info, schema-version, backup, restore, vacuum, slice, merge, send, receive, remote, push, pull)",
+        help="Container-level operations on the siftd database",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""Container-level operations on the siftd database.
-
-Inspection:
+        epilog="""Inspection:
   siftd db info                          # database file metadata
   siftd db schema-version                # migration triage info
   siftd db stats                         # full statistics

@@ -874,11 +874,24 @@ class TestCmdDoctor:
             main(["doctor", "--help"])
         out = capsys.readouterr().out
         assert "siftd doctor fix " in out
-        fix_line = next(line for line in out.splitlines() if line.strip().startswith("siftd doctor fix "))
+
+        def _example_text(prefix: str) -> str:
+            # P2: a long example's trailing '# comment' can now drop to its own
+            # (comment-only) continuation line rather than overflowing the
+            # width — join the command line with any immediately-following
+            # comment-only lines before asserting on the text.
+            lines = out.splitlines()
+            start = next(i for i, ln in enumerate(lines) if ln.strip().startswith(prefix))
+            end = start + 1
+            while end < len(lines) and lines[end].strip().startswith("#"):
+                end += 1
+            return " ".join(lines[start:end])
+
+        fix_line = _example_text("siftd doctor fix ")
         assert "show fix commands" not in fix_line
         assert "apply" in fix_line.lower()
         assert "same as 'fix'" not in out
-        fixes_line = next(line for line in out.splitlines() if line.strip().startswith("siftd doctor fixes"))
+        fixes_line = _example_text("siftd doctor fixes")
         assert "preview" in fixes_line.lower()
         # The expensive-fix warning should point back at the preview command.
         assert "siftd doctor fixes" in out

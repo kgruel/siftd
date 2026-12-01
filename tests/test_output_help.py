@@ -129,7 +129,10 @@ def test_branch_yields_command_group_and_footer():
     assert page.footer and page.footer.startswith("Run 'siftd db <command> --help'")
 
 
-def test_root_carries_terse_inline_lanes():
+def test_root_carries_lane_command_groups_with_one_liners():
+    """P1: the root lists every command grouped by lane, each with its own
+    help= one-liner (so it can't drift from the subparser's real help text),
+    plus its own OPTIONS (e.g. --db) and a config/theme pointer."""
     from siftd.cli import _LANES, _PLUMBING, _build_parser
 
     root = _build_parser()
@@ -137,11 +140,20 @@ def test_root_carries_terse_inline_lanes():
         root, version="9.9.9", summary="S", lanes=_LANES, hidden=tuple(sorted(_PLUMBING))
     )
     assert page.version == "9.9.9"
-    lanes = dict(page.lanes)
-    assert {"EXPLORE", "CURATE", "MAINTAIN"} <= set(lanes)
-    assert "query" in lanes["EXPLORE"] and "search" in lanes["EXPLORE"]
-    assert page.groups == ()  # root spends no option groups (no OPTIONS block)
+    lane_groups = {g.label: g for g in page.groups if g.is_command}
+    assert {"EXPLORE", "CURATE", "MAINTAIN"} <= set(lane_groups)
+    explore_names = {c.name for c in lane_groups["EXPLORE"].commands}
+    assert {"query", "search"} <= explore_names
+    # Each command row carries the real help= text, not just a name.
+    query_row = next(c for c in lane_groups["EXPLORE"].commands if c.name == "query")
+    assert query_row.help  # non-empty, derived from the subparser
+    # The root's own options (--db, --color, --version) render as an OPTIONS group.
+    option_groups = [g for g in page.groups if not g.is_command]
+    assert option_groups
+    db_tokens = {o.token for g in option_groups for o in g.options}
+    assert "--db" in db_tokens
     assert page.hidden and "register" in page.hidden
+    assert page.config_hint and "ui.theme" in page.config_hint
 
 
 # --- usage parsing & packing ----------------------------------------------
@@ -242,6 +254,59 @@ def test_generated_layout_never_exceeds_width(width, monkeypatch):
         text = render_help(page, stream=io.StringIO())  # non-tty → plain ASCII
         for line in text.split("\n"):
             assert display_width(line) <= width, f"{name}@{width}: {line!r}"
+
+
+# --- P2 ratchet: every parser in the tree fits COLUMNS 60/80 ----------------
+
+# Lines allowed to exceed the width — an unbreakable token (no earlier wrap
+# point) that the usage packer and epilog wrapper both treat as an escape
+# hatch. Shrink-only: delete an entry once the underlying text is shortened or
+# gains a wrap point; never add one to silence a new overflow — fix the text
+# or the wrapper instead.
+_WIDTH_ALLOWLIST: dict[int, set[str]] = {
+    60: set(),
+}
+
+
+def _walk_parsers(parser, path):
+    yield path, parser
+    sub_action = next(
+        (a for a in parser._actions if isinstance(a, argparse._SubParsersAction)),
+        None,
+    )
+    if sub_action:
+        for name, child in sub_action.choices.items():
+            yield from _walk_parsers(child, (*path, name))
+
+
+@pytest.mark.parametrize("width", [60, 80])
+def test_every_parser_help_fits_width(width, monkeypatch):
+    """P2 ratchet: rendered --help for every parser in the CLI tree — root,
+    every branch, every leaf — has no line wider than COLUMNS, at 60 and 80.
+    This is the epilog-wrap invariant (test_generated_layout_never_exceeds_width
+    above covers the generated layout with the epilog dropped; this covers the
+    epilog too, verbatim, the way a real --help renders).
+    """
+    from siftd.cli import _LANES, _PLUMBING, _build_parser
+
+    monkeypatch.setenv("COLUMNS", str(width))
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    allowed = _WIDTH_ALLOWLIST.get(width, set())
+    root = _build_parser()
+    for path, parser in _walk_parsers(root, ("siftd",)):
+        is_root = path == ("siftd",)
+        page = HelpPage.from_argparse(
+            parser,
+            version="9.9.9" if is_root else None,
+            summary="S" if is_root else None,
+            lanes=_LANES if is_root else None,
+            hidden=tuple(sorted(_PLUMBING)) if is_root else (),
+        )
+        text = render_help(page, stream=io.StringIO())
+        for line in text.split("\n"):
+            if display_width(line) <= width or line in allowed:
+                continue
+            pytest.fail(f"{' '.join(path)}@{width}: {len(line)!r} wide: {line!r}")
 
 
 def test_no_trailing_whitespace(monkeypatch):
