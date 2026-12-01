@@ -78,8 +78,32 @@ export interface PlaceIn {
 }
 export interface GrainIn { id: string; title: string; cost: number; x: number; y: number; r: number }
 
-/** The survey's first-level ground on its base grid: each sample's piece (-1 none), and whether a piece's contour is drawn. */
-export interface Pieces { x0: number; y0: number; s: number; nx: number; ny: number; label: Int32Array; drawn: Uint8Array }
+/**
+ * The survey's first-level ground on its base grid: each sample's piece (-1 none), whether a piece's contour is
+ * drawn, and whose ground each piece is: the place holding the most of its grains (-1 none, or two holding as
+ * many). A place's own ground is the piece under its summit and every piece it holds the most of: a place spread
+ * over islands (`warmup / ready` on five) may name itself from any of them.
+ */
+export interface Pieces { x0: number; y0: number; s: number; nx: number; ny: number; label: Int32Array; drawn: Uint8Array; owner?: Int32Array }
+
+/** Each piece's place: the cluster holding the most of the grains whose nearest sample lies on it (-1 none, or a tie). */
+export function ownersOf(P: Pieces, x: ArrayLike<number>, y: ArrayLike<number>, cluster: ArrayLike<number>, n: number): Int32Array {
+  const count = new Map<number, Map<number, number>>();
+  for (let i = 0; i < n; i++) {
+    const c = cluster[i]!, q = c >= 0 ? pieceAt(P, x[i]!, y[i]!) : -1;
+    if (q < 0) continue;
+    const m = count.get(q) ?? new Map<number, number>();
+    m.set(c, (m.get(c) ?? 0) + 1);
+    count.set(q, m);
+  }
+  const owner = new Int32Array(P.drawn.length).fill(-1);
+  for (const [q, m] of count) {
+    let best = -1, most = 0, tie = false;
+    for (const [c, k] of m) { if (k > most) { most = k; best = c; tie = false; } else if (k === most) tie = true; }
+    if (q < owner.length) owner[q] = tie ? -1 : best;
+  }
+  return owner;
+}
 
 export interface Label {
   key: string;
@@ -356,9 +380,10 @@ const TITLE_COMPASS: readonly (readonly [number, number])[] = [[1, 0], [-1, 0], 
 
 /**
  * The positions a block of w by h may take round an anchor (sx, sy), nearest first: its nearest edge or corner
- * GAP, 2 GAP, … LEADER_MAX px off, round the compass at each, each handed to `visit` until it answers true.
+ * GAP, 2 GAP, … LEADER_MAX px off, round the compass at each and then at every bearing between, each handed to
+ * `visit` until it answers true.
  */
-function around(sx: number, sy: number, w: number, h: number, compass: typeof COMPASS, visit: (b: Box) => boolean): void {
+function around(sx: number, sy: number, w: number, h: number, compass: typeof COMPASS, visit: (b: Box) => boolean, between = true): void {
   // Above or below, the block centred on the anchor or slid to bring either end over it; beside, centred or slid
   // to either edge's line. The leader's length is the same for each.
   const across = [w / 2, Math.min(w / 2, 12), Math.max(w / 2, w - 12)], down = [h / 2, Math.min(h / 2, 6), Math.max(h / 2, h - 6)];
@@ -368,6 +393,19 @@ function around(sx: number, sy: number, w: number, h: number, compass: typeof CO
       for (const slide of ux === 0 ? across : uy === 0 ? down : [0]) {
         const x0 = Math.round(ux < 0 ? sx - o - w : ux > 0 ? sx + o : sx - slide);
         const y0 = Math.round(uy < 0 ? sy - o - h : uy > 0 ? sy + o : sy - slide);
+        if (visit([x0, y0, x0 + w, y0 + h])) return;
+      }
+    }
+    // Between the compass's points: in each quarter the block's corner g px off at every bearing, about GAP px
+    // apart along the arc. Open ground at 35 degrees off the summit is as open as at 45 (the eight points alone
+    // left the largest place's own open water untried).
+    const steps = between ? Math.round((Math.PI / 2) * (g / GAP)) : 0;
+    for (const [ux, uy] of compass) {
+      if (ux === 0 || uy === 0) continue;
+      for (let i = 1; i < steps; i++) {
+        if (2 * i === steps) continue;
+        const t = (i / steps) * (Math.PI / 2), dx = g * Math.cos(t), dy = g * Math.sin(t);
+        const x0 = Math.round(ux < 0 ? sx - dx - w : sx + dx), y0 = Math.round(uy < 0 ? sy - dy - h : sy + dy);
         if (visit([x0, y0, x0 + w, y0 + h])) return;
       }
     }
@@ -390,12 +428,13 @@ function seek(sx: number, sy: number, w: number, h: number, compass: typeof COMP
  */
 function seekLeast(sx: number, sy: number, w: number, h: number, occ: Occupancy, census: Census, reach: number, cap: number, frame: (b: Box) => boolean, ok: (b: Box, lead: number[] | null) => boolean): { at: Box; hides: number } | null {
   const best = { at: null as Box | null, hides: cap + 1 };
+  // The compass's eight points only: a clearing is the fallback, and every bearing would cost it four times over.
   around(sx, sy, w, h, COMPASS, (b) => {
     if (!frame(b) || census.atLeast(b, reach) >= best.hides) return false;
     const n = occ.count(b, reach, best.hides);
     if (n < best.hides && ok(b, leaderOf(sx, sy, b))) { best.at = b; best.hides = n; }
     return best.hides === 0;
-  });
+  }, false);
   return best.at ? { at: best.at, hides: best.hides } : null;
 }
 
@@ -456,8 +495,10 @@ function placeIn(f: Frame, places: readonly PlaceIn[], A: Against, room: Room): 
     const height = String(p.size), widest = figureRoom(p.size);
     const [t1, t2] = termLines(term, widest);
     // Ground: no sample of the box on another place's drawn ground; along the leader none either, and no more
-    // than OUTSIDE px of it off the place's own.
-    const onOther = (x: number, y: number) => { const q = pieceAt(pieces!, x, y); return q >= 0 && q !== own && pieces!.drawn[q] === 1; };
+    // than OUTSIDE px of it off the place's own. Its own is the piece under its summit and every piece it holds
+    // the most of (its outlying islands), not only the first.
+    const mine = (q: number) => q === own || (pieces?.owner !== undefined && pieces.owner[q] === p.id);
+    const onOther = (x: number, y: number) => { const q = pieceAt(pieces!, x, y); return q >= 0 && !mine(q) && pieces!.drawn[q] === 1; };
     const groundOk = (b: Box, lead: number[] | null): boolean => {
       if (!pieces) return true;
       const step = Math.max(4, Math.min(10, pieces.s * k));
@@ -471,7 +512,8 @@ function placeIn(f: Frame, places: readonly PlaceIn[], A: Against, room: Room): 
       for (let i = 0; i <= n; i++) {
         const u = i / n, x = (sx + (lead[2]! - sx) * u - f.ox) / k, y = (sy + (lead[3]! - sy) * u - f.oy) / k;
         if (onOther(x, y)) return false;
-        if (own >= 0 && pieceAt(pieces, x, y) === own) lastOwn = u;
+        const q = pieceAt(pieces, x, y);
+        if (q >= 0 && mine(q)) lastOwn = u;
       }
       return own < 0 || (1 - lastOwn) * len <= OUTSIDE;
     };
@@ -485,13 +527,15 @@ function placeIn(f: Frame, places: readonly PlaceIn[], A: Against, room: Room): 
     tone: termPx > 11 ? 'ink' : p.size / Math.max(1, largest) >= 0.2 ? 'ink' : 'ink.soft', height: s.height, fw: Math.ceil(monoWidth(s.widest, 11)), on: p.on, clearing: false, hides: 0,
   });
   const named = new Set<number>();
+  // The census passes over a position whose cells already hold a grain (four reads) before the exact test.
+  const census = new Census(f.x0, f.y0, f.x1 - f.x0, f.y1 - f.y0, A.xs, A.ys, A.n, k, f.ox, f.oy);
   for (const p of [...first, ...rest]) {
     const s = setting(p);
     if (!s) continue;
     for (const [px, termPx] of s.sizes) {
       const track = px === BIG_PX ? BIG_TRACK : trackOf(p.size, largest, s.stamp.length);
       const b = nameBlock(s.stamp, s.t1, s.widest, track, px, termPx, s.t2);
-      const at = seek(s.sx, s.sy, b.w, b.h, COMPASS, (box) => inFrame(box) && !occ.any(box, reach), (box, lead) => room.clear(box, lead) && s.groundOk(box, lead));
+      const at = seek(s.sx, s.sy, b.w, b.h, COMPASS, (box) => inFrame(box) && census.atLeast(box, reach) === 0 && !occ.any(box, reach), (box, lead) => room.clear(box, lead) && s.groundOk(box, lead));
       if (!at) continue;
       room.take(at, leaderOf(s.sx, s.sy, at));
       out.push(labelOf(p, s, at, px, termPx, track, b.w, b.h));
@@ -504,7 +548,6 @@ function placeIn(f: Frame, places: readonly PlaceIn[], A: Against, room: Room): 
   // No clearing covers a triangle (its 5 px and halo, and a px more): its own may stand as near as a name stands
   // to it unled (4 px), another's no nearer than 5. Only the triangles a block round (sx, sy) could reach are asked.
   const tops = A.all.map((p) => [Math.round(p.x * k + f.ox), Math.round(p.y * k + f.oy)] as const);
-  let census: Census | null = null;
   // The triangles any position of a w by h block round (sx, sy) can reach, and whether a box covers none of them.
   const bareOf = (sx: number, sy: number, w: number, h: number) => {
     const near = tops.filter(([x, y]) => Math.abs(x - sx) <= LEADER_MAX + w + 6 && Math.abs(y - sy) <= LEADER_MAX + h + 6);
@@ -524,7 +567,6 @@ function placeIn(f: Frame, places: readonly PlaceIn[], A: Against, room: Room): 
       const track = px === BIG_PX ? BIG_TRACK : trackOf(p.size, largest, s.stamp.length);
       const b = nameBlock(s.stamp, s.t1, s.widest, track, px, termPx, s.t2);
       const bare = bareOf(s.sx, s.sy, b.w, b.h);
-      census ??= new Census(f.x0, f.y0, f.x1 - f.x0, f.y1 - f.y0, A.xs, A.ys, A.n, k, f.ox, f.oy);
       const best = seekLeast(s.sx, s.sy, b.w, b.h, occ, census, A.veil, A.cap, inFrame, (box, lead) => bare(box) && room.clear(box, lead) && s.groundOk(box, lead));
       if (!best) continue;
       room.take(best.at, leaderOf(s.sx, s.sy, best.at));

@@ -4,7 +4,7 @@
 import { expect, test } from 'bun:test';
 import { COLLAR, between, clampCentre, ease, extentOf, fitScale, frameBox, toPxX, toPxY, toSheetX, toSheetY, viewOf, zoomAbout, type View } from '../lib/atlas/view';
 import { LIT, PLAIN, SHADE, cellFor, chaikin, contours, densityAt, densityGrid, facingOf, isIndex, levelsUpTo, peaksOf, reliefOf, sampleAt, simplify, zoomMaxOf } from '../lib/atlas/relief';
-import { CLEARING_HIDES, figureRoom, fitTitle, labelsAt, leaderOf, nameBlock, nameParts, placeNames, segmentInBox, segmentsCross, termLines, trackOf, wordSpace, type Label, type Pieces, type PlaceIn, type ViewChance } from '../lib/atlas/names';
+import { CLEARING_HIDES, figureRoom, fitTitle, labelsAt, leaderOf, nameBlock, nameParts, ownersOf, placeNames, segmentInBox, segmentsCross, termLines, trackOf, wordSpace, type Label, type Pieces, type PlaceIn, type ViewChance } from '../lib/atlas/names';
 import { veilOf } from '../lib/atlas/draw-sizes';
 import { sheetView, shownOf } from '../lib/atlas/sources';
 import { buildGrid } from '../lib/field/grid';
@@ -379,6 +379,55 @@ test('a name stands on no other place’s drawn ground, and within 48 px of its 
     const ld = leaderOf(100, 600, [100 + l.dx, 600 + l.dy, 100 + l.dx + l.w, 600 + l.dy + l.h]);
     expect(ld ? Math.hypot(ld[2] - 100, ld[3] - 600) : 0).toBeLessThanOrEqual(64);
   }
+});
+
+// Grains every 6 units over 300 to 800 by 200 to 600, but for a window of open water south-east of (500, 400) that
+// only a bearing of 20 to 35 degrees reaches: east and south of the summit the grains run on, and at 45 the block
+// would stand on them.
+const OPEN_AT = { x0: 523, y0: 408, x1: 701, y1: 452 } as const;
+const MOAT: [number, number][] = [];
+for (let x = 300; x <= 800; x += 6) for (let y = 200; y <= 600; y += 6) if (x < OPEN_AT.x0 || x > OPEN_AT.x1 || y < OPEN_AT.y0 || y > OPEN_AT.y1) MOAT.push([x, y]);
+// Its ground: the summit's piece (0) everywhere but the window, which is a piece of its own (1).
+const moatGround = (owner?: Int32Array): Pieces => {
+  const nx = 100, ny = 80, s = 10, label = new Int32Array(nx * ny).fill(-1);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const x = i * s, y = j * s;
+    if (x >= 530 && x <= 700 && y >= 410 && y <= 450) label[j * nx + i] = 1;
+    else if (x >= 290 && x <= 810 && y >= 190 && y <= 610) label[j * nx + i] = 0;
+  }
+  return { x0: 0, y0: 0, s, nx, ny, label, drawn: Uint8Array.from([1, 1]), ...(owner ? { owner } : {}) };
+};
+
+test('open ground off the compass’s eight points is found: a name stands at whatever bearing its open water lies', () => {
+  const place = [P(9, 'warmup / ready', '', 50, 500, 400, 0)];
+  // No clearing (cap 0): open ground or nothing.
+  const got = placeNames(1, [0, 0, 1000, 800], place, gridOf(MOAT), 4.8, null, null, 2, 0);
+  expect(got.length).toBe(1);
+  const l = got[0]!, b = boxOf(l, 1);
+  expect(l.clearing).toBe(false);
+  // South-east of the summit, between east and the diagonal; its leader within reach, the block clear of every grain.
+  expect(b[0]).toBeGreaterThan(500);
+  expect(b[1]).toBeGreaterThan(400);
+  const lead = leaderOf(500, 400, b)!;
+  const bearing = (Math.atan2(lead[3] - 400, lead[2] - 500) * 180) / Math.PI;
+  expect(bearing).toBeGreaterThan(5);
+  expect(bearing).toBeLessThan(40);
+  expect(Math.hypot(lead[2] - 500, lead[3] - 400)).toBeLessThanOrEqual(64);
+  for (const [x, y] of MOAT) expect(x < b[0] - 10.8 || x > b[2] + 10.8 || y < b[1] - 10.8 || y > b[3] + 10.8).toBe(true);
+});
+
+test('a place’s own ground is every piece it holds the most of: a name may stand on its own outlying island, never on another’s', () => {
+  const place = [P(9, 'warmup / ready', '', 50, 500, 400, 0)];
+  const at = (ground: Pieces) => placeNames(1, [0, 0, 1000, 800], place, gridOf(MOAT), 4.8, ground, null, 2, 0);
+  // The window is its own island: the name stands there.
+  expect(at(moatGround(Int32Array.from([9, 9]))).map((l) => l.clearing)).toEqual([false]);
+  // Another place's island, or ground whose owner is unknown: not there.
+  expect(at(moatGround(Int32Array.from([9, 4])))).toEqual([]);
+  expect(at(moatGround())).toEqual([]);
+  // Whose ground a piece is: the place holding the most of the grains on it; two holding as many, nobody's.
+  const g = moatGround();
+  expect([...ownersOf(g, [600, 610, 620, 400, 410], [430, 430, 430, 300, 300], [9, 9, 4, 4, 7], 5)]).toEqual([-1, 9]);
+  expect([...ownersOf(g, [600, 610, 400], [430, 430, 300], [9, 4, 4], 3)]).toEqual([4, -1]);
 });
 
 test('rank sets the size, truth sets the face: the five largest set large, a stamp at 22 or a term line at 15 in ink; the rest at 11', () => {

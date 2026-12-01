@@ -17,7 +17,7 @@ import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, tallyOf, type Atl
 import { placeToken, readAtlasToken } from './mesh';
 import { cardsOf, inViewRoom, labsOf } from './place';
 import { claimOf, closeClaim, papersOf, NO_PAPERS } from './claim';
-import { CLEARING_HIDES, KEYS_BOX, figureOf, labelsAt, placeNames, wordSpace, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
+import { CLEARING_HIDES, KEYS_BOX, figureOf, labelsAt, ownersOf, placeNames, wordSpace, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
 import { eachIn } from '../field/grid';
 import { groundsOf } from './relief';
 import { corpusOf, costSteps, keeps, surveyOf, UNPRICED, zMaxOf, type Survey } from './sheet';
@@ -163,6 +163,8 @@ function piecesOf(a: AtlasData, s: Survey): Pieces | null {
     const drawn = new Uint8Array(top.length);
     for (let q = 0; q < top.length; q++) drawn[q] = levels.length >= 2 && top[q]! >= levels[1]! ? 1 : 0;
     pieces = { x0: g.x0, y0: g.y0, s: g.s, nx: g.nx, ny: g.ny, label, drawn };
+    // Whose ground each piece is: a place may name itself from any island it holds the most of.
+    pieces.owner = ownersOf(pieces, a.x, a.y, a.cluster, a.n);
   }
   pieced = { seq: a.seq, pieces };
   return pieces;
