@@ -108,6 +108,19 @@ def scheme_from_env(env: Mapping[str, str]) -> Scheme | None:
     return "light" if parts[-1] in _LIGHT_BG_INDICES else "dark"
 
 
+def _is_foreground(fd: int, *, tcgetpgrp=os.tcgetpgrp, getpgrp=os.getpgrp) -> bool:
+    """Whether this process owns the terminal (is its foreground process group).
+
+    A background job (``siftd query &``) that touches the tty's attributes is
+    stopped by SIGTTOU — the command would hang until ``fg``. Only the foreground
+    job may ask the terminal anything.
+    """
+    try:
+        return tcgetpgrp(fd) == getpgrp()
+    except OSError:
+        return False
+
+
 def _tty_query(request: str, timeout_s: float) -> str:
     """Write ``request`` to ``/dev/tty`` and read the reply until DA1 or timeout.
 
@@ -122,6 +135,8 @@ def _tty_query(request: str, timeout_s: float) -> str:
 
     with open("/dev/tty", "r+b", buffering=0) as tty_io:
         fd = tty_io.fileno()
+        if not _is_foreground(fd):
+            return ""
         saved = termios.tcgetattr(fd)
         try:
             tty.setcbreak(fd, termios.TCSANOW)
@@ -177,8 +192,8 @@ def auto_scheme() -> Scheme | None:
     """The gated entry point ``ui.theme = "auto"`` calls — ``None`` when skipped.
 
     Detection is a write to the user's terminal, so it happens only where output
-    *is* a styled terminal: colour enabled for stdout (``should_use_ansi``, the
-    one place ``--color`` and ``NO_COLOR`` are honoured) and stdout a real TTY.
+    *is* a styled terminal: colour enabled (``should_use_ansi``, the
+    one place ``--color`` and ``NO_COLOR`` are honoured) on stdout or stderr, and that stream a real TTY.
     A piped or ``--color never`` run detects nothing and costs nothing.
 
     ``SIFTD_DEBUG_THEME=1`` prints the verdict and the elapsed milliseconds to
@@ -188,7 +203,13 @@ def auto_scheme() -> Scheme | None:
     """
     from siftd.output.terminal import should_use_ansi
 
-    if not should_use_ansi() or not (hasattr(sys.stdout, "isatty") and sys.stdout.isatty()):
+    # Either stream may be the painted one: since live chrome moved to stderr,
+    # `siftd ingest > log` paints only stderr, and it should still match the
+    # terminal it paints on.
+    if not any(
+        hasattr(s, "isatty") and s.isatty() and should_use_ansi(s)
+        for s in (sys.stdout, sys.stderr)
+    ):
         return None
     started = time.monotonic()
     scheme = detect_scheme()

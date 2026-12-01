@@ -242,3 +242,25 @@ def test_nothing_is_cached_across_calls(monkeypatch):
     monkeypatch.setattr("siftd.output.terminal_bg.detect_scheme", lambda **_: next(answers))
     assert auto_scheme() == "light"
     assert auto_scheme() == "dark"
+
+
+def test_auto_scheme_runs_when_only_stderr_is_a_tty(monkeypatch):
+    # `siftd ingest > log`: stdout is a file, the live chrome paints on stderr.
+    monkeypatch.setattr("sys.stdout", io.StringIO())
+    monkeypatch.setattr("sys.stderr", _FakeTTY())
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setattr("siftd.output.terminal_bg.detect_scheme", lambda **_: "light")
+    assert auto_scheme() == "light"
+
+
+def test_a_background_job_never_touches_the_tty():
+    # SIGTTOU would stop `siftd query &` the moment it changed tty attributes.
+    from siftd.output.terminal_bg import _is_foreground
+
+    assert _is_foreground(3, tcgetpgrp=lambda fd: 100, getpgrp=lambda: 100)
+    assert not _is_foreground(3, tcgetpgrp=lambda fd: 100, getpgrp=lambda: 200)
+
+    def no_tty(fd):
+        raise OSError("not a tty")
+
+    assert not _is_foreground(3, tcgetpgrp=no_tty, getpgrp=lambda: 1)
