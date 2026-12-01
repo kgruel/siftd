@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 225 | 3944 |
+| `tests/` | 225 | 3952 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 19 | 105 |
 | `tests/cli/` | 31 | 700 |
@@ -265,7 +265,7 @@ docstring so its row is meaningful.
 | [test_pricing_sync.py](test_pricing_sync.py) | 26 | Pricing sync (scripts/pricing_sync.py): models.dev -> src/siftd/data/pricing.toml. |
 | [test_probe.py](test_probe.py) | 33 | Conservation probe (scripts/probe.py): native raw-file counts vs parse() output. |
 | [test_progress.py](test_progress.py) | 5 | Tests for the ProgressEvent contract (domain/progress.py). |
-| [test_progress_view.py](test_progress_view.py) | 20 | Tests for the generic ProgressEvent consumer (output/progress_view.py). |
+| [test_progress_view.py](test_progress_view.py) | 25 | Tests for the generic ProgressEvent consumer (output/progress_view.py). |
 | [test_push_error_mapping.py](test_push_error_mapping.py) | 5 | I1 — push failures surface a structured, actionable error (client side). |
 | [test_push_windowing.py](test_push_windowing.py) | 22 | HTTP push batching, progress, retry and capability negotiation. |
 | [test_queries.py](test_queries.py) | 30 | Tests for storage/queries.py correctness and efficiency. |
@@ -324,7 +324,7 @@ docstring so its row is meaningful.
 | [test_sync.py](test_sync.py) | 84 | Tests for siftd.api.sync — sync protocol utilities. |
 | [test_sync_e2e.py](test_sync_e2e.py) | 12 | End-to-end sync tests: db send → db receive with real subprocesses. |
 | [test_sync_http_streaming.py](test_sync_http_streaming.py) | 20 | Tests for Y3: HTTP streaming for sync push and pull. |
-| [test_sync_progress.py](test_sync_progress.py) | 11 | Tests for push/pull progress emission (api/sync.py). |
+| [test_sync_progress.py](test_sync_progress.py) | 14 | Tests for push/pull progress emission (api/sync.py). |
 | [test_sync_transport.py](test_sync_transport.py) | 15 | Tests for SSH transport in siftd.api.sync using FakeSSH. |
 | [test_table.py](test_table.py) | 13 | Tests for siftd.output.table — the one width-budgeted painted table. |
 | [test_tag_activity_enrichment.py](test_tag_activity_enrichment.py) | 3 | Fidelity-gated tag activity enrichment (api.tags.list_tags + 'activity' tag). |

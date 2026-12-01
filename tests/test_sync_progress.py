@@ -157,7 +157,7 @@ class TestBisectionFlipsTheBar:
         ])
         monkeypatch.setattr(
             "siftd.api.sync._push_slice_http",
-            lambda client, url, headers, slice_path: next(responses),
+            lambda client, url, headers, slice_path, progress=None: next(responses),
         )
 
         # Two conversations so the parent can split; halves slice to 1 each.
@@ -174,6 +174,49 @@ class TestBisectionFlipsTheBar:
         assert total_convs == 2 and total_bytes == 200
         # bisecting() fired → at least one event with total=None (the sweep).
         assert any(e.total is None for e in seen)
+
+
+class TestWindowPhases:
+    def test_phase_rides_progress_events_and_clears_on_window_done(self):
+        seen: list[ProgressEvent] = []
+        p = _PushProgress(seen.append, windows_total=2)
+        p.phase("slicing")
+        assert seen[-1].message == "slicing"
+        assert seen[-1].terminal is False  # phases ride the throttle
+        p.uploading(50, 200)
+        assert seen[-1].message == "uploading 25%"
+        p.window_done(10, 200)
+        assert seen[-1].message is None  # a finished window has no phase
+        p.phase("remote merging")
+        p.done()
+        assert seen[-1].message is None  # the resolved frame carries no phase
+
+    def test_bytes_tally_renders_humanized(self):
+        seen: list[ProgressEvent] = []
+        p = _PushProgress(seen.append, windows_total=1)
+        p.window_done(1, 1216548864)
+        value = seen[-1].tally["bytes"]
+        assert value == 1216548864  # still an int for arithmetic/equality
+        assert str(value) == "1.1 GiB"
+
+    def test_streamed_body_reports_upload_then_remote_merging(self, tmp_path):
+        from siftd.api.sync import SYNC_HTTP_CHUNK_SIZE, _push_slice_http
+
+        slice_path = tmp_path / "s.db"
+        slice_path.write_bytes(b"x" * (SYNC_HTTP_CHUNK_SIZE * 2 + 10))
+        seen: list[ProgressEvent] = []
+        progress = _PushProgress(seen.append, windows_total=1)
+
+        class _Client:
+            def post(self, url, content, headers):
+                for _ in content:  # httpx drains the body iterator while sending
+                    pass
+                return SimpleNamespace(status_code=200)
+
+        _push_slice_http(_Client(), "http://srv", {}, slice_path, progress)
+        messages = [e.message for e in seen]
+        assert messages[:3] == ["uploading 49%", "uploading 99%", "uploading 100%"]
+        assert messages[-1] == "remote merging"
 
 
 # --- sync_pull single sweep bracket ----------------------------------------

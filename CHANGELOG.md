@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Live progress no longer freezes while work blocks between events: the live
+  region repaints on a heartbeat and animation runs on wall time, so the
+  spinner (previously always frame 0), sweep and shimmer keep moving during
+  `db push`, `db pull`, `ingest`, `migrate` and `doctor --fix`. `db push` also
+  shows the current window's phase (`slicing`, `uploading 43%`,
+  `remote merging`), and push/pull byte tallies render humanized (`1.1 GiB`).
+- Live progress bars size themselves from their real trailing cells instead of
+  a fixed 44-column guess, so a frame no longer exceeds the terminal (push and
+  ingest were 82–84 columns wide at 80, wrapping and tearing every repaint).
+  When space is short the bar shrinks first, then trailing tally cells drop.
+
 ## [0.15.1] - 2026-12-01
 
 ### Fixed

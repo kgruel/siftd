@@ -80,6 +80,13 @@ class _PushProgress:
     indeterminate sweep (``total=None``); until then it shows ``done/total``.
     The ``conversations``/``bytes`` tally counts up across windows either way.
 
+    Within a window it reports the *phase* as the event message — ``slicing``,
+    ``uploading 43%``, ``remote merging`` — because one window (local slice,
+    upload, server-side merge) can take minutes, and a bar that only moves at
+    window boundaries reads as a hang. Phase events are non-terminal (they ride
+    the renderer's throttle); the renderer's heartbeat keeps the spinner turning
+    in between.
+
     Emission is best-effort: a sink that raises must never break a push (the
     transport is the point, the bar is decoration), so ``_emit`` swallows.
     """
@@ -91,20 +98,22 @@ class _PushProgress:
         self._convs = 0
         self._bytes = 0
         self._bisected = False
+        self._phase: str | None = None
 
     def _emit(self, *, terminal: bool, status: str = "progress") -> None:
         if self._sink is None:
             return
-        from siftd.domain.progress import ProgressEvent
+        from siftd.domain.progress import ByteCount, ProgressEvent
 
         try:
             self._sink(ProgressEvent(
                 group="windows",
                 index=self._done,
                 total=None if self._bisected else self._total,
-                tally={"conversations": self._convs, "bytes": self._bytes},
+                tally={"conversations": self._convs, "bytes": ByteCount(self._bytes)},
                 status=status,
                 terminal=terminal,
+                message=self._phase if status == "progress" else None,
             ))
         except Exception:  # noqa: BLE001 — a rendering fault must not fail the push
             self._sink = None  # stop trying after the first failure
@@ -112,6 +121,16 @@ class _PushProgress:
     def start(self) -> None:
         """Paint the empty bar before the first window posts."""
         self._emit(terminal=True)
+
+    def phase(self, text: str | None) -> None:
+        """Report the current window's phase (``slicing`` / ``remote merging``)."""
+        self._phase = text
+        self._emit(terminal=False)
+
+    def uploading(self, sent: int, size: int) -> None:
+        """Report upload progress through the current window's slice."""
+        pct = int(100 * sent / size) if size else 100
+        self.phase(f"uploading {pct}%")
 
     def bisecting(self) -> None:
         """A window split on 413 — flip to the indeterminate sweep for the rest."""
@@ -123,6 +142,7 @@ class _PushProgress:
         self._done += 1
         self._convs += conversations
         self._bytes += size_bytes
+        self._phase = None
         self._emit(terminal=True)
 
     def done(self) -> None:
@@ -692,22 +712,37 @@ def _count_conversations(db_path: Path) -> int:
         conn.close()
 
 
-def _push_slice_http(client: Any, url: str, headers: dict[str, str], slice_path: Path) -> Any:
+def _push_slice_http(
+    client: Any,
+    url: str,
+    headers: dict[str, str],
+    slice_path: Path,
+    progress: _PushProgress | None = None,
+) -> Any:
     """Stream-POST a pre-built slice file. Returns the httpx Response.
 
     Raises SyncError on ConnectError; callers check status_code for 4xx/5xx.
+    With ``progress``, reports upload percentage per chunk and flips to
+    ``remote merging`` once the body is fully sent (the server is then working
+    on it — the wait that otherwise looks like a hang).
     """
     import httpx
 
     file_size = slice_path.stat().st_size
 
     def _body_iter():
+        sent = 0
         with slice_path.open("rb") as fh:
             while True:
                 chunk = fh.read(SYNC_HTTP_CHUNK_SIZE)
                 if not chunk:
                     break
                 yield chunk
+                sent += len(chunk)
+                if progress is not None:
+                    progress.uploading(sent, file_size)
+        if progress is not None:
+            progress.phase("remote merging")
 
     try:
         return client.post(
@@ -765,13 +800,15 @@ def _post_window_with_bisect(
 
     with tempfile.TemporaryDirectory(prefix="siftd-push-") as tmp:
         slice_path = Path(tmp) / "push-slice.db"
+        if progress is not None:
+            progress.phase("slicing")
         copied, size_bytes = slice_conversation_ids(db_path, slice_path, revisions)
         conversations = len(copied)
 
         if conversations == 0:
             return True, 0, 0, None
 
-        resp = _push_slice_http(client, url, headers, slice_path)
+        resp = _push_slice_http(client, url, headers, slice_path, progress)
 
         if resp.status_code == 401 and token_source:
             from siftd.api.auth import refresh_bearer_after_401
@@ -780,7 +817,7 @@ def _post_window_with_bisect(
             new_token = refresh_bearer_after_401(rejected, token_source) if rejected else None
             if new_token:
                 headers = {**headers, "Authorization": f"Bearer {new_token}"}
-                resp = _push_slice_http(client, url, headers, slice_path)
+                resp = _push_slice_http(client, url, headers, slice_path, progress)
 
         if resp.status_code == 413:
             if conversations == 1:
@@ -993,12 +1030,12 @@ def sync_pull(
     def _emit_pull(status: str, conversations: int = 0, size_bytes: int = 0) -> None:
         if on_progress is None:
             return
-        from siftd.domain.progress import ProgressEvent
+        from siftd.domain.progress import ByteCount, ProgressEvent
 
         try:
             on_progress(ProgressEvent(
                 group="pull", total=None, status=status, terminal=True,
-                tally={"conversations": conversations, "bytes": size_bytes},
+                tally={"conversations": conversations, "bytes": ByteCount(size_bytes)},
             ))
         except Exception:  # noqa: BLE001 — decoration must not fail the pull
             pass

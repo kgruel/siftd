@@ -14,7 +14,7 @@ import io
 import pytest
 
 from siftd.domain.progress import ProgressEvent
-from siftd.output.live import LiveRegion
+from siftd.output.live import TICK, LiveRegion
 from siftd.output.progress_view import ProgressConsumer
 
 
@@ -172,16 +172,73 @@ def test_none_total_flips_a_determinate_bar_to_the_sweep():
     assert "/3" not in text and "%" not in text  # flipped to the indeterminate sweep
 
 
-def test_sweep_window_advances_with_the_event_stream():
-    # Each event ticks the frame; the lit window's position differs between
-    # frames (no timer thread — the stream drives the animation).
-    c = ProgressConsumer(shape="bars", bar_width=20, label_width=8)
+class _Clock:
+    def __init__(self) -> None:
+        self.t = 0.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def test_sweep_window_advances_with_wall_time_not_events():
+    # The frame is wall-clock driven: with no further events, advancing the
+    # clock moves the lit window (a blocked producer must not freeze it) …
+    clock = _Clock()
+    c = ProgressConsumer(shape="bars", bar_width=20, label_width=8, clock=clock, heartbeat=None)
     c.feed(ProgressEvent(group="windows", total=None))
     first = _render(c._block())
-    for _ in range(6):
+    clock.t += 6 * TICK
+    assert _render(c._block()) != first
+    # … and a burst of events with the clock still does not.
+    frozen = _render(c._block())
+    for _ in range(50):
         c.feed(ProgressEvent(group="windows", total=None))
-    later = _render(c._block())
-    assert first != later
+    assert _render(c._block()) == frozen
+
+
+def test_spinner_turns_with_wall_time():
+    clock = _Clock()
+    c = ProgressConsumer(shape="steps", clock=clock, heartbeat=None)
+    c.feed(ProgressEvent(group="g", message="merge", status="progress"))
+    glyphs = set()
+    for _ in range(4):
+        glyphs.add(_render(c._block()).strip()[0])
+        clock.t += TICK
+    assert len(glyphs) == 4  # a different spinner frame each tick
+
+
+def test_in_flight_bar_shows_phase_message_and_clears_it():
+    c = ProgressConsumer(shape="bars", bar_width=10, label_width=8, heartbeat=None)
+    c.feed(ProgressEvent(group="windows", index=1, total=3, message="uploading 43%"))
+    assert "uploading 43%" in _render(c._block())
+    c.feed(ProgressEvent(group="windows", index=2, total=3))
+    assert "uploading" not in _render(c._block())
+
+
+def test_phase_message_is_truncated_to_the_terminal_width(monkeypatch):
+    from painted.core._text_width import display_width
+
+    monkeypatch.setattr("siftd.output.terminal.term_width", lambda *a, **k: 70)
+    c = ProgressConsumer(shape="bars", bar_width=10, label_width=8, heartbeat=None)
+    c.feed(ProgressEvent(group="windows", index=1, total=3, tally={"n": 1}, message="x" * 200))
+    line = _render(c._block()).rstrip("\n")
+    assert display_width(line) <= 70
+    assert "…" in line
+
+
+def test_heartbeat_repaints_without_events(spy):
+    import time
+
+    c = ProgressConsumer(shape="bars", live=LiveRegion(stream=_FakeTTY()), heartbeat=0.01)
+    with c:
+        c.feed(ProgressEvent(group="g", index=1, total=4, terminal=True))
+        before = len(spy[0].renders)
+        time.sleep(0.15)
+        assert len(spy[0].renders) > before  # beats painted with no new events
+    # finalize stopped the beat: no paint lands after the deposited frame.
+    after = len(spy[0].renders)
+    time.sleep(0.05)
+    assert len(spy[0].renders) == after
 
 
 # --- shape: steps ----------------------------------------------------------
@@ -237,7 +294,9 @@ def test_active_consumer_paints_on_feed(spy):
 
 def test_terminal_event_forces_a_paint_past_throttle(spy):
     # A long throttle would drop steady events; terminal=True must still paint.
-    c = ProgressConsumer(shape="bars", live=LiveRegion(stream=_FakeTTY(), min_interval=3600.0))
+    c = ProgressConsumer(
+        shape="bars", live=LiveRegion(stream=_FakeTTY(), min_interval=3600.0), heartbeat=None
+    )
     with c:
         c.feed(ProgressEvent(group="g", index=1, total=4))            # first paints
         c.feed(ProgressEvent(group="g", index=2, total=4))            # throttled
@@ -265,3 +324,37 @@ def test_no_finalize_on_exception(spy):
 def test_unknown_shape_rejected():
     with pytest.raises(ValueError, match="unknown progress shape"):
         ProgressConsumer(shape="pie")
+
+
+# --- width ratchet: a live frame never exceeds the terminal ------------------
+
+
+def _shapes():
+    """Representative producer frames: push (in flight + phase), ingest's 4 adapters."""
+    from siftd.domain.progress import ByteCount
+
+    push = [ProgressEvent(
+        group="windows", index=7, total=19, message="uploading 43%",
+        tally={"conversations": 8211, "bytes": ByteCount(1216548864)},
+    )]
+    ingest = [
+        ProgressEvent(group=name, index=i * 37, total=900 + i,
+                      tally={"new": 12 * i, "upd": 3, "skip": 4000 + i, "err": i},
+                      status="done" if i == 0 else "progress")
+        for i, name in enumerate(["claude_code", "codex_cli", "vscode_chat", "antigravity_cli"])
+    ]
+    pull = [ProgressEvent(group="pull", total=None, tally={"conversations": 4, "bytes": ByteCount(9_000_000)})]
+    return {"push": push, "ingest": ingest, "pull": pull}
+
+
+@pytest.mark.parametrize("columns", [40, 60, 80, 120])
+@pytest.mark.parametrize("shape", ["push", "ingest", "pull"])
+def test_bars_frame_never_exceeds_terminal_width(monkeypatch, columns, shape):
+    from painted.core._text_width import display_width
+
+    monkeypatch.setattr("siftd.output.terminal.term_width", lambda *a, **k: columns)
+    c = ProgressConsumer(shape="bars", heartbeat=None)
+    for ev in _shapes()[shape]:
+        c.feed(ev)
+    for line in _render(c._block()).splitlines():
+        assert display_width(line.rstrip()) < columns, (shape, columns, line)

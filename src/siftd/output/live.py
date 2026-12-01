@@ -20,6 +20,13 @@ This module owns the siftd POLICY painted has no concept of:
     seconds. Terminal moments (an adapter finishing, an error) pass
     ``force=True`` and always paint.
   - **cursor safety** — the cursor is restored even if the body raises.
+  - **the heartbeat** — painted has no timer, so a region that only repaints on
+    events freezes whenever the producer blocks (push spends minutes inside one
+    window). ``start_heartbeat(build)`` runs a daemon thread that re-builds and
+    repaints every ``interval`` seconds, so time-driven motion (spinner, sweep,
+    shimmer) keeps going between events. All painting is serialized by one
+    lock, and the block is *built under that lock*, so a heartbeat can never
+    paint a snapshot older than one an event already painted.
 
 The one consumer over this policy is the generic ``ProgressConsumer``
 (``output.progress_view``); its two block **shapes** cover every caller —
@@ -37,15 +44,21 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 from time import perf_counter
 from typing import TYPE_CHECKING
 
 from siftd.output.terminal import prefers_ascii
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from typing import TextIO
 
     from painted import Block, Style
+
+# Animation clock: one frame per TICK seconds of wall time. Shared by the
+# heartbeat cadence and the frame counter so each heartbeat advances one frame.
+TICK = 0.1
 
 
 class _BufferHandler(logging.Handler):
@@ -131,6 +144,10 @@ class LiveRegion:
         self._renderer: object | None = None
         self._quiesce: _LogQuiesce | None = None
         self._last_paint: float | None = None  # None → the first update always paints
+        # Serializes every renderer call (event thread vs heartbeat thread).
+        self._lock = threading.RLock()
+        self._hb_stop: threading.Event | None = None
+        self._hb_thread: threading.Thread | None = None
 
     @property
     def active(self) -> bool:
@@ -148,44 +165,89 @@ class LiveRegion:
         return self
 
     def __exit__(self, *exc: object) -> bool:
+        self._stop_heartbeat()
         # Restore the cursor even on an exception that skipped finalize() …
-        if self._renderer is not None:
-            self._renderer.__exit__(*exc)  # type: ignore[attr-defined]
-            self._renderer = None
+        with self._lock:
+            if self._renderer is not None:
+                self._renderer.__exit__(*exc)  # type: ignore[attr-defined]
+                self._renderer = None
         # … then replay buffered logs, now below the final (deposited) frame.
         if self._quiesce is not None:
             self._quiesce.__exit__(*exc)
             self._quiesce = None
         return False
 
-    def update(self, block: Block, *, force: bool = False) -> None:
-        """Repaint ``block`` in place, throttled to ``min_interval`` unless ``force``.
+    def update(self, block: Block | Callable[[], Block], *, force: bool = False) -> None:
+        """Repaint in place, throttled to ``min_interval`` unless ``force``.
+
+        ``block`` is a Block or a zero-arg builder; a builder is only called
+        when the paint actually happens (under the paint lock), so a throttled
+        update costs no block assembly and no paint can race a newer one.
 
         ``force`` is for terminal moments (an item finishing, an error) that must
         not be dropped by the throttle; the steady event stream rides the
         interval so a thousand skips a second cost a handful of frames.
         """
-        if self._renderer is None:
-            return
-        now = perf_counter()
-        if (
-            not force
-            and self._last_paint is not None
-            and (now - self._last_paint) < self._min_interval
-        ):
-            return
-        self._last_paint = now
-        self._renderer.render(block)  # type: ignore[attr-defined]
+        with self._lock:
+            if self._renderer is None:
+                return
+            now = perf_counter()
+            if (
+                not force
+                and self._last_paint is not None
+                and (now - self._last_paint) < self._min_interval
+            ):
+                return
+            self._last_paint = now
+            self._renderer.render(block() if callable(block) else block)  # type: ignore[attr-defined]
 
-    def finalize(self, block: Block | None = None) -> None:
+    def start_heartbeat(self, build: Callable[[], Block], interval: float = TICK) -> None:
+        """Repaint ``build()`` every ``interval`` seconds until the region closes.
+
+        For blocks whose content moves with wall time (spinners, sweeps): the
+        producer may block for minutes without emitting, and the frame must not
+        freeze. A no-op when inactive. ``build`` runs on the heartbeat thread
+        under the paint lock, so it must only read state its owner guards.
+        """
+        if self._renderer is None or self._hb_thread is not None:
+            return
+        stop = threading.Event()
+
+        def _beat() -> None:
+            while not stop.wait(interval):
+                try:
+                    self.update(build, force=True)
+                except Exception:  # noqa: BLE001 — decoration must never kill the run
+                    return
+
+        self._hb_stop = stop
+        self._hb_thread = threading.Thread(target=_beat, name="siftd-live-heartbeat", daemon=True)
+        self._hb_thread.start()
+
+    def _stop_heartbeat(self) -> None:
+        if self._hb_thread is None:
+            return
+        assert self._hb_stop is not None
+        self._hb_stop.set()
+        # A paint in flight finishes under the lock; never join from the beat itself.
+        if self._hb_thread is not threading.current_thread():
+            self._hb_thread.join(timeout=1.0)
+        self._hb_thread = None
+        self._hb_stop = None
+
+    def finalize(self, block: Block | Callable[[], Block] | None = None) -> None:
         """Lock ``block`` into scrollback as static history and restore the cursor.
 
         Always renders ``block`` (it bypasses the throttle), so the final frame
-        is never the one the throttle happened to drop. A no-op when inactive.
+        is never the one the throttle happened to drop. Stops the heartbeat
+        first so no beat can repaint over the deposited frame. A no-op when
+        inactive.
         """
-        if self._renderer is not None:
-            self._renderer.finalize(block)  # type: ignore[attr-defined]
-            self._renderer = None
+        self._stop_heartbeat()
+        with self._lock:
+            if self._renderer is not None:
+                self._renderer.finalize(block() if callable(block) else block)  # type: ignore[attr-defined]
+                self._renderer = None
 
 
 # --- row builders: thin compositions of painted primitives -----------------
@@ -396,9 +458,10 @@ def text_row(segments: list[tuple[str, Style | None]], *, indent: str = "") -> B
 def spinner_glyph(frame: int = 0) -> str:
     """The ambient IconSet's spinner frame (``⠋`` family; ASCII ``-\\|/`` degraded).
 
-    ``doctor --fix`` runs blocking steps, so the indicator is static rather than
-    animated — frame 0 is a fixed "in progress" mark, sourced from the IconSet so
-    it degrades with everything else.
+    ``frame`` selects the animation step; live consumers pass the wall-clock
+    frame (``ProgressConsumer`` + the region heartbeat) so the mark turns even
+    while the producer blocks. A caller with no clock gets frame 0, a fixed
+    "in progress" mark.
     """
     from painted import current_icons
 

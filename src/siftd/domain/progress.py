@@ -88,7 +88,36 @@ class ProgressEvent:
     """
 
     message: str | None = None
-    """Free text for the plain / verbose sink (the non-TTY path)."""
+    """The group's current phase / step text.
+
+    Live: a ``steps`` row shows it as the step line; an in-flight ``bars`` row
+    shows it after the spinner (push's ``uploading 43%``). It is *current*
+    state, not sticky — an event without a message clears it. Also the text a
+    plain / verbose (non-TTY) sink prints.
+    """
+
+
+class ByteCount(int):
+    """A tally value that is a size in bytes — an ``int`` that *renders* humanized.
+
+    The renderer formats every tally cell with ``str(value)`` and never branches
+    on keys, so the unit travels with the value instead: a producer wraps a byte
+    count (``tally={"bytes": ByteCount(n)}``) and the bar reads ``1.1 GiB``
+    rather than ``1216548864``. Arithmetic and equality stay plain ``int``.
+    """
+
+    def __str__(self) -> str:
+        size = float(self)
+        for unit in ("B", "KiB", "MiB", "GiB"):
+            if size < 1024:
+                return f"{int(size)} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+            size /= 1024
+        return f"{size:.1f} TiB"
+
+    def __format__(self, spec: str) -> str:
+        # Format specs apply to the humanized text (``f"{v:>9}"`` pads it),
+        # not to the raw integer.
+        return format(str(self), spec)
 
 
 # The sink shape every producer accepts. A type alias so producers and the
