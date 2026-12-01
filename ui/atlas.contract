@@ -44,6 +44,40 @@ style AtlasName
     border-color="line.strong"
     box-shadow="2px 2px 0 key.edge"
 
+// The sketch round (`?names=`, lib/atlas/names.ts `NamesMode`; it goes when one is chosen). A name that open
+// ground cannot hold stands on a plate: the page's own tone, opaque over the grains, a hairline round it (the
+// view's border colour); under `own` no hairline: a clearing, as a printed sheet masks the ground behind a name.
+style AtlasPlate
+  appearance="none"
+  cursor="pointer"
+  box-sizing="border-box"
+  display="flex"
+  flex-direction="column"
+  align-items="center"
+  gap=1
+  padding="2px 4px"
+  border="1.5px solid transparent"
+  border-radius=0
+  white-space="nowrap"
+  background-color="page"
+  :hover
+    background-color="raised"
+    border-color="line.strong"
+    box-shadow="2px 2px 0 key.edge"
+
+// A mark: a station number or a spot height on a small plate by its triangle (names.ts `markBlock`: change both).
+style AtlasMark
+  cursor="pointer"
+  box-sizing="border-box"
+  padding="1px 3px"
+  border="1px solid var(--line)"
+  background-color="page"
+  white-space="nowrap"
+  :hover
+    background-color="raised"
+    border-color="line.strong"
+    box-shadow="2px 2px 0 key.edge"
+
 // A gazetteer line: the keyboard's way to a place. Walked with the arrows; the one picked is the log's
 // selected row (`kept.wash`, a 3 px pyrite rule).
 style GazRow
@@ -164,7 +198,7 @@ component AtlasPage
                   if l.kind == "place"
                     // A place: its workspace stamped (11 px, or 22 for the five largest), its term and spot height beneath; or
                     // terms alone (15 px in ink for the five largest). Never cut: a long term line wraps once (lib/atlas/names.ts).
-                    view class=AtlasName position="absolute" left=0 top=0 width=l.w height=l.h pointer-events="auto" tabindex=-1
+                    view class=(l.plate ? AtlasPlate : AtlasName) border-color=(l.plate and atlas.names != "own" ? "line" : "transparent") position="absolute" left=0 top=0 width=l.w height=l.h pointer-events="auto" tabindex=-1
                       translate=`${round((l.x - ax) * k + aw / 2) + l.dx - 18}px ${round((l.y - ay) * k + ah / 2) + l.dy - 18}px`
                       transition=(gliding and not still ? "translate 160ms cubic-bezier(0.23, 1, 0.32, 1)" : "none")
                       press=write(l.token) pointerdown=holdName hover=nameOver title=`Sift by ${l.text != "" ? `${l.text} / ` : ""}${l.term}${l.term2 != "" ? ` ${l.term2}` : ""}` testId=`atlas-name-${l.place}`
@@ -176,6 +210,13 @@ component AtlasPage
                         if (l.term2 != "" ? l.term2 : l.term) != ""
                           text (l.term2 != "" ? l.term2 : l.term) class=Fact font-size=l.termPx line-height=(l.termPx > 11 ? "18px" : "13px") color=(l.on ? "kept.ink" : l.termPx > 11 ? "ink" : "ink.soft") margin-right=5
                         text l.height class=Fact font-size=11 line-height="13px" color="ink.soft"
+                  else if l.kind == "station" or l.kind == "height"
+                    // The sketch's mark: a station number (its gazetteer row begins with the same) or a spot height.
+                    view class=AtlasMark position="absolute" left=0 top=0 width=l.w height=l.h pointer-events="auto" tabindex=-1
+                      translate=`${round((l.x - ax) * k + aw / 2) + l.dx - 18}px ${round((l.y - ay) * k + ah / 2) + l.dy - 18}px`
+                      transition=(gliding and not still ? "translate 160ms cubic-bezier(0.23, 1, 0.32, 1)" : "none")
+                      press=write(l.token) pointerdown=holdName hover=nameOver title=`${l.kind == "station" ? `${l.text}  ` : ""}${l.term}  ${l.height}` testId=`atlas-mark-${l.place}`
+                      text l.text class=Fact font-size=11 line-height="13px" color=(l.on ? "kept.ink" : "ink")
                   else
                     view position="absolute" left=0 top=0 width=l.w height=l.h padding="2px" box-sizing="border-box" pointer-events="none"
                       translate=`${round((l.x - ax) * k + aw / 2) + l.dx - 18}px ${round((l.y - ay) * k + ah / 2) + l.dy - 18}px`
@@ -342,6 +383,10 @@ component AtlasPage
                       aria-label=`${p.name}, square ${p.square}, ${grouped(p.kept)} of ${grouped(p.size)} kept, ${p.cost}`
                       background-color=((gazAt >= 0 ? gazAt : placeAt) == p.id ? "kept.wash" : "transparent") border-left-color=((gazAt >= 0 ? gazAt : placeAt) == p.id ? "kept" : "transparent")
                       border-bottom="1px solid var(--line.soft)" testId=`gaz-${p.id}`
+                      // The sketch's station: the same small plate and number as by its triangle on the sheet.
+                      if atlas.names == "stations"
+                        view class=AtlasMark flex="none" min-width=22 height=17 display="flex" justify-content="center" margin-top=-1 cursor="inherit"
+                          text `${p.station}` class=Fact font-size=11 line-height="13px" color="ink"
                       // The term tells a place from its neighbours; nothing is cut: the term wraps beneath the workspace.
                       row flex=1 min-width=0 align-items="baseline" flex-wrap="wrap" column-gap=4
                         if p.head != ""

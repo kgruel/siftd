@@ -47,6 +47,32 @@ export const KNOCK = 2, LEAD_FROM = 4, LEAD_MIN = 6;
 /** A term line longer than this (characters, its figure included) wraps to a second line. */
 export const TERM_MAX = 28;
 
+// ---- The sketch round's switch (`?names=` on /atlas; it goes when one is chosen) ---------------------------
+// What marks the places open ground cannot name. '' is the sheet as it stands: open ground only.
+//   plates    the largest of them get their name on an opaque plate in the page tone, where it hides the fewest grains
+//   stations  every place carries its station number (its rank by survey size) on a small plate by its triangle
+//   heights   every unnamed summit carries its spot height (its grain count) on a small plate by its triangle
+//   own       every place anchored at its own peak (sources.ts `peaksOf`), then names as `plates` sets them, the
+//             plate a clearing in the page tone with no border
+export type NamesMode = '' | 'plates' | 'stations' | 'heights' | 'own';
+export const NAMES_MODES: readonly NamesMode[] = ['', 'plates', 'stations', 'heights', 'own'];
+/** Plates at the whole view; as the zoom opens the sheet, as many a view's worth of sheet (PLATES z²). */
+export const PLATES = 12;
+/**
+ * A plate hides at most this many grains (counted by their centres, every grain the survey has, kept or held);
+ * a large name over it tries the ordinary setting, and failing that does not print at this zoom. On the owner's
+ * 21,094 at the whole view under `own`: 80 names 21 places, 120 names 24, 160 names 24 with 11 of the 12 largest
+ * (842 grains hidden), 200 all 12 (1,004); none, 24 (1,775). The sketch report has the rest.
+ */
+export const PLATE_HIDES = 160;
+/** A mark with no room beside its triangle stands at most this far off it (px), led to it. */
+export const MARK_REACH = 24;
+/** A mark: a station number or a spot height on a small plate beside its triangle: padding, border, line. */
+export const MARK_PAD_X = 3, MARK_PAD_Y = 1, MARK_BORDER = 1, MARK_LINE = 13;
+/** A mark's size: its figure in Martian Mono at 11 px. */
+export const markBlock = (text: string): { w: number; h: number } =>
+  ({ w: Math.ceil(monoWidth(text, 11)) + 2 * (MARK_PAD_X + MARK_BORDER), h: MARK_LINE + 2 * (MARK_PAD_Y + MARK_BORDER) });
+
 export interface PlaceIn {
   id: number;
   name: string;
@@ -92,6 +118,9 @@ export interface Label {
   tone: string;
   height: string;
   on: boolean;
+  /** The sketch: the name stands on an opaque plate (it hides `hides` grains); a mark's is always one. */
+  plate?: boolean;
+  hides?: number;
 }
 
 type Box = [number, number, number, number];
@@ -260,6 +289,50 @@ export class Occupancy {
     }
     return false;
   }
+  /** How many grains a box (frame px) grown by `reach` px holds; counting stops once it reaches `stop`. */
+  count(b: Box, reach: number, stop = Infinity): number {
+    const r0 = Math.max(0, Math.floor((b[1] - reach - this.oy) / ROW)), r1 = Math.min(this.rows - 1, Math.floor((b[3] + reach - this.oy) / ROW));
+    const lo = b[0] - reach - this.ox, hi = b[2] + reach - this.ox, x = this.x, start = this.start;
+    let n = 0;
+    for (let r = r0; r <= r1; r++) {
+      const s0 = start[r]!, s1 = start[r + 1]!;
+      if (s0 === s1 || x[s1 - 1]! < lo || x[s0]! > hi) continue;
+      let a = s0, z = s1;
+      while (a < z) { const m = (a + z) >> 1; if (x[m]! < lo) a = m + 1; else z = m; }
+      let c = a, d = s1;
+      while (c < d) { const m = (c + d) >> 1; if (x[m]! <= hi) c = m + 1; else d = m; }
+      n += c - a;
+      if (n >= stop) return n;
+    }
+    return n;
+  }
+}
+
+/**
+ * The grains counted on a grid of CENSUS px cells over a frame, summed (a summed-area table): how many lie under
+ * a box is four reads, whatever its size. A box counts the cells whose centres it covers: near enough to rank a
+ * plate's positions; the count a plate reports is the Occupancy's, exact.
+ */
+export const CENSUS = 4;
+export class Census {
+  private readonly nx: number;
+  private readonly ny: number;
+  private readonly sum: Int32Array;
+  constructor(readonly ox: number, readonly oy: number, w: number, h: number, xs: ArrayLike<number>, ys: ArrayLike<number>, n: number, scale: number) {
+    const nx = (this.nx = Math.max(1, Math.ceil(w / CENSUS))), ny = (this.ny = Math.max(1, Math.ceil(h / CENSUS)));
+    const sum = (this.sum = new Int32Array((nx + 1) * (ny + 1)));
+    for (let i = 0; i < n; i++) {
+      const cx = Math.floor((xs[i]! * scale - ox) / CENSUS), cy = Math.floor((ys[i]! * scale - oy) / CENSUS);
+      if (cx >= 0 && cy >= 0 && cx < nx && cy < ny) sum[(cy + 1) * (nx + 1) + cx + 1]!++;
+    }
+    for (let j = 1; j <= ny; j++) for (let i = 1; i <= nx; i++) sum[j * (nx + 1) + i]! += sum[(j - 1) * (nx + 1) + i]! + sum[j * (nx + 1) + i - 1]! - sum[(j - 1) * (nx + 1) + i - 1]!;
+  }
+  count(b: Box): number {
+    const W = this.nx + 1, at = (v: number, o: number, m: number) => Math.max(0, Math.min(m, Math.round((v - o) / CENSUS)));
+    const i0 = at(b[0], this.ox, this.nx), i1 = at(b[2], this.ox, this.nx), j0 = at(b[1], this.oy, this.ny), j1 = at(b[3], this.oy, this.ny);
+    const s = this.sum;
+    return s[j1 * W + i1]! - s[j0 * W + i1]! - s[j1 * W + i0]! + s[j0 * W + i0]!;
+  }
 }
 
 /** The grains of a hit grid (every one it holds), for an Occupancy. */
@@ -297,6 +370,41 @@ function seek(sx: number, sy: number, w: number, h: number, compass: typeof COMP
   }
   return null;
 }
+/** The positions `seek` tries, in its order (the sketch's plates score every one). */
+function* positions(sx: number, sy: number, w: number, h: number, compass: typeof COMPASS): Generator<Box> {
+  // Above or below, the block centred on the anchor or slid to bring either end over it; beside, centred or slid
+  // to either edge's line. The leader's length is the same for each.
+  const across = [w / 2, Math.min(w / 2, 12), Math.max(w / 2, w - 12)], down = [h / 2, Math.min(h / 2, 6), Math.max(h / 2, h - 6)];
+  for (let g = GAP; g <= LEADER_MAX; g += GAP) {
+    for (const [ux, uy] of compass) {
+      const o = ux !== 0 && uy !== 0 ? g / Math.SQRT2 : g;
+      for (const slide of ux === 0 ? across : uy === 0 ? down : [0]) {
+        const x0 = Math.round(ux < 0 ? sx - o - w : ux > 0 ? sx + o : sx - slide);
+        const y0 = Math.round(uy < 0 ? sy - o - h : uy > 0 ? sy + o : sy - slide);
+        yield [x0, y0, x0 + w, y0 + h];
+      }
+    }
+  }
+}
+/** Of every position `seek` would try, the one `ok` passes that scores least (the nearest of equals), and its score. */
+function seekLeast(sx: number, sy: number, w: number, h: number, cheap: (b: Box) => boolean, ok: (b: Box, lead: number[] | null) => boolean, score: (b: Box) => number): { at: Box; score: number } | null {
+  // Scored first (cheap), then the costly tests asked in the order of the score, the nearest of equals first.
+  const tried: { b: Box; s: number; i: number }[] = [];
+  for (const b of positions(sx, sy, w, h, COMPASS)) if (cheap(b)) tried.push({ b, s: score(b), i: tried.length });
+  tried.sort((p, q) => p.s - q.s || p.i - q.i);
+  for (const t of tried) if (ok(t.b, leaderOf(sx, sy, t.b))) return { at: t.b, score: t.s };
+  return null;
+}
+
+/** The marks' places round a triangle (its 5 px and the 1 px halo): right of it first, as a spot height is set. */
+function markPositions(sx: number, sy: number, w: number, h: number): Box[] {
+  const cy = Math.round(sy - h / 2), cx = Math.round(sx - w / 2);
+  const at = (x0: number, y0: number): Box => [x0, y0, x0 + w, y0 + h];
+  return [
+    at(sx + 5, cy), at(sx + 3, sy - 4 - h), at(sx + 3, sy + 4), at(sx - 5 - w, cy),
+    at(sx - 3 - w, sy - 4 - h), at(sx - 3 - w, sy + 4), at(cx, sy - 5 - h), at(cx, sy + 4),
+  ];
+}
 
 /**
  * Where every place's name stands at a zoom of `k` px a sheet unit: placed in sheet px (sheet units times k),
@@ -304,7 +412,7 @@ function seek(sx: number, sy: number, w: number, h: number, compass: typeof COMP
  * `foot` px (the largest a grain is drawn at this zoom). Offsets are from the summit at (round(x k), round(y k)).
  * Pure in its arguments: the same survey, size and zoom place the same names.
  */
-export function placeNames(k: number, bound: Box, places: readonly PlaceIn[], grains: HitGrid, foot: number, pieces: Pieces | null, keys: Box | null = null): Label[] {
+export function placeNames(k: number, bound: Box, places: readonly PlaceIn[], grains: HitGrid, foot: number, pieces: Pieces | null, keys: Box | null = null, mode: NamesMode = '', z = 1): Label[] {
   const room = new Room();
   if (keys) room.boxes.push(keys);
   const fx0 = bound[0] * k + 3, fy0 = bound[1] * k + 3, fx1 = bound[2] * k - 3, fy1 = bound[3] * k - 3;
@@ -321,11 +429,13 @@ export function placeNames(k: number, bound: Box, places: readonly PlaceIn[], gr
   const firsts = new Set(first);
   const rest = places.filter((p) => !firsts.has(p)).sort((p, q) => q.size - p.size || p.id - q.id);
   const out: Label[] = [];
-  for (const p of [...first, ...rest]) {
+  const inFrame = (b: Box) => b[0] >= fx0 && b[1] >= fy0 && b[2] <= fx1 && b[3] <= fy1;
+  // A place as the sheet sets it at this zoom: its summit in px, its name's parts, and the ground its name may take.
+  const setting = (p: PlaceIn) => {
     const { stamp, term } = nameParts(p.name, p.workspace);
-    if (stamp === '' && term === '') continue;
+    if (stamp === '' && term === '') return null;
     const sx = Math.round(p.x * k), sy = Math.round(p.y * k);
-    if (sx < fx0 || sx > fx1 || sy < fy0 || sy > fy1) continue;
+    if (sx < fx0 || sx > fx1 || sy < fy0 || sy > fy1) return null;
     const own = pieces ? pieceAt(pieces, p.x, p.y) : -1;
     const height = String(p.size);
     const [t1, t2] = termLines(term, height);
@@ -351,21 +461,111 @@ export function placeNames(k: number, bound: Box, places: readonly PlaceIn[], gr
     };
     // Rank sets the size, truth sets the face: a large place tries its large setting first, then the ordinary one.
     const sizes: [number, number][] = p.big ? (stamp !== '' ? [[BIG_PX, 11], [11, 11]] : [[11, BIG_TERM_PX], [11, 11]]) : [[11, 11]];
-    for (const [px, termPx] of sizes) {
-      const track = px === BIG_PX ? BIG_TRACK : trackOf(p.size, largest, stamp.length);
-      const b = nameBlock(stamp, t1, height, track, px, termPx, t2);
-      const at = seek(sx, sy, b.w, b.h, COMPASS, (box, lead) =>
-        box[0] >= fx0 && box[1] >= fy0 && box[2] <= fx1 && box[3] <= fy1 && !occ.any(box, reach) && room.clear(box, lead)
-        && groundOk(box, lead));
+    return { stamp, sx, sy, height, t1, t2, groundOk, sizes };
+  };
+  const labelOf = (p: PlaceIn, s: NonNullable<ReturnType<typeof setting>>, at: Box, px: number, termPx: number, track: number, w: number, h: number): Label => ({
+    key: `p${p.id}`, kind: 'place', place: p.id, id: '', text: s.stamp, term: s.t1, term2: s.t2, token: p.token, x: p.x, y: p.y,
+    dx: at[0] - s.sx, dy: at[1] - s.sy, w, h, track, px, termPx,
+    tone: termPx > 11 ? 'ink' : p.size / Math.max(1, largest) >= 0.2 ? 'ink' : 'ink.soft', height: s.height, on: p.on,
+  });
+  const named = new Set<number>();
+  for (const p of [...first, ...rest]) {
+    const s = setting(p);
+    if (!s) continue;
+    for (const [px, termPx] of s.sizes) {
+      const track = px === BIG_PX ? BIG_TRACK : trackOf(p.size, largest, s.stamp.length);
+      const b = nameBlock(s.stamp, s.t1, s.height, track, px, termPx, s.t2);
+      const at = seek(s.sx, s.sy, b.w, b.h, COMPASS, (box, lead) =>
+        inFrame(box) && !occ.any(box, reach) && room.clear(box, lead) && s.groundOk(box, lead));
       if (!at) continue;
-      room.take(at, leaderOf(sx, sy, at));
-      out.push({
-        key: `p${p.id}`, kind: 'place', place: p.id, id: '', text: stamp, term: t1, term2: t2, token: p.token, x: p.x, y: p.y,
-        dx: at[0] - sx, dy: at[1] - sy, w: b.w, h: b.h, track, px, termPx,
-        tone: termPx > 11 ? 'ink' : p.size / Math.max(1, largest) >= 0.2 ? 'ink' : 'ink.soft', height, on: p.on,
-      });
+      room.take(at, leaderOf(s.sx, s.sy, at));
+      out.push(labelOf(p, s, at, px, termPx, track, b.w, b.h));
+      named.add(p.id);
       break;
     }
+  }
+  if (mode === '') return out;
+
+  // ---- The sketch: what marks the places open ground did not name ----------------------------------------
+  // Every summit in the frame, in px: no plate or mark covers a triangle (its 5 px and halo, and a px more).
+  const tops = places.map((p) => [Math.round(p.x * k), Math.round(p.y * k)] as const);
+  // Its own triangle may stand as near a plate as a name stands to it unled (4 px); another's no nearer than 5.
+  // Only the triangles a block round (sx, sy) could reach are asked.
+  let near: (readonly [number, number])[] = [], nearOf = '';
+  const bare = (b: Box, sx: number, sy: number) => {
+    const key = `${sx}|${sy}`;
+    if (key !== nearOf) {
+      const r = LEADER_MAX + 260;
+      near = tops.filter(([x, y]) => Math.abs(x - sx) < r && Math.abs(y - sy) < r);
+      nearOf = key;
+    }
+    for (const [x, y] of near) {
+      const m = x === sx && y === sy ? 4 : 5;
+      if (x > b[0] - m && x < b[2] + m && y > b[1] - m && y < b[3] + m) return false;
+    }
+    return true;
+  };
+  // A grain is hidden when its centre lies under a plate (every grain the survey has: a sift moves nothing).
+  const bySize = [...places].sort((p, q) => q.size - p.size || p.id - q.id);
+  if (mode === 'plates' || mode === 'own') {
+    // The largest places left unnamed, up to PLATES a view's worth of sheet; each where it hides the fewest grains
+    // (its positions ranked by the census, the count it reports the occupancy's, exact).
+    const census = new Census(fx0, fy0, fx1 - fx0, fy1 - fy0, xs, ys, n, k);
+    const hidden = (b: Box) => census.count(b);
+    const cap = Math.round(PLATES * Math.max(1, z) * Math.max(1, z));
+    let plates = 0;
+    for (const p of bySize) {
+      if (plates >= cap) break;
+      if (named.has(p.id)) continue;
+      const s = setting(p);
+      if (!s) continue;
+      for (const [px, termPx] of s.sizes) {
+        const track = px === BIG_PX ? BIG_TRACK : trackOf(p.size, largest, s.stamp.length);
+        const b = nameBlock(s.stamp, s.t1, s.height, track, px, termPx, s.t2);
+        const best = seekLeast(s.sx, s.sy, b.w, b.h, (box) => inFrame(box) && bare(box, s.sx, s.sy), (box, lead) => room.clear(box, lead) && s.groundOk(box, lead), hidden);
+        const hides = best ? occ.count(best.at, 0) : Infinity;
+        if (!best || hides > PLATE_HIDES) continue;
+        room.take(best.at, leaderOf(s.sx, s.sy, best.at));
+        out.push({ ...labelOf(p, s, best.at, px, termPx, track, b.w, b.h), plate: true, hides });
+        named.add(p.id);
+        plates++;
+        break;
+      }
+    }
+  }
+  if (mode === 'stations' || mode === 'heights') {
+    // A mark by every triangle (stations), or by every summit left unnamed (heights): beside it where it hides the
+    // fewest grains; where triangles crowd (no room beside), within MARK_REACH px, led to it.
+    bySize.forEach((p, rank) => {
+      if (mode === 'heights' && named.has(p.id)) return;
+      const sx = Math.round(p.x * k), sy = Math.round(p.y * k);
+      if (sx < fx0 || sx > fx1 || sy < fy0 || sy > fy1) return;
+      const text = mode === 'heights' ? String(p.size) : String(rank + 1);
+      const { w, h } = markBlock(text);
+      let at: Box | null = null, least = Infinity;
+      for (const b of markPositions(sx, sy, w, h)) {
+        if (!inFrame(b) || !room.clear(b, null) || !bare(b, sx, sy)) continue;
+        const n = occ.count(b, 0, least);
+        if (n < least) { at = b; least = n; }
+        if (n === 0) break;
+      }
+      if (!at) {
+        for (const b of positions(sx, sy, w, h, COMPASS)) {
+          const lead = leaderOf(sx, sy, b);
+          if (lead && Math.hypot(lead[2]! - sx, lead[3]! - sy) > MARK_REACH) break;
+          if (!inFrame(b) || !bare(b, sx, sy) || !room.clear(b, lead)) continue;
+          const n = occ.count(b, 0, least);
+          if (n < least) { at = b; least = n; }
+        }
+      }
+      if (!at) return;
+      room.take(at, leaderOf(sx, sy, at));
+      out.push({
+        key: `${mode === 'heights' ? 'h' : 's'}${p.id}`, kind: mode === 'heights' ? 'height' : 'station', place: p.id, id: '', text,
+        term: p.name, term2: '', token: p.token, x: p.x, y: p.y, dx: at[0] - sx, dy: at[1] - sy, w, h, track: 0, px: 11, termPx: 11,
+        tone: 'ink', height: String(p.size), on: p.on, plate: true, hides: least,
+      });
+    });
   }
   return out;
 }

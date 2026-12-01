@@ -1425,7 +1425,11 @@ main thread):
   (a name within 48 px of its place, its leader 64 px at most) the owner's sheet
   at `0` prints 11 of 40 names; most summits lie deep in one large island,
   farther than 64 px from open ground. The gazetteer names them and zooming in
-  names them; two of the five largest places stand unnamed there.
+  names them; two of the five largest places stand unnamed there. A sketch
+  round is open: `/atlas?names=plates|stations|heights|own` (app.contract
+  `namesSwitch`, lib/atlas/names.ts `NamesMode`, sources.ts `peaksOf`,
+  tests/atlas-names-sketch.test.ts) shows four answers on the real sheet; it is
+  a prototype switch and goes, with those tests, when one is chosen.
 - **The sheet's first draw at 20,000.** About 640 ms after the wire's answer
   against a 300 ms aim. The sheet itself draws 14 to 17 ms after its page
   mounts; the page mounts inside the App's "pouring" gate, which holds every

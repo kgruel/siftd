@@ -21,7 +21,7 @@ import { readAtlasToken } from './mesh';
 import { LIT, PLAIN, SHADE, isIndex, type Lines } from './relief';
 import { UNPRICED, corpusOf, costSteps, covers, cutFor, surveyOf, type Cut, type Survey, zMaxOf } from './sheet';
 import { COLLAR, GLIDE_MS, between, ease, fitScale, mapRect, toPxX, toPxY, toSheetX, toSheetY, viewOf, type View } from './view';
-import { placedNames, seen } from './sources';
+import { anchorsOf, namesModeOf, placedNames, seen } from './sources';
 import { drawnHalf as drawnHalfFor, hotOf, lensCard, threadsOf } from './lens';
 import { RETICLE as PAN_RETICLE, reticle as panReticle } from '../field/draw';
 import { claimOf, closeClaim } from './claim';
@@ -254,8 +254,6 @@ function drawSpotHeights(c: C, P: Paint, a: AtlasData, s: Survey, v: View, scale
   const r = mapRect(v.w, v.h);
   const ink = P.t.ink, floor = P.t.page;
   // Leaders first, under the triangles: from the summit (or a title's grain) to the nearest point of its box.
-  c.strokeStyle = rgba(P.t['ink.mute'], 0.9);
-  c.lineWidth = 1;
   c.beginPath();
   for (const l of placedNames(a.seq)) {
     const sx = Math.round(toPxX(v, l.x)), sy = Math.round(toPxY(v, l.y));
@@ -266,8 +264,12 @@ function drawSpotHeights(c: C, P: Paint, a: AtlasData, s: Survey, v: View, scale
     c.moveTo(sx + ((ex - sx) / d) * 4, sy + ((ey - sy) / d) * 4);
     c.lineTo(ex, ey);
   }
+  // The sketch (`?names=`): a leader runs across grains to a plate, so it is cased in the floor, as the triangle is.
+  if (namesModeOf() !== '') { c.strokeStyle = floor; c.lineWidth = 3; c.lineCap = 'round'; c.stroke(); c.lineCap = 'butt'; }
+  c.strokeStyle = rgba(P.t['ink.mute'], 0.9);
+  c.lineWidth = 1;
   c.stroke();
-  for (const top of s.relief.summits.values()) {
+  for (const top of anchorsOf(a, s)) {
     const x = Math.round(toPxX(v, top.x) * scale) / scale, y = Math.round(toPxY(v, top.y) * scale) / scale;
     if (x < r.x0 + 4 || x > r.x1 - 4 || y < r.y0 + 4 || y > r.y1 - 4) continue;
     c.beginPath();
