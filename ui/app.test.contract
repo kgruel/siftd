@@ -422,6 +422,20 @@ test "a press on the log moves the cursor to that turn at once, a drag scrubs it
   clock data
   expect state probed.refused == ""
 
+// One count of shell work (R5-8): on a log whose FILES are not recorded the note says the RAN key's figure, and says
+// whose it is. 01B (Codex) ran two shell commands and recorded no file calls.
+test "where the files are not recorded, the FILES note's count is the RAN key's"
+  at "/c/01B"
+  clock data
+  clock settle
+  type "reader-scroll" key "x"
+  clock data
+  clock settle
+  tap "paper-files"
+  clock data
+  expect tree has "paper-files-open"
+  expect text "files-note" == "which files it touched is not recorded: Codex CLI worked through the shell, the 2 calls under RAN"
+
 test "the bore's papers: FILES, RELATED and SWARM open their ruled sections; a file's tick goes to its turn"
   at "/c/01A"
   clock data

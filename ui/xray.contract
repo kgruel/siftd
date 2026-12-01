@@ -10,7 +10,7 @@
 // ends of its scale, a sample of its line), in ink by Day and chalk by Night; no lab's ore on a curve, and pyrite
 // only for the cursor.
 use Transcript, XRayView, FilesView, RelatedView, SwarmView from "./shapes.contract"
-use Stamp, Fact, Meta, KeyName, KeyButton, Slab, Key from "./parts.contract"
+use Stamp, Fact, Meta, KeyName, KeyButton, Slab, Key, grouped from "./parts.contract"
 use Mark from "./marks.contract"
 
 // A failure: the core's cross-hatched notch (reader.contract `failHatch`).
@@ -323,6 +323,9 @@ component Papers
     turnAt: number
     query: string
     still: bool
+    // The service's name and the RAN key's count (the Reader's `ran` layer): the FILES note's figure (R5-8).
+    via: string
+    ran: number
     // Go to a turn (as a press on the core); show this bore on the atlas.
     toTurn: action
     onSheet: action
@@ -332,7 +335,7 @@ component Papers
         column gap=0 testId="paper-files-open"
           PaperHead(name="files", facts=filesFacts(files.status, files.recorded, files.files.length, files.sharing, files.shared.length))
           if not files.recorded
-            text (files.note != "" ? files.note : "This service edits files through the shell; no file calls are recorded.") font-size=13 font-style="italic" color="ink.soft" padding="8px 0" border-bottom="1px solid var(--line.soft)"
+            text filesNote(files.note, via, ran) font-size=13 font-style="italic" color="ink.soft" padding="8px 0" border-bottom="1px solid var(--line.soft)" testId="files-note"
           for f in files.files.slice(0, 40) key=f.path
             row align-items="center" gap=12 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
               text f.label class=Fact font-size=12 color="ink" title=f.path flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
@@ -406,6 +409,15 @@ component Papers
 // measurement of none). The note beneath says why (ruling X18).
 fn filesFacts(status: string, recorded: bool, n: number, sharing: string, shared: number): string =
   status != "ready" ? "the server keeps no record of files" : not recorded ? "not recorded" : `${n} touched (r read, e edited, w written) · ${sharedSaid(sharing, shared)}`
+
+// Why the files are not known. The server counts its shell commands (`shell.execute` alone); the RAN key beside the
+// paper counts every call that ran (`shell.wait` too), so where the note speaks of the shell it takes the key's figure
+// and says whose it is (R5-8): one count of shell work on the screen. Its other ways (file calls that name no path)
+// stand as the server says them.
+fn filesNote(note: string, via: string, ran: number): string =
+  note == "" ? "This service edits files through the shell; no file calls are recorded." : not note.includes(" shell command") or ran <= 0 ? note : `which files it touched is not recorded: ${via != "" ? via : "it"} worked through the shell, the ${grouped(ran)} ${ran == 1 ? "call" : "calls"} under RAN${unnamedOf(note)}`
+fn unnamedOf(note: string): string =
+  match note.split(" and ").filter(p => p.includes("no path")).at(0) { case some(p) => ` and ${p}`, case none => "" }
 
 // How a file was touched, compactly (the paper's head says r, e and w): `12r 4e 1w`.
 fn opsOf(r: number, e: number, w: number): string = [r > 0 ? `${r}r` : "", e > 0 ? `${e}e` : "", w > 0 ? `${w}w` : ""].filter(x => x != "").join(" ")

@@ -20,6 +20,10 @@ use Mark from "./marks.contract"
 fn familyWord(family: string): string =
   family == "ran" ? "ran" : family == "read" ? "read" : family == "edited" ? "edited" : family == "searched" ? "searched" : family == "fetched" ? "fetched" : family == "delegated" ? "delegated" : "used"
 
+// The RAN key's count (its layer's), 0 with none: the FILES note says the same figure (R5-8).
+fn ranOf(layers: Layer[]): number =
+  match layers.filter(l => l.key == "ran").at(0) { case some(l) => l.count, case none => 0 }
+
 // Whether the event before this one was a call too: a run of calls is drawn
 // as one block of lines, not as separate things.
 fn afterCall(events: Event[], j: number): bool =
@@ -320,7 +324,7 @@ component Reader
                   box-sizing="border-box" padding="18px 24px 20px 24px" background-color="raised" overscroll-behavior="contain"
                   border-top=(sheet ? "none" : "1px solid var(--line)") border-bottom=(sheet ? "1px solid var(--line.strong)" : "none")
                   tabindex=0 outline="none" role="region" aria-label="The bore's papers" resize=sheetFit testId=(sheet ? "paper-sheet" : "papers-inline")
-                  Papers(papers=papers, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, still=still, toTurn=seek, onSheet=onSheet)
+                  Papers(papers=papers, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, still=still, via=script.viaName, ran=ranOf(script.layers), toTurn=seek, onSheet=onSheet)
               scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0
                 border-top="1px solid var(--line)" padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") scroll-padding-top=(sheeted ? sheetH : 0) testId="reader-scroll"
                 column gap=36 opacity=(loading ? 0.45 : 1) id="reader-flow" scroll-margin-top=(wide ? 18 : 16)
