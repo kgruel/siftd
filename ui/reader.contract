@@ -168,6 +168,17 @@ component Reader
   // The sheet's content box, measured: its height with the padding (18 and 20) and the hairline.
   action sheetFit(w: number, h: number)
     sheetH = ceil(h) + 39
+  // A change of conversation lays the transcript where the head says (ruling X24). The scroller is the Reader's, kept
+  // from one conversation to the next, so it held the last one's place: back at turn 1 the transcript stood at turn
+  // 18, and a shorter log opened at its foot. A sentinel at the flow's top is laid once a conversation; its first
+  // report goes to the head's turn (turn 1: the flow's top, scrollTop 0 by the flow's scroll margin), and at the top
+  // an open paper stands above the transcript again rather than as a sheet over it.
+  state landed = ""
+  action land(entry: IntersectionObserverEntry)
+    if landed != script.id
+      landed = script.id
+      sheet = false
+      scrollIntoView(turnAt == 0 ? "reader-flow" : `turn-${turnAt}`)
   action arrived(i: number, entry: IntersectionObserverEntry)
     if pendingAt == i
       pendingAt = -1
@@ -309,7 +320,10 @@ component Reader
                   Papers(papers=papers, files=files, related=related, swarm=swarm, total=script.total, turnAt=turnAt, query=query, still=still, toTurn=seek, onSheet=onSheet)
               scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0
                 border-top="1px solid var(--line)" padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") scroll-padding-top=(sheeted ? sheetH : 0) testId="reader-scroll"
-                column gap=36 opacity=(loading ? 0.45 : 1) id="reader-flow"
+                column gap=36 opacity=(loading ? 0.45 : 1) id="reader-flow" scroll-margin-top=(wide ? 18 : 16)
+                  // A conversation just laid: its first report sets the transcript where the head says (`land`).
+                  if landed != script.id
+                    view intersect=land height=0 margin-bottom=-36 aria-hidden=true testId="reader-landing"
                   // Its labels: each a key that sifts the pan by it, beside the key that takes it off.
                   row align-items="center" column-gap=10 row-gap=8 flex-wrap="wrap" role="group" aria-label="Labels" testId="labels"
                     for tag in script.tags key=tag

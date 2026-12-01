@@ -538,6 +538,65 @@ test "a paper opened deep in a long log is laid as a sheet under the head; put a
   expect state turnAt == 19
   request POST "/__long" {"on": false}
 
+// X24: on a change of conversation the transcript goes to the turn the head names. The Reader's scroller is kept from
+// one conversation to the next, so it held the last one's place (back at turn 1 it stood at turn 18; a shorter log
+// opened at its foot). Each conversation lays a sentinel at the flow's top whose first report sets the transcript at
+// the head's turn, and stands an open paper above the transcript again. The grammar reads no boxes: the landing is
+// held here (the sentinel reported, the paper's sheet stood down), and the scroll measured in reports/xray-r4.md.
+test "a change of conversation lays the transcript where the head says: turn 1, its top, a paper above it"
+  at "/c/01A"
+  clock data
+  request POST "/__long" {"on": true}
+  reload
+  clock data
+  clock settle
+  expect tree missing "reader-landing"
+  type "reader-scroll" key "x"
+  clock data
+  clock settle
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  clock data
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  clock data
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  type "reader-scroll" key "j"
+  clock data
+  clock settle
+  expect state turnAt == 18
+  tap "paper-files"
+  clock data
+  expect tree has "paper-sheet"
+  type "reader-scroll" key "ArrowDown"
+  clock data
+  clock settle
+  expect state turnAt == 0
+  expect tree missing "reader-landing"
+  expect tree missing "paper-sheet"
+  expect tree has "papers-inline"
+  type "reader-scroll" key "ArrowUp"
+  clock data
+  clock settle
+  expect state turnAt == 0
+  expect tree missing "reader-landing"
+  expect tree has "papers-inline"
+  tap "paper-files"
+  clock data
+  request POST "/__long" {"on": false}
+
 test "RELATED on a bore the server has no neighbours for reads – and opens the sentence that says why"
   at "/c/01A"
   clock data

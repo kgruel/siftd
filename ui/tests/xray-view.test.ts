@@ -119,6 +119,21 @@ test('RELATED\'s titles (X23): a harness preamble gives way to the agent\'s task
   expect(title).not.toContain('nowrap');
 });
 
+test('a change of conversation lays the transcript where the head says (X24): a sentinel a conversation, its first report goes to the head\'s turn', () => {
+  const land = reader.slice(reader.indexOf('action land('), reader.indexOf('  view\n', reader.indexOf('action land(')));
+  expect(land).toContain('if landed != script.id');
+  expect(land).toContain('landed = script.id');
+  expect(land).toContain('sheet = false');
+  expect(land).toContain('scrollIntoView(turnAt == 0 ? "reader-flow" : `turn-${turnAt}`)');
+  // The sentinel heads the flow, laid only until it has reported; the flow's scroll margin is the scroller's padding,
+  // so turn 1 lands at scrollTop 0.
+  const flow = reader.slice(reader.indexOf('id="reader-flow"'), reader.indexOf('// Its labels:'));
+  expect(flow).toContain('scroll-margin-top=(wide ? 18 : 16)');
+  expect(flow).toContain('if landed != script.id\n');
+  expect(flow).toContain('view intersect=land height=0 margin-bottom=-36 aria-hidden=true testId="reader-landing"');
+  expect(lineOf(reader, 'testId="reader-scroll"')).toContain('padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px")');
+});
+
 test('a paper opened out of sight is a sheet under the head (X11): over the transcript, opaque, its own scroll, at most 60%; the transcript never moves', () => {
   // A paper's key decides: the ruled section at the transcript's top while that is in view, else the sheet.
   expect(reader).toContain('press=paper(p))');
