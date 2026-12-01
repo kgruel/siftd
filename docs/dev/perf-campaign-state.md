@@ -90,6 +90,7 @@ pass explicit `XDG_DATA_HOME`/`XDG_CONFIG_HOME` pointing under `bench/runs/`.
 | wrap-up | memory curve, push curve, the 13 s list, `orjson` verdict, re-rank | **merged** (`c53bf2cc`) |
 | S9 | pricing caveat scoped to the page: 13.1 s → 41 ms on a list page | **merged** (`59f16407`) |
 | Pre-merge review, first batch | upgrade-safe stats reads and local cache refresh, SSH loading and push cancellation, trailing vector tombstones | **merged** (`2ebcbd89`) |
+| Pre-merge review, closeout | collision-safe scoped FTS writes and bounded prune, transactional stats witnesses for interrupted old writers | `2cbb6ff6`, `b793b9e4` — verified together |
 
 **Where to start, for a fresh reviewer:** the wrap-up section's VM-sizing table and
 recommendation, then the re-rank (what is taken on vs declined and the number that
@@ -97,7 +98,7 @@ decided each), then S9 for the last behavioural change. Everything measured is i
 `bench/runs/wrapup/sweep.jsonl`; the anchor is pristine and guarded, and the mutated
 evidence copy is kept beside it.
 
-### Pre-merge review: what the first batch established
+### Pre-merge review: fixes and integrated verification
 
 The review found failures at boundaries between slices that a correct steady-state
 answer did not exercise. `2ebcbd89` makes stats fall back to raw data when the
@@ -121,16 +122,25 @@ measurements. Use disposable databases; none needs the production anchor:
 - On a HEAD-maintained copy, use the released `store_conversation(commit=True)`
   to add a prompt, response and tool call with no text blocks. Exit the 0.14.0
   process **before** running rollup maintenance. On `2ebcbd89` the raw call count
-  was 10 but `get_stats()` returned 9 with a clean flag. Check both the read
-  before maintenance and the result of a no-op HEAD ingest.
+  was 10 but `get_stats()` returned 9 with a clean flag. With `b793b9e4` the
+  committed write flags the inputs as uncovered: stats returns 10 before
+  maintenance, then a no-op ingest repairs the tier and returns the same 10.
 - Measure the **entire** `delete_conversations` call for an aligned conversation
   as unrelated index rows grow, not the guarded DELETE alone. With 0, 10k and
   100k unrelated text rows in the released fixture, the old closure performed
   about 5k, 265k and 2.6M SQLite VM steps, respectively. The leftover query
   accounts for the linear growth hidden by the original 1 ms measurement. With
   `2cbb6ff6`, four same-connection samples per size stayed at ~4.4k–5.7k VM
-  steps at **all three sizes** (SQLite 3.53.1). Misalignment still deliberately
-  pays for the ownership-checked scan; this bound is for the healthy path.
+  steps at **all three sizes** (SQLite 3.53.1); with the stats witnesses in
+  place this was ~4.7k–6.2k, still independent of unrelated index size.
+  Misalignment still deliberately pays for the ownership-checked scan; this
+  bound is for the healthy path.
+
+The combined candidate passed `./dev check --serve` and 218 targeted tests on
+SQLite 3.46.1. Both released-client rehearsals above used the installed 0.14.0
+package and disposable copies of the small released fixture, not the production
+anchor. The cold VM sizing and first-upgrade wall times earlier in this document
+were not remeasured for this review.
 
 ## Findings outside perf (for the user)
 
