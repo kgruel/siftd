@@ -230,3 +230,45 @@ def test_findings_report_hides_fix_continuation_in_show_fixes_mode():
     assert "↳" in inline and "siftd fix-it" in inline  # inline continuation
     assert "↳" not in sectioned  # suppressed; the command is in "To fix"
     assert "To fix" in sectioned and "siftd fix-it" in sectioned
+
+
+@pytest.mark.parametrize("rows", [6, 12, 24])
+def test_progress_panel_fits_the_terminal_height(rows, monkeypatch):
+    """The other axis of the no-tear invariant (the width one is above).
+
+    The live panel appended every accumulated issue with no cap, so a run with
+    many findings on a short terminal grew taller than the viewport: its top rows
+    scrolled away and the relative-addressed repaint could no longer reach them.
+    The settled report (via ``finalize``) is still complete — only the live panel
+    elides, and it says how many.
+    """
+    monkeypatch.setattr("siftd.doctor.view.term_width", lambda: 100)
+    monkeypatch.setattr("siftd.output.terminal.term_height", lambda *a, **k: rows)
+
+    names = [f"check-{i}" for i in range(30)]
+    completed = {
+        n: [Finding(check=n, severity="warning", message=f"issue {i}", fix_available=False)]
+        for i, n in enumerate(names)
+    }
+    block = render_progress_block(names, completed, current="check-3")
+
+    assert block.height <= rows, "the live panel grew past the viewport"
+
+
+def test_elided_issues_are_counted_in_the_live_panel(monkeypatch):
+    monkeypatch.setattr("siftd.doctor.view.term_width", lambda: 100)
+    monkeypatch.setattr("siftd.output.terminal.term_height", lambda *a, **k: 8)
+    names = [f"check-{i}" for i in range(12)]
+    completed = {
+        n: [Finding(check=n, severity="warning", message=f"issue {i}", fix_available=False)]
+        for i, n in enumerate(names)
+    }
+
+    import io as _io
+
+    from painted import print_block
+
+    sink = _io.StringIO()
+    print_block(render_progress_block(names, completed), sink)
+    out = sink.getvalue()
+    assert "more" in out, out

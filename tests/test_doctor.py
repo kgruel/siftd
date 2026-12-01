@@ -2225,6 +2225,10 @@ class TestDoctorDbSubcommand:
         assert "embeddings-stale" not in db_check_names
 
 
+def _noop_phase(text: str) -> None:
+    """The ``phase`` callback a fix gets from the step-log, inert under test."""
+
+
 class TestFixFunctions:
     """Tests for the fix functions registered in _FIX_REGISTRY."""
 
@@ -2240,7 +2244,7 @@ class TestFixFunctions:
         )
         conn.commit()
 
-        result = _fix_blob_refcount(conn, db_path)
+        result = _fix_blob_refcount(conn, db_path, _noop_phase)
         conn.close()
 
         # Row should be gone (ref_count corrected to 0 then deleted)
@@ -2273,7 +2277,7 @@ class TestFixFunctions:
         )
         conn.commit()
 
-        result = _fix_blob_refcount(conn, db_path)
+        result = _fix_blob_refcount(conn, db_path, _noop_phase)
         conn.close()
 
         # Only the drifted row should be reported as 'repaired' (UPDATE only matched it).
@@ -2294,7 +2298,7 @@ class TestFixFunctions:
         )
         conn.commit()
 
-        result = _fix_blob_refcount(conn, db_path)
+        result = _fix_blob_refcount(conn, db_path, _noop_phase)
         conn.close()
 
         from siftd.storage.sqlite import open_database
@@ -2314,7 +2318,7 @@ class TestFixFunctions:
         conn.execute("DROP TRIGGER IF EXISTS tr_event_tool_call_delete_release_blob")
         conn.commit()
 
-        _fix_blob_triggers(conn, db_path)
+        _fix_blob_triggers(conn, db_path, _noop_phase)
         conn.close()
 
         from siftd.storage.sqlite import open_database

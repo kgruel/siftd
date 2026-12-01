@@ -358,3 +358,78 @@ def test_bars_frame_never_exceeds_terminal_width(monkeypatch, columns, shape):
         c.feed(ev)
     for line in _render(c._block()).splitlines():
         assert display_width(line.rstrip()) < columns, (shape, columns, line)
+
+
+# --- height ratchet: a live frame never exceeds the terminal rows ------------
+
+
+@pytest.mark.parametrize("rows", [6, 10, 24])
+@pytest.mark.parametrize("shape", ["bars", "steps"])
+def test_frame_never_exceeds_terminal_height(monkeypatch, rows, shape):
+    """The companion of the width ratchet, for the other axis.
+
+    A frame taller than the viewport scrolls its own top rows away, and the
+    in-place renderer addresses rows relatively — so every later repaint lands
+    off by the overflow. Twenty discovered adapters on a short terminal is the
+    realistic case, so the block elides the remainder instead.
+    """
+    monkeypatch.setattr("siftd.output.terminal.term_height", lambda *a, **k: rows)
+    c = ProgressConsumer(shape=shape, heartbeat=None)
+    for i in range(20):
+        c.feed(ProgressEvent(group=f"adapter_{i}", index=i, total=40, message="scanning"))
+    assert c._block().height < rows, f"{shape} frame overflowed a {rows}-row terminal"
+
+
+def test_elided_groups_are_counted_not_dropped_silently(monkeypatch):
+    monkeypatch.setattr("siftd.output.terminal.term_height", lambda *a, **k: 8)
+    c = ProgressConsumer(shape="steps", heartbeat=None)
+    for i in range(10):
+        c.feed(ProgressEvent(group=f"step_{i}", message=f"step {i}"))
+    out = _render(c._block())
+    assert "+" in out and "more" in out, out
+
+
+# --- the plain (non-TTY) path -----------------------------------------------
+
+
+def test_plain_sink_prints_resolutions_and_throttles_progress():
+    """Degraded does not mean silent: a pipe still gets the story, bounded."""
+    lines: list[str] = []
+    clock = _Clock()
+    c = ProgressConsumer(shape="bars", plain=lines.append, clock=clock, plain_interval=2.0)
+    assert not c.active
+    c.feed(ProgressEvent(group="embed", index=64, total=640, message="embedding"))
+    for i in range(2, 10):  # a burst inside the interval is dropped
+        c.feed(ProgressEvent(group="embed", index=64 * i, total=640, message="embedding"))
+    assert len(lines) == 1
+    clock.t += 5.0
+    c.feed(ProgressEvent(group="embed", index=640, total=640, status="done"))
+    assert len(lines) == 2
+    assert "embed" in lines[0] and "64/640" in lines[0]
+
+
+def test_plain_steps_print_each_distinct_phase():
+    """Step phases are a handful of discrete stages, so none are rate-limited."""
+    lines: list[str] = []
+    c = ProgressConsumer(shape="steps", plain=lines.append)
+    for text in ("connecting", "receiving", "receiving", "merging"):
+        c.feed(ProgressEvent(group="pull", message=text))
+    assert lines == ["connecting", "receiving", "merging"]
+
+
+def test_blocking_step_resolves_and_reports_failures(spy):
+    """The one-step helper behind vacuum/backup/slice/merge and the rebuilds."""
+    from siftd.output.progress_view import blocking_step
+
+    lines: list[str] = []
+    with blocking_step("vacuum", plain=lines.append) as step:
+        step.phase("compacting 1.0 GiB")
+        step.finish("compacted")
+    assert lines == ["compacting 1.0 GiB", "compacted"]
+
+    failures: list[str] = []
+    with pytest.raises(RuntimeError):
+        with blocking_step("backup", plain=failures.append) as step:
+            step.phase("copying 40%")
+            raise RuntimeError("disk full")
+    assert failures[-1].startswith("backup: failed")

@@ -468,11 +468,18 @@ def cmd_ingest(args) -> int:
             run_rebuild_rollups(db_path=db)
             renderer._emit({"type": "rollup_rebuild", "status": "done"})
         else:
-            if not quiet:
-                print("Rebuilding usage rollups...")
-            run_rebuild_rollups(db_path=db)
-            if not quiet:
-                print("Usage rollups rebuilt.")
+            # A single blocking re-derivation: one live step row (spinner kept
+            # turning by the region heartbeat), one resolved line. Off-TTY the
+            # consumer is inactive and the plain pair reads as it always did.
+            from siftd.output.progress_view import blocking_step
+
+            with blocking_step(
+                "usage rollups", enabled=not quiet,
+                plain=(print if not quiet else None),
+            ) as step:
+                step.phase("Rebuilding usage rollups")
+                run_rebuild_rollups(db_path=db)
+                step.finish("Usage rollups rebuilt")
         return 0
 
     # Handle --rebuild-fts flag
@@ -482,11 +489,15 @@ def cmd_ingest(args) -> int:
             run_rebuild_fts(db_path=db)
             renderer._emit({"type": "fts_rebuild", "status": "done"})
         else:
-            if not quiet:
-                print("Rebuilding FTS index...")
-            run_rebuild_fts(db_path=db)
-            if not quiet:
-                print("FTS index rebuilt.")
+            from siftd.output.progress_view import blocking_step
+
+            with blocking_step(
+                "FTS index", enabled=not quiet,
+                plain=(print if not quiet else None),
+            ) as step:
+                step.phase("Rebuilding FTS index")
+                run_rebuild_fts(db_path=db)
+                step.finish("FTS index rebuilt")
         return 0
 
     if args.path:
@@ -757,7 +768,12 @@ def _render_auto_index(report, *, json_mode: bool, quiet: bool, renderer) -> Non
 def cmd_backfill(args) -> int:
     """Backfill derived data from existing records."""
     from siftd.api import run_backfill
+    from siftd.output.progress_view import blocking_step
 
+    # Every branch below used to print its "Backfilling …" line and then block for
+    # however long the sweep took, with no further sign of life. Same text, now
+    # carried by a live step row whose spinner the region's heartbeat keeps
+    # turning, resolving to ✓/✗; off-TTY ``plain=print`` keeps the old line.
     db = resolve_db(args)
 
     # --dry-run is only meaningful for --filter-binary and --git-remote
@@ -771,8 +787,9 @@ def cmd_backfill(args) -> int:
         return 1
 
     if args.shell_tags:
-        print("Backfilling shell command tags...")
-        result = run_backfill(db_path=db, operation="shell_tags")
+        with blocking_step("shell tags", plain=print) as step:
+            step.phase("Backfilling shell command tags")
+            result = run_backfill(db_path=db, operation="shell_tags")
         counts = result.shell_tag_counts
         total = sum(counts.values())
         if counts:
@@ -788,32 +805,36 @@ def cmd_backfill(args) -> int:
         else:
             status.info("No untagged shell commands found.")
     elif args.derivative_tags:
-        print("Backfilling derivative conversation tags...")
-        result = run_backfill(db_path=db, operation="derivative_tags")
+        with blocking_step("derivative tags", plain=print) as step:
+            step.phase("Backfilling derivative conversation tags")
+            result = run_backfill(db_path=db, operation="derivative_tags")
         count = result.tagged_conversations
         if count:
             status.confirm(f"Tagged {count} conversations as siftd:derivative.")
         else:
             status.info("No untagged derivative conversations found.")
     elif getattr(args, "models", False):
-        print("Re-parsing model names to canonical form...")
-        result = run_backfill(db_path=db, operation="models")
+        with blocking_step("model names", plain=print) as step:
+            step.phase("Re-parsing model names to canonical form")
+            result = run_backfill(db_path=db, operation="models")
         if result.updated_models:
             status.confirm(f"Canonicalized {result.updated_models} model name(s).")
             status.info("Prices reproject on next open; cost refreshes on next ingest.")
         else:
             status.info("No model names needed canonicalizing.")
     elif getattr(args, "pricing", False):
-        print("Repricing from the pricing reference (reproject + rebuild rollup)...")
-        result = run_backfill(db_path=db, operation="pricing")
+        with blocking_step("pricing", plain=print) as step:
+            step.phase("Repricing from the pricing reference (reproject + rebuild rollup)")
+            result = run_backfill(db_path=db, operation="pricing")
         status.confirm(f"Repriced {result.repriced_rows} usage rows from the reference.")
     elif args.filter_binary:
         dry_run = getattr(args, "dry_run", False)
-        if dry_run:
-            print("Scanning for binary content (dry run)...")
-        else:
-            print("Filtering binary content from existing blobs...")
-        result = run_backfill(db_path=db, operation="filter_binary", dry_run=dry_run)
+        with blocking_step("binary content", plain=print) as step:
+            step.phase(
+                "Scanning for binary content (dry run)" if dry_run
+                else "Filtering binary content from existing blobs"
+            )
+            result = run_backfill(db_path=db, operation="filter_binary", dry_run=dry_run)
         from siftd.output.listing import print_definitions
         from siftd.output.theme import domain_styles
 
@@ -833,16 +854,19 @@ def cmd_backfill(args) -> int:
         dry_run = getattr(args, "dry_run", False)
         conn = open_database(db)
         try:
-            if dry_run:
-                print("Scanning for workspaces without git remote (dry run)...")
-            else:
-                print("Backfilling git remote URLs for workspaces missing them...")
+            with blocking_step("git remotes", plain=print) as step:
+                step.phase(
+                    "Scanning for workspaces without git remote (dry run)" if dry_run
+                    else "Backfilling git remote URLs for workspaces missing them"
+                )
 
-            def on_progress(event):
-                if getattr(args, "verbose", False) and event.message:
-                    print(event.message)
+                def on_progress(event):
+                    # The sweep already reports per-workspace messages; show them
+                    # as the step's phase rather than scrolling one line each.
+                    if event.message:
+                        step.phase(event.message)
 
-            stats = backfill_git_remotes(conn, on_progress=on_progress, dry_run=dry_run)
+                stats = backfill_git_remotes(conn, on_progress=on_progress, dry_run=dry_run)
             from siftd.output.listing import print_definitions
             from siftd.output.theme import domain_styles
 
@@ -859,8 +883,9 @@ def cmd_backfill(args) -> int:
             conn.close()
     else:
         # Default: backfill response attributes (original behavior)
-        print("Backfilling response attributes (cache tokens)...")
-        result = run_backfill(db_path=db, operation="response_attributes")
+        with blocking_step("response attributes", plain=print) as step:
+            step.phase("Backfilling response attributes (cache tokens)")
+            result = run_backfill(db_path=db, operation="response_attributes")
         count = result.inserted_attributes
         status.confirm(f"Done. Inserted {count} attributes.")
 
@@ -1350,6 +1375,15 @@ def _run_fix_steps(steps: list, conn, db) -> tuple[int, int]:
 
     Returns ``(errors, not_applied)``.
 
+    Each step receives a ``phase`` callback as its third argument and uses it to
+    say what it is doing *inside* a step that can run for minutes (``Indexing
+    embeddings — embedding 1,204/9,880``). The inner producers emit
+    ``ProgressEvent``\\s, which the step folds into its own phase text rather than
+    opening a nested live region: one consumer owns the terminal, and a fix's
+    progress reads as detail *of its step*, not as a competing block.
+
+    A step that wants no detail simply ignores the argument.
+
     The two hand-rolled ``\\r``-overwrite spinners dissolve onto the generic
     ``ProgressConsumer(shape="steps")`` — each step feeds a pending spinner that
     resolves in place to ``✓``/``✗`` on a Unicode TTY; a pipe / non-Unicode locale
@@ -1372,8 +1406,16 @@ def _run_fix_steps(steps: list, conn, db) -> tuple[int, int]:
             # stay resolved (the consumer keeps per-group state).
             if consumer.active:
                 consumer.feed(ProgressEvent(group=label, message=label, status="progress", terminal=True))
+
+            def phase(text: str, *, _label: str = label) -> None:
+                """Update the in-flight step's line (live only; non-terminal)."""
+                if consumer.active:
+                    consumer.feed(ProgressEvent(
+                        group=_label, message=f"{_label} — {text}", status="progress",
+                    ))
+
             try:
-                result = fn(conn, db)
+                result = fn(conn, db, phase)
                 outcome, text = "done", f"{label}: {result}"
             except _FixNotApplied as e:
                 outcome, text = "error", f"{label}: not applied — {e}"
@@ -1416,8 +1458,12 @@ def _doctor_fix(args) -> int:
 
     print(f"Applying {fmt_count(len(actionable))} fix(es):\n")
 
+    from time import perf_counter
+
+    started = perf_counter()
     steps = [_FIX_REGISTRY[entry["fix_command"]] for entry in actionable]
     errors, not_applied = _run_fix_steps(steps, conn, db)
+    elapsed = perf_counter() - started
 
     conn.close()
     # A fix that declined to run is still pending, so the cache it came from
@@ -1436,7 +1482,12 @@ def _doctor_fix(args) -> int:
             hint="Re-run 'siftd doctor fix' once the blocking condition clears.",
         )
         return 0
-    status.confirm("All fixes applied.", hint="Run 'siftd doctor' to verify.")
+    from siftd.output import fmt_duration
+
+    # Fixes run ingest and a full re-embed; how long that took is part of the answer.
+    status.confirm(
+        f"All fixes applied in {fmt_duration(elapsed)}.", hint="Run 'siftd doctor' to verify."
+    )
     return 0
 
 
@@ -1453,14 +1504,24 @@ def _doctor_fix_flagged(args, fix_command: str) -> int:
     return 1 if errors else 0
 
 
-# Fix registry: maps fix_command → (label, callable(conn, db_path) → str)
-def _fix_ingest(conn, db_path):
+# Fix registry: maps fix_command → (label, callable(conn, db_path, phase) → str).
+# ``phase(text)`` re-labels the in-flight step line, so a fix that runs for minutes
+# says which part is running.
+def _fix_ingest(conn, db_path, phase):
     from siftd.api import run_ingest
+    from siftd.output.progress_view import progress_phrase
+
+    def on_progress(event):
+        detail = progress_phrase(event)
+        if detail:
+            phase(detail)
 
     # Surface the remote first-egress disclosure live, BEFORE content leaves the machine —
     # auto-index only emits it through on_notice (else it lands on a discarded result).
     # Matches the ingest command's on_notice → status.info in its plain-text mode.
-    result = run_ingest(db_path=db_path, on_notice=status.info)
+    # ``status.info`` now routes through the live-region notice funnel, so the
+    # disclosure is interjected above the step-log instead of shearing it.
+    result = run_ingest(db_path=db_path, on_notice=status.info, on_progress=on_progress)
     if result.skipped_locked:
         raise _FixNotApplied("another ingest is already running")
     stats = result.stats
@@ -1469,42 +1530,52 @@ def _fix_ingest(conn, db_path):
     return f"{stats.files_ingested} file(s) ingested, {stats.files_skipped} skipped"
 
 
-def _fix_rebuild_fts(conn, db_path):
+def _fix_rebuild_fts(conn, db_path, phase):
     from siftd.api.search import rebuild_fts_index
 
+    phase("rebuilding the FTS index")
     rebuild_fts_index(conn)
     return "FTS index rebuilt"
 
 
-def _fix_rebuild_rollups(conn, db_path):
+def _fix_rebuild_rollups(conn, db_path, phase):
     from siftd.api import run_rebuild_rollups
 
+    phase("re-deriving usage rollups")
     run_rebuild_rollups(db_path=db_path)
     return "Usage rollups rebuilt"
 
 
-def _fix_embed(conn, db_path):
+def _embed_fix(db_path, phase, *, rebuild: bool) -> str:
+    """Shared body of the two embedding fixes — they differ only in ``rebuild``."""
     from siftd.api.search import build_index
+    from siftd.output.progress_view import progress_phrase
 
-    result = build_index(db_path=db_path, rebuild=False)
+    def on_progress(event):
+        detail = progress_phrase(event)
+        if detail:
+            phase(detail)
+
+    result = build_index(db_path=db_path, rebuild=rebuild, on_progress=on_progress)
     return f"{result.get('chunks_added', 0)} chunk(s) indexed"
 
 
-def _fix_embed_rebuild(conn, db_path):
-    from siftd.api.search import build_index
-
-    result = build_index(db_path=db_path, rebuild=True)
-    return f"{result.get('chunks_added', 0)} chunk(s) indexed"
+def _fix_embed(conn, db_path, phase):
+    return _embed_fix(db_path, phase, rebuild=False)
 
 
-def _fix_backfill_git_remote(conn, db_path):
+def _fix_embed_rebuild(conn, db_path, phase):
+    return _embed_fix(db_path, phase, rebuild=True)
+
+
+def _fix_backfill_git_remote(conn, db_path, phase):
     from siftd.api.migrations import backfill_git_remotes
 
     result = backfill_git_remotes(conn)
     return f"{result['updated']} workspace(s) updated"
 
 
-def _fix_pending_tags(conn, db_path):
+def _fix_pending_tags(conn, db_path, phase):
     # Never discards: this is the batch path (`siftd doctor fix`), where the
     # user has not opted into deleting anything. Unresolved rows are counted
     # and kept; `siftd doctor fix --pending-tags` reports them in detail.
@@ -1521,21 +1592,21 @@ def _fix_pending_tags(conn, db_path):
     )
 
 
-def _fix_blob_refcount(conn, db_path):
+def _fix_blob_refcount(conn, db_path, phase):
     from siftd.api.database import repair_blob_refcounts
 
     updated, deleted = repair_blob_refcounts(conn, commit=True)
     return f"{updated} blob(s) repaired, {deleted} orphan(s) removed"
 
 
-def _fix_tool_aliases(conn, db_path):
+def _fix_tool_aliases(conn, db_path, phase):
     from siftd.api.database import repair_tool_aliases
 
     aliases, calls = repair_tool_aliases(conn, commit=True)
     return f"{aliases} alias(es) re-pointed, {calls} call(s) moved"
 
 
-def _fix_blob_triggers(conn, db_path):
+def _fix_blob_triggers(conn, db_path, phase):
     from siftd.api.database import recreate_blob_triggers
 
     recreate_blob_triggers(conn)

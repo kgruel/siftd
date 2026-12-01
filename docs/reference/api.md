@@ -1523,12 +1523,13 @@ def audit_db_integrity(path: Path) -> list
 Create a consistent online backup using sqlite3.Connection.backup().
 
 ```python
-def backup_database(source_path: Path, target_path: Path) -> None
+def backup_database(source_path: Path, target_path: Path, *, on_pages: collections.abc.Callable[[int, int], None] | None = ...) -> None
 ```
 
 **Parameters:**
 
 - `source_path`: Path to the source database.
+- `target_path`: Path to write the backup. Parent directory is created if needed.
 
 **Raises:**
 

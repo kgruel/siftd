@@ -781,12 +781,22 @@ def _replace_retry_snapshot(staging: Path, target: Path) -> None:
         raise DriftError(f"Cannot replace retry backup {target}. Close any open viewer and check permissions.") from exc
 
 
-def backup_database(source_path: Path, target_path: Path) -> None:
+def backup_database(
+    source_path: Path,
+    target_path: Path,
+    *,
+    on_pages: Callable[[int, int], None] | None = None,
+) -> None:
     """Create a consistent online backup using sqlite3.Connection.backup().
 
     Args:
         source_path: Path to the source database.
         target_path: Path to write the backup. Parent directory is created if needed.
+        on_pages: Optional ``(copied, total)`` callback. sqlite's backup API is one
+            of the few long operations here with real granularity, so a caller can
+            draw a determinate bar instead of an indeterminate sweep. Copying in
+            pages (rather than one blocking call) is what makes the callback fire;
+            the step size is large enough that the pacing cost is noise.
 
     The source routes through `connect_read_only` (#48) rather than a hand-rolled
     `mode=ro` URI, which is a capability change as much as a routing one. The raw
@@ -810,7 +820,13 @@ def backup_database(source_path: Path, target_path: Path) -> None:
     try:
         dest_conn = sqlite3.connect(str(target_path))
         try:
-            source_conn.backup(dest_conn)
+            if on_pages is None:
+                source_conn.backup(dest_conn)
+            else:
+                def _progress(_status: int, remaining: int, total: int) -> None:
+                    on_pages(total - remaining, total)
+
+                source_conn.backup(dest_conn, pages=2048, progress=_progress)
         finally:
             dest_conn.close()
     finally:

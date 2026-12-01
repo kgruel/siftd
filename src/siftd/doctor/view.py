@@ -123,6 +123,11 @@ def _summary_segments(
     return segments
 
 
+# Rows the live panel keeps for its own chrome and the surrounding command
+# output: the progress bar, the blank separator, and headroom for the prompt.
+_PANEL_RESERVE = 5
+
+
 def render_progress_block(
     check_names: list[str],
     completed: dict[str, list[Finding]],
@@ -196,8 +201,21 @@ def render_progress_block(
         key=lambda f: (severity_rank(f.severity), f.check),
     )
     if issues:
+        # Height budget: the bar, a blank, and the "+k more" line all live inside
+        # the viewport, because the in-place renderer addresses rows relatively —
+        # a frame taller than the terminal scrolls its own top away and every
+        # later repaint lands off by the overflow. Nothing is lost: ``finalize``
+        # replaces this panel with the complete settled report.
+        from siftd.output.terminal import term_height
+
+        room = max(1, term_height() - _PANEL_RESERVE)
+        shown, hidden = issues, 0
+        if len(issues) > room:
+            shown, hidden = issues[: max(1, room - 1)], len(issues) - max(1, room - 1)
         parts.append(Block.empty(0, 1))
-        parts.extend(_fit(_issue_segments(f), tw) for f in issues)
+        parts.extend(_fit(_issue_segments(f), tw) for f in shown)
+        if hidden:
+            parts.append(_fit([(f"  \u2026 +{hidden} more", pal.muted)], tw))
 
     return join_vertical(*parts)
 
