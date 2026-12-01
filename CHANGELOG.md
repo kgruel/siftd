@@ -7,8 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A global `--color auto|always|never` flag forces colour on or off regardless of
+  TTY detection (`always` also overrides `NO_COLOR`); `SIFTD_ASCII=1`/`ui.ascii =
+  true` forces ASCII glyphs the same way (`=0`/`false` forces Unicode even where
+  locale detection would degrade). Both are resolved once at startup into
+  `output.terminal`'s existing single capability-decision points
+  (`should_use_ansi`/`prefers_ascii`), not a second code path.
+
 ### Fixed
 
+- `siftd --help` listed command names with no description and no `--db`/`--color`
+  options; it now groups every command under its lane with the real one-liner
+  from that subparser's own `help=` (so it can't drift), lists its own options,
+  and a footer line points at the config file, `ui.theme`, and colour/NO_COLOR —
+  with `docs/reference/config.md` now documenting all of it (including
+  `COLUMNS`/`LINES` and the ASCII-degrade rule) in one place. `siftd db --help`
+  no longer repeats its own sub-command list in its description.
+- Epilog prose and hand-aligned examples now wrap at the terminal width instead
+  of overrunning it at `COLUMNS=60` (and occasionally at 80): a long example's
+  trailing `# comment` drops to its own continuation line rather than the whole
+  line overflowing; prose paragraphs word-wrap like any other section. The
+  `config` branch's usage line no longer shows argparse's `[{get,set,path,…}]`
+  brace — `config get`/`set`/`append`/`remove`/`path`/`tag-prefixes` are now
+  proper subparsers, so a missing `key`/`value` (e.g. `siftd config get` with no
+  key) is a standard argparse usage error (exit 2) instead of a hand-printed
+  `Usage:` line.
+- `siftd config get <key>` on an unset key answered "Key not set" (exit 1) even
+  for keys with a documented default (`ui.theme`, `serve.port`, …); it now
+  prints the schema default, marked `(default)` on a TTY and plain when piped so
+  scripts can consume it directly. `siftd config` no longer warns `Unknown
+  config key 'sync.remotes.<name>.last_push_filters'` (and the `last_pull`/
+  `last_sent` siblings) about cursor keys `db push`/`pull`/`send` write
+  themselves — they're in the schema now.
+- `siftd --version`'s capability line (`python · sqlite · embeddings`) kept the
+  Unicode `·` separators in ASCII mode while the sentence's dash degraded to
+  `-`; both now degrade together.
 - `siftd doctor --help` no longer says `fix` "shows fix commands" (it applies every
   cached fix — ingest, FTS rebuild, `embed --rebuild`, etc.) or that `fixes` is
   "same as 'fix'" (it only previews the commands `fix` would run). The epilog now

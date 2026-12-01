@@ -4,7 +4,18 @@ import json
 from types import SimpleNamespace
 
 from siftd.api.adapters import AdapterInfo
-from siftd.cli.meta import cmd_adapters, cmd_config, cmd_path, cmd_status, cmd_workspaces
+from siftd.cli.meta import (
+    cmd_adapters,
+    cmd_config,
+    cmd_config_append,
+    cmd_config_get,
+    cmd_config_remove,
+    cmd_config_set,
+    cmd_config_tag_prefixes,
+    cmd_path,
+    cmd_status,
+    cmd_workspaces,
+)
 
 
 def _args(**kwargs):
@@ -12,7 +23,6 @@ def _args(**kwargs):
         "db": None,
         "json": False,
         "limit": 10,
-        "action": None,
         "key": None,
         "value": None,
     }
@@ -64,23 +74,57 @@ def test_cmd_path(monkeypatch, capsys):
 
 def test_cmd_config_path_get_set(monkeypatch, capsys):
     monkeypatch.setattr("siftd.cli.meta.config_file", lambda: "/tmp/config.yaml")
-    assert cmd_config(_args(action="path")) == 0
+    from siftd.cli.meta import cmd_config_path
 
+    assert cmd_config_path(_args()) == 0
+
+    # Unset key with no schema default (e.g. an unknown key) still errors.
     monkeypatch.setattr("siftd.config.get_config", lambda key: None)
-    assert cmd_config(_args(action="get", key="x.y")) == 1
+    monkeypatch.setattr("siftd.config.get_schema_default", lambda key: None)
+    assert cmd_config_get(_args(key="x.y")) == 1
 
     monkeypatch.setattr("siftd.config.get_config", lambda key: "v")
-    assert cmd_config(_args(action="get", key="x.y")) == 0
+    assert cmd_config_get(_args(key="x.y")) == 0
 
     monkeypatch.setattr("siftd.config.set_config", lambda k, v: None)
     monkeypatch.setattr("siftd.config.get_config", lambda key: "stored")
-    assert cmd_config(_args(action="set", key="x.y", value="z")) == 0
+    assert cmd_config_set(_args(key="x.y", value="z")) == 0
+
+
+def test_cmd_config_get_falls_back_to_schema_default(monkeypatch, capsys):
+    """P4: an unset key with a schema default answers with that default rather
+    than erroring — marked '(default)' on a TTY, plain when piped (scriptable)."""
+    monkeypatch.setattr("siftd.config.get_config", lambda key: None)
+    monkeypatch.setattr("siftd.config.get_schema_default", lambda key: "siftd")
+
+    monkeypatch.setattr("sys.stdout.isatty", lambda: False)
+    assert cmd_config_get(_args(key="ui.theme")) == 0
+    assert capsys.readouterr().out == "siftd\n"
+
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    assert cmd_config_get(_args(key="ui.theme")) == 0
+    assert capsys.readouterr().out == "siftd (default)\n"
+
+
+def test_config_get_missing_key_is_an_argparse_error(capsys):
+    """Bullet 5 / I3: 'siftd config get' with no key is a standard argparse usage
+    error (exit 2, 'usage: ...' on stderr), not a hand-printed 'Usage:' line."""
+    import pytest
+
+    from siftd.cli import main
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["config", "get"])
+    assert exc_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "usage: siftd config get" in err
+    assert "the following arguments are required: key" in err
 
 
 def test_cmd_config_tag_prefixes_text(monkeypatch, capsys, tmp_path):
     """`siftd config tag-prefixes` prints a name → prefix table from defaults."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    assert cmd_config(_args(action="tag-prefixes")) == 0
+    assert cmd_config_tag_prefixes(_args()) == 0
     out = capsys.readouterr().out
     # All built-in defaults appear in the output
     for name in ("decision", "research", "useful", "rationale", "genesis"):
@@ -94,7 +138,7 @@ def test_cmd_config_tag_prefixes_json(monkeypatch, capsys, tmp_path):
     import json
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    assert cmd_config(_args(action="tag-prefixes", json=True)) == 0
+    assert cmd_config_tag_prefixes(_args(json=True)) == 0
     out = capsys.readouterr().out.strip()
     parsed = json.loads(out)
     assert parsed["research"] == "research:"
@@ -109,7 +153,7 @@ def test_cmd_config_tag_prefixes_user_override(monkeypatch, capsys, tmp_path):
     cfg_dir.mkdir()
     (cfg_dir / "config.toml").write_text('[tag_prefixes]\nmyproj = "myproj:"\n')
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    assert cmd_config(_args(action="tag-prefixes", json=True)) == 0
+    assert cmd_config_tag_prefixes(_args(json=True)) == 0
     parsed = json.loads(capsys.readouterr().out.strip())
     assert parsed["myproj"] == "myproj:"
     # Defaults retained alongside user entries
@@ -122,10 +166,10 @@ def test_cmd_config_append_remove_and_show(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr("siftd.cli.meta.config_file", lambda: cfg)
     monkeypatch.setattr("siftd.config.append_config_list", lambda k, v: True)
-    assert cmd_config(_args(action="append", key="a", value="b")) == 0
+    assert cmd_config_append(_args(key="a", value="b")) == 0
 
     monkeypatch.setattr("siftd.config.remove_config_list", lambda k, v: False)
-    assert cmd_config(_args(action="remove", key="a", value="b")) == 1
+    assert cmd_config_remove(_args(key="a", value="b")) == 1
 
     monkeypatch.setattr("siftd.config.load_config", lambda: {"search": {"formatter": "verbose"}})
     monkeypatch.setattr("siftd.config._validate_config", lambda doc: None)
@@ -286,24 +330,20 @@ def test_status_and_workspaces_remaining_branches(monkeypatch, tmp_path, capsys)
 
 
 def test_config_and_adapters_remaining_branches(monkeypatch, tmp_path, capsys):
-    # config usage and validation errors
-    assert cmd_config(_args(action="get", key=None)) == 1
-    assert cmd_config(_args(action="set", key=None, value="x")) == 1
-
+    # config validation errors (missing key/value is now an argparse-level
+    # concern — see test_config_get_missing_key_is_an_argparse_error)
     monkeypatch.setattr("siftd.config.set_config", lambda k, v: (_ for _ in ()).throw(ValueError("bad")))
-    assert cmd_config(_args(action="set", key="a", value="b")) == 1
+    assert cmd_config_set(_args(key="a", value="b")) == 1
 
-    assert cmd_config(_args(action="append", key=None, value="x")) == 1
     monkeypatch.setattr("siftd.config.append_config_list", lambda k, v: (_ for _ in ()).throw(ValueError("bad")))
-    assert cmd_config(_args(action="append", key="a", value="b")) == 1
+    assert cmd_config_append(_args(key="a", value="b")) == 1
     monkeypatch.setattr("siftd.config.append_config_list", lambda k, v: False)
-    assert cmd_config(_args(action="append", key="a", value="b")) == 0
+    assert cmd_config_append(_args(key="a", value="b")) == 0
 
-    assert cmd_config(_args(action="remove", key=None, value="x")) == 1
     monkeypatch.setattr("siftd.config.remove_config_list", lambda k, v: (_ for _ in ()).throw(ValueError("bad")))
-    assert cmd_config(_args(action="remove", key="a", value="b")) == 1
+    assert cmd_config_remove(_args(key="a", value="b")) == 1
     monkeypatch.setattr("siftd.config.remove_config_list", lambda k, v: True)
-    assert cmd_config(_args(action="remove", key="a", value="b")) == 0
+    assert cmd_config_remove(_args(key="a", value="b")) == 0
 
     # config show missing file
     missing = tmp_path / "missing.toml"
