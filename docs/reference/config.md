@@ -205,6 +205,8 @@ and width — in one place:
 | `--color auto\|always\|never` | CLI flag | Force colour on/off regardless of TTY/`NO_COLOR` (`auto` is the default: colour on a TTY, off when piped). |
 | `NO_COLOR` | env | Disables colour even on a TTY when set to any non-empty value (https://no-color.org). Overridden by an explicit `--color`. |
 | `SIFTD_ASCII` | env | Force ASCII glyphs instead of Unicode (`1`/`true` to force on, `0`/`false` to force off); overrides `ui.ascii`. |
+| `SIFTD_DEBUG_THEME` | env | With `ui.theme = "auto"`, print the detected background (`light`/`dark`/`undetermined`) and how long the query took to stderr. |
+| `COLORFGBG` | env | Read by `ui.theme = "auto"` (set by some terminals): a background index of 7 or 15 means a light background, and skips the terminal query entirely. |
 | `COLUMNS` / `LINES` | env | Pin the terminal width/height siftd renders to (tables, help, live progress), overriding the detected size. |
 
 Without an explicit override, siftd degrades to ASCII glyphs automatically
