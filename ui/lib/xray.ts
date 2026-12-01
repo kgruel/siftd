@@ -262,13 +262,22 @@ export interface Gap { turn: number; ms: number }
 export const unanswered = (r: TurnMetric | undefined): boolean => r !== undefined && r.responses === 0 && r.duration < 0;
 
 /** The gaps in the record: before each turn that began `AWAY_MS` or more after the last turn that ended. A prompt
- *  nobody answered neither ends a sitting nor opens a gap (X16): the turns either side are measured against each other. */
+ *  nobody answered is a start like any other: the person was there when it was stamped, so it ends a gap (X17), and
+ *  it ends at its own stamp. Only one stamped later than the next answered turn's start (a stamp that runs backwards,
+ *  01M8G6PN's turns 40 to 43) is passed over, so it neither opens a false gap nor closes one (X16). */
 export function gapsOf(rows: (TurnMetric | undefined)[], starts: number[]): Gap[] {
+  const ats = rows.map((r, t) => r?.at || starts[t] || 0);
+  // The start of the next answered turn below each turn, from the foot up (none: Infinity).
+  const nextAnswered: number[] = [];
+  for (let t = rows.length - 1, next = Infinity; t >= 0; t -= 1) {
+    nextAnswered[t] = next;
+    if (ats[t]! > 0 && !unanswered(rows[t])) next = ats[t]!;
+  }
   const out: Gap[] = [];
   let end = 0;
   rows.forEach((r, t) => {
-    const at = r?.at || starts[t] || 0;
-    if (at <= 0 || unanswered(r)) return;
+    const at = ats[t]!;
+    if (at <= 0 || (unanswered(r) && at > nextAnswered[t]!)) return;
     if (end > 0 && at - end >= AWAY_MS) out.push({ turn: t, ms: at - end });
     end = Math.max(end, at + Math.max(0, r?.duration ?? 0));
   });

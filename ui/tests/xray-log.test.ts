@@ -350,7 +350,8 @@ test('a prompt nobody answered says NO RESPONSE, and neither ends a sitting nor 
     expect(v.read[2]!.calls).toBe('');
     expect([v.read[1]!.said, v.read[3]!.said]).toEqual(['', '']);
   }
-  // A true gap across it is measured from the last turn that ended, and named on the next turn that began.
+  // Stamped in order (before the next prompt), it is a start like any other (X17): a true gap after it is measured
+  // from its stamp and named on the next turn that began.
   const c = shape(0);
   const r = c.turn_metrics.rows as any[];
   const t3 = Date.parse(r[1].started_at) + 60_000 + 4 * 3_600_000;
@@ -360,6 +361,58 @@ test('a prompt nobody answered says NO RESPONSE, and neither ends a sitting nor 
   const v = xrayOf(c, 348, 600);
   expect(v.tops.map((t) => [t.turn, t.name])).toEqual([[3, 'AWAY 4H']]);
   expect(v.sittings.startsWith('2 sittings')).toBe(true);
+});
+
+// A log stamped as the owner's are: each turn its start (ISO) and its duration in ms, null for a prompt nobody answered.
+function stamped(turns: [string, number | null, string?][]) {
+  const c = conv(turns.map(([, ms, model]) => (ms === null ? { ms: null, ctx: null, cost: null, models: [] } : { ms, models: [model ?? 'claude-opus-5-5'] })));
+  turns.forEach(([at, ms], i) => {
+    const r = c.turn_metrics.rows[i] as any;
+    r.started_at = at;
+    c.turns[i]!.timestamp = at;
+    if (ms === null) Object.assign(r, { responses: 0, ended_at: null, duration_ms: null });
+    else r.ended_at = new Date(Date.parse(at) + ms).toISOString();
+  });
+  return c;
+}
+
+test('a real absence stays where it happened: a prompt nobody answered ends a gap like any start, unless its stamp runs past the next answered turn (X17)', async () => {
+  const { gapsOf, metricOf } = await import('../lib/xray');
+  // 01M3ESSG: turn 8 (the harness's, a 52-minute interrupt) ended at 22:58:33; turns 9 to 14 are the owner back at
+  // 06:16 running `/model` and `/effort`, nobody answering; turn 15 began at 06:17:31 on another model.
+  const before = Array.from({ length: 6 }, (_, i) => [`2026-09-22T12:${String(i * 6).padStart(2, '0')}:00.000Z`, 60_000, 'claude-fable-5-1'] as [string, number, string]);
+  const essg = stamped([...before,
+    ['2026-09-22T12:42:21.724Z', 264_594, 'claude-fable-5-1'], ['2026-09-22T22:06:14.743Z', 3_138_530, 'claude-fable-5-1'],
+    ['2026-09-23T06:16:49.710Z', null], ['2026-09-23T06:16:49.710Z', null], ['2026-09-23T06:16:49.710Z', null],
+    ['2026-09-23T06:16:54.983Z', null], ['2026-09-23T06:16:54.983Z', null], ['2026-09-23T06:16:54.983Z', null],
+    ['2026-09-23T06:17:31.563Z', 95_974], ['2026-09-23T06:38:05.616Z', 872_428], ['2026-09-23T07:10:24.840Z', 59_361]]);
+  const v = xrayOf(essg, 348, 2000);
+  // `AWAY 7H` on turn 9 (index 8), the first prompt back; turn 15 began 37 s after turn 14, and is the model's change only.
+  expect(v.tops.filter((t) => t.kind === 'away' || t.kind === 'model').map((t) => [t.turn + 1, t.name])).toEqual([[8, 'AWAY 9H'], [9, 'AWAY 7H'], [15, 'TO OPUS']]);
+  expect([v.read[8]!.top, v.read[14]!.top]).toEqual(['AWAY 7H', 'TO OPUS']);
+  expect(v.sittings.split(' · ')[0]).toBe('3 sittings');
+
+  // 01M8G6PN: turns 40 to 43 nobody answered, 40 stamped 17:12:22 and 41 17:10:36, all before turn 44's start: still
+  // no gap, and none negative.
+  const pn = stamped([['2026-11-21T16:43:46.270Z', 51_504], ['2026-11-21T16:45:59.171Z', 69_211], ['2026-11-21T16:48:26.885Z', 42_213],
+    ['2026-11-21T17:12:22.439Z', null], ['2026-11-21T17:10:36.837Z', null], ['2026-11-21T17:10:36.837Z', null], ['2026-11-21T17:12:22.889Z', null],
+    ['2026-11-21T17:18:51.402Z', 788_765], ['2026-11-21T17:33:20.041Z', 18_984], ['2026-11-21T17:33:45.556Z', 2_822], ['2026-11-21T17:55:53.299Z', 477_188]]);
+  const rows = pn.turn_metrics.rows.map(metricOf);
+  expect(gapsOf(rows, [])).toEqual([]);
+  const vp = xrayOf(pn, 348, 600);
+  expect([vp.tops.filter((t) => t.kind === 'away'), vp.sittings.split(' · ')[0]]).toEqual([[], '1 sitting']);
+  // A prompt stamped later than the next answered turn's start (a stamp that runs backwards) is still passed over.
+  const late = stamped([['2026-11-21T16:00:00.000Z', 60_000], ['2026-11-21T19:00:00.000Z', null], ['2026-11-21T16:10:00.000Z', 60_000]]);
+  expect(gapsOf(late.turn_metrics.rows.map(metricOf), [])).toEqual([]);
+
+  // 01M626BM: turn 241 ended 15:16:32; turn 242, a summary nobody answered, is stamped 55 minutes later; turn 243 began
+  // 1.9 hours after that. Two absences stay two.
+  const bm = stamped([['2026-10-27T14:54:34.130Z', 44_326], ['2026-10-27T15:03:51.478Z', 760_670], ['2026-10-27T16:11:46.546Z', null],
+    ['2026-10-27T18:06:52.763Z', 58_688], ['2026-10-27T18:09:49.797Z', 342_720]]);
+  const gaps = gapsOf(bm.turn_metrics.rows.map(metricOf), []);
+  expect(gaps.map((g) => g.turn)).toEqual([2, 3]);
+  expect(gaps.every((g) => g.ms > 0)).toBe(true);
+  expect(xrayOf(bm, 348, 2000).tops.filter((t) => t.kind === 'away').map((t) => t.name)).toEqual(['AWAY 55M', 'AWAY 2H']);
 });
 
 test('every break drawn can be stepped to, named or not; none is drawn within 8 px of another top\'s rule', () => {
