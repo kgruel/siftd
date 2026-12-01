@@ -1180,6 +1180,7 @@ def search_route(
     from siftd.paths import embeddings_db_path
 
     has_embed = embeddings_available() and embeddings_db_path().exists()
+    requested_mode = mode
     try:
         mode = resolve_search_mode(mode, has_embeddings=has_embed)
     except EmbeddingsRequiredError as e:
@@ -1193,7 +1194,7 @@ def search_route(
         return _dispatch(
             "/api/v1/search", "GET", search_view,
             {"q": q, "db_path": db_path, "n": n, "recall": recall,
-             "mode": mode, "workspace": workspace,
+             "mode": mode, "requested_mode": requested_mode, "workspace": workspace,
              "model": model, "since": since, "before": before,
              "exclude_active": exclude_active,
              "rerank": rerank, "lambda_": lambda_, "recency": recency,

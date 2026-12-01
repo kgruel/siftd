@@ -117,10 +117,10 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 225 | 3952 |
+| `tests/` | 226 | 3980 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 19 | 105 |
-| `tests/cli/` | 31 | 700 |
+| `tests/cli/` | 31 | 701 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
 
@@ -216,6 +216,7 @@ docstring so its row is meaningful.
 | [test_html_workspaces.py](test_html_workspaces.py) | 7 | Unit tests for the Swiss Workspaces renderer (output/html_fmt.render_workspaces). |
 | [test_id_resolution.py](test_id_resolution.py) | 26 | Tests for converged ID resolver (AmbiguousPrefix detection) and short_id bump. |
 | [test_inbox.py](test_inbox.py) | 17 | Tests for siftd.api.inbox — staged receive and inbox processing. |
+| [test_index_remedy.py](test_index_remedy.py) | 28 | One remedy for an unusable embeddings index, consumed by every surface (B3/B4). |
 | [test_ingest_aider_multi_session.py](test_ingest_aider_multi_session.py) | 16 | Regression tests for #36: aider history files with more than one session. |
 | [test_ingest_codex_identity.py](test_ingest_codex_identity.py) | 15 | Regression tests for codex_cli file identity under a legacy collision (ar/codex-port, #93). |
 | [test_ingest_lookups.py](test_ingest_lookups.py) | 4 | The per-run lookup memo: what it saves, and what a rollback does to it. |
@@ -418,7 +419,7 @@ docstring so its row is meaningful.
 | [cli/test_cmd_search.py](cli/test_cmd_search.py) | 30 | Integration tests for 'siftd search' semantic search CLI. |
 | [cli/test_data.py](cli/test_data.py) | 108 | Tests for siftd data CLI commands (ingest, backfill, migrate, doctor, copy). |
 | [cli/test_db.py](cli/test_db.py) | 56 | Tests for siftd db namespace commands. |
-| [cli/test_embed_status_render.py](cli/test_embed_status_render.py) | 4 | Rendering tests for 'siftd embed --status' states (base lane — synthetic status). |
+| [cli/test_embed_status_render.py](cli/test_embed_status_render.py) | 5 | Rendering tests for 'siftd embed --status' states (base lane — synthetic status). |
 | [cli/test_export_cli.py](cli/test_export_cli.py) | 15 | Tests for siftd cli export — cmd_export and build_export_parser. |
 | [cli/test_filter_args.py](cli/test_filter_args.py) | 4 | Tests for the shared CLI filter argument group. |
 | [cli/test_id_cmd.py](cli/test_id_cmd.py) | 19 | Tests for 'siftd id' command - ULID classification. |

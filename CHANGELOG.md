@@ -19,6 +19,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a fixed 44-column guess, so a frame no longer exceeds the terminal (push and
   ingest were 82–84 columns wide at 80, wrapping and tearing every repaint).
   When space is short the bar shrinks first, then trailing tally cells drop.
+- One remedy for an unusable embeddings index, instead of three disagreeing
+  ones. `siftd search`, `siftd embed --status` and the `embeddings-compat`
+  doctor check now all report what `index_remedy` decides, so an index written
+  by 0.14.x (schema v2) is offered the in-place `siftd embed` — which keeps
+  every vector — rather than a multi-hour `siftd embed --rebuild`. `doctor fix`
+  inherits the cheap command, and no longer offers to re-embed the corpus for a
+  backend/model/dimension mismatch, whose cheaper fix is a config change.
+- `siftd search` no longer exits 1 when the embeddings index is stale: a hybrid
+  (default) search degrades to keyword-only and reports the index and its remedy
+  as a caveat. An explicit `--mode semantic` still errors.
+- Embeddings compatibility errors read as one line plus a `↳` remedy instead of
+  a run-on paragraph — the facts live in the message, the remedy in the error's
+  hint, and no layout is baked into storage strings.
+- `siftd search --mode fts` no longer suggests installing embeddings when the
+  user chose keyword search, or when embeddings are already installed.
 
 ## [0.15.1] - 2026-12-01
 

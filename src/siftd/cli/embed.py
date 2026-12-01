@@ -136,22 +136,11 @@ def _embed_status(args, db: Path, embed_db: Path) -> int:
         status.info("Run 'siftd embed' to build the index.")
         return 0
 
-    if report.needs_rebuild:
-        status.warning(
-            f"Index schema is outdated (v{report.schema_version or 1}); a rebuild is required.",
-            hint="Run 'siftd embed --rebuild'.",
-        )
-    elif report.backend_mismatch:
-        set_hint = (
-            f" or set embed.backend = {report.stored_backend_config}"
-            if report.stored_backend_config
-            else ""
-        )
-        status.warning(
-            f"Index was built with a different backend ({report.stored_backend}) than the "
-            f"configured one ({report.configured_backend}); the next 'siftd embed' would fail.",
-            hint=f"Run 'siftd embed --rebuild'{set_hint}.",
-        )
+    # One remedy source (B3): --status renders what index_compat_issues decided, so it
+    # can no longer send a v2 index to --rebuild while search offers the in-place upgrade.
+    for issue in report.compat:
+        emit = status.info if issue.remedy.severity == "info" else status.warning
+        emit(issue.message, hint=issue.hint)
 
     stored = report.stored_backend or "unknown"
     if report.stored_model:

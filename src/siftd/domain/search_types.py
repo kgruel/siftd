@@ -276,6 +276,12 @@ class SearchView:
     crossing an architecture boundary. ``api.search.process_search_view`` (the
     DB-touching recipe that produces it) re-exports it for back-compat.
 
+    ``degraded_reason`` names *why* the engine degraded, as an index-compat kind
+    (``siftd.storage.embeddings.INDEX_COMPAT_KINDS``) when an unusable embeddings
+    index sent the query to keyword search; ``None`` for a reachability degrade or
+    no degrade at all. The caveats layer turns it back into the one remedy for
+    that condition, so a stale index never has to fail the search to be reported.
+
     ``search_event_id`` is the search_events row this view was captured as
     (``None`` if capture was skipped/disabled/failed) — it rides the wire so a
     rendered result link can carry it back to ``get_conversation`` for the
@@ -291,6 +297,7 @@ class SearchView:
     empty_reason: str | None = None
     executed_mode: str | None = None
     search_event_id: str | None = None
+    degraded_reason: str | None = None
 
 
 def as_search_view(result: Any, *, view: str = "chunks") -> SearchView:

@@ -675,6 +675,57 @@ def _fts_stale_caveats(op, result, ctx: ProducerContext) -> list[Finding]:
 # Search-mode-degraded producer (B8)
 # ---------------------------------------------------------------------------
 
+def _should_nudge_install(op) -> bool:
+    """Is "install embeddings" an honest suggestion for this FTS-mode search? (I7)
+
+    Only when the user *didn't choose* keyword search and semantic ranking is
+    genuinely out of reach. ``mode`` is the resolved engine, so it can't answer
+    this alone: ``requested_mode`` carries what was asked for (``"auto"`` or
+    absent = the engine was resolved for the user). An installed-but-unindexed
+    backend is the ``embeddings-stale`` producer's nudge (``siftd embed``), not
+    this one's.
+    """
+    requested = op.params.get("requested_mode")
+    if requested is not None and requested != "auto":
+        return False
+    from siftd.embeddings.availability import embeddings_available
+
+    return not embeddings_available()
+
+
+@caveat_producer(kind="search-index-incompatible", applies_to=_is_search_view_for_render)
+def _search_index_incompatible_caveats(op, result, ctx: ProducerContext) -> list[Finding]:
+    """Caveat: the embeddings index is unusable, so the query ran keyword-only.
+
+    ``search_view`` degrades a hybrid query instead of failing it when the index
+    is incompatible (stale schema, backend drift) and records the condition as
+    ``SearchView.degraded_reason``. The remedy is not re-decided here — it comes
+    from :func:`siftd.storage.embeddings.index_remedy`, the same source
+    ``siftd embed --status`` and ``siftd doctor`` read (B3), so a v2 index is
+    never sent to a multi-hour ``--rebuild`` when ``siftd embed`` upgrades it in
+    place.
+    """
+    kind = getattr(result, "degraded_reason", None)
+    if not kind:
+        return []
+
+    from siftd.storage.embeddings import index_remedy
+
+    remedy = index_remedy(kind)
+    return [Finding(
+        check="search-index-incompatible",
+        severity="warning",
+        channel="both",
+        message=(
+            "Embeddings index is not usable by this build — search ran keyword-only "
+            f"(fts). {remedy.hint}"
+        ),
+        fix_available=remedy.command is not None,
+        fix_command=remedy.command,
+        context={"kind": kind},
+    )]
+
+
 @caveat_producer(kind="search-mode-degraded", applies_to=_is_search_view_for_render)
 def _search_mode_degraded_caveats(op, result, ctx: ProducerContext) -> list[Finding]:
     """Hint: search ran in FTS-only (keyword) mode because embeddings are unavailable.
@@ -686,7 +737,9 @@ def _search_mode_degraded_caveats(op, result, ctx: ProducerContext) -> list[Find
 
     Suppressed when --around is in use: search-fts5-around-turn-index carries
     the same install-embeddings nudge plus turn-position provenance, so they're
-    mutually exclusive at the producer level (avoids hint-cap collision).
+    mutually exclusive at the producer level (avoids hint-cap collision). Also
+    suppressed when FTS was the user's own choice or embeddings are installed
+    (I7) — see :func:`_should_nudge_install`.
 
     ``result`` is the ``SearchView``; ``.results`` is the post-recipe row set.
     """
@@ -695,6 +748,9 @@ def _search_mode_degraded_caveats(op, result, ctx: ProducerContext) -> list[Find
     if op.params.get("mode") != "fts":
         return []
     if op.params.get("around") is not None:
+        return []
+    # I7: don't sell what the user declined or already owns.
+    if not _should_nudge_install(op):
         return []
 
     return [Finding(
@@ -716,6 +772,10 @@ def _search_degraded_unreachable_caveats(op, result, ctx: ProducerContext) -> li
     ``SearchView.executed_mode == "fts"`` while the requested mode stayed
     hybrid/semantic. The two are mutually exclusive on ``op.params["mode"]``.
 
+    Also distinct from ``search-index-incompatible``: that degrade records a
+    ``degraded_reason``, and the backend may be perfectly reachable, so this
+    producer yields rather than misattribute the cause.
+
     Owner-scoped requests receive no caveats at all (the multi-tenant guard blanks
     them), so for those the envelope ``mode`` field is the only honest channel — this
     producer serves the un-scoped local/REST paths.
@@ -724,6 +784,8 @@ def _search_degraded_unreachable_caveats(op, result, ctx: ProducerContext) -> li
         return []
     if op.params.get("mode") not in ("hybrid", "semantic"):
         return []
+    if getattr(result, "degraded_reason", None):
+        return []  # an unusable index, not an unreachable backend — see above
     return [Finding(
         check="search-degraded-unreachable",
         severity="warning",
@@ -750,14 +812,22 @@ def _search_fts5_around_turn_index_caveats(op, result, ctx: ProducerContext) -> 
     if op.params.get("around") is None:
         return []
 
+    # The provenance is always worth stating; the install nudge only when it's
+    # honest (I7 — same gate as search-mode-degraded).
+    message = (
+        "Turn positions for --around derived from FTS5 match position (no embeddings). "
+        "In semantic mode these may differ"
+    )
+    message += (
+        " — install embeddings for semantic ranking: siftd install embed"
+        if _should_nudge_install(op)
+        else "."
+    )
     return [Finding(
         check="search-fts5-around-turn-index",
         severity="hint",
         channel="both",
-        message=(
-            "Turn positions for --around derived from FTS5 match position (no embeddings). "
-            "In semantic mode these may differ — install embeddings for semantic ranking: siftd install embed"
-        ),
+        message=message,
         fix_available=False,
     )]
 
