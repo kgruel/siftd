@@ -16,7 +16,9 @@
 // clear of the sheet's keys. Zoomed in, the costliest kept grains' titles stand beside them by the same rules.
 //
 // Which first: every island (a connected piece of the first level's ground) by its largest place, the islands
-// largest first; then every other place, the larger first. No quota: the only limit is room.
+// largest first; then every other place, the larger first. No quota: the only limit is room. Then the places open
+// ground could not hold, largest first, on a clearing: the ground under the name cleared, its grains within reach
+// not drawn (whole, never in part), where it hides the fewest of them, at most CLEARING_HIDES.
 //
 // How: rank sets the size, truth sets the face. A place whose name begins with its workspace (`siftd / pan`) sets
 // the workspace as the stamp (capitals, spaced) and the term beneath; any other name is terms both (`lean /
@@ -47,31 +49,12 @@ export const KNOCK = 2, LEAD_FROM = 4, LEAD_MIN = 6;
 /** A term line longer than this (characters, its figure included) wraps to a second line. */
 export const TERM_MAX = 28;
 
-// ---- The sketch round's switch (`?names=` on /atlas; it goes when one is chosen) ---------------------------
-// What marks the places open ground cannot name. '' is the sheet as it stands: open ground only.
-//   plates    the largest of them get their name on an opaque plate in the page tone, where it hides the fewest grains
-//   stations  every place carries its station number (its rank by survey size) on a small plate by its triangle
-//   heights   every unnamed summit carries its spot height (its grain count) on a small plate by its triangle
-//   own       every place anchored at its own peak (sources.ts `peaksOf`), then names as `plates` sets them, the
-//             plate a clearing in the page tone with no border
-export type NamesMode = '' | 'plates' | 'stations' | 'heights' | 'own';
-export const NAMES_MODES: readonly NamesMode[] = ['', 'plates', 'stations', 'heights', 'own'];
-/** Plates at the whole view; as the zoom opens the sheet, as many a view's worth of sheet (PLATES z²). */
-export const PLATES = 12;
 /**
- * A plate hides at most this many grains (counted by their centres, every grain the survey has, kept or held);
- * a large name over it tries the ordinary setting, and failing that does not print at this zoom. On the owner's
- * 21,094 at the whole view under `own`: 80 names 21 places, 120 names 24, 160 names 24 with 11 of the 12 largest
- * (842 grains hidden), 200 all 12 (1,004); none, 24 (1,775). The sketch report has the rest.
+ * A clearing hides at most this many grains: those within the largest a grain is drawn of its box, every grain the
+ * survey has, kept or held, so a sift moves nothing. A large name over it tries the ordinary setting, and failing
+ * that does not print at this zoom. The sketch round's knee on the owner's 21,094 (`reports/atlas-names-sketch.md`).
  */
-export const PLATE_HIDES = 160;
-/** A mark with no room beside its triangle stands at most this far off it (px), led to it. */
-export const MARK_REACH = 24;
-/** A mark: a station number or a spot height on a small plate beside its triangle: padding, border, line. */
-export const MARK_PAD_X = 3, MARK_PAD_Y = 1, MARK_BORDER = 1, MARK_LINE = 13;
-/** A mark's size: its figure in Martian Mono at 11 px. */
-export const markBlock = (text: string): { w: number; h: number } =>
-  ({ w: Math.ceil(monoWidth(text, 11)) + 2 * (MARK_PAD_X + MARK_BORDER), h: MARK_LINE + 2 * (MARK_PAD_Y + MARK_BORDER) });
+export const CLEARING_HIDES = 160;
 
 export interface PlaceIn {
   id: number;
@@ -118,9 +101,9 @@ export interface Label {
   tone: string;
   height: string;
   on: boolean;
-  /** The sketch: the name stands on an opaque plate (it hides `hides` grains); a mark's is always one. */
-  plate?: boolean;
-  hides?: number;
+  /** The name stands on a clearing: the grains within its reach (`hides` of them) are not drawn. */
+  clearing: boolean;
+  hides: number;
 }
 
 type Box = [number, number, number, number];
@@ -223,31 +206,39 @@ export function segmentsCross(p: readonly number[], q: readonly number[]): boole
 }
 /** Whether a segment passes through a box (Liang-Barsky). */
 export function segmentInBox(s: readonly number[], b: Box): boolean {
+  const ax = s[0]!, ay = s[1]!, bx = s[2]!, by = s[3]!;
+  // Wholly to one side of the box: out at once (most pairs are).
+  if ((ax < b[0] && bx < b[0]) || (ax > b[2] && bx > b[2]) || (ay < b[1] && by < b[1]) || (ay > b[3] && by > b[3])) return false;
   let t0 = 0, t1 = 1;
-  const dx = s[2]! - s[0]!, dy = s[3]! - s[1]!;
-  for (const [p, q] of [[-dx, s[0]! - b[0]], [dx, b[2] - s[0]!], [-dy, s[1]! - b[1]], [dy, b[3] - s[1]!]] as const) {
-    if (p === 0) { if (q < 0) return false; continue; }
+  const dx = bx - ax, dy = by - ay;
+  const clip = (p: number, q: number): boolean => {
+    if (p === 0) return q >= 0;
     const r = q / p;
     if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; } else { if (r < t0) return false; if (r < t1) t1 = r; }
-  }
-  return t0 <= t1;
+    return true;
+  };
+  return clip(-dx, ax - b[0]) && clip(dx, b[2] - ax) && clip(-dy, ay - b[1]) && clip(dy, b[3] - ay) && t0 <= t1;
 }
 
 class Room {
   boxes: Box[] = [];
+  /** Each box grown by KNOCK (the room a leader keeps from it). */
+  grown: Box[] = [];
   leaders: number[][] = [];
   /** A box and its leader stand clear of every box and leader placed: names NAME_ROOM apart, a leader KNOCK clear of a box. */
   clear(b: Box, lead: number[] | null): boolean {
     for (const q of this.boxes) if (overlaps(b, q, NAME_ROOM)) return false;
-    const grown: Box = [b[0] - KNOCK, b[1] - KNOCK, b[2] + KNOCK, b[3] + KNOCK];
-    for (const l of this.leaders) if (segmentInBox(l, grown)) return false;
+    if (this.leaders.length > 0) {
+      const grown: Box = [b[0] - KNOCK, b[1] - KNOCK, b[2] + KNOCK, b[3] + KNOCK];
+      for (const l of this.leaders) if (segmentInBox(l, grown)) return false;
+    }
     if (lead) {
-      for (const q of this.boxes) if (segmentInBox(lead, [q[0] - KNOCK, q[1] - KNOCK, q[2] + KNOCK, q[3] + KNOCK])) return false;
+      for (const q of this.grown) if (segmentInBox(lead, q)) return false;
       for (const l of this.leaders) if (segmentsCross(lead, l)) return false;
     }
     return true;
   }
-  take(b: Box, lead: number[] | null) { this.boxes.push(b); if (lead) this.leaders.push(lead); }
+  take(b: Box, lead: number[] | null) { this.boxes.push(b); this.grown.push([b[0] - KNOCK, b[1] - KNOCK, b[2] + KNOCK, b[3] + KNOCK]); if (lead) this.leaders.push(lead); }
 }
 
 /** The occupancy's rows (px): a grain is counted up to a row nearer across, never nearer along. */
@@ -309,28 +300,33 @@ export class Occupancy {
 }
 
 /**
- * The grains counted on a grid of CENSUS px cells over a frame, summed (a summed-area table): how many lie under
- * a box is four reads, whatever its size. A box counts the cells whose centres it covers: near enough to rank a
- * plate's positions; the count a plate reports is the Occupancy's, exact.
+ * The grains counted on a coarse grid over a frame (cells of at least CENSUS px, about 40,000 of them whatever
+ * the zoom), summed: how many grains lie in the cells wholly inside a box is four reads, and never more than the
+ * Occupancy's exact count. A clearing's search asks it first, to pass over a position that cannot hide fewer.
  */
 export const CENSUS = 4;
 export class Census {
+  private readonly c: number;
   private readonly nx: number;
   private readonly ny: number;
   private readonly sum: Int32Array;
-  constructor(readonly ox: number, readonly oy: number, w: number, h: number, xs: ArrayLike<number>, ys: ArrayLike<number>, n: number, scale: number) {
-    const nx = (this.nx = Math.max(1, Math.ceil(w / CENSUS))), ny = (this.ny = Math.max(1, Math.ceil(h / CENSUS)));
-    const sum = (this.sum = new Int32Array((nx + 1) * (ny + 1)));
+  constructor(readonly ox: number, readonly oy: number, w: number, h: number, xs: ArrayLike<number>, ys: ArrayLike<number>, n: number, scale: number, offX = 0, offY = 0) {
+    const c = (this.c = Math.max(CENSUS, Math.ceil(Math.sqrt((w * h) / 40000))));
+    const nx = (this.nx = Math.max(1, Math.ceil(w / c))), ny = (this.ny = Math.max(1, Math.ceil(h / c))), W = nx + 1;
+    const sum = (this.sum = new Int32Array(W * (ny + 1)));
     for (let i = 0; i < n; i++) {
-      const cx = Math.floor((xs[i]! * scale - ox) / CENSUS), cy = Math.floor((ys[i]! * scale - oy) / CENSUS);
-      if (cx >= 0 && cy >= 0 && cx < nx && cy < ny) sum[(cy + 1) * (nx + 1) + cx + 1]!++;
+      const cx = Math.floor((xs[i]! * scale + offX - ox) / c), cy = Math.floor((ys[i]! * scale + offY - oy) / c);
+      if (cx >= 0 && cy >= 0 && cx < nx && cy < ny) sum[(cy + 1) * W + cx + 1]!++;
     }
-    for (let j = 1; j <= ny; j++) for (let i = 1; i <= nx; i++) sum[j * (nx + 1) + i]! += sum[(j - 1) * (nx + 1) + i]! + sum[j * (nx + 1) + i - 1]! - sum[(j - 1) * (nx + 1) + i - 1]!;
+    for (let j = 1; j <= ny; j++) for (let i = 1; i <= nx; i++) sum[j * W + i]! += sum[(j - 1) * W + i]! + sum[j * W + i - 1]! - sum[(j - 1) * W + i - 1]!;
   }
-  count(b: Box): number {
-    const W = this.nx + 1, at = (v: number, o: number, m: number) => Math.max(0, Math.min(m, Math.round((v - o) / CENSUS)));
-    const i0 = at(b[0], this.ox, this.nx), i1 = at(b[2], this.ox, this.nx), j0 = at(b[1], this.oy, this.ny), j1 = at(b[3], this.oy, this.ny);
-    const s = this.sum;
+  /** At least how many grains a box (frame px) grown by `reach` holds: those in the cells wholly inside it. */
+  atLeast(b: Box, reach: number): number {
+    const c = this.c;
+    const i0 = Math.max(0, Math.ceil((b[0] - reach - this.ox) / c)), i1 = Math.min(this.nx, Math.floor((b[2] + reach - this.ox) / c));
+    const j0 = Math.max(0, Math.ceil((b[1] - reach - this.oy) / c)), j1 = Math.min(this.ny, Math.floor((b[3] + reach - this.oy) / c));
+    if (i1 <= i0 || j1 <= j0) return 0;
+    const W = this.nx + 1, s = this.sum;
     return s[j1 * W + i1]! - s[j0 * W + i1]! - s[j1 * W + i0]! + s[j0 * W + i0]!;
   }
 }
@@ -351,9 +347,9 @@ const TITLE_COMPASS: readonly (readonly [number, number])[] = [[1, 0], [-1, 0], 
 
 /**
  * The positions a block of w by h may take round an anchor (sx, sy), nearest first: its nearest edge or corner
- * GAP, 2 GAP, … LEADER_MAX px off, round the compass at each; the first that `ok` passes, or null.
+ * GAP, 2 GAP, … LEADER_MAX px off, round the compass at each, each handed to `visit` until it answers true.
  */
-function seek(sx: number, sy: number, w: number, h: number, compass: typeof COMPASS, ok: (b: Box, lead: number[] | null) => boolean): Box | null {
+function around(sx: number, sy: number, w: number, h: number, compass: typeof COMPASS, visit: (b: Box) => boolean): void {
   // Above or below, the block centred on the anchor or slid to bring either end over it; beside, centred or slid
   // to either edge's line. The leader's length is the same for each.
   const across = [w / 2, Math.min(w / 2, 12), Math.max(w / 2, w - 12)], down = [h / 2, Math.min(h / 2, 6), Math.max(h / 2, h - 6)];
@@ -363,48 +359,45 @@ function seek(sx: number, sy: number, w: number, h: number, compass: typeof COMP
       for (const slide of ux === 0 ? across : uy === 0 ? down : [0]) {
         const x0 = Math.round(ux < 0 ? sx - o - w : ux > 0 ? sx + o : sx - slide);
         const y0 = Math.round(uy < 0 ? sy - o - h : uy > 0 ? sy + o : sy - slide);
-        const b: Box = [x0, y0, x0 + w, y0 + h];
-        if (ok(b, leaderOf(sx, sy, b))) return b;
-      }
-    }
-  }
-  return null;
-}
-/** The positions `seek` tries, in its order (the sketch's plates score every one). */
-function* positions(sx: number, sy: number, w: number, h: number, compass: typeof COMPASS): Generator<Box> {
-  // Above or below, the block centred on the anchor or slid to bring either end over it; beside, centred or slid
-  // to either edge's line. The leader's length is the same for each.
-  const across = [w / 2, Math.min(w / 2, 12), Math.max(w / 2, w - 12)], down = [h / 2, Math.min(h / 2, 6), Math.max(h / 2, h - 6)];
-  for (let g = GAP; g <= LEADER_MAX; g += GAP) {
-    for (const [ux, uy] of compass) {
-      const o = ux !== 0 && uy !== 0 ? g / Math.SQRT2 : g;
-      for (const slide of ux === 0 ? across : uy === 0 ? down : [0]) {
-        const x0 = Math.round(ux < 0 ? sx - o - w : ux > 0 ? sx + o : sx - slide);
-        const y0 = Math.round(uy < 0 ? sy - o - h : uy > 0 ? sy + o : sy - slide);
-        yield [x0, y0, x0 + w, y0 + h];
+        if (visit([x0, y0, x0 + w, y0 + h])) return;
       }
     }
   }
 }
-/** Of every position `seek` would try, the one `ok` passes that scores least (the nearest of equals), and its score. */
-function seekLeast(sx: number, sy: number, w: number, h: number, cheap: (b: Box) => boolean, ok: (b: Box, lead: number[] | null) => boolean, score: (b: Box) => number): { at: Box; score: number } | null {
-  // Scored first (cheap), then the costly tests asked in the order of the score, the nearest of equals first.
-  const tried: { b: Box; s: number; i: number }[] = [];
-  for (const b of positions(sx, sy, w, h, COMPASS)) if (cheap(b)) tried.push({ b, s: score(b), i: tried.length });
-  tried.sort((p, q) => p.s - q.s || p.i - q.i);
-  for (const t of tried) if (ok(t.b, leaderOf(sx, sy, t.b))) return { at: t.b, score: t.s };
-  return null;
+/**
+ * The nearest position round an anchor that `cheap` and then `ok` pass, or null. The leader is made only for a
+ * position `cheap` passes (`ok` is the costly half).
+ */
+function seek(sx: number, sy: number, w: number, h: number, compass: typeof COMPASS, cheap: (b: Box) => boolean, ok: (b: Box, lead: number[] | null) => boolean): Box | null {
+  const found = { at: null as Box | null };
+  around(sx, sy, w, h, compass, (b) => (cheap(b) && ok(b, leaderOf(sx, sy, b)) ? ((found.at = b), true) : false));
+  return found.at;
+}
+/**
+ * Of the positions round an anchor inside `frame` that `ok` passes, the one whose box holds the fewest grains
+ * within `reach`, `cap` at most (the nearest of equals), and that count. A count stops once it reaches the least
+ * so far (or passes the cap), the census passing over a position first that cannot do better, and `ok` (the
+ * costly tests) is asked only of a position that would be the new least.
+ */
+function seekLeast(sx: number, sy: number, w: number, h: number, occ: Occupancy, census: Census, reach: number, cap: number, frame: (b: Box) => boolean, ok: (b: Box, lead: number[] | null) => boolean): { at: Box; hides: number } | null {
+  const best = { at: null as Box | null, hides: cap + 1 };
+  around(sx, sy, w, h, COMPASS, (b) => {
+    if (!frame(b) || census.atLeast(b, reach) >= best.hides) return false;
+    const n = occ.count(b, reach, best.hides);
+    if (n < best.hides && ok(b, leaderOf(sx, sy, b))) { best.at = b; best.hides = n; }
+    return best.hides === 0;
+  });
+  return best.at ? { at: best.at, hides: best.hides } : null;
 }
 
-/** The marks' places round a triangle (its 5 px and the 1 px halo): right of it first, as a spot height is set. */
-function markPositions(sx: number, sy: number, w: number, h: number): Box[] {
-  const cy = Math.round(sy - h / 2), cx = Math.round(sx - w / 2);
-  const at = (x0: number, y0: number): Box => [x0, y0, x0 + w, y0 + h];
-  return [
-    at(sx + 5, cy), at(sx + 3, sy - 4 - h), at(sx + 3, sy + 4), at(sx - 5 - w, cy),
-    at(sx - 3 - w, sy - 4 - h), at(sx - 3 - w, sy + 4), at(cx, sy - 5 - h), at(cx, sy + 4),
-  ];
-}
+/** Where a placement works: px are sheet units times k, plus (ox, oy); a block stays inside x0 to x1, y0 to y1 (px). */
+interface Frame { k: number; ox: number; oy: number; x0: number; y0: number; x1: number; y1: number }
+/**
+ * What a placement stands against: the grains in the frame's px, a grain's largest drawn reach (`foot`) and a
+ * clearing's (`veil`), the most a clearing may hide, the ground's pieces, the survey's largest place, and every
+ * place (whose triangles no clearing covers).
+ */
+interface Against { occ: Occupancy; xs: ArrayLike<number>; ys: ArrayLike<number>; n: number; foot: number; veil: number; cap: number; pieces: Pieces | null; largest: number; all: readonly PlaceIn[] }
 
 /**
  * Where every place's name stands at a zoom of `k` px a sheet unit: placed in sheet px (sheet units times k),
@@ -412,15 +405,27 @@ function markPositions(sx: number, sy: number, w: number, h: number): Box[] {
  * `foot` px (the largest a grain is drawn at this zoom). Offsets are from the summit at (round(x k), round(y k)).
  * Pure in its arguments: the same survey, size and zoom place the same names.
  */
-export function placeNames(k: number, bound: Box, places: readonly PlaceIn[], grains: HitGrid, foot: number, pieces: Pieces | null, keys: Box | null = null, mode: NamesMode = '', z = 1): Label[] {
+export function placeNames(k: number, bound: Box, places: readonly PlaceIn[], grains: HitGrid, foot: number, pieces: Pieces | null, keys: Box | null = null, veil = 2, cap = CLEARING_HIDES): Label[] {
   const room = new Room();
-  if (keys) room.boxes.push(keys);
-  const fx0 = bound[0] * k + 3, fy0 = bound[1] * k + 3, fx1 = bound[2] * k - 3, fy1 = bound[3] * k - 3;
+  if (keys) room.take(keys, null);
+  const f: Frame = { k, ox: 0, oy: 0, x0: bound[0] * k + 3, y0: bound[1] * k + 3, x1: bound[2] * k - 3, y1: bound[3] * k - 3 };
   const reach = foot + NAME_CLEAR;
   const { xs, ys, n } = allOf(grains);
-  const occ = new Occupancy(0, fy0 - reach - 1, fy1 - fy0 + 2 * reach + 2, xs, ys, n, k);
+  const occ = new Occupancy(0, f.y0 - reach - 1, f.y1 - f.y0 + 2 * reach + 2, xs, ys, n, k);
   const largest = places.reduce((m, p) => Math.max(m, p.size), 0);
-  // Islands first, by their largest place, the islands largest first; then every other place, the larger first.
+  return placeIn(f, places, { occ, xs, ys, n, foot, veil, cap, pieces, largest, all: places }, room);
+}
+
+/**
+ * Names for `places` in a frame, round the room already taken (and taking what they use). Open ground first:
+ * every island by its largest place, the islands largest first, then every other place, the larger first. Then
+ * the largest places left, largest first, each on a clearing where it hides the fewest grains (those whose centre
+ * is within `veil` px of its box: draw-sizes.ts `veilOf`), at most `cap`, by the same reach, room and ground; a
+ * clearing covers no place's triangle.
+ */
+function placeIn(f: Frame, places: readonly PlaceIn[], A: Against, room: Room): Label[] {
+  const { k } = f, { occ, pieces, largest } = A;
+  const reach = A.foot + NAME_CLEAR;
   const byIsland = new Map<number, PlaceIn[]>();
   for (const p of places) { const l = byIsland.get(p.island); if (l) l.push(p); else byIsland.set(p.island, [p]); }
   const islands = [...byIsland.values()].map((ps) => [...ps].sort((p, q) => q.size - p.size || p.id - q.id))
@@ -429,13 +434,13 @@ export function placeNames(k: number, bound: Box, places: readonly PlaceIn[], gr
   const firsts = new Set(first);
   const rest = places.filter((p) => !firsts.has(p)).sort((p, q) => q.size - p.size || p.id - q.id);
   const out: Label[] = [];
-  const inFrame = (b: Box) => b[0] >= fx0 && b[1] >= fy0 && b[2] <= fx1 && b[3] <= fy1;
+  const inFrame = (b: Box) => b[0] >= f.x0 && b[1] >= f.y0 && b[2] <= f.x1 && b[3] <= f.y1;
   // A place as the sheet sets it at this zoom: its summit in px, its name's parts, and the ground its name may take.
   const setting = (p: PlaceIn) => {
     const { stamp, term } = nameParts(p.name, p.workspace);
     if (stamp === '' && term === '') return null;
-    const sx = Math.round(p.x * k), sy = Math.round(p.y * k);
-    if (sx < fx0 || sx > fx1 || sy < fy0 || sy > fy1) return null;
+    const sx = Math.round(p.x * k + f.ox), sy = Math.round(p.y * k + f.oy);
+    if (sx < f.x0 || sx > f.x1 || sy < f.y0 || sy > f.y1) return null;
     const own = pieces ? pieceAt(pieces, p.x, p.y) : -1;
     const height = String(p.size);
     const [t1, t2] = termLines(term, height);
@@ -447,15 +452,15 @@ export function placeNames(k: number, bound: Box, places: readonly PlaceIn[], gr
       const step = Math.max(4, Math.min(10, pieces.s * k));
       const nx = Math.ceil((b[2] - b[0]) / step), ny = Math.ceil((b[3] - b[1]) / step);
       for (let j = 0; j <= ny; j++) {
-        for (let i = 0; i <= nx; i++) if (onOther((b[0] + ((b[2] - b[0]) * i) / nx) / k, (b[1] + ((b[3] - b[1]) * j) / ny) / k)) return false;
+        for (let i = 0; i <= nx; i++) if (onOther((b[0] + ((b[2] - b[0]) * i) / nx - f.ox) / k, (b[1] + ((b[3] - b[1]) * j) / ny - f.oy) / k)) return false;
       }
       if (!lead) return true;
       const len = Math.hypot(lead[2]! - sx, lead[3]! - sy), n = Math.max(2, Math.ceil(len / Math.max(1, Math.min(4, (pieces.s * k) / 2))));
       let lastOwn = 0;
       for (let i = 0; i <= n; i++) {
-        const f = i / n, x = (sx + (lead[2]! - sx) * f) / k, y = (sy + (lead[3]! - sy) * f) / k;
+        const u = i / n, x = (sx + (lead[2]! - sx) * u - f.ox) / k, y = (sy + (lead[3]! - sy) * u - f.oy) / k;
         if (onOther(x, y)) return false;
-        if (own >= 0 && pieceAt(pieces, x, y) === own) lastOwn = f;
+        if (own >= 0 && pieceAt(pieces, x, y) === own) lastOwn = u;
       }
       return own < 0 || (1 - lastOwn) * len <= OUTSIDE;
     };
@@ -466,7 +471,7 @@ export function placeNames(k: number, bound: Box, places: readonly PlaceIn[], gr
   const labelOf = (p: PlaceIn, s: NonNullable<ReturnType<typeof setting>>, at: Box, px: number, termPx: number, track: number, w: number, h: number): Label => ({
     key: `p${p.id}`, kind: 'place', place: p.id, id: '', text: s.stamp, term: s.t1, term2: s.t2, token: p.token, x: p.x, y: p.y,
     dx: at[0] - s.sx, dy: at[1] - s.sy, w, h, track, px, termPx,
-    tone: termPx > 11 ? 'ink' : p.size / Math.max(1, largest) >= 0.2 ? 'ink' : 'ink.soft', height: s.height, on: p.on,
+    tone: termPx > 11 ? 'ink' : p.size / Math.max(1, largest) >= 0.2 ? 'ink' : 'ink.soft', height: s.height, on: p.on, clearing: false, hides: 0,
   });
   const named = new Set<number>();
   for (const p of [...first, ...rest]) {
@@ -475,8 +480,7 @@ export function placeNames(k: number, bound: Box, places: readonly PlaceIn[], gr
     for (const [px, termPx] of s.sizes) {
       const track = px === BIG_PX ? BIG_TRACK : trackOf(p.size, largest, s.stamp.length);
       const b = nameBlock(s.stamp, s.t1, s.height, track, px, termPx, s.t2);
-      const at = seek(s.sx, s.sy, b.w, b.h, COMPASS, (box, lead) =>
-        inFrame(box) && !occ.any(box, reach) && room.clear(box, lead) && s.groundOk(box, lead));
+      const at = seek(s.sx, s.sy, b.w, b.h, COMPASS, (box) => inFrame(box) && !occ.any(box, reach), (box, lead) => room.clear(box, lead) && s.groundOk(box, lead));
       if (!at) continue;
       room.take(at, leaderOf(s.sx, s.sy, at));
       out.push(labelOf(p, s, at, px, termPx, track, b.w, b.h));
@@ -484,116 +488,102 @@ export function placeNames(k: number, bound: Box, places: readonly PlaceIn[], gr
       break;
     }
   }
-  if (mode === '') return out;
 
-  // ---- The sketch: what marks the places open ground did not name ----------------------------------------
-  // Every summit in the frame, in px: no plate or mark covers a triangle (its 5 px and halo, and a px more).
-  const tops = places.map((p) => [Math.round(p.x * k), Math.round(p.y * k)] as const);
-  // Its own triangle may stand as near a plate as a name stands to it unled (4 px); another's no nearer than 5.
-  // Only the triangles a block round (sx, sy) could reach are asked.
-  let near: (readonly [number, number])[] = [], nearOf = '';
-  const bare = (b: Box, sx: number, sy: number) => {
-    const key = `${sx}|${sy}`;
-    if (key !== nearOf) {
-      const r = LEADER_MAX + 260;
-      near = tops.filter(([x, y]) => Math.abs(x - sx) < r && Math.abs(y - sy) < r);
-      nearOf = key;
-    }
-    for (const [x, y] of near) {
-      const m = x === sx && y === sy ? 4 : 5;
-      if (x > b[0] - m && x < b[2] + m && y > b[1] - m && y < b[3] + m) return false;
-    }
-    return true;
+  // ---- Clearings: the largest places open ground could not name -------------------------------------------
+  // No clearing covers a triangle (its 5 px and halo, and a px more): its own may stand as near as a name stands
+  // to it unled (4 px), another's no nearer than 5. Only the triangles a block round (sx, sy) could reach are asked.
+  const tops = A.all.map((p) => [Math.round(p.x * k + f.ox), Math.round(p.y * k + f.oy)] as const);
+  let census: Census | null = null;
+  // The triangles any position of a w by h block round (sx, sy) can reach, and whether a box covers none of them.
+  const bareOf = (sx: number, sy: number, w: number, h: number) => {
+    const near = tops.filter(([x, y]) => Math.abs(x - sx) <= LEADER_MAX + w + 6 && Math.abs(y - sy) <= LEADER_MAX + h + 6);
+    return (b: Box) => {
+      for (const [x, y] of near) {
+        const m = x === sx && y === sy ? 4 : 5;
+        if (x > b[0] - m && x < b[2] + m && y > b[1] - m && y < b[3] + m) return false;
+      }
+      return true;
+    };
   };
-  // A grain is hidden when its centre lies under a plate (every grain the survey has: a sift moves nothing).
-  const bySize = [...places].sort((p, q) => q.size - p.size || p.id - q.id);
-  if (mode === 'plates' || mode === 'own') {
-    // The largest places left unnamed, up to PLATES a view's worth of sheet; each where it hides the fewest grains
-    // (its positions ranked by the census, the count it reports the occupancy's, exact).
-    const census = new Census(fx0, fy0, fx1 - fx0, fy1 - fy0, xs, ys, n, k);
-    const hidden = (b: Box) => census.count(b);
-    const cap = Math.round(PLATES * Math.max(1, z) * Math.max(1, z));
-    let plates = 0;
-    for (const p of bySize) {
-      if (plates >= cap) break;
-      if (named.has(p.id)) continue;
-      const s = setting(p);
-      if (!s) continue;
-      for (const [px, termPx] of s.sizes) {
-        const track = px === BIG_PX ? BIG_TRACK : trackOf(p.size, largest, s.stamp.length);
-        const b = nameBlock(s.stamp, s.t1, s.height, track, px, termPx, s.t2);
-        const best = seekLeast(s.sx, s.sy, b.w, b.h, (box) => inFrame(box) && bare(box, s.sx, s.sy), (box, lead) => room.clear(box, lead) && s.groundOk(box, lead), hidden);
-        const hides = best ? occ.count(best.at, 0) : Infinity;
-        if (!best || hides > PLATE_HIDES) continue;
-        room.take(best.at, leaderOf(s.sx, s.sy, best.at));
-        out.push({ ...labelOf(p, s, best.at, px, termPx, track, b.w, b.h), plate: true, hides });
-        named.add(p.id);
-        plates++;
-        break;
-      }
+  for (const p of [...places].sort((p, q) => q.size - p.size || p.id - q.id)) {
+    if (named.has(p.id)) continue;
+    const s = setting(p);
+    if (!s) continue;
+    for (const [px, termPx] of s.sizes) {
+      const track = px === BIG_PX ? BIG_TRACK : trackOf(p.size, largest, s.stamp.length);
+      const b = nameBlock(s.stamp, s.t1, s.height, track, px, termPx, s.t2);
+      const bare = bareOf(s.sx, s.sy, b.w, b.h);
+      census ??= new Census(f.x0, f.y0, f.x1 - f.x0, f.y1 - f.y0, A.xs, A.ys, A.n, k, f.ox, f.oy);
+      const best = seekLeast(s.sx, s.sy, b.w, b.h, occ, census, A.veil, A.cap, inFrame, (box, lead) => bare(box) && room.clear(box, lead) && s.groundOk(box, lead));
+      if (!best) continue;
+      room.take(best.at, leaderOf(s.sx, s.sy, best.at));
+      out.push({ ...labelOf(p, s, best.at, px, termPx, track, b.w, b.h), clearing: true, hides: best.hides });
+      named.add(p.id);
+      break;
     }
-  }
-  if (mode === 'stations' || mode === 'heights') {
-    // A mark by every triangle (stations), or by every summit left unnamed (heights): beside it where it hides the
-    // fewest grains; where triangles crowd (no room beside), within MARK_REACH px, led to it.
-    bySize.forEach((p, rank) => {
-      if (mode === 'heights' && named.has(p.id)) return;
-      const sx = Math.round(p.x * k), sy = Math.round(p.y * k);
-      if (sx < fx0 || sx > fx1 || sy < fy0 || sy > fy1) return;
-      const text = mode === 'heights' ? String(p.size) : String(rank + 1);
-      const { w, h } = markBlock(text);
-      let at: Box | null = null, least = Infinity;
-      for (const b of markPositions(sx, sy, w, h)) {
-        if (!inFrame(b) || !room.clear(b, null) || !bare(b, sx, sy)) continue;
-        const n = occ.count(b, 0, least);
-        if (n < least) { at = b; least = n; }
-        if (n === 0) break;
-      }
-      if (!at) {
-        for (const b of positions(sx, sy, w, h, COMPASS)) {
-          const lead = leaderOf(sx, sy, b);
-          if (lead && Math.hypot(lead[2]! - sx, lead[3]! - sy) > MARK_REACH) break;
-          if (!inFrame(b) || !bare(b, sx, sy) || !room.clear(b, lead)) continue;
-          const n = occ.count(b, 0, least);
-          if (n < least) { at = b; least = n; }
-        }
-      }
-      if (!at) return;
-      room.take(at, leaderOf(sx, sy, at));
-      out.push({
-        key: `${mode === 'heights' ? 'h' : 's'}${p.id}`, kind: mode === 'heights' ? 'height' : 'station', place: p.id, id: '', text,
-        term: p.name, term2: '', token: p.token, x: p.x, y: p.y, dx: at[0] - sx, dy: at[1] - sy, w, h, track: 0, px: 11, termPx: 11,
-        tone: 'ink', height: String(p.size), on: p.on, plate: true, hides: least,
-      });
-    });
   }
   return out;
 }
 
 /**
- * Which names print at a settled view, and the titles beside them: a placed name whose summit and whole block are
- * inside the neatline and clear of the keys; zoomed in past TITLE_ZOOM, the costliest kept grains' titles
- * (`grains`, costliest first), placed as a name is but in this view's px, round the names that print.
+ * The view's own chance for the names the zoom's could not print there: every place (`places`, as `placeNames`
+ * had them), the ground's pieces, a clearing's reach and cap, and the names this second chance printed at the
+ * last settle at this zoom (`prior`), kept where they stood while they still fit so a pan does not hop them.
  */
-export function labelsAt(v: View, names: readonly Label[], grains: readonly GrainIn[], z: number, hits: HitGrid | null, foot: number): Label[] {
+export interface ViewChance { places: readonly PlaceIn[]; pieces: Pieces | null; veil: number; cap: number; prior: readonly Label[] }
+
+/**
+ * Which names print at a settled view, and the titles beside them. First every name placed for the zoom whose
+ * summit and whole block are inside the neatline and clear of the keys. Then, given `chance`, every other place
+ * whose summit is in view: where it printed last at this zoom if that still fits, else placed again in this
+ * view's px by the zoom's rules (so a name cut by the neatline, or kept out by a name now out of view, stands
+ * inside it). Zoomed in past TITLE_ZOOM, the costliest kept grains' titles (`grains`, costliest first), placed as
+ * a name is in this view's px, round the names that print.
+ */
+export function labelsAt(v: View, names: readonly Label[], grains: readonly GrainIn[], z: number, hits: HitGrid | null, foot: number, chance: ViewChance | null = null): Label[] {
   const x0 = COLLAR + 2, y0 = COLLAR + 2, x1 = v.w - COLLAR - 2, y1 = v.h - COLLAR - 2;
   const keys: Box = [KEYS_BOX.left - 4, v.h - KEYS_BOX.bottom - KEYS_BOX.h - 4, KEYS_BOX.left + KEYS_BOX.w, v.h - KEYS_BOX.bottom + 4];
   const inMap = (b: Box) => b[0] >= x0 && b[1] >= y0 && b[2] <= x1 && b[3] <= y1;
   const room = new Room();
-  room.boxes.push(keys);
+  room.take(keys, null);
   const out: Label[] = [];
+  const printed = new Set<number>();
+  const boxIn = (l: Label): Box => { const sx = Math.round(toPxX(v, l.x)), sy = Math.round(toPxY(v, l.y)); return [sx + l.dx, sy + l.dy, sx + l.dx + l.w, sy + l.dy + l.h]; };
+  const summitIn = (x: number, y: number) => { const sx = Math.round(toPxX(v, x)), sy = Math.round(toPxY(v, y)); return sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1; };
   for (const l of names) {
-    const sx = Math.round(toPxX(v, l.x)), sy = Math.round(toPxY(v, l.y));
-    if (sx < x0 || sx > x1 || sy < y0 || sy > y1) continue;
-    const b: Box = [sx + l.dx, sy + l.dy, sx + l.dx + l.w, sy + l.dy + l.h];
+    if (!summitIn(l.x, l.y)) continue;
+    const b = boxIn(l);
     if (!inMap(b) || overlaps(b, keys, 0)) continue;
-    room.take(b, leaderOf(sx, sy, b));
+    room.take(b, leaderOf(Math.round(toPxX(v, l.x)), Math.round(toPxY(v, l.y)), b));
     out.push(l);
+    printed.add(l.place);
+  }
+  const reach = foot + NAME_CLEAR;
+  let occ: Occupancy | null = null;
+  const occOf = (): Occupancy => {
+    if (occ) return occ;
+    const { xs, ys, n: all } = allOf(hits!);
+    return (occ = new Occupancy(0, -reach - 1, v.h + 2 * reach + 2, xs, ys, all, v.k, v.w / 2 - v.cx * v.k, v.h / 2 - v.cy * v.k));
+  };
+  if (chance && hits) {
+    for (const l of chance.prior) {
+      if (printed.has(l.place) || !summitIn(l.x, l.y)) continue;
+      const b = boxIn(l), lead = leaderOf(Math.round(toPxX(v, l.x)), Math.round(toPxY(v, l.y)), b);
+      if (!inMap(b) || !room.clear(b, lead)) continue;
+      room.take(b, lead);
+      out.push(l);
+      printed.add(l.place);
+    }
+    const left = chance.places.filter((p) => !printed.has(p.id) && summitIn(p.x, p.y));
+    if (left.length > 0) {
+      const f: Frame = { k: v.k, ox: v.w / 2 - v.cx * v.k, oy: v.h / 2 - v.cy * v.k, x0, y0, x1, y1 };
+      const largest = chance.places.reduce((m, p) => Math.max(m, p.size), 0);
+      const { xs, ys, n } = allOf(hits);
+      for (const l of placeIn(f, left, { occ: occOf(), xs, ys, n, foot, veil: chance.veil, cap: chance.cap, pieces: chance.pieces, largest, all: chance.places }, room)) out.push(l);
+    }
   }
   if (z >= TITLE_ZOOM && hits && grains.length > 0) {
-    const reach = foot + NAME_CLEAR;
-    const { xs, ys, n: all } = allOf(hits);
-    const occ = new Occupancy(0, -reach - 1, v.h + 2 * reach + 2, xs, ys, all, v.k, v.w / 2 - v.cx * v.k, v.h / 2 - v.cy * v.k);
+    const occ = occOf();
     let n = 0;
     for (const g of grains) {
       if (n >= TITLES) break;
@@ -605,10 +595,10 @@ export function labelsAt(v: View, names: readonly Label[], grains: readonly Grai
       if (gx < x0 || gx > x1 || gy < y0 || gy > y1) continue;
       // Like a name: on the nearest open ground clear of every grain, beside its grain, a leader joining them.
       // The grain itself is one of the grains it stands clear of.
-      const at = seek(gx, gy, w, h, TITLE_COMPASS, (box, lead) => inMap(box) && !occ.any(box, reach) && room.clear(box, lead));
+      const at = seek(gx, gy, w, h, TITLE_COMPASS, (box) => inMap(box) && !occ.any(box, reach), (box, lead) => room.clear(box, lead));
       if (!at) continue;
       room.take(at, leaderOf(gx, gy, at));
-      out.push({ key: `g${g.id}`, kind: 'title', place: -1, id: g.id, text, term: '', term2: '', token: '', x: g.x, y: g.y, dx: at[0] - gx, dy: at[1] - gy, w, h, track: 0, px: TITLE_PX, termPx: TITLE_PX, tone: 'ink', height: '', on: false });
+      out.push({ key: `g${g.id}`, kind: 'title', place: -1, id: g.id, text, term: '', term2: '', token: '', x: g.x, y: g.y, dx: at[0] - gx, dy: at[1] - gy, w, h, track: 0, px: TITLE_PX, termPx: TITLE_PX, tone: 'ink', height: '', on: false, clearing: false, hides: 0 });
       n++;
     }
   }

@@ -16,12 +16,13 @@ import { harnessKey, harnessName } from '../table';
 import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, type AtlasData } from './data';
 import { placeToken, readAtlasToken } from './mesh';
 import { claimOf, closeClaim, papersOf, NO_PAPERS } from './claim';
-import { KEYS_BOX, NAMES_MODES, labelsAt, pieceAt, placeNames, type GrainIn, type Label, type NamesMode, type Pieces, type PlaceIn } from './names';
+import { CLEARING_HIDES, KEYS_BOX, labelsAt, placeNames, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
+import { eachIn } from '../field/grid';
 import { groundsOf } from './relief';
 import { corpusOf, costSteps, keeps, surveyOf, UNPRICED, zMaxOf, type Survey } from './sheet';
-import { BEAD_R, SQUARE_HALF, growOf } from './draw-sizes';
+import { BEAD_R, SQUARE_HALF, growOf, veilOf } from './draw-sizes';
 import { drawnHalf, hotOf, lensCard, placeCard, ON_GRAIN, threadsOf } from './lens';
-import { COLLAR, fitScale, frameBox, mapRect, toSheetX, toSheetY, viewOf, type View } from './view';
+import { COLLAR, fitScale, frameBox, mapRect, toPxX, toPxY, toSheetX, toSheetY, viewOf, type View } from './view';
 
 type AtlasView = Result<'atlasView'>;
 type AtlasPlace = AtlasView['places'][number];
@@ -68,11 +69,9 @@ export function placesOf(a: AtlasData, t: Targets | undefined, w = 0, h = 0, on:
     }
   }
   const s = a.status === 'ready' && a.n > 0 ? surveyOf(a) : null;
-  // Its station: its rank by survey size (1 the largest), the number the sketch's `stations` sets by its triangle.
-  const station = new Map([...a.clusters].sort((p, q) => q.size - p.size || p.id - q.id).map((c, i) => [c.id, i + 1]));
   return a.clusters
     .map((c): AtlasPlace => {
-      const top = s ? anchorOf(a, s, c.id) : undefined;
+      const top = s?.relief.summits.get(c.id);
       const x = top ? top.x : c.cx, y = top ? top.y : c.cy;
       const box = s?.relief.boxes.get(c.id);
       const g = box && w > 0 ? frameBox(a.extent, w, h, box[0], box[1], box[2], box[3]) : { x, y, z: 4 };
@@ -93,7 +92,6 @@ export function placesOf(a: AtlasData, t: Targets | undefined, w = 0, h = 0, on:
         // The workspace is the head only when the name begins with it (else both words are terms).
         head: c.workspace && c.name.startsWith(`${c.workspace.name} / `) ? c.workspace.name : '',
         term: c.workspace && c.name.startsWith(`${c.workspace.name} / `) ? c.name.slice(c.workspace.name.length + 3) : c.name,
-        station: station.get(c.id) ?? 0,
       };
     })
     .sort((p, q) => q.kept - p.kept || q.size - p.size || p.id - q.id);
@@ -169,65 +167,15 @@ function piecesOf(a: AtlasData, s: Survey): Pieces | null {
 /**
  * Where the names stand at a zoom, once a survey, a sheet's size and a zoom: never re-placed for a sift, a draft
  * or a claim (names.ts `placeNames`). Bounded by every view this zoom can pan to; the keys kept clear when the view
- * cannot pan at all.
+ * cannot pan at all (`fixed`: then the zoom's names are the view's). The places as placed (`ins`), for the view's
+ * own chance (names.ts `labelsAt`).
  */
-let named: { key: string; names: Label[] } = { key: '', names: [] };
-
-/**
- * The sketch round's switch: `?names=plates|stations|heights|own` on the address (app.contract `namesSwitch`),
- * handed in with the view's arguments; anything else is the sheet as it stands. A prototype: it goes when one
- * is chosen.
- */
-let namesMode: NamesMode = '';
-export const namesModeOf = (): NamesMode => namesMode;
-/** Set the switch (the names are placed again, once, on the next ask). */
-export function setNamesMode(m: string): void {
-  const next = (NAMES_MODES as readonly string[]).includes(m) ? (m as NamesMode) : '';
-  if (next !== namesMode) { namesMode = next; named = { key: '', names: [] }; }
-}
-
-/**
- * Each place's own peak: its member with the most of its own place round it (its own place's grains counted in
- * cells of one bandwidth, a member's 3 by 3 cells summed), once a survey. The relief's summit is the member on
- * the densest ground of every place together, so where places meet in a dense core most summits fall into one
- * knot, some far from where their own grains gather; the sketch's `own` anchors a place here instead.
- */
-let peaked: { seq: number; peaks: Map<number, { x: number; y: number }> } = { seq: -1, peaks: new Map() };
-export function peaksOf(a: AtlasData, s: Survey): Map<number, { x: number; y: number }> {
-  if (peaked.seq === a.seq) return peaked.peaks;
-  const sig = s.relief.sigma, cells = new Map<number, number>();
-  // A cell's key: its place and its column and row (sheet units are 0 to 1000, so a row is under 2^12 cells).
-  const keyOf = (c: number, i: number, j: number) => (c * 4096 + i + 1) * 4096 + j + 1;
-  for (let p = 0; p < a.n; p++) {
-    const c = a.cluster[p]!;
-    if (c < 0) continue;
-    const q = keyOf(c, Math.floor(a.x[p]! / sig), Math.floor(a.y[p]! / sig));
-    cells.set(q, (cells.get(q) ?? 0) + 1);
-  }
-  const best = new Map<number, { x: number; y: number; d: number }>();
-  for (let p = 0; p < a.n; p++) {
-    const c = a.cluster[p]!;
-    if (c < 0) continue;
-    const i = Math.floor(a.x[p]! / sig), j = Math.floor(a.y[p]! / sig);
-    let d = 0;
-    for (let u = -1; u <= 1; u++) for (let v = -1; v <= 1; v++) d += cells.get(keyOf(c, i + u, j + v)) ?? 0;
-    const top = best.get(c);
-    if (!top || d > top.d) best.set(c, { x: a.x[p]!, y: a.y[p]!, d });
-  }
-  peaked = { seq: a.seq, peaks: new Map([...best].map(([c, t]) => [c, { x: t.x, y: t.y }])) };
-  return peaked.peaks;
-}
-/** Where a place's triangle and name stand: its own peak under the sketch's `own`, else the relief's summit. */
-export function anchorOf(a: AtlasData, s: Survey, id: number): { x: number; y: number } | undefined {
-  return namesMode === 'own' ? peaksOf(a, s).get(id) : s.relief.summits.get(id);
-}
-/** Every place's anchor (the draw's triangles). */
-export function anchorsOf(a: AtlasData, s: Survey): Iterable<{ x: number; y: number }> {
-  return namesMode === 'own' ? peaksOf(a, s).values() : s.relief.summits.values();
-}
+let named: { key: string; names: Label[]; ins: PlaceIn[]; fixed: boolean } = { key: '', names: [], ins: [], fixed: true };
+/** The names the view's own chance printed at the last settle, at the zoom `key` names. */
+let viewed: { key: string; labels: Label[] } = { key: '', labels: [] };
 
 export function namesFor(a: AtlasData, s: Survey, w: number, h: number, v: View, z: number): Label[] {
-  const key = `${a.seq}|${w}|${h}|${v.k}|${namesMode}`;
+  const key = `${a.seq}|${w}|${h}|${v.k}`;
   if (named.key === key) return named.names;
   const e = a.extent, hw = (w - 2 * COLLAR) / (2 * v.k), hh = (h - 2 * COLLAR) / (2 * v.k);
   const bound: [number, number, number, number] = [Math.min(e.cx - e.hx, e.cx - hw), Math.min(e.cy - e.hy, e.cy - hh), Math.max(e.cx + e.hx, e.cx + hw), Math.max(e.cy + e.hy, e.cy + hh)];
@@ -239,14 +187,11 @@ export function namesFor(a: AtlasData, s: Survey, w: number, h: number, v: View,
   const ins: PlaceIn[] = [];
   const pieces = piecesOf(a, s);
   for (const c of a.clusters) {
-    const top = anchorOf(a, s, c.id);
+    const top = s.relief.summits.get(c.id);
     const x = top ? top.x : c.cx, y = top ? top.y : c.cy;
-    // Under `own` the island is the one its own peak stands on.
-    const piece = namesMode === 'own' && pieces ? pieceAt(pieces, x, y) : -2;
-    const island = piece === -2 ? s.relief.islands.get(c.id) ?? -1 - c.id : piece >= 0 ? piece : -1 - c.id;
-    ins.push({ id: c.id, name: c.name, workspace: c.workspace?.name ?? '', size: c.size, x, y, island, token: placeToken(c.id, a.survey), on: false, big: big.has(c.id) });
+    ins.push({ id: c.id, name: c.name, workspace: c.workspace?.name ?? '', size: c.size, x, y, island: s.relief.islands.get(c.id) ?? -1 - c.id, token: placeToken(c.id, a.survey), on: false, big: big.has(c.id) });
   }
-  named = { key, names: placeNames(v.k, bound, ins, s.hits, footOf(z), pieces, keys, namesMode, z) };
+  named = { key, names: placeNames(v.k, bound, ins, s.hits, footOf(z), pieces, keys, veilOf(z)), ins, fixed };
   return named.names;
 }
 
@@ -256,9 +201,26 @@ const titleOf = (c: Conversation): string => (c.opening !== '' ? c.opening.slice
 
 const NO_CLAIM: AtlasView['claim'] = { ...NO_PAPERS, labs: [] };
 
-/** The names as last placed (at the settled view), for the draw: it knocks the linework out behind them and leads each to its summit. */
+/** The names as last placed (at the settled view), for the draw: it knocks the linework out behind them, leaves a clearing's grains out, and leads each to its summit. */
 let placed: { seq: number; labels: Label[] } = { seq: -1, labels: [] };
 export const placedNames = (seq: number): Label[] => (placed.seq === seq ? placed.labels : []);
+
+/**
+ * How many grains the printed clearings hide in a view: every grain of the survey (kept or held, so a sift changes
+ * nothing) whose centre's px lies within `veilOf(z)` of a clearing's box, as the draw leaves them out.
+ */
+export function hiddenIn(s: Survey, labels: readonly Label[], v: View, z: number): number {
+  const g = veilOf(z), X = s.hits.x, Y = s.hits.y, seen = new Set<number>();
+  for (const l of labels) {
+    if (!l.clearing) continue;
+    const x0 = Math.round(toPxX(v, l.x)) + l.dx - g, y0 = Math.round(toPxY(v, l.y)) + l.dy - g, x1 = x0 + l.w + 2 * g, y1 = y0 + l.h + 2 * g;
+    eachIn(s.hits, toSheetX(v, x0 - 1), toSheetY(v, y0 - 1), toSheetX(v, x1 + 1), toSheetY(v, y1 + 1), (p) => {
+      const px = Math.round(toPxX(v, X[p]!)), py = Math.round(toPxY(v, Y[p]!));
+      if (px >= x0 && px <= x1 && py >= y0 && py <= y1) seen.add(p);
+    });
+  }
+  return seen.size;
+}
 
 export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, w: number, h: number, vx: number, vy: number, vz: number, claim: string, stack: string, draft: string): AtlasView {
   const say = sayOf(a.status, a.hint);
@@ -269,16 +231,23 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
   let labels: AtlasView['labels'] = [];
   let walk: string[] = [];
   let inView = '';
+  let hidden = 0;
   if (ready && w > 0 && h > 0) {
     const v = viewOf(a.extent, w, h, vx, vy, vz, zMaxOf(a, w, h));
     const z = v.k / fitScale(a.extent, w, h);
     const { grains, most, walk: walking } = grainsIn(a, t, corpus, v, z);
     walk = walking;
-    // Where the names stand is the survey's, the size's and the zoom's; only whether a name is in the sift is the sift's.
-    const names = namesFor(a, s!, w, h, v, z).map((l) => (on.has(l.place) === l.on ? l : { ...l, on: on.has(l.place) }));
-    const at = labelsAt(v, names, grains, z, s!.hits, footOf(z));
+    // Where the names stand is the survey's, the size's and the zoom's (and, at the view's edge, the view's); only
+    // whether a name is in the sift is the sift's.
+    const names = namesFor(a, s!, w, h, v, z);
+    const chance = named.fixed ? null : { places: named.ins, pieces: piecesOf(a, s!), veil: veilOf(z), cap: CLEARING_HIDES, prior: viewed.key === named.key ? viewed.labels : [] };
+    const printed = labelsAt(v, names, grains, z, s!.hits, footOf(z), chance);
+    const zoom = new Map(names.map((l) => [l.place, l]));
+    viewed = { key: named.key, labels: printed.filter((l) => l.kind === 'place' && zoom.get(l.place) !== l) };
+    const at = printed.map((l) => (l.kind !== 'place' || on.has(l.place) === l.on ? l : { ...l, on: on.has(l.place) }));
     placed = { seq: a.seq, labels: at };
-    labels = at.map((l) => ({ key: l.key, kind: l.kind, place: l.place, id: l.id, text: l.text, token: l.token, x: l.x, y: l.y, dx: l.dx, dy: l.dy, w: l.w, h: l.h, track: l.track, tone: l.tone, height: l.height, on: l.on, term: l.term, term2: l.term2, px: l.px, termPx: l.termPx, plate: l.plate === true }));
+    hidden = hiddenIn(s!, at, v, z);
+    labels = at.map((l) => ({ key: l.key, kind: l.kind, place: l.place, id: l.id, text: l.text, token: l.token, x: l.x, y: l.y, dx: l.dx, dy: l.dy, w: l.w, h: l.h, track: l.track, tone: l.tone, height: l.height, on: l.on, term: l.term, term2: l.term2, px: l.px, termPx: l.termPx, clearing: l.clearing }));
     // No place named in view: the title block says whose ground it is.
     if (most >= 0 && !at.some((l) => l.kind === 'place')) inView = a.clusters.find((c) => c.id === most)?.name ?? '';
   }
@@ -316,7 +285,7 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     kept10: a.neighboursKept >= 0 ? `${pct(a.neighboursKept)} OF 10 NEAREST KEPT` : '',
     walk,
     labels,
-    names: namesMode,
+    hidden,
     claim: { token: papers.token, count: papers.count, kept: papers.kept, cost: papers.cost, squares: papers.squares, labs: papers.labs },
   };
 }
@@ -325,8 +294,7 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
 let known: readonly Conversation[] | null = null;
 
 export const atlasView: Sources['atlasView'] = (args) => {
-  const [fieldSeq, w, h, vx, vy, vz, claim, stack, draft, names] = args as unknown as [number, number, number, number, number, number, string, string, string, string | undefined];
-  setNamesMode(names ?? '');
+  const [fieldSeq, w, h, vx, vy, vz, claim, stack, draft] = args as unknown as [number, number, number, number, number, number, string, string, string];
   // The sheet does not wait for the corpus: it is drawn as soon as the atlas is in (every grain kept, in slate,
   // until the sift answers), and the titles and a claim's labs follow when the corpus is known.
   if (!known) void loadCorpus().then((all) => { known = all; });

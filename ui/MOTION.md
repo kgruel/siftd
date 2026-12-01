@@ -611,10 +611,11 @@ moves; its names are DOM. Source: `lib/atlas/view.ts`, `lib/atlas/draw.ts`,
 | The names, on a jump | Support | 0 | 160 `cubic-bezier(0.23, 1, 0.32, 1)` | a CSS transition of `translate` (`atlas.contract`: `gliding and not still`), so it follows the canvases without a redraw | together |
 | The view, in the hand (a drag past 3 px, the wheel, a trackpad's ctrl-wheel pinch) | Lead | 0 | 0 | 1 to 1, no ease: the wheel zooms about the pointer (`z2 = z (1 - d) / (1 + d)`, `d` clamped to 0.5: 0.0011 a pixel, 0.04 a line, 0.01 a pixel of a pinch); the names have no transition | the pointer |
 | A wheel during a glide | Support | 0 | | the glide's target moves with the hand: it aims at the target as it is now, never restarts | |
-| The ground's contours and the names that print | Static | 180 after the view rests | 0 | re-cut and re-chosen once for the settled view (`after(180, atlasSettle)`) and redrawn in that frame; while the hand moves, the last cut is drawn | the answer |
+| The ground's contours and the names that print | Static | 180 after the view rests | 0 | re-cut and re-chosen once for the settled view (`after(180, atlasSettle)`) and redrawn in that frame; while the hand moves, the last cut is drawn. A name the neatline would cut is placed again inside the view then, and kept where it stood while it still fits, so a pan does not hop it (names.ts `labelsAt`) | the answer |
+| A name's clearing | Static | 0 | 0 | the grains under it are left out on every frame from where the name stands in that frame, so under the hand too no grain is under a name or cut by its edge (draw.ts `clearingsIn`) | the names |
 | The loupe's ring, threads and card | Static | | | not drawn while a glide runs (`draw.ts`: the sheet owns the glide, the loupe waits for it); then the shared card, which never slides | "The loupe" |
 | A claim being drawn | Static | 0 | 0 | the pyrite line follows the pointer 1 to 1, a vertex each 4 px | the pointer |
-| A sift, a draft, a claim standing | Static | 0 | 0 | the grains' ink changes in that frame; no name moves (they are placed on the survey, the size and the zoom step alone) | the answer |
+| A sift, a draft, a claim standing | Static | 0 | 0 | the grains' ink changes in that frame; no name moves (they are placed on the survey, the size and the zoom step alone, and at the view's edge on the view) | the answer |
 
 At rest the sheet draws nothing: 0 draws and 0 frame callbacks
 (`reports/atlas.md`, on the 20,000 stand-in). A survey still being made is asked

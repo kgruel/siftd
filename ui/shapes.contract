@@ -610,7 +610,8 @@ shape AtlasPlace
   size: number
   kept: number
   cost: string
-  // Where its name stands (its summit: the member on the densest ground), in sheet units, and the index grid's square there (`C4`).
+  // Where its triangle and name stand (its summit: its own peak, the member with the most of its own grains round
+  // it), in sheet units, and the index grid's square there (`C4`).
   x: number
   y: number
   square: string
@@ -623,15 +624,12 @@ shape AtlasPlace
   // Its name in its two parts (`siftd / pan`): the stamp's part, and the term that tells it from its neighbours.
   head: string
   term: string
-  // Its station: its rank by survey size, 1 the largest (the sketch's `stations` number by its triangle).
-  station: number
 
 // A name or a title printed on the sheet at the view as it settled (lib/atlas/names.ts): its anchor in sheet
 // units, and its block's offset from the anchor's px and size, so the view moves it with the ground.
 shape AtlasLabel
   key: string
-  // `place` (a stamp, its spot height under it) or `title` (a costly grain's, beside it); under the sketch's
-  // switch also `station` or `height` (a mark by a triangle: its number or its grain count in `text`).
+  // `place` (a stamp, its spot height under it) or `title` (a costly grain's, beside it).
   kind: string
   place: number
   id: string
@@ -656,8 +654,8 @@ shape AtlasLabel
   // 15 for one of the five largest whose name is terms only.
   px: number
   termPx: number
-  // The sketch: a name on an opaque plate in the page tone (it stands over grains), or a mark (`station`, `height`).
-  plate: bool
+  // The name stands on a clearing: the grains within reach of its box are not drawn (lib/atlas/names.ts).
+  clearing: bool
 
 // A claim drawn on the sheet: its token, and its papers (grains inside, the kept of them, their cost and labs).
 shape AtlasClaim
@@ -716,8 +714,8 @@ shape AtlasView
   walk: string[]
   // The names and titles that print at the settled view, and the claim being drawn (its papers).
   labels: AtlasLabel[]
-  // The sketch round's switch (`?names=`, lib/atlas/names.ts `NamesMode`): '' is the sheet as it stands.
-  names: string
+  // The grains the names' clearings hide at the settled view (none drawn, every one still picked and walked).
+  hidden: number
   claim: AtlasClaim
 
 // What the atlas's draw knows, for the journeys (a canvas has no text to read).

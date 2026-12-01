@@ -151,9 +151,6 @@ component App
   // survives a reload, can be sent, and is still there behind a conversation.
   derive stack = searchParam(top(nav), "m")
   derive query = stack == "" ? "" : `?m=${encodeURIComponent(stack)}`
-  // The Atlas's sketch round (`?names=plates|stations|heights|own`, lib/atlas/names.ts): a prototype switch the
-  // address carries through a sift; it goes when one is chosen.
-  derive namesSwitch = searchParam(top(nav), "names")
   derive openId = match stack(nav).filter(e => e.name == "conv").at(-1) {
     case some(e) => e.params.id,
     case none => ""
@@ -304,7 +301,7 @@ component App
   resource landing = fieldLandings(sieve.fieldSeq) when soundOn and not still as shape Landings else empty()
   resource probed = fieldProbe(probeTick) as shape FieldProbe else empty()
   // ---- Atlas (the atlas builder's): the sheet, the grain under its pointer, its probe; only on /atlas ------
-  resource atlas = atlasView(sieve.fieldSeq, aw, ah, avx, avy, avz, claim, stack, draft, namesSwitch) when mapping as shape AtlasView else empty()
+  resource atlas = atlasView(sieve.fieldSeq, aw, ah, avx, avy, avz, claim, stack, draft) when mapping as shape AtlasView else empty()
   resource atlasAt = atlasLens(apx, apy, acx, acy, azc, atlas.seq, sieve.fieldSeq, time.utcOffset, aw, ah, akey) when mapping and (apx >= 0 or akey != "") and not aname as shape Lens else empty()
   resource atlasProbed = atlasProbe(probeTick) when mapping as shape AtlasProbe else empty()
   // The view's sums (lib/atlas/view.ts `fitScale`, `clampCentre`): px a sheet unit at zoom 1 (the survey fitted
@@ -389,8 +386,7 @@ component App
     limit = 120
     sel = -1
     let q = next == "" ? "" : `?m=${encodeURIComponent(next)}`
-    let n = namesSwitch == "" ? "" : `${q == "" ? "?" : "&"}names=${encodeURIComponent(namesSwitch)}`
-    nav = replace(nav, (reading ? path("conv", openId) : weighing ? path("assay") : mapping ? path("atlas") : carding ? path("card") : path("home")) + q + n)
+    nav = replace(nav, (reading ? path("conv", openId) : weighing ? path("assay") : mapping ? path("atlas") : carding ? path("card") : path("home")) + q)
   // Return in the field: the selected row opens, or the picked suggestion
   // stands, or what was typed does.
   action commit

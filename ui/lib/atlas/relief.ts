@@ -394,7 +394,10 @@ export interface Relief {
   lines: Lines;
   /** Whether the ground at a sheet point (at or above the first level) reaches the second level somewhere. */
   ground: (x: number, y: number) => boolean;
-  /** Per cluster id, its summit: the member standing on the densest ground, and that density. */
+  /**
+   * Per cluster id, its summit: its own peak (`peaksOf`), where its triangle, name, leader and square stand, and
+   * how many of its own grains lie round it there.
+   */
   summits: Map<number, { x: number; y: number; d: number; i: number }>;
   /** Per cluster id, the box round its members (sheet units), for a glide that frames it. */
   boxes: Map<number, [number, number, number, number]>;
@@ -422,14 +425,11 @@ export function reliefOf(seq: number, x: Float32Array, y: Float32Array, n: numbe
   const c2 = cell * cell;
   for (let q = 0; q < g.v.length; q++) g.v[q]! *= c2;
   const levels = levelsUpTo(peak * c2);
-  const summits = new Map<number, { x: number; y: number; d: number; i: number }>();
+  const summits = peaksOf(x, y, n, cluster, sigma);
   const boxes = new Map<number, [number, number, number, number]>();
   for (let i = 0; i < n; i++) {
     const c = cluster[i]!;
     if (c < 0) continue;
-    const d = densityAt(g, x[i]!, y[i]!);
-    const top = summits.get(c);
-    if (!top || d > top.d) summits.set(c, { x: x[i]!, y: y[i]!, d, i });
     const b = boxes.get(c);
     if (!b) boxes.set(c, [x[i]!, y[i]!, x[i]!, y[i]!]);
     else { if (x[i]! < b[0]) b[0] = x[i]!; if (y[i]! < b[1]) b[1] = y[i]!; if (x[i]! > b[2]) b[2] = x[i]!; if (y[i]! > b[3]) b[3] = y[i]!; }
@@ -443,6 +443,37 @@ export function reliefOf(seq: number, x: Float32Array, y: Float32Array, n: numbe
     islands.set(id, label >= 0 ? label : -1 - id);
   }
   return { seq, sigma, cell, levels, grid: g, lines: contours(g, levels, s * 0.35, ground), ground, summits, boxes, islands, ms: 0 };
+}
+
+/**
+ * Each place's own peak: its member with the most of its own place round it (its grains counted in cells of one
+ * bandwidth, a member's 3 by 3 cells summed; the first member in order of the equals). Not the member on the
+ * densest ground of every place together: where places meet in a dense core that falls into one knot for a dozen
+ * of them, some far from where their own grains gather (a name stood by a hill holding 2 of its 335 grains). One
+ * pass a place over a shared count grid, cleared after it.
+ */
+export function peaksOf(x: Float32Array, y: Float32Array, n: number, cluster: Int32Array, sigma: number): Map<number, { x: number; y: number; d: number; i: number }> {
+  const nc = Math.ceil(1000 / sigma) + 3, cell = (v: number) => Math.min(nc - 2, Math.max(1, Math.floor(v / sigma) + 1));
+  // The members grouped by place, in order (a counting sort).
+  const ids = [...new Set(Array.from(cluster.subarray(0, n)).filter((c) => c >= 0))].sort((p, q) => p - q);
+  const slot = new Map(ids.map((c, k) => [c, k])), start = new Int32Array(ids.length + 1);
+  for (let i = 0; i < n; i++) if (cluster[i]! >= 0) start[slot.get(cluster[i]!)! + 1]!++;
+  for (let k = 0; k < ids.length; k++) start[k + 1]! += start[k]!;
+  const fill = start.slice(0, ids.length), order = new Int32Array(start[ids.length]!);
+  for (let i = 0; i < n; i++) if (cluster[i]! >= 0) order[fill[slot.get(cluster[i]!)!]!++] = i;
+  const counts = new Int32Array(nc * nc), out = new Map<number, { x: number; y: number; d: number; i: number }>();
+  ids.forEach((c, k) => {
+    for (let q = start[k]!; q < start[k + 1]!; q++) { const i = order[q]!; counts[cell(y[i]!) * nc + cell(x[i]!)]!++; }
+    let best = -1, most = -1;
+    for (let q = start[k]!; q < start[k + 1]!; q++) {
+      const i = order[q]!, at = cell(y[i]!) * nc + cell(x[i]!);
+      const d = counts[at - nc - 1]! + counts[at - nc]! + counts[at - nc + 1]! + counts[at - 1]! + counts[at]! + counts[at + 1]! + counts[at + nc - 1]! + counts[at + nc]! + counts[at + nc + 1]!;
+      if (d > most) { most = d; best = i; }
+    }
+    for (let q = start[k]!; q < start[k + 1]!; q++) { const i = order[q]!; counts[cell(y[i]!) * nc + cell(x[i]!)] = 0; }
+    if (best >= 0) out.set(c, { x: x[best]!, y: y[best]!, d: most, i: best });
+  });
+  return out;
 }
 
 /** Whether ground at a sheet point reaches the second level: the piece of first-level ground under it, on this grid. */

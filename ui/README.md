@@ -219,7 +219,7 @@ field is a short strip of the grains instead of the stage.
 | `lib/field/` | The field: `sim.ts` (the mass-weighted springs), `draw.ts` (the surfaces: still, fly, the loupe's own, the narrow strip), `store.ts` (what a sift writes for the draw, by sequence number), `grid.ts` (hit-testing), `lens.ts` (the loupe, its reveal of the dense pan's real grains, and the nearest-grain rule), `strata.ts` (the one strata renderer: the dense horizon, a bay's sediment, the plate's drift, and their morph), `ghosts.ts` (where a bay's grains would land were its mesh lifted: the sample, the arcs, the counts), `clock.ts` (the time axis, the brush and the crosshair's reading), `palette.ts` (the field's colours, copied from `app.tamber`, one ramp a lab, and by Night the held paper), `card.ts` (the loupe's card: its facts, its counted size, where it stands), `sources.ts` (what the draw cannot say to the view: the card, the brush, the probe), `index.ts`. |
 | `lib/reader.ts`, `lib/transcript.ts` | The `transcript`, `callDetail` and `tag` sources; a conversation as events, layers, folds and strata. |
 | `lib/assay.ts` | The `assay` source. |
-| `lib/atlas/` | The atlas: `data.ts` (`/api/v1/atlas` loaded once into columns under a `seq`, in sheet units, 0 to 1000 a side; the index grid), `view.ts` (the fit, zoom about a point, the clamp, the 160 ms glide), `relief.ts` (the density, the contours at doubling levels, the sun's side, the summits), `names.ts` (where each place's name stands at a zoom, and which print), `sheet.ts` (what the sheet keeps of a survey: the relief, the hit grid, the cost steps, the point-to-corpus map), `draw.ts` and `draw-sizes.ts` (the two canvases and a grain's drawn size), `lens.ts` (the loupe's pick and its threads), `claim.ts` (a drawn claim and its papers), `sources.ts` (`atlasView`, `atlasLens`, `atlasProbe`), `mesh.ts` (the atlas mesh: its token, its found set, its plate), `index.ts` (its canvases). |
+| `lib/atlas/` | The atlas: `data.ts` (`/api/v1/atlas` loaded once into columns under a `seq`, in sheet units, 0 to 1000 a side; the index grid), `view.ts` (the fit, zoom about a point, the clamp, the 160 ms glide), `relief.ts` (the density, the contours at doubling levels, the sun's side, the summits: each place's own peak), `names.ts` (where each place's name stands at a zoom, on open ground or a clearing, and which print at a view), `sheet.ts` (what the sheet keeps of a survey: the relief, the hit grid, the cost steps, the point-to-corpus map), `draw.ts` and `draw-sizes.ts` (the two canvases and a grain's drawn size), `lens.ts` (the loupe's pick and its threads), `claim.ts` (a drawn claim and its papers), `sources.ts` (`atlasView`, `atlasLens`, `atlasProbe`), `mesh.ts` (the atlas mesh: its token, its found set, its plate), `index.ts` (its canvases). |
 | `lib/xray.ts`, `lib/files.ts`, `lib/related.ts`, `lib/lineage.ts` | The X-Ray's log (`turn_metrics` from the Reader's own base fetch: the tracks, the tops, the sittings, the readout) and the bore's papers: `/files`, `/related`, and the swarm (`lineage.ts`: the corpus's `parent` and `kin`, drawn as a bore). |
 | `lib/economy.ts`, `lib/alluvial.ts`, `lib/days.ts`, `lib/dial.ts` | The almanac's numbers, with no clock and no drawing: the cache dividend and token ledger, the five-stage flow, the dot calendar, the 24-hour dial. |
 | `lib/plates/` | The assay's canvases: one file a plate (`one.ts` the ledger, `flow.ts`, `time.ts` the calendar and dial, `swarm.ts` the floors), `card.ts` the struck certificate and its hallmark, and what they share (`frame.ts` a plate's crop margin, corner marks and scale; `ink.ts` the section hatches and the type; `glyphs.ts`, `ease.ts`, `palette.ts`, `store.ts`). |
@@ -1421,15 +1421,12 @@ main thread):
   contour a plain ring under 2 px squares shows as a row of dashes among them
   (the recheck's R8). Either redraw them over the grains or skip them where
   most of the ring lies under grains.
-- **Names are sparse at the whole view on real ground.** Under the reach rule
-  (a name within 48 px of its place, its leader 64 px at most) the owner's sheet
-  at `0` prints 11 of 40 names; most summits lie deep in one large island,
-  farther than 64 px from open ground. The gazetteer names them and zooming in
-  names them; two of the five largest places stand unnamed there. A sketch
-  round is open: `/atlas?names=plates|stations|heights|own` (app.contract
-  `namesSwitch`, lib/atlas/names.ts `NamesMode`, sources.ts `peaksOf`,
-  tests/atlas-names-sketch.test.ts) shows four answers on the real sheet; it is
-  a prototype switch and goes, with those tests, when one is chosen.
+- **The core's largest places at the whole view.** Each place now stands at its
+  own peak and a name open ground cannot hold takes a clearing (at most 160
+  grains under it), so the owner's sheet names 23 of 40 at `0`; the places deep
+  in the one large island whose every clearing within reach would hide more
+  (`dotfiles`, `vertex / tick`, `embeddings` there) are named a notch or two in,
+  and by the gazetteer.
 - **The sheet's first draw at 20,000.** About 640 ms after the wire's answer
   against a 300 ms aim. The sheet itself draws 14 to 17 ms after its page
   mounts; the page mounts inside the App's "pouring" gate, which holds every

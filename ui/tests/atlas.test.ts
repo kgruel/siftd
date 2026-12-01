@@ -71,8 +71,9 @@ test('a place counts what the sift keeps there and what that cost, ranked by it;
   t.cost.set([NaN, 3, 2.5, 1, 9]);
   expect([...pointsOf(a, t.ids)]).toEqual([3, 0, 1, 2, -1]);
   const places = placesOf(a, t);
+  // Its square is its own peak's: here its three grains are equals, so its first (a1, in A2).
   expect(places.map((p) => [p.id, p.kept, p.size, p.cost, p.square, p.token])).toEqual([
-    [0, 1, 3, '$2.50', 'B2', 'atlas:c0@5f1c9a'],
+    [0, 1, 3, '$2.50', 'A2', 'atlas:c0@5f1c9a'],
     [1, 1, 3, '–', 'H9', 'atlas:c1@5f1c9a'],
   ]);
   expect(placesOf(a, undefined).map((p) => p.kept)).toEqual([3, 3]);
