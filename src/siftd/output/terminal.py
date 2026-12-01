@@ -5,6 +5,35 @@ import shutil
 import sys
 from typing import TextIO
 
+# Process-wide overrides, set once at startup (``cli.__init__.main``) from a
+# ``--color`` flag / ``SIFTD_ASCII`` env / ``ui.ascii`` config — the two single
+# capability decision points (``should_use_ansi``, ``prefers_ascii``) stay the
+# only places that *compute* colour/glyph policy; an override just short-circuits
+# the computation rather than adding a second code path at every call site.
+_color_override: str | None = None  # "always" | "never" | None (auto-detect)
+_ascii_override: bool | None = None  # True/False force, None auto-detect
+
+
+def set_color_override(mode: str | None) -> None:
+    """Force (or release) the colour decision — ``--color=always|never``.
+
+    ``mode`` is ``"always"``/``"never"`` to force, anything else (including
+    ``"auto"`` or ``None``) releases the override back to the TTY/``NO_COLOR``
+    auto-detection in :func:`should_use_ansi`.
+    """
+    global _color_override
+    _color_override = mode if mode in ("always", "never") else None
+
+
+def set_ascii_override(value: bool | None) -> None:
+    """Force (or release) the ASCII-glyph decision — ``SIFTD_ASCII``/``ui.ascii``.
+
+    ``None`` releases the override back to the TTY/locale auto-detection in
+    :func:`prefers_ascii`.
+    """
+    global _ascii_override
+    _ascii_override = value
+
 
 def supports_unicode() -> bool:
     """Whether stdout can encode the Unicode glyphs the painted UI draws.
@@ -35,7 +64,15 @@ def prefers_ascii(stream: "TextIO | None" = None) -> bool:
     ``-``/``x``/``!`` forms instead. This is the ``not (isatty and
     supports_unicode())`` couplet the status, doctor, and table surfaces each
     used to compute by hand, named once. ``stream`` defaults to ``sys.stdout``.
+
+    A process-wide override (``SIFTD_ASCII``/``ui.ascii``, set once at startup via
+    :func:`set_ascii_override`) wins over detection either direction — forcing
+    ASCII on a Unicode-capable TTY (a terminal whose font lacks the glyphs despite
+    reporting UTF-8), or forcing Unicode when the locale heuristic would otherwise
+    degrade.
     """
+    if _ascii_override is not None:
+        return _ascii_override
     out = stream if stream is not None else sys.stdout
     return not (out.isatty() and supports_unicode())
 
@@ -50,7 +87,15 @@ def should_use_ansi(stream: "TextIO | None" = None) -> bool:
     colour even on a TTY; otherwise an interactive TTY gets colour and a pipe
     does not. Callers pass the result as ``print_block(..., use_ansi=...)``.
     ``stream`` defaults to ``sys.stdout``.
+
+    A process-wide override (``--color=always|never``, set once at startup via
+    :func:`set_color_override`) wins over both the TTY check and ``NO_COLOR`` —
+    an explicit flag is the clearer signal of intent.
     """
+    if _color_override == "always":
+        return True
+    if _color_override == "never":
+        return False
     out = stream if stream is not None else sys.stdout
     isatty = hasattr(out, "isatty") and out.isatty()
     return isatty and not os.environ.get("NO_COLOR")

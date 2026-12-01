@@ -215,6 +215,9 @@ def _render_version() -> None:
     p = current_palette()
     ds = domain_styles()
     dash = " - " if as_ascii else " — "
+    # The capability line's separator degrades the same way the sentence's dash
+    # does (P6: it used to stay " · " in ASCII mode while the dash degraded).
+    bullet = " - " if as_ascii else " · "
 
     sentence = row_line([
         ("siftd ", ds.summary),
@@ -225,8 +228,8 @@ def _render_version() -> None:
     ready = embeddings_available()
     py = f"{sys.version_info.major}.{sys.version_info.minor}"
     capability = row_line([
-        ("python ", p.muted), (py, p.muted), (" · ", p.muted),
-        ("sqlite ", p.muted), (sqlite3.sqlite_version, p.muted), (" · ", p.muted),
+        ("python ", p.muted), (py, p.muted), (bullet, p.muted),
+        ("sqlite ", p.muted), (sqlite3.sqlite_version, p.muted), (bullet, p.muted),
         ("embeddings ", p.muted),
         ("ready" if ready else "not installed", p.success if ready else p.muted),
     ])
@@ -264,6 +267,12 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help=f"Database path (default: {db_path()})",
     )
+    parser.add_argument(
+        "--color",
+        choices=["auto", "always", "never"],
+        default="auto",
+        help="Colour output: auto (default), always, never (also: NO_COLOR env)",
+    )
 
     # parser_class propagates the help grammar to the whole tree: add_subparsers
     # defaults a nested parser_class to the parent's class, so pinning it here once
@@ -299,9 +308,55 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _prescan_color_flag(argv: list[str]) -> str | None:
+    """Pull ``--color``'s value out of ``argv`` without a full parse.
+
+    ``--color`` has to take effect before ``-h``/``--help`` render — and
+    argparse's built-in help action exits *inside* ``parse_known_args``, before
+    ``main`` ever sees the parsed namespace. This mirrors the existing ascii/theme
+    setup, which already runs before ``_build_parser()`` for the same reason. The
+    full parser still declares ``--color`` (for ``--help`` listing and validation
+    of a bad value); this prescan only needs to catch a *valid* mode early.
+    """
+    for i, tok in enumerate(argv):
+        if tok == "--color" and i + 1 < len(argv):
+            return argv[i + 1]
+        if tok.startswith("--color="):
+            return tok.split("=", 1)[1]
+    return None
+
+
+def _resolve_ascii_override() -> bool | None:
+    """``SIFTD_ASCII`` env, then ``ui.ascii`` config — first set wins; else ``None``
+    (auto-detect). Resolved once at startup (like ``--color``'s prescan) rather
+    than per-call, so a config read doesn't happen on every glyph decision.
+    """
+    import os
+
+    env = os.environ.get("SIFTD_ASCII")
+    if env is not None:
+        return env.strip().lower() not in ("", "0", "false", "no")
+
+    from siftd.config import get_config
+
+    configured = get_config("ui.ascii")
+    if configured is not None:
+        return configured.strip().lower() not in ("", "0", "false", "no")
+    return None
+
+
 def main(argv=None) -> int:
     _configure_cli_logging()
     _relax_output_encoding()
+    # A valid --color is set before any help render can fire (see
+    # _prescan_color_flag); an invalid value is left to the real parser below,
+    # which reports it as a normal argparse error.
+    from siftd.output.terminal import set_ascii_override, set_color_override
+
+    color_mode = _prescan_color_flag(argv if argv is not None else sys.argv[1:])
+    if color_mode in ("always", "never"):
+        set_color_override(color_mode)
+    set_ascii_override(_resolve_ascii_override())
     # Apply siftd's terminal theme process-wide so every painted surface — status,
     # query, search, show, peek, tables, doctor — renders in one palette. The
     # `ui.theme` config key selects the variant (siftd | nord); an unknown/unset

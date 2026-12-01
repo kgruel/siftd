@@ -25,6 +25,7 @@ All keys can be managed via `siftd config set <key> <value>`.
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `theme` | string | `siftd` | Terminal colour theme (values: siftd, nord); terminal only — does not affect the web UI |
+| `ascii` | bool | — | Force ASCII glyphs instead of Unicode, overriding TTY/locale detection (same effect as SIFTD_ASCII=1; unset auto-detects) |
 
 ## [embed]
 
@@ -132,6 +133,9 @@ All keys can be managed via `siftd config set <key> <value>`.
 | `last_push` | string | — | Timestamp of last confirmed push (managed by siftd) |
 | `last_pull` | string | — | Timestamp of last pull (managed by siftd) |
 | `last_sent` | string | — | Timestamp of last staged delivery (managed by siftd) |
+| `last_push_filters` | string | — | Filter signature that produced last_push (managed by siftd) |
+| `last_pull_filters` | string | — | Filter signature that produced last_pull (managed by siftd) |
+| `last_sent_filters` | string | — | Filter signature that produced last_sent (managed by siftd) |
 | `connect_timeout_s` | int | — | Per-remote connection timeout override |
 | `command_timeout_s` | int | — | Per-remote command timeout override |
 | `strategy` | string | — | Per-remote sync strategy override |
@@ -188,3 +192,24 @@ siftd config append adapters.claude_code.locations ~/.claude/projects
 # Disable update checks
 siftd config set update.check false
 ```
+
+## Terminal output
+
+Settings that shape how siftd renders to a terminal — colour, theme, glyphs,
+and width — in one place:
+
+| Setting | Kind | Effect |
+|---------|------|--------|
+| `ui.theme` | config | Colour palette (`siftd` or `nord`); see the [ui] table above. |
+| `ui.ascii` | config | Force ASCII glyphs instead of Unicode; see the [ui] table above. |
+| `--color auto\|always\|never` | CLI flag | Force colour on/off regardless of TTY/`NO_COLOR` (`auto` is the default: colour on a TTY, off when piped). |
+| `NO_COLOR` | env | Disables colour even on a TTY when set to any non-empty value (https://no-color.org). Overridden by an explicit `--color`. |
+| `SIFTD_ASCII` | env | Force ASCII glyphs instead of Unicode (`1`/`true` to force on, `0`/`false` to force off); overrides `ui.ascii`. |
+| `COLUMNS` / `LINES` | env | Pin the terminal width/height siftd renders to (tables, help, live progress), overriding the detected size. |
+
+Without an explicit override, siftd degrades to ASCII glyphs automatically
+when stdout isn't a TTY (piped output) or can't encode the Unicode glyph set
+(e.g. a non-UTF-8 locale) — `SIFTD_ASCII=1` / `ui.ascii = true` forces that
+degradation even on a capable terminal (a font missing the glyphs despite a
+UTF-8 locale), and `SIFTD_ASCII=0` forces Unicode even where detection would
+otherwise degrade.

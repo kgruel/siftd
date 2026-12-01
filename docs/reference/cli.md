@@ -7,17 +7,43 @@ _Auto-generated from `--help` output._
 ```
 siftd 0.15.1 - Aggregate and query LLM conversation logs
 
-usage: siftd [-h] [--version] [--db PATH] <command> ...
+usage: siftd [-h] [--version] [--db PATH] [--color {auto,always,never}]
+             <command> ...
 
-lanes:
-  EXPLORE   query · search · show · report · peek
-  CURATE    tag · export
-  INGEST    ingest · adapters
-  MAINTAIN  doctor · db · embed
-  SHARE     serve · auth
-  SETUP     install · config
+EXPLORE
+  query   List and filter conversations by metadata
+  search  Search conversations (auto-selects FTS5 or semantic based on
+          embed.backend)
+  show    Read one conversation (or event) in detail
+  report  Run saved SQL reports (parameterized .sql queries)
+  peek    Inspect live sessions from disk (bypasses SQLite)
+CURATE
+  tag     Manage tags: apply, remove, list, rename, delete
+  export  Export conversations as markdown or JSON
+INGEST
+  ingest    Ingest logs from all sources
+  adapters  List discovered adapters
+MAINTAIN
+  doctor  Run health checks and maintenance
+  db      Container-level operations on the siftd database
+  embed   Build and inspect the semantic-search index
+SHARE
+  serve  Start the HTTP team sync server
+  auth   Acquire and manage a bearer token for a remote siftd serve
+SETUP
+  install  Install optional dependencies or bundled components
+  config   View or modify config settings
+
+OPTIONS
+  --version                    show program's version number and exit
+  --db PATH                    Database path (default:
+                               /home/kaygee/.local/share/siftd/siftd.db)
+  --color {auto,always,never}  Colour output: auto (default), always, never
+                               (also: NO_COLOR env)
 
 Run 'siftd <command> --help' for details.
+Config: /home/kaygee/.config/siftd/config.toml (see 'siftd config path') ·
+theme: ui.theme · colour: --color / NO_COLOR · docs/reference/config.md
 Advanced (hidden): backfill, copy, id, migrate, register, session-id, upgrade
 ```
 
@@ -174,8 +200,10 @@ examples:
   siftd search -w myproject "auth flow"           # filter by workspace
   siftd search --since 7d "testing"               # filter by date
   siftd search "design decision" --view thread    # narrative: top conversations
-  siftd search "why X" --around why --turns -2:+2 # window around a phrase match
-  siftd search -l research: "auth flow"           # search within tagged conversations
+  siftd search "why X" --around why --turns -2:+2
+    # window around a phrase match
+  siftd search -l research: "auth flow"
+    # search within tagged conversations
 
 (--context was removed; use --around PHRASE --turns -N:+N)
 ```
@@ -218,7 +246,8 @@ VIEW
   --neighbors       Include prev_event_id/next_event_id in event detail output
 
 IDs may be any unambiguous prefix. Anchors (--from-start / --from-end /
---at-turn / --around) pick a position; --exchanges / --turns set the window around it.
+--at-turn / --around) pick a position; --exchanges / --turns set the window
+around it.
 No anchor shows the whole conversation.
 
 examples:
@@ -307,7 +336,8 @@ examples:
   siftd peek c520 --follow       # follow a live session in real time
   siftd peek --last-response     # output the last assistant response (raw)
 
-NOTE: Session content may contain sensitive information (API keys, credentials, etc.).
+NOTE: Session content may contain sensitive information (API keys, credentials,
+etc.).
 ```
 
 ## siftd tag
@@ -383,10 +413,13 @@ examples:
   siftd tag -r workspace 01HY... proj      # remove from workspace
 
 subcommands:
-  siftd tag apply 01HX... important         # explicit apply (same as positional)
-  siftd tag apply --last important          # apply to most recent via subcommand
+  siftd tag apply 01HX... important
+    # explicit apply (same as positional)
+  siftd tag apply --last important
+    # apply to most recent via subcommand
   siftd tag remove 01HX... important        # explicit remove (same as --remove)
-  siftd tag remove --last important         # remove from most recent via subcommand
+  siftd tag remove --last important
+    # remove from most recent via subcommand
   siftd tag list                            # list all tags
   siftd tag list --prefix research:         # filter by prefix
   siftd tag list research:auth              # show conversations with tag
@@ -395,7 +428,8 @@ subcommands:
   siftd tag delete old-tag --force          # delete with associations
 
 live session tagging:
-  siftd tag --current decision:auth              # auto-detect session, queue tag
+  siftd tag --current decision:auth
+    # auto-detect session, queue tag
   siftd tag --session abc123 decision:auth       # queue tag for session
   siftd tag --session abc123 --exchange 5 key    # queue tag for exchange 5
 ```
@@ -497,8 +531,10 @@ examples:
   siftd ingest -a claude_code       # only run claude_code adapter
   siftd ingest -p ~/logs -p /tmp    # scan additional directories
   siftd ingest --rebuild-fts        # rebuild FTS index from scratch
-  siftd ingest --reparse -a codex_cli   # re-parse unchanged files under the current parser
-  siftd ingest --reparse --force    # ...and replace conversations that would lose user tags
+  siftd ingest --reparse -a codex_cli
+    # re-parse unchanged files under the current parser
+  siftd ingest --reparse --force
+    # ...and replace conversations that would lose user tags
 ```
 
 ## siftd adapters
@@ -548,11 +584,15 @@ examples:
   siftd doctor run                      # run all checks (explicit)
   siftd doctor run ingest-pending       # run specific check
   siftd doctor run check1 check2        # run multiple checks
-  siftd doctor fixes                    # preview the fix commands 'fix' would run (no changes made)
-  siftd doctor fix                      # apply every cached fix for the last run's issues
-  siftd doctor fix --pending-tags       # apply queued session tags to their conversations
+  siftd doctor fixes
+    # preview the fix commands 'fix' would run (no changes made)
+  siftd doctor fix
+    # apply every cached fix for the last run's issues
+  siftd doctor fix --pending-tags
+    # apply queued session tags to their conversations
   siftd doctor fix --pending-tags --discard-unresolved
-                                        # ...and delete the ones that match nothing
+                                        # ...and delete the ones that match
+                                        nothing
   siftd doctor --json                   # output as JSON
   siftd doctor --strict                 # exit 1 on warnings (for CI)
 
@@ -573,8 +613,7 @@ exit codes:
 
 ```
 siftd > db
-Database operations (info, schema-version, backup, restore, vacuum, slice,
-merge, send, receive, remote, push, pull)
+Container-level operations on the siftd database
 
 usage: siftd db [-h] <command> ...
 
@@ -598,8 +637,6 @@ COMMANDS
   remote          Manage sync remotes (add, list, remove)
   push            Push conversations to a sync remote
   pull            Pull conversations from a sync remote
-
-Container-level operations on the siftd database.
 
 Inspection:
   siftd db info                          # database file metadata
@@ -645,7 +682,8 @@ OPTIONS
   --json           Output --status as JSON
 
 Builds the embeddings index that powers semantic search. The backend
-is config-driven (embed.backend); install the local backend or configure a remote
+is config-driven (embed.backend); install the local backend or configure a
+remote
 one with 'siftd install embed'.
 
 examples:
@@ -727,28 +765,17 @@ examples:
 
 ```
 siftd > config
-View or modify config settings
+View or modify config settings. With no sub-command, show the whole file.
 
-usage: siftd config [-h] [--json] [{get,set,path,append,remove,tag-prefixes}]
-                    [key] [value]
+usage: siftd config [-h] <command> ...
 
-ARGUMENTS
-  {get,set,path,append,remove,tag-prefixes}  Action to perform
-  key                                        Config key (dotted path, e.g.,
-                                             serve.host)
-  value                                      Value to use (for 'set', 'append',
-                                             'remove')
+COMMANDS
+  get           Get a config value (the schema default if unset)
+  set           Set a config value
+  append        Append a value to a list-valued config key
+  remove        Remove a value from a list-valued config key
+  path          Show the config file path
+  tag-prefixes  Show the resolved tag-prefix convention table
 
-OPTIONS
-  --json  JSON output (currently used by 'tag-prefixes')
-
-examples:
-  siftd config                        # show all config
-  siftd config path                   # show config file path
-  siftd config get serve.host             # get specific value
-  siftd config set serve.port 9090        # set value
-  siftd config append adapters.claude_code.locations ~/.claude/projects
-  siftd config remove adapters.claude_code.locations ~/.claude/projects
-  siftd config tag-prefixes               # show resolved tag-prefix table
-  siftd config tag-prefixes --json        # same, as JSON
+Run 'siftd config <command> --help' for details.
 ```
