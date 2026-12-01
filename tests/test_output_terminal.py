@@ -154,6 +154,8 @@ class TestPrescanColorFlag:
         from siftd.cli import _prescan_color_flag
 
         assert _prescan_color_flag(["--color=never", "query"]) == "never"
+        assert _prescan_color_flag(["--color", "always", "--color=never", "--help"]) == "never"
+        assert _prescan_color_flag(["--color=never", "search", "--", "--color=always"]) == "never"
 
     def test_absent_is_none(self):
         from siftd.cli import _prescan_color_flag

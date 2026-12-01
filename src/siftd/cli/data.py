@@ -1998,17 +1998,17 @@ def build_data_parser(subparsers) -> None:
   siftd doctor run                      # run all checks (explicit)
   siftd doctor run ingest-pending       # run specific check
   siftd doctor run check1 check2        # run multiple checks
-  siftd doctor fixes                    # preview the fix commands 'fix' would run (no changes made)
-  siftd doctor fix                      # apply every cached fix for the last run's issues
+  siftd doctor fixes                    # preview suggested fixes without applying them
+  siftd doctor fix                      # apply supported fixes from the last check run
   siftd doctor fix --pending-tags       # apply queued session tags to their conversations
   siftd doctor fix --pending-tags --discard-unresolved
                                         # ...and delete the ones that match nothing
   siftd doctor --json                   # output as JSON
   siftd doctor --strict                 # exit 1 on warnings (for CI)
 
-'doctor fix' applies every fix cached from the last run and can be expensive
-(it may re-ingest, rebuild FTS, or rebuild the embeddings index). Run
-'siftd doctor fixes' first to preview what it would do.
+'doctor fix' applies supported cached fixes and can be expensive: it may re-ingest,
+rebuild FTS, or rebuild embeddings. 'doctor fixes' reruns checks, lists suggested
+remedies (including manual steps), and refreshes the cache without applying fixes.
 
 legacy (still supported):
   siftd doctor checks                   # same as 'list'

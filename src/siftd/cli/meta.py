@@ -392,7 +392,7 @@ def cmd_config_get(args) -> int:
     if value is not None:
         print(value)
         return 0
-    default = get_schema_default(args.key)
+    default = str(db_path()) if args.key == "db.path" else get_schema_default(args.key)
     if default is None:
         status.error(
             f"Key not set: {args.key}",
@@ -509,7 +509,7 @@ def cmd_adapters(args) -> int:
         print(json.dumps(out, indent=2))
         return 0
 
-    from siftd.output.table import print_string_table
+    from siftd.output.table import print_table
 
     str_rows = [
         [
@@ -529,7 +529,7 @@ def cmd_adapters(args) -> int:
     # Five columns don't fit a narrow terminal; the mirror inventory and the
     # provenance pair are what adapters can live without, in that order. The
     # name and its locations are the listing.
-    print_string_table(
+    print_table(
         ["name", "origin", "tier", "locations", "mirror"],
         str_rows,
         keep_tail=["locations"],

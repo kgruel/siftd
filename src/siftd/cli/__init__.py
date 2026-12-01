@@ -337,12 +337,15 @@ def _prescan_color_flag(argv: list[str]) -> str | None:
     full parser still declares ``--color`` (for ``--help`` listing and validation
     of a bad value); this prescan only needs to catch a *valid* mode early.
     """
+    mode = None
     for i, tok in enumerate(argv):
+        if tok == "--":
+            break
         if tok == "--color" and i + 1 < len(argv):
-            return argv[i + 1]
-        if tok.startswith("--color="):
-            return tok.split("=", 1)[1]
-    return None
+            mode = argv[i + 1]
+        elif tok.startswith("--color="):
+            mode = tok.split("=", 1)[1]
+    return mode
 
 
 def _resolve_ascii_override() -> bool | None:

@@ -905,8 +905,8 @@ class TestCmdDoctor:
         assert "same as 'fix'" not in out
         fixes_line = _example_text("siftd doctor fixes")
         assert "preview" in fixes_line.lower()
-        # The expensive-fix warning should point back at the preview command.
-        assert "siftd doctor fixes" in out
+        assert "refreshes the cache" in " ".join(out.split())
+        assert "no changes made" not in out
 
 
 class TestDoctorFixPendingTagsRecovery:
