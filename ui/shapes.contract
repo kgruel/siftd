@@ -776,8 +776,13 @@ shape AtlasView
   walk: string[]
   // The names and titles that print at the settled view, and the claim being drawn (its papers).
   labels: AtlasLabel[]
-  // The grains the names' clearings hide at the settled view (none drawn, every one still picked and walked).
+  // The grains the names' clearings hide at the settled view (none drawn, every one still picked and walked), and of
+  // them the kept under a standing sift or a draft (-1 with none standing; 0 whenever the kept are beads: A10).
   hidden: number
+  hiddenKept: number
+  // The number the names that print are filed under (lib/atlas/sources.ts `placedNames`): the canvases are handed it,
+  // so each draw lays exactly these names.
+  names: number
   claim: AtlasClaim
 
 // What the atlas's draw knows, for the journeys (a canvas has no text to read).

@@ -25,7 +25,7 @@ import { placedNames, seen } from './sources';
 import { drawnHalf as drawnHalfFor, hotOf, lensCard, threadsOf } from './lens';
 import { RETICLE as PAN_RETICLE, reticle as panReticle } from '../field/draw';
 import { claimOf, closeClaim } from './claim';
-import { BEADS, BEAD_R, HELD_SIZE, SQUARE_HALF, WHOLE_Z, growOf, veilOf } from './draw-sizes';
+import { BEADS, BEADS_OFF, BEADS_ON, BEAD_R, HELD_SIZE, SQUARE_HALF, WHOLE_Z, growOf, veilOf } from './draw-sizes';
 export { BEADS, BEAD_R, HELD_SIZE, SQUARE_HALF, growOf };
 
 type C = Ctx2D;
@@ -243,31 +243,31 @@ function drawRelief(c: C, P: Paint, G: Ground, v: View, lines: Lines, over = fal
 
 const KNOCK = 2;
 /** Linework already drawn behind every name's box (and 2 px) cleared away: before the grains are laid, so no grain is touched. */
-export function knockOutDrawn(c: C, v: View, seq: number) {
-  for (const l of placedNames(seq)) {
+export function knockOutDrawn(c: C, v: View, seq: number, names = -1) {
+  for (const l of placedNames(seq, names)) {
     const x = Math.round(toPxX(v, l.x)) + l.dx, y = Math.round(toPxY(v, l.y)) + l.dy;
     c.clearRect(x - KNOCK, y - KNOCK, l.w + 2 * KNOCK, l.h + 2 * KNOCK);
   }
 }
 
 /** The map with every name's box (and 2 px) taken out: a clip for linework drawn over the grains. */
-export function knockout(c: C, v: View, seq: number) {
+export function knockout(c: C, v: View, seq: number, names = -1) {
   const r = mapRect(v.w, v.h);
   c.beginPath();
   c.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
-  for (const l of placedNames(seq)) {
+  for (const l of placedNames(seq, names)) {
     const x = Math.round(toPxX(v, l.x)) + l.dx, y = Math.round(toPxY(v, l.y)) + l.dy;
     c.rect(x - KNOCK, y - KNOCK, l.w + 2 * KNOCK, l.h + 2 * KNOCK);
   }
   c.clip('evenodd');
 }
 
-function drawSpotHeights(c: C, P: Paint, a: AtlasData, s: Survey, v: View, scale: number) {
+function drawSpotHeights(c: C, P: Paint, a: AtlasData, s: Survey, v: View, scale: number, names: number) {
   const r = mapRect(v.w, v.h);
   const ink = P.t.ink, floor = P.t.page;
   // Leaders first, under the triangles: from the summit (or a title's grain) to the nearest point of its box.
   c.beginPath();
-  for (const l of placedNames(a.seq)) {
+  for (const l of placedNames(a.seq, names)) {
     const sx = Math.round(toPxX(v, l.x)), sy = Math.round(toPxY(v, l.y));
     const bx = sx + l.dx, by = sy + l.dy;
     const ex = Math.max(bx, Math.min(bx + l.w, sx)), ey = Math.max(by, Math.min(by + l.h, sy));
@@ -409,7 +409,8 @@ function paintOrder(a: AtlasData, t: Targets | undefined): { order: Int32Array; 
 // already landed this frame is not painted again (dense ground at the whole sheet is mostly that).
 let marks = new Int32Array(0), marksW = 0, stamp = 0;
 
-export interface GrainPass { inView: number; beads: boolean; painted: number }
+/** A frame's grains: in view and painted, and of them the kept (a narrow sift's are never hidden: A10). */
+export interface GrainPass { inView: number; beads: boolean; painted: number; keptInView: number; keptPainted: number }
 
 // A name's clearing (names.ts): its box grown by `veilOf` px, laid into a raster of the frame's px each frame (a
 // stamp a frame, as `marks`); a grain whose centre's px lies in it is not drawn at all. Laid from where the names
@@ -417,9 +418,9 @@ export interface GrainPass { inView: number; beads: boolean; painted: number }
 let veil = new Int32Array(0), veilW = 0, veilStamp = 0;
 
 /** The clearings' boxes in a view's px, grown by `veilOf(z)`: where no grain is drawn. */
-export function clearingsIn(v: View, seq: number, z: number): [number, number, number, number][] {
+export function clearingsIn(v: View, seq: number, z: number, names = -1): [number, number, number, number][] {
   const g = veilOf(z), out: [number, number, number, number][] = [];
-  for (const l of placedNames(seq)) {
+  for (const l of placedNames(seq, names)) {
     if (!l.clearing) continue;
     const x = Math.round(toPxX(v, l.x)) + l.dx, y = Math.round(toPxY(v, l.y)) + l.dy;
     out.push([x - g, y - g, x + l.w + g, y + l.h + g]);
@@ -452,11 +453,11 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
   let about = 0, aboutKept = 0;
   for (let p = 0; p < a.n; p++) { const x = X[p]! * k + half, y = Y[p]! * k + halfY; if (x >= x0 && x <= x1 && y >= y0 && y <= y1) about++; }
   for (let q = bounds[5 * COLOURS]!; q < bounds[KEYS]!; q++) { const p = order[q]!, x = X[p]! * k + half, y = Y[p]! * k + halfY; if (x >= x0 && x <= x1 && y >= y0 && y <= y1) aboutKept++; }
-  beadMode = beadMode ? aboutKept <= BEADS * 1.1 : aboutKept <= BEADS * 0.9;
-  heldBeadMode = heldBeadMode ? about <= BEADS * 1.1 : about <= BEADS * 0.9;
+  beadMode = beadMode ? aboutKept <= BEADS_OFF : aboutKept <= BEADS_ON;
+  heldBeadMode = heldBeadMode ? about <= BEADS_OFF : about <= BEADS_ON;
   const beads = beadMode, heldBeads = heldBeadMode && beadMode;
   const px = (q: number) => Math.round(q * scale) / scale;
-  let inView = 0, painted = 0;
+  let inView = 0, painted = 0, keptIn = 0, keptPainted = 0;
   // By Day a kept bead stands 1 px proud: its hard shadow first, one path for them all.
   if (beads && !P.dark && P.cast !== '') {
     c.fillStyle = P.cast;
@@ -496,9 +497,9 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
         for (let q = from; q < to; q++) {
           const p = order[q]!, x = X[p]! * k + half, y = Y[p]! * k + halfY;
           if (x < x0 || x > x1 || y < y0 || y > y1) continue;
-          inView++;
+          inView++; if (kept) keptIn++;
           if (off(x, y)) continue;
-          painted++;
+          painted++; if (kept) keptPainted++;
           c.moveTo(x + R, y); c.arc(x, y, R, 0, TAU);
         }
         c.stroke();
@@ -507,10 +508,10 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
         for (let q = from; q < to; q++) {
           const p = order[q]!, x = X[p]! * k + half, y = Y[p]! * k + halfY;
           if (x < x0 || x > x1 || y < y0 || y > y1) continue;
-          inView++;
+          inView++; if (kept) keptIn++;
           const m = (y < 0 ? 0 : Math.round(y)) * W + (x < 0 ? 0 : Math.round(x));
           if (marks[m] === mark || (veiled && V[m] === vs)) continue;
-          marks[m] = mark; painted++;
+          marks[m] = mark; painted++; if (kept) keptPainted++;
           c.strokeRect(px(x - h) + o, px(y - h) + o, d, d);
         }
       }
@@ -523,9 +524,9 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
       for (let q = from; q < to; q++) {
         const p = order[q]!, x = X[p]! * k + half, y = Y[p]! * k + halfY;
         if (x < x0 || x > x1 || y < y0 || y > y1) continue;
-        inView++;
+        inView++; if (kept) keptIn++;
         if (off(x, y)) continue;
-        painted++;
+        painted++; if (kept) keptPainted++;
         c.moveTo(x + R, y); c.arc(x, y, R, 0, TAU);
       }
       c.fill();
@@ -541,15 +542,15 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
       for (let q = from; q < to; q++) {
         const p = order[q]!, x = X[p]! * k + half, y = Y[p]! * k + halfY;
         if (x < x0 || x > x1 || y < y0 || y > y1) continue;
-        inView++;
+        inView++; if (kept) keptIn++;
         const m = (y < 0 ? 0 : Math.round(y)) * W + (x < 0 ? 0 : Math.round(x));
         if (marks[m] === mark || (veiled && V[m] === vs)) continue;
-        marks[m] = mark; painted++;
+        marks[m] = mark; painted++; if (kept) keptPainted++;
         c.fillRect(px(x - h), px(y - h), d, d);
       }
     }
   }
-  return { inView, beads, painted };
+  return { inView, beads, painted, keptInView: keptIn, keptPainted };
 }
 
 // ---- atlasSheet -----------------------------------------------------------------------------------------
@@ -558,8 +559,11 @@ const sheetLast = { key: '', args: '' };
 let lastCut: Cut | null = null;
 
 export function drawSheet(c: C, args: any[], frame: Frame): boolean {
-  // `heed`: the place of attention the printed names were made with (G4): its name's clearing changes what is drawn.
-  const [seq, fieldSeq, ax, ay, az, vx, vy, vz, glideN, still, stack, draft, heed] = args as [number, number, number, number, number, number, number, number, number, boolean, string, string, number | undefined];
+  // `heed`: the place of attention the printed names were made with (G4); `namesArg`: the number the view filed the
+  // names it prints under (sources.ts `placedNames`), so the draw lays exactly those. Either changes what is drawn,
+  // with no other argument changing: both are in the args' key, so a change asks for a frame.
+  const [seq, fieldSeq, ax, ay, az, vx, vy, vz, glideN, still, stack, draft, heed, namesArg] = args as [number, number, number, number, number, number, number, number, number, boolean, string, string, number | undefined, number | undefined];
+  const names = namesArg ?? -1;
   const a = atlasFor(seq);
   if (!a || a.status !== 'ready' || frame.width <= 2 * COLLAR || frame.height <= 2 * COLLAR) {
     c.clearRect(0, 0, frame.width, frame.height);
@@ -569,16 +573,17 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   const target = viewOf(a.extent, frame.width, frame.height, ax, ay, az, zMaxOf(a, frame.width, frame.height));
   // An args draw only retargets (a glide starts now) and asks for the frame, where the painting is done:
   // a burst of wheel events paints once a frame.
+  const argsKey = `${seq}|${fieldSeq}|${target.cx}|${target.cy}|${target.k}|${vx}|${vy}|${vz}|${stack}|${draft}|${heed ?? -1}|${names}`;
   if (argsOnly(frame)) {
     const g = viewNow(target, glideN, frame.time, still);
-    return g.gliding || `${seq}|${fieldSeq}|${target.cx}|${target.cy}|${target.k}|${vx}|${vy}|${vz}|${stack}|${draft}` !== sheetLast.args;
+    return g.gliding || argsKey !== sheetLast.args;
   }
   const { v, gliding } = viewNow(target, glideN, frame.time, still);
   const dark = schemeOf(c);
-  const key = `${seq}|${fieldSeq}|${v.cx}|${v.cy}|${v.k}|${vx}|${vy}|${vz}|${stack}|${draft}|${dark}|${frame.width}|${frame.height}|${heed ?? -1}`;
+  const key = `${seq}|${fieldSeq}|${v.cx}|${v.cy}|${v.k}|${vx}|${vy}|${vz}|${stack}|${draft}|${dark}|${frame.width}|${frame.height}|${heed ?? -1}|${names}`;
   if (key === sheetLast.key && !whole(frame) && !gliding) return false;
   sheetLast.key = key;
-  sheetLast.args = `${seq}|${fieldSeq}|${target.cx}|${target.cy}|${target.k}|${vx}|${vy}|${vz}|${stack}|${draft}`;
+  sheetLast.args = argsKey;
   seen.draws++;
   const s = surveyOf(a);
   const P = paint(dark, false), G = groundOf(P);
@@ -603,24 +608,26 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   c.restore();
   // Behind a name the linework drawn so far is cleared (the graticule's crosses, contours, a claim's hatch and
   // line): the grains come after, so none is touched.
-  knockOutDrawn(c, v, a.seq);
+  knockOutDrawn(c, v, a.seq, names);
   // The grains, whole: no name covers one (a clearing's are left out whole), so nothing is clipped from them.
   c.save();
   c.beginPath();
   c.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
   c.clip();
   const z = v.k / fitScale(a.extent, frame.width, frame.height);
-  const pass = drawGrains(c, P, a, t, v, z, frame.scale, clearingsIn(v, a.seq, z));
+  const pass = drawGrains(c, P, a, t, v, z, frame.scale, clearingsIn(v, a.seq, z, names));
   c.restore();
   // The hill's top is the figure: the index lines and the summits' rings are stroked again over the grains.
   c.save();
-  knockout(c, v, a.seq);
+  knockout(c, v, a.seq, names);
   drawRelief(c, P, G, v, lines, true);
-  drawSpotHeights(c, P, a, s, v, frame.scale);
+  drawSpotHeights(c, P, a, s, v, frame.scale, names);
   c.restore();
   seen.inView = pass.inView;
   seen.beads = pass.beads;
   seen.painted = pass.painted;
+  seen.keptInView = pass.keptInView;
+  seen.keptPainted = pass.keptPainted;
   seen.awake = gliding ? 1 : 0;
   return gliding;
 }
@@ -635,8 +642,8 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
 const overLast = { key: '' };
 
 export function drawOver(c: C, args: any[], frame: Frame): boolean {
-  const [seq, fieldSeq, ax, ay, az, glideN, still, apx, apy, adown, claim, claimDrag, walked, attendArg] = args as [number, number, number, number, number, number, boolean, number, number, boolean, string, boolean, string, number | undefined];
-  const attend = attendArg ?? -1;
+  const [seq, fieldSeq, ax, ay, az, glideN, still, apx, apy, adown, claim, claimDrag, walked, attendArg, namesArg] = args as [number, number, number, number, number, number, boolean, number, number, boolean, string, boolean, string, number | undefined, number | undefined];
+  const attend = attendArg ?? -1, names = namesArg ?? -1;
   void glideN; void still;
   const a = atlasFor(seq);
   if (!a || a.status !== 'ready') { c.clearRect(0, 0, frame.width, frame.height); overLast.key = ''; return false; }
@@ -647,7 +654,7 @@ export function drawOver(c: C, args: any[], frame: Frame): boolean {
   const t = targetsFor(fieldSeq);
   // The keys' walk names a grain (`j`, `k`); else the pointer picks one.
   const hot = !v || adown ? -1 : walked !== '' ? a.index.get(walked) ?? -1 : hotOf(a, t, view, apx, apy);
-  const key = `${seq}|${fieldSeq}|${view.cx}|${view.cy}|${view.k}|${hot}|${claim}|${claimDrag}|${frame.width}|${frame.height}|${v ? 1 : 0}|${attend}`;
+  const key = `${seq}|${fieldSeq}|${view.cx}|${view.cy}|${view.k}|${hot}|${claim}|${claimDrag}|${frame.width}|${frame.height}|${v ? 1 : 0}|${attend}|${names}`;
   if (argsOnly(frame) && key !== overLast.key) return true;
   if (key === overLast.key && !whole(frame)) return gliding();
   overLast.key = key;
@@ -656,7 +663,7 @@ export function drawOver(c: C, args: any[], frame: Frame): boolean {
   const P = paint(dark, false), G = groundOf(P);
   c.clearRect(0, 0, frame.width, frame.height);
   c.save();
-  knockout(c, view, a.seq);
+  knockout(c, view, a.seq, names);
   if (claim !== '') {
     // While drawn, the stroke as the hand made it; let go, the claim as it is written (closed, simplified, or a box).
     const poly = claimDrag ? claimOf(claim) : closeClaim(claimOf(claim));
@@ -673,7 +680,7 @@ export function drawOver(c: C, args: any[], frame: Frame): boolean {
   // its threads stay out from behind the names, its reticle and itself do not.
   const z = view.k / fitScale(a.extent, frame.width, frame.height);
   const hx = hot >= 0 ? Math.round(toPxX(view, a.x[hot]!)) : 0, hy = hot >= 0 ? Math.round(toPxY(view, a.y[hot]!)) : 0;
-  const under = hot >= 0 && clearingsIn(view, a.seq, z).some((b) => hx >= b[0] && hx <= b[2] && hy >= b[1] && hy <= b[3]);
+  const under = hot >= 0 && clearingsIn(view, a.seq, z, names).some((b) => hx >= b[0] && hx <= b[2] && hy >= b[1] && hy <= b[3]);
   if (hot >= 0) drawThreads(c, P, a, t, view, hot);
   if (hot >= 0 && !under) drawLoupe(c, P, a, t, view, hot, z);
   c.restore();

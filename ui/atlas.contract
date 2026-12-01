@@ -254,9 +254,9 @@ component AtlasPage
               cursor=(claimDrag or claiming ? "crosshair" : adown ? "grabbing" : at.near ? "pointer" : "grab")
               role="application" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown + - 0" aria-label=`The survey sheet: ${plural(atlas.points, "conversation", "conversations")} placed by meaning, ${plural(atlas.places.length, "place", "places")}. Arrows pan, plus and minus zoom, zero shows the whole sheet; the gazetteer beside it walks the places.`
               testId="atlas-ground"
-              canvas surface=atlasSheet(atlas.seq, sieve.fieldSeq, ax, ay, az, vx, vy, vz, glideN, still, stack, draft, atlas.heed)
+              canvas surface=atlasSheet(atlas.seq, sieve.fieldSeq, ax, ay, az, vx, vy, vz, glideN, still, stack, draft, atlas.heed, atlas.names)
                 position="absolute" left=0 top=0 width=aw height=ah min-height=0 pointer-events="none" aria-hidden=true color="ink" testId="atlas-grains"
-              canvas surface=atlasOver(atlas.seq, sieve.fieldSeq, ax, ay, az, glideN, still, (overName ? -1 : apx), apy, adown, claim, claimDrag, walked, attend)
+              canvas surface=atlasOver(atlas.seq, sieve.fieldSeq, ax, ay, az, glideN, still, (overName ? -1 : apx), apy, adown, claim, claimDrag, walked, attend, atlas.names)
                 position="absolute" left=0 top=0 width=aw height=ah min-height=0 pointer-events="none" aria-hidden=true color="ink" testId="atlas-over"
               // The names, inside the neatline: each block's translate from its anchor and the view, whole px.
               view position="absolute" left=18 top=18 width=max(0, aw - 36) height=max(0, ah - 36) overflow="hidden" pointer-events="none" aria-hidden=true testId="atlas-names"
@@ -423,8 +423,9 @@ component AtlasPage
               svg width=28 height=12 viewBox="0 0 28 12" flex="none" margin-top=1 aria-hidden=true
                 path d="M0 1h2v2h-2zM3 7h2v2h-2zM1 10h2v2h-2zM5 2h2v2h-2zM23 0h2v2h-2zM26 4h2v2h-2zM22 8h2v2h-2zM25 10h2v2h-2zM10 0h2v2h-2zM17 10h2v2h-2z" fill="var(--ore.lapis)"
                 path d="M9 6H13M15 6H19" fill="none" stroke="var(--ink.soft)" stroke-width=2
-              // One line at every view (36 characters at most), so nothing in the margin moves.
-              text (atlas.hidden > 0 ? `a name's clearing: ${grouped(atlas.hidden)} hidden here` : "a name's clearing: none here") class=Fact font-size=11 line-height="14px" height=14 color="ink.soft" white-space="nowrap" testId="atlas-clearing"
+              // One line at every view (36 characters at most), so nothing in the margin moves. Under a standing sift or a
+              // draft it says how many of the hidden the sift keeps (none while the kept are beads: A10).
+              text (atlas.hidden == 0 ? "a name's clearing: none here" : atlas.hiddenKept >= 0 ? `clearing: ${grouped(atlas.hidden)} hidden · ${atlas.hiddenKept > 0 ? grouped(atlas.hiddenKept) : "none"} kept` : `a name's clearing: ${grouped(atlas.hidden)} hidden here`) class=Fact font-size=11 line-height="14px" height=14 color="ink.soft" white-space="nowrap" testId="atlas-clearing"
             column gap=2 padding="5px 0 0" border-top="1px solid var(--line)"
               text atlas.datum class=Stamp color="ink.soft" testId="atlas-datum"
               if atlas.kept10 != ""

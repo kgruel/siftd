@@ -22,7 +22,7 @@ import { CLEARING_HIDES, KEYS_BOX, figureOf, labelsAt, ownersOf, placeNames, wor
 import { eachIn } from '../field/grid';
 import { groundsOf } from './relief';
 import { corpusOf, costSteps, keeps, surveyOf, UNPRICED, zMaxOf, type Survey } from './sheet';
-import { BEAD_R, SQUARE_HALF, growOf, veilOf } from './draw-sizes';
+import { BEAD_R, BEADS_OFF, SQUARE_HALF, growOf, veilOf } from './draw-sizes';
 import { drawnHalf, hotOf, lensCard, placeCard, ON_GRAIN, threadsOf } from './lens';
 import { COLLAR, fitScale, frameBox, mapRect, toPxX, toPxY, toSheetX, toSheetY, viewOf, type View } from './view';
 
@@ -31,7 +31,7 @@ type AtlasPlace = AtlasView['places'][number];
 type Lens = Result<'atlasLens'>;
 
 /** What the draw has done, for the probe. */
-export const seen = { draws: 0, awake: 0, overDraws: 0, inView: 0, painted: 0, beads: false, segments: 0, hot: '', labels: 0 };
+export const seen = { draws: 0, awake: 0, overDraws: 0, inView: 0, painted: 0, keptInView: 0, keptPainted: 0, beads: false, segments: 0, hot: '', labels: 0 };
 
 /** The line the sheet says when it has nothing to draw, and the command it names. */
 export function sayOf(status: string, hint: string): { said: string; run: string } {
@@ -208,25 +208,92 @@ const titleOf = (c: Conversation): string => (c.opening !== '' ? c.opening.slice
 
 const NO_CLAIM: AtlasView['claim'] = { ...NO_PAPERS, labs: [] };
 
-/** The names as last placed (at the settled view), for the draw: it knocks the linework out behind them, leaves a clearing's grains out, and leads each to its summit. */
-let placed: { seq: number; labels: Label[] } = { seq: -1, labels: [] };
-export const placedNames = (seq: number): Label[] => (placed.seq === seq ? placed.labels : []);
+/**
+ * The names the view printed, for the draw: it knocks the linework out behind them, leaves a clearing's grains out,
+ * and leads each to its summit. Each set the view prints is filed under a number (`AtlasView.names`, the same number
+ * for the same names) and the canvases are handed that number, so a draw lays exactly the names the view shows,
+ * whichever of the two runs first (an attended name, or a narrow sift's names, change the set with no other argument
+ * of the draw changing).
+ */
+const placed: { id: number; seq: number; sig: string; labels: Label[] }[] = [];
+let placedLast = 0;
+function fileNames(seq: number, labels: Label[]): number {
+  const sig = labels.map((l) => `${l.key}:${l.dx},${l.dy},${l.w},${l.h},${l.clearing ? 1 : 0}`).join('|');
+  const hit = placed.find((e) => e.seq === seq && e.sig === sig);
+  if (hit) { hit.labels = labels; return hit.id; }
+  placed.push({ id: ++placedLast, seq, sig, labels });
+  if (placed.length > 16) placed.shift();
+  return placedLast;
+}
+/** The names filed under `id` (the latest filed when none is given) on survey `seq`. */
+export const placedNames = (seq: number, id = -1): Label[] => {
+  const e = id >= 0 ? placed.find((q) => q.id === id) : placed[placed.length - 1];
+  return e && e.seq === seq ? e.labels : [];
+};
+
+/** A clearing's box in a view's px, grown by its veil `g`: a grain whose centre's px (rounded) lies inside is not drawn. */
+export function veilBox(l: Label, v: View, g: number): [number, number, number, number] {
+  const x0 = Math.round(toPxX(v, l.x)) + l.dx - g, y0 = Math.round(toPxY(v, l.y)) + l.dy - g;
+  return [x0, y0, x0 + l.w + 2 * g, y0 + l.h + 2 * g];
+}
 
 /**
- * How many grains the printed clearings hide in a view: every grain of the survey (kept or held, so a sift changes
- * nothing) whose centre's px lies within `veilOf(z)` of a clearing's box, as the draw leaves them out.
+ * How many grains the printed clearings hide in a view: every grain of the survey (kept or held) whose centre's px
+ * lies within `veilOf(z)` of a clearing's box, as the draw leaves them out.
  */
 export function hiddenIn(s: Survey, labels: readonly Label[], v: View, z: number): number {
   const g = veilOf(z), X = s.hits.x, Y = s.hits.y, seen = new Set<number>();
   for (const l of labels) {
     if (!l.clearing) continue;
-    const x0 = Math.round(toPxX(v, l.x)) + l.dx - g, y0 = Math.round(toPxY(v, l.y)) + l.dy - g, x1 = x0 + l.w + 2 * g, y1 = y0 + l.h + 2 * g;
+    const [x0, y0, x1, y1] = veilBox(l, v, g);
     eachIn(s.hits, toSheetX(v, x0 - 1), toSheetY(v, y0 - 1), toSheetX(v, x1 + 1), toSheetY(v, y1 + 1), (p) => {
       const px = Math.round(toPxX(v, X[p]!)), py = Math.round(toPxY(v, Y[p]!));
       if (px >= x0 && px <= x1 && py >= y0 && py <= y1) seen.add(p);
     });
   }
   return seen.size;
+}
+
+/**
+ * The kept grains in a view as the draw counts them for its beads (draw.ts `drawGrains`): every grain the sift keeps
+ * (all of them before it answers) whose centre lies within the map and 6 px round it, as rounded px.
+ */
+export function keptPx(a: AtlasData, t: Targets | undefined, v: View): { x: Int32Array; y: Int32Array; n: number } {
+  const r = mapRect(v.w, v.h), x0 = r.x0 - 6, x1 = r.x1 + 6, y0 = r.y0 - 6, y1 = r.y1 + 6;
+  const of = t ? corpusOf(a, t) : null, half = v.w / 2 - v.cx * v.k, halfY = v.h / 2 - v.cy * v.k;
+  const xs: number[] = [], ys: number[] = [];
+  for (let p = 0; p < a.n; p++) {
+    if (t) { const i = of![p]!; if (i < 0 || t.f[i]! & HELD) continue; }
+    const x = a.x[p]! * v.k + half, y = a.y[p]! * v.k + halfY;
+    if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+    xs.push(Math.round(x)); ys.push(Math.round(y));
+  }
+  return { x: Int32Array.from(xs), y: Int32Array.from(ys), n: xs.length };
+}
+
+/** How many of the kept (`keptPx`) lie under a box (px, inclusive), and whether any does (`stop` 1). */
+const keptUnder = (k: ReturnType<typeof keptPx>, b: readonly number[], stop = Infinity): number => {
+  let n = 0;
+  for (let i = 0; i < k.n && n < stop; i++) if (k.x[i]! >= b[0]! && k.x[i]! <= b[2]! && k.y[i]! >= b[1]! && k.y[i]! <= b[3]!) n++;
+  return n;
+};
+
+/**
+ * A narrow sift's kept grains are never hidden (A10). While the kept are drawn as beads (BEADS_OFF or fewer kept in
+ * view, so whichever way the draw's hysteresis stands), a name whose clearing would hide a kept grain is not printed
+ * at this view: the names that print are the unsifted ones, each in its own box, less those. Under a broader sift
+ * nothing steps down. Returns the names that print and how many kept grains their clearings hide.
+ */
+export function siftedNames(labels: readonly Label[], kept: ReturnType<typeof keptPx>, v: View, g: number): { labels: Label[]; keptHidden: number } {
+  const narrow = kept.n <= BEADS_OFF;
+  const out = narrow ? labels.filter((l) => !l.clearing || keptUnder(kept, veilBox(l, v, g), 1) === 0) : [...labels];
+  const under = new Set<number>();
+  for (const l of out) {
+    if (!l.clearing) continue;
+    const b = veilBox(l, v, g);
+    for (let i = 0; i < kept.n; i++) if (kept.x[i]! >= b[0] && kept.x[i]! <= b[2] && kept.y[i]! >= b[1] && kept.y[i]! <= b[3]) under.add(i);
+  }
+  return { labels: out, keptHidden: under.size };
 }
 
 export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, w: number, h: number, vx: number, vy: number, vz: number, claim: string, stack: string, draft: string, attend = -1): AtlasView {
@@ -239,7 +306,7 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
   let walk: string[] = [];
   let inView = '';
   let inViewKept = 0;
-  let hidden = 0;
+  let hidden = 0, hiddenKept = -1, names = 0;
   if (ready && w > 0 && h > 0) {
     const v = viewOf(a.extent, w, h, vx, vy, vz, zMaxOf(a, w, h));
     const z = v.k / fitScale(a.extent, w, h);
@@ -247,21 +314,25 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     walk = walking;
     // Where the names stand is the survey's, the size's and the zoom's (and, at the view's edge, the view's); only
     // whether a name is in the sift is the sift's.
-    const names = namesFor(a, s!, w, h, v, z);
+    const zoomNames = namesFor(a, s!, w, h, v, z);
     const chance = named.fixed ? null : { places: named.ins, pieces: piecesOf(a, s!), veil: veilOf(z), cap: CLEARING_HIDES, prior: viewed.key === named.key ? viewed.labels : [] };
-    const printed = labelsAt(v, names, grains, z, s!.hits, footOf(z), chance);
-    const zoom = new Map(names.map((l) => [l.place, l]));
+    const printed = labelsAt(v, zoomNames, grains, z, s!.hits, footOf(z), chance);
+    const zoom = new Map(zoomNames.map((l) => [l.place, l]));
     viewed = { key: named.key, labels: printed.filter((l) => l.kind === 'place' && zoom.get(l.place) !== l) };
     // The place of attention (G4) is to print ahead of every other name while it has it (names.ts `precede`, tested).
     // NOT YET ON: in the browser the sheet's canvas went on drawing grains and lines under the attended name's
     // clearing (reports/atlas-ground-r3b.md), and text never stands on grains. `attend` reaches here and is echoed as
     // `heed`; switching it on is `precede(v, printed, heeded, …)` in place of `printed` once the draw honours it.
     const shown = printed;
-    const at = shown.map((l) => (l.kind !== 'place' || on.has(l.place) === l.on ? l : { ...l, on: on.has(l.place) }));
-    placed = { seq: a.seq, labels: at };
-    hidden = hiddenIn(s!, at, v, z);
-    // The names answer the sift: under a standing sift or a draft, kept of size; a place keeping nothing is quiet.
+    // Under a standing sift or a draft, a narrow sift's kept grains are never hidden (A10): a name whose clearing
+    // would hide one does not print here; the rest stand where they stood.
     const sifted = stack !== '' || draft !== '', keptIn = new Map(places.map((p) => [p.id, p]));
+    const sift = sifted ? siftedNames(shown, keptPx(a, t, v), v, veilOf(z)) : null;
+    const at = (sift ? sift.labels : shown).map((l) => (l.kind !== 'place' || on.has(l.place) === l.on ? l : { ...l, on: on.has(l.place) }));
+    names = fileNames(a.seq, at);
+    hidden = hiddenIn(s!, at, v, z);
+    hiddenKept = sift ? sift.keptHidden : -1;
+    // The names answer the sift: under a standing sift or a draft, kept of size; a place keeping nothing is quiet.
     labels = at.map((l) => {
       const p = keptIn.get(l.place), kept = p ? p.kept : 0, size = p ? p.size : 0;
       return {
@@ -318,6 +389,8 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     walk,
     labels,
     hidden,
+    hiddenKept,
+    names,
     heed: attend,
     claim: { token: papers.token, count: papers.count, kept: papers.kept, cost: papers.cost, squares: papers.squares, labs: papers.labs },
   };

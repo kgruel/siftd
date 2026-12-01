@@ -12,7 +12,7 @@ import { buildGrid } from '../lib/field/grid';
 import { claimOf, closeClaim, papersOf } from '../lib/atlas/claim';
 import { CLAIM_MAX, claimToken, inPolygon, readAtlasToken } from '../lib/atlas/mesh';
 import { corpusOf, costSteps, keeps, UNPRICED } from '../lib/atlas/sheet';
-import { blot, claimsIn, drawAttention, drawGrains, heldOf, CONTOUR, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
+import { blot, claimsIn, clearingsIn, drawAttention, drawGrains, heldOf, CONTOUR, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
 import { paint } from '../lib/field/palette';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -588,7 +588,7 @@ test('the place of attention: every one of its grains in view ringed in pyrite, 
   for (const [x, y, w, h] of rects) expect([3, 4, 5].some((p) => Math.abs(x! + w! / 2 - toPxX(v, a.x[p]!)) < 1e-6 && Math.abs(y! + h! / 2 - toPxY(v, a.y[p]!)) < 1e-6)).toBe(true);
 });
 
-test('a sift never moves a name: the names stand where the survey, the size and the zoom put them', () => {
+test('a sift never moves a name: the names that print under it are the unsifted ones, each in its own box, or fewer', () => {
   const a = toAtlas(WIRE, 23);
   const t = blankTargets(5);
   (t as { ids: readonly string[] }).ids = ['b1', 'a1', 'a2', 'a3', 'x'];
@@ -597,8 +597,62 @@ test('a sift never moves a name: the names stand where the survey, the size and 
     sheetView(a, tt, null, 1000, 700, -1, -1, 1, claim, stack, draft).labels.filter((l) => l.kind === 'place').map((l) => [l.key, l.dx, l.dy, l.w, l.h]);
   const whole = at(undefined);
   expect(whole.length).toBeGreaterThan(0);
+  // Names on open ground are untouched by any sift.
   expect(at(t)).toEqual(whole);
   expect(at(t, '-0.9,-0.5,0.2,-0.5,0.2,0.5', 'by:anthropic|7d', 'in:siftd')).toEqual(whole);
+  // On a sheet with a clearing: under a narrow sift that keeps a grain under it, that name steps down and no other
+  // moves; under a broad one nothing steps down.
+  const b = toAtlas(blockWire(), 43);
+  const box = (tt: ReturnType<typeof blankTargets> | undefined, stack: string) => sheetView(b, tt, null, 1000, 700, -1, -1, 1, '', stack, '').labels.filter((l) => l.kind === 'place').map((l) => JSON.stringify([l.key, l.dx, l.dy, l.w, l.h]));
+  const plain = box(undefined, '');
+  for (const tt of [keptOf(b, underClearing(b).slice(0, 3)), keptOf(b, b.ids.slice())]) for (const l of box(tt, '7d')) expect(plain).toContain(l);
+  expect(box(keptOf(b, underClearing(b).slice(0, 3)), '7d').length).toBe(plain.length - 1);
+  expect(box(keptOf(b, b.ids.slice()), '7d')).toEqual(plain);
+});
+
+/** Targets keeping exactly `ids` (every other grain of the sheet held). */
+function keptOf(a: ReturnType<typeof toAtlas>, ids: string[]) {
+  const t = blankTargets(ids.length);
+  (t as { ids: readonly string[] }).ids = ids;
+  return t;
+}
+/** The grains under the unsifted sheet's clearings at the whole view (1000 by 700), as the draw leaves them out. */
+function underClearing(a: ReturnType<typeof toAtlas>): string[] {
+  const view = sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '');
+  const v = viewOf(a.extent, 1000, 700, -1, -1, 1), g = veilOf(1), out: string[] = [];
+  for (let p = 0; p < a.n; p++) {
+    const px = Math.round(toPxX(v, a.x[p]!)), py = Math.round(toPxY(v, a.y[p]!));
+    if (view.labels.some((l) => { if (!l.clearing) return false; const x0 = Math.round(toPxX(v, l.x)) + l.dx, y0 = Math.round(toPxY(v, l.y)) + l.dy; return px >= x0 - g && px <= x0 + l.w + g && py >= y0 - g && py <= y0 + l.h + g; })) out.push(a.ids[p]!);
+  }
+  return out;
+}
+
+test('a narrow sift’s kept grains are never hidden: every kept bead in view is painted, and the legend says how many kept a broad one hides', () => {
+  const a = toAtlas(blockWire(), 44);
+  const under = underClearing(a);
+  expect(under.length).toBeGreaterThan(3);
+  const v = viewOf(a.extent, 1000, 700, -1, -1, 1);
+  const ctx: any = new Proxy({ fillStyle: '', strokeStyle: '', lineWidth: 1 }, {
+    get(target, k) { if (k in target) return (target as any)[k]; return () => {}; },
+    set(target, k, val) { (target as any)[k] = val; return true; },
+  });
+  // Narrow: three kept under the clearing and one on the island. Every one of them is painted, as beads.
+  const narrow = keptOf(a, [...under.slice(0, 3), 's0']);
+  const sifted = sheetView(a, narrow, null, 1000, 700, -1, -1, 1, '', '7d', '');
+  expect(sifted.hiddenKept).toBe(0);
+  const pass = drawGrains(ctx, paint(false), a, narrow, v, 1, 1, clearingsIn(v, a.seq, 1, sifted.names));
+  expect(pass.beads).toBe(true);
+  expect(pass.keptInView).toBe(4);
+  expect(pass.keptPainted).toBe(pass.keptInView);
+  // A draft is a sift too.
+  expect(sheetView(a, narrow, null, 1000, 700, -1, -1, 1, '', '', 'in:siftd').labels.length).toBe(sifted.labels.length);
+  // Broad (every grain kept, past the beads' count): the clearings stand, and the legend counts the kept they hide.
+  const broad = keptOf(a, a.ids.slice());
+  const wide = sheetView(a, broad, null, 1000, 700, -1, -1, 1, '', '7d', '');
+  expect(wide.hidden).toBeGreaterThan(0);
+  expect(wide.hiddenKept).toBe(wide.hidden);
+  // With no sift standing the legend says nothing of the kept.
+  expect(sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '').hiddenKept).toBe(-1);
 });
 
 test('the sheet says how much of the archive is on it: the surveyed of all, the kept it can show, the rest', () => {
