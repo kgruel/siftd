@@ -119,7 +119,8 @@ function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Convers
   const steps = t ? costSteps(t.cost) : null;
   const cand: { p: number; cost: number }[] = [];
   const unpriced: number[] = [];
-  const count = new Map<number, number>();
+  // The kept in view by place: a count by cluster id (ids are whole numbers from 0; a larger one is counted aside).
+  const count = new Int32Array(a.clusters.length + 1), aside = new Map<number, number>();
   let inView = 0;
   for (let p = 0; p < a.n; p++) {
     const x = a.x[p]!, y = a.y[p]!;
@@ -129,14 +130,16 @@ function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Convers
     const i = of ? of[p]! : -1;
     const kept = !t || (i >= 0 && !(t.f[i]! & HELD));
     const c = a.cluster[p]!;
-    if (c >= 0 && kept) count.set(c, (count.get(c) ?? 0) + 1);
+    if (c >= 0 && kept) { if (c < count.length) count[c]!++; else aside.set(c, (aside.get(c) ?? 0) + 1); }
     if (!t || !kept) continue;
     if (!Number.isFinite(t.cost[i]!)) { unpriced.push(p); continue; }
     cand.push({ p, cost: t.cost[i]! });
   }
   cand.sort((p, q) => q.cost - p.cost || p.p - q.p);
+  // The most kept, the lowest id of equals.
   let most = -1, mostN = 0;
-  for (const [c, n] of count) if (n > mostN || (n === mostN && c < most)) { most = c; mostN = n; }
+  for (let c = 0; c < count.length; c++) if (count[c]! > mostN) { most = c; mostN = count[c]!; }
+  for (const [c, n] of aside) if (n > mostN || (n === mostN && c < most)) { most = c; mostN = n; }
   const grains: GrainIn[] = [];
   for (const { p, cost } of cand.slice(0, 40)) {
     const i = of![p]!, c = corpus?.[i];
@@ -180,10 +183,23 @@ function piecesOf(a: AtlasData, s: Survey): Pieces | null {
 let named: { key: string; names: Label[]; ins: PlaceIn[]; fixed: boolean } = { key: '', names: [], ins: [], fixed: true };
 /** The names the view's own chance printed at the last settle, at the zoom `key` names. */
 let viewed: { key: string; labels: Label[] } = { key: '', labels: [] };
+/**
+ * The zooms placed lately, the latest last (NAMED_KEPT of them): a zoom returned to (a wheel run back to the whole
+ * sheet, `+` then `-`) is not placed again. The key is all a placement reads: the survey, the sheet's size, the zoom.
+ */
+const NAMED_KEPT = 12;
+const namedKept: (typeof named)[] = [];
 
 export function namesFor(a: AtlasData, s: Survey, w: number, h: number, v: View, z: number): Label[] {
   const key = `${a.seq}|${w}|${h}|${v.k}`;
   if (named.key === key) return named.names;
+  const again = namedKept.findIndex((e) => e.key === key);
+  if (again >= 0) {
+    named = namedKept[again]!;
+    namedKept.splice(again, 1);
+    namedKept.push(named);
+    return named.names;
+  }
   const e = a.extent, hw = (w - 2 * COLLAR) / (2 * v.k), hh = (h - 2 * COLLAR) / (2 * v.k);
   const bound: [number, number, number, number] = [Math.min(e.cx - e.hx, e.cx - hw), Math.min(e.cy - e.hy, e.cy - hh), Math.max(e.cx + e.hx, e.cx + hw), Math.max(e.cy + e.hy, e.cy + hh)];
   const fixed = hw >= e.hx * (1 - 1e-9) && hh >= e.hy * (1 - 1e-9);
@@ -199,6 +215,8 @@ export function namesFor(a: AtlasData, s: Survey, w: number, h: number, v: View,
     ins.push({ id: c.id, name: c.name, workspace: c.workspace?.name ?? '', size: c.size, x, y, island: s.relief.islands.get(c.id) ?? -1 - c.id, token: placeToken(c.id, a.survey), on: false, big: big.has(c.id) });
   }
   named = { key, names: placeNames(v.k, bound, ins, s.hits, footOf(z), pieces, keys, veilOf(z)), ins, fixed };
+  namedKept.push(named);
+  if (namedKept.length > NAMED_KEPT) namedKept.shift();
   return named.names;
 }
 
@@ -284,16 +302,19 @@ export function keptPx(a: AtlasData, t: Targets | undefined, v: View, z = 1): { 
   const r = mapRect(v.w, v.h), x0 = r.x0 - 6, x1 = r.x1 + 6, y0 = r.y0 - 6, y1 = r.y1 + 6;
   const of = t ? corpusOf(a, t) : null, half = v.w / 2 - v.cx * v.k, halfY = v.h / 2 - v.cy * v.k;
   const steps = t ? costSteps(t.cost) : null, grow = growOf(z);
-  const xs: number[] = [], ys: number[] = [], cxs: number[] = [], cys: number[] = [], rs: number[] = [];
+  // Room for every grain, cut to those in view (no list grown a grain at a time).
+  const xs = new Int32Array(a.n), ys = new Int32Array(a.n), cxs = new Float64Array(a.n), cys = new Float64Array(a.n), rs = new Float64Array(a.n);
+  let n = 0;
   for (let p = 0; p < a.n; p++) {
     if (t) { const i = of![p]!; if (i < 0 || t.f[i]! & HELD) continue; }
     const x = a.x[p]! * v.k + half, y = a.y[p]! * v.k + halfY;
     if (x < x0 || x > x1 || y < y0 || y > y1) continue;
     const st = steps ? steps[of![p]!]! : 0;
-    xs.push(Math.round(x)); ys.push(Math.round(y)); cxs.push(x); cys.push(y);
-    rs.push(st === UNPRICED ? Math.max(1.2, BEAD_R[1]! * grow - 0.5) + 0.5 : BEAD_R[st]! * grow);
+    xs[n] = Math.round(x); ys[n] = Math.round(y); cxs[n] = x; cys[n] = y;
+    rs[n] = st === UNPRICED ? Math.max(1.2, BEAD_R[1]! * grow - 0.5) + 0.5 : BEAD_R[st]! * grow;
+    n++;
   }
-  return { x: Int32Array.from(xs), y: Int32Array.from(ys), cx: Float64Array.from(cxs), cy: Float64Array.from(cys), r: Float64Array.from(rs), n: xs.length };
+  return { x: xs.subarray(0, n), y: ys.subarray(0, n), cx: cxs.subarray(0, n), cy: cys.subarray(0, n), r: rs.subarray(0, n), n };
 }
 
 /** Whether a disc (px) meets a box (px): the box's nearest point to its centre lies inside it. */
@@ -324,13 +345,23 @@ export function siftedNames(labels: readonly Label[], kept: ReturnType<typeof ke
 
 /** How many kept grains the printed clearings hide: those whose rounded centre lies in a clearing's box and veil. */
 export function keptHiddenIn(labels: readonly Label[], kept: ReturnType<typeof keptPx>, v: View, g: number): number {
-  const under = new Set<number>();
-  for (const l of labels) {
-    if (!l.clearing) continue;
-    const b = veilBox(l, v, g);
-    for (let i = 0; i < kept.n; i++) if (kept.x[i]! >= b[0] && kept.x[i]! <= b[2] && kept.y[i]! >= b[1] && kept.y[i]! <= b[3]) under.add(i);
+  const boxes = labels.filter((l) => l.clearing).map((l) => veilBox(l, v, g));
+  if (boxes.length === 0) return 0;
+  // Each kept grain once, in any box. A grain's px are whole, so the boxes over each whole row y (those from
+  // ceil(top) to floor(bottom)) are all a grain on that row is tested against.
+  let y0 = Infinity, y1 = -Infinity;
+  for (const b of boxes) { y0 = Math.min(y0, Math.ceil(b[1])); y1 = Math.max(y1, Math.floor(b[3])); }
+  if (y1 < y0) return 0;
+  const over: (readonly number[])[][] = Array.from({ length: y1 - y0 + 1 }, () => []);
+  for (const b of boxes) for (let y = Math.ceil(b[1]); y <= Math.floor(b[3]); y++) over[y - y0]!.push(b);
+  let under = 0;
+  for (let i = 0; i < kept.n; i++) {
+    const y = kept.y[i]!;
+    if (y < y0 || y > y1) continue;
+    const x = kept.x[i]!;
+    for (const b of over[y - y0]!) if (x >= b[0] && x <= b[2]) { under++; break; }
   }
-  return under.size;
+  return under;
 }
 
 export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, w: number, h: number, vx: number, vy: number, vz: number, claim: string, stack: string, draft: string, attend = -1, ahead = attend): AtlasView {

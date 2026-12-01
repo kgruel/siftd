@@ -945,3 +945,14 @@ test('a title is fitted to the room found for it: whole, or its first words whol
   expect(isPreamble('<div class="x"> hello there friend')).toBe(false);
   expect(titled('Fix the warmup in the scheduler')).toBe(true);
 });
+
+test('a zoom returned to prints what it printed when first placed (the last zooms placed are kept, not placed again)', () => {
+  const a = toAtlas(WIRE, 61);
+  const at = (z: number, attend = -1) => JSON.stringify(sheetView(a, undefined, null, 1000, 700, -1, -1, z, '', '', '', attend, attend).labels);
+  const first = [1, 1.7, 2.4, 3.3].map((z) => at(z));
+  // Out and back, and again with a place held: each zoom as it was, whatever came between.
+  expect([3.3, 2.4, 1.7, 1].map((z) => at(z))).toEqual([...first].reverse());
+  const held = at(1.7, 0);
+  // The same as on a survey never placed before (nothing kept for it).
+  expect(JSON.stringify(sheetView(toAtlas(WIRE, 62), undefined, null, 1000, 700, -1, -1, 1.7, '', '', '', 0, 0).labels)).toBe(held);
+});

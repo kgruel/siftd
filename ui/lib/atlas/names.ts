@@ -288,6 +288,25 @@ class Room {
 
 /** The occupancy's rows (px): a grain is counted up to a row nearer across, never nearer along. */
 export const ROW = 2;
+/** An occupancy's rows are indexed by about this many buckets across its grains, each at least BUCKET_MIN px wide. */
+const BUCKETS = 64, BUCKET_MIN = 8;
+
+/**
+ * The grains' indices in order of x (ties by index), made once for each array of xs (a survey's hit grid does not
+ * change once made). An Occupancy files a row's grains in this order, and a grain's px (x times a positive scale
+ * plus an offset, then as a 32-bit float) never decreases as x increases, so every row comes out sorted with no
+ * sort, the same values in the same order as sorting them.
+ */
+const byX = new WeakMap<object, Int32Array>();
+function xOrder(xs: ArrayLike<number>, n: number): Int32Array {
+  const hit = byX.get(xs as object);
+  if (hit && hit.length === n) return hit;
+  const order = new Int32Array(n);
+  for (let i = 0; i < n; i++) order[i] = i;
+  order.sort((p, q) => xs[p]! - xs[q]! || p - q);
+  byX.set(xs as object, order);
+  return order;
+}
 
 /**
  * Where the grains lie in a frame of px (origin ox, oy; h tall): each grain's centre filed by its row of ROW px,
@@ -308,20 +327,62 @@ export class Occupancy {
     }
     for (let r = 0; r < this.rows; r++) start[r + 1]! += start[r]!;
     const fill = start.slice(0, this.rows), x = new Float32Array(start[this.rows]!);
-    for (let i = 0; i < n; i++) if (row[i]! >= 0) x[fill[row[i]!]!++] = xs[i]! * scale + offX - ox;
-    for (let r = 0; r < this.rows; r++) if (start[r + 1]! - start[r]! > 1) x.subarray(start[r]!, start[r + 1]!).sort();
+    // In order of x, so each row is filed sorted (`xOrder`); a scale that is not positive is sorted as before.
+    if (scale > 0) {
+      const order = xOrder(xs, n);
+      for (let j = 0; j < n; j++) { const i = order[j]!; if (row[i]! >= 0) x[fill[row[i]!]!++] = xs[i]! * scale + offX - ox; }
+    } else {
+      for (let i = 0; i < n; i++) if (row[i]! >= 0) x[fill[row[i]!]!++] = xs[i]! * scale + offX - ox;
+      for (let r = 0; r < this.rows; r++) if (start[r + 1]! - start[r]! > 1) x.subarray(start[r]!, start[r + 1]!).sort();
+    }
     this.start = start; this.x = x;
+    // Each row's grains by bucket of `bw` whole px from `base` (about BUCKETS of them across the grains): `at[r *
+    // (cols + 1) + q]` is the first of row r at or past base + q bw. A grain at or past a value v lies at or past the
+    // bucket of floor(v) and before the next, so a search a row is a search of one bucket. Only while the index is
+    // no larger than a few times the grains (a deep zoom's tall frame searches whole rows, as before).
+    let lo = Infinity, hi = -Infinity;
+    for (let r = 0; r < this.rows; r++) if (start[r + 1]! > start[r]!) { lo = Math.min(lo, x[start[r]!]!); hi = Math.max(hi, x[start[r + 1]! - 1]!); }
+    this.base = lo <= hi ? Math.floor(lo) : 0;
+    this.bw = Math.max(BUCKET_MIN, Math.ceil((lo <= hi ? Math.floor(hi) - this.base + 1 : 1) / BUCKETS));
+    this.cols = lo <= hi ? Math.floor((Math.floor(hi) - this.base) / this.bw) + 1 : 0;
+    this.indexed = this.cols > 0 && this.rows * (this.cols + 1) <= 4 * n;
+    const W = this.cols + 1, at = (this.at = new Int32Array(this.indexed ? this.rows * W : 0));
+    for (let r = 0; this.indexed && r < this.rows; r++) {
+      let j = start[r]!;
+      const end = start[r + 1]!;
+      for (let q = 0; q < W; q++) { const edge = this.base + q * this.bw; while (j < end && x[j]! < edge) j++; at[r * W + q] = j; }
+    }
+  }
+  private readonly base: number;
+  private readonly bw: number;
+  private readonly cols: number;
+  private readonly at: Int32Array;
+  private readonly indexed: boolean;
+  /** The first grain of row r (its grains s0 to s1) at or past v (`past` false), or past v (`past` true): s1 if none. */
+  private first(r: number, s0: number, s1: number, v: number, past: boolean): number {
+    const x = this.x;
+    let a = s0, z = s1;
+    if (this.indexed) {
+      const q = Math.floor((Math.floor(v) - this.base) / this.bw);
+      if (q < 0) return s0;
+      if (q >= this.cols) return s1;
+      const W = this.cols + 1;
+      a = this.at[r * W + q]!; z = this.at[r * W + q + 1]!;
+    }
+    if (past) while (a < z) { const m = (a + z) >> 1; if (x[m]! <= v) a = m + 1; else z = m; }
+    else while (a < z) { const m = (a + z) >> 1; if (x[m]! < v) a = m + 1; else z = m; }
+    return a;
   }
   /** Whether a box (frame px) grown by `reach` px holds a grain. */
   any(b: Box, reach: number): boolean {
     const r0 = Math.max(0, Math.floor((b[1] - reach - this.oy) / ROW)), r1 = Math.min(this.rows - 1, Math.floor((b[3] + reach - this.oy) / ROW));
     const lo = b[0] - reach - this.ox, hi = b[2] + reach - this.ox, x = this.x, start = this.start;
     for (let r = r0; r <= r1; r++) {
-      let a = start[r]!, z = start[r + 1]!;
-      if (a === z || x[z - 1]! < lo || x[a]! > hi) continue;
+      const s0 = start[r]!, s1 = start[r + 1]!;
+      if (s0 === s1 || x[s1 - 1]! < lo || x[s0]! > hi) continue;
       // The first grain at or past lo: inside the box if it is not past hi.
-      while (a < z) { const m = (a + z) >> 1; if (x[m]! < lo) a = m + 1; else z = m; }
-      if (a < start[r + 1]! && x[a]! <= hi) return true;
+      const a = this.first(r, s0, s1, lo, false);
+      if (a < s1 && x[a]! <= hi) return true;
     }
     return false;
   }
@@ -333,11 +394,7 @@ export class Occupancy {
     for (let r = r0; r <= r1; r++) {
       const s0 = start[r]!, s1 = start[r + 1]!;
       if (s0 === s1 || x[s1 - 1]! < lo || x[s0]! > hi) continue;
-      let a = s0, z = s1;
-      while (a < z) { const m = (a + z) >> 1; if (x[m]! < lo) a = m + 1; else z = m; }
-      let c = a, d = s1;
-      while (c < d) { const m = (c + d) >> 1; if (x[m]! <= hi) c = m + 1; else d = m; }
-      n += c - a;
+      n += this.first(r, s0, s1, hi, true) - this.first(r, s0, s1, lo, false);
       if (n >= stop) return n;
     }
     return n;
@@ -363,7 +420,11 @@ export class Census {
       const cx = Math.floor((xs[i]! * scale + offX - ox) / c), cy = Math.floor((ys[i]! * scale + offY - oy) / c);
       if (cx >= 0 && cy >= 0 && cx < nx && cy < ny) sum[(cy + 1) * W + cx + 1]!++;
     }
-    for (let j = 1; j <= ny; j++) for (let i = 1; i <= nx; i++) sum[j * W + i]! += sum[(j - 1) * W + i]! + sum[j * W + i - 1]! - sum[(j - 1) * W + i - 1]!;
+    // Summed by rows: each cell the one above it plus its own row's run so far (the same whole numbers).
+    for (let j = 1; j <= ny; j++) {
+      let run = 0;
+      for (let i = 1; i <= nx; i++) { run += sum[j * W + i]!; sum[j * W + i] = sum[(j - 1) * W + i]! + run; }
+    }
   }
   /** At least how many grains a box (frame px) grown by `reach` holds: those in the cells wholly inside it. */
   atLeast(b: Box, reach: number): number {
@@ -374,6 +435,29 @@ export class Census {
     const W = this.nx + 1, s = this.sum;
     return s[j1 * W + i1]! - s[j0 * W + i1]! - s[j1 * W + i0]! + s[j0 * W + i0]!;
   }
+}
+
+/**
+ * An Occupancy or a Census made for the same grains and the same frame as one of the last two is that one (both are
+ * read only once made): the view's own chance and a held place's name ask for the view's twice a settle.
+ */
+const occs: { args: readonly unknown[]; occ: Occupancy }[] = [], censuses: { args: readonly unknown[]; census: Census }[] = [];
+const sameArgs = (p: readonly unknown[], q: readonly unknown[]) => p.length === q.length && p.every((v, i) => v === q[i]);
+function occupancyOf(...args: ConstructorParameters<typeof Occupancy>): Occupancy {
+  const hit = occs.find((e) => sameArgs(e.args, args));
+  if (hit) return hit.occ;
+  const occ = new Occupancy(...args);
+  occs.push({ args, occ });
+  if (occs.length > 2) occs.shift();
+  return occ;
+}
+function censusOf(...args: ConstructorParameters<typeof Census>): Census {
+  const hit = censuses.find((e) => sameArgs(e.args, args));
+  if (hit) return hit.census;
+  const census = new Census(...args);
+  censuses.push({ args, census });
+  if (censuses.length > 2) censuses.shift();
+  return census;
 }
 
 /** The grains of a hit grid (every one it holds), for an Occupancy. */
@@ -393,44 +477,66 @@ const TITLE_COMPASS: readonly (readonly [number, number])[] = [[1, 0], [-1, 0], 
 /**
  * The positions a block of w by h may take round an anchor (sx, sy), nearest first: its nearest edge or corner
  * GAP, 2 GAP, … LEADER_MAX px off, round the compass at each and then at every bearing between, each handed to
- * `visit` until it answers true.
+ * `visit` until it answers true. Every position is handed in the one box, rewritten for the next: a visit that
+ * keeps a position copies it.
  */
 function around(sx: number, sy: number, w: number, h: number, compass: typeof COMPASS, visit: (b: Box) => boolean, between = true): void {
+  const b: Box = [0, 0, 0, 0];
+  const at = (x0: number, y0: number): boolean => { b[0] = x0; b[1] = y0; b[2] = x0 + w; b[3] = y0 + h; return visit(b); };
   // Above or below, the block centred on the anchor or slid to bring either end over it; beside, centred or slid
   // to either edge's line. The leader's length is the same for each.
-  const across = [w / 2, Math.min(w / 2, 12), Math.max(w / 2, w - 12)], down = [h / 2, Math.min(h / 2, 6), Math.max(h / 2, h - 6)];
+  const a0 = w / 2, a1 = Math.min(w / 2, 12), a2 = Math.max(w / 2, w - 12), d0 = h / 2, d1 = Math.min(h / 2, 6), d2 = Math.max(h / 2, h - 6);
   for (let g = GAP; g <= LEADER_MAX; g += GAP) {
-    for (const [ux, uy] of compass) {
-      const o = ux !== 0 && uy !== 0 ? g / Math.SQRT2 : g;
-      for (const slide of ux === 0 ? across : uy === 0 ? down : [0]) {
-        const x0 = Math.round(ux < 0 ? sx - o - w : ux > 0 ? sx + o : sx - slide);
-        const y0 = Math.round(uy < 0 ? sy - o - h : uy > 0 ? sy + o : sy - slide);
-        if (visit([x0, y0, x0 + w, y0 + h])) return;
+    for (let c = 0; c < compass.length; c++) {
+      const ux = compass[c]![0], uy = compass[c]![1];
+      if (ux === 0) {
+        const y0 = Math.round(uy < 0 ? sy - g - h : sy + g);
+        if (at(Math.round(sx - a0), y0) || at(Math.round(sx - a1), y0) || at(Math.round(sx - a2), y0)) return;
+      } else if (uy === 0) {
+        const x0 = Math.round(ux < 0 ? sx - g - w : sx + g);
+        if (at(x0, Math.round(sy - d0)) || at(x0, Math.round(sy - d1)) || at(x0, Math.round(sy - d2))) return;
+      } else {
+        const o = g / Math.SQRT2;
+        if (at(Math.round(ux < 0 ? sx - o - w : sx + o), Math.round(uy < 0 ? sy - o - h : sy + o))) return;
       }
     }
     // Between the compass's points: in each quarter the block's corner g px off at every bearing, about GAP px
-    // apart along the arc. Open ground at 35 degrees off the summit is as open as at 45 (the eight points alone
-    // left the largest place's own open water untried).
-    const steps = between ? Math.round((Math.PI / 2) * (g / GAP)) : 0;
-    for (const [ux, uy] of compass) {
+    // apart along the arc (`ARCS`). Open ground at 35 degrees off the summit is as open as at 45 (the eight points
+    // alone left the largest place's own open water untried).
+    if (!between) continue;
+    const arc = ARCS[g / GAP - 1]!;
+    for (let c = 0; c < compass.length; c++) {
+      const ux = compass[c]![0], uy = compass[c]![1];
       if (ux === 0 || uy === 0) continue;
-      for (let i = 1; i < steps; i++) {
-        if (2 * i === steps) continue;
-        const t = (i / steps) * (Math.PI / 2), dx = g * Math.cos(t), dy = g * Math.sin(t);
-        const x0 = Math.round(ux < 0 ? sx - dx - w : sx + dx), y0 = Math.round(uy < 0 ? sy - dy - h : sy + dy);
-        if (visit([x0, y0, x0 + w, y0 + h])) return;
+      for (let i = 0; i < arc.length; i += 2) {
+        const dx = arc[i]!, dy = arc[i + 1]!;
+        if (at(Math.round(ux < 0 ? sx - dx - w : sx + dx), Math.round(uy < 0 ? sy - dy - h : sy + dy))) return;
       }
     }
   }
+}
+/**
+ * The bearings between the compass's points at each gap (GAP, 2 GAP, … LEADER_MAX), as the corner's offsets
+ * (g cos t, g sin t) in order, the quarter's middle left out: the same for every anchor, so worked out once.
+ */
+const ARCS: Float64Array[] = [];
+for (let g = GAP; g <= LEADER_MAX; g += GAP) {
+  const steps = Math.round((Math.PI / 2) * (g / GAP)), arc: number[] = [];
+  for (let i = 1; i < steps; i++) {
+    if (2 * i === steps) continue;
+    const t = (i / steps) * (Math.PI / 2);
+    arc.push(g * Math.cos(t), g * Math.sin(t));
+  }
+  ARCS.push(Float64Array.from(arc));
 }
 /**
  * The nearest position round an anchor that `cheap` and then `ok` pass, or null. The leader is made only for a
  * position `cheap` passes (`ok` is the costly half).
  */
 function seek(sx: number, sy: number, w: number, h: number, compass: typeof COMPASS, cheap: (b: Box) => boolean, ok: (b: Box, lead: number[] | null) => boolean): Box | null {
-  const found = { at: null as Box | null };
-  around(sx, sy, w, h, compass, (b) => (cheap(b) && ok(b, leaderOf(sx, sy, b)) ? ((found.at = b), true) : false));
-  return found.at;
+  let found: Box | null = null;
+  around(sx, sy, w, h, compass, (b) => (cheap(b) && ok(b, leaderOf(sx, sy, b)) ? ((found = [b[0], b[1], b[2], b[3]]), true) : false));
+  return found;
 }
 /**
  * Of the positions round an anchor inside `frame` that `ok` passes, the one whose box holds the fewest grains
@@ -444,11 +550,14 @@ function seekLeast(sx: number, sy: number, w: number, h: number, occ: Occupancy,
   around(sx, sy, w, h, COMPASS, (b) => {
     if (!frame(b) || census.atLeast(b, reach) >= best.hides) return false;
     const n = occ.count(b, reach, best.hides);
-    if (n < best.hides && ok(b, leaderOf(sx, sy, b))) { best.at = b; best.hides = n; }
+    if (n < best.hides && ok(b, leaderOf(sx, sy, b))) { best.at = [b[0], b[1], b[2], b[3]]; best.hides = n; }
     return best.hides === 0;
   }, false);
   return best.at ? { at: best.at, hides: best.hides } : null;
 }
+
+/** The ground test's columns and rows of samples, reused from one box to the next. */
+const COLS = new Int32Array(256), ROWS = new Int32Array(256);
 
 /** Where a placement works: px are sheet units times k, plus (ox, oy); a block stays inside x0 to x1, y0 to y1 (px). */
 interface Frame { k: number; ox: number; oy: number; x0: number; y0: number; x1: number; y1: number }
@@ -510,21 +619,35 @@ function placeIn(f: Frame, places: readonly PlaceIn[], A: Against, room: Room): 
     // than OUTSIDE px of it off the place's own. Its own is the piece under its summit and every piece it holds
     // the most of (its outlying islands), not only the first.
     const mine = (q: number) => q === own || (pieces?.owner !== undefined && pieces.owner[q] === p.id);
-    const onOther = (x: number, y: number) => { const q = pieceAt(pieces!, x, y); return q >= 0 && !mine(q) && pieces!.drawn[q] === 1; };
+    // Each piece once: whether it is another place's drawn ground (made the first time the ground is asked).
+    let other: Uint8Array | null = null;
+    const otherOf = (P: Pieces): Uint8Array => {
+      if (other) return other;
+      other = new Uint8Array(P.drawn.length);
+      for (let q = 0; q < P.drawn.length; q++) other[q] = !mine(q) && P.drawn[q] === 1 ? 1 : 0;
+      return other;
+    };
     const groundOk = (b: Box, lead: number[] | null): boolean => {
       if (!pieces) return true;
-      const step = Math.max(4, Math.min(10, pieces.s * k));
+      const P = pieces, off = otherOf(P);
+      const isOther = (q: number) => q >= 0 && (q < off.length ? off[q] === 1 : !mine(q) && P.drawn[q] === 1);
+      const step = Math.max(4, Math.min(10, P.s * k));
       const nx = Math.ceil((b[2] - b[0]) / step), ny = Math.ceil((b[3] - b[1]) / step);
+      // The box's samples by column and row of the pieces' grid (`pieceAt`'s, each worked out once; -1 off it).
+      const cols = nx + 1 <= COLS.length ? COLS : new Int32Array(nx + 1), rows = ny + 1 <= ROWS.length ? ROWS : new Int32Array(ny + 1);
+      for (let i = 0; i <= nx; i++) { const c = Math.round(((b[0] + ((b[2] - b[0]) * i) / nx - f.ox) / k - P.x0) / P.s); cols[i] = c >= 0 && c < P.nx ? c : -1; }
+      for (let j = 0; j <= ny; j++) { const r = Math.round(((b[1] + ((b[3] - b[1]) * j) / ny - f.oy) / k - P.y0) / P.s); rows[j] = r >= 0 && r < P.ny ? r : -1; }
       for (let j = 0; j <= ny; j++) {
-        for (let i = 0; i <= nx; i++) if (onOther((b[0] + ((b[2] - b[0]) * i) / nx - f.ox) / k, (b[1] + ((b[3] - b[1]) * j) / ny - f.oy) / k)) return false;
+        const r = rows[j]!;
+        if (r < 0) continue;
+        for (let i = 0; i <= nx; i++) if (cols[i]! >= 0 && isOther(P.label[r * P.nx + cols[i]!]!)) return false;
       }
       if (!lead) return true;
-      const len = Math.hypot(lead[2]! - sx, lead[3]! - sy), n = Math.max(2, Math.ceil(len / Math.max(1, Math.min(4, (pieces.s * k) / 2))));
+      const len = Math.hypot(lead[2]! - sx, lead[3]! - sy), n = Math.max(2, Math.ceil(len / Math.max(1, Math.min(4, (P.s * k) / 2))));
       let lastOwn = 0;
       for (let i = 0; i <= n; i++) {
-        const u = i / n, x = (sx + (lead[2]! - sx) * u - f.ox) / k, y = (sy + (lead[3]! - sy) * u - f.oy) / k;
-        if (onOther(x, y)) return false;
-        const q = pieceAt(pieces, x, y);
+        const u = i / n, q = pieceAt(P, (sx + (lead[2]! - sx) * u - f.ox) / k, (sy + (lead[3]! - sy) * u - f.oy) / k);
+        if (isOther(q)) return false;
         if (q >= 0 && mine(q)) lastOwn = u;
       }
       return own < 0 || (1 - lastOwn) * len <= OUTSIDE;
@@ -540,14 +663,14 @@ function placeIn(f: Frame, places: readonly PlaceIn[], A: Against, room: Room): 
   });
   const named = new Set<number>();
   // The census passes over a position whose cells already hold a grain (four reads) before the exact test.
-  const census = new Census(f.x0, f.y0, f.x1 - f.x0, f.y1 - f.y0, A.xs, A.ys, A.n, k, f.ox, f.oy);
+  const census = censusOf(f.x0, f.y0, f.x1 - f.x0, f.y1 - f.y0, A.xs, A.ys, A.n, k, f.ox, f.oy);
   for (const p of [...first, ...rest]) {
     const s = setting(p);
     if (!s) continue;
     for (const [px, termPx] of s.sizes) {
       const track = px === BIG_PX ? BIG_TRACK : trackOf(p.size, largest, s.stamp.length);
       const b = nameBlock(s.stamp, s.t1, s.widest, track, px, termPx, s.t2);
-      const at = seek(s.sx, s.sy, b.w, b.h, COMPASS, (box) => inFrame(box) && census.atLeast(box, reach) === 0 && !occ.any(box, reach), (box, lead) => room.clear(box, lead) && s.groundOk(box, lead));
+      const at = seek(s.sx, s.sy, b.w, b.h, COMPASS, (box) => box[0] >= f.x0 && box[1] >= f.y0 && box[2] <= f.x1 && box[3] <= f.y1 && census.atLeast(box, reach) === 0 && !occ.any(box, reach), (box, lead) => room.clear(box, lead) && s.groundOk(box, lead));
       if (!at) continue;
       room.take(at, leaderOf(s.sx, s.sy, at));
       out.push(labelOf(p, s, at, px, termPx, track, b.w, b.h));
@@ -612,7 +735,7 @@ export function precede(v: View, printed: readonly Label[], p: PlaceIn, all: rea
   room.take(keys, null);
   const f: Frame = { k: v.k, ox: v.w / 2 - v.cx * v.k, oy: v.h / 2 - v.cy * v.k, x0, y0, x1, y1 };
   const reach = foot + NAME_CLEAR, { xs, ys, n } = allOf(hits);
-  const occ = new Occupancy(0, -reach - 1, v.h + 2 * reach + 2, xs, ys, n, v.k, f.ox, f.oy);
+  const occ = occupancyOf(0, -reach - 1, v.h + 2 * reach + 2, xs, ys, n, v.k, f.ox, f.oy);
   const largest = all.reduce((m, q) => Math.max(m, q.size), 0);
   const got = placeIn(f, [p], { occ, xs, ys, n, foot, veil, cap: Infinity, pieces, largest, all, forbid }, room);
   if (got.length === 0) return [...printed];
@@ -657,7 +780,7 @@ export function labelsAt(v: View, names: readonly Label[], grains: readonly Grai
   const occOf = (): Occupancy => {
     if (occ) return occ;
     const { xs, ys, n: all } = allOf(hits!);
-    return (occ = new Occupancy(0, -reach - 1, v.h + 2 * reach + 2, xs, ys, all, v.k, v.w / 2 - v.cx * v.k, v.h / 2 - v.cy * v.k));
+    return (occ = occupancyOf(0, -reach - 1, v.h + 2 * reach + 2, xs, ys, all, v.k, v.w / 2 - v.cx * v.k, v.h / 2 - v.cy * v.k));
   };
   if (chance && hits) {
     for (const l of chance.prior) {
