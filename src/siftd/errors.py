@@ -52,8 +52,13 @@ class SiftdError(Exception):
     # status.error's hint channel. Distinct from the message (the fact +
     # inline remediation): set it only when the follow-up is a separate
     # command the user could run (e.g. AnchorNotFound suggesting a search).
-    # CLI-only — serve bodies carry str(e) and drop the hint.
+    # CLI-only by default: some hints are only relevant to the local operator.
     hint: str | None = None
+
+    @property
+    def wire_message(self) -> str:
+        """Public text for an existing wire error field."""
+        return str(self)
 
 
 class UserInputError(SiftdError):

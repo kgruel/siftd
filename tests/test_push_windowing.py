@@ -541,6 +541,37 @@ class TestCmdDbPushOutput:
         assert rc == 0
         assert "Re-run" in err
 
+    @pytest.mark.parametrize("override", [{}, {"since": "2025-01-01"}, {"push_all": True}, {"strategy": "full"}])
+    def test_interrupted_push_only_suggests_the_same_resumable_command(
+        self, test_db, monkeypatch, capsys, override,
+    ):
+        from contextlib import nullcontext
+
+        from siftd.cli.db import cmd_db_push
+        from siftd.domain.progress import ProgressEvent
+        from siftd.output import status
+
+        args = _build_args()
+        vars(args).update(override, db=str(test_db), workspace="only this workspace")
+        monkeypatch.setattr("siftd.config_sync.get_sync_remote", lambda _: {
+            "name": args.name, "host": None, "path": "https://example.invalid", "strategy": "incremental",
+        })
+        monkeypatch.setattr("siftd.cli.db._transfer_progress", lambda **_: (nullcontext(), lambda e: None))
+
+        def interrupted_push(*, on_progress, **kwargs):
+            assert kwargs["workspace"] == "only this workspace"
+            on_progress(ProgressEvent(group="windows", index=1, tally={"conversations": 1}))
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr("siftd.api.sync.sync_push", interrupted_push)
+        with pytest.raises(KeyboardInterrupt):
+            cmd_db_push(args)
+        status.interrupted()
+        err = capsys.readouterr().err
+        assert "Interrupted." in err
+        assert ("Re-run the same command" in err) is (not override)
+        assert "siftd db push" not in err
+
     def test_dry_run_shows_window_count(self, tmp_path):
         db = _make_push_db(tmp_path, n_convs=2)
         result = PushResult(

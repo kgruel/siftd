@@ -1560,6 +1560,7 @@ def _fix_rebuild_rollups(conn, db_path, phase):
 def _embed_fix(db_path, phase, *, rebuild: bool) -> str:
     """Shared body of the two embedding fixes — they differ only in ``rebuild``."""
     from siftd.api.search import build_index
+    from siftd.cli._common import embedding_egress_notice
     from siftd.output.progress_view import progress_phrase
 
     def on_progress(event):
@@ -1567,7 +1568,8 @@ def _embed_fix(db_path, phase, *, rebuild: bool) -> str:
         if detail:
             phase(detail)
 
-    result = build_index(db_path=db_path, rebuild=rebuild, on_progress=on_progress)
+    with embedding_egress_notice():
+        result = build_index(db_path=db_path, rebuild=rebuild, on_progress=on_progress)
     return f"{result.get('chunks_added', 0)} chunk(s) indexed"
 
 

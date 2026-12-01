@@ -2091,6 +2091,7 @@ def search_view(
 
     executed_mode = mode
     degraded_reason: str | None = None
+    degraded_hint: str | None = None
     try:
         chunks = _run_engine(mode)
     except EmbeddingTransientError:
@@ -2109,14 +2110,15 @@ def search_view(
         if mode != "hybrid":
             raise
         executed_mode = "fts"
-        degraded_reason = getattr(exc, "kind", None)
+        degraded_reason, degraded_hint = exc.kind, exc.hint
         chunks = _run_engine("fts")
 
     degraded = executed_mode if executed_mode != mode else None
 
     if not chunks:
         sv = SearchView(
-            results=[], view=view, executed_mode=degraded, degraded_reason=degraded_reason
+            results=[], view=view, executed_mode=degraded,
+            degraded_reason=degraded_reason, degraded_hint=degraded_hint,
         )
         search_event_id = _capture_search(
             q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
@@ -2151,7 +2153,9 @@ def search_view(
     if degraded is not None:
         import dataclasses
 
-        sv = dataclasses.replace(sv, executed_mode=degraded, degraded_reason=degraded_reason)
+        sv = dataclasses.replace(
+            sv, executed_mode=degraded, degraded_reason=degraded_reason, degraded_hint=degraded_hint,
+        )
     search_event_id = _capture_search(
         q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
         recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,

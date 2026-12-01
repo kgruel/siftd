@@ -252,7 +252,7 @@ def _dispatch(
         # IncrementalCompatError/IndexCompatError → 503) carry their wire
         # status on the class, so serve maps them without importing
         # siftd.embeddings (tests/architecture/test_imports.py).
-        return Response(content={"error": str(e)}, status_code=e.http_status)
+        return Response(content={"error": e.wire_message}, status_code=e.http_status)
     except Exception as exc:
         if _database_busy(exc):
             return _database_busy_response()

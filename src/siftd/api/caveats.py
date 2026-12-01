@@ -695,16 +695,7 @@ def _should_nudge_install(op) -> bool:
 
 @caveat_producer(kind="search-index-incompatible", applies_to=_is_search_view_for_render)
 def _search_index_incompatible_caveats(op, result, ctx: ProducerContext) -> list[Finding]:
-    """Caveat: the embeddings index is unusable, so the query ran keyword-only.
-
-    ``search_view`` degrades a hybrid query instead of failing it when the index
-    is incompatible (stale schema, backend drift) and records the condition as
-    ``SearchView.degraded_reason``. The remedy is not re-decided here — it comes
-    from :func:`siftd.storage.embeddings.index_remedy`, the same source
-    ``siftd embed --status`` and ``siftd doctor`` read (B3), so a v2 index is
-    never sent to a multi-hour ``--rebuild`` when ``siftd embed`` upgrades it in
-    place.
-    """
+    """Tell keyword-fallback users how to recover their embeddings index."""
     kind = getattr(result, "degraded_reason", None)
     if not kind:
         return []
@@ -712,13 +703,14 @@ def _search_index_incompatible_caveats(op, result, ctx: ProducerContext) -> list
     from siftd.storage.embeddings import index_remedy
 
     remedy = index_remedy(kind)
+    hint = getattr(result, "degraded_hint", None) or remedy.hint
     return [Finding(
         check="search-index-incompatible",
         severity="warning",
         channel="both",
         message=(
             "Embeddings index is not usable by this build — search ran keyword-only "
-            f"(fts). {remedy.hint}"
+            f"(fts). {hint}"
         ),
         fix_available=remedy.command is not None,
         fix_command=remedy.command,

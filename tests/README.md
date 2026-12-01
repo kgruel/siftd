@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 232 | 4096 |
+| `tests/` | 232 | 4099 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 22 | 111 |
 | `tests/cli/` | 32 | 716 |
@@ -216,7 +216,7 @@ docstring so its row is meaningful.
 | [test_html_workspaces.py](test_html_workspaces.py) | 7 | Unit tests for the Swiss Workspaces renderer (output/html_fmt.render_workspaces). |
 | [test_id_resolution.py](test_id_resolution.py) | 26 | Tests for converged ID resolver (AmbiguousPrefix detection) and short_id bump. |
 | [test_inbox.py](test_inbox.py) | 17 | Tests for siftd.api.inbox — staged receive and inbox processing. |
-| [test_index_remedy.py](test_index_remedy.py) | 28 | One remedy for an unusable embeddings index, consumed by every surface (B3/B4). |
+| [test_index_remedy.py](test_index_remedy.py) | 29 | One remedy for an unusable embeddings index, consumed by every surface (B3/B4). |
 | [test_ingest_aider_multi_session.py](test_ingest_aider_multi_session.py) | 16 | Regression tests for #36: aider history files with more than one session. |
 | [test_ingest_codex_identity.py](test_ingest_codex_identity.py) | 15 | Regression tests for codex_cli file identity under a legacy collision (ar/codex-port, #93). |
 | [test_ingest_lookups.py](test_ingest_lookups.py) | 4 | The per-run lookup memo: what it saves, and what a rollback does to it. |
@@ -270,7 +270,7 @@ docstring so its row is meaningful.
 | [test_progress_producers.py](test_progress_producers.py) | 9 | Producer-side contract tests for the ProgressEvent stream (base lane). |
 | [test_progress_view.py](test_progress_view.py) | 33 | Tests for the generic ProgressEvent consumer (output/progress_view.py). |
 | [test_push_error_mapping.py](test_push_error_mapping.py) | 5 | I1 — push failures surface a structured, actionable error (client side). |
-| [test_push_windowing.py](test_push_windowing.py) | 22 | HTTP push batching, progress, retry and capability negotiation. |
+| [test_push_windowing.py](test_push_windowing.py) | 23 | HTTP push batching, progress, retry and capability negotiation. |
 | [test_queries.py](test_queries.py) | 30 | Tests for storage/queries.py correctness and efficiency. |
 | [test_query_files.py](test_query_files.py) | 25 | Tests for user-defined SQL query files with dual variable syntax. |
 | [test_reader.py](test_reader.py) | 34 | Tests for siftd.peek.reader — session file reading utilities. |
@@ -304,7 +304,7 @@ docstring so its row is meaningful.
 | [test_serve_delegation.py](test_serve_delegation.py) | 19 | Tests for serve/delegation.py — generalized CLI-to-serve delegation policy. |
 | [test_serve_delegation_edges.py](test_serve_delegation_edges.py) | 21 | — |
 | [test_serve_delegation_wire.py](test_serve_delegation_wire.py) | 19 | Tests for wire-format expansion + parity between CLI op params and serve routes. |
-| [test_serve_e2e_smoke.py](test_serve_e2e_smoke.py) | 47 | E2E smoke tests for the serve HTTP path. |
+| [test_serve_e2e_smoke.py](test_serve_e2e_smoke.py) | 48 | E2E smoke tests for the serve HTTP path. |
 | [test_serve_fmt.py](test_serve_fmt.py) | 8 | Tests for siftd.serialization.serve_fmt — serve-side JSON renderers. |
 | [test_serve_html_routes_edges.py](test_serve_html_routes_edges.py) | 8 | — |
 | [test_serve_html_routes_stepup.py](test_serve_html_routes_stepup.py) | 9 | — |

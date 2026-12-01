@@ -9,7 +9,7 @@ import argparse
 from pathlib import Path
 from time import perf_counter
 
-from siftd.cli._common import embedding_awaiting_message, resolve_db
+from siftd.cli._common import embedding_awaiting_message, embedding_egress_notice, resolve_db
 from siftd.output import fmt_bytes, fmt_count, fmt_duration, fmt_timestamp, status
 from siftd.output.live import chrome_line
 from siftd.paths import embeddings_db_path
@@ -41,20 +41,7 @@ def cmd_embed(args) -> int:
         )
         return 1
 
-    from siftd.api import (
-        build_index,
-        egress_notice_pending,
-        mark_egress_notified,
-    )
-
-    # One-time remote first-egress disclosure: the explicit build is often the FIRST
-    # egress (initial backlog), so it discloses too — before any content leaves. The
-    # shown-flag persists only after a successful build (a failed run re-discloses),
-    # and burning it also unblocks callback-less programmatic auto-indexing
-    # (see api.ingest._maybe_auto_index).
-    notice = egress_notice_pending(embed_db_path=embed_db)
-    if notice:
-        status.info(notice)
+    from siftd.api import build_index
 
     # One live bar over the build's ProgressEvent stream (the lower layers no
     # longer print): a determinate chunks done/total bar with the current phase
@@ -64,7 +51,7 @@ def cmd_embed(args) -> int:
     started = perf_counter()
     consumer = ProgressConsumer(shape="bars", plain=chrome_line)
     try:
-        with consumer:
+        with consumer, embedding_egress_notice(embed_db):
             result = build_index(
                 db_path=db,
                 embed_db_path=embed_db,
@@ -81,9 +68,6 @@ def cmd_embed(args) -> int:
         # main() backstop, which renders them identically.
         status.error(str(e))
         return 1
-
-    if notice:
-        mark_egress_notified(embed_db_path=embed_db)
 
     elapsed = fmt_duration(perf_counter() - started)
     added = result["chunks_added"]

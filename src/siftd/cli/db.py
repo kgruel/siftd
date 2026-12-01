@@ -893,43 +893,37 @@ def cmd_db_push(args) -> int:
     # Live transfer bar only on a real run (a dry-run does no per-window work).
     live, on_progress = _transfer_progress(enabled=not dry_run)
 
-    # Ctrl+C mid-push: a resume is only truthful once a window has completed,
-    # because that is when the sender records the delivered revisions
-    # (storage/push_receipts) and a re-run skips them. Before the first window
-    # there is nothing recorded, so the hint stays silent rather than promising
-    # a resume that would really be a restart. ``index`` is windows-done.
-    windows_done = 0
+    since = getattr(args, "since", None)
+    push_all = getattr(args, "push_all", False)
+    can_resume = not dry_run and since is None and not push_all and remote.strategy != "full"
+    delivered = False
 
     def _track(event) -> None:
-        nonlocal windows_done
-        if event.group == "windows" and event.index:
-            windows_done = event.index
+        nonlocal delivered
+        # A nonempty HTTP window is reported after its revisions are recorded.
+        if event.group == "windows" and event.tally.get("conversations", 0) > 0:
+            delivered = True
         if on_progress is not None:
             on_progress(event)
 
-    def _resume_hint() -> str | None:
-        if not windows_done:
-            return None
-        return (
-            f"Re-run 'siftd db push {args.name}' to continue: "
-            f"{fmt_count(windows_done)} delivered window(s) are recorded and "
-            "are not re-sent."
-        )
+    resume = "Re-run the same command to continue with the same filters."
 
     started = perf_counter()
     try:
-        with status.interrupt_hint(_resume_hint), live:
+        with status.interrupt_hint(
+            lambda: f"{resume} Revisions recorded as delivered will be skipped." if can_resume and delivered else None,
+        ), live:
             result = sync_push(
                 db_path=db,
                 remote=remote,
-                since=getattr(args, "since", None),
-                push_all=getattr(args, "push_all", False),
+                since=since,
+                push_all=push_all,
                 workspace=getattr(args, "workspace", None),
                 tag=getattr(args, "tag", None),
                 no_tag=getattr(args, "no_tag", None),
                 owner=getattr(args, "owner", None),
                 dry_run=dry_run,
-                on_progress=_track if on_progress is not None else None,
+                on_progress=_track if can_resume or on_progress is not None else None,
             )
     except SyncError as e:
         status.error(f"Push failed: {e}")
@@ -959,10 +953,10 @@ def cmd_db_push(args) -> int:
             f"Pushed {fmt_count(result.conversations)} conversations "
             f"({size}{owned_hint}){suffix}{window_hint} in {elapsed}"
         )
-        if result.windows > 1 and not result.last_push_updated:
+        if can_resume and result.windows > 1 and not result.last_push_updated:
             status.warning(
                 "Partial push — some windows may not have completed.",
-                hint=f"Re-run 'siftd db push {args.name}' to resume from the last successful window.",
+                hint=resume,
             )
     return 0
 

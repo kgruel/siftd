@@ -1411,9 +1411,24 @@ class TestDataDirectBranches:
         monkeypatch.setattr("siftd.api.search.rebuild_fts_index", lambda conn: None)
         assert "FTS index rebuilt" in data_cli._fix_rebuild_fts(object(), Path("/d"), lambda text: None)
 
-        monkeypatch.setattr("siftd.api.search.build_index", lambda **k: {"chunks_added": 3})
+        events = []
+        monkeypatch.setattr("siftd.api.egress_notice_pending", lambda **kw: "remote egress")
+        monkeypatch.setattr("siftd.cli.data.status.info", events.append)
+        monkeypatch.setattr("siftd.api.mark_egress_notified", lambda **kw: events.append("marked"))
+
+        def build_index(**kw):
+            events.append("building")
+            if kw["rebuild"]:
+                raise RuntimeError("failed")
+            return {"chunks_added": 3}
+
+        monkeypatch.setattr("siftd.api.search.build_index", build_index)
         assert "3 chunk" in data_cli._fix_embed(object(), Path("/d"), lambda text: None)
-        assert "3 chunk" in data_cli._fix_embed_rebuild(object(), Path("/d"), lambda text: None)
+        assert events == ["remote egress", "building", "marked"]
+        events.clear()
+        with pytest.raises(RuntimeError, match="failed"):
+            data_cli._fix_embed_rebuild(object(), Path("/d"), lambda text: None)
+        assert events == ["remote egress", "building"]
 
         monkeypatch.setattr("siftd.api.migrations.backfill_git_remotes", lambda conn: {"updated": 5})
         assert "5 workspace" in data_cli._fix_backfill_git_remote(object(), Path("/d"), lambda text: None)

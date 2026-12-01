@@ -883,13 +883,33 @@ class TestSearchModeWireContract:
             f"mode=fts must return 200 without embeddings; got {resp.status_code}: {resp.text}"
         )
 
-    def test_install_nudge_honors_explicit_requested_mode_on_the_wire(self, tmp_path):
+    def test_semantic_search_returns_compat_remedy_in_the_existing_error_field(self, tmp_path, monkeypatch):
+        from siftd.storage.embeddings import IndexCompatError, index_remedy
+
+        def search_view(**kw):
+            remedy = index_remedy("schema-upgradable")
+            raise IndexCompatError("The index uses schema v2.", hint=remedy.hint, kind=remedy.kind)
+
+        monkeypatch.setattr("siftd.api.search.resolve_search_mode", lambda *a, **kw: "semantic")
+        monkeypatch.setattr("siftd.api.search.search_view", search_view)
+        db, _ = _make_multi_turn_db(tmp_path / "team.db")
+        with TestClient(create_app(db_path=db, auth_config=None)) as client:
+            response = client.get("/api/v1/search", params={"q": "alpha", "mode": "semantic"})
+
+        assert response.status_code == 503
+        body = response.json()
+        assert set(body) == {"error"}
+        assert "siftd embed" in body["error"]
+        assert "--rebuild" not in body["error"]
+
+    def test_install_nudge_honors_explicit_requested_mode_on_the_wire(self, tmp_path, monkeypatch):
         """I7 over HTTP: a delegated search that explicitly chose fts must not be
         nudged to install embeddings, but one that only resolved to fts because
         the CLIENT had no embeddings (requested 'auto') still should be — and the
         server, with no embeddings of its own either, can only tell the two
         apart from the ``requested_mode`` wire field (the fix under test).
         """
+        monkeypatch.setattr("siftd.embeddings.availability.embeddings_available", lambda: False)
         db, _ = _make_multi_turn_db(tmp_path / "team.db")
         app = create_app(db_path=db, auth_config=None)
         with TestClient(app) as client:
