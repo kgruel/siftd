@@ -10,7 +10,7 @@ from pathlib import Path
 from time import perf_counter
 
 from siftd.cli._common import embedding_awaiting_message, resolve_db
-from siftd.output import fmt_bytes, fmt_count, fmt_duration, status
+from siftd.output import fmt_bytes, fmt_count, fmt_duration, fmt_timestamp, status
 from siftd.output.live import chrome_line
 from siftd.paths import embeddings_db_path
 
@@ -189,7 +189,7 @@ def _embed_status(args, db: Path, embed_db: Path) -> int:
     rows.append(("Stale", cell(report.conversations_stale, ds.metric)))
     rows.append(("Size", cell(fmt_bytes(report.db_size_bytes))))
     if report.built_at:
-        rows.append(("Built", cell(report.built_at)))
+        rows.append(("Built", cell(fmt_timestamp(report.built_at))))
     print_definitions(rows)
 
     if report.conversations_stale and not report.needs_rebuild:

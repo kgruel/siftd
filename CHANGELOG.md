@@ -157,6 +157,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `siftd adapters` no longer mixes `~/.claude/projects` with
   `/home/you/.codex/sessions` in one column — a new `fmt_path` contracts `$HOME`
   wherever the CLI prints a path.
+- `embed --status` shows `Built` in local time at minute precision (the house
+  `fmt_timestamp`) instead of a raw UTC ISO string.
+- The CLI's `siftd.*` log handler writes to the *current* `sys.stderr` rather
+  than the stream captured at startup, so a swapped or closed stderr no longer
+  produces `--- Logging error ---` tracebacks.
 
 ### Changed
 
