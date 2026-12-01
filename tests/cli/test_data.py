@@ -1546,8 +1546,8 @@ class TestDataDirectBranches:
             raise exception
 
         monkeypatch.setattr("siftd.api.run_checks", fail)
-        args = SimpleNamespace(db=str(test_db), json=json_mode, strict=False)
-        assert data_cli._doctor_run(args) == 1
+        argv = ["--db", str(test_db), "doctor"]
+        assert main([*argv, "--json"] if json_mode else argv) == 1
         out, err = capsys.readouterr()
         if json_mode:
             assert json.loads(out) == {"error": str(exception)}
@@ -1556,92 +1556,61 @@ class TestDataDirectBranches:
             assert out == ""
             assert str(exception) in err
 
-    def test_doctor_summary_pluralizes_counts(self, test_db, monkeypatch, capsys):
-        """'2 warning' (I6) — the plain-path summary line must pluralize each
-        severity count independently of the others."""
+    @pytest.mark.parametrize(("answer_tty", "chrome_tty"), [
+        (True, True), (True, False), (False, True), (False, False),
+    ])
+    def test_doctor_report_and_progress_follow_their_own_streams(
+        self, test_db, terminal_streams, monkeypatch, capsys, answer_tty, chrome_tty,
+    ):
         from siftd.doctor.checks import Finding
 
+        terminal_streams(stdout=answer_tty, stderr=chrome_tty)
+        monkeypatch.delenv("SIFTD_ASCII", raising=False)
+        monkeypatch.setenv("NO_COLOR", "1")
+        monkeypatch.setenv("COLUMNS", "100")
+        names = ("schema-current", "ingest-errors")
         findings = [
-            Finding(check="c1", severity="warning", message="m1", fix_available=False),
-            Finding(check="c2", severity="warning", message="m2", fix_available=False),
-            Finding(check="c3", severity="error", message="m3", fix_available=False),
+            Finding(check="ingest-errors", severity="warning", message=f"{name}: files failed",
+                    fix_available=True, fix_command="siftd doctor --verbose")
+            for name in ("claude_code", "codex_cli")
         ]
-        monkeypatch.setattr("siftd.api.run_checks", lambda **k: findings)
-        monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", lambda findings: None)
-        args = SimpleNamespace(db=str(test_db), json=False, strict=False)
-        assert data_cli._doctor_run(args) == 1
-        out, _err = capsys.readouterr()
-        assert "2 warnings" in out
-        assert "1 error," in out
-        assert "0 info" in out
-        assert "0 infos" not in out
 
-    def test_doctor_painted_summary_pluralizes_counts(self):
-        """Same bug (I6), painted surface: ``_summary_segments`` builds the
-        '<n> <severity>' tally shown in the settled report."""
-        from siftd.doctor.checks import Finding
-        from siftd.doctor.view import _summary_segments
-
-        findings = [
-            Finding(check="c1", severity="warning", message="m1", fix_available=False),
-            Finding(check="c2", severity="warning", message="m2", fix_available=False),
-        ]
-        segments = _summary_segments(findings, total_checks=5)
-        text = "".join(t for t, _ in segments)
-        assert "2 warnings" in text
-        assert "2 warning " not in text.replace("2 warnings", "")
-
-    @pytest.mark.parametrize(("answer_tty", "chrome_tty"), [(True, True), (True, False), (False, True)])
-    def test_doctor_report_and_progress_follow_their_own_streams(self, monkeypatch, answer_tty, chrome_tty):
-        from siftd.doctor.checks import Finding
-
-        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda *_: True)
-        stream = _FakeTTY() if answer_tty else io.StringIO()
-        chrome = _FakeTTY() if chrome_tty else io.StringIO()
-        monkeypatch.setattr("sys.stdout", stream)
-        monkeypatch.setattr("sys.stderr", chrome)
-
-        warning = Finding(
-            check="ingest-errors", severity="warning",
-            message="claude_code: 8 file(s) failed", fix_available=True,
-            fix_command="siftd doctor --verbose",
-        )
-
-        def fake_run_checks(*, checks, db_path, deep, fast, on_check_done=None):
+        def run_checks(*, on_check_done=None, **kwargs):
             if on_check_done is not None:
-                on_check_done("schema-current", [])
-                on_check_done("ingest-errors", [warning])
-            return [warning]
+                on_check_done(names[0], [])
+                on_check_done(names[1], findings)
+            return findings
 
-        monkeypatch.setattr("siftd.api.run_checks", fake_run_checks)
-        monkeypatch.setattr(
-            "siftd.api.list_checks",
-            lambda: [SimpleNamespace(name=name, cost="fast") for name in ("schema-current", "ingest-errors")],
-        )
-        saved: list = []
-        monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", lambda findings: saved.append(findings))
-
-        args = SimpleNamespace(db=None, json=False, strict=False, no_hints=False)
-        rc = data_cli._doctor_run(args)
-
-        assert rc == 0  # a warning, non-strict → does not fail
-        out = stream.getvalue()
-        assert "ingest-errors" in out  # the issue surfaced in the report
+        saved = []
+        monkeypatch.setattr("siftd.api.run_checks", run_checks)
+        monkeypatch.setattr("siftd.api.list_checks", lambda: [
+            SimpleNamespace(name=name, cost="fast") for name in names
+        ])
+        monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", saved.append)
+        assert main(["--db", str(test_db), "doctor"]) == 0
+        out, err = capsys.readouterr()
+        assert "ingest-errors" in out and "2 warnings" in out
         assert ("1 passed" in out) is answer_tty
-        assert ("\x1b[?25l" in chrome.getvalue()) is chrome_tty
-        assert "1 passed" not in chrome.getvalue()
-        assert saved == [[warning]]  # the filtered findings were cached for `doctor fix`
+        assert ("\x1b[?25l" in err) is chrome_tty
+        assert "1 passed" not in err and "2 warnings" not in err
+        assert saved == [findings]
 
     @pytest.mark.parametrize(("severity", "strict", "expected"), [
         ("error", False, 1), ("warning", False, 0), ("warning", True, 1),
     ])
-    def test_doctor_report_return_codes(self, monkeypatch, severity, strict, expected):
+    def test_doctor_report_return_codes(self, test_db, monkeypatch, capsys, severity, strict, expected):
         from siftd.doctor.checks import Finding
 
         monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", lambda findings: None)
         finding = Finding(check="c1", severity=severity, message="diagnostic", fix_available=False)
         monkeypatch.setattr("siftd.api.run_checks", lambda **kwargs: [finding])
-        assert data_cli._doctor_run(SimpleNamespace(db=None, json=False, strict=strict)) == expected
+        argv = ["--db", str(test_db), "doctor"]
+        assert main([*argv, "--strict"] if strict else argv) == expected
+        out, err = capsys.readouterr()
+        assert f"1 {severity}," in out
+        assert "0 info" in out and "0 infos" not in out
+        assert err == ""
+
 
     def test_migrate_merge_verbose_and_dry_run_outputs(self, test_db, monkeypatch, capsys):
         from siftd.domain.progress import ProgressEvent

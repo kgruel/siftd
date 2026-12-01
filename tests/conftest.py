@@ -96,6 +96,48 @@ def _sandbox_db_home(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _block_terminal_device(monkeypatch):
+    """Auto theme detection may not open the controlling tty during a test."""
+    from siftd.output import terminal_bg
+
+    def no_terminal(*args, **kwargs):
+        raise OSError("no controlling terminal in tests")
+
+    monkeypatch.setattr(terminal_bg, "open", no_terminal, raising=False)
+
+
+@pytest.fixture
+def terminal_streams(capsys, monkeypatch):
+    """Give captured CLI streams TTY capabilities without replacing the streams."""
+    from siftd.output import terminal
+
+    def configure(*, stdout=False, stderr=False):
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: stdout)
+        monkeypatch.setattr(sys.stderr, "isatty", lambda: stderr)
+
+    color, ascii_mode = terminal._color_override, terminal._ascii_override
+    yield configure
+    terminal.set_color_override(color)
+    terminal.set_ascii_override(ascii_mode)
+
+
+@pytest.fixture
+def paint_log(monkeypatch):
+    """Record paint operations at the painted boundary, including heartbeat frames."""
+    from fakes.terminal import PaintRecorder
+
+    renderers = []
+
+    def record(stream):
+        renderer = PaintRecorder(stream)
+        renderers.append(renderer)
+        return renderer
+
+    monkeypatch.setattr("painted.InPlaceRenderer", record)
+    return renderers
+
+
+@pytest.fixture(autouse=True)
 def _disable_update_check(monkeypatch):
     """Keep routine main() calls from spawning PyPI daemons that outlive a test."""
     monkeypatch.setenv("SIFTD_NO_UPDATE_CHECK", "1")

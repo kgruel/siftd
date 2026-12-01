@@ -1,287 +1,213 @@
-"""Tests for ``ui.theme = auto``'s background detection.
-
-Nothing here touches a real tty: the one impure part (``_tty_query``) is injected,
-so the whole decision table — env short-circuit, OSC 11 reply, the DA1-only
-"terminal doesn't support this" exit, timeouts, and every failure mode — is
-exercised as a pure function. The gate (``auto_scheme``) is tested for the thing
-that matters most: that a piped or ``NO_COLOR`` run never writes to a terminal.
-"""
-
-from __future__ import annotations
+"""OSC 11 coverage at the parser, tty exchange, and real CLI help boundaries."""
 
 import io
+import itertools
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from siftd.output import terminal
-from siftd.output.terminal_bg import (
-    DA1_RE,
-    QUERY,
-    auto_scheme,
-    classify,
-    detect_scheme,
-    parse_osc11,
-    scheme_from_env,
-)
+from siftd.cli import main
+from siftd.output import terminal_bg as bg
+from siftd.output.theme import WEB_TOKENS
 
-DA1_REPLY = "\x1b[?62;1;6;9;15;22c"
+DA1 = "\x1b[?62;1;6;9;15;22c"
+LIGHT = "\x1b]11;rgb:eaea/f0f0/f6f6\x07"
+DARK = "\x1b]11;rgb:0b/14/21\x07"
+REQUEST = b"\x1b]11;?\x07\x1b[c"
 
 
-def osc11(hex6: str, *, width: int = 4, terminator: str = "\x07") -> str:
-    """An OSC 11 reply carrying ``hex6``, in the given component width."""
-    h = hex6.lstrip("#")
-    comps = []
-    for i in (0, 2, 4):
-        byte = int(h[i : i + 2], 16)
-        # Replicate the byte up to `width` nibbles, the way xterm does.
-        comps.append((f"{byte:02x}" * 2)[:width] if width != 2 else f"{byte:02x}")
-    return f"\x1b]11;rgb:{comps[0]}/{comps[1]}/{comps[2]}{terminator}"
-
-
-# --- Parsing -----------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("reply", "expected"),
-    [
-        ("\x1b]11;rgb:0000/0000/0000\x07", "#000000"),
-        ("\x1b]11;rgb:ffff/ffff/ffff\x07", "#ffffff"),
-        ("\x1b]11;rgb:eaea/f0f0/f6f6\x07", "#eaf0f6"),
-        ("\x1b]11;rgb:ea/f0/f6\x07", "#eaf0f6"),           # 2-digit form
-        ("\x1b]11;rgb:e/f/f\x07", "#eeffff"),              # 1-digit form
-        ("\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\", "#1e1e1e"),   # ST terminator
-    ],
-)
-def test_parse_osc11_handles_every_component_width(reply, expected):
-    assert parse_osc11(reply) == expected
+@pytest.mark.parametrize("terminator", ["\x07", "\x1b\\"])
+def test_parse_osc11_supports_independent_component_widths(terminator):
+    # The same intensities represented at each legal width (0, 2/3, 1 of full scale).
+    for widths in itertools.product(range(1, 5), repeat=3):
+        r, g, b = widths
+        reply = f"noise\x1b]11;rgb:{'0' * r}/{'A' * g}/{'f' * b}{terminator}{DA1}"
+        assert bg.parse_osc11(reply) == "#00aaff", widths
+    assert bg.parse_osc11(LIGHT) == "#eaf0f6"
 
 
 @pytest.mark.parametrize("reply", [
-    "", DA1_REPLY, "garbage", "\x1b]11;?\x07", "rgb:ff/ff/ff",
-    "\x1b]10;rgb:ff/ff/ff\x07", "\x1b]11;rgb:ff/ff/ff",
+    "", DA1, "garbage", "\x1b]11;?\x07", "rgb:ff/ff/ff", "\x1b]10;rgb:ff/ff/ff\x07",
+    "\x1b]11;rgb:ff/ff/ff", "\x1b]11;rgb:gg/ff/ff\x07", "\x1b]11;rgb:12345/f/f\x07",
 ])
 def test_parse_osc11_rejects_a_non_reply(reply):
-    assert parse_osc11(reply) is None
+    assert bg.parse_osc11(reply) is None
 
 
-@pytest.mark.parametrize(
-    ("color", "expected"),
-    [
-        ("#000000", "dark"), ("#1e1e1e", "dark"), ("#0b1421", "dark"),
-        ("#ffffff", "light"), ("#f5f5f5", "light"), ("#e3e5df", "light"),
-        ("#282c34", "dark"),   # One Dark
-        ("#fdf6e3", "light"),  # Solarized Light
-        ("#002b36", "dark"),   # Solarized Dark
-    ],
-)
-def test_classify_puts_real_terminal_backgrounds_on_the_right_side(color, expected):
-    assert classify(color) == expected
+@pytest.mark.parametrize(("expected", "colors"), [
+    ("dark", ["#000000", "#1e1e1e", "#0b1421", "#282c34", "#002b36"]),
+    ("light", ["#ffffff", "#f5f5f5", "#e3e5df", "#fdf6e3"]),
+])
+def test_classify_real_backgrounds(expected, colors):
+    assert {color: bg.classify(color) for color in colors} == dict.fromkeys(colors, expected)
 
 
-# --- COLORFGBG ---------------------------------------------------------------
+@pytest.mark.parametrize(("value", "expected"), [
+    ("15;0", "dark"), ("0;15", "light"), ("0;7", "light"),
+    ("15;default;0", "dark"), ("0;default;15", "light"), ("12;8", "dark"),
+])
+def test_valid_colorfgbg_never_queries_the_terminal(value, expected):
+    def never(*_):
+        pytest.fail("queried despite a usable COLORFGBG")
+
+    assert bg.detect_scheme(env={"COLORFGBG": value}, query=never) == expected
 
 
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        ("15;0", "dark"),       # white on black
-        ("0;15", "light"),      # black on white
-        ("0;7", "light"),       # black on light grey
-        ("15;default;0", "dark"),  # the three-field (cursor) form
-        ("0;default;15", "light"),
-        ("12;8", "dark"),
-    ],
-)
-def test_colorfgbg_is_read_before_anything_is_written(value, expected):
-    # The free answer wins: no query is issued at all when COLORFGBG is set.
-    def never(*_args):
-        raise AssertionError("queried the tty despite COLORFGBG")
+@pytest.mark.parametrize("value", ["", "7", "   ", "0;default", "0;broken", "0;15;", "0;256"])
+def test_invalid_colorfgbg_falls_through(value):
+    def query(request, timeout):
+        assert (request.encode(), timeout) == (REQUEST, 0.05)
+        return LIGHT + DA1
 
-    assert detect_scheme(env={"COLORFGBG": value}, query=never) == expected
-    assert scheme_from_env({"COLORFGBG": value}) == expected
+    assert bg.detect_scheme(env={"COLORFGBG": value}, query=query, timeout_s=0.05) == "light"
 
 
-@pytest.mark.parametrize("value", ["", "7", "   ", "0;default", "0;broken", "0;15;"])
-def test_an_unusable_colorfgbg_falls_through_to_the_query(value):
-    assert scheme_from_env({"COLORFGBG": value}) is None
-    assert detect_scheme(env={"COLORFGBG": value}, query=lambda *_: osc11("#ffffff")) == "light"
-
-
-# --- The query ---------------------------------------------------------------
-
-
-def test_osc11_reply_decides_light_or_dark():
-    seen = []
+@pytest.mark.parametrize(("stdout_tty", "stderr_tty", "no_color", "flags", "expected"), [
+    (False, False, False, [], None),
+    (False, False, False, ["--color=always"], None),
+    (True, False, True, [], None),
+    (True, False, False, ["--color", "always", "--color=never"], None),
+    (True, False, True, ["--color", "always"], "light"),
+    (False, True, False, [], "light"),
+])
+def test_help_queries_only_a_color_tty(
+    terminal_streams, monkeypatch, capsys, stdout_tty, stderr_tty, no_color, flags, expected,
+):
+    terminal_streams(stdout=stdout_tty, stderr=stderr_tty)
+    monkeypatch.delenv("COLORFGBG", raising=False)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    if no_color:
+        monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("SIFTD_DEBUG_THEME", "1")
+    exchanges = []
 
     def query(request, timeout):
-        seen.append((request, timeout))
-        return osc11("#fafafa") + DA1_REPLY
+        exchanges.append((request.encode(), timeout))
+        # A second invocation must detect an appearance change, not cache Day.
+        return (LIGHT if len(exchanges) == 1 else DARK) + DA1
 
-    assert detect_scheme(env={}, query=query) == "light"
-    assert seen == [(QUERY, pytest.approx(0.100))]
-    assert detect_scheme(env={}, query=lambda *_: osc11("#0b1421") + DA1_REPLY) == "dark"
-
-
-def test_the_query_pairs_osc11_with_da1():
-    # The order is the whole mechanism: DA1 last, so its reply is the receipt that
-    # the terminal has finished with the OSC 11 it either answered or ignored.
-    assert QUERY.startswith("\x1b]11;?")
-    assert QUERY.endswith("\x1b[c")
-    assert DA1_RE.search(DA1_REPLY)
-
-
-def test_da1_without_osc11_is_undetermined_and_costs_one_round_trip():
-    # A terminal that doesn't implement OSC 11 says nothing about it; the DA1
-    # receipt is what stops us from waiting out the ceiling on every command.
-    calls = []
-
-    def query(request, timeout):
-        calls.append(timeout)
-        return DA1_REPLY  # returns immediately — DA1 ended the read
-
-    assert detect_scheme(env={}, query=query) is None
-    assert len(calls) == 1
+    monkeypatch.setattr(bg, "_tty_query", query)
+    for count, scheme in enumerate(("light", "dark") if expected else (None,), 1):
+        with pytest.raises(SystemExit) as exc:
+            main([*flags, "--help"])
+        assert exc.value.code == 0
+        out, err = capsys.readouterr()
+        assert "siftd" in out
+        assert exchanges == [(REQUEST, pytest.approx(0.100))] * (count if scheme else 0)
+        if scheme:
+            assert f"theme detect -> {scheme}" in err and " ms)" in err
+        else:
+            assert err == ""
+        ansi = "always" in flags or "--color=always" in flags
+        assert ("\x1b[" in out) is (ansi and "--color=never" not in flags)
+        if scheme and ansi:
+            ink = WEB_TOKENS["ink"][scheme == "dark"].lstrip("#")
+            rgb = ";".join(str(int(ink[i:i + 2], 16)) for i in (0, 2, 4))
+            assert f"38;2;{rgb}" in out
 
 
-def test_a_timeout_is_undetermined_not_dark():
-    # A silent terminal yields whatever was read (nothing) at the ceiling. The
-    # caller's fallback is Night; the detector refuses to *claim* dark.
-    assert detect_scheme(env={}, query=lambda *_: "") is None
-
-
-def test_every_failure_mode_is_undetermined():
-    for exc in (OSError("no /dev/tty"), ImportError("no termios"), RuntimeError("boom")):
-        def raising(*_args, _exc=exc):
-            raise _exc
-
-        assert detect_scheme(env={}, query=raising) is None
-
-
-def test_the_timeout_is_passed_through():
-    seen = []
-    detect_scheme(env={}, query=lambda _r, t: seen.append(t) or "", timeout_s=0.05)
-    assert seen == [0.05]
-
-
-# --- The gate ----------------------------------------------------------------
+def test_config_can_select_a_theme_without_probing(tmp_path, terminal_streams, monkeypatch, capsys):
+    terminal_streams(stdout=True)
+    config = Path(tmp_path, "_xdg_config", "siftd", "config.toml")
+    config.parent.mkdir(parents=True)
+    config.write_text('[ui]\ntheme = "nord"\n')
+    monkeypatch.setattr(bg, "auto_scheme", lambda: pytest.fail("probed for a named theme"))
+    with pytest.raises(SystemExit) as exc:
+        main(["--color=always", "--help"])
+    assert exc.value.code == 0
+    assert "38;2;129;161;193" in capsys.readouterr().out  # Nord frost blue
 
 
 @pytest.fixture
-def _no_color_override():
-    yield
-    terminal.set_color_override(None)
+def fake_terminal(monkeypatch):
+    """Simulate the tty file and POSIX calls without opening any real device."""
+    select = pytest.importorskip("select")
+    termios = pytest.importorskip("termios")
+    tty = pytest.importorskip("tty")
+    state = SimpleNamespace(foreground=True, chunks=[], calls=[], clock=0.0)
+    fd, saved = 42, ["original tty attributes"]
+
+    class Terminal(io.BytesIO):
+        def fileno(self):
+            return fd
+
+        def write(self, packet):
+            state.calls.append(("write", packet))
+            return super().write(packet)
+
+    stream = Terminal()
+
+    def open_tty(path, mode, *, buffering):
+        assert (path, mode, buffering) == ("/dev/tty", "r+b", 0)
+        return stream
+
+    def read(_, size):
+        chunk = state.chunks.pop(0)
+        if isinstance(chunk, Exception):
+            raise chunk
+        assert len(chunk) <= size
+        return chunk
+
+    def ready(fds, _, __, timeout):
+        assert fds == [fd]
+        assert timeout == pytest.approx(0.1)
+        state.calls.append("select")
+        return (fds if state.chunks else [], [], [])
+
+    monkeypatch.setattr(bg, "open", open_tty, raising=False)
+    monkeypatch.setattr(bg, "os", SimpleNamespace(
+        tcgetpgrp=lambda fd: 1, getpgrp=lambda: 1 if state.foreground else 2, read=read,
+    ))
+    monkeypatch.setattr(bg, "time", SimpleNamespace(monotonic=lambda: state.clock))
+    monkeypatch.setattr(select, "select", ready)
+    monkeypatch.setattr(tty, "setcbreak", lambda *args: state.calls.append(("cbreak", *args)))
+    monkeypatch.setattr(termios, "tcgetattr", lambda *_: saved)
+    monkeypatch.setattr(termios, "tcsetattr", lambda *args: state.calls.append(("restore", *args)))
+    state.cbreak = ("cbreak", fd, termios.TCSANOW)
+    state.restore = ("restore", fd, termios.TCSANOW, saved)
+    state.stream = stream
+    return state
 
 
-class _FakeTTY(io.StringIO):
-    def isatty(self) -> bool:
-        return True
+@pytest.mark.parametrize(("chunks", "expected", "reads"), [
+    ([LIGHT.encode(), DA1.encode(), b"unread"], "light", 2),
+    ([DA1.encode(), b"unread"], None, 1),  # DA1 stops the exchange without waiting for timeout.
+    ([], None, 1),
+    ([b""], None, 1),
+    ([OSError("hung up")], None, 1),
+])
+def test_exchange_restores_termios_after_receipt_timeout_or_failure(fake_terminal, chunks, expected, reads):
+    fake_terminal.chunks = chunks.copy()
+    assert bg.detect_scheme(env={}) == expected
+    assert fake_terminal.calls == [
+        fake_terminal.cbreak, ("write", REQUEST), *["select"] * reads, fake_terminal.restore,
+    ]
+    assert fake_terminal.stream.closed
 
 
-def test_auto_scheme_skips_when_output_is_piped(monkeypatch):
-    monkeypatch.setattr("sys.stdout", io.StringIO())  # not a tty
-    monkeypatch.setattr(
-        "siftd.output.terminal_bg.detect_scheme",
-        lambda **_: pytest.fail("detected despite a piped stdout"),
-    )
-    assert auto_scheme() is None
+def test_background_job_does_not_change_terminal_attributes_or_risk_sigttou(fake_terminal):
+    fake_terminal.foreground = False
+    assert bg.detect_scheme(env={}) is None
+    assert fake_terminal.calls == []
+    assert fake_terminal.stream.closed
 
 
-def test_auto_scheme_skips_under_no_color(monkeypatch):
-    monkeypatch.setattr("sys.stdout", _FakeTTY())
-    monkeypatch.setenv("NO_COLOR", "1")
-    monkeypatch.setattr(
-        "siftd.output.terminal_bg.detect_scheme",
-        lambda **_: pytest.fail("detected despite NO_COLOR"),
-    )
-    assert auto_scheme() is None
+@pytest.mark.parametrize("exc", [ImportError, RuntimeError])
+def test_other_query_failures_are_also_undetermined(exc):
+    def query(*_):
+        raise exc
+
+    assert bg.detect_scheme(env={}, query=query) is None
 
 
-def test_auto_scheme_skips_under_color_never(monkeypatch, _no_color_override):
-    monkeypatch.setattr("sys.stdout", _FakeTTY())
-    terminal.set_color_override("never")
-    monkeypatch.setattr(
-        "siftd.output.terminal_bg.detect_scheme",
-        lambda **_: pytest.fail("detected despite --color never"),
-    )
-    assert auto_scheme() is None
-
-
-def test_auto_scheme_skips_when_color_is_forced_but_stdout_is_not_a_tty(
-    monkeypatch, _no_color_override
-):
-    # --color always on a pipe means "emit escapes", not "there is a terminal to
-    # interrogate": the detection needs a tty, not a colour decision.
-    monkeypatch.setattr("sys.stdout", io.StringIO())
-    terminal.set_color_override("always")
-    monkeypatch.setattr(
-        "siftd.output.terminal_bg.detect_scheme",
-        lambda **_: pytest.fail("detected without a tty"),
-    )
-    assert auto_scheme() is None
-
-
-def test_auto_scheme_runs_on_a_colour_tty(monkeypatch):
-    monkeypatch.setattr("sys.stdout", _FakeTTY())
-    monkeypatch.delenv("NO_COLOR", raising=False)
-    monkeypatch.setattr("siftd.output.terminal_bg.detect_scheme", lambda **_: "light")
-    assert auto_scheme() == "light"
-
-
-def test_debug_env_reports_the_verdict_and_the_cost(monkeypatch, capsys):
-    monkeypatch.setattr("sys.stdout", _FakeTTY())
-    monkeypatch.delenv("NO_COLOR", raising=False)
-    monkeypatch.setenv("SIFTD_DEBUG_THEME", "1")
-    monkeypatch.setattr("siftd.output.terminal_bg.detect_scheme", lambda **_: "dark")
-    assert auto_scheme() == "dark"
-    assert "theme detect -> dark" in capsys.readouterr().err
-
-
-def test_nothing_is_cached_across_calls(monkeypatch):
-    # A terminal that follows the system appearance flips underneath a long shell;
-    # a cached verdict would be wrong until logout. Two calls, two detections.
-    monkeypatch.setattr("sys.stdout", _FakeTTY())
-    monkeypatch.delenv("NO_COLOR", raising=False)
-    answers = iter(["light", "dark"])
-    monkeypatch.setattr("siftd.output.terminal_bg.detect_scheme", lambda **_: next(answers))
-    assert auto_scheme() == "light"
-    assert auto_scheme() == "dark"
-
-
-def test_auto_scheme_runs_when_only_stderr_is_a_tty(monkeypatch):
-    # `siftd ingest > log`: stdout is a file, the live chrome paints on stderr.
-    monkeypatch.setattr("sys.stdout", io.StringIO())
-    monkeypatch.setattr("sys.stderr", _FakeTTY())
-    monkeypatch.delenv("NO_COLOR", raising=False)
-    monkeypatch.setattr("siftd.output.terminal_bg.detect_scheme", lambda **_: "light")
-    assert auto_scheme() == "light"
-
-
-def test_module_imports_without_posix_process_groups(monkeypatch):
-    import os
-    import runpy
-
-    from siftd.output import terminal_bg
-
-    monkeypatch.delattr(os, "tcgetpgrp", raising=False)
-    monkeypatch.delattr(os, "getpgrp", raising=False)
-    module = runpy.run_path(terminal_bg.__file__)
-    assert module["_is_foreground"](3) is False
-
-
-def test_a_background_job_never_touches_the_tty(monkeypatch):
-    # SIGTTOU would stop `siftd query &` the moment it changed tty attributes.
-    import os
-
-    from siftd.output.terminal_bg import _is_foreground
-
-    monkeypatch.setattr(os, "tcgetpgrp", lambda fd: 100, raising=False)
-    monkeypatch.setattr(os, "getpgrp", lambda: 100, raising=False)
-    assert _is_foreground(3)
-    monkeypatch.setattr(os, "getpgrp", lambda: 200)
-    assert not _is_foreground(3)
-
-    def no_tty(fd):
+@pytest.mark.parametrize("tcgetpgrp", [None, "raises"])
+def test_unavailable_process_groups_are_not_foreground(monkeypatch, tcgetpgrp):
+    def unavailable(_):
         raise OSError("not a tty")
 
-    monkeypatch.setattr(os, "tcgetpgrp", no_tty)
-    assert not _is_foreground(3)
+    fake_os = SimpleNamespace(getpgrp=lambda: 1)
+    if tcgetpgrp == "raises":
+        fake_os.tcgetpgrp = unavailable
+    monkeypatch.setattr(bg, "os", fake_os)
+    assert not bg._is_foreground(42)
