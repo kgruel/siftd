@@ -219,11 +219,11 @@ field is a short strip of the grains instead of the stage.
 | `lib/field/` | The field: `sim.ts` (the mass-weighted springs), `draw.ts` (the surfaces: still, fly, the loupe's own, the narrow strip), `store.ts` (what a sift writes for the draw, by sequence number), `grid.ts` (hit-testing), `lens.ts` (the loupe, its reveal of the dense pan's real grains, and the nearest-grain rule), `strata.ts` (the one strata renderer: the dense horizon, a bay's sediment, the plate's drift, and their morph), `ghosts.ts` (where a bay's grains would land were its mesh lifted: the sample, the arcs, the counts), `clock.ts` (the time axis, the brush and the crosshair's reading), `palette.ts` (the field's colours, copied from `app.tamber`, one ramp a lab, and by Night the held paper), `card.ts` (the loupe's card: its facts, its counted size, where it stands), `sources.ts` (what the draw cannot say to the view: the card, the brush, the probe), `index.ts`. |
 | `lib/reader.ts`, `lib/transcript.ts` | The `transcript`, `callDetail` and `tag` sources; a conversation as events, layers, folds and strata. |
 | `lib/assay.ts` | The `assay` source. |
-| `lib/atlas/` | The atlas: `data.ts` (`/api/v1/atlas` loaded once into columns under a `seq`, in sheet units, 0 to 1000 a side; the index grid), `view.ts` (the fit, zoom about a point, the clamp, the 160 ms glide), `relief.ts` (the density, the contours at doubling levels, the sun's side, the summits: each place's own peak), `names.ts` (where each place's name stands at a zoom, on open ground or a clearing, and which print at a view), `sheet.ts` (what the sheet keeps of a survey: the relief, the hit grid, the cost steps, the point-to-corpus map), `draw.ts` and `draw-sizes.ts` (the two canvases and a grain's drawn size), `lens.ts` (the loupe's pick and its threads), `claim.ts` (a drawn claim and its papers), `sources.ts` (`atlasView`, `atlasLens`, `atlasProbe`), `mesh.ts` (the atlas mesh: its token, its found set, its plate), `index.ts` (its canvases). |
+| `lib/atlas/` | The atlas: `place.ts` (the place card's facts, the labs row, the title block's room), `data.ts` (`/api/v1/atlas` loaded once into columns under a `seq`, in sheet units, 0 to 1000 a side; the index grid), `view.ts` (the fit, zoom about a point, the clamp, the 160 ms glide), `relief.ts` (the density, the contours at doubling levels, the sun's side, the summits: each place's own peak), `names.ts` (where each place's name stands at a zoom, on open ground or a clearing, and which print at a view), `sheet.ts` (what the sheet keeps of a survey: the relief, the hit grid, the cost steps, the point-to-corpus map), `draw.ts` and `draw-sizes.ts` (the two canvases and a grain's drawn size), `lens.ts` (the loupe's pick and its threads), `claim.ts` (a drawn claim and its papers), `sources.ts` (`atlasView`, `atlasLens`, `atlasProbe`), `mesh.ts` (the atlas mesh: its token, its found set, its plate), `index.ts` (its canvases). |
 | `lib/xray.ts`, `lib/files.ts`, `lib/related.ts`, `lib/lineage.ts` | The X-Ray's log (`turn_metrics` from the Reader's own base fetch: the tracks, the tops, the sittings, the readout) and the bore's papers: `/files`, `/related`, and the swarm (`lineage.ts`: the corpus's `parent` and `kin`, drawn as a bore). |
 | `lib/economy.ts`, `lib/alluvial.ts`, `lib/days.ts`, `lib/dial.ts` | The almanac's numbers, with no clock and no drawing: the cache dividend and token ledger, the five-stage flow, the dot calendar, the 24-hour dial. |
 | `lib/plates/` | The assay's canvases: one file a plate (`one.ts` the ledger, `flow.ts`, `time.ts` the calendar and dial, `swarm.ts` the floors), `card.ts` the struck certificate and its hallmark, and what they share (`frame.ts` a plate's crop margin, corner marks and scale; `ink.ts` the section hatches and the type; `glyphs.ts`, `ease.ts`, `palette.ts`, `store.ts`). |
-| `lib/opening.ts` | A conversation's title as a person would give it: a harness's wrapping taken off. |
+| `lib/opening.ts` | A conversation's title as a person would give it: a harness's wrapping taken off, and the one list of harness preambles (`isPreamble`, `titled`) the Atlas and RELATED refuse as titles. |
 | `lib/format.ts`, `lib/marks.ts` | Numbers and dates; which mark and name a service or lab goes by. |
 | `lib/type.ts` | The four type roles' font stacks for the canvases, and their advance tables, so the data module can lay out text it cannot measure (`sansWidth`, `monoWidth`, `stampWidth`). |
 | `MOTION.md` | The timing sheet: what moves, how long, on which curve, the flight's mass and springs, and what deliberately does not. |
@@ -459,7 +459,9 @@ in one line; `lib/type.ts` gives the canvases the same stacks.
   geometric blocks a face has, keeping `kern liga calt ccmp locl mark mkmk case
   tnum pnum lnum onum zero frac numr dnom sups subs sinf ordn`. Martian Mono's
   cuts have five glyphs drawn for siftd on its advance, the symbols the app
-  writes that no face had: `◆ ▾ ▴ ▸ ⑂`.
+  writes that no face had: `◆ ▾ ▴ ▸ ⑂`. Syne has no tilde of its own (its
+  `asciitilde` is a raised period), so the cut of `Syne-Bold.ttf` leaves U+007E
+  out and the display stack's Schibsted Grotesk draws it (commit `4e8f4c2e`).
 
 **Slabs.** What stands 4 px above the floor (the loupe's card, a tray, the help
 card) takes `class=Slab`, the pyrite-edged loupe too, one declaration that
@@ -1160,7 +1162,8 @@ foundation, 379,496 B with the Atlas (+26.1 KB of 40), 379,602 B with the
 X-Ray (+26.2 KB of 30), 413,688 B on the merged tree after the r1 fixes (the
 Atlas's share about 31.3 KB of 40, the X-Ray's about 29.3 of 30), and
 416,164 B on the landed tree after the round-2 fixes (`./dev ui` on
-`ui/sieve`, December 1).
+`ui/sieve`, December 1). The finishing passes took it to 437,808 B
+("Sanity checks: the finishing passes", below).
 
 **The owner's real archive.** Kyle's server holds 21,094 conversations; this
 machine held 590. A disposable copy of the 21,094 (1,800,434 events, per the
@@ -1298,6 +1301,139 @@ run after the r1 and r2 fixes. The director adds the landing checks below.
 - The director's answer to the one open question: `SWARM n` counts agents sent, which includes
   Codex's `spawn_agent` and Antigravity's `invoke_subagent` beside `task.spawn`.
 
+## Sanity checks: the finishing passes (December 1, 2026)
+
+Wave 2 had landed on `ui/sieve` (`232ca4da`). The owner had seen both surfaces
+on his whole archive of 21,094 conversations and said of the Atlas: "I love the
+atlas concept, even if it seems slightly sparse at the moment." This slice
+finished the Atlas and the X-Ray. It was built by fixers in their own
+worktrees, each inside a fence of files, and judged three times by independent
+judges who built nothing, on the owner's real data (read only) and on the 590.
+The briefs, rulings, reports and captures are in `ui/target/finish/` on the
+machine that built it (not in the repository; `direction.md`, `reports/`,
+`shots/`). The slice's last commit is `82dde0e1` on `ui/finish-xray`.
+
+**The merge with main.** `ui/finish` carries main at v0.15.1 (merge `74c4976e`,
+`reports/integration.md`). For the UI: the atlas and `/related` now read their
+vectors from main's loaded matrix (`storage.embeddings.conversation_vectors`)
+and the Atlas's own blob reader is gone; a v2 embeddings index not yet upgraded
+still draws the sheet. The pricing caveat is main's page-scoped form, and the
+Wave 2 rollup read for it was removed. Search logging is off by default, so
+`log=false` matters only where it is on. Main's per-owner stats cache makes a
+repeated `/api/v1/stats` cost milliseconds. Reads write nothing. **One break:**
+until `siftd embed` upgrades a v2 index in place (no re-embedding), every
+`~text` mesh and the word mesh's passages (`mode=auto`) answer 503.
+
+**How the Atlas's interior is named (`own`).** The sketch round found that a
+place's summit was the densest ground of every place together, so for 18 of 40
+places the triangle stood in someone else's hill (`gruel.network`'s name stood by
+a hill holding 2 of its 335 grains). The rule now: one anchor a place, its own
+peak (`relief.ts peaksOf`); the triangle, the name, the leader and the
+gazetteer's square all stand on it. A name takes open ground first (clear of
+grains by 6 px, within reach, leader at most 64 px, never crossing; a place may
+stand on any piece of ground that is mostly its own, and the search tries every
+bearing, not eight). The largest places left stand on a clearing: the `page`
+tone, no border, where it hides the fewest grains, at most 160. A grain under a
+clearing is not drawn, whole; the loupe's own grain always is, and the walk
+reaches every grain. A name is placed on the survey, the size and the zoom step
+alone, so a sift, a draft or a claim moves none. The legend says what a
+clearing is (`a name's clearing: 598 hidden here`). Under a sift each name reads
+kept of size (`43/663`), and a place keeping nothing is set in `ink.mute`.
+**Under a narrow sift** (the kept drawn as beads) a name whose clearing would
+hide a kept bead, its whole disc and shadow, is not printed at that view; it
+never moves instead. The legend then reads `clearing: 222 hidden · none kept`.
+
+Names printed on the 21,094 at 1440x900, the pointer about the centre, a notch
+being a wheel step of 50 (zoom 1.39 at 3 notches, 1.94 at 6, 3.0 at 10):
+
+| | whole view | 3 notches | 6 notches | 10 notches |
+|---|---|---|---|---|
+| Unsifted, before (`critic-r3`) | 10 of 40 | 6 | 1 | 0 |
+| Unsifted, judged (`critic-r4-atlas`) | 22 of 40; 598 grains under clearings | 26 of 36; 1,322 | 26 of 32; 1,359 | 15 of 16; 157 |
+| `7d`, before the narrow-sift rule | 22, with 57 to 74 of the 189 kept grains under names | 26 | 26 | |
+| `7d`, after (the fixer's count, not judged) | 18 | 19 | 17 | |
+
+The 590: 11 of 12 places named before, 12 of 12 after. At 20 steps in
+(zoom 9) the r4 judge saw 2 names and 3 grain titles: the sheet is still thin
+there. Under `7d` the r5 judge counted 187 kept where the r4 judge counted 189.
+Placement cost for a new zoom at the settle, best of 15, on the 20,000
+stand-in, **measured under load** (load 23 to 26 on 10 cores for the open-water
+fix: 5.8, 5.5, 4.5 and 4.4 ms at the four zooms; load 9.5 after the narrow-sift
+rule: 5.4, 5.8, 4.7 and 5.0 ms, medians 6 to 9 ms). The aim was 6 ms. Frames
+were not re-measured. A profile on a quiet machine is recorded below once taken.
+
+Other Atlas changes: the margin says `590 EMPTY: NOTHING TO SURVEY`, not that
+they are unsurveyed; the gazetteer's head wraps; the labs row sums to the loud
+figure (16,710 + 2,090 + 1,396 + 291 + 9 + 8 = 20,504); `GRAINS` and `COST` keys
+order the gazetteer; a **place card** lies over the legend while a place has
+attention (a printed name under the pointer, a gazetteer row, or the card) with
+what the wire measures (workspace and harness shares, sub-agents, the opening
+most of it begins with, its days and cost, `· 356 unpriced`, three exemplars
+that open the Reader). The place's grains are ringed in pyrite, whole or not at
+all, and the card counts the rings left out (`25 under names`). The loupe's card
+says `IN canvas / nodes · G6 · 420`, and its read text is 11 px. Titles at the
+closest view are whole on one or two lines or not printed. Escape lets
+attention go before it leaves; a hovered name that stops printing under the
+pointer is let go as if the pointer had left. Where one ring is under three
+strokes across it is not drawn.
+
+**The server** (`ui/finish-backend`, one commit a ruling): `index.conversations_empty`
+on `/api/v1/atlas` (590 on the archive: 20,504 + 590 = 21,094, held equal to
+the chunker's own rule by a test); `FILES` is `recorded: false` per conversation
+that made shell calls or path-less file calls and named no file (1,855 and 2,352
+shell calls on two Codex logs), replacing a per-harness list; `/api/v1/stats/economy`
+is behind the stats cache (2.17 s first, 6 ms after, on the archive); a prompt
+with no response is a turn, in `check-wire` and the stand-in.
+
+**The X-Ray.** A turn that was only the harness's (`<synthetic>`) is not
+measured: no false `COMPACTED` or `TO OPUS`, `NO MODEL REPLY` in the readout.
+A paper opened from deep in a log is laid as a sheet under the Reader's head
+over the transcript (at most 60% of its room, its own scroll), which does not
+move, so putting the paper away leaves the reader at the turn (before: opened
+50,000 px out of sight). The largest swarm on a log is named; RELATED's workspace
+is never cut and a title that is only a harness preamble gives way to the
+agent's task (a title that is cut says so with `…`); an unanswered turn reads
+`NO RESPONSE`; a real absence stays on the turn where it happened; a context
+under 1,000 tokens (about 950 older logs) is no reading and CTX says
+`NOT RECORDED`; time at work is the union of the turns' spans (30h 27m, not
+45h 07m, on one log); a missing figure keeps its unit (`$–`); a change within a
+family reads `TO 4.7`. `FILES` not recorded says so in its head and counts the
+shell calls as the `RAN` key does (1,864). The Reader's head is cleaned by the
+Pan's rule and no longer says the workspace twice. After stepping to another
+conversation the transcript stands where the head says. The bar's hopper figure
+fits its key at 21,094 (and at 1,000,000 by a unit test), and its placeholder is
+never cut mid-word.
+
+**The judging.**
+
+| Round | Judge | Verdict |
+|---|---|---|
+| r3, on `232ca4da` | one independent judge | Atlas **not finished** on the 21,094 (nearly on the 590): 10 of 40 places named, the title block said 590 were unsurveyed when they are empty, names did not answer a sift. X-Ray **nearly**: false tops from `<synthetic>` turns, a paper opened out of sight, the largest swarm unnamed |
+| r4 | two (Atlas, X-Ray), on the live previews | Atlas **nearly**: 11 rulings met, 4 partly, 0 failed; found a narrow sift's kept grains hidden under names (57 to 74 of 189), the lit place's rings cut by every name, Escape leaving the page. X-Ray **nearly**: 12 of 13 met, 1 partly; found a real 7-hour absence moved to the wrong turn, 950 logs' context drawn as a reading, `0 touched` under a `–` key, time at work counted twice, an ellipsis in RELATED |
+| r5 | one, on the real data | Atlas **nearly**: A10, A11, A12, A14, A15 met; the attended name moved under a sift and clipped a bead, and a hover lost to a name that stepped down left the card lit. X-Ray **nearly**: X17 to X24 and X26 met, X25 partly: Codex logs headed `<environment_context>` and `/clear`; the head's `~` drew as a dot. Also found the loupe card at 10 px, RELATED cutting silently, a card repeating a label, two counts of shell work, names broken at their hyphens |
+
+The r5 findings were fixed (R5-1 to R5-8). **No judge has seen those fixes.**
+The tilde: Syne has no tilde of its own, so its cut leaves U+007E out and
+Schibsted Grotesk draws it ("Identity", above). Names break only at a place's
+` / ` (a word joiner after each hyphen: the gazetteer's face has no no-break
+hyphen).
+
+Where rulings differed with their own words, the later stands: a name under a
+narrow sift steps down and never moves (the ruling asked both); `SIFTD pan 93`
+on the 590 was withdrawn as a defect (what read as a clearing's edge is the 2 px
+knockout of the linework).
+
+**Suites.** `./dev ui --test` on `82dde0e1`: 962 unit tests and 78 journeys,
+green (from 915 and 70). `./dev check --serve` was green on `ffa8f702`, and only
+`ui/` changed after it. `bun exact.mjs verify` was not run in this slice.
+
+**Bundle.** `app.js` gzip -9 from `web-build` on `82dde0e1`: 437,808 B, against
+416,164 B on the landed Wave 2 (+21.6 KB; most of it the Atlas's and the margin's
+work). The X-Ray's own growth is about 4.8 KB, which puts it at about 34 KB against
+its 30 KB aim. Its papers' sheet first cost 10.3 KB gzip because the Reader
+was compiled twice; as one box the round's X-Ray growth was 4.3 KB. The builders' figures of 265 to 270 KB are the
+journeys' `web-dist` build, which is a different artefact; do not compare them.
+
 ## Exact
 
 Exact is pre-1.0 and has no packaged release: this app runs from a checkout,
@@ -1392,8 +1528,10 @@ main thread):
 - **A lean first request.** The load-path slice took the list from 14.8 to 15.4
   seconds to about 5 warm for the owner's 21,094 (the same bytes), and
   `fields=id` answers all the ids in 0.1 s, but the UI still asks for the whole
-  list with every `visible` value on before it draws. Asking for ids first and
-  the rest after is next, since about 21,000 is the real case.
+  list with every `visible` value on before it draws. Measured at the finish:
+  the whole-corpus first request is 21.5 MB, 3.87 MB gzipped, 3.95 s warm at
+  21,094. The planned cure is rows from the server, columns in the browser.
+  About 21,000 is the real case.
 - **The dense pan's other arrangements.** Above 1,200 kept, `PLATE`, `WHERE`,
   `VIA` and `BY` are still the dense field's small squares; only `WHEN` is a
   horizon with jewels. Arranging 20,000 onto `PLATE` costs the field's frame
@@ -1421,12 +1559,30 @@ main thread):
   contour a plain ring under 2 px squares shows as a row of dashes among them
   (the recheck's R8). Either redraw them over the grains or skip them where
   most of the ring lies under grains.
-- **The core's largest places at the whole view.** Each place now stands at its
-  own peak and a name open ground cannot hold takes a clearing (at most 160
-  grains under it), so the owner's sheet names 23 of 40 at `0`; the places deep
-  in the one large island whose every clearing within reach would hide more
-  (`dotfiles`, `vertex / tick`, `embeddings` there) are named a notch or two in,
-  and by the gazetteer.
+- **An "open water" tier for names.** A name takes open ground (clear of
+  grains) and its linework is knocked out round it; a tier before that, a box
+  clear of the drawn contours too, would move most names on both sheets after
+  they were judged, so it was not built. Most names cross some linework (10 of
+  the 12 on the 590).
+- **The Atlas is thin at the closest zoom and under a narrow sift.** At the
+  whole view 22 of 40 places are named (18 stand bare, among them the largest
+  interior places and the four `-users-kaygee-code-siftd--7 / …` places). At 20
+  steps in the r4 judge saw 2 names and 3 titles. Under `7d` names step down so
+  no kept bead is hidden (18, 19 and 17 names at 0, 3 and 6 notches, against 22,
+  26 and 26 unsifted), and the sparseness grows with depth because beads grow
+  with zoom. Still named by `IN VIEW`, the gazetteer and the card.
+- **Titles from harness text.** About 8,300 conversations are titled by
+  harness text, among them `Warmup` 2,444, `<teammate-message` 1,290, `/clear` 1,153,
+  `[SUGGESTION MODE` 1,030, `# AGENTS.md` 412, `<recommended_plugins>` 388, `{`
+  332, `<environment_context>` 306 (`reports/critic-r5.md`, item 1). The Atlas
+  refuses them as titles and the Reader's head and the Pan's rows do not. The
+  cure belongs where the opening is derived (the adapter or the server: the
+  first words the person wrote, else the agent's task), for every surface and
+  the CLI at once, not in the UI.
+- **The Reader's transcript shows raw `<local-command-stdout>` and
+  `<command-name>` tags** as the person's words, and Nerd Font glyphs as empty
+  boxes.
+- **`exact verify` was not run in this slice.**
 - **The sheet's first draw at 20,000.** About 640 ms after the wire's answer
   against a 300 ms aim. The sheet itself draws 14 to 17 ms after its page
   mounts; the page mounts inside the App's "pouring" gate, which holds every

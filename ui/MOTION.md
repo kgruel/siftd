@@ -615,8 +615,11 @@ moves; its names are DOM. Source: `lib/atlas/view.ts`, `lib/atlas/draw.ts`,
 | A name's clearing | Static | 0 | 0 | the grains under it are left out on every frame from where the name stands in that frame, so under the hand too no grain is under a name or cut by its edge (draw.ts `clearingsIn`) | the names |
 | The loupe's ring, threads and card | Static | | | not drawn while a glide runs (`draw.ts`: the sheet owns the glide, the loupe waits for it); then the shared card, which never slides | "The loupe" |
 | A claim being drawn | Static | 0 | 0 | the pyrite line follows the pointer 1 to 1, a vertex each 4 px | the pointer |
-| A sift, a draft, a claim standing | Static | 0 | 0 | the grains' ink changes in that frame; no name moves (they are placed on the survey, the size and the zoom step alone, and at the view's edge on the view) | the answer |
-| A place's card (a gazetteer row with the pointer or the focus) | Static | 0 | 0 | laid over the legend and the datum note in exactly their box in the frame attention arrives, and the legend back in the frame it leaves; nothing else in the margin moves (the `IN VIEW` line keeps its room at every view) | a cut |
+| A sift, a draft, a claim standing | Static | 0 | 0 | the grains' ink changes in that frame; no name moves (they are placed on the survey, the size and the zoom step alone, and at the view's edge on the view). Under a narrow sift (the kept drawn as beads) a name whose clearing would hide a kept bead is not printed at that view: it steps down in that frame and never moves | the answer |
+| A place's card (a gazetteer row with the pointer or the focus, the card itself, or a printed name under the pointer) | Static | 0 | 0 | laid over the legend and the datum note in exactly their box in the frame attention arrives, and the legend back in the frame it leaves; nothing else in the margin moves (the `IN VIEW` line keeps its room at every view). `atlas.contract` declares no transition on it | a cut |
+| The lit place (the same attention) | Static | 0 | 0 | each of the place's grains in view is ringed in pyrite (1.5 px, `drawAttention`) in the frame attention arrives, and the rings are gone in the frame it leaves; drawn outside the names' clip, so a ring whose square meets a printed name's box grown by 2 px is left out whole, never cut (the card counts them: `N under names`) | the card |
+| The place with attention, named | Static | 0 | 0 | while a gazetteer row or the card holds a place, its name is placed afresh ahead of the other names, on a clearing if need be, and may stand elsewhere than it does unsifted; a hovered name prints only where it prints. When attention leaves the sheet is box for box as before | the card |
+| Taking and letting go of attention | Static | 0 | 0 | taken by a printed name under the pointer, a gazetteer row's pointer or focus, or the card; each of these is a cut. Let go when the pointer or the focus leaves, when Escape is pressed (the first Escape lets a row's or the card's attention go and gives the ground the focus; a second leaves for the Pan), and when a hovered name stops printing under the pointer (a zoom or a sift steps it down, which fires no leave: the App lets it go at once, `after(1, atlasLetName)`, and the place does not come back lit when the view returns) | the pointer or the key |
 
 At rest the sheet draws nothing: 0 draws and 0 frame callbacks
 (`reports/atlas.md`, on the 20,000 stand-in). A survey still being made is asked
@@ -632,7 +635,8 @@ its readout and the papers' sections declare none and are cut.
 | `XRAY` latching (the key, or `x`) | Feedback | 0 | 70 `out` (`reader.contract`, `LayerKey`) | down its shadow: `translate` 2 px and the 2 px shadow closing, latched down while the log is out | the boxed key |
 | The rail and the log | Static | 0 | 0 | the rail is unmounted and the log mounted in its slot in one frame; the tray and the slab do not move | a cut |
 | A paper's key (`FILES`, `RELATED`, `SWARM`) | Feedback | 0 | 70 `out` (`xray.contract`, `PaperKey`) | the same travel, latched down while its paper is open | the boxed key |
-| A paper's section opening or closing | Static | 0 | 0 | there at once: above the transcript while its top is in view, else as a sheet under the head, over the transcript, which does not move (ruling X11) | |
+| A paper's section opening or closing | Static | 0 | 0 | there at once: above the transcript while its top is in view, else as a sheet under the head, over the transcript (opaque ground, a hairline at its foot, its own scroll that hands no wheel on, at most `min(60vh, 60%)` of the transcript's room; no transition declared). The transcript does not move, so putting the last paper away leaves the reader at the turn (ruling X11) | |
+| A change of conversation (`↓`, `↑`) | Static | 0 | | a sentinel at the transcript's top reports once a conversation and scrolls to the turn the head names (turn 1: the flow's top); an open paper's sheet stands down to above the transcript. The call names no duration or easing (ruling X24) | the head |
 | The cursor and the scrub (a press or drag on the log, `j`, `k`, `[`, `]`) | Static | 0 | 0 | the pyrite line stands at the turn at once; one action, one commit and no fetch a step | the pointer or the key |
 | The readout | Static | 0 | 0 | drawn at the turn it reads on each step; text is never animated in a scrub, so no fade, no slide and no digit roll | the cursor |
 
@@ -659,7 +663,12 @@ log on at 20,000 (`reports/xray.md`, loaded machine), 0 ms of motion.
    down the log; text that fades or slides while it is read is a queue.
 9. The atlas's place card (finish). A pointer run down the gazetteer is a scrub
    through forty places: a card that faded in would still be arriving when the
-   next row took it, so it is a cut, as the loupe's card is.
+   next row took it, so it is a cut, as the loupe's card is. The lit place's
+   rings and the name printed for it are cuts for the same reason, and attention
+   is taken and let go in the frame the pointer, the focus or Escape says so.
+10. The papers' sheet under the Reader's head (finish). It is laid and put away
+   in one frame with no transition, so the transcript beneath, which the reader
+   is reading, is never moved by it.
 
 Also declined, knowingly: anticipation, ambient loops, hover lift, the 100 to
 200 ms "stillness after a sequence" (LottieFiles) that would swallow the next
