@@ -15,6 +15,25 @@ and link bases arrive as render-context kwargs from the caller. The HTML routes 
 The CLI and REST JSON formatters share the result projections in
 [serialization](../serialization/).
 
+**One stream rule.** Live chrome — progress regions, their plain-tier
+`chrome_line` fallback, and every `status.*` notice — goes to **stderr**;
+stdout carries the answer (data, tables, JSON payloads, `status.confirm`). A
+surface asks the capability questions (`prefers_ascii`, `should_use_ansi`,
+`ellipsis`) of *the stream it is painting*, never of stdout, so `siftd db push
+x > out` keeps Unicode frames on a Unicode stderr even though `cli.main`
+installed the ASCII IconSet for a redirected stdout. A command whose final
+frame is the answer (doctor's findings report) `dismiss()`es the panel and
+prints the answer to stdout rather than depositing a frame on stderr.
+
+**One table.** Every CLI table goes through [`table.py`](table.py), which owns
+the decisions that used to be per-command: the width budget, the lowercase
+`header_label` casing, left-ellipsis for paths, and `Col.drop_rank` — the
+order in which a table sheds columns when the terminal is too narrow for all of
+them (`tests/test_render_width.py` ratchets that the budgeted surfaces fit
+COLUMNS 60/80/120). `terminal.ellipsis()` is the one terminal truncation
+marker; file/machine surfaces keep a literal `...` because their text is a
+contract.
+
 Live output is a second axis, and it has one path: a producer emits
 `ProgressEvent`s (see [domain/progress.py](../domain/progress.py)) and
 [progress_view.py](progress_view.py)'s `ProgressConsumer` renders them over
