@@ -125,7 +125,7 @@ def fake_terminal(monkeypatch):
     select = pytest.importorskip("select")
     termios = pytest.importorskip("termios")
     tty = pytest.importorskip("tty")
-    state = SimpleNamespace(foreground=True, chunks=[], calls=[], clock=0.0)
+    state = SimpleNamespace(foreground=True, chunks=[], calls=[], clock=0.0, read_delay=0.0)
     fd, saved = 42, ["original tty attributes"]
 
     class Terminal(io.BytesIO):
@@ -147,6 +147,7 @@ def fake_terminal(monkeypatch):
         if isinstance(chunk, Exception):
             raise chunk
         assert len(chunk) <= size
+        state.clock += state.read_delay
         return chunk
 
     def ready(fds, _, __, timeout):
@@ -170,15 +171,17 @@ def fake_terminal(monkeypatch):
     return state
 
 
-@pytest.mark.parametrize(("chunks", "expected", "reads"), [
-    ([LIGHT.encode(), DA1.encode(), b"unread"], "light", 2),
-    ([DA1.encode(), b"unread"], None, 1),  # DA1 stops the exchange without waiting for timeout.
-    ([], None, 1),
-    ([b""], None, 1),
-    ([OSError("hung up")], None, 1),
+@pytest.mark.parametrize(("chunks", "read_delay", "expected", "reads"), [
+    ([LIGHT.encode(), DA1.encode(), b"unread"], 0.0, "light", 2),
+    ([DA1.encode(), b"unread"], 0.0, None, 1),  # No second read after the DA1 receipt.
+    ([LIGHT.encode(), b"late"], 0.1, "light", 1),  # Overall deadline, even with data ready.
+    ([], 0.0, None, 1),
+    ([b""], 0.0, None, 1),
+    ([OSError("hung up")], 0.0, None, 1),
 ])
-def test_exchange_restores_termios_after_receipt_timeout_or_failure(fake_terminal, chunks, expected, reads):
+def test_exchange_restores_termios_after_receipt_timeout_or_failure(fake_terminal, chunks, read_delay, expected, reads):
     fake_terminal.chunks = chunks.copy()
+    fake_terminal.read_delay = read_delay
     assert bg.detect_scheme(env={}) == expected
     assert fake_terminal.calls == [
         fake_terminal.cbreak, ("write", REQUEST), *["select"] * reads, fake_terminal.restore,

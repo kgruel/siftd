@@ -8,11 +8,17 @@ from conftest import FIXTURES_DIR
 from siftd.cli import _relax_output_encoding, main
 
 
-def test_help_exits_zero():
-    """siftd --help exits with code 0."""
-    with pytest.raises(SystemExit) as exc_info:
-        main(["--help"])
-    assert exc_info.value.code == 0
+@pytest.mark.parametrize("argv", [[], ["--help"]], ids=["bare-command", "help-flag"])
+def test_help_goes_to_stdout_and_exits_zero(argv, capsys):
+    if argv:
+        with pytest.raises(SystemExit) as exc:
+            main(argv)
+        assert exc.value.code == 0
+    else:
+        assert main(argv) == 0
+    out, err = capsys.readouterr()
+    assert "usage: siftd" in out.lower()
+    assert err == ""
 
 
 def test_db_stats_with_db(test_db):
