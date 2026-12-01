@@ -81,6 +81,11 @@ style CardRow
     background-color="kept.wash"
     border-color="kept"
 
+// A name broken only where it is two (R5-6): a word joiner (U+2060) after each hyphen forbids the break the browser
+// takes there (`meta-` / `discussion`). It is default-ignorable: no face draws it and it adds no width, so the hyphen
+// is the face's own and place.ts counts the name as it reads.
+fn bindHyphens(s: string): string = s.replaceAll("-", "-\u{2060}")
+
 // The days a place's conversations began, from its first to its last, at the viewer's offset (`Mar 2, 2026 –
 // Nov 30, 2026`; one day once).
 fn daysOf(first: number, last: number, offset: number): string =
@@ -479,16 +484,17 @@ component AtlasPage
                     text c.under class=Fact font-size=11 line-height="14px" height=14 color="ink.soft" white-space="nowrap" testId="atlas-card-under"
                   view height=1 flex="none" background-color="line"
                   // The facts: a stamped label (72 px), the value (Fact 11), the share (32 px); one 14 px line each unless a
-                  // value wraps, as place.ts counts.
+                  // value wraps, as place.ts counts (at its spaces). A name never breaks at its own hyphen (R5-6): a word
+                  // joiner after each, drawn by no face and no wider (`bindHyphens`).
                   if c.workspace != ""
                     row align-items="flex-start" gap=6
                       text "workspace" class=Stamp color="ink.soft" flex="none" width=72 line-height="14px"
-                      text c.workspace class=Fact font-size=11 line-height="14px" color="ink" flex=1 min-width=0 overflow-wrap="anywhere"
+                      text bindHyphens(c.workspace) class=Fact font-size=11 line-height="14px" color="ink" flex=1 min-width=0 overflow-wrap="anywhere"
                       text c.workspaceShare class=Fact font-size=11 line-height="14px" color="ink.soft" flex="none" width=32 text-align="right"
                   if c.harness != ""
                     row align-items="flex-start" gap=6
                       text "harness" class=Stamp color="ink.soft" flex="none" width=72 line-height="14px"
-                      text c.harness class=Fact font-size=11 line-height="14px" color="ink" flex=1 min-width=0 overflow-wrap="anywhere"
+                      text bindHyphens(c.harness) class=Fact font-size=11 line-height="14px" color="ink" flex=1 min-width=0 overflow-wrap="anywhere"
                       text c.harnessShare class=Fact font-size=11 line-height="14px" color="ink.soft" flex="none" width=32 text-align="right"
                   if c.agents != ""
                     row align-items="flex-start" gap=6
@@ -555,10 +561,11 @@ component AtlasPage
                       row flex=1 min-width=0 align-items="baseline" flex-wrap="wrap" column-gap=4
                         if p.head != ""
                           // A workspace longer than the cell breaks anywhere inside it (`-users-kaygee-code-siftd--7`), never
-                          // under the square's stamp; the figures stay on the first line.
-                          text p.head font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink.soft" : "ink.mute") min-width=0 overflow-wrap="anywhere" testId=`gaz-head-${p.id}`
+                          // under the square's stamp; the figures stay on the first line. A name breaks at its ` / `, never at its
+                          // own hyphen (R5-6, `bindHyphens`).
+                          text bindHyphens(p.head) font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink.soft" : "ink.mute") min-width=0 overflow-wrap="anywhere" testId=`gaz-head-${p.id}`
                         if p.term != ""
-                          text (p.head != "" ? `/ ${p.term}` : p.term) font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink" : "ink.mute") min-width=0 overflow-wrap="anywhere"
+                          text bindHyphens(p.head != "" ? `/ ${p.term}` : p.term) font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink" : "ink.mute") min-width=0 overflow-wrap="anywhere"
                       text p.square class=Stamp color="ink.soft" flex="none" width=21 line-height="16px" testId=`gaz-square-${p.id}`
                       text `${grouped(p.kept)}/${grouped(p.size)}` class=Fact font-size=11 line-height="16px" color=(p.kept > 0 ? "ink.soft" : "ink.mute") flex="none" text-align="right" width=66
                       text p.cost class=Fact font-size=11 line-height="16px" color="ink.soft" flex="none" text-align="right" width=46

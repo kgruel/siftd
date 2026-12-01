@@ -43,7 +43,7 @@ test('the gazetteer\'s head breaks anywhere inside its own cell, as the term doe
   // `flex="none"`: it must shrink to its cell and break there.
   const contract = readFileSync(join(import.meta.dir, '..', 'atlas.contract'), 'utf8');
   const line = (needle: string) => contract.split('\n').find((l) => l.includes(needle)) ?? '';
-  const head = line('text p.head font-size=12.5'), term = line('text (p.head != "" ? `/ ${p.term}` : p.term)');
+  const head = line('text bindHyphens(p.head) font-size=12.5'), term = line('text bindHyphens(p.head != "" ? `/ ${p.term}` : p.term)');
   for (const l of [head, term]) {
     expect(l).toContain('min-width=0');
     expect(l).toContain('overflow-wrap="anywhere"');
@@ -51,6 +51,20 @@ test('the gazetteer\'s head breaks anywhere inside its own cell, as the term doe
   }
   // The square and the figures beside it do not shrink or wrap: they hold the first line.
   for (const needle of ['text p.square class=Stamp', 'text `${grouped(p.kept)}/${grouped(p.size)}`', 'text p.cost class=Fact']) expect(line(needle)).toContain('flex="none"');
+});
+
+test('a name breaks only at its ` / `, never at its own hyphen: the card\'s WORKSPACE and HARNESS rows and the gazetteer bind them (R5-6)', () => {
+  const contract = readFileSync(join(import.meta.dir, '..', 'atlas.contract'), 'utf8');
+  // A word joiner after each hyphen: no break there, nothing drawn, no width; the hyphen stays the face's own.
+  expect(contract).toContain('fn bindHyphens(s: string): string = s.replaceAll("-", "-\\u{2060}")');
+  const lines = contract.split('\n');
+  for (const needle of ['text bindHyphens(c.workspace) class=Fact', 'text bindHyphens(c.harness) class=Fact', 'text bindHyphens(p.head) font-size=12.5', 'text bindHyphens(p.head != "" ? `/ ${p.term}` : p.term) font-size=12.5']) {
+    expect(lines.filter((l) => l.includes(needle)).length).toBe(1);
+  }
+  // None of these is set unbound any more.
+  for (const bare of ['text c.workspace class', 'text c.harness class', 'text p.head font-size', 'text (p.head != "" ? `/ ${p.term}`']) expect(contract).not.toContain(bare);
+  // The card counts its rows at spaces alone, as the view now breaks them: `meta-discussion` is one word.
+  expect(monoLines('agent-auth 17% · meta-discussion 17%', 11, 10 * 0.65 * 11)).toBe(4);
 });
 
 test('the labs row counts the grains the sheet shows: its marks and its +N sum to the loud figure', () => {
