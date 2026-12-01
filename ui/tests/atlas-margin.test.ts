@@ -118,8 +118,9 @@ test('the card does not overstate: a leading workspace or harness under 40% name
   const a = toAtlas(wire, 1);
   const corpus = corpusOf().map((c) => (c.id === 'a3' ? { ...c, workspace: '/w/loops', name: 'loops', harness: 'codex_cli' } : c.id.startsWith('a') ? { ...c, workspace: '/w/siftd', name: 'siftd', harness: 'claude_code' } : c));
   const p0 = cardsOf(a, corpus, placesOf(a, undefined), false).find((c) => c.id === 0)!;
-  expect([p0.workspace, p0.workspaceShare]).toEqual(['siftd 67% · loops 33%', '']);
-  expect([p0.harness, p0.harnessShare]).toEqual(['Claude Code 67% · Codex CLI 33%', '']);
+  // Each share is bound to its leaf (a no-break space), so a wrap never leaves a share alone on a line.
+  expect([p0.workspace, p0.workspaceShare]).toEqual(['siftd 67% · loops 33%', '']);
+  expect([p0.harness, p0.harnessShare]).toEqual(['Claude Code 67% · Codex CLI 33%', '']);
   // At 40% or more the wire's leader stands alone with its share.
   const whole = cardsOf(toAtlas(WIRE, 1), corpus, placesOf(toAtlas(WIRE, 1), undefined), false).find((c) => c.id === 0)!;
   expect([whole.workspace, whole.workspaceShare]).toEqual(['siftd', '83%']);

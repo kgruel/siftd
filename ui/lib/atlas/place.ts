@@ -237,7 +237,7 @@ export function cardsOf(a: AtlasData, corpus: readonly Conversation[] | null, pl
     const kept = p.spent >= 0 ? dollars(p.spent) : '–';
     // When the leading workspace or harness holds under LEADS of the place, it is not the place's: the two leading,
     // each with its share of the place's conversations (`agent-auth 17% · meta-discussion 17%`).
-    const two = (rows: { name: string; n: number }[]): string => rows.sort((x, y) => y.n - x.n || (x.name < y.name ? -1 : 1)).slice(0, 2).map((r) => `${r.name} ${pctOf(r.n, f!.n)}`).join(' · ');
+    const two = (rows: { name: string; n: number }[]): string => rows.sort((x, y) => y.n - x.n || (x.name < y.name ? -1 : 1)).slice(0, 2).map((r) => `${r.name} ${pctOf(r.n, f!.n)}`).join(' · '); // a share never wraps from its leaf
     const wsTwo = !!c.workspace && c.workspace.share < LEADS && !!f && f.ws.size >= 2;
     const hsTwo = !!c.harness && c.harness.share < LEADS && !!f && f.hs.size >= 2;
     const workspace = wsTwo ? two([...f!.ws.values()].map((r) => ({ ...r }))) : c.workspace?.name ?? '';
