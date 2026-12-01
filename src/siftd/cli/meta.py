@@ -10,6 +10,18 @@ from siftd.output import fmt_count, status
 from siftd.paths import cache_dir, config_dir, config_file, data_dir, db_path
 
 
+def _harness_descriptor(h) -> str:
+    """``(source, log_format)`` for a stats adapter entry, dropping absent fields.
+
+    Both ``source`` and ``log_format`` are optional on ``HarnessInfo`` (an
+    adapter can be registered without declaring either), so this omits
+    whichever is unset rather than rendering Python's ``None`` as text
+    (``chatgpt_web (openai, None)``).
+    """
+    parts = [p for p in (h.source, h.log_format) if p]
+    return f"({', '.join(parts)})" if parts else ""
+
+
 def cmd_status(args) -> int:
     """Show database status and statistics."""
     from siftd.api.dispatch import Operation, execute
@@ -143,7 +155,7 @@ def cmd_status(args) -> int:
             "Prompts": [(fmt_count(stats.counts.prompts), ds.metric)],
             "Responses": [(fmt_count(stats.counts.responses), ds.metric)],
             "Tool calls": [(fmt_count(stats.counts.tool_calls), ds.metric)],
-            "Harnesses": [(fmt_count(stats.counts.harnesses), ds.metric)],
+            "Adapters": [(fmt_count(stats.counts.harnesses), ds.metric)],
             "Workspaces": [(fmt_count(stats.counts.workspaces), ds.metric)],
             "Tools": [(fmt_count(stats.counts.tools), ds.metric)],
             "Models": [(fmt_count(stats.counts.models), ds.metric)],
@@ -151,8 +163,8 @@ def cmd_status(args) -> int:
         },
     )
     report.section(
-        "Harnesses",
-        [(h.name, f"({h.source}, {h.log_format})") for h in stats.harnesses],
+        "Adapters",
+        [(h.name, _harness_descriptor(h)) for h in stats.harnesses],
     )
     workspaces = []
     for w in stats.top_workspaces:

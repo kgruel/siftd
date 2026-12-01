@@ -333,6 +333,19 @@ class TestDbRemoteSubcommands:
         assert rc == 0
         assert called == [("nas", None, "/mnt/team.db")]
 
+    def test_remote_add_http_url(self, monkeypatch, capsys):
+        # B6: an http(s) target stores host=None with the whole URL in path
+        # (the convention `_is_http_remote` reads back in api/sync.py), not
+        # the host:path split that would otherwise mangle the scheme.
+        called = []
+        monkeypatch.setattr("siftd.config_sync.set_sync_remote", lambda n, h, p: called.append((n, h, p)))
+        rc = main(["db", "remote", "add", "homelab", "https://siftd.gruel.network"])
+        assert rc == 0
+        assert called == [("homelab", None, "https://siftd.gruel.network")]
+        out = capsys.readouterr().out
+        assert "https://siftd.gruel.network" in out
+        assert "(local)" not in out
+
     def test_remote_list_empty(self, monkeypatch, capsys):
         monkeypatch.setattr("siftd.config_sync.get_sync_remotes", lambda: [])
         rc = main(["db", "remote", "list"])
@@ -354,6 +367,25 @@ class TestDbRemoteSubcommands:
         assert rc == 0
         out = capsys.readouterr().out
         assert "team" in out and "last push" in out and "last pull" in out
+
+    def test_remote_list_http_remote_not_labeled_local(self, monkeypatch, capsys):
+        # B6 regression: a URL remote stores host=None with the URL in path;
+        # the old `host is None` => "(local)" heuristic mislabeled it.
+        monkeypatch.setattr(
+            "siftd.config_sync.get_sync_remotes",
+            lambda: [{
+                "name": "homelab",
+                "host": None,
+                "path": "https://siftd.gruel.network",
+                "last_push": None,
+                "last_pull": None,
+            }],
+        )
+        rc = main(["db", "remote", "list"])
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert "https://siftd.gruel.network" in out
+        assert "(local)" not in out
 
     def test_remote_remove(self, monkeypatch, capsys):
         monkeypatch.setattr("siftd.config_sync.remove_sync_remote", lambda n: True)
@@ -410,6 +442,22 @@ class TestDbPushPull:
         rc = main(["--db", str(test_db), "db", "push", "r"])
         assert rc == 0
         assert "new remote database" in capsys.readouterr().out
+
+    def test_push_success_uses_fmt_count_for_conversations(self, test_db, monkeypatch, capsys):
+        """I6: the confirmation count is digit-grouped (fmt_count); the byte
+        size next to it is untouched — a separate slice replaces that."""
+        monkeypatch.setattr("siftd.config_sync.get_sync_remote", lambda n: _remote_cfg())
+        monkeypatch.setattr(
+            "siftd.api.sync.sync_push",
+            lambda **kw: SimpleNamespace(conversations=12345, size_bytes=2048, dry_run=False,
+                                         remote_existed=True, windows=1,
+                                         last_push_updated=True, owned=6789),
+        )
+        rc = main(["--db", str(test_db), "db", "push", "r"])
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert "12,345 conversations" in out
+        assert "6,789 owned" in out
 
     def test_pull_sync_error_empty_dry_run_and_success(self, test_db, monkeypatch, capsys):
         from siftd.api.sync import SyncError

@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import os
 import sys
 
 from siftd.cli._common import _get_version
@@ -345,6 +346,31 @@ def main(argv=None) -> int:
         return 0
     try:
         exit_code = args.func(args)
+
+        # Post-command: passive update check (non-blocking)
+        from siftd.cli.upgrade import maybe_print_notice, maybe_start_check
+
+        maybe_print_notice()
+        maybe_start_check()
+
+        # Force the flush here, inside the try, so a downstream reader that
+        # already closed its end (``siftd query -n 500 | head -1``) raises
+        # BrokenPipeError on our watch rather than during the interpreter's
+        # own shutdown-time flush, where it would print the unraisable
+        # "Exception ignored on flushing sys.stdout" warning no except here
+        # could catch.
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # Standard idiom (see the CPython docs' "Note on SIGPIPE"): give
+        # stdout somewhere harmless to flush to on interpreter exit, then
+        # exit with the 128+signal convention already used for Ctrl+C
+        # (130 = 128 + SIGINT) — 141 = 128 + SIGPIPE marks "the reader hung
+        # up" as a pipeline fact, distinct from a genuine SiftdError (1/2),
+        # rather than papering over it as a silent success (0).
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+        return 141
     except KeyboardInterrupt:
         # Exit cleanly on Ctrl+C (130 = 128 + SIGINT)
         return 130
@@ -357,11 +383,6 @@ def main(argv=None) -> int:
         status.error(str(e), hint=e.hint)
         return 2 if isinstance(e, UserInputError) else 1
 
-    # Post-command: passive update check (non-blocking)
-    from siftd.cli.upgrade import maybe_print_notice, maybe_start_check
-
-    maybe_print_notice()
-    maybe_start_check()
     return exit_code
 
 

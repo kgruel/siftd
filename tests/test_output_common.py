@@ -10,6 +10,7 @@ from siftd.output.common import (
     fmt_tokens,
     fmt_workspace,
     format_refs_annotation,
+    pluralize,
     prefers_ascii,
     print_refs_content,
     role_label,
@@ -18,6 +19,22 @@ from siftd.output.common import (
     supports_unicode,
     truncate_text,
 )
+
+# --- pluralize ---
+
+
+def test_pluralize_singular():
+    assert pluralize(1, "exchange") == "1 exchange"
+
+
+def test_pluralize_plural_default_s():
+    assert pluralize(0, "exchange") == "0 exchanges"
+    assert pluralize(2, "exchange") == "2 exchanges"
+
+
+def test_pluralize_irregular_plural():
+    assert pluralize(1, "warning") == "1 warning"
+    assert pluralize(2, "child", plural="children") == "2 children"
 
 # --- fmt_timestamp ---
 
