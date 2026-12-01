@@ -216,6 +216,18 @@ group('the four type roles', () => {
     expect([...app.matchAll(/^font "([^"]+)"/gm)].map((m) => m[1]).sort()).toEqual(['Departure Mono', 'Martian Mono', 'Schibsted Grotesk', 'Syne']);
   });
 
+  test('a tilde reads as a tilde: Syne\'s own `~` is a raised period, so its cut leaves U+007E out and the stack\'s next face draws it (R5-3)', () => {
+    const ascii = [...Array(95)].map((_, i) => String.fromCharCode(32 + i)).filter((c) => c !== ' ' && c !== '~').join('');
+    const syne = advances(join(fonts, 'Syne-Bold.ttf'), `~${ascii}`);
+    expect(syne.adv[0]).toBe(0);
+    // Every other printable ASCII character is still Syne's.
+    expect(syne.adv.slice(1).filter((a) => a === 0).length).toBe(0);
+    // The next face in the display stack, the same weight, has one.
+    expect(advances(join(fonts, 'SchibstedGrotesk-Bold.ttf'), '~').adv[0]).toBeGreaterThan(0);
+    const parts = read('parts.contract');
+    expect(parts.slice(parts.indexOf('style Display'), parts.indexOf('style Display') + 200)).toContain('font-family="Syne, Schibsted Grotesk, sans-serif"');
+  });
+
   test('each family carries its SIL Open Font License 1.1 beside it', () => {
     for (const family of ['Syne', 'SchibstedGrotesk', 'MartianMono', 'DepartureMono']) {
       const licence = readFileSync(join(fonts, `${family}-OFL.txt`), 'utf8');
