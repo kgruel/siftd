@@ -315,7 +315,7 @@ component AtlasPage
                 row align-items="baseline" testId="atlas-surveyed"
                   text atlas.surveyed class=Stamp color="ink" flex="none"
                   if atlas.unsurveyed == 0 and atlas.empty > 0
-                    text "·" class=Fact font-size=11 line-height="12px" color="ink.soft" flex="none" width=12 text-align="center" aria-hidden=true
+                    text "·" class=Fact font-size=11 line-height="12px" color="ink.soft" flex="none" width=20 text-align="center" aria-hidden=true
                     text `${grouped(atlas.empty)} empty` class=Stamp color="ink" flex="none"
 
           if claim != "" and (claimDrag or (atlas.claim.token != "" and draft == atlas.claim.token))
@@ -354,9 +354,11 @@ component AtlasPage
                       // The term tells a place from its neighbours; nothing is cut: the term wraps beneath the workspace.
                       row flex=1 min-width=0 align-items="baseline" flex-wrap="wrap" column-gap=4
                         if p.head != ""
-                          text p.head font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink.soft" : "ink.mute") flex="none"
+                          // A workspace longer than the cell breaks anywhere inside it (`-users-kaygee-code-siftd--7`), never
+                          // under the square's stamp; the figures stay on the first line.
+                          text p.head font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink.soft" : "ink.mute") min-width=0 overflow-wrap="anywhere" testId=`gaz-head-${p.id}`
                         if p.term != ""
                           text (p.head != "" ? `/ ${p.term}` : p.term) font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink" : "ink.mute") min-width=0 overflow-wrap="anywhere"
-                      text p.square class=Stamp color="ink.soft" flex="none" width=21 line-height="16px"
+                      text p.square class=Stamp color="ink.soft" flex="none" width=21 line-height="16px" testId=`gaz-square-${p.id}`
                       text `${grouped(p.kept)}/${grouped(p.size)}` class=Fact font-size=11 line-height="16px" color=(p.kept > 0 ? "ink.soft" : "ink.mute") flex="none" text-align="right" width=66
                       text p.cost class=Fact font-size=11 line-height="16px" color="ink.soft" flex="none" text-align="right" width=46
