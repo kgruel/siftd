@@ -28,11 +28,11 @@ delta; see the campaign state doc.)
 ``mark_clean`` is unconditional, but ``dirty_scope`` exists for the partial
 writers: it snapshots the flag *before* the scope's own writes and ``settle``s
 only when the snapshot was clean *and* its own writes were the only flags —
-``mark_dirty`` bumps a generation, and a scope that spans commits (an ingest
-run) compares it against the count it caused. SQLite serializes writers, so
-inside one transaction a clean flag at entry is enough — and a partial indexer
-(``index_conversations`` for one conversation, a scoped ``rebuild_fts_index``)
-covers exactly what its own scope wrote. A flag that was
+``mark_dirty`` bumps a generation. An FTS scope expects zero bumps: its
+content triggers only toggle the flag, while an integrity finding in a nested
+prune or insert bumps the generation and must survive the outer scope. A
+rollup scope spanning commits compares the generation against the bumps it
+caused. A flag that was
 already dirty may describe an earlier, unrelated write this indexer did not
 cover, so it stays dirty until something rebuilds the index. Without that rule, a direct
 ``INSERT INTO event_content`` followed by any later ingest would be cleared by
@@ -214,8 +214,8 @@ def mark_dirty(conn: sqlite3.Connection, name: str) -> bool:
 
     Writers that change derived inputs *outside* a trigger's reach — a new
     derived tier, a changed price, or a propagation that is not a write to
-    ``event_content`` — call this explicitly. Nothing in the FTS path needs it:
-    the triggers own that flag.
+    ``event_content`` — call this explicitly. An FTS mismatch uses it to
+    prevent an enclosing scope from clearing the flag.
 
     Every call bumps ``generation``, even when the flag is already set. A
     boolean cannot distinguish "my writes set this" from "someone else's did
@@ -294,10 +294,9 @@ class DirtyScope:
       between. Clearing that flag would leave the other writer's stale costs in
       place with nothing to notice.
 
-    A scope that passes no ``own_bumps`` (``None``) is only for a product whose
-    own writes are serialized inside one transaction — the FTS scopes, where
-    SQLite's writer lock makes the clean-at-entry snapshot sufficient. The
-    rollups scope spans commits and must pass the count.
+    Pass ``own_bumps=0`` when the scope's only writes are content triggers.
+    This preserves integrity findings raised by a nested FTS operation even
+    within a single transaction. ``None`` only checks the entry snapshot.
     """
 
     name: str

@@ -119,14 +119,13 @@ triggers and files are created on demand:
 - A concurrent price change or merge no longer loses its rollup rebuild to a run
   that only refreshed its own conversations: the flag is cleared only by the run
   whose own writes flagged it.
-- Deleting a conversation's search-index rows no longer reads the whole index. The
-  index now records each row under the content row it indexes, so a replacing push
-  removes them by rowid: 3.6 s cold becomes 1 ms on a 21k-conversation, 7.8 GB
-  database. The delete refuses any row it does not own and flags the index for
-  repair if it finds anything left behind, so a stale index can never take another
-  conversation's rows with it. The first write after upgrading rebuilds the index
-  once (~32 s cold there) to record the mapping; `siftd db vacuum` drops the record,
-  since vacuum may renumber rows.
+- An aligned search index verifies and removes a replaced conversation's rows by
+  rowid without scanning the whole index. If alignment is unproven or a rowid
+  does not match, deletion falls back to an ownership-checked scan. Partial writes
+  into a legacy index allocate free rowids, so the first push after upgrade can
+  overlap existing conversations without losing search results. Push or ingest
+  maintenance establishes alignment; `siftd db vacuum` drops the claim because
+  it may renumber rows.
 - Search logging is now **off unless you opt in** with `[search] log = true`
   (`siftd config set search.log true`). It records what you search for on every
   search, so it is something to turn on rather than discover. `siftd search

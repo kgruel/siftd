@@ -191,8 +191,12 @@ def merge_database(
                 conn,
                 conversation_ids=fts_ids,
                 prune=not set(fts_ids) <= already_indexed,
+                scope=fts_scope,
             )
-            fts_scope.settle(conn)
+            # Content triggers only toggle the flag. A nested replacement prune
+            # can discover an alignment mismatch and bump its generation; that
+            # finding must survive this scoped write.
+            fts_scope.settle(conn, own_bumps=0)
 
         # Maintain the derived usage tier for what this merge wrote, in this same
         # transaction when the tier was current at entry: the delta covers exactly
@@ -207,9 +211,10 @@ def merge_database(
             refresh_rollups(conn, rollup_ids)
             mark_clean(conn, ROLLUPS)
 
-        # A database pulled from a server that predates the rowid claim arrives
-        # unaligned; a push is where Θ(corpus) is already accepted, so establish it
-        # here rather than in whoever's next search. A no-op probe once aligned.
+        # Partial writes above use FTS5 allocation until alignment is proven.
+        # Establish it here, where Θ(corpus) upgrade work is accepted, not in
+        # whoever's next search. If a scoped write found drift, leave the flags
+        # for the repair path instead of claiming the rest of the index is sound.
         if not dry_run:
             from siftd.storage.fts import realign_fts_rowids
 

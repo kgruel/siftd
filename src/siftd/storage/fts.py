@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from siftd.domain.search_types import MATCH_CLOSE, MATCH_ELLIPSIS, MATCH_OPEN
-from siftd.storage.derived_state import FTS, is_dirty, mark_clean, mark_dirty
+from siftd.storage.derived_state import FTS, DirtyScope, generation, is_dirty, mark_clean, mark_dirty
 from siftd.storage.sql_helpers import table_exists
 
 log = logging.getLogger(__name__)
@@ -119,21 +119,12 @@ _INDEXABLE = (
     " AND json_extract(ec.content, '$.text') != ''"
 )
 
-# One spelling of the insert, two ways to reach the rows: the whole corpus, or a
-# staged scope. `{relations}` and `{predicate}` are the only parts that differ, so
-# the indexed columns and the indexability filter cannot drift between them.
-#: The rowid is explicit and equal to `event_content.rowid`, which is what makes a
-#: conversation's index rows addressable without reading the index: without it FTS5
-#: assigns its own rowids and the only way to find a conversation's rows is a
-#: predicate on the UNINDEXED `conversation_id`, i.e. a scan of the whole index
-#: (147 ms warm, 2.65 s cold on the production anchor — the delete half of every
-#: replacing push). `INSERT OR IGNORE` is what keeps an already-indexed row from
-#: becoming an IntegrityError, and FTS5 honours it (verified: the duplicate is
-#: ignored, not inserted twice).
+# Explicit rowids enable bounded pruning. If alignment is unproven, partial
+# writes let FTS5 allocate unused rowids instead. Both modes index the same text.
 _INDEX_INSERT = """
-    INSERT INTO content_fts (rowid, text_content, event_content_id, event_id, conversation_id)
+    INSERT INTO content_fts ({rowid_column}text_content, event_content_id, event_id, conversation_id)
     SELECT
-        ec.rowid,
+        {rowid_value}
         json_extract(ec.content, '$.text'),
         ec.id,
         ec.event_id,
@@ -174,24 +165,95 @@ def mark_rowids_aligned(conn: sqlite3.Connection) -> None:
     mark_clean(conn, ROWID_ALIGNMENT)
 
 
-def rowids_aligned(conn: sqlite3.Connection) -> bool:
-    """Whether a rowid-addressed prune is safe: proven aligned and not since dirtied.
+def rowids_aligned(conn: sqlite3.Connection, *, scope: DirtyScope | None = None) -> bool:
+    """Trust the alignment claim only if the index was clean before our writes.
 
-    Two independent preconditions, and both are load-bearing:
-
-    * the marker says a rebuild with explicit rowids produced this index, and
-    * the S2a `fts` flag is clean — because the dirty triggers live *in the
-      database* and fire under any build. A 0.14.0 process that inserts content
-      and indexes it its own way sets `fts` dirty (and cannot clear it: it does not
-      know about `derived_state`), so an old build's drift is always visible here
-      before it can be mistaken for alignment.
+    A released writer can allocate its own rowids, but its changes to
+    `event_content` still fire the database's FTS dirty triggers. Our scoped
+    writers take a snapshot under the same transaction and can discount their
+    own triggers; a generation bump from a nested prune still invalidates it.
     """
-    return not is_dirty(conn, ROWID_ALIGNMENT) and not is_dirty(conn, FTS)
+    if is_dirty(conn, ROWID_ALIGNMENT):
+        return False
+    if scope is None:
+        return not is_dirty(conn, FTS)
+    return not scope.was_dirty and generation(conn, FTS) == scope.generation
+
+
+def _flag_rowid_mismatch(conn: sqlite3.Connection) -> None:
+    mark_dirty(conn, ROWID_ALIGNMENT)
+    # Bump the generation, unlike our content triggers: enclosing write scopes
+    # must not clear an integrity finding as if it was one of their own edits.
+    mark_dirty(conn, FTS)
+
+
+def _prune_by_conversation(conn: sqlite3.Connection, scope_table: str) -> None:
+    """Scan once; the conversation column is unindexed, but live ownership wins."""
+    conn.execute(f"""
+        DELETE FROM content_fts
+        WHERE conversation_id IN (SELECT id FROM {scope_table})
+          AND NOT EXISTS (
+              SELECT 1 FROM event_content ec JOIN events e ON e.id = ec.event_id
+              WHERE ec.id = content_fts.event_content_id
+                AND e.conversation_id IS NOT content_fts.conversation_id
+          )
+    """)
+
+
+def prune_deleted_conversations(conn: sqlite3.Connection, scope_table: str) -> None:
+    """Remove index rows for a staged set of conversations, before their cascade."""
+    if not rowids_aligned(conn):
+        _prune_by_conversation(conn, scope_table)
+        return
+
+    conn.execute("""
+        CREATE TEMP TABLE _deleting_content (
+            rowid INTEGER PRIMARY KEY, id TEXT NOT NULL,
+            conversation_id TEXT NOT NULL, indexable INTEGER NOT NULL
+        )
+    """)
+    try:
+        conn.execute(f"""
+            INSERT INTO _deleting_content (rowid, id, conversation_id, indexable)
+            SELECT ec.rowid, ec.id, e.conversation_id,
+                   CASE WHEN {_INDEXABLE} THEN 1 ELSE 0 END
+            FROM {_scoped_relations(scope_table)}
+        """)
+        # Probe only the staged rowids. A missing document for indexable text,
+        # an unexpected document for non-indexable content, or a foreign owner
+        # disproves the claim. Finding all expected documents is sufficient
+        # under the claim; arbitrary extra FTS-only rows are the doctor's job.
+        mismatch = conn.execute("""
+            SELECT 1 FROM _deleting_content dc
+            LEFT JOIN content_fts f ON f.rowid = dc.rowid
+            WHERE (dc.indexable AND (f.event_content_id IS NOT dc.id
+                                  OR f.conversation_id IS NOT dc.conversation_id))
+               OR (NOT dc.indexable AND f.rowid IS NOT NULL)
+            LIMIT 1
+        """).fetchone()
+        if mismatch is not None:
+            _prune_by_conversation(conn, scope_table)
+            _flag_rowid_mismatch(conn)
+            return
+
+        # Keep the ownership check in the DELETE itself. Both it and the probe
+        # above are rowid-addressed, never scans of the full FTS index.
+        conn.execute("""
+            DELETE FROM content_fts
+            WHERE rowid IN (SELECT rowid FROM _deleting_content WHERE indexable)
+              AND EXISTS (
+                  SELECT 1 FROM _deleting_content dc WHERE dc.rowid = content_fts.rowid
+                    AND dc.id = content_fts.event_content_id
+                    AND dc.conversation_id = content_fts.conversation_id
+              )
+        """)
+    finally:
+        conn.execute("DROP TABLE temp._deleting_content")
 
 
 @contextmanager
-def _staged_scope(conn: sqlite3.Connection, conversation_ids: list[str]) -> Iterator[str]:
-    """Stage ``conversation_ids`` in a temp table; yield a SQL subquery selecting them.
+def _staged_scope(conn: sqlite3.Connection, conversation_ids: list[str]) -> Iterator[None]:
+    """Stage ``conversation_ids`` in a temp table for the scoped index write.
 
     The temp table, not an ``IN (?, ?, …)`` list, is the scope carrier — see
     ``rebuild_fts_index`` for why. The table is dropped on exit whether or not
@@ -204,7 +266,7 @@ def _staged_scope(conn: sqlite3.Connection, conversation_ids: list[str]) -> Iter
             f"INSERT OR IGNORE INTO {_SCOPE_TABLE} VALUES (?)",
             [(cid,) for cid in conversation_ids],
         )
-        yield f"(SELECT id FROM {_SCOPE_TABLE})"
+        yield
     finally:
         conn.execute(f"DROP TABLE IF EXISTS temp.{_SCOPE_TABLE}")
 
@@ -214,6 +276,8 @@ def _insert_index_rows(
     predicate: str | None = None,
     params: tuple = (),
     relations: str | None = None,
+    *,
+    explicit_rowids: bool,
 ) -> None:
     """Run the one index insert, optionally restricted by ``predicate``.
 
@@ -223,11 +287,32 @@ def _insert_index_rows(
     (see ``_scoped_relations``). Every writer goes through here, so the insert half
     of the index has exactly one spelling.
     """
-    sql = _INDEX_INSERT.format(
-        relations=relations or _FULL_RELATIONS,
-        predicate=_INDEXABLE if predicate is None else f"{_INDEXABLE} AND {predicate}",
-    )
-    conn.execute(sql, params)
+    def insert(*, explicit: bool) -> None:
+        sql = _INDEX_INSERT.format(
+            rowid_column="rowid, " if explicit else "",
+            rowid_value="ec.rowid," if explicit else "",
+            relations=relations or _FULL_RELATIONS,
+            predicate=_INDEXABLE if predicate is None else f"{_INDEXABLE} AND {predicate}",
+        )
+        conn.execute(sql, params)
+
+    if explicit_rowids:
+        try:
+            insert(explicit=True)
+            return
+        except sqlite3.IntegrityError as exc:
+            # FTS5 reports a duplicate rowid as SQLITE_CONSTRAINT. The default
+            # ABORT rolls back the whole INSERT statement, not the transaction.
+            # Never ignore the row (lost text) or replace it (lost owner).
+            if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT or (
+                predicate is None and relations is None
+            ):
+                raise
+            _flag_rowid_mismatch(conn)
+    elif not is_dirty(conn, ROWID_ALIGNMENT):
+        # Do not let a later FTS coverage check re-certify these rowids.
+        mark_dirty(conn, ROWID_ALIGNMENT)
+    insert(explicit=False)
 
 
 def realign_fts_rowids(conn: sqlite3.Connection) -> str | None:
@@ -252,8 +337,6 @@ def realign_fts_rowids(conn: sqlite3.Connection) -> str | None:
     index is partial (319,898 documents for 1,264,847 content rows), verification
     *fails*, so a verify-first design would pay both.
     """
-    from siftd.storage.derived_state import FTS, is_dirty
-
     if rowids_aligned(conn):
         return None
     if is_dirty(conn, FTS):
@@ -272,7 +355,9 @@ def realign_fts_rowids(conn: sqlite3.Connection) -> str | None:
     return "rebuilt"
 
 
-def index_conversations(conn: sqlite3.Connection, conversation_ids: list[str]) -> None:
+def index_conversations(
+    conn: sqlite3.Connection, conversation_ids: list[str], *, scope: DirtyScope | None = None
+) -> None:
     """Insert index rows for ``conversation_ids``' indexable content. Never deletes.
 
     Precondition: none of these conversations may already have ``content_fts``
@@ -288,15 +373,21 @@ def index_conversations(conn: sqlite3.Connection, conversation_ids: list[str]) -
     conversations × index size. The insert half is driven by
     ``idx_events_conversation_kind`` and does not have that problem.
 
-    Does not commit; the caller controls the transaction.
+    Pass the FTS ``scope`` taken before the transaction's content writes, so
+    their own dirty triggers do not disable explicit rowids. Does not commit.
     """
     if not conversation_ids:
         return
+    explicit = rowids_aligned(conn, scope=scope)
     if len(conversation_ids) == 1:
-        _insert_index_rows(conn, "e.conversation_id = ?", (conversation_ids[0],))
+        _insert_index_rows(
+            conn, "e.conversation_id = ?", (conversation_ids[0],), explicit_rowids=explicit,
+        )
         return
     with _staged_scope(conn, conversation_ids):
-        _insert_index_rows(conn, relations=_scoped_relations(_SCOPE_TABLE))
+        _insert_index_rows(
+            conn, relations=_scoped_relations(_SCOPE_TABLE), explicit_rowids=explicit,
+        )
 
 
 def rebuild_fts_index(
@@ -305,6 +396,7 @@ def rebuild_fts_index(
     commit: bool = False,
     conversation_ids: list[str] | None = None,
     prune: bool = True,
+    scope: DirtyScope | None = None,
 ) -> None:
     """Rebuild the FTS index from event_content blocks.
 
@@ -328,9 +420,9 @@ def rebuild_fts_index(
     is not just about the bound-parameter cap. ``content_fts.conversation_id``
     is an FTS5 ``UNINDEXED`` column, so *any* predicate on it scans the whole
     index — batching the delete multiplies that scan by the batch count instead
-    of amortizing it. Measured on 16,977 conversations: 34 batches of 500 took
-    ~6-10 s, one temp-table pass ~0.2 s. The insert half needs no help; SQLite
-    drives it from ``idx_events_conversation_kind`` either way.
+    of amortizing it. The insert half is scope-driven. Pass the FTS ``scope``
+    taken before the transaction's content writes to discount their triggers
+    when deciding how to allocate rowids.
     """
     # event_content may not exist yet when called from ensure_fts_table before migration 4 runs
     if not table_exists(conn, "event_content"):
@@ -338,7 +430,7 @@ def rebuild_fts_index(
 
     if conversation_ids is None:
         conn.execute("DELETE FROM content_fts")
-        _insert_index_rows(conn)
+        _insert_index_rows(conn, explicit_rowids=True)
         mark_rowids_aligned(conn)
         # A full rebuild covers every row the flag could describe, so it alone
         # may clear unconditionally. The scoped branch below does not: it covers
@@ -347,10 +439,13 @@ def rebuild_fts_index(
         # ``api/merge.py``).
         mark_clean(conn, FTS)
     elif conversation_ids:
-        with _staged_scope(conn, conversation_ids) as scope:
+        with _staged_scope(conn, conversation_ids):
             if prune:
-                conn.execute(f"DELETE FROM content_fts WHERE conversation_id IN {scope}")
-            _insert_index_rows(conn, relations=_scoped_relations(_SCOPE_TABLE))
+                _prune_by_conversation(conn, _SCOPE_TABLE)
+            _insert_index_rows(
+                conn, relations=_scoped_relations(_SCOPE_TABLE),
+                explicit_rowids=rowids_aligned(conn, scope=scope),
+            )
 
     if commit:
         conn.commit()
@@ -451,6 +546,10 @@ def reconcile_fts_state(conn: sqlite3.Connection) -> bool:
     A flag the count finds dirty stays dirty: only a rebuild can cover a write no
     indexer saw. Does not commit; the caller owns the transaction.
     """
+    # The coverage count says nothing about rowids. A dirty index could have
+    # been maintained by an older writer, so don't revive its alignment claim.
+    if is_dirty(conn, FTS) and not is_dirty(conn, ROWID_ALIGNMENT):
+        mark_dirty(conn, ROWID_ALIGNMENT)
     counts = count_fts_drift(conn)
     if counts["orphaned_count"] or counts["missing_count"]:
         mark_dirty(conn, FTS)

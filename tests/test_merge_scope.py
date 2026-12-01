@@ -30,39 +30,23 @@ from __future__ import annotations
 import re
 import shutil
 import sqlite3
+from contextlib import closing
+from pathlib import Path
 
 import pytest
-
-from _plans import _CORPUS_TABLES, _main_scans
+from _plans import _main_scans
 from conftest import make_db
+from painted import Fidelity
+
+from siftd.api import get_conversation, search_chunks
 from siftd.api.merge import _FK_COVERAGE, merge_database
-from siftd.storage.fts import rebuild_fts_index
-from siftd.storage.sqlite import open_database
+from siftd.api.receive import receive_database
+from siftd.api.slice import slice_conversation_ids
+from siftd.storage.derived_state import FTS, is_dirty
+from siftd.storage.fts import ROWID_ALIGNMENT, rebuild_fts_index, rowids_aligned
+from siftd.storage.sqlite import insert_prompt, insert_prompt_content, open_database
 
-#: Tables whose size grows with the corpus. A merge may not SCAN one of them: every
-#: access has to start from the slice, an id, or an index.
-_CORPUS_TABLES = frozenset({
-    "events",
-    "event_content",
-    "event_response",
-    "event_tool_call",
-    "attributes",
-    "tag_assignments",
-    "conversations",
-    "conversation_model_usage",
-    "conversation_links",
-    "content_blobs",
-    "usage_by_conv_model",
-    "conversation_stats",
-})
-
-#: A named exception, not an oversight. `content_fts.conversation_id` is FTS5
-#: UNINDEXED, so pruning a scope reads the whole index (2.7 s cold on the anchor).
-#: The merge avoids the prune whenever the scope has no index rows to remove (see
-#: `TestFtsPrune`), and the delete that replaces a conversation pays one scan
-#: anyway. Making the prune itself O(slice) means an external-content FTS table
-#: keyed by `event_content.rowid` — an index redesign, deferred in S6b's write-up.
-_FTS_EXEMPT = "content_fts"
+V014_DB = Path(__file__).parent / "fixtures" / "v014" / "v0.14.0.db"
 
 _SKIP_PREFIXES = ("ATTACH", "DETACH", "BEGIN", "COMMIT", "PRAGMA", "CREATE TEMP", "DROP")
 
@@ -109,6 +93,9 @@ def _merge_with_plans(target, source, **kwargs):
 def _explain(target, source, sql: str) -> list[str]:
     conn = sqlite3.connect(str(target))
     try:
+        if "_deleting_" in sql:
+            # Include the cascade in the replacement-closure plans.
+            conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("ATTACH DATABASE ? AS src", (str(source),))
         conn.execute(
             "CREATE TEMP TABLE IF NOT EXISTS _id_map ("
@@ -118,8 +105,14 @@ def _explain(target, source, sql: str) -> list[str]:
         conn.execute(
             "CREATE TEMP TABLE IF NOT EXISTS _eligible_convs (conversation_id TEXT PRIMARY KEY)"
         )
-        conn.execute("CREATE TEMP TABLE IF NOT EXISTS _fts_scope (id TEXT PRIMARY KEY)")
-        conn.execute("INSERT OR IGNORE INTO _fts_scope SELECT id FROM main.conversations")
+        conn.execute("CREATE TEMP TABLE _fts_scope (id TEXT PRIMARY KEY)")
+        conn.execute("CREATE TEMP TABLE _deleting_convs (id TEXT PRIMARY KEY)")
+        conn.execute("""
+            CREATE TEMP TABLE _deleting_content (
+                rowid INTEGER PRIMARY KEY, id TEXT NOT NULL,
+                conversation_id TEXT NOT NULL, indexable INTEGER NOT NULL
+            )
+        """)
         try:
             return [row[-1] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}")]
         except sqlite3.Error as exc:  # pragma: no cover - defensive
@@ -195,7 +188,7 @@ class TestMergePlans:
         assert plans, "the merge ran no plannable statements"
         bad: list[str] = []
         for sql, lines in plans:
-            bad.extend(_main_scans(sql, lines, exempt=frozenset({_FTS_EXEMPT})))
+            bad.extend(_main_scans(sql, lines))
         assert not bad, "corpus-sized scans in the push path:\n" + "\n".join(bad)
 
     def test_no_corpus_table_is_scanned_when_owner_scoped(self, scoped_pair):
@@ -203,7 +196,7 @@ class TestMergePlans:
         assert plans, "the merge ran no plannable statements"
         bad: list[str] = []
         for sql, lines in plans:
-            bad.extend(_main_scans(sql, lines, exempt=frozenset({_FTS_EXEMPT})))
+            bad.extend(_main_scans(sql, lines))
         assert not bad, "corpus-sized scans in the owner-scoped push path:\n" + "\n".join(bad)
 
     def test_the_check_can_see_a_scan_when_there_is_one(self):
@@ -343,7 +336,106 @@ class TestForeignKeyCoverage:
 
 
 class TestFtsPrune:
-    """The prune is a scan of the whole index, so it may only run when it must."""
+    """New IDs never prune; aligned replacements prune without a corpus scan."""
+
+    def _replacement(self, tmp_path):
+        target = make_db(tmp_path / "target.db", conversations=[
+            {"external_id": "replace", "prompt_text": "retired text"},
+            {"external_id": "keep", "prompt_text": "unrelated text"},
+            # Give ANALYZE a non-trivial corpus: for two rows SQLite is right
+            # to prefer scanning the entire (single-page) relational table.
+            *[{"external_id": f"other-{i}"} for i in range(80)],
+        ])
+        source = make_db(tmp_path / "source.db", conversations=[
+            {"external_id": "replace", "prompt_text": "replacement text"},
+        ])
+        # The newer-source branch must not depend on the wall clock or a sleep.
+        with closing(sqlite3.connect(source)) as conn, conn:
+            newer = "7ZZZZZZZZZZZZZZZZZZZZZZZZZ"
+            conn.execute("UPDATE conversations SET id = ?", (newer,))
+            conn.execute("UPDATE events SET conversation_id = ?", (newer,))
+            conn.execute("DELETE FROM conversation_stats")
+            conn.execute("DELETE FROM usage_by_conv_model")
+        with closing(open_database(target)) as conn:
+            rebuild_fts_index(conn, commit=True)
+        return target, source
+
+    def test_aligned_replacement_plans_every_prune_statement(self, tmp_path):
+        target, source = self._replacement(tmp_path)
+        statements, plans = _merge_with_plans(target, source, preflight=False)
+        assert any("DELETE FROM conversations" in sql for sql in statements)
+        prune_plans = [(sql, lines) for sql, lines in plans if "_deleting_" in sql]
+        assert all(not line.startswith("unplannable:") for _, lines in prune_plans for line in lines)
+        assert not [scan for sql, lines in prune_plans for scan in _main_scans(sql, lines)]
+        # SQLite says SCAN even for a virtual-table rowid seek. `:=` is its
+        # equality constraint; `0:` (no constraint) walks the entire FTS index.
+        # Include every FTS read/delete, so a hidden leftover scan fails too.
+        fts_plans = [lines for sql, lines in plans
+                     if re.search(r"\b(?:FROM|JOIN)\s+(?:main\.)?content_fts\b", sql, re.I)]
+        assert len(fts_plans) == 2, fts_plans  # verification and guarded delete
+        for lines in fts_plans:
+            access = [line for line in lines if "VIRTUAL TABLE INDEX" in line]
+            assert len(access) == 1 and re.search(r"VIRTUAL TABLE INDEX \d+:=(?: |$)", access[0]), lines
+        assert not search_chunks("retired", db_path=target, mode="fts")
+        assert search_chunks("replacement", db_path=target, mode="fts")
+
+    def test_replacement_does_not_clear_a_nested_prunes_mismatch(self, tmp_path):
+        target, source = self._replacement(tmp_path)
+        with closing(open_database(target)) as conn, conn:
+            conn.execute("""
+                UPDATE content_fts SET rowid = rowid + 1000 WHERE conversation_id = (
+                    SELECT id FROM conversations WHERE external_id = 'replace'
+                )
+            """)
+            unrelated = tuple(conn.execute("""
+                SELECT rowid, * FROM content_fts WHERE text_content = 'unrelated text'
+            """).fetchone())
+            assert rowids_aligned(conn)
+        assert merge_database(target, source, preflight=False)["replaced_conversations"] == 1
+        with closing(open_database(target, read_only=True)) as conn:
+            assert is_dirty(conn, FTS) and is_dirty(conn, ROWID_ALIGNMENT)
+            assert tuple(conn.execute("""
+                SELECT rowid, * FROM content_fts WHERE text_content = 'unrelated text'
+            """).fetchone()) == unrelated
+            assert conn.execute("SELECT 1 FROM content_fts WHERE text_content = 'retired text'").fetchone() is None
+        assert search_chunks("replacement", db_path=target, mode="fts")
+
+    def test_first_overlapping_receive_into_released_database_then_retry(self, tmp_path):
+        target = tmp_path / "released.db"
+        source = tmp_path / "overlap.db"
+        shutil.copy2(V014_DB, target)
+        with closing(open_database(target, read_only=True)) as conn:
+            overlap = conn.execute("SELECT conversation_id FROM content_fts WHERE rowid = 1").fetchone()[0]
+            other = conn.execute("SELECT conversation_id FROM content_fts WHERE rowid = 7").fetchone()[0]
+            # An actual 0.14.0 layout: explicit inserts into the overlap would
+            # hit FTS rows still owned by a different conversation after pruning.
+            assert conn.execute("""
+                SELECT 1 FROM events e JOIN event_content ec ON ec.event_id = e.id
+                JOIN content_fts f ON f.rowid = ec.rowid
+                WHERE e.conversation_id = ? AND f.conversation_id != e.conversation_id
+            """, (overlap,)).fetchone()
+            assert not rowids_aligned(conn)
+        copied, _ = slice_conversation_ids(target, source, [overlap])
+        assert copied == [overlap]
+        with closing(open_database(source)) as conn, conn:
+            event_id = insert_prompt(conn, overlap, "after-release", "2026-01-01T10:00:00Z", sequence=99)
+            insert_prompt_content(conn, event_id, 0, "text", '{"text": "overlapupgrade"}')
+
+        for _ in range(2):  # the first write to the released target, then a retry
+            result = receive_database(source, target)
+            assert result["status"] == "merged"
+            assert result["conversations"] == result["replaced_conversations"] == 0
+            with closing(open_database(target, read_only=True)) as conn:
+                assert rowids_aligned(conn)
+                assert conn.execute("""
+                    SELECT count(*), count(DISTINCT event_content_id) FROM content_fts
+                """).fetchone()[:] == (19, 19)
+            for query, expected in [("overlapupgrade", overlap), ("q20", overlap), ("q10", other)]:
+                hits = search_chunks(query, db_path=target, mode="fts")
+                assert {hit.conversation_id for hit in hits} == {expected}
+                detail = get_conversation(expected, db_path=target, fidelity=Fidelity())
+                assert detail is not None
+                assert any(query in (turn.prompt_text or "") for turn in detail.turns)
 
     def test_a_new_conversation_does_not_prune_the_index(self, tmp_path):
         target = make_db(tmp_path / "target.db", conversations=[
