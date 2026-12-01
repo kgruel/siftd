@@ -178,9 +178,7 @@ def cmd_db_vacuum(args) -> int:
     from siftd.output.progress_view import blocking_step
 
     size_before = db.stat().st_size
-    # VACUUM rewrites the whole file with no progress hook of its own, so the
-    # honest feedback is a spinning indeterminate step rather than silence (on a
-    # ~1 GB database this blocks for minutes).
+    # VACUUM has no progress hook of its own; show an indeterminate spinner instead.
     with blocking_step("vacuum") as step:
         step.phase(f"compacting {fmt_bytes(size_before)}")
         vacuum_database(db)
@@ -222,8 +220,7 @@ def cmd_db_backup(args) -> int:
     from siftd.api.database import backup_database
     from siftd.output.progress_view import blocking_step
 
-    # sqlite's online backup API reports pages copied/remaining, so this one is
-    # genuinely determinate — the step shows the percentage as its phase.
+    # sqlite's online backup API reports pages copied/remaining.
     with blocking_step("backup") as step:
         def _pages(copied: int, total: int) -> None:
             pct = int(100 * copied / total) if total else 100
@@ -759,10 +756,8 @@ def cmd_db_remote_add(args) -> int:
     name = args.name
     target = args.target
 
-    # Parse http(s) URL vs host:path vs local path.
-    # An HTTP(S) URL is stored whole in `path` with `host` left None — the
-    # same convention `_is_http_remote` (api/sync.py) reads back, so push/pull
-    # and `remote list`/`remote add` agree on what "local" means.
+    # An HTTP(S) URL is stored whole in `path` with `host` left None (the
+    # convention `is_http_target` reads back, shared with push/pull/remote list).
     # Otherwise: if it contains ':' and the part before ':' doesn't look like
     # a drive letter (Windows) or start with '/', treat as host:path.
     if is_http_target(target):
@@ -802,10 +797,8 @@ def cmd_db_remote_list(args) -> int:
 
     # name → location listing (wcwidth-correct alignment, replacing the ad-hoc
     # ``:20s`` pad that misaligned on CJK); per-remote last-push/pull ride keyless
-    # sub-rows under each remote. The http(s) check (shared with push/pull via
-    # `is_http_target`) must come before the `host` check — an HTTP(S) remote
-    # stores its URL in `path` with `host` left None, which the old `host is
-    # None` ⇒ "local" heuristic mislabeled.
+    # sub-rows under each remote. The http(s) check must come before the `host`
+    # check — an HTTP(S) remote stores its URL in `path` with `host` left None.
     pairs: list[tuple[str, str]] = []
     for r in remotes:
         if is_http_target(r["path"]):

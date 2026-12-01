@@ -438,10 +438,7 @@ def cmd_ingest(args) -> int:
     json_mode = getattr(args, "json", False)
 
     quiet_explicit = getattr(args, "quiet", None)
-    # The gate asks about the stream the chrome is painted on — stderr — not the
-    # one carrying the answer. ``siftd ingest | tee log`` or ``> /dev/null`` keeps
-    # its bars on the terminal; only a genuinely headless run (cron, ``2>&1 |
-    # cat``) falls back to the quiet plain path.
+    # Progress chrome goes to stderr, so auto-quiet keys off stderr, not stdout.
     auto_quiet = (
         quiet_explicit is None
         and not args.verbose
@@ -455,8 +452,6 @@ def cmd_ingest(args) -> int:
     else:
         renderer = _IngestTextRenderer(verbose=args.verbose, quiet=quiet)
         if not quiet:
-            # Narration, not the answer: it rides stderr with the bars, so the
-            # summary table is all a redirected stdout collects.
             chrome_line(f"Creating database: {db}" if is_new else f"Using database: {db}")
 
     if not json_mode and auto_quiet:
@@ -472,9 +467,6 @@ def cmd_ingest(args) -> int:
             run_rebuild_rollups(db_path=db)
             renderer._emit({"type": "rollup_rebuild", "status": "done"})
         else:
-            # A single blocking re-derivation: one live step row (spinner kept
-            # turning by the region heartbeat), one resolved line. Off-TTY the
-            # consumer is inactive and the plain pair reads as it always did.
             from siftd.output.progress_view import blocking_step
 
             with blocking_step(
@@ -525,9 +517,6 @@ def cmd_ingest(args) -> int:
     consumer = ProgressConsumer(
         shape="bars",
         live=LiveRegion(enabled=not quiet and not json_mode),
-        # Degraded tier: -v asks to be told what is happening, so the setup /
-        # auto-index phases print as plain lines there too. Auto-quiet (any
-        # non-TTY) stays silent, as it already did for the per-file stream.
         plain=(chrome_line if args.verbose and not quiet and not json_mode else None),
     )
     if not json_mode:
@@ -549,9 +538,6 @@ def cmd_ingest(args) -> int:
                 scan_paths=args.path,
                 on_event=renderer.handle_event,
                 on_notice=_on_egress_notice,
-                # Phases for the work that brackets the adapter bars: source
-                # acquisition, schema prep and adapter discovery before the first
-                # event, and the auto-index tail after the bars settle.
                 on_progress=consumer.feed if not json_mode else None,
                 reparse=args.reparse,
                 force=args.force,
@@ -773,11 +759,6 @@ def cmd_backfill(args) -> int:
     from siftd.api import run_backfill
     from siftd.output.progress_view import blocking_step
 
-    # Every branch below used to print its "Backfilling …" line and then block for
-    # however long the sweep took, with no further sign of life. Same text, now
-    # carried by a live step row whose spinner the region's heartbeat keeps
-    # turning, resolving to ✓/✗; off-TTY ``plain=chrome_line`` keeps the old line
-    # (on stderr, where the live frames would have been).
     db = resolve_db(args)
 
     # --dry-run is only meaningful for --filter-binary and --git-remote
@@ -865,8 +846,6 @@ def cmd_backfill(args) -> int:
                 )
 
                 def on_progress(event):
-                    # The sweep already reports per-workspace messages; show them
-                    # as the step's phase rather than scrolling one line each.
                     if event.message:
                         step.phase(event.message)
 
@@ -1077,13 +1056,7 @@ def cmd_migrate(args) -> int:
 
 
 def _copy_usage_error(resource: str, available: list[str]) -> int:
-    """``siftd copy <resource>`` with no name: the two call forms + what exists.
-
-    One shape for all three resources (adapter / query / formatter), in the
-    shared usage vocabulary — a ✗ line and the accepted forms on stderr — with
-    the names that would be valid listed beneath, the way ``report`` already
-    lists its reports when one is not found.
-    """
+    """``siftd copy <resource>`` with no name: print the two call forms and what exists."""
     import sys
 
     from siftd.output.listing import print_lines
@@ -1386,14 +1359,8 @@ def _run_fix_steps(steps: list, conn, db) -> tuple[int, int]:
 
     Returns ``(errors, not_applied)``.
 
-    Each step receives a ``phase`` callback as its third argument and uses it to
-    say what it is doing *inside* a step that can run for minutes (``Indexing
-    embeddings — embedding 1,204/9,880``). The inner producers emit
-    ``ProgressEvent``\\s, which the step folds into its own phase text rather than
-    opening a nested live region: one consumer owns the terminal, and a fix's
-    progress reads as detail *of its step*, not as a competing block.
-
-    A step that wants no detail simply ignores the argument.
+    Each step gets a ``phase`` callback to report in-progress detail (e.g.
+    "Indexing embeddings — 1,204/9,880"); a step that wants no detail ignores it.
 
     The two hand-rolled ``\\r``-overwrite spinners dissolve onto the generic
     ``ProgressConsumer(shape="steps")`` — each step feeds a pending spinner that
@@ -1495,7 +1462,6 @@ def _doctor_fix(args) -> int:
         return 0
     from siftd.output import fmt_duration
 
-    # Fixes run ingest and a full re-embed; how long that took is part of the answer.
     status.confirm(
         f"All fixes applied in {fmt_duration(elapsed)}.", hint="Run 'siftd doctor' to verify."
     )
@@ -1516,8 +1482,6 @@ def _doctor_fix_flagged(args, fix_command: str) -> int:
 
 
 # Fix registry: maps fix_command → (label, callable(conn, db_path, phase) → str).
-# ``phase(text)`` re-labels the in-flight step line, so a fix that runs for minutes
-# says which part is running.
 def _fix_ingest(conn, db_path, phase):
     from siftd.api import run_ingest
     from siftd.output.progress_view import progress_phrase
@@ -1530,8 +1494,6 @@ def _fix_ingest(conn, db_path, phase):
     # Surface the remote first-egress disclosure live, BEFORE content leaves the machine —
     # auto-index only emits it through on_notice (else it lands on a discarded result).
     # Matches the ingest command's on_notice → status.info in its plain-text mode.
-    # ``status.info`` now routes through the live-region notice funnel, so the
-    # disclosure is interjected above the step-log instead of shearing it.
     result = run_ingest(db_path=db_path, on_notice=status.info, on_progress=on_progress)
     if result.skipped_locked:
         raise _FixNotApplied("another ingest is already running")
@@ -1558,7 +1520,7 @@ def _fix_rebuild_rollups(conn, db_path, phase):
 
 
 def _embed_fix(db_path, phase, *, rebuild: bool) -> str:
-    """Shared body of the two embedding fixes — they differ only in ``rebuild``."""
+    """Shared body of the two embedding fixes."""
     from siftd.api.search import build_index
     from siftd.cli._common import embedding_egress_notice
     from siftd.output.progress_view import progress_phrase
@@ -1668,8 +1630,7 @@ def _doctor_run_json(args, check_names, show_fixes, db, deep=False, fast=False) 
     try:
         findings = run_checks(checks=check_names or None, db_path=db, deep=deep, fast=fast)
     except (FileNotFoundError, ValueError) as e:
-        # Keep stdout a valid JSON document even on failure — an error object,
-        # not the plain-text form the other two render modes use on stderr.
+        # Keep stdout valid JSON even on failure.
         print(json.dumps({"error": str(e)}))
         return 1
 

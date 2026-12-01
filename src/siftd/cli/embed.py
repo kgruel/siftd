@@ -43,9 +43,7 @@ def cmd_embed(args) -> int:
 
     from siftd.api import build_index
 
-    # One live bar over the build's ProgressEvent stream (the lower layers no
-    # longer print): a determinate chunks done/total bar with the current phase
-    # on a Unicode TTY, a plain line every couple of seconds when piped.
+    # A determinate chunks done/total bar on a Unicode TTY, plain lines when piped.
     from siftd.output.progress_view import ProgressConsumer
 
     started = perf_counter()
@@ -78,9 +76,6 @@ def cmd_embed(args) -> int:
     if added == 0 and removed == 0:
         status.confirm(f"Index is up to date. ({fmt_count(total)} chunks)")
         return 0
-
-    # The one completion line for the whole build (the indexer used to print its
-    # own "Done. Index has …" underneath this one), now carrying how long it took.
 
     parts: list[str] = []
     if added:
@@ -140,8 +135,7 @@ def _embed_status(args, db: Path, embed_db: Path) -> int:
         status.info("Run 'siftd embed' to build the index.")
         return 0
 
-    # One remedy source (B3): --status renders what index_compat_issues decided, so it
-    # can no longer send a v2 index to --rebuild while search offers the in-place upgrade.
+    # --status renders what index_compat_issues decided (one remedy source).
     for issue in report.compat:
         emit = status.info if issue.remedy.severity == "info" else status.warning
         emit(issue.message, hint=issue.hint)

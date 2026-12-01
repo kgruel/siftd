@@ -11,12 +11,8 @@ from siftd.paths import cache_dir, config_dir, config_file, data_dir, db_path
 
 
 def _harness_descriptor(h) -> str:
-    """``(source, log_format)`` for a stats adapter entry, dropping absent fields.
-
-    Both ``source`` and ``log_format`` are optional on ``HarnessInfo`` (an
-    adapter can be registered without declaring either), so this omits
-    whichever is unset rather than rendering Python's ``None`` as text
-    (``chatgpt_web (openai, None)``).
+    """``(source, log_format)`` for a stats adapter entry, dropping unset fields
+    rather than rendering Python's ``None`` as text.
     """
     parts = [p for p in (h.source, h.log_format) if p]
     return f"({', '.join(parts)})" if parts else ""
@@ -166,10 +162,8 @@ def cmd_status(args) -> int:
         "Adapters",
         [(h.name, _harness_descriptor(h)) for h in stats.harnesses],
     )
-    # A table, not a listing: the counts were ragged (each one started wherever
-    # its path ended) and a deep workspace path ran ~140 columns off the right
-    # of the terminal. The table atom right-aligns the counts and ellipsizes the
-    # path from the left, keeping the leaf — the part that identifies it.
+    # Table, not a listing: deep paths run off the terminal, so the path
+    # ellipsizes from the left, keeping the leaf.
     report.table_section(
         "Workspaces (top 10)",
         ["workspace", "conversations", "last activity"],
@@ -380,9 +374,8 @@ def cmd_config_tag_prefixes(args) -> int:
 def cmd_config_get(args) -> int:
     """Get a config value; falls back to the schema default when unset.
 
-    The default prints with a visible ``(default)`` marker on a TTY (so an
-    interactive user knows it's not something they set) and plain on a pipe
-    (so a script substituting the value doesn't have to strip it).
+    The default prints with a visible ``(default)`` marker on a TTY only, so a
+    script reading the output doesn't have to strip it.
     """
     import sys
 
@@ -526,9 +519,7 @@ def cmd_adapters(args) -> int:
         ]
         for a in adapters
     ]
-    # Five columns don't fit a narrow terminal; the mirror inventory and the
-    # provenance pair are what adapters can live without, in that order. The
-    # name and its locations are the listing.
+    # Narrow terminals drop mirror/origin/tier first; name and locations stay.
     print_table(
         ["name", "origin", "tier", "locations", "mirror"],
         str_rows,
@@ -547,15 +538,9 @@ def cmd_adapters(args) -> int:
 def build_meta_parser(subparsers) -> None:
     """Add 'config' and 'adapters' subparsers.
 
-    'config' is itself a branch: each action (get/set/path/append/remove/
-    tag-prefixes) is a proper subparser rather than a hand-validated positional,
-    so a missing required 'key'/'value' is an ordinary argparse usage error
-    (exit 2, the standard 'usage: siftd config get ...' line) instead of a
-    hand-printed 'Usage:' string — one help grammar, not a second one for
-    config. Bare 'siftd config' (no sub-action) falls through to cmd_config,
-    which dumps the whole file; that default lives on the branch parser itself
-    (set_defaults on p_config), since an unset sub-action leaves the branch's
-    own defaults in effect.
+    Each 'config' action (get/set/path/append/remove/tag-prefixes) is its own
+    subparser, so a missing 'key'/'value' is a normal argparse usage error.
+    Bare 'siftd config' falls through to cmd_config (dumps the whole file).
     """
     # config
     p_config = subparsers.add_parser(
