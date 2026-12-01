@@ -11,7 +11,7 @@ import { buildGrid } from '../lib/field/grid';
 import { claimOf, closeClaim, papersOf } from '../lib/atlas/claim';
 import { CLAIM_MAX, claimToken, inPolygon, readAtlasToken } from '../lib/atlas/mesh';
 import { corpusOf, costSteps, keeps, UNPRICED } from '../lib/atlas/sheet';
-import { claimsIn, drawGrains, heldOf, CONTOUR, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
+import { claimsIn, drawAttention, drawGrains, heldOf, CONTOUR, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
 import { paint } from '../lib/field/palette';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -499,6 +499,21 @@ test('the names answer the sift: kept of size under a sift or a draft, quiet whe
   }
   // The room is the widest figure's: the block holds `size/size` beside the term.
   for (const l of rest) expect(l.fw).toBe(Math.ceil(monoWidth(`${a.clusters.find((c) => c.id === l.place)!.size}/${a.clusters.find((c) => c.id === l.place)!.size}`, 11)));
+});
+
+test('the place of attention: every one of its grains in view ringed in pyrite, and nothing else', () => {
+  const a = toAtlas(WIRE, 25);
+  const v = viewOf(a.extent, 1000, 700, -1, -1, 1);
+  const rects: number[][] = [];
+  const ctx: any = new Proxy({ strokeStyle: '', lineWidth: 1 }, {
+    get(target, k) { if (k in target) return (target as any)[k]; return (...args: number[]) => { if (k === 'rect') rects.push(args); }; },
+    set(target, k, val) { (target as any)[k] = val; return true; },
+  });
+  const P = paint(false);
+  expect(drawAttention(ctx, P, a, v, 1, 1)).toBe(3);
+  expect(ctx.strokeStyle).toBe(P.t.kept);
+  // Each ring stands round one of place 1's grains (b1, b2, b3), centred on it.
+  for (const [x, y, w, h] of rects) expect([3, 4, 5].some((p) => Math.abs(x! + w! / 2 - toPxX(v, a.x[p]!)) < 1e-6 && Math.abs(y! + h! / 2 - toPxY(v, a.y[p]!)) < 1e-6)).toBe(true);
 });
 
 test('a sift never moves a name: the names stand where the survey, the size and the zoom put them', () => {

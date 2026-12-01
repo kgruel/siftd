@@ -158,6 +158,15 @@ component AtlasPage
   state inCard = false
   state boxH = 0
   derive heed = gazOver >= 0 ? gazOver : gazIn >= 0 ? gazIn : (onCard or inCard) ? cardAt : -1
+  // The place of attention (G4): a printed name under the pointer, else the gazetteer's (`heed`). Its grains are lit in
+  // pyrite on the overlay and its card stands in the margin; when it goes, the sheet is exactly as it was.
+  state nameAt = -1
+  derive attend = nameAt >= 0 ? nameAt : heed
+  action nameHover(id: number, on: bool)
+    nameAt = on ? id : (nameAt == id ? -1 : nameAt)
+    if on
+      cardAt = id
+    nameOver(on)
   action gazFocus(id: number, e: FocusEvent)
     gazAt = id
     gazIn = id
@@ -236,7 +245,7 @@ component AtlasPage
               testId="atlas-ground"
               canvas surface=atlasSheet(atlas.seq, sieve.fieldSeq, ax, ay, az, vx, vy, vz, glideN, still, stack, draft)
                 position="absolute" left=0 top=0 width=aw height=ah min-height=0 pointer-events="none" aria-hidden=true color="ink" testId="atlas-grains"
-              canvas surface=atlasOver(atlas.seq, sieve.fieldSeq, ax, ay, az, glideN, still, (overName ? -1 : apx), apy, adown, claim, claimDrag, walked)
+              canvas surface=atlasOver(atlas.seq, sieve.fieldSeq, ax, ay, az, glideN, still, (overName ? -1 : apx), apy, adown, claim, claimDrag, walked, attend)
                 position="absolute" left=0 top=0 width=aw height=ah min-height=0 pointer-events="none" aria-hidden=true color="ink" testId="atlas-over"
               // The names, inside the neatline: each block's translate from its anchor and the view, whole px.
               view position="absolute" left=18 top=18 width=max(0, aw - 36) height=max(0, ah - 36) overflow="hidden" pointer-events="none" aria-hidden=true testId="atlas-names"
@@ -248,7 +257,7 @@ component AtlasPage
                     view class=AtlasName position="absolute" left=0 top=0 width=l.w height=l.h pointer-events="auto" tabindex=-1
                       translate=`${round((l.x - ax) * k + aw / 2) + l.dx - 18}px ${round((l.y - ay) * k + ah / 2) + l.dy - 18}px`
                       transition=(gliding and not still ? "translate 160ms cubic-bezier(0.23, 1, 0.32, 1)" : "none")
-                      press=write(l.token) pointerdown=holdName hover=nameOver title=`Sift by ${l.text != "" ? `${l.text} / ` : ""}${l.term}${l.term2 != "" ? ` ${l.term2}` : ""}` testId=`atlas-name-${l.place}`
+                      press=write(l.token) pointerdown=holdName hover=nameHover(l.place) title=`Sift by ${l.text != "" ? `${l.text} / ` : ""}${l.term}${l.term2 != "" ? ` ${l.term2}` : ""}` testId=`atlas-name-${l.place}`
                       // The names answer the sift: the figure reads kept of size, in a room kept for the widest it can read
                       // (right-aligned, so the term never moves); a place the sift keeps nothing of is set quiet, ink.mute.
                       if l.text != ""
@@ -349,7 +358,7 @@ component AtlasPage
 
         if atlas.status == "ready"
           // The legend: what a contour is and its interval, a grain's size and hue, the two threads; the datum.
-          column flex="none" gap=5 padding="0 2px" testId="atlas-legend" position="relative" resize=legendBox visibility=(heed >= 0 ? "hidden" : "visible")
+          column flex="none" gap=5 padding="0 2px" testId="atlas-legend" position="relative" resize=legendBox visibility=(attend >= 0 and atlas.cards.filter(c => c.id == attend).length > 0 ? "hidden" : "visible")
             text "legend" class=Stamp color="ink.soft"
             // ---- The contours' samples: lib/atlas/draw.ts `CONTOUR`'s tokens and widths (tests/atlas-sheet.test.ts holds them equal).
             // A hill's profile: by Day its sun side lit (ink.faint, with the raised highlight) and its far side in shade (ink); by Night one chalk.
@@ -401,7 +410,8 @@ component AtlasPage
               svg width=28 height=12 viewBox="0 0 28 12" flex="none" margin-top=1 aria-hidden=true
                 path d="M0 1h2v2h-2zM3 7h2v2h-2zM1 10h2v2h-2zM5 2h2v2h-2zM23 0h2v2h-2zM26 4h2v2h-2zM22 8h2v2h-2zM25 10h2v2h-2zM10 0h2v2h-2zM17 10h2v2h-2z" fill="var(--ore.lapis)"
                 path d="M9 6H13M15 6H19" fill="none" stroke="var(--ink.soft)" stroke-width=2
-              text (atlas.hidden > 0 ? `a name's clearing: ${grouped(atlas.hidden)} ${atlas.hidden == 1 ? "grain" : "grains"} under names here` : "a name's clearing: none here") class=Fact font-size=11 line-height="14px" color="ink.soft" min-width=0 testId="atlas-clearing"
+              // One line at every view (36 characters at most), so nothing in the margin moves.
+              text (atlas.hidden > 0 ? `a name's clearing: ${grouped(atlas.hidden)} hidden here` : "a name's clearing: none here") class=Fact font-size=11 line-height="14px" height=14 color="ink.soft" white-space="nowrap" testId="atlas-clearing"
             column gap=2 padding="5px 0 0" border-top="1px solid var(--line)"
               text atlas.datum class=Stamp color="ink.soft" testId="atlas-datum"
               if atlas.kept10 != ""
@@ -419,7 +429,7 @@ component AtlasPage
             // card itself does); the legend is back when it leaves. A cut, not a motion (MOTION.md). Counted, not
             // measured: its sizes are lib/atlas/place.ts `CARD`'s, and an exemplar row is laid only where it ends inside
             // the box, so the card drops whole rows from the bottom and shrinks nothing.
-            for c in atlas.cards.filter(c => c.id == heed) key=c.id
+            for c in atlas.cards.filter(c => c.id == attend) key=c.id
               column position="absolute" left=0 top=0 right=0 bottom=0 visibility="visible" box-sizing="border-box" border="1.5px solid var(--line.strong)" background-color="raised" overflow="hidden"
                 hover=cardHover focusin=cardIn focusout=cardOut role="region" aria-label=`The place ${c.head != "" ? `${c.head} / ` : ""}${c.term}` testId="atlas-card"
                 column flex="none" gap=3 padding="7px 10px 7px"

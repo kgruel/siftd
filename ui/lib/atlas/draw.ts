@@ -624,7 +624,8 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
 const overLast = { key: '' };
 
 export function drawOver(c: C, args: any[], frame: Frame): boolean {
-  const [seq, fieldSeq, ax, ay, az, glideN, still, apx, apy, adown, claim, claimDrag, walked] = args as [number, number, number, number, number, number, boolean, number, number, boolean, string, boolean, string];
+  const [seq, fieldSeq, ax, ay, az, glideN, still, apx, apy, adown, claim, claimDrag, walked, attendArg] = args as [number, number, number, number, number, number, boolean, number, number, boolean, string, boolean, string, number | undefined];
+  const attend = attendArg ?? -1;
   void glideN; void still;
   const a = atlasFor(seq);
   if (!a || a.status !== 'ready') { c.clearRect(0, 0, frame.width, frame.height); overLast.key = ''; return false; }
@@ -635,7 +636,7 @@ export function drawOver(c: C, args: any[], frame: Frame): boolean {
   const t = targetsFor(fieldSeq);
   // The keys' walk names a grain (`j`, `k`); else the pointer picks one.
   const hot = !v || adown ? -1 : walked !== '' ? a.index.get(walked) ?? -1 : hotOf(a, t, view, apx, apy);
-  const key = `${seq}|${fieldSeq}|${view.cx}|${view.cy}|${view.k}|${hot}|${claim}|${claimDrag}|${frame.width}|${frame.height}|${v ? 1 : 0}`;
+  const key = `${seq}|${fieldSeq}|${view.cx}|${view.cy}|${view.k}|${hot}|${claim}|${claimDrag}|${frame.width}|${frame.height}|${v ? 1 : 0}|${attend}`;
   if (argsOnly(frame) && key !== overLast.key) return true;
   if (key === overLast.key && !whole(frame)) return gliding();
   overLast.key = key;
@@ -655,6 +656,8 @@ export function drawOver(c: C, args: any[], frame: Frame): boolean {
       c.stroke();
     } else drawClaim(c, G, view, poly, true, false, frame.scale);
   }
+  // The place of attention (a name under the pointer, the gazetteer's row): its grains lit in pyrite, the selection.
+  if (attend >= 0) drawAttention(c, P, a, view, attend, view.k / fitScale(a.extent, frame.width, frame.height));
   // A grain under a name's clearing is not drawn on the sheet, but the loupe on it draws it, over the clearing:
   // its threads stay out from behind the names, its reticle and itself do not.
   const z = view.k / fitScale(a.extent, frame.width, frame.height);
@@ -665,6 +668,27 @@ export function drawOver(c: C, args: any[], frame: Frame): boolean {
   c.restore();
   if (under) drawLoupe(c, P, a, t, view, hot, z);
   return gliding();
+}
+
+/**
+ * A place with attention: each of its grains in view ringed in pyrite (`kept`, the identity's selection), a 1.5 px
+ * square round the largest it is drawn at this zoom, so every grain of the place is found and none is covered.
+ */
+export function drawAttention(c: C, P: Paint, a: AtlasData, v: View, place: number, z: number): number {
+  const r = mapRect(v.w, v.h), h = Math.max(SQUARE_HALF[3]! * growOf(z), z <= WHOLE_Z ? 1 : 0) + 1.5;
+  c.strokeStyle = P.t.kept;
+  c.lineWidth = 1.5;
+  c.beginPath();
+  let n = 0;
+  for (let p = 0; p < a.n; p++) {
+    if (a.cluster[p] !== place) continue;
+    const x = toPxX(v, a.x[p]!), y = toPxY(v, a.y[p]!);
+    if (x < r.x0 || x > r.x1 || y < r.y0 || y > r.y1) continue;
+    c.rect(x - h, y - h, 2 * h, 2 * h);
+    n++;
+  }
+  c.stroke();
+  return n;
 }
 
 /** The loupe's threads, under its reticle, each starting at the ring (as the leader does). */
