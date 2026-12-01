@@ -113,6 +113,18 @@ def fmt_count(n: int) -> str:
     return f"{n:,}"
 
 
+def pluralize(n: int, word: str, plural: str | None = None) -> str:
+    """Return ``word`` in the form matching ``n`` — the singular/plural sibling
+    of ``fmt_count`` for counted-noun prose ("1 warning", "2 warnings").
+
+    Defaults to appending an ``s``; pass ``plural`` for irregular forms
+    (``pluralize(n, "box", "boxes")``).
+    """
+    if n == 1:
+        return word
+    return plural if plural is not None else f"{word}s"
+
+
 def fmt_workspace(path: str | None) -> str:
     """Format workspace path for display. Shows (root) for root/empty paths."""
     if path is None:

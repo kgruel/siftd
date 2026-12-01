@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from siftd.api import open_database
 from siftd.cli._common import embedding_awaiting_message, resolve_db
 from siftd.errors import UserInputError
-from siftd.output import fmt_count, fmt_model, fmt_workspace, status
+from siftd.output import fmt_count, fmt_model, fmt_workspace, pluralize, status
 from siftd.paths import ensure_dirs
 
 if TYPE_CHECKING:
@@ -1572,11 +1572,10 @@ def _doctor_run_json(args, check_names, show_fixes, db, deep=False, fast=False) 
 
     try:
         findings = run_checks(checks=check_names or None, db_path=db, deep=deep, fast=fast)
-    except FileNotFoundError as e:
-        print(str(e))
-        return 1
-    except ValueError as e:
-        print(f"Error: {e}")
+    except (FileNotFoundError, ValueError) as e:
+        # Keep stdout a valid JSON document even on failure — an error object,
+        # not the plain-text form the other two render modes use on stderr.
+        print(json.dumps({"error": str(e)}))
         return 1
 
     findings = _filter_findings(findings, json_mode=True, drop_hints=getattr(args, "no_hints", False))
@@ -1621,11 +1620,8 @@ def _doctor_run_plain(args, check_names, show_fixes, db, deep=False, fast=False)
 
     try:
         findings = run_checks(checks=check_names or None, db_path=db, deep=deep, fast=fast)
-    except FileNotFoundError as e:
-        print(str(e))
-        return 1
-    except ValueError as e:
-        print(f"Error: {e}")
+    except (FileNotFoundError, ValueError) as e:
+        status.error(str(e))
         return 1
 
     findings = _filter_findings(findings, json_mode=False, drop_hints=getattr(args, "no_hints", False))
@@ -1649,8 +1645,10 @@ def _doctor_run_plain(args, check_names, show_fixes, db, deep=False, fast=False)
     info_count = sum(1 for f in findings if f.severity == "info")
     print()
     print(
-        f"Found {fmt_count(len(findings))} issue(s): {fmt_count(error_count)} error, "
-        f"{fmt_count(warning_count)} warning, {fmt_count(info_count)} info"
+        f"Found {fmt_count(len(findings))} {pluralize(len(findings), 'issue')}: "
+        f"{fmt_count(error_count)} {pluralize(error_count, 'error')}, "
+        f"{fmt_count(warning_count)} {pluralize(warning_count, 'warning')}, "
+        f"{fmt_count(info_count)} {pluralize(info_count, 'info', 'info')}"
     )
 
     if show_fixes:
@@ -1716,13 +1714,9 @@ def _doctor_run_painted(args, check_names, show_fixes, db, deep=False, fast=Fals
                 fast=fast,
                 on_check_done=on_done,
             )
-        except FileNotFoundError as e:
+        except (FileNotFoundError, ValueError) as e:
             live.finalize()
-            print(str(e))
-            return 1
-        except ValueError as e:
-            live.finalize()
-            print(f"Error: {e}")
+            status.error(str(e))
             return 1
 
         findings = _filter_findings(findings, json_mode=False, drop_hints=drop_hints)
@@ -1942,16 +1936,20 @@ def build_data_parser(subparsers) -> None:
   siftd doctor run                      # run all checks (explicit)
   siftd doctor run ingest-pending       # run specific check
   siftd doctor run check1 check2        # run multiple checks
-  siftd doctor fix                      # show fix commands for issues
+  siftd doctor fixes                    # preview the fix commands 'fix' would run (no changes made)
+  siftd doctor fix                      # apply every cached fix for the last run's issues
   siftd doctor fix --pending-tags       # apply queued session tags to their conversations
   siftd doctor fix --pending-tags --discard-unresolved
                                         # ...and delete the ones that match nothing
   siftd doctor --json                   # output as JSON
   siftd doctor --strict                 # exit 1 on warnings (for CI)
 
+'doctor fix' applies every fix cached from the last run and can be expensive
+(it may re-ingest, rebuild FTS, or rebuild the embeddings index). Run
+'siftd doctor fixes' first to preview what it would do.
+
 legacy (still supported):
   siftd doctor checks                   # same as 'list'
-  siftd doctor fixes                    # same as 'fix'
   siftd doctor ingest-pending           # same as 'run ingest-pending'
 
 exit codes:

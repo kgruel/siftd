@@ -8,6 +8,7 @@ from siftd.output.common import (
     fmt_tokens,
     fmt_workspace,
     format_refs_annotation,
+    pluralize,
     print_refs_content,
     truncate_text,
 )
@@ -34,4 +35,5 @@ __all__ = [
     "Col",
     "format_refs_annotation",
     "print_refs_content",
+    "pluralize",
 ]

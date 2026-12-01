@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `siftd doctor --help` no longer says `fix` "shows fix commands" (it applies every
+  cached fix — ingest, FTS rebuild, `embed --rebuild`, etc.) or that `fixes` is
+  "same as 'fix'" (it only previews the commands `fix` would run). The epilog now
+  describes each accurately and points at `siftd doctor fixes` to preview before
+  running `siftd doctor fix`.
+- `siftd doctor --json` wrote plain-text errors (`str(e)` / `Error: {e}`) to stdout
+  on a missing database or bad check name, breaking the JSON contract; the plain
+  and painted render paths printed the same text to stdout instead of stderr.
+  JSON mode now emits `{"error": "..."}` on stdout and nothing else; the other two
+  modes route through `status.error` (stderr).
+- `siftd doctor`'s summary line and settled report pluralized nothing ("2
+  warning", "1 error"); added a `pluralize` helper to `output/common.py` and used
+  it for the error/warning counts in both the plain-text summary and the painted
+  report's tally ("info" stays uncountable by design).
 - Live progress no longer freezes while work blocks between events: the live
   region repaints on a heartbeat and animation runs on wall time, so the
   spinner (previously always frame 0), sweep and shimmer keep moving during
