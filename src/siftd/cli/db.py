@@ -716,23 +716,30 @@ def cmd_db_pull(args) -> int:
     size = fmt_bytes(result.size_bytes)
 
     if result.dry_run:
-        status.confirm(f"Would pull {result.conversations} conversations from {args.name} ({size})")
+        status.confirm(f"Would pull {fmt_count(result.conversations)} conversations from {args.name} ({size})")
     else:
-        status.confirm(f"Pulled {result.conversations} conversations ({size})")
+        status.confirm(f"Pulled {fmt_count(result.conversations)} conversations ({size})")
     return 0
 
 
 def cmd_db_remote_add(args) -> int:
     """Register a sync remote."""
+    from siftd.api.sync import is_http_target
     from siftd.config_sync import set_sync_remote
 
     name = args.name
     target = args.target
 
-    # Parse host:path vs local path
-    # Heuristic: if it contains ':' and the part before ':' doesn't look like
+    # Parse http(s) URL vs host:path vs local path.
+    # An HTTP(S) URL is stored whole in `path` with `host` left None — the
+    # same convention `_is_http_remote` (api/sync.py) reads back, so push/pull
+    # and `remote list`/`remote add` agree on what "local" means.
+    # Otherwise: if it contains ':' and the part before ':' doesn't look like
     # a drive letter (Windows) or start with '/', treat as host:path.
-    if ":" in target and not target.startswith("/"):
+    if is_http_target(target):
+        host = None
+        path = target
+    elif ":" in target and not target.startswith("/"):
         parts = target.split(":", 1)
         host = parts[0]
         path = parts[1]
@@ -742,7 +749,9 @@ def cmd_db_remote_add(args) -> int:
 
     set_sync_remote(name, host, path)
 
-    if host:
+    if is_http_target(path):
+        status.confirm(f"Added remote '{name}': {path}")
+    elif host:
         status.confirm(f"Added remote '{name}': {host}:{path}")
     else:
         status.confirm(f"Added remote '{name}': {path} (local)")
@@ -751,22 +760,31 @@ def cmd_db_remote_add(args) -> int:
 
 def cmd_db_remote_list(args) -> int:
     """List sync remotes."""
+    from siftd.api.sync import is_http_target
     from siftd.config_sync import get_sync_remotes
 
     remotes = get_sync_remotes()
     if not remotes:
         status.info(
             "No remotes configured.",
-            hint="Add one with: siftd db remote add <name> <host:path>",
+            hint="Add one with: siftd db remote add <name> <host:path> (or an http(s):// URL)",
         )
         return 0
 
     # name → location listing (wcwidth-correct alignment, replacing the ad-hoc
     # ``:20s`` pad that misaligned on CJK); per-remote last-push/pull ride keyless
-    # sub-rows under each remote.
+    # sub-rows under each remote. The http(s) check (shared with push/pull via
+    # `is_http_target`) must come before the `host` check — an HTTP(S) remote
+    # stores its URL in `path` with `host` left None, which the old `host is
+    # None` ⇒ "local" heuristic mislabeled.
     pairs: list[tuple[str, str]] = []
     for r in remotes:
-        location = f"{r['host']}:{r['path']}" if r["host"] else f"{r['path']} (local)"
+        if is_http_target(r["path"]):
+            location = r["path"]
+        elif r["host"]:
+            location = f"{r['host']}:{r['path']}"
+        else:
+            location = f"{r['path']} (local)"
         pairs.append((r["name"], location))
         if r["last_push"]:
             pairs.append(("", f"last push: {fmt_timestamp(r['last_push'])}"))
@@ -875,14 +893,14 @@ def cmd_db_push(args) -> int:
 
     if result.dry_run:
         window_hint = f" in {result.windows} windows" if result.windows > 1 else ""
-        status.confirm(f"Would push {result.conversations} conversations to {args.name} ({size}){window_hint}")
+        status.confirm(f"Would push {fmt_count(result.conversations)} conversations to {args.name} ({size}){window_hint}")
     else:
         window_hint = f" ({result.windows} windows)" if result.windows > 1 else ""
         # Server-stamped ownership count: only authenticated HTTP pushes to a
         # server that reports it set this — None (older server, no auth,
         # local/SSH transport) omits the suffix rather than showing a fake 0.
-        owned_hint = f", {result.owned} owned" if result.owned is not None else ""
-        status.confirm(f"Pushed {result.conversations} conversations ({size}{owned_hint}){suffix}{window_hint}")
+        owned_hint = f", {fmt_count(result.owned)} owned" if result.owned is not None else ""
+        status.confirm(f"Pushed {fmt_count(result.conversations)} conversations ({size}{owned_hint}){suffix}{window_hint}")
         if result.windows > 1 and not result.last_push_updated:
             status.warning(
                 "Partial push — some windows may not have completed.",
@@ -1092,6 +1110,7 @@ examples:
         epilog="""examples:
   siftd db remote add alcove alcove:/data/team.db   # SSH remote
   siftd db remote add nas /mnt/nas/siftd/team.db    # local path
+  siftd db remote add homelab https://siftd.example.com  # HTTP(S) remote
   siftd db remote list                               # show all remotes
   siftd db remote remove alcove                      # unregister""",
     )
@@ -1099,7 +1118,7 @@ examples:
 
     p_remote_add = remote_sub.add_parser("add", help="Register a sync remote")
     p_remote_add.add_argument("name", help="Remote name")
-    p_remote_add.add_argument("target", help="host:path (SSH) or /local/path")
+    p_remote_add.add_argument("target", help="host:path (SSH), /local/path, or an http(s):// URL")
     p_remote_add.set_defaults(func=cmd_db_remote_add)
 
     p_remote_list = remote_sub.add_parser("list", help="List sync remotes")

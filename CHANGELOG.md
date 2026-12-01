@@ -19,6 +19,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a fixed 44-column guess, so a frame no longer exceeds the terminal (push and
   ingest were 82–84 columns wide at 80, wrapping and tearing every repaint).
   When space is short the bar shrinks first, then trailing tally cells drop.
+- Piping `siftd` output into a reader that exits early (`siftd query -n 500 |
+  head -1`) no longer prints `Exception ignored on flushing sys.stdout:
+  BrokenPipeError`; the CLI backstop now catches `BrokenPipeError`, redirects
+  stdout to `/dev/null` before interpreter shutdown, and exits 141 (128 +
+  SIGPIPE, matching the existing 130 = 128 + SIGINT convention for Ctrl+C).
+- `db remote list`/`add` no longer label an `http(s)://` remote `(local)`: an
+  HTTP(S) remote stores its URL in `path` with `host` left `None`, which the
+  old `host is None` ⇒ "local" heuristic mislabeled. Both commands now reuse
+  the domain notion of an HTTP target (`siftd.api.sync.is_http_target`); the
+  empty-state hint and `remote add --help` now mention the URL form too.
+- `db stats` no longer prints a leaked Python `None` for adapters with no
+  recorded log format (`chatgpt_web (openai, None)` → `chatgpt_web (openai)`),
+  and its "Harnesses" labels now say "Adapters", matching the term the rest
+  of the CLI uses.
+- `peek` no longer prints `1 exchanges` for a single-exchange session; a new
+  `pluralize` helper in `output/common.py` fixes the singular/plural noun and
+  is available to other call sites with the same shape.
+- `db push`/`db pull` confirmation counts (conversations, owned) now render
+  through `fmt_count` for digit-grouping, matching every other count in the
+  CLI.
 
 ### Changed
 

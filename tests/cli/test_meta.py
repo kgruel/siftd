@@ -204,6 +204,30 @@ def test_adapters_argparse_parse_through(monkeypatch, capsys):
     assert payload[0]["tier"] == "core"
 
 
+def test_cmd_status_harness_descriptor_omits_none(monkeypatch, tmp_path, capsys):
+    """I6: an adapter with no recorded log_format must not print 'None'.
+
+    Also: the terminal labels say "Adapters" (the term the rest of the CLI
+    uses), not "Harnesses" — the JSON wire shape (counts.harnesses /
+    'harnesses' key) is unrelated and unchanged.
+    """
+    stats = _stats_obj(tmp_path)
+    stats.harnesses = [
+        SimpleNamespace(name="chatgpt_web", source="openai", log_format=None),
+        SimpleNamespace(name="claude", source=None, log_format=None),
+    ]
+    monkeypatch.setattr("siftd.api.dispatch.execute", lambda op: stats)
+    monkeypatch.setattr("siftd.serve.delegation.try_serve", lambda op: None)
+    monkeypatch.setattr("siftd.embeddings.embeddings_available", lambda: False)
+
+    assert cmd_status(_args(json=False, db=str(tmp_path / "db.sqlite"))) == 0
+    out = capsys.readouterr().out
+    assert "None" not in out
+    assert "chatgpt_web" in out and "(openai)" in out
+    assert "Adapters" in out
+    assert "Harnesses" not in out
+
+
 def test_cmd_workspaces_and_status(monkeypatch, tmp_path, capsys):
     stats = _stats_obj(tmp_path)
 

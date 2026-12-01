@@ -1575,6 +1575,16 @@ class TestRenderPeekListBlock:
         text = _block_to_text(result)
         assert "+1 agents" in text
 
+    def test_single_exchange_is_singular(self):
+        """I6: a session with exactly one exchange reads '1 exchange', not '1 exchanges'."""
+        from siftd.output.painted_bridge import render_peek_list_block
+
+        info = FakePeekInfo(last_activity=0.0, exchange_count=1)
+        result = render_peek_list_block([info], children_by_parent={})
+        text = _block_to_text(result)
+        assert "1 exchange" in text
+        assert "1 exchanges" not in text
+
 
 # ---------------------------------------------------------------------------
 # terminal render_detail test

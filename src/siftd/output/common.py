@@ -103,6 +103,17 @@ def fmt_tokens(n: int) -> str:
     return str(n)
 
 
+def pluralize(n: int, noun: str, *, plural: str | None = None) -> str:
+    """``"<n> <noun>"`` with the correct singular/plural form: 1 exchange, 2 exchanges.
+
+    The house pluralizer — one point of control so a count-plus-noun phrase never
+    leaks the raw ``f"{n} {noun}s"`` singular bug (``1 exchanges``). Pass ``plural``
+    for irregular forms; the default is the regular English ``+s``.
+    """
+    word = noun if n == 1 else (plural or f"{noun}s")
+    return f"{n} {word}"
+
+
 def fmt_count(n: int) -> str:
     """Format an exact integer for display with digit grouping: 46590 -> '46,590'.
 
