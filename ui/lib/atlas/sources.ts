@@ -17,12 +17,13 @@ import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, tallyOf, type Atl
 import { placeToken, readAtlasToken } from './mesh';
 import { cardsOf, inViewRoom, labsOf } from './place';
 import { claimOf, closeClaim, papersOf, NO_PAPERS } from './claim';
-import { KEYS_BOX, labelsAt, placeNames, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
+import { CLEARING_HIDES, KEYS_BOX, labelsAt, placeNames, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
+import { eachIn } from '../field/grid';
 import { groundsOf } from './relief';
 import { corpusOf, costSteps, keeps, surveyOf, UNPRICED, zMaxOf, type Survey } from './sheet';
-import { BEAD_R, SQUARE_HALF, growOf } from './draw-sizes';
+import { BEAD_R, SQUARE_HALF, growOf, veilOf } from './draw-sizes';
 import { drawnHalf, hotOf, lensCard, placeCard, ON_GRAIN, threadsOf } from './lens';
-import { COLLAR, fitScale, frameBox, mapRect, toSheetX, toSheetY, viewOf, type View } from './view';
+import { COLLAR, fitScale, frameBox, mapRect, toPxX, toPxY, toSheetX, toSheetY, viewOf, type View } from './view';
 
 type AtlasView = Result<'atlasView'>;
 type AtlasPlace = AtlasView['places'][number];
@@ -170,9 +171,13 @@ function piecesOf(a: AtlasData, s: Survey): Pieces | null {
 /**
  * Where the names stand at a zoom, once a survey, a sheet's size and a zoom: never re-placed for a sift, a draft
  * or a claim (names.ts `placeNames`). Bounded by every view this zoom can pan to; the keys kept clear when the view
- * cannot pan at all.
+ * cannot pan at all (`fixed`: then the zoom's names are the view's). The places as placed (`ins`), for the view's
+ * own chance (names.ts `labelsAt`).
  */
-let named: { key: string; names: Label[] } = { key: '', names: [] };
+let named: { key: string; names: Label[]; ins: PlaceIn[]; fixed: boolean } = { key: '', names: [], ins: [], fixed: true };
+/** The names the view's own chance printed at the last settle, at the zoom `key` names. */
+let viewed: { key: string; labels: Label[] } = { key: '', labels: [] };
+
 export function namesFor(a: AtlasData, s: Survey, w: number, h: number, v: View, z: number): Label[] {
   const key = `${a.seq}|${w}|${h}|${v.k}`;
   if (named.key === key) return named.names;
@@ -184,12 +189,13 @@ export function namesFor(a: AtlasData, s: Survey, w: number, h: number, v: View,
   const keys: [number, number, number, number] | null = fixed ? [ox + KEYS_BOX.left - 4, oy + h - KEYS_BOX.bottom - KEYS_BOX.h - 4, ox + KEYS_BOX.left + KEYS_BOX.w, oy + h - KEYS_BOX.bottom + 4] : null;
   const big = new Set([...a.clusters].sort((p, q) => q.size - p.size || p.id - q.id).slice(0, 5).map((c) => c.id));
   const ins: PlaceIn[] = [];
+  const pieces = piecesOf(a, s);
   for (const c of a.clusters) {
     const top = s.relief.summits.get(c.id);
     const x = top ? top.x : c.cx, y = top ? top.y : c.cy;
     ins.push({ id: c.id, name: c.name, workspace: c.workspace?.name ?? '', size: c.size, x, y, island: s.relief.islands.get(c.id) ?? -1 - c.id, token: placeToken(c.id, a.survey), on: false, big: big.has(c.id) });
   }
-  named = { key, names: placeNames(v.k, bound, ins, s.hits, footOf(z), piecesOf(a, s), keys) };
+  named = { key, names: placeNames(v.k, bound, ins, s.hits, footOf(z), pieces, keys, veilOf(z)), ins, fixed };
   return named.names;
 }
 
@@ -199,9 +205,26 @@ const titleOf = (c: Conversation): string => (c.opening !== '' ? c.opening.slice
 
 const NO_CLAIM: AtlasView['claim'] = { ...NO_PAPERS, labs: [] };
 
-/** The names as last placed (at the settled view), for the draw: it knocks the linework out behind them and leads each to its summit. */
+/** The names as last placed (at the settled view), for the draw: it knocks the linework out behind them, leaves a clearing's grains out, and leads each to its summit. */
 let placed: { seq: number; labels: Label[] } = { seq: -1, labels: [] };
 export const placedNames = (seq: number): Label[] => (placed.seq === seq ? placed.labels : []);
+
+/**
+ * How many grains the printed clearings hide in a view: every grain of the survey (kept or held, so a sift changes
+ * nothing) whose centre's px lies within `veilOf(z)` of a clearing's box, as the draw leaves them out.
+ */
+export function hiddenIn(s: Survey, labels: readonly Label[], v: View, z: number): number {
+  const g = veilOf(z), X = s.hits.x, Y = s.hits.y, seen = new Set<number>();
+  for (const l of labels) {
+    if (!l.clearing) continue;
+    const x0 = Math.round(toPxX(v, l.x)) + l.dx - g, y0 = Math.round(toPxY(v, l.y)) + l.dy - g, x1 = x0 + l.w + 2 * g, y1 = y0 + l.h + 2 * g;
+    eachIn(s.hits, toSheetX(v, x0 - 1), toSheetY(v, y0 - 1), toSheetX(v, x1 + 1), toSheetY(v, y1 + 1), (p) => {
+      const px = Math.round(toPxX(v, X[p]!)), py = Math.round(toPxY(v, Y[p]!));
+      if (px >= x0 && px <= x1 && py >= y0 && py <= y1) seen.add(p);
+    });
+  }
+  return seen.size;
+}
 
 export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, w: number, h: number, vx: number, vy: number, vz: number, claim: string, stack: string, draft: string): AtlasView {
   const say = sayOf(a.status, a.hint);
@@ -213,18 +236,25 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
   let walk: string[] = [];
   let inView = '';
   let inViewKept = 0;
+  let hidden = 0;
   if (ready && w > 0 && h > 0) {
     const v = viewOf(a.extent, w, h, vx, vy, vz, zMaxOf(a, w, h));
     const z = v.k / fitScale(a.extent, w, h);
     const { grains, most, mostN, walk: walking } = grainsIn(a, t, corpus, v, z);
     walk = walking;
-    // Where the names stand is the survey's, the size's and the zoom's; only whether a name is in the sift is the sift's.
-    const names = namesFor(a, s!, w, h, v, z).map((l) => (on.has(l.place) === l.on ? l : { ...l, on: on.has(l.place) }));
-    const at = labelsAt(v, names, grains, z, s!.hits, footOf(z));
+    // Where the names stand is the survey's, the size's and the zoom's (and, at the view's edge, the view's); only
+    // whether a name is in the sift is the sift's.
+    const names = namesFor(a, s!, w, h, v, z);
+    const chance = named.fixed ? null : { places: named.ins, pieces: piecesOf(a, s!), veil: veilOf(z), cap: CLEARING_HIDES, prior: viewed.key === named.key ? viewed.labels : [] };
+    const printed = labelsAt(v, names, grains, z, s!.hits, footOf(z), chance);
+    const zoom = new Map(names.map((l) => [l.place, l]));
+    viewed = { key: named.key, labels: printed.filter((l) => l.kind === 'place' && zoom.get(l.place) !== l) };
+    const at = printed.map((l) => (l.kind !== 'place' || on.has(l.place) === l.on ? l : { ...l, on: on.has(l.place) }));
     placed = { seq: a.seq, labels: at };
-    labels = at.map((l) => ({ key: l.key, kind: l.kind, place: l.place, id: l.id, text: l.text, token: l.token, x: l.x, y: l.y, dx: l.dx, dy: l.dy, w: l.w, h: l.h, track: l.track, tone: l.tone, height: l.height, on: l.on, term: l.term, term2: l.term2, px: l.px, termPx: l.termPx }));
-    // No place named in view: the title block says whose ground it is.
-    // And since the margin never moves (F15), it says so at every view, of the kept: the place holding the most kept here.
+    hidden = hiddenIn(s!, at, v, z);
+    labels = at.map((l) => ({ key: l.key, kind: l.kind, place: l.place, id: l.id, text: l.text, token: l.token, x: l.x, y: l.y, dx: l.dx, dy: l.dy, w: l.w, h: l.h, track: l.track, tone: l.tone, height: l.height, on: l.on, term: l.term, term2: l.term2, px: l.px, termPx: l.termPx, clearing: l.clearing }));
+    // The title block says whose ground the view is, at every view whether names print or not (F15): the place holding
+    // the most kept grains here.
     inView = most >= 0 ? a.clusters.find((c) => c.id === most)?.name ?? '' : '';
     inViewKept = most >= 0 ? mostN : 0;
   }
@@ -270,6 +300,7 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     kept10: a.neighboursKept >= 0 ? `${pct(a.neighboursKept)} OF 10 NEAREST KEPT` : '',
     walk,
     labels,
+    hidden,
     claim: { token: papers.token, count: papers.count, kept: papers.kept, cost: papers.cost, squares: papers.squares, labs: papers.labs },
   };
 }

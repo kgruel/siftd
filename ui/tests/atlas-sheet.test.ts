@@ -2,15 +2,17 @@
 // the names that print, a claim closed and its token round trip, and the map from the corpus to the sheet.
 // The wire and the sources are tests/atlas.test.ts; the mesh is tests/atlas-mesh.test.ts.
 import { expect, test } from 'bun:test';
-import { COLLAR, between, clampCentre, ease, extentOf, fitScale, frameBox, toPxX, toPxY, toSheetX, toSheetY, viewOf, zoomAbout } from '../lib/atlas/view';
-import { LIT, PLAIN, SHADE, cellFor, chaikin, contours, densityAt, densityGrid, facingOf, isIndex, levelsUpTo, reliefOf, sampleAt, simplify, zoomMaxOf } from '../lib/atlas/relief';
-import { fitTitle, leaderOf, nameBlock, nameParts, placeNames, segmentInBox, segmentsCross, termLines, trackOf, type Pieces, type PlaceIn } from '../lib/atlas/names';
+import { COLLAR, between, clampCentre, ease, extentOf, fitScale, frameBox, toPxX, toPxY, toSheetX, toSheetY, viewOf, zoomAbout, type View } from '../lib/atlas/view';
+import { LIT, PLAIN, SHADE, cellFor, chaikin, contours, densityAt, densityGrid, facingOf, isIndex, levelsUpTo, peaksOf, reliefOf, sampleAt, simplify, zoomMaxOf } from '../lib/atlas/relief';
+import { CLEARING_HIDES, fitTitle, labelsAt, leaderOf, nameBlock, nameParts, placeNames, segmentInBox, segmentsCross, termLines, trackOf, type Label, type Pieces, type PlaceIn, type ViewChance } from '../lib/atlas/names';
+import { veilOf } from '../lib/atlas/draw-sizes';
 import { sheetView, shownOf } from '../lib/atlas/sources';
 import { buildGrid } from '../lib/field/grid';
 import { claimOf, closeClaim, papersOf } from '../lib/atlas/claim';
 import { CLAIM_MAX, claimToken, inPolygon, readAtlasToken } from '../lib/atlas/mesh';
 import { corpusOf, costSteps, keeps, UNPRICED } from '../lib/atlas/sheet';
-import { claimsIn, heldOf, CONTOUR, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
+import { claimsIn, drawGrains, heldOf, CONTOUR, HELD_DAY, HELD_NIGHT } from '../lib/atlas/draw';
+import { paint } from '../lib/field/palette';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { oklchOf, PAPER, LIGHT } from '../lib/field/palette';
@@ -194,6 +196,9 @@ const gridOf = (pts: readonly (readonly [number, number])[]) =>
 const BLOCK: [number, number][] = [];
 for (let i = 0; i < 400; i++) BLOCK.push([300 + (i % 20) * 6, 200 + Math.floor(i / 20) * 6]);
 for (let i = 0; i < 9; i++) BLOCK.push([700 + (i % 3) * 5, 300 + Math.floor(i / 3) * 5]);
+// A wide block (300 to 534 by 200 to 434): from its middle no position within reach leaves it.
+const WIDE: [number, number][] = [];
+for (let i = 0; i < 1600; i++) WIDE.push([300 + (i % 40) * 6, 200 + Math.floor(i / 40) * 6]);
 const P = (id: number, name: string, workspace: string, size: number, x: number, y: number, island: number, big = false): PlaceIn =>
   ({ id, name, workspace, size, x, y, island, token: `t${id}`, on: false, big });
 const boxOf = (l: { x: number; y: number; dx: number; dy: number; w: number; h: number }, k: number): [number, number, number, number] => {
@@ -220,7 +225,27 @@ function holdsTheRules(at: readonly { x: number; y: number; dx: number; dy: numb
   });
 }
 
-test('a name never covers a grain and stays within reach of its place: its leader at most 64 px, crossing no name or leader, or it does not print', () => {
+/** The rules a clearing keeps: its count is the grains within `veil` of its box, at most the cap; it covers no triangle; no box overlaps another. */
+function holdsTheClearingRules(at: readonly Label[], places: readonly PlaceIn[], pts: readonly (readonly [number, number])[], k: number, veil: number, cap: number) {
+  const boxes = at.map((l) => boxOf(l, k));
+  at.forEach((l, i) => {
+    const b = boxes[i]!;
+    at.forEach((_, j) => { if (j !== i) expect(apart(b, boxes[j]!)).toBe(true); });
+    const ld = leaderOf(Math.round(l.x * k), Math.round(l.y * k), b);
+    if (ld) expect(Math.hypot(ld[2] - Math.round(l.x * k), ld[3] - Math.round(l.y * k))).toBeLessThanOrEqual(64);
+    if (!l.clearing) return;
+    const under = pts.filter(([x, y]) => x * k >= b[0] - veil && x * k <= b[2] + veil && y * k >= b[1] - veil && y * k <= b[3] + veil).length;
+    expect(l.hides).toBeGreaterThanOrEqual(under);
+    expect(l.hides).toBeLessThanOrEqual(cap);
+    for (const p of places) {
+      const tx = Math.round(p.x * k), ty = Math.round(p.y * k);
+      expect(tx > b[0] - 4 && tx < b[2] + 4 && ty > b[1] - 4 && ty < b[3] + 4).toBe(false);
+    }
+  });
+}
+const apart = (a: number[], b: number[]) => a[2]! <= b[0]! || b[2]! <= a[0]! || a[3]! <= b[1]! || b[3]! <= a[1]!;
+
+test('a name stands on open ground within reach of its place, or failing that the largest left stand on clearings: never over a triangle, at most CLEARING_HIDES grains under one', () => {
   const hits = gridOf(BLOCK);
   const places = [
     P(0, 'siftd / argument', 'siftd', 300, 306, 206, 1, true),
@@ -236,19 +261,89 @@ test('a name never covers a grain and stays within reach of its place: its leade
   // Every island named; the small island's place is named though larger places of the first island exist.
   expect(got).toContain(4);
   expect(at.find((l) => l.place === 4)!.text).toBe('');
-  // A summit buried in the middle of the block has no open ground within 64 px: it does not print.
-  expect(got).not.toContain(3);
   expect(at.find((l) => l.place === 0)!.px).toBe(22);
-  expect(at.length).toBeGreaterThanOrEqual(4);
-  holdsTheRules(at, BLOCK, 1, 4.8);
+  // Open ground keeps every rule; a name on it is no clearing.
+  const open = at.filter((l) => !l.clearing);
+  expect(open.length).toBeGreaterThanOrEqual(4);
+  holdsTheRules(open, BLOCK, 1, 4.8);
+  // A summit buried in the middle of the block has no open ground within 64 px: it stands on a clearing.
+  const buried = at.find((l) => l.place === 3)!;
+  expect(buried.clearing).toBe(true);
+  holdsTheClearingRules(at, places, BLOCK, 1, 2, CLEARING_HIDES);
   for (const l of at) {
     const b = boxOf(l, 1);
     expect(b[0]).toBeGreaterThanOrEqual(3);
     expect(b[3]).toBeLessThanOrEqual(797);
   }
+  // Deep in a wide block every clearing within reach hides grains, the fewest it can; under a lower cap it does not print.
+  const wide = gridOf(WIDE);
+  const deepIn = [P(3, 'siftd / buried', 'siftd', 120, 417, 317, 1)];
+  const cleared = placeNames(1, [0, 0, 1000, 800], deepIn, wide, 4.8, null);
+  expect([cleared.length, cleared[0]!.clearing]).toEqual([1, true]);
+  expect(cleared[0]!.hides).toBeGreaterThan(0);
+  holdsTheClearingRules(cleared, deepIn, WIDE, 1, 2, CLEARING_HIDES);
+  expect(placeNames(1, [0, 0, 1000, 800], deepIn, wide, 4.8, null, null, 2, cleared[0]!.hides - 1)).toEqual([]);
   // Zoomed in, the same rules at the zoom's own px.
-  const deep = placeNames(2.5, [0, 0, 1000, 800], places, hits, 7.5, null);
-  holdsTheRules(deep, BLOCK, 2.5, 7.5);
+  const deep = placeNames(2.5, [0, 0, 1000, 800], places, hits, 7.5, null, null, veilOf(2.5));
+  holdsTheRules(deep.filter((l) => !l.clearing), BLOCK, 2.5, 7.5);
+  holdsTheClearingRules(deep, places, BLOCK, 2.5, veilOf(2.5), CLEARING_HIDES);
+});
+
+test('a large name whose clearing would hide too many falls back to 11 px', () => {
+  // A place among the largest, deep in a wide block: at 22 px its clearing hides more than its 11 px one would.
+  const wide = gridOf(WIDE);
+  const big = [P(3, 'siftd / buried', 'siftd', 400, 417, 317, 1, true)];
+  const at22 = placeNames(1, [0, 0, 1000, 800], big, wide, 4.8, null);
+  expect([at22[0]!.clearing, at22[0]!.px]).toEqual([true, 22]);
+  const fell = placeNames(1, [0, 0, 1000, 800], big, wide, 4.8, null, null, 2, at22[0]!.hides - 1);
+  expect(fell.length).toBe(1);
+  expect(fell[0]!.px).toBe(11);
+  expect(fell[0]!.hides).toBeLessThan(at22[0]!.hides);
+});
+
+test('a place is anchored at its own peak, not at the densest ground of every place together', () => {
+  // Place 0: a dense knot at (300, 300). Place 1: thirty grains round (600, 300) and two strays inside place 0's knot.
+  const xs: number[] = [], ys: number[] = [], cs: number[] = [];
+  for (let i = 0; i < 200; i++) { xs.push(300 + (i % 14) - 7); ys.push(300 + Math.floor(i / 14) - 7); cs.push(0); }
+  for (let i = 0; i < 30; i++) { xs.push(600 + ((i * 7) % 11) - 5); ys.push(300 + ((i * 5) % 11) - 5); cs.push(1); }
+  xs.push(301, 299); ys.push(301, 300); cs.push(1, 1);
+  const n = xs.length;
+  const r = reliefOf(1, Float32Array.from(xs), Float32Array.from(ys), n, Int32Array.from(cs), { x0: 250, y0: 250, x1: 650, y1: 350 });
+  const top = r.summits.get(1)!;
+  expect(Math.hypot(top.x - 600, top.y - 300)).toBeLessThan(10);
+  expect(cs[top.i]).toBe(1);
+  expect(peaksOf(Float32Array.from(xs), Float32Array.from(ys), n, Int32Array.from(cs), r.sigma).get(1)).toEqual(top);
+});
+
+test('the view’s own chance: a name the neatline cuts stands inside the view, and keeps that place on a pan while it fits', () => {
+  // One island far from others; a view that cuts its zoom-placed name.
+  const hits = gridOf(BLOCK);
+  const lean = [P(4, 'lean / interop', 'core', 9, 705, 305, 2)];
+  const k = 2;
+  const names = placeNames(k, [0, 0, 1000, 800], lean, hits, 6, null);
+  expect(names.length).toBe(1);
+  const l = names[0]!;
+  // A view whose right neatline stands just past the summit: the placed block (if it is right of the summit) is cut.
+  const viewAt = (cx: number): View => ({ cx, cy: 305, k, w: 600, h: 400 });
+  const edge = (v: View) => labelsAt(v, names, [], 1, hits, 6);
+  const chance = (prior: Label[] = []): ViewChance => ({ places: lean, pieces: null, veil: 2, cap: CLEARING_HIDES, prior });
+  // Find a centre where the zoom's own block is cut but the summit is in view.
+  let cx = 705, cut: View | null = null;
+  for (; cx > 500; cx -= 2) {
+    const v = viewAt(cx), sx = toPxX(v, 705);
+    if (sx < 600 - COLLAR - 2 && edge(v).length === 0) { cut = v; break; }
+  }
+  expect(cut).not.toBeNull();
+  const second = labelsAt(cut!, names, [], 1, hits, 6, chance());
+  expect(second.length).toBe(1);
+  const b = [Math.round(toPxX(cut!, 705)) + second[0]!.dx, Math.round(toPxY(cut!, 305)) + second[0]!.dy];
+  expect(b[0]! + second[0]!.w).toBeLessThanOrEqual(600 - COLLAR - 2);
+  expect(b[0]!).toBeGreaterThanOrEqual(COLLAR + 2);
+  // A step's pan the other way: the place it took is kept while it fits, rather than hopping.
+  const v2 = viewAt(cx - 3);
+  const kept = labelsAt(v2, names, [], 1, hits, 6, chance(second));
+  expect([kept[0]!.dx, kept[0]!.dy]).toEqual([second[0]!.dx, second[0]!.dy]);
+  void l;
 });
 
 test('a name stands on no other place’s drawn ground, and within 48 px of its own place’s outer contour', () => {
@@ -270,13 +365,20 @@ test('a name stands on no other place’s drawn ground, and within 48 px of its 
   expect(placeNames(1, [0, 0, 1000, 800], lean, hits, 4.8, ground(true))).toEqual([]);
   expect(placeNames(1, [0, 0, 1000, 800], lean, hits, 4.8, ground(false)).length).toBe(1);
   // A ring of grains 50 units round a summit whose ground is one sample: the nearest open ground is 64 px off, a
-  // leader the rule allows, but about 59 px past the place's outer contour, so with the ground known it does not print.
+  // leader the rule allows, but about 59 px past the place's outer contour, so with the ground known it does not
+  // stand there; it takes a clearing inside the ring instead, within reach.
   const ring: [number, number][] = [];
   for (let q = 0; q < 90; q++) ring.push([100 + 50 * Math.cos((q / 90) * 2 * Math.PI), 600 + 50 * Math.sin((q / 90) * 2 * Math.PI)]);
   const lone = [P(7, 'dotfiles / obsidian-style', 'dotfiles', 90, 100, 600, 3)];
   const ringHits = gridOf([[100, 600], ...ring]);
-  expect(placeNames(1, [0, 0, 1000, 800], lone, ringHits, 4.8, null).length).toBe(1);
-  expect(placeNames(1, [0, 0, 1000, 800], lone, ringHits, 4.8, ground(true)).length).toBe(0);
+  const unknown = placeNames(1, [0, 0, 1000, 800], lone, ringHits, 4.8, null);
+  expect([unknown.length, unknown[0]!.clearing]).toEqual([1, false]);
+  const known = placeNames(1, [0, 0, 1000, 800], lone, ringHits, 4.8, ground(true));
+  expect(known.every((l) => l.clearing)).toBe(true);
+  for (const l of known) {
+    const ld = leaderOf(100, 600, [100 + l.dx, 600 + l.dy, 100 + l.dx + l.w, 600 + l.dy + l.h]);
+    expect(ld ? Math.hypot(ld[2] - 100, ld[3] - 600) : 0).toBeLessThanOrEqual(64);
+  }
 });
 
 test('rank sets the size, truth sets the face: the five largest set large, a stamp at 22 or a term line at 15 in ink; the rest at 11', () => {
@@ -312,6 +414,28 @@ test('a name on the sheet is never cut: the workspace whole, a long term line wr
   // Placed whole: the label carries both lines.
   const at = placeNames(1, [0, 0, 1000, 800], [P(4, 'beats / evaluative / misunderstanding', 'core', 157, 705, 305, 2)], gridOf(BLOCK), 4.8, null);
   expect([at[0]!.term, at[0]!.term2]).toEqual(['beats / evaluative', '/ misunderstanding']);
+});
+
+test('a grain under a name’s clearing is not drawn, whole; every other grain is', () => {
+  const a = toAtlas(WIRE, 31);
+  const v = viewOf(a.extent, 1000, 700, -1, -1, 1);
+  // Six grains in view: beads (each an arc, and by Day its shadow's).
+  const arcs: number[][] = [];
+  const ctx: any = new Proxy({ fillStyle: '', strokeStyle: '', lineWidth: 1 }, {
+    get(target, k) { if (k in target) return (target as any)[k]; return (...args: number[]) => { if (k === 'arc' || k === 'fillRect') arcs.push(args); }; },
+    set(target, k, val) { (target as any)[k] = val; return true; },
+  });
+  const P = paint(false);
+  drawGrains(ctx, P, a, undefined, v, 1, 1);
+  const all = arcs.length;
+  expect(all % a.n).toBe(0);
+  // A clearing over the first grain: it alone is left out (bead and shadow), and nothing is drawn inside the clearing.
+  const gx = toPxX(v, a.x[0]!), gy = toPxY(v, a.y[0]!);
+  const veil = [gx - 6, gy - 4, gx + 30, gy + 8];
+  arcs.length = 0;
+  drawGrains(ctx, P, a, undefined, v, 1, 1, [veil]);
+  expect(arcs.length).toBe((all / a.n) * (a.n - 1));
+  for (const [x, y] of arcs) expect(x! < veil[0]! - 1 || x! > veil[2]! + 1 || y! < veil[1]! - 1 || y! > veil[3]! + 1).toBe(true);
 });
 
 test('a sift never moves a name: the names stand where the survey, the size and the zoom put them', () => {

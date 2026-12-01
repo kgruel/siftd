@@ -25,7 +25,7 @@ import { placedNames, seen } from './sources';
 import { drawnHalf as drawnHalfFor, hotOf, lensCard, threadsOf } from './lens';
 import { RETICLE as PAN_RETICLE, reticle as panReticle } from '../field/draw';
 import { claimOf, closeClaim } from './claim';
-import { BEADS, BEAD_R, HELD_SIZE, SQUARE_HALF, growOf } from './draw-sizes';
+import { BEADS, BEAD_R, HELD_SIZE, SQUARE_HALF, WHOLE_Z, growOf, veilOf } from './draw-sizes';
 export { BEADS, BEAD_R, HELD_SIZE, SQUARE_HALF, growOf };
 
 type C = Ctx2D;
@@ -224,10 +224,12 @@ function drawRelief(c: C, P: Paint, G: Ground, v: View, lines: Lines, over = fal
 }
 
 // ---- The names' room, the spot heights and their leaders ------------------------------------------------
-// A name stands on open ground (names.ts), so no grain is under it; behind it the sheet knocks out its
-// linework alone (contours, the graticule's crosses, threads, a claim's hatch), 2 px round the name's box.
-// The spot height is a 5 px triangle on the ground at the summit (ink by Day, chalk by Night, a 1 px halo of
-// the floor so it reads on grains); a 1 px leader joins a name standing off its summit to the triangle.
+// A name stands on open ground or on a clearing (names.ts): no grain is drawn under it (a clearing's are left
+// out whole, `clearingsIn`); behind it the sheet knocks out its linework alone (contours, the graticule's
+// crosses, threads, a claim's hatch), 2 px round the name's box. The spot height is a 5 px triangle on the ground
+// at the summit, the place's own peak (ink by Day, chalk by Night, a 1 px halo of the floor so it reads on
+// grains); a 1 px leader joins a name standing off its summit to the triangle, cased 1 px each side in the floor
+// so it reads where it crosses grains.
 
 const KNOCK = 2;
 /** Linework already drawn behind every name's box (and 2 px) cleared away: before the grains are laid, so no grain is touched. */
@@ -254,8 +256,6 @@ function drawSpotHeights(c: C, P: Paint, a: AtlasData, s: Survey, v: View, scale
   const r = mapRect(v.w, v.h);
   const ink = P.t.ink, floor = P.t.page;
   // Leaders first, under the triangles: from the summit (or a title's grain) to the nearest point of its box.
-  c.strokeStyle = rgba(P.t['ink.mute'], 0.9);
-  c.lineWidth = 1;
   c.beginPath();
   for (const l of placedNames(a.seq)) {
     const sx = Math.round(toPxX(v, l.x)), sy = Math.round(toPxY(v, l.y));
@@ -266,6 +266,10 @@ function drawSpotHeights(c: C, P: Paint, a: AtlasData, s: Survey, v: View, scale
     c.moveTo(sx + ((ex - sx) / d) * 4, sy + ((ey - sy) / d) * 4);
     c.lineTo(ex, ey);
   }
+  // Cased in the floor, as the triangle is, then the line.
+  c.strokeStyle = floor; c.lineWidth = 3; c.lineCap = 'round'; c.stroke(); c.lineCap = 'butt';
+  c.strokeStyle = rgba(P.t['ink.mute'], 0.9);
+  c.lineWidth = 1;
   c.stroke();
   for (const top of s.relief.summits.values()) {
     const x = Math.round(toPxX(v, top.x) * scale) / scale, y = Math.round(toPxY(v, top.y) * scale) / scale;
@@ -397,8 +401,37 @@ let marks = new Int32Array(0), marksW = 0, stamp = 0;
 
 export interface GrainPass { inView: number; beads: boolean; painted: number }
 
-export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined, v: View, z: number, scale: number): GrainPass {
+// A name's clearing (names.ts): its box grown by `veilOf` px, laid into a raster of the frame's px each frame (a
+// stamp a frame, as `marks`); a grain whose centre's px lies in it is not drawn at all. Laid from where the names
+// stand this frame, so it is true under the hand as at rest.
+let veil = new Int32Array(0), veilW = 0, veilStamp = 0;
+
+/** The clearings' boxes in a view's px, grown by `veilOf(z)`: where no grain is drawn. */
+export function clearingsIn(v: View, seq: number, z: number): [number, number, number, number][] {
+  const g = veilOf(z), out: [number, number, number, number][] = [];
+  for (const l of placedNames(seq)) {
+    if (!l.clearing) continue;
+    const x = Math.round(toPxX(v, l.x)) + l.dx, y = Math.round(toPxY(v, l.y)) + l.dy;
+    out.push([x - g, y - g, x + l.w + g, y + l.h + g]);
+  }
+  return out;
+}
+
+/** Every grain in view as the sift paints it, but those whose centre lies in a clearing (`veils`, px), not drawn at all. */
+export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined, v: View, z: number, scale: number, veils: readonly (readonly number[])[] = []): GrainPass {
   const { order, bounds } = paintOrder(a, t);
+  const W = Math.ceil(v.w) + 1, rows = Math.ceil(v.h) + 1;
+  const veiled = veils.length > 0;
+  if (veiled) {
+    if (veil.length < W * rows || veilW !== W) { veil = new Int32Array(W * rows); veilW = W; veilStamp = 0; }
+    if (++veilStamp > 2_000_000_000) { veil.fill(0); veilStamp = 1; }
+    for (const b of veils) {
+      const i0 = Math.max(0, Math.ceil(b[0]!)), i1 = Math.min(W - 1, Math.floor(b[2]!)), j0 = Math.max(0, Math.ceil(b[1]!)), j1 = Math.min(rows - 1, Math.floor(b[3]!));
+      for (let j = j0; j <= j1 && i0 <= i1; j++) veil.fill(veilStamp, j * W + i0, j * W + i1 + 1);
+    }
+  }
+  const vs = veilStamp, V = veil;
+  const off = (x: number, y: number) => veiled && V[(y < 0 ? 0 : Math.round(y)) * W + (x < 0 ? 0 : Math.round(x))] === vs;
   const r = mapRect(v.w, v.h);
   const grow = growOf(z);
   const pad = 6, x0 = r.x0 - pad, x1 = r.x1 + pad, y0 = r.y0 - pad, y1 = r.y1 + pad;
@@ -424,15 +457,14 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
       const R = BEAD_R[st]! * grow;
       for (let q = bounds[key]!; q < bounds[key + 1]!; q++) {
         const p = order[q]!, x = X[p]! * k + half, y = Y[p]! * k + halfY;
-        if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+        if (x < x0 || x > x1 || y < y0 || y > y1 || off(x, y)) continue;
         c.moveTo(x + 1 + R, y + 1); c.arc(x + 1, y + 1, R, 0, TAU);
       }
     }
     c.fill();
   }
-  const W = Math.ceil(v.w) + 1;
   const squares = !beads || !heldBeads;
-  if (squares && (marks.length < W * (Math.ceil(v.h) + 1) || marksW !== W)) { marks = new Int32Array(W * (Math.ceil(v.h) + 1)); marksW = W; stamp = 0; }
+  if (squares && (marks.length < W * rows || marksW !== W)) { marks = new Int32Array(W * rows); marksW = W; stamp = 0; }
   if (squares) { stamp += KEYS; if (stamp > 2_000_000_000) { marks.fill(0); stamp = KEYS; } }
   for (let key = 0; key < KEYS; key++) {
     const from = bounds[key]!, to = bounds[key + 1]!;
@@ -454,7 +486,9 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
         for (let q = from; q < to; q++) {
           const p = order[q]!, x = X[p]! * k + half, y = Y[p]! * k + halfY;
           if (x < x0 || x > x1 || y < y0 || y > y1) continue;
-          inView++; painted++;
+          inView++;
+          if (off(x, y)) continue;
+          painted++;
           c.moveTo(x + R, y); c.arc(x, y, R, 0, TAU);
         }
         c.stroke();
@@ -465,7 +499,7 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
           if (x < x0 || x > x1 || y < y0 || y > y1) continue;
           inView++;
           const m = (y < 0 ? 0 : Math.round(y)) * W + (x < 0 ? 0 : Math.round(x));
-          if (marks[m] === mark) continue;
+          if (marks[m] === mark || (veiled && V[m] === vs)) continue;
           marks[m] = mark; painted++;
           c.strokeRect(px(x - h) + o, px(y - h) + o, d, d);
         }
@@ -479,7 +513,9 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
       for (let q = from; q < to; q++) {
         const p = order[q]!, x = X[p]! * k + half, y = Y[p]! * k + halfY;
         if (x < x0 || x > x1 || y < y0 || y > y1) continue;
-        inView++; painted++;
+        inView++;
+        if (off(x, y)) continue;
+        painted++;
         c.moveTo(x + R, y); c.arc(x, y, R, 0, TAU);
       }
       c.fill();
@@ -491,13 +527,13 @@ export function drawGrains(c: C, P: Paint, a: AtlasData, t: Targets | undefined,
       }
     } else {
       // At the whole sheet (1.5 times the fit or less) a square is at most 2 px, so the ground shows between them.
-      const h = Math.min(SQUARE_HALF[st]! * grow * size, z <= 1.5 ? 1 : Infinity), d = 2 * h;
+      const h = Math.min(SQUARE_HALF[st]! * grow * size, z <= WHOLE_Z ? 1 : Infinity), d = 2 * h;
       for (let q = from; q < to; q++) {
         const p = order[q]!, x = X[p]! * k + half, y = Y[p]! * k + halfY;
         if (x < x0 || x > x1 || y < y0 || y > y1) continue;
         inView++;
         const m = (y < 0 ? 0 : Math.round(y)) * W + (x < 0 ? 0 : Math.round(x));
-        if (marks[m] === mark) continue;
+        if (marks[m] === mark || (veiled && V[m] === vs)) continue;
         marks[m] = mark; painted++;
         c.fillRect(px(x - h), px(y - h), d, d);
       }
@@ -557,12 +593,13 @@ export function drawSheet(c: C, args: any[], frame: Frame): boolean {
   // Behind a name the linework drawn so far is cleared (the graticule's crosses, contours, a claim's hatch and
   // line): the grains come after, so none is touched.
   knockOutDrawn(c, v, a.seq);
-  // The grains, whole: no name covers one, so nothing is clipped from them.
+  // The grains, whole: no name covers one (a clearing's are left out whole), so nothing is clipped from them.
   c.save();
   c.beginPath();
   c.rect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
   c.clip();
-  const pass = drawGrains(c, P, a, t, v, v.k / fitScale(a.extent, frame.width, frame.height), frame.scale);
+  const z = v.k / fitScale(a.extent, frame.width, frame.height);
+  const pass = drawGrains(c, P, a, t, v, z, frame.scale, clearingsIn(v, a.seq, z));
   c.restore();
   // The hill's top is the figure: the index lines and the summits' rings are stroked again over the grains.
   c.save();
@@ -618,16 +655,23 @@ export function drawOver(c: C, args: any[], frame: Frame): boolean {
       c.stroke();
     } else drawClaim(c, G, view, poly, true, false, frame.scale);
   }
-  if (hot >= 0) drawLoupe(c, P, a, t, view, hot, frame.scale, view.k / fitScale(a.extent, frame.width, frame.height));
+  // A grain under a name's clearing is not drawn on the sheet, but the loupe on it draws it, over the clearing:
+  // its threads stay out from behind the names, its reticle and itself do not.
+  const z = view.k / fitScale(a.extent, frame.width, frame.height);
+  const hx = hot >= 0 ? Math.round(toPxX(view, a.x[hot]!)) : 0, hy = hot >= 0 ? Math.round(toPxY(view, a.y[hot]!)) : 0;
+  const under = hot >= 0 && clearingsIn(view, a.seq, z).some((b) => hx >= b[0] && hx <= b[2] && hy >= b[1] && hy <= b[3]);
+  if (hot >= 0) drawThreads(c, P, a, t, view, hot);
+  if (hot >= 0 && !under) drawLoupe(c, P, a, t, view, hot, z);
   c.restore();
+  if (under) drawLoupe(c, P, a, t, view, hot, z);
   return gliding();
 }
 
-function drawLoupe(c: C, P: Paint, a: AtlasData, t: Targets | undefined, v: View, hot: number, scale: number, z: number) {
+/** The loupe's threads, under its reticle, each starting at the ring (as the leader does). */
+function drawThreads(c: C, P: Paint, a: AtlasData, t: Targets | undefined, v: View, hot: number) {
   const x = toPxX(v, a.x[hot]!), y = toPxY(v, a.y[hot]!);
   const r = mapRect(v.w, v.h);
   const R = PAN_RETICLE.r, from = R + 0.65;
-  // The threads first, under the reticle, each starting at the ring (as the leader does).
   const th = threadsOf(a, t, hot);
   const ends = (q: number): [number, number, boolean] => {
     let ex = toPxX(v, a.x[q]!), ey = toPxY(v, a.y[q]!);
@@ -677,6 +721,12 @@ function drawLoupe(c: C, P: Paint, a: AtlasData, t: Targets | undefined, v: View
     if (inside && clearOfRing(ex, ey, 3)) { c.moveTo(ex + 3, ey); c.arc(ex, ey, 3, 0, TAU); }
   }
   c.stroke();
+}
+
+/** The loupe on a grain: the Pan's reticle, the grain itself, and the leader to the card. */
+function drawLoupe(c: C, P: Paint, a: AtlasData, t: Targets | undefined, v: View, hot: number, z: number) {
+  const x = toPxX(v, a.x[hot]!), y = toPxY(v, a.y[hot]!);
+  const R = PAN_RETICLE.r, from = R + 0.65;
   // The reticle is the Pan's own (lib/field/draw.ts): its light beneath (by Night its emission), the ring and
   // ticks, drawn on the field's flags for the grain. The field's simulation holds no state for the sheet, so the
   // sheet then lays its own grain back over the Pan's stone, as the sheet draws it (kept in ore, held matte).
@@ -695,7 +745,7 @@ function drawLoupe(c: C, P: Paint, a: AtlasData, t: Targets | undefined, v: View
       c.beginPath(); c.moveTo(x + (dx / d) * from, y + (dy / d) * from); c.lineTo(card.cornerX, card.cornerY); c.stroke();
     }
   }
-  void scale; void withAlpha; void ORES; void PLAIN; void LIT; void SHADE; void latestAtlas;
+  void withAlpha; void ORES; void PLAIN; void LIT; void SHADE; void latestAtlas;
 }
 
 /** One grain as the sheet draws it, at (x, y): kept in its ore (a bead with its rim), held matte; unpriced hollow. */

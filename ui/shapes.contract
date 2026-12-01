@@ -612,7 +612,8 @@ shape AtlasPlace
   kept: number
   cost: string
   spent: number
-  // Where its name stands (its summit: the member on the densest ground), in sheet units, and the index grid's square there (`C4`).
+  // Where its triangle and name stand (its summit: its own peak, the member with the most of its own grains round
+  // it), in sheet units, and the index grid's square there (`C4`).
   x: number
   y: number
   square: string
@@ -655,6 +656,8 @@ shape AtlasLabel
   // 15 for one of the five largest whose name is terms only.
   px: number
   termPx: number
+  // The name stands on a clearing: the grains within reach of its box are not drawn (lib/atlas/names.ts).
+  clearing: bool
 
 // A place's card (lib/atlas/place.ts `cardsOf`): what it is, in measured things only, laid over the legend while the
 // place has attention. A fact that is not known, or not held (an opening that begins under half of it), is ''.
@@ -759,6 +762,8 @@ shape AtlasView
   walk: string[]
   // The names and titles that print at the settled view, and the claim being drawn (its papers).
   labels: AtlasLabel[]
+  // The grains the names' clearings hide at the settled view (none drawn, every one still picked and walked).
+  hidden: number
   claim: AtlasClaim
 
 // What the atlas's draw knows, for the journeys (a canvas has no text to read).

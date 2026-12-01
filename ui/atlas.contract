@@ -238,6 +238,7 @@ component AtlasPage
                   if l.kind == "place"
                     // A place: its workspace stamped (11 px, or 22 for the five largest), its term and spot height beneath; or
                     // terms alone (15 px in ink for the five largest). Never cut: a long term line wraps once (lib/atlas/names.ts).
+                    // On a clearing it reads the same: the ground under it is the sheet's, cleared (the draw leaves its grains out).
                     view class=AtlasName position="absolute" left=0 top=0 width=l.w height=l.h pointer-events="auto" tabindex=-1
                       translate=`${round((l.x - ax) * k + aw / 2) + l.dx - 18}px ${round((l.y - ay) * k + ah / 2) + l.dy - 18}px`
                       transition=(gliding and not still ? "translate 160ms cubic-bezier(0.23, 1, 0.32, 1)" : "none")
