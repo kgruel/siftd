@@ -1198,28 +1198,20 @@ Detail for one workspace, addressed by its stable ULID (workspaces.id).
 def workspace_detail(workspace_id: str, *, fidelity, db_path: pathlib.Path | None = ..., owner: str | None = ..., recent_n: int = ...) -> siftd.api.stats.WorkspaceDetail | None
 ```
 
-### stats_cache_path
+### get_cached_stats
 
-Return path to the stats cache file.
+Return process-cached stats for ``(db_path, owner)``, recomputing on write.
 
 ```python
-def stats_cache_path(owner: str | None = ...) -> Path
+def get_cached_stats(db_path: Path, *, owner: str | None = ...) -> DatabaseStats
 ```
 
-### write_stats_cache
+### invalidate_stats_cache
 
-Atomically write stats to the cache file (per-owner when scoped).
-
-```python
-def write_stats_cache(stats: DatabaseStats, *, owner: str | None = ..., db_mtime_ns: int | None = ...) -> None
-```
-
-### read_stats_cache
-
-Read cached stats if the cache exists and matches.
+Drop in-memory stats cache entries for ``db_path`` (or all databases).
 
 ```python
-def read_stats_cache(*, db_path: pathlib.Path | None = ..., owner: str | None = ..., require_fresh: bool = ...) -> siftd.domain.stats.DatabaseStats | None
+def invalidate_stats_cache(db_path: pathlib.Path | None = ...) -> None
 ```
 
 ## Export
@@ -1393,7 +1385,7 @@ Result metadata for an ingest API run.
 |-------|------|-------------|
 | `db_path` | `Path` |  |
 | `db_created` | `bool` |  |
-| `mode` | `Literal[ingest, rebuild_fts]` |  |
+| `mode` | `Literal[ingest, rebuild_fts, rebuild_rollups]` |  |
 | `adapters` | `list[str]` |  |
 | `scan_paths` | `list[str]` |  |
 | `stats` | `siftd.ingestion.orchestration.IngestStats \| None` |  |
@@ -1797,6 +1789,14 @@ Rebuild FTS index only (no ingestion).
 
 ```python
 def run_rebuild_fts(*, db_path: Path) -> IngestRunResult
+```
+
+### run_rebuild_rollups
+
+Rebuild the usage rollups only (no ingestion).
+
+```python
+def run_rebuild_rollups(*, db_path: Path) -> IngestRunResult
 ```
 
 ### get_health_status

@@ -78,6 +78,9 @@ class _Req:
         if user is not _UNSET:
             self.user = user
         self.client = client
+        # The push route serializes writers with a per-app lock; a fresh state
+        # per request keeps each asyncio.run() in this module to its own loop.
+        self.app = SimpleNamespace(state={})
 
     async def body(self):
         return self._body
@@ -121,12 +124,14 @@ def test_push_and_pull_light_paths(monkeypatch, tmp_path):
     monkeypatch.setattr("siftd.api.receive.receive_database", _fake_receive)
     monkeypatch.setattr(routes, "_get_push_identity", lambda _r: "u")
     monkeypatch.setattr(routes, "_record_push_log", lambda *a, **k: None)
-    monkeypatch.setattr("siftd.api.stats.get_stats", lambda **k: (_ for _ in ()).throw(RuntimeError("cache")))
-    monkeypatch.setattr("siftd.api.stats.write_stats_cache", lambda _s: None)
+    # The push invalidates the in-memory stats cache rather than sweeping inline.
+    invalidated = []
+    monkeypatch.setattr("siftd.api.stats.invalidate_stats_cache", invalidated.append)
     ok_req = _Req(b"x" * 32, client=SimpleNamespace(host="127.0.0.1"))
     ok = _run(routes.push.fn(ok_req, db))
     assert ok.status_code == 201
     assert "rebuild_fts" not in received_kwargs
+    assert invalidated == [db]
 
     # pull empty slice path
     monkeypatch.setattr("siftd.api.slice.slice_database", lambda **k: {"conversations": 0})

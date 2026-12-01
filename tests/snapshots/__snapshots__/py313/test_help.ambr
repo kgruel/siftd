@@ -421,7 +421,8 @@
   Ingest logs from all sources
   
   usage: siftd ingest [-h] [-q | -v] [-p DIR] [-a NAME] [--json] [--import PATH]
-                      [--no-fetch] [--rebuild-fts] [--reparse] [--force]
+                      [--no-fetch] [--rebuild-fts] [--rebuild-rollups] [--reparse]
+                      [--force]
   
   OPTIONS
     -q, --quiet         Only show totals line
@@ -432,6 +433,8 @@
     --import PATH       Import an export file or folder (repeatable)
     --no-fetch          Skip explicit imports
     --rebuild-fts       Rebuild FTS index from existing data (skips ingestion)
+    --rebuild-rollups   Rebuild the usage rollups from existing data (skips
+                        ingestion)
     --reparse           Re-parse already-ingested sources even when unchanged, so
                         an adapter fix reaches stored conversations. Tags and
                         ownership carry over; a conversation that would lose

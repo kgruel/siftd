@@ -163,24 +163,29 @@ def recreate_blob_triggers(conn: sqlite3.Connection) -> None:
 
 def refresh_planner_stats(
     conn: sqlite3.Connection, *, full: bool = False, commit: bool = False,
-) -> None:
-    """Refresh the query planner's table statistics; ``full`` analyzes exhaustively."""
+) -> bool:
+    """Bring the planner's statistics up to date; ``full`` analyzes exhaustively.
+
+    Returns whether a whole-schema ``ANALYZE`` ran (see the storage function: a
+    write path usually decides that no refresh is needed).
+    """
     from siftd.storage.sqlite import refresh_planner_stats as _refresh
 
-    _refresh(conn, full=full, commit=commit)
+    return _refresh(conn, full=full, commit=commit)
 
 
-def refresh_planner_stats_after_write(conn: sqlite3.Connection) -> None:
-    """Refresh planner statistics at the end of a write path, and commit.
+def refresh_planner_stats_after_write(conn: sqlite3.Connection) -> bool:
+    """Keep planner statistics current at the end of a write path, and commit.
 
     Best-effort: the write before it has already committed, and statistics are
     an optimization, so a failure (a busy lock held by another writer, say) is
     logged rather than turning a successful ingest or push into an error.
     """
     try:
-        refresh_planner_stats(conn, commit=True)
+        return refresh_planner_stats(conn, commit=True)
     except sqlite3.Error as e:
         logging.getLogger(__name__).warning("Planner statistics not refreshed: %s", e)
+        return False
 
 
 def repair_blob_refcounts(conn: sqlite3.Connection, *, commit: bool = False) -> tuple[int, int]:

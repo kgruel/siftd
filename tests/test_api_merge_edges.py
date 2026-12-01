@@ -15,8 +15,6 @@ def test_merge_database_foreign_key_violation_branch(monkeypatch, tmp_path):
         def execute(self, sql, params=None):
             if "main.user_version" in sql or "src.user_version" in sql:
                 return type("R", (), {"fetchone": lambda self: [1], "fetchall": lambda self: []})()
-            if "foreign_key_check" in sql:
-                return type("R", (), {"fetchone": lambda self: None, "fetchall": lambda self: [("responses", 1, "conversations", 0)]})()
             return type("R", (), {"fetchone": lambda self: None, "fetchall": lambda self: []})()
 
         def rollback(self): calls["rollback"] = True
@@ -25,7 +23,16 @@ def test_merge_database_foreign_key_violation_branch(monkeypatch, tmp_path):
 
     monkeypatch.setattr("siftd.api.merge.open_database", lambda *_a, **_k: _Conn())
     monkeypatch.setattr("siftd.api.merge._missing_merge_runtime_schema", lambda *_a, **_k: [])
-    monkeypatch.setattr("siftd.api.merge._merge_attached", lambda conn, replace=True, user_id=None: {"ok": 1})
+    monkeypatch.setattr(
+        "siftd.api.merge._merge_attached",
+        lambda conn, replace=True, user_id=None: {
+            "ok": 1, "new_conversation_ids": [], "replaced_conversation_ids": [],
+        },
+    )
+    monkeypatch.setattr(
+        "siftd.api.merge._fk_violations",
+        lambda _conn: [("conversations", "harness_id")],
+    )
 
     with pytest.raises(RuntimeError, match="Foreign key violations after merge"):
         api_merge.merge_database(target, source, dry_run=False, preflight=False)
@@ -56,11 +63,6 @@ def test_dry_run_reports_foreign_key_violations(monkeypatch, tmp_path):
             statements.append(sql)
             if "main.user_version" in sql or "src.user_version" in sql:
                 return type("R", (), {"fetchone": lambda self: [1], "fetchall": lambda self: []})()
-            if "foreign_key_check" in sql:
-                return type("R", (), {
-                    "fetchone": lambda self: None,
-                    "fetchall": lambda self: [("events", 1, "conversations", 0)],
-                })()
             return type("R", (), {"fetchone": lambda self: None, "fetchall": lambda self: []})()
 
         def rollback(self): raise AssertionError("a dry run must unwind its savepoint")
@@ -69,7 +71,13 @@ def test_dry_run_reports_foreign_key_violations(monkeypatch, tmp_path):
 
     monkeypatch.setattr("siftd.api.merge.open_database", lambda *_a, **_k: _Conn())
     monkeypatch.setattr("siftd.api.merge._missing_merge_runtime_schema", lambda *_a, **_k: [])
-    monkeypatch.setattr("siftd.api.merge._merge_attached", lambda conn, replace=True, user_id=None: {"ok": 1})
+    monkeypatch.setattr(
+        "siftd.api.merge._merge_attached",
+        lambda conn, replace=True, user_id=None: {
+            "ok": 1, "new_conversation_ids": [], "replaced_conversation_ids": [],
+        },
+    )
+    monkeypatch.setattr("siftd.api.merge._fk_violations", lambda _conn: [("events", "parent_id")])
 
     with pytest.raises(RuntimeError, match="Foreign key violations after merge"):
         api_merge.merge_database(target, source, dry_run=True, preflight=False)

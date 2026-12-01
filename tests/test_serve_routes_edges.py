@@ -121,7 +121,7 @@ def test_get_push_identity_prefers_user_then_header():
     assert routes._get_push_identity(req2) == "h1"
 
 
-def test_record_push_log_handles_missing_client(monkeypatch, tmp_path):
+def test_record_push_log_records_an_absent_client_as_null(monkeypatch, tmp_path):
     calls = {}
 
     class _Conn:
@@ -137,7 +137,9 @@ def test_record_push_log_handles_missing_client(monkeypatch, tmp_path):
 
     monkeypatch.setattr("siftd.api.serve_status.open_database", lambda _p: _Conn())
     monkeypatch.setattr("siftd.api.serve_status.ensure_push_log_table", lambda _c: calls.setdefault("ensure", True))
-    routes._record_push_log(tmp_path / "db.db", "anon", 2, 10, SimpleNamespace(client=None), push_id="p1")
+    # The route resolves the client IP before handing the work to a thread, so
+    # "no client" reaches the log as an explicit None.
+    routes._record_push_log(tmp_path / "db.db", "anon", 2, 10, push_id="p1", source_ip=None)
     assert calls["commit"] and calls["close"] and calls["params"][0] == "p1" and calls["params"][-1] is None
 
 

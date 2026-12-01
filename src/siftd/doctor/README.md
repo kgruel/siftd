@@ -77,6 +77,7 @@ that only reads a cached count is `fast`; one that walks the filesystem is
 | `db-blob-refcount-drift` | [checks/db_blob_refcount_drift.py](checks/db_blob_refcount_drift.py) | deep | content_blobs ref_count out of sync with event_tool_call references |
 | `db-fk-integrity` | [checks/db_fk_integrity.py](checks/db_fk_integrity.py) | deep | Foreign key constraint violations in the main database |
 | `db-trigger-presence` | [checks/db_trigger_presence.py](checks/db_trigger_presence.py) | deep | Blob ref-count triggers present in sqlite_master |
+| `derived-rollups` | [checks/derived_rollups.py](checks/derived_rollups.py) | slow | Usage rollups out of sync with the event tables |
 | `drop-ins-valid` | [checks/drop_ins_valid.py](checks/drop_ins_valid.py) | fast | Drop-in adapters, formatters, and queries load without errors |
 | `embed-config` | [checks/embed_config.py](checks/embed_config.py) | fast | Embedding backend usability and pending egress disclosure |
 | `embeddings-available` | [checks/embeddings_available.py](checks/embeddings_available.py) | fast | Embedding support installation status |
@@ -85,6 +86,7 @@ that only reads a cached count is `fast`; one that walks the filesystem is
 | `freelist` | [checks/freelist.py](checks/freelist.py) | fast | SQLite freelist pages (reclaimable with VACUUM) |
 | `fts-integrity` | [checks/fts_integrity.py](checks/fts_integrity.py) | fast | FTS5 search index integrity |
 | `fts-stale` | [checks/fts_stale.py](checks/fts_stale.py) | fast | FTS5 search index out of sync with content tables |
+| `fts-tripwire` | [checks/fts_tripwire.py](checks/fts_tripwire.py) | fast | FTS dirty flag and its event_content triggers are intact |
 | `ingest-errors` | [checks/ingest_errors.py](checks/ingest_errors.py) | fast | Files that failed ingestion (recorded with error) |
 | `ingest-pending` | [checks/ingest_pending.py](checks/ingest_pending.py) | slow | Files discovered by adapters but not yet ingested |
 | `orphaned-chunks` | [checks/orphaned_chunks.py](checks/orphaned_chunks.py) | fast | Embedding chunks referencing deleted conversations |

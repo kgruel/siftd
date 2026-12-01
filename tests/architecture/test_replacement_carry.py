@@ -230,6 +230,7 @@ NOT_CARRIED = {
     "conversation_model_usage": "the replacement supplies its complete source accounting snapshot",
     "conversation_stats": "derived tier, rebuilt from the replacement's rows",
     "usage_by_conv_model": "derived tier, rebuilt from the replacement's rows",
+    "tool_usage_by_conv": "derived tier, rebuilt from the replacement's rows",
     "ingested_files": "the replacement writes its own row (record_ingested_file)",
     "attributes": (
         "written by the parse — store_conversation re-derives them at every "

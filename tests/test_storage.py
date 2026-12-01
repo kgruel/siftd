@@ -838,10 +838,10 @@ class TestQueries:
         assert q.fetch_conversation_time_window(conn)[0] is not None
         assert len(q.fetch_harness_conversation_counts(conn)) >= 1
         assert len(q.fetch_model_names(conn)) >= 1
-        assert len(q.fetch_top_tools(conn)) >= 1
-        # Token coverage now reads the usage_by_conv_model rollup (S3); build it
-        # so the derived tier reflects the populated source rows.
+        # The tool and token reads come from the derived tier (S3, S7); build it
+        # so the tier reflects the populated source rows before asking.
         urollup.rebuild_rollups(conn, commit=True)
+        assert len(q.fetch_top_tools(conn)) >= 1
         assert q.fetch_response_token_coverage(conn)[0] >= 1
         assert len(q.fetch_token_coverage_by_harness(conn)) >= 1
         assert q.has_pricing_table(conn)

@@ -161,15 +161,49 @@ class TestHistoryBehavior:
             assert {"id", "query", "issued_at", "issuer", "executed_mode",
                     "result_count", "opened"} <= set(r)
 
-    def test_empty_history_is_informational(self, tmp_path, capsys):
+    def test_empty_history_is_informational(self, tmp_path, capsys, monkeypatch):
         from siftd.storage.sqlite import create_database
 
         db_path = tmp_path / "empty.db"
         create_database(db_path).close()
+        # Logging is opt-in; this is the opted-in empty state.
+        monkeypatch.setattr("siftd.config.get_search_log_enabled", lambda: True)
         rc = self._run(["--db", str(db_path), "search", "--history"])
         assert rc == 0
         err = capsys.readouterr().err
         assert "No search history yet" in err
+
+    def test_history_lists_prior_rows_and_says_logging_is_off(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """Turning logging off must not look like the history was lost."""
+        from siftd.storage.search_log import SearchEventFingerprint, record_search
+        from siftd.storage.sqlite import open_database
+
+        db_path = tmp_path / "hist.db"
+        open_database(db_path).close()
+        conn = open_database(db_path, read_only=False)
+        try:
+            record_search(
+                conn,
+                query="earlier search",
+                issuer="cli",
+                fingerprint=SearchEventFingerprint(),
+                executed_mode="fts",
+                result_ids=[],
+                result_count=0,
+                owner="",
+                session_id=None,
+                commit=True,
+            )
+        finally:
+            conn.close()
+        monkeypatch.setattr("siftd.config.get_search_log_enabled", lambda: False)
+        rc = self._run(["--db", str(db_path), "search", "--history"])
+        assert rc == 0
+        out, err = capsys.readouterr()
+        assert "earlier search" in out, "prior captures must still be listed"
+        assert "search.log" in err and "config set search.log true" in err
 
     def test_empty_history_with_capture_disabled_names_config_key(
         self, tmp_path, capsys, monkeypatch

@@ -12,9 +12,8 @@ from siftd.paths import cache_dir, config_dir, config_file, data_dir, db_path
 
 def cmd_status(args) -> int:
     """Show database status and statistics."""
-    from siftd.api import get_stats
     from siftd.api.dispatch import Operation, execute
-    from siftd.api.stats import dict_to_stats, read_stats_cache
+    from siftd.api.stats import dict_to_stats, get_stats
     from siftd.output import fmt_timestamp
     from siftd.serve.client import ServeRequest4xx
     from siftd.serve.delegation import print_serve_4xx, try_serve
@@ -30,7 +29,7 @@ def cmd_status(args) -> int:
         path="/api/v1/stats",
         method="GET",
         fn=get_stats,
-        params={"db_path": db},
+        params={"db_path": effective_db},
         render_method="stats",
         fidelity=Fidelity(),
         db=effective_db,
@@ -38,7 +37,7 @@ def cmd_status(args) -> int:
 
     stats = None
 
-    # Tier 1: delegate to running server (DB already warm)
+    # Tier 1: delegate to running server (in-memory cache already warm)
     try:
         result = try_serve(op)
     except ServeRequest4xx as e:
@@ -47,11 +46,7 @@ def cmd_status(args) -> int:
     if result is not None:
         stats = dict_to_stats(result)
 
-    # Tier 2: read from cache (avoids 1.5s cold-open on large DBs)
-    if stats is None:
-        stats = read_stats_cache(db_path=db)
-
-    # Tier 3: local execution (cold-open fallback)
+    # Tier 2: compute directly from the local database
     if stats is None:
         try:
             stats = execute(op)

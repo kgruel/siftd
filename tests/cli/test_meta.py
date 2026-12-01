@@ -207,7 +207,6 @@ def test_adapters_argparse_parse_through(monkeypatch, capsys):
 def test_cmd_workspaces_and_status(monkeypatch, tmp_path, capsys):
     stats = _stats_obj(tmp_path)
 
-    monkeypatch.setattr("siftd.api.stats.read_stats_cache", lambda **k: None)
     monkeypatch.setattr("siftd.api.dispatch.execute", lambda op: stats)
     monkeypatch.setattr("siftd.serve.delegation.try_serve", lambda op: None)
     monkeypatch.setattr("siftd.embeddings.embeddings_available", lambda: False)
@@ -233,7 +232,6 @@ def test_status_and_workspaces_remaining_branches(monkeypatch, tmp_path, capsys)
     stats.activity_window = ("2024-01-01", None)
     monkeypatch.setattr("siftd.serve.delegation.try_serve", lambda op: {"ok": 1})
     monkeypatch.setattr("siftd.api.stats.dict_to_stats", lambda d: stats)
-    monkeypatch.setattr("siftd.api.stats.read_stats_cache", lambda **k: None)
     monkeypatch.setattr("siftd.embeddings.embeddings_available", lambda: True)
     assert cmd_status(_args(json=False, db=str(tmp_path / "db.sqlite"))) == 0
     out = capsys.readouterr().out
@@ -246,7 +244,6 @@ def test_status_and_workspaces_remaining_branches(monkeypatch, tmp_path, capsys)
 
     # status: execute FileNotFoundError branch
     monkeypatch.setattr("siftd.serve.delegation.try_serve", lambda op: None)
-    monkeypatch.setattr("siftd.api.stats.read_stats_cache", lambda **k: None)
     monkeypatch.setattr("siftd.api.dispatch.execute", lambda op: (_ for _ in ()).throw(FileNotFoundError("missing")))
     assert cmd_status(_args(json=False, db=str(tmp_path / "db.sqlite"))) == 1
 

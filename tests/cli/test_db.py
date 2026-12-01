@@ -664,6 +664,9 @@ class TestDbErrorPaths:
         class _Conn:
             def execute(self, sql, *_a, **_kw):
                 executed.append(sql)
+                # `db vacuum` also refreshes planner statistics, which reads a
+                # page count back off the connection.
+                return SimpleNamespace(fetchone=lambda: (1,))
 
             def commit(self):
                 return None
