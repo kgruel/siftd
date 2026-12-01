@@ -1462,8 +1462,8 @@ two papers are about 1 ms slower. The settle, the X-Ray's stepping, the Pan, and
 every other frame measure the same as before within the machine's noise. `app.js`
 is 5.2% larger.
 
-**After the performance pass.** The pass made the Atlas's name placement about
-two thirds the time without changing a name, a box or a figure: occupancy rows come
+**After the performance pass.** The pass cut the Atlas's name placement to between
+half and two thirds of the time without changing a name, a box or a figure: occupancy rows come
 out sorted without a sort and carry a bucket index, the search around a place reuses
 its boxes, repeated occupancies are reused, and the last twelve zooms placed are
 kept. `tests/atlas-pin.test.ts` pins the printed names, their boxes, the figures and
