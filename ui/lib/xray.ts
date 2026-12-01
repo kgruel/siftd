@@ -320,6 +320,9 @@ export function modelWord(m: string): string {
 // ---- Formation tops ---------------------------------------------------------------------------------------------
 /** How much each kind of top weighs when two would touch: the heaviest wins. */
 export const TOP_WEIGHT: Record<string, number> = { compacted: 6, model: 5, away: 4.5, swarm: 4, failed: 3, spike: 2, longest: 1 };
+/** A swarm of this many agents or more weighs above a change of model and a gap, below a compaction. */
+export const BIG_SWARM = 20;
+const BIG_SWARM_WEIGHT = 5.5;
 /** A top's name hangs below its rule on a 12 px line; two closer than this would touch. */
 export const TOP_ROOM = 15;
 
@@ -347,9 +350,10 @@ export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string
   });
   // A swarm sent out: three or more agents sent in one turn. Where the archive links sub-agents to the turn, they are
   // counted (so the top and the SWARM paper agree); else the turn's spawn calls (`SPAWNS`), and nothing else.
+  // A swarm of `BIG_SWARM` or more is the biggest event on most logs: it outranks a gap and a change of model (X12).
   calls.forEach((c, t) => {
     const n = linked.get(t) ?? c.spawned;
-    if (n >= 3) out.push({ kind: 'swarm', name: `SWARM ${n}`, turn: t, weight: TOP_WEIGHT.swarm! + n / 1000 });
+    if (n >= 3) out.push({ kind: 'swarm', name: `SWARM ${n}`, turn: t, weight: (n >= BIG_SWARM ? BIG_SWARM_WEIGHT : TOP_WEIGHT.swarm!) + n / 1e5 });
   });
   // A run of failures: consecutive turns that each failed a call, three or more failures in all (the metrics' count
   // when there are metrics, the narrative's otherwise).
@@ -554,13 +558,19 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
   const track = callsTrack(callBedsOf(beds, calls), H);
   const starts = turns.map((t) => Date.parse(String(t?.timestamp ?? '')) || 0);
   const gaps = gapsOf(metric, starts);
-  const tops = cullTops(topsOf(metric.map((r, t) => r ?? metricOf({ turn: t })), calls, costBasis, gaps, linked), top, H);
+  const cands = topsOf(metric.map((r, t) => r ?? metricOf({ turn: t })), calls, costBasis, gaps, linked);
+  const tops = cullTops(cands, top, H);
   // The breaks drawn, and every place `[` and `]` stop: each top kept, and each break drawn whether or not its name was.
   const breaks = drawnGaps(gaps, tops, top, H);
   const waves = wavesOf(breaks.map((g) => g.y), lanes);
   const stops = [...new Set([...tops.map((t) => t.turn), ...breaks.map((g) => g.turn)])].sort((a, b) => a - b);
   const named = new Map<number, string>(breaks.map((g) => [g.turn, `AWAY ${shortTook(g.ms)}`]));
-  for (const t of tops) named.set(t.turn, t.name);
+  // Where two kinds fall on one turn the lane prints the heavier; the readout names each, the lane's first (X12).
+  const whole = (s: string) => s.replace(/ /g, NB);
+  for (const t of tops) {
+    const also = cands.filter((c) => c.turn === t.turn && c.kind !== t.kind).sort((a, b) => b.weight - a.weight).map((c) => c.name);
+    named.set(t.turn, also.length === 0 ? t.name : [t.name, ...also].map(whole).join(SEP));
+  }
   let prevModels: string[] = [];
   const read = Array.from({ length: n }, (_, t) => {
     const r = metric[t];
