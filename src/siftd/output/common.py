@@ -105,9 +105,7 @@ def fmt_tokens(n: int) -> str:
 def pluralize(n: int, noun: str, *, plural: str | None = None) -> str:
     """``"<n> <noun>"`` with the correct singular/plural form: 1 exchange, 2 exchanges.
 
-    The house pluralizer — one point of control so a count-plus-noun phrase never
-    leaks the raw ``f"{n} {noun}s"`` singular bug (``1 exchanges``). Pass ``plural``
-    for irregular forms; the default is the regular English ``+s``.
+    Pass ``plural`` for irregular forms; the default is the regular English ``+s``.
     """
     word = noun if n == 1 else (plural or f"{noun}s")
     return f"{n} {word}"
@@ -136,13 +134,8 @@ def fmt_workspace(path: str | None) -> str:
 def fmt_path(path: str | Path | None) -> str:
     """Format a filesystem path for display, contracting ``$HOME`` to ``~``.
 
-    The one place the CLI decides how a path *looks*. ``adapters`` listed some
-    locations as ``~/.claude/projects`` (the configured string, untouched) and
-    others as ``/home/me/.codex/sessions`` (resolved), in one column — the same
-    directory written two ways. Contracting here means every surface shows the
-    shorter, home-relative form regardless of which end of the config the string
-    came from, and narrow terminals spend fewer columns on a prefix the reader
-    already knows.
+    The one place the CLI decides how a path looks, so config and resolved
+    paths for the same directory render the same way.
     """
     if path is None:
         return ""
@@ -165,8 +158,7 @@ def fmt_ago(seconds: float) -> str:
         7200 -> "2h ago"
         2592000 -> "30d ago"
 
-    Caps out at days (there is no month/year unit) — a day unit is what keeps a
-    30-day gap from reading as "720h ago".
+    Caps out at days; there is no month/year unit.
     """
     minutes = int(seconds / 60)
     if minutes < 1:
@@ -189,11 +181,8 @@ def fmt_ago(seconds: float) -> str:
 def fmt_duration(seconds: float) -> str:
     """Format a span of seconds for display: '48s', '13h 31m', '2d 3h'.
 
-    The spans sibling of ``fmt_ago`` — a duration between two points, not a
-    distance from now, so it carries no trailing "ago" and never collapses to
-    "just now". Rolls over through s/m/h/d; each tier shows at most two units
-    (the coarser one plus its remainder), dropping the remainder when it is
-    zero (``3600`` -> ``"1h"``, not ``"1h 0m"``).
+    Rolls over through s/m/h/d; each tier shows at most two units, dropping a
+    zero remainder (``3600`` -> ``"1h"``, not ``"1h 0m"``).
     """
     total = int(seconds)
     if total < 60:
@@ -264,12 +253,8 @@ def fmt_timestamp(
 def truncate_text(text: str, limit: int, *, suffix: str = "...") -> str:
     """Truncate text to limit characters, adding suffix if truncated.
 
-    The default ``...`` is the *file/machine* marker (markdown export, HTML):
-    their text is a contract and must not vary with the terminal that happens to
-    be attached. Terminal renderers pass ``suffix=output.terminal.ellipsis()``,
-    the one marker the tables and snippets already use (``…``, degrading to
-    ``...`` on a non-UTF-8 stream) — so a single screen stops showing one value
-    cut with ``…`` and another with ``...``.
+    The default ``...`` is the file/machine marker and must stay stable; terminal
+    renderers pass ``suffix=output.terminal.ellipsis()`` instead.
 
     Args:
         text: Text to truncate

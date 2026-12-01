@@ -1,25 +1,10 @@
 """Terminal background detection — the ``ui.theme = "auto"`` input.
 
-One question: is the terminal's background light or dark? Two answers, in order
-of cost: the ``COLORFGBG`` environment variable (free, set by rxvt-likes and by
-some shells' theme hooks), then an OSC 11 query written to ``/dev/tty``. Anything
-else — no tty, a terminal that ignores the query, Windows, an exception — is
-*undetermined*, and the caller falls back to Night.
-
-The query is the interesting part. OSC 11 has no "unsupported" reply, so a
-terminal that doesn't implement it simply says nothing and a naive reader waits
-out its whole timeout on every single command. The fix is the standard one: write
-OSC 11 immediately followed by DA1 (``CSI c``), which *every* terminal answers.
-The DA1 reply is therefore a receipt that the terminal has finished processing
-both — if it arrives with no OSC 11 reply before it, the terminal does not support
-the query and we stop at once, having waited only one round-trip. A 100 ms ceiling
-backstops the case where neither reply ever comes.
-
-Gating lives here so there is one decision point, not two: detection runs only
-when colour is enabled for stdout (``should_use_ansi`` — which is what honours
-``--color`` and ``NO_COLOR``) *and* stdout is a real TTY. Nothing is cached across
-processes: a terminal following the system appearance changes its background
-underneath a long-running shell, and a cached answer would be wrong until logout.
+Tries ``COLORFGBG`` first, then an OSC 11 query over ``/dev/tty``. The query is
+followed by a DA1 query (which every terminal answers) so a terminal without OSC
+11 support is detected after one round-trip instead of a full timeout. ``None``
+means undetermined (falls back to Night); never cached, since the background can
+change under a long-running shell.
 """
 
 from __future__ import annotations
@@ -35,38 +20,30 @@ if TYPE_CHECKING:
 
 Scheme = Literal["light", "dark"]
 
-# The hard ceiling on the whole exchange. A terminal that answers at all answers
-# in a few ms over a local pty; 100 ms is the budget for an ssh round-trip, and
-# the DA1 receipt means the common no-support case never approaches it.
+# 100ms covers an ssh round-trip; the DA1 receipt keeps the common no-support
+# case well under this.
 QUERY_TIMEOUT_S = 0.100
 
-# OSC 11 ("what is your background?") followed by DA1 ("who are you?"). The order
-# is load-bearing: see the module docstring.
+# OSC 11 followed by DA1 — order is load-bearing, see module docstring.
 QUERY = "\x1b]11;?\x07\x1b[c"
 
-# ``rgb:RRRR/GGGG/BBBB`` — xterm's answer, with 1-4 hex digits per component
-# (4 is universal, but the spec allows fewer and some emulators send 2).
+# xterm's answer: 1-4 hex digits per component (4 is universal; some emulators send fewer).
 _OSC11_RE = re.compile(r"\x1b\]11;rgb:([0-9a-fA-F]{1,4})/([0-9a-fA-F]{1,4})/([0-9a-fA-F]{1,4})(?:\x07|\x1b\\)")
-# DA1: ``CSI ? ... c``. Its arrival ends the read.
 DA1_RE = re.compile(r"\x1b\[\?[0-9;]*c")
 
-# COLORFGBG is "fg;bg" (or "fg;<cursor>;bg"). Its background field is an ANSI
-# colour index; 7 (light grey) and 15 (white) are the two that mean "light".
+# COLORFGBG background field is an ANSI colour index; 7 and 15 mean "light".
 _LIGHT_BG_INDICES = frozenset({"7", "15"})
 
-# The lightness boundary, in OKLab L (not relative luminance: sRGB's Y puts mid
-# grey at 0.22, so a 0.5 threshold there would call a #999 background "dark").
-# OKLab L is perceptual and roughly uniform, so 0.5 sits where the eye does —
-# around #5f5f5f, below which a terminal reads as a dark one.
+# OKLab L, not relative luminance (sRGB's Y puts mid grey at 0.22, which would
+# misclassify a #999 background as dark).
 LIGHT_THRESHOLD = 0.5
 
 
 def parse_osc11(reply: str) -> str | None:
     """Extract ``#rrggbb`` from an OSC 11 reply, or ``None`` if there isn't one.
 
-    Each component is scaled from its own width to 8 bits (xterm sends 16-bit
-    ``rgb:eaea/f0f0/f6f6``; 2- and 4-digit forms both appear in the wild), which
-    is why this takes the component's *high* bits rather than truncating.
+    Each component is scaled from its own bit width to 8 bits, since replies
+    may use 2-, 4-, or other digit widths.
     """
     m = _OSC11_RE.search(reply)
     if not m:
@@ -98,8 +75,7 @@ def classify(hex_color: str) -> Scheme:
 def scheme_from_env(env: Mapping[str, str]) -> Scheme | None:
     """``COLORFGBG``'s verdict, or ``None`` when it is absent or unreadable.
 
-    The free answer, tried first. The variable's background field is the last
-    one ("fg;bg", or "fg;cursor;bg"), an ANSI colour index.
+    The background field is the last one ("fg;bg" or "fg;cursor;bg").
     """
     raw = env.get("COLORFGBG", "")
     _, sep, background = raw.rpartition(";")
@@ -112,9 +88,8 @@ def scheme_from_env(env: Mapping[str, str]) -> Scheme | None:
 def _is_foreground(fd: int) -> bool:
     """Whether this process owns the terminal (is its foreground process group).
 
-    A background job (``siftd query &``) that touches the tty's attributes is
-    stopped by SIGTTOU — the command would hang until ``fg``. Only the foreground
-    job may ask the terminal anything.
+    A background job touching tty attributes gets SIGTTOU'd and hangs until
+    ``fg``, so only the foreground job may query the terminal.
     """
     try:
         return os.tcgetpgrp(fd) == os.getpgrp()
@@ -125,10 +100,8 @@ def _is_foreground(fd: int) -> bool:
 def _tty_query(request: str, timeout_s: float) -> str:
     """Write ``request`` to ``/dev/tty`` and read the reply until DA1 or timeout.
 
-    Puts the tty in cbreak (no echo, no line buffering) for the exchange and
-    restores the previous attributes in a ``finally`` — a process that died
-    here with the terminal still raw would leave the user's shell unusable.
-    Returns whatever was read; the caller decides what it means.
+    Puts the tty in cbreak for the exchange and restores it in a ``finally``:
+    dying here with the terminal left raw would leave the user's shell unusable.
     """
     import select
     import termios
@@ -154,7 +127,6 @@ def _tty_query(request: str, timeout_s: float) -> str:
                 if not chunk:
                     return buf
                 buf += chunk.decode("ascii", "replace")
-                # DA1 is the receipt that both queries have been processed.
                 if DA1_RE.search(buf):
                     return buf
         finally:
@@ -169,10 +141,8 @@ def detect_scheme(
 ) -> Scheme | None:
     """Detect the terminal background: ``"light"``, ``"dark"``, or ``None``.
 
-    Pure but for the injected ``query`` (the only thing that touches a tty), so
-    the whole decision table is testable without one. ``None`` is "undetermined"
-    — not "dark": the caller owns the fallback, and conflating them would hide a
-    broken detector behind a plausible answer.
+    ``query`` is injectable for testing. ``None`` means undetermined (not
+    "dark"); the caller owns the fallback.
     """
     environ = os.environ if env is None else env
     from_env = scheme_from_env(environ)
@@ -182,8 +152,7 @@ def detect_scheme(
     try:
         reply = reader(QUERY, timeout_s)
     except Exception:
-        # Every failure is the same failure: no tty (cron, a container without
-        # one), no termios (Windows), a terminal that hung up mid-exchange.
+        # No tty, no termios (Windows), or the terminal hung up mid-exchange.
         return None
     hex_color = parse_osc11(reply or "")
     return None if hex_color is None else classify(hex_color)
@@ -192,21 +161,14 @@ def detect_scheme(
 def auto_scheme() -> Scheme | None:
     """The gated entry point ``ui.theme = "auto"`` calls — ``None`` when skipped.
 
-    Detection is a write to the user's terminal, so it happens only where output
-    *is* a styled terminal: colour enabled (``should_use_ansi``, the
-    one place ``--color`` and ``NO_COLOR`` are honoured) on stdout or stderr, and that stream a real TTY.
-    A piped or ``--color never`` run detects nothing and costs nothing.
-
-    ``SIFTD_DEBUG_THEME=1`` prints the verdict and the elapsed milliseconds to
-    stderr — the only way to measure the cost in a real terminal, since the thing
-    being measured is the terminal's own responsiveness and no pty harness can
-    stand in for it.
+    Only queries the terminal when colour is enabled (``should_use_ansi``,
+    honouring ``--color``/``NO_COLOR``) and that stream is a real TTY.
+    ``SIFTD_DEBUG_THEME=1`` prints the verdict and elapsed ms to stderr.
     """
     from siftd.output.terminal import should_use_ansi
 
-    # Either stream may be the painted one: since live chrome moved to stderr,
-    # `siftd ingest > log` paints only stderr, and it should still match the
-    # terminal it paints on.
+    # Check both streams: live chrome paints to stderr, so `siftd ingest > log`
+    # should still detect against the terminal stderr paints on.
     if not any(
         hasattr(s, "isatty") and s.isatty() and should_use_ansi(s)
         for s in (sys.stdout, sys.stderr)

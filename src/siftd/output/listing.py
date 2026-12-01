@@ -233,12 +233,8 @@ def print_lines(
 ) -> None:
     """Render and print an indented free-form listing (stdout by default).
 
-    The ``print_definitions`` sibling for keyless content — the next-step command
-    lines ``install`` prints after a status line, the accepted call forms a usage
-    error lists, a bare list of names — so a caller need not reach for ``lines``
-    + ``print_block`` (and quietly skip the ``should_use_ansi`` / ``NO_COLOR``
-    policy) to put a list on screen. ``stream`` follows the status rule: a
-    listing that explains an error rides ``sys.stderr`` with it.
+    The ``print_definitions`` sibling for keyless content. ``stream`` follows the
+    status rule: a listing that explains an error rides ``sys.stderr`` with it.
     """
     import sys
 
@@ -303,12 +299,9 @@ class StatusReport:
     ) -> None:
         """A titled section whose body is the width-budgeted table atom.
 
-        For a section whose rows are genuinely tabular — ``db stats``'s top
-        workspaces, where a ``definitions`` listing left the counts ragged and
-        let a 140-column path run off the terminal. The table budgets itself to
-        the width (``table_budget``) and ellipsizes the path column from the
-        left, so the workspace leaf survives; piped output keeps natural widths
-        like every other table.
+        For rows that are genuinely tabular (e.g. ``db stats``'s top workspaces),
+        where a ``definitions`` listing left counts ragged and long paths overran
+        the terminal.
         """
         from painted import pad
 

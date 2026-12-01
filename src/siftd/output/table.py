@@ -60,10 +60,8 @@ class Col:
     to the leftover budget; ``ellipsis_left`` keeps the *tail* when that cell is
     truncated, so a dash-encoded workspace leaf (``…Code/siftd-7``) survives.
 
-    ``style`` is one Style for the column, or a callable taking the row item — a
-    column whose colour is DATA, not decoration (a model's lab ore), can only be
-    resolved per row, and resolving it here keeps that knowledge in the column
-    spec rather than forcing the caller to pre-style its cells.
+    ``style`` is one Style for the column, or a callable taking the row item, for
+    a column whose colour depends on row data rather than the column itself.
     """
 
     header: str
@@ -88,16 +86,7 @@ class Col:
 
 
 def header_label(text: str) -> str:
-    """The one casing rule for a CLI table header: lowercase, ``_`` → space.
-
-    Three casings were in use — lowercase snake (``query``/``peek``:
-    ``started_at``), UPPER (``adapters``, the ingest summary, ``doctor --list``:
-    ``TOOL_CALLS``) and Title — so two tables from the same command could
-    disagree about what a column name looks like. One rule, applied by the table
-    atom rather than at each call site, means a new table cannot pick a fourth:
-    a header is a quiet label, not a shout, and an underscore is a schema
-    artefact, not a word break.
-    """
+    """The one casing rule for a CLI table header: lowercase, ``_`` → space."""
     return text.replace("_", " ").lower()
 
 
@@ -121,11 +110,9 @@ def render_table(
     otherwise the head is kept (prose). ``as_ascii`` degrades the header rule to
     ``-`` for a non-Unicode target (``print_table`` decides it at the stream).
 
-    Headers are normalised by :func:`header_label` — the single casing rule for
-    CLI tables. ``verbatim_headers=True`` is the one documented exception: where
-    the headers are *document content* rather than a column name the renderer
-    chose (``markdown_render`` drawing a table lifted out of a markdown file),
-    rewriting them would be editing the user's text.
+    Headers are normalised by :func:`header_label` unless ``verbatim_headers=True``
+    (``markdown_render`` drawing a table lifted out of a markdown file, where the
+    headers are document content, not a column name to rewrite).
     """
     from painted import Align, Line, Span, Style
     from painted.views import AUTO, Column, EllipsisSide, Fill, Overflow, TableState, table
@@ -179,15 +166,13 @@ def render_string_table(
 ) -> Block:
     """Render pre-stringified columns as a table, inferring the width policy.
 
-    ``keep_tail`` names (by header) the columns whose truncation should keep the
-    *tail* — a filesystem path, where the leaf is what identifies the row —
-    mirroring ``Col.ellipsis_left`` on the spec path. ``drop_order`` names the
-    columns this table can live without when the terminal is too narrow, the
-    first named dropped first (``Col.drop_rank`` on the spec path).
+    ``keep_tail`` names (by header) columns whose truncation keeps the *tail*
+    (``Col.ellipsis_left``). ``drop_order`` names columns droppable when the
+    terminal is too narrow, first named dropped first (``Col.drop_rank``).
 
     For callers that only have strings (``report`` SQL results, ``adapters``,
     ``doctor --list``): numeric columns right-align and carry the ``metric``
-    role (consistent with the ``Col``-spec ``render_table`` path), and the widest *non-numeric* column is the flex (``Fill``) candidate
+    role, and the widest non-numeric column is the flex (``Fill``) candidate
     so free text — never a quantity — absorbs any overflow. An all-numeric table
     gets no flex column (every column sizes to content). The same ``_is_numeric_col``
     inference drives both the right-align and the metric role; text cells render
@@ -273,14 +258,8 @@ def print_table(
 def _fit_columns(
     cols: list[Col], items: list, *, width: int | None, label: Callable[[str], str]
 ) -> list[Col]:
-    """Drop the most dispensable columns until the table can fit ``width``.
-
-    Only columns carrying a ``drop_rank`` are candidates, highest rank first, and
-    only while the table still cannot fit: a table that fits keeps every column,
-    and a table that still cannot fit once every candidate is gone renders at its
-    natural width (painted's lossless overflow) exactly as before. ``width=None``
-    — the piped / natural-sizing path — never drops anything, so machine-read
-    output keeps every column.
+    """Drop the most dispensable columns (highest ``drop_rank`` first) until the
+    table can fit ``width``. ``width=None`` never drops anything.
     """
     if width is None or not any(c.drop_rank is not None for c in cols):
         return cols

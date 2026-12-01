@@ -365,7 +365,6 @@ class PaintedEmitter:
         _, Line, Span, Style_p, _, _, _ = _painted()
         indent = "      "
         avail = max((self._width or term_width()) - len(indent), 20)
-        # A label that pops: a ✻ glyph on the metric thread + the word
         # in bold, over the dim italic reasoning. Glyph degrades to * for ASCII.
         glyph = "* " if self._ascii else "✻ "
         self._block_break()
@@ -550,10 +549,8 @@ def conversation_header_pairs(detail, ds: DomainStyles) -> list[tuple[str, list[
     """The conversation-summary header as ``definitions`` pairs.
 
     The single source of the themed metadata header — ids ride ``ds.identifier``,
-    the token line rides the metric thread (grand-total loud, the in/out split
-    quiet), and the model its lab's ore. Both the detail-view block
-    (``render_query_detail_block``) and the ``--summary`` path (``cli.query``)
-    compose this so the two reads stay identical.
+    shared with ``render_query_detail_block`` and the ``--summary`` path
+    (``cli.query``) so both reads stay identical.
     """
     from siftd.output.theme import model_style
 
@@ -964,10 +961,8 @@ def render_list_block(
             ellipsis_left=True,
         ),
     ]
-    # drop_rank: what the list can lose first when the terminal is too narrow to
-    # hold every column (highest first). The id, when it ran and where are the
-    # list itself and carry no rank; the deeper a column was added, the sooner
-    # it goes — a -v column is an extra, not the answer.
+    # drop_rank: columns dropped first (highest rank) when the terminal is too
+    # narrow. id/started_at/workspace carry no rank and never drop.
     if depth >= 1:
         cols.extend([
             Col("model", lambda c: fmt_model(c.model) if c.model else "",
@@ -1028,11 +1023,8 @@ def render_peek_list_block(
         child_count = len(children_by_parent.get(s.session_id, []))
         return f"+{child_count} agents" if child_count > 0 else ""
 
-    # Seven columns don't fit a narrow terminal: the fill column alone cannot
-    # absorb the shortfall (at COLUMNS=60 the table used to render ~100 wide and
-    # wrap). ``drop_rank`` names what peek can live without, dropped highest
-    # first — the session id, its workspace and how long ago it moved are what
-    # the list is *for*, so they carry no rank and never go.
+    # drop_rank: columns dropped first (highest rank) on a narrow terminal.
+    # session/workspace/activity carry no rank and never drop.
     cols: list[Col] = [
         Col("session", lambda s: short_id(s.session_id), style=ds.identifier),
         Col("workspace", _workspace, fill=True, min_width=12, ellipsis_left=True),
@@ -1098,9 +1090,7 @@ def _match_spans(text: str) -> list:
 
     Delegates the marker parse to the shared, painted-free splitter
     (``split_match_segments``) so the terminal and markdown paths agree on the
-    delimiters; here the matched runs become ``kept`` spans — a match is the
-    thing the user asked for, the canonical case of the role. The splitter always
-    yields at least one segment, so the result is never empty.
+    delimiters. The splitter always yields at least one segment.
     """
     _, _, Span, Style, _, _, _ = _painted()
     from siftd.output.theme import kept_style
@@ -1157,7 +1147,6 @@ def _snippet_block(
     _, Line, _, _, _, join_vertical, _ = _painted()
     from painted import truncate
 
-    # One marker for the terminal (output.terminal.ellipsis), ASCII-degrading.
     ellipsis = term_ellipsis(as_ascii=ascii_mode)
 
     if oneline:
@@ -1204,8 +1193,6 @@ def _relevance_rail(
     if force_tail or rank >= expand:
         glyph, style = ic.rank_tail, p.muted
     elif rank == 0:
-        # The top hit is the one row the search was *for* — the KEPT role. The
-        # rest of the expanded head is structure, so it pops by weight alone.
         glyph, style = ic.rank_top, kept_style()
     else:
         glyph, style = ic.rank_mid, p.accent
@@ -1309,7 +1296,6 @@ def render_search_block(
 
     out: list[Block] = []
     title_label = "Conversations for: " if mode == "conversations" else "Results for: "
-    # The query echo is literally what you asked for — the KEPT role.
     title_segs = [(title_label, ds.label), (query, kept_style())]
     if engine:
         title_segs.append((f" [{engine}]", ds.summary))
@@ -1434,12 +1420,8 @@ def render_search_block(
             out.append(_railed(join_vertical(*rows), rank, expand))
             out.append(_blank_block())
 
-    # Caveats are NOT rendered here. They are narration about the answer (a
-    # stale index, a degraded engine), and the house rule puts narration on
-    # stderr through the status vocabulary — ``cli.search`` replays them with
-    # ``status.caveats`` after the block is printed, exactly as its empty-result
-    # branch already did. The machine formatters (json, markdown) still own
-    # their caveats in-band; only this terminal block stopped writing ``note:``
-    # lines onto a piped stdout. The parameter stays in the signature because
-    # every formatter's ``render_search`` shares one call shape.
+    # Caveats are not rendered here: narration goes to stderr via the status
+    # vocabulary (``cli.search`` replays them with ``status.caveats``). Other
+    # formatters (json, markdown) still render caveats in-band; the parameter
+    # stays in the signature so every formatter's call shape matches.
     return join_vertical(*out) if out else _blank_block()

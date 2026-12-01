@@ -106,8 +106,8 @@ class HelpPage:
     epilog: str | None = None
     footer: str | None = None
     hidden: tuple[str, ...] = field(default_factory=tuple)
-    # Root only: a pointer to where terminal-output settings live (config file,
-    # theme, colour) — rendered under the footer's 'Run ... --help' pointer.
+    # Root only: pointer to where terminal-output settings live, rendered under
+    # the footer's 'Run ... --help' pointer.
     config_hint: str | None = None
 
     @classmethod
@@ -126,16 +126,10 @@ class HelpPage:
 
         - **root** (``lanes`` given): one command-group per lane (name →
           one-liner, derived from each sub-command's own ``help=`` so it can't
-          drift), its own OPTIONS (``--db`` etc.), the version, and the
-          hidden-plumbing line.
+          drift), its own OPTIONS, the version, and the hidden-plumbing line.
         - **branch** (owns sub-commands): a ``commands`` listing (name → one-liner)
           + a footer pointing one level in.
         - **leaf**: its argument groups as option groups + the epilog.
-
-        Root and branch share the same command-listing/footer machinery; root's
-        only structural difference is grouping its commands by lane instead of one
-        flat list, and it includes its own top-level OPTIONS (``--db``, ``--color``,
-        …) the way a branch includes its own.
 
         Argument groups skip suppressed actions and the universal ``-h`` (it lives
         in usage). ``summary`` overrides ``parser.description`` (the root has no
@@ -457,8 +451,7 @@ def _groups_block(groups: tuple[Group, ...], width: int):
     from painted import Block, join_vertical
     from painted.core._text_width import display_width
 
-    # Command groups (the root's lanes) share one name column, so every
-    # description starts at the same x across lanes rather than per-lane.
+    # Command groups (the root's lanes) share one name column.
     cmd_w = max(
         (display_width(c.name) for g in groups if g.is_command for c in g.commands),
         default=0,
@@ -552,11 +545,8 @@ def _epilog_block(epilog: str, width: int):
     """The epilog (prose + hand-aligned examples), kept verbatim where it fits,
     wrapped where it doesn't.
 
-    Hand alignment is preserved whenever the authored line already fits ``width``
-    (true at 80 columns for almost every epilog in the tree — the examples are
-    hand-tuned with aligned ``#`` comments, and re-wrapping an already-fitting line
-    would break that alignment for no reason). Only a line that overflows is
-    touched, and differently by kind:
+    Hand alignment is preserved whenever the authored line already fits ``width``.
+    Only an overflowing line is touched, and differently by kind:
 
     - an **example command** (starts with ``siftd``/``$``) never breaks its
       command/flags across lines — only its trailing ``# comment`` drops to its
@@ -617,8 +607,7 @@ def _epilog_example_lines(ln: str, width: int):
 
     m = re.search(r"\s\s+#.*$", ln)
     if m is None:
-        # No comment to shed — a lone over-length command/flag has no wrap point
-        # (the same oversized-token escape hatch the usage packer uses).
+        # No comment to shed; an over-length command/flag has no wrap point.
         return [_lb(row_line(_style_example(ln, ds)))]
 
     cmd = ln[: m.start()].rstrip()
