@@ -6,7 +6,7 @@ import { COLLAR, between, clampCentre, ease, extentOf, fitScale, frameBox, toPxX
 import { LIT, PLAIN, SHADE, spansOf, cellFor, chaikin, contours, densityAt, densityGrid, facingOf, isIndex, levelsUpTo, peaksOf, reliefOf, sampleAt, simplify, zoomMaxOf } from '../lib/atlas/relief';
 import { CLEARING_HIDES, TITLE_MAX, figureRoom, labelsAt, leaderOf, nameBlock, nameParts, ownersOf, placeNames, precede, segmentInBox, segmentsCross, termLines, titleSettings, titled, trackOf, wordSpace, type Label, type Pieces, type PlaceIn, type ViewChance } from '../lib/atlas/names';
 import { veilOf } from '../lib/atlas/draw-sizes';
-import { placeLineOf, ringsOf, sheetView, shownOf, veilBox } from '../lib/atlas/sources';
+import { keptPx, placeLineOf, ringsOf, sheetView, shownOf, veilBox } from '../lib/atlas/sources';
 import { underNames } from '../lib/atlas/place';
 import { isPreamble } from '../lib/opening';
 import { buildGrid } from '../lib/field/grid';
@@ -668,6 +668,39 @@ test('a narrow sift’s kept grains are never hidden: every kept bead in view is
   expect(wide.hiddenKept).toBe(wide.hidden);
   // With no sift standing the legend says nothing of the kept.
   expect(sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '').hiddenKept).toBe(-1);
+});
+
+test('a narrow sift’s kept bead is whole: no kept bead’s disc meets a printed plate, and the held place is placed afresh clear of them (R5-2)', () => {
+  // A grain beside the clearing's plate (box and veil): its centre is outside, so the old test let it be kept under a
+  // printed name, but its bead (3.8 px) reaches in.
+  const a = toAtlas(blockWire(), 46), v = viewOf(a.extent, 1000, 700, -1, -1, 1), g = veilOf(1);
+  const plain = sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '');
+  const lit = plain.labels.find((l) => l.clearing)!;
+  const p0 = veilBox(lit, v, g);
+  const near = a.ids.filter((_, p) => {
+    const x = toPxX(v, a.x[p]!), y = toPxY(v, a.y[p]!), rx = Math.round(x), ry = Math.round(y);
+    if (rx >= p0[0] && rx <= p0[2] && ry >= p0[1] && ry <= p0[3]) return false;
+    const dx = Math.max(p0[0] - x, 0, x - p0[2]), dy = Math.max(p0[1] - y, 0, y - p0[3]);
+    return dx * dx + dy * dy < 3.8 * 3.8;
+  });
+  expect(near.length).toBeGreaterThan(0);
+  const t = keptOf(a, [near[0]!, 's0']), kept = keptPx(a, t, v, 1);
+  expect(kept.n).toBe(2);
+  expect(kept.r[0]!).toBeCloseTo(3.8, 6);
+  const meets = (b: readonly number[]) => [...kept.cx].some((x, j) => [0, 1].some((s) => {
+    const dx = Math.max(b[0]! - (x + s), 0, x + s - b[2]!), dy = Math.max(b[1]! - (kept.cy[j]! + s), 0, kept.cy[j]! + s - b[3]!);
+    return dx * dx + dy * dy < kept.r[j]! * kept.r[j]!;
+  }));
+  // Under the sift the name whose plate would cut it steps down; every other stands where it stood.
+  const sifted = sheetView(a, t, null, 1000, 700, -1, -1, 1, '', '7d', '');
+  expect(sifted.labels.some((l) => l.place === lit.place)).toBe(false);
+  expect(sifted.labels.length).toBe(plain.labels.length - 1);
+  for (const l of sifted.labels) expect(meets(veilBox(l, v, g))).toBe(false);
+  // Held from its row, it is placed afresh: it prints, elsewhere, and its plate meets no kept bead either.
+  const held = sheetView(a, t, null, 1000, 700, -1, -1, 1, '', '7d', '', lit.place).labels.find((l) => l.place === lit.place)!;
+  expect(held).toBeDefined();
+  expect(veilBox(held, v, g)).not.toEqual(p0);
+  expect(meets(veilBox(held, v, g))).toBe(false);
 });
 
 test('the sheet says how much of the archive is on it: the surveyed of all, the kept it can show, the rest', () => {

@@ -276,44 +276,61 @@ export function ringsOf(a: AtlasData, v: View, place: number, z: number, labels:
 
 /**
  * The kept grains in a view as the draw counts them for its beads (draw.ts `drawGrains`): every grain the sift keeps
- * (all of them before it answers) whose centre lies within the map and 6 px round it, as rounded px.
+ * (all of them before it answers) whose centre lies within the map and 6 px round it: as rounded px (`x`, `y`, where
+ * the draw tests a clearing), and as drawn at zoom `z`, the bead's centre (`cx`, `cy`) and radius (`r`: its cost
+ * step's; an unpriced one's ring to its outer edge).
  */
-export function keptPx(a: AtlasData, t: Targets | undefined, v: View): { x: Int32Array; y: Int32Array; n: number } {
+export function keptPx(a: AtlasData, t: Targets | undefined, v: View, z = 1): { x: Int32Array; y: Int32Array; cx: Float64Array; cy: Float64Array; r: Float64Array; n: number } {
   const r = mapRect(v.w, v.h), x0 = r.x0 - 6, x1 = r.x1 + 6, y0 = r.y0 - 6, y1 = r.y1 + 6;
   const of = t ? corpusOf(a, t) : null, half = v.w / 2 - v.cx * v.k, halfY = v.h / 2 - v.cy * v.k;
-  const xs: number[] = [], ys: number[] = [];
+  const steps = t ? costSteps(t.cost) : null, grow = growOf(z);
+  const xs: number[] = [], ys: number[] = [], cxs: number[] = [], cys: number[] = [], rs: number[] = [];
   for (let p = 0; p < a.n; p++) {
     if (t) { const i = of![p]!; if (i < 0 || t.f[i]! & HELD) continue; }
     const x = a.x[p]! * v.k + half, y = a.y[p]! * v.k + halfY;
     if (x < x0 || x > x1 || y < y0 || y > y1) continue;
-    xs.push(Math.round(x)); ys.push(Math.round(y));
+    const st = steps ? steps[of![p]!]! : 0;
+    xs.push(Math.round(x)); ys.push(Math.round(y)); cxs.push(x); cys.push(y);
+    rs.push(st === UNPRICED ? Math.max(1.2, BEAD_R[1]! * grow - 0.5) + 0.5 : BEAD_R[st]! * grow);
   }
-  return { x: Int32Array.from(xs), y: Int32Array.from(ys), n: xs.length };
+  return { x: Int32Array.from(xs), y: Int32Array.from(ys), cx: Float64Array.from(cxs), cy: Float64Array.from(cys), r: Float64Array.from(rs), n: xs.length };
 }
 
-/** How many of the kept (`keptPx`) lie under a box (px, inclusive), and whether any does (`stop` 1). */
-const keptUnder = (k: ReturnType<typeof keptPx>, b: readonly number[], stop = Infinity): number => {
+/** Whether a disc (px) meets a box (px): the box's nearest point to its centre lies inside it. */
+const discMeets = (b: readonly number[], x: number, y: number, r: number): boolean => {
+  const dx = Math.max(b[0]! - x, 0, x - b[2]!), dy = Math.max(b[1]! - y, 0, y - b[3]!);
+  return dx * dx + dy * dy < r * r;
+};
+
+/**
+ * How many kept beads (`keptPx`) a box (px) meets, and whether any does (`stop` 1): a bead's whole disc counts, and its
+ * Day shadow 1 px down and right with it (tested by Night too, so the two print the same names).
+ */
+const keptMeet = (k: ReturnType<typeof keptPx>, b: readonly number[], stop = Infinity): number => {
   let n = 0;
-  for (let i = 0; i < k.n && n < stop; i++) if (k.x[i]! >= b[0]! && k.x[i]! <= b[2]! && k.y[i]! >= b[1]! && k.y[i]! <= b[3]!) n++;
+  for (let i = 0; i < k.n && n < stop; i++) if (discMeets(b, k.cx[i]!, k.cy[i]!, k.r[i]!) || discMeets(b, k.cx[i]! + 1, k.cy[i]! + 1, k.r[i]!)) n++;
   return n;
 };
 
 /**
- * A narrow sift's kept grains are never hidden (A10). While the kept are drawn as beads (BEADS_OFF or fewer kept in
- * view, so whichever way the draw's hysteresis stands), a name whose clearing would hide a kept grain is not printed
- * at this view: the names that print are the unsifted ones, each in its own box, less those. Under a broader sift
- * nothing steps down. Returns the names that print and how many kept grains their clearings hide.
+ * A narrow sift's kept beads are whole (A10, R5-2). While the kept are drawn as beads (BEADS_OFF or fewer kept in
+ * view, so whichever way the draw's hysteresis stands), a name on a clearing whose plate (its box and veil) meets a
+ * kept bead's disc is not printed at this view: the names that print are the unsifted ones, each in its own box, less
+ * those. (A name on open ground is clear of every grain by more than a bead.) Under a broader sift nothing steps down.
  */
-export function siftedNames(labels: readonly Label[], kept: ReturnType<typeof keptPx>, v: View, g: number): { labels: Label[]; keptHidden: number } {
-  const narrow = kept.n <= BEADS_OFF;
-  const out = narrow ? labels.filter((l) => !l.clearing || keptUnder(kept, veilBox(l, v, g), 1) === 0) : [...labels];
+export function siftedNames(labels: readonly Label[], kept: ReturnType<typeof keptPx>, v: View, g: number): Label[] {
+  return kept.n <= BEADS_OFF ? labels.filter((l) => !l.clearing || keptMeet(kept, veilBox(l, v, g), 1) === 0) : [...labels];
+}
+
+/** How many kept grains the printed clearings hide: those whose rounded centre lies in a clearing's box and veil. */
+export function keptHiddenIn(labels: readonly Label[], kept: ReturnType<typeof keptPx>, v: View, g: number): number {
   const under = new Set<number>();
-  for (const l of out) {
+  for (const l of labels) {
     if (!l.clearing) continue;
     const b = veilBox(l, v, g);
     for (let i = 0; i < kept.n; i++) if (kept.x[i]! >= b[0] && kept.x[i]! <= b[2] && kept.y[i]! >= b[1] && kept.y[i]! <= b[3]) under.add(i);
   }
-  return { labels: out, keptHidden: under.size };
+  return under.size;
 }
 
 export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, w: number, h: number, vx: number, vy: number, vz: number, claim: string, stack: string, draft: string, attend = -1, ahead = attend): AtlasView {
@@ -339,23 +356,24 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     const printed = labelsAt(v, zoomNames, grains, z, s!.hits, footOf(z), chance);
     const zoom = new Map(zoomNames.map((l) => [l.place, l]));
     viewed = { key: named.key, labels: printed.filter((l) => l.kind === 'place' && zoom.get(l.place) !== l) };
-    // Under a standing sift or a draft, a narrow sift's kept grains are never hidden (A10): a name whose clearing
-    // would hide one does not print here; the rest stand where they stood.
+    // Under a standing sift or a draft, a narrow sift's kept beads are whole (A10, R5-2): a name whose plate would
+    // meet one does not print here; the rest stand where they stood.
     const sifted = stack !== '' || draft !== '', keptIn = new Map(places.map((p) => [p.id, p]));
-    const kept = sifted ? keptPx(a, t, v) : null, g = veilOf(z);
+    const kept = sifted ? keptPx(a, t, v, z) : null, g = veilOf(z);
+    const standing = kept ? siftedNames(printed, kept, v, g) : printed;
     // The place a row or the card holds (`ahead`; G4, A13) prints ahead of every other name while it has it, on a
-    // clearing if need be, under A10's rule like any name (a clearing over a narrow sift's kept is passed over for the
-    // next least). A name attended under the pointer is not placed again: it prints where it prints, and when it
-    // steps down the App lets it go (R5-1). The canvases draw the names this view files (`names`), so its clearing's
-    // grains are left out with it.
+    // clearing if need be. It is placed afresh while it has attention, by the same test (a clearing whose plate meets
+    // a narrow sift's kept bead is passed over for the next least), so under a sift it may stand elsewhere (R5-2). A
+    // name attended under the pointer is not placed again: it prints where it prints, and when it steps down the App
+    // lets it go (R5-1). The canvases draw the names this view files (`names`), so its clearing's grains are left out
+    // with it.
     const heeded = ahead >= 0 ? named.ins.find((p) => p.id === ahead) : undefined;
-    const forbid = kept && kept.n <= BEADS_OFF ? (b: readonly number[]) => keptUnder(kept, [b[0]! - g, b[1]! - g, b[2]! + g, b[3]! + g], 1) > 0 : undefined;
-    const shown = heeded ? precede(v, printed, heeded, named.ins, s!.hits, footOf(z), piecesOf(a, s!), g, forbid) : printed;
-    const sift = kept ? siftedNames(shown, kept, v, g) : null;
-    const at = (sift ? sift.labels : shown).map((l) => (l.kind !== 'place' || on.has(l.place) === l.on ? l : { ...l, on: on.has(l.place) }));
+    const forbid = kept && kept.n <= BEADS_OFF ? (b: readonly number[]) => keptMeet(kept, [b[0]! - g, b[1]! - g, b[2]! + g, b[3]! + g], 1) > 0 : undefined;
+    const shown = heeded ? precede(v, standing, heeded, named.ins, s!.hits, footOf(z), piecesOf(a, s!), g, forbid) : standing;
+    const at = shown.map((l) => (l.kind !== 'place' || on.has(l.place) === l.on ? l : { ...l, on: on.has(l.place) }));
     names = fileNames(a.seq, at);
     hidden = hiddenIn(s!, at, v, z);
-    hiddenKept = sift ? sift.keptHidden : -1;
+    hiddenKept = kept ? keptHiddenIn(at, kept, v, g) : -1;
     // The place of attention's grains whose rings the names cover (A11): its card says how many.
     if (attend >= 0) heedUnder = ringsOf(a, v, attend, z, at).under;
     // The names answer the sift: under a standing sift or a draft, kept of size; a place keeping nothing is quiet.
