@@ -1095,11 +1095,15 @@ class TestMutationClosure:
             )
             conn.commit()
 
-            # The read path cannot write, so it names the command.
-            with pytest.raises(estore.IndexCompatError, match="siftd embed"):
+            # The read path cannot write, so it names the command — on the hint
+            # channel (B4), from the one remedy source (B3).
+            with pytest.raises(estore.IndexCompatError) as exc:
                 estore.validate_index_compat(
                     conn, "fastembed", "m", DIM, current_schema_version=3
                 )
+            assert exc.value.kind == "schema-upgradable"
+            assert exc.value.hint == estore.index_remedy("schema-upgradable").hint
+            assert exc.value.hint.endswith("siftd embed")
 
             from siftd.embeddings.indexer import _validate_incremental_compat
 
@@ -1131,10 +1135,12 @@ class TestMutationClosure:
             _stack(conn, 4)
             conn.execute("DELETE FROM index_meta WHERE key = 'schema_version'")
             conn.commit()
-            with pytest.raises(estore.IndexCompatError, match="rebuild"):
+            with pytest.raises(estore.IndexCompatError) as exc:
                 estore.validate_index_compat(
                     conn, "fastembed", "m", DIM, current_schema_version=3
                 )
+            assert exc.value.kind == "schema-too-old"
+            assert "siftd embed --rebuild" in exc.value.hint
 
             from siftd.embeddings.indexer import _validate_incremental_compat
 
@@ -1143,7 +1149,7 @@ class TestMutationClosure:
                 model = "m"
                 dimension = DIM
 
-            with pytest.raises(Exception, match="rebuild"):
+            with pytest.raises(Exception, match="predates schema versioning"):
                 _validate_incremental_compat(conn, _Backend())
         finally:
             conn.close()

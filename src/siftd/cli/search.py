@@ -211,6 +211,9 @@ def cmd_search(args) -> int:
             "db_path": db,
             "n": args.limit,
             "mode": search_mode,
+            # Annotation (stripped before the call and off the wire): what the user
+            # asked for, so caveats can tell a chosen engine from a resolved one.
+            "requested_mode": requested_mode,
             "workspace": filters.workspace,
             "model": filters.model,
             "since": filters.since,
@@ -393,6 +396,8 @@ def _search_fts_only(args, db: Path, query: str, filters=None) -> int:
             "db_path": db,
             "n": args.limit,
             "mode": "fts",
+            # This path is only reached via an explicit `--mode fts` (see cmd_search).
+            "requested_mode": "fts",
             "workspace": filters.workspace,
             "model": filters.model,
             "since": filters.since,

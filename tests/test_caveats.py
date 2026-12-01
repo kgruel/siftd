@@ -2134,23 +2134,31 @@ class TestSearchModeDegradedProducer:
         findings = _search_mode_degraded_caveats(op, SearchView(results=[chunk], view="chunks"), _make_ctx())
         assert findings == []
 
-    def test_fts_mode_emits_hint(self):
+    def test_fts_mode_emits_hint(self, monkeypatch):
         """mode='fts' with non-empty result → one hint finding."""
         from siftd.api.caveats import _search_mode_degraded_caveats
         from siftd.api.search import search_view
         from siftd.domain.search_types import SearchChunk
 
+        # The nudge is gated on embeddings actually being unavailable (I7); the
+        # explicit-choice half is covered in tests/test_index_remedy.py.
+        monkeypatch.setattr(
+            "siftd.embeddings.availability.embeddings_available", lambda: False
+        )
         chunk = SearchChunk(conversation_id="abc", score=0.8, text="y", chunk_type="fts5")
         op = _make_op(fn=search_view, render_method="search", params={"mode": "fts"})
         findings = _search_mode_degraded_caveats(op, SearchView(results=[chunk], view="chunks"), _make_ctx())
         assert len(findings) == 1
 
-    def test_hint_fields(self):
+    def test_hint_fields(self, monkeypatch):
         """Finding has correct check, severity, channel, message, fix_available."""
         from siftd.api.caveats import _search_mode_degraded_caveats
         from siftd.api.search import search_view
         from siftd.domain.search_types import SearchChunk
 
+        monkeypatch.setattr(
+            "siftd.embeddings.availability.embeddings_available", lambda: False
+        )
         chunk = SearchChunk(conversation_id="abc", score=0.8, text="y", chunk_type="fts5")
         op = _make_op(fn=search_view, render_method="search", params={"mode": "fts"})
         findings = _search_mode_degraded_caveats(op, SearchView(results=[chunk], view="chunks"), _make_ctx())

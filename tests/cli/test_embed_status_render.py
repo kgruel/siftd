@@ -12,6 +12,21 @@ from pathlib import Path
 
 from siftd.cli.embed import _embed_status
 from siftd.embeddings.indexer import EmbedIndexStatus
+from siftd.storage.embeddings import index_compat_issues
+
+
+def _compat(**over):
+    """Real issues from the one remedy source — --status renders, never re-decides."""
+    kwargs = dict(
+        current_schema_version=3,
+        stored_schema="3",
+        stored_backend="fastembed",
+        stored_model="BAAI/bge-small-en-v1.5",
+        backend_name="fastembed",
+        backend_model="BAAI/bge-small-en-v1.5",
+    )
+    kwargs.update(over)
+    return index_compat_issues(**kwargs)
 
 
 def _status(**over) -> EmbedIndexStatus:
@@ -35,6 +50,7 @@ def _status(**over) -> EmbedIndexStatus:
         conversations_total=5,
         conversations_stale=0,
         db_size_bytes=2048,
+        compat=[],
     )
     base.update(over)
     return EmbedIndexStatus(**base)
@@ -61,18 +77,41 @@ def test_empty_index_renders_not_built_never_rebuild(monkeypatch, capsys):
 
 
 def test_populated_v1_renders_v1_not_vnone(monkeypatch, capsys):
-    rc, text = _run(monkeypatch, capsys, _status(needs_rebuild=True, schema_version=None))
-    assert "outdated (v1)" in text
+    rc, text = _run(
+        monkeypatch,
+        capsys,
+        _status(needs_rebuild=True, schema_version=None, compat=_compat(stored_schema=None)),
+    )
+    assert "Schema" in text and "v1" in text
     assert "vNone" not in text
+    assert "siftd embed --rebuild" in text
+
+
+def test_v2_index_is_offered_the_in_place_upgrade_not_a_rebuild(monkeypatch, capsys):
+    """B3: a v2 index upgrades in place — --status must not prescribe a re-embed."""
+    rc, text = _run(
+        monkeypatch,
+        capsys,
+        _status(schema_version=2, compat=_compat(stored_schema="2")),
+    )
+    assert rc == 0
+    assert "keeping every vector" in text
+    assert "--rebuild" not in text
 
 
 def test_backend_mismatch_renders_actionable_warning(monkeypatch, capsys):
     rc, text = _run(
         monkeypatch,
         capsys,
-        _status(backend_mismatch=True, stored_backend="fake", configured_backend="remote:voyage", stored_backend_config="fake"),
+        _status(
+            backend_mismatch=True,
+            stored_backend="fake",
+            configured_backend="remote:voyage",
+            stored_backend_config="fake",
+            compat=_compat(stored_backend="fake", backend_name="remote:voyage"),
+        ),
     )
-    assert "different backend" in text
+    assert "built with backend fake" in text
     assert "embed.backend = fake" in text
 
 
