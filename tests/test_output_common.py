@@ -5,6 +5,8 @@ from datetime import timedelta, timezone
 
 from siftd.output.common import (
     fmt_ago,
+    fmt_bytes,
+    fmt_duration,
     fmt_model,
     fmt_timestamp,
     fmt_tokens,
@@ -98,6 +100,40 @@ def test_fmt_ago():
     assert fmt_ago(120) == "2m ago"
     assert fmt_ago(3700) == "1h 1m ago"
     assert fmt_ago(7200) == "2h ago"
+
+
+def test_fmt_ago_rolls_over_to_days():
+    # 30 days must not render as "720h ago" (I2).
+    assert fmt_ago(30 * 86400) == "30d ago"
+    assert fmt_ago(86400) == "1d ago"
+    assert fmt_ago(86400 + 3600 * 5) == "1d 5h ago"
+    assert fmt_ago(23 * 3600) == "23h ago"  # just under the day threshold
+
+
+# --- fmt_duration ---
+
+
+def test_fmt_duration_rolls_over_through_units():
+    assert fmt_duration(48) == "48s"
+    assert fmt_duration(0) == "0s"
+    assert fmt_duration(90) == "1m 30s"
+    assert fmt_duration(60) == "1m"
+    assert fmt_duration(48663) == "13h 31m"
+    assert fmt_duration(3600) == "1h"
+    assert fmt_duration(86400 + 3 * 3600) == "1d 3h"
+    assert fmt_duration(2 * 86400) == "2d"
+
+
+# --- fmt_bytes ---
+
+
+def test_fmt_bytes_rolls_over_through_units():
+    assert fmt_bytes(0) == "0 B"
+    assert fmt_bytes(1023) == "1023 B"
+    assert fmt_bytes(1024) == "1.0 KiB"
+    assert fmt_bytes(954_408_960) == "910.2 MiB"
+    assert fmt_bytes(1024**3) == "1.0 GiB"
+    assert fmt_bytes(1024**4) == "1.0 TiB"
 
 
 # --- fmt_model ---

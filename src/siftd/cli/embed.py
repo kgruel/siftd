@@ -9,7 +9,7 @@ import argparse
 from pathlib import Path
 
 from siftd.cli._common import embedding_awaiting_message, resolve_db
-from siftd.output import fmt_count, status
+from siftd.output import fmt_bytes, fmt_count, status
 from siftd.paths import embeddings_db_path
 
 
@@ -178,7 +178,7 @@ def _embed_status(args, db: Path, embed_db: Path) -> int:
         rows.append(("By type", cell(chunk_breakdown)))
     rows.append(("Coverage", [(coverage, ds.metric), (" conversations", None)]))
     rows.append(("Stale", cell(report.conversations_stale, ds.metric)))
-    rows.append(("Size", cell(_human_size(report.db_size_bytes))))
+    rows.append(("Size", cell(fmt_bytes(report.db_size_bytes))))
     if report.built_at:
         rows.append(("Built", cell(report.built_at)))
     print_definitions(rows)
@@ -187,16 +187,6 @@ def _embed_status(args, db: Path, embed_db: Path) -> int:
         subject, hint = embedding_awaiting_message(report.conversations_stale)
         status.info(subject, hint=hint)
     return 0
-
-
-def _human_size(n: int) -> str:
-    """Format a byte count as a compact human-readable size."""
-    size = float(n)
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if size < 1024 or unit == "TB":
-            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
-        size /= 1024
-    return f"{size:.1f} TB"
 
 
 def build_embed_parser(subparsers) -> None:

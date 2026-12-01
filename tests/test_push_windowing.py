@@ -564,7 +564,7 @@ class TestCmdDbPushOutput:
         args.db = str(db)
         rc, out, err = _run_cmd_push(args, result, db)
         assert rc == 0
-        assert "(1.0 KB, 2 owned)" in out
+        assert "(1.0 KiB, 2 owned)" in out
 
     def test_owned_suffix_absent_when_not_reported(self, tmp_path):
         # owned=None (older server, no auth, local/SSH transport) must omit the
@@ -580,4 +580,4 @@ class TestCmdDbPushOutput:
         rc, out, err = _run_cmd_push(args, result, db)
         assert rc == 0
         assert "owned" not in out
-        assert "(1.0 KB)" in out
+        assert "(1.0 KiB)" in out
