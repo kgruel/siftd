@@ -94,6 +94,31 @@ test('FILES not recorded says so in the paper\'s head too (X18): no counts, no o
   expect(files.indexOf('PaperHead(name="files"')).toBeLessThan(files.indexOf('if not files.recorded'));
 });
 
+test('RELATED\'s titles (X23): a harness preamble gives way to the agent\'s task, then to nothing; never the workspace; a long one wraps, never …', async () => {
+  const { relatedTitle } = await import('../lib/related');
+  const c = (opening: string, agentNote = '', name = 'sdk') => ({ opening, agentNote, name });
+  // The Codex log's neighbours open with the harness's own words (lib/opening.ts PREAMBLES).
+  expect(relatedTitle(c('<recommended_plugins> Here is a list of plugins that are available but not installed.'))).toBe('');
+  expect(relatedTitle(c('<environment_context> <cwd>/Users/k/Code/loops</cwd>'))).toBe('');
+  expect(relatedTitle(c('# AGENTS.md instructions for /Users/k/Code/idp-eval'))).toBe('');
+  expect(relatedTitle(c('/clear'))).toBe('');
+  expect(relatedTitle(c('/clear', 'Audit the wrapper scripts'))).toBe('Audit the wrapper scripts');
+  // 01KXRDW7's: no opening fell back to the workspace, cut beside the same name whole; now nothing, or the agent's task.
+  const ws = '-Users-kaygee-.subtask-anchors-config-architecture--1';
+  expect(relatedTitle(c('', '', ws))).toBe('');
+  expect(relatedTitle(c('', 'Map the config anchors', ws))).toBe('Map the config anchors');
+  expect(relatedTitle(c(ws, '', ws))).toBe('');
+  // What the person asked stands.
+  expect(relatedTitle(c('It has been a bit since I worked here, can we get reoriented?', 'x'))).toBe('It has been a bit since I worked here, can we get reoriented?');
+  // In the view: two lines at most, whole words, no ellipsis and no nowrap; the row grows.
+  const papers = xray.slice(xray.indexOf('component Papers'), xray.indexOf('// How a file was touched'));
+  const title = lineOf(papers, 'text r.title');
+  expect(title).toContain('line-height="18px"');
+  expect(title).toContain('max-height=36 overflow="hidden"');
+  expect(title).not.toContain('ellipsis');
+  expect(title).not.toContain('nowrap');
+});
+
 test('a paper opened out of sight is a sheet under the head (X11): over the transcript, opaque, its own scroll, at most 60%; the transcript never moves', () => {
   // A paper's key decides: the ruled section at the transcript's top while that is in view, else the sheet.
   expect(reader).toContain('press=paper(p))');
