@@ -6,18 +6,13 @@ unlike search's shared-data query surface. Imports flow only through ``siftd.api
 """
 
 import argparse
-import sys
 from pathlib import Path
 from time import perf_counter
 
 from siftd.cli._common import embedding_awaiting_message, resolve_db
 from siftd.output import fmt_bytes, fmt_count, fmt_duration, status
+from siftd.output.live import chrome_line
 from siftd.paths import embeddings_db_path
-
-
-def _plain_progress(line: str) -> None:
-    """Degraded progress line (pipe / non-Unicode locale) — stderr, so stdout stays the answer."""
-    print(line, file=sys.stderr)
 
 
 def cmd_embed(args) -> int:
@@ -67,7 +62,7 @@ def cmd_embed(args) -> int:
     from siftd.output.progress_view import ProgressConsumer
 
     started = perf_counter()
-    consumer = ProgressConsumer(shape="bars", plain=_plain_progress)
+    consumer = ProgressConsumer(shape="bars", plain=chrome_line)
     try:
         with consumer:
             result = build_index(

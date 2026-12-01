@@ -23,6 +23,7 @@ from siftd.cli._filters import date_arg
 from siftd.dateparse import DATE_VOCABULARY
 from siftd.errors import SiftdError
 from siftd.output import fmt_bytes, fmt_count, fmt_duration, fmt_timestamp, status
+from siftd.output.live import chrome_line
 
 
 def cmd_db_info(args) -> int:
@@ -712,7 +713,7 @@ def cmd_db_pull(args) -> int:
     location = f"{remote.host}:{remote.path}" if remote.host else remote.path
 
     if not dry_run:
-        print(f"Pulling from {args.name} ({location})...", file=sys.stderr)
+        chrome_line(f"Pulling from {args.name} ({location})...")
 
     # Live transfer bar only on a real run (dry-run just queries the remote).
     live, on_progress = _transfer_progress(enabled=not dry_run)
@@ -843,8 +844,8 @@ def _transfer_progress(enabled: bool):
 
     These are human commands (live bar OK), but ``cmd_db_push``/``cmd_db_pull``
     write their status to **stderr** (the preamble + error/warning callouts) and
-    reserve stdout for the final success line / any piping. So the bar rides
-    stderr too — it sits with the preamble and never collides with stdout.
+    reserve stdout for the final success line / any piping. The bar rides stderr
+    too — the house rule every live region now follows by default.
 
     ``enabled`` is False for a dry-run (no per-window work) or any non-bar caller:
     then the context is a no-op and ``on_progress`` is None, so sync runs bare.
@@ -855,7 +856,7 @@ def _transfer_progress(enabled: bool):
     from siftd.output.progress_view import ProgressConsumer
 
     if enabled:
-        consumer = ProgressConsumer(shape="bars", live=LiveRegion(stream=sys.stderr))
+        consumer = ProgressConsumer(shape="bars", live=LiveRegion())
         if consumer.active:
             return consumer, consumer.feed
     return contextlib.nullcontext(), None
@@ -888,7 +889,7 @@ def cmd_db_push(args) -> int:
     location = f"{remote.host}:{remote.path}" if remote.host else remote.path
 
     if not dry_run:
-        print(f"Pushing to {args.name} ({location})...", file=sys.stderr)
+        chrome_line(f"Pushing to {args.name} ({location})...")
 
     # Live transfer bar only on a real run (a dry-run does no per-window work).
     live, on_progress = _transfer_progress(enabled=not dry_run)

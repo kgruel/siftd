@@ -188,7 +188,7 @@ class TestIngestCommand:
 
     def test_ingest_creates_db(self, tmp_path, capsys, monkeypatch):
         """siftd ingest creates database if it doesn't exist."""
-        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        monkeypatch.setattr("sys.stderr.isatty", lambda: True)
         db_path = tmp_path / "new.db"
         fixture = FIXTURES_DIR / "claude_code_minimal.jsonl"
         dest = tmp_path / "projects" / "test-session" / "conversation.jsonl"
@@ -205,11 +205,12 @@ class TestIngestCommand:
         assert rc == 0
         assert db_path.exists()
         captured = capsys.readouterr()
-        assert "Creating database" in captured.out
+        # Narration is live chrome → stderr; stdout carries the summary.
+        assert "Creating database" in captured.err
 
     def test_ingest_with_existing_db(self, test_db, capsys, monkeypatch):
         """siftd ingest works with existing database."""
-        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        monkeypatch.setattr("sys.stderr.isatty", lambda: True)
         rc = main([
             "--db", str(test_db),
             "ingest",
@@ -219,7 +220,7 @@ class TestIngestCommand:
 
         assert rc == 0
         captured = capsys.readouterr()
-        assert "Using database" in captured.out
+        assert "Using database" in captured.err
 
     def test_ingest_verbose_flag(self, tmp_path, capsys):
         """siftd ingest --verbose shows skipped files."""
@@ -277,8 +278,10 @@ class TestBackfillCommand:
 
         assert rc == 0
         captured = capsys.readouterr()
-        # Should indicate completion (may find 0 or more)
-        assert "derivative" in captured.out.lower() or "tagged" in captured.out.lower() or "No" in captured.out
+        # The step log is chrome (stderr); the outcome line lands wherever its
+        # status severity sends it — either stream may carry the word.
+        both = (captured.out + captured.err).lower()
+        assert "derivative" in both or "tagged" in both
 
     def test_backfill_shell_tags(self, test_db_with_tool_tags, capsys):
         """siftd backfill --shell-tags runs on database with tool calls."""

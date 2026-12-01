@@ -13,6 +13,7 @@ from siftd.api import open_database
 from siftd.cli._common import embedding_awaiting_message, resolve_db
 from siftd.errors import UserInputError
 from siftd.output import fmt_count, fmt_model, fmt_workspace, pluralize, status
+from siftd.output.live import LiveRegion, chrome_line
 from siftd.paths import ensure_dirs
 
 if TYPE_CHECKING:
@@ -437,10 +438,14 @@ def cmd_ingest(args) -> int:
     json_mode = getattr(args, "json", False)
 
     quiet_explicit = getattr(args, "quiet", None)
+    # The gate asks about the stream the chrome is painted on — stderr — not the
+    # one carrying the answer. ``siftd ingest | tee log`` or ``> /dev/null`` keeps
+    # its bars on the terminal; only a genuinely headless run (cron, ``2>&1 |
+    # cat``) falls back to the quiet plain path.
     auto_quiet = (
         quiet_explicit is None
         and not args.verbose
-        and not sys.stdout.isatty()
+        and not sys.stderr.isatty()
     )
     quiet = bool(quiet_explicit) or auto_quiet
 
@@ -450,14 +455,13 @@ def cmd_ingest(args) -> int:
     else:
         renderer = _IngestTextRenderer(verbose=args.verbose, quiet=quiet)
         if not quiet:
-            if is_new:
-                print(f"Creating database: {db}")
-            else:
-                print(f"Using database: {db}")
+            # Narration, not the answer: it rides stderr with the bars, so the
+            # summary table is all a redirected stdout collects.
+            chrome_line(f"Creating database: {db}" if is_new else f"Using database: {db}")
 
     if not json_mode and auto_quiet:
         status.info(
-            "ingest output quieted (not a TTY). "
+            "ingest output quieted (stderr is not a TTY). "
             "Pass -v to force verbose output, or -q to silence this hint."
         )
 
@@ -475,7 +479,7 @@ def cmd_ingest(args) -> int:
 
             with blocking_step(
                 "usage rollups", enabled=not quiet,
-                plain=(print if not quiet else None),
+                plain=(chrome_line if not quiet else None),
             ) as step:
                 step.phase("Rebuilding usage rollups")
                 run_rebuild_rollups(db_path=db)
@@ -493,7 +497,7 @@ def cmd_ingest(args) -> int:
 
             with blocking_step(
                 "FTS index", enabled=not quiet,
-                plain=(print if not quiet else None),
+                plain=(chrome_line if not quiet else None),
             ) as step:
                 step.phase("Rebuilding FTS index")
                 run_rebuild_fts(db_path=db)
@@ -505,18 +509,17 @@ def cmd_ingest(args) -> int:
             renderer._emit({"type": "scan_paths", "paths": args.path})
         else:
             if not quiet:
-                print(f"Scanning: {', '.join(args.path)}")
+                chrome_line(f"Scanning: {', '.join(args.path)}")
 
     if not json_mode:
         if not quiet:
-            print("\nIngesting...")
+            chrome_line("\nIngesting...")
 
     # On a Unicode TTY, per-adapter progress bars re-paint in place; a pipe /
     # --json / non-UTF-8 locale leaves the consumer inactive and the renderer
     # falls back to its plain streaming (or quiet) path. The consumer owns the
     # live region: ``with consumer`` deposits the final bar frame on a clean exit
     # and restores the cursor on any exit (the same shape push/pull use).
-    from siftd.output.live import LiveRegion
     from siftd.output.progress_view import ProgressConsumer
 
     consumer = ProgressConsumer(
@@ -525,7 +528,7 @@ def cmd_ingest(args) -> int:
         # Degraded tier: -v asks to be told what is happening, so the setup /
         # auto-index phases print as plain lines there too. Auto-quiet (any
         # non-TTY) stays silent, as it already did for the per-file stream.
-        plain=(print if args.verbose and not quiet and not json_mode else None),
+        plain=(chrome_line if args.verbose and not quiet and not json_mode else None),
     )
     if not json_mode:
         renderer.attach_consumer(consumer)  # type: ignore[union-attr]
@@ -773,7 +776,8 @@ def cmd_backfill(args) -> int:
     # Every branch below used to print its "Backfilling …" line and then block for
     # however long the sweep took, with no further sign of life. Same text, now
     # carried by a live step row whose spinner the region's heartbeat keeps
-    # turning, resolving to ✓/✗; off-TTY ``plain=print`` keeps the old line.
+    # turning, resolving to ✓/✗; off-TTY ``plain=chrome_line`` keeps the old line
+    # (on stderr, where the live frames would have been).
     db = resolve_db(args)
 
     # --dry-run is only meaningful for --filter-binary and --git-remote
@@ -787,7 +791,7 @@ def cmd_backfill(args) -> int:
         return 1
 
     if args.shell_tags:
-        with blocking_step("shell tags", plain=print) as step:
+        with blocking_step("shell tags", plain=chrome_line) as step:
             step.phase("Backfilling shell command tags")
             result = run_backfill(db_path=db, operation="shell_tags")
         counts = result.shell_tag_counts
@@ -805,7 +809,7 @@ def cmd_backfill(args) -> int:
         else:
             status.info("No untagged shell commands found.")
     elif args.derivative_tags:
-        with blocking_step("derivative tags", plain=print) as step:
+        with blocking_step("derivative tags", plain=chrome_line) as step:
             step.phase("Backfilling derivative conversation tags")
             result = run_backfill(db_path=db, operation="derivative_tags")
         count = result.tagged_conversations
@@ -814,7 +818,7 @@ def cmd_backfill(args) -> int:
         else:
             status.info("No untagged derivative conversations found.")
     elif getattr(args, "models", False):
-        with blocking_step("model names", plain=print) as step:
+        with blocking_step("model names", plain=chrome_line) as step:
             step.phase("Re-parsing model names to canonical form")
             result = run_backfill(db_path=db, operation="models")
         if result.updated_models:
@@ -823,13 +827,13 @@ def cmd_backfill(args) -> int:
         else:
             status.info("No model names needed canonicalizing.")
     elif getattr(args, "pricing", False):
-        with blocking_step("pricing", plain=print) as step:
+        with blocking_step("pricing", plain=chrome_line) as step:
             step.phase("Repricing from the pricing reference (reproject + rebuild rollup)")
             result = run_backfill(db_path=db, operation="pricing")
         status.confirm(f"Repriced {result.repriced_rows} usage rows from the reference.")
     elif args.filter_binary:
         dry_run = getattr(args, "dry_run", False)
-        with blocking_step("binary content", plain=print) as step:
+        with blocking_step("binary content", plain=chrome_line) as step:
             step.phase(
                 "Scanning for binary content (dry run)" if dry_run
                 else "Filtering binary content from existing blobs"
@@ -854,7 +858,7 @@ def cmd_backfill(args) -> int:
         dry_run = getattr(args, "dry_run", False)
         conn = open_database(db)
         try:
-            with blocking_step("git remotes", plain=print) as step:
+            with blocking_step("git remotes", plain=chrome_line) as step:
                 step.phase(
                     "Scanning for workspaces without git remote (dry run)" if dry_run
                     else "Backfilling git remote URLs for workspaces missing them"
@@ -883,7 +887,7 @@ def cmd_backfill(args) -> int:
             conn.close()
     else:
         # Default: backfill response attributes (original behavior)
-        with blocking_step("response attributes", plain=print) as step:
+        with blocking_step("response attributes", plain=chrome_line) as step:
             step.phase("Backfilling response attributes (cache tokens)")
             result = run_backfill(db_path=db, operation="response_attributes")
         count = result.inserted_attributes
@@ -1780,9 +1784,14 @@ def _doctor_run_painted(args, check_names, show_fixes, db, deep=False, fast=Fals
     # warnings mid-run; quiesce keeps them off the relative-addressed frame). The
     # panel repaints on each check completion (on_check_done fires on this thread
     # from run_checks' as_completed loop — no extra threading): the bar fills, the
-    # just-resolved check rides the label, issues accumulate. The settled report
-    # is deposited as the final frame. force=True per event: checks finish in
-    # bursts, so each completion is a moment, not a stream to throttle.
+    # just-resolved check rides the label, issues accumulate. force=True per
+    # event: checks finish in bursts, so each completion is a moment, not a
+    # stream to throttle.
+    #
+    # The panel is chrome and rides stderr (the house rule); the settled findings
+    # report is the command's ANSWER, so it is printed to stdout below the
+    # region instead of being deposited as the final frame — ``siftd doctor >
+    # report.txt`` collects the report on a TTY exactly as it does on a pipe.
     live = LiveRegion()
     with live:
 
@@ -1809,12 +1818,19 @@ def _doctor_run_painted(args, check_names, show_fixes, db, deep=False, fast=Fals
             return 1
 
         findings = _filter_findings(findings, json_mode=False, drop_hints=drop_hints)
-        if live.active:
-            live.finalize(
-                render_findings_block(
-                    findings, show_fixes=show_fixes, total_checks=len(check_names_ordered)
-                )
-            )
+        live.dismiss()  # wipe the panel; the report follows on stdout
+
+    if live.active:
+        from painted import print_block
+
+        from siftd.output.terminal import should_use_ansi
+
+        print_block(
+            render_findings_block(
+                findings, show_fixes=show_fixes, total_checks=len(check_names_ordered)
+            ),
+            use_ansi=should_use_ansi(),
+        )
 
     # Cache fixable findings for `doctor fix`
     from siftd.doctor.fixes import save_findings_cache

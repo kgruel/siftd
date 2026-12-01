@@ -12,7 +12,14 @@ import io
 
 import pytest
 
-from siftd.output.live import LiveRegion, bar_row, spinner_glyph, sweep_row, text_row
+from siftd.output.live import (
+    LiveRegion,
+    bar_row,
+    chrome_line,
+    spinner_glyph,
+    sweep_row,
+    text_row,
+)
 
 
 class _FakeTTY(io.StringIO):
@@ -42,6 +49,9 @@ class _FakeRenderer:
 
     def render(self, block) -> None:
         self.renders.append(block)
+
+    def clear(self) -> None:
+        self.cleared = True
 
     def finalize(self, block=None) -> None:
         self.finalized = block
@@ -90,6 +100,62 @@ def test_inactive_region_is_all_noops():
 def test_active_on_unicode_tty(spy):
     region = LiveRegion(stream=_FakeTTY())
     assert region.active is True
+
+
+# --- the stream rule: live chrome on stderr, answers on stdout --------------
+
+
+def test_default_stream_is_stderr(monkeypatch):
+    """A region paints chrome, and chrome is never the answer."""
+    chrome, answer = _FakeTTY(), _FakeTTY()
+    monkeypatch.setattr("sys.stderr", chrome)
+    monkeypatch.setattr("sys.stdout", answer)
+    assert LiveRegion()._stream is chrome
+
+
+def test_gate_follows_the_painted_stream_not_stdout(spy, monkeypatch):
+    """``siftd db push x > out``: stdout is a file, the bar still draws on stderr."""
+    monkeypatch.setattr("sys.stdout", io.StringIO())  # redirected answer
+    monkeypatch.setattr("sys.stderr", _FakeTTY())
+    assert LiveRegion().active is True
+
+
+def test_unicode_frames_on_a_capable_stream_despite_an_ascii_stdout(spy, monkeypatch):
+    """The glyph set follows the painted stream too, not the ambient stdout choice.
+
+    ``cli.main`` installs ASCII icons when *stdout* can't render them (right for
+    the tables printed there); a region on a Unicode stderr must not inherit that.
+    """
+    from painted import ASCII_ICONS, IconSet, current_icons, use_icons
+
+    monkeypatch.setattr("sys.stdout", io.StringIO())  # a pipe → prefers_ascii
+    unicode_ok = IconSet().ok
+    with use_icons(ASCII_ICONS):
+        assert current_icons().ok != unicode_ok
+        region = LiveRegion(stream=_FakeTTY())
+        with region:
+            assert current_icons().ok == unicode_ok  # restored for the frames
+        assert current_icons().ok != unicode_ok  # and dropped again on exit
+
+
+def test_chrome_line_writes_to_stderr(monkeypatch):
+    chrome, answer = io.StringIO(), io.StringIO()
+    monkeypatch.setattr("sys.stderr", chrome)
+    monkeypatch.setattr("sys.stdout", answer)
+    chrome_line("scanning")
+    assert chrome.getvalue() == "scanning\n"
+    assert answer.getvalue() == ""
+
+
+def test_dismiss_wipes_the_frame_instead_of_depositing_it(spy):
+    """doctor's panel is chrome for an answer printed afterwards — it leaves no trace."""
+    region = LiveRegion(stream=_FakeTTY())
+    with region:
+        region.update(text_row([("checking", None)]), force=True)
+        region.dismiss()
+    assert spy[0].cleared is True
+    assert spy[0].finalized is None
+    assert region.painting is False
 
 
 # --- the throttle ----------------------------------------------------------
