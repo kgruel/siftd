@@ -143,6 +143,14 @@ pays for it once:
   benchmark). It is not a wall-time win on a warm cache; it is headroom for the
   larger corpora, and it comes with the rule that the memo is dropped whenever the
   transaction that created those rows is rolled back.
+- A conversation list with an unpriced model no longer reads the whole table of
+  responses to say so. The pricing caveat asks about the conversations on the page
+  instead of the corpus: 6-10 s warm and up to 13 s cold on a 21k-conversation,
+  1.8M-response database becomes ~70 ms warm / ~200 ms cold for a 20-row page, and a
+  `GET /api/v1/conversations` that used to take 13 s after an upgrade now takes 41 ms.
+  The answer uses the same price rule, so it still agrees with the row's missing cost.
+  One behaviour change: a model that has no price but is only used elsewhere no longer
+  flags these rows — the caveat now explains *this* row.
 - A push costs what the slice carries, not what the server holds. On a
   21k-conversation, 7.8 GB database a one-conversation push drops from ~28 s to
   ~90 ms cold (~17 s to ~35 ms warm), and a thousand-conversation push (a laptop

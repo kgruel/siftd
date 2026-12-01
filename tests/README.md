@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 224 | 3935 |
+| `tests/` | 225 | 3944 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 19 | 105 |
 | `tests/cli/` | 31 | 700 |
@@ -261,6 +261,7 @@ docstring so its row is meaningful.
 | [test_portable_filenames.py](test_portable_filenames.py) | 1 | Every tracked path is a legal filename on every platform siftd ships to. |
 | [test_preflight.py](test_preflight.py) | 12 | Unit tests for siftd.api.database preflight functions. |
 | [test_pricing.py](test_pricing.py) | 11 | v11 pricing-as-reference: the pricing table is a projection of the version-controlled |
+| [test_pricing_scope.py](test_pricing_scope.py) | 8 | The pricing caveat asks about the page, not the corpus. |
 | [test_pricing_sync.py](test_pricing_sync.py) | 26 | Pricing sync (scripts/pricing_sync.py): models.dev -> src/siftd/data/pricing.toml. |
 | [test_probe.py](test_probe.py) | 33 | Conservation probe (scripts/probe.py): native raw-file counts vs parse() output. |
 | [test_progress.py](test_progress.py) | 5 | Tests for the ProgressEvent contract (domain/progress.py). |
@@ -338,7 +339,7 @@ docstring so its row is meaningful.
 | [test_transcript_tags.py](test_transcript_tags.py) | 3 | WS3: element tag chips in CLI conversation-detail transcripts. |
 | [test_turn_fold.py](test_turn_fold.py) | 40 | One fold from stored events to turns, and the preamble made visible on every read surface. |
 | [test_unified_search.py](test_unified_search.py) | 20 | Tests for unified search command with auto-selection. |
-| [test_upgrade_reads.py](test_upgrade_reads.py) | 15 | Reads must work on a database the current build has never written. |
+| [test_upgrade_reads.py](test_upgrade_reads.py) | 16 | Reads must work on a database the current build has never written. |
 | [test_usage_read_sites.py](test_usage_read_sites.py) | 7 | Read-site regressions for the S2 rollup re-point (api.stats). |
 | [test_usage_rollup.py](test_usage_rollup.py) | 10 | Tests for the usage_by_conv_model rollup — the keystone derived tier. |
 | [test_usage_rollup_cache.py](test_usage_rollup_cache.py) | 6 | v10 cache-coherence: the rollup folds Anthropic cache tokens into the usage |
