@@ -360,9 +360,10 @@ component Papers
               // Its workspace: the column as wide as the longest shown (lib/related.ts `workspaceW`), held to a third of
               // the row, where a longer one wraps inside its own cell. Never cut (ruling X13).
               text r.workspace class=Meta font-size=11 color="ink.soft" flex="none" width=related.wsW max-width="33%" overflow-wrap="anywhere" testId=`related-ws-${r.id}`
-              // Its title (lib/related.ts `relatedTitle`): a long one wraps to a second line, its first words whole, and
-              // what is left off is left off whole, never with an ellipsis (ruling X23).
-              text r.title font-size=13.5 line-height="18px" color="ink" flex=1 min-width=0 max-height=36 overflow="hidden" overflow-wrap="anywhere" title=r.title testId=`related-title-${r.id}`
+              // Its title (lib/related.ts `relatedTitle`): a long one wraps to a second line; one that does not fit in its
+              // two ends with `…`, as the Reader's head does, so a cut never reads as a whole sentence; one that fits is
+              // whole (R5-7, amending X23).
+              text r.title font-size=13.5 line-height="18px" color="ink" flex=1 min-width=0 line-clamp=2 overflow="hidden" overflow-wrap="anywhere" title=r.title testId=`related-title-${r.id}`
               if r.kin != ""
                 text r.kin class=Stamp color="ink.soft" flex="none"
               text r.when class=Fact font-size=11 color="ink.soft" flex="none"

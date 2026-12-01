@@ -94,7 +94,7 @@ test('FILES not recorded says so in the paper\'s head too (X18): no counts, no o
   expect(files.indexOf('PaperHead(name="files"')).toBeLessThan(files.indexOf('if not files.recorded'));
 });
 
-test('RELATED\'s titles (X23): a harness preamble gives way to the agent\'s task, then to nothing; never the workspace; a long one wraps, never …', async () => {
+test('RELATED\'s titles (X23): a harness preamble gives way to the agent\'s task, then to nothing; never the workspace; a long one wraps, and past two lines ends with … (R5-7)', async () => {
   const { relatedTitle } = await import('../lib/related');
   const c = (opening: string, agentNote = '', name = 'sdk') => ({ opening, agentNote, name });
   // The Codex log's neighbours open with the harness's own words (lib/opening.ts PREAMBLES).
@@ -113,13 +113,15 @@ test('RELATED\'s titles (X23): a harness preamble gives way to the agent\'s task
   expect(relatedTitle(c(ws, '', ws))).toBe('');
   // What the person asked stands.
   expect(relatedTitle(c('It has been a bit since I worked here, can we get reoriented?', 'x'))).toBe('It has been a bit since I worked here, can we get reoriented?');
-  // In the view: two lines at most, whole words, no ellipsis and no nowrap; the row grows.
+  // In the view: two lines at most, and one that does not fit ends with `…` as the Reader's head does (R5-7, amending
+  // X23: a silent cut read as a whole sentence); no nowrap, so one that fits is whole and the row grows.
   const papers = xray.slice(xray.indexOf('component Papers'), xray.indexOf('// How a file was touched'));
   const title = lineOf(papers, 'text r.title');
   expect(title).toContain('line-height="18px"');
-  expect(title).toContain('max-height=36 overflow="hidden"');
-  expect(title).not.toContain('ellipsis');
+  expect(title).toContain('line-clamp=2 overflow="hidden"');
+  expect(title).not.toContain('max-height');
   expect(title).not.toContain('nowrap');
+  expect(lineOf(reader, 'testId="reader-title"')).toContain('line-clamp=2 overflow="hidden"');
 });
 
 test('a change of conversation lays the transcript where the head says (X24): a sentinel a conversation, its first report goes to the head\'s turn', () => {
