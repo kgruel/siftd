@@ -440,6 +440,20 @@ test('a real absence stays where it happened: a prompt nobody answered ends a ga
   expect(xrayOf(bm, 348, 2000).tops.filter((t) => t.kind === 'away').map((t) => t.name)).toEqual(['AWAY 55M', 'AWAY 2H']);
 });
 
+test('time at work is the union of the turns\' spans: turns that overlap are counted once (X20)', async () => {
+  const { workOf } = await import('../lib/xray');
+  // An overlapping pair: the first runs 30 minutes, the second begins 10 minutes in and runs 30 (01M8G6PG2MF6's turns
+  // 8, 18, 22, 54 and 91 end after the next began): 40 minutes at work, not 60.
+  const pair = stamped([['2026-11-20T18:00:00.000Z', 30 * 60_000], ['2026-11-20T18:10:00.000Z', 30 * 60_000]]);
+  expect(xrayOf(pair, 348, 600).sittings).toBe('1 sitting · 40m at work');
+  // One inside another is counted once; one apart is added whole; a prompt nobody answered adds nothing.
+  const nested = stamped([['2026-11-20T18:00:00.000Z', 100 * 60_000], ['2026-11-20T18:10:00.000Z', 10 * 60_000], ['2026-11-20T18:30:00.000Z', null], ['2026-11-20T21:00:00.000Z', 5 * 60_000]]);
+  expect(workOf(xrayOf(nested, 348, 600).rows, [])).toBe(105 * 60_000);
+  expect(xrayOf(nested, 348, 600).sittings).toBe('2 sittings · 1h 45m at work · over 3h 05m');
+  // Turns that never overlap: the union is the sum, as before.
+  expect(xrayOf(conv([{ ms: 60_000 }, { ms: 60_000 }]), 348, 600).sittings).toBe('1 sitting · 2m at work · over 11m');
+});
+
 test('every break drawn can be stepped to, named or not; none is drawn within 8 px of another top\'s rule', () => {
   // Nine sittings in 40 turns on a short box: their names cannot all fit, their breaks are all drawn and all stops.
   const specs = Array.from({ length: 40 }, () => ({ ms: 60_000 } as Spec));

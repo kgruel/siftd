@@ -284,14 +284,28 @@ export function gapsOf(rows: (TurnMetric | undefined)[], starts: number[]): Gap[
   return out;
 }
 
-/** The log's foot: how many sittings, how long at work (the turns' own durations), and over how long: the span is
- *  said whenever it exceeds the work by a tenth or more, whatever the count of sittings. */
+/** How long at work: the union of the turns' own spans (X20). A turn that runs on past the next one's start (an
+ *  Antigravity turn closed late) is counted once, never twice; a turn with no stamp adds its own duration. */
+export function workOf(rows: (TurnMetric | undefined)[], starts: number[]): number {
+  const spans = rows.flatMap((r, t) => (r && r.duration >= 0 ? [[r.at || starts[t] || 0, r.duration] as const] : [])).sort((a, b) => a[0] - b[0]);
+  let work = 0, reach = -Infinity;
+  for (const [at, ms] of spans) {
+    if (at <= 0) { work += ms; continue; }
+    const from = Math.max(at, reach);
+    if (at + ms > from) work += at + ms - from;
+    reach = Math.max(reach, at + ms);
+  }
+  return work;
+}
+
+/** The log's foot: how many sittings, how long at work (`workOf`), and over how long: the span is said whenever it
+ *  exceeds the work by a tenth or more, whatever the count of sittings. */
 export function sittingsOf(rows: (TurnMetric | undefined)[], starts: number[], gaps: Gap[]): string {
   const ats = rows.map((r, t) => r?.at || starts[t] || 0).filter((a) => a > 0);
   if (ats.length === 0) return '';
   const n = gaps.length + 1;
   const measured = rows.filter((r) => r && r.duration >= 0);
-  const work = measured.reduce((s, r) => s + r!.duration, 0);
+  const work = workOf(rows, starts);
   const last = rows.reduce((m, r, t) => Math.max(m, (r?.at || starts[t] || 0) + Math.max(0, r?.duration ?? 0)), 0);
   const span = last - Math.min(...ats);
   const lower = (ms: number) => took(ms).replace(/ 00?[sm]$/, '');
