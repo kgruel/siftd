@@ -23,8 +23,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    import asyncssh
-
     from siftd.domain.progress import ProgressSink
 
 from siftd.dateparse import parse_date
@@ -404,6 +402,8 @@ async def _push_ssh(
 
     Returns whether the remote DB already existed (status != "created").
     """
+    import asyncssh
+
     assert remote.host is not None
 
     remote_db = shlex.quote(remote.path)
@@ -497,6 +497,8 @@ def _build_ssh_options(remote: SyncRemote) -> tuple[str, dict[str, Any]]:
 
 async def _process_remote_ssh(remote: SyncRemote) -> None:
     """Trigger ``siftd db process`` on the remote to merge staged payloads."""
+    import asyncssh
+
     assert remote.host is not None
 
     remote_db = shlex.quote(remote.path)
@@ -591,6 +593,8 @@ def _friendly_http_push_error(resp) -> str:
 
 async def _preflight_ssh(remote: SyncRemote) -> SyncStatus | None:
     """Query receiver capabilities via SSH. Returns None if unsupported."""
+    import asyncssh
+
     assert remote.host is not None
 
     remote_db = shlex.quote(remote.path)
@@ -1085,6 +1089,8 @@ async def _pull_ssh(
 
     Returns (conversations, size_bytes).
     """
+    import asyncssh
+
     assert remote.host is not None
 
     remote_db = shlex.quote(remote.path)

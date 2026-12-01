@@ -202,6 +202,9 @@ triggers and files are created on demand:
   tables need maintenance, including after a local 0.14.0 writer rewrites an
   upgraded database. A no-op ingest repairs the derived statistics.
 - Standalone `siftd db stats` refreshes stale cache entries and reuses fresh ones.
+- SSH sync loads its transport when push, pull, preflight or remote processing starts.
+- HTTP pushes stay serialized until the active merge and upload cleanup finish,
+  even if the client cancels its request.
 
 ## [0.14.0] - 2026-11-28
 

@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import tempfile
 from collections.abc import Callable
+from contextvars import copy_context
 from pathlib import Path
 from typing import Any
 
@@ -750,9 +751,9 @@ def _receive_and_log(
     call is still reading that path, so cleanup has to happen where the merge
     ends, not where the request does.
     """
-    from siftd.api.receive import receive_database
-
     try:
+        from siftd.api.receive import receive_database
+
         result = receive_database(
             tmp_path, db_path, user_id=identity, push_id=push_id,
         )
@@ -809,12 +810,29 @@ async def push(request: Request, db_path: Path) -> Response | dict:
         source_ip = _client_ip(request)
 
         try:
-            async with _push_lock(request):
-                handed_off = True
-                result = await asyncio.to_thread(
-                    _receive_and_log,
+            lock = _push_lock(request)
+            await lock.acquire()
+
+            def finish_receive(completed: asyncio.Future[dict]) -> None:
+                lock.release()
+                # Retrieve failures even if the request has stopped awaiting.
+                if not completed.cancelled():
+                    completed.exception()
+
+            try:
+                worker = asyncio.get_running_loop().run_in_executor(
+                    None, copy_context().run, _receive_and_log,
                     tmp_path, db_path, identity, push_id, size_bytes, source_ip,
                 )
+            except BaseException:
+                lock.release()
+                raise
+
+            # Once submitted, the worker owns the upload and its completion
+            # releases the lock. Request cancellation must leave both intact.
+            handed_off = True
+            worker.add_done_callback(finish_receive)
+            result = await asyncio.shield(worker)
         except Exception as exc:
             # Map deterministic, client-fixable failures to structured 4xx/409/
             # 503 with an error_type the client parses — instead of an opaque

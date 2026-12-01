@@ -7,6 +7,9 @@ state a user's first `siftd search` is not in.
 
 import subprocess
 import sys
+from pathlib import Path
+
+import pytest
 
 
 def _modules_after_import(code: str) -> dict[str, bool]:
@@ -57,3 +60,62 @@ def test_the_lazy_attributes_still_resolve():
         check=True,
     ).stdout.split()
     assert out == ["asyncssh", "True"]
+
+
+@pytest.mark.parametrize(
+    "entrypoint, command",
+    [
+        ("_push_ssh", "db receive"),
+        ("_pull_ssh", "db send"),
+        ("_preflight_ssh", "db sync-status"),
+        ("_process_remote_ssh", "db process"),
+    ],
+)
+def test_ssh_entrypoints_resolve_the_transport_on_first_call(tmp_path, entrypoint, command):
+    slice_path = tmp_path / "slice.db"
+    slice_path.write_bytes(b"test slice")
+    probe = """
+import asyncio
+import sys
+from pathlib import Path
+from types import ModuleType
+
+from siftd.api import sync
+from siftd.domain.sync import SyncRemote
+from fakes.ssh import FakeSSH, FakeSSHResult
+
+assert "asyncssh" not in sys.modules
+assert "asyncssh" not in vars(sync)
+
+fake = FakeSSH({
+    "db receive": FakeSSHResult(stdout='{"status":"merged"}'),
+    "db send": FakeSSHResult(stdout="fixture", stderr='{"conversations":1}'),
+    "db sync-status": FakeSSHResult(stdout='{"capabilities":["stage"]}'),
+    "db process": FakeSSHResult(),
+})
+transport = ModuleType("asyncssh")
+transport.connect = lambda *args, **kwargs: fake
+sys.modules["asyncssh"] = transport
+
+entrypoint, command, filename = sys.argv[1:]
+remote = SyncRemote(name="fixture", host="example.invalid", path="team.db")
+path = Path(filename)
+args = {
+    "_push_ssh": (remote, path),
+    "_pull_ssh": (remote, path, None, {}, True),
+    "_preflight_ssh": (remote,),
+    "_process_remote_ssh": (remote,),
+}
+asyncio.run(getattr(sync, entrypoint)(*args[entrypoint]))
+assert len(fake.commands_run) == 1, fake.commands_run
+assert command in fake.commands_run[0], fake.commands_run
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", probe, entrypoint, command, str(slice_path)],
+        cwd=Path(__file__).resolve().parent,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

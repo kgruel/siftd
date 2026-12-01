@@ -8,10 +8,9 @@ purpose (a patched ``receive_database`` that blocks on an event) rather than
 relying on a corpus big enough to be slow, and then ask the server for something
 else while it is in there.
 
-The concurrency tests run against a real server on localhost: `AsyncTestClient`
-drives the app through a blocking portal, so every request blocks the caller
-regardless of what the app does with the loop — it can show correctness, not
-concurrency.
+The health-check and parallel-push tests run against a real server on localhost.
+The cancellation test uses an in-process ASGI transport so it can cancel the
+request task directly.
 """
 
 import asyncio
@@ -180,6 +179,72 @@ def test_two_pushes_are_serialized_and_both_succeed(live_server, patch_push):
     assert fake.entered == sorted(fake.entered)
     assert fake.left == sorted(fake.left)
     assert fake.entered[1] >= fake.left[0]
+
+
+def test_cancelled_push_holds_merge_lock_until_upload_cleanup(tmp_path, monkeypatch):
+    from siftd.serve import routes
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        second_arrived = asyncio.Event()
+        release = threading.Event()
+        sources = []
+
+        class ObservedLock(asyncio.Lock):
+            async def acquire(self):
+                if sources:
+                    self.locked_when_second_arrived = self.locked()
+                    second_arrived.set()
+                return await super().acquire()
+
+        def receive(source, target, **kwargs):
+            sources.append(source)
+            if len(sources) == 1:
+                loop.call_soon_threadsafe(started.set)
+                assert release.wait(15), "the test never released the first merge"
+                assert source.read_bytes() == SLICE_BYTES
+            else:
+                assert not sources[0].exists(), "the first upload still belongs to its worker"
+            return {"status": "merged", "conversations": 1}
+
+        monkeypatch.setattr(routes.tempfile, "tempdir", str(tmp_path))
+        monkeypatch.setattr(routes, "_record_push_log", lambda *a, **k: None)
+        monkeypatch.setattr("siftd.api.receive.receive_database", receive)
+        monkeypatch.setattr("siftd.api.stats.schedule_stats_refresh", lambda _: None)
+
+        app = create_app(db_path=tmp_path / "team.db", rate_limit_per_minute=None)
+        lock = ObservedLock()
+        app.state["push_lock"] = lock
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            def push():
+                return client.post("/api/v1/push", content=SLICE_BYTES, headers=HEADERS)
+
+            first = asyncio.create_task(push())
+            second = None
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(first, 5)
+                assert sources[0].is_file(), "the request removed the active worker's upload"
+
+                second = asyncio.create_task(push())
+                await asyncio.wait_for(second_arrived.wait(), 5)
+                assert lock.locked_when_second_arrived
+            finally:
+                release.set()
+                first.cancel()
+                await asyncio.gather(first, return_exceptions=True)
+                if second is not None:
+                    await asyncio.wait_for(second, 5)
+
+            assert second.result().status_code == 200
+            assert len(sources) == 2
+            assert not list(tmp_path.glob("siftd-serve-push-*"))
+
+    asyncio.run(scenario())
 
 
 def test_the_push_does_not_wait_for_the_stats_sweep(tmp_path, monkeypatch):
