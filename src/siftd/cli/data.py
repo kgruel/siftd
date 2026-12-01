@@ -109,7 +109,7 @@ class _IngestTextRenderer:
 
         The per-file ``IngestEvent`` stream maps onto the shared bars contract so
         ingest, push and migrate paint through one consumer: the new/upd/skip
-        running counts become the amber tally (``err`` joins only when it fires —
+        running counts become the metric tally (``err`` joins only when it fires —
         a non-zero error count surfaces as the row's ``✗`` glyph, the count itself
         staying on the uniform metric thread); ``total or None`` lets a zero-total
         adapter draw the indeterminate sweep rather than a ``0/0`` bar.
@@ -193,7 +193,7 @@ class _IngestTextRenderer:
             if h.get("conversations") or h.get("prompts")
             or h.get("responses") or h.get("tool_calls")
         ]
-        # The per-adapter counts join the amber metric thread, consistent with the
+        # The per-adapter counts join the metric thread, consistent with the
         # query/peek lists; the adapter name stays plain (the row label) and the
         # totals recap below stays muted (a sentence, not a single headline figure).
         cols = [

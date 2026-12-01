@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 229 | 4045 |
+| `tests/` | 232 | 4084 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 22 | 112 |
 | `tests/cli/` | 32 | 716 |
@@ -337,7 +337,10 @@ docstring so its row is meaningful.
 | [test_tags_temporal.py](test_tags_temporal.py) | 5 | Tests for list_tags temporal filtering. |
 | [test_target_ref.py](test_target_ref.py) | 27 | Tests for TargetRef — the unified parse → resolve → alias tag-target layer. |
 | [test_temporal_weighting.py](test_temporal_weighting.py) | 17 | Tests for temporal weighting in search.py. |
-| [test_theme.py](test_theme.py) | 15 | Tests for siftd.output.theme — the bespoke "warm obsidian" palette + domain styles. |
+| [test_terminal_bg.py](test_terminal_bg.py) | 20 | Tests for ``ui.theme = auto``'s background detection. |
+| [test_theme.py](test_theme.py) | 29 | Tests for siftd.output.theme — the bath palettes (night/day) + domain styles. |
+| [test_theme_contrast.py](test_theme_contrast.py) | 3 | Contrast ratchet for the bath palettes — APCA Lc, not WCAG. |
+| [test_theme_tokens.py](test_theme_tokens.py) | 2 | Parity: the CLI's copy of the web identity's tokens equals ``ui/app.tamber``. |
 | [test_tool_alias_upgrade.py](test_tool_alias_upgrade.py) | 4 | A declared tool alias takes over from the self-alias an earlier ingest created. |
 | [test_tool_presenters.py](test_tool_presenters.py) | 39 | Tests for painted bridge tool-specific presenters and fidelity integration. |
 | [test_transcript_tags.py](test_transcript_tags.py) | 3 | WS3: element tag chips in CLI conversation-detail transcripts. |

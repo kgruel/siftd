@@ -7,8 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The terminal's default theme is now **night** (or **day** on a light terminal),
+  carrying the web UI's identity: only what you asked for glows, numbers no longer
+  do, and a model's colour names its lab. `ui.theme = "obsidian"` restores the old
+  warm palette; `"siftd"` still resolves to it.
+
 ### Added
 
+- `ui.theme = "auto"` (the new default) follows the terminal's background, asking
+  it once at startup via `COLORFGBG`/OSC 11 under a 100 ms ceiling, only when
+  colour is on and a TTY is attached. Any unclear answer falls back to night;
+  `SIFTD_DEBUG_THEME=1` reports the verdict and its cost.
 - A global `--color auto|always|never` flag forces colour on or off regardless of
   TTY detection (`always` also overrides `NO_COLOR`); `SIFTD_ASCII=1`/`ui.ascii =
   true` forces ASCII glyphs the same way (`=0`/`false` forces Unicode even where

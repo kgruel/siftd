@@ -24,7 +24,7 @@ All keys can be managed via `siftd config set <key> <value>`.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `theme` | string | `siftd` | Terminal colour theme (values: siftd, nord); terminal only — does not affect the web UI |
+| `theme` | string | `auto` | Terminal colour theme (values: auto, night, day, obsidian, nord); auto follows the terminal's background, falling back to night; terminal only — does not affect the web UI |
 | `ascii` | bool | — | Force ASCII glyphs instead of Unicode, overriding TTY/locale detection (same effect as SIFTD_ASCII=1; unset auto-detects) |
 
 ## [embed]
@@ -200,11 +200,13 @@ and width — in one place:
 
 | Setting | Kind | Effect |
 |---------|------|--------|
-| `ui.theme` | config | Colour palette (`siftd` or `nord`); see the [ui] table above. |
+| `ui.theme` | config | Colour palette (`auto`, `night`, `day`, `obsidian`, `nord`); `auto` follows the terminal's background. See the [ui] table above. |
 | `ui.ascii` | config | Force ASCII glyphs instead of Unicode; see the [ui] table above. |
 | `--color auto\|always\|never` | CLI flag | Force colour on/off regardless of TTY/`NO_COLOR` (`auto` is the default: colour on a TTY, off when piped). |
 | `NO_COLOR` | env | Disables colour even on a TTY when set to any non-empty value (https://no-color.org). Overridden by an explicit `--color`. |
 | `SIFTD_ASCII` | env | Force ASCII glyphs instead of Unicode (`1`/`true` to force on, `0`/`false` to force off); overrides `ui.ascii`. |
+| `SIFTD_DEBUG_THEME` | env | With `ui.theme = "auto"`, print the detected background (`light`/`dark`/`undetermined`) and how long the query took to stderr. |
+| `COLORFGBG` | env | Read by `ui.theme = "auto"` (set by some terminals): a background index of 7 or 15 means a light background, and skips the terminal query entirely. |
 | `COLUMNS` / `LINES` | env | Pin the terminal width/height siftd renders to (tables, help, live progress), overriding the detected size. |
 
 Without an explicit override, siftd degrades to ASCII glyphs automatically

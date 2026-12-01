@@ -200,7 +200,7 @@ class TestSchema:
     def test_get_schema_default(self):
         from siftd.config import get_schema_default
 
-        assert get_schema_default("ui.theme") == "siftd"
+        assert get_schema_default("ui.theme") == "auto"
         assert get_schema_default("embed.backend") is None  # known key, no default
         assert get_schema_default("totally.unknown.key") is None
 

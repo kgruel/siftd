@@ -25,7 +25,7 @@ Usage mirrors ``LiveRegion`` (the CLI branches once on ``active``)::
         else:
             run_work(on_progress=plain_print)      # caller's plain path
 
-``tally`` cells render as the amber ``metric`` thread (the dc.html ``kept 37``);
+``tally`` cells render as the ``metric`` thread (the dc.html ``kept 37``);
 the degrade gate, throttle, ASCII degradation and NO_COLOR stripping all come
 from ``LiveRegion`` / the ambient theme, unchanged.
 """
@@ -364,6 +364,8 @@ class ProgressConsumer:
     def _steps_block(self, items: list[_GroupState]) -> Block:
         from painted import current_icons, current_palette, join_vertical
 
+        from siftd.output.theme import live_style
+
         pal = current_palette()
         ic = current_icons()
         rows = []
@@ -371,7 +373,7 @@ class ProgressConsumer:
         for g in items:
             text = g.message or g.label
             if g.status == "progress":
-                rows.append(text_row([(f"  {spinner_glyph(frame)} ", pal.accent), (f"{text}...", pal.muted)]))
+                rows.append(text_row([(f"  {spinner_glyph(frame)} ", live_style()), (f"{text}...", pal.muted)]))
             elif g.status == "error":
                 rows.append(text_row([(f"  {ic.error} ", pal.error), (text, None)]))
             elif g.status == "skipped":
@@ -384,7 +386,7 @@ class ProgressConsumer:
         from painted import current_icons, current_palette, join_vertical
 
         from siftd.output.terminal import term_width
-        from siftd.output.theme import domain_styles
+        from siftd.output.theme import body_style, domain_styles, live_style
 
         pal = current_palette()
         ic = current_icons()
@@ -440,7 +442,7 @@ class ProgressConsumer:
 
         rows = []
         for g in items:
-            # Trailing tally cells: amber metric thread (the dc.html "kept 37"),
+            # Trailing tally cells: the metric thread (the dc.html "kept 37"),
             # each value right-aligned to its column's shared width. A free
             # mapping — every cell is formatted; nobody branches on keys.
             segments: list[tuple[str, Style | None]] = []
@@ -466,7 +468,7 @@ class ProgressConsumer:
                 rows.append(bar_row(
                     g.label, 1.0, label_width=label_width, bar_width=bar_width,
                     segments=[*lead, *segments], glyph=ic.ok, glyph_style=pal.success,
-                    label_style=pal.muted, fill_style=ds.metric,
+                    label_style=pal.muted, fill_style=live_style(),
                     filled_char="━", empty_char="─",
                 ))
             elif g.total is None:
@@ -481,7 +483,7 @@ class ProgressConsumer:
                 rows.append(sweep_row(
                     g.label, frame, label_width=label_width, bar_width=bar_width,
                     segments=tail, glyph=glyph, glyph_style=gstyle,
-                    label_style=pal.muted, fill_style=ds.metric,
+                    label_style=pal.muted, fill_style=live_style(),
                     filled_char="━", empty_char="─",  # match the determinate thin rule
                 ))
             elif g.status == "error":
@@ -489,7 +491,7 @@ class ProgressConsumer:
                 rows.append(bar_row(
                     g.label, (g.index or 0) / g.total, label_width=label_width, bar_width=bar_width,
                     segments=[*lead, *segments], glyph=ic.error, glyph_style=pal.error,
-                    label_style=pal.muted, fill_style=ds.metric,
+                    label_style=pal.muted, fill_style=live_style(),
                     filled_char="━", empty_char="─",
                 ))
             else:
@@ -500,8 +502,8 @@ class ProgressConsumer:
                     segments=self._in_flight_tail(
                         g, [*lead, *segments], frame, label_width + 2 + bar_width, width,
                     ),
-                    label_style=pal.muted, frame=frame, fill_style=ds.metric,
-                    empty_style=pal.muted, shimmer_style=ds.metric_strong,
+                    label_style=pal.muted, frame=frame, fill_style=live_style(),
+                    empty_style=pal.muted, shimmer_style=body_style(),
                     filled_char="━", empty_char="─",  # a thin rule, not a full block
                 ))
         return join_vertical(*rows)
@@ -525,7 +527,9 @@ class ProgressConsumer:
         from painted.core._text_width import display_width
 
         pal = current_palette()
-        tail: list[tuple[str, Style | None]] = [*segments, ("  ", None), (spinner_glyph(frame), pal.accent)]
+        from siftd.output.theme import live_style
+
+        tail: list[tuple[str, Style | None]] = [*segments, ("  ", None), (spinner_glyph(frame), live_style())]
         if g.message:
             # bar_row adds a leading "  " before the segments; keep one column spare.
             room = width - used - 2 - sum(display_width(t) for t, _ in tail) - 2

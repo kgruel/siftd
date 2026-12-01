@@ -106,17 +106,18 @@ def test_done_renders_a_full_bar_and_ok_glyph_even_after_a_sweep():
 
 
 def test_determinate_in_flight_carries_the_shimmer_tier():
-    # The dc.html loading + sweep: an in-flight determinate bar gets the brighter
-    # metric_strong window over the dim metric fill (the theme is applied by the
-    # autouse fixture).
-    from siftd.output.theme import domain_styles
+    # The dc.html loading + sweep: an in-flight determinate bar is the LIVE role's
+    # fill with the body tone sweeping across it. A progress bar is chrome in
+    # motion, so it takes the live role and never the kept glow (the theme is
+    # applied by the autouse fixture).
+    from siftd.output.theme import body_style, kept_style, live_style
 
-    ds = domain_styles()
     c = ProgressConsumer(shape="bars", bar_width=24, label_width=8)
     c.feed(ProgressEvent(group="claude", index=12, total=24))
     fgs = {cell.style.fg for row in c._block()._rows for cell in row}
-    assert ds.metric_strong.fg in fgs  # the shimmer window is present
-    assert ds.metric.fg in fgs  # riding the dim fill
+    assert body_style().fg in fgs   # the shimmer window is present
+    assert live_style().fg in fgs   # riding the live fill
+    assert kept_style().fg not in fgs  # chrome never glows
 
 
 def test_bars_error_status_shows_error_glyph():

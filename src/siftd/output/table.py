@@ -59,11 +59,16 @@ class Col:
     has no notion of. ``fill=True`` marks the single free-text column that flexes
     to the leftover budget; ``ellipsis_left`` keeps the *tail* when that cell is
     truncated, so a dash-encoded workspace leaf (``…Code/siftd-7``) survives.
+
+    ``style`` is one Style for the column, or a callable taking the row item — a
+    column whose colour is DATA, not decoration (a model's lab ore), can only be
+    resolved per row, and resolving it here keeps that knowledge in the column
+    spec rather than forcing the caller to pre-style its cells.
     """
 
     header: str
     cell: Callable[[Any], str]
-    style: Style | None = None
+    style: Style | Callable[[Any], Style | None] | None = None
     align: Align | None = None  # None → START
     fill: bool = False
     min_width: int | None = None
@@ -125,7 +130,10 @@ def render_table(
     from painted import Align, Line, Span, Style
     from painted.views import AUTO, Column, EllipsisSide, Fill, Overflow, TableState, table
 
-    style_for = lambda c: c.style if c.style is not None else Style()  # noqa: E731
+    def style_for(c: Col, item) -> Style:
+        style = c.style(item) if callable(c.style) else c.style
+        return style if style is not None else Style()
+
     align_for = lambda c: c.align if c.align is not None else Align.START  # noqa: E731
 
     label = (lambda h: h) if verbatim_headers else header_label
@@ -143,7 +151,7 @@ def render_table(
     ]
 
     rows: list[list[Line]] = [
-        [_styled_line(c.cell(item), style_for(c)) for c in cols] for item in items
+        [_styled_line(c.cell(item), style_for(c, item)) for c in cols] for item in items
     ]
 
     state = TableState().with_count(len(rows)).with_visible(len(rows))
@@ -178,12 +186,11 @@ def render_string_table(
     first named dropped first (``Col.drop_rank`` on the spec path).
 
     For callers that only have strings (``report`` SQL results, ``adapters``,
-    ``doctor --list``): numeric columns right-align and carry the amber ``metric``
-    role (consistent with the ``Col``-spec ``render_table`` path, where a count is
-    gilded), and the widest *non-numeric* column is the flex (``Fill``) candidate
+    ``doctor --list``): numeric columns right-align and carry the ``metric``
+    role (consistent with the ``Col``-spec ``render_table`` path), and the widest *non-numeric* column is the flex (``Fill``) candidate
     so free text — never a quantity — absorbs any overflow. An all-numeric table
     gets no flex column (every column sizes to content). The same ``_is_numeric_col``
-    inference drives both the right-align and the metric hue; text cells render
+    inference drives both the right-align and the metric role; text cells render
     verbatim (no styling guessed onto them).
     """
     from painted import Align

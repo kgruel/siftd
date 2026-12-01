@@ -11,10 +11,10 @@ The grammar (the contract already in ``theme.py`` — see the design concept):
 - **the mark leads every surface** — the ``sift▪d`` lockup with the gold grain,
   carrying the version at the root and a ``›`` breadcrumb on every command below;
 - **structure pops by weight** — group labels, the breadcrumb's command, and a
-  sub-command name take bold cream (``palette.text.merge(palette.accent)``), never
-  a hue;
-- **literal tokens take the warm hue** — flags and the typed ``Run '… --help'``
-  command in terracotta (``domain_styles().code``);
+  sub-command name take the body tone + weight
+  (``palette.text.merge(palette.accent)``), never a hue;
+- **literal tokens take the literal role** — flags and the typed ``Run '… --help'``
+  command ride ``domain_styles().code``;
 - **metavars and help recede** — secondary (``domain_styles().summary``);
 - **connective tissue is muted** — ``usage:``, the breadcrumb chevron, the footer
   framing. (The design concept spends a *fainter* grey still on defaults/comments;
@@ -50,7 +50,7 @@ class OptionRow:
     ``token`` is the comma-joined option strings (``-w, --workspace``) or, for a
     positional, its metavar (``conversation_id``). ``metavar`` is the value
     placeholder for an option that takes one (``SUBSTR``, ``[FILTER]``), else
-    empty. They are styled apart — token terracotta, metavar secondary — so the
+    empty. They are styled apart — token on the literal role, metavar secondary — so the
     left column reads ``flag METAVAR`` in two roles.
     """
 
@@ -266,8 +266,8 @@ class _AnsiBuffer(io.StringIO):
 
     argparse needs ``format_help`` to return a string, so the page is rendered into
     a buffer. painted keys colour depth off the buffer's ``isatty()`` — a plain
-    buffer reports ``False`` → ``ColorDepth.NONE`` → forced-ANSI downsamples cream
-    to white(37), gold to yellow(33), and mid-tones to a malformed ``\\x1b[38m`` that
+    buffer reports ``False`` → ``ColorDepth.NONE`` → forced-ANSI downsamples the body
+    tone to white(37), the metric tier to yellow(33), and mid-tones to a malformed ``\\x1b[38m`` that
     terminals render as the default (grey) foreground — the washed-out help. We only
     use this when the *destination* is already a colour TTY (``should_use_ansi``), so
     deferring to painted's env-based detection (``COLORTERM``/``TERM``) yields the
@@ -472,7 +472,7 @@ def _groups_block(groups: tuple[Group, ...], width: int):
 
 
 def _group_block(group: Group, width: int, *, min_left: int = 0):
-    """One group: a bold-cream label over its aligned, wrapping rows."""
+    """One group: a body-tone bold label over its aligned, wrapping rows."""
     from painted import join_vertical
 
     from siftd.output.row import row_line
@@ -497,8 +497,8 @@ def _group_block(group: Group, width: int, *, min_left: int = 0):
 
 
 def _style_help(text: str, ds) -> list[tuple[str, object]]:
-    """Split a help string into styled segments: flags terracotta, ``(default …)``
-    faint, the rest secondary.
+    """Split a help string into styled segments: flags on the literal role,
+    ``(default …)`` faint, the rest secondary.
 
     A literal token a user could type back (a long ``--flag``) takes the warm
     literal hue inside prose; a trailing ``(default …)`` recedes to the faint tier;
@@ -639,8 +639,8 @@ def _style_example(ln: str, ds) -> list[tuple[str, object]]:
     """Tokenize one example command line into styled segments.
 
     ``$`` prompt teal, a trailing ``# comment`` (set off by 2+ spaces) faint, flags
-    (``--long`` / ``-x``) terracotta, and everything else — the command, its args,
-    quoted strings — cream. Whitespace is preserved verbatim so the hand-aligned
+    (``--long`` / ``-x``) on the literal role, and everything else — the command, its
+    args, quoted strings — the body tone. Whitespace is preserved verbatim so the hand-aligned
     comment columns stay put.
     """
     import re
@@ -659,7 +659,7 @@ def _style_example(ln: str, ds) -> list[tuple[str, object]]:
         elif tok.startswith("--") or (len(tok) >= 2 and tok[0] == "-" and tok[1].isalpha()):
             segs.append((tok, ds.code))
         else:
-            segs.append((tok, ds.assistant))  # command, args, strings — cream
+            segs.append((tok, ds.assistant))  # command, args, strings — body tone
     if comment:
         segs.append((comment, ds.faint))
     return segs

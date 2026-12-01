@@ -34,7 +34,7 @@ GUTTER_COLS = 2
 def gutter_event_kind(kind: str, payload: dict) -> tuple[str, Style]:
     """Map a narrative line's kind to its gutter ``(glyph, style)``.
 
-    The siftd-authored ``GutterFn``: ``user`` is bright cream (the human turn),
+    The siftd-authored ``GutterFn``: ``user`` is the body tone (the human turn),
     ``assistant`` recedes to the secondary weight, ``thinking`` is a distinct
     lighter ``·`` (skippable reasoning), and a ``tool`` line takes its outcome —
     ``✓`` teal pass / ``✗`` red fail — read from ``payload["status"]``. ``ascii``
@@ -48,7 +48,7 @@ def gutter_event_kind(kind: str, payload: dict) -> tuple[str, Style]:
     p = current_palette()
     a = bool(payload.get("ascii"))
 
-    # ds.assistant is the bright body cream; ds.label/ds.summary the recessed
+    # ds.assistant is the body substrate; ds.label/ds.summary the recessed
     # secondary — so the user mark reads brightest and assistant/thinking recede.
     if kind == "user":
         return ("*" if a else "▪"), ds.assistant
