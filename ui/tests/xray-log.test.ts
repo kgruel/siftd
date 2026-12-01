@@ -332,6 +332,36 @@ test('sittings: where the person went away 45 minutes or more, the record stops,
   expect(xrayOf(conv([{ ms: null }]), 348, 600).sittings).toBe('1 sitting');
 });
 
+test('a prompt nobody answered says NO RESPONSE, and neither ends a sitting nor opens a gap, though stamped after the next prompt (X15, X16)', () => {
+  // Five turns 10 minutes apart; the third nobody answered (no response, no end), as the server sends it.
+  const shape = (late: number) => {
+    const c = conv([{ ms: 60_000 }, { ms: 60_000 }, { ms: null, ctx: null, cost: null, models: [] }, { ms: 60_000 }, { ms: 60_000 }]);
+    const r = c.turn_metrics.rows as any[];
+    Object.assign(r[2], { responses: 0, ended_at: null, duration_ms: null });
+    // Its stamp `late` ms after the next prompt's (01M8G6PN's turn 39 is stamped 17:12:22, its turn 40 17:10:36).
+    r[2].started_at = new Date(Date.parse(r[3].started_at) + late).toISOString();
+    return c;
+  };
+  for (const late of [106_000, 3 * 3_600_000]) {
+    const v = xrayOf(shape(late), 348, 600);
+    // No AWAY, and the foot reads one sitting whatever the late stamp says.
+    expect([late, v.tops.filter((t) => t.kind === 'away').length, v.sittings.split(' · ')[0]]).toEqual([late, 0, '1 sitting']);
+    expect(v.read[2]!.said).toBe('no response');
+    expect(v.read[2]!.calls).toBe('');
+    expect([v.read[1]!.said, v.read[3]!.said]).toEqual(['', '']);
+  }
+  // A true gap across it is measured from the last turn that ended, and named on the next turn that began.
+  const c = shape(0);
+  const r = c.turn_metrics.rows as any[];
+  const t3 = Date.parse(r[1].started_at) + 60_000 + 4 * 3_600_000;
+  r[2].started_at = new Date(Date.parse(r[1].started_at) + 5 * 60_000).toISOString();
+  r[3].started_at = new Date(t3).toISOString();
+  r[4].started_at = new Date(t3 + 600_000).toISOString();
+  const v = xrayOf(c, 348, 600);
+  expect(v.tops.map((t) => [t.turn, t.name])).toEqual([[3, 'AWAY 4H']]);
+  expect(v.sittings.startsWith('2 sittings')).toBe(true);
+});
+
 test('every break drawn can be stepped to, named or not; none is drawn within 8 px of another top\'s rule', () => {
   // Nine sittings in 40 turns on a short box: their names cannot all fit, their breaks are all drawn and all stops.
   const specs = Array.from({ length: 40 }, () => ({ ms: 60_000 } as Spec));

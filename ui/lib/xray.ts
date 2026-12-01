@@ -257,13 +257,18 @@ export const AWAY_MS = 45 * 60_000;
 
 export interface Gap { turn: number; ms: number }
 
-/** The gaps in the record: before each turn that began `AWAY_MS` or more after the last turn ended. */
+/** A prompt nobody answered (no response, nothing recorded after it: a compaction's summary, a prompt left): it began,
+ *  but it never ended, and its stamp may be later than the next turn's (the order is the recorded order). */
+export const unanswered = (r: TurnMetric | undefined): boolean => r !== undefined && r.responses === 0 && r.duration < 0;
+
+/** The gaps in the record: before each turn that began `AWAY_MS` or more after the last turn that ended. A prompt
+ *  nobody answered neither ends a sitting nor opens a gap (X16): the turns either side are measured against each other. */
 export function gapsOf(rows: (TurnMetric | undefined)[], starts: number[]): Gap[] {
   const out: Gap[] = [];
   let end = 0;
   rows.forEach((r, t) => {
     const at = r?.at || starts[t] || 0;
-    if (at <= 0) return;
+    if (at <= 0 || unanswered(r)) return;
     if (end > 0 && at - end >= AWAY_MS) out.push({ turn: t, ms: at - end });
     end = Math.max(end, at + Math.max(0, r?.duration ?? 0));
   });
@@ -578,8 +583,10 @@ export function xrayOf(conv: any, w = DEFAULT_W, h = DEFAULT_H, offset = 0, link
     const at = r?.at || Date.parse(String(turns[t]?.timestamp ?? '')) || 0;
     const out = readOf(r, calls[t], t === 0 ? (r?.models ?? []) : prevModels, at, offset, costBasis);
     out.top = named.get(t) ?? '';
-    if (replies.get(r) === 'none') {
-      out.said = 'no model reply';
+    // Why a turn has nothing measured: only the harness answered (X10), or nothing did (X15).
+    const said = replies.get(r) === 'none' ? 'no model reply' : unanswered(r) ? 'no response' : '';
+    if (said !== '') {
+      out.said = said;
       if (out.calls === 'no calls') out.calls = '';
     }
     if (r && r.models.length > 0) prevModels = r.models;
