@@ -902,41 +902,48 @@ class TestSearchModeWireContract:
         assert "siftd embed" in body["error"]
         assert "--rebuild" not in body["error"]
 
-    def test_install_nudge_honors_explicit_requested_mode_on_the_wire(self, tmp_path, monkeypatch):
-        """I7 over HTTP: a delegated search that explicitly chose fts must not be
-        nudged to install embeddings, but one that only resolved to fts because
-        the CLIENT had no embeddings (requested 'auto') still should be — and the
-        server, with no embeddings of its own either, can only tell the two
-        apart from the ``requested_mode`` wire field (the fix under test).
-        """
+    def test_delegated_search_preserves_literal_choice_and_accepts_legacy_peers(self, tmp_path, monkeypatch, capsys):
+        """I7: an auto-to-FTS resolution is not an explicit request for FTS."""
+        import json
+
+        from siftd.cli import main
+        monkeypatch.setattr("siftd.api.embeddings_available", lambda: False)
         monkeypatch.setattr("siftd.embeddings.availability.embeddings_available", lambda: False)
+        monkeypatch.setattr("siftd.serve.delegation.can_delegate", lambda **_: True)
         db, _ = _make_multi_turn_db(tmp_path / "team.db")
-        app = create_app(db_path=db, auth_config=None)
-        with TestClient(app) as client:
-            explicit = client.get(
-                "/api/v1/search",
-                params={"q": "alpha", "mode": "fts", "requested_mode": "fts"},
-            )
-            resolved = client.get(
-                "/api/v1/search",
-                params={"q": "alpha", "mode": "fts", "requested_mode": "auto"},
-            )
-            older_client = client.get(
-                "/api/v1/search",
-                params={"q": "alpha", "mode": "fts"},  # no requested_mode at all
-            )
-        assert explicit.status_code == resolved.status_code == older_client.status_code == 200
+        with TestClient(create_app(db_path=db, auth_config=None)) as client:
+            seen = []
+            legacy_server = False
 
-        def _nudged(resp) -> bool:
-            caveats = resp.json().get("caveats") or []
-            return any(c.get("check") == "search-mode-degraded" for c in caveats)
+            def transport(op):
+                wire = op.to_wire()
+                assert wire["mode"] == "fts"
+                assert "requested_mode" not in op.to_local()
+                seen.append(wire["requested_mode"])
+                if legacy_server:
+                    # Simulate an older server ignoring the unrecognized query field.
+                    wire.pop("requested_mode")
+                response = client.get(op.path, params=wire)
+                assert response.status_code == 200, response.text
+                return response.json()
 
-        assert _nudged(explicit) is False, "explicit fts must never be sold embeddings"
-        assert _nudged(resolved) is True, "an auto request resolved to fts should still be nudged"
-        # An older client that never sent requested_mode falls back to treating
-        # the resolved `mode` it sent as the literal choice — the pre-fix
-        # behavior, preserved for backward compat.
-        assert _nudged(older_client) is False
+            def nudged(body):
+                assert body["mode"] == "fts"
+                return any(c["check"] == "search-mode-degraded" for c in body["caveats"])
+
+            monkeypatch.setattr("siftd.serve.delegation.try_serve", transport)
+            for requested, legacy_server, expected in [
+                ("fts", False, False), ("auto", False, True), ("auto", True, False),
+            ]:
+                assert main(["--db", str(db), "search", "--mode", requested, "alpha", "--json"]) == 0
+                out, _ = capsys.readouterr()  # The in-process HTTP server logs to stderr.
+                assert nudged(json.loads(out)) is expected
+            assert seen == ["fts", "auto", "auto"]
+
+            # An older client sends only the resolved mode; keep the pre-fix behavior.
+            older_client = client.get("/api/v1/search", params={"q": "alpha", "mode": "fts"})
+            assert older_client.status_code == 200
+            assert nudged(older_client.json()) is False
 
 
 class TestEventDetailRoute:
