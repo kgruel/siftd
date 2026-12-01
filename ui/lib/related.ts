@@ -56,10 +56,7 @@ export const related: Sources['related'] = async ([id, offset, epoch]) => {
  *  list for the whole app); then the task its parent gave an agent; then nothing. Never the workspace, which stands in
  *  its own column beside it. */
 export function relatedTitle(c: Pick<Conversation, 'opening' | 'agentNote' | 'name'>): string {
-  // The list names a tag bare (`<teammate-message>`); the archive's carries attributes (`<teammate-message
-  // teammate_id="team-lead" …>`), so a leading tag is read without them.
-  const head = c.opening.trimStart().replace(/^<([a-z][\w-]*)\s[^>]*>/i, '<$1>');
-  const said = c.opening !== '' && !isPreamble(head) ? c.opening : c.agentNote.trim();
+  const said = c.opening !== '' && !isPreamble(c.opening) ? c.opening : c.agentNote.trim();
   return said === c.name ? '' : said;
 }
 
