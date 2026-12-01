@@ -1,7 +1,9 @@
 // A big stand-in for `siftd serve --ui <dist>`: the static files of a build plus
 // the JSON API the UI reads, on one origin, over a deterministic synthetic archive.
-//   bun ui/tools/standin.ts --n 20000 --dist ui/dist.next --port 8794 [--seed 7] [--no-index]
+//   bun ui/tools/standin.ts --n 20000 --dist ui/dist.next --port 8794 [--seed 7] [--no-index] [--empty 590] [--pending 40]
 // --no-index: /api/v1/atlas answers status "no_index" (and /related too), so the empty sheet can be captured.
+// --empty, --pending: the atlas leaves that many conversations unplaced, drawn by id: the empty have no exchange
+// to embed (`index.conversations_empty`), the pending wait for `siftd embed`; /related answers `not_indexed` for both.
 // No Math.random, no clock: "now" is fixed, so the same flags give the same bytes.
 import { existsSync, statSync } from 'node:fs';
 import { join, normalize, resolve, sep } from 'node:path';
@@ -18,6 +20,7 @@ const PORT = Number(flag('port', '8794'));
 const SEED = Number(flag('seed', '7'));
 const DIST = resolve(flag('dist', 'ui/dist'));
 const NO_INDEX = args.includes('--no-index');
+const HELD = { empty: Math.max(0, Math.floor(Number(flag('empty', '0')))), pending: Math.max(0, Math.floor(Number(flag('pending', '0')))) };
 const NOW = Date.parse('2026-11-28T12:00:00Z');
 
 // ---- PRNG ----------------------------------------------------------------
@@ -259,7 +262,7 @@ const dctx: DCtx = {
 };
 const asD = (c: Conv) => c as DConv;
 const atlasConvs = CORPUS.map((c) => ({ id: c.id, workspace: c.workspace, harness: c.harness, title: c.opening, parent: c.parent?.id ?? null }));
-const wave2 = atlasHandlers({ convs: () => atlasConvs, seed: SEED, noIndex: NO_INDEX, json: (b, st) => json(b, st) });
+const wave2 = atlasHandlers({ convs: () => atlasConvs, seed: SEED, noIndex: NO_INDEX, held: HELD, json: (b, st) => json(b, st) });
 
 // ---- API ------------------------------------------------------------------
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });

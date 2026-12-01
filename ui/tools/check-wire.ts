@@ -55,13 +55,19 @@ async function main() {
     ok(isStr(A.hint) && A.hint.length > 0, 'a hint says what to run');
     ok(Object.values(A.points).every((v) => Array.isArray(v) && v.length === 0), 'every points array is empty');
     ok(Array.isArray(A.clusters) && A.clusters.length === 0, 'clusters is []');
-    ok(A.unplaced && A.unplaced.count === 0, 'unplaced.count is 0');
+    // Nothing is placed: the server lists every conversation as unplaced (none while `building`).
+    ok(isInt(A.unplaced?.count) && Array.isArray(A.unplaced?.ids) && A.unplaced.ids.length === A.unplaced.count, 'unplaced.count is the length of unplaced.ids');
+    if (A.index) ok(!isInt(A.index.conversations_empty) || A.index.conversations_indexed + A.index.conversations_empty <= A.index.conversations_total, 'indexed + empty <= total');
   } else {
     ready = true;
     const P = A.points, n: number = P.ids.length;
     atlasIds = new Set(P.ids);
-    keysOf(A.index, ['built_at', 'model', 'dimension', 'conversations_indexed', 'conversations_total', 'chunks'], 'index');
-    ok(isIso(A.index.built_at) && isStr(A.index.model) && isInt(A.index.dimension) && isInt(A.index.conversations_indexed) && isInt(A.index.conversations_total) && isInt(A.index.chunks), 'index fields have their types');
+    keysOf(A.index, ['built_at', 'model', 'dimension', 'conversations_indexed', 'conversations_empty', 'conversations_total', 'chunks'], 'index');
+    const I = A.index;
+    ok(isIso(I.built_at) && isStr(I.model) && isInt(I.dimension) && isInt(I.conversations_indexed) && isInt(I.conversations_empty) && isInt(I.conversations_total) && isInt(I.chunks), 'index fields have their types');
+    // The empty have no exchange to embed: never placed, so among the unplaced; what is left is what `siftd embed` would place.
+    ok(I.conversations_indexed + I.conversations_empty <= I.conversations_total, `indexed + empty <= total (${I.conversations_indexed} + ${I.conversations_empty} of ${I.conversations_total})`);
+    ok(I.conversations_empty >= 0 && I.conversations_empty <= A.unplaced?.count, `the empty are among the unplaced (${I.conversations_empty} of ${A.unplaced?.count})`);
     keysOf(A.layout, ['method', 'version', 'k', 'epochs', 'seed', 'survey', 'surveyed_at', 'placed_later', 'neighbours_kept'], 'layout');
     const L = A.layout;
     ok(isStr(L.method) && isInt(L.version) && isInt(L.k) && isInt(L.epochs) && isInt(L.seed) && isStr(L.survey) && L.survey.length > 0 && isIso(L.surveyed_at) && isInt(L.placed_later), 'layout fields have their types');
