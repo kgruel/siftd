@@ -117,9 +117,9 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 232 | 4095 |
+| `tests/` | 232 | 4096 |
 | `tests/adapters/` | 24 | 509 |
-| `tests/architecture/` | 22 | 112 |
+| `tests/architecture/` | 22 | 111 |
 | `tests/cli/` | 32 | 716 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
@@ -268,7 +268,7 @@ docstring so its row is meaningful.
 | [test_probe.py](test_probe.py) | 33 | Conservation probe (scripts/probe.py): native raw-file counts vs parse() output. |
 | [test_progress.py](test_progress.py) | 5 | Tests for the ProgressEvent contract (domain/progress.py). |
 | [test_progress_producers.py](test_progress_producers.py) | 9 | Producer-side contract tests for the ProgressEvent stream (base lane). |
-| [test_progress_view.py](test_progress_view.py) | 32 | Tests for the generic ProgressEvent consumer (output/progress_view.py). |
+| [test_progress_view.py](test_progress_view.py) | 33 | Tests for the generic ProgressEvent consumer (output/progress_view.py). |
 | [test_push_error_mapping.py](test_push_error_mapping.py) | 5 | I1 — push failures surface a structured, actionable error (client side). |
 | [test_push_windowing.py](test_push_windowing.py) | 22 | HTTP push batching, progress, retry and capability negotiation. |
 | [test_queries.py](test_queries.py) | 30 | Tests for storage/queries.py correctness and efficiency. |
@@ -394,7 +394,7 @@ docstring so its row is meaningful.
 
 | File | Tests | Summary |
 |------|-------|---------|
-| [architecture/test_byte_formatting.py](architecture/test_byte_formatting.py) | 2 | `cli/` and `doctor/` format byte counts through one place: `fmt_bytes`. |
+| [architecture/test_byte_formatting.py](architecture/test_byte_formatting.py) | 1 | Ratchet literal binary-unit divisions that could bypass fmt_bytes. |
 | [architecture/test_content_index_pairing.py](architecture/test_content_index_pairing.py) | 5 | Every writer of ``event_content`` is declared, and each names the function that writes its index. |
 | [architecture/test_contracts.py](architecture/test_contracts.py) | 9 | CLI behavior contract tests. |
 | [architecture/test_csp_fitness.py](architecture/test_csp_fitness.py) | 6 | CSP fitness functions (T1 + T2 of docs/guides/serve-browser-testing.md). |

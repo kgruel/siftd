@@ -8,7 +8,6 @@ from datetime import tzinfo
 from pathlib import Path
 
 from siftd.dateparse import to_utc
-from siftd.domain.progress import ByteCount
 from siftd.domain.search_types import MATCH_CLOSE, MATCH_OPEN
 from siftd.domain.stats import ConversationTokenCoverage
 from siftd.output.terminal import prefers_ascii as prefers_ascii
@@ -212,14 +211,13 @@ def fmt_duration(seconds: float) -> str:
 
 
 def fmt_bytes(n: int) -> str:
-    """Format a byte count for display: 954408960 -> '910.2 MiB'.
-
-    The one formatter for every byte quantity the CLI surfaces — db size,
-    backup/vacuum/restore/slice totals, embed index size, the freelist check
-    — delegating to ``ByteCount`` (the push/pull tally's own humanizer) so the
-    rule lives in exactly one place regardless of which layer renders it.
-    """
-    return str(ByteCount(n))
+    """Format a byte count with binary units (distinct from config's SI MB)."""
+    size = float(n)
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if size < 1024:
+            return f"{n} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} TiB"
 
 
 def fmt_timestamp(

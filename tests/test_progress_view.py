@@ -433,6 +433,18 @@ def test_plain_sink_prints_resolutions_and_throttles_progress():
     assert "embed" in lines[0] and "64/640" in lines[0]
 
 
+def test_bytes_are_formatted_on_both_progress_tiers():
+    from siftd.domain.progress import ByteCount
+
+    lines = []
+    consumer = ProgressConsumer(heartbeat=None, plain=lines.append)
+    size = ByteCount(2048)
+    consumer.feed(ProgressEvent(group="copy", tally={"copied": size, "files": 2}))
+    assert str(size) == "2048"  # domain values retain ordinary numeric behavior
+    assert "copied 2.0 KiB" in lines[0]
+    assert "copied 2.0 KiB" in _render(consumer._block())
+
+
 def test_plain_steps_print_each_distinct_phase():
     """Step phases are a handful of discrete stages, so none are rate-limited."""
     lines: list[str] = []

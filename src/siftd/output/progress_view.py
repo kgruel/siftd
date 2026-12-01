@@ -1,33 +1,7 @@
-"""The generic ``ProgressEvent`` consumer — one renderer for every action bar.
+"""Render ProgressEvents as grouped bars or a step log.
 
-The companion to ``domain.progress``: where that defines the contract every
-long-running command emits, this reads the stream and paints it. It is the
-single ``LiveRegion``-driven consumer the dissolution promised — new commands
-stop inventing a progress shape and a bespoke plain branch; they emit
-``ProgressEvent``\\s and hand ``feed`` to their producer.
-
-A consumer is a switch over the two proven block **shapes** (no new painted
-primitives — it composes ``output.live``'s row builders):
-
-  - ``"bars"`` — stacked, one ``bar_row`` per ``group`` (ingest's shape). A
-    group with a known ``total`` draws a determinate fraction; ``total is None``
-    draws the indeterminate **sweep** (``sweep_row``), its frame advancing with
-    the event stream.
-  - ``"steps"`` — a ``text_row`` step-log (doctor-fix's shape): each resolved
-    group is a ``✓``/``✗`` line; the in-flight group shows a spinner.
-
-Usage mirrors ``LiveRegion`` (the CLI branches once on ``active``)::
-
-    consumer = ProgressConsumer(shape="steps")
-    with consumer:
-        if consumer.active:
-            run_work(on_progress=consumer.feed)   # live bars
-        else:
-            run_work(on_progress=plain_print)      # caller's plain path
-
-``tally`` cells render as the ``metric`` thread (the dc.html ``kept 37``);
-the degrade gate, throttle, ASCII degradation and NO_COLOR stripping all come
-from ``LiveRegion`` / the ambient theme, unchanged.
+A known positive total gives a fraction; otherwise an unresolved bar sweeps.
+Animation follows wall time so a blocked producer's frame still moves.
 """
 
 from __future__ import annotations
@@ -39,7 +13,8 @@ from dataclasses import dataclass, field
 from time import perf_counter
 from typing import TYPE_CHECKING
 
-from siftd.domain.progress import ProgressEvent, ProgressSink
+from siftd.domain.progress import ByteCount, ProgressEvent, ProgressSink
+from siftd.output.common import fmt_bytes
 from siftd.output.live import TICK, LiveRegion, bar_row, spinner_glyph, sweep_row, text_row
 
 if TYPE_CHECKING:
@@ -75,14 +50,11 @@ def _fit_height(items: list[_GroupState], height: int) -> tuple[list[_GroupState
     return items[:keep], len(items) - keep
 
 
-def _plain_line(g: _GroupState, shape: str) -> str:
-    """One-line text form of a group's state, for the non-TTY path.
+def _tally_text(value: int) -> str:
+    return fmt_bytes(value) if isinstance(value, ByteCount) else str(value)
 
-    The same information the row carries, in the order a reader scans it, so a
-    log file and a terminal tell the same story. A ``steps`` group is just its
-    phase text (the label is the row's identity on screen, not news in a log),
-    and a step with nothing to say yields "" — the caller prints nothing.
-    """
+
+def _plain_line(g: _GroupState, shape: str) -> str:
     if shape == "steps":
         if not g.message:
             return ""
@@ -94,7 +66,7 @@ def _plain_line(g: _GroupState, shape: str) -> str:
         parts.append(f"{g.index or 0}/{g.total}")
     elif g.index:
         parts.append(str(g.index))
-    parts.extend(f"{k} {v}" for k, v in g.tally.items())
+    parts.extend(f"{key} {_tally_text(value)}" for key, value in g.tally.items())
     if g.status in ("error", "skipped"):
         parts.append(f"({g.status})")
     return " · ".join(parts)
@@ -162,19 +134,7 @@ def blocking_step(
     enabled: bool = True,
     plain: Callable[[str], None] | None = None,
 ) -> Iterator[_Step]:
-    """Run one blocking operation under a single live step row.
-
-    The shape every "prints nothing, then blocks for a minute" command wanted:
-    ``db vacuum``, ``backup``, ``restore``, ``slice``, ``merge``, the FTS and
-    rollup rebuilds. The row shows a spinner (kept turning by the region's
-    heartbeat, since these calls never yield) plus the current phase, and
-    resolves to ✓ / ✗ when the body returns or raises. It is the same
-    ``ProgressConsumer(shape="steps")`` ``doctor fix`` uses — one consumer, no
-    bespoke spinner — just sized to a single step.
-
-    Off-TTY the consumer is inactive: ``plain`` (if given) receives the same
-    lines, otherwise the command's existing plain output stands alone.
-    """
+    """Show a live step while one blocking operation runs."""
     consumer = ProgressConsumer(
         shape="steps", live=LiveRegion(stream=stream, enabled=enabled), plain=plain,
     )
@@ -207,20 +167,7 @@ class _GroupState:
 
 
 class ProgressConsumer:
-    """Folds a ``ProgressEvent`` stream into a re-painting live block.
-
-    Holds per-``group`` state in first-seen order and repaints through a
-    ``LiveRegion`` on each ``feed``. Terminal events (a group's start / error /
-    completion) force a paint past the throttle.
-
-    Animation (spinner, sweep, shimmer) runs on **wall time**, not event count:
-    the frame is ``elapsed / TICK``, and the region's heartbeat repaints every
-    ``heartbeat`` seconds, so motion continues while the producer blocks (a
-    push window can take minutes) and stays smooth under a burst of events
-    (ingest's thousands of skips no longer jitter the sweep). ``heartbeat=None``
-    disables the thread (event-driven repaint only); ``clock`` is injectable
-    for tests.
-    """
+    """Fold per-group state and repaint on events or the heartbeat."""
 
     def __init__(
         self,
@@ -388,15 +335,14 @@ class ProgressConsumer:
         label_width = self._label_width or max(12, max(display_width(g.label) for g in items))
         frame = self._frame()
 
-        # Shared column widths so a multi-group block (ingest's per-adapter rows)
-        # aligns vertically: each tally key's value right-aligns to the widest
-        # value under that key across all groups, and the done/total count to the
-        # widest count. A single-group caller (push) is unaffected — max-of-one is
-        # the value's own width.
+        tallies = {
+            g.label: {key: _tally_text(value) for key, value in g.tally.items()}
+            for g in items
+        }
         tally_w: dict[str, int] = {}
-        for g in items:
-            for key, value in g.tally.items():
-                tally_w[key] = max(tally_w.get(key, 0), len(str(value)))
+        for tally in tallies.values():
+            for key, text in tally.items():
+                tally_w[key] = max(tally_w.get(key, 0), display_width(text))
         count_w = max((len(f"{g.index or 0}/{g.total}") for g in items if g.total), default=0)
 
         # Width budget from the real trailing cells, not a fixed guess: a row
@@ -434,15 +380,12 @@ class ProgressConsumer:
         rows = []
         for g in items:
             label = truncate_ellipsis(g.label, label_width, ellipsis=ic.ellipsis)
-            # Trailing tally cells: the metric thread (the dc.html "kept 37"),
-            # each value right-aligned to its column's shared width. A free
-            # mapping — every cell is formatted; nobody branches on keys.
             segments: list[tuple[str, Style | None]] = []
-            visible = [(k, v) for k, v in g.tally.items() if k in shown]
-            for i, (key, value) in enumerate(visible):
+            visible = [(k, text) for k, text in tallies[g.label].items() if k in shown]
+            for i, (key, text) in enumerate(visible):
                 prefix = "  " if i else ""
                 segments.append((f"{prefix}{key} ", None))
-                segments.append((f"{value!s:>{tally_w[key]}}", ds.metric))
+                segments.append((f"{text:>{tally_w[key]}}", ds.metric))
 
             # The done/total count rides ahead of the tally on a determinate bar,
             # right-aligned to the widest count; an indeterminate (total is None)

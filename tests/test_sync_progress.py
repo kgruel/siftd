@@ -191,13 +191,15 @@ class TestWindowPhases:
         p.done()
         assert seen[-1].message is None  # the resolved frame carries no phase
 
-    def test_bytes_tally_renders_humanized(self):
+    def test_bytes_tally_marks_its_unit(self):
+        from siftd.domain.progress import ByteCount
+
         seen: list[ProgressEvent] = []
         p = _PushProgress(seen.append, windows_total=1)
         p.window_done(1, 1216548864)
         value = seen[-1].tally["bytes"]
         assert value == 1216548864  # still an int for arithmetic/equality
-        assert str(value) == "1.1 GiB"
+        assert isinstance(value, ByteCount)
 
     def test_streamed_body_reports_upload_then_remote_merging(self, tmp_path):
         from siftd.api.sync import SYNC_HTTP_CHUNK_SIZE, _push_slice_http

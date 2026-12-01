@@ -83,7 +83,7 @@ goes through `live.notice`, which clears the frame, writes, and repaints.
 | [markdown_render.py](markdown_render.py) | Render markdown transcript bodies onto painted Lines/Blocks for the terminal. |
 | [narrative.py](narrative.py) | Presentation-layer emitters for narrative rendering. |
 | [painted_bridge.py](painted_bridge.py) | Bridge normalized narrative data onto painted rendering primitives. |
-| [progress_view.py](progress_view.py) | The generic ``ProgressEvent`` consumer — one renderer for every action bar. |
+| [progress_view.py](progress_view.py) | Render ProgressEvents as grouped bars or a step log. |
 | [row.py](row.py) | The row atom — a styled line of text segments. |
 | [status.py](status.py) | Status vocabulary — themed CLI status / notice output. |
 | [table.py](table.py) | Canonical CLI table rendering — one width-budgeted painted table. |
