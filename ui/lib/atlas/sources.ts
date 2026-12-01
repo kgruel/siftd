@@ -9,11 +9,11 @@
 //   atlasProbe  what the atlas's draw knows, for the journeys
 import type { Result, Sources } from '../../app.contract.d.ts';
 import { kinOf, loadCorpus, type Conversation } from '../corpus';
-import { compact, dollars, group, longWhen } from '../format';
+import { compact, dollars, longWhen } from '../format';
 import { CARD, fitCard } from '../field/card';
 import { HELD, targetsFor, type Targets } from '../field/store';
 import { harnessKey, harnessName } from '../table';
-import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, type AtlasData } from './data';
+import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, tallyOf, type AtlasData } from './data';
 import { placeToken, readAtlasToken } from './mesh';
 import { claimOf, closeClaim, papersOf, NO_PAPERS } from './claim';
 import { KEYS_BOX, labelsAt, placeNames, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
@@ -239,8 +239,10 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     placedLater: a.placedLater,
     unplaced: a.unplaced.length,
     shown: ready ? shownOf(a, t) : 0,
-    surveyed: ready && a.indexed < a.total ? `${group(a.indexed)} OF ${group(a.total)} SURVEYED` : '',
-    unsurveyed: ready ? Math.max(0, a.total - a.indexed) : 0,
+    // What the sheet does not show: pending (`siftd embed` would place it) and empty (nothing to survey).
+    surveyed: ready ? tallyOf(a).surveyed : '',
+    unsurveyed: ready ? tallyOf(a).pending : 0,
+    empty: ready ? tallyOf(a).empty : 0,
     inView,
     places,
     homeX: a.extent.cx,

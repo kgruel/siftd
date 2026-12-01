@@ -684,11 +684,13 @@ shape AtlasView
   total: number
   placedLater: number
   unplaced: number
-  // The kept grains the sheet can show; while the survey covers less than the archive, the datum's stamped line
-  // (`11,109 OF 21,094 SURVEYED`, else '') and how many are not yet on the sheet.
+  // The kept grains the sheet can show; the datum's stamped line (`11,109 OF 20,504 SURVEYED` while some are
+  // pending, `20,504 SURVEYED` when only empties are off the sheet, else ''); how many are not yet surveyed
+  // (`siftd embed` would place them), and how many are empty (no exchange: nothing to survey).
   shown: number
   surveyed: string
   unsurveyed: number
+  empty: number
   // When no place's name prints at the settled view, the place holding the most grains in it ('' otherwise).
   inView: string
   // Every named place, ranked by what the sift keeps there.

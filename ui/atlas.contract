@@ -232,15 +232,18 @@ component AtlasPage
                   // The draft in its own dashed style, as its nameplate is: not stood up yet.
                   text writtenAs(draft, (stack == "" ? 0 : stack.split("|").length), sieve.meshes) class=Fact font-size=12 line-height=1.45 color="ink" padding="0 4px" border="1px dashed var(--kept)" overflow-wrap="anywhere" testId="atlas-draft"
           // The loud figure: what the sift keeps. While the survey covers less than the archive, only the kept the sheet can
-          // show, of the surveyed, and the rest said plainly beneath.
+          // show, of the surveyed, and the rest said plainly beneath: what `siftd embed` would still place, and what is
+          // empty (no exchange), which it never will.
           column gap=3 padding="9px 10px 10px" border-bottom="1px solid var(--line)"
             row align-items="baseline" gap=7
               text grouped(atlas.surveyed != "" ? atlas.shown : sieve.kept) class=Display font-size=26 line-height=1.2 letter-spacing="-0.03em" color="kept" font-variant-numeric="tabular-nums" testId="atlas-kept"
               text `of ${grouped(atlas.surveyed != "" ? atlas.indexed : sieve.total)}` class=Fact font-size=11.5 color="ink.mute" white-space="nowrap"
-            if atlas.surveyed != ""
+            if atlas.unsurveyed > 0
               row align-items="baseline" column-gap=6 flex-wrap="wrap" testId="atlas-unsurveyed"
                 text `${grouped(atlas.unsurveyed)} not yet surveyed:` class=Stamp color="ink.soft"
                 text "siftd embed" class=Fact font-size=11.5 color="ink"
+            if atlas.empty > 0
+              text `${grouped(atlas.empty)} empty: nothing to survey` class=Stamp color="ink.soft" testId="atlas-empties"
             text (sieve.kept > 0 ? `${sieve.tallyCost} priced` : "–") class=Fact font-size=11.5 color="ink.soft"
             if atlas.inView != ""
               row align-items="baseline" column-gap=6 flex-wrap="wrap" testId="atlas-in-view"
@@ -306,8 +309,14 @@ component AtlasPage
               text atlas.datum class=Stamp color="ink.soft" testId="atlas-datum"
               if atlas.kept10 != ""
                 text atlas.kept10 class=Stamp color="ink.soft"
+              // How much of the archive is on the sheet: `X OF Y SURVEYED` while some wait for `siftd embed` (Y leaves the
+              // empty out), `X SURVEYED · N EMPTY` when only the empty are off it. The `·` is Fact's, in a whole-px box.
               if atlas.surveyed != ""
-                text atlas.surveyed class=Stamp color="ink" testId="atlas-surveyed"
+                row align-items="baseline" testId="atlas-surveyed"
+                  text atlas.surveyed class=Stamp color="ink" flex="none"
+                  if atlas.unsurveyed == 0 and atlas.empty > 0
+                    text "·" class=Fact font-size=11 line-height="12px" color="ink.soft" flex="none" width=12 text-align="center" aria-hidden=true
+                    text `${grouped(atlas.empty)} empty` class=Stamp color="ink" flex="none"
 
           if claim != "" and (claimDrag or (atlas.claim.token != "" and draft == atlas.claim.token))
             // A claim's papers, while it is drawn or stands in the draft.
