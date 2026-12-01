@@ -1158,8 +1158,9 @@ Reader mounts one new element, the key: 389 elements before, 392 after.
 `app.js` gzip -9: 345,915 B on the identity build, 353,358 B after the
 foundation, 379,496 B with the Atlas (+26.1 KB of 40), 379,602 B with the
 X-Ray (+26.2 KB of 30), 413,688 B on the merged tree after the r1 fixes (the
-Atlas's share about 31.3 KB of 40, the X-Ray's about 29.3 of 30). The round-2
-reports state no bundle size; the director will state the final one.
+Atlas's share about 31.3 KB of 40, the X-Ray's about 29.3 of 30), and
+416,164 B on the landed tree after the round-2 fixes (`./dev ui` on
+`ui/sieve`, December 1).
 
 **The owner's real archive.** Kyle's server holds 21,094 conversations; this
 machine held 590. A disposable copy of the 21,094 (1,800,434 events, per the
