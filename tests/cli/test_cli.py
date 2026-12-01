@@ -8,11 +8,17 @@ from conftest import FIXTURES_DIR
 from siftd.cli import _relax_output_encoding, main
 
 
-def test_help_exits_zero():
-    """siftd --help exits with code 0."""
-    with pytest.raises(SystemExit) as exc_info:
-        main(["--help"])
-    assert exc_info.value.code == 0
+@pytest.mark.parametrize("argv", [[], ["--help"]], ids=["bare-command", "help-flag"])
+def test_help_goes_to_stdout_and_exits_zero(argv, capsys):
+    if argv:
+        with pytest.raises(SystemExit) as exc:
+            main(argv)
+        assert exc.value.code == 0
+    else:
+        assert main(argv) == 0
+    out, err = capsys.readouterr()
+    assert "usage: siftd" in out.lower()
+    assert err == ""
 
 
 def test_db_stats_with_db(test_db):
@@ -27,44 +33,39 @@ def test_query_with_db(test_db):
     assert rc == 0
 
 
-def test_main_installs_ascii_icons_on_nonunicode_stream(test_db, monkeypatch):
-    """main() drives the icon lever: when stdout can't render Unicode (a pipe or a
-    LANG=C TTY) the ambient IconSet becomes ASCII process-wide, so every glyph
-    consumer degrades from one control point."""
-    from painted import ASCII_ICONS, current_icons
+@pytest.mark.parametrize(("tty", "config", "env", "ascii_mode"), [
+    (False, None, None, True),
+    (True, None, None, False),
+    (True, True, None, True),
+    (True, False, "1", True),
+    (False, True, "0", False),
+])
+def test_version_glyphs_follow_ascii_precedence(
+    terminal_streams, tmp_path, capsys, monkeypatch, tty, config, env, ascii_mode,
+):
+    """The capability bullets and the sentence dash degrade together (P6)."""
+    from painted import ASCII_ICONS, IconSet, current_icons
 
-    monkeypatch.setattr("siftd.output.terminal.prefers_ascii", lambda *a, **k: True)
-    main(["--db", str(test_db), "query"])
-    assert current_icons() is ASCII_ICONS
+    terminal_streams(stdout=tty)
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.delenv("SIFTD_ASCII", raising=False)
+    if env is not None:
+        monkeypatch.setenv("SIFTD_ASCII", env)
+    if config is not None:
+        path = tmp_path / "_xdg_config" / "siftd" / "config.toml"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"[ui]\nascii = {str(config).lower()}\n")
 
-
-def test_main_keeps_unicode_icons_on_capable_tty(test_db, monkeypatch):
-    """On a Unicode-capable stream the lever doesn't fire — the ambient set stays
-    the default Unicode IconSet that use_theme installed (the rail keeps ◆/│/·)."""
-    from painted import IconSet, current_icons
-
-    monkeypatch.setattr("siftd.output.terminal.prefers_ascii", lambda *a, **k: False)
-    main(["--db", str(test_db), "query"])
-    assert current_icons() == IconSet()
-
-
-def test_version_capability_line_degrades_bullets_in_ascii_mode(capsys, monkeypatch):
-    """P6: the --version capability line's ' · ' separators must degrade the same
-    way the sentence's em dash does — they used to stay Unicode in ASCII mode."""
-    monkeypatch.setattr("siftd.output.terminal.prefers_ascii", lambda *a, **k: True)
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as exc:
         main(["--version"])
-    out = capsys.readouterr().out
-    assert "·" not in out
-    assert " - " in out
-
-
-def test_version_capability_line_keeps_bullets_on_capable_tty(capsys, monkeypatch):
-    monkeypatch.setattr("siftd.output.terminal.prefers_ascii", lambda *a, **k: False)
-    with pytest.raises(SystemExit):
-        main(["--version"])
-    out = capsys.readouterr().out
-    assert "·" in out
+    assert exc.value.code == 0
+    out, err = capsys.readouterr()
+    assert err == ""
+    capability = next(line for line in out.splitlines() if "python " in line)
+    assert capability.count(" - " if ascii_mode else " · ") == 2
+    assert (" — " in out) is not ascii_mode
+    assert ("·" in out) is not ascii_mode
+    assert current_icons() == (ASCII_ICONS if ascii_mode else IconSet())
 
 
 def test_unknown_subcommand():

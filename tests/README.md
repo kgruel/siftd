@@ -117,10 +117,10 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 232 | 4100 |
+| `tests/` | 232 | 3998 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 22 | 111 |
-| `tests/cli/` | 32 | 717 |
+| `tests/cli/` | 32 | 712 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
 
@@ -216,7 +216,7 @@ docstring so its row is meaningful.
 | [test_html_workspaces.py](test_html_workspaces.py) | 7 | Unit tests for the Swiss Workspaces renderer (output/html_fmt.render_workspaces). |
 | [test_id_resolution.py](test_id_resolution.py) | 26 | Tests for converged ID resolver (AmbiguousPrefix detection) and short_id bump. |
 | [test_inbox.py](test_inbox.py) | 17 | Tests for siftd.api.inbox — staged receive and inbox processing. |
-| [test_index_remedy.py](test_index_remedy.py) | 29 | One remedy for an unusable embeddings index, consumed by every surface (B3/B4). |
+| [test_index_remedy.py](test_index_remedy.py) | 9 | One embeddings remedy from the real index through search, status, and doctor. |
 | [test_ingest_aider_multi_session.py](test_ingest_aider_multi_session.py) | 16 | Regression tests for #36: aider history files with more than one session. |
 | [test_ingest_codex_identity.py](test_ingest_codex_identity.py) | 15 | Regression tests for codex_cli file identity under a legacy collision (ar/codex-port, #93). |
 | [test_ingest_lookups.py](test_ingest_lookups.py) | 4 | The per-run lookup memo: what it saves, and what a rollback does to it. |
@@ -228,7 +228,7 @@ docstring so its row is meaningful.
 | [test_lazy_imports.py](test_lazy_imports.py) | 4 | Import-budget assertions: the CLI start path must stay cheap. |
 | [test_listing.py](test_listing.py) | 26 | Tests for siftd.output.listing — the aligned key:value report atom. |
 | [test_listing_plan.py](test_listing_plan.py) | 2 | The listing's per-row preamble check stays a per-conversation lookup. |
-| [test_live.py](test_live.py) | 40 | Tests for the live-render policy (output/live.py). |
+| [test_live.py](test_live.py) | 23 | Tests for the live-render policy (output/live.py). |
 | [test_live_tagging.py](test_live_tagging.py) | 29 | Integration tests for live session tagging flow. |
 | [test_maker_pricing.py](test_maker_pricing.py) | 14 | A response is priced at its serving provider's rate, else at its model maker's. |
 | [test_markdown_render.py](test_markdown_render.py) | 21 | Tests for terminal markdown rendering of transcript bodies. |
@@ -246,13 +246,13 @@ docstring so its row is meaningful.
 | [test_normalizers.py](test_normalizers.py) | 2 | Cross-format normalizer validation tests. |
 | [test_op_route_parity.py](test_op_route_parity.py) | 7 | Contract tests: CLI Operation params must be accepted by their serve route. |
 | [test_opencode_ingest.py](test_opencode_ingest.py) | 14 | OpenCode change detection through real ingest: what a re-run must notice. |
-| [test_output_common.py](test_output_common.py) | 38 | Tests for siftd.output.common — pure formatting helpers. |
+| [test_output_common.py](test_output_common.py) | 36 | Tests for siftd.output.common — pure formatting helpers. |
 | [test_output_format_registry.py](test_output_format_registry.py) | 1 | — |
 | [test_output_formats.py](test_output_formats.py) | 133 | Tests for output format rendering: lists, search, detail, narrative. |
 | [test_output_help.py](test_output_help.py) | 24 | Unit tests for siftd.output.help — the one help grammar. |
 | [test_output_narrative.py](test_output_narrative.py) | 9 | — |
 | [test_output_painted_bridge_edges.py](test_output_painted_bridge_edges.py) | 2 | — |
-| [test_output_terminal.py](test_output_terminal.py) | 17 | Tests for siftd.output.terminal's process-wide colour/ascii overrides. |
+| [test_output_terminal.py](test_output_terminal.py) | 4 | Terminal policies not exercised at the CLI boundary: stream choice and reset. |
 | [test_output_terminal_fmt.py](test_output_terminal_fmt.py) | 1 | — |
 | [test_painted_bridge.py](test_painted_bridge.py) | 1 | — |
 | [test_peek.py](test_peek.py) | 48 | Tests for the peek module. |
@@ -267,8 +267,8 @@ docstring so its row is meaningful.
 | [test_pricing_sync.py](test_pricing_sync.py) | 26 | Pricing sync (scripts/pricing_sync.py): models.dev -> src/siftd/data/pricing.toml. |
 | [test_probe.py](test_probe.py) | 33 | Conservation probe (scripts/probe.py): native raw-file counts vs parse() output. |
 | [test_progress.py](test_progress.py) | 5 | Tests for the ProgressEvent contract (domain/progress.py). |
-| [test_progress_producers.py](test_progress_producers.py) | 9 | Producer-side contract tests for the ProgressEvent stream (base lane). |
-| [test_progress_view.py](test_progress_view.py) | 33 | Tests for the generic ProgressEvent consumer (output/progress_view.py). |
+| [test_progress_producers.py](test_progress_producers.py) | 7 | Progress producers emit typed phases, terminal outcomes, and no stdout chrome. |
+| [test_progress_view.py](test_progress_view.py) | 22 | Tests for the generic ProgressEvent consumer (output/progress_view.py). |
 | [test_push_error_mapping.py](test_push_error_mapping.py) | 5 | I1 — push failures surface a structured, actionable error (client side). |
 | [test_push_windowing.py](test_push_windowing.py) | 23 | HTTP push batching, progress, retry and capability negotiation. |
 | [test_queries.py](test_queries.py) | 30 | Tests for storage/queries.py correctness and efficiency. |
@@ -277,7 +277,7 @@ docstring so its row is meaningful.
 | [test_reader_edges.py](test_reader_edges.py) | 3 | — |
 | [test_readonly.py](test_readonly.py) | 21 | Tests for read-only database mode. |
 | [test_receive.py](test_receive.py) | 18 | Tests for siftd db receive — create-or-merge from a source database. |
-| [test_render_width.py](test_render_width.py) | 1 | Width ratchet: a settled render fits the terminal it claims to fit. |
+| [test_render_width.py](test_render_width.py) | 1 | Width-budgeted CLI listings must fit the terminal, even with wide data. |
 | [test_resources.py](test_resources.py) | 16 | Tests for siftd.api.resources — adapter/query/formatter copy operations. |
 | [test_rollup_delta.py](test_rollup_delta.py) | 45 | Delta-maintained rollups must equal what a full rebuild derives, row for row. |
 | [test_row.py](test_row.py) | 14 | Tests for siftd.output.row — the shared row atom. |
@@ -303,7 +303,7 @@ docstring so its row is meaningful.
 | [test_serve_client_edges.py](test_serve_client_edges.py) | 16 | — |
 | [test_serve_delegation.py](test_serve_delegation.py) | 19 | Tests for serve/delegation.py — generalized CLI-to-serve delegation policy. |
 | [test_serve_delegation_edges.py](test_serve_delegation_edges.py) | 21 | — |
-| [test_serve_delegation_wire.py](test_serve_delegation_wire.py) | 19 | Tests for wire-format expansion + parity between CLI op params and serve routes. |
+| [test_serve_delegation_wire.py](test_serve_delegation_wire.py) | 15 | Tests for wire-format expansion + parity between CLI op params and serve routes. |
 | [test_serve_e2e_smoke.py](test_serve_e2e_smoke.py) | 48 | E2E smoke tests for the serve HTTP path. |
 | [test_serve_fmt.py](test_serve_fmt.py) | 8 | Tests for siftd.serialization.serve_fmt — serve-side JSON renderers. |
 | [test_serve_html_routes_edges.py](test_serve_html_routes_edges.py) | 8 | — |
@@ -337,8 +337,8 @@ docstring so its row is meaningful.
 | [test_tags_temporal.py](test_tags_temporal.py) | 5 | Tests for list_tags temporal filtering. |
 | [test_target_ref.py](test_target_ref.py) | 27 | Tests for TargetRef — the unified parse → resolve → alias tag-target layer. |
 | [test_temporal_weighting.py](test_temporal_weighting.py) | 17 | Tests for temporal weighting in search.py. |
-| [test_terminal_bg.py](test_terminal_bg.py) | 21 | Tests for ``ui.theme = auto``'s background detection. |
-| [test_theme.py](test_theme.py) | 29 | Tests for siftd.output.theme — the bath palettes (night/day) + domain styles. |
+| [test_terminal_bg.py](test_terminal_bg.py) | 12 | OSC 11 coverage at the parser, tty exchange, and real CLI help boundaries. |
+| [test_theme.py](test_theme.py) | 5 | Palette role invariants and the selectable Day, Night, Obsidian and Nord identities. |
 | [test_theme_contrast.py](test_theme_contrast.py) | 3 | Contrast ratchet for the bath palettes — APCA Lc, not WCAG. |
 | [test_theme_tokens.py](test_theme_tokens.py) | 2 | Parity: the CLI's copy of the web identity's tokens equals ``ui/app.tamber``. |
 | [test_tool_alias_upgrade.py](test_tool_alias_upgrade.py) | 4 | A declared tool alias takes over from the self-alias an earlier ingest created. |
@@ -421,13 +421,13 @@ docstring so its row is meaningful.
 
 | File | Tests | Summary |
 |------|-------|---------|
-| [cli/test_cli.py](cli/test_cli.py) | 32 | CLI smoke tests — verify commands parse and run without import errors. |
+| [cli/test_cli.py](cli/test_cli.py) | 29 | CLI smoke tests — verify commands parse and run without import errors. |
 | [cli/test_cli_errors.py](cli/test_cli_errors.py) | 8 | The main() taxonomy backstop: SiftdError renders clean, never a traceback. |
 | [cli/test_cli_pipe.py](cli/test_cli_pipe.py) | 3 | Exercise the CLI's real EPIPE and interruption backstops. |
 | [cli/test_cmd_embed.py](cli/test_cmd_embed.py) | 11 | CLI tests for 'siftd embed' — build / rebuild / status / error surfaces. |
 | [cli/test_cmd_peek.py](cli/test_cmd_peek.py) | 41 | Tests for siftd peek command (cmd_peek). |
 | [cli/test_cmd_search.py](cli/test_cmd_search.py) | 30 | Integration tests for 'siftd search' semantic search CLI. |
-| [cli/test_data.py](cli/test_data.py) | 112 | Tests for siftd data CLI commands (ingest, backfill, migrate, doctor, copy). |
+| [cli/test_data.py](cli/test_data.py) | 110 | Tests for siftd data CLI commands (ingest, backfill, migrate, doctor, copy). |
 | [cli/test_db.py](cli/test_db.py) | 59 | Tests for siftd db namespace commands. |
 | [cli/test_embed_status_render.py](cli/test_embed_status_render.py) | 5 | Rendering tests for 'siftd embed --status' states (base lane — synthetic status). |
 | [cli/test_export_cli.py](cli/test_export_cli.py) | 15 | Tests for siftd cli export — cmd_export and build_export_parser. |

@@ -22,21 +22,13 @@ from siftd.output.common import (
     truncate_text,
 )
 
-# --- pluralize ---
 
+def test_pluralize_preserves_the_count_and_uses_singular_only_at_one():
+    for count in range(-3, 4):
+        for noun, plural, option in [("exchange", "exchanges", None), ("child", "children", "children")]:
+            amount, word = pluralize(count, noun, plural=option).split()
+            assert (int(amount), word) == (count, noun if count == 1 else plural)
 
-def test_pluralize_singular():
-    assert pluralize(1, "exchange") == "1 exchange"
-
-
-def test_pluralize_plural_default_s():
-    assert pluralize(0, "exchange") == "0 exchanges"
-    assert pluralize(2, "exchange") == "2 exchanges"
-
-
-def test_pluralize_irregular_plural():
-    assert pluralize(1, "warning") == "1 warning"
-    assert pluralize(2, "child", plural="children") == "2 children"
 
 # --- fmt_timestamp ---
 
@@ -127,30 +119,36 @@ def test_fmt_ago_rolls_over_to_days():
     assert fmt_ago(23 * 3600) == "23h ago"  # just under the day threshold
 
 
-# --- fmt_duration ---
+def test_fmt_duration_is_monotone_at_rollovers_and_round_trips_to_display_precision():
+    units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+    samples = sorted({0, 48, 90, 48663, 3 * 3600 + 86400, 2 * 86400}
+                     | {edge + offset for edge in (60, 3600, 86400) for offset in range(-3, 4)})
+    rendered = []
+    for seconds in samples:
+        text = fmt_duration(seconds)
+        parts = [(int(word[:-1]), units[word[-1]]) for word in text.split()]
+        assert 1 <= len(parts) <= 2 and all(value > 0 for value, _ in parts[1:])
+        assert parts[0][1] == max(unit for unit in units.values() if unit <= max(seconds, 1))
+        precision = {1: 1, 60: 1, 3600: 60, 86400: 3600}[parts[0][1]]
+        decoded = sum(value * unit for value, unit in parts)
+        assert 0 <= seconds - decoded < precision, (seconds, text)
+        rendered.append(decoded)
+    assert rendered == sorted(rendered)
 
 
-def test_fmt_duration_rolls_over_through_units():
-    assert fmt_duration(48) == "48s"
-    assert fmt_duration(0) == "0s"
-    assert fmt_duration(90) == "1m 30s"
-    assert fmt_duration(60) == "1m"
-    assert fmt_duration(48663) == "13h 31m"
-    assert fmt_duration(3600) == "1h"
-    assert fmt_duration(86400 + 3 * 3600) == "1d 3h"
-    assert fmt_duration(2 * 86400) == "2d"
-
-
-# --- fmt_bytes ---
-
-
-def test_fmt_bytes_rolls_over_through_units():
-    assert fmt_bytes(0) == "0 B"
-    assert fmt_bytes(1023) == "1023 B"
-    assert fmt_bytes(1024) == "1.0 KiB"
+def test_fmt_bytes_is_monotone_at_rollovers_and_round_trips_to_display_precision():
+    units = {unit: 1024**i for i, unit in enumerate(("B", "KiB", "MiB", "GiB", "TiB"))}
+    samples = sorted({0, 954_408_960} | {edge + offset for edge in units.values() for offset in range(-3, 4)})
+    rendered = []
+    for count in samples:
+        value, unit = fmt_bytes(count).split()
+        scale = units[unit]
+        assert scale == max(scale for scale in units.values() if scale <= max(count, 1))
+        decoded = float(value) * scale
+        assert abs(decoded - count) <= (0 if unit == "B" else scale / 20)
+        rendered.append(decoded)
+    assert rendered == sorted(rendered)
     assert fmt_bytes(954_408_960) == "910.2 MiB"
-    assert fmt_bytes(1024**3) == "1.0 GiB"
-    assert fmt_bytes(1024**4) == "1.0 TiB"
 
 
 # --- fmt_model ---
