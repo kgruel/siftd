@@ -6,7 +6,7 @@ model-or-provider joins, ~800 statements that a dict answers. The memo is only v
 while the transaction that created those rows is alive, so the first test here is the
 *problem*: a cached id outliving its row writes a dangling reference, and deferred
 foreign keys only mention it at COMMIT (and only where the declaration covers it).
-`_Run.invalidate_lookups` is the answer, and the second test pins the saving.
+`_rollback` is the answer, and the second test pins the saving.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from conftest import make_db
-from siftd.ingestion.orchestration import _Run, _invalidate_lookups
+from siftd.ingestion.orchestration import _Run, _rollback
 from siftd.storage.sqlite import get_or_create_model, open_database, store_conversation
 from siftd.storage.tags import get_or_create_tag
 
@@ -69,7 +69,7 @@ class TestARolledBackIdIsNotReused:
             minted = get_or_create_model(conn, "gone-model", _cache=run.lookups)
             conn.execute("ROLLBACK TO probe")
             conn.execute("RELEASE probe")
-            _invalidate_lookups(run)
+            _rollback(conn, run)
             fresh = get_or_create_model(conn, "gone-model", _cache=run.lookups)
             assert fresh != minted, "a re-created row must get a new id, not the dead one"
             assert conn.execute(
