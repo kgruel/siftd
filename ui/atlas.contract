@@ -460,6 +460,9 @@ component AtlasPage
                     text c.kept class=Fact font-size=11.5 line-height="14px" color="ink" flex="none" testId="atlas-card-kept"
                     text "·" class=Fact font-size=11 line-height="14px" color="ink.soft" flex="none" width=20 text-align="center" aria-hidden=true
                     text c.cost class=Fact font-size=11.5 line-height="14px" color="ink" flex="none" testId="atlas-card-cost"
+                  // How many of it are unpriced, when that does not fit on the figures' line (A15).
+                  if c.unpriced != ""
+                    text c.unpriced class=Fact font-size=11.5 line-height="14px" height=14 color="ink.soft" white-space="nowrap" testId="atlas-card-unpriced"
                   // How many of its grains in view the names cover: their rings are left out whole (A11).
                   if c.under != ""
                     text c.under class=Fact font-size=11 line-height="14px" height=14 color="ink.soft" white-space="nowrap" testId="atlas-card-under"

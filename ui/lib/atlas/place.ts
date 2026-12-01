@@ -165,7 +165,13 @@ interface Facts {
   last: number;
   cost: number;
   priced: number;
+  /** Its conversations by workspace (path: its leaf and how many) and by harness. */
+  ws: Map<string, { name: string; n: number }>;
+  hs: Map<string, number>;
 }
+
+/** Below this share the leading workspace or harness is not the place's: the card names the two leading, with theirs. */
+export const LEADS = 0.4;
 
 let factsKept: { seq: number; corpus: readonly Conversation[] | null; facts: Map<number, Facts> } = { seq: -1, corpus: null, facts: new Map() };
 /** Each place's measured facts from the corpus, once a survey and a corpus. */
@@ -178,8 +184,11 @@ export function factsOf(a: AtlasData, corpus: readonly Conversation[]): Map<numb
     const k = a.cluster[p]!;
     if (k < 0) continue;
     let f = facts.get(k);
-    if (!f) { f = { n: 0, agents: 0, opens: '', opensN: 0, first: 0, last: 0, cost: 0, priced: 0 }; facts.set(k, f); opens.set(k, new Map()); }
+    if (!f) { f = { n: 0, agents: 0, opens: '', opensN: 0, first: 0, last: 0, cost: 0, priced: 0, ws: new Map(), hs: new Map() }; facts.set(k, f); opens.set(k, new Map()); }
     f.n++;
+    const w = f.ws.get(c.workspace);
+    if (w) w.n++; else f.ws.set(c.workspace, { name: c.name, n: 1 });
+    f.hs.set(c.harness, (f.hs.get(c.harness) ?? 0) + 1);
     if (c.parent !== '') f.agents++;
     if (c.at > 0) { f.first = f.first === 0 ? c.at : Math.min(f.first, c.at); f.last = Math.max(f.last, c.at); }
     if (c.cost !== null && Number.isFinite(c.cost)) { f.cost += c.cost; f.priced++; }
@@ -226,20 +235,32 @@ export function cardsOf(a: AtlasData, corpus: readonly Conversation[] | null, pl
     const c = clusters.get(p.id)!, f = facts.get(p.id);
     const all = f && f.priced > 0 ? dollars(f.cost) : '–';
     const kept = p.spent >= 0 ? dollars(p.spent) : '–';
-    const workspace = c.workspace?.name ?? '', harness = c.harness ? harnessName(c.harness.name) : '';
+    // When the leading workspace or harness holds under LEADS of the place, it is not the place's: the two leading,
+    // each with its share of the place's conversations (`agent-auth 17% · meta-discussion 17%`).
+    const two = (rows: { name: string; n: number }[]): string => rows.sort((x, y) => y.n - x.n || (x.name < y.name ? -1 : 1)).slice(0, 2).map((r) => `${r.name} ${pctOf(r.n, f!.n)}`).join(' · ');
+    const wsTwo = !!c.workspace && c.workspace.share < LEADS && !!f && f.ws.size >= 2;
+    const hsTwo = !!c.harness && c.harness.share < LEADS && !!f && f.hs.size >= 2;
+    const workspace = wsTwo ? two([...f!.ws.values()].map((r) => ({ ...r }))) : c.workspace?.name ?? '';
+    const harness = hsTwo ? two([...f!.hs].map(([h, n]) => ({ name: harnessName(h), n }))) : c.harness ? harnessName(c.harness.name) : '';
     const opens = f && f.opens !== '' ? `"${f.opens}"` : '';
+    // The cost says how many of the place are unpriced (its sum leaves them out): on the figures' line when it fits
+    // there whole, else on a line of its own beneath.
+    const unpriced = f && f.n > f.priced ? `${group(f.n - f.priced)} unpriced` : '';
+    const keptText = `${group(p.kept)} of ${group(p.size)}`, costText = sifted && all !== '–' ? `${kept} of ${all}` : all;
+    const inline = unpriced !== '' && monoWidth(keptText, CARD.name) + 20 + monoWidth(`${costText} · ${unpriced}`, CARD.name) <= INNER;
     const card = {
       id: p.id, head: p.head, term: p.term, square: p.square,
-      kept: `${group(p.kept)} of ${group(p.size)}`,
-      cost: sifted && all !== '–' ? `${kept} of ${all}` : all,
-      workspace, workspaceShare: c.workspace ? sharePct(c.workspace.share) : '',
-      harness, harnessShare: c.harness ? sharePct(c.harness.share) : '',
+      kept: keptText,
+      cost: inline ? `${costText} · ${unpriced}` : costText,
+      unpriced: inline ? '' : unpriced,
+      workspace, workspaceShare: c.workspace && !wsTwo ? sharePct(c.workspace.share) : '',
+      harness, harnessShare: c.harness && !hsTwo ? sharePct(c.harness.share) : '',
       agents: f && f.agents > 0 ? pctOf(f.agents, f.n) : '',
       opens, opensShare: f && opens !== '' ? pctOf(f.opensN, f.n) : '',
       first: f?.first ?? 0, last: f?.last ?? 0,
     };
     // Where the card's top part ends: its rule and padding, the name, the figures, a hairline, each fact.
-    const lines = [nameLines(p.head, p.term), 1, 0];
+    const lines = [nameLines(p.head, p.term), 1, ...(card.unpriced !== '' ? [1] : []), 0];
     if (workspace !== '') lines.push(monoLines(workspace, CARD.fact, VALUE));
     if (harness !== '') lines.push(monoLines(harness, CARD.fact, VALUE));
     if (card.agents !== '') lines.push(1);

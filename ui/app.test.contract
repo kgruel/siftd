@@ -1366,7 +1366,8 @@ test "the gazetteer orders its places by the grains the sift keeps or by what th
   type "gaz-2" key "ArrowDown"
   clock data
   expect text "atlas-card-kept" == "1 of 2"
-  expect text "atlas-card-cost" == "– of $22.00"
+  // One of its two is unpriced, and the card says so beside the cost (A15).
+  expect text "atlas-card-cost" == "– of $22.00 · 1 unpriced"
   tap "gaz-by-grains"
   clock data
   type "gaz-2" key "ArrowDown"

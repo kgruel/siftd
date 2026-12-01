@@ -694,6 +694,9 @@ shape AtlasCard
   // When its first and its last conversation began (epoch ms; 0 unknown): the view writes the days at its offset.
   first: number
   last: number
+  // How many of it are unpriced (`356 unpriced`) when that does not fit whole on the figures' line, where `cost`
+  // then carries it (`$13.40 · 356 unpriced`); '' when all are priced or it is on that line.
+  unpriced: string
   // While it has attention: how many of its grains in view the names cover (`5 under names`; their rings are left
   // out whole, A11), '' when none.
   under: string
