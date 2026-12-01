@@ -1216,6 +1216,41 @@ test "the sheet stands every grain on its ground, names its places in the gazett
   expect text "atlas-datum" == "KNN-FORCE OF 384 DIMS"
   expect state probed.refused == ""
 
+// The place card (ruling M4): while a gazetteer row has the pointer or the focus, its place's card lies over the legend
+// and the datum note; when attention leaves, the legend is back. The card's exemplar rows open the Reader. Place 2 is
+// `archive`, 01E alone, so 01E is its exemplar.
+test "a place has a card over the legend while its gazetteer row has attention, and its exemplars open the Reader"
+  at "/atlas"
+  clock data
+  clock +1500
+  expect tree has "atlas-legend"
+  expect tree missing "atlas-card"
+  tap "gaz-2" hover
+  clock data
+  expect tree has "atlas-card"
+  expect tree has "atlas-card-ex-01E"
+  tap "atlas-ground" hover
+  clock data
+  expect tree missing "atlas-card"
+  type "gaz-2" key "Shift"
+  clock data
+  expect tree has "atlas-card"
+  expect text "atlas-card-kept" == "1 of 1"
+  type "atlas-ground" key "Shift"
+  clock data
+  expect tree missing "atlas-card"
+  type "gaz-2" key "Shift"
+  clock data
+  tap "atlas-card-ex-01E"
+  clock data
+  clock settle
+  expect state reading == true
+  expect state openId == "01E"
+  type "reader-scroll" key "Escape"
+  clock data
+  clock settle
+  expect state mapping == true
+
 test "the keys glide the sheet in and out, 0 shows the whole of it, and a wheel zooms it"
   at "/atlas"
   clock data

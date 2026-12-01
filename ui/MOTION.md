@@ -615,6 +615,7 @@ moves; its names are DOM. Source: `lib/atlas/view.ts`, `lib/atlas/draw.ts`,
 | The loupe's ring, threads and card | Static | | | not drawn while a glide runs (`draw.ts`: the sheet owns the glide, the loupe waits for it); then the shared card, which never slides | "The loupe" |
 | A claim being drawn | Static | 0 | 0 | the pyrite line follows the pointer 1 to 1, a vertex each 4 px | the pointer |
 | A sift, a draft, a claim standing | Static | 0 | 0 | the grains' ink changes in that frame; no name moves (they are placed on the survey, the size and the zoom step alone) | the answer |
+| A place's card (a gazetteer row with the pointer or the focus) | Static | 0 | 0 | laid over the legend and the datum note in exactly their box in the frame attention arrives, and the legend back in the frame it leaves; nothing else in the margin moves (the `IN VIEW` line keeps its room at every view) | a cut |
 
 At rest the sheet draws nothing: 0 draws and 0 frame callbacks
 (`reports/atlas.md`, on the 20,000 stand-in). A survey still being made is asked
@@ -655,6 +656,9 @@ log on at 20,000 (`reports/xray.md`, loaded machine), 0 ms of motion.
    ease on them would trail the pointer, so only a jump glides.
 8. The log's cursor, readout and sections (Wave 2). A scrub is a pointer held
    down the log; text that fades or slides while it is read is a queue.
+9. The atlas's place card (finish). A pointer run down the gazetteer is a scrub
+   through forty places: a card that faded in would still be arriving when the
+   next row took it, so it is a cut, as the loupe's card is.
 
 Also declined, knowingly: anticipation, ambient loops, hover lift, the 100 to
 200 ms "stillness after a sequence" (LottieFiles) that would swallow the next

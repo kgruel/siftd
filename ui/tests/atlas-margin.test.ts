@@ -4,8 +4,8 @@ import { afterEach, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seedAtlas, tallyOf, toAtlas } from '../lib/atlas/data';
-import { labsOf } from '../lib/atlas/place';
-import { sheetView, shownOf } from '../lib/atlas/sources';
+import { cardsOf, exemplarTitle, isPreamble, labsOf, monoLines, openingKey, pctOf } from '../lib/atlas/place';
+import { placesOf, sheetView, shownOf } from '../lib/atlas/sources';
 import { seedCorpus } from '../lib/corpus';
 import { blankTargets, HELD } from '../lib/field/store';
 import { ATLAS_WIRE as WIRE, conv } from './fixtures';
@@ -74,6 +74,91 @@ test('the labs row counts the grains the sheet shows: its marks and its +N sum t
   expect(kept.some((s) => s.token === 'by:unknown' || s.token === 'by:anthropic')).toBe(false);
   // Not yet known: no row rather than a wrong one.
   expect(labsOf(a, t, null)).toEqual([]);
+});
+
+// The fixture's place 0 (`siftd / sieve`: a1, a2, a3; workspace siftd 83%, claude_code 60%) and place 1 (`core /
+// assignment`: b1, b2, b3; the wire says no workspace or harness), with z9 off the sheet.
+const DAY = 86_400_000, T0 = Date.UTC(2026, 2, 2, 15);
+const corpusOf = () => [
+  conv({ id: 'a1', opening: 'Warmup', at: T0, cost: 1 }),
+  conv({ id: 'a2', opening: 'Warmup', at: T0 + 3 * DAY, cost: 2, parent: 'a1', kin: 'subagent', agentNote: '' }),
+  conv({ id: 'a3', opening: 'fix the ranking of the vertex search in the sheet', at: T0 + 9 * DAY, cost: null }),
+  conv({ id: 'b1', opening: 'Implement the following plan: # the card', name: 'core', at: T0 + DAY, cost: 0.5 }),
+  conv({ id: 'b2', opening: 'tidy', name: 'core', at: T0 + 2 * DAY, cost: 100 }),
+  conv({ id: 'b3', opening: 'Warmup', name: 'core', kin: 'subagent', parent: 'b2', agentNote: 'Find where the card is drawn', at: T0 + 2 * DAY, cost: 4 }),
+  conv({ id: 'z9', opening: 'Warmup' }),
+];
+
+test('a place card says what a place is, only in measured things: the wire\'s shares, the sub-agents, the opening, the days, the cost', () => {
+  const a = toAtlas(WIRE, 1), corpus = corpusOf();
+  const [p0, p1] = cardsOf(a, corpus, placesOf(a, undefined), false);
+  expect(p0).toMatchObject({
+    id: 0, head: 'siftd', term: 'sieve', kept: '3 of 3', cost: '$3.00',
+    workspace: 'siftd', workspaceShare: '83%', harness: 'Claude Code', harnessShare: '60%',
+    agents: '33%', opens: '"Warmup"', opensShare: '67%', first: T0, last: T0 + 9 * DAY,
+  });
+  // Place 1: no workspace or harness on the wire, one sub-agent of three, and no opening that begins half of it.
+  expect(p1).toMatchObject({ id: 1, head: '', term: 'core / assignment', workspace: '', harness: '', agents: '33%', opens: '', opensShare: '', cost: '$104.50' });
+  // Under a sift the cost is the kept's of all: b2 held.
+  const t = blankTargets(corpus.length);
+  (t as { ids: readonly string[] }).ids = corpus.map((c) => c.id);
+  t.cost.set(corpus.map((c) => c.cost ?? NaN));
+  t.f[4] = HELD;
+  t.bay.set(corpus.map((_, i) => (i === 4 ? 0 : -1)));
+  const sifted = cardsOf(a, corpus, placesOf(a, t), true).find((c) => c.id === 1)!;
+  expect([sifted.kept, sifted.cost]).toEqual(['2 of 3', '$4.50 of $104.50']);
+  // Not known yet: no cards rather than empty ones.
+  expect(cardsOf(a, null, placesOf(a, undefined), false)).toEqual([]);
+});
+
+test('an exemplar is a row that opens: its opening\'s first words whole, a preamble shown as its workspace, a sub-agent by its task', () => {
+  const a = toAtlas(WIRE, 1), corpus = corpusOf();
+  const [p0, p1] = cardsOf(a, corpus, placesOf(a, undefined), false);
+  // The wire's exemplars in its order: a2 (Warmup, a preamble: its workspace), a1 (the same), a3 (cut at a whole word).
+  expect(p0!.exemplars.map((e) => [e.id, e.title, e.cost])).toEqual([['a2', 'siftd', '$2.00'], ['a1', 'siftd', '$1.00'], ['a3', p0!.exemplars[2]!.title, '–']]);
+  const title = p0!.exemplars[2]!.title;
+  expect('fix the ranking of the vertex search in the sheet'.startsWith(title)).toBe(true);
+  expect(title).not.toContain('…');
+  expect(title.split(' ').length).toBeGreaterThan(3);
+  expect(p1!.exemplars.map((e) => e.title)).toEqual(['tidy']);
+  expect(exemplarTitle(corpus[5]!)).toBe('Find where the card is drawn');
+  expect(exemplarTitle(corpus[3]!)).toBe('core');
+  // Each row ends 25 px below the last (a rule, 4 + 16 + 4), the first below the counted top part; the view lays
+  // only the rows that end inside the legend's box.
+  const b = p0!.exemplars.map((e) => e.bottom);
+  expect([b[1]! - b[0]!, b[2]! - b[1]!]).toEqual([25, 25]);
+  // The top part: 1.5 rule, 7, the name (1 line), the figures, a hairline, four facts (workspace, harness, sub-agents,
+  // opens, days: five), 7, and the foot's 1.5 rule after the row.
+  expect(b[0]).toBe(1.5 + 7 + 14 + 3 + 14 + 3 + 1 + 3 + (5 * 14 + 4 * 3) + 7 + 25 + 1.5);
+});
+
+test('a share never says all or none when it is not, and an opening is its first words whole, at most 28 characters', () => {
+  expect([pctOf(996, 1000), pctOf(1000, 1000), pctOf(4, 1000), pctOf(0, 5), pctOf(1, 3), pctOf(1, 0)]).toEqual(['99%', '100%', '<1%', '0%', '33%', '']);
+  expect(openingKey('[SUGGESTION MODE: Suggest what the user might type next]')).toBe('[SUGGESTION MODE: Suggest');
+  expect(openingKey('You classify Discord image attachments for the crew')).toBe('You classify Discord image');
+  expect(openingKey('Warmup')).toBe('Warmup');
+  expect(openingKey('/home/kaygee/code/siftd/ui/target/finish/shots/r3')).toBe('');
+  expect([isPreamble('Warmup'), isPreamble('/clear'), isPreamble('[SUGGESTION MODE: x'), isPreamble('Fix the warmup')]).toEqual([true, true, true, false]);
+});
+
+test('IN VIEW names the place holding the most kept grains at every view, and keeps the room of the longest name', () => {
+  seedCorpus([]);
+  const a = toAtlas(WIRE, 1);
+  const whole = sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '');
+  // Every grain kept: three a place, the lower id first.
+  expect([whole.inView, whole.inViewKept]).toEqual(['siftd / sieve', 3]);
+  // a1 and a2 held: core / assignment holds the most kept.
+  const t = blankTargets(6);
+  (t as { ids: readonly string[] }).ids = ['a1', 'a2', 'a3', 'b1', 'b2', 'b3'];
+  t.f[0] = HELD;
+  t.f[1] = HELD;
+  const kept = sheetView(a, t, null, 1000, 700, -1, -1, 1, '', '', '');
+  expect([kept.inView, kept.inViewKept]).toEqual(['core / assignment', 3]);
+  // One line of room here; a name and count past 29 letters of Fact at 11.5 take two.
+  expect(whole.inViewRoom).toBe(14);
+  expect(monoLines('-users-kaygee-code-siftd--7 / embeddings 695', 11.5, 219)).toBe(2);
+  expect(monoLines('vouch / vertex 43', 11.5, 219)).toBe(1);
+  expect(monoLines('a'.repeat(70), 11.5, 219)).toBe(3);
 });
 
 test('a server that does not say what is empty is read as none empty; everything surveyed says nothing', () => {
