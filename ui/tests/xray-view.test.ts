@@ -59,6 +59,17 @@ test('seats and padding: the XRAY key sits in a foot of the tray, in its flow; e
   expect(lineOf(xray, 'text c class=Stamp color="ink.mute"')).toContain('left=max(4, f * 11)');
 });
 
+test('a RELATED row\'s workspace is never cut (X13): its column the longest shown, at most a third of the row, a longer one wrapping in its cell', () => {
+  const papers = xray.slice(xray.indexOf('component Papers'), xray.indexOf('// How a file was touched'));
+  expect(papers).toContain('derive wsW = match sortBy(related.related, r => 0 - r.workspace.length).at(0) { case some(r) => monoW(r.workspace, 11) + 1, case none => 0 }');
+  const ws = lineOf(papers, 'text r.workspace');
+  expect(ws).toContain('width=wsW max-width="33%" overflow-wrap="anywhere"');
+  expect(ws).not.toContain('ellipsis');
+  expect(ws).not.toContain('nowrap');
+  // The row grows for a wrapped workspace rather than clip it.
+  expect(lineOf(papers, 'testId=`related-${r.id}`') + lineOf(papers, 'link href=`/c/${r.id}${query}`')).toContain('min-height=30');
+});
+
 test('a paper opened out of sight is a sheet under the head (X11): over the transcript, opaque, its own scroll, at most 60%; the transcript never moves', () => {
   // A paper's key decides: the ruled section at the transcript's top while that is in view, else the sheet.
   expect(reader).toContain('press=paper(p))');

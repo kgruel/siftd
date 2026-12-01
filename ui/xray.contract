@@ -10,7 +10,7 @@
 // ends of its scale, a sample of its line), in ink by Day and chalk by Night; no lab's ore on a curve, and pyrite
 // only for the cursor.
 use Transcript, XRayView, FilesView, RelatedView, SwarmView from "./shapes.contract"
-use Stamp, Fact, Meta, KeyName, KeyButton, Slab, Key from "./parts.contract"
+use Stamp, Fact, Meta, KeyName, KeyButton, Slab, Key, monoW from "./parts.contract"
 use Mark from "./marks.contract"
 
 // A failure: the core's cross-hatched notch (reader.contract `failHatch`).
@@ -323,6 +323,9 @@ component Papers
     // Go to a turn (as a press on the core); show this bore on the atlas.
     toTurn: action
     onSheet: action
+  // RELATED's workspace column: as wide as the longest workspace among the rows shown (Martian Mono 11, and a pixel
+  // for rounding); held to a third of the row, where a longer one wraps inside its own cell. Never cut (ruling X13).
+  derive wsW = match sortBy(related.related, r => 0 - r.workspace.length).at(0) { case some(r) => monoW(r.workspace, 11) + 1, case none => 0 }
   view
     column gap=22 testId="papers-open"
       if papers.split(",").includes("files")
@@ -348,13 +351,13 @@ component Papers
             if related.x >= 0
               KeyButton(label="atlas", said="This conversation on the atlas", tip="", tid="paper-atlas", still=still, press=onSheet)
           for r in related.related key=r.id
-            link href=`/c/${r.id}${query}` display="flex" align-items="center" gap=10 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
+            link href=`/c/${r.id}${query}` display="flex" align-items="center" gap=10 min-height=30 box-sizing="border-box" padding="4px 0" border-bottom="1px solid var(--line.soft)" min-width=0
               text-decoration="none" color="ink" testId=`related-${r.id}`
               :hover
                 background-color="sunk"
               row flex="none" color=r.ore
                 Mark(name=r.via, size=12)
-              text r.workspace class=Meta font-size=11 color="ink.soft" flex="none" max-width=140 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+              text r.workspace class=Meta font-size=11 color="ink.soft" flex="none" width=wsW max-width="33%" overflow-wrap="anywhere" testId=`related-ws-${r.id}`
               text r.title font-size=13.5 color="ink" flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
               if r.kin != ""
                 text r.kin class=Stamp color="ink.soft" flex="none"
