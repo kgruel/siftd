@@ -832,8 +832,9 @@ delta before making it load-bearing (decision 2).
 
 ## Wrap-up
 
-Measured on a copy of the production anchor (7.8 GB, 21,094 conversations, SQLite
-3.53.1, `python:3.13`-equivalent stack), each run cold — the anchor's pages evicted
+Measured on a copy of the production anchor (7.8 GB, 21,094 conversations) on the
+**3.14.10 venv, SQLite 3.53.1** — not the server image's 3.13/3.46 pairing, whose
+plans were verified identical at S6a-gate, each run cold — the anchor's pages evicted
 with `posix_fadvise(DONTNEED)` before the path and the eviction **verified by
 `/proc/self/io` read counters** (the `cold_reads` column; a zero would mean the run
 was warm and is reported as such). Cgroup v2 charges page cache to the scope, so each
@@ -859,26 +860,117 @@ are single cold runs (a 7.8 GB copy per repetition is the budget).
 | cgroup `memory.peak` (incl. page cache) | 3,670 MB | 2,147 MB | **1,074 MB** | **537 MB** |
 | OOM kill | no | no | no | no |
 
-**What this says.** Reads are flat from 3.5 GB down to 512 MB: every server read path
-needs 1.7-19 MB of pages cold, and the rest of the page cache is reclaimable, so
-shrinking the VM does not slow the pages users look at. What *does* change is the
-one-time first push after an upgrade, which sorts and rewrites large tables: **88 s at
-2G, 161 s at 1G** — it is not failing, it is re-reading pages the cap evicted, so the
-next GB of RAM up to ~2 GB halves it. Peak *process* RSS is ~1 GB at 2G and 1G, which
-is why 1G is the floor that still finishes comfortably (1,074 MB cgroup peak is within
-a 1G cap only because most of that is reclaimable cache); 512 MB also completed every
-steady-state path but was not asked to do the upgrade push, and at ~511 MB peak RSS it
-has no headroom left for one.
+**What this table does and does not say.** Cold reads are flat from 3.5 GB to 512 MB
+because eviction, not RAM, sets their price — that part is a property of the method, not
+a finding. What sizes a VM is the warm-under-cap table and the upgrade push, both above:
+reads stay warm at every cap (their active set is 75-568 MB), the **Δ=1 replace push
+degrades 281 ms → 2.8 s** between 3.5G and 2G, and the **first push after an upgrade
+takes ~103 s** from a pristine copy at both 2G and 1G (102.2 s / 104.8 s), with a 120-135 ms
+health gap and no OOM. The earlier "88 s at 2G, 161 s at 1G" does not reproduce from the
+restored copy and is withdrawn.
 
-**Recommendation: 2 GB for the server, 1 GB as the hard floor.** Below 2 GB the
-steady-state paths are unchanged but every upgrade — every push to `main` restarts the
-container, and the next push or ingest then does the one-time work — takes twice as
-long. Above 2 GB buys nothing measurable for this workload: the page cache already
-holds what the queries touch, and the working set of the upgrade is temporary b-trees,
-not a cacheable dataset. The next GB buys safety margin for concurrent pushes, not
-speed.
+**Recommendation: 2 GB for siftd's server, and 1 GB is survivable but visibly slower
+on pushes.** Decomposed, for a box that already hosts five other services:
 
-### The first conversation list after an upgrade: 46 ms, not 13-18 s
+* **~0.6-0.7 GB anon during maintenance** (the `ANALYZE` sorts, the tier rebuilds, the
+  FTS rewrite). That is the number to keep free: it is a hard requirement for the
+  upgrade push and it does not shrink with the cache. 1 GB leaves ~300 MB of headroom
+  over it, which is why 1G completed but with cgroup peak at 1,074 MB.
+* **~1.5 GB file cache at 3.5G** of which only 568 MB was *active*: the read paths
+  keep themselves warm at any cap, so extra RAM above 2 GB mostly sits inactive.
+* **The push path is what buys the next GB**: Δ=1 replace pushes are 281 ms at 3.5G,
+  1.76 s at 2G, 2.7-2.8 s at 1G and 512M. Between 2 GB and 3.5 GB pushes are 6× faster;
+  below 2 GB the curve is flat, so spending down there buys nothing.
+
+So: 2 GB is the knee. Above it, only concurrent pushes benefit; below it, every push
+pays ~2.8 s instead of ~0.3 s, which on a busy server queues.
+
+
+### The anchor was mutated in place (found in review, fixed here)
+
+`bench/latency.py::anchor_data_home("server")` returns the production pull's own path,
+and `isolated_env` handed it to CLI scenario children as `XDG_DATA_HOME`. A scenario
+that ran `siftd search` therefore let the *application* decide to write, and until S8c
+the search-log capture write-opened on every search: the upgrade chain bootstrapped
+`derived_state`, the three `tr_event_content_fts_dirty_*` triggers, `tool_usage_by_conv`
+(empty), the S7 `conversation_stats` columns, and the S2a Θ(`event_content`) drift
+re-derive of the `fts` flag. The file's mtime (2026-11-30 16:29) sits between S8a and S8b.
+
+So every "first push after upgrade" measured before this slice — S8c's 110 s, the
+earlier sweep's 88 s at 2G — started from a database that had already paid a visible
+part of the upgrade. Three fixes, in this order:
+
+* `bench/anchor_restore.py` undoes exactly that diff **on a copy** and proves it:
+  `sqlite_master` is identical to `tests/fixtures/v014/v0.14.0.db` object for object
+  (113 objects both), `user_version` 16, `integrity_check` ok, 21,094 conversations
+  intact. The mutated file is kept at
+  `bench/runs/anchor-server/mutated/siftd.db.mutated-2026-11-30` as the evidence.
+* `assert_anchor_pristine()` refuses to run anything when the anchor's schema differs
+  from `bench/runs/anchor-server/fingerprint.json` (re-recorded from the restored
+  file), and the anchor is `chmod a-w`. The guard is on the *schema* because the
+  application, not the harness, chooses whether to write.
+* `scenario_data_home()` is the actual fix: a scenario child is pointed at a copy of
+  the anchor's data dir (`bench/runs/scratch/anchor-server-copy`, refreshed when the
+  anchor's size or mtime moves), never at the anchor. The guard still runs first.
+* `tests/test_anchor_guard.py` (5) holds all of it: a pristine anchor passes; a schema
+  that gains `derived_state` is refused; a missing fingerprint is refused; a
+  write-opening scenario (`search`) run through `isolated_env` leaves the anchor's
+  bytes byte-identical while writing to its copy.
+
+Re-measured from the restored copy (single cold run each, load 2.8 / 1.5):
+
+| | 2G | 1G |
+|---|---|---|
+| first write-open | **12.9 s** | **10.1 s** |
+| first push after upgrade | **102.2 s** | **104.8 s** |
+| largest health gap during it | 135 ms | 120 ms |
+| stats right after | 142 ms | 181 ms |
+| first conversation list right after | **6.1 s** | **15.0 s** |
+
+The mutation had been hiding ~3-5 s of write-open and ~14 s of push. The earlier
+1G-vs-2G push spread (88 s vs 161 s) does not reproduce: on a pristine copy both caps
+land at ~103 s, so that spread was an artifact of the partly-upgraded file, not of RAM.
+The first conversation list after that push is the audit's 13-18 s — reproduced, and
+**not yet explained** (see the re-rank; it is not the list query, which is 46 ms cold on
+an already-upgraded database, so something the push leaves behind is involved).
+
+### Steady state under each cap (the curve that sizes a VM)
+
+Cold reads cost the same at every cap, because eviction — not RAM — sets their price.
+The question a VM size answers is whether the working set of *repeated* traffic stays
+cached. So: a mixed loop for 90 s per scope (stats, owner stats, list pages, details
+over 200 conversations, common and rare searches, a Δ=1 replace push every 30 s) after
+one untimed upgrade push, reporting p50/p95 of the last third.
+
+| path (warm, p50/p95 ms) | 3500M | 2G | 1G | 512M |
+|---|---|---|---|---|
+| stats | 34 / 38 | 33 / 37 | 34 / 38 | 34 / 39 |
+| owner-scoped stats | 33 / 36 | 33 / 35 | 33 / 36 | 34 / 37 |
+| conversation list | 4.8 / 5.1 | 4.8 / 5.0 | 4.7 / 5.1 | 4.8 / 5.2 |
+| conversation detail | 6.5 / 16 | 6.9 / 16 | 9.4 / 25 | 9.3 / 25 |
+| search, common | 36 / 243 | 36 / 239 | 36 / 242 | 37 / 244 |
+| search, rare | 16 / 18 | 16 / 18 | 16 / 18 | 16 / 22 |
+| **Δ=1 replace push** | **281** | **1,758** | **2,746** | **2,843** |
+| peak RSS | 557 | 557 | 620 | 502 |
+| `memory.stat` anon / file | 439 / 1,523 MB | 495 / 1,424 | 470 / 556 | 278 / 234 |
+
+Reads stay warm all the way down to 512M — their active file set is 75-568 MB, so a
+small scope keeps what they touch. **The push is where the cap bites**: 281 ms → 2.8 s,
+a 10× regression that appears between 3.5G and 2G and then flattens. That is the
+memory curve, and it is the only place the sweep finds one.
+
+### What the ~1 GB peak is
+
+Sampled per phase during a first push into a pristine copy (100 ms RSS samples with
+the executing statement's bucket recorded at each sample): baseline 34 MB, after the
+write-open 122 MB, peak **624 MB during `ANALYZE`**, with the rollup refresh and the
+`tool_usage_by_conv` build at ~611 MB and the scoped FTS insert at ~602 MB. So it is
+not a `fetchall` holding rows: it is SQLite's own arenas during the sorts — `ANALYZE`
+sampling `sqlite_stat1` over 1.8M-row tables, then the tier rebuilds. The fix worth
+measuring is `PRAGMA analysis_limit` (bounded ANALYZE) plus reusing one temp store per
+maintenance run; proposed, not built.
+
+### The first conversation list after an upgrade: 46 ms on an already-upgraded database
 
 Measured on a fresh copy, upgrade included: first write-open **8.1 s**, then the first
 `list_conversations` cold **46 ms** for 10 rows (1.7 MB read). The audit's 13-18 s was
@@ -921,27 +1013,9 @@ and there is no measured case where JSON decode does.
 | embeddings quantization (S4 deferral) | **decline** (stands) | the spike in S4 found no accuracy/memory case that justified it, and the server image has no embeddings extra |
 | `skew` subcommand, synthetic v2 vectors, `db remote add http://` | **decline** (stand) | recorded at S6a-gate as unexercised edges, not costs |
 | ownership fidelity on `db pull`/`db slice` (`conversation_owners` not copied) | **needs your decision, not a slice** | it is a data-vs-server-local-fact question (S6b/S7 finding); no perf reading changes it |
+| bounded `ANALYZE` (`PRAGMA analysis_limit`) + one temp store per maintenance run | **take on** (proposed) | 624 MB peak during `ANALYZE` on the upgrade push; it is SQLite's sorter, not a `fetchall` |
+| the first conversation list right after an upgrade push (6.1 s at 2G, 15.0 s at 1G) | **take on** (proposed, measure first) | reproduced from a pristine copy; the list query alone is 46 ms, so the push leaves something behind — needs a plan + page-read trace before a fix is proposed |
 | tool-call-kind trigger | **decline** | the tautology is proven by the writer (S7: 690,361 rows, 0 violations); a trigger would add a write cost to defend a schema-level hypothetical |
-
-### Wrap-up — prove it on the server's shape
-
-Re-run the whole suite on the server anchor **cold**, under a memory cap that
-matches what a 4 GB VM shared with five services leaves free:
-
-```console
-systemd-run --user --scope -p MemoryMax=3500M ./dev perf --only 'server.*' --runs 3 --cold-io
-```
-
-Then re-rank the audit's deferred list (#10-#21 and Tier 2) against what this
-campaign measured, and either take each item on or decline it in writing.
-
-**Carried into the wrap-up as an investigation, not a fix:** the first conversation
-list after an upgrade was measured at 13-18 s cold on the server anchor (the audit's
-number, reproduced during the S7b rehearsal where the first `/api/v1/conversations`
-took 18.0 s). One page of conversations should not cost that even cold, and the user
-asked for it to be explained. Measure it on the capped profile first (`--cold-io`,
-`--runs 3`), then either fix it or write down why it is the shape it is — do not fold
-it into S5.
 
 ### S1 — done, with what each item actually measured
 

@@ -174,6 +174,162 @@ def cmd_sweep(args, db: Path) -> None:
           f"{'n/a' if peak is None else f'{peak / 1e6:.0f} MB'}")
 
 
+def memory_stat() -> dict:
+    """cgroup v2 `memory.stat` (anon vs file) — what the cap is actually spent on."""
+    try:
+        rel = [line.split(":")[2] for line in Path("/proc/self/cgroup").read_text().splitlines()
+               if line.startswith("0:")][0]
+        text = Path("/sys/fs/cgroup" + rel + "/memory.stat").read_text()
+    except (OSError, IndexError):
+        return {}
+    want = {"anon", "file", "file_dirty", "file_clean", "inactive_file", "active_file"}
+    return {k: int(v) for k, v in (line.split() for line in text.splitlines()) if k in want}
+
+
+def cmd_warm(args, db: Path) -> None:
+    """Steady state under the cap: does real traffic stay cached?
+
+    Cold numbers are a function of the page eviction, not of RAM: the same bytes are
+    read at 512M and at 3.5G. The question a VM size answers is whether the working
+    set of *repeated* traffic stays cached. So drive a mixed loop (stats, owner stats,
+    list pages, details over a spread of conversations, common and rare searches, a
+    delta-1 push every ~30 s) and report p50/p95 for the last third of it.
+    """
+    import random
+    import statistics as st
+
+    from painted import Fidelity
+
+    from siftd.api import get_conversation, list_conversations
+    from siftd.api.merge import merge_database
+    from siftd.api.search import search_view
+    from siftd.api.stats import get_stats
+    from bench.server_scale import push_slice
+    from siftd.storage.sqlite import open_database
+
+    open_database(db).close()  # the upgrade is the upgrade mode's cost, not this one
+    ids = [c.id for c in list_conversations(fidelity=Fidelity(), db_path=db, n=200)]
+    terms = ["error handling", "import", "python", "test", "the", "idiosyncraticterm",
+             "tool call", "conversation", "schema", "migration"]
+    sample: dict[str, list[float]] = {}
+    pushes: list[float] = []
+
+    def run(label, fn):
+        started = time.perf_counter()
+        fn()
+        sample.setdefault(label, []).append((time.perf_counter() - started) * 1000)
+
+    # The first merge into a pristine copy *is* the upgrade push (~100 s): it rebuilds
+    # the derived tier, realigns the index and rebuilds the rollup. It is measured in
+    # `--upgrade` mode; here it must not eat the steady-state window.
+    merge_database(db, push_slice(replace=False, tag=f"warm-{args.cap}-first"))
+    # Replace pushes: a live session re-sent, the server's most common push, and each
+    # one is real work (a conversation the target already has).
+    slices = [push_slice(replace=True, tag=f"warm-{args.cap}-{i}") for i in range(3)]
+    deadline = time.perf_counter() + args.warm_seconds
+    last_push = 0.0
+    rng = random.Random(7)
+    while time.perf_counter() < deadline:
+        run("stats", lambda: get_stats(db_path=db))
+        run("stats.owner", lambda: get_stats(db_path=db, owner=""))
+        run("conversations.list", lambda: list_conversations(fidelity=Fidelity(), db_path=db, n=20))
+        run("conversation.detail", lambda: get_conversation(
+            rng.choice(ids), db_path=db, fidelity=Fidelity()))
+        term = rng.choice(terms)
+        label = "search.rare" if term == "idiosyncraticterm" else "search.common"
+        run(label, lambda t=term: search_view(t, db_path=db, mode="fts"))
+        if time.perf_counter() - last_push > 30:
+            started = time.perf_counter()
+            merge_database(db, slices[len(pushes) % len(slices)])
+            pushes.append((time.perf_counter() - started) * 1000)
+            last_push = time.perf_counter()
+
+    tail = {k: v[len(v) // 3:] for k, v in sample.items()}
+    out = []
+    for label, values in sorted(tail.items()):
+        values = sorted(values)
+        p50 = st.median(values)
+        p95 = values[min(len(values) - 1, int(0.95 * len(values)))]
+        out.append({"cap": args.cap, "load": args.load, "path": label, "ms": round(p50, 1),
+                    "p50": round(p50, 1), "p95": round(p95, 1), "runs": len(values)})
+    out.append({"cap": args.cap, "load": args.load, "path": "push.delta1",
+                "ms": round(st.median(pushes), 1) if pushes else None,
+                "p50": round(st.median(pushes), 1) if pushes else None,
+                "p95": round(sorted(pushes)[int(0.95 * (len(pushes) - 1))], 1) if pushes else None,
+                "runs": len(pushes)})
+    summary = {"cap": args.cap, "load": args.load, "peak_rss_kb": rss_kb(),
+               "cgroup_peak_bytes": cgroup_peak(), "memory_stat": memory_stat(),
+               "paths": out, "oom": False, "kind": "warm"}
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.open("a") as fh:
+        fh.write(json.dumps(summary) + "\n")
+    for entry in out:
+        print(f"  {entry['path']:<22} p50 {str(entry['p50']):>8} ms  p95 {str(entry['p95']):>8} ms  n={entry['runs']}")
+    ms = summary["memory_stat"]
+    print(f"  peak RSS {rss_kb() / 1024:.0f} MB | anon {ms.get('anon', 0) / 1e6:.0f} MB,"
+          f" file {ms.get('file', 0) / 1e6:.0f} MB (active {ms.get('active_file', 0) / 1e6:.0f},"
+          f" inactive {ms.get('inactive_file', 0) / 1e6:.0f})")
+
+
+def cmd_upgrade(args, db: Path) -> None:
+    """The first write-open and the first push after an upgrade, from a pristine pull.
+
+    The anchor is now exactly the released 0.14.0 shape (schema-identical to the
+    fixture), so these are the real one-time costs: the create-if-missing chain plus
+    the derived-tier rebuild, the search-index realignment, and the rollup build.
+    """
+    import httpx
+
+    from bench.release_rehearsal import Probe, start_server
+    from bench.server_scale import push_slice
+    from siftd.storage.sqlite import open_database
+
+    out = []
+    cold(db)
+    started = time.perf_counter()
+    conn = open_database(db)
+    conn.close()
+    out.append({"cap": args.cap, "load": args.load, "path": "first.write-open",
+                "ms": round((time.perf_counter() - started) * 1000, 1), "runs": 1})
+
+    server, _thread, base = start_server(db)
+    probe = Probe(base_url=base)
+    probe.start()
+    try:
+        slice_db = push_slice(replace=False, tag=f"upgrade-{args.cap}")
+        started = time.perf_counter()
+        with slice_db.open("rb") as body:
+            response = httpx.post(f"{base}/api/v1/push", content=body.read(), timeout=1800,
+                                  headers={"Content-Type": "application/octet-stream"})
+        ended = time.perf_counter()
+        _samples, gap, worst = probe.during(started, ended)
+        out.append({"cap": args.cap, "load": args.load, "path": "first.push",
+                    "ms": round((ended - started) * 1000, 1), "runs": 1,
+                    "status": response.status_code,
+                    "max_health_gap_ms": round(gap, 1), "max_health_ms": round(worst, 1)})
+        started = time.perf_counter()
+        httpx.get(f"{base}/api/v1/stats", timeout=600)
+        out.append({"cap": args.cap, "load": args.load, "path": "stats.after-upgrade",
+                    "ms": round((time.perf_counter() - started) * 1000, 1), "runs": 1})
+        started = time.perf_counter()
+        httpx.get(f"{base}/api/v1/conversations?limit=20", timeout=600)
+        out.append({"cap": args.cap, "load": args.load, "path": "conversations.after-upgrade",
+                    "ms": round((time.perf_counter() - started) * 1000, 1), "runs": 1})
+    finally:
+        probe.stop()
+        server.should_exit = True
+    summary = {"cap": args.cap, "load": args.load, "peak_rss_kb": rss_kb(),
+               "cgroup_peak_bytes": cgroup_peak(), "paths": out, "oom": False,
+               "kind": "upgrade"}
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.open("a") as fh:
+        fh.write(json.dumps(summary) + "\n")
+    for entry in out:
+        print(f"  {entry['path']:<26} {entry['ms']:>9.1f} ms  "
+              f"{ {k: v for k, v in entry.items() if k not in ('cap','load','path','ms','runs')} }")
+    print(f"  peak RSS {rss_kb() / 1024:.0f} MB")
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cap", required=True, help="label for this run (3500M, 2G, 1G, 512M)")
@@ -181,6 +337,11 @@ def main(argv=None) -> int:
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--read-runs", type=int, default=3)
     parser.add_argument("--first-push", action="store_true")
+    parser.add_argument("--warm", action="store_true",
+                        help="steady-state loop under the cap (p50/p95 of the last third)")
+    parser.add_argument("--warm-seconds", type=int, default=120)
+    parser.add_argument("--upgrade", action="store_true",
+                        help="measure only the first write-open + first push after an upgrade")
     parser.add_argument("--out", type=Path, default=RUNS / "sweep.jsonl")
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args(argv)
@@ -191,7 +352,14 @@ def main(argv=None) -> int:
         Path(str(db) + suffix).unlink(missing_ok=True)
     started = time.perf_counter()
     shutil.copy2(ANCHOR, db)
+    db.chmod(0o644)  # copy2 inherits the anchor's read-only guard mode
     print(f"cap {args.cap}: copied the anchor in {(time.perf_counter() - started) * 1000:.0f} ms")
+    if args.upgrade:
+        cmd_upgrade(args, db)
+        return 0
+    if args.warm:
+        cmd_warm(args, db)
+        return 0
     # Untimed: the one-time upgrade (derived tier + rowid claim) is S7/S8's cost, and
     # it would land in the first path's number otherwise.
     from siftd.storage.sqlite import open_database
