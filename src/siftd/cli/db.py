@@ -15,13 +15,14 @@ import sqlite3
 import sys
 import tempfile
 from pathlib import Path
+from time import perf_counter
 
 from siftd.api import remove_database
 from siftd.cli._common import resolve_db
 from siftd.cli._filters import date_arg
 from siftd.dateparse import DATE_VOCABULARY
 from siftd.errors import SiftdError
-from siftd.output import fmt_bytes, fmt_count, fmt_timestamp, status
+from siftd.output import fmt_bytes, fmt_count, fmt_duration, fmt_timestamp, status
 
 
 def cmd_db_info(args) -> int:
@@ -173,9 +174,15 @@ def cmd_db_vacuum(args) -> int:
         return 1
 
     from siftd.api.database import vacuum_database
+    from siftd.output.progress_view import blocking_step
 
     size_before = db.stat().st_size
-    vacuum_database(db)
+    # VACUUM rewrites the whole file with no progress hook of its own, so the
+    # honest feedback is a spinning indeterminate step rather than silence (on a
+    # ~1 GB database this blocks for minutes).
+    with blocking_step("vacuum") as step:
+        step.phase(f"compacting {fmt_bytes(size_before)}")
+        vacuum_database(db)
     size_after = db.stat().st_size
     saved = size_before - size_after
 
@@ -212,8 +219,16 @@ def cmd_db_backup(args) -> int:
         target.unlink()
 
     from siftd.api.database import backup_database
+    from siftd.output.progress_view import blocking_step
 
-    backup_database(db, target)
+    # sqlite's online backup API reports pages copied/remaining, so this one is
+    # genuinely determinate — the step shows the percentage as its phase.
+    with blocking_step("backup") as step:
+        def _pages(copied: int, total: int) -> None:
+            pct = int(100 * copied / total) if total else 100
+            step.phase(f"copying {pct}%")
+
+        backup_database(db, target, on_pages=_pages)
 
     size = target.stat().st_size
     status.confirm(f"Backed up to: {target} ({fmt_bytes(size)})")
@@ -285,8 +300,11 @@ def cmd_db_restore(args) -> int:
         return 1
 
     from siftd.api.database import restore_database
+    from siftd.output.progress_view import blocking_step
 
-    restore_database(source, db, overwrite=args.force)
+    with blocking_step("restore") as step:
+        step.phase(f"restoring {fmt_bytes(source.stat().st_size)}")
+        restore_database(source, db, overwrite=args.force)
     size = db.stat().st_size
     status.confirm(f"Restored to: {db} ({fmt_bytes(size)})")
     return 0
@@ -310,27 +328,31 @@ def cmd_db_slice(args) -> int:
     if target.exists():
         target.unlink()
 
+    from siftd.output.progress_view import blocking_step
+
     filters = extract_filter_args(args)
     rebuild_fts = not args.no_fts
 
     try:
-        result = slice_database(
-            source_db=db,
-            target_path=target,
-            workspace=filters.workspace,
-            model=filters.model,
-            since=filters.since,
-            before=filters.before,
-            tag=filters.tag,
-            all_tags=filters.all_tags,
-            no_tag=filters.no_tag,
-            tag_kind=filters.tag_kind,
-            tool=filters.tool,
-            tool_tag=filters.tool_tag,
-            search=filters.search,
-            owner=filters.owner,
-            rebuild_fts=rebuild_fts,
-        )
+        with blocking_step("slice") as step:
+            step.phase("copying matching conversations")
+            result = slice_database(
+                source_db=db,
+                target_path=target,
+                workspace=filters.workspace,
+                model=filters.model,
+                since=filters.since,
+                before=filters.before,
+                tag=filters.tag,
+                all_tags=filters.all_tags,
+                no_tag=filters.no_tag,
+                tag_kind=filters.tag_kind,
+                tool=filters.tool,
+                tool_tag=filters.tool_tag,
+                search=filters.search,
+                owner=filters.owner,
+                rebuild_fts=rebuild_fts,
+            )
     except FileNotFoundError as e:
         status.error(str(e))
         return 1
@@ -363,18 +385,21 @@ def cmd_db_merge(args) -> int:
         return 1
 
     from siftd.api.merge import merge_database
+    from siftd.output.progress_view import blocking_step
 
     dry_run = args.dry_run
     replace = not args.no_replace
 
     try:
-        result = merge_database(
-            target_db=db,
-            source_path=source,
-            dry_run=dry_run,
-            replace=replace,
-            preflight=not args.no_preflight,
-        )
+        with blocking_step("merge") as step:
+            step.phase(f"merging {fmt_bytes(source.stat().st_size)}")
+            result = merge_database(
+                target_db=db,
+                source_path=source,
+                dry_run=dry_run,
+                replace=replace,
+                preflight=not args.no_preflight,
+            )
     except (RuntimeError, SiftdError) as e:
         # SiftdError: PreflightError/SchemaUpgradeRequiredError shed their
         # RuntimeError base; catch locally to keep the "Merge failed:" context
@@ -691,6 +716,7 @@ def cmd_db_pull(args) -> int:
 
     # Live transfer bar only on a real run (dry-run just queries the remote).
     live, on_progress = _transfer_progress(enabled=not dry_run)
+    started = perf_counter()
     try:
         with live:
             result = sync_pull(
@@ -718,7 +744,10 @@ def cmd_db_pull(args) -> int:
     if result.dry_run:
         status.confirm(f"Would pull {fmt_count(result.conversations)} conversations from {args.name} ({size})")
     else:
-        status.confirm(f"Pulled {fmt_count(result.conversations)} conversations ({size})")
+        status.confirm(
+            f"Pulled {fmt_count(result.conversations)} conversations ({size}) "
+            f"in {fmt_duration(perf_counter() - started)}"
+        )
     return 0
 
 
@@ -863,6 +892,7 @@ def cmd_db_push(args) -> int:
 
     # Live transfer bar only on a real run (a dry-run does no per-window work).
     live, on_progress = _transfer_progress(enabled=not dry_run)
+    started = perf_counter()
     try:
         with live:
             result = sync_push(
@@ -900,7 +930,11 @@ def cmd_db_push(args) -> int:
         # server that reports it set this — None (older server, no auth,
         # local/SSH transport) omits the suffix rather than showing a fake 0.
         owned_hint = f", {fmt_count(result.owned)} owned" if result.owned is not None else ""
-        status.confirm(f"Pushed {fmt_count(result.conversations)} conversations ({size}{owned_hint}){suffix}{window_hint}")
+        elapsed = fmt_duration(perf_counter() - started)
+        status.confirm(
+            f"Pushed {fmt_count(result.conversations)} conversations "
+            f"({size}{owned_hint}){suffix}{window_hint} in {elapsed}"
+        )
         if result.windows > 1 and not result.last_push_updated:
             status.warning(
                 "Partial push — some windows may not have completed.",

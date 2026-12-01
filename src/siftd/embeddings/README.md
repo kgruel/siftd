@@ -11,6 +11,12 @@ The backend protocol, settings and shared exceptions live in [contract.py](contr
 The resolver and cheap status check construct remote clients through the same
 preset factory in [remote.py](remote.py).
 
+The indexer narrates through `on_progress` (a `ProgressEvent` sink) and the
+`siftd` logger, never `print()` — what a build looks like is the calling
+command's decision, and a stray write during a live frame tears it. A ratchet
+in `tests/architecture/` keeps this package (and `storage/`, `ingestion/`,
+`api/`) print-free.
+
 Mind the dependency boundary. `numpy` — the vector math for cosine scoring and
 MMR — is a *base* dependency, so hybrid search against a remote backend works
 without the `[embed]` extra; only the local ONNX inference chain is extra-gated.

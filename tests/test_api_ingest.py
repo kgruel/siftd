@@ -347,7 +347,7 @@ class TestIngestLock:
         self._wire(monkeypatch, stats)
         seen = {}
 
-        def _auto_index(path, embed_db_path=None, *, on_notice=None):
+        def _auto_index(path, embed_db_path=None, *, on_notice=None, on_progress=None):
             with ingest_api._ingest_lock(db) as during:
                 seen["lock_free"] = during
             # A real overlapping invocation, not just the lock probe: it must

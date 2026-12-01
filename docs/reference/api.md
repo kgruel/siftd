@@ -911,7 +911,7 @@ def first_mention(results: list[siftd.domain.search_types.SearchChunk] | list[di
 Build or incrementally update the embeddings index.
 
 ```python
-def build_index(*, db_path: pathlib.Path | None = ..., embed_db_path: pathlib.Path | None = ..., rebuild: bool = ..., verbose: bool = ...) -> dict
+def build_index(*, db_path: pathlib.Path | None = ..., embed_db_path: pathlib.Path | None = ..., rebuild: bool = ..., verbose: bool = ..., on_progress: collections.abc.Callable[[siftd.domain.progress.ProgressEvent], None] | None = ...) -> dict
 ```
 
 **Parameters:**
@@ -919,6 +919,7 @@ def build_index(*, db_path: pathlib.Path | None = ..., embed_db_path: pathlib.Pa
 - `db_path`: Path to main database. Uses default if not specified.
 - `embed_db_path`: Path to embeddings database. Uses default if not specified.
 - `rebuild`: If True, clear and rebuild from scratch.
+- `verbose`: Log the backend identity and per-stage notes.
 
 **Returns:** Dict with add/remove counts and backend identity.
 
@@ -1522,12 +1523,13 @@ def audit_db_integrity(path: Path) -> list
 Create a consistent online backup using sqlite3.Connection.backup().
 
 ```python
-def backup_database(source_path: Path, target_path: Path) -> None
+def backup_database(source_path: Path, target_path: Path, *, on_pages: collections.abc.Callable[[int, int], None] | None = ...) -> None
 ```
 
 **Parameters:**
 
 - `source_path`: Path to the source database.
+- `target_path`: Path to write the backup. Parent directory is created if needed.
 
 **Raises:**
 
@@ -1774,7 +1776,7 @@ def mark_egress_notified(embed_db_path: pathlib.Path | None = ...) -> None
 Run ingestion from discovered adapters.
 
 ```python
-def run_ingest(*, db_path: Path, adapter_names: list[str] | None = ..., scan_paths: list[str] | None = ..., filter_binary: bool | None = ..., on_event: collections.abc.Callable[[siftd.ingestion.orchestration.IngestEvent], None] | None = ..., on_notice: collections.abc.Callable[[str], None] | None = ..., reparse: bool = ..., force: bool = ..., imports: list[str] | None = ..., no_fetch: bool = ...) -> IngestRunResult
+def run_ingest(*, db_path: Path, adapter_names: list[str] | None = ..., scan_paths: list[str] | None = ..., filter_binary: bool | None = ..., on_event: collections.abc.Callable[[siftd.ingestion.orchestration.IngestEvent], None] | None = ..., on_notice: collections.abc.Callable[[str], None] | None = ..., on_progress: collections.abc.Callable[[siftd.domain.progress.ProgressEvent], None] | None = ..., reparse: bool = ..., force: bool = ..., imports: list[str] | None = ..., no_fetch: bool = ...) -> IngestRunResult
 ```
 
 ### run_rebuild_fts

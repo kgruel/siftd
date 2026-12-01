@@ -333,3 +333,105 @@ def _render_plain(block) -> str:
     sink = io.StringIO()  # not a TTY → print_block auto-strips ANSI
     print_block(block, sink)
     return sink.getvalue()
+
+
+# --- the notice funnel: no write ever lands inside a painted frame ----------
+
+
+class _ClearingRenderer(_FakeRenderer):
+    """Records clear() alongside render(), as painted's InPlaceRenderer has it."""
+
+    def __init__(self, stream) -> None:
+        super().__init__(stream)
+        self.clears = 0
+
+    def clear(self) -> None:
+        self.clears += 1
+
+
+@pytest.fixture
+def clearing_spy(monkeypatch):
+    made: list[_ClearingRenderer] = []
+    monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
+    monkeypatch.setattr(
+        "painted.InPlaceRenderer",
+        lambda stream: made.append(_ClearingRenderer(stream)) or made[-1],
+    )
+    return made
+
+
+def test_notice_without_a_live_region_just_writes():
+    from siftd.output.live import notice
+
+    written: list[str] = []
+    assert notice(lambda: written.append("hello")) is False
+    assert written == ["hello"]
+
+
+def test_notice_during_a_region_clears_the_frame_and_repaints(clearing_spy):
+    """A status line emitted mid-frame must not land inside the frame.
+
+    Interjection — clear, write, repaint — rather than queueing: the one notice
+    that cannot move is the remote first-egress disclosure, which is contracted
+    to precede the egress it describes. Either way the invariant the tear came
+    from holds: nothing is written between the frame's rows.
+    """
+    from siftd.output.live import notice
+
+    order: list[str] = []
+    region = LiveRegion(stream=_FakeTTY())
+    with region:
+        region.update(lambda: text_row([("frame", None)]), force=True)
+        renderer = clearing_spy[0]
+        painted_before = len(renderer.renders)
+        notice(lambda: order.append("notice"))
+        assert renderer.clears == 1, "the frame was not cleared before the write"
+        assert order == ["notice"]
+        assert len(renderer.renders) == painted_before + 1, "the frame was not repainted"
+        region.finalize(lambda: text_row([("final", None)]))
+
+    assert renderer.finalized is not None
+
+
+def test_notice_restores_a_block_frame_too(clearing_spy):
+    """doctor's live panel paints Blocks, not builders — a notice must restore those too."""
+    from siftd.output.live import notice
+
+    region = LiveRegion(stream=_FakeTTY())
+    with region:
+        frame = text_row([("panel", None)])
+        region.update(frame, force=True)
+        renderer = clearing_spy[0]
+        notice(lambda: None)
+        assert renderer.renders[-1] is frame
+        region.finalize(frame)
+
+
+def test_notice_after_finalize_is_a_plain_write(clearing_spy):
+    """Once the final frame is deposited there is nothing to protect."""
+    from siftd.output.live import notice
+
+    region = LiveRegion(stream=_FakeTTY())
+    with region:
+        region.update(lambda: text_row([("frame", None)]), force=True)
+        region.finalize(lambda: text_row([("final", None)]))
+        written: list[str] = []
+        assert notice(lambda: written.append("after")) is False
+        assert written == ["after"]
+
+
+def test_status_lines_route_through_the_funnel(clearing_spy):
+    """status.* is the one vocabulary; it must not bypass the live region.
+
+    ``_fix_ingest`` passes ``status.info`` as its notice callback from inside the
+    doctor-fix step-log, and the embedding backend/egress notices fire mid-build.
+    """
+    from siftd.output import status
+
+    stderr = io.StringIO()
+    region = LiveRegion(stream=_FakeTTY())
+    with region:
+        region.update(lambda: text_row([("frame", None)]), force=True)
+        status.info("content is leaving for remote:openai", stream=stderr)
+        assert clearing_spy[0].clears == 1
+    assert "content is leaving" in stderr.getvalue()

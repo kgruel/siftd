@@ -17,11 +17,13 @@ committed yet. Removed conversations carry nothing to reinsert, so they are prun
 front.
 """
 
+import logging
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from siftd.domain.progress import ProgressEvent, ProgressSink
 from siftd.embeddings.base import get_backend
 from siftd.embeddings.chunker import (
     estimate_tokens,
@@ -60,6 +62,76 @@ from siftd.storage.sqlite import open_database
 SCHEMA_VERSION = 3
 
 _BATCH_SIZE = 64
+
+_logger = logging.getLogger(__name__)
+
+
+class _IndexProgress:
+    """Emits ``ProgressEvent``\\s for an embeddings build (the ``_PushProgress`` shape).
+
+    The build used to narrate itself with ``print()`` straight to stdout — a
+    lower layer deciding what a terminal looks like, invisible to ``--json``,
+    unaware of the live tier, and doubled by the CLI's own completion line. It
+    now emits the one typed stream instead and every surface renders it: the
+    determinate chunk bar for ``siftd embed``, a phase line inside a
+    ``doctor fix`` step, a plain line per interval when piped.
+
+    One group (``"embed"``), ``index``/``total`` in chunks, and a tally of
+    chunks stored / conversations completed. Emission is best-effort: a sink
+    that raises must never fail a build, so ``_emit`` swallows and stops.
+    """
+
+    def __init__(self, sink: ProgressSink | None, group: str = "embed") -> None:
+        self._sink = sink
+        self._group = group
+        self._phase: str | None = None
+        self._total: int | None = None
+        self._done = 0
+        self._chunks = 0
+        self._conversations = 0
+
+    def _emit(self, *, terminal: bool, status: str = "progress") -> None:
+        if self._sink is None:
+            return
+        try:
+            self._sink(ProgressEvent(
+                group=self._group,
+                index=self._done,
+                total=self._total,
+                tally={"chunks": self._chunks, "conversations": self._conversations},
+                status=status,
+                terminal=terminal,
+                message=self._phase if status == "progress" else None,
+            ))
+        except Exception:  # noqa: BLE001 — a rendering fault must not fail the build
+            self._sink = None
+
+    def phase(self, text: str | None, *, terminal: bool = False) -> None:
+        """Report the current phase (``scanning``, ``embedding``, ``writing vectors``)."""
+        self._phase = text
+        self._emit(terminal=terminal)
+
+    def sizing(self, total_chunks: int) -> None:
+        """The chunk set is known — switch from the sweep to a determinate bar."""
+        self._total = total_chunks
+        self._emit(terminal=True)
+
+    def advance(self, *, chunks: int, conversations: int) -> None:
+        """One batch committed: ``chunks`` stored so far, ``conversations`` completed."""
+        self._done = chunks
+        self._chunks = chunks
+        self._conversations = conversations
+        self._emit(terminal=False)
+
+    def done(self) -> None:
+        """The build finished — the resolved (✓) frame."""
+        if self._total is None:
+            self._total = self._done or None
+        self._emit(terminal=True, status="done")
+
+    def failed(self) -> None:
+        """The build raised — freeze the bar with ✗ rather than leaving it spinning."""
+        self._emit(terminal=True, status="error")
 
 
 class IncrementalCompatError(DriftError):
@@ -149,6 +221,7 @@ def build_embeddings_index(
     embed_db_path: Path | None = None,
     rebuild: bool = False,
     verbose: bool = False,
+    on_progress: ProgressSink | None = None,
 ) -> IndexStats:
     """Build or incrementally update the embeddings index.
 
@@ -156,7 +229,11 @@ def build_embeddings_index(
         db_path: Path to the main database. Uses the configured default if omitted.
         embed_db_path: Path to the embeddings database. Uses the default if omitted.
         rebuild: If True, clear everything and rebuild from scratch.
-        verbose: Print progress messages.
+        verbose: Log the backend identity and per-stage notes (``siftd`` logger,
+            never stdout — the terminal shape is the caller's to choose).
+        on_progress: Optional ``ProgressEvent`` sink — a determinate chunk bar
+            (``index``/``total`` chunks, tally of chunks + conversations) with a
+            phase message per stage.
 
     Returns:
         IndexStats with add/remove counts and backend identity.
@@ -173,6 +250,8 @@ def build_embeddings_index(
     if not db.exists():
         raise FileNotFoundError(f"Database not found: {db}")
 
+    progress = _IndexProgress(on_progress)
+    progress.phase("starting", terminal=True)
     backend = get_backend(verbose=verbose)
     target_tokens, max_tokens, overlap_tokens = _chunk_bounds(backend)
 
@@ -180,14 +259,15 @@ def build_embeddings_index(
     seeded_dimension = False
     try:
         if rebuild:
-            if verbose:
-                print("Clearing existing index...")
+            progress.phase("clearing index", terminal=True)
             clear_all(embed_conn)
         else:
             upgrade = _validate_incremental_compat(embed_conn, backend)
-            if upgrade and verbose:
-                print(f"Upgraded the embeddings index in place (schema {upgrade}); "
-                      f"no re-embedding.")
+            if upgrade:
+                _logger.info(
+                    "Upgraded the embeddings index in place (schema %s); no re-embedding.",
+                    upgrade,
+                )
             # Incremental on an existing index — the index's stored dimension IS the
             # expectation. A remote backend that hasn't learned its width yet (None) is
             # seeded from it, so the RemoteBackend's own response validation enforces the
@@ -211,6 +291,7 @@ def build_embeddings_index(
         embed_conn.commit()
 
         # --- Diff main-DB fingerprints against recorded index state ---
+        progress.phase("scanning conversations", terminal=True)
         main_conn = open_database(db, read_only=True)
         try:
             fingerprints = fetch_conversation_fingerprints(main_conn)
@@ -235,10 +316,15 @@ def build_embeddings_index(
                 if n_removed or rebuild:
                     from siftd.storage.vector_sidecar import refresh as refresh_vector_sidecar
 
-                    refresh_vector_sidecar(embed_conn, embed_db, verbose=verbose)
+                    progress.phase("writing vectors", terminal=True)
+                    refresh_vector_sidecar(embed_conn, embed_db)
                 total = chunk_count(embed_conn)
-                if verbose and n_removed:
-                    print(f"Pruned {n_removed} chunk(s) from {len(to_prune)} removed conversation(s).")
+                if n_removed:
+                    _logger.info(
+                        "Pruned %d chunk(s) from %d removed conversation(s).",
+                        n_removed, len(to_prune),
+                    )
+                progress.done()
                 return IndexStats(
                     chunks_added=0, total_chunks=total, backend_name=backend.name,
                     dimension=backend.dimension or 0, model=backend.model,
@@ -247,6 +333,7 @@ def build_embeddings_index(
                 )
 
             exclude = main_ids - to_index
+            progress.phase("chunking", terminal=True)
             exchange_chunks = extract_exchange_window_chunks(
                 main_conn,
                 target_tokens=target_tokens,
@@ -268,8 +355,8 @@ def build_embeddings_index(
         # replaced in the same transaction as its first new one.
         ordered, expected = _order_by_conversation(exchange_chunks, tool_chunks)
 
-        if verbose and ordered:
-            print(f"Embedding {len(ordered)} new chunks...")
+        progress.phase("embedding")
+        progress.sizing(len(ordered))
 
         dimension_known = backend.dimension is not None
         stored_counts: dict[str, int] = defaultdict(int)
@@ -316,8 +403,7 @@ def build_embeddings_index(
                     upsert_indexed_state(embed_conn, cid, fingerprints[cid], cnt)
                     upserted.add(cid)
             embed_conn.commit()
-            if verbose and len(ordered) > _BATCH_SIZE:
-                print(f"  {min(i + _BATCH_SIZE, len(ordered))}/{len(ordered)}")
+            progress.advance(chunks=n_added, conversations=len(upserted))
 
         # Changed conversations that now yield zero chunks (content emptied) were never
         # reached in the loop, so their stale chunks still linger — sweep them now. Then
@@ -338,12 +424,15 @@ def build_embeddings_index(
         # rebuild, so there is no third outcome.
         from siftd.storage.vector_sidecar import refresh as refresh_vector_sidecar
 
-        sidecar = refresh_vector_sidecar(embed_conn, embed_db, verbose=verbose)
+        progress.phase("writing vectors", terminal=True)
+        sidecar = refresh_vector_sidecar(embed_conn, embed_db)
 
         total = chunk_count(embed_conn)
-        if verbose:
-            print(f"Done. Index has {total} chunks ({backend.name}, dim={backend.dimension})."
-                  + ("" if sidecar in ("skipped",) else f" Vector sidecar: {sidecar}."))
+        _logger.debug(
+            "Index has %d chunks (%s, dim=%s); vector sidecar: %s",
+            total, backend.name, backend.dimension, sidecar,
+        )
+        progress.done()
 
         return IndexStats(
             chunks_added=n_added,
@@ -355,6 +444,11 @@ def build_embeddings_index(
             conversations_indexed=len(upserted),
             conversations_pruned=len(to_prune),
         )
+    except BaseException:
+        # Resolve the bar to ✗ rather than leaving a spinner frozen mid-fill in
+        # scrollback (the consumer deposits whatever the last frame said).
+        progress.failed()
+        raise
     finally:
         # The seed is this RUN's expectation, not the backend's own knowledge: the backend
         # object is process-cached (base.get_backend), so a stale seeded width would leak

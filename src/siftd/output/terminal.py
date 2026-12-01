@@ -66,3 +66,16 @@ def term_width(fallback: int = 80) -> int:
     instead of reporting 0.
     """
     return shutil.get_terminal_size((fallback, 24)).columns
+
+
+def term_height(fallback: int = 24) -> int:
+    """Current terminal height in rows.
+
+    The companion of :func:`term_width`, for live frames that must stay inside
+    the viewport: the ephemeral in-place tier addresses its rows *relatively*,
+    so a frame taller than the terminal scrolls its own top rows away and every
+    later repaint lands off by the overflow. Callers derive a height budget from
+    this and elide the remainder (``+k more``). ``LINES`` is honoured the same
+    way ``COLUMNS`` is, so tests can pin a short terminal.
+    """
+    return shutil.get_terminal_size((80, fallback)).lines

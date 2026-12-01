@@ -16,10 +16,44 @@ from typing import Literal
 from siftd.adapters.registry import load_all_adapters, wrap_adapter_paths
 from siftd.api.database import create_database, refresh_planner_stats_after_write
 from siftd.api.search import rebuild_fts_index
+from siftd.domain.progress import ProgressEvent, ProgressSink
 from siftd.errors import UserInputError
 from siftd.ingestion import IngestEvent, IngestStats, ingest_all
 
 logger = logging.getLogger(__name__)
+
+# The group an ingest's pre-adapter work reports under. Acquisition, adapter
+# discovery and the database open all happen before the first ``IngestEvent``,
+# and on a large corpus that silence is the longest part of the run.
+_SETUP_GROUP = "preparing"
+# … and the group the post-ingest auto-index reports under (``build_index``
+# emits its own ``embed`` group; relabelled so one bar block reads as one run).
+_INDEX_GROUP = "embedding"
+
+
+class _SetupProgress:
+    """Phase reporter for ingest's pre-adapter work (an indeterminate sweep row).
+
+    Best-effort like every other producer here: a sink that raises stops being
+    called rather than failing the ingest.
+    """
+
+    def __init__(self, sink: ProgressSink | None) -> None:
+        self._sink = sink
+
+    def phase(self, text: str, *, status: str = "progress") -> None:
+        if self._sink is None:
+            return
+        try:
+            self._sink(ProgressEvent(
+                group=_SETUP_GROUP, total=None, status=status,
+                terminal=True, message=text,
+            ))
+        except Exception:  # noqa: BLE001 — decoration must never fail an ingest
+            self._sink = None
+
+    def resolved(self, text: str) -> None:
+        self.phase(text, status="done")
 
 
 class AdapterSelectionError(UserInputError):
@@ -201,6 +235,7 @@ def run_ingest(
     filter_binary: bool | None = None,
     on_event: Callable[[IngestEvent], None] | None = None,
     on_notice: Callable[[str], None] | None = None,
+    on_progress: ProgressSink | None = None,
     reparse: bool = False,
     force: bool = False,
     imports: list[str] | None = None,
@@ -244,6 +279,8 @@ def run_ingest(
     # Acquisition is best-effort and stays outside the database lock.
     from siftd.api.fetch import _notify, acquire
 
+    setup = _SetupProgress(on_progress)
+    setup.phase("acquiring sources")
     try:
         acquire(imports=imports, no_fetch=no_fetch, on_notice=on_notice)
     except Exception as exc:
@@ -251,8 +288,10 @@ def run_ingest(
     path = Path(db_path)
     started = perf_counter()
 
+    setup.phase("opening the database")
     with _ingest_lock(path) as acquired:
         if not acquired:
+            setup.resolved("another ingest holds the lock")
             return IngestRunResult(
                 db_path=path,
                 db_created=False,
@@ -269,6 +308,7 @@ def run_ingest(
             scan_paths=scan_paths,
             filter_binary=filter_binary,
             on_event=on_event,
+            setup=setup,
             reparse=reparse,
             force=force,
         )
@@ -277,7 +317,9 @@ def run_ingest(
     # isolates embedding failures onto the report, but a completed ingest must never be
     # undone by a bug in the gating logic itself either.
     try:
-        result.auto_index = _maybe_auto_index(path, on_notice=on_notice)
+        result.auto_index = _maybe_auto_index(
+            path, on_notice=on_notice, on_progress=on_progress,
+        )
     except Exception:
         result.auto_index = None
 
@@ -292,6 +334,7 @@ def _run_ingest_locked(
     scan_paths: list[str] | None,
     filter_binary: bool | None,
     on_event: Callable[[IngestEvent], None] | None,
+    setup: _SetupProgress | None = None,
     reparse: bool = False,
     force: bool = False,
 ) -> IngestRunResult:
@@ -302,17 +345,23 @@ def _run_ingest_locked(
     unserialized.
     """
     db_created = not path.exists()
+    setup = setup or _SetupProgress(None)
 
     dropin_failures: list[tuple[Path, str]] = []
     disabled_adapters: list[str] = []
+    # Schema creation/migration happens inside create_database and can take a
+    # while on a large database — the longest stretch of the old silence.
+    setup.phase("preparing the schema")
     conn = create_database(path)
     try:
+        setup.phase("discovering adapters")
         adapters, selected_names, adapter_tiers = _resolve_adapters(
             adapter_names=adapter_names,
             scan_paths=scan_paths,
             failures_out=dropin_failures,
             disabled_out=disabled_adapters,
         )
+        setup.resolved(f"{len(selected_names)} adapter(s)")
         stats = ingest_all(
             conn,
             adapters,
@@ -348,7 +397,11 @@ def _run_ingest_locked(
 
 
 def _maybe_auto_index(
-    db_path: Path, embed_db_path: Path | None = None, *, on_notice: Callable[[str], None] | None = None
+    db_path: Path,
+    embed_db_path: Path | None = None,
+    *,
+    on_notice: Callable[[str], None] | None = None,
+    on_progress: ProgressSink | None = None,
 ) -> AutoIndexReport | None:
     """Embed new/stale conversations at the end of ingest (steady-state only).
 
@@ -357,7 +410,10 @@ def _maybe_auto_index(
     is unbuilt or the backlog is large, so the first-run backlog never hangs ingest. Any
     embedding failure is isolated onto ``report.error`` and never propagates. ``on_notice`` is
     invoked with the remote first-egress disclosure BEFORE the embedding call (so it precedes
-    the egress); the shown-once flag is persisted only after that emission.
+    the egress); the shown-once flag is persisted only after that emission. ``on_progress``
+    receives the indexer's own event stream (relabelled to the ``embedding`` group) so the
+    tail of an ingest keeps showing progress instead of going silent once the adapter bars
+    have settled.
     """
     from siftd.config import get_embed_auto_index
 
@@ -411,8 +467,17 @@ def _maybe_auto_index(
 
     from siftd.api.search import build_index
 
+    index_sink: ProgressSink | None = None
+    if on_progress is not None:
+        from dataclasses import replace
+
+        def index_sink(event: ProgressEvent) -> None:  # noqa: F811 — conditional binding
+            on_progress(replace(event, group=_INDEX_GROUP))
+
     try:
-        result = build_index(db_path=db_path, embed_db_path=embed_db, verbose=False)
+        result = build_index(
+            db_path=db_path, embed_db_path=embed_db, verbose=False, on_progress=index_sink,
+        )
         report.ran = True
         report.chunks_added = result["chunks_added"]
         report.conversations_indexed = result["conversations_indexed"]

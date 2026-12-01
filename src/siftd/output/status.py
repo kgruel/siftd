@@ -136,6 +136,8 @@ def _emit(
     from painted import ASCII_ICONS, print_block, use_icons
     from painted.views import Severity, callout
 
+    from siftd.output.live import notice
+
     out = stream if stream is not None else (sys.stdout if severity == "success" else sys.stderr)
     # painted 0.4.0 hardened callout's `severity` from a string to the Severity enum.
     callout_severity = Severity(_CALLOUT_SEVERITY.get(severity, "info"))
@@ -146,7 +148,11 @@ def _emit(
             block = callout(subject, severity=callout_severity, detail=detail, hint=hint)
     else:
         block = callout(subject, severity=callout_severity, detail=detail, hint=hint)
-    print_block(block, out, use_ansi=should_use_ansi(out))
+    # Through the live funnel: a status line emitted while a progress frame is
+    # painting (the doctor-fix ingest notice, the embedding egress disclosure)
+    # would otherwise scroll the viewport mid-frame and shear every later
+    # relative-addressed repaint. With no live region this is a direct write.
+    notice(lambda: print_block(block, out, use_ansi=should_use_ansi(out)))
 
 
 def confirm(subject: str, *, detail: str | None = None, hint: str | None = None,

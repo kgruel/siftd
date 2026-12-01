@@ -1307,10 +1307,10 @@ class TestDataDirectBranches:
     def test_run_fix_steps_plain_log_and_error_count(self, capsys):
         # Non-TTY (capsys): the dissolved spinner prints a plain step-log and
         # returns the error count. A failing step is reported, not raised.
-        def boom(conn, db):
+        def boom(conn, db, phase):
             raise RuntimeError("nope")
 
-        steps = [("Good", lambda conn, db: "did 3"), ("Bad", boom)]
+        steps = [("Good", lambda conn, db, phase: "did 3"), ("Bad", boom)]
         errors, not_applied = data_cli._run_fix_steps(steps, conn=None, db=None)
         assert (errors, not_applied) == (1, 0)
         out = capsys.readouterr().out
@@ -1323,11 +1323,11 @@ class TestDataDirectBranches:
         monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
         monkeypatch.setattr("sys.stdout.isatty", lambda: True)
 
-        def boom(conn, db):
+        def boom(conn, db, phase):
             raise RuntimeError("nope")
 
         errors, not_applied = data_cli._run_fix_steps(
-            [("Good", lambda conn, db: "ok"), ("Bad", boom)], conn=None, db=None
+            [("Good", lambda conn, db, phase: "ok"), ("Bad", boom)], conn=None, db=None
         )
         assert (errors, not_applied) == (1, 0)
         out = capsys.readouterr().out
@@ -1375,22 +1375,22 @@ class TestDataDirectBranches:
         # _fix helpers
         monkeypatch.setattr(
             "siftd.api.run_ingest",
-            lambda db_path, on_notice=None: SimpleNamespace(
+            lambda db_path, on_notice=None, on_progress=None: SimpleNamespace(
                 skipped_locked=False,
                 stats=SimpleNamespace(files_ingested=1, files_skipped=2),
             ),
         )
-        assert "1 file" in data_cli._fix_ingest(object(), Path("/d"))
+        assert "1 file" in data_cli._fix_ingest(object(), Path("/d"), lambda text: None)
 
         monkeypatch.setattr("siftd.api.search.rebuild_fts_index", lambda conn: None)
-        assert "FTS index rebuilt" in data_cli._fix_rebuild_fts(object(), Path("/d"))
+        assert "FTS index rebuilt" in data_cli._fix_rebuild_fts(object(), Path("/d"), lambda text: None)
 
         monkeypatch.setattr("siftd.api.search.build_index", lambda **k: {"chunks_added": 3})
-        assert "3 chunk" in data_cli._fix_embed(object(), Path("/d"))
-        assert "3 chunk" in data_cli._fix_embed_rebuild(object(), Path("/d"))
+        assert "3 chunk" in data_cli._fix_embed(object(), Path("/d"), lambda text: None)
+        assert "3 chunk" in data_cli._fix_embed_rebuild(object(), Path("/d"), lambda text: None)
 
         monkeypatch.setattr("siftd.api.migrations.backfill_git_remotes", lambda conn: {"updated": 5})
-        assert "5 workspace" in data_cli._fix_backfill_git_remote(object(), Path("/d"))
+        assert "5 workspace" in data_cli._fix_backfill_git_remote(object(), Path("/d"), lambda text: None)
 
         # The batch path applies and reports; it never discards.
         from siftd.storage.sessions import (
@@ -1412,7 +1412,7 @@ class TestDataDirectBranches:
             )
 
         monkeypatch.setattr("siftd.api.sessions.recover_pending_tags", _fake_recover)
-        summary = data_cli._fix_pending_tags(object(), Path("/d"))
+        summary = data_cli._fix_pending_tags(object(), Path("/d"), lambda text: None)
         assert "7 tag(s) applied" in summary
         # The batch summary splits the two kept buckets: they call for
         # different next steps, and only one of them is ever discardable.
@@ -1479,8 +1479,9 @@ class TestDataDirectBranches:
         result (F3'). Focused check: on_notice is a callable that prints via status."""
         captured = {}
 
-        def fake_run_ingest(*, db_path, on_notice=None):
+        def fake_run_ingest(*, db_path, on_notice=None, on_progress=None):
             captured["on_notice"] = on_notice
+            captured["on_progress"] = on_progress
             if on_notice is not None:
                 on_notice("Uploading conversation content to remote:openai for the first time.")
             return SimpleNamespace(
@@ -1489,9 +1490,11 @@ class TestDataDirectBranches:
             )
 
         monkeypatch.setattr("siftd.api.run_ingest", fake_run_ingest)
-        data_cli._fix_ingest(object(), Path("/d"))
+        data_cli._fix_ingest(object(), Path("/d"), lambda text: None)
 
         assert callable(captured["on_notice"])
+        # …and a progress sink, so the step line reports the ingest's phases.
+        assert callable(captured["on_progress"])
         # status.info writes to stderr.
         assert "Uploading conversation content" in capsys.readouterr().err
 

@@ -46,12 +46,15 @@ Four invariants, each guarded where it could be broken:
 
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+_logger = logging.getLogger(__name__)
 
 #: Set to `off`/`0` to disable both reading and writing the sidecar (tests, and
 #: anyone who does not want a file the size of the matrix on disk).
@@ -379,7 +382,7 @@ def _vectors_in_rowid_order(conn: sqlite3.Connection, rowids: np.ndarray, dim: i
     return matrix / np.where(norms == 0, 1, norms)
 
 
-def refresh(conn: sqlite3.Connection, db_path: Path | str, *, verbose: bool = False) -> str:
+def refresh(conn: sqlite3.Connection, db_path: Path | str) -> str:
     """Bring the sidecar up to date after a build. Returns what it did.
 
     ``"skipped"`` (disabled, empty index, or already covering every live chunk),
@@ -407,7 +410,7 @@ def refresh(conn: sqlite3.Connection, db_path: Path | str, *, verbose: bool = Fa
         side = None  # a dimension change cannot be appended to
 
     if side is None:
-        return _rewrite(conn, db_path, live_rowids, live_ids, dim, token, verbose)
+        return _rewrite(conn, db_path, live_rowids, live_ids, dim, token)
 
     file_rowids = np.array(side.rows["rowid"], dtype=np.int64)
     file_ids = np.array(side.rows["id"])
@@ -439,13 +442,13 @@ def refresh(conn: sqlite3.Connection, db_path: Path | str, *, verbose: bool = Fa
             if slot < side.n and int(file_rowids[slot]) == rowid:
                 patch.append((slot, rowid, chunk_id))
             else:
-                return _rewrite(conn, db_path, live_rowids, live_ids, dim, token, verbose)
+                return _rewrite(conn, db_path, live_rowids, live_ids, dim, token)
         else:
             append_rowids.append(rowid)
             append_ids.append(chunk_id)
 
     if dead > _COMPACT_FLOOR and dead > _COMPACT_SHARE * side.n:
-        return _rewrite(conn, db_path, live_rowids, live_ids, dim, token, verbose)
+        return _rewrite(conn, db_path, live_rowids, live_ids, dim, token)
 
     if not patch and not append_rowids:
         _stamp(conn, rows=side.n, dim=dim, last_rowid=last_rowid, written_at=_stamp_now())
@@ -495,15 +498,14 @@ def refresh(conn: sqlite3.Connection, db_path: Path | str, *, verbose: bool = Fa
         written_at=_stamp_now(),
     )
     conn.commit()
-    if verbose:
-        print(
-            f"Vector sidecar updated ({len(append_rowids)} appended, {len(patch)} patched)."
-        )
+    _logger.debug(
+        "Vector sidecar updated (%d appended, %d patched).", len(append_rowids), len(patch)
+    )
     return "patched" if patch and not append_rowids else "appended"
 
 
 def _rewrite(conn: sqlite3.Connection, db_path: Path | str, live_rowids: np.ndarray,
-             live_ids: list[str], dim: int, token: str, verbose: bool) -> str:
+             live_ids: list[str], dim: int, token: str) -> str:
     """Write both files from scratch, in live rowid order, and stamp them current."""
     matrix_path = sidecar_path(db_path)
     rows_file = rows_path(db_path)
@@ -538,8 +540,7 @@ def _rewrite(conn: sqlite3.Connection, db_path: Path | str, live_rowids: np.ndar
         written_at=_stamp_now(),
     )
     conn.commit()
-    if verbose:
-        print(f"Vector sidecar written ({written} rows x {dim}).")
+    _logger.debug("Vector sidecar written (%d rows x %d).", written, dim)
     return "rewritten"
 
 

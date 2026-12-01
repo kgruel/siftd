@@ -68,6 +68,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hint, and no layout is baked into storage strings.
 - `siftd search --mode fts` no longer suggests installing embeddings when the
   user chose keyword search, or when embeddings are already installed.
+- `siftd embed` shows a live chunks-done/total bar with the current phase
+  (`scanning conversations`, `chunking`, `embedding`, `writing vectors`) instead
+  of the indexer's raw `print()` narration on stdout, and reports one completion
+  line (the indexer's "Done. Index has …" duplicate is gone). Piped, it prints a
+  plain progress line every couple of seconds.
+- Commands that printed a line and then blocked now show live progress while
+  they work: `db vacuum`/`backup`/`restore`/`slice`/`merge`, `backfill`,
+  `ingest --rebuild-fts`/`--rebuild-rollups` (`backup` is determinate from
+  sqlite's page callback), and `db pull` reports its transport phase
+  (`connecting`, `receiving`, `merging`). `ingest` now shows the work that
+  brackets its adapter bars — source acquisition, schema prep, adapter discovery,
+  and the post-ingest auto-index — which previously ran in silence.
+- `doctor fix` steps that take minutes say what they are doing: the in-flight
+  step line carries the inner producer's phase (`Indexing embeddings — embedding
+  1,204/9,880`) rather than a bare spinner.
+- A status line emitted while a live frame is painting (the remote first-egress
+  disclosure, `doctor fix`'s ingest notice, serve's local-fallback note) no
+  longer scrolls the viewport and shears every later repaint: `status.*` routes
+  through the live region, which clears the frame, writes, and repaints below.
+  The "Using embedding backend" line is now logged, not printed to stderr.
+- The live doctor panel and the shared progress block cap themselves to the
+  terminal height with a `… +k more` line; a tall frame used to scroll its own
+  top rows away, after which relative addressing could not reach them. The
+  settled report is still complete.
 
 ### Changed
 
@@ -82,6 +106,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`48663s newer…` → `13h 31m newer…`). `db remote list` timestamps render
   through the house `fmt_timestamp` (local time, minute precision) instead of
   a raw `isoformat()` with microseconds.
+- Long commands report how long they took: `ingest` (on its totals line),
+  `embed`, `db push`, `db pull` and `doctor fix` close with `… in 3m 12s`.
+- Lower layers (`embeddings/`, `storage/`, `ingestion/`, `api/`) no longer
+  `print()` — they emit `ProgressEvent`s or log, and rendering belongs to the
+  caller. An architecture ratchet (`tests/architecture/`) keeps it that way;
+  its allowlist is currently empty. `storage.vector_sidecar.refresh` drops its
+  now-unused `verbose` parameter.
 
 ## [0.15.1] - 2026-12-01
 

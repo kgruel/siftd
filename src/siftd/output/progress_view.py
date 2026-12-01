@@ -33,6 +33,7 @@ from ``LiveRegion`` / the ambient theme, unchanged.
 from __future__ import annotations
 
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from time import perf_counter
 from typing import TYPE_CHECKING
@@ -41,18 +42,167 @@ from siftd.domain.progress import ProgressEvent, ProgressSink
 from siftd.output.live import TICK, LiveRegion, bar_row, spinner_glyph, sweep_row, text_row
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
+    from typing import TextIO
 
     from painted import Block, Style
 
 # The narrowest bar still worth drawing; below this, tally cells drop instead.
 _MIN_BAR = 6
+# Rows left to the surrounding command output (its preamble, the shell prompt)
+# when deriving the frame's height budget from the terminal.
+_HEIGHT_RESERVE = 4
 # Columns the bar gives up so an in-flight phase message stays readable.
 _PHASE_RESERVE = 16
 
 # Re-exported so a CLI consumer (which may import ``output`` but not ``domain``
 # per the layering) gets the consumer and the event it feeds from one module.
-__all__ = ["ProgressConsumer", "ProgressEvent", "ProgressSink"]
+__all__ = [
+    "ProgressConsumer",
+    "ProgressEvent",
+    "ProgressSink",
+    "blocking_step",
+    "progress_phrase",
+]
+
+
+def _fit_height(items: list[_GroupState]) -> tuple[list[_GroupState], int]:
+    """Clip the group list to the terminal's height budget; return ``(shown, hidden)``.
+
+    The ephemeral tier addresses its rows relatively, so a frame taller than the
+    viewport scrolls its own top away and every later repaint lands off by the
+    overflow — the same tear an over-wide row causes. Twenty discovered ingest
+    adapters on a 12-row terminal is not hypothetical, so the block keeps what
+    fits and says how many it elided. Nothing is lost: the per-group detail the
+    command reports after the region closes is unaffected.
+    """
+    from siftd.output.terminal import term_height
+
+    budget = max(1, term_height() - _HEIGHT_RESERVE)
+    if len(items) <= budget:
+        return items, 0
+    # One row goes to the "+k more" line itself.
+    keep = max(1, budget - 1)
+    return items[:keep], len(items) - keep
+
+
+def _plain_line(g: _GroupState, shape: str) -> str:
+    """One-line text form of a group's state, for the non-TTY path.
+
+    The same information the row carries, in the order a reader scans it, so a
+    log file and a terminal tell the same story. A ``steps`` group is just its
+    phase text (the label is the row's identity on screen, not news in a log),
+    and a step with nothing to say yields "" — the caller prints nothing.
+    """
+    if shape == "steps":
+        if not g.message:
+            return ""
+        return f"{g.message} ({g.status})" if g.status in ("error", "skipped") else g.message
+    parts = [g.label]
+    if g.message:
+        parts.append(g.message)
+    if g.total:
+        parts.append(f"{g.index or 0}/{g.total}")
+    elif g.index:
+        parts.append(str(g.index))
+    parts.extend(f"{k} {v}" for k, v in g.tally.items())
+    if g.status in ("error", "skipped"):
+        parts.append(f"({g.status})")
+    return " · ".join(parts)
+
+
+class _Step:
+    """Handle a blocking command holds while :func:`blocking_step` runs.
+
+    ``phase`` updates the spinner's text as the work moves through stages;
+    ``finish`` sets the text the resolved ✓ row carries. Both are best-effort
+    no-ops when nothing is rendering.
+    """
+
+    def __init__(self, consumer: ProgressConsumer, group: str) -> None:
+        self._consumer = consumer
+        self._group = group
+        self._final: str | None = None
+
+    def _feed(self, message: str | None, status: str) -> None:
+        self._consumer.feed(ProgressEvent(
+            group=self._group, message=message, status=status, terminal=True,
+        ))
+
+    def phase(self, text: str) -> None:
+        """Report the stage now running (``compacting``, ``copying pages 40%``)."""
+        self._feed(text, "progress")
+
+    def sink(self, prefix: str | None = None) -> ProgressSink:
+        """A ``ProgressSink`` that folds an inner producer's stream into this step.
+
+        Lets a step that calls a producer (``doctor fix`` running ``build_index``)
+        surface the inner progress as its own phase text, so there is still one
+        consumer and one block rather than a nested region.
+        """
+        def _sink(event: ProgressEvent) -> None:
+            if event.status != "progress":
+                return
+            detail = progress_phrase(event)
+            if detail:
+                self.phase(f"{prefix} {detail}" if prefix else detail)
+        return _sink
+
+    def finish(self, text: str) -> None:
+        """Set the text the resolved row carries (defaults to the step's label)."""
+        self._final = text
+
+
+def progress_phrase(event: ProgressEvent) -> str:
+    """The short human phrase for one event: ``embedding 1,204/9,880``."""
+    from siftd.output.common import fmt_count
+
+    parts = []
+    if event.message:
+        parts.append(event.message)
+    if event.total:
+        parts.append(f"{fmt_count(event.index or 0)}/{fmt_count(event.total)}")
+    return " ".join(parts)
+
+
+@contextmanager
+def blocking_step(
+    label: str,
+    *,
+    stream: TextIO | None = None,
+    enabled: bool = True,
+    plain: Callable[[str], None] | None = None,
+) -> Iterator[_Step]:
+    """Run one blocking operation under a single live step row.
+
+    The shape every "prints nothing, then blocks for a minute" command wanted:
+    ``db vacuum``, ``backup``, ``restore``, ``slice``, ``merge``, the FTS and
+    rollup rebuilds. The row shows a spinner (kept turning by the region's
+    heartbeat, since these calls never yield) plus the current phase, and
+    resolves to ✓ / ✗ when the body returns or raises. It is the same
+    ``ProgressConsumer(shape="steps")`` ``doctor fix`` uses — one consumer, no
+    bespoke spinner — just sized to a single step.
+
+    Off-TTY the consumer is inactive: ``plain`` (if given) receives the same
+    lines, otherwise the command's existing plain output stands alone.
+    """
+    consumer = ProgressConsumer(
+        shape="steps", live=LiveRegion(stream=stream, enabled=enabled), plain=plain,
+    )
+    step = _Step(consumer, label)
+    with consumer:
+        # Enter with no phase text: the live row shows the label beside its
+        # spinner, and the plain path stays silent until there is something to
+        # say (a bare label line is noise in a log).
+        step._feed(None, "progress")
+        try:
+            yield step
+        except BaseException:
+            step._feed(f"{label}: failed", "error")
+            raise
+        # ``None`` when the caller set no closing text: the live row resolves to
+        # ✓ beside the label, and the plain path prints nothing extra.
+        step._feed(step._final, "done")
 
 
 @dataclass
@@ -92,6 +242,8 @@ class ProgressConsumer:
         bar_width: int | None = None,
         heartbeat: float | None = TICK,
         clock: Callable[[], float] = perf_counter,
+        plain: Callable[[str], None] | None = None,
+        plain_interval: float = 2.0,
     ) -> None:
         if shape not in ("bars", "steps"):
             raise ValueError(f"unknown progress shape: {shape!r}")
@@ -102,6 +254,10 @@ class ProgressConsumer:
         self._groups: dict[str, _GroupState] = {}
         self._heartbeat = heartbeat
         self._clock = clock
+        self._plain = plain
+        self._plain_interval = plain_interval
+        self._plain_last: float | None = None
+        self._plain_prev: str | None = None
         self._t0 = clock()
         # Guards _groups: feed() runs on the producer thread, _block() also
         # runs on the heartbeat thread.
@@ -153,6 +309,35 @@ class ProgressConsumer:
             # Pass the builder, not a block: the region builds it under its paint
             # lock (only if the throttle lets it through).
             self._live.update(self._block, force=event.terminal)
+        elif self._plain is not None:
+            self._feed_plain(event)
+
+    # --- the plain (non-TTY) path ------------------------------------------
+
+    def _feed_plain(self, event: ProgressEvent) -> None:
+        """One line per resolved group, plus a slow heartbeat line while working.
+
+        The degraded tier is not "no feedback": a piped ``siftd embed`` or a cron
+        ``ingest`` still wants to see that something is happening and what it
+        finished with. Resolutions (done / error / skipped) always print; in-flight
+        events print at most every ``plain_interval`` seconds, so a producer that
+        emits per batch does not flood a log file.
+        """
+        assert self._plain is not None
+        # ``steps`` phases are discrete stages a few per operation, so each new
+        # one prints; ``bars`` events arrive per batch, so in-flight ones are
+        # rate-limited. Either way a repeat of the last line is dropped.
+        if event.status == "progress" and self.shape != "steps":
+            now = self._clock()
+            if self._plain_last is not None and (now - self._plain_last) < self._plain_interval:
+                return
+            self._plain_last = now
+        with self._state_lock:
+            g = self._groups[event.group]
+            line = _plain_line(g, self.shape)
+        if line and line != self._plain_prev:
+            self._plain_prev = line
+            self._plain(line)
 
     def _frame(self) -> int:
         """The wall-clock animation frame (one per ``TICK`` since entry)."""
@@ -167,9 +352,14 @@ class ProgressConsumer:
             items = [_GroupState(**vars(g)) for g in self._groups.values()]
         if not items:
             return Block.empty(0, 0)
-        if self.shape == "steps":
-            return self._steps_block(items)
-        return self._bars_block(items)
+        items, hidden = _fit_height(items)
+        block = self._steps_block(items) if self.shape == "steps" else self._bars_block(items)
+        if hidden:
+            from painted import current_palette, join_vertical
+
+            more = text_row([(f"  \u2026 +{hidden} more", current_palette().muted)])
+            block = join_vertical(block, more)
+        return block
 
     def _steps_block(self, items: list[_GroupState]) -> Block:
         from painted import current_icons, current_palette, join_vertical
