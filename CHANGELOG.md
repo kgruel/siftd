@@ -7,212 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- The terminal's default theme is now **night** (or **day** on a light terminal),
-  carrying the web UI's identity: only what you asked for glows, numbers no longer
-  do, and a model's colour names its lab. `ui.theme = "obsidian"` restores the old
-  warm palette; `"siftd"` still resolves to it.
-
 ### Added
 
-- `ui.theme = "auto"` (the new default) follows the terminal's background, asking
-  it once at startup via `COLORFGBG`/OSC 11 under a 100 ms ceiling, only when
-  colour is on and a TTY is attached. Any unclear answer falls back to night;
-  `SIFTD_DEBUG_THEME=1` reports the verdict and its cost.
-- A global `--color auto|always|never` flag forces colour on or off regardless of
-  TTY detection (`always` also overrides `NO_COLOR`); `SIFTD_ASCII=1`/`ui.ascii =
-  true` forces ASCII glyphs the same way (`=0`/`false` forces Unicode even where
-  locale detection would degrade). Both are resolved once at startup into
-  `output.terminal`'s existing single capability-decision points
-  (`should_use_ansi`/`prefers_ascii`), not a second code path.
+- Added global `--color auto|always|never` and `SIFTD_ASCII` / `ui.ascii` overrides. `--color always` takes precedence over `NO_COLOR`.
+- Added Day and Night terminal palettes matching the web UI, with colors that identify a model's lab. `SIFTD_DEBUG_THEME=1` shows the auto-detection result and timing.
+- Added live progress to database maintenance, backfill, embedding builds, and ingest rebuilds; ingest now also shows setup and auto-index phases.
+- Push and pull show transfer phases; `doctor fix` shows the current phase of long-running fixes. Ingest, embed, push, pull, and doctor fix report elapsed time.
+
+### Changed
+
+- The default terminal theme is now `auto`: it follows the terminal background and falls back to Night. Set `ui.theme = "obsidian"` to restore the old look; `"siftd"` remains an alias.
+- **Live progress, notices, and terminal search caveats now go to stderr.** Answers stay on stdout, including the settled **doctor report**. JSON and explicit Markdown keep caveats in-band.
+- CLI table headers are now **lowercase**, with spaces instead of underscores; explicit Markdown and JSON are unchanged. Terminal truncation uses `…` (ASCII `...`).
+- `db stats` now labels coding tools **Adapters** instead of **Harnesses**.
+- Byte sizes use B/KiB/MiB/GiB/TiB. Older ages show days, doctor formats elapsed spans, and `db remote list` / `embed --status` show local timestamps.
+- Root help lists commands by lane with descriptions and global options. Help epilogs wrap, and config operations use proper subcommands with standard usage errors.
 
 ### Fixed
 
-- The `orphaned-chunks` doctor check prescribed a multi-hour `siftd embed --rebuild`
-  for chunks left behind by deleted conversations, even though a plain `siftd embed`
-  already prunes them on every incremental run (the indexer's `to_prune` sweep in
-  `embeddings/indexer.py`, before it even checks whether there's anything new to
-  index). The fix now names the cheap command, sharing `storage/embeddings.py`'s
-  `EMBED_UPGRADE_COMMAND` constant instead of hardcoding its own string.
-- A delegated `siftd search` only sent the server its already-*resolved* engine
-  (`mode`), so the server's "install embeddings" nudge re-derived explicitness
-  from that resolved value and disagreed with the client whenever client-side and
-  server-side embeddings availability differed (an `auto` request that resolved to
-  `fts` locally could be mistaken for an explicit `--mode fts` once delegated, or
-  vice versa). The client's literal choice now travels as its own `requested_mode`
-  wire field; an older client or server that doesn't know about it falls back to
-  the previous (resolved-mode) behavior, so the wire protocol stays backward
-  compatible in both directions.
-- `siftd --help` listed command names with no description and no `--db`/`--color`
-  options; it now groups every command under its lane with the real one-liner
-  from that subparser's own `help=` (so it can't drift), lists its own options,
-  and a footer line points at the config file, `ui.theme`, and colour/NO_COLOR —
-  with `docs/reference/config.md` now documenting all of it (including
-  `COLUMNS`/`LINES` and the ASCII-degrade rule) in one place. `siftd db --help`
-  no longer repeats its own sub-command list in its description.
-- Epilog prose and hand-aligned examples now wrap at the terminal width instead
-  of overrunning it at `COLUMNS=60` (and occasionally at 80): a long example's
-  trailing `# comment` drops to its own continuation line rather than the whole
-  line overflowing; prose paragraphs word-wrap like any other section. The
-  `config` branch's usage line no longer shows argparse's `[{get,set,path,…}]`
-  brace — `config get`/`set`/`append`/`remove`/`path`/`tag-prefixes` are now
-  proper subparsers, so a missing `key`/`value` (e.g. `siftd config get` with no
-  key) is a standard argparse usage error (exit 2) instead of a hand-printed
-  `Usage:` line.
-- `siftd config get <key>` on an unset key answered "Key not set" (exit 1) even
-  for keys with a documented default (`ui.theme`, `serve.port`, …); it now
-  prints the schema default, marked `(default)` on a TTY and plain when piped so
-  scripts can consume it directly. `siftd config` no longer warns `Unknown
-  config key 'sync.remotes.<name>.last_push_filters'` (and the `last_pull`/
-  `last_sent` siblings) about cursor keys `db push`/`pull`/`send` write
-  themselves — they're in the schema now.
-- `siftd --version`'s capability line (`python · sqlite · embeddings`) kept the
-  Unicode `·` separators in ASCII mode while the sentence's dash degraded to
-  `-`; both now degrade together.
-- `siftd doctor --help` no longer says `fix` "shows fix commands" (it applies every
-  cached fix — ingest, FTS rebuild, `embed --rebuild`, etc.) or that `fixes` is
-  "same as 'fix'" (it only previews the commands `fix` would run). The epilog now
-  describes each accurately and points at `siftd doctor fixes` to preview before
-  running `siftd doctor fix`.
-- `siftd doctor --json` wrote plain-text errors (`str(e)` / `Error: {e}`) to stdout
-  on a missing database or bad check name, breaking the JSON contract; the plain
-  and painted render paths printed the same text to stdout instead of stderr.
-  JSON mode now emits `{"error": "..."}` on stdout and nothing else; the other two
-  modes route through `status.error` (stderr).
-- `siftd doctor`'s summary line and settled report pluralized nothing ("2
-  warning", "1 error"); both now use `output.common.pluralize` for the
-  error/warning counts in the plain-text summary and the painted report's
-  tally ("info" stays uncountable by design).
-- Live progress no longer freezes while work blocks between events: the live
-  region repaints on a heartbeat and animation runs on wall time, so the
-  spinner (previously always frame 0), sweep and shimmer keep moving during
-  `db push`, `db pull`, `ingest`, `migrate` and `doctor --fix`. `db push` also
-  shows the current window's phase (`slicing`, `uploading 43%`,
-  `remote merging`), and push/pull byte tallies render humanized (`1.1 GiB`).
-- Live progress bars size themselves from their real trailing cells instead of
-  a fixed 44-column guess, so a frame no longer exceeds the terminal (push and
-  ingest were 82–84 columns wide at 80, wrapping and tearing every repaint).
-  When space is short the bar shrinks first, then trailing tally cells drop.
-- Piping `siftd` output into a reader that exits early (`siftd query -n 500 |
-  head -1`) no longer prints `Exception ignored on flushing sys.stdout:
-  BrokenPipeError`; the CLI backstop now catches `BrokenPipeError`, redirects
-  stdout to `/dev/null` before interpreter shutdown, and exits 141 (128 +
-  SIGPIPE, matching the existing 130 = 128 + SIGINT convention for Ctrl+C).
-- `db remote list`/`add` no longer label an `http(s)://` remote `(local)`: an
-  HTTP(S) remote stores its URL in `path` with `host` left `None`, which the
-  old `host is None` ⇒ "local" heuristic mislabeled. Both commands now reuse
-  the domain notion of an HTTP target (`siftd.api.sync.is_http_target`); the
-  empty-state hint and `remote add --help` now mention the URL form too.
-- `db stats` no longer prints a leaked Python `None` for adapters with no
-  recorded log format (`chatgpt_web (openai, None)` → `chatgpt_web (openai)`),
-  and its "Harnesses" labels now say "Adapters", matching the term the rest
-  of the CLI uses.
-- `peek` no longer prints `1 exchanges` for a single-exchange session; a new
-  `pluralize` helper in `output/common.py` fixes the singular/plural noun and
-  is available to other call sites with the same shape.
-- `db push`/`db pull` confirmation counts (conversations, owned) now render
-  through `fmt_count` for digit-grouping, matching every other count in the
-  CLI.
-- One remedy for an unusable embeddings index, instead of three disagreeing
-  ones. `siftd search`, `siftd embed --status` and the `embeddings-compat`
-  doctor check now all report what `index_remedy` decides, so an index written
-  by 0.14.x (schema v2) is offered the in-place `siftd embed` — which keeps
-  every vector — rather than a multi-hour `siftd embed --rebuild`. `doctor fix`
-  inherits the cheap command, and no longer offers to re-embed the corpus for a
-  backend/model/dimension mismatch, whose cheaper fix is a config change.
-- `siftd search` no longer exits 1 when the embeddings index is stale: a hybrid
-  (default) search degrades to keyword-only and reports the index and its remedy
-  as a caveat. An explicit `--mode semantic` still errors.
-- Embeddings compatibility errors read as one line plus a `↳` remedy instead of
-  a run-on paragraph — the facts live in the message, the remedy in the error's
-  hint, and no layout is baked into storage strings.
-- `siftd search --mode fts` no longer suggests installing embeddings when the
-  user chose keyword search, or when embeddings are already installed.
-- `siftd embed` shows a live chunks-done/total bar with the current phase
-  (`scanning conversations`, `chunking`, `embedding`, `writing vectors`) instead
-  of the indexer's raw `print()` narration on stdout, and reports one completion
-  line (the indexer's "Done. Index has …" duplicate is gone). Piped, it prints a
-  plain progress line every couple of seconds.
-- Commands that printed a line and then blocked now show live progress while
-  they work: `db vacuum`/`backup`/`restore`/`slice`/`merge`, `backfill`,
-  `ingest --rebuild-fts`/`--rebuild-rollups` (`backup` is determinate from
-  sqlite's page callback), and `db pull` reports its transport phase
-  (`connecting`, `receiving`, `merging`). `ingest` now shows the work that
-  brackets its adapter bars — source acquisition, schema prep, adapter discovery,
-  and the post-ingest auto-index — which previously ran in silence.
-- `doctor fix` steps that take minutes say what they are doing: the in-flight
-  step line carries the inner producer's phase (`Indexing embeddings — embedding
-  1,204/9,880`) rather than a bare spinner.
-- A status line emitted while a live frame is painting (the remote first-egress
-  disclosure, `doctor fix`'s ingest notice, serve's local-fallback note) no
-  longer scrolls the viewport and shears every later repaint: `status.*` routes
-  through the live region, which clears the frame, writes, and repaints below.
-  The "Using embedding backend" line is now logged, not printed to stderr.
-- The live doctor panel and the shared progress block cap themselves to the
-  terminal height with a `… +k more` line; a tall frame used to scroll its own
-  top rows away, after which relative addressing could not reach them. The
-  settled report is still complete.
-- Ctrl+C no longer exits in silence: the CLI prints one `Interrupted.` line to
-  stderr (exit stays 130), below a live frame that is now settled first —
-  previously the cursor was left inside the frame, so the next write landed on
-  top of the bars. An interrupted `db push` adds a resume line only once a
-  window has actually been delivered, which is when its revisions are recorded
-  and a re-run will skip them.
-- `peek`'s session list no longer renders ~100 columns wide at `COLUMNS=60`:
-  tables now name the columns they can live without (`Col.drop_rank`) and shed
-  them, widest-terminal-first, instead of overflowing. `query` and `adapters`
-  degrade the same way. `db stats`' top-workspace list becomes a budgeted table
-  (aligned counts, paths ellipsized from the left so the leaf survives) instead
-  of ragged 140-column rows.
-- `siftd adapters` no longer mixes `~/.claude/projects` with
-  `/home/you/.codex/sessions` in one column — a new `fmt_path` contracts `$HOME`
-  wherever the CLI prints a path.
-- `embed --status` shows `Built` in local time at minute precision (the house
-  `fmt_timestamp`) instead of a raw UTC ISO string.
-- The CLI's `siftd.*` log handler writes to the *current* `sys.stderr` rather
-  than the stream captured at startup, so a swapped or closed stderr no longer
-  produces `--- Logging error ---` tracebacks.
-
-### Changed
-
-- Byte counts now render through one house formatter (`fmt_bytes`, 1024-based
-  B/KiB/MiB/GiB/TiB) everywhere the CLI prints a size: `db info`, `db stats`,
-  `db vacuum`/`backup`/`restore`/`slice`/`push`/`pull`, `embed --status`
-  (dropping its private `_human_size`), and the doctor `freelist` check
-  (previously `932040.0 KB` with no scaling, or `KB`/`MB` with no space).
-- `fmt_ago` gains a days unit, so a month-old timestamp reads `30d ago`
-  instead of `720h ago`. A new `fmt_duration` formats spans (`13h 31m`, `48s`)
-  and replaces doctor's raw-seconds `adapter-stale` message
-  (`48663s newer…` → `13h 31m newer…`). `db remote list` timestamps render
-  through the house `fmt_timestamp` (local time, minute precision) instead of
-  a raw `isoformat()` with microseconds.
-- Long commands report how long they took: `ingest` (on its totals line),
-  `embed`, `db push`, `db pull` and `doctor fix` close with `… in 3m 12s`.
-- Lower layers (`embeddings/`, `storage/`, `ingestion/`, `api/`) no longer
-  `print()` — they emit `ProgressEvent`s or log, and rendering belongs to the
-  caller. An architecture ratchet (`tests/architecture/`) keeps it that way;
-  its allowlist is currently empty. `storage.vector_sidecar.refresh` drops its
-  now-unused `verbose` parameter.
-- **One stream rule: live chrome on stderr, answers on stdout.** Progress
-  regions (`ingest`, `doctor`, `migrate`, `doctor fix` — `db push`/`pull`
-  already did), their plain-tier fallback lines, and ingest's narration now
-  paint on stderr, so `siftd ingest > log` keeps its bars on the terminal and
-  collects only the summary. Ingest's auto-quiet gate and glyph degradation ask
-  the stream being painted rather than stdout, so a redirected stdout no longer
-  draws an ASCII bar on a Unicode stderr. `doctor`'s findings report prints to
-  stdout instead of being deposited as a live frame.
-- Status lines all speak one vocabulary. `search`'s inline `note: …` caveats
-  move from stdout to `status.caveats` on stderr (`--json`/`--format markdown`
-  keep theirs in-band); `tag`'s and `copy`'s hand-written `Usage:` blocks become
-  a `✗` line plus the accepted forms on stderr; `install` and `report` use the
-  status and listing atoms; config/plugin-load warnings are logged rather than
-  printed. A shrink-only ratchet flags any new `print("Error…/Warning…/Usage…")`.
-- One header casing for CLI tables: lowercase with underscores spelled out
-  (`TOOL_CALLS` → `tool calls`, `started_at` → `started at`), applied by the
-  table atom so `adapters`, `doctor --list`, the ingest summary, `query` and
-  `peek` agree. `--format markdown` / `--json` output is unchanged. The terminal
-  also settles on one truncation marker (`…`, ASCII `...`).
+- **Broken pipes exit 141** without a traceback, including help and version output. Ctrl+C exits 130; resumable pushes tell you to repeat the same command with its filters intact.
+- Live progress keeps animating between events, fits narrow and short terminals, and restores the frame below intervening notices.
+- Live frames use the target stream's encoding, respect `NO_COLOR` and `--color never`, and preserve the active theme on heartbeat repaints.
+- Auto-theme detection ignores malformed replies and safely falls back on platforms without POSIX terminal support.
+- `db remote list` / `add` identify HTTP(S) remotes correctly and document the URL form. Push/pull confirmations group digits in counts.
+- `doctor --help` distinguishes applying supported fixes from previewing suggestions. Doctor emits JSON errors, pluralizes findings, and clears stale fixes after a clean report.
+- Embedding fixes disclose first remote egress before sending content. Incremental builds prune orphaned chunks even if an interrupted build never recorded their completion.
+- Search, embed status, and doctor agree on embeddings remedies: compatible older indexes upgrade in place, orphaned chunks prune incrementally, and config mismatches do not recommend a blind rebuild.
+- Hybrid search falls back to keyword search with a specific recovery hint; explicit semantic search still errors and retains the remedy in its HTTP error text.
+- Explicit FTS requests, including delegated ones, no longer get an embeddings-install nudge.
+- `config get` returns defaults for unset keys, including the XDG-resolved database path. Validation recognizes the sync cursor keys siftd writes.
+- `peek`, `query`, and `adapters` shed optional columns on narrow terminals. `db stats` aligns workspace counts, shortens paths, and omits missing adapter log formats.
+- `adapters` consistently shortens home paths, `peek` pluralizes exchanges correctly, and `--version` uses ASCII separators in ASCII mode.
+- CLI logging follows the current stderr. Install, report, copy, and tag use consistent status and usage output.
 
 ## [0.15.1] - 2026-12-01
 
