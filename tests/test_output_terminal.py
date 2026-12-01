@@ -60,20 +60,58 @@ class TestColorOverride:
 
 class TestAsciiOverride:
     def test_true_forces_ascii_on_a_capable_tty(self, monkeypatch):
-        monkeypatch.setattr(terminal, "supports_unicode", lambda: True)
+        monkeypatch.setattr(terminal, "supports_unicode", lambda *_: True)
         terminal.set_ascii_override(True)
         assert terminal.prefers_ascii(_FakeTTY()) is True
 
     def test_false_forces_unicode_even_when_detection_would_degrade(self, monkeypatch):
-        monkeypatch.setattr(terminal, "supports_unicode", lambda: False)
+        monkeypatch.setattr(terminal, "supports_unicode", lambda *_: False)
         terminal.set_ascii_override(False)
         assert terminal.prefers_ascii(_FakeTTY()) is False
 
     def test_none_is_auto_detect(self, monkeypatch):
-        monkeypatch.setattr(terminal, "supports_unicode", lambda: True)
+        monkeypatch.setattr(terminal, "supports_unicode", lambda *_: True)
         terminal.set_ascii_override(None)
         assert terminal.prefers_ascii(_FakeTTY()) is False  # unicode-capable TTY
         assert terminal.prefers_ascii(io.StringIO()) is True  # a pipe
+
+
+@pytest.mark.parametrize(("stdout_encoding", "stderr_encoding", "expected"), [
+    ("ascii", "utf-8", False),
+    ("utf-8", "ascii", True),
+])
+def test_ascii_detection_uses_target_encoding(monkeypatch, stdout_encoding, stderr_encoding, expected):
+    class TTY(_FakeTTY):
+        def __init__(self, encoding):
+            self._encoding = encoding
+
+        @property
+        def encoding(self):
+            return self._encoding
+
+    monkeypatch.setattr("sys.stdout", TTY(stdout_encoding))
+    assert terminal.prefers_ascii(TTY(stderr_encoding)) is expected
+
+
+def test_terminal_dimensions_follow_the_target_stream(monkeypatch):
+    import os
+
+    class Terminal(io.StringIO):
+        def fileno(self):
+            return 42
+
+    def get_size(fd):
+        assert fd == 42
+        return os.terminal_size((31, 7))
+
+    stream = Terminal()
+    monkeypatch.delenv("COLUMNS", raising=False)
+    monkeypatch.delenv("LINES", raising=False)
+    monkeypatch.setattr(os, "get_terminal_size", get_size)
+    assert terminal.term_width(stream=stream) == 31
+    assert terminal.term_height(stream=stream) == 7
+    monkeypatch.setenv("COLUMNS", "55")
+    assert terminal.term_width(stream=stream) == 55
 
 
 class TestResolveAsciiOverride:
@@ -116,6 +154,8 @@ class TestPrescanColorFlag:
         from siftd.cli import _prescan_color_flag
 
         assert _prescan_color_flag(["--color=never", "query"]) == "never"
+        assert _prescan_color_flag(["--color", "always", "--color=never", "--help"]) == "never"
+        assert _prescan_color_flag(["--color=never", "search", "--", "--color=always"]) == "never"
 
     def test_absent_is_none(self):
         from siftd.cli import _prescan_color_flag

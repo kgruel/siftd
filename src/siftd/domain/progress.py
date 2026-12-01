@@ -1,43 +1,13 @@
 """The progress-event contract — one typed stream every action command emits.
 
-The general form abstracted straight from ``IngestEvent``
-(``ingestion/orchestration.py``): the same notion — "I am making progress
-through work" — is expressed three incompatible ways across the API today
-(ingest's rich event stream, migrate's ``Callable[[str], None]`` line callback,
-push/pull's silence). ``ProgressEvent`` is the dissolution: the typed stream
-that every long-running, terminal-owning command emits, and that one
-``LiveRegion``-driven consumer in ``output/`` reads.
-
-``IngestEvent`` carries the two hard-won fields this generalizes — an optional
-total, and per-unit domain counts — so they lead here:
-
-  - ``total: int | None`` models work whose size is unknown or *growing*. Push's
-    bisection (a window splits into sub-windows on HTTP 413) makes a fixed
-    denominator a lie; ``None`` signals the renderer's indeterminate (sweep)
-    branch instead of a false percentage.
-  - ``tally`` carries the command-meaningful running counts a bar surfaces —
-    the dc.html mock's ``kept 37`` is a tally cell. It is a free
-    ``Mapping[str, int]``: the renderer only formats cells, nobody branches on
-    keys.
-
-Lives in ``domain`` (the lowest layer) so both the ``api`` producers that emit
-and the ``output`` renderer that consumes can import it without a cycle.
+Ingest adapts its richer IngestEvent at the CLI boundary; other producers use
+this stream directly. Domain marks units, while output decides display format.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-
-# NOTE(progress-fold): ``ingest``'s live bars now render through the generic
-# ``ProgressConsumer`` — ``cli/data.py:_IngestTextRenderer._progress_event`` maps
-# each ``IngestEvent`` onto a ``ProgressEvent`` at the boundary, so there is one
-# bar renderer rather than two. What stays distinct is the *event type*: the API
-# still emits ``IngestEvent``, whose richer fields (workspace_path / model /
-# summary) feed the plain streaming path and the final per-adapter content table
-# — neither of which is progress. Folding those into a ``ProgressEvent`` subclass
-# — one progress type end to end — is the remaining convergence; the renderer is
-# already shared.
 
 
 @dataclass(frozen=True)
@@ -62,20 +32,10 @@ class ProgressEvent:
     """Work units done within the group (the bar's numerator)."""
 
     total: int | None = None
-    """Group size, or ``None`` when unknown/growing.
+    """Group size, or ``None`` when unknown/growing (e.g. push bisection)."""
 
-    ``None`` ⇒ the renderer draws the indeterminate **sweep**, not a
-    percentage — push's bisection grows this mid-flight.
-    """
-
-    # Domain tally (the dc.html "kept" lesson) ------------------------------
     tally: Mapping[str, int] = field(default_factory=dict)
-    """Command-meaningful running counts the bar can surface.
-
-    ingest ``{new, updated, skipped}``; push ``{conversations, bytes}``; the
-    mock's ``kept 37`` is one of these cells. A free mapping — the renderer
-    formats every cell, nobody branches on keys.
-    """
+    """Running counts, with ByteCount marking quantities measured in bytes."""
 
     # Lifecycle -------------------------------------------------------------
     status: str = "progress"
@@ -98,26 +58,7 @@ class ProgressEvent:
 
 
 class ByteCount(int):
-    """A tally value that is a size in bytes — an ``int`` that *renders* humanized.
-
-    The renderer formats every tally cell with ``str(value)`` and never branches
-    on keys, so the unit travels with the value instead: a producer wraps a byte
-    count (``tally={"bytes": ByteCount(n)}``) and the bar reads ``1.1 GiB``
-    rather than ``1216548864``. Arithmetic and equality stay plain ``int``.
-    """
-
-    def __str__(self) -> str:
-        size = float(self)
-        for unit in ("B", "KiB", "MiB", "GiB"):
-            if size < 1024:
-                return f"{int(size)} {unit}" if unit == "B" else f"{size:.1f} {unit}"
-            size /= 1024
-        return f"{size:.1f} TiB"
-
-    def __format__(self, spec: str) -> str:
-        # Format specs apply to the humanized text (``f"{v:>9}"`` pads it),
-        # not to the raw integer.
-        return format(str(self), spec)
+    """A numeric progress tally measured in bytes."""
 
 
 # The sink shape every producer accepts. A type alias so producers and the

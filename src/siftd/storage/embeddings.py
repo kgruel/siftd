@@ -1106,16 +1106,18 @@ def _decode_embedding_numpy(blob: bytes) -> np.ndarray:
 class IndexCompatError(DriftError):
     """Raised when index metadata is incompatible with current backend configuration.
 
-    Message = the facts, one line, no layout. The remediation rides ``hint``
-    (rendered by the CLI backstop as ``↳``), so a painted callout cannot flatten an
-    indented block into one run-on line. ``kind`` names the condition, so a
-    degrading caller (``search_view``) can re-derive the same remedy.
+    The terminal presents the remedy separately; REST keeps it inline in its
+    existing error field. Hybrid fallback carries the kind and contextual hint.
     """
 
     def __init__(self, message: str, *, hint: str | None = None, kind: str | None = None):
         super().__init__(message)
         self.hint = hint
         self.kind = kind
+
+    @property
+    def wire_message(self) -> str:
+        return f"{self} {self.hint}" if self.hint else str(self)
 
     @classmethod
     def from_issue(cls, issue: "IndexCompatIssue") -> "IndexCompatError":

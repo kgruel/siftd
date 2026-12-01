@@ -337,12 +337,15 @@ def _prescan_color_flag(argv: list[str]) -> str | None:
     full parser still declares ``--color`` (for ``--help`` listing and validation
     of a bad value); this prescan only needs to catch a *valid* mode early.
     """
+    mode = None
     for i, tok in enumerate(argv):
+        if tok == "--":
+            break
         if tok == "--color" and i + 1 < len(argv):
-            return argv[i + 1]
-        if tok.startswith("--color="):
-            return tok.split("=", 1)[1]
-    return None
+            mode = argv[i + 1]
+        elif tok.startswith("--color="):
+            mode = tok.split("=", 1)[1]
+    return mode
 
 
 def _resolve_ascii_override() -> bool | None:
@@ -364,43 +367,22 @@ def _resolve_ascii_override() -> bool | None:
     return None
 
 
-def main(argv=None) -> int:
+def _run_cli(argv) -> int:
     _configure_cli_logging()
     _relax_output_encoding()
-    # A valid --color is set before any help render can fire (see
-    # _prescan_color_flag); an invalid value is left to the real parser below,
-    # which reports it as a normal argparse error.
     from siftd.output.terminal import set_ascii_override, set_color_override
 
-    color_mode = _prescan_color_flag(argv if argv is not None else sys.argv[1:])
-    if color_mode in ("always", "never"):
-        set_color_override(color_mode)
+    # Resolve before argparse can render help or version and exit.
+    set_color_override(_prescan_color_flag(argv if argv is not None else sys.argv[1:]))
     set_ascii_override(_resolve_ascii_override())
-    # Apply siftd's terminal theme process-wide so every painted surface — status,
-    # query, search, show, peek, tables, doctor — renders in one palette. The
-    # `ui.theme` config key selects the variant (auto | night | day | obsidian |
-    # nord); an unknown/unset name falls back to Night (the doctor `config-valid`
-    # check is what flags a bad name, not this lookup). `auto` asks the terminal for
-    # its background here, once, behind the same colour/TTY gate every other
-    # capability decision sits behind (see output.terminal_bg). Setter semantics:
-    # persists for the rest of the process. The print_block sites honour TTY +
-    # NO_COLOR (output.terminal.should_use_ansi) — painted itself only checks isatty
-    # — so the palette is inert when piped or colour is disabled. Imported lazily to
-    # keep painted off the module-import path.
+
     from painted import use_theme
 
     from siftd.config import get_config
-    from siftd.output import status
     from siftd.output.theme import resolve_theme
 
     use_theme(resolve_theme(get_config("ui.theme")))
-    # One glyph-degradation control point (the icon twin of the theme lever):
-    # use_theme installed the ambient IconSet (the default Unicode set); override
-    # it to ASCII when stdout can't render Unicode (a pipe or a LANG=C TTY) so
-    # every glyph consumer — the search rank rail, spinners, rules — degrades from
-    # here rather than threading an ascii flag through each call. prefers_ascii
-    # keys off the live sys.stdout; a per-stream exception (a stderr surface)
-    # scope-overrides with its own use_icons.
+    # This ambient IconSet is for stdout; stderr surfaces pick their own glyphs.
     from siftd.output.terminal import prefers_ascii
 
     if prefers_ascii():
@@ -420,51 +402,37 @@ def main(argv=None) -> int:
     if not hasattr(args, "func") or args.func is None:
         parser.print_help()
         return 0
-    try:
-        exit_code = args.func(args)
+    exit_code = args.func(args)
+    from siftd.cli.upgrade import maybe_print_notice, maybe_start_check
 
-        # Post-command: passive update check (non-blocking)
-        from siftd.cli.upgrade import maybe_print_notice, maybe_start_check
-
-        maybe_print_notice()
-        maybe_start_check()
-
-        # Force the flush here, inside the try, so a downstream reader that
-        # already closed its end (``siftd query -n 500 | head -1``) raises
-        # BrokenPipeError on our watch rather than during the interpreter's
-        # own shutdown-time flush, where it would print the unraisable
-        # "Exception ignored on flushing sys.stdout" warning no except here
-        # could catch.
-        sys.stdout.flush()
-    except BrokenPipeError:
-        # Standard idiom (see the CPython docs' "Note on SIGPIPE"): give
-        # stdout somewhere harmless to flush to on interpreter exit, then
-        # exit with the 128+signal convention already used for Ctrl+C
-        # (130 = 128 + SIGINT) — 141 = 128 + SIGPIPE marks "the reader hung
-        # up" as a pipeline fact, distinct from a genuine SiftdError (1/2),
-        # rather than papering over it as a silent success (0).
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
-        os.close(devnull)
-        return 141
-    except KeyboardInterrupt:
-        # Exit cleanly on Ctrl+C (130 = 128 + SIGINT) — but say so. The live
-        # region has already settled its frame and put the cursor below it
-        # (LiveRegion.__exit__), so this line lands under the bars rather than
-        # on top of them, and a command that registered an interrupt_hint gets
-        # to add its resume line.
-        status.interrupted()
-        return 130
-    except SiftdError as e:
-        # Taxonomy backstop (siftd/errors.py): any user-facing error can fire
-        # from any subcommand; render the message rather than a traceback.
-        # Commands still catch locally when they do something smarter than
-        # print-and-exit (degrade, continue a loop) — this net only sees what
-        # escapes them.
-        status.error(str(e), hint=e.hint)
-        return 2 if isinstance(e, UserInputError) else 1
-
+    maybe_print_notice()
+    maybe_start_check()
     return exit_code
+
+
+def main(argv=None) -> int:
+    from siftd.output import status
+
+    try:
+        try:
+            return _run_cli(argv)
+        except KeyboardInterrupt:
+            status.interrupted()
+            return 130
+        except SiftdError as e:
+            status.error(str(e), hint=e.hint)
+            return 2 if isinstance(e, UserInputError) else 1
+        finally:
+            # Argparse help and version exit by raising SystemExit. Flush on
+            # those paths too, so EPIPE doesn't reach interpreter shutdown.
+            sys.stdout.flush()
+    except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, sys.stdout.fileno())
+        finally:
+            os.close(devnull)
+        return 141
 
 
 if __name__ == "__main__":

@@ -40,6 +40,7 @@ from siftd.storage.embeddings import (
     clear_all,
     config_backend_name,
     delete_indexed_conversations,
+    get_indexed_conversation_ids,
     get_indexed_state,
     get_meta,
     index_compat_issues,
@@ -56,9 +57,7 @@ from siftd.storage.sqlite import open_database
 # Bump when index_meta keys or chunk/state table structure changes incompatibly.
 # Version 1: initial (chunks + index_meta; broken append detection).
 # Version 2: indexed_state fingerprints + widened source_ids (upgrades to v3 in place).
-# Version 3: chunk_events (event→chunk bridge as an index instead of a per-process
-#            JSON decode). Derived data: the version gate forces a rebuild, which is
-#            the migration.
+# Version 3: chunk_events (event→chunk bridge derived from v2 source_ids).
 SCHEMA_VERSION = 3
 
 _BATCH_SIZE = 64
@@ -302,7 +301,8 @@ def build_embeddings_index(
                 cid for cid, fp in fingerprints.items()
                 if stored_state.get(cid, (None, 0))[0] != fp
             }
-            to_prune = set(stored_state) - main_ids
+            # A partial batch can leave chunks without an indexed_state marker.
+            to_prune = (stored_state.keys() | get_indexed_conversation_ids(embed_conn)) - main_ids
 
             # Prune removed conversations up front: nothing is reinserted for them, so an
             # early sweep only frees space and cannot lose coverage. Changed conversations

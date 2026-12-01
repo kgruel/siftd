@@ -70,21 +70,17 @@ def _findings():
 def test_render_progress_block_survives_any_terminal_width(reported_cols, monkeypatch):
     """The progress block renders (never raises) regardless of reported width.
 
-    0/negative/tiny widths are the degenerate-pty case that used to crash; 40+
-    are normal terminals. All must produce a non-empty Block.
+    Leave one column spare for terminals that wrap at the right margin.
     """
-    monkeypatch.setattr("siftd.doctor.view.term_width", lambda: reported_cols)
+    monkeypatch.setattr("siftd.doctor.view.term_width", lambda **_: reported_cols)
 
     block = render_progress_block(
         ["schema-version", "ingest-errors", "pricing-provenance"],
         _findings(),
     )
 
-    assert block.height >= 1
-    # The no-tear invariant: the panel fits the terminal exactly (tw floored 20),
-    # never overflowing it — overflow would scroll the viewport and shred the
-    # in-place repaint, the failure class the single-column design dissolves.
-    assert block.width == max(reported_cols, 20)
+    assert block.width <= max(0, reported_cols - 1)
+    assert bool(block.height) is (reported_cols > 1)
 
 
 @pytest.mark.parametrize("tw", [20, 30, 60, 100])
@@ -93,7 +89,7 @@ def test_progress_panel_never_overflows_with_long_names_and_messages(tw, monkeyp
     finding message, and a wide-char (CJK) ``current`` label — the panel must still
     fit ``tw`` exactly (the bar label clip, the issue-row clip, and bar_row's
     display-width padding all holding the bound)."""
-    monkeypatch.setattr("siftd.doctor.view.term_width", lambda: tw)
+    monkeypatch.setattr("siftd.doctor.view.term_width", lambda **_: tw)
 
     names = [f"an-extremely-long-check-name-number-{i}-well-past-the-cap" for i in range(3)]
     completed = {
@@ -101,18 +97,7 @@ def test_progress_panel_never_overflows_with_long_names_and_messages(tw, monkeyp
     }
     block = render_progress_block(names, completed, current="非常に長い日本語のチェック名です")
 
-    assert block.width == tw  # fits exactly — never wider than the terminal
-
-
-def test_clip_truncates_label_to_display_width():
-    from painted.core._text_width import display_width
-
-    from siftd.doctor.view import _clip
-
-    assert _clip("short", 20) == "short"  # already fits → unchanged
-    assert display_width(_clip("a-very-long-check-name", 10)) <= 10
-    assert display_width(_clip("日本語チェック名です", 6)) <= 6  # wide chars
-    assert display_width(_clip("anything", 1)) <= 1  # width 1 → bare ellipsis
+    assert block.width < tw
 
 
 def test_fit_truncates_row_to_width():
@@ -124,14 +109,14 @@ def test_fit_truncates_row_to_width():
 
 def test_render_progress_block_zero_width_no_issues(monkeypatch):
     """The all-passed path (empty left column) also survives a 0-width pty."""
-    monkeypatch.setattr("siftd.doctor.view.term_width", lambda: 0)
+    monkeypatch.setattr("siftd.doctor.view.term_width", lambda **_: 0)
 
     block = render_progress_block(
         ["schema-version", "fts-stale"],
         {"schema-version": [], "fts-stale": []},
     )
 
-    assert block.height >= 1
+    assert block.height == 0
 
 
 # --- severity vocabulary -----------------------------------------------------
@@ -151,7 +136,7 @@ def test_progress_panel_bar_carries_current_and_count_over_issue_feed(monkeypatc
     """The live panel is a single activity bar (current check + done/total count)
     over an accumulating issue feed — no passed/pending lists, no running tally
     (those belong to the settled report)."""
-    monkeypatch.setattr("siftd.doctor.view.term_width", lambda: 100)
+    monkeypatch.setattr("siftd.doctor.view.term_width", lambda **_: 100)
 
     completed = {
         "schema-version": [],  # a clean check — does NOT get its own line
@@ -184,7 +169,7 @@ def test_progress_panel_bar_carries_current_and_count_over_issue_feed(monkeypatc
 
 
 def test_progress_panel_no_issue_feed_when_clean(monkeypatch):
-    monkeypatch.setattr("siftd.doctor.view.term_width", lambda: 80)
+    monkeypatch.setattr("siftd.doctor.view.term_width", lambda **_: 80)
     block = render_progress_block(["a", "b"], {"a": [], "b": []}, current="b")
     text = _text(block)
     assert "2/2" in text  # the bar count
@@ -232,7 +217,7 @@ def test_findings_report_hides_fix_continuation_in_show_fixes_mode():
     assert "To fix" in sectioned and "siftd fix-it" in sectioned
 
 
-@pytest.mark.parametrize("rows", [6, 12, 24])
+@pytest.mark.parametrize("rows", [1, 2, 3, 6, 12, 24])
 def test_progress_panel_fits_the_terminal_height(rows, monkeypatch):
     """The other axis of the no-tear invariant (the width one is above).
 
@@ -242,8 +227,8 @@ def test_progress_panel_fits_the_terminal_height(rows, monkeypatch):
     The settled report (via ``finalize``) is still complete — only the live panel
     elides, and it says how many.
     """
-    monkeypatch.setattr("siftd.doctor.view.term_width", lambda: 100)
-    monkeypatch.setattr("siftd.output.terminal.term_height", lambda *a, **k: rows)
+    monkeypatch.setattr("siftd.doctor.view.term_width", lambda **_: 100)
+    monkeypatch.setattr("siftd.doctor.view.term_height", lambda **_: rows)
 
     names = [f"check-{i}" for i in range(30)]
     completed = {
@@ -252,12 +237,12 @@ def test_progress_panel_fits_the_terminal_height(rows, monkeypatch):
     }
     block = render_progress_block(names, completed, current="check-3")
 
-    assert block.height <= rows, "the live panel grew past the viewport"
+    assert block.height < rows, "the live panel grew past the viewport"
 
 
 def test_elided_issues_are_counted_in_the_live_panel(monkeypatch):
-    monkeypatch.setattr("siftd.doctor.view.term_width", lambda: 100)
-    monkeypatch.setattr("siftd.output.terminal.term_height", lambda *a, **k: 8)
+    monkeypatch.setattr("siftd.doctor.view.term_width", lambda **_: 100)
+    monkeypatch.setattr("siftd.doctor.view.term_height", lambda **_: 8)
     names = [f"check-{i}" for i in range(12)]
     completed = {
         n: [Finding(check=n, severity="warning", message=f"issue {i}", fix_available=False)]

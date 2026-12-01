@@ -261,7 +261,7 @@ class TestIngestTextRenderer:
         # The active live path: handle_event feeds the ProgressConsumer, which
         # drives the REAL InPlaceRenderer (against a fake-TTY sink); `with
         # consumer` deposits the final bar frame on a clean exit.
-        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
+        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda *_: True)
         stream = _FakeTTY()
         consumer = ProgressConsumer(shape="bars", live=LiveRegion(stream=stream))
         assert consumer.active
@@ -288,7 +288,7 @@ class TestIngestTextRenderer:
 
         # Active but zero adapters fed → the deposited final block is empty; the
         # clean-exit finalize on an empty Block must not raise.
-        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
+        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda *_: True)
         active = ProgressConsumer(shape="bars", live=LiveRegion(stream=_FakeTTY()))
         renderer.attach_consumer(active)
         with active:
@@ -905,8 +905,8 @@ class TestCmdDoctor:
         assert "same as 'fix'" not in out
         fixes_line = _example_text("siftd doctor fixes")
         assert "preview" in fixes_line.lower()
-        # The expensive-fix warning should point back at the preview command.
-        assert "siftd doctor fixes" in out
+        assert "refreshes the cache" in " ".join(out.split())
+        assert "no changes made" not in out
 
 
 class TestDoctorFixPendingTagsRecovery:
@@ -1338,15 +1338,16 @@ class TestDataDirectBranches:
         steps = [("Good", lambda conn, db, phase: "did 3"), ("Bad", boom)]
         errors, not_applied = data_cli._run_fix_steps(steps, conn=None, db=None)
         assert (errors, not_applied) == (1, 0)
-        out = capsys.readouterr().out
-        assert "Good: did 3" in out
-        assert "Bad: nope" in out
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Good: did 3" in captured.err
+        assert "Bad: nope" in captured.err
 
     def test_run_fix_steps_active_paints_spinner_log(self, monkeypatch, capsys):
         # Active TTY: the dissolved spinner paints through the real InPlaceRenderer
         # (pending → resolved in place) rather than the plain per-step print.
-        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
-        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda *_: True)
+        monkeypatch.setattr("sys.stderr.isatty", lambda: True)
 
         def boom(conn, db, phase):
             raise RuntimeError("nope")
@@ -1355,10 +1356,10 @@ class TestDataDirectBranches:
             [("Good", lambda conn, db, phase: "ok"), ("Bad", boom)], conn=None, db=None
         )
         assert (errors, not_applied) == (1, 0)
-        out = capsys.readouterr().out
-        assert "Good: ok" in out and "Bad: nope" in out
-        # A live frame was painted (spinner and/or resolved glyph), not a plain log.
-        assert "⠋" in out or "✓" in out
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Good: ok" in captured.err and "Bad: nope" in captured.err
+        assert "\x1b[?25l" in captured.err
 
     def test_copy_query_and_formatter_branches(self, monkeypatch, capsys):
         monkeypatch.setattr("siftd.api.list_builtin_queries", lambda: [])
@@ -1410,9 +1411,24 @@ class TestDataDirectBranches:
         monkeypatch.setattr("siftd.api.search.rebuild_fts_index", lambda conn: None)
         assert "FTS index rebuilt" in data_cli._fix_rebuild_fts(object(), Path("/d"), lambda text: None)
 
-        monkeypatch.setattr("siftd.api.search.build_index", lambda **k: {"chunks_added": 3})
+        events = []
+        monkeypatch.setattr("siftd.api.egress_notice_pending", lambda **kw: "remote egress")
+        monkeypatch.setattr("siftd.cli.data.status.info", events.append)
+        monkeypatch.setattr("siftd.api.mark_egress_notified", lambda **kw: events.append("marked"))
+
+        def build_index(**kw):
+            events.append("building")
+            if kw["rebuild"]:
+                raise RuntimeError("failed")
+            return {"chunks_added": 3}
+
+        monkeypatch.setattr("siftd.api.search.build_index", build_index)
         assert "3 chunk" in data_cli._fix_embed(object(), Path("/d"), lambda text: None)
-        assert "3 chunk" in data_cli._fix_embed_rebuild(object(), Path("/d"), lambda text: None)
+        assert events == ["remote egress", "building", "marked"]
+        events.clear()
+        with pytest.raises(RuntimeError, match="failed"):
+            data_cli._fix_embed_rebuild(object(), Path("/d"), lambda text: None)
+        assert events == ["remote egress", "building"]
 
         monkeypatch.setattr("siftd.api.migrations.backfill_git_remotes", lambda conn: {"updated": 5})
         assert "5 workspace" in data_cli._fix_backfill_git_remote(object(), Path("/d"), lambda text: None)
@@ -1523,48 +1539,22 @@ class TestDataDirectBranches:
         # status.info writes to stderr.
         assert "Uploading conversation content" in capsys.readouterr().err
 
-    def test_doctor_run_json_plain_and_painted_error_paths(self, test_db, monkeypatch, capsys):
-        args = SimpleNamespace(db=str(test_db), json=False, strict=False)
+    @pytest.mark.parametrize("exception", [FileNotFoundError("missing"), ValueError("bad")])
+    @pytest.mark.parametrize("json_mode", [False, True])
+    def test_doctor_routes_errors(self, test_db, monkeypatch, capsys, exception, json_mode):
+        def fail(**kwargs):
+            raise exception
 
-        monkeypatch.setattr("siftd.api.run_checks", lambda **k: (_ for _ in ()).throw(FileNotFoundError("missing")))
-        assert data_cli._doctor_run_json(args, None, False, Path(test_db)) == 1
+        monkeypatch.setattr("siftd.api.run_checks", fail)
+        args = SimpleNamespace(db=str(test_db), json=json_mode, strict=False)
+        assert data_cli._doctor_run(args) == 1
         out, err = capsys.readouterr()
-        assert json.loads(out) == {"error": "missing"}
-        assert err == ""
-
-        assert data_cli._doctor_run_plain(args, None, False, Path(test_db)) == 1
-        out, err = capsys.readouterr()
-        assert out == ""
-        assert "missing" in err
-
-        monkeypatch.setattr("siftd.api.run_checks", lambda **k: (_ for _ in ()).throw(ValueError("bad")))
-        assert data_cli._doctor_run_json(args, None, False, Path(test_db)) == 1
-        out, err = capsys.readouterr()
-        assert json.loads(out) == {"error": "bad"}
-        assert err == ""
-
-        assert data_cli._doctor_run_plain(args, None, False, Path(test_db)) == 1
-        out, err = capsys.readouterr()
-        assert out == ""
-        assert "bad" in err
-
-        # The painted path with a non-TTY stdout: LiveRegion is inactive, so it
-        # paints nothing and just returns the exit code (run_checks → no findings
-        # → 0). The active render path is exercised separately below.
-        monkeypatch.setattr("siftd.api.list_checks", lambda: [SimpleNamespace(name="c1")])
-        monkeypatch.setattr("siftd.api.run_checks", lambda **k: [])
-        monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", lambda findings: None)
-        assert data_cli._doctor_run_painted(args, ["c1"], False, Path(test_db)) == 0
-
-    def test_doctor_run_painted_error_path_goes_to_stderr(self, test_db, monkeypatch, capsys):
-        """The painted error branch (B10) routes through status.error, not print
-        — plain text on stderr, nothing on stdout."""
-        args = SimpleNamespace(db=str(test_db), json=False, strict=False)
-        monkeypatch.setattr("siftd.api.run_checks", lambda **k: (_ for _ in ()).throw(FileNotFoundError("missing db")))
-        assert data_cli._doctor_run_painted(args, None, False, Path(test_db)) == 1
-        out, err = capsys.readouterr()
-        assert out == ""
-        assert "missing db" in err
+        if json_mode:
+            assert json.loads(out) == {"error": str(exception)}
+            assert err == ""
+        else:
+            assert out == ""
+            assert str(exception) in err
 
     def test_doctor_summary_pluralizes_counts(self, test_db, monkeypatch, capsys):
         """'2 warning' (I6) — the plain-path summary line must pluralize each
@@ -1579,7 +1569,7 @@ class TestDataDirectBranches:
         monkeypatch.setattr("siftd.api.run_checks", lambda **k: findings)
         monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", lambda findings: None)
         args = SimpleNamespace(db=str(test_db), json=False, strict=False)
-        assert data_cli._doctor_run_plain(args, None, False, Path(test_db)) == 1
+        assert data_cli._doctor_run(args) == 1
         out, _err = capsys.readouterr()
         assert "2 warnings" in out
         assert "1 error," in out
@@ -1601,16 +1591,13 @@ class TestDataDirectBranches:
         assert "2 warnings" in text
         assert "2 warning " not in text.replace("2 warnings", "")
 
-    def test_doctor_run_painted_active_paints_panel_and_report(self, monkeypatch):
-        """The active live path: a real LiveRegion + the real view renderers paint
-        to fake TTYs. on_check_done drives the panel frames on **stderr** (chrome);
-        the settled findings report is printed to **stdout** (the answer), so a
-        redirected ``siftd doctor > report.txt`` collects it."""
+    @pytest.mark.parametrize(("answer_tty", "chrome_tty"), [(True, True), (True, False), (False, True)])
+    def test_doctor_report_and_progress_follow_their_own_streams(self, monkeypatch, answer_tty, chrome_tty):
         from siftd.doctor.checks import Finding
 
-        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
-        stream = _FakeTTY()
-        chrome = _FakeTTY()
+        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda *_: True)
+        stream = _FakeTTY() if answer_tty else io.StringIO()
+        chrome = _FakeTTY() if chrome_tty else io.StringIO()
         monkeypatch.setattr("sys.stdout", stream)
         monkeypatch.setattr("sys.stderr", chrome)
 
@@ -1620,58 +1607,41 @@ class TestDataDirectBranches:
             fix_command="siftd doctor --verbose",
         )
 
-        def fake_run_checks(*, checks, db_path, deep, fast, on_check_done):
-            on_check_done("schema-current", [])  # a clean check → passed
-            on_check_done("ingest-errors", [warning])  # an issue
+        def fake_run_checks(*, checks, db_path, deep, fast, on_check_done=None):
+            if on_check_done is not None:
+                on_check_done("schema-current", [])
+                on_check_done("ingest-errors", [warning])
             return [warning]
 
         monkeypatch.setattr("siftd.api.run_checks", fake_run_checks)
         monkeypatch.setattr(
             "siftd.api.list_checks",
-            lambda: [SimpleNamespace(name="schema-current"), SimpleNamespace(name="ingest-errors")],
+            lambda: [SimpleNamespace(name=name, cost="fast") for name in ("schema-current", "ingest-errors")],
         )
         saved: list = []
         monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", lambda findings: saved.append(findings))
 
         args = SimpleNamespace(db=None, json=False, strict=False, no_hints=False)
-        rc = data_cli._doctor_run_painted(args, None, False, None)
+        rc = data_cli._doctor_run(args)
 
         assert rc == 0  # a warning, non-strict → does not fail
         out = stream.getvalue()
         assert "ingest-errors" in out  # the issue surfaced in the report
-        assert "passed" in out  # the report's severity tally (a report-only token)
-        assert "1 passed" in out  # tally counts the clean check → the report printed
-        # The live panel painted on stderr and never on the answer stream.
-        assert "ingest-errors" in chrome.getvalue()
+        assert ("1 passed" in out) is answer_tty
+        assert ("\x1b[?25l" in chrome.getvalue()) is chrome_tty
         assert "1 passed" not in chrome.getvalue()
         assert saved == [[warning]]  # the filtered findings were cached for `doctor fix`
 
-    def test_doctor_run_painted_return_codes(self, monkeypatch):
-        """The painted path's strict/error return contract (inactive stdout isolates
-        the return logic from rendering): an error fails non-strict; a warning fails
-        only under --strict. The full-stack strict test uses --json, a different path."""
+    @pytest.mark.parametrize(("severity", "strict", "expected"), [
+        ("error", False, 1), ("warning", False, 0), ("warning", True, 1),
+    ])
+    def test_doctor_report_return_codes(self, monkeypatch, severity, strict, expected):
         from siftd.doctor.checks import Finding
 
         monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", lambda findings: None)
-        monkeypatch.setattr("siftd.api.list_checks", lambda: [SimpleNamespace(name="c1")])
-
-        def run_returning(findings):
-            def _run(*, checks, db_path, deep, fast, on_check_done):
-                return findings
-            return _run
-
-        error = Finding(check="c1", severity="error", message="bad", fix_available=False)
-        warning = Finding(check="c1", severity="warning", message="careful", fix_available=False)
-
-        # error → fail even non-strict
-        monkeypatch.setattr("siftd.api.run_checks", run_returning([error]))
-        args = SimpleNamespace(db=None, json=False, strict=False, no_hints=False)
-        assert data_cli._doctor_run_painted(args, None, False, None) == 1
-
-        # warning → passes non-strict, fails under --strict
-        monkeypatch.setattr("siftd.api.run_checks", run_returning([warning]))
-        assert data_cli._doctor_run_painted(SimpleNamespace(db=None, json=False, strict=False, no_hints=False), None, False, None) == 0
-        assert data_cli._doctor_run_painted(SimpleNamespace(db=None, json=False, strict=True, no_hints=False), None, False, None) == 1
+        finding = Finding(check="c1", severity=severity, message="diagnostic", fix_available=False)
+        monkeypatch.setattr("siftd.api.run_checks", lambda **kwargs: [finding])
+        assert data_cli._doctor_run(SimpleNamespace(db=None, json=False, strict=strict)) == expected
 
     def test_migrate_merge_verbose_and_dry_run_outputs(self, test_db, monkeypatch, capsys):
         from siftd.domain.progress import ProgressEvent
@@ -1800,92 +1770,25 @@ class TestDataDirectBranches:
         monkeypatch.setitem(data_cli._FIX_REGISTRY, "siftd ingest", ("Ingest", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("bad"))))
         assert data_cli._doctor_fix(SimpleNamespace(db=str(test_db))) == 1
 
-        # _doctor_run_plain no findings and show_fixes list
-        monkeypatch.setattr("siftd.api.run_checks", lambda **k: [])
+    def test_clean_doctor_report_replaces_previous_fix_cache(self, monkeypatch, capsys):
+        monkeypatch.setattr("siftd.api.run_checks", lambda **kwargs: [])
+        saved = []
+        monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", saved.append)
+        assert data_cli._doctor_run(SimpleNamespace(db=None, json=False, strict=False)) == 0
+        assert capsys.readouterr().out.strip().endswith("No issues found.")
+        assert saved == [[]]
+
+    def test_doctor_fixes_preview_collects_commands(self, monkeypatch, capsys):
+        from siftd.doctor.checks import Finding
+
+        finding = Finding(
+            check="c", severity="warning", message="m", fix_available=True, fix_command="siftd ingest",
+        )
+        monkeypatch.setattr("siftd.api.run_checks", lambda **kwargs: [finding])
         monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", lambda findings: None)
-        assert data_cli._doctor_run_plain(SimpleNamespace(strict=False), None, False, Path(test_db)) == 0
-
-        f = SimpleNamespace(severity="warning", check="c", message="m", fix_available=True, fix_command="siftd ingest", context={}, channel="both")
-        monkeypatch.setattr("siftd.api.run_checks", lambda **k: [f])
-        assert data_cli._doctor_run_plain(SimpleNamespace(strict=False), None, True, Path(test_db)) == 0
-
-    def test_doctor_run_router_tty_and_painted_exceptions(self, test_db, monkeypatch):
-        # _doctor_run should choose painted on tty
-        real_painted = data_cli._doctor_run_painted
-        real_stdout = data_cli.sys.stdout
-        monkeypatch.setattr("siftd.cli.data._doctor_run_painted", lambda *a, **k: 7)
-
-        class _Std:
-            encoding = "utf-8"  # a Unicode-capable TTY routes to painted
-
-            def isatty(self):
-                return True
-
-        monkeypatch.setattr(data_cli.sys, "stdout", _Std())
-        assert data_cli._doctor_run(SimpleNamespace(db=str(test_db), json=False), None, False) == 7
-
-        # An ASCII-only TTY (e.g. a non-UTF-8 locale) degrades to the plain path
-        # rather than rendering garbled box-drawing glyphs.
-        monkeypatch.setattr("siftd.cli.data._doctor_run_plain", lambda *a, **k: 9)
-
-        class _AsciiStd:
-            encoding = "ascii"
-
-            def isatty(self):
-                return True
-
-        monkeypatch.setattr(data_cli.sys, "stdout", _AsciiStd())
-        assert data_cli._doctor_run(SimpleNamespace(db=str(test_db), json=False), None, False) == 9
-
-        monkeypatch.setattr("siftd.cli.data._doctor_run_painted", real_painted)
-        monkeypatch.setattr(data_cli.sys, "stdout", real_stdout)
-
-        # _doctor_run_painted: drive on_done and exception branches
-        class _R:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_a):
-                return False
-
-            def render(self, *_a, **_k):
-                return None
-
-            def finalize(self, *_a, **_k):
-                return None
-
-        class _Theme:
-            def __enter__(self):
-                return None
-
-            def __exit__(self, *_a):
-                return False
-
-        monkeypatch.setitem(__import__("sys").modules, "painted", SimpleNamespace(InPlaceRenderer=_R, use_theme=lambda *_a, **_k: _Theme()))
-        monkeypatch.setitem(__import__("sys").modules, "siftd.output.theme", SimpleNamespace(siftd_theme=object()))
-        monkeypatch.setattr("siftd.api.list_checks", lambda: [SimpleNamespace(name="c1")])
-        monkeypatch.setattr("siftd.doctor.view.render_progress_block", lambda *_a, **_k: "blk")
-        monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", lambda findings: None)
-
-        def _run_checks_ok(**kwargs):
-            kwargs["on_check_done"]("c1", [])
-            return []
-
-        monkeypatch.setattr("siftd.api.run_checks", _run_checks_ok)
-        assert data_cli._doctor_run_painted(SimpleNamespace(strict=False), ["c1"], False, Path(test_db)) == 0
-
-        # The error branch routes through status.error (B10), not a raw print
-        # against the fake painted module stubbed above — stub that call too.
-        errors_seen = []
-        monkeypatch.setattr("siftd.cli.data.status.error", lambda msg, **k: errors_seen.append(msg))
-
-        monkeypatch.setattr("siftd.api.run_checks", lambda **k: (_ for _ in ()).throw(FileNotFoundError("missing")))
-        assert data_cli._doctor_run_painted(SimpleNamespace(strict=False), ["c1"], False, Path(test_db)) == 1
-        assert errors_seen[-1] == "missing"
-
-        monkeypatch.setattr("siftd.api.run_checks", lambda **k: (_ for _ in ()).throw(ValueError("bad")))
-        assert data_cli._doctor_run_painted(SimpleNamespace(strict=False), ["c1"], False, Path(test_db)) == 1
-        assert errors_seen[-1] == "bad"
+        args = SimpleNamespace(db=None, json=False, strict=False)
+        assert data_cli._doctor_run(args, show_fixes=True) == 0
+        assert capsys.readouterr().out.count("siftd ingest") == 1
 
     def test_last_missing_branches(self, test_db, monkeypatch, capsys):
         # migrate merge non-dry-run summary lines (505/506)

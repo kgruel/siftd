@@ -58,7 +58,7 @@ class _FakeRenderer:
 def spy(monkeypatch):
     """Force live regions active and swap in a recording renderer."""
     made: list[_FakeRenderer] = []
-    monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
+    monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda *_: True)
     monkeypatch.setattr(
         "painted.InPlaceRenderer",
         lambda stream: made.append(_FakeRenderer(stream)) or made[-1],
@@ -355,7 +355,7 @@ def _shapes():
     return {"push": push, "ingest": ingest, "pull": pull}
 
 
-@pytest.mark.parametrize("columns", [40, 60, 80, 120])
+@pytest.mark.parametrize("columns", [8, 20, 40, 60, 80, 120])
 @pytest.mark.parametrize("shape", ["push", "ingest", "pull"])
 def test_bars_frame_never_exceeds_terminal_width(monkeypatch, columns, shape):
     from painted.core._text_width import display_width
@@ -371,7 +371,7 @@ def test_bars_frame_never_exceeds_terminal_width(monkeypatch, columns, shape):
 # --- height ratchet: a live frame never exceeds the terminal rows ------------
 
 
-@pytest.mark.parametrize("rows", [6, 10, 24])
+@pytest.mark.parametrize("rows", [1, 2, 6, 10, 24])
 @pytest.mark.parametrize("shape", ["bars", "steps"])
 def test_frame_never_exceeds_terminal_height(monkeypatch, rows, shape):
     """The companion of the width ratchet, for the other axis.
@@ -386,6 +386,23 @@ def test_frame_never_exceeds_terminal_height(monkeypatch, rows, shape):
     for i in range(20):
         c.feed(ProgressEvent(group=f"adapter_{i}", index=i, total=40, message="scanning"))
     assert c._block().height < rows, f"{shape} frame overflowed a {rows}-row terminal"
+
+
+@pytest.mark.parametrize("shape", ["bars", "steps"])
+def test_long_wide_labels_and_messages_fit(monkeypatch, shape):
+    monkeypatch.setenv("COLUMNS", "40")
+    consumer = ProgressConsumer(shape=shape, heartbeat=None)
+    consumer.feed(ProgressEvent(group="日本" * 30, message="処理中" * 30, index=1, total=3))
+    block = consumer._block()
+    assert block.width < 40
+    if shape == "bars":
+        assert "1/3" in _render(block)
+
+
+def test_zero_total_progress_is_not_a_division_by_zero():
+    consumer = ProgressConsumer(heartbeat=None)
+    consumer.feed(ProgressEvent(group="empty", index=0, total=0))
+    assert "empty" in _render(consumer._block())
 
 
 def test_elided_groups_are_counted_not_dropped_silently(monkeypatch):
@@ -414,6 +431,18 @@ def test_plain_sink_prints_resolutions_and_throttles_progress():
     c.feed(ProgressEvent(group="embed", index=640, total=640, status="done"))
     assert len(lines) == 2
     assert "embed" in lines[0] and "64/640" in lines[0]
+
+
+def test_bytes_are_formatted_on_both_progress_tiers():
+    from siftd.domain.progress import ByteCount
+
+    lines = []
+    consumer = ProgressConsumer(heartbeat=None, plain=lines.append)
+    size = ByteCount(2048)
+    consumer.feed(ProgressEvent(group="copy", tally={"copied": size, "files": 2}))
+    assert str(size) == "2048"  # domain values retain ordinary numeric behavior
+    assert "copied 2.0 KiB" in lines[0]
+    assert "copied 2.0 KiB" in _render(consumer._block())
 
 
 def test_plain_steps_print_each_distinct_phase():

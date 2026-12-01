@@ -279,8 +279,8 @@ class SearchView:
     ``degraded_reason`` names *why* the engine degraded, as an index-compat kind
     (``siftd.storage.embeddings.INDEX_COMPAT_KINDS``) when an unusable embeddings
     index sent the query to keyword search; ``None`` for a reachability degrade or
-    no degrade at all. The caveats layer turns it back into the one remedy for
-    that condition, so a stale index never has to fail the search to be reported.
+    no degrade at all. ``degraded_hint`` preserves any contextual remedy, such
+    as the backend to restore. Neither field changes the wire projection.
 
     ``search_event_id`` is the search_events row this view was captured as
     (``None`` if capture was skipped/disabled/failed) — it rides the wire so a
@@ -298,6 +298,7 @@ class SearchView:
     executed_mode: str | None = None
     search_event_id: str | None = None
     degraded_reason: str | None = None
+    degraded_hint: str | None = None
 
 
 def as_search_view(result: Any, *, view: str = "chunks") -> SearchView:

@@ -701,6 +701,7 @@ Post-processed, render-ready search output — the recipe's single product.
 | `executed_mode` | `str \| None` |  |
 | `search_event_id` | `str \| None` |  |
 | `degraded_reason` | `str \| None` |  |
+| `degraded_hint` | `str \| None` |  |
 
 ### ScoreBreakdown
 

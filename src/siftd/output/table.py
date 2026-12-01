@@ -233,30 +233,6 @@ def render_string_table(
     )
 
 
-def print_string_table(
-    headers: list[str],
-    rows: list[list[str]],
-    *,
-    keep_tail: Sequence[str] = (),
-    drop_order: Sequence[str] = (),
-) -> None:
-    """``print_table`` with the per-column policies (tail ellipsis, drop order).
-
-    The same budgeted print; separate only so the no-policy call stays one
-    argument long.
-    """
-    from painted import print_block
-
-    from siftd.output.terminal import should_use_ansi
-
-    width, ascii_mode = table_budget()
-    block = render_string_table(
-        headers, rows, width=width, as_ascii=ascii_mode,
-        keep_tail=keep_tail, drop_order=drop_order,
-    )
-    print_block(block, use_ansi=should_use_ansi())
-
-
 def table_budget() -> tuple[int | None, bool]:
     """The ``(width, as_ascii)`` a painted table should render at for stdout.
 
@@ -274,21 +250,23 @@ def table_budget() -> tuple[int | None, bool]:
     return width, ascii_mode
 
 
-def print_table(columns: list[str], rows: list[list[str]]) -> None:
-    """Render and print a string table, budgeted to the terminal on a TTY.
-
-    The painted-backed replacement for the old ``len()``-based string table:
-    same call shape, but wcwidth-correct, width-budgeted (via ``table_budget``),
-    and themed. Non-TTY / non-Unicode output keeps natural widths (no truncation,
-    so pipes stay machine-readable and no ``…`` crashes a strict-ASCII stream)
-    and the header rule degrades to ``-``.
-    """
+def print_table(
+    columns: list[str],
+    rows: list[list[str]],
+    *,
+    keep_tail: Sequence[str] = (),
+    drop_order: Sequence[str] = (),
+) -> None:
+    """Print a string table using the stdout width and glyph policy."""
     from painted import print_block
 
     from siftd.output.terminal import should_use_ansi
 
     width, ascii_mode = table_budget()
-    block = render_string_table(columns, rows, width=width, as_ascii=ascii_mode)
+    block = render_string_table(
+        columns, rows, width=width, as_ascii=ascii_mode,
+        keep_tail=keep_tail, drop_order=drop_order,
+    )
     print_block(block, use_ansi=should_use_ansi())
 
 
@@ -308,15 +286,18 @@ def _fit_columns(
         return cols
     from painted.core._text_width import display_width
 
-    def natural(c: Col) -> int:
+    def minimum(c: Col) -> int:
+        header = display_width(label(c.header))
+        floor = c.min_width or 0
+        if c.fill:
+            return max(header, floor)
         body = max((display_width(c.cell(it)) for it in items), default=0)
-        floor = c.min_width if (c.fill and c.min_width is not None) else body
-        return max(display_width(label(c.header)), min(body, floor) if c.fill else body)
+        return max(header, floor, body)
 
     kept = list(cols)
     while True:
         # 2 columns of gutter between every pair (the spaced-gutter border).
-        required = sum(natural(c) for c in kept) + 2 * max(len(kept) - 1, 0)
+        required = sum(minimum(c) for c in kept) + 2 * max(len(kept) - 1, 0)
         if required <= width:
             return kept
         candidates = [c for c in kept if c.drop_rank is not None]

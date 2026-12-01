@@ -91,6 +91,13 @@ def test_cmd_config_path_get_set(monkeypatch, capsys):
     assert cmd_config_set(_args(key="x.y", value="z")) == 0
 
 
+def test_cmd_config_get_db_path_uses_the_xdg_default(tmp_path, monkeypatch, capsys):
+    data = tmp_path / "custom-data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    assert cmd_config_get(_args(key="db.path")) == 0
+    assert capsys.readouterr().out.strip() == str(data / "siftd" / "siftd.db")
+
+
 def test_cmd_config_get_falls_back_to_schema_default(monkeypatch, capsys):
     """P4: an unset key with a schema default answers with that default rather
     than erroring — marked '(default)' on a TTY, plain when piped (scriptable)."""
@@ -185,16 +192,10 @@ def test_cmd_adapters_json_and_table(monkeypatch, capsys):
     monkeypatch.setattr("siftd.api.list_adapters", lambda: rows)
     assert cmd_adapters(_args(json=True)) == 0
 
-    printed = []
-    monkeypatch.setattr(
-        "siftd.output.table.print_string_table",
-        lambda h, r, **_: printed.append((h, r)),
-    )
+    capsys.readouterr()
     assert cmd_adapters(_args(json=False)) == 0
-    assert printed
-    headers, table_rows = printed[0]
-    assert "tier" in headers  # one header casing: output.table.header_label
-    assert table_rows[0][headers.index("tier")] == "core"
+    headers, _, first_row = capsys.readouterr().out.splitlines()
+    assert first_row.split()[headers.split().index("tier")] == "core"
 
 
 def test_cmd_adapters_reports_mirror_inventory(monkeypatch, capsys):

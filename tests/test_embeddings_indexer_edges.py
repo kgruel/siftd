@@ -305,11 +305,20 @@ def test_a_v2_index_upgrades_in_place_without_reembedding(tmp_path, fake_backend
         conn.close()
 
 
-def test_prune_removed_conversation(tmp_path, fake_backend):
+@pytest.mark.parametrize("partial_index", [False, True])
+def test_prune_removed_conversation(tmp_path, fake_backend, partial_index):
     db = tmp_path / "main.db"
     edb = tmp_path / "e.db"
     ids = _make_main_db(db, [("c1", [("keep me", "ok")]), ("c2", [("delete me", "ok")])])
     ix.build_embeddings_index(db_path=db, embed_db_path=edb)
+    if partial_index:
+        # An interruption between batches can commit chunks before the marker.
+        index = open_embeddings_db(edb)
+        try:
+            index.execute("DELETE FROM indexed_state WHERE conversation_id = ?", (ids["c2"],))
+            index.commit()
+        finally:
+            index.close()
 
     conn = create_database(db)
     conn.execute("DELETE FROM events WHERE conversation_id=?", (ids["c2"],))

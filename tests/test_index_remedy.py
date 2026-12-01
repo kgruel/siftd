@@ -397,6 +397,19 @@ class TestSearchDegrades:
         assert sv.degraded_reason == "schema-upgradable"
         assert sv.results
 
+    def test_hybrid_preserves_contextual_backend_remedy(self, monkeypatch, tmp_path):
+        import siftd.api.search as api_search
+        from siftd.api.caveats import _search_index_incompatible_caveats
+
+        remedy = index_remedy("backend-mismatch", stored_backend_config="voyage")
+        self._patch_engine(monkeypatch, IndexCompatError(
+            "backend drift", hint=remedy.hint, kind="backend-mismatch",
+        ))
+        sv = api_search.search_view("q", db_path=tmp_path / "db.db", mode="hybrid")
+        findings = _search_index_incompatible_caveats(_op(), sv, None)
+        assert remedy.hint in findings[0].message
+        assert "<backend>" not in findings[0].message
+
     def test_explicit_semantic_still_errors(self, monkeypatch, tmp_path):
         import siftd.api.search as api_search
 

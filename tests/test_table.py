@@ -181,6 +181,18 @@ def test_table_budget_keeps_budget_on_a_capable_tty(monkeypatch):
 # --- left-ellipsis keeps the path leaf --------------------------------------
 
 
+def test_column_dropping_accounts_for_fill_minimum_even_with_short_content():
+    cols = [
+        Col("key", lambda r: r[0], fill=True, min_width=10),
+        Col("extra", lambda r: r[1], drop_rank=1),
+    ]
+    rows = [["x", "y" * 49]]
+    narrow = render_table(cols, rows, width=60)
+    assert narrow.width <= 60
+    assert "extra" not in _text(narrow)
+    assert "extra" in _text(render_table(cols, rows, width=None))
+
+
 def test_fill_left_ellipsis_keeps_leaf():
     cols = [
         Col("id", lambda r: r[0]),
