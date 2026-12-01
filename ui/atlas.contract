@@ -249,12 +249,17 @@ component AtlasPage
               row align-items="baseline" column-gap=6 flex-wrap="wrap" testId="atlas-in-view"
                 text "in view:" class=Stamp color="ink.soft"
                 text atlas.inView class=Fact font-size=11.5 color="ink" overflow-wrap="anywhere"
-          row align-items="center" column-gap=12 row-gap=6 flex-wrap="wrap" padding="9px 10px 10px" min-height=18
-            for s in sieve.by.filter(s => s.token != "") key=s.token
-              row align-items="center" gap=5 flex="none" title=s.name
-                row color=s.ore flex="none"
-                  Mark(name=s.mark, size=12)
-                text grouped(s.count) class=Fact font-size=11 color="ink.soft"
+          // The labs of the grains the sheet shows (the sift's, while nothing is surveyed): the five largest by their marks
+          // and the rest as `+N`, so the row sums to the loud figure.
+          row align-items="center" column-gap=10 row-gap=6 flex-wrap="wrap" padding="9px 10px 10px" min-height=18 testId="atlas-labs"
+            for s in (atlas.status == "ready" ? atlas.labs : sieve.by) key=(s.token != "" ? s.token : "other")
+              if s.token != ""
+                row align-items="center" gap=5 flex="none" title=s.name
+                  row color=s.ore flex="none"
+                    Mark(name=s.mark, size=12)
+                  text grouped(s.count) class=Fact font-size=11 color="ink.soft"
+              else
+                text `+${grouped(s.count)}` class=Fact font-size=11 color="ink.soft" flex="none" title=`${plural(s.count, "conversation", "conversations")} from other labs`
 
         if atlas.status == "ready"
           // The legend: what a contour is and its interval, a grain's size and hue, the two threads; the datum.

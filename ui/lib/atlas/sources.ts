@@ -15,6 +15,7 @@ import { HELD, targetsFor, type Targets } from '../field/store';
 import { harnessKey, harnessName } from '../table';
 import { atlasFor, latestAtlas, loadAtlas, pointsOf, squareOf, tallyOf, type AtlasData } from './data';
 import { placeToken, readAtlasToken } from './mesh';
+import { labsOf } from './place';
 import { claimOf, closeClaim, papersOf, NO_PAPERS } from './claim';
 import { KEYS_BOX, labelsAt, placeNames, type GrainIn, type Label, type Pieces, type PlaceIn } from './names';
 import { groundsOf } from './relief';
@@ -243,6 +244,8 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     surveyed: ready ? tallyOf(a).surveyed : '',
     unsurveyed: ready ? tallyOf(a).pending : 0,
     empty: ready ? tallyOf(a).empty : 0,
+    // The margin's own readings (lib/atlas/place.ts): the labs of the grains the sheet shows.
+    labs: ready ? labsOf(a, t, corpus) : [],
     inView,
     places,
     homeX: a.extent.cx,

@@ -691,6 +691,9 @@ shape AtlasView
   surveyed: string
   unsurveyed: number
   empty: number
+  // The labs of the grains the sheet shows (kept and surveyed): the largest five, and the rest as one share with no
+  // token (`+N`), so the title block's row sums to its loud figure (lib/atlas/place.ts `labsOf`).
+  labs: Share[]
   // When no place's name prints at the settled view, the place holding the most grains in it ('' otherwise).
   inView: string
   // Every named place, ranked by what the sift keeps there.

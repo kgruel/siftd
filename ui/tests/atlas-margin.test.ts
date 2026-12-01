@@ -4,9 +4,11 @@ import { afterEach, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seedAtlas, tallyOf, toAtlas } from '../lib/atlas/data';
-import { sheetView } from '../lib/atlas/sources';
+import { labsOf } from '../lib/atlas/place';
+import { sheetView, shownOf } from '../lib/atlas/sources';
 import { seedCorpus } from '../lib/corpus';
-import { ATLAS_WIRE as WIRE } from './fixtures';
+import { blankTargets, HELD } from '../lib/field/store';
+import { ATLAS_WIRE as WIRE, conv } from './fixtures';
 
 afterEach(() => { seedAtlas(null); seedCorpus(null); });
 
@@ -49,6 +51,29 @@ test('the gazetteer\'s head breaks anywhere inside its own cell, as the term doe
   }
   // The square and the figures beside it do not shrink or wrap: they hold the first line.
   for (const needle of ['text p.square class=Stamp', 'text `${grouped(p.kept)}/${grouped(p.size)}`', 'text p.cost class=Fact']) expect(line(needle)).toContain('flex="none"');
+});
+
+test('the labs row counts the grains the sheet shows: its marks and its +N sum to the loud figure', () => {
+  const a = toAtlas(WIRE, 1);
+  // Six labs on the sheet's six grains, and z9 (unknown) off the sheet: the row is five marks and one +N.
+  const vendors = ['anthropic', 'openai', 'google', 'xai', 'mistral', 'deepseek'];
+  const corpus = [...WIRE.points.ids.map((id, i) => conv({ id, vendor: vendors[i]! })), conv({ id: 'z9', vendor: 'unknown' })];
+  const sum = (labs: { count: number }[]) => labs.reduce((n, s) => n + s.count, 0);
+  const all = labsOf(a, undefined, corpus);
+  expect(sum(all)).toBe(shownOf(a, undefined));
+  expect(sum(all)).toBe(6);
+  expect(all.map((s) => s.token)).toEqual(['by:anthropic', 'by:deepseek', 'by:google', 'by:mistral', 'by:openai', '']);
+  // Under a sift: a1 and b2 held, z9 kept but not on the sheet (the Pan's own labs would count it).
+  const t = blankTargets(corpus.length);
+  (t as { ids: readonly string[] }).ids = corpus.map((c) => c.id);
+  t.f[0] = HELD;
+  t.f[4] = HELD;
+  const kept = labsOf(a, t, corpus);
+  expect(sum(kept)).toBe(shownOf(a, t));
+  expect(sum(kept)).toBe(4);
+  expect(kept.some((s) => s.token === 'by:unknown' || s.token === 'by:anthropic')).toBe(false);
+  // Not yet known: no row rather than a wrong one.
+  expect(labsOf(a, t, null)).toEqual([]);
 });
 
 test('a server that does not say what is empty is read as none empty; everything surveyed says nothing', () => {
