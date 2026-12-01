@@ -1214,6 +1214,8 @@ test "the sheet stands every grain on its ground, names its places in the gazett
   expect tree has "gaz-0"
   expect tree has "gaz-2"
   expect text "atlas-datum" == "KNN-FORCE OF 384 DIMS"
+  // The legend says what a name's clearing is, and how many grains the names hide here (on this small sheet, none).
+  expect text "atlas-clearing" == "a name's clearing: none here"
   expect state probed.refused == ""
 
 test "the keys glide the sheet in and out, 0 shows the whole of it, and a wheel zooms it"

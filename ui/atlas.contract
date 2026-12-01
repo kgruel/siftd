@@ -303,6 +303,12 @@ component AtlasPage
               svg width=28 height=12 viewBox="0 0 28 12" flex="none" aria-hidden=true
                 path d="M1 6H27" fill="none" stroke="var(--ink)" stroke-width=1
               text "swarm: parent, sub-agents" class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="nowrap"
+            // A name's clearing: grains round a cleared middle holding a word; and how many grains the names hide here.
+            row gap=8 align-items="flex-start" testId="atlas-clearing-row"
+              svg width=28 height=12 viewBox="0 0 28 12" flex="none" margin-top=1 aria-hidden=true
+                path d="M0 1h2v2h-2zM3 7h2v2h-2zM1 10h2v2h-2zM5 2h2v2h-2zM23 0h2v2h-2zM26 4h2v2h-2zM22 8h2v2h-2zM25 10h2v2h-2zM10 0h2v2h-2zM17 10h2v2h-2z" fill="var(--ore.lapis)"
+                path d="M9 6H13M15 6H19" fill="none" stroke="var(--ink.soft)" stroke-width=2
+              text (atlas.hidden > 0 ? `a name's clearing: ${grouped(atlas.hidden)} ${atlas.hidden == 1 ? "grain" : "grains"} under names here` : "a name's clearing: none here") class=Fact font-size=11 line-height="14px" color="ink.soft" min-width=0 testId="atlas-clearing"
             column gap=2 padding="5px 0 0" border-top="1px solid var(--line)"
               text atlas.datum class=Stamp color="ink.soft" testId="atlas-datum"
               if atlas.kept10 != ""

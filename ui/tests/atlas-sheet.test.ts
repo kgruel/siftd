@@ -416,6 +416,46 @@ test('a name on the sheet is never cut: the workspace whole, a long term line wr
   expect([at[0]!.term, at[0]!.term2]).toEqual(['beats / evaluative', '/ misunderstanding']);
 });
 
+/** A wire of one wide block (place 0, its summit deep inside) and a small island (place 1). */
+function blockWire() {
+  const ids: string[] = [], x: number[] = [], y: number[] = [], cluster: number[] = [];
+  WIDE.forEach(([px, py], i) => { ids.push(`w${i}`); x.push(px / 500 - 1); y.push(py / 500 - 1); cluster.push(0); });
+  // A knot at its middle, so its own peak is there.
+  for (let i = 0; i < 100; i++) { ids.push(`k${i}`); x.push((415 + (i % 10) * 0.5) / 500 - 1); y.push((315 + Math.floor(i / 10) * 0.5) / 500 - 1); cluster.push(0); }
+  for (let i = 0; i < 9; i++) { ids.push(`s${i}`); x.push(0.6 + (i % 3) * 0.01); y.push(-0.4 + Math.floor(i / 3) * 0.01); cluster.push(1); }
+  return {
+    ...WIRE,
+    index: { ...WIRE.index, conversations_indexed: ids.length, conversations_total: ids.length },
+    points: { ids, x, y, cluster, nn: [] },
+    clusters: [
+      { id: 0, size: WIDE.length, name: 'siftd / buried', terms: ['buried'], workspace: { name: 'siftd', path: '/s', share: 0.9 }, harness: null, centre: [-0.17, -0.17], exemplars: [] },
+      { id: 1, size: 9, name: 'lean / interop', terms: ['interop'], workspace: null, harness: null, centre: [0.61, -0.39], exemplars: [] },
+    ],
+    unplaced: { count: 0, ids: [] },
+  };
+}
+
+test('the legend’s count: the grains under the names’ clearings at this view, as the draw leaves them out, whatever the sift', () => {
+  const a = toAtlas(blockWire(), 41);
+  const view = sheetView(a, undefined, null, 1000, 700, -1, -1, 1, '', '', '');
+  const clearings = view.labels.filter((l) => l.clearing);
+  expect(clearings.length).toBeGreaterThan(0);
+  const v = viewOf(a.extent, 1000, 700, -1, -1, 1), g = veilOf(1);
+  let under = 0;
+  for (let p = 0; p < a.n; p++) {
+    const px = Math.round(toPxX(v, a.x[p]!)), py = Math.round(toPxY(v, a.y[p]!));
+    if (clearings.some((l) => { const x0 = Math.round(toPxX(v, l.x)) + l.dx, y0 = Math.round(toPxY(v, l.y)) + l.dy; return px >= x0 - g && px <= x0 + l.w + g && py >= y0 - g && py <= y0 + l.h + g; })) under++;
+  }
+  expect(view.hidden).toBe(under);
+  expect(view.hidden).toBeGreaterThan(0);
+  // A sift changes nothing of it.
+  const t = blankTargets(3);
+  (t as { ids: readonly string[] }).ids = ['w0', 'w1', 's0'];
+  expect(sheetView(a, t, null, 1000, 700, -1, -1, 1, '', '7d', '').hidden).toBe(view.hidden);
+  // A sheet whose names all stand on open ground hides none.
+  expect(sheetView(toAtlas(WIRE, 42), undefined, null, 1000, 700, -1, -1, 1, '', '', '').hidden).toBe(0);
+});
+
 test('a grain under a name’s clearing is not drawn, whole; every other grain is', () => {
   const a = toAtlas(WIRE, 31);
   const v = viewOf(a.extent, 1000, 700, -1, -1, 1);
