@@ -103,6 +103,9 @@ test('RELATED\'s titles (X23): a harness preamble gives way to the agent\'s task
   expect(relatedTitle(c('# AGENTS.md instructions for /Users/k/Code/idp-eval'))).toBe('');
   expect(relatedTitle(c('/clear'))).toBe('');
   expect(relatedTitle(c('/clear', 'Audit the wrapper scripts'))).toBe('Audit the wrapper scripts');
+  // A preamble's tag with attributes, as the archive has it (01KXRDW7's neighbour).
+  expect(relatedTitle(c('<teammate-message teammate_id="team-lead" summary="Clear cheap-win frictions"> You are clear', 'Clear cheap-win frictions'))).toBe('Clear cheap-win frictions');
+  expect(relatedTitle(c('<teammate-message teammate_id="team-lead"> You are clear'))).toBe('');
   // 01KXRDW7's: no opening fell back to the workspace, cut beside the same name whole; now nothing, or the agent's task.
   const ws = '-Users-kaygee-.subtask-anchors-config-architecture--1';
   expect(relatedTitle(c('', '', ws))).toBe('');
