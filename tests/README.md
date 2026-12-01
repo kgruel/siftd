@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 223 | 3930 |
+| `tests/` | 224 | 3935 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 19 | 105 |
 | `tests/cli/` | 31 | 700 |
@@ -130,6 +130,7 @@ docstring so its row is meaningful.
 |------|-------|---------|
 | [test_adapter_deprecation.py](test_adapter_deprecation.py) | 9 | A deprecated adapter's notice reaches users where they meet the adapter. |
 | [test_adapter_health.py](test_adapter_health.py) | 22 | Tests for adapter-health warnings: zero-discovery and drop-in import failures. |
+| [test_anchor_guard.py](test_anchor_guard.py) | 5 | The harness must not let a scenario modify the production anchor. |
 | [test_api.py](test_api.py) | 114 | Tests for the public API module. |
 | [test_api_adapters_edges.py](test_api_adapters_edges.py) | 4 | — |
 | [test_api_backfill.py](test_api_backfill.py) | 5 | Tests for siftd.api.backfill. |

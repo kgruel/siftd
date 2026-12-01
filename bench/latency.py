@@ -142,10 +142,78 @@ def anchor_root(anchor: str) -> Path:
 
 
 def anchor_data_home(anchor: str) -> Path:
-    """The anchor's XDG data root. The server copy keeps the production layout."""
+    """The anchor's XDG data root. The server copy keeps the production layout.
+
+    Handing this to a child as ``XDG_DATA_HOME`` means *whatever the child writes
+    lands in the anchor*. That is how this database got mutated in place: a CLI
+    scenario ran a ``search`` whose capture path write-opened, and the upgrade chain
+    bootstrapped ``derived_state``, the FTS-dirty triggers and the S7 columns into
+    the production pull. So the writer must not be pointed at it at all — see
+    ``read_only_env`` for scenarios that only read, and ``assert_anchor_pristine``.
+    """
     if anchor == "server":
         return RUNS_DIR / "anchor-server" / "data"
     return anchor_root(anchor)
+
+
+#: What a pristine server pull looks like, in the terms the upgrade chain would
+#: change. Re-recorded by ``bench/anchor_restore.py prove`` after a restore.
+ANCHOR_FINGERPRINT = RUNS_DIR / "anchor-server" / "fingerprint.json"
+
+
+def anchor_schema(path: Path) -> dict:
+    """The schema facts an accidental write-open would change; cheap (no table scan)."""
+    import sqlite3
+
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        return {
+            "user_version": conn.execute("PRAGMA user_version").fetchone()[0],
+            "objects": sorted(
+                f"{kind}:{name}"
+                for kind, name in conn.execute("SELECT type, name FROM sqlite_master")
+            ),
+            "conversation_stats": [
+                row[1] for row in conn.execute("PRAGMA table_info(conversation_stats)")
+            ],
+            "size": path.stat().st_size,
+        }
+    finally:
+        conn.close()
+
+
+def assert_anchor_pristine(anchor: str = "server") -> None:
+    """Refuse to run anything that could write through the production pull.
+
+    A read-only scenario cannot corrupt it, but the CLI scenarios pass this path as
+    ``XDG_DATA_HOME`` and the application decides on its own whether to write. So the
+    guard is on the *schema*: if the anchor no longer matches the recorded
+    fingerprint, the harness stops instead of quietly measuring a database that has
+    already paid for the upgrade it is supposed to be measuring.
+    """
+    import json
+
+    db = anchor_db(anchor)
+    if not db.exists():
+        raise SystemExit(f"no anchor at {db} — see docs/dev/perf-campaign-state.md")
+    if not ANCHOR_FINGERPRINT.exists():
+        raise SystemExit(
+            f"{ANCHOR_FINGERPRINT} is missing: record it with `python bench/anchor_restore.py prove`"
+        )
+    want = json.loads(ANCHOR_FINGERPRINT.read_text())
+    have = anchor_schema(db)
+    drift = {k: (want.get(k), have.get(k)) for k in want if want.get(k) != have.get(k)}
+    if drift:
+        changed = sorted(
+            set(have["objects"]) ^ set(want["objects"])
+        )
+        raise SystemExit(
+            "refusing to run: the anchor's schema no longer matches its fingerprint, so "
+            "it has already paid for an upgrade it is meant to measure.\n"
+            f"  drift: {', '.join(drift)}\n"
+            + (f"  object changes: {changed[:8]}\n" if changed else "")
+            + "  every scenario must run on a copy (see bench/anchor_restore.py --force)."
+        )
 
 
 def anchor_config_home(anchor: str) -> Path:
@@ -162,13 +230,53 @@ def anchor_embed_db(anchor: str) -> Path:
     return anchor_data_home(anchor) / "siftd" / "embeddings.db"
 
 
+def scenario_data_home(anchor: str) -> Path:
+    """Where a scenario child may write: never the anchor itself.
+
+    The real binary decides for itself whether to write, so pointing it at the anchor
+    is how the production pull got upgraded in place. For the server anchor the child
+    gets a copy, refreshed when the anchor's size or mtime moves (one 7.8 GB copy per
+    harness invocation, not per scenario).
+    """
+    if anchor != "server":
+        return anchor_data_home(anchor)
+    assert_anchor_pristine(anchor)
+    src = anchor_data_home(anchor)
+    dest = RUNS_DIR / "scratch" / "anchor-server-copy" / "data"
+    stamp = RUNS_DIR / "scratch" / "anchor-server-copy" / "stamp"
+    db = src / "siftd" / "siftd.db"
+    want = f"{db.stat().st_size}:{db.stat().st_mtime_ns}"
+    if stamp.exists() and stamp.read_text().strip() == want:
+        return dest
+    import shutil
+
+    if dest.exists():
+        shutil.rmtree(dest)
+    (dest / "siftd").mkdir(parents=True)
+    for name in ("siftd.db", "embeddings.db"):
+        source = src / "siftd" / name
+        if source.exists():
+            shutil.copy2(source, dest / "siftd" / name)
+            (dest / "siftd" / name).chmod(0o644)
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(want + "\n")
+    return dest
+
+
 def isolated_env(anchor: str) -> dict[str, str]:
-    """Environment for a child process pinned to one anchor, config-free."""
+    """Environment for a child process pinned to one anchor, config-free.
+
+    A scenario child runs the real binary, and the binary decides for itself whether
+    to write (a logged search did, and upgraded the production pull in place). So the
+    child gets a *copy* of the anchor's data dir unless the anchor is synthetic and
+    disposable; there is no environment variable that makes siftd read-only.
+    """
+    data = scenario_data_home(anchor)
     config = anchor_config_home(anchor)
     config.mkdir(parents=True, exist_ok=True)
     return {
         **os.environ,
-        "XDG_DATA_HOME": str(anchor_data_home(anchor)),
+        "XDG_DATA_HOME": str(data),
         "XDG_CONFIG_HOME": str(config),
         "SIFTD_EMBED_BACKEND": "off",
         "NO_COLOR": "1",
