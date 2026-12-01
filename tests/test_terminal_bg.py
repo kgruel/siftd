@@ -201,13 +201,19 @@ def test_other_query_failures_are_also_undetermined(exc):
     assert bg.detect_scheme(env={}, query=query) is None
 
 
-@pytest.mark.parametrize("tcgetpgrp", [None, "raises"])
-def test_unavailable_process_groups_are_not_foreground(monkeypatch, tcgetpgrp):
+def test_module_imports_without_posix_process_groups(monkeypatch):
+    import os
+    import runpy
+
+    monkeypatch.delattr(os, "tcgetpgrp", raising=False)
+    monkeypatch.delattr(os, "getpgrp", raising=False)
+    module = runpy.run_path(bg.__file__)
+    assert not module["_is_foreground"](42)
+
+
+def test_process_group_lookup_failure_is_not_foreground(monkeypatch):
     def unavailable(_):
         raise OSError("not a tty")
 
-    fake_os = SimpleNamespace(getpgrp=lambda: 1)
-    if tcgetpgrp == "raises":
-        fake_os.tcgetpgrp = unavailable
-    monkeypatch.setattr(bg, "os", fake_os)
+    monkeypatch.setattr(bg, "os", SimpleNamespace(tcgetpgrp=unavailable))
     assert not bg._is_foreground(42)
