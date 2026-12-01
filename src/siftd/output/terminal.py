@@ -40,6 +40,25 @@ def prefers_ascii(stream: "TextIO | None" = None) -> bool:
     return not (out.isatty() and supports_unicode())
 
 
+def ellipsis(stream: "TextIO | None" = None, *, as_ascii: bool | None = None) -> str:
+    """The truncation marker for ``stream``: ``…``, or ``...`` when it can't.
+
+    One marker for the terminal. The tables ellipsize with painted's ``…``, the
+    search snippets chose per call site, and ``truncate_text`` appended ``...``
+    unconditionally — so a single screen could show a value cut three characters
+    wide and another cut one. The ASCII form is not a style choice but the same
+    degradation gate every glyph takes: a non-UTF-8 stream cannot encode ``…``.
+
+    File/machine surfaces (markdown export, HTML) keep their own literal ``...``:
+    they are not rendering to this terminal, and their text is a contract.
+
+    ``as_ascii`` overrides the gate for a renderer that already resolved it for
+    the stream it is drawing to, so the decision is still made once per render.
+    """
+    ascii_mode = prefers_ascii(stream) if as_ascii is None else as_ascii
+    return "..." if ascii_mode else "…"
+
+
 def should_use_ansi(stream: "TextIO | None" = None) -> bool:
     """Whether ``stream`` should receive ANSI colour/style escapes.
 

@@ -609,7 +609,7 @@ def render_detail(turns, fidelity, **context):
         names = [p.name for p in plugins]
         assert "custom" in names
 
-    def test_skip_invalid_dropin(self, tmp_path, capsys):
+    def test_skip_invalid_dropin(self, tmp_path, caplog):
         from siftd.output.format_registry import load_all_formats
 
         # Create an invalid drop-in (missing required attrs)
@@ -619,13 +619,15 @@ def render_detail(turns, fidelity, **context):
 '''
         (tmp_path / "invalid.py").write_text(formatter_code)
 
-        plugins = load_all_formats(dropin_path=tmp_path)
+        with caplog.at_level("WARNING", logger="siftd.plugin_discovery"):
+            plugins = load_all_formats(dropin_path=tmp_path)
 
         # Should only have the 3 builtins, not the invalid dropin
         names = [p.name for p in plugins]
         assert "invalid" not in names
-        captured = capsys.readouterr()
-        assert "missing" in captured.err
+        # The caution is logged (stderr via the CLI handler), not printed: a raw
+        # write would tear a live frame and could not be silenced.
+        assert any("missing" in r.getMessage() for r in caplog.records)
 
     def test_skip_underscore_files(self, tmp_path):
         from siftd.output.format_registry import load_all_formats

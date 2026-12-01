@@ -6,7 +6,7 @@ from pathlib import Path
 
 from siftd.api import list_workspaces
 from siftd.cli._common import resolve_db
-from siftd.output import fmt_bytes, fmt_count, status
+from siftd.output import fmt_bytes, fmt_count, fmt_path, status
 from siftd.paths import cache_dir, config_dir, config_file, data_dir, db_path
 
 
@@ -166,14 +166,20 @@ def cmd_status(args) -> int:
         "Adapters",
         [(h.name, _harness_descriptor(h)) for h in stats.harnesses],
     )
-    workspaces = []
-    for w in stats.top_workspaces:
-        last_activity = fmt_timestamp(w.last_activity)
-        last_str = f" (last {last_activity})" if last_activity else ""
-        workspaces.append(
-            (w.path, [(fmt_count(w.conversation_count), ds.metric), (f" conversations{last_str}", None)])
-        )
-    report.section("Workspaces (top 10)", workspaces)
+    # A table, not a listing: the counts were ragged (each one started wherever
+    # its path ended) and a deep workspace path ran ~140 columns off the right
+    # of the terminal. The table atom right-aligns the counts and ellipsizes the
+    # path from the left, keeping the leaf — the part that identifies it.
+    report.table_section(
+        "Workspaces (top 10)",
+        ["workspace", "conversations", "last activity"],
+        [
+            [fmt_path(w.path), fmt_count(w.conversation_count),
+             fmt_timestamp(w.last_activity) or ""]
+            for w in stats.top_workspaces
+        ],
+        keep_tail=["workspace"],  # a truncated path keeps its leaf
+    )
     report.lines_section("Models", list(stats.models))
     report.section(
         "Tools (top 10 by usage)",
@@ -495,14 +501,14 @@ def cmd_adapters(args) -> int:
         print(json.dumps(out, indent=2))
         return 0
 
-    from siftd.output import print_table
+    from siftd.output.table import print_string_table
 
     str_rows = [
         [
             a.name,
             a.origin,
             a.tier,
-            ", ".join(a.locations) if a.locations else "-",
+            ", ".join(fmt_path(loc) for loc in a.locations) if a.locations else "-",
             (
                 f"{a.mirror_files if a.mirror_files is not None else '?'} files "
                 f"({'present' if a.mirror_present else 'absent'})"
@@ -512,7 +518,15 @@ def cmd_adapters(args) -> int:
         ]
         for a in adapters
     ]
-    print_table(["name", "origin", "tier", "locations", "mirror"], str_rows)
+    # Five columns don't fit a narrow terminal; the mirror inventory and the
+    # provenance pair are what adapters can live without, in that order. The
+    # name and its locations are the listing.
+    print_string_table(
+        ["name", "origin", "tier", "locations", "mirror"],
+        str_rows,
+        keep_tail=["locations"],
+        drop_order=["mirror", "origin", "tier"],
+    )
 
     # Deprecations are named under the listing, where the adapter is shown.
     for a in adapters:

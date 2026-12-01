@@ -22,9 +22,9 @@ def test_styles_lines_and_multiline_edges(monkeypatch):
     assert pb._lines_to_block([]) == (0, 0)
 
     lines = []
-    monkeypatch.setattr(pb, "truncate_text", lambda _t, _l: "")
+    monkeypatch.setattr(pb, "truncate_text", lambda _t, _l, **_: "")
     pb._append_multiline(lines, "P: ", _Style(), "x", _Style(), 1)
-    monkeypatch.setattr(pb, "truncate_text", lambda _t, _l: "a\nb")
+    monkeypatch.setattr(pb, "truncate_text", lambda _t, _l, **_: "a\nb")
     monkeypatch.setattr(pb, "_line", lambda *parts: parts)
     pb._append_multiline(lines, "P: ", _Style(), "x", _Style(), 1)
     assert lines and len(lines) == 2

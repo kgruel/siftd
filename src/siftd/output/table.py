@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -68,6 +68,18 @@ class Col:
     fill: bool = False
     min_width: int | None = None
     ellipsis_left: bool = False
+    drop_rank: int | None = None
+    """Order in which this column is dropped when the budget runs out.
+
+    ``None`` (the default) means never: the identifier, the fill column, the
+    reason the table exists. A number marks a column the table can live without,
+    *highest first* — so ``peek``'s trailing agent/adapter columns go before its
+    model, and its session id and workspace never go at all. Without this a
+    seven-column table at ``COLUMNS=60`` simply overflowed: painted's ``FIT``
+    shrinks the one ``Fill`` column to its ``min_width`` and then renders wider
+    than the terminal rather than clipping (correct — it may not silently drop a
+    column; choosing *which* column is dispensable is the caller's knowledge).
+    """
 
 
 def header_label(text: str) -> str:
@@ -117,6 +129,7 @@ def render_table(
     align_for = lambda c: c.align if c.align is not None else Align.START  # noqa: E731
 
     label = (lambda h: h) if verbatim_headers else header_label
+    cols = _fit_columns(cols, items, width=width, label=label)
     columns = [
         Column(
             header=Line(spans=(Span(label(c.header), Style()),)),
@@ -153,8 +166,16 @@ def render_string_table(
     width: int | None,
     as_ascii: bool = False,
     verbatim_headers: bool = False,
+    keep_tail: Sequence[str] = (),
+    drop_order: Sequence[str] = (),
 ) -> Block:
     """Render pre-stringified columns as a table, inferring the width policy.
+
+    ``keep_tail`` names (by header) the columns whose truncation should keep the
+    *tail* — a filesystem path, where the leaf is what identifies the row —
+    mirroring ``Col.ellipsis_left`` on the spec path. ``drop_order`` names the
+    columns this table can live without when the terminal is too narrow, the
+    first named dropped first (``Col.drop_rank`` on the spec path).
 
     For callers that only have strings (``report`` SQL results, ``adapters``,
     ``doctor --list``): numeric columns right-align and carry the amber ``metric``
@@ -191,12 +212,42 @@ def render_string_table(
             fill=(j == fill_idx),
             min_width=10 if j == fill_idx else None,
             style=ds.metric if numeric[j] else None,
+            ellipsis_left=headers[j] in keep_tail,
+            drop_rank=(
+                len(drop_order) - list(drop_order).index(headers[j])
+                if headers[j] in drop_order
+                else None
+            ),
         )
         for j in range(ncols)
     ]
     return render_table(
         cols, rows, width=width, as_ascii=as_ascii, verbatim_headers=verbatim_headers
     )
+
+
+def print_string_table(
+    headers: list[str],
+    rows: list[list[str]],
+    *,
+    keep_tail: Sequence[str] = (),
+    drop_order: Sequence[str] = (),
+) -> None:
+    """``print_table`` with the per-column policies (tail ellipsis, drop order).
+
+    The same budgeted print; separate only so the no-policy call stays one
+    argument long.
+    """
+    from painted import print_block
+
+    from siftd.output.terminal import should_use_ansi
+
+    width, ascii_mode = table_budget()
+    block = render_string_table(
+        headers, rows, width=width, as_ascii=ascii_mode,
+        keep_tail=keep_tail, drop_order=drop_order,
+    )
+    print_block(block, use_ansi=should_use_ansi())
 
 
 def table_budget() -> tuple[int | None, bool]:
@@ -232,6 +283,39 @@ def print_table(columns: list[str], rows: list[list[str]]) -> None:
     width, ascii_mode = table_budget()
     block = render_string_table(columns, rows, width=width, as_ascii=ascii_mode)
     print_block(block, use_ansi=should_use_ansi())
+
+
+def _fit_columns(
+    cols: list[Col], items: list, *, width: int | None, label: Callable[[str], str]
+) -> list[Col]:
+    """Drop the most dispensable columns until the table can fit ``width``.
+
+    Only columns carrying a ``drop_rank`` are candidates, highest rank first, and
+    only while the table still cannot fit: a table that fits keeps every column,
+    and a table that still cannot fit once every candidate is gone renders at its
+    natural width (painted's lossless overflow) exactly as before. ``width=None``
+    — the piped / natural-sizing path — never drops anything, so machine-read
+    output keeps every column.
+    """
+    if width is None or not any(c.drop_rank is not None for c in cols):
+        return cols
+    from painted.core._text_width import display_width
+
+    def natural(c: Col) -> int:
+        body = max((display_width(c.cell(it)) for it in items), default=0)
+        floor = c.min_width if (c.fill and c.min_width is not None) else body
+        return max(display_width(label(c.header)), min(body, floor) if c.fill else body)
+
+    kept = list(cols)
+    while True:
+        # 2 columns of gutter between every pair (the spaced-gutter border).
+        required = sum(natural(c) for c in kept) + 2 * max(len(kept) - 1, 0)
+        if required <= width:
+            return kept
+        candidates = [c for c in kept if c.drop_rank is not None]
+        if not candidates:
+            return kept
+        kept.remove(max(candidates, key=lambda c: c.drop_rank or 0))
 
 
 # --- helpers ---------------------------------------------------------------

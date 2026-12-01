@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 227 | 4013 |
+| `tests/` | 228 | 4017 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 22 | 112 |
 | `tests/cli/` | 32 | 710 |
@@ -276,6 +276,7 @@ docstring so its row is meaningful.
 | [test_reader_edges.py](test_reader_edges.py) | 3 | — |
 | [test_readonly.py](test_readonly.py) | 21 | Tests for read-only database mode. |
 | [test_receive.py](test_receive.py) | 18 | Tests for siftd db receive — create-or-merge from a source database. |
+| [test_render_width.py](test_render_width.py) | 1 | Width ratchet: a settled render fits the terminal it claims to fit. |
 | [test_resources.py](test_resources.py) | 16 | Tests for siftd.api.resources — adapter/query/formatter copy operations. |
 | [test_rollup_delta.py](test_rollup_delta.py) | 45 | Delta-maintained rollups must equal what a full rebuild derives, row for row. |
 | [test_row.py](test_row.py) | 14 | Tests for siftd.output.row — the shared row atom. |
@@ -328,7 +329,7 @@ docstring so its row is meaningful.
 | [test_sync_http_streaming.py](test_sync_http_streaming.py) | 20 | Tests for Y3: HTTP streaming for sync push and pull. |
 | [test_sync_progress.py](test_sync_progress.py) | 14 | Tests for push/pull progress emission (api/sync.py). |
 | [test_sync_transport.py](test_sync_transport.py) | 15 | Tests for SSH transport in siftd.api.sync using FakeSSH. |
-| [test_table.py](test_table.py) | 13 | Tests for siftd.output.table — the one width-budgeted painted table. |
+| [test_table.py](test_table.py) | 16 | Tests for siftd.output.table — the one width-budgeted painted table. |
 | [test_tag_activity_enrichment.py](test_tag_activity_enrichment.py) | 3 | Fidelity-gated tag activity enrichment (api.tags.list_tags + 'activity' tag). |
 | [test_tag_pins.py](test_tag_pins.py) | 8 | Tag pins: owner-scoped pin state, idempotent writes, the pinned flag surfaced |
 | [test_tags_index_kinds.py](test_tags_index_kinds.py) | 7 | WS5: web tags index surfaces element-kind breakdown, quiet for conv-only tags. |
