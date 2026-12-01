@@ -251,11 +251,27 @@ test('formation tops: a compaction, a change of model, a swarm, a run of failure
   ys.slice(1).forEach((y, i) => expect(y - ys[i]!).toBeGreaterThanOrEqual(15));
   expect(short.tops.map((t) => t.kind)).toContain('compacted');
   expect(short.tops.length).toBeLessThan(tall.tops.length);
-  // The readout says the changed model where it changed, and the failures.
-  expect(tall.read[5]!.model).toBe('claude-opus-5-5');
+  // The readout says the changed model where it changed, the one it left first (X22), and the failures.
+  expect(tall.read[5]!.model).toBe('claude-sonnet-5-5 to claude-opus-5-5');
   expect(tall.read[6]!.model).toBe('');
   expect(tall.read[7]!.failed).toBe('2 failed');
   expect(tall.read[6]!.calls).toBe('delegated 4');
+});
+
+test('a change within one family names the version: Opus 4.6 to Opus 4.7 reads TO 4.7; the readout names both in full (X22)', async () => {
+  const { changeWord } = await import('../lib/xray');
+  // 01KPEPB1's turn 58: claude-opus-4-6 to claude-opus-4-7, across the harness's own turns.
+  const specs: Spec[] = [{ models: ['claude-opus-4-6'] }, { models: ['claude-opus-4-6'] }, { models: ['<synthetic>'], ctx: 0, cost: null }, { models: ['claude-opus-4-7'] }, { models: ['claude-opus-4-7'] }];
+  const v = xrayOf(conv(specs), 348, 2000);
+  expect(v.tops.map((t) => [t.turn, t.name])).toEqual([[3, 'TO 4.7']]);
+  expect([v.read[3]!.top, v.read[3]!.model]).toEqual(['TO 4.7', 'claude-opus-4-6 to claude-opus-4-7']);
+  // A change of family still names the family; a date stamp is no version; a variant names its word; every name fits.
+  expect(changeWord(['claude-fable-5-1'], 'claude-opus-5-5')).toBe('OPUS');
+  expect(changeWord(['claude-sonnet-4-5-20250929'], 'claude-sonnet-4-6')).toBe('4.6');
+  expect(changeWord(['claude-opus-4-5-20251101'], 'claude-opus-4-5')).toBe('OPUS');
+  expect(changeWord(['gpt-6.2-codex'], 'gpt-6.2-codex-max')).toBe('MAX');
+  expect(changeWord(['gpt-6.2-codex'], 'gpt-6.3-codex')).toBe('GPT6.3');
+  for (const t of v.tops) expect(t.name.length).toBeLessThanOrEqual(10);
 });
 
 test('a turn only the harness answered (`<synthetic>`: an API error, an interrupt) is not measured: no top, the curve held, the readout says so (X10)', () => {

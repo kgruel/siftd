@@ -345,6 +345,27 @@ export function modelWord(m: string): string {
   return w.toUpperCase().slice(0, TOP_CHARS - 3);
 }
 
+/** What a change of model is called in the lane: the new model's word, or, where the last model has the same word (a
+ *  change within one family: claude-opus-4-6 to claude-opus-4-7), what tells the two apart: the new version (`4.7`),
+ *  else the first word that differs (`MAX`). `TO OPUS` on an Opus log reads as a change of family (X22). */
+export function changeWord(prev: string[], next: string): string {
+  const word = modelWord(next);
+  const same = prev.find((p) => modelWord(p) === word);
+  if (same === undefined) return word;
+  // Its parts, the provider and `claude-` off and a date stamp dropped (`-20251101`).
+  const parts = (m: string) => m.toLowerCase().replace(/^[a-z]+\//, '').replace(/^claude-/, '').split(/[-_ ]+/).filter((p) => p !== '' && !/^\d{6,}$/.test(p));
+  const version = (ps: string[]) => {
+    const i = ps.findIndex((p) => /^\d/.test(p));
+    let j = i;
+    while (j >= 0 && j < ps.length && /^\d/.test(ps[j]!)) j += 1;
+    return i < 0 ? '' : ps.slice(i, j).join('.');
+  };
+  const a = parts(same), b = parts(next);
+  const v = version(b);
+  if (v !== '' && v !== version(a)) return v.toUpperCase().slice(0, TOP_CHARS - 3);
+  return (b.find((p, i) => p !== a[i] && !/^\d/.test(p)) ?? word).toUpperCase().slice(0, TOP_CHARS - 3);
+}
+
 // ---- Formation tops ---------------------------------------------------------------------------------------------
 /** How much each kind of top weighs when two would touch: the heaviest wins. */
 export const TOP_WEIGHT: Record<string, number> = { compacted: 6, model: 5, away: 4.5, swarm: 4, failed: 3, spike: 2, longest: 1 };
@@ -373,7 +394,7 @@ export function topsOf(rows: TurnMetric[], calls: TurnCalls[], costBasis: string
   rows.forEach((r, t) => {
     if (r.models.length === 0) return;
     const fresh = r.models.filter((m) => !lastModels.includes(m));
-    if (lastModels.length > 0 && fresh.length > 0) out.push({ kind: 'model', name: `TO ${modelWord(fresh[fresh.length - 1]!)}`, turn: t, weight: TOP_WEIGHT.model! });
+    if (lastModels.length > 0 && fresh.length > 0) out.push({ kind: 'model', name: `TO ${changeWord(lastModels, fresh[fresh.length - 1]!)}`, turn: t, weight: TOP_WEIGHT.model! });
     lastModels = r.models;
   });
   // A swarm sent out: three or more agents sent in one turn. Where the archive links sub-agents to the turn, they are
@@ -452,6 +473,8 @@ export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prev
   const families = c ? c.families.map((n, f) => (n > 0 ? `${FAMILY_WORDS[f]}${NB}${n}` : '')).filter(Boolean).join(SEP) : '';
   const shell = (r?.tags ?? []).filter((g) => g.name.startsWith('shell:')).map((g) => `${g.name.slice(6)}${NB}${g.calls}`).join(SEP);
   const models = r?.models ?? [];
+  // Where the model changed, both in full: the one it left, then the one it took (X22).
+  const left = prevModels.filter((m) => !models.includes(m));
   return {
     clock: at > 0 ? clock(at, offset) : '–',
     took: r ? took(r.duration) : '–',
@@ -461,7 +484,7 @@ export function readOf(r: TurnMetric | undefined, c: TurnCalls | undefined, prev
     calls: families === '' ? 'no calls' : families,
     failed: c && c.failed > 0 ? `${c.failed} failed` : '',
     shell,
-    model: models.length > 0 && models.some((m) => !prevModels.includes(m)) ? models.join(', ') : '',
+    model: models.length > 0 && models.some((m) => !prevModels.includes(m)) ? (left.length > 0 ? `${left.join(', ')} to ${models.join(', ')}` : models.join(', ')) : '',
     top: '',
     said: '',
   };
