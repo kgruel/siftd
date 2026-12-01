@@ -726,6 +726,48 @@ class TestSidecar:
         finally:
             conn.close()
 
+    @pytest.mark.parametrize(
+        ("scope", "expected_indices"),
+        [(None, [0, 1]), ({"c1"}, [1])],
+        ids=["unscoped", "masked"],
+    )
+    def test_tail_tombstones_are_excluded_from_scores(
+        self, tmp_path, monkeypatch, scope, expected_indices
+    ):
+        db = tmp_path / "embeddings.db"
+        conn = open_embeddings_db(db)
+        try:
+            monkeypatch.setenv(SIDECAR_ENV, "on")
+            vectors = [[0.0, 1.0], [-1.0, 0.0], [1.0, 0.0]]
+            chunk_ids = [
+                store_chunk(conn, f"c{i}", "exchange", f"chunk {i}", vector)
+                for i, vector in enumerate(vectors)
+            ]
+            conn.commit()
+            assert refresh_sidecar(conn, db) == "rewritten"
+            delete_indexed_conversations(conn, {"c2"}, commit=True)
+            assert refresh_sidecar(conn, db) == "skipped"
+            side = sidecar.load_sidecar(conn, db)
+            assert side is not None and side.n == 3
+
+            query = vectors[-1]  # The deleted row would be the top hit.
+            hits = search_similar(
+                conn, query, limit=2, conversation_ids=scope, include_embeddings=True
+            )
+            assert isinstance(estore._embedding_cache.embeddings_normalized, np.memmap)
+            assert [hit["chunk_id"] for hit in hits] == [chunk_ids[i] for i in expected_indices]
+
+            monkeypatch.setenv(SIDECAR_ENV, "off")
+            estore._embedding_cache.invalidate()
+            streamed = search_similar(
+                conn, query, limit=2, conversation_ids=scope, include_embeddings=True
+            )
+            for actual, expected in zip(hits, streamed, strict=True):
+                np.testing.assert_array_equal(actual.pop("embedding"), expected.pop("embedding"))
+                assert actual == expected
+        finally:
+            conn.close()
+
     def test_a_reused_rowid_patches_the_dead_row(self, tmp_path):
         """SQLite reuses the max rowid after a tail delete; the row's chunk id tells us.
 

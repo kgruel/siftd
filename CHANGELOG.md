@@ -195,6 +195,7 @@ triggers and files are created on demand:
   ingest into a full rebuild.
 - An FTS dirty flag that no longer describes any drift is re-verified at the end
   of the next `siftd ingest` instead of charging every search the exact anti-join.
+- Semantic search skips deleted chunks at the end of a vector sidecar.
 
 ### Fixed
 

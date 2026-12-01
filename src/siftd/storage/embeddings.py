@@ -457,8 +457,8 @@ class _CacheSnapshot:
     chunk_types: list[str]
     conv_id_to_indices: dict[str, list[int]]
     #: Live row index -> row in ``matrix``, when the sidecar's dead rows make them
-    #: differ (``None`` = the identity, the ordinary case). Tombstoned rows are
-    #: never selected; scores are computed over the file and gathered to live order.
+    #: differ. When ``None``, the matrix contains exactly the live rows in order.
+    #: With a map, scores are computed over the file and gathered to live order.
     positions: np.ndarray | None = None
 
     @property
@@ -702,14 +702,15 @@ class _EmbeddingCache:
             np.asarray(side.rows["id"])[pos], _encode_chunk_ids(chunk_ids)
         ):
             return None  # the row belongs to a chunk that was replaced under us
-        identity = np.arange(n, dtype=np.intp)
+        positions = None if np.array_equal(pos, np.arange(n, dtype=np.intp)) else pos
+        # An identity map can still leave dead rows at the end of the file.
         return _CacheSnapshot(
-            matrix=side.matrix,
+            matrix=side.matrix[:n] if positions is None else side.matrix,
             chunk_ids=chunk_ids,
             conversation_ids=conversation_ids,
             chunk_types=chunk_types,
             conv_id_to_indices=_conversation_index(conversation_ids),
-            positions=None if pos.size == 0 or np.array_equal(pos, identity) else pos,
+            positions=positions,
         )
 
     def _publish(self, snap: _CacheSnapshot, db_path_hint: str, witness: tuple) -> None:
@@ -966,7 +967,7 @@ def search_similar(
 
     # Choose the cheaper way to serve a positive scope, then the mask.
     indices_arr: np.ndarray | None = None
-    candidate_norm = snap.matrix  # the *file* matrix; tombstones included
+    candidate_norm = snap.matrix  # may include tombstones when positions is set
     mask: np.ndarray | None = None  # True = excluded
     total = snap.n
 

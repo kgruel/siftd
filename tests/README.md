@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 225 | 3951 |
+| `tests/` | 225 | 3952 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 19 | 105 |
 | `tests/cli/` | 31 | 700 |
@@ -344,7 +344,7 @@ docstring so its row is meaningful.
 | [test_usage_rollup.py](test_usage_rollup.py) | 10 | Tests for the usage_by_conv_model rollup — the keystone derived tier. |
 | [test_usage_rollup_cache.py](test_usage_rollup_cache.py) | 6 | v10 cache-coherence: the rollup folds Anthropic cache tokens into the usage |
 | [test_usage_tool_lifecycle.py](test_usage_tool_lifecycle.py) | 12 | Raw harness fixture answers through the CLI's storage lifecycle. |
-| [test_vector_loader.py](test_vector_loader.py) | 46 | S3 — vector loader, candidate masking, cache safety, determinism. |
+| [test_vector_loader.py](test_vector_loader.py) | 47 | S3 — vector loader, candidate masking, cache safety, determinism. |
 | [test_version_skew.py](test_version_skew.py) | 4 | Slices travel between releases, so a merge may not assume anything about them. |
 | [test_wire_form_roundtrip.py](test_wire_form_roundtrip.py) | 32 | Round-trip tests for the wire-form deserializers. |
 | [test_workspace_detail.py](test_workspace_detail.py) | 7 | Behavioral tests for the workspace-detail Operation (api.stats.workspace_detail). |
