@@ -1,31 +1,15 @@
-"""Rendering tests for 'siftd embed --status' states (base lane — synthetic status).
-
-Drives ``cli.embed._embed_status`` against a hand-built ``EmbedIndexStatus`` so the tri-
-state honesty (findings 2/3) is exercised without loading a real embedding backend:
-empty→"not built" (never a rebuild / "vNone"), populated-v1→"v1", and a configured/stored
-backend mismatch→actionable warning.
-"""
+"""Rendering tests for 'siftd embed --status' without loading an embedding model."""
 
 import argparse
 import json
 from pathlib import Path
 
+import pytest
+from fakes.embedding_corpus import index_metadata, make_corpus
+
+from siftd.cli import main
 from siftd.cli.embed import _embed_status
 from siftd.embeddings.indexer import EmbedIndexStatus
-from siftd.storage.embeddings import index_compat_issues
-
-
-def _compat(**over):
-    kwargs = dict(
-        current_schema_version=3,
-        stored_schema="3",
-        stored_backend="fastembed",
-        stored_model="BAAI/bge-small-en-v1.5",
-        backend_name="fastembed",
-        backend_model="BAAI/bge-small-en-v1.5",
-    )
-    kwargs.update(over)
-    return index_compat_issues(**kwargs)
 
 
 def _status(**over) -> EmbedIndexStatus:
@@ -75,42 +59,25 @@ def test_empty_index_renders_not_built_never_rebuild(monkeypatch, capsys):
     assert "outdated" not in text and "vNone" not in text and "rebuild" not in text.lower()
 
 
-def test_populated_v1_renders_v1_not_vnone(monkeypatch, capsys):
-    rc, text = _run(
-        monkeypatch,
-        capsys,
-        _status(needs_rebuild=True, schema_version=None, compat=_compat(stored_schema=None)),
-    )
-    assert "Schema" in text and "v1" in text
-    assert "vNone" not in text
-    assert "siftd embed --rebuild" in text
-
-
-def test_v2_index_is_offered_the_in_place_upgrade_not_a_rebuild(monkeypatch, capsys):
-    rc, text = _run(
-        monkeypatch,
-        capsys,
-        _status(schema_version=2, compat=_compat(stored_schema="2")),
-    )
-    assert rc == 0
-    assert "keeping every vector" in text
-    assert "--rebuild" not in text
-
-
-def test_backend_mismatch_renders_actionable_warning(monkeypatch, capsys):
-    rc, text = _run(
-        monkeypatch,
-        capsys,
-        _status(
-            backend_mismatch=True,
-            stored_backend="fake",
-            configured_backend="remote:voyage",
-            stored_backend_config="fake",
-            compat=_compat(stored_backend="fake", backend_name="remote:voyage"),
-        ),
-    )
-    assert "built with backend fake" in text
-    assert "embed.backend = fake" in text
+@pytest.mark.parametrize(("metadata", "schema", "hint"), [
+    ({"schema_version": None}, "v1", "siftd embed --rebuild"),
+    ({"schema_version": "2"}, "v2", "keeping every vector: siftd embed"),
+    ({"backend": "remote:voyage"}, "v3", "embed.backend = voyage"),
+], ids=["v1-rebuild", "v2-upgrade", "backend-mismatch"])
+def test_status_prints_schema_on_stdout_and_advice_on_stderr(
+    tmp_path, monkeypatch, capsys, metadata, schema, hint
+):
+    db, index = make_corpus(tmp_path, monkeypatch)
+    index_metadata(index, **metadata)
+    assert main(["--db", str(db), "embed", "--status"]) == 0
+    out, err = capsys.readouterr()
+    schema_line, = (line for line in out.splitlines() if line.strip().startswith("Schema"))
+    assert schema_line.split()[-1] == schema
+    assert hint in err
+    if schema == "v2":
+        assert "--rebuild" not in err
+    if "backend" in metadata:
+        assert "built with backend remote:voyage" in err
 
 
 def test_status_json_serializes_new_fields(monkeypatch, capsys):
