@@ -149,7 +149,7 @@ test "an empty ribbon says no mesh is standing, and a mesh takes its place"
   at "/assay"
   clock data
   clock settle
-  expect tree has "ribbon-empty"
+  expect text "ribbon-empty" == "no mesh standing"
   type "field" "sqlite"
   type "field" key "Enter"
   clock data
@@ -865,6 +865,7 @@ test "a conversation that is not in the archive says so"
   at "/c/nope"
   clock data
   expect tree has "missing"
+  expect text "reader-title" == "Not in the archive"
 
 test "a conversation with no opening is titled by its workspace, and the line beneath begins with the tokens"
   at "/c/01E"
