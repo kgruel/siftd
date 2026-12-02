@@ -181,7 +181,8 @@ class TestCmdTag:
     def test_tag_last_no_tag_name(self, test_db, capsys):
         rc = main(["--db", str(test_db), "tag", "--last"])
         assert rc == 1
-        assert "siftd tag --last [N] <tag> [tag2 ...]" in capsys.readouterr().err
+        out, err = capsys.readouterr()
+        assert out == "" and "siftd tag --last [N] <tag> [tag2 ...]" in err
 
     def test_tag_already_applied(self, test_db, capsys):
         conn = open_database(test_db)
@@ -492,7 +493,9 @@ class TestCmdTagRename:
     def test_rename_missing_args(self, test_db, capsys):
         rc = main(["--db", str(test_db), "tag", "rename", "only-one"])
         assert rc == 1
-        assert "siftd tag rename <old> <new>" in capsys.readouterr().err
+        out, err = capsys.readouterr()
+        assert out == "" and "siftd tag rename <old> <new>" in err
+        assert "siftd tag <id>" not in err
 
 
 class TestCmdTagDelete:
@@ -552,13 +555,17 @@ class TestSubcommandDisambiguation:
         """'rename' is recognized as a subcommand."""
         rc = main(["--db", str(test_db), "tag", "rename"])
         assert rc == 1  # fails due to missing args, but dispatched correctly
-        assert "siftd tag rename" in capsys.readouterr().err
+        out, err = capsys.readouterr()
+        assert out == "" and "siftd tag rename <old> <new>" in err
+        assert "siftd tag <id>" not in err
 
     def test_delete_dispatches_to_subcommand(self, test_db, capsys):
         """'delete' is recognized as a subcommand."""
         rc = main(["--db", str(test_db), "tag", "delete"])
         assert rc == 1  # fails due to missing args, but dispatched correctly
-        assert "siftd tag delete" in capsys.readouterr().err
+        out, err = capsys.readouterr()
+        assert out == "" and "siftd tag delete <name> [--force]" in err
+        assert "siftd tag <id>" not in err
 
     def test_apply_dispatches_to_subcommand(self, test_db, capsys):
         """'apply' is recognized as a subcommand, not a conversation ID."""

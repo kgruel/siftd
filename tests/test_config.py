@@ -20,7 +20,6 @@ from siftd.config import (
     _is_str_list,
     _iter_config_items,
     _match_schema,
-    _validate_config,
     append_config_list,
     get_adapter_locations,
     get_config,
@@ -159,32 +158,42 @@ class TestSchema:
         assert "serve" in keys and "serve.host" in keys
         assert list(_iter_config_items("not a dict")) == []
 
-    def test_validate_warns(self, caplog):
-        doc = tomlkit.parse('unknown_key = "v"\n[query]\nlimit = "x"\n')
-        with caplog.at_level("WARNING", logger="siftd.config"):
-            _validate_config(doc)
-        messages = " ".join(r.getMessage() for r in caplog.records)
-        assert "Unknown config key" in messages and "expects int" in messages
+    def test_config_reports_unknown_keys_and_wrong_types(self, config_dir, capsys):
+        from siftd.cli import main
 
-    def test_validate_clean(self, caplog):
-        with caplog.at_level("WARNING", logger="siftd.config"):
-            _validate_config(tomlkit.parse('[serve]\nhost = "0.0.0.0"\n'))
-        assert caplog.records == []
+        _w(config_dir, 'unknown_key = "v"\n[query]\nlimit = "x"\n')
+        assert main(["config"]) == 0
+        out, err = capsys.readouterr()
+        assert tomlkit.parse(out)["query"]["limit"] == "x"
+        assert "Unknown config key" in err and "unknown_key" in err
+        assert "query.limit" in err and "expects int" in err
 
-    def test_validate_does_not_warn_on_siftds_own_sync_state_keys(self, capsys):
-        doc = tomlkit.parse(
-            "[sync.remotes.homelab]\n"
-            'host = "alcove"\n'
-            'path = "/data/siftd/team.db"\n'
-            'last_push = "2026-01-01T00:00:00Z"\n'
-            'last_push_filters = "abc123"\n'
-            'last_pull = "2026-01-01T00:00:00Z"\n'
-            'last_pull_filters = ""\n'
-            'last_sent = "2026-01-01T00:00:00Z"\n'
-            'last_sent_filters = ""\n'
-        )
-        _validate_config(doc)
-        assert capsys.readouterr().err == ""
+    def test_config_displays_clean_config_without_warnings(self, config_dir, capsys):
+        from siftd.cli import main
+
+        _w(config_dir, '[serve]\nhost = "0.0.0.0"\n')
+        assert main(["config"]) == 0
+        out, err = capsys.readouterr()
+        assert tomlkit.parse(out)["serve"]["host"] == "0.0.0.0"
+        assert err == ""
+
+    def test_config_accepts_its_own_sync_state_keys(self, config_dir, capsys):
+        from siftd.cli import main
+
+        set_sync_remote("box", "box.local", "/data/db")
+        update_last_push("box", "2026-01-01T00:00:00Z", filter_signature="p")
+        update_last_pull("box", "2026-03-21T12:00:00Z", filter_signature="q")
+        update_last_sent("box", "2026-03-22T15:00:00Z", filter_signature="s")
+        assert main(["config"]) == 0
+        out, err = capsys.readouterr()
+        assert tomlkit.parse(out)["sync"]["remotes"]["box"] == {
+            "host": "box.local",
+            "path": "/data/db",
+            "last_push": "2026-01-01T00:00:00Z", "last_push_filters": "p",
+            "last_pull": "2026-03-21T12:00:00Z", "last_pull_filters": "q",
+            "last_sent": "2026-03-22T15:00:00Z", "last_sent_filters": "s",
+        }
+        assert err == ""
 
     def test_get_schema_default(self):
         from siftd.config import get_schema_default
