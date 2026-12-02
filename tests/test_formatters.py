@@ -609,23 +609,32 @@ def render_detail(turns, fidelity, **context):
         names = [p.name for p in plugins]
         assert "custom" in names
 
-    def test_skip_invalid_dropin(self, tmp_path, caplog):
+    @pytest.mark.parametrize("declaration", ["", 'name = "json"\n'])
+    def test_invalid_json_dropin_warns_without_replacing_builtin(self, test_db, declaration):
+        import json
+        import subprocess
+        import sys
+
         from siftd.output.format_registry import load_all_formats
+        from siftd.paths import formatters_dir
 
-        # Create an invalid drop-in (missing required attrs)
-        formatter_code = '''
-def render_detail(turns, fidelity, **context):
-    return None
-'''
-        (tmp_path / "invalid.py").write_text(formatter_code)
+        dropins = formatters_dir()
+        dropins.mkdir(parents=True)
+        broken = dropins / "broken_json.py"
+        broken.write_text(declaration)
+        assert not any(info.source_path == broken for info in load_all_formats(dropins))
 
-        with caplog.at_level("WARNING", logger="siftd.plugin_discovery"):
-            plugins = load_all_formats(dropin_path=tmp_path)
-
-        # Should only have the 3 builtins, not the invalid dropin
-        names = [p.name for p in plugins]
-        assert "invalid" not in names
-        assert any("missing" in r.getMessage() for r in caplog.records)
+        result = subprocess.run(
+            [sys.executable, "-c", "from siftd.cli import main; raise SystemExit(main())",
+             "--db", str(test_db), "query", "--json"],
+            capture_output=True, text=True, timeout=15,
+        )
+        assert result.returncode == 0
+        rows = json.loads(result.stdout)["result"]
+        assert [(row["workspace"], row["tokens"]) for row in rows] == [
+            ("/test/project", 350), ("/test/project", 150),
+        ]
+        assert result.stderr.count("broken_json.py") == 1
 
     def test_skip_underscore_files(self, tmp_path):
         from siftd.output.format_registry import load_all_formats

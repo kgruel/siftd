@@ -2,14 +2,13 @@
 
 import io
 import itertools
-from pathlib import Path
+import os
 from types import SimpleNamespace
 
 import pytest
 
 from siftd.cli import main
 from siftd.output import terminal_bg as bg
-from siftd.output.theme import WEB_TOKENS
 
 DA1 = "\x1b[?62;1;6;9;15;22c"
 LIGHT = "\x1b]11;rgb:eaea/f0f0/f6f6\x07"
@@ -71,7 +70,8 @@ def test_invalid_colorfgbg_falls_through(value):
     (False, True, False, [], "light"),
 ])
 def test_help_queries_only_a_color_tty(
-    terminal_streams, monkeypatch, capsys, stdout_tty, stderr_tty, no_color, flags, expected,
+    terminal_streams, monkeypatch, capsys, fake_terminal,
+    stdout_tty, stderr_tty, no_color, flags, expected,
 ):
     terminal_streams(stdout=stdout_tty, stderr=stderr_tty)
     monkeypatch.delenv("COLORFGBG", raising=False)
@@ -79,42 +79,41 @@ def test_help_queries_only_a_color_tty(
     if no_color:
         monkeypatch.setenv("NO_COLOR", "1")
     monkeypatch.setenv("SIFTD_DEBUG_THEME", "1")
-    exchanges = []
 
-    def query(request, timeout):
-        exchanges.append((request.encode(), timeout))
-        return (LIGHT if len(exchanges) == 1 else DARK) + DA1
-
-    monkeypatch.setattr(bg, "_tty_query", query)
-    for count, scheme in enumerate(("light", "dark") if expected else (None,), 1):
+    for reply, scheme, ink in ((LIGHT, "light", "19;31;46"), (DARK, "dark", "234;240;246")):
+        fake_terminal.chunks = [(reply + DA1).encode()]
+        fake_terminal.writes.clear()
         with pytest.raises(SystemExit) as exc:
             main([*flags, "--help"])
         assert exc.value.code == 0
         out, err = capsys.readouterr()
-        assert "siftd" in out
-        assert exchanges == [(REQUEST, pytest.approx(0.100))] * (count if scheme else 0)
-        if scheme:
+        assert "Aggregate and query LLM conversation logs" in out
+        assert fake_terminal.writes == ([REQUEST] if expected else [])
+        if expected:
             assert f"theme detect -> {scheme}" in err and " ms)" in err
         else:
             assert err == ""
         ansi = "always" in flags or "--color=always" in flags
         assert ("\x1b[" in out) is (ansi and "--color=never" not in flags)
-        if scheme and ansi:
-            ink = WEB_TOKENS["ink"][scheme == "dark"].lstrip("#")
-            rgb = ";".join(str(int(ink[i:i + 2], 16)) for i in (0, 2, 4))
-            assert f"38;2;{rgb}" in out
+        if expected and ansi:
+            assert f"38;2;{ink}m" in out
 
 
-def test_config_can_select_a_theme_without_probing(tmp_path, terminal_streams, monkeypatch, capsys):
+def test_config_can_select_a_theme_without_probing(
+    tmp_path, terminal_streams, monkeypatch, capsys, fake_terminal,
+):
     terminal_streams(stdout=True)
-    config = Path(tmp_path, "_xdg_config", "siftd", "config.toml")
+    config = tmp_path / "_xdg_config" / "siftd" / "config.toml"
     config.parent.mkdir(parents=True)
     config.write_text('[ui]\ntheme = "nord"\n')
-    monkeypatch.setattr(bg, "auto_scheme", lambda: pytest.fail("probed for a named theme"))
+    monkeypatch.delenv("COLORFGBG", raising=False)
+    fake_terminal.chunks = [(LIGHT + DA1).encode()]
     with pytest.raises(SystemExit) as exc:
         main(["--color=always", "--help"])
     assert exc.value.code == 0
-    assert "38;2;129;161;193" in capsys.readouterr().out
+    out, err = capsys.readouterr()
+    assert "38;2;129;161;193m" in out
+    assert err == "" and fake_terminal.writes == []
 
 
 @pytest.fixture
@@ -122,24 +121,31 @@ def fake_terminal(monkeypatch):
     select = pytest.importorskip("select")
     termios = pytest.importorskip("termios")
     tty = pytest.importorskip("tty")
-    state = SimpleNamespace(foreground=True, chunks=[], calls=[], clock=0.0, read_delay=0.0)
-    fd, saved = 42, ["original tty attributes"]
+    saved = ["original tty attributes"]
+    raw = ["noncanonical tty attributes"]
+    state = SimpleNamespace(
+        foreground=True, chunks=[], writes=[], streams=[], mode=saved.copy(),
+        clock=0.0, read_delay=0.0, modes=[],
+    )
+    fd = 42
 
     class Terminal(io.BytesIO):
         def fileno(self):
             return fd
 
         def write(self, packet):
-            state.calls.append(("write", packet))
+            assert state.mode == raw, "the reply would be line buffered"
+            state.writes.append(packet)
             return super().write(packet)
 
-    stream = Terminal()
-
-    def open_tty(path, mode, *, buffering):
-        assert (path, mode, buffering) == ("/dev/tty", "r+b", 0)
+    def open_tty(path, *args, **kwargs):
+        assert path == "/dev/tty"
+        stream = Terminal()
+        state.streams.append(stream)
         return stream
 
-    def read(_, size):
+    def read(descriptor, size):
+        assert descriptor == fd
         chunk = state.chunks.pop(0)
         if isinstance(chunk, Exception):
             raise chunk
@@ -148,49 +154,76 @@ def fake_terminal(monkeypatch):
         return chunk
 
     def ready(fds, _, __, timeout):
-        assert fds == [fd]
-        assert timeout == pytest.approx(0.1)
-        state.calls.append("select")
-        return (fds if state.chunks else [], [], [])
+        assert fd in fds
+        assert 0 < timeout <= 0.1
+        return ([fd] if state.chunks else [], [], [])
+
+    def set_mode(descriptor, when, attrs):
+        assert descriptor == fd
+        state.modes.append(attrs.copy())
+        assert state.foreground, "a background job would receive SIGTTOU"
+        state.mode = attrs.copy()
 
     monkeypatch.setattr(bg, "open", open_tty, raising=False)
     monkeypatch.setattr(bg, "os", SimpleNamespace(
         tcgetpgrp=lambda fd: 1, getpgrp=lambda: 1 if state.foreground else 2, read=read,
+        environ=os.environ,
     ))
     monkeypatch.setattr(bg, "time", SimpleNamespace(monotonic=lambda: state.clock))
     monkeypatch.setattr(select, "select", ready)
-    monkeypatch.setattr(tty, "setcbreak", lambda *args: state.calls.append(("cbreak", *args)))
-    monkeypatch.setattr(termios, "tcgetattr", lambda *_: saved)
-    monkeypatch.setattr(termios, "tcsetattr", lambda *args: state.calls.append(("restore", *args)))
-    state.cbreak = ("cbreak", fd, termios.TCSANOW)
-    state.restore = ("restore", fd, termios.TCSANOW, saved)
-    state.stream = stream
+    monkeypatch.setattr(tty, "setcbreak", lambda fd, when: set_mode(fd, when, raw))
+    monkeypatch.setattr(termios, "tcgetattr", lambda *_: state.mode.copy())
+    monkeypatch.setattr(termios, "tcsetattr", set_mode)
+    state.original_mode = saved
     return state
 
 
-@pytest.mark.parametrize(("chunks", "read_delay", "expected", "reads"), [
-    ([LIGHT.encode(), DA1.encode(), b"unread"], 0.0, "light", 2),
-    ([DA1.encode(), b"unread"], 0.0, None, 1),
-    ([LIGHT.encode(), b"late"], 0.1, "light", 1),
-    ([], 0.0, None, 1),
-    ([b""], 0.0, None, 1),
-    ([OSError("hung up")], 0.0, None, 1),
+@pytest.mark.parametrize(("chunks", "read_delay", "expected", "unread"), [
+    ([LIGHT.encode(), DA1.encode(), b"unread"], 0.0, "light", [b"unread"]),
+    ([DA1.encode(), b"unread"], 0.0, None, [b"unread"]),
+    ([LIGHT.encode(), b"late"], 0.1, "light", [b"late"]),
+    ([], 0.0, None, []),
+    ([b""], 0.0, None, []),
+    ([OSError("hung up")], 0.0, None, []),
 ])
-def test_exchange_restores_termios_after_receipt_timeout_or_failure(fake_terminal, chunks, read_delay, expected, reads):
+def test_exchange_restores_termios_after_receipt_timeout_or_failure(
+    fake_terminal, chunks, read_delay, expected, unread,
+):
     fake_terminal.chunks = chunks.copy()
     fake_terminal.read_delay = read_delay
     assert bg.detect_scheme(env={}) == expected
-    assert fake_terminal.calls == [
-        fake_terminal.cbreak, ("write", REQUEST), *["select"] * reads, fake_terminal.restore,
-    ]
-    assert fake_terminal.stream.closed
+    assert fake_terminal.writes == [REQUEST]
+    assert fake_terminal.chunks == unread
+    assert fake_terminal.mode == fake_terminal.original_mode
+    assert fake_terminal.streams and all(s.closed for s in fake_terminal.streams)
 
 
-def test_background_job_does_not_change_terminal_attributes_or_risk_sigttou(fake_terminal):
+@pytest.mark.parametrize("process_group", ["background", "missing", "failed"])
+def test_unknown_or_background_job_never_changes_terminal_mode(
+    fake_terminal, monkeypatch, process_group,
+):
     fake_terminal.foreground = False
+
+    def unavailable(_):
+        raise OSError("not a tty")
+
+    if process_group == "missing":
+        monkeypatch.delattr(bg.os, "tcgetpgrp")
+    elif process_group == "failed":
+        monkeypatch.setattr(bg.os, "tcgetpgrp", unavailable)
     assert bg.detect_scheme(env={}) is None
-    assert fake_terminal.calls == []
-    assert fake_terminal.stream.closed
+    assert fake_terminal.writes == fake_terminal.modes == []
+    assert fake_terminal.mode == fake_terminal.original_mode
+    assert all(s.closed for s in fake_terminal.streams)
+
+
+def test_colorfgbg_is_available_without_posix_process_groups(monkeypatch):
+    import runpy
+
+    monkeypatch.delattr(os, "tcgetpgrp", raising=False)
+    monkeypatch.delattr(os, "getpgrp", raising=False)
+    detector = runpy.run_path(bg.__file__)
+    assert detector["detect_scheme"](env={"COLORFGBG": "0;7"}) == "light"
 
 
 @pytest.mark.parametrize("exc", [ImportError, RuntimeError])
@@ -199,21 +232,3 @@ def test_other_query_failures_are_also_undetermined(exc):
         raise exc
 
     assert bg.detect_scheme(env={}, query=query) is None
-
-
-def test_module_imports_without_posix_process_groups(monkeypatch):
-    import os
-    import runpy
-
-    monkeypatch.delattr(os, "tcgetpgrp", raising=False)
-    monkeypatch.delattr(os, "getpgrp", raising=False)
-    module = runpy.run_path(bg.__file__)
-    assert not module["_is_foreground"](42)
-
-
-def test_process_group_lookup_failure_is_not_foreground(monkeypatch):
-    def unavailable(_):
-        raise OSError("not a tty")
-
-    monkeypatch.setattr(bg, "os", SimpleNamespace(tcgetpgrp=unavailable))
-    assert not bg._is_foreground(42)

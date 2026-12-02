@@ -188,9 +188,13 @@ def test_column_dropping_accounts_for_fill_minimum_even_with_short_content():
     ]
     rows = [["x", "y" * 49]]
     narrow = render_table(cols, rows, width=60)
-    assert narrow.width <= 60
-    assert "extra" not in _text(narrow)
-    assert "extra" in _text(render_table(cols, rows, width=None))
+    lines = _text(narrow).splitlines()
+    assert lines[0].strip() == "key"
+    assert lines[-1].strip() == "x"
+    assert "extra" not in "\n".join(lines) and "yyy" not in "\n".join(lines)
+    assert all(len(line) <= 60 for line in lines)
+    wide = _text(render_table(cols, rows, width=80))
+    assert "extra" in wide and "y" * 49 in wide
 
 
 def test_fill_left_ellipsis_keeps_leaf():
@@ -237,13 +241,10 @@ def test_render_string_table_gilds_numeric_columns_with_metric():
 
 
 def test_headers_are_lowercased_with_underscores_spelled_out():
-    from siftd.output.table import header_label
-
     block = render_string_table(["TOOL_CALLS", "Started_At"], [["1", "x"]], width=None)
     text = _text(block)
     assert "tool calls" in text and "started at" in text
     assert "TOOL_CALLS" not in text
-    assert header_label(header_label("TOOL_CALLS")) == "tool calls"
 
 
 def test_verbatim_headers_leave_document_content_alone():

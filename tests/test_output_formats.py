@@ -774,21 +774,33 @@ class TestTerminalRenderSearch:
         assert "<<<" not in output
         assert "error" in output
 
-    def test_caveats_are_not_written_onto_the_terminal_answer(self):
-        from siftd.doctor.checks import Finding
-        from siftd.output.terminal_fmt import render_search
+    @pytest.mark.parametrize("stale", [False, True])
+    def test_caveats_are_on_stderr_not_the_search_answer(self, tmp_path, terminal_streams, capsys, stale):
+        import sqlite3
+        from contextlib import closing
 
-        caveat = Finding(
-            check="embeddings-stale",
-            severity="warning",
-            message="Embeddings index is stale — run siftd ingest",
-            fix_available=True,
-        )
-        output = _search_text(
-            render_search([_chunk_result()], Fidelity(depth=1), query="q", caveats=[caveat])
-        )
-        assert "note:" not in output
-        assert "Embeddings index is stale" not in output
+        from conftest import make_db
+
+        from siftd.cli import main
+        from siftd.storage.fts import rebuild_fts_index
+
+        db = make_db(tmp_path / "search.db", conversations=[
+            {"external_id": "found", "prompt_text": "saffron field notes"},
+            {"external_id": "not-indexed", "prompt_text": "take inventory"},
+        ])
+        with closing(sqlite3.connect(db)) as conn:
+            indexed = [conn.execute(
+                "SELECT id FROM conversations WHERE external_id = 'found'"
+            ).fetchone()[0]] if stale else None
+            rebuild_fts_index(conn, commit=True, conversation_ids=indexed)
+
+        terminal_streams(stdout=True)
+        assert main(["--db", str(db), "--color=never", "search", "saffron", "--mode=fts"]) == 0
+        out, err = capsys.readouterr()
+        assert "saffron" in out
+        assert "FTS index out of sync" not in out
+        assert err.count("FTS index out of sync") == int(stale)
+        assert ("2 content blocks not indexed" in err) is stale
 
     def test_no_caveats_no_note(self):
         from siftd.output.terminal_fmt import render_search
@@ -796,18 +808,17 @@ class TestTerminalRenderSearch:
         output = _search_text(render_search([_chunk_result()], Fidelity(depth=1), query="q"))
         assert "note:" not in output
 
-    def test_caveats_stay_off_the_answer_in_conversations_mode(self):
+    def test_conversations_answer_keeps_results_but_omits_diagnostics(self):
         from siftd.doctor.checks import Finding
         from siftd.output.terminal_fmt import render_search
 
-        caveat = Finding(
-            check="fts-stale", severity="warning", message="FTS stale", fix_available=False
-        )
-        output = _search_text(
-            render_search(
-                [_conv_result()], Fidelity(depth=1), query="q", mode="conversations", caveats=[caveat]
-            )
-        )
+        caveat = Finding(check="fts-stale", severity="warning", message="FTS stale", fix_available=False)
+        output = _search_text(render_search(
+            [_conv_result(best_excerpt="saffron field notes")], Fidelity(depth=1),
+            query="saffron", view="conversations", caveats=[caveat],
+        ))
+        assert "Conversations for: saffron" in output
+        assert "saffron field notes" in output
         assert "FTS stale" not in output
 
 
@@ -1576,14 +1587,15 @@ class TestRenderPeekListBlock:
         text = _block_to_text(result)
         assert "+1 agents" in text
 
-    def test_single_exchange_is_singular(self):
+    @pytest.mark.parametrize(("count", "word"), [(1, "exchange"), (2, "exchanges")])
+    def test_exchange_count_is_inflected(self, count, word):
         from siftd.output.painted_bridge import render_peek_list_block
 
-        info = FakePeekInfo(last_activity=0.0, exchange_count=1)
+        import re
+
+        info = FakePeekInfo(last_activity=0.0, exchange_count=count)
         result = render_peek_list_block([info], children_by_parent={})
-        text = _block_to_text(result)
-        assert "1 exchange" in text
-        assert "1 exchanges" not in text
+        assert re.search(rf"\b{count} {word}\b", _block_to_text(result))
 
 
 # ---------------------------------------------------------------------------

@@ -45,7 +45,7 @@ def apca_lc(text: str, background: str) -> float:
     return abs(out * 100)
 
 
-def _text_roles(theme) -> dict[str, tuple[str, float]]:
+def _text_roles(theme) -> dict[str, tuple[str | None, float]]:
     with use_theme(theme):
         p = identity_palette()
         ds = domain_styles()
@@ -76,7 +76,7 @@ def _text_roles(theme) -> dict[str, tuple[str, float]]:
         "thinking": (ds.thinking, CHROME_BAR),
         **{name: (style, BODY_BAR) for name, style in ores.items()},
     }
-    return {n: (s.fg, bar) for n, (s, bar) in roles.items() if s is not None and s.fg}
+    return {n: (None if s is None else s.fg, bar) for n, (s, bar) in roles.items()}
 
 
 @pytest.mark.parametrize(
@@ -87,6 +87,7 @@ def _text_roles(theme) -> dict[str, tuple[str, float]]:
 def test_every_text_role_clears_its_bar(theme, backgrounds):
     failures = []
     for name, (fg, bar) in _text_roles(theme).items():
+        assert fg is not None, f"{name} has no foreground"
         for bg in backgrounds:
             lc = apca_lc(fg, bg)
             if lc < bar:
