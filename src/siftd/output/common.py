@@ -103,10 +103,6 @@ def fmt_tokens(n: int) -> str:
 
 
 def pluralize(n: int, noun: str, *, plural: str | None = None) -> str:
-    """``"<n> <noun>"`` with the correct singular/plural form: 1 exchange, 2 exchanges.
-
-    Pass ``plural`` for irregular forms; the default is the regular English ``+s``.
-    """
     word = noun if n == 1 else (plural or f"{noun}s")
     return f"{n} {word}"
 
@@ -132,11 +128,6 @@ def fmt_workspace(path: str | None) -> str:
 
 
 def fmt_path(path: str | Path | None) -> str:
-    """Format a filesystem path for display, contracting ``$HOME`` to ``~``.
-
-    The one place the CLI decides how a path looks, so config and resolved
-    paths for the same directory render the same way.
-    """
     if path is None:
         return ""
     text = str(path)
@@ -156,9 +147,6 @@ def fmt_ago(seconds: float) -> str:
         120 -> "2m ago"
         3700 -> "1h 1m ago"
         7200 -> "2h ago"
-        2592000 -> "30d ago"
-
-    Caps out at days; there is no month/year unit.
     """
     minutes = int(seconds / 60)
     if minutes < 1:
@@ -179,11 +167,6 @@ def fmt_ago(seconds: float) -> str:
 
 
 def fmt_duration(seconds: float) -> str:
-    """Format a span of seconds for display: '48s', '13h 31m', '2d 3h'.
-
-    Rolls over through s/m/h/d; each tier shows at most two units, dropping a
-    zero remainder (``3600`` -> ``"1h"``, not ``"1h 0m"``).
-    """
     total = int(seconds)
     if total < 60:
         return f"{total}s"
@@ -200,7 +183,6 @@ def fmt_duration(seconds: float) -> str:
 
 
 def fmt_bytes(n: int) -> str:
-    """Format a byte count with binary units (distinct from config's SI MB)."""
     size = float(n)
     for unit in ("B", "KiB", "MiB", "GiB"):
         if size < 1024:
@@ -252,9 +234,6 @@ def fmt_timestamp(
 
 def truncate_text(text: str, limit: int, *, suffix: str = "...") -> str:
     """Truncate text to limit characters, adding suffix if truncated.
-
-    The default ``...`` is the file/machine marker and must stay stable; terminal
-    renderers pass ``suffix=output.terminal.ellipsis()`` instead.
 
     Args:
         text: Text to truncate

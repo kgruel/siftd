@@ -59,9 +59,6 @@ class Col:
     has no notion of. ``fill=True`` marks the single free-text column that flexes
     to the leftover budget; ``ellipsis_left`` keeps the *tail* when that cell is
     truncated, so a dash-encoded workspace leaf (``…Code/siftd-7``) survives.
-
-    ``style`` is one Style for the column, or a callable taking the row item, for
-    a column whose colour depends on row data rather than the column itself.
     """
 
     header: str
@@ -72,21 +69,12 @@ class Col:
     min_width: int | None = None
     ellipsis_left: bool = False
     drop_rank: int | None = None
-    """Order in which this column is dropped when the budget runs out.
 
-    ``None`` (the default) means never: the identifier, the fill column, the
-    reason the table exists. A number marks a column the table can live without,
-    *highest first* — so ``peek``'s trailing agent/adapter columns go before its
-    model, and its session id and workspace never go at all. Without this a
-    seven-column table at ``COLUMNS=60`` simply overflowed: painted's ``FIT``
-    shrinks the one ``Fill`` column to its ``min_width`` and then renders wider
-    than the terminal rather than clipping (correct — it may not silently drop a
-    column; choosing *which* column is dispensable is the caller's knowledge).
-    """
+
+COLUMN_GUTTER = 2
 
 
 def header_label(text: str) -> str:
-    """The one casing rule for a CLI table header: lowercase, ``_`` → space."""
     return text.replace("_", " ").lower()
 
 
@@ -109,10 +97,6 @@ def render_table(
     dropped. ``ellipsis_left`` keeps the tail (a workspace leaf survives);
     otherwise the head is kept (prose). ``as_ascii`` degrades the header rule to
     ``-`` for a non-Unicode target (``print_table`` decides it at the stream).
-
-    Headers are normalised by :func:`header_label` unless ``verbatim_headers=True``
-    (``markdown_render`` drawing a table lifted out of a markdown file, where the
-    headers are document content, not a column name to rewrite).
     """
     from painted import Align, Line, Span, Style
     from painted.views import AUTO, Column, EllipsisSide, Fill, Overflow, TableState, table
@@ -164,20 +148,6 @@ def render_string_table(
     keep_tail: Sequence[str] = (),
     drop_order: Sequence[str] = (),
 ) -> Block:
-    """Render pre-stringified columns as a table, inferring the width policy.
-
-    ``keep_tail`` names (by header) columns whose truncation keeps the *tail*
-    (``Col.ellipsis_left``). ``drop_order`` names columns droppable when the
-    terminal is too narrow, first named dropped first (``Col.drop_rank``).
-
-    For callers that only have strings (``report`` SQL results, ``adapters``,
-    ``doctor --list``): numeric columns right-align and carry the ``metric``
-    role, and the widest non-numeric column is the flex (``Fill``) candidate
-    so free text — never a quantity — absorbs any overflow. An all-numeric table
-    gets no flex column (every column sizes to content). The same ``_is_numeric_col``
-    inference drives both the right-align and the metric role; text cells render
-    verbatim (no styling guessed onto them).
-    """
     from painted import Align
     from painted.core._text_width import display_width
 
@@ -242,7 +212,6 @@ def print_table(
     keep_tail: Sequence[str] = (),
     drop_order: Sequence[str] = (),
 ) -> None:
-    """Print a string table using the stdout width and glyph policy."""
     from painted import print_block
 
     from siftd.output.terminal import should_use_ansi
@@ -258,9 +227,6 @@ def print_table(
 def _fit_columns(
     cols: list[Col], items: list, *, width: int | None, label: Callable[[str], str]
 ) -> list[Col]:
-    """Drop the most dispensable columns (highest ``drop_rank`` first) until the
-    table can fit ``width``. ``width=None`` never drops anything.
-    """
     if width is None or not any(c.drop_rank is not None for c in cols):
         return cols
     from painted.core._text_width import display_width
@@ -275,8 +241,7 @@ def _fit_columns(
 
     kept = list(cols)
     while True:
-        # 2 columns of gutter between every pair (the spaced-gutter border).
-        required = sum(minimum(c) for c in kept) + 2 * max(len(kept) - 1, 0)
+        required = sum(minimum(c) for c in kept) + COLUMN_GUTTER * max(len(kept) - 1, 0)
         if required <= width:
             return kept
         candidates = [c for c in kept if c.drop_rank is not None]

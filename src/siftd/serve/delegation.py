@@ -183,8 +183,6 @@ def note_local_fallback(base_url: str, reason: str) -> None:
     from siftd.output.live import notice
 
     text = f"siftd: {base_url} didn't answer ({reason}); answering from the local database"
-    # Through the live funnel so it interjects above a progress frame instead of
-    # scrolling the viewport mid-repaint.
     notice(lambda: print(text, file=sys.stderr))
 
 

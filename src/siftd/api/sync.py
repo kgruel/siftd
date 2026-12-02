@@ -80,10 +80,6 @@ class _PushProgress:
     indeterminate sweep (``total=None``); until then it shows ``done/total``.
     The ``conversations``/``bytes`` tally counts up across windows either way.
 
-    Within a window it reports the *phase* as the event message — ``slicing``,
-    ``uploading 43%``, ``remote merging`` — since a single window can take
-    minutes and a bar that only moves at window boundaries reads as a hang.
-
     Emission is best-effort: a sink that raises must never break a push (the
     transport is the point, the bar is decoration), so ``_emit`` swallows.
     """
@@ -120,12 +116,10 @@ class _PushProgress:
         self._emit(terminal=True)
 
     def phase(self, text: str | None) -> None:
-        """Report the current window's phase (``slicing`` / ``remote merging``)."""
         self._phase = text
         self._emit(terminal=False)
 
     def uploading(self, sent: int, size: int) -> None:
-        """Report upload progress through the current window's slice."""
         pct = int(100 * sent / size) if size else 100
         self.phase(f"uploading {pct}%")
 
@@ -155,13 +149,6 @@ class _PushProgress:
 
 
 class _PullProgress:
-    """Emits ``ProgressEvent``\\s for a pull — one indeterminate sweep with phases.
-
-    Pull transfers one streamed blob, so there is no honest denominator, only a
-    sequence of stages reported through :meth:`phase` (connecting/receiving/merging).
-    Best-effort, like ``_PushProgress``: a sink that raises is dropped.
-    """
-
     def __init__(self, sink: ProgressSink | None) -> None:
         self._sink = sink
         self._phase: str | None = None
@@ -179,35 +166,27 @@ class _PullProgress:
                 tally={"conversations": self._convs, "bytes": ByteCount(self._bytes)},
                 message=self._phase if status == "progress" else None,
             ))
-        except Exception:  # noqa: BLE001 — decoration must not fail the pull
+        except Exception:
             self._sink = None
 
     def phase(
         self, text: str | None, *, received: int | None = None, terminal: bool = False,
     ) -> None:
-        """Report the current stage, optionally with the bytes received so far."""
         self._phase = text
         if received is not None:
             self._bytes = received
         self._emit(terminal=terminal)
 
     def done(self, conversations: int, size_bytes: int) -> None:
-        """The transfer landed — the resolved (✓) frame with the final counts."""
         self._convs = conversations
         self._bytes = size_bytes
         self._emit(terminal=True, status="done")
 
     def failed(self) -> None:
-        """The transfer raised — freeze the sweep with ✗ instead of mid-sweep."""
         self._emit(terminal=True, status="error")
 
 
 def is_http_target(path: str) -> bool:
-    """True if a sync target string is an HTTP(S) URL rather than a host:path pair.
-
-    An HTTP remote stores its URL in ``path`` with ``host`` left ``None``; this
-    is the one place that distinction is made, reused by callers outside this module.
-    """
     return path.startswith(("http://", "https://"))
 
 
@@ -776,8 +755,6 @@ def _push_slice_http(
     """Stream-POST a pre-built slice file. Returns the httpx Response.
 
     Raises SyncError on ConnectError; callers check status_code for 4xx/5xx.
-    With ``progress``, reports upload percentage per chunk, then "remote merging"
-    once the body is fully sent.
     """
     import httpx
 
@@ -1077,8 +1054,6 @@ def sync_pull(
     effective_since = _resolve_pull_since(since, pull_all, remote, current_sig)
     should_update_last_pull = since is None
 
-    # One indeterminate sweep (no per-window granularity); transports report
-    # their phase (connecting / receiving / merging). Best-effort, like _PushProgress.
     progress = _PullProgress(on_progress)
 
     progress.phase("connecting", terminal=True)
@@ -1383,7 +1358,6 @@ def _pull_http(
                     ) as tmp:
                         tmp_path = Path(tmp.name)
                         size_bytes = 0
-                        # Non-terminal events ride the renderer's throttle, not a paint per MiB.
                         for chunk in resp.iter_bytes(chunk_size=SYNC_HTTP_CHUNK_SIZE):
                             tmp.write(chunk)
                             size_bytes += len(chunk)

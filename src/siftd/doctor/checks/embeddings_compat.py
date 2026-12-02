@@ -2,14 +2,6 @@ from siftd.doctor.contract import CheckContext, CheckCost, Finding
 
 
 class EmbeddingsCompatCheck:
-    """Validates embedding index compatibility with current backend configuration.
-
-    Reports, never decides: the condition set and remedy both come from
-    :func:`siftd.storage.embeddings.index_compat_issues`, so ``doctor fix``
-    executes the cheap in-place upgrade when one exists rather than a
-    multi-hour ``--rebuild``.
-    """
-
     name = "embeddings-compat"
     description = "Embedding index matches current backend configuration"
     has_fix = True
@@ -31,12 +23,9 @@ class EmbeddingsCompatCheck:
 
         embed_conn = ctx.get_embed_conn()
         identity = read_index_identity(embed_conn)
-        # An empty index is unbuilt, not incompatible.
         if identity.pop("chunk_count") == 0:
             return []
 
-        # Backend may be unresolvable (missing extra, bad config); compare only
-        # what's known rather than failing this check.
         from siftd.embeddings.contract import EmbeddingError
 
         backend_name = backend_model = backend_dimension = None
@@ -63,11 +52,10 @@ class EmbeddingsCompatCheck:
             Finding(
                 check=self.name,
                 severity=issue.remedy.severity,
-                # No hint channel on a Finding: fold the remedy into the message
-                # when there's no single command to run.
-                message=issue.message if issue.command else issue.line(),
+                message=issue.message,
                 fix_available=issue.command is not None,
                 fix_command=issue.command,
+                hint=None if issue.command else issue.hint,
                 context={**issue.context, "kind": issue.kind},
             )
             for issue in issues

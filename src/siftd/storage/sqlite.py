@@ -792,11 +792,6 @@ def backup_database(
     Args:
         source_path: Path to the source database.
         target_path: Path to write the backup. Parent directory is created if needed.
-        on_pages: Optional ``(copied, total)`` callback. sqlite's backup API is one
-            of the few long operations here with real granularity, so a caller can
-            draw a determinate bar instead of an indeterminate sweep. Copying in
-            pages (rather than one blocking call) is what makes the callback fire;
-            the step size is large enough that the pacing cost is noise.
 
     The source routes through `connect_read_only` (#48) rather than a hand-rolled
     `mode=ro` URI, which is a capability change as much as a routing one. The raw
@@ -3489,7 +3484,6 @@ def insert_conversation(
         (ulid, external_id, harness_id, workspace_id, branch, started_at, ended_at)
     )
     return ulid
-
 
 
 # =============================================================================

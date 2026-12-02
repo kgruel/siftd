@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Live progress, notices, and terminal search caveats now go to stderr.** Answers stay on stdout, including the settled **doctor report**. JSON and explicit Markdown keep caveats in-band.
 - CLI table headers are now **lowercase**, with spaces instead of underscores; explicit Markdown and JSON are unchanged. Terminal truncation uses `…` (ASCII `...`).
 - `db stats` now labels coding tools **Adapters** instead of **Harnesses**.
+- `ProgressEvent.message` is now the group's *current* phase for `on_progress` consumers: an event without a message clears it instead of carrying the previous one over.
 - Byte sizes use B/KiB/MiB/GiB/TiB. Older ages show days, doctor formats elapsed spans, and `db remote list` / `embed --status` show local timestamps.
 - Root help lists commands by lane with descriptions and global options. Help epilogs wrap, and config operations use proper subcommands with standard usage errors.
 

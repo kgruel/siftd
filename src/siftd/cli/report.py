@@ -26,7 +26,6 @@ def run_report(name: str | None, var: list[str] | None, db: Path | None) -> int:
         if not query_files:
             status.info(f"No reports found in {queries_dir()}")
             return 0
-        # Aligned name → variables listing, instead of a hand-spaced line.
         from siftd.output.listing import print_definitions
 
         print_definitions(

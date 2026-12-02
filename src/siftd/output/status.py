@@ -128,7 +128,6 @@ def _emit(
     hint: str | None = None,
     stream: TextIO | None = None,
 ) -> None:
-    """Render using the target stream's glyph and colour capabilities."""
     from painted import ASCII_ICONS, IconSet, print_block, use_icons
     from painted.views import Severity, callout
 
@@ -166,36 +165,26 @@ def error(subject: str, *, detail: str | None = None, hint: str | None = None,
     _emit(subject, "error", detail=detail, hint=hint, stream=stream)
 
 
-# --- interruption ----------------------------------------------------------
-# A command wraps the stretch where a resume claim could be true; the hint is
-# resolved as the interrupt passes through and parked here for ``interrupted``.
-_pending_hint: str | None = None
+_HINT_ATTR = "_siftd_hint"
 
 
 @contextmanager
 def interrupt_hint(provider: Callable[[], str | None]) -> Iterator[None]:
-    """Offer a resume hint for a Ctrl+C raised inside this block.
-
-    ``provider`` is called when the interrupt passes (not at registration), so
-    it can answer from accumulated state; ``None`` means no hint. The innermost
-    block to produce a hint wins.
-    """
-    global _pending_hint
     try:
         yield
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as exc:
+        hint = None
         try:
-            _pending_hint = provider() or _pending_hint
-        except Exception:  # noqa: BLE001 — a hint must never mask the interrupt
+            hint = provider()
+        except Exception:
             pass
+        if hint:
+            setattr(exc, _HINT_ATTR, hint)
         raise
 
 
-def interrupted() -> None:
-    """The one line a Ctrl+C leaves behind (⚠, stderr), plus any resume hint."""
-    global _pending_hint
-    hint, _pending_hint = _pending_hint, None
-    warning("Interrupted.", hint=hint)
+def interrupted(exc: BaseException | None = None) -> None:
+    warning("Interrupted.", hint=getattr(exc, _HINT_ATTR, None))
 
 
 def db_missing(db: str | Path, *, stream: TextIO | None = None) -> None:
@@ -214,6 +203,6 @@ def caveats(items: Iterable[object], *, stream: TextIO | None = None) -> None:
         _emit(
             getattr(c, "message", str(c)),
             severity,
-            hint=getattr(c, "fix_command", None),
+            hint=getattr(c, "fix_command", None) or getattr(c, "hint", None),
             stream=stream,
         )

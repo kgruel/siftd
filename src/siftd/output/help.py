@@ -1,33 +1,4 @@
-"""One help grammar for every CLI surface — root, branch, and leaf.
-
-The unifier behind the brand: a single ``render_help`` over a ``HelpPage`` that is
-*derived* from a live argparse parser (``HelpPage.from_argparse``). Because
-argparse already holds the groups, options, metavars, help and sub-commands, every
-command — present and future — renders in the same grammar without hand-authoring,
-and the bespoke root masthead/lanes wrapper dissolves into this one renderer.
-
-The grammar (the contract already in ``theme.py`` — see the design concept):
-
-- **the mark leads every surface** — the ``sift▪d`` lockup with the gold grain,
-  carrying the version at the root and a ``›`` breadcrumb on every command below;
-- **structure pops by weight** — group labels, the breadcrumb's command, and a
-  sub-command name take the body tone + weight
-  (``palette.text.merge(palette.accent)``), never a hue;
-- **literal tokens take the literal role** — flags and the typed ``Run '… --help'``
-  command ride ``domain_styles().code``;
-- **metavars and help recede** — secondary (``domain_styles().summary``);
-- **connective tissue is muted** — ``usage:``, the breadcrumb chevron, the footer
-  framing. (The design concept spends a *fainter* grey still on defaults/comments;
-  here that folds into ``muted`` — the theme's "muted is the dim floor" law admits
-  no fourth grey tier.)
-
-The grain is the only colour the surface spends on identity; the rest is the
-existing role vocabulary, so a help page reads as one designed system with the
-status/query/search surfaces rather than as argparse's flat text. No new colour,
-no new role. The two-column option/command rows reuse ``output.row.wrap_segments``
-(the aligned-continuation word-wrap shared with the markdown body), so a long help
-string wraps under its column instead of running off the line.
-"""
+"""One help grammar for every CLI surface — root, branch, and leaf."""
 
 from __future__ import annotations
 
@@ -45,15 +16,6 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class OptionRow:
-    """One option/positional: the invocation token, its metavar, and the help.
-
-    ``token`` is the comma-joined option strings (``-w, --workspace``) or, for a
-    positional, its metavar (``conversation_id``). ``metavar`` is the value
-    placeholder for an option that takes one (``SUBSTR``, ``[FILTER]``), else
-    empty. They are styled apart — token on the literal role, metavar secondary — so the
-    left column reads ``flag METAVAR`` in two roles.
-    """
-
     token: str
     metavar: str
     help: str
@@ -106,8 +68,6 @@ class HelpPage:
     epilog: str | None = None
     footer: str | None = None
     hidden: tuple[str, ...] = field(default_factory=tuple)
-    # Root only: pointer to where terminal-output settings live, rendered under
-    # the footer's 'Run ... --help' pointer.
     config_hint: str | None = None
 
     @classmethod
@@ -120,21 +80,6 @@ class HelpPage:
         lanes: tuple[tuple[str, str], ...] | None = None,
         hidden: tuple[str, ...] = (),
     ) -> HelpPage:
-        """Derive a ``HelpPage`` from a live parser.
-
-        Three shapes off one parser:
-
-        - **root** (``lanes`` given): one command-group per lane (name →
-          one-liner, derived from each sub-command's own ``help=`` so it can't
-          drift), its own OPTIONS, the version, and the hidden-plumbing line.
-        - **branch** (owns sub-commands): a ``commands`` listing (name → one-liner)
-          + a footer pointing one level in.
-        - **leaf**: its argument groups as option groups + the epilog.
-
-        Argument groups skip suppressed actions and the universal ``-h`` (it lives
-        in usage). ``summary`` overrides ``parser.description`` (the root has no
-        description; its summary is single-sourced by the caller).
-        """
         import argparse
 
         path = tuple(parser.prog.split())
@@ -148,7 +93,7 @@ class HelpPage:
 
         groups: list[Group] = []
         footer: str | None = None
-        if lanes is not None:  # root — lane-grouped commands + its own OPTIONS
+        if lanes is not None:
             command_help = {
                 ca.dest: (ca.help or "")
                 for ca in (sub_action._choices_actions if sub_action else ())
@@ -173,7 +118,7 @@ class HelpPage:
             groups.extend(_option_groups(parser))
 
         config_hint = None
-        if lanes is not None:  # root only — where terminal-output settings live
+        if lanes is not None:
             from siftd.paths import config_file
 
             config_hint = (
@@ -255,19 +200,6 @@ def _option_row(action: argparse.Action, fmt: argparse.HelpFormatter) -> OptionR
 
 
 class _AnsiBuffer(io.StringIO):
-    """A ``StringIO`` that reports as a TTY so painted detects the *real* terminal's
-    colour depth.
-
-    argparse needs ``format_help`` to return a string, so the page is rendered into
-    a buffer. painted keys colour depth off the buffer's ``isatty()`` — a plain
-    buffer reports ``False`` → ``ColorDepth.NONE`` → forced-ANSI downsamples the body
-    tone to white(37), the metric tier to yellow(33), and mid-tones to a malformed ``\\x1b[38m`` that
-    terminals render as the default (grey) foreground — the washed-out help. We only
-    use this when the *destination* is already a colour TTY (``should_use_ansi``), so
-    deferring to painted's env-based detection (``COLORTERM``/``TERM``) yields the
-    same truecolour the rest of the CLI emits when writing straight to stdout.
-    """
-
     def isatty(self) -> bool:
         return True
 
@@ -352,7 +284,6 @@ def _masthead(page: HelpPage, width: int, as_ascii: bool):
     if page.summary:
         parts += [_lb(ln) for ln in wrap_segments([(page.summary, ds.summary)], width)]
     return join_vertical(*parts)
-
 
 
 def _usage_block(page: HelpPage, width: int):
@@ -451,7 +382,6 @@ def _groups_block(groups: tuple[Group, ...], width: int):
     from painted import Block, join_vertical
     from painted.core._text_width import display_width
 
-    # Command groups (the root's lanes) share one name column.
     cmd_w = max(
         (display_width(c.name) for g in groups if g.is_command for c in g.commands),
         default=0,
@@ -465,7 +395,6 @@ def _groups_block(groups: tuple[Group, ...], width: int):
 
 
 def _group_block(group: Group, width: int, *, min_left: int = 0):
-    """One group: a body-tone bold label over its aligned, wrapping rows."""
     from painted import join_vertical
 
     from siftd.output.row import row_line
@@ -490,15 +419,6 @@ def _group_block(group: Group, width: int, *, min_left: int = 0):
 
 
 def _style_help(text: str, ds) -> list[tuple[str, object]]:
-    """Split a help string into styled segments: flags on the literal role,
-    ``(default …)`` faint, the rest secondary.
-
-    A literal token a user could type back (a long ``--flag``) takes the warm
-    literal hue inside prose; a trailing ``(default …)`` recedes to the faint tier;
-    everything else is plain help. Conservative — only a *whole-word* long flag
-    (one bounded by whitespace, so a glued token like ``--mode=thread`` is left
-    intact and the wrap points never shift) and a bracketed default are recoloured.
-    """
     import re
 
     pattern = re.compile(r"(?<!\S)--[a-z][\w-]+(?!\S)|\(default[^)]*\)")
@@ -542,21 +462,6 @@ def _rows_block(rows, width: int, *, indent: int = 2, gutter: int = 2, min_left:
 
 
 def _epilog_block(epilog: str, width: int):
-    """The epilog (prose + hand-aligned examples), kept verbatim where it fits,
-    wrapped where it doesn't.
-
-    Hand alignment is preserved whenever the authored line already fits ``width``.
-    Only an overflowing line is touched, and differently by kind:
-
-    - an **example command** (starts with ``siftd``/``$``) never breaks its
-      command/flags across lines — only its trailing ``# comment`` drops to its
-      own continuation line (word-wrapped there if it's still long);
-    - **prose** (an ``examples:`` label, a paragraph, a bullet) word-wraps like
-      any other section, continuation lines indented under the original line's
-      own leading whitespace.
-
-    One leading/trailing blank line is trimmed so it spaces like any other section.
-    """
     from painted import join_vertical
 
     from siftd.output.row import row_line
@@ -574,8 +479,6 @@ def _epilog_block(epilog: str, width: int):
 
 
 def _epilog_prose_lines(ln: str, width: int):
-    """One prose/label epilog line, word-wrapped to ``width`` if it overflows;
-    continuations indent under the line's own leading whitespace."""
     from painted.core._text_width import display_width
 
     from siftd.output.row import row_line, wrap_segments
@@ -591,9 +494,6 @@ def _epilog_prose_lines(ln: str, width: int):
 
 
 def _epilog_example_lines(ln: str, width: int):
-    """One example-command epilog line. If it already fits, style it verbatim
-    (preserving hand alignment); otherwise split the trailing ``# comment`` onto
-    its own continuation line rather than breaking the command."""
     import re
 
     from painted.core._text_width import display_width
@@ -607,7 +507,6 @@ def _epilog_example_lines(ln: str, width: int):
 
     m = re.search(r"\s\s+#.*$", ln)
     if m is None:
-        # No comment to shed; an over-length command/flag has no wrap point.
         return [_lb(row_line(_style_example(ln, ds)))]
 
     cmd = ln[: m.start()].rstrip()
@@ -625,13 +524,6 @@ def _epilog_example_lines(ln: str, width: int):
 
 
 def _style_example(ln: str, ds) -> list[tuple[str, object]]:
-    """Tokenize one example command line into styled segments.
-
-    ``$`` prompt teal, a trailing ``# comment`` (set off by 2+ spaces) faint, flags
-    (``--long`` / ``-x``) on the literal role, and everything else — the command, its
-    args, quoted strings — the body tone. Whitespace is preserved verbatim so the hand-aligned
-    comment columns stay put.
-    """
     import re
 
     from painted import current_palette
@@ -648,17 +540,13 @@ def _style_example(ln: str, ds) -> list[tuple[str, object]]:
         elif tok.startswith("--") or (len(tok) >= 2 and tok[0] == "-" and tok[1].isalpha()):
             segs.append((tok, ds.code))
         else:
-            segs.append((tok, ds.assistant))  # command, args, strings — body tone
+            segs.append((tok, ds.assistant))
     if comment:
         segs.append((comment, ds.faint))
     return segs
 
 
 def _footer_block(page: HelpPage, width: int):
-    """The ``Run '… <command> --help'`` pointer, the root's config/theme/colour
-    pointer (``config_hint``), and the hidden-plumbing line — each on its own line,
-    none optional once present.
-    """
     from painted import current_palette, join_vertical
 
     from siftd.output.row import row_line, wrap_segments

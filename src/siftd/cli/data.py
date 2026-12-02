@@ -17,8 +17,15 @@ from siftd.output.live import LiveRegion, chrome_line
 from siftd.paths import ensure_dirs
 
 if TYPE_CHECKING:
+    import sqlite3
+    from collections.abc import Callable
+
     from siftd.ingestion import IngestEvent, IngestStats
     from siftd.output.progress_view import ProgressConsumer, ProgressEvent
+
+type PhaseReporter = Callable[[str], None]
+type FixFn = Callable[[sqlite3.Connection, Path, PhaseReporter], str]
+type FixStep = tuple[str, FixFn]
 
 
 class _AdapterCounts:
@@ -65,7 +72,7 @@ class _IngestTextRenderer:
         self._counts: dict[str, _AdapterCounts] = {}
         self._started: set[str] = set()
         self._consumer: ProgressConsumer | None = None  # attached for the TTY bars
-        self._elapsed_ms: int | None = None  # wall time of the run, for the totals line
+        self._elapsed_ms: int | None = None
 
     def attach_consumer(self, consumer: ProgressConsumer) -> None:
         """Attach the progress consumer whose bars replace per-file streaming on a TTY."""
@@ -105,15 +112,6 @@ class _IngestTextRenderer:
     def _progress_event(
         adapter: str, counts: _AdapterCounts, *, done: bool, terminal: bool
     ) -> ProgressEvent:
-        """Fold one adapter's running counts into a generic ``ProgressEvent``.
-
-        The per-file ``IngestEvent`` stream maps onto the shared bars contract so
-        ingest, push and migrate paint through one consumer: the new/upd/skip
-        running counts become the metric tally (``err`` joins only when it fires —
-        a non-zero error count surfaces as the row's ``✗`` glyph, the count itself
-        staying on the uniform metric thread); ``total or None`` lets a zero-total
-        adapter draw the indeterminate sweep rather than a ``0/0`` bar.
-        """
         from siftd.output.progress_view import ProgressEvent
 
         tally = {"new": counts.new, "upd": counts.updated_total, "skip": counts.skipped}
@@ -146,7 +144,6 @@ class _IngestTextRenderer:
         print(f"  totals: {summary}")
 
     def print_summary(self, stats: IngestStats, *, elapsed_ms: int | None = None) -> None:
-        """Print final ingestion summary (with how long the run took, when known)."""
         self._elapsed_ms = elapsed_ms
         has_content = (
             stats.conversations or stats.prompts
@@ -193,9 +190,6 @@ class _IngestTextRenderer:
             if h.get("conversations") or h.get("prompts")
             or h.get("responses") or h.get("tool_calls")
         ]
-        # The per-adapter counts join the metric thread, consistent with the
-        # query/peek lists; the adapter name stays plain (the row label) and the
-        # totals recap below stays muted (a sentence, not a single headline figure).
         cols = [
             Col("adapter", lambda it: it[0], fill=True, min_width=10),
             Col("conversations", lambda it: str(it[1].get("conversations", 0)),
@@ -237,7 +231,6 @@ class _IngestTextRenderer:
             f"  {fmt_count(stats.responses)} responses"
             f"  {fmt_count(stats.tool_calls)} tool_calls"
         )
-        # Sub-second runs say nothing useful with a duration, so they omit it.
         if self._elapsed_ms is not None and self._elapsed_ms >= 1000:
             from siftd.output import fmt_duration
 
@@ -438,7 +431,6 @@ def cmd_ingest(args) -> int:
     json_mode = getattr(args, "json", False)
 
     quiet_explicit = getattr(args, "quiet", None)
-    # Progress chrome goes to stderr, so auto-quiet keys off stderr, not stdout.
     auto_quiet = (
         quiet_explicit is None
         and not args.verbose
@@ -1056,7 +1048,6 @@ def cmd_migrate(args) -> int:
 
 
 def _copy_usage_error(resource: str, available: list[str]) -> int:
-    """``siftd copy <resource>`` with no name: print the two call forms and what exists."""
     import sys
 
     from siftd.output.listing import print_lines
@@ -1354,13 +1345,10 @@ class _FixNotApplied(Exception):
     """
 
 
-def _run_fix_steps(steps: list, conn, db) -> tuple[int, int]:
+def _run_fix_steps(steps: list[FixStep], conn, db) -> tuple[int, int]:
     """Run ``(label, fn)`` fix steps as a live spinner step-log.
 
     Returns ``(errors, not_applied)``.
-
-    Each step gets a ``phase`` callback to report in-progress detail (e.g.
-    "Indexing embeddings — 1,204/9,880"); a step that wants no detail ignores it.
 
     The two hand-rolled ``\\r``-overwrite spinners dissolve onto the generic
     ``ProgressConsumer(shape="steps")`` — each step feeds a pending spinner that
@@ -1386,7 +1374,6 @@ def _run_fix_steps(steps: list, conn, db) -> tuple[int, int]:
                 consumer.feed(ProgressEvent(group=label, message=label, status="progress", terminal=True))
 
             def phase(text: str, *, _label: str = label) -> None:
-                """Update the in-flight step's line (live only; non-terminal)."""
                 if consumer.active:
                     consumer.feed(ProgressEvent(
                         group=_label, message=f"{_label} — {text}", status="progress",
@@ -1481,7 +1468,6 @@ def _doctor_fix_flagged(args, fix_command: str) -> int:
     return 1 if errors else 0
 
 
-# Fix registry: maps fix_command → (label, callable(conn, db_path, phase) → str).
 def _fix_ingest(conn, db_path, phase):
     from siftd.api import run_ingest
     from siftd.output.progress_view import progress_phrase
@@ -1520,7 +1506,6 @@ def _fix_rebuild_rollups(conn, db_path, phase):
 
 
 def _embed_fix(db_path, phase, *, rebuild: bool) -> str:
-    """Shared body of the two embedding fixes."""
     from siftd.api.search import build_index
     from siftd.cli._common import embedding_egress_notice
     from siftd.output.progress_view import progress_phrase
@@ -1589,7 +1574,7 @@ def _fix_blob_triggers(conn, db_path, phase):
     return "Triggers recreated"
 
 
-_FIX_REGISTRY = {
+_FIX_REGISTRY: dict[str, FixStep] = {
     "siftd ingest": ("Ingesting new files", _fix_ingest),
     "siftd ingest --rebuild-fts": ("Rebuilding FTS index", _fix_rebuild_fts),
     "siftd ingest --rebuild-rollups": ("Rebuilding usage rollups", _fix_rebuild_rollups),
@@ -1630,7 +1615,6 @@ def _doctor_run_json(args, check_names, show_fixes, db, deep=False, fast=False) 
     try:
         findings = run_checks(checks=check_names or None, db_path=db, deep=deep, fast=fast)
     except (FileNotFoundError, ValueError) as e:
-        # Keep stdout valid JSON even on failure.
         print(json.dumps({"error": str(e)}))
         return 1
 
@@ -1648,6 +1632,7 @@ def _doctor_run_json(args, check_names, show_fixes, db, deep=False, fast=False) 
                 "message": f.message,
                 "fix_available": f.fix_available,
                 "fix_command": f.fix_command,
+                "hint": f.hint,
                 "context": f.context,
                 "target": f.target,
             }
@@ -1684,6 +1669,8 @@ def _print_doctor_findings(findings, show_fixes, error_count, warning_count) -> 
         print(f"[{glyph}] {finding.check}: {finding.message}")
         if finding.fix_command and not show_fixes:
             print(f"    Fix: {finding.fix_command}")
+        elif finding.hint and not finding.fix_command:
+            print(f"    Hint: {finding.hint}")
 
     info_count = sum(1 for f in findings if f.severity == "info")
     print()
@@ -1711,7 +1698,6 @@ def _doctor_run_text(args, check_names, show_fixes, db, deep=False, fast=False) 
     from siftd.output.live import LiveRegion
     from siftd.output.terminal import prefers_ascii, should_use_ansi
 
-    # Progress and the final answer have independent streams.
     live = LiveRegion()
     painted_report = not prefers_ascii()
     names = []
@@ -1756,7 +1742,6 @@ def _doctor_run_text(args, check_names, show_fixes, db, deep=False, fast=False) 
     else:
         _print_doctor_findings(findings, show_fixes, error_count, warning_count)
 
-    # A clean report must clear any previously cached fixes.
     save_findings_cache(findings)
     return int(error_count > 0 or (args.strict and warning_count > 0))
 

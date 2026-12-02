@@ -19,7 +19,6 @@ REQUEST = b"\x1b]11;?\x07\x1b[c"
 
 @pytest.mark.parametrize("terminator", ["\x07", "\x1b\\"])
 def test_parse_osc11_supports_independent_component_widths(terminator):
-    # The same intensities represented at each legal width (0, 2/3, 1 of full scale).
     for widths in itertools.product(range(1, 5), repeat=3):
         r, g, b = widths
         reply = f"noise\x1b]11;rgb:{'0' * r}/{'A' * g}/{'f' * b}{terminator}{DA1}"
@@ -84,7 +83,6 @@ def test_help_queries_only_a_color_tty(
 
     def query(request, timeout):
         exchanges.append((request.encode(), timeout))
-        # A second invocation must detect an appearance change, not cache Day.
         return (LIGHT if len(exchanges) == 1 else DARK) + DA1
 
     monkeypatch.setattr(bg, "_tty_query", query)
@@ -116,12 +114,11 @@ def test_config_can_select_a_theme_without_probing(tmp_path, terminal_streams, m
     with pytest.raises(SystemExit) as exc:
         main(["--color=always", "--help"])
     assert exc.value.code == 0
-    assert "38;2;129;161;193" in capsys.readouterr().out  # Nord frost blue
+    assert "38;2;129;161;193" in capsys.readouterr().out
 
 
 @pytest.fixture
 def fake_terminal(monkeypatch):
-    """Simulate the tty file and POSIX calls without opening any real device."""
     select = pytest.importorskip("select")
     termios = pytest.importorskip("termios")
     tty = pytest.importorskip("tty")
@@ -173,8 +170,8 @@ def fake_terminal(monkeypatch):
 
 @pytest.mark.parametrize(("chunks", "read_delay", "expected", "reads"), [
     ([LIGHT.encode(), DA1.encode(), b"unread"], 0.0, "light", 2),
-    ([DA1.encode(), b"unread"], 0.0, None, 1),  # No second read after the DA1 receipt.
-    ([LIGHT.encode(), b"late"], 0.1, "light", 1),  # Overall deadline, even with data ready.
+    ([DA1.encode(), b"unread"], 0.0, None, 1),
+    ([LIGHT.encode(), b"late"], 0.1, "light", 1),
     ([], 0.0, None, 1),
     ([b""], 0.0, None, 1),
     ([OSError("hung up")], 0.0, None, 1),

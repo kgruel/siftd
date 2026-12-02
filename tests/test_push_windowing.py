@@ -564,9 +564,9 @@ class TestCmdDbPushOutput:
             raise KeyboardInterrupt
 
         monkeypatch.setattr("siftd.api.sync.sync_push", interrupted_push)
-        with pytest.raises(KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt) as caught:
             cmd_db_push(args)
-        status.interrupted()
+        status.interrupted(caught.value)
         err = capsys.readouterr().err
         assert "Interrupted." in err
         assert ("Re-run the same command" in err) is (not override)

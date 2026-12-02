@@ -413,7 +413,6 @@ class TestIdentityScanPlans:
         assert ordered.size == 0 and ids == []
 
 
-
 # ---------------------------------------------------------------------------
 # Loader: bounded residency, lossless sidecar, on-demand payload
 # ---------------------------------------------------------------------------
@@ -1095,8 +1094,6 @@ class TestMutationClosure:
             )
             conn.commit()
 
-            # The read path cannot write, so it names the command — on the hint
-            # channel (B4), from the one remedy source (B3).
             with pytest.raises(estore.IndexCompatError) as exc:
                 estore.validate_index_compat(
                     conn, "fastembed", "m", DIM, current_schema_version=3

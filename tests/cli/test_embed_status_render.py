@@ -16,7 +16,6 @@ from siftd.storage.embeddings import index_compat_issues
 
 
 def _compat(**over):
-    """Real issues from the one remedy source — --status renders, never re-decides."""
     kwargs = dict(
         current_schema_version=3,
         stored_schema="3",
@@ -88,7 +87,6 @@ def test_populated_v1_renders_v1_not_vnone(monkeypatch, capsys):
 
 
 def test_v2_index_is_offered_the_in_place_upgrade_not_a_rebuild(monkeypatch, capsys):
-    """B3: a v2 index upgrades in place — --status must not prescribe a re-embed."""
     rc, text = _run(
         monkeypatch,
         capsys,

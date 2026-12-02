@@ -1,9 +1,4 @@
-"""Live-render policy over painted's ``InPlaceRenderer``.
-
-Chrome paints on stderr. One lock serializes frames and notices because
-relative cursor addressing would otherwise break when a notice scrolls the
-viewport. The first-egress disclosure must be interjected, not buffered.
-"""
+"""Live-render policy over painted's ``InPlaceRenderer``."""
 
 from __future__ import annotations
 
@@ -24,8 +19,11 @@ if TYPE_CHECKING:
 
     from painted import Block, InPlaceRenderer, Style
 
-# One frame per TICK seconds of wall time (heartbeat cadence).
 TICK = 0.1
+
+BAR_ROW_GAP = 2
+BAR_ROW_GLYPH_WIDTH = 1
+_GAP = " " * BAR_ROW_GAP
 
 
 class _BufferHandler(logging.Handler):
@@ -74,8 +72,6 @@ class _LogQuiesce:
         return False
 
 
-# Regions register themselves while painting so ``notice`` can find the
-# innermost one without threading a sink through every caller.
 _registry_lock = threading.Lock()
 _active_regions: list[LiveRegion] = []
 
@@ -92,11 +88,6 @@ def _unregister(region: LiveRegion) -> None:
 
 
 def notice(emit: Callable[[], None]) -> bool:
-    """Run ``emit`` safely with respect to any painting live region.
-
-    If a region is painting, interject through it so the frame never tears;
-    otherwise ``emit`` just runs. Returns True iff a region handled it.
-    """
     with _registry_lock:
         region = next((r for r in reversed(_active_regions) if r.painting), None)
     if region is None:
@@ -107,17 +98,10 @@ def notice(emit: Callable[[], None]) -> bool:
 
 
 def chrome_line(text: str = "") -> None:
-    """Write one line of live chrome to stderr, same stream as the in-place frames.
-
-    Keeps ``siftd ingest > log`` honest: narration stays on the terminal, data
-    stays in the file. Routed through ``notice`` so it can't tear a live frame.
-    """
     notice(lambda: print(text, file=sys.stderr))
 
 
 class LiveRegion:
-    """Gate, throttle and settle a finite live region in terminal scrollback."""
-
     def __init__(
         self,
         *,
@@ -127,19 +111,17 @@ class LiveRegion:
     ) -> None:
         self._stream = stream if stream is not None else sys.stderr
         self._min_interval = min_interval
-        # Forcing Unicode is not permission to send cursor controls to a pipe.
         self._active = enabled and self._stream.isatty() and not prefers_ascii(self._stream)
         self._renderer: InPlaceRenderer | None = None
         self._stack = ExitStack()
         self._last_paint: float | None = None
-        self._lock = threading.RLock()  # a frame builder can emit a notice
+        self._lock = threading.RLock()
         self._hb_stop = threading.Event()
         self._hb_thread: threading.Thread | None = None
         self._last_frame: Block | None = None
 
     @property
     def painting(self) -> bool:
-        """True while a renderer owns the terminal (between ``__enter__`` and finalize)."""
         return self._renderer is not None
 
     @property
@@ -171,7 +153,6 @@ class LiveRegion:
 
     def __exit__(self, *exc: object) -> bool:
         try:
-            # Keep the last successful frame as history, even on Ctrl+C.
             self._finish(settle=True)
         finally:
             self._stack.close()
@@ -180,7 +161,6 @@ class LiveRegion:
     def _styled(self, block: Block) -> Block:
         if should_use_ansi(self._stream):
             return block
-        # painted renders ANSI in this tier. Remove styles, not cursor controls.
         from painted import Block, Cell, Style
 
         style = Style()
@@ -190,15 +170,6 @@ class LiveRegion:
         )
 
     def update(self, block: Block | Callable[[], Block], *, force: bool = False) -> None:
-        """Repaint in place, throttled to ``min_interval`` unless ``force``.
-
-        ``block`` may be a zero-arg builder, called only when the paint actually
-        happens (under the paint lock), so a throttled update skips assembly too.
-
-        ``force`` is for terminal moments (an item finishing, an error) that must
-        not be dropped by the throttle; the steady event stream rides the
-        interval so a thousand skips a second cost a handful of frames.
-        """
         with self._lock:
             if self._renderer is None:
                 return
@@ -219,10 +190,6 @@ class LiveRegion:
             self._last_paint = now
 
     def interject(self, emit: Callable[[], None]) -> None:
-        """Clear the frame, run ``emit``, repaint — all under the paint lock so
-        the producer thread or heartbeat can't paint into the gap. No-op (``emit``
-        just runs) when no renderer is active.
-        """
         with self._lock:
             renderer = self._renderer
             if renderer is None:
@@ -241,12 +208,6 @@ class LiveRegion:
                 self._last_frame = frame
 
     def start_heartbeat(self, build: Callable[[], Block], interval: float = TICK) -> None:
-        """Repaint ``build()`` every ``interval`` seconds until the region closes.
-
-        For content that moves with wall time while the producer may block
-        without emitting. ``build`` runs on the heartbeat thread under the paint
-        lock, so it must only read state its owner guards.
-        """
         if self._renderer is None or self._hb_thread is not None:
             return
         self._hb_stop.clear()
@@ -255,7 +216,7 @@ class LiveRegion:
             while not self._hb_stop.wait(interval):
                 try:
                     self.update(build, force=True)
-                except Exception:  # noqa: BLE001 — decoration must not kill the run
+                except Exception:
                     return
 
         self._hb_thread = threading.Thread(
@@ -288,7 +249,6 @@ class LiveRegion:
                     built = block() if callable(block) else block
                     frame = self._styled(built) if built is not None else None
                 if frame is not None and not frame.height:
-                    # A zero-height diff emits CSI 0A/0B (one row on real terminals).
                     if self._last_frame is not None:
                         renderer.clear()
                     frame = None
@@ -298,11 +258,9 @@ class LiveRegion:
                 self._last_frame = None
 
     def finalize(self, block: Block | Callable[[], Block] | None = None) -> None:
-        """Deposit the final frame in scrollback, bypassing the throttle."""
         self._finish(block)
 
     def dismiss(self) -> None:
-        """Erase chrome before its separate answer is printed."""
         self._finish(clear=True)
 
 
@@ -365,23 +323,6 @@ def bar_row(
     shimmer_style: Style | None = None,
     shimmer_window: float = 0.24,
 ) -> Block:
-    """One labelled progress-bar row: ``label  [====----]  <segments>  <glyph>``.
-
-    ``fraction`` is clamped to 0..1; ``fill_style`` / ``empty_style`` colour the
-    fill / track (default: the ambient palette's live / muted roles), and apply in
-    both the plain and the shimmer modes. ``filled_char`` / ``empty_char`` override
-    the IconSet glyphs (default ``█``/``░``) — pass e.g. ``━``/``─`` for a lighter,
-    thinner rule. ``segments`` is a list of ``(text, style)`` so trailing stats
-    can be individually themed; ``glyph`` is the trailing status mark.
-
-    Pass ``frame`` *and* ``shimmer_style`` to add the dc.html "loading + sweep"
-    treatment: a brighter window (``shimmer_style`` — the loud metric tier) slides
-    across the determinate fill, recolouring whatever it covers (fill *or* track)
-    to the brighter tier with the cell's char preserved. The fill shows progress;
-    the band shows live activity. ``fill_style`` / ``empty_style`` set the base
-    fill / track colours (default live / muted). Without both ``frame`` and
-    ``shimmer_style`` the bar renders exactly as before (painted's ``progress_bar``).
-    """
     from painted import Block, Cell, Line, Span, Style, current_icons, current_palette, join_horizontal
     from painted.views import ProgressState, progress_bar
 
@@ -418,14 +359,14 @@ def bar_row(
             filled_char=filled_char, empty_char=empty_char,
         )
 
-    label_line = Line(spans=(Span(f"{_padded_label(label, label_width)}  ", label_style or plain),))
+    label_line = Line(spans=(Span(f"{_padded_label(label, label_width)}{_GAP}", label_style or plain),))
     parts = [label_line.to_block(label_line.width), bar]
 
-    trailing: list[Span] = [Span("  ", plain)]
+    trailing: list[Span] = [Span(_GAP, plain)]
     for text, style in segments or []:
         trailing.append(Span(text, style or plain))
     if glyph:
-        trailing.append(Span("  ", plain))
+        trailing.append(Span(_GAP, plain))
         trailing.append(Span(glyph, glyph_style or plain))
     trail_line = Line(spans=tuple(trailing))
     parts.append(trail_line.to_block(trail_line.width))
@@ -466,7 +407,6 @@ def sweep_row(
     pal_default = Style()
     pal = current_palette()
     ic = current_icons()
-    # Same colour logic as bar_row: live role by default (motion, not meaning).
     fill = fill_style or live_style()
     track = track_style or pal.muted
     fill_ch = filled_char or ic.progress_fill
@@ -484,14 +424,14 @@ def sweep_row(
     ]
     bar = Block([cells], width)
 
-    label_line = Line(spans=(Span(f"{_padded_label(label, label_width)}  ", label_style or pal_default),))
+    label_line = Line(spans=(Span(f"{_padded_label(label, label_width)}{_GAP}", label_style or pal_default),))
     parts = [label_line.to_block(label_line.width), bar]
 
-    trailing: list[Span] = [Span("  ", pal_default)]
+    trailing: list[Span] = [Span(_GAP, pal_default)]
     for text, style in segments or []:
         trailing.append(Span(text, style or pal_default))
     if glyph:
-        trailing.append(Span("  ", pal_default))
+        trailing.append(Span(_GAP, pal_default))
         trailing.append(Span(glyph, glyph_style or pal_default))
     trail_line = Line(spans=tuple(trailing))
     parts.append(trail_line.to_block(trail_line.width))
@@ -514,10 +454,6 @@ def text_row(segments: list[tuple[str, Style | None]], *, indent: str = "") -> B
 
 
 def spinner_glyph(frame: int = 0) -> str:
-    """The ambient IconSet's spinner frame (``⠋`` family; ASCII ``-\\|/`` degraded).
-
-    ``frame`` selects the animation step; a caller with no clock gets frame 0.
-    """
     from painted import current_icons
 
     frames = current_icons().spinner

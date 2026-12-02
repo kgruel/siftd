@@ -221,12 +221,10 @@ class TestIngestTextRenderer:
         )
         renderer.print_summary(stats)
         out = capsys.readouterr().out
-        # One header casing for every CLI table (output.table.header_label):
-        # lowercase, underscores spelled as spaces.
         for header in ("adapter", "conversations", "prompts", "responses", "tool calls"):
             assert header in out
         assert "TOOL_CALLS" not in out
-        assert "new" not in out and "skipped" not in out  # no longer file disposition
+        assert "new" not in out and "skipped" not in out
         assert "claude_code" in out and "aider" in out
         assert "3 conversations" in out  # grand-total footer
 
@@ -450,11 +448,9 @@ class TestCmdIngest:
 
         assert rc == 0
         out, err = capsys.readouterr()
-        # Quiet mode: no "Creating database" or per-file lines, on either stream
         assert "Creating database" not in out + err
 
     def test_ingest_rebuild_fts(self, test_db, capsys, monkeypatch):
-        """--rebuild-fts rebuilds index without ingesting (its step log is chrome → stderr)."""
         monkeypatch.setattr("sys.stderr.isatty", lambda: True)
         rc = main(["--db", str(test_db), "ingest", "--rebuild-fts"])
         assert rc == 0
@@ -567,7 +563,6 @@ class TestCmdIngestQuietDefaults:
     """Auto-quiet: quiet by default when not a TTY; verbose by default when TTY."""
 
     def _run(self, tmp_path, extra_args, monkeypatch, isatty):
-        # The gate follows the stream the chrome is painted on: stderr.
         monkeypatch.setattr("sys.stderr.isatty", lambda: isatty)
         db_path = tmp_path / "test.db"
         return main([
@@ -595,11 +590,6 @@ class TestCmdIngestQuietDefaults:
         assert "-v" in err
 
     def test_tty_verbose_by_default(self, tmp_path, capsys, monkeypatch):
-        """When stderr is a TTY, verbose behavior is unchanged (no hint).
-
-        The narration itself is chrome and rides stderr, so ``siftd ingest >
-        out`` still shows what is happening while ``out`` collects the summary.
-        """
         rc = self._run(tmp_path, [], monkeypatch, isatty=True)
         assert rc == 0
         out, err = capsys.readouterr()
@@ -643,7 +633,6 @@ class TestCmdBackfill:
         rc = main(["--db", str(test_db), "backfill", "--filter-binary", "--dry-run"])
         assert rc == 0
         out, err = capsys.readouterr()
-        # The "(dry run)" phase rides the step log on stderr; stdout keeps the tally.
         assert "dry run" in err.lower()
         assert "Filtered" in out
 
@@ -880,18 +869,12 @@ class TestCmdDoctor:
         assert "ingest-pending" in out
 
     def test_doctor_help_does_not_claim_fix_only_shows_commands(self, capsys):
-        """B2: 'fix' applies every cached fix; the help text must not call it a
-        preview, and must not claim 'fixes' is 'same as fix' (it only previews)."""
         with pytest.raises(SystemExit):
             main(["doctor", "--help"])
         out = capsys.readouterr().out
         assert "siftd doctor fix " in out
 
         def _example_text(prefix: str) -> str:
-            # P2: a long example's trailing '# comment' can now drop to its own
-            # (comment-only) continuation line rather than overflowing the
-            # width — join the command line with any immediately-following
-            # comment-only lines before asserting on the text.
             lines = out.splitlines()
             start = next(i for i, ln in enumerate(lines) if ln.strip().startswith(prefix))
             end = start + 1
@@ -1534,7 +1517,6 @@ class TestDataDirectBranches:
         data_cli._fix_ingest(object(), Path("/d"), lambda text: None)
 
         assert callable(captured["on_notice"])
-        # …and a progress sink, so the step line reports the ingest's phases.
         assert callable(captured["on_progress"])
         # status.info writes to stderr.
         assert "Uploading conversation content" in capsys.readouterr().err

@@ -28,7 +28,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence  # noqa: F401
+    from collections.abc import Iterable, Mapping, Sequence
+    from typing import TextIO
 
     from painted import Block, Style
 
@@ -229,13 +230,8 @@ def print_lines(
     *,
     indent: int = 2,
     style: Style | None = None,
-    stream: object | None = None,
+    stream: TextIO | None = None,
 ) -> None:
-    """Render and print an indented free-form listing (stdout by default).
-
-    The ``print_definitions`` sibling for keyless content. ``stream`` follows the
-    status rule: a listing that explains an error rides ``sys.stderr`` with it.
-    """
     import sys
 
     from painted import print_block
@@ -245,7 +241,7 @@ def print_lines(
     out = stream if stream is not None else sys.stdout
     block = lines(items, indent=indent, style=style)
     if block.height > 0:
-        print_block(block, out, use_ansi=should_use_ansi(out))  # type: ignore[arg-type]
+        print_block(block, out, use_ansi=should_use_ansi(out))
 
 
 class StatusReport:
@@ -297,12 +293,6 @@ class StatusReport:
         *,
         keep_tail: Sequence[str] = (),
     ) -> None:
-        """A titled section whose body is the width-budgeted table atom.
-
-        For rows that are genuinely tabular (e.g. ``db stats``'s top workspaces),
-        where a ``definitions`` listing left counts ragged and long paths overran
-        the terminal.
-        """
         from painted import pad
 
         from siftd.output.table import render_string_table, table_budget

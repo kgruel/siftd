@@ -1,8 +1,4 @@
-"""The progress-event contract — one typed stream every action command emits.
-
-Ingest adapts its richer IngestEvent at the CLI boundary; other producers use
-this stream directly. Domain marks units, while output decides display format.
-"""
+"""The progress-event contract — one typed stream every action command emits."""
 
 from __future__ import annotations
 
@@ -32,10 +28,8 @@ class ProgressEvent:
     """Work units done within the group (the bar's numerator)."""
 
     total: int | None = None
-    """Group size, or ``None`` when unknown/growing (e.g. push bisection)."""
 
     tally: Mapping[str, int] = field(default_factory=dict)
-    """Running counts, with ByteCount marking quantities measured in bytes."""
 
     # Lifecycle -------------------------------------------------------------
     status: str = "progress"
@@ -48,17 +42,11 @@ class ProgressEvent:
     """
 
     message: str | None = None
-    """The group's current phase / step text.
-
-    Live: a ``steps`` row shows it as the step line; an in-flight ``bars`` row
-    shows it after the spinner (push's ``uploading 43%``). It is *current*
-    state, not sticky — an event without a message clears it. Also the text a
-    plain / verbose (non-TTY) sink prints.
-    """
+    """The group's *current* phase text — not sticky: an event without one clears it."""
 
 
 class ByteCount(int):
-    """A numeric progress tally measured in bytes."""
+    pass
 
 
 # The sink shape every producer accepts. A type alias so producers and the

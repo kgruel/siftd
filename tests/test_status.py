@@ -90,11 +90,10 @@ def test_unicode_glyph_and_color_on_a_tty(monkeypatch):
     from painted import ASCII_ICONS, use_icons
 
     buf = _FakeTTY()
-    # stdout is redirected, so CLI startup selected ASCII as the ambient set.
     with use_icons(ASCII_ICONS):
         status.info("ok", stream=buf)
     text = buf.getvalue()
-    assert "ℹ" in text  # Unicode glyph, not the ambient ASCII fallback
+    assert "ℹ" in text
     assert "ok" in text
     assert "\x1b[" in text  # color applied for a TTY stream
 
@@ -131,51 +130,68 @@ def test_severity_mark_resolves_the_glyph_to_a_palette_style():
     assert severity_mark("warning", as_ascii=True)[0] == "!"
 
 
-# --- interruption -----------------------------------------------------------
-
-
 def test_interrupted_says_so_on_stderr(capsys):
-    """Ctrl+C is reported, not silent: exit 130 alone looked like a clean finish."""
     status.interrupted()
     out, err = capsys.readouterr()
     assert "Interrupted." in err
     assert out == ""
 
 
-def _interrupt_under(provider):
-    """Raise a Ctrl+C inside an interrupt_hint block, as a command would."""
+def _interrupt_under(provider) -> KeyboardInterrupt:
     try:
         with status.interrupt_hint(provider):
             raise KeyboardInterrupt
-    except KeyboardInterrupt:
-        pass
+    except KeyboardInterrupt as exc:
+        return exc
+    raise AssertionError("the interrupt did not propagate")
 
 
 def test_interrupted_carries_the_hint_resolved_as_the_interrupt_passed(capsys):
-    _interrupt_under(lambda: "Re-run 'siftd db push box' to continue")
-    status.interrupted()
+    exc = _interrupt_under(lambda: "Re-run 'siftd db push box' to continue")
+    status.interrupted(exc)
     assert "Re-run 'siftd db push box' to continue" in capsys.readouterr().err
 
 
 def test_a_hint_provider_with_nothing_true_to_say_stays_silent(capsys):
-    """A resume claim is only made when it is true (push: a window was delivered)."""
-    _interrupt_under(lambda: None)
-    status.interrupted()
+    exc = _interrupt_under(lambda: None)
+    status.interrupted(exc)
     err = capsys.readouterr().err
     assert "Interrupted." in err
     assert "Re-run" not in err
 
 
+def test_a_failing_hint_provider_does_not_mask_the_interrupt(capsys):
+    def boom():
+        raise RuntimeError("provider is broken")
+
+    exc = _interrupt_under(boom)
+    status.interrupted(exc)
+    err = capsys.readouterr().err
+    assert "Interrupted." in err
+    assert "broken" not in err
+
+
+def test_the_outer_block_wins_when_it_has_a_hint_of_its_own(capsys):
+    try:
+        with status.interrupt_hint(lambda: "outer"), status.interrupt_hint(lambda: "inner"):
+            raise KeyboardInterrupt
+    except KeyboardInterrupt as exc:
+        status.interrupted(exc)
+    err = capsys.readouterr().err
+    assert "outer" in err and "inner" not in err
+
+
+def test_a_silent_outer_block_keeps_the_inner_hint(capsys):
+    try:
+        with status.interrupt_hint(lambda: None), status.interrupt_hint(lambda: "inner"):
+            raise KeyboardInterrupt
+    except KeyboardInterrupt as exc:
+        status.interrupted(exc)
+    assert "inner" in capsys.readouterr().err
+
+
 def test_a_completed_block_leaves_no_hint_behind(capsys):
     with status.interrupt_hint(lambda: "resumable"):
         pass
-    status.interrupted()
-    assert "resumable" not in capsys.readouterr().err
-
-
-def test_the_hint_is_consumed_once(capsys):
-    _interrupt_under(lambda: "resumable")
-    status.interrupted()
-    capsys.readouterr()
-    status.interrupted()  # a later, unrelated interrupt must not inherit it
+    status.interrupted(KeyboardInterrupt())
     assert "resumable" not in capsys.readouterr().err

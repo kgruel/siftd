@@ -20,14 +20,6 @@ def _root_help(capsys) -> str:
 
 
 def _listed_commands(help_text: str) -> set[str]:
-    """Command names offered under a lane heading.
-
-    Each lane is a bold-cream heading (``EXPLORE``) over two-column command rows
-    (``  query   List and filter …``, name left, one-liner help right) — the same
-    two-column grammar a branch's own COMMANDS listing uses. A lowercase token at
-    2-space indent is a command row; OPTIONS rows (``--db``) and lane headings
-    (uppercase, unindented) don't match.
-    """
     names: set[str] = set()
     for line in help_text.splitlines():
         m = re.match(r"  ([a-z][\w-]*)\s+\S", line)
@@ -63,17 +55,12 @@ class TestLaneGrouping:
         The brand masthead now leads the surface, so find the ``usage:`` line
         rather than assuming it is first.
         """
-        # The usage line can wrap across multiple physical lines (e.g. once
-        # --color's {auto,always,never} braces push it past one line) — join the
-        # usage block (everything up to the next blank line) before asserting.
         out = _root_help(capsys)
         lines = out.splitlines()
         start = next(i for i, line in enumerate(lines) if line.startswith("usage:"))
         end = next(i for i in range(start, len(lines)) if lines[i] == "")
         usage = " ".join(lines[start:end])
         assert "<command>" in usage
-        # No giant sub-command enumeration brace (a short choices brace like
-        # --color's {auto,always,never} is a different, expected thing).
         assert not re.search(r"\{[\w-]+(,[\w-]+){3,}\}", usage)
 
     def test_every_command_is_laned_or_plumbing(self):

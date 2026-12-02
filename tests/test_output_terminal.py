@@ -29,7 +29,6 @@ def test_color_overrides_and_release_to_auto(monkeypatch, override, tty, no_colo
     ("ascii", "utf-8", True),
 ])
 def test_ascii_detection_uses_target_encoding(monkeypatch, target, stdout, ascii_mode):
-    # Mixed stdout/stderr encoding is hard to arrange through argparse alone.
     from types import SimpleNamespace
 
     monkeypatch.setattr(terminal, "sys", SimpleNamespace(stdout=FakeTTY(stdout)))

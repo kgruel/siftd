@@ -312,7 +312,6 @@ def test_prune_removed_conversation(tmp_path, fake_backend, partial_index):
     ids = _make_main_db(db, [("c1", [("keep me", "ok")]), ("c2", [("delete me", "ok")])])
     ix.build_embeddings_index(db_path=db, embed_db_path=edb)
     if partial_index:
-        # An interruption between batches can commit chunks before the marker.
         index = open_embeddings_db(edb)
         try:
             index.execute("DELETE FROM indexed_state WHERE conversation_id = ?", (ids["c2"],))
@@ -360,7 +359,6 @@ def test_v1_index_detected_rebuild_required(tmp_path, fake_backend):
 
     with pytest.raises(ix.IncrementalCompatError, match="at schema v1") as exc:
         ix.build_embeddings_index(db_path=db, embed_db_path=edb)
-    # B4: facts in the message, remedy on the hint channel (no layout in either).
     assert exc.value.kind == "schema-too-old"
     assert exc.value.hint == "This version has no in-place upgrade path; re-embed: siftd embed --rebuild"
     assert "\n" not in str(exc.value)

@@ -241,7 +241,6 @@ def _render_tool_content_lines(
     return _presentation_to_lines(pres, styles, width)
 
 
-
 _DEFAULT_TOOL_CHARS = 120
 
 
@@ -546,12 +545,6 @@ def _gutter_ctx(width: int | None, ascii_mode: bool):
 
 
 def conversation_header_pairs(detail, ds: DomainStyles) -> list[tuple[str, list[tuple[str, Style]]]]:
-    """The conversation-summary header as ``definitions`` pairs.
-
-    The single source of the themed metadata header — ids ride ``ds.identifier``,
-    shared with ``render_query_detail_block`` and the ``--summary`` path
-    (``cli.query``) so both reads stay identical.
-    """
     from siftd.output.theme import model_style
 
     ws_name = fmt_workspace(detail.workspace_path)
@@ -585,13 +578,6 @@ def conversation_header_pairs(detail, ds: DomainStyles) -> list[tuple[str, list[
 
 
 def render_conversation_summary_block(detail, *, fidelity: Fidelity) -> Block:
-    """Render the ``query --summary`` metadata-only view as a painted block.
-
-    The detail view's header (``conversation_header_pairs``) plus a ``Turns:``
-    count on the metric thread — no turn bodies. Single-sources the header
-    with ``render_query_detail_block`` so a summary reads identically to a full
-    detail's top.
-    """
     from siftd.output.listing import definitions
     from siftd.output.theme import domain_styles
 
@@ -948,8 +934,6 @@ def render_list_block(
     ds = domain_styles(fidelity)
     depth = fidelity.depth
 
-    # Columns name their semantic role (ds.*), not a raw palette slot: temporal and
-    # metric both rode `p.muted` before the theme split them (metric → its own role).
     cols: list[Col] = [
         Col("id", lambda c: short_id(c.id) if c.id else "", style=ds.identifier),
         Col("started_at", lambda c: fmt_timestamp(c.started_at), style=ds.temporal),
@@ -961,8 +945,6 @@ def render_list_block(
             ellipsis_left=True,
         ),
     ]
-    # drop_rank: columns dropped first (highest rank) when the terminal is too
-    # narrow. id/started_at/workspace carry no rank and never drop.
     if depth >= 1:
         cols.extend([
             Col("model", lambda c: fmt_model(c.model) if c.model else "",
@@ -1023,8 +1005,6 @@ def render_peek_list_block(
         child_count = len(children_by_parent.get(s.session_id, []))
         return f"+{child_count} agents" if child_count > 0 else ""
 
-    # drop_rank: columns dropped first (highest rank) on a narrow terminal.
-    # session/workspace/activity carry no rank and never drop.
     cols: list[Col] = [
         Col("session", lambda s: short_id(s.session_id), style=ds.identifier),
         Col("workspace", _workspace, fill=True, min_width=12, ellipsis_left=True),
@@ -1086,12 +1066,6 @@ def _search_width(fidelity: Fidelity) -> tuple[int | None, bool]:
 
 
 def _match_spans(text: str) -> list:
-    """Split text into spans — matched terms in the KEPT role, literals plain.
-
-    Delegates the marker parse to the shared, painted-free splitter
-    (``split_match_segments``) so the terminal and markdown paths agree on the
-    delimiters. The splitter always yields at least one segment.
-    """
     _, _, Span, Style, _, _, _ = _painted()
     from siftd.output.theme import kept_style
 
@@ -1271,19 +1245,6 @@ def render_search_block(
     caveats: list | None = None,
     **_ignore,
 ) -> Block:
-    """Render search results as a painted Block (chunks / conversations / thread).
-
-    ``mode`` is the view shape; ``engine`` is the resolved engine that ran
-    ("fts"/"semantic"/"hybrid") — rendered as a muted ``[engine]`` tag after the
-    query, mirroring the markdown/html surfaces so a degraded search reads truthfully
-    on the terminal too.
-
-    Matched terms render as accent spans; a left rail encodes relevance rank. Like
-    the detail/peek paths, the meta line reads off DomainStyles (ids on the literal role,
-    workspace/timestamps their roles, the role label via the shared _role_prefix)
-    rather than raw palette slots, and degrades its rail/ellipsis glyphs on a
-    non-Unicode stream. Returns a Block consumed by emit_output like render_detail.
-    """
     from painted import join_vertical
 
     from siftd.output.theme import domain_styles, kept_style
@@ -1420,8 +1381,4 @@ def render_search_block(
             out.append(_railed(join_vertical(*rows), rank, expand))
             out.append(_blank_block())
 
-    # Caveats are not rendered here: narration goes to stderr via the status
-    # vocabulary (``cli.search`` replays them with ``status.caveats``). Other
-    # formatters (json, markdown) still render caveats in-band; the parameter
-    # stays in the signature so every formatter's call shape matches.
     return join_vertical(*out) if out else _blank_block()

@@ -1,8 +1,4 @@
-"""Render ProgressEvents as grouped bars or a step log.
-
-A known positive total gives a fraction; otherwise an unresolved bar sweeps.
-Animation follows wall time so a blocked producer's frame still moves.
-"""
+"""Render ProgressEvents as grouped bars or a step log."""
 
 from __future__ import annotations
 
@@ -15,7 +11,16 @@ from typing import TYPE_CHECKING
 
 from siftd.domain.progress import ByteCount, ProgressEvent, ProgressSink
 from siftd.output.common import fmt_bytes
-from siftd.output.live import TICK, LiveRegion, bar_row, spinner_glyph, sweep_row, text_row
+from siftd.output.live import (
+    BAR_ROW_GAP,
+    BAR_ROW_GLYPH_WIDTH,
+    TICK,
+    LiveRegion,
+    bar_row,
+    spinner_glyph,
+    sweep_row,
+    text_row,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -23,11 +28,8 @@ if TYPE_CHECKING:
 
     from painted import Block, Style
 
-# The narrowest bar still worth drawing; below this, tally cells drop instead.
 _MIN_BAR = 6
-# Rows reserved for the surrounding command output when sizing to the terminal.
 _HEIGHT_RESERVE = 4
-# Columns the bar gives up so an in-flight phase message stays readable.
 _PHASE_RESERVE = 16
 
 # Re-exported so a CLI consumer (which may import ``output`` but not ``domain``
@@ -45,7 +47,7 @@ def _fit_height(items: list[_GroupState], height: int) -> tuple[list[_GroupState
     budget = max(1, height - _HEIGHT_RESERVE)
     if len(items) <= budget:
         return items, 0
-    keep = budget - 1  # one row for "+k more"
+    keep = budget - 1
     return items[:keep], len(items) - keep
 
 
@@ -72,8 +74,6 @@ def _plain_line(g: _GroupState, shape: str) -> str:
 
 
 class _Step:
-    """Handle a blocking command holds while :func:`blocking_step` runs."""
-
     def __init__(self, consumer: ProgressConsumer, group: str) -> None:
         self._consumer = consumer
         self._group = group
@@ -85,11 +85,9 @@ class _Step:
         ))
 
     def phase(self, text: str) -> None:
-        """Report the stage now running (``compacting``, ``copying pages 40%``)."""
         self._feed(text, "progress")
 
     def sink(self, prefix: str | None = None) -> ProgressSink:
-        """A ``ProgressSink`` that folds an inner producer's stream into this step's phase text."""
         def _sink(event: ProgressEvent) -> None:
             if event.status != "progress":
                 return
@@ -99,12 +97,10 @@ class _Step:
         return _sink
 
     def finish(self, text: str) -> None:
-        """Set the text the resolved row carries (defaults to the step's label)."""
         self._final = text
 
 
 def progress_phrase(event: ProgressEvent) -> str:
-    """The short human phrase for one event: ``embedding 1,204/9,880``."""
     from siftd.output.common import fmt_count
 
     parts = []
@@ -123,13 +119,11 @@ def blocking_step(
     enabled: bool = True,
     plain: Callable[[str], None] | None = None,
 ) -> Iterator[_Step]:
-    """Show a live step while one blocking operation runs."""
     consumer = ProgressConsumer(
         shape="steps", live=LiveRegion(stream=stream, enabled=enabled), plain=plain,
     )
     step = _Step(consumer, label)
     with consumer:
-        # No phase text on entry: a bare label line is noise in a plain-path log.
         step._feed(None, "progress")
         try:
             yield step
@@ -152,8 +146,6 @@ class _GroupState:
 
 
 class ProgressConsumer:
-    """Fold per-group state and repaint on events or the heartbeat."""
-
     def __init__(
         self,
         *,
@@ -180,7 +172,6 @@ class ProgressConsumer:
         self._plain_last: float | None = None
         self._plain_prev: str | None = None
         self._t0 = clock()
-        # Guards _groups: feed() runs on the producer thread, _block() on the heartbeat thread.
         self._state_lock = threading.Lock()
 
     @property
@@ -216,30 +207,18 @@ class ProgressConsumer:
                 self._groups[event.group] = g
             if event.index is not None:
                 g.index = event.index
-            # ``total`` is the group's *current* size, reflected exactly each
-            # event — including None, which flips a previously-determinate bar to
-            # the sweep (push's bisection grows the work mid-flight). A producer
-            # that knows the total re-sends it every event (push does); one that
-            # never knows it (migrate steps) simply never carries it.
             g.total = event.total
             if event.tally:
                 g.tally = dict(event.tally)
             g.status = event.status
             g.message = event.message
         if self._live.active:
-            # Pass the builder, not a block: the region builds it under its paint
-            # lock, only if the throttle lets it through.
             self._live.update(self._block, force=event.terminal)
         elif self._plain is not None:
             self._feed_plain(event)
 
-    # --- the plain (non-TTY) path ------------------------------------------
-
     def _feed_plain(self, event: ProgressEvent) -> None:
-        """One line per resolved group; in-flight lines rate-limited to ``plain_interval``."""
         assert self._plain is not None
-        # ``bars`` events arrive per batch, so rate-limit in-flight lines; ``steps``
-        # phases are already a few per operation, so each one prints.
         if event.status == "progress" and self.shape != "steps":
             now = self._clock()
             if self._plain_last is not None and (now - self._plain_last) < self._plain_interval:
@@ -253,7 +232,6 @@ class ProgressConsumer:
             self._plain(line)
 
     def _frame(self) -> int:
-        """The wall-clock animation frame (one per ``TICK`` since entry)."""
         return int((self._clock() - self._t0) / TICK)
 
     # --- block assembly ----------------------------------------------------
@@ -319,29 +297,27 @@ class ProgressConsumer:
                 tally_w[key] = max(tally_w.get(key, 0), display_width(text))
         count_w = max((len(f"{g.index or 0}/{g.total}") for g in items if g.total), default=0)
 
-        # A row wider than the terminal soft-wraps, tearing every relative-addressed
-        # repaint. Size the bar to the real trailing cells (capped at 28) and drop
-        # tally cells from the end, leftmost first, if even a minimum bar won't fit.
+        # A row wider than the terminal soft-wraps, tearing every relative-addressed repaint.
         budget = width - 1
         keys = list(tally_w)
 
         def _trail(g: _GroupState, shown: list[str], phase: bool) -> int:
-            count = (count_w + 2) if g.total else 0
+            count = (count_w + BAR_ROW_GAP) if g.total else 0
             cells = sum(
-                (2 if i else 0) + display_width(k) + 1 + tally_w[k]
+                (BAR_ROW_GAP if i else 0) + display_width(k) + 1 + tally_w[k]
                 for i, k in enumerate(shown) if k in g.tally
             )
-            # An in-flight phase ("uploading 43%") outranks extra bar length.
             msg = 1 + min(_PHASE_RESERVE, display_width(g.message)) if phase and g.message and g.status == "progress" else 0
-            return 2 + count + cells + 3 + msg  # lead gap + count + tally + "  <glyph>" + phase
+            return BAR_ROW_GAP + count + cells + BAR_ROW_GAP + BAR_ROW_GLYPH_WIDTH + msg
 
         def _max_trail(shown: list[str], phase: bool) -> int:
             return max(_trail(g, shown, phase) for g in items)
 
-        label_width = min(label_width, max(1, budget - 2 - _MIN_BAR - _max_trail([], phase=False)))
-        fixed = label_width + 2
-        # Tally cells drop for lack of room for themselves; the bar yields length
-        # to the phase text before the phase gets truncated.
+        label_width = min(
+            label_width,
+            max(1, budget - BAR_ROW_GAP - _MIN_BAR - _max_trail([], phase=False)),
+        )
+        fixed = label_width + BAR_ROW_GAP
         while keys and fixed + _MIN_BAR + _max_trail(keys, phase=False) > budget:
             keys.pop()
         bar_width = self._bar_width or max(_MIN_BAR, min(28, budget - fixed - _max_trail(keys, phase=True)))
@@ -383,7 +359,7 @@ class ProgressConsumer:
                     tail, glyph, gstyle = segments, ic.error, pal.error
                 else:
                     tail, glyph, gstyle = self._in_flight_tail(
-                        g, segments, frame, label_width + 2 + bar_width, width,
+                        g, segments, frame, label_width + BAR_ROW_GAP + bar_width, width,
                     ), "", None
                 rows.append(sweep_row(
                     label, frame, label_width=label_width, bar_width=bar_width,
@@ -405,7 +381,7 @@ class ProgressConsumer:
                 rows.append(bar_row(
                     label, (g.index or 0) / g.total, label_width=label_width, bar_width=bar_width,
                     segments=self._in_flight_tail(
-                        g, [*lead, *segments], frame, label_width + 2 + bar_width, width,
+                        g, [*lead, *segments], frame, label_width + BAR_ROW_GAP + bar_width, width,
                     ),
                     label_style=pal.muted, frame=frame, fill_style=live_style(),
                     empty_style=pal.muted, shimmer_style=body_style(),
@@ -422,7 +398,6 @@ class ProgressConsumer:
         used: int,
         width: int,
     ) -> list[tuple[str, Style | None]]:
-        """Trailing cells for an in-flight bar: ``<segments>  <spinner> <phase>``, truncated to width."""
         from painted import current_icons, current_palette
         from painted.core._text_width import display_width, truncate_ellipsis
 
@@ -430,10 +405,11 @@ class ProgressConsumer:
 
         pal = current_palette()
 
-        tail: list[tuple[str, Style | None]] = [*segments, ("  ", None), (spinner_glyph(frame), live_style())]
+        tail: list[tuple[str, Style | None]] = [
+            *segments, (" " * BAR_ROW_GAP, None), (spinner_glyph(frame), live_style()),
+        ]
         if g.message:
-            # bar_row adds a leading "  " before the segments; keep one column spare.
-            room = width - used - 2 - sum(display_width(t) for t, _ in tail) - 2
+            room = width - used - BAR_ROW_GAP - sum(display_width(t) for t, _ in tail) - BAR_ROW_GAP
             if room >= 4:
                 msg = truncate_ellipsis(g.message, room, ellipsis=current_icons().ellipsis)
                 tail.append((f" {msg}", pal.muted))

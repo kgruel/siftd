@@ -25,8 +25,6 @@ def _make_main_db(path, count=3):
 
 
 class TestEmbeddingsIndexProgress:
-    """``build_embeddings_index`` replaced its ``print()`` narration with events."""
-
     def test_build_reports_monotone_phases_and_leaves_stdout_to_the_cli(self, tmp_path, fake_backend, capsys):
         events: list[ProgressEvent] = []
         stats = ix.build_embeddings_index(
@@ -43,7 +41,7 @@ class TestEmbeddingsIndexProgress:
         phases = ("scanning conversations", "chunking", "embedding", "writing vectors")
         messages = [event.message for event in events]
         assert [messages.index(phase) for phase in phases] == sorted(messages.index(phase) for phase in phases)
-        assert {e.group for e in events} == {"embed"}  # One bar, not one row per stage.
+        assert {e.group for e in events} == {"embed"}
 
         sized = [e for e in events if e.total]
         indexes = [e.index for e in sized]
@@ -81,8 +79,6 @@ class TestEmbeddingsIndexProgress:
 
 
 class TestIngestProgress:
-    """Ingest's silent brackets — setup before the bars, the index after them."""
-
     def test_setup_phases_precede_the_first_adapter_event(self, tmp_path, monkeypatch):
         from siftd.api import ingest as ingest_api
 
@@ -100,13 +96,10 @@ class TestIngestProgress:
         phases = [e.message for e in events]
         assert "acquiring sources" in phases
         assert "discovering adapters" in phases
-        # The setup row resolves (it is work that finished), so the adapter bars
-        # below it are not drawn under a spinner that never stops.
         assert events[-1].status == "done"
         assert all(e.group == "preparing" for e in events)
 
     def test_auto_index_tail_reports_under_its_own_group(self, tmp_path, monkeypatch):
-        """The post-ingest index used to run invisibly after the bars settled."""
         from siftd.api import ingest as ingest_api
 
         seen: list[ProgressEvent] = []
@@ -138,8 +131,6 @@ class TestIngestProgress:
 
 
 class TestPullProgress:
-    """Pull was a still sweep for the whole transfer; now it reports stages."""
-
     def test_local_pull_reports_slicing_then_merging(self, tmp_path, monkeypatch):
         from siftd.api import sync
 

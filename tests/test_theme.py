@@ -44,8 +44,6 @@ def test_bath_role_contract(theme, mode):
         assert tuple(map(model_style, MODELS)) == p.ores
         assert model_style(None) == p.secondary
 
-    # Enumerate roles so adding a slot cannot quietly gild more chrome or reuse
-    # one of the lab hues. Categorical series colors aren't text/chrome roles.
     roles = {f.name: getattr(p, f.name) for f in fields(p)}
     assert {key for key, value in roles.items() if isinstance(value, Style) and value.fg == pyrite} == {
         "metric_strong", "kept",
@@ -84,7 +82,7 @@ def test_legacy_theme_swaps_all_identity_roles(theme, body, code, soft, marker, 
 
 @pytest.mark.parametrize(("name", "theme"), [
     ("night", SIFTD_NIGHT_THEME), (" day ", SIFTD_DAY_THEME), ("NORD", SIFTD_NORD_THEME),
-    ("obsidian", SIFTD_THEME), ("siftd", SIFTD_THEME),  # Legacy config alias.
+    ("obsidian", SIFTD_THEME), ("siftd", SIFTD_THEME),
     (None, SIFTD_NIGHT_THEME), ("dracula", SIFTD_NIGHT_THEME), ("auto", SIFTD_NIGHT_THEME),
 ])
 def test_pure_theme_lookup(name, theme):

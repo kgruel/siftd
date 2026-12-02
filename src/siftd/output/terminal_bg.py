@@ -1,10 +1,8 @@
 """Terminal background detection — the ``ui.theme = "auto"`` input.
 
-Tries ``COLORFGBG`` first, then an OSC 11 query over ``/dev/tty``. The query is
-followed by a DA1 query (which every terminal answers) so a terminal without OSC
-11 support is detected after one round-trip instead of a full timeout. ``None``
-means undetermined (falls back to Night); never cached, since the background can
-change under a long-running shell.
+The OSC 11 query is followed by a DA1 query (which every terminal answers) so a
+terminal without OSC 11 support is detected after one round-trip instead of a
+full timeout.
 """
 
 from __future__ import annotations
@@ -20,11 +18,8 @@ if TYPE_CHECKING:
 
 Scheme = Literal["light", "dark"]
 
-# 100ms covers an ssh round-trip; the DA1 receipt keeps the common no-support
-# case well under this.
 QUERY_TIMEOUT_S = 0.100
 
-# OSC 11 followed by DA1 — order is load-bearing, see module docstring.
 QUERY = "\x1b]11;?\x07\x1b[c"
 
 # xterm's answer: 1-4 hex digits per component (4 is universal; some emulators send fewer).
@@ -34,17 +29,10 @@ DA1_RE = re.compile(r"\x1b\[\?[0-9;]*c")
 # COLORFGBG background field is an ANSI colour index; 7 and 15 mean "light".
 _LIGHT_BG_INDICES = frozenset({"7", "15"})
 
-# OKLab L, not relative luminance (sRGB's Y puts mid grey at 0.22, which would
-# misclassify a #999 background as dark).
 LIGHT_THRESHOLD = 0.5
 
 
 def parse_osc11(reply: str) -> str | None:
-    """Extract ``#rrggbb`` from an OSC 11 reply, or ``None`` if there isn't one.
-
-    Each component is scaled from its own bit width to 8 bits, since replies
-    may use 2-, 4-, or other digit widths.
-    """
     m = _OSC11_RE.search(reply)
     if not m:
         return None
@@ -57,7 +45,6 @@ def parse_osc11(reply: str) -> str | None:
 
 
 def oklab_lightness(hex_color: str) -> float:
-    """OKLab L (0 = black, 1 = white) for an ``#rrggbb`` colour."""
     h = hex_color.lstrip("#")
     srgb = [int(h[i : i + 2], 16) / 255 for i in (0, 2, 4)]
     r, g, b = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in srgb]
@@ -68,7 +55,6 @@ def oklab_lightness(hex_color: str) -> float:
 
 
 def classify(hex_color: str) -> Scheme:
-    """Light or dark, by OKLab L against :data:`LIGHT_THRESHOLD`."""
     return "light" if oklab_lightness(hex_color) > LIGHT_THRESHOLD else "dark"
 
 
@@ -98,11 +84,6 @@ def _is_foreground(fd: int) -> bool:
 
 
 def _tty_query(request: str, timeout_s: float) -> str:
-    """Write ``request`` to ``/dev/tty`` and read the reply until DA1 or timeout.
-
-    Puts the tty in cbreak for the exchange and restores it in a ``finally``:
-    dying here with the terminal left raw would leave the user's shell unusable.
-    """
     import select
     import termios
     import tty
@@ -139,11 +120,6 @@ def detect_scheme(
     query: Callable[[str, float], str] | None = None,
     timeout_s: float = QUERY_TIMEOUT_S,
 ) -> Scheme | None:
-    """Detect the terminal background: ``"light"``, ``"dark"``, or ``None``.
-
-    ``query`` is injectable for testing. ``None`` means undetermined (not
-    "dark"); the caller owns the fallback.
-    """
     environ = os.environ if env is None else env
     from_env = scheme_from_env(environ)
     if from_env is not None:
@@ -152,23 +128,14 @@ def detect_scheme(
     try:
         reply = reader(QUERY, timeout_s)
     except Exception:
-        # No tty, no termios (Windows), or the terminal hung up mid-exchange.
         return None
     hex_color = parse_osc11(reply or "")
     return None if hex_color is None else classify(hex_color)
 
 
 def auto_scheme() -> Scheme | None:
-    """The gated entry point ``ui.theme = "auto"`` calls — ``None`` when skipped.
-
-    Only queries the terminal when colour is enabled (``should_use_ansi``,
-    honouring ``--color``/``NO_COLOR``) and that stream is a real TTY.
-    ``SIFTD_DEBUG_THEME=1`` prints the verdict and elapsed ms to stderr.
-    """
     from siftd.output.terminal import should_use_ansi
 
-    # Check both streams: live chrome paints to stderr, so `siftd ingest > log`
-    # should still detect against the terminal stderr paints on.
     if not any(
         hasattr(s, "isatty") and s.isatty() and should_use_ansi(s)
         for s in (sys.stdout, sys.stderr)

@@ -82,13 +82,6 @@ class OpSpec:
 # ``around``/``turns``/``view``/``sort``/``select``/``threshold``/``full`` ARE
 # recipe params on ``search_view`` (Slice 4), so they are not excluded locally
 # and travel on the wire.
-# ``requested_mode`` is an annotation, not an argument: the engine the user asked
-# for (auto|fts|...), kept beside the resolved ``mode`` so caveats can tell a
-# chosen engine from a resolved one. search_view doesn't take it (local_excludes)
-# but it DOES travel on the wire (not in wire_excludes below) — the server needs
-# it to re-derive explicitness rather than just seeing the resolved ``mode``. An
-# older server drops it silently; an older client leaves the server's own
-# ``requested_mode = mode`` fallback in place — see ``serve/routes.py:search_route``.
 _LOCAL_FN_EXCLUDE_SEARCH = frozenset({"action", "requested_mode"})
 _WIRE_EXCLUDE_COMMON = frozenset({"db_path", "around"})
 

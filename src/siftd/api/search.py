@@ -2098,10 +2098,6 @@ def search_view(
         executed_mode = "fts"
         chunks = _run_engine("fts")
     except IndexCompatError as exc:
-        # An unusable embeddings index is not a reason to refuse an answer the
-        # keyword engine can give, so hybrid degrades to fts and the caveats layer
-        # names the remedy. `--mode semantic` still raises: it explicitly asked for
-        # vector ranking, so a keyword result would answer a different question.
         if mode != "hybrid":
             raise
         executed_mode = "fts"

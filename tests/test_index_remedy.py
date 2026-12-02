@@ -26,21 +26,18 @@ DIM = 3
 BACKEND = "fastembed"
 MODEL = "bge-small"
 
-# Each condition must be reachable from a real file. Only the middle column is
-# executable by doctor fix; a configuration decision must not trigger a rebuild.
 REMEDIES = {
-    "schema-upgradable": ({"schema_version": "2"}, "siftd embed", False),
-    "schema-too-old": ({"schema_version": None}, "siftd embed --rebuild", True),
-    "schema-newer": ({"schema_version": "4"}, None, False),
-    "missing-metadata": ({"model": None}, "siftd embed --rebuild", True),
-    "backend-mismatch": ({"backend": "remote:voyage"}, None, False),
-    "model-mismatch": ({"model": "other-model"}, None, False),
-    "dimension-mismatch": ({"dimension": "99"}, None, False),
+    "schema-upgradable": ({"schema_version": "2"}, "siftd embed", False, "run"),
+    "schema-too-old": ({"schema_version": None}, "siftd embed --rebuild", True, "run"),
+    "schema-newer": ({"schema_version": "4"}, None, False, "upgrade-siftd"),
+    "missing-metadata": ({"model": None}, "siftd embed --rebuild", True, "run"),
+    "backend-mismatch": ({"backend": "remote:voyage"}, None, False, "configure"),
+    "model-mismatch": ({"model": "other-model"}, None, False, "configure"),
+    "dimension-mismatch": ({"dimension": "99"}, None, False, "configure"),
 }
 
 
 def _index(tmp_path: Path, name: str = "e.db", **overrides) -> Path:
-    """A populated index whose stored identity is current, minus ``overrides``."""
     path = tmp_path / name
     conn = open_embeddings_db(path)
     try:
@@ -91,21 +88,21 @@ def test_remedy_table_covers_every_compat_kind():
 @pytest.mark.parametrize("kind", REMEDIES)
 def test_search_status_and_doctor_agree_on_the_remedy(kind, embedding_corpus, capsys):
     db, embed = embedding_corpus
-    overrides, command, rebuilds = REMEDIES[kind]
+    overrides, command, rebuilds, resolution = REMEDIES[kind]
     _index(embed.parent, embed.name, **overrides)
     remedy = index_remedy(kind, stored_backend_config="voyage" if kind == "backend-mismatch" else None)
     assert remedy.kind == kind and remedy.command == command and remedy.rebuilds is rebuilds
+    assert remedy.resolution == resolution
     assert remedy.hint and remedy.severity in ("info", "warning")
     if kind == "schema-upgradable":
         assert "--rebuild" not in remedy.hint
-        # Doctor fix can execute this command, but it must not select a re-embed.
         from siftd.cli.data import _FIX_REGISTRY
 
         assert "Rebuild" not in _FIX_REGISTRY[command][0]
     if kind == "backend-mismatch":
         assert "embed.backend = voyage" in remedy.hint
     if command is None:
-        assert "siftd embed --rebuild" in remedy.hint  # A choice, not an instruction.
+        assert "siftd embed --rebuild" in remedy.hint
 
     with closing(open_embeddings_db(embed, read_only=True)) as conn:
         with pytest.raises(IndexCompatError) as exc:
@@ -124,11 +121,11 @@ def test_search_status_and_doctor_agree_on_the_remedy(kind, embedding_corpus, ca
     assert search["mode"] == "fts" and search["result_count"] > 0
     caveats = {finding["check"]: finding for finding in search["caveats"]}
     assert "search-degraded-unreachable" not in caveats
-    assert remedy.hint in caveats["search-index-incompatible"]["message"]
+    assert caveats["search-index-incompatible"]["hint"] == (None if command else remedy.hint)
     assert caveats["search-index-incompatible"]["fix_command"] == command
 
     report = run_json("embed", "--status")
-    if kind == "dimension-mismatch":  # Status never resolves a live backend.
+    if kind == "dimension-mismatch":
         assert report["compat"] == []
     else:
         issue, = report["compat"]
@@ -139,8 +136,8 @@ def test_search_status_and_doctor_agree_on_the_remedy(kind, embedding_corpus, ca
     finding, = run_json("doctor", "run", "embeddings-compat")["findings"]
     assert finding["context"]["kind"] == kind and finding["severity"] == remedy.severity
     assert finding["fix_command"] == command and finding["fix_available"] is (command is not None)
-    if command is None:
-        assert remedy.hint in finding["message"]
+    assert finding["hint"] == (None if command else remedy.hint)
+    assert remedy.hint not in finding["message"]
 
 
 def test_explicit_semantic_does_not_silently_fall_back(embedding_corpus, capsys):
@@ -157,7 +154,7 @@ def test_v2_upgrade_preserves_vectors_and_backfills_bridge(tmp_path, matching):
     from siftd.embeddings.indexer import IncrementalCompatError, _validate_incremental_compat
 
     with closing(open_embeddings_db(_index(tmp_path, schema_version="2"))) as conn:
-        conn.execute("DELETE FROM chunk_events")  # Faithful v2 has no bridge.
+        conn.execute("DELETE FROM chunk_events")
         conn.commit()
         before = conn.execute("SELECT embedding FROM chunks ORDER BY rowid").fetchall()
         backend = FakeBackend(BACKEND, MODEL, DIM) if matching else FakeBackend("remote:voyage")
@@ -193,18 +190,16 @@ def test_one_root_cause_without_a_live_backend_or_with_backend_drift(identity, k
 
 
 def test_no_surface_hardcodes_a_rebuild():
-    """Ratchet: the remedy string lives in one module (plus the fix registry
-    that maps commands to actions and the help text that documents the flag)."""
     import siftd
 
     root = Path(siftd.__file__).parent
     allowed = {
-        "storage/embeddings.py",  # the remedy source
-        "cli/data.py",            # _FIX_REGISTRY: command → action mapping
-        "cli/embed.py",           # --rebuild's own help/epilog
-        "cli/install.py",         # install flow's own guidance
-        "embeddings/base.py",     # docstring prose about switching backends
-        "cli/search.py",          # removed-flag note pointing at `siftd embed`
+        "storage/embeddings.py",
+        "cli/data.py",
+        "cli/embed.py",
+        "cli/install.py",
+        "embeddings/base.py",
+        "cli/search.py",
     }
     offenders = [
         str(p.relative_to(root))

@@ -1338,8 +1338,6 @@ class TestOrphanedChunksCheck:
         assert findings[0].fix_available is True
         assert findings[0].context["chunk_count"] == 1
         assert findings[0].context["conversation_count"] == 1
-        # The incremental command already prunes conversations missing from the
-        # main DB (the indexer's `to_prune` sweep) — no need for a full re-embed.
         assert findings[0].fix_command == "siftd embed"
         from siftd.cli.data import _FIX_REGISTRY
 
@@ -2232,7 +2230,7 @@ class TestDoctorDbSubcommand:
 
 
 def _noop_phase(text: str) -> None:
-    """The ``phase`` callback a fix gets from the step-log, inert under test."""
+    pass
 
 
 class TestFixFunctions:

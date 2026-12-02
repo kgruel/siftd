@@ -324,7 +324,6 @@ def embedding_awaiting_message(count: int) -> tuple[str, str]:
 
 @contextmanager
 def embedding_egress_notice(embed_db: Path | None = None) -> Iterator[None]:
-    """Disclose before a build can send content; remember only successful builds."""
     from siftd.api import egress_notice_pending, mark_egress_notified
     from siftd.output import status
 
@@ -337,10 +336,6 @@ def embedding_egress_notice(embed_db: Path | None = None) -> Iterator[None]:
 
 
 def usage_error(subject: str, *forms: str) -> int:
-    """Report a malformed invocation: one ✗ status line plus the accepted forms, on stderr.
-
-    Returns 1.
-    """
     import sys
 
     from siftd.output import status

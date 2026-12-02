@@ -903,7 +903,6 @@ class TestSearchModeWireContract:
         assert "--rebuild" not in body["error"]
 
     def test_delegated_search_preserves_literal_choice_and_accepts_legacy_peers(self, tmp_path, monkeypatch, capsys):
-        """I7: an auto-to-FTS resolution is not an explicit request for FTS."""
         import json
 
         from siftd.cli import main
@@ -921,7 +920,6 @@ class TestSearchModeWireContract:
                 assert "requested_mode" not in op.to_local()
                 seen.append(wire["requested_mode"])
                 if legacy_server:
-                    # Simulate an older server ignoring the unrecognized query field.
                     wire.pop("requested_mode")
                 response = client.get(op.path, params=wire)
                 assert response.status_code == 200, response.text
@@ -936,11 +934,10 @@ class TestSearchModeWireContract:
                 ("fts", False, False), ("auto", False, True), ("auto", True, False),
             ]:
                 assert main(["--db", str(db), "search", "--mode", requested, "alpha", "--json"]) == 0
-                out, _ = capsys.readouterr()  # The in-process HTTP server logs to stderr.
+                out, _ = capsys.readouterr()
                 assert nudged(json.loads(out)) is expected
             assert seen == ["fts", "auto", "auto"]
 
-            # An older client sends only the resolved mode; keep the pre-fix behavior.
             older_client = client.get("/api/v1/search", params={"q": "alpha", "mode": "fts"})
             assert older_client.status_code == 200
             assert nudged(older_client.json()) is False
@@ -1004,7 +1001,6 @@ class TestEventDetailRoute:
         assert body["prefix"] == shared
         assert sorted(body["matched_ids"]) == sorted(ids)
         assert body["total"] == 2
-
 
 
 class TestSearchLogWebClickLinkage:

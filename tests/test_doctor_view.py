@@ -68,10 +68,6 @@ def _findings():
 
 @pytest.mark.parametrize("reported_cols", [0, -5, 1, 10, 40, 120])
 def test_render_progress_block_survives_any_terminal_width(reported_cols, monkeypatch):
-    """The progress block renders (never raises) regardless of reported width.
-
-    Leave one column spare for terminals that wrap at the right margin.
-    """
     monkeypatch.setattr("siftd.doctor.view.term_width", lambda **_: reported_cols)
 
     block = render_progress_block(
@@ -166,6 +162,7 @@ def test_progress_panel_bar_carries_current_and_count_over_issue_feed(monkeypatc
     assert "passed" not in text
     # A clean check never gets its own feed line.
     assert "schema-version" not in text
+    assert "more" not in text  # every issue fits, so nothing is elided
 
 
 def test_progress_panel_no_issue_feed_when_clean(monkeypatch):
@@ -219,14 +216,6 @@ def test_findings_report_hides_fix_continuation_in_show_fixes_mode():
 
 @pytest.mark.parametrize("rows", [1, 2, 3, 6, 12, 24])
 def test_progress_panel_fits_the_terminal_height(rows, monkeypatch):
-    """The other axis of the no-tear invariant (the width one is above).
-
-    The live panel appended every accumulated issue with no cap, so a run with
-    many findings on a short terminal grew taller than the viewport: its top rows
-    scrolled away and the relative-addressed repaint could no longer reach them.
-    The settled report (via ``finalize``) is still complete — only the live panel
-    elides, and it says how many.
-    """
     monkeypatch.setattr("siftd.doctor.view.term_width", lambda **_: 100)
     monkeypatch.setattr("siftd.doctor.view.term_height", lambda **_: rows)
 

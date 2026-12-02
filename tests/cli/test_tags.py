@@ -71,7 +71,6 @@ class TestCmdTag:
         assert "not found" in err.lower() or "Database" in err
 
     def test_tag_no_args_shows_usage(self, test_db, capsys):
-        """A usage error is not the answer: it speaks status + forms on stderr."""
         rc = main(["--db", str(test_db), "tag"])
         assert rc == 1
         out, err = capsys.readouterr()

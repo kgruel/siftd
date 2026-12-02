@@ -105,10 +105,6 @@ def _query_event_detail(args, *, conn=None) -> int:
         print(_json.dumps(detail.to_dict(), indent=2))
         return 0
 
-    # Compact text rendering — keep it minimal; agents will use --json. The themed
-    # listing: event/conversation ids ride ds.identifier, the token line rides the
-    # metric thread, counts ride ds.metric. Colon-free accent labels via the
-    # definitions() house style — the same the conversation-detail header uses.
     from siftd.output.listing import print_definitions
     from siftd.output.theme import domain_styles
 
@@ -342,13 +338,6 @@ def _query_detail(args) -> int:
 
 
 def _emit_stats_footer(view_convs: int, view_tokens: int, corpus, corpus_tokens: int) -> None:
-    """Print the --stats view/corpus comparison as a themed metric listing.
-
-    The command's actual answer (a summary), so → stdout. Single-sources the
-    footer the empty-list and populated-list paths both show; the view/corpus
-    counts ride the ``ds.metric`` thread, consistent with the list table's
-    token/turn columns and the detail header.
-    """
     from siftd.output.listing import print_definitions
     from siftd.output.theme import domain_styles
 
