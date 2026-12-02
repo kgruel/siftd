@@ -6,6 +6,7 @@
 import { describe as group, expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { contractBlock } from './fixtures';
 import { MONO_EM, stampWidth, STAMP_PX } from '../lib/type';
 
 const UI = join(import.meta.dir, '..');
@@ -169,7 +170,7 @@ group('the core', () => {
 
   test('a step through the core touches no bed: nothing in a bed reads the turn you are on, and the line moves by a translate alone', () => {
     const tray = block(reader, 'component', 'CoreTray');
-    const beds = tray.slice(tray.indexOf('for b in beds key=b.key'), tray.indexOf('// The turn you are on: a pyrite depth line'));
+    const beds = contractBlock(tray, /^\s*for b in beds /);
     expect(beds.length).toBeGreaterThan(100);
     expect(beds).not.toContain('turnAt');
     expect(beds).not.toContain('hereTop');
@@ -187,7 +188,7 @@ group('the core', () => {
 
   test('the bed you are on is washed through a window placed on it, never cut by a computed clip, and the ruled wash keeps the ground\'s phase', () => {
     const tray = block(reader, 'component', 'CoreTray');
-    const wash = tray.slice(tray.indexOf('testId="core-wash"'), tray.indexOf('// The beds at rest, painted in one'));
+    const wash = contractBlock(tray, /^\s*view .*testId="core-wash"/);
     expect(wash).not.toContain('clip-path');
     // The window: down an upright core by top and height, along one lying across by left and width.
     expect(wash).toContain('top=(wide ? pct(hereTop) : 0) height=(wide ? pct(hereSpan) : "100%") left=(wide ? 0 : pct(hereTop)) width=(wide ? "100%" : pct(hereSpan))');

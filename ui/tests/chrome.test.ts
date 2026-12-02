@@ -7,6 +7,7 @@
 import { describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { contractBlock } from './fixtures';
 import { BAR, BAR_NARROW } from '../lib/table';
 
 const UI = join(import.meta.dir, '..');
@@ -139,7 +140,7 @@ group('the boxed keys', () => {
 
 group('the director\'s rulings', () => {
   test('the pan, the assay and (wide) the atlas are latched faces in the bar, beside the wordmark, on every route; the stage\'s head has none', () => {
-    const bar = app.slice(app.indexOf('testId="wordmark"'), app.indexOf('// The well you pour into'));
+    const bar = contractBlock(app, /^\s*header appearance="none"/);
     expect(bar).toContain('KeyLink(label="pan", href=(path("home") + query), tid="face-pan", current=(not weighing and not carding and not lost and not mapping and not fromAtlas)');
     expect(bar).toContain('KeyLink(label="assay", href=(path("assay") + query), tid="face-assay", current=(weighing or carding)');
     // The atlas is wide only, and latched in a conversation opened from it.
@@ -162,7 +163,8 @@ group('the director\'s rulings', () => {
     expect(block(app, 'TrayFront')).toContain('text "held by" class=Stamp color="ink.soft"');
     expect(block(app, 'TrayFront')).toContain('text of class=Meta color="ink.soft"');
     expect(block(app, 'TrayFront')).not.toContain('kept.ink');
-    const hint = app.slice(app.indexOf('// What the next key does'), app.indexOf('// Sound, off until switched on'));
+    const hint = contractBlock(block(app, 'Well'), /^\s*if wide and /);
+    expect(hint).toContain('KeyName(');
     expect(hint).not.toContain('class=Stamp');
   });
 
@@ -275,10 +277,11 @@ group('the list\'s edges', () => {
 
 group('the bar', () => {
   test('below 900 px the bar is two rows, so the well keeps its room: the mark, the faces, help and the count; then the well at full width', () => {
-    const bar = app.slice(app.indexOf('      header appearance="none"'), app.indexOf('// Said, not shown'));
+    const bar = contractBlock(app, /^\s*header appearance="none"/);
     // Its heights are the ones lib/table.ts lays the table under.
-    expect(bar).toContain(`height=(wide ? ${BAR} : ${BAR_NARROW})`);
-    expect(bar).toContain('flex-direction=(wide ? "row" : "column")');
+    const header = bar.split('\n', 1)[0];
+    expect(header).toContain(`height=(wide ? ${BAR} : ${BAR_NARROW})`);
+    expect(header).toContain('flex-direction=(wide ? "row" : "column")');
     // One well, written once (a component), in the row on a wide window and as the second row on a narrow one.
     const wells = [...bar.matchAll(/Well\(([^\n]*)\)/g)].map((m) => m[1]!);
     expect(wells.length).toBe(2);
