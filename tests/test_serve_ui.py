@@ -108,9 +108,11 @@ class TestStaticHost:
         assert r.status_code == 404
         assert r.json() == {"error": "not found"}
 
-    def test_an_unknown_api_path_never_answers_with_the_shell(self, client):
-        r = client.get("/api/v1/nowhere", headers={"accept": "text/html"})
+    @pytest.mark.parametrize("path", ["/api/v1/nowhere", "/api/nowhere"])
+    def test_an_unknown_api_path_never_answers_with_the_shell(self, client, path):
+        r = client.get(path, headers={"accept": "text/html"})
         assert r.status_code == 404
+        assert r.headers["content-type"].startswith("application/json")
         assert SHELL not in r.text
 
     @pytest.mark.parametrize("path", [
