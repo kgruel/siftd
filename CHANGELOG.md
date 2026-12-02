@@ -7,12 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading
+
+No schema change; the embeddings index stays at v3. Mixed versions interoperate in
+both directions: a newer client sends `requested_mode` on delegated search, which an
+older server ignores, and a newer server falls back for older clients.
+
+Scripts that parse terminal output should check:
+
+- **Live progress, notices, and terminal caveats moved to stderr**; stdout carries
+  only the answer, including the settled `doctor` report.
+- **A closed pipe exits 141** (Ctrl+C exits 130). `set -o pipefail` treats `siftd … | head` as a failure.
+- **Table headers are lowercase** with spaces (`tool calls`, not `TOOL_CALLS`).
+  `--format markdown` and `--json` are unchanged.
+- **The default theme is `auto`** (Day or Night by terminal background). Set
+  `ui.theme = "obsidian"` for the previous colours.
+- `on_progress` consumers: `ProgressEvent.message` is now the current phase and
+  clears when an event omits it.
+
 ### Added
 
 - Added global `--color auto|always|never` and `SIFTD_ASCII` / `ui.ascii` overrides. `--color always` takes precedence over `NO_COLOR`.
 - Added Day and Night terminal palettes matching the web UI, with colors that identify a model's lab. `SIFTD_DEBUG_THEME=1` shows the auto-detection result and timing.
 - Added live progress to database maintenance, backfill, embedding builds, and ingest rebuilds; ingest now also shows setup and auto-index phases.
 - Push and pull show transfer phases; `doctor fix` shows the current phase of long-running fixes. Ingest, embed, push, pull, and doctor fix report elapsed time.
+- `doctor --json` findings and the caveats in search/query/serve JSON gain a `hint`
+  field for remediation prose with no single command to run (`null` otherwise).
 
 ### Changed
 
@@ -35,7 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Embedding fixes disclose first remote egress before sending content. Incremental builds prune orphaned chunks even if an interrupted build never recorded their completion.
 - Search, embed status, and doctor agree on embeddings remedies: compatible older indexes upgrade in place, orphaned chunks prune incrementally, and config mismatches do not recommend a blind rebuild.
 - Hybrid search falls back to keyword search with a specific recovery hint; explicit semantic search still errors and retains the remedy in its HTTP error text.
-- Explicit FTS requests, including delegated ones, no longer get an embeddings-install nudge.
+- Explicit FTS requests, including delegated ones, no longer get an embeddings-install nudge. Delegated search now sends the requested mode (`requested_mode`) alongside the resolved one.
 - `config get` returns defaults for unset keys, including the XDG-resolved database path. Validation recognizes the sync cursor keys siftd writes.
 - `peek`, `query`, and `adapters` shed optional columns on narrow terminals. `db stats` aligns workspace counts, shortens paths, and omits missing adapter log formats.
 - `adapters` consistently shortens home paths, `peek` pluralizes exchanges correctly, and `--version` uses ASCII separators in ASCII mode.
