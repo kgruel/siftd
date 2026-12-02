@@ -141,7 +141,7 @@ component XRay
           for t in xray.tops key=t.turn
             view position="absolute" left=0 right=(t.kind == "away" ? "auto" : 0) width=(t.kind == "away" ? xray.lanes.topsW : "auto") top=t.y height=1
               background-color="ink.soft" pointer-events="none" aria-hidden=true testId=`xray-top-${t.turn}`
-            text t.name class=Stamp color="ink" position="absolute" left=0 top=(t.y + 2 > xray.h - 14 ? t.y - 13 : t.y + 2) pointer-events="none"
+            text t.name class=Stamp color="ink" position="absolute" testId=`xray-top-name-${t.turn}` left=0 top=(t.y + 2 > xray.h - 14 ? t.y - 13 : t.y + 2) pointer-events="none"
               white-space="nowrap" aria-hidden=true
           if xray.mid.length > 0
             view position="absolute" bottom="100%" left=0 height="100%" width="calc(100% + 83px)" pointer-events="none" aria-hidden=true

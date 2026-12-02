@@ -609,7 +609,7 @@ test "a compaction is a formation top on the log"
   tap "xray-key"
   clock data
   clock settle
-  expect tree has "xray-top-1"
+  expect text "xray-top-name-1" == "COMPACTED"
 
 // Exact unsets a computed style a row does not take and says so only in its journal (the core's wash was cut by a
 // computed clip that was refused, so every bed was washed). The probe reads the journal: nothing the views bind is
