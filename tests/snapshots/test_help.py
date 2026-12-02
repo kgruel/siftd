@@ -33,33 +33,13 @@ pytest_configure hook that sets syrupy's snapshot_dirname before session start.
 See also: docs/guides/snapshot-policy.md
 """
 
-import importlib.util
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
-_GEN_DOCS = Path(__file__).resolve().parents[2] / "scripts" / "gen_docs.py"
-
-
-def _load_gen_docs():
-    spec = importlib.util.spec_from_file_location("gen_docs", _GEN_DOCS)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-gen_docs = _load_gen_docs()
-
-# Get home directory for path normalization (works across different machines/CI)
-HOME = os.path.expanduser("~")
-
-
-def run_siftd(*args: str) -> str:
+def run_siftd(cwd, *args: str) -> str:
     """Run siftd and return stdout.
 
     Through **this interpreter**, not `uv run`: argparse's rendering varies by
@@ -75,14 +55,18 @@ def run_siftd(*args: str) -> str:
     rendered usage does not depend on argv[0].
     """
     # Set fixed terminal width for consistent argparse formatting
-    env = gen_docs.env_without_user_config(os.environ)
-    env["COLUMNS"] = "80"
+    env = {**os.environ, "HOME": ".snapshot123", "COLUMNS": "80"}
+    # Use a display-only HOME so the default path wraps identically on all hosts.
+    # If a lookup ever occurs, its relative path stays in the sandbox cwd.
+    env.pop("XDG_DATA_HOME", None)
+    env.pop("XDG_CONFIG_HOME", None)
     result = subprocess.run(
         [sys.executable, "-c", "from siftd.cli import main; raise SystemExit(main())", *args],
         capture_output=True,
         text=True,
         timeout=30,
         env=env,
+        cwd=cwd,
     )
     # Guard against an argparse error (exit 2, message on stderr, empty stdout)
     # masquerading as a passing empty snapshot — every --help here must succeed.
@@ -92,9 +76,10 @@ def run_siftd(*args: str) -> str:
     # The brand masthead bakes the running version into root --help; normalize it
     # so a version bump doesn't churn the snapshot (this pins help STRUCTURE, not
     # the version number — the same reason HOME is normalized to ~).
-    from siftd.cli._common import _get_version
+    from importlib.metadata import version
 
-    return result.stdout.replace(f"siftd {_get_version()}", "siftd X.Y.Z")
+    assert result.stderr == ""
+    return result.stdout.replace(f"siftd {version('siftd')}", "siftd X.Y.Z").replace(".snapshot123/", "~/")
 
 
 # All top-level subcommands to test. (path/status/workspaces are NOT here — they
@@ -136,34 +121,29 @@ BRANCH_SUBCOMMANDS = [
 class TestHelpSnapshots:
     """Snapshot test all --help outputs to catch unintended drift."""
 
-    def test_root_help(self, snapshot):
+    def test_root_help(self, snapshot, tmp_path):
         """Test root siftd --help output."""
-        stdout = run_siftd("--help")
-        normalized = stdout.replace(HOME, "~")
-        assert normalized == snapshot
+        stdout = run_siftd(tmp_path, "--help")
+        assert stdout == snapshot
 
     @pytest.mark.parametrize("subcommand", SUBCOMMANDS)
-    def test_subcommand_help(self, subcommand, snapshot):
+    def test_subcommand_help(self, subcommand, snapshot, tmp_path):
         """Test each subcommand's --help output."""
-        stdout = run_siftd(subcommand, "--help")
-        normalized = stdout.replace(HOME, "~")
-        assert normalized == snapshot
+        stdout = run_siftd(tmp_path, subcommand, "--help")
+        assert stdout == snapshot
 
     @pytest.mark.parametrize("parent,sub", BRANCH_SUBCOMMANDS)
-    def test_branch_subcommand_help(self, parent, sub, snapshot):
+    def test_branch_subcommand_help(self, parent, sub, snapshot, tmp_path):
         """Branch sub-verb --help renders through the same grammar one level down."""
-        stdout = run_siftd(parent, sub, "--help")
-        normalized = stdout.replace(HOME, "~")
-        assert normalized == snapshot
+        stdout = run_siftd(tmp_path, parent, sub, "--help")
+        assert stdout == snapshot
 
-    def test_db_restore_help(self, snapshot):
+    def test_db_restore_help(self, snapshot, tmp_path):
         """siftd db restore --help includes --dry-run."""
-        stdout = run_siftd("db", "restore", "--help")
-        normalized = stdout.replace(HOME, "~")
-        assert normalized == snapshot
+        stdout = run_siftd(tmp_path, "db", "restore", "--help")
+        assert stdout == snapshot
 
-    def test_db_receive_help(self, snapshot):
+    def test_db_receive_help(self, snapshot, tmp_path):
         """siftd db receive --help includes --dry-run."""
-        stdout = run_siftd("db", "receive", "--help")
-        normalized = stdout.replace(HOME, "~")
-        assert normalized == snapshot
+        stdout = run_siftd(tmp_path, "db", "receive", "--help")
+        assert stdout == snapshot

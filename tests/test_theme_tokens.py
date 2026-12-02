@@ -1,70 +1,46 @@
-"""Parity: the CLI's copy of the web identity's tokens equals ``ui/app.tamber``."""
-
-from __future__ import annotations
+"""The terminal's copied tokens track the Sieve UI's light/dark colours."""
 
 import os
 import re
 from pathlib import Path
 
-import pytest
+from siftd.output.theme import WEB_TOKENS
 
-from siftd.output.theme import WEB_TOKENS, Pair
+# Verbatim excerpt from ui/app.tamber at 06284fd6, for checkouts without the UI.
+# If the UI ships a new palette, refresh this excerpt with its token declarations.
+_WEB_TOKEN_EXCERPT = """
+  ink = light-dark(#131f2e, #eaf0f6)
+  ink.soft = light-dark(#3d4b5c, #becde1)
+  ink.mute = light-dark(#566270, #a8bbd3)
+  ink.faint = light-dark(#8b949e, #415978)
+  kept = light-dark(#ad7408, #f4be42)
+  kept.ink = light-dark(#7d5402, #f4be42)
+  moss = light-dark(#4a6718, #9edcae)
+  line.strong = light-dark(#131f2e, #406291)
+  ore.clay = light-dark(#bc533b, #e6836b)
+  ore.jade = light-dark(#1d716b, #54c6bd)
+  ore.lapis = light-dark(#2658a8, #61a2ea)
+  ore.slate = light-dark(#6f7e8d, #77889b)
+"""
 
-# ``  ink.soft = light-dark(#3d4b5c, #becde1)`` — the Day value first.
-_TOKEN_RE = re.compile(
-    r"^\s*([A-Za-z][\w.]*)\s*=\s*light-dark\(\s*(#[0-9a-fA-F]{6})\s*,\s*(#[0-9a-fA-F]{6})\s*\)",
-    re.MULTILINE,
-)
 
-
-def tamber_path() -> Path | None:
-    override = os.environ.get("SIFTD_UI_TAMBER")
-    if override:
-        path = Path(override)
-        return path if path.is_file() else None
-    path = Path(__file__).resolve().parents[1] / "ui" / "app.tamber"
-    return path if path.is_file() else None
-
-
-def parse_tamber_tokens(text: str) -> dict[str, Pair]:
+def _read_tokens(text: str) -> dict[str, tuple[str, str]]:
     return {
-        name: Pair(day.lower(), night.lower())
-        for name, day, night in _TOKEN_RE.findall(text)
+        name: (day.lower(), night.lower()) for name, day, night in re.findall(
+            r"^\s*([A-Za-z][\w.]*)\s*=\s*light-dark\(\s*(#[0-9a-fA-F]{6})\s*,\s*"
+            r"(#[0-9a-fA-F]{6})\s*\)",
+            text, re.MULTILINE,
+        )
     }
 
 
 def test_copied_tokens_match_the_web_source():
-    path = tamber_path()
-    if path is None:
-        pytest.skip("ui/app.tamber not in this checkout (the web tree lives on its own branch)")
-    tokens = parse_tamber_tokens(path.read_text(encoding="utf-8"))
-    assert tokens, f"no light-dark() tokens parsed from {path} — the format changed"
-    missing = sorted(set(WEB_TOKENS) - set(tokens))
-    assert not missing, f"{path} no longer declares: {', '.join(missing)}"
-    drifted = {
-        name: (copied, tokens[name])
-        for name, copied in WEB_TOKENS.items()
-        if tuple(c.lower() for c in copied) != tokens[name]
-    }
-    assert not drifted, (
-        "theme.WEB_TOKENS has drifted from ui/app.tamber (copied vs source): "
-        + "; ".join(f"{n}: {c} != {s}" for n, (c, s) in drifted.items())
-    )
-
-
-def test_the_parser_reads_the_tamber_format():
-    sample = """tamber assay
-
-theme
-  AccentColor = light-dark(#7d5402, #f4be42)
-  ink.soft = light-dark(#3d4b5c, #becde1)
-  // a comment line
-  kept.wash = light-dark(#e8dfc5, #2a2715)
-  ore.clay = light-dark(#bc533b, #e6836b)
-"""
-    assert parse_tamber_tokens(sample) == {
-        "AccentColor": Pair("#7d5402", "#f4be42"),
-        "ink.soft": Pair("#3d4b5c", "#becde1"),
-        "kept.wash": Pair("#e8dfc5", "#2a2715"),
-        "ore.clay": Pair("#bc533b", "#e6836b"),
-    }
+    path = Path(__file__).resolve().parents[1] / "ui" / "app.tamber"
+    override = os.environ.get("SIFTD_UI_TAMBER")
+    if override:
+        path = Path(override)
+    excerpt = _read_tokens(_WEB_TOKEN_EXCERPT)
+    tokens = _read_tokens(path.read_text(encoding="utf-8")) if override or path.is_file() else excerpt
+    assert WEB_TOKENS.keys() >= excerpt.keys()
+    assert WEB_TOKENS.keys() <= tokens.keys()
+    assert WEB_TOKENS == {name: tokens[name] for name in WEB_TOKENS}

@@ -21,11 +21,13 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import io
+import re
 
 import pytest
 from painted import use_theme
 from painted.core._text_width import display_width
 
+from siftd.cli import main
 from siftd.output import help as help_mod
 from siftd.output.help import (
     HelpPage,
@@ -129,26 +131,20 @@ def test_branch_yields_command_group_and_footer():
     assert page.footer and page.footer.startswith("Run 'siftd db <command> --help'")
 
 
-def test_root_carries_lane_command_groups_with_one_liners():
-    from siftd.cli import _LANES, _PLUMBING, _build_parser
-
-    root = _build_parser()
-    page = HelpPage.from_argparse(
-        root, version="9.9.9", summary="S", lanes=_LANES, hidden=tuple(sorted(_PLUMBING))
-    )
-    assert page.version == "9.9.9"
-    lane_groups = {g.label: g for g in page.groups if g.is_command}
-    assert {"EXPLORE", "CURATE", "MAINTAIN"} <= set(lane_groups)
-    explore_names = {c.name for c in lane_groups["EXPLORE"].commands}
-    assert {"query", "search"} <= explore_names
-    query_row = next(c for c in lane_groups["EXPLORE"].commands if c.name == "query")
-    assert query_row.help
-    option_groups = [g for g in page.groups if not g.is_command]
-    assert option_groups
-    db_tokens = {o.token for g in option_groups for o in g.options}
-    assert "--db" in db_tokens
-    assert page.hidden and "register" in page.hidden
-    assert page.config_hint and "ui.theme" in page.config_hint
+def test_root_help_lists_lanes_with_descriptions_and_config_hint(
+    terminal_streams, capsys, monkeypatch,
+):
+    terminal_streams()
+    monkeypatch.setenv("COLUMNS", "100")
+    assert main([]) == 0
+    out, err = capsys.readouterr()
+    explore = out.split("EXPLORE", 1)[1].split("CURATE", 1)[0]
+    assert "query" in explore and "search" in explore
+    assert "List and filter conversations" in explore
+    assert "MAINTAIN" in out
+    assert "--db" in out and "ui.theme" in out
+    assert "register" in out
+    assert err == ""
 
 
 # --- usage parsing & packing ----------------------------------------------
@@ -251,44 +247,39 @@ def test_generated_layout_never_exceeds_width(width, monkeypatch):
             assert display_width(line) <= width, f"{name}@{width}: {line!r}"
 
 
-_WIDTH_ALLOWLIST: dict[int, set[str]] = {
-    60: set(),
-}
+def _read_cli_help(path, capsys):
+    with pytest.raises(SystemExit) as result:
+        main([*path, "--help"])
+    assert result.value.code == 0
+    out, err = capsys.readouterr()
+    assert "usage:" in out and err == ""
+    return out
 
 
-def _walk_parsers(parser, path):
-    yield path, parser
-    sub_action = next(
-        (a for a in parser._actions if isinstance(a, argparse._SubParsersAction)),
-        None,
-    )
-    if sub_action:
-        for name, child in sub_action.choices.items():
-            yield from _walk_parsers(child, (*path, name))
+def _listed_help_paths(capsys, path=()):
+    yield path
+    out = _read_cli_help(path, capsys)
+    command_groups = re.findall(r"^(?:EXPLORE|CURATE|MAINTAIN|COMMANDS)\n((?:  [^\n]*\n)+)", out, re.M)
+    for group in command_groups:
+        for command in re.findall(r"^  ([a-z][a-z0-9-]*) {2,}", group, re.M):
+            yield from _listed_help_paths(capsys, (*path, command))
+    if not path:
+        advanced = out.split("Advanced (hidden): ", 1)[1].strip()
+        for command in advanced.split(", "):
+            assert re.fullmatch("[a-z][a-z0-9-]*", command)
+            yield from _listed_help_paths(capsys, (command,))
 
 
 @pytest.mark.parametrize("width", [60, 80])
-def test_every_parser_help_fits_width(width, monkeypatch):
-    from siftd.cli import _LANES, _PLUMBING, _build_parser
-
+def test_every_command_help_fits_width(width, terminal_streams, monkeypatch, capsys):
+    terminal_streams()
+    monkeypatch.setenv("COLUMNS", "120")
+    paths = list(_listed_help_paths(capsys))
+    assert {(), ("search",), ("db", "remote", "add"), ("register",)} <= set(paths)
     monkeypatch.setenv("COLUMNS", str(width))
-    monkeypatch.delenv("NO_COLOR", raising=False)
-    allowed = _WIDTH_ALLOWLIST.get(width, set())
-    root = _build_parser()
-    for path, parser in _walk_parsers(root, ("siftd",)):
-        is_root = path == ("siftd",)
-        page = HelpPage.from_argparse(
-            parser,
-            version="9.9.9" if is_root else None,
-            summary="S" if is_root else None,
-            lanes=_LANES if is_root else None,
-            hidden=tuple(sorted(_PLUMBING)) if is_root else (),
-        )
-        text = render_help(page, stream=io.StringIO())
-        for line in text.split("\n"):
-            if display_width(line) <= width or line in allowed:
-                continue
-            pytest.fail(f"{' '.join(path)}@{width}: {len(line)!r} wide: {line!r}")
+    for path in paths:
+        for line in _read_cli_help(path, capsys).splitlines():
+            assert display_width(line) <= width, f"{path}@{width}: {line!r}"
 
 
 def test_no_trailing_whitespace(monkeypatch):

@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 232 | 3986 |
+| `tests/` | 232 | 3983 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 22 | 111 |
 | `tests/cli/` | 32 | 712 |
@@ -179,7 +179,7 @@ docstring so its row is meaningful.
 | [test_detail_tokens.py](test_detail_tokens.py) | 7 | The conversation detail reports tokens the way the listing (the usage rollup) does. |
 | [test_dispatch.py](test_dispatch.py) | 6 | Tests for siftd.api.dispatch — Operation IR and execution. |
 | [test_doctor.py](test_doctor.py) | 123 | Tests for the doctor module. |
-| [test_doctor_freelist_edges.py](test_doctor_freelist_edges.py) | 1 | — |
+| [test_doctor_freelist_edges.py](test_doctor_freelist_edges.py) | 1 | Doctor reports space callers could reclaim from a real SQLite freelist. |
 | [test_doctor_view.py](test_doctor_view.py) | 13 | Tests for the painted doctor progress view (siftd/doctor/view.py). |
 | [test_domain_conversation.py](test_domain_conversation.py) | 3 | ``Conversation`` keeps the positional constructor v1 adapters were written against. |
 | [test_embeddings.py](test_embeddings.py) | 20 | Tests for the embeddings subsystem. |
@@ -252,7 +252,7 @@ docstring so its row is meaningful.
 | [test_output_help.py](test_output_help.py) | 24 | Unit tests for siftd.output.help — the one help grammar. |
 | [test_output_narrative.py](test_output_narrative.py) | 9 | — |
 | [test_output_painted_bridge_edges.py](test_output_painted_bridge_edges.py) | 2 | — |
-| [test_output_terminal.py](test_output_terminal.py) | 4 | Terminal policies not exercised at the CLI boundary: stream choice and reset. |
+| [test_output_terminal.py](test_output_terminal.py) | 4 | Terminal policy as observed by help readers and stream-dimension callers. |
 | [test_output_terminal_fmt.py](test_output_terminal_fmt.py) | 1 | — |
 | [test_painted_bridge.py](test_painted_bridge.py) | 1 | — |
 | [test_peek.py](test_peek.py) | 48 | Tests for the peek module. |
@@ -337,10 +337,10 @@ docstring so its row is meaningful.
 | [test_tags_temporal.py](test_tags_temporal.py) | 5 | Tests for list_tags temporal filtering. |
 | [test_target_ref.py](test_target_ref.py) | 27 | Tests for TargetRef — the unified parse → resolve → alias tag-target layer. |
 | [test_temporal_weighting.py](test_temporal_weighting.py) | 17 | Tests for temporal weighting in search.py. |
-| [test_terminal_bg.py](test_terminal_bg.py) | 12 | OSC 11 coverage at the parser, tty exchange, and real CLI help boundaries. |
-| [test_theme.py](test_theme.py) | 5 | Palette role invariants and the selectable Day, Night, Obsidian and Nord identities. |
+| [test_terminal_bg.py](test_terminal_bg.py) | 11 | OSC 11 coverage at the parser, tty exchange, and real CLI help boundaries. |
+| [test_theme.py](test_theme.py) | 4 | Palette role invariants and the selectable Day, Night, Obsidian and Nord identities. |
 | [test_theme_contrast.py](test_theme_contrast.py) | 3 | Contrast ratchet for the bath palettes — APCA Lc, not WCAG. |
-| [test_theme_tokens.py](test_theme_tokens.py) | 2 | Parity: the CLI's copy of the web identity's tokens equals ``ui/app.tamber``. |
+| [test_theme_tokens.py](test_theme_tokens.py) | 1 | The terminal's copied tokens track the Sieve UI's light/dark colours. |
 | [test_tool_alias_upgrade.py](test_tool_alias_upgrade.py) | 4 | A declared tool alias takes over from the self-alias an earlier ingest created. |
 | [test_tool_presenters.py](test_tool_presenters.py) | 39 | Tests for painted bridge tool-specific presenters and fidelity integration. |
 | [test_transcript_tags.py](test_transcript_tags.py) | 3 | WS3: element tag chips in CLI conversation-detail transcripts. |

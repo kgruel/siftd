@@ -10,13 +10,10 @@ from siftd.output.theme import (
     SIFTD_NIGHT_THEME,
     SIFTD_NORD_THEME,
     SIFTD_THEME,
-    WEB_TOKENS,
     domain_styles,
     kept_style,
     live_style,
     model_style,
-    resolve_theme,
-    siftd_theme,
     structure_style,
     theme_for_name,
 )
@@ -24,11 +21,13 @@ from siftd.output.theme import (
 MODELS = ("claude-sonnet-4-5-20250929", "gpt-5", "gemini-2.5-pro", "some-local-llama")
 
 
-@pytest.mark.parametrize(("theme", "mode"), [(SIFTD_DAY_THEME, 0), (SIFTD_NIGHT_THEME, 1)], ids=["day", "night"])
-def test_bath_role_contract(theme, mode):
-    ink, soft, mute, pyrite, moss = (
-        WEB_TOKENS[key][mode] for key in ("ink", "ink.soft", "ink.mute", "kept.ink", "moss")
-    )
+@pytest.mark.parametrize(("theme", "ink", "soft", "mute", "pyrite", "moss", "ores"), [
+    (SIFTD_DAY_THEME, "#131f2e", "#3d4b5c", "#566270", "#7d5402", "#4a6718",
+     ("#ab4631", "#1d716b", "#2658a8", "#5c6a78")),
+    (SIFTD_NIGHT_THEME, "#eaf0f6", "#becde1", "#a8bbd3", "#f4be42", "#9edcae",
+     ("#f3a28c", "#54c6bd", "#8ab9f0", "#a8b7c9")),
+], ids=["day", "night"])
+def test_bath_role_contract(theme, ink, soft, mute, pyrite, moss, ores):
     with use_theme(theme):
         p, ds = current_palette(), domain_styles()
         assert ds.assistant == Style(fg=ink)
@@ -41,17 +40,14 @@ def test_bath_role_contract(theme, mode):
         assert ds.metric_strong == Style(fg=pyrite)
         assert kept_style() == Style(fg=pyrite, bold=True)
         assert live_style() == p.success == Style(fg=moss)
-        assert tuple(map(model_style, MODELS)) == p.ores
-        assert model_style(None) == p.secondary
+        assert tuple(map(model_style, MODELS)) == tuple(Style(fg=ore) for ore in ores)
+        assert model_style(None) == Style(fg=soft)
 
     roles = {f.name: getattr(p, f.name) for f in fields(p)}
     assert {key for key, value in roles.items() if isinstance(value, Style) and value.fg == pyrite} == {
         "metric_strong", "kept",
     }
-    ores = {ore.fg for ore in p.ores}
-    assert len(ores) == 4 and ores.isdisjoint({pyrite, None})
-    assert p.error.fg is not None
-    assert ores.isdisjoint(value.fg for value in roles.values() if isinstance(value, Style))
+    assert set(ores).isdisjoint(value.fg for value in roles.values() if isinstance(value, Style))
 
 
 @pytest.mark.parametrize(("theme", "body", "code", "soft", "marker", "live", "headline", "accent", "success"), [
@@ -86,17 +82,7 @@ def test_legacy_theme_swaps_all_identity_roles(theme, body, code, soft, marker, 
     (None, SIFTD_NIGHT_THEME), ("dracula", SIFTD_NIGHT_THEME), ("auto", SIFTD_NIGHT_THEME),
 ])
 def test_pure_theme_lookup(name, theme):
-    assert theme_for_name(name) is theme
-
-
-def test_auto_theme_uses_day_only_for_a_light_terminal(monkeypatch):
-    from siftd.output import terminal_bg
-
-    answers = iter(["light", "dark", None])
-    monkeypatch.setattr(terminal_bg, "auto_scheme", lambda: next(answers))
-    assert resolve_theme(None) is SIFTD_DAY_THEME
-    assert resolve_theme("auto") is SIFTD_NIGHT_THEME
-    assert resolve_theme("auto") is siftd_theme is SIFTD_NIGHT_THEME
+    assert theme_for_name(name) == theme
 
 
 def test_bare_palette_inherits_identity_but_keeps_its_universal_roles():

@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from datetime import timedelta, timezone
 
+import pytest
+
 from siftd.output.common import (
     fmt_ago,
     fmt_bytes,
@@ -118,36 +120,23 @@ def test_fmt_ago_rolls_over_to_days():
     assert fmt_ago(23 * 3600) == "23h ago"
 
 
-def test_fmt_duration_is_monotone_at_rollovers_and_round_trips_to_display_precision():
-    units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
-    samples = sorted({0, 48, 90, 48663, 3 * 3600 + 86400, 2 * 86400}
-                     | {edge + offset for edge in (60, 3600, 86400) for offset in range(-3, 4)})
-    rendered = []
-    for seconds in samples:
-        text = fmt_duration(seconds)
-        parts = [(int(word[:-1]), units[word[-1]]) for word in text.split()]
-        assert 1 <= len(parts) <= 2 and all(value > 0 for value, _ in parts[1:])
-        assert parts[0][1] == max(unit for unit in units.values() if unit <= max(seconds, 1))
-        precision = {1: 1, 60: 1, 3600: 60, 86400: 3600}[parts[0][1]]
-        decoded = sum(value * unit for value, unit in parts)
-        assert 0 <= seconds - decoded < precision, (seconds, text)
-        rendered.append(decoded)
-    assert rendered == sorted(rendered)
+@pytest.mark.parametrize(("seconds", "expected"), [
+    (0, "0s"), (59.9, "59s"), (60, "1m"), (90, "1m 30s"),
+    (3599, "59m 59s"), (3600, "1h"), (3661, "1h 1m"),
+    (86399, "23h 59m"), (86400, "1d"), (97259, "1d 3h"),
+])
+def test_fmt_duration_uses_the_two_largest_units_and_truncates(seconds, expected):
+    assert fmt_duration(seconds) == expected
 
 
-def test_fmt_bytes_is_monotone_at_rollovers_and_round_trips_to_display_precision():
-    units = {unit: 1024**i for i, unit in enumerate(("B", "KiB", "MiB", "GiB", "TiB"))}
-    samples = sorted({0, 954_408_960} | {edge + offset for edge in units.values() for offset in range(-3, 4)})
-    rendered = []
-    for count in samples:
-        value, unit = fmt_bytes(count).split()
-        scale = units[unit]
-        assert scale == max(scale for scale in units.values() if scale <= max(count, 1))
-        decoded = float(value) * scale
-        assert abs(decoded - count) <= (0 if unit == "B" else scale / 20)
-        rendered.append(decoded)
-    assert rendered == sorted(rendered)
-    assert fmt_bytes(954_408_960) == "910.2 MiB"
+@pytest.mark.parametrize(("count", "expected"), [
+    (0, "0 B"), (1023, "1023 B"), (1024, "1.0 KiB"),
+    (1536, "1.5 KiB"), (1048575, "1024.0 KiB"), (1048576, "1.0 MiB"),
+    (954408960, "910.2 MiB"), (1073741824, "1.0 GiB"),
+    (1099511627776, "1.0 TiB"), (1125899906842624, "1024.0 TiB"),
+])
+def test_fmt_bytes_uses_binary_units_to_one_decimal_place(count, expected):
+    assert fmt_bytes(count) == expected
 
 
 # --- fmt_model ---
