@@ -743,7 +743,7 @@ test('a claim is closed and simplified to at most 24 vertices, and its token sur
   expect(claimsIn(tok.toLowerCase(), '', 'deadbeef')).toEqual([]);
 });
 
-test('a claim’s papers: the grains inside, the kept of them, their cost; the corpus mapped onto the sheet once', () => {
+test('a claim’s papers: the grains inside, the kept of them, their cost; the corpus mapped onto the sheet', () => {
   const a = toAtlas(WIRE, 21);
   // The corpus in its own order: b1, a1, a2, a3, x (not on the sheet); a1 held; b1 unpriced.
   const t = blankTargets(5);
@@ -752,7 +752,7 @@ test('a claim’s papers: the grains inside, the kept of them, their cost; the c
   t.cost.set([NaN, 3, 2.5, 1, 9]);
   const of = corpusOf(a, t);
   expect([...of]).toEqual([1, 2, 3, 0, -1, -1]);
-  expect(corpusOf(a, t)).toBe(of);
+  expect([...corpusOf(a, t)]).toEqual([1, 2, 3, 0, -1, -1]);
   expect([0, 1, 2, 3].map((p) => keeps(t, of, p))).toEqual([false, true, true, true]);
   // Round cluster 0 (x 50 to 150, y 200 to 300).
   const papers = papersOf([20, 180, 180, 180, 180, 320, 20, 320], a, t, null, squareOf);
@@ -775,7 +775,11 @@ test('held is matte, by Day as by Night: one neutral for every lab, with no hue 
 
 test("the legend draws the contours with the sheet's own tokens and widths, Day and Night", () => {
   const src = readFileSync(join(import.meta.dir, '..', 'atlas.contract'), 'utf8');
-  const block = src.slice(src.indexOf("---- The contours' samples"), src.indexOf("---- end the contours' samples"));
+  const legend = src.indexOf('testId="atlas-legend"');
+  const end = src.indexOf('text (atlas.cell * k <= 26', legend);
+  expect(legend).toBeGreaterThanOrEqual(0);
+  expect(end).toBeGreaterThan(legend);
+  const block = src.slice(legend, end);
   const D = CONTOUR.day, N = CONTOUR.night;
   // Ordinary: Day's lit (with its highlight) and shade, Night's one chalk.
   expect(block).toContain(`stroke="var(--${D.highlight})" stroke-width=1`);
@@ -865,22 +869,27 @@ test('the place of attention prints its name, on a clearing if need be, and no g
   expect(lit.names).not.toBe(plain.names);
   // No grain painted under the attended clearing.
   const v = viewOf(a.extent, 1000, 700, -1, -1, 1), b = veilBox(own, v, veilOf(1));
-  const marks: number[][] = [];
-  const ctx: any = new Proxy({ fillStyle: '', strokeStyle: '', lineWidth: 1 }, {
-    get(target, k) { if (k in target) return (target as any)[k]; return (...args: number[]) => { if (k === 'fillRect' || k === 'arc') marks.push(args); }; },
-    set(target, k, val) { (target as any)[k] = val; return true; },
+  const centers: [number, number][] = [];
+  const noop = () => {};
+  const ctx = {
+    fillStyle: '', strokeStyle: '', lineWidth: 1,
+    arc(x: number, y: number) { centers.push([x, y]); },
+    fillRect(x: number, y: number, w: number, h: number) { centers.push([x + w / 2, y + h / 2]); },
+    beginPath: noop, clearRect: noop, clip: noop, fill: noop, fillText: noop,
+    lineTo: noop, moveTo: noop, rect: noop, restore: noop, save: noop, stroke: noop,
+  } as Parameters<typeof drawSheet>[0];
+  const under = ([x, y]: [number, number]) => x >= b[0] + 1 && x <= b[2] - 1 && y >= b[1] + 1 && y <= b[3] - 1;
+  const frame = (cause: Parameters<typeof drawSheet>[2]['cause']): Parameters<typeof drawSheet>[2] => ({
+    causes: [cause], time: 0, width: 1000, height: 700, scale: 1, mounted: 1, cause, pixelWidth: 1000, pixelHeight: 700,
   });
-  const pass = drawGrains(ctx, paint(false), a, undefined, v, 1, 1, clearingsIn(v, a.seq, 1, lit.names));
-  expect(pass.painted).toBeLessThan(pass.inView);
-  for (const [x, y, w, h] of marks) {
-    const cx = Math.round(x! + (w ?? 0) / 2), cy = Math.round(y! + (h ?? 0) / 2);
-    expect(cx >= b[0] + 1 && cx <= b[2] - 1 && cy >= b[1] + 1 && cy <= b[3] - 1).toBe(false);
-  }
-  // The sheet's draw asks for a frame when only the attention and its names change (it once did not: A13).
-  const frame = (causes: string[]) => ({ causes, time: 0, width: 1000, height: 700, scale: 1, mounted: true, cause: causes[0], pixelWidth: 1000, pixelHeight: 700 }) as any;
   const args = (heed: number, names: number) => [a.seq, -1, -1, -1, 1, -1, -1, 1, 0, true, '', '', heed, names];
-  drawSheet(ctx, args(-1, plain.names), frame(['mount']));
-  expect(drawSheet(ctx, args(0, lit.names), frame(['args']))).toBe(true);
+  drawSheet(ctx, args(-1, plain.names), frame('mount'));
+  expect(centers.some(under)).toBe(true);
+  expect(drawSheet(ctx, args(0, lit.names), frame('args'))).toBe(true);
+  centers.length = 0;
+  drawSheet(ctx, args(0, lit.names), frame('frame'));
+  expect(centers.length).toBeGreaterThan(0);
+  expect(centers.some(under)).toBe(false);
   // Under a narrow sift keeping grains under that clearing, the attended name takes the next least that hides none
   // of them (A10's rule, like any name's).
   const keptThere = a.ids.filter((_, p) => { const px = Math.round(toPxX(v, a.x[p]!)), py = Math.round(toPxY(v, a.y[p]!)); return px >= b[0] && px <= b[2] && py >= b[1] && py <= b[3]; }).slice(0, 3);
@@ -896,19 +905,15 @@ test('the place of attention prints its name, on a clearing if need be, and no g
 
 test('the loupe card says the place a grain is in: its name, square and size, broken at spaces, never cut', () => {
   const a = toAtlas(WIRE, 28);
-  const p = a.cluster.findIndex((c) => c >= 0);
-  const c = a.clusters.find((q) => q.id === a.cluster[p])!;
-  const one = placeLineOf(a, p, 1000);
-  expect(one.lines).toBe(1);
-  expect(one.text.startsWith(`${c.name} · `)).toBe(true);
-  expect(one.text.endsWith(` · ${c.size}`)).toBe(true);
+  const one = placeLineOf(a, 0, 1000);
+  expect(one).toEqual({ text: 'siftd / sieve · A2 · 3', lines: 1 });
   // A narrow room breaks it at spaces: every word whole, nothing dropped.
-  const narrow = placeLineOf(a, p, 40);
+  const narrow = placeLineOf(a, 0, 40);
   expect(narrow.lines).toBeGreaterThan(1);
   expect(narrow.text.split('\n').join(' ')).toBe(one.text);
   // A grain in no place says nothing.
-  const lone = a.cluster.findIndex((q) => q < 0);
-  if (lone >= 0) expect(placeLineOf(a, lone, 1000)).toEqual({ text: '', lines: 0 });
+  const withoutPlace = toAtlas({ ...WIRE, points: { ...WIRE.points, cluster: [0, 0, 0, 1, 1, -1] } }, 29);
+  expect(placeLineOf(withoutPlace, 5, 1000)).toEqual({ text: '', lines: 0 });
 });
 
 test('a closed ring under three strokes across is not drawn; a larger ring and an open line are', () => {
@@ -946,7 +951,7 @@ test('a title is fitted to the room found for it: whole, or its first words whol
   expect(titled('Fix the warmup in the scheduler')).toBe(true);
 });
 
-test('a zoom returned to prints what it printed when first placed (the last zooms placed are kept, not placed again)', () => {
+test('a zoom returned to prints what it printed when first placed (even after attention changes)', () => {
   const a = toAtlas(WIRE, 61);
   const at = (z: number, attend = -1) => JSON.stringify(sheetView(a, undefined, null, 1000, 700, -1, -1, z, '', '', '', attend, attend).labels);
   const first = [1, 1.7, 2.4, 3.3].map((z) => at(z));

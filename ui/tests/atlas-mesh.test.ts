@@ -33,6 +33,8 @@ test('a place and a claim are one token each, read back as they were written; an
 
 test('the tokens survive the stack: lower case, no space, no `|`, a claim of 24 stakes about 400 characters', () => {
   expect(placeToken(7, '5f1c9a2e')).toBe('atlas:c7@5f1c9a');
+  expect(claimToken([1.2346, 2.3451, 3.4562, 4.5678, 5.6789, 6.7891], '5f1c9a2e'))
+    .toBe('atlas:1.235,2.345,3.456,4.568,5.679,6.789@5f1c9a');
   const poly = Array.from({ length: 2 * CLAIM_MAX }, (_, i) => 100.123 + i * 33.3337);
   const token = claimToken(poly, '5f1c9a2e');
   expect(token).toBe(token.toLowerCase());

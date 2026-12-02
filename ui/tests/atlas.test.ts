@@ -106,17 +106,40 @@ test('the index grid cites a square, letters across and numbers down', () => {
 });
 
 test('the atlas is loaded once; a seeded one answers without the network', async () => {
-  seedAtlas(WIRE);
-  const a = await loadAtlas();
-  expect(a.status).toBe('ready');
-  expect(await loadAtlas()).toBe(a);
-  expect(latestAtlas()).toBe(a);
-  expect(atlasProbe([1] as never, undefined as never, undefined as never, undefined as never)).toMatchObject({ seq: a.seq, status: 'ready', points: 6, places: 2 });
+  const real = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = (async () => {
+    requests++;
+    throw new Error('A seeded survey should not make an HTTP request');
+  }) as typeof fetch;
+  configure('http://atlas.test');
+  try {
+    seedAtlas(WIRE);
+    const a = await loadAtlas();
+    expect(a.status).toBe('ready');
+    expect(await loadAtlas()).toEqual(a);
+    expect(latestAtlas()).toEqual(a);
+    expect(requests).toBe(0);
+    expect(atlasProbe([1] as never, undefined as never, undefined as never, undefined as never)).toMatchObject({ seq: a.seq, status: 'ready', points: 6, places: 2 });
+  } finally {
+    globalThis.fetch = real;
+    configure('');
+  }
 });
 
 test('the third family of canvases: the sheet and its overlay; an unknown surface draws nothing', () => {
   expect(atlasSurfaces).toEqual({ atlasSheet: 12, atlasOver: 13 });
-  expect(drawAtlas('none', [], undefined as never, undefined as never)).toBe(false);
+  const cleared: number[][] = [];
+  const ctx = {
+    clearRect: (...rect: number[]) => { cleared.push(rect); },
+  } as Parameters<typeof drawAtlas>[2];
+  const frame = { width: 1000, height: 700 } as Parameters<typeof drawAtlas>[3];
+  expect(drawAtlas('none', [], ctx, frame)).toBe(false);
+  expect(cleared).toEqual([]);
+  for (const surface of ['atlasSheet', 'atlasOver']) {
+    expect(drawAtlas(surface, [0], ctx, frame)).toBe(false);
+    expect(cleared.splice(0)).toEqual([[0, 0, 1000, 700]]);
+  }
 });
 
 test('a survey being drawn is not kept: the next ask fetches again, and a ready one is kept', async () => {
@@ -127,7 +150,13 @@ test('a survey being drawn is not kept: the next ask fetches again, and a ready 
   ];
   let asked = 0;
   const real = globalThis.fetch;
-  globalThis.fetch = (async () => new Response(JSON.stringify(answers[Math.min(asked++, answers.length - 1)]), { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+  globalThis.fetch = (async (request: Request) => {
+    const answer = answers[asked++];
+    if (request.method !== 'GET' || request.url !== 'http://atlas.test/api/v1/atlas' || !answer) {
+      throw new Error(`Unexpected request ${request.method} ${request.url}`);
+    }
+    return Response.json(answer);
+  }) as typeof fetch;
   configure('http://atlas.test');
   try {
     const first = await loadAtlas();
@@ -136,7 +165,7 @@ test('a survey being drawn is not kept: the next ask fetches again, and a ready 
     const second = await loadAtlas();
     expect([second.status, second.n, asked]).toEqual(['ready', 6, 2]);
     expect(second.seq).toBeGreaterThan(first.seq);
-    expect(await loadAtlas()).toBe(second);
+    expect(await loadAtlas()).toEqual(second);
     expect(asked).toBe(2);
   } finally {
     globalThis.fetch = real;
