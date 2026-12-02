@@ -728,10 +728,12 @@ group('suggestions for the new meshes', () => {
     expect(Object.keys(hintsFor('dow:', [list[0]!, list[1]!], parents, 0))).toEqual([]);
     const two = [...list, toConversation({ id: 'z', model: 'claude', started_at: '2026-11-21T10:00:00Z' })];
     expect(hintsFor('dow:', two, parents, 0).map((h) => [h.token, h.count])).toEqual([['dow:fri', 5], ['dow:sat', 1]]);
+    expect(hintsFor('dow:', two, parents, 840).map((h) => [h.token, h.count])).toEqual([['dow:sat', 5], ['dow:sun', 1]]);
   });
 
   test('a bare word offers them too, after the older facets', () => {
-    expect(hintsFor('err', list, parents).map((h) => h.token)).toContain('has:error');
+    const errors = list.map((c, i) => i === 0 ? { ...c, name: 'errors', workspace: '/w/errors' } : c);
+    expect(hintsFor('err', errors, parents).map((h) => h.token)).toEqual(['ws:errors', 'has:error']);
     expect(hintsFor('port', list, parents).map((h) => h.token)).toEqual([]);
   });
 });

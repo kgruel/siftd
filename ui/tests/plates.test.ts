@@ -253,6 +253,7 @@ test('hatches keep their lines anchored to the canvas', () => {
   };
   // Shifted by a pixel, the same lines are drawn (clipped elsewhere), not re-phased.
   const a = new Set(lines(10)), b = new Set(lines(11));
+  expect(a.size).toBeGreaterThan(0);
   const shared = [...a].filter((x) => b.has(x));
   expect(shared.length).toBeGreaterThan(a.size - 2);
 });
