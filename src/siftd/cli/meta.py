@@ -6,8 +6,13 @@ from pathlib import Path
 
 from siftd.api import list_workspaces
 from siftd.cli._common import resolve_db
-from siftd.output import fmt_count, status
+from siftd.output import fmt_bytes, fmt_count, fmt_path, status
 from siftd.paths import cache_dir, config_dir, config_file, data_dir, db_path
+
+
+def _harness_descriptor(h) -> str:
+    parts = [p for p in (h.source, h.log_format) if p]
+    return f"({', '.join(parts)})" if parts else ""
 
 
 def cmd_status(args) -> int:
@@ -130,12 +135,9 @@ def cmd_status(args) -> int:
     report.preamble(
         {
             "Database": str(stats.db_path),
-            "Size": f"{stats.db_size_bytes / 1024:.1f} KB",
+            "Size": fmt_bytes(stats.db_size_bytes),
         }
     )
-    # Counts join the amber metric thread (consistent with the query/peek lists
-    # and the ingest summary table). Conversations — the primary entity every
-    # other count is a child or dimension of — takes the bright grand-total tier.
     report.section(
         "Counts",
         {
@@ -143,7 +145,7 @@ def cmd_status(args) -> int:
             "Prompts": [(fmt_count(stats.counts.prompts), ds.metric)],
             "Responses": [(fmt_count(stats.counts.responses), ds.metric)],
             "Tool calls": [(fmt_count(stats.counts.tool_calls), ds.metric)],
-            "Harnesses": [(fmt_count(stats.counts.harnesses), ds.metric)],
+            "Adapters": [(fmt_count(stats.counts.harnesses), ds.metric)],
             "Workspaces": [(fmt_count(stats.counts.workspaces), ds.metric)],
             "Tools": [(fmt_count(stats.counts.tools), ds.metric)],
             "Models": [(fmt_count(stats.counts.models), ds.metric)],
@@ -151,17 +153,19 @@ def cmd_status(args) -> int:
         },
     )
     report.section(
-        "Harnesses",
-        [(h.name, f"({h.source}, {h.log_format})") for h in stats.harnesses],
+        "Adapters",
+        [(h.name, _harness_descriptor(h)) for h in stats.harnesses],
     )
-    workspaces = []
-    for w in stats.top_workspaces:
-        last_activity = fmt_timestamp(w.last_activity)
-        last_str = f" (last {last_activity})" if last_activity else ""
-        workspaces.append(
-            (w.path, [(fmt_count(w.conversation_count), ds.metric), (f" conversations{last_str}", None)])
-        )
-    report.section("Workspaces (top 10)", workspaces)
+    report.table_section(
+        "Workspaces (top 10)",
+        ["workspace", "conversations", "last activity"],
+        [
+            [fmt_path(w.path), fmt_count(w.conversation_count),
+             fmt_timestamp(w.last_activity) or ""]
+            for w in stats.top_workspaces
+        ],
+        keep_tail=["workspace"],
+    )
     report.lines_section("Models", list(stats.models))
     report.section(
         "Tools (top 10 by usage)",
@@ -296,8 +300,6 @@ def cmd_workspaces(args) -> int:
     from siftd.output.listing import print_definitions
     from siftd.output.theme import domain_styles
 
-    # Aligned workspace -> count listing; the conversation count joins the amber
-    # metric thread (consistent with query/peek and the status Workspaces section).
     ds = domain_styles()
     pairs = []
     for row in rows:
@@ -335,102 +337,96 @@ def cmd_path(args) -> int:
     return 0
 
 
-def cmd_config(args) -> int:
-    """View or modify config settings."""
-    from siftd.config import (
-        _validate_config,
-        append_config_list,
-        get_config,
-        get_tag_prefixes,
-        load_config,
-        remove_config_list,
-        set_config,
-    )
+def cmd_config_path(args) -> int:
+    print(config_file())
+    return 0
 
-    # siftd config path
-    if args.action == "path":
-        print(config_file())
+
+def cmd_config_tag_prefixes(args) -> int:
+    from siftd.config import get_tag_prefixes
+
+    prefixes = get_tag_prefixes()
+    if args.json:
+        print(json.dumps(prefixes, indent=2, sort_keys=True))
         return 0
-
-    # siftd config tag-prefixes [--json]
-    if args.action == "tag-prefixes":
-        prefixes = get_tag_prefixes()
-        if getattr(args, "json", False):
-            print(json.dumps(prefixes, indent=2, sort_keys=True))
-            return 0
-        if not prefixes:
-            status.info("No tag prefixes defined.")
-            return 0
-        from siftd.output.listing import print_definitions
-
-        # Sorted name → prefix mapping, one aligned pair per line.
-        print_definitions([(name, prefixes[name]) for name in sorted(prefixes)])
+    if not prefixes:
+        status.info("No tag prefixes defined.")
         return 0
+    from siftd.output.listing import print_definitions
 
-    # siftd config get <key>
-    if args.action == "get":
-        if not args.key:
-            print("Usage: siftd config get <key>")
-            print("Example: siftd config get serve.host")
-            return 1
-        value = get_config(args.key)
-        if value is None:
-            status.error(f"Key not set: {args.key}")
-            return 1
+    print_definitions([(name, prefixes[name]) for name in sorted(prefixes)])
+    return 0
+
+
+def cmd_config_get(args) -> int:
+    import sys
+
+    from siftd.config import get_config, get_schema_default
+
+    value = get_config(args.key)
+    if value is not None:
         print(value)
         return 0
+    default = str(db_path()) if args.key == "db.path" else get_schema_default(args.key)
+    if default is None:
+        status.error(
+            f"Key not set: {args.key}",
+            hint="siftd config set <key> <value> — or see docs/reference/config.md for the schema.",
+        )
+        return 1
+    if sys.stdout.isatty():
+        print(f"{default} (default)")
+    else:
+        print(default)
+    return 0
 
-    # siftd config set <key> <value>
-    if args.action == "set":
-        if not args.key or not args.value:
-            print("Usage: siftd config set <key> <value>")
-            print("Example: siftd config set serve.port 9090")
-            return 1
-        try:
-            set_config(args.key, args.value)
-        except ValueError as exc:
-            status.error(str(exc))
-            return 1
-        # Re-read to show stored value (confirms type coercion)
-        stored = get_config(args.key)
-        status.confirm(f"Set {args.key} = {stored}")
-        return 0
 
-    # siftd config append <key> <value>
-    if args.action == "append":
-        if not args.key or args.value is None:
-            print("Usage: siftd config append <key> <value>")
-            print("Example: siftd config append adapters.claude_code.locations ~/.claude/projects")
-            return 1
-        try:
-            changed = append_config_list(args.key, args.value)
-        except ValueError as exc:
-            status.error(str(exc))
-            return 1
-        if changed:
-            status.confirm(f"Appended {args.value} to {args.key}")
-        else:
-            status.info(f"Value already present for {args.key}")
-        return 0
+def cmd_config_set(args) -> int:
+    from siftd.config import get_config, set_config
 
-    # siftd config remove <key> <value>
-    if args.action == "remove":
-        if not args.key or args.value is None:
-            print("Usage: siftd config remove <key> <value>")
-            print("Example: siftd config remove adapters.claude_code.locations ~/.claude/projects")
-            return 1
-        try:
-            changed = remove_config_list(args.key, args.value)
-        except ValueError as exc:
-            status.error(str(exc))
-            return 1
-        if not changed:
-            status.error(f"Value not found for {args.key}: {args.value}")
-            return 1
-        status.confirm(f"Removed {args.value} from {args.key}")
-        return 0
+    try:
+        set_config(args.key, args.value)
+    except ValueError as exc:
+        status.error(str(exc))
+        return 1
+    stored = get_config(args.key)
+    status.confirm(f"Set {args.key} = {stored}")
+    return 0
 
-    # siftd config (show all)
+
+def cmd_config_append(args) -> int:
+    from siftd.config import append_config_list
+
+    try:
+        changed = append_config_list(args.key, args.value)
+    except ValueError as exc:
+        status.error(str(exc))
+        return 1
+    if changed:
+        status.confirm(f"Appended {args.value} to {args.key}")
+    else:
+        status.info(f"Value already present for {args.key}")
+    return 0
+
+
+def cmd_config_remove(args) -> int:
+    from siftd.config import remove_config_list
+
+    try:
+        changed = remove_config_list(args.key, args.value)
+    except ValueError as exc:
+        status.error(str(exc))
+        return 1
+    if not changed:
+        status.error(f"Value not found for {args.key}: {args.value}")
+        return 1
+    status.confirm(f"Removed {args.value} from {args.key}")
+    return 0
+
+
+def cmd_config(args) -> int:
+    from siftd.config import _validate_config, load_config
+
     path = config_file()
     if not path.exists():
         status.info("No config file found.", hint=f"Create one at: {path}")
@@ -483,14 +479,14 @@ def cmd_adapters(args) -> int:
         print(json.dumps(out, indent=2))
         return 0
 
-    from siftd.output import print_table
+    from siftd.output.table import print_table
 
     str_rows = [
         [
             a.name,
             a.origin,
             a.tier,
-            ", ".join(a.locations) if a.locations else "-",
+            ", ".join(fmt_path(loc) for loc in a.locations) if a.locations else "-",
             (
                 f"{a.mirror_files if a.mirror_files is not None else '?'} files "
                 f"({'present' if a.mirror_present else 'absent'})"
@@ -500,7 +496,12 @@ def cmd_adapters(args) -> int:
         ]
         for a in adapters
     ]
-    print_table(["NAME", "ORIGIN", "TIER", "LOCATIONS", "MIRROR"], str_rows)
+    print_table(
+        ["name", "origin", "tier", "locations", "mirror"],
+        str_rows,
+        keep_tail=["locations"],
+        drop_order=["mirror", "origin", "tier"],
+    )
 
     # Deprecations are named under the listing, where the adapter is shown.
     for a in adapters:
@@ -511,39 +512,65 @@ def cmd_adapters(args) -> int:
 
 
 def build_meta_parser(subparsers) -> None:
-    """Add 'config' and 'adapters' subparsers."""
     # config
     p_config = subparsers.add_parser(
         "config",
         help="View or modify config settings",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""examples:
-  siftd config                        # show all config
-  siftd config path                   # show config file path
-  siftd config get serve.host             # get specific value
-  siftd config set serve.port 9090        # set value
-  siftd config append adapters.claude_code.locations ~/.claude/projects
-  siftd config remove adapters.claude_code.locations ~/.claude/projects
-  siftd config tag-prefixes               # show resolved tag-prefix table
-  siftd config tag-prefixes --json        # same, as JSON""",
-    )
-    p_config.add_argument(
-        "action",
-        nargs="?",
-        choices=["get", "set", "path", "append", "remove", "tag-prefixes"],
-        help="Action to perform",
-    )
-    p_config.add_argument("key", nargs="?", help="Config key (dotted path, e.g., serve.host)")
-    p_config.add_argument(
-        "value",
-        nargs="?",
-        help="Value to use (for 'set', 'append', 'remove')",
-    )
-    p_config.add_argument(
-        "--json", action="store_true",
-        help="JSON output (currently used by 'tag-prefixes')",
+        description="View or modify config settings. With no sub-command, show the whole file.",
     )
     p_config.set_defaults(func=cmd_config)
+    config_sub = p_config.add_subparsers(dest="config_command")
+
+    p_get = config_sub.add_parser(
+        "get",
+        help="Get a config value (the schema default if unset)",
+        epilog="example:\n  siftd config get serve.host",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_get.add_argument("key", help="Config key (dotted path, e.g., serve.host)")
+    p_get.set_defaults(func=cmd_config_get)
+
+    p_set = config_sub.add_parser(
+        "set",
+        help="Set a config value",
+        epilog="example:\n  siftd config set serve.port 9090",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_set.add_argument("key", help="Config key (dotted path, e.g., serve.host)")
+    p_set.add_argument("value", help="Value to set")
+    p_set.set_defaults(func=cmd_config_set)
+
+    p_append = config_sub.add_parser(
+        "append",
+        help="Append a value to a list-valued config key",
+        epilog="example:\n  siftd config append adapters.claude_code.locations ~/logs",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_append.add_argument("key", help="Config key (dotted path)")
+    p_append.add_argument("value", help="Value to append")
+    p_append.set_defaults(func=cmd_config_append)
+
+    p_remove = config_sub.add_parser(
+        "remove",
+        help="Remove a value from a list-valued config key",
+        epilog="example:\n  siftd config remove adapters.claude_code.locations ~/logs",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_remove.add_argument("key", help="Config key (dotted path)")
+    p_remove.add_argument("value", help="Value to remove")
+    p_remove.set_defaults(func=cmd_config_remove)
+
+    p_path = config_sub.add_parser("path", help="Show the config file path")
+    p_path.set_defaults(func=cmd_config_path)
+
+    p_tagpref = config_sub.add_parser(
+        "tag-prefixes",
+        help="Show the resolved tag-prefix convention table",
+        epilog="example:\n  siftd config tag-prefixes --json",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_tagpref.add_argument("--json", action="store_true", help="JSON output")
+    p_tagpref.set_defaults(func=cmd_config_tag_prefixes)
 
     # adapters
     p_adapters = subparsers.add_parser("adapters", help="List discovered adapters")

@@ -675,26 +675,46 @@ def _fts_stale_caveats(op, result, ctx: ProducerContext) -> list[Finding]:
 # Search-mode-degraded producer (B8)
 # ---------------------------------------------------------------------------
 
+def _should_nudge_install(op) -> bool:
+    requested = op.params.get("requested_mode")
+    if requested is not None and requested != "auto":
+        return False
+    from siftd.embeddings.availability import embeddings_available
+
+    return not embeddings_available()
+
+
+@caveat_producer(kind="search-index-incompatible", applies_to=_is_search_view_for_render)
+def _search_index_incompatible_caveats(op, result, ctx: ProducerContext) -> list[Finding]:
+    kind = getattr(result, "degraded_reason", None)
+    if not kind:
+        return []
+
+    from siftd.storage.embeddings import index_remedy
+
+    remedy = index_remedy(kind)
+    hint = getattr(result, "degraded_hint", None) or remedy.hint
+    return [Finding(
+        check="search-index-incompatible",
+        severity="warning",
+        channel="both",
+        message="Embeddings index is not usable by this build — search ran keyword-only (fts).",
+        fix_available=remedy.command is not None,
+        fix_command=remedy.command,
+        hint=None if remedy.command else hint,
+        context={"kind": kind},
+    )]
+
+
 @caveat_producer(kind="search-mode-degraded", applies_to=_is_search_view_for_render)
 def _search_mode_degraded_caveats(op, result, ctx: ProducerContext) -> list[Finding]:
-    """Hint: search ran in FTS-only (keyword) mode because embeddings are unavailable.
-
-    op.params["mode"] is set to "fts" by the CLI when embeddings are not installed
-    or the embeddings index doesn't exist. The mode="fts" branch of hybrid_search
-    returns SearchChunks with breakdown=None, so chunk-level fts5_mode inference
-    is not reliable — the params signal is authoritative.
-
-    Suppressed when --around is in use: search-fts5-around-turn-index carries
-    the same install-embeddings nudge plus turn-position provenance, so they're
-    mutually exclusive at the producer level (avoids hint-cap collision).
-
-    ``result`` is the ``SearchView``; ``.results`` is the post-recipe row set.
-    """
     if not result.results:
         return []
     if op.params.get("mode") != "fts":
         return []
     if op.params.get("around") is not None:
+        return []
+    if not _should_nudge_install(op):
         return []
 
     return [Finding(
@@ -724,6 +744,8 @@ def _search_degraded_unreachable_caveats(op, result, ctx: ProducerContext) -> li
         return []
     if op.params.get("mode") not in ("hybrid", "semantic"):
         return []
+    if getattr(result, "degraded_reason", None):
+        return []
     return [Finding(
         check="search-degraded-unreachable",
         severity="warning",
@@ -750,14 +772,20 @@ def _search_fts5_around_turn_index_caveats(op, result, ctx: ProducerContext) -> 
     if op.params.get("around") is None:
         return []
 
+    message = (
+        "Turn positions for --around derived from FTS5 match position (no embeddings). "
+        "In semantic mode these may differ"
+    )
+    message += (
+        " — install embeddings for semantic ranking: siftd install embed"
+        if _should_nudge_install(op)
+        else "."
+    )
     return [Finding(
         check="search-fts5-around-turn-index",
         severity="hint",
         channel="both",
-        message=(
-            "Turn positions for --around derived from FTS5 match position (no embeddings). "
-            "In semantic mode these may differ — install embeddings for semantic ranking: siftd install embed"
-        ),
+        message=message,
         fix_available=False,
     )]
 

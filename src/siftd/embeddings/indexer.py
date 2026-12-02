@@ -17,11 +17,13 @@ committed yet. Removed conversations carry nothing to reinsert, so they are prun
 front.
 """
 
+import logging
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from siftd.domain.progress import ProgressEvent, ProgressSink
 from siftd.embeddings.base import get_backend
 from siftd.embeddings.chunker import (
     estimate_tokens,
@@ -32,16 +34,20 @@ from siftd.errors import DriftError
 from siftd.paths import db_path as default_db_path
 from siftd.paths import embeddings_db_path as default_embed_path
 from siftd.storage.embeddings import (
+    IndexCompatIssue,
     IndexSchemaTooOld,
     chunk_count,
     chunk_counts_by_type,
     clear_all,
     config_backend_name,
     delete_indexed_conversations,
+    get_indexed_conversation_ids,
     get_indexed_state,
     get_meta,
+    index_compat_issues,
     migrate_schema,
     open_embeddings_db,
+    read_index_identity,
     set_meta,
     store_chunk,
     upsert_indexed_state,
@@ -49,15 +55,60 @@ from siftd.storage.embeddings import (
 from siftd.storage.queries import fetch_conversation_fingerprints
 from siftd.storage.sqlite import open_database
 
-# Bump when index_meta keys or chunk/state table structure changes incompatibly.
-# Version 1: initial (chunks + index_meta; broken append detection).
-# Version 2: indexed_state fingerprints + widened source_ids (upgrades to v3 in place).
-# Version 3: chunk_events (event→chunk bridge as an index instead of a per-process
-#            JSON decode). Derived data: the version gate forces a rebuild, which is
-#            the migration.
 SCHEMA_VERSION = 3
 
 _BATCH_SIZE = 64
+
+_logger = logging.getLogger(__name__)
+
+
+class _IndexProgress:
+    def __init__(self, sink: ProgressSink | None, group: str = "embed") -> None:
+        self._sink = sink
+        self._group = group
+        self._phase: str | None = None
+        self._total: int | None = None
+        self._done = 0
+        self._chunks = 0
+        self._conversations = 0
+
+    def _emit(self, *, terminal: bool, status: str = "progress") -> None:
+        if self._sink is None:
+            return
+        try:
+            self._sink(ProgressEvent(
+                group=self._group,
+                index=self._done,
+                total=self._total,
+                tally={"chunks": self._chunks, "conversations": self._conversations},
+                status=status,
+                terminal=terminal,
+                message=self._phase if status == "progress" else None,
+            ))
+        except Exception:
+            self._sink = None
+
+    def phase(self, text: str | None, *, terminal: bool = False) -> None:
+        self._phase = text
+        self._emit(terminal=terminal)
+
+    def sizing(self, total_chunks: int) -> None:
+        self._total = total_chunks
+        self._emit(terminal=True)
+
+    def advance(self, *, chunks: int, conversations: int) -> None:
+        self._done = chunks
+        self._chunks = chunks
+        self._conversations = conversations
+        self._emit(terminal=False)
+
+    def done(self) -> None:
+        if self._total is None:
+            self._total = self._done or None
+        self._emit(terminal=True, status="done")
+
+    def failed(self) -> None:
+        self._emit(terminal=True, status="error")
 
 
 class IncrementalCompatError(DriftError):
@@ -67,6 +118,15 @@ class IncrementalCompatError(DriftError):
     metadata), and a backend/model mismatch — each remediated by config change or a
     rebuild, never a silent mix.
     """
+
+    def __init__(self, message: str, *, hint: str | None = None, kind: str | None = None):
+        super().__init__(message)
+        self.hint = hint
+        self.kind = kind
+
+    @classmethod
+    def from_issue(cls, issue) -> "IncrementalCompatError":
+        return cls(issue.message, hint=issue.remedy.hint, kind=issue.kind)
 
 
 @dataclass
@@ -105,6 +165,7 @@ class EmbedIndexStatus:
     # The ``embed.backend`` config token for the stored backend (``remote:`` stripped),
     # so a mismatch hint can name the exact value to restore.
     stored_backend_config: str | None = None
+    compat: list[IndexCompatIssue] = field(default_factory=list)
     chunk_counts: dict[str, int] = field(default_factory=dict)
     conversations_indexed: int = 0
     conversations_total: int = 0
@@ -130,30 +191,16 @@ def build_embeddings_index(
     embed_db_path: Path | None = None,
     rebuild: bool = False,
     verbose: bool = False,
+    on_progress: ProgressSink | None = None,
 ) -> IndexStats:
-    """Build or incrementally update the embeddings index.
-
-    Args:
-        db_path: Path to the main database. Uses the configured default if omitted.
-        embed_db_path: Path to the embeddings database. Uses the default if omitted.
-        rebuild: If True, clear everything and rebuild from scratch.
-        verbose: Print progress messages.
-
-    Returns:
-        IndexStats with add/remove counts and backend identity.
-
-    Raises:
-        FileNotFoundError: If the main database doesn't exist.
-        IncrementalCompatError: If an incremental build can't proceed (stale schema,
-            undescribed index, or backend/model mismatch).
-        RuntimeError / EmbeddingConfigError: If no embedding backend is configured.
-    """
     db = db_path or default_db_path()
     embed_db = embed_db_path or default_embed_path()
 
     if not db.exists():
         raise FileNotFoundError(f"Database not found: {db}")
 
+    progress = _IndexProgress(on_progress)
+    progress.phase("starting", terminal=True)
     backend = get_backend(verbose=verbose)
     target_tokens, max_tokens, overlap_tokens = _chunk_bounds(backend)
 
@@ -161,14 +208,15 @@ def build_embeddings_index(
     seeded_dimension = False
     try:
         if rebuild:
-            if verbose:
-                print("Clearing existing index...")
+            progress.phase("clearing index", terminal=True)
             clear_all(embed_conn)
         else:
             upgrade = _validate_incremental_compat(embed_conn, backend)
-            if upgrade and verbose:
-                print(f"Upgraded the embeddings index in place (schema {upgrade}); "
-                      f"no re-embedding.")
+            if upgrade:
+                _logger.info(
+                    "Upgraded the embeddings index in place (schema %s); no re-embedding.",
+                    upgrade,
+                )
             # Incremental on an existing index — the index's stored dimension IS the
             # expectation. A remote backend that hasn't learned its width yet (None) is
             # seeded from it, so the RemoteBackend's own response validation enforces the
@@ -192,6 +240,7 @@ def build_embeddings_index(
         embed_conn.commit()
 
         # --- Diff main-DB fingerprints against recorded index state ---
+        progress.phase("scanning conversations", terminal=True)
         main_conn = open_database(db, read_only=True)
         try:
             fingerprints = fetch_conversation_fingerprints(main_conn)
@@ -202,7 +251,7 @@ def build_embeddings_index(
                 cid for cid, fp in fingerprints.items()
                 if stored_state.get(cid, (None, 0))[0] != fp
             }
-            to_prune = set(stored_state) - main_ids
+            to_prune = (stored_state.keys() | get_indexed_conversation_ids(embed_conn)) - main_ids
 
             # Prune removed conversations up front: nothing is reinserted for them, so an
             # early sweep only frees space and cannot lose coverage. Changed conversations
@@ -216,10 +265,15 @@ def build_embeddings_index(
                 if n_removed or rebuild:
                     from siftd.storage.vector_sidecar import refresh as refresh_vector_sidecar
 
-                    refresh_vector_sidecar(embed_conn, embed_db, verbose=verbose)
+                    progress.phase("writing vectors", terminal=True)
+                    refresh_vector_sidecar(embed_conn, embed_db)
                 total = chunk_count(embed_conn)
-                if verbose and n_removed:
-                    print(f"Pruned {n_removed} chunk(s) from {len(to_prune)} removed conversation(s).")
+                if n_removed:
+                    _logger.info(
+                        "Pruned %d chunk(s) from %d removed conversation(s).",
+                        n_removed, len(to_prune),
+                    )
+                progress.done()
                 return IndexStats(
                     chunks_added=0, total_chunks=total, backend_name=backend.name,
                     dimension=backend.dimension or 0, model=backend.model,
@@ -228,6 +282,7 @@ def build_embeddings_index(
                 )
 
             exclude = main_ids - to_index
+            progress.phase("chunking", terminal=True)
             exchange_chunks = extract_exchange_window_chunks(
                 main_conn,
                 target_tokens=target_tokens,
@@ -249,8 +304,8 @@ def build_embeddings_index(
         # replaced in the same transaction as its first new one.
         ordered, expected = _order_by_conversation(exchange_chunks, tool_chunks)
 
-        if verbose and ordered:
-            print(f"Embedding {len(ordered)} new chunks...")
+        progress.phase("embedding")
+        progress.sizing(len(ordered))
 
         dimension_known = backend.dimension is not None
         stored_counts: dict[str, int] = defaultdict(int)
@@ -297,8 +352,7 @@ def build_embeddings_index(
                     upsert_indexed_state(embed_conn, cid, fingerprints[cid], cnt)
                     upserted.add(cid)
             embed_conn.commit()
-            if verbose and len(ordered) > _BATCH_SIZE:
-                print(f"  {min(i + _BATCH_SIZE, len(ordered))}/{len(ordered)}")
+            progress.advance(chunks=n_added, conversations=len(upserted))
 
         # Changed conversations that now yield zero chunks (content emptied) were never
         # reached in the loop, so their stale chunks still linger — sweep them now. Then
@@ -319,12 +373,15 @@ def build_embeddings_index(
         # rebuild, so there is no third outcome.
         from siftd.storage.vector_sidecar import refresh as refresh_vector_sidecar
 
-        sidecar = refresh_vector_sidecar(embed_conn, embed_db, verbose=verbose)
+        progress.phase("writing vectors", terminal=True)
+        sidecar = refresh_vector_sidecar(embed_conn, embed_db)
 
         total = chunk_count(embed_conn)
-        if verbose:
-            print(f"Done. Index has {total} chunks ({backend.name}, dim={backend.dimension})."
-                  + ("" if sidecar in ("skipped",) else f" Vector sidecar: {sidecar}."))
+        _logger.debug(
+            "Index has %d chunks (%s, dim=%s); vector sidecar: %s",
+            total, backend.name, backend.dimension, sidecar,
+        )
+        progress.done()
 
         return IndexStats(
             chunks_added=n_added,
@@ -336,6 +393,9 @@ def build_embeddings_index(
             conversations_indexed=len(upserted),
             conversations_pruned=len(to_prune),
         )
+    except BaseException:
+        progress.failed()
+        raise
     finally:
         # The seed is this RUN's expectation, not the backend's own knowledge: the backend
         # object is process-cached (base.get_backend), so a stale seeded width would leak
@@ -431,72 +491,29 @@ def _validate_incremental_compat(conn, backend) -> str | None:
         return None
 
     stored_schema = get_meta(conn, "schema_version")
-    stored_backend = get_meta(conn, "backend")
-    stored_model = get_meta(conn, "model")
 
     upgrade: str | None = None
     if stored_schema is not None and int(stored_schema) < SCHEMA_VERSION:
         try:
             upgrade = migrate_schema(conn, current=SCHEMA_VERSION)
         except IndexSchemaTooOld as exc:
-            raise IncrementalCompatError(str(exc)) from exc
-    if stored_schema is None or int(stored_schema) > SCHEMA_VERSION or (
-        upgrade is None and int(stored_schema) != SCHEMA_VERSION
-    ):
-        stored_ver = stored_schema or "1 (pre-versioning)"
-        raise IncrementalCompatError(
-            f"Embeddings index needs rebuilding (schema v{stored_ver} → v{SCHEMA_VERSION}).\n\n"
-            f"Run `siftd embed` to upgrade a v{SCHEMA_VERSION - 1} index in place;\n"
-            f"an older index has no migration path:\n"
-            f"  siftd embed --rebuild"
-        )
+            raise IncrementalCompatError.from_issue(
+                index_compat_issues(
+                    current_schema_version=SCHEMA_VERSION, stored_schema=stored_schema
+                )[0]
+            ) from exc
 
-    if stored_backend is None or stored_model is None:
-        raise IncrementalCompatError(
-            "Embeddings index is missing identity metadata (partial or corrupt index).\n\n"
-            "Rebuild to restore a consistent index:\n"
-            "  siftd embed --rebuild"
-        )
-
-    if stored_backend != backend.name:
-        raise IncrementalCompatError(
-            f"Cannot add to an index built with a different backend.\n\n"
-            f"  Index backend:    {stored_backend} ({stored_model})\n"
-            f"  Current backend:  {backend.name} ({backend.model})\n\n"
-            f"Restore the matching backend in config:\n"
-            f"  embed.backend = {config_backend_name(stored_backend)}\n\n"
-            f"Or rebuild with the current backend:\n"
-            f"  siftd embed --rebuild"
-        )
-
-    if stored_model != backend.model:
-        raise IncrementalCompatError(
-            f"Cannot add to an index built with a different model.\n\n"
-            f"  Index model:    {stored_model}\n"
-            f"  Current model:  {backend.model}\n\n"
-            f"Different models produce incompatible embeddings; rebuild to switch:\n"
-            f"  siftd embed --rebuild"
-        )
-
-    # Dimension: a same-model narrowing (e.g. embed.dimensions 1536 → 512 via matryoshka
-    # truncation) would mix vector widths in one index. Checked here, before build stamps
-    # the current dimension over the stored one — a remote backend that hasn't learned its
-    # dimension yet (None) can't conflict and is seeded from the stored value by the caller.
-    stored_dim = get_meta(conn, "dimension")
-    if (
-        stored_dim is not None
-        and backend.dimension is not None
-        and int(stored_dim) != backend.dimension
-    ):
-        raise IncrementalCompatError(
-            f"Cannot add to an index with a different embedding dimension.\n\n"
-            f"  Index dimension:    {stored_dim}\n"
-            f"  Current dimension:  {backend.dimension}\n\n"
-            f"Set embed.dimensions to match the index:\n"
-            f"  embed.dimensions = {stored_dim}\n\n"
-            f"Or rebuild at the current dimension:\n"
-            f"  siftd embed --rebuild"
-        )
+    identity = read_index_identity(conn)
+    identity.pop("chunk_count")
+    issues = index_compat_issues(
+        current_schema_version=SCHEMA_VERSION,
+        backend_name=backend.name,
+        backend_model=backend.model,
+        backend_dimension=backend.dimension,
+        **identity,
+    )
+    if issues:
+        raise IncrementalCompatError.from_issue(issues[0])
 
     return upgrade
 
@@ -561,21 +578,21 @@ def embed_index_status(
         stored_dim = get_meta(embed_conn, "dimension")
         indexed_state = get_indexed_state(embed_conn)
 
-        # Tri-state honesty: an empty index (no chunks) is "unbuilt", never rebuild-worthy —
-        # an incremental `siftd embed` suffices. needs_rebuild fires only for a *populated*
-        # index whose schema no longer matches. backend_mismatch mirrors the check the next
-        # incremental build would hit (name or model differs from the configured backend),
-        # so --status can't report "healthy" moments before IncrementalCompatError.
-        needs_rebuild = populated and schema_version != SCHEMA_VERSION
-        backend_mismatch = bool(
-            populated
-            and not needs_rebuild
-            and stored_backend
-            and st.backend
-            and (
-                stored_backend != st.backend
-                or (stored_model and st.model and stored_model != st.model)
+        compat = (
+            index_compat_issues(
+                current_schema_version=SCHEMA_VERSION,
+                stored_schema=stored_schema,
+                stored_backend=stored_backend,
+                stored_model=stored_model,
+                backend_name=st.backend,
+                backend_model=st.model,
             )
+            if populated
+            else []
+        )
+        needs_rebuild = any(issue.remedy.rebuilds for issue in compat)
+        backend_mismatch = any(
+            issue.kind in ("backend-mismatch", "model-mismatch") for issue in compat
         )
         # Staleness is the fingerprint diff against indexed_state — this stays correct for
         # a built-but-empty index (contentless conversations carry an indexed_state row and
@@ -601,6 +618,7 @@ def embed_index_status(
             built_at=get_meta(embed_conn, "built_at"),
             total_chunks=total_chunks,
             backend_mismatch=backend_mismatch,
+            compat=compat,
             stored_backend_config=config_backend_name(stored_backend) if stored_backend else None,
             chunk_counts=chunk_counts_by_type(embed_conn),
             conversations_indexed=len(indexed_state),

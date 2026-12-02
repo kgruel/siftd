@@ -7,16 +7,13 @@ separately with a fake-TTY stream.
 
 from __future__ import annotations
 
-import io
 import sys
 from types import SimpleNamespace
 
+import pytest
+from fakes.live_screen import LiveScreen
+
 from siftd.output import status
-
-
-class _FakeTTY(io.StringIO):
-    def isatty(self) -> bool:
-        return True
 
 
 def test_confirm_goes_to_stdout_with_ascii_glyph(capsys):
@@ -83,17 +80,19 @@ def test_stream_override_redirects(capsys):
     assert err == ""
 
 
-def test_unicode_glyph_and_color_on_a_tty(monkeypatch):
+def test_unicode_glyph_and_color_on_a_tty(monkeypatch, terminal_streams):
+    from painted import ASCII_ICONS, use_icons
+
+    from siftd.output import terminal
+
+    terminal.set_color_override(None)
+    terminal.set_ascii_override(None)
     monkeypatch.delenv("NO_COLOR", raising=False)
-    # Force the Unicode path: status now gates on prefers_ascii (the named
-    # isatty+encoding couplet), not a bare supports_unicode call.
-    monkeypatch.setattr(status, "prefers_ascii", lambda stream=None: False)
-    buf = _FakeTTY()
-    status.confirm("ok", stream=buf)
-    text = buf.getvalue()
-    assert "✓" in text and "+" not in text  # Unicode glyph, not the ASCII fallback
-    assert "ok" in text
-    assert "\x1b[" in text  # color applied for a TTY stream
+    buf = LiveScreen()
+    with use_icons(ASCII_ICONS):
+        status.info("index ready", stream=buf)
+    assert buf.lines == ("ℹ index ready",)
+    assert "\x1b[" in buf.getvalue()
 
 
 # --- severity_glyph / severity_mark (the severity-vocabulary primitives) ---
@@ -126,3 +125,63 @@ def test_severity_mark_resolves_the_glyph_to_a_palette_style():
     assert warn_style != ok_style
     # ASCII degradation is forwarded to the glyph.
     assert severity_mark("warning", as_ascii=True)[0] == "!"
+
+
+def _assert_interrupted(capsys, hint=None):
+    out, err = capsys.readouterr()
+    assert out == ""
+    expected = ["! Interrupted."]
+    if hint is not None:
+        expected.append(f"-> {hint}")
+    assert [line.strip() for line in err.splitlines() if line.strip()] == expected
+
+
+def test_interrupted_says_so_on_stderr(capsys):
+    status.interrupted()
+    _assert_interrupted(capsys)
+
+
+def test_interrupted_carries_the_hint_resolved_as_the_interrupt_passed(capsys):
+    phase = "connecting"
+    with pytest.raises(KeyboardInterrupt) as caught, status.interrupt_hint(lambda: f"Stopped while {phase}."):
+        phase = "uploading"
+        raise KeyboardInterrupt
+    phase = "merging"
+    status.interrupted(caught.value)
+    _assert_interrupted(capsys, "Stopped while uploading.")
+
+
+def test_a_hint_provider_with_nothing_true_to_say_stays_silent(capsys):
+    with pytest.raises(KeyboardInterrupt) as caught, status.interrupt_hint(lambda: None):
+        raise KeyboardInterrupt
+    status.interrupted(caught.value)
+    _assert_interrupted(capsys)
+
+
+def test_a_failing_hint_provider_does_not_mask_the_interrupt(capsys):
+    def boom():
+        raise RuntimeError
+
+    with pytest.raises(KeyboardInterrupt) as caught, status.interrupt_hint(boom):
+        raise KeyboardInterrupt
+    status.interrupted(caught.value)
+    _assert_interrupted(capsys)
+
+
+@pytest.mark.parametrize(("outer", "expected"), [("outer", "outer"), (None, "inner")])
+def test_nested_hint_uses_outer_when_it_has_one(capsys, outer, expected):
+    with (
+        pytest.raises(KeyboardInterrupt) as caught,
+        status.interrupt_hint(lambda: outer),
+        status.interrupt_hint(lambda: "inner"),
+    ):
+        raise KeyboardInterrupt
+    status.interrupted(caught.value)
+    _assert_interrupted(capsys, expected)
+
+
+def test_a_completed_block_leaves_no_hint_behind(capsys):
+    with status.interrupt_hint(lambda: "finished operation"):
+        pass
+    status.interrupted(KeyboardInterrupt())
+    _assert_interrupted(capsys)

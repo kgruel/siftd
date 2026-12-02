@@ -6,12 +6,11 @@ is stable.
 """
 
 import json
-import os
 import subprocess
 
 import pytest
+from architecture.support import REPO_ROOT, source_files
 
-from architecture.support import REPO_ROOT, SRC, source_files
 from siftd.storage.sqlite import create_database
 
 
@@ -154,15 +153,10 @@ class TestExitCodes:
 
 
 class TestCommandReferences:
-    """All 'siftd <subcommand>' references in source code must be valid.
+    """Check the first CLI word in literal-looking `siftd <word>` references.
 
-    Rationale: User-facing messages and documentation reference CLI commands.
-    Invalid references (typos, renamed commands) confuse users and break
-    copy-paste workflows.
-
-    Rule: Any string containing 'siftd <word>' that looks like a command
-    invocation must have <word> be a valid subcommand, unless it's in the
-    allowlist for backward-compat patterns.
+    This is a source heuristic: prose and historical names have explicit
+    exclusions. It does not validate options or dynamically assembled commands.
     """
 
     # Allowlist for intentional backward-compat patterns.
@@ -171,8 +165,6 @@ class TestCommandReferences:
         # storage/tags.py checks for 'siftd ask' to detect historical tool calls
         # in conversation logs (the old command name before rename to 'search')
         ("storage/tags.py", "siftd ask"),
-        # cli/tags.py deprecation bridge references 'siftd tags' in warning message
-        ("cli/tags.py", "siftd tags"),
     ]
 
     # Words that look like commands but are actually prose
@@ -183,79 +175,35 @@ class TestCommandReferences:
         "data", "database", "generated", "installed", "project", "skill",
     }
 
-    def test_command_references_are_valid(self):
-        """All 'siftd <subcommand>' references must be valid CLI commands."""
+    def test_command_references_are_valid(self, capsys):
+        """Check command-like mentions by invoking the CLI, not scraping help."""
         import re
 
-        # Get valid subcommands by parsing --help output. Pin COLUMNS so the
-        # 'Advanced (hidden): …' line never wraps — its continuation would drop
-        # plumbing commands from the parse and make this test width-dependent.
-        env = {**os.environ, "COLUMNS": "80"}
-        result = subprocess.run(
-            ["uv", "run", "siftd", "--help"],
-            capture_output=True,
-            text=True,
-            env=env,
-        )
-        assert result.returncode == 0, f"Failed to get help: {result.stderr}"
+        from siftd.cli import main
 
-        # Extract subcommands from the terse inline lane legend: each lane is one
-        # row, `  EXPLORE   query · search · …`, the names following the (uppercase)
-        # lane label and ·-separated.
-        valid_subcommands = set()
-        for line in result.stdout.splitlines():
-            match = re.match(r"^ {2}[A-Z][A-Z]+ {2,}(.+)$", line)
-            if match:
-                valid_subcommands.update(p.strip() for p in match.group(1).split("·") if p.strip())
+        seen_exceptions = set()
+        references = {}
+        for path in source_files():
+            relative = path.relative_to(REPO_ROOT).as_posix()
+            for match in re.finditer(r"\bsiftd[ \t]+([a-z][\w-]*)", path.read_text()):
+                command = match[1]
+                exception = (relative.removeprefix("src/siftd/"), f"siftd {command}")
+                if exception in self.ALLOWLIST:
+                    seen_exceptions.add(exception)
+                elif command not in self.PROSE_WORDS:
+                    references.setdefault(command, set()).add(relative)
 
-        # Plumbing commands are hidden from the lane listing but remain valid;
-        # the help advertises them on the epilog 'Advanced (hidden): ...' line.
-        hidden_match = re.search(r"Advanced \(hidden\):\s*(.+)", result.stdout)
-        if hidden_match:
-            for cmd in hidden_match.group(1).split(","):
-                valid_subcommands.add(cmd.strip())
+        invalid = {}
+        for command, paths in sorted(references.items()):
+            with pytest.raises(SystemExit) as result:
+                main([command, "--help"])
+            out, err = capsys.readouterr()
+            if result.value.code != 0 or not out or err:
+                invalid[command] = sorted(paths)
 
-        assert valid_subcommands, "Failed to parse subcommands from help output"
-
-        # Scan source files for 'siftd <subcommand>' patterns
-        # Match 'siftd <word>' - lowercase word suggests a command
-        pattern = re.compile(r"siftd\s+([a-z][\w-]*)")
-
-        invalid_references = []
-
-        for py_file in source_files():
-            content = py_file.read_text()
-            rel_path = str(py_file.relative_to(REPO_ROOT))
-
-            for match in pattern.finditer(content):
-                subcommand = match.group(1)
-                full_match = match.group(0)
-
-                # Skip if subcommand is valid
-                if subcommand in valid_subcommands:
-                    continue
-
-                # Skip prose words (descriptive text, not commands)
-                if subcommand in self.PROSE_WORDS:
-                    continue
-
-                # Check allowlist
-                allowed = False
-                for file_suffix, allowed_pattern in self.ALLOWLIST:
-                    if rel_path.endswith(file_suffix) and allowed_pattern in full_match:
-                        allowed = True
-                        break
-
-                if not allowed:
-                    # Get line number for better error message
-                    line_num = content[:match.start()].count("\n") + 1
-                    invalid_references.append(
-                        f"{rel_path}:{line_num}: '{full_match}' ('{subcommand}' is not a valid subcommand)"
-                    )
-
-        assert not invalid_references, (
-            f"Found {len(invalid_references)} invalid 'siftd <subcommand>' reference(s):\n"
-            + "\n".join(f"  - {ref}" for ref in invalid_references)
+        assert not invalid, f"Unknown first command in source references: {invalid}"
+        assert not set(self.ALLOWLIST) - seen_exceptions, (
+            f"Stale command exceptions: {set(self.ALLOWLIST) - seen_exceptions}"
         )
 
 

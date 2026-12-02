@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from siftd.errors import UserInputError
@@ -318,6 +320,30 @@ def embedding_awaiting_message(count: int) -> tuple[str, str]:
     from siftd.output import fmt_count
 
     return (f"{fmt_count(count)} conversation(s) awaiting embedding.", "Run 'siftd embed'.")
+
+
+@contextmanager
+def embedding_egress_notice(embed_db: Path | None = None) -> Iterator[None]:
+    from siftd.api import egress_notice_pending, mark_egress_notified
+    from siftd.output import status
+
+    notice = egress_notice_pending(embed_db_path=embed_db)
+    if notice:
+        status.info(notice)
+    yield
+    if notice:
+        mark_egress_notified(embed_db_path=embed_db)
+
+
+def usage_error(subject: str, *forms: str) -> int:
+    import sys
+
+    from siftd.output import status
+    from siftd.output.listing import print_lines
+
+    status.error(subject)
+    print_lines(forms, stream=sys.stderr)
+    return 1
 
 
 def _get_version() -> str:

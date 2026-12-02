@@ -25,12 +25,13 @@ stdout payload.
 from __future__ import annotations
 
 import sys
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from siftd.output.terminal import prefers_ascii, should_use_ansi
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable, Iterator
     from pathlib import Path
     from typing import TextIO
 
@@ -127,26 +128,17 @@ def _emit(
     hint: str | None = None,
     stream: TextIO | None = None,
 ) -> None:
-    """Build a callout for ``severity`` and print it to the policy stream.
-
-    The glyph is chosen ASCII vs Unicode by the *target* stream's capability
-    (TTY + a UTF-8-capable stdout), mirroring the doctor degradation ladder;
-    color is left to painted's ``print_block`` auto-detection.
-    """
-    from painted import ASCII_ICONS, print_block, use_icons
+    from painted import ASCII_ICONS, IconSet, print_block, use_icons
     from painted.views import Severity, callout
+
+    from siftd.output.live import notice
 
     out = stream if stream is not None else (sys.stdout if severity == "success" else sys.stderr)
     # painted 0.4.0 hardened callout's `severity` from a string to the Severity enum.
     callout_severity = Severity(_CALLOUT_SEVERITY.get(severity, "info"))
-    as_ascii = prefers_ascii(out)
-
-    if as_ascii:
-        with use_icons(ASCII_ICONS):
-            block = callout(subject, severity=callout_severity, detail=detail, hint=hint)
-    else:
+    with use_icons(ASCII_ICONS if prefers_ascii(out) else IconSet()):
         block = callout(subject, severity=callout_severity, detail=detail, hint=hint)
-    print_block(block, out, use_ansi=should_use_ansi(out))
+    notice(lambda: print_block(block, out, use_ansi=should_use_ansi(out)))
 
 
 def confirm(subject: str, *, detail: str | None = None, hint: str | None = None,
@@ -173,6 +165,28 @@ def error(subject: str, *, detail: str | None = None, hint: str | None = None,
     _emit(subject, "error", detail=detail, hint=hint, stream=stream)
 
 
+_HINT_ATTR = "_siftd_hint"
+
+
+@contextmanager
+def interrupt_hint(provider: Callable[[], str | None]) -> Iterator[None]:
+    try:
+        yield
+    except KeyboardInterrupt as exc:
+        hint = None
+        try:
+            hint = provider()
+        except Exception:
+            pass
+        if hint:
+            setattr(exc, _HINT_ATTR, hint)
+        raise
+
+
+def interrupted(exc: BaseException | None = None) -> None:
+    warning("Interrupted.", hint=getattr(exc, _HINT_ATTR, None))
+
+
 def db_missing(db: str | Path, *, stream: TextIO | None = None) -> None:
     """The recurring 'Database not found' + remediation couplet (~15 call sites)."""
     error(f"Database not found: {db}", hint="Run 'siftd ingest' to create it.", stream=stream)
@@ -189,6 +203,6 @@ def caveats(items: Iterable[object], *, stream: TextIO | None = None) -> None:
         _emit(
             getattr(c, "message", str(c)),
             severity,
-            hint=getattr(c, "fix_command", None),
+            hint=getattr(c, "fix_command", None) or getattr(c, "hint", None),
             stream=stream,
         )

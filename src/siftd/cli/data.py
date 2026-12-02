@@ -10,14 +10,22 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from siftd.api import open_database
-from siftd.cli._common import embedding_awaiting_message, resolve_db
+from siftd.cli._common import embedding_awaiting_message, resolve_db, usage_error
 from siftd.errors import UserInputError
-from siftd.output import fmt_count, fmt_model, fmt_workspace, status
+from siftd.output import fmt_count, fmt_model, fmt_workspace, pluralize, status
+from siftd.output.live import LiveRegion, chrome_line
 from siftd.paths import ensure_dirs
 
 if TYPE_CHECKING:
+    import sqlite3
+    from collections.abc import Callable
+
     from siftd.ingestion import IngestEvent, IngestStats
     from siftd.output.progress_view import ProgressConsumer, ProgressEvent
+
+type PhaseReporter = Callable[[str], None]
+type FixFn = Callable[[sqlite3.Connection, Path, PhaseReporter], str]
+type FixStep = tuple[str, FixFn]
 
 
 class _AdapterCounts:
@@ -64,6 +72,7 @@ class _IngestTextRenderer:
         self._counts: dict[str, _AdapterCounts] = {}
         self._started: set[str] = set()
         self._consumer: ProgressConsumer | None = None  # attached for the TTY bars
+        self._elapsed_ms: int | None = None
 
     def attach_consumer(self, consumer: ProgressConsumer) -> None:
         """Attach the progress consumer whose bars replace per-file streaming on a TTY."""
@@ -103,15 +112,6 @@ class _IngestTextRenderer:
     def _progress_event(
         adapter: str, counts: _AdapterCounts, *, done: bool, terminal: bool
     ) -> ProgressEvent:
-        """Fold one adapter's running counts into a generic ``ProgressEvent``.
-
-        The per-file ``IngestEvent`` stream maps onto the shared bars contract so
-        ingest, push and migrate paint through one consumer: the new/upd/skip
-        running counts become the amber tally (``err`` joins only when it fires —
-        a non-zero error count surfaces as the row's ``✗`` glyph, the count itself
-        staying on the uniform metric thread); ``total or None`` lets a zero-total
-        adapter draw the indeterminate sweep rather than a ``0/0`` bar.
-        """
         from siftd.output.progress_view import ProgressEvent
 
         tally = {"new": counts.new, "upd": counts.updated_total, "skip": counts.skipped}
@@ -143,8 +143,8 @@ class _IngestTextRenderer:
             summary += f" ({reasons})"
         print(f"  totals: {summary}")
 
-    def print_summary(self, stats: IngestStats) -> None:
-        """Print final ingestion summary."""
+    def print_summary(self, stats: IngestStats, *, elapsed_ms: int | None = None) -> None:
+        self._elapsed_ms = elapsed_ms
         has_content = (
             stats.conversations or stats.prompts
             or stats.responses or stats.tool_calls
@@ -190,18 +190,15 @@ class _IngestTextRenderer:
             if h.get("conversations") or h.get("prompts")
             or h.get("responses") or h.get("tool_calls")
         ]
-        # The per-adapter counts join the amber metric thread, consistent with the
-        # query/peek lists; the ADAPTER name stays plain (the row label) and the
-        # totals recap below stays muted (a sentence, not a single headline figure).
         cols = [
-            Col("ADAPTER", lambda it: it[0], fill=True, min_width=10),
-            Col("CONVERSATIONS", lambda it: str(it[1].get("conversations", 0)),
+            Col("adapter", lambda it: it[0], fill=True, min_width=10),
+            Col("conversations", lambda it: str(it[1].get("conversations", 0)),
                 align=Align.END, style=ds.metric),
-            Col("PROMPTS", lambda it: str(it[1].get("prompts", 0)),
+            Col("prompts", lambda it: str(it[1].get("prompts", 0)),
                 align=Align.END, style=ds.metric),
-            Col("RESPONSES", lambda it: str(it[1].get("responses", 0)),
+            Col("responses", lambda it: str(it[1].get("responses", 0)),
                 align=Align.END, style=ds.metric),
-            Col("TOOL_CALLS", lambda it: str(it[1].get("tool_calls", 0)),
+            Col("tool_calls", lambda it: str(it[1].get("tool_calls", 0)),
                 align=Align.END, style=ds.metric),
         ]
 
@@ -227,14 +224,18 @@ class _IngestTextRenderer:
             return None
         return ", ".join(f"{reason} {count}" for reason, count in sorted(all_reasons.items()))
 
-    @staticmethod
-    def _format_totals_line(stats: IngestStats) -> str:
-        return (
+    def _format_totals_line(self, stats: IngestStats) -> str:
+        line = (
             f"{fmt_count(stats.conversations)} conversations"
             f"  {fmt_count(stats.prompts)} prompts"
             f"  {fmt_count(stats.responses)} responses"
             f"  {fmt_count(stats.tool_calls)} tool_calls"
         )
+        if self._elapsed_ms is not None and self._elapsed_ms >= 1000:
+            from siftd.output import fmt_duration
+
+            line += f"  in {fmt_duration(self._elapsed_ms / 1000)}"
+        return line
 
     def _format_line(self, event: IngestEvent) -> str:
         progress = (
@@ -433,7 +434,7 @@ def cmd_ingest(args) -> int:
     auto_quiet = (
         quiet_explicit is None
         and not args.verbose
-        and not sys.stdout.isatty()
+        and not sys.stderr.isatty()
     )
     quiet = bool(quiet_explicit) or auto_quiet
 
@@ -443,14 +444,11 @@ def cmd_ingest(args) -> int:
     else:
         renderer = _IngestTextRenderer(verbose=args.verbose, quiet=quiet)
         if not quiet:
-            if is_new:
-                print(f"Creating database: {db}")
-            else:
-                print(f"Using database: {db}")
+            chrome_line(f"Creating database: {db}" if is_new else f"Using database: {db}")
 
     if not json_mode and auto_quiet:
         status.info(
-            "ingest output quieted (not a TTY). "
+            "ingest output quieted (stderr is not a TTY). "
             "Pass -v to force verbose output, or -q to silence this hint."
         )
 
@@ -461,11 +459,15 @@ def cmd_ingest(args) -> int:
             run_rebuild_rollups(db_path=db)
             renderer._emit({"type": "rollup_rebuild", "status": "done"})
         else:
-            if not quiet:
-                print("Rebuilding usage rollups...")
-            run_rebuild_rollups(db_path=db)
-            if not quiet:
-                print("Usage rollups rebuilt.")
+            from siftd.output.progress_view import blocking_step
+
+            with blocking_step(
+                "usage rollups", enabled=not quiet,
+                plain=(chrome_line if not quiet else None),
+            ) as step:
+                step.phase("Rebuilding usage rollups")
+                run_rebuild_rollups(db_path=db)
+                step.finish("Usage rollups rebuilt")
         return 0
 
     # Handle --rebuild-fts flag
@@ -475,11 +477,15 @@ def cmd_ingest(args) -> int:
             run_rebuild_fts(db_path=db)
             renderer._emit({"type": "fts_rebuild", "status": "done"})
         else:
-            if not quiet:
-                print("Rebuilding FTS index...")
-            run_rebuild_fts(db_path=db)
-            if not quiet:
-                print("FTS index rebuilt.")
+            from siftd.output.progress_view import blocking_step
+
+            with blocking_step(
+                "FTS index", enabled=not quiet,
+                plain=(chrome_line if not quiet else None),
+            ) as step:
+                step.phase("Rebuilding FTS index")
+                run_rebuild_fts(db_path=db)
+                step.finish("FTS index rebuilt")
         return 0
 
     if args.path:
@@ -487,21 +493,24 @@ def cmd_ingest(args) -> int:
             renderer._emit({"type": "scan_paths", "paths": args.path})
         else:
             if not quiet:
-                print(f"Scanning: {', '.join(args.path)}")
+                chrome_line(f"Scanning: {', '.join(args.path)}")
 
     if not json_mode:
         if not quiet:
-            print("\nIngesting...")
+            chrome_line("\nIngesting...")
 
     # On a Unicode TTY, per-adapter progress bars re-paint in place; a pipe /
     # --json / non-UTF-8 locale leaves the consumer inactive and the renderer
     # falls back to its plain streaming (or quiet) path. The consumer owns the
     # live region: ``with consumer`` deposits the final bar frame on a clean exit
     # and restores the cursor on any exit (the same shape push/pull use).
-    from siftd.output.live import LiveRegion
     from siftd.output.progress_view import ProgressConsumer
 
-    consumer = ProgressConsumer(shape="bars", live=LiveRegion(enabled=not quiet and not json_mode))
+    consumer = ProgressConsumer(
+        shape="bars",
+        live=LiveRegion(enabled=not quiet and not json_mode),
+        plain=(chrome_line if args.verbose and not quiet and not json_mode else None),
+    )
     if not json_mode:
         renderer.attach_consumer(consumer)  # type: ignore[union-attr]
 
@@ -521,6 +530,7 @@ def cmd_ingest(args) -> int:
                 scan_paths=args.path,
                 on_event=renderer.handle_event,
                 on_notice=_on_egress_notice,
+                on_progress=consumer.feed if not json_mode else None,
                 reparse=args.reparse,
                 force=args.force,
                 imports=args.import_path,
@@ -562,7 +572,7 @@ def cmd_ingest(args) -> int:
     if json_mode:
         renderer.handle_summary(stats)
     else:
-        renderer.print_summary(stats)
+        renderer.print_summary(stats, elapsed_ms=result.elapsed_ms)
     if args.reparse:
         _report_reparse(stats, renderer=renderer if json_mode else None)
 
@@ -739,6 +749,7 @@ def _render_auto_index(report, *, json_mode: bool, quiet: bool, renderer) -> Non
 def cmd_backfill(args) -> int:
     """Backfill derived data from existing records."""
     from siftd.api import run_backfill
+    from siftd.output.progress_view import blocking_step
 
     db = resolve_db(args)
 
@@ -753,8 +764,9 @@ def cmd_backfill(args) -> int:
         return 1
 
     if args.shell_tags:
-        print("Backfilling shell command tags...")
-        result = run_backfill(db_path=db, operation="shell_tags")
+        with blocking_step("shell tags", plain=chrome_line) as step:
+            step.phase("Backfilling shell command tags")
+            result = run_backfill(db_path=db, operation="shell_tags")
         counts = result.shell_tag_counts
         total = sum(counts.values())
         if counts:
@@ -770,32 +782,36 @@ def cmd_backfill(args) -> int:
         else:
             status.info("No untagged shell commands found.")
     elif args.derivative_tags:
-        print("Backfilling derivative conversation tags...")
-        result = run_backfill(db_path=db, operation="derivative_tags")
+        with blocking_step("derivative tags", plain=chrome_line) as step:
+            step.phase("Backfilling derivative conversation tags")
+            result = run_backfill(db_path=db, operation="derivative_tags")
         count = result.tagged_conversations
         if count:
             status.confirm(f"Tagged {count} conversations as siftd:derivative.")
         else:
             status.info("No untagged derivative conversations found.")
     elif getattr(args, "models", False):
-        print("Re-parsing model names to canonical form...")
-        result = run_backfill(db_path=db, operation="models")
+        with blocking_step("model names", plain=chrome_line) as step:
+            step.phase("Re-parsing model names to canonical form")
+            result = run_backfill(db_path=db, operation="models")
         if result.updated_models:
             status.confirm(f"Canonicalized {result.updated_models} model name(s).")
             status.info("Prices reproject on next open; cost refreshes on next ingest.")
         else:
             status.info("No model names needed canonicalizing.")
     elif getattr(args, "pricing", False):
-        print("Repricing from the pricing reference (reproject + rebuild rollup)...")
-        result = run_backfill(db_path=db, operation="pricing")
+        with blocking_step("pricing", plain=chrome_line) as step:
+            step.phase("Repricing from the pricing reference (reproject + rebuild rollup)")
+            result = run_backfill(db_path=db, operation="pricing")
         status.confirm(f"Repriced {result.repriced_rows} usage rows from the reference.")
     elif args.filter_binary:
         dry_run = getattr(args, "dry_run", False)
-        if dry_run:
-            print("Scanning for binary content (dry run)...")
-        else:
-            print("Filtering binary content from existing blobs...")
-        result = run_backfill(db_path=db, operation="filter_binary", dry_run=dry_run)
+        with blocking_step("binary content", plain=chrome_line) as step:
+            step.phase(
+                "Scanning for binary content (dry run)" if dry_run
+                else "Filtering binary content from existing blobs"
+            )
+            result = run_backfill(db_path=db, operation="filter_binary", dry_run=dry_run)
         from siftd.output.listing import print_definitions
         from siftd.output.theme import domain_styles
 
@@ -815,16 +831,17 @@ def cmd_backfill(args) -> int:
         dry_run = getattr(args, "dry_run", False)
         conn = open_database(db)
         try:
-            if dry_run:
-                print("Scanning for workspaces without git remote (dry run)...")
-            else:
-                print("Backfilling git remote URLs for workspaces missing them...")
+            with blocking_step("git remotes", plain=chrome_line) as step:
+                step.phase(
+                    "Scanning for workspaces without git remote (dry run)" if dry_run
+                    else "Backfilling git remote URLs for workspaces missing them"
+                )
 
-            def on_progress(event):
-                if getattr(args, "verbose", False) and event.message:
-                    print(event.message)
+                def on_progress(event):
+                    if event.message:
+                        step.phase(event.message)
 
-            stats = backfill_git_remotes(conn, on_progress=on_progress, dry_run=dry_run)
+                stats = backfill_git_remotes(conn, on_progress=on_progress, dry_run=dry_run)
             from siftd.output.listing import print_definitions
             from siftd.output.theme import domain_styles
 
@@ -841,8 +858,9 @@ def cmd_backfill(args) -> int:
             conn.close()
     else:
         # Default: backfill response attributes (original behavior)
-        print("Backfilling response attributes (cache tokens)...")
-        result = run_backfill(db_path=db, operation="response_attributes")
+        with blocking_step("response attributes", plain=chrome_line) as step:
+            step.phase("Backfilling response attributes (cache tokens)")
+            result = run_backfill(db_path=db, operation="response_attributes")
         count = result.inserted_attributes
         status.confirm(f"Done. Inserted {count} attributes.")
 
@@ -1029,6 +1047,25 @@ def cmd_migrate(args) -> int:
     return 0
 
 
+def _copy_usage_error(resource: str, available: list[str]) -> int:
+    import sys
+
+    from siftd.output.listing import print_lines
+
+    rc = usage_error(
+        f"siftd copy {resource} needs a name (or --all).",
+        f"siftd copy {resource} <name> [--force]",
+        f"siftd copy {resource} --all [--force]",
+    )
+    plural = {"adapter": "adapters", "query": "queries", "formatter": "formatters"}[resource]
+    if available:
+        status.info(f"Available {plural}:")
+        print_lines(available, stream=sys.stderr)
+    else:
+        status.info(f"No built-in {plural} available.")
+    return rc
+
+
 def cmd_copy(args) -> int:
     """Copy built-in resources to config directory for customization."""
     from siftd.api import (
@@ -1068,12 +1105,7 @@ def cmd_copy(args) -> int:
             return 0
 
         if not name:
-            print("Usage: siftd copy adapter <name> [--force]")
-            print("       siftd copy adapter --all [--force]")
-            print("\nAvailable adapters:")
-            for n in list_builtin_adapters():
-                print(f"  {n}")
-            return 1
+            return _copy_usage_error("adapter", list_builtin_adapters())
 
         try:
             dest = copy_adapter(name, force=force)
@@ -1104,16 +1136,7 @@ def cmd_copy(args) -> int:
             return 0
 
         if not name:
-            available = list_builtin_queries()
-            print("Usage: siftd copy query <name> [--force]")
-            print("       siftd copy query --all [--force]")
-            if available:
-                print("\nAvailable queries:")
-                for n in available:
-                    print(f"  {n}")
-            else:
-                print("\nNo built-in queries available.")
-            return 1
+            return _copy_usage_error("query", list_builtin_queries())
 
         try:
             dest = copy_query(name, force=force)
@@ -1144,12 +1167,7 @@ def cmd_copy(args) -> int:
             return 0
 
         if not name:
-            print("Usage: siftd copy formatter <name> [--force]")
-            print("       siftd copy formatter --all [--force]")
-            print("\nAvailable formatters:")
-            for n in list_builtin_formatters():
-                print(f"  {n}")
-            return 1
+            return _copy_usage_error("formatter", list_builtin_formatters())
 
         try:
             dest = copy_formatter(name, force=force)
@@ -1313,7 +1331,7 @@ def _doctor_list(args) -> int:
         [c.name, c.description, "[fix]" if c.has_fix else ""]
         for c in checks
     ]
-    print_table(["CHECK", "DESCRIPTION", "FIX"], rows)
+    print_table(["check", "description", "fix"], rows)
     return 0
 
 
@@ -1327,7 +1345,7 @@ class _FixNotApplied(Exception):
     """
 
 
-def _run_fix_steps(steps: list, conn, db) -> tuple[int, int]:
+def _run_fix_steps(steps: list[FixStep], conn, db) -> tuple[int, int]:
     """Run ``(label, fn)`` fix steps as a live spinner step-log.
 
     Returns ``(errors, not_applied)``.
@@ -1338,12 +1356,12 @@ def _run_fix_steps(steps: list, conn, db) -> tuple[int, int]:
     prints the resolved lines plainly (ascii-aware), keeping the per-step feedback
     the ``\\r`` form gave. A failing step is reported, not raised.
     """
-    from painted import ASCII_ICONS, current_icons
+    from painted import ASCII_ICONS, IconSet
 
     from siftd.output.progress_view import ProgressConsumer, ProgressEvent
-    from siftd.output.terminal import supports_unicode
+    from siftd.output.terminal import prefers_ascii
 
-    plain_icons = current_icons() if supports_unicode() else ASCII_ICONS
+    plain_icons = ASCII_ICONS if prefers_ascii(sys.stderr) else IconSet()
     errors = 0
     not_applied = 0
 
@@ -1354,8 +1372,15 @@ def _run_fix_steps(steps: list, conn, db) -> tuple[int, int]:
             # stay resolved (the consumer keeps per-group state).
             if consumer.active:
                 consumer.feed(ProgressEvent(group=label, message=label, status="progress", terminal=True))
+
+            def phase(text: str, *, _label: str = label) -> None:
+                if consumer.active:
+                    consumer.feed(ProgressEvent(
+                        group=_label, message=f"{_label} — {text}", status="progress",
+                    ))
+
             try:
-                result = fn(conn, db)
+                result = fn(conn, db, phase)
                 outcome, text = "done", f"{label}: {result}"
             except _FixNotApplied as e:
                 outcome, text = "error", f"{label}: not applied — {e}"
@@ -1368,7 +1393,7 @@ def _run_fix_steps(steps: list, conn, db) -> tuple[int, int]:
                 consumer.feed(ProgressEvent(group=label, message=text, status=outcome, terminal=True))
             else:
                 mark = plain_icons.ok if outcome == "done" else plain_icons.error
-                print(f"  {mark} {text}")
+                chrome_line(f"  {mark} {text}")
     return errors, not_applied
 
 
@@ -1398,8 +1423,12 @@ def _doctor_fix(args) -> int:
 
     print(f"Applying {fmt_count(len(actionable))} fix(es):\n")
 
+    from time import perf_counter
+
+    started = perf_counter()
     steps = [_FIX_REGISTRY[entry["fix_command"]] for entry in actionable]
     errors, not_applied = _run_fix_steps(steps, conn, db)
+    elapsed = perf_counter() - started
 
     conn.close()
     # A fix that declined to run is still pending, so the cache it came from
@@ -1418,7 +1447,11 @@ def _doctor_fix(args) -> int:
             hint="Re-run 'siftd doctor fix' once the blocking condition clears.",
         )
         return 0
-    status.confirm("All fixes applied.", hint="Run 'siftd doctor' to verify.")
+    from siftd.output import fmt_duration
+
+    status.confirm(
+        f"All fixes applied in {fmt_duration(elapsed)}.", hint="Run 'siftd doctor' to verify."
+    )
     return 0
 
 
@@ -1435,14 +1468,19 @@ def _doctor_fix_flagged(args, fix_command: str) -> int:
     return 1 if errors else 0
 
 
-# Fix registry: maps fix_command → (label, callable(conn, db_path) → str)
-def _fix_ingest(conn, db_path):
+def _fix_ingest(conn, db_path, phase):
     from siftd.api import run_ingest
+    from siftd.output.progress_view import progress_phrase
+
+    def on_progress(event):
+        detail = progress_phrase(event)
+        if detail:
+            phase(detail)
 
     # Surface the remote first-egress disclosure live, BEFORE content leaves the machine —
     # auto-index only emits it through on_notice (else it lands on a discarded result).
     # Matches the ingest command's on_notice → status.info in its plain-text mode.
-    result = run_ingest(db_path=db_path, on_notice=status.info)
+    result = run_ingest(db_path=db_path, on_notice=status.info, on_progress=on_progress)
     if result.skipped_locked:
         raise _FixNotApplied("another ingest is already running")
     stats = result.stats
@@ -1451,42 +1489,53 @@ def _fix_ingest(conn, db_path):
     return f"{stats.files_ingested} file(s) ingested, {stats.files_skipped} skipped"
 
 
-def _fix_rebuild_fts(conn, db_path):
+def _fix_rebuild_fts(conn, db_path, phase):
     from siftd.api.search import rebuild_fts_index
 
+    phase("rebuilding the FTS index")
     rebuild_fts_index(conn)
     return "FTS index rebuilt"
 
 
-def _fix_rebuild_rollups(conn, db_path):
+def _fix_rebuild_rollups(conn, db_path, phase):
     from siftd.api import run_rebuild_rollups
 
+    phase("re-deriving usage rollups")
     run_rebuild_rollups(db_path=db_path)
     return "Usage rollups rebuilt"
 
 
-def _fix_embed(conn, db_path):
+def _embed_fix(db_path, phase, *, rebuild: bool) -> str:
     from siftd.api.search import build_index
+    from siftd.cli._common import embedding_egress_notice
+    from siftd.output.progress_view import progress_phrase
 
-    result = build_index(db_path=db_path, rebuild=False)
+    def on_progress(event):
+        detail = progress_phrase(event)
+        if detail:
+            phase(detail)
+
+    with embedding_egress_notice():
+        result = build_index(db_path=db_path, rebuild=rebuild, on_progress=on_progress)
     return f"{result.get('chunks_added', 0)} chunk(s) indexed"
 
 
-def _fix_embed_rebuild(conn, db_path):
-    from siftd.api.search import build_index
-
-    result = build_index(db_path=db_path, rebuild=True)
-    return f"{result.get('chunks_added', 0)} chunk(s) indexed"
+def _fix_embed(conn, db_path, phase):
+    return _embed_fix(db_path, phase, rebuild=False)
 
 
-def _fix_backfill_git_remote(conn, db_path):
+def _fix_embed_rebuild(conn, db_path, phase):
+    return _embed_fix(db_path, phase, rebuild=True)
+
+
+def _fix_backfill_git_remote(conn, db_path, phase):
     from siftd.api.migrations import backfill_git_remotes
 
     result = backfill_git_remotes(conn)
     return f"{result['updated']} workspace(s) updated"
 
 
-def _fix_pending_tags(conn, db_path):
+def _fix_pending_tags(conn, db_path, phase):
     # Never discards: this is the batch path (`siftd doctor fix`), where the
     # user has not opted into deleting anything. Unresolved rows are counted
     # and kept; `siftd doctor fix --pending-tags` reports them in detail.
@@ -1503,21 +1552,21 @@ def _fix_pending_tags(conn, db_path):
     )
 
 
-def _fix_blob_refcount(conn, db_path):
+def _fix_blob_refcount(conn, db_path, phase):
     from siftd.api.database import repair_blob_refcounts
 
     updated, deleted = repair_blob_refcounts(conn, commit=True)
     return f"{updated} blob(s) repaired, {deleted} orphan(s) removed"
 
 
-def _fix_tool_aliases(conn, db_path):
+def _fix_tool_aliases(conn, db_path, phase):
     from siftd.api.database import repair_tool_aliases
 
     aliases, calls = repair_tool_aliases(conn, commit=True)
     return f"{aliases} alias(es) re-pointed, {calls} call(s) moved"
 
 
-def _fix_blob_triggers(conn, db_path):
+def _fix_blob_triggers(conn, db_path, phase):
     from siftd.api.database import recreate_blob_triggers
 
     recreate_blob_triggers(conn)
@@ -1525,7 +1574,7 @@ def _fix_blob_triggers(conn, db_path):
     return "Triggers recreated"
 
 
-_FIX_REGISTRY = {
+_FIX_REGISTRY: dict[str, FixStep] = {
     "siftd ingest": ("Ingesting new files", _fix_ingest),
     "siftd ingest --rebuild-fts": ("Rebuilding FTS index", _fix_rebuild_fts),
     "siftd ingest --rebuild-rollups": ("Rebuilding usage rollups", _fix_rebuild_rollups),
@@ -1557,14 +1606,7 @@ def _doctor_run(args, check_names: list[str] | None = None, show_fixes: bool = F
     if args.json:
         return _doctor_run_json(args, check_names, show_fixes, db, deep, fast)
 
-    # TTY with Unicode support — painted progress + themed findings
-    from siftd.output.terminal import prefers_ascii
-
-    if not prefers_ascii(sys.stdout):
-        return _doctor_run_painted(args, check_names, show_fixes, db, deep, fast)
-
-    # Piped, or a terminal that can't render the Unicode glyphs — plain ASCII.
-    return _doctor_run_plain(args, check_names, show_fixes, db, deep, fast)
+    return _doctor_run_text(args, check_names, show_fixes, db, deep, fast)
 
 
 def _doctor_run_json(args, check_names, show_fixes, db, deep=False, fast=False) -> int:
@@ -1572,11 +1614,8 @@ def _doctor_run_json(args, check_names, show_fixes, db, deep=False, fast=False) 
 
     try:
         findings = run_checks(checks=check_names or None, db_path=db, deep=deep, fast=fast)
-    except FileNotFoundError as e:
-        print(str(e))
-        return 1
-    except ValueError as e:
-        print(f"Error: {e}")
+    except (FileNotFoundError, ValueError) as e:
+        print(json.dumps({"error": str(e)}))
         return 1
 
     findings = _filter_findings(findings, json_mode=True, drop_hints=getattr(args, "no_hints", False))
@@ -1593,6 +1632,7 @@ def _doctor_run_json(args, check_names, show_fixes, db, deep=False, fast=False) 
                 "message": f.message,
                 "fix_available": f.fix_available,
                 "fix_command": f.fix_command,
+                "hint": f.hint,
                 "context": f.context,
                 "target": f.target,
             }
@@ -1616,26 +1656,12 @@ def _doctor_run_json(args, check_names, show_fixes, db, deep=False, fast=False) 
     return 1 if fail_count > 0 else 0
 
 
-def _doctor_run_plain(args, check_names, show_fixes, db, deep=False, fast=False) -> int:
-    from siftd.api import run_checks
-
-    try:
-        findings = run_checks(checks=check_names or None, db_path=db, deep=deep, fast=fast)
-    except FileNotFoundError as e:
-        print(str(e))
-        return 1
-    except ValueError as e:
-        print(f"Error: {e}")
-        return 1
-
-    findings = _filter_findings(findings, json_mode=False, drop_hints=getattr(args, "no_hints", False))
-
+def _print_doctor_findings(findings, show_fixes, error_count, warning_count) -> None:
     if not findings:
-        status.info("No issues found.")
-        return 0
+        status.info("No issues found.", stream=sys.stdout)
+        return
 
-    findings.sort(key=lambda f: (status.severity_rank(f.severity), f.check))
-
+    findings = sorted(findings, key=lambda f: (status.severity_rank(f.severity), f.check))
     from siftd.output.status import severity_glyph
 
     for finding in findings:
@@ -1643,14 +1669,16 @@ def _doctor_run_plain(args, check_names, show_fixes, db, deep=False, fast=False)
         print(f"[{glyph}] {finding.check}: {finding.message}")
         if finding.fix_command and not show_fixes:
             print(f"    Fix: {finding.fix_command}")
+        elif finding.hint and not finding.fix_command:
+            print(f"    Hint: {finding.hint}")
 
-    error_count = sum(1 for f in findings if f.severity == "error")
-    warning_count = sum(1 for f in findings if f.severity == "warning")
     info_count = sum(1 for f in findings if f.severity == "info")
     print()
     print(
-        f"Found {fmt_count(len(findings))} issue(s): {fmt_count(error_count)} error, "
-        f"{fmt_count(warning_count)} warning, {fmt_count(info_count)} info"
+        f"Found {pluralize(len(findings), 'issue')}: "
+        f"{pluralize(error_count, 'error')}, "
+        f"{pluralize(warning_count, 'warning')}, "
+        f"{pluralize(info_count, 'info', plural='info')}"
     )
 
     if show_fixes:
@@ -1663,85 +1691,59 @@ def _doctor_run_plain(args, check_names, show_fixes, db, deep=False, fast=False)
                     print(f"  {f.fix_command}")
                     seen_commands.add(f.fix_command)
 
-    # Cache fixable findings for `doctor fix`
-    from siftd.doctor.fixes import save_findings_cache
-
-    save_findings_cache(findings)
-
-    fail_count = error_count + warning_count if args.strict else error_count
-    return 1 if fail_count > 0 else 0
-
-
-def _doctor_run_painted(args, check_names, show_fixes, db, deep=False, fast=False) -> int:
+def _doctor_run_text(args, check_names, show_fixes, db, deep=False, fast=False) -> int:
     from siftd.api import list_checks, run_checks
+    from siftd.doctor.fixes import save_findings_cache
     from siftd.doctor.view import render_findings_block, render_progress_block
     from siftd.output.live import LiveRegion
+    from siftd.output.terminal import prefers_ascii, should_use_ansi
 
-    all_checks = list_checks()
-    if check_names:
-        all_checks = [c for c in all_checks if c.name in check_names]
-    if fast:
-        all_checks = [c for c in all_checks if c.cost == "fast"]
-    elif not deep:
-        all_checks = [c for c in all_checks if getattr(c, "cost", "") != "deep"]
-    check_names_ordered = [c.name for c in all_checks]
+    live = LiveRegion()
+    painted_report = not prefers_ascii()
+    names = []
+    if live.active or painted_report:
+        names = [
+            check.name for check in list_checks()
+            if (not check_names or check.name in check_names)
+            and (check.cost == "fast" if fast else deep or check.cost != "deep")
+        ]
 
     drop_hints = getattr(args, "no_hints", False)
     completed: dict[str, list] = {}
 
-    # LiveRegion brings the shared gate + throttle + log-quiesce (checks log
-    # warnings mid-run; quiesce keeps them off the relative-addressed frame). The
-    # panel repaints on each check completion (on_check_done fires on this thread
-    # from run_checks' as_completed loop — no extra threading): the bar fills, the
-    # just-resolved check rides the label, issues accumulate. The settled report
-    # is deposited as the final frame. force=True per event: checks finish in
-    # bursts, so each completion is a moment, not a stream to throttle.
-    live = LiveRegion()
+    def on_done(name, check_findings):
+        completed[name] = _filter_findings(check_findings, json_mode=False, drop_hints=drop_hints)
+        live.update(render_progress_block(names, completed, current=name), force=True)
+
     with live:
-
-        def on_done(name, check_findings):
-            completed[name] = _filter_findings(check_findings, json_mode=False, drop_hints=drop_hints)
-            if live.active:
-                live.update(render_progress_block(check_names_ordered, completed, current=name), force=True)
-
         if live.active:
-            # Show the empty bar from t=0 (before the first check resolves).
-            live.update(render_progress_block(check_names_ordered, completed), force=True)
-
+            live.update(render_progress_block(names, completed), force=True)
         try:
             findings = run_checks(
-                checks=check_names or None,
-                db_path=db,
-                deep=deep,
-                fast=fast,
-                on_check_done=on_done,
+                checks=check_names or None, db_path=db, deep=deep, fast=fast,
+                on_check_done=on_done if live.active else None,
             )
-        except FileNotFoundError as e:
+        except (FileNotFoundError, ValueError) as e:
             live.finalize()
-            print(str(e))
+            status.error(str(e))
             return 1
-        except ValueError as e:
-            live.finalize()
-            print(f"Error: {e}")
-            return 1
+        live.dismiss()
 
-        findings = _filter_findings(findings, json_mode=False, drop_hints=drop_hints)
-        if live.active:
-            live.finalize(
-                render_findings_block(
-                    findings, show_fixes=show_fixes, total_checks=len(check_names_ordered)
-                )
-            )
-
-    # Cache fixable findings for `doctor fix`
-    from siftd.doctor.fixes import save_findings_cache
-
-    save_findings_cache(findings)
-
+    findings = _filter_findings(findings, json_mode=False, drop_hints=drop_hints)
     error_count = sum(1 for f in findings if f.severity == "error")
     warning_count = sum(1 for f in findings if f.severity == "warning")
-    fail_count = error_count + warning_count if args.strict else error_count
-    return 1 if fail_count > 0 else 0
+    if painted_report:
+        from painted import print_block
+
+        print_block(
+            render_findings_block(findings, show_fixes=show_fixes, total_checks=len(names)),
+            use_ansi=should_use_ansi(),
+        )
+    else:
+        _print_doctor_findings(findings, show_fixes, error_count, warning_count)
+
+    save_findings_cache(findings)
+    return int(error_count > 0 or (args.strict and warning_count > 0))
 
 
 def cmd_doctor(args) -> int:
@@ -1898,7 +1900,7 @@ def build_data_parser(subparsers) -> None:
         epilog="""examples:
   siftd migrate                              # show workspace identity status
   siftd migrate --merge-workspaces           # backfill git remotes and merge duplicates
-  siftd migrate --merge-workspaces --dry-run # preview what would be merged
+  siftd migrate --merge-workspaces --dry-run  # preview what would be merged
   siftd migrate --merge-workspaces -v        # verbose output""",
     )
     p_migrate.add_argument(
@@ -1942,16 +1944,20 @@ def build_data_parser(subparsers) -> None:
   siftd doctor run                      # run all checks (explicit)
   siftd doctor run ingest-pending       # run specific check
   siftd doctor run check1 check2        # run multiple checks
-  siftd doctor fix                      # show fix commands for issues
+  siftd doctor fixes                    # preview suggested fixes without applying them
+  siftd doctor fix                      # apply supported fixes from the last check run
   siftd doctor fix --pending-tags       # apply queued session tags to their conversations
   siftd doctor fix --pending-tags --discard-unresolved
                                         # ...and delete the ones that match nothing
   siftd doctor --json                   # output as JSON
   siftd doctor --strict                 # exit 1 on warnings (for CI)
 
+'doctor fix' applies supported cached fixes and can be expensive: it may re-ingest,
+rebuild FTS, or rebuild embeddings. 'doctor fixes' reruns checks, lists suggested
+remedies (including manual steps), and refreshes the cache without applying fixes.
+
 legacy (still supported):
   siftd doctor checks                   # same as 'list'
-  siftd doctor fixes                    # same as 'fix'
   siftd doctor ingest-pending           # same as 'run ingest-pending'
 
 exit codes:

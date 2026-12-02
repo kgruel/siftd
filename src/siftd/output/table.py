@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -63,15 +63,28 @@ class Col:
 
     header: str
     cell: Callable[[Any], str]
-    style: Style | None = None
+    style: Style | Callable[[Any], Style | None] | None = None
     align: Align | None = None  # None → START
     fill: bool = False
     min_width: int | None = None
     ellipsis_left: bool = False
+    drop_rank: int | None = None
+
+
+COLUMN_GUTTER = 2
+
+
+def header_label(text: str) -> str:
+    return text.replace("_", " ").lower()
 
 
 def render_table(
-    cols: list[Col], items: list, *, width: int | None, as_ascii: bool = False
+    cols: list[Col],
+    items: list,
+    *,
+    width: int | None,
+    as_ascii: bool = False,
+    verbatim_headers: bool = False,
 ) -> Block:
     """Render ``items`` as a width-honest painted table from ``Col`` specs.
 
@@ -88,12 +101,17 @@ def render_table(
     from painted import Align, Line, Span, Style
     from painted.views import AUTO, Column, EllipsisSide, Fill, Overflow, TableState, table
 
-    style_for = lambda c: c.style if c.style is not None else Style()  # noqa: E731
+    def style_for(c: Col, item) -> Style:
+        style = c.style(item) if callable(c.style) else c.style
+        return style if style is not None else Style()
+
     align_for = lambda c: c.align if c.align is not None else Align.START  # noqa: E731
 
+    label = (lambda h: h) if verbatim_headers else header_label
+    cols = _fit_columns(cols, items, width=width, label=label)
     columns = [
         Column(
-            header=Line(spans=(Span(c.header, Style()),)),
+            header=Line(spans=(Span(label(c.header), Style()),)),
             width=Fill() if c.fill else AUTO,
             align=align_for(c),
             min_width=c.min_width,
@@ -104,7 +122,7 @@ def render_table(
     ]
 
     rows: list[list[Line]] = [
-        [_styled_line(c.cell(item), style_for(c)) for c in cols] for item in items
+        [_styled_line(c.cell(item), style_for(c, item)) for c in cols] for item in items
     ]
 
     state = TableState().with_count(len(rows)).with_visible(len(rows))
@@ -121,19 +139,15 @@ def render_table(
 
 
 def render_string_table(
-    headers: list[str], rows: list[list[str]], *, width: int | None, as_ascii: bool = False
+    headers: list[str],
+    rows: list[list[str]],
+    *,
+    width: int | None,
+    as_ascii: bool = False,
+    verbatim_headers: bool = False,
+    keep_tail: Sequence[str] = (),
+    drop_order: Sequence[str] = (),
 ) -> Block:
-    """Render pre-stringified columns as a table, inferring the width policy.
-
-    For callers that only have strings (``report`` SQL results, ``adapters``,
-    ``doctor --list``): numeric columns right-align and carry the amber ``metric``
-    role (consistent with the ``Col``-spec ``render_table`` path, where a count is
-    gilded), and the widest *non-numeric* column is the flex (``Fill``) candidate
-    so free text — never a quantity — absorbs any overflow. An all-numeric table
-    gets no flex column (every column sizes to content). The same ``_is_numeric_col``
-    inference drives both the right-align and the metric hue; text cells render
-    verbatim (no styling guessed onto them).
-    """
     from painted import Align
     from painted.core._text_width import display_width
 
@@ -160,10 +174,18 @@ def render_string_table(
             fill=(j == fill_idx),
             min_width=10 if j == fill_idx else None,
             style=ds.metric if numeric[j] else None,
+            ellipsis_left=headers[j] in keep_tail,
+            drop_rank=(
+                len(drop_order) - list(drop_order).index(headers[j])
+                if headers[j] in drop_order
+                else None
+            ),
         )
         for j in range(ncols)
     ]
-    return render_table(cols, rows, width=width, as_ascii=as_ascii)
+    return render_table(
+        cols, rows, width=width, as_ascii=as_ascii, verbatim_headers=verbatim_headers
+    )
 
 
 def table_budget() -> tuple[int | None, bool]:
@@ -183,22 +205,49 @@ def table_budget() -> tuple[int | None, bool]:
     return width, ascii_mode
 
 
-def print_table(columns: list[str], rows: list[list[str]]) -> None:
-    """Render and print a string table, budgeted to the terminal on a TTY.
-
-    The painted-backed replacement for the old ``len()``-based string table:
-    same call shape, but wcwidth-correct, width-budgeted (via ``table_budget``),
-    and themed. Non-TTY / non-Unicode output keeps natural widths (no truncation,
-    so pipes stay machine-readable and no ``…`` crashes a strict-ASCII stream)
-    and the header rule degrades to ``-``.
-    """
+def print_table(
+    columns: list[str],
+    rows: list[list[str]],
+    *,
+    keep_tail: Sequence[str] = (),
+    drop_order: Sequence[str] = (),
+) -> None:
     from painted import print_block
 
     from siftd.output.terminal import should_use_ansi
 
     width, ascii_mode = table_budget()
-    block = render_string_table(columns, rows, width=width, as_ascii=ascii_mode)
+    block = render_string_table(
+        columns, rows, width=width, as_ascii=ascii_mode,
+        keep_tail=keep_tail, drop_order=drop_order,
+    )
     print_block(block, use_ansi=should_use_ansi())
+
+
+def _fit_columns(
+    cols: list[Col], items: list, *, width: int | None, label: Callable[[str], str]
+) -> list[Col]:
+    if width is None or not any(c.drop_rank is not None for c in cols):
+        return cols
+    from painted.core._text_width import display_width
+
+    def minimum(c: Col) -> int:
+        header = display_width(label(c.header))
+        floor = c.min_width or 0
+        if c.fill:
+            return max(header, floor)
+        body = max((display_width(c.cell(it)) for it in items), default=0)
+        return max(header, floor, body)
+
+    kept = list(cols)
+    while True:
+        required = sum(minimum(c) for c in kept) + COLUMN_GUTTER * max(len(kept) - 1, 0)
+        if required <= width:
+            return kept
+        candidates = [c for c in kept if c.drop_rank is not None]
+        if not candidates:
+            return kept
+        kept.remove(max(candidates, key=lambda c: c.drop_rank or 0))
 
 
 # --- helpers ---------------------------------------------------------------

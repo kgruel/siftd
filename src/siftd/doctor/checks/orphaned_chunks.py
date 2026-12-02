@@ -2,8 +2,6 @@ from siftd.doctor.contract import CheckContext, CheckCost, Finding
 
 
 class OrphanedChunksCheck:
-    """Detects embedding chunks whose conversations no longer exist in the main DB."""
-
     name = "orphaned-chunks"
     description = "Embedding chunks referencing deleted conversations"
     has_fix = True
@@ -23,7 +21,7 @@ class OrphanedChunksCheck:
         conn = ctx.get_db_conn()
         embed_conn = ctx.get_embed_conn()
 
-        from siftd.storage.embeddings import get_indexed_conversation_ids
+        from siftd.storage.embeddings import EMBED_UPGRADE_COMMAND, get_indexed_conversation_ids
 
         embed_ids = get_indexed_conversation_ids(embed_conn)
         if not embed_ids:
@@ -50,7 +48,7 @@ class OrphanedChunksCheck:
                 severity="warning",
                 message=f"{count} orphaned chunk(s) from {len(orphaned_ids)} deleted conversation(s)",
                 fix_available=True,
-                fix_command="siftd embed --rebuild",
+                fix_command=EMBED_UPGRADE_COMMAND,
                 context={"chunk_count": count, "conversation_count": len(orphaned_ids)},
             )
         ]

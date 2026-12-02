@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import os
 import sys
 
 from siftd.cli._common import _get_version
@@ -26,6 +27,22 @@ from siftd.errors import SiftdError, UserInputError
 from siftd.paths import db_path
 
 
+class _StderrHandler(logging.StreamHandler):
+    """A StreamHandler bound to *the current* ``sys.stderr``, not the one at creation.
+
+    Plain ``StreamHandler()`` captures ``sys.stderr`` once, so a later stream
+    swap (pytest's capture, a redirect) leaves it writing to a stale object.
+    """
+
+    @property
+    def stream(self):
+        return sys.stderr
+
+    @stream.setter
+    def stream(self, _value) -> None:  # StreamHandler.__init__ assigns; ignore it
+        pass
+
+
 def _configure_cli_logging() -> None:
     """Route siftd.* INFO logs to stderr so users see auto-upgrade / migration progress.
 
@@ -35,7 +52,7 @@ def _configure_cli_logging() -> None:
     """
     logger = logging.getLogger("siftd")
     if not any(getattr(h, "_siftd_cli", False) for h in logger.handlers):
-        handler = logging.StreamHandler()
+        handler = _StderrHandler()
         handler.setFormatter(logging.Formatter("%(message)s"))
         handler._siftd_cli = True  # type: ignore[attr-defined]
         logger.addHandler(handler)
@@ -214,6 +231,7 @@ def _render_version() -> None:
     p = current_palette()
     ds = domain_styles()
     dash = " - " if as_ascii else " — "
+    bullet = " - " if as_ascii else " · "
 
     sentence = row_line([
         ("siftd ", ds.summary),
@@ -224,8 +242,8 @@ def _render_version() -> None:
     ready = embeddings_available()
     py = f"{sys.version_info.major}.{sys.version_info.minor}"
     capability = row_line([
-        ("python ", p.muted), (py, p.muted), (" · ", p.muted),
-        ("sqlite ", p.muted), (sqlite3.sqlite_version, p.muted), (" · ", p.muted),
+        ("python ", p.muted), (py, p.muted), (bullet, p.muted),
+        ("sqlite ", p.muted), (sqlite3.sqlite_version, p.muted), (bullet, p.muted),
         ("embeddings ", p.muted),
         ("ready" if ready else "not installed", p.success if ready else p.muted),
     ])
@@ -263,6 +281,12 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help=f"Database path (default: {db_path()})",
     )
+    parser.add_argument(
+        "--color",
+        choices=["auto", "always", "never"],
+        default="auto",
+        help="Colour output: auto (default), always, never (also: NO_COLOR env)",
+    )
 
     # parser_class propagates the help grammar to the whole tree: add_subparsers
     # defaults a nested parser_class to the parent's class, so pinning it here once
@@ -298,32 +322,52 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv=None) -> int:
+def _prescan_color_flag(argv: list[str]) -> str | None:
+    """Pull ``--color``'s value out of ``argv`` without a full parse.
+
+    Needed because argparse's ``-h``/``--help`` exits inside ``parse_known_args``,
+    before ``main`` sees the parsed namespace.
+    """
+    mode = None
+    for i, tok in enumerate(argv):
+        if tok == "--":
+            break
+        if tok == "--color" and i + 1 < len(argv):
+            mode = argv[i + 1]
+        elif tok.startswith("--color="):
+            mode = tok.split("=", 1)[1]
+    return mode
+
+
+def _resolve_ascii_override() -> bool | None:
+    import os
+
+    env = os.environ.get("SIFTD_ASCII")
+    if env is not None:
+        return env.strip().lower() not in ("", "0", "false", "no")
+
+    from siftd.config import get_config
+
+    configured = get_config("ui.ascii")
+    if configured is not None:
+        return configured.strip().lower() not in ("", "0", "false", "no")
+    return None
+
+
+def _run_cli(argv) -> int:
     _configure_cli_logging()
     _relax_output_encoding()
-    # Apply siftd's terminal theme process-wide so every painted surface — status,
-    # query, search, show, peek, tables, doctor — renders in one palette. The
-    # `ui.theme` config key selects the variant (siftd | nord); an unknown/unset
-    # name falls back to siftd's default (the doctor `config-valid` check is what
-    # flags a bad name, not this lookup). Setter semantics: persists for the rest of
-    # the process. The print_block sites honour TTY + NO_COLOR
-    # (output.terminal.should_use_ansi) — painted itself only checks isatty — so the
-    # palette is inert when piped or colour is disabled. Imported lazily to keep
-    # painted off the module-import path.
+    from siftd.output.terminal import set_ascii_override, set_color_override
+
+    set_color_override(_prescan_color_flag(argv if argv is not None else sys.argv[1:]))
+    set_ascii_override(_resolve_ascii_override())
+
     from painted import use_theme
 
     from siftd.config import get_config
-    from siftd.output import status
-    from siftd.output.theme import theme_for_name
+    from siftd.output.theme import resolve_theme
 
-    use_theme(theme_for_name(get_config("ui.theme")))
-    # One glyph-degradation control point (the icon twin of the theme lever):
-    # use_theme installed the ambient IconSet (the default Unicode set); override
-    # it to ASCII when stdout can't render Unicode (a pipe or a LANG=C TTY) so
-    # every glyph consumer — the search rank rail, spinners, rules — degrades from
-    # here rather than threading an ascii flag through each call. prefers_ascii
-    # keys off the live sys.stdout; a per-stream exception (a stderr surface)
-    # scope-overrides with its own use_icons.
+    use_theme(resolve_theme(get_config("ui.theme")))
     from siftd.output.terminal import prefers_ascii
 
     if prefers_ascii():
@@ -343,26 +387,37 @@ def main(argv=None) -> int:
     if not hasattr(args, "func") or args.func is None:
         parser.print_help()
         return 0
-    try:
-        exit_code = args.func(args)
-    except KeyboardInterrupt:
-        # Exit cleanly on Ctrl+C (130 = 128 + SIGINT)
-        return 130
-    except SiftdError as e:
-        # Taxonomy backstop (siftd/errors.py): any user-facing error can fire
-        # from any subcommand; render the message rather than a traceback.
-        # Commands still catch locally when they do something smarter than
-        # print-and-exit (degrade, continue a loop) — this net only sees what
-        # escapes them.
-        status.error(str(e), hint=e.hint)
-        return 2 if isinstance(e, UserInputError) else 1
-
-    # Post-command: passive update check (non-blocking)
+    exit_code = args.func(args)
     from siftd.cli.upgrade import maybe_print_notice, maybe_start_check
 
     maybe_print_notice()
     maybe_start_check()
     return exit_code
+
+
+def main(argv=None) -> int:
+    from siftd.output import status
+
+    try:
+        try:
+            return _run_cli(argv)
+        except KeyboardInterrupt as exc:
+            status.interrupted(exc)
+            return 130
+        except SiftdError as e:
+            status.error(str(e), hint=e.hint)
+            return 2 if isinstance(e, UserInputError) else 1
+        finally:
+            # Argparse help and version exit by raising SystemExit. Flush on
+            # those paths too, so EPIPE doesn't reach interpreter shutdown.
+            sys.stdout.flush()
+    except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, sys.stdout.fileno())
+        finally:
+            os.close(devnull)
+        return 141
 
 
 if __name__ == "__main__":

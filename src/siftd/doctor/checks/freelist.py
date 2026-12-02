@@ -12,6 +12,7 @@ class FreelistCheck:
     cost: CheckCost = "fast"
 
     def run(self, ctx: CheckContext) -> list[Finding]:
+        from siftd.output.common import fmt_bytes
         from siftd.storage.sqlite import get_freelist_info
 
         info = get_freelist_info(ctx.get_db_conn())
@@ -19,10 +20,7 @@ class FreelistCheck:
             return []
 
         wasted_bytes = info["freelist_count"] * info["page_size"]
-        if wasted_bytes < 1024 * 1024:
-            wasted_str = f"{wasted_bytes / 1024:.0f}KB"
-        else:
-            wasted_str = f"{wasted_bytes / (1024 * 1024):.1f}MB"
+        wasted_str = fmt_bytes(wasted_bytes)
 
         pct = (info["freelist_count"] / info["page_count"] * 100) if info["page_count"] > 0 else 0
 

@@ -11,23 +11,31 @@ class _Style:
         return _Style(**(self.kwargs | getattr(other, "kwargs", {})))
 
 
-def test_styles_lines_and_multiline_edges(monkeypatch):
-    class _Block:
-        @staticmethod
-        def empty(w, h):
-            return (w, h)
+def test_multiline_tool_result_indents_continuations_and_omits_blank_results(
+    terminal_streams,
+):
+    from fakes.terminal import block_text
 
-    pal = SimpleNamespace(accent=_Style(a=1), muted=_Style(m=1), error=_Style(e=1))
-    monkeypatch.setattr(pb, "_painted", lambda: (_Block, object, object, _Style, lambda: pal, lambda *a: a, lambda x: x))
-    assert pb._lines_to_block([]) == (0, 0)
+    from siftd.output.terminal import set_ascii_override
+    from siftd.output.theme import domain_styles
 
-    lines = []
-    monkeypatch.setattr(pb, "truncate_text", lambda _t, _l: "")
-    pb._append_multiline(lines, "P: ", _Style(), "x", _Style(), 1)
-    monkeypatch.setattr(pb, "truncate_text", lambda _t, _l: "a\nb")
-    monkeypatch.setattr(pb, "_line", lambda *parts: parts)
-    pb._append_multiline(lines, "P: ", _Style(), "x", _Style(), 1)
-    assert lines and len(lines) == 2
+    terminal_streams()
+    for ascii_mode, ellipsis in ((True, "..."), (False, "…")):
+        set_ascii_override(ascii_mode)
+        emitter = pb.PaintedEmitter(domain_styles(), tool_chars=8, ascii_mode=ascii_mode)
+        emitter.tool_output("blank", " \n \t ")
+        assert block_text(emitter.result()) == ""
+
+        emitter = pb.PaintedEmitter(domain_styles(), tool_chars=8, ascii_mode=ascii_mode)
+        emitter.tool_output("result", "one\ntwo beyond budget")
+        emitter.tool_output("result", "done")
+        first, second, gap, third = [
+            line.rstrip() for line in block_text(emitter.result()).splitlines()
+        ]
+        assert first.endswith("[result] one")
+        assert second.endswith("two " + ellipsis)
+        assert second.index("two") == first.index("one")
+        assert gap == "" and third.endswith("[result] done")
 
 
 def test_tool_content_title_count_suffix(monkeypatch):

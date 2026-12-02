@@ -1313,31 +1313,38 @@ class TestOrphanedChunksCheck:
         findings = check.run(check_context)
         assert findings == []
 
-    def test_detects_orphans(self, check_context, monkeypatch):
-        """Reports orphaned chunks for conversations not in main DB."""
-        pytest.importorskip("numpy")
-        import siftd.embeddings.availability as avail
-        monkeypatch.setattr(avail, "embedding_status", lambda: avail.EmbedStatus("fastembed", True, "ok"))
+    def test_doctor_offers_and_applies_incremental_orphan_cleanup(self, tmp_path, monkeypatch, capsys):
+        import json
 
+        from fakes.embedding_corpus import NoReembedding, make_corpus, use_backend
+
+        from siftd.cli import main
         from siftd.storage.embeddings import open_embeddings_db, store_chunk
 
-        embed_conn = open_embeddings_db(check_context.embed_db_path)
-        store_chunk(
-            embed_conn, "nonexistent-conv", "exchange", "orphan",
-            [1.0, 0.0], token_count=1, commit=True,
-        )
-        embed_conn.close()
+        db, index = make_corpus(tmp_path, monkeypatch)
+        use_backend(monkeypatch, NoReembedding("fastembed", "bge-small"))
+        with closing(open_embeddings_db(index)) as conn:
+            saved = conn.execute("SELECT id, embedding FROM chunks").fetchall()
+            store_chunk(conn, "deleted", "exchange", "orphan", [1.0, 0.0, 0.0], commit=True)
 
-        check_context.close()
-        check = OrphanedChunksCheck()
-        findings = check.run(check_context)
+        args = ["--db", str(db), "doctor"]
+        check = [*args, "run", "orphaned-chunks", "--json"]
+        assert main(check) == 0
+        out, err = capsys.readouterr()
+        assert err == ""
+        finding, = json.loads(out)["findings"]
+        assert finding["check"] == "orphaned-chunks" and finding["severity"] == "warning"
+        assert finding["fix_available"] is True and finding["fix_command"] == "siftd embed"
+        assert finding["context"] == {"chunk_count": 1, "conversation_count": 1}
+        assert main([*args, "fix"]) == 0
+        out, err = capsys.readouterr()
+        assert "All fixes applied" in out
+        assert "Indexing embeddings" in err and "Rebuilding" not in err
 
-        assert len(findings) == 1
-        assert findings[0].check == "orphaned-chunks"
-        assert findings[0].severity == "warning"
-        assert findings[0].fix_available is True
-        assert findings[0].context["chunk_count"] == 1
-        assert findings[0].context["conversation_count"] == 1
+        with closing(open_embeddings_db(index, read_only=True)) as conn:
+            assert conn.execute("SELECT id, embedding FROM chunks").fetchall() == saved
+        assert main(check) == 0
+        assert json.loads(capsys.readouterr().out)["findings"] == []
 
 
 class TestFreelistCheck:
@@ -2225,109 +2232,59 @@ class TestDoctorDbSubcommand:
         assert "embeddings-stale" not in db_check_names
 
 
-class TestFixFunctions:
-    """Tests for the fix functions registered in _FIX_REGISTRY."""
+class TestBlobRepairs:
+    """Flagged fixes update persisted data and report their own effects."""
 
-    def test_fix_blob_refcount_removes_drifted_blob(self, tmp_path):
-        """_fix_blob_refcount deletes a blob whose ref_count != actual references."""
-        from siftd.cli.data import _fix_blob_refcount
+    @pytest.mark.parametrize("drifted", [False, True], ids=["orphan-only", "refcount-drift"])
+    def test_blob_refcount_repair_counts_drift_but_removes_all_orphans(self, tmp_path, capsys, drifted):
+        from conftest import make_db
 
-        conn, db_path = _make_deep_ctx(tmp_path)
-        conn.execute("PRAGMA foreign_keys = OFF")
-        conn.execute(
-            "INSERT INTO content_blobs (hash, content, ref_count, created_at) "
-            "VALUES ('deadbeef01', 'data', 99, '2024-01-01T00:00:00Z')"
-        )
-        conn.commit()
+        from siftd.cli import main
 
-        result = _fix_blob_refcount(conn, db_path)
-        conn.close()
-
-        # Row should be gone (ref_count corrected to 0 then deleted)
-        from siftd.storage.sqlite import open_database
-        check_conn = open_database(db_path)
-        row = check_conn.execute(
-            "SELECT 1 FROM content_blobs WHERE hash = 'deadbeef01'"
-        ).fetchone()
-        check_conn.close()
-        assert row is None
-        assert "repaired" in result
-
-    def test_fix_blob_refcount_count_matches_drifted_rows_only(self, tmp_path):
-        """Reported 'repaired' count reflects drifted rows, not the full table size."""
-        from siftd.cli.data import _fix_blob_refcount
-
-        conn, db_path = _make_deep_ctx(tmp_path)
-        conn.execute("PRAGMA foreign_keys = OFF")
-        # 5 healthy blobs (ref_count = 0 with no references — orphans, will be deleted by sweep)
-        for i in range(5):
-            conn.execute(
+        db = make_db(tmp_path / "blobs.db", conversations=[dict(external_id="keep", tool_name="Read")])
+        with closing(sqlite3.connect(db)) as conn, conn:
+            original, = conn.execute("SELECT result_hash FROM event_tool_call").fetchone()
+            conn.executemany(
                 "INSERT INTO content_blobs (hash, content, ref_count, created_at) "
-                "VALUES (?, 'data', 0, '2024-01-01T00:00:00Z')",
-                (f"healthy{i:02d}",),
+                "VALUES (?, 'unused', ?, '2024-01-01T00:00:00Z')",
+                [("orphan-1", 0), ("orphan-2", 99 if drifted else 0)],
             )
-        # 1 drifted blob (ref_count = 99 but no references)
-        conn.execute(
-            "INSERT INTO content_blobs (hash, content, ref_count, created_at) "
-            "VALUES ('drifted01', 'data', 99, '2024-01-01T00:00:00Z')"
-        )
-        conn.commit()
+            if drifted:
+                conn.execute("UPDATE content_blobs SET ref_count = 50 WHERE hash = ?", (original,))
 
-        result = _fix_blob_refcount(conn, db_path)
-        conn.close()
+        assert main(["--db", str(db), "doctor", "fix", "--blob-refcount"]) == 0
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert f"{2 if drifted else 0} blob(s) repaired, 2 orphan(s) removed" in err
+        with closing(sqlite3.connect(db)) as conn:
+            assert conn.execute("SELECT hash, ref_count FROM content_blobs").fetchall() == [(original, 1)]
 
-        # Only the drifted row should be reported as 'repaired' (UPDATE only matched it).
-        # The 5 healthy orphans had ref_count = 0 and stayed at 0, so the UPDATE skipped them.
-        assert result.startswith("1 blob(s) repaired"), (
-            f"Expected count to reflect drifted rows only, got: {result}"
-        )
+    @pytest.mark.parametrize(("operation", "trigger"), [
+        ("DELETE FROM event_tool_call", "tr_event_tool_call_delete_release_blob"),
+        ("UPDATE event_tool_call SET result_hash = NULL", "tr_event_tool_call_update_release_blob"),
+    ], ids=["delete", "update"])
+    def test_trigger_repair_restores_blob_release(self, tmp_path, capsys, operation, trigger):
+        from conftest import make_db
 
-    def test_fix_blob_refcount_removes_orphan(self, tmp_path):
-        """_fix_blob_refcount deletes a blob with ref_count=0 (no references)."""
-        from siftd.cli.data import _fix_blob_refcount
+        from siftd.cli import main
 
-        conn, db_path = _make_deep_ctx(tmp_path)
-        conn.execute("PRAGMA foreign_keys = OFF")
-        conn.execute(
-            "INSERT INTO content_blobs (hash, content, ref_count, created_at) "
-            "VALUES ('orphanhash1', 'orphan', 0, '2024-01-01T00:00:00Z')"
-        )
-        conn.commit()
+        db = make_db(tmp_path / "blobs.db", conversations=[dict(external_id="keep", tool_name="Read")])
+        with closing(sqlite3.connect(db)) as conn, conn:
+            blob, = conn.execute("SELECT result_hash FROM event_tool_call").fetchone()
+            conn.execute(f"DROP TRIGGER {trigger}")
+            conn.execute("SAVEPOINT without_trigger")
+            conn.execute(operation)
+            assert conn.execute("SELECT ref_count FROM content_blobs WHERE hash = ?", (blob,)).fetchone() == (1,)
+            conn.execute("ROLLBACK TO without_trigger")
+            conn.execute("RELEASE without_trigger")
 
-        result = _fix_blob_refcount(conn, db_path)
-        conn.close()
-
-        from siftd.storage.sqlite import open_database
-        check_conn = open_database(db_path)
-        row = check_conn.execute(
-            "SELECT 1 FROM content_blobs WHERE hash = 'orphanhash1'"
-        ).fetchone()
-        check_conn.close()
-        assert row is None
-        assert "orphan" in result
-
-    def test_fix_blob_triggers_recreates_missing_trigger(self, tmp_path):
-        """_fix_blob_triggers recreates both triggers after one is dropped."""
-        from siftd.cli.data import _fix_blob_triggers
-
-        conn, db_path = _make_deep_ctx(tmp_path)
-        conn.execute("DROP TRIGGER IF EXISTS tr_event_tool_call_delete_release_blob")
-        conn.commit()
-
-        _fix_blob_triggers(conn, db_path)
-        conn.close()
-
-        from siftd.storage.sqlite import open_database
-        check_conn = open_database(db_path)
-        triggers = {
-            row[0]
-            for row in check_conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='trigger'"
-            ).fetchall()
-        }
-        check_conn.close()
-        assert "tr_event_tool_call_delete_release_blob" in triggers
-        assert "tr_event_tool_call_update_release_blob" in triggers
+        assert main(["--db", str(db), "doctor", "fix", "--triggers"]) == 0
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert "Triggers recreated" in err
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute(operation)
+            assert conn.execute("SELECT ref_count FROM content_blobs WHERE hash = ?", (blob,)).fetchone() is None
 
 
 class TestEmbeddingsAvailableCheck:

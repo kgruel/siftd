@@ -413,7 +413,6 @@ class TestIdentityScanPlans:
         assert ordered.size == 0 and ids == []
 
 
-
 # ---------------------------------------------------------------------------
 # Loader: bounded residency, lossless sidecar, on-demand payload
 # ---------------------------------------------------------------------------
@@ -1076,77 +1075,6 @@ class TestMutationClosure:
         finally:
             conn.close()
             main_conn.close()
-
-    def test_a_described_v2_index_upgrades_in_place(self, tmp_path):
-        """v2 → v3 derives the bridge from `source_ids`: no model, no re-embedding."""
-        db = tmp_path / "embeddings.db"
-        conn = open_embeddings_db(db)
-        try:
-            _stack(conn, 4)
-            vectors = [r[0] for r in conn.execute(
-                "SELECT embedding FROM chunks ORDER BY rowid"
-            )]
-            # Faithful v2 shape: no bridge table, no v3 stamp, full identity meta.
-            conn.execute("DROP TABLE chunk_events")
-            conn.executemany(
-                "INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)",
-                [("schema_version", "2"), ("backend", "fastembed"),
-                 ("model", "m"), ("dimension", str(DIM))],
-            )
-            conn.commit()
-
-            # The read path cannot write, so it names the command.
-            with pytest.raises(estore.IndexCompatError, match="siftd embed"):
-                estore.validate_index_compat(
-                    conn, "fastembed", "m", DIM, current_schema_version=3
-                )
-
-            from siftd.embeddings.indexer import _validate_incremental_compat
-
-            class _Backend:
-                name = "fastembed"
-                model = "m"
-                dimension = DIM
-
-            assert _validate_incremental_compat(conn, _Backend()) == "2\u21923"
-            assert estore.get_meta(conn, "schema_version") == "3"
-            assert [r[0] for r in conn.execute(
-                "SELECT embedding FROM chunks ORDER BY rowid"
-            )] == vectors, "the upgrade must not touch a single vector"
-
-            expected = sum(
-                len(json.loads(r[0]))
-                for r in conn.execute("SELECT source_ids FROM chunks")
-            )
-            assert conn.execute("SELECT COUNT(*) FROM chunk_events").fetchone()[0] == expected
-            # Idempotent: a second run has nothing to do.
-            assert _validate_incremental_compat(conn, _Backend()) is None
-        finally:
-            conn.close()
-
-    def test_a_version_less_index_still_needs_a_rebuild(self, tmp_path):
-        """v1 has no per-chunk event identity to derive the bridge from."""
-        conn = open_embeddings_db(tmp_path / "embeddings.db")
-        try:
-            _stack(conn, 4)
-            conn.execute("DELETE FROM index_meta WHERE key = 'schema_version'")
-            conn.commit()
-            with pytest.raises(estore.IndexCompatError, match="rebuild"):
-                estore.validate_index_compat(
-                    conn, "fastembed", "m", DIM, current_schema_version=3
-                )
-
-            from siftd.embeddings.indexer import _validate_incremental_compat
-
-            class _Backend:
-                name = "fastembed"
-                model = "m"
-                dimension = DIM
-
-            with pytest.raises(Exception, match="rebuild"):
-                _validate_incremental_compat(conn, _Backend())
-        finally:
-            conn.close()
 
     def test_opening_a_v2_file_adds_the_bridge_table(self, tmp_path):
         db = tmp_path / "embeddings.db"

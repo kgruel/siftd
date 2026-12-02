@@ -211,6 +211,7 @@ def cmd_search(args) -> int:
             "db_path": db,
             "n": args.limit,
             "mode": search_mode,
+            "requested_mode": requested_mode,
             "workspace": filters.workspace,
             "model": filters.model,
             "since": filters.since,
@@ -316,6 +317,8 @@ def cmd_search(args) -> int:
     from siftd.output.painted_bridge import emit_output
 
     emit_output(output)
+    if not isinstance(output, (str, dict)):
+        status.caveats(caveats)
 
     # --refs content dump (post-processor, not part of formatter)
     if args.refs and args.view != "conversations":
@@ -393,6 +396,7 @@ def _search_fts_only(args, db: Path, query: str, filters=None) -> int:
             "db_path": db,
             "n": args.limit,
             "mode": "fts",
+            "requested_mode": "fts",
             "workspace": filters.workspace,
             "model": filters.model,
             "since": filters.since,
@@ -494,6 +498,8 @@ def _search_fts_only(args, db: Path, query: str, filters=None) -> int:
         from siftd.output.painted_bridge import emit_output
 
         emit_output(output)
+        if not isinstance(output, str):
+            status.caveats(caveats)
 
     return 0
 
@@ -592,7 +598,7 @@ examples:
   siftd search -w myproject "auth flow"           # filter by workspace
   siftd search --since 7d "testing"               # filter by date
   siftd search "design decision" --view thread    # narrative: top conversations
-  siftd search "why X" --around why --turns -2:+2 # window around a phrase match
+  siftd search "why X" --around why --turns -2:+2  # window around a phrase match
   siftd search -l research: "auth flow"           # search within tagged conversations
 
 (--context was removed; use --around PHRASE --turns -N:+N)""",

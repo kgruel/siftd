@@ -1,29 +1,23 @@
-"""Tests for push/pull progress emission (api/sync.py).
-
-The transfer bar is best-effort decoration over the wire, so these pin the
-*event stream* the producer emits (the renderer is tested in
-test_progress_view.py): the windows count-up, the bisection → indeterminate
-sweep flip, the count-up tally, and that a faulty sink never breaks the
-transfer. The live rendering itself needs a real TTY + remote — see the slice's
-handoff notes.
-"""
+"""Progress events from push and pull, including real HTTP request bodies sent to a fake peer."""
 
 from __future__ import annotations
 
 import sys
+from itertools import accumulate
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from conftest import make_db
+from fakes.push_receiver import PushReceiver
 
 from siftd.api.sync import (
     SyncError,
-    _post_window_with_bisect,
     _PushProgress,
     sync_pull,
     sync_push,
 )
-from siftd.domain.progress import ProgressEvent
+from siftd.domain.progress import ByteCount, ProgressEvent
 from siftd.domain.sync import SyncRemote
 from siftd.storage.sqlite import open_database
 
@@ -138,42 +132,57 @@ class TestSyncPushEmitsProgress:
         assert all(e.total == 1 for e in seen)  # no bisection → determinate
 
 
-# --- _post_window_with_bisect: 413 → bisecting() ---------------------------
+@pytest.mark.parametrize("split", [False, True], ids=["accepted", "bisected"])
+def test_push_reports_upload_phases_and_settles_with_delivered_tally(tmp_path, monkeypatch, split):
+    events: list[ProgressEvent] = []
+    phases_at_receiver = []
 
+    def respond(upload):
+        # The body is already at the receiver, but no response has been sent.
+        phases_at_receiver.append([event.message for event in events if event.message])
+        return httpx.Response(413 if split and len(upload.ids) == 2 else 200, json={"status": "ok"})
 
-class TestBisectionFlipsTheBar:
-    def test_413_calls_progress_bisecting(self, tmp_path, monkeypatch):
-        # First POST 413s (forcing a split); the two halves succeed. The window
-        # machinery must call progress.bisecting() once, flipping to the sweep.
-        # _push_slice_http is mocked directly so we exercise the bisection control
-        # flow + the progress wiring without real slice files / httpx.
-        seen: list[ProgressEvent] = []
-        progress = _PushProgress(seen.append, windows_total=1)
+    receiver = PushReceiver(monkeypatch, tmp_path, respond)
+    db = make_db(tmp_path / "push.db", conversations=[
+        {"external_id": "a", "prompt_text": "x" * (2_500_000)},
+        {"external_id": "b"},
+    ])
+    result = sync_push(db, _remote(path=receiver.url), on_progress=events.append)
+    ids = [upload.ids for upload in receiver.uploads]
+    assert ids[0] == {"a", "b"}
+    if split:
+        assert len(ids) == 3 and set(ids[1:]) == {frozenset({"a"}), frozenset({"b"})}
+        accepted = receiver.uploads[1:]
+    else:
+        assert len(ids) == 1
+        accepted = receiver.uploads
+    assert all(upload.size == upload.declared_size for upload in receiver.uploads)
 
-        responses = iter([
-            _Resp(status=413),                          # parent window: too big
-            _Resp(status=200, body={"status": "ok"}),   # lower half
-            _Resp(status=200, body={"status": "ok"}),   # upper half
-        ])
-        monkeypatch.setattr(
-            "siftd.api.sync._push_slice_http",
-            lambda client, url, headers, slice_path: next(responses),
-        )
+    previous = 0
+    for upload, snapshot in zip(receiver.uploads, phases_at_receiver, strict=True):
+        phases = snapshot[previous:]
+        previous = len(snapshot)
+        # The total may flip to indeterminate while still showing the prior phase.
+        slicing, *updates, merging = phases[phases.index("slicing"):]
+        assert (slicing, merging) == ("slicing", "remote merging")
+        assert updates == [
+            f"uploading {100 * sent // upload.size}%" for sent in accumulate(upload.chunk_sizes)
+        ]
+    assert len(receiver.uploads[0].chunk_sizes) > 1
 
-        # Two conversations so the parent can split; halves slice to 1 each.
-        sizes = iter([999, 100, 100])
-        monkeypatch.setattr(
-            "siftd.api.slice.slice_conversation_ids", lambda db, target, ids: (ids, next(sizes))
-        )
-        _patch_httpx(monkeypatch)
-
-        existed, total_convs, total_bytes, _owned = _post_window_with_bisect(
-            url="http://srv/api/v1/push", headers={}, client=object(),
-            db_path=_db(tmp_path), revisions=["a", "b"], receipts=None, progress=progress,
-        )
-        assert total_convs == 2 and total_bytes == 200
-        # bisecting() fired → at least one event with total=None (the sweep).
-        assert any(e.total is None for e in seen)
+    total_bytes = sum(upload.size for upload in accepted)
+    assert result.conversations == 2 and result.size_bytes == total_bytes
+    assert events[0].index == 0 and events[0].total == 1 and events[0].terminal
+    if split:
+        first_indeterminate = next(i for i, event in enumerate(events) if event.total is None)
+        assert all(event.total is None for event in events[first_indeterminate:])
+    else:
+        assert all(event.total == 1 for event in events)
+    assert events[-2] == ProgressEvent(group="windows", index=1, total=None if split else 1,
+                                      tally={"conversations": 2, "bytes": total_bytes}, terminal=True)
+    assert events[-1] == ProgressEvent(group="windows", index=1, total=None if split else 1, status="done",
+                                      tally={"conversations": 2, "bytes": total_bytes}, terminal=True)
+    assert isinstance(events[-1].tally["bytes"], ByteCount)
 
 
 # --- sync_pull single sweep bracket ----------------------------------------
@@ -204,21 +213,6 @@ class TestSyncPullEmitsProgress:
 
 
 # --- httpx mock harness (mirrors test_sync.py) -----------------------------
-
-
-class _Resp:
-    def __init__(self, *, status=200, body=None, content=b"", headers=None):
-        self.status_code = status
-        self._body = body or {}
-        self.content = content
-        self.headers = headers or {}
-
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            raise _HTTPStatusError(self)
-
-    def json(self):
-        return self._body
 
 
 class _HTTPStatusError(Exception):

@@ -117,10 +117,10 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 225 | 3944 |
+| `tests/` | 232 | 3983 |
 | `tests/adapters/` | 24 | 509 |
-| `tests/architecture/` | 19 | 105 |
-| `tests/cli/` | 31 | 700 |
+| `tests/architecture/` | 22 | 111 |
+| `tests/cli/` | 32 | 703 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
 
@@ -160,14 +160,14 @@ docstring so its row is meaningful.
 | [test_browser_smoke_remote.py](test_browser_smoke_remote.py) | 13 | Unit coverage for the opt-in Browserless T3 transport and containment. |
 | [test_browser_smoke_waits.py](test_browser_smoke_waits.py) | 15 | Unit coverage for the T3 smoke's condition waits, driven by a scripted CDP wire. |
 | [test_builtin_harness_stats.py](test_builtin_harness_stats.py) | 1 | Correctness guard for the harness-stats builtin query (I20). |
-| [test_caveats.py](test_caveats.py) | 118 | Tests for the caveats producer registry and dispatch threading. |
+| [test_caveats.py](test_caveats.py) | 117 | Tests for the caveats producer registry and dispatch threading. |
 | [test_caveats_wire.py](test_caveats_wire.py) | 6 | I5 — caveat round-trip across the delegation wire. |
 | [test_changelog.py](test_changelog.py) | 3 | CHANGELOG.md's link references stay in step with its version headings. |
 | [test_chunker.py](test_chunker.py) | 16 | Tests for token-aware chunking (schema-v2: estimator-decoupled, widened source_ids). |
 | [test_ci_lanes.py](test_ci_lanes.py) | 5 | CI runs every local pytest lane, unconditionally, with the same marker. |
 | [test_cli_query.py](test_cli_query.py) | 6 | Tests for siftd query CLI error handling. |
 | [test_compat_ledger.py](test_compat_ledger.py) | 3 | The compat ledger's removal versions are enforced by the release that reaches them. |
-| [test_config.py](test_config.py) | 66 | Tests for config module. |
+| [test_config.py](test_config.py) | 68 | Tests for config module. |
 | [test_content_filters.py](test_content_filters.py) | 38 | Tests for binary content filtering. |
 | [test_conversation_links.py](test_conversation_links.py) | 35 | conversation_links: lineage as a first-class edge, resolved at read time. |
 | [test_credentials.py](test_credentials.py) | 31 | Tests for client-side token acquisition (src/siftd/credentials.py). |
@@ -178,9 +178,9 @@ docstring so its row is meaningful.
 | [test_derived_tier_write_paths.py](test_derived_tier_write_paths.py) | 4 | The derived tier (usage_by_conv_model / conversation_stats) is an invariant: |
 | [test_detail_tokens.py](test_detail_tokens.py) | 7 | The conversation detail reports tokens the way the listing (the usage rollup) does. |
 | [test_dispatch.py](test_dispatch.py) | 6 | Tests for siftd.api.dispatch — Operation IR and execution. |
-| [test_doctor.py](test_doctor.py) | 125 | Tests for the doctor module. |
-| [test_doctor_freelist_edges.py](test_doctor_freelist_edges.py) | 1 | — |
-| [test_doctor_view.py](test_doctor_view.py) | 12 | Tests for the painted doctor progress view (siftd/doctor/view.py). |
+| [test_doctor.py](test_doctor.py) | 123 | Tests for the doctor module. |
+| [test_doctor_freelist_edges.py](test_doctor_freelist_edges.py) | 1 | Doctor reports space callers could reclaim from a real SQLite freelist. |
+| [test_doctor_view.py](test_doctor_view.py) | 13 | Tests for the painted doctor progress view (siftd/doctor/view.py). |
 | [test_domain_conversation.py](test_domain_conversation.py) | 3 | ``Conversation`` keeps the positional constructor v1 adapters were written against. |
 | [test_embeddings.py](test_embeddings.py) | 20 | Tests for the embeddings subsystem. |
 | [test_embeddings_availability.py](test_embeddings_availability.py) | 14 | Embedding availability — status-driven (config/installed), not reachability. |
@@ -216,6 +216,7 @@ docstring so its row is meaningful.
 | [test_html_workspaces.py](test_html_workspaces.py) | 7 | Unit tests for the Swiss Workspaces renderer (output/html_fmt.render_workspaces). |
 | [test_id_resolution.py](test_id_resolution.py) | 26 | Tests for converged ID resolver (AmbiguousPrefix detection) and short_id bump. |
 | [test_inbox.py](test_inbox.py) | 17 | Tests for siftd.api.inbox — staged receive and inbox processing. |
+| [test_index_remedy.py](test_index_remedy.py) | 5 | Index compatibility advice and recovery, through the search, embed, and doctor commands. |
 | [test_ingest_aider_multi_session.py](test_ingest_aider_multi_session.py) | 16 | Regression tests for #36: aider history files with more than one session. |
 | [test_ingest_codex_identity.py](test_ingest_codex_identity.py) | 15 | Regression tests for codex_cli file identity under a legacy collision (ar/codex-port, #93). |
 | [test_ingest_lookups.py](test_ingest_lookups.py) | 4 | The per-run lookup memo: what it saves, and what a rollback does to it. |
@@ -227,7 +228,7 @@ docstring so its row is meaningful.
 | [test_lazy_imports.py](test_lazy_imports.py) | 4 | Import-budget assertions: the CLI start path must stay cheap. |
 | [test_listing.py](test_listing.py) | 26 | Tests for siftd.output.listing — the aligned key:value report atom. |
 | [test_listing_plan.py](test_listing_plan.py) | 2 | The listing's per-row preamble check stays a per-conversation lookup. |
-| [test_live.py](test_live.py) | 23 | Tests for the live-render policy (output/live.py). |
+| [test_live.py](test_live.py) | 22 | Terminal motion, cursor safety, and notices as seen on an in-memory screen. |
 | [test_live_tagging.py](test_live_tagging.py) | 29 | Integration tests for live session tagging flow. |
 | [test_maker_pricing.py](test_maker_pricing.py) | 14 | A response is priced at its serving provider's rate, else at its model maker's. |
 | [test_markdown_render.py](test_markdown_render.py) | 21 | Tests for terminal markdown rendering of transcript bodies. |
@@ -245,12 +246,13 @@ docstring so its row is meaningful.
 | [test_normalizers.py](test_normalizers.py) | 2 | Cross-format normalizer validation tests. |
 | [test_op_route_parity.py](test_op_route_parity.py) | 7 | Contract tests: CLI Operation params must be accepted by their serve route. |
 | [test_opencode_ingest.py](test_opencode_ingest.py) | 14 | OpenCode change detection through real ingest: what a re-run must notice. |
-| [test_output_common.py](test_output_common.py) | 32 | Tests for siftd.output.common — pure formatting helpers. |
+| [test_output_common.py](test_output_common.py) | 36 | Tests for siftd.output.common — pure formatting helpers. |
 | [test_output_format_registry.py](test_output_format_registry.py) | 1 | — |
-| [test_output_formats.py](test_output_formats.py) | 132 | Tests for output format rendering: lists, search, detail, narrative. |
-| [test_output_help.py](test_output_help.py) | 23 | Unit tests for siftd.output.help — the one help grammar. |
+| [test_output_formats.py](test_output_formats.py) | 133 | Tests for output format rendering: lists, search, detail, narrative. |
+| [test_output_help.py](test_output_help.py) | 24 | Unit tests for siftd.output.help — the one help grammar. |
 | [test_output_narrative.py](test_output_narrative.py) | 9 | — |
 | [test_output_painted_bridge_edges.py](test_output_painted_bridge_edges.py) | 2 | — |
+| [test_output_terminal.py](test_output_terminal.py) | 4 | Terminal policy as observed by help readers and stream-dimension callers. |
 | [test_output_terminal_fmt.py](test_output_terminal_fmt.py) | 1 | — |
 | [test_painted_bridge.py](test_painted_bridge.py) | 1 | — |
 | [test_peek.py](test_peek.py) | 48 | Tests for the peek module. |
@@ -265,7 +267,8 @@ docstring so its row is meaningful.
 | [test_pricing_sync.py](test_pricing_sync.py) | 26 | Pricing sync (scripts/pricing_sync.py): models.dev -> src/siftd/data/pricing.toml. |
 | [test_probe.py](test_probe.py) | 33 | Conservation probe (scripts/probe.py): native raw-file counts vs parse() output. |
 | [test_progress.py](test_progress.py) | 5 | Tests for the ProgressEvent contract (domain/progress.py). |
-| [test_progress_view.py](test_progress_view.py) | 20 | Tests for the generic ProgressEvent consumer (output/progress_view.py). |
+| [test_progress_producers.py](test_progress_producers.py) | 7 | Public ingest, index, and pull progress streams against local fixtures. |
+| [test_progress_view.py](test_progress_view.py) | 22 | What progress events leave on interactive terminals and plain streams. |
 | [test_push_error_mapping.py](test_push_error_mapping.py) | 5 | I1 — push failures surface a structured, actionable error (client side). |
 | [test_push_windowing.py](test_push_windowing.py) | 22 | HTTP push batching, progress, retry and capability negotiation. |
 | [test_queries.py](test_queries.py) | 30 | Tests for storage/queries.py correctness and efficiency. |
@@ -274,6 +277,7 @@ docstring so its row is meaningful.
 | [test_reader_edges.py](test_reader_edges.py) | 3 | — |
 | [test_readonly.py](test_readonly.py) | 21 | Tests for read-only database mode. |
 | [test_receive.py](test_receive.py) | 18 | Tests for siftd db receive — create-or-merge from a source database. |
+| [test_render_width.py](test_render_width.py) | 1 | Width-budgeted CLI listings must fit the terminal, even with wide data. |
 | [test_resources.py](test_resources.py) | 16 | Tests for siftd.api.resources — adapter/query/formatter copy operations. |
 | [test_rollup_delta.py](test_rollup_delta.py) | 45 | Delta-maintained rollups must equal what a full rebuild derives, row for row. |
 | [test_row.py](test_row.py) | 14 | Tests for siftd.output.row — the shared row atom. |
@@ -300,7 +304,7 @@ docstring so its row is meaningful.
 | [test_serve_delegation.py](test_serve_delegation.py) | 19 | Tests for serve/delegation.py — generalized CLI-to-serve delegation policy. |
 | [test_serve_delegation_edges.py](test_serve_delegation_edges.py) | 21 | — |
 | [test_serve_delegation_wire.py](test_serve_delegation_wire.py) | 15 | Tests for wire-format expansion + parity between CLI op params and serve routes. |
-| [test_serve_e2e_smoke.py](test_serve_e2e_smoke.py) | 46 | E2E smoke tests for the serve HTTP path. |
+| [test_serve_e2e_smoke.py](test_serve_e2e_smoke.py) | 49 | E2E smoke tests for the serve HTTP path. |
 | [test_serve_fmt.py](test_serve_fmt.py) | 8 | Tests for siftd.serialization.serve_fmt — serve-side JSON renderers. |
 | [test_serve_html_routes_edges.py](test_serve_html_routes_edges.py) | 8 | — |
 | [test_serve_html_routes_stepup.py](test_serve_html_routes_stepup.py) | 9 | — |
@@ -318,22 +322,25 @@ docstring so its row is meaningful.
 | [test_stats_cache.py](test_stats_cache.py) | 10 | Tests for stats serialization and the process-local stats cache. |
 | [test_stats_tier.py](test_stats_tier.py) | 12 | The statistics sweep reads the derived tier; these pin what that must not change. |
 | [test_stats_usage_owner_scope.py](test_stats_usage_owner_scope.py) | 5 | Owner-scoping regression tests for the /stats usage breakdowns. |
-| [test_status.py](test_status.py) | 11 | Contract tests for the status vocabulary (output/status.py). |
+| [test_status.py](test_status.py) | 17 | Contract tests for the status vocabulary (output/status.py). |
 | [test_storage.py](test_storage.py) | 99 | Tests for siftd storage layer coverage. |
 | [test_store_preamble.py](test_store_preamble.py) | 3 | A response that precedes every prompt is stored with no parent, not dropped. |
 | [test_sync.py](test_sync.py) | 84 | Tests for siftd.api.sync — sync protocol utilities. |
 | [test_sync_e2e.py](test_sync_e2e.py) | 12 | End-to-end sync tests: db send → db receive with real subprocesses. |
 | [test_sync_http_streaming.py](test_sync_http_streaming.py) | 20 | Tests for Y3: HTTP streaming for sync push and pull. |
-| [test_sync_progress.py](test_sync_progress.py) | 11 | Tests for push/pull progress emission (api/sync.py). |
+| [test_sync_progress.py](test_sync_progress.py) | 11 | Progress events from push and pull, including real HTTP request bodies sent to a fake peer. |
 | [test_sync_transport.py](test_sync_transport.py) | 15 | Tests for SSH transport in siftd.api.sync using FakeSSH. |
-| [test_table.py](test_table.py) | 13 | Tests for siftd.output.table — the one width-budgeted painted table. |
+| [test_table.py](test_table.py) | 17 | Tests for siftd.output.table — the one width-budgeted painted table. |
 | [test_tag_activity_enrichment.py](test_tag_activity_enrichment.py) | 3 | Fidelity-gated tag activity enrichment (api.tags.list_tags + 'activity' tag). |
 | [test_tag_pins.py](test_tag_pins.py) | 8 | Tag pins: owner-scoped pin state, idempotent writes, the pinned flag surfaced |
 | [test_tags_index_kinds.py](test_tags_index_kinds.py) | 7 | WS5: web tags index surfaces element-kind breakdown, quiet for conv-only tags. |
 | [test_tags_temporal.py](test_tags_temporal.py) | 5 | Tests for list_tags temporal filtering. |
 | [test_target_ref.py](test_target_ref.py) | 27 | Tests for TargetRef — the unified parse → resolve → alias tag-target layer. |
 | [test_temporal_weighting.py](test_temporal_weighting.py) | 17 | Tests for temporal weighting in search.py. |
-| [test_theme.py](test_theme.py) | 15 | Tests for siftd.output.theme — the bespoke "warm obsidian" palette + domain styles. |
+| [test_terminal_bg.py](test_terminal_bg.py) | 11 | OSC 11 coverage at the parser, tty exchange, and real CLI help boundaries. |
+| [test_theme.py](test_theme.py) | 4 | Palette role invariants and the selectable Day, Night, Obsidian and Nord identities. |
+| [test_theme_contrast.py](test_theme_contrast.py) | 3 | Contrast ratchet for the bath palettes — APCA Lc, not WCAG. |
+| [test_theme_tokens.py](test_theme_tokens.py) | 1 | The terminal's copied tokens track the Sieve UI's light/dark colours. |
 | [test_tool_alias_upgrade.py](test_tool_alias_upgrade.py) | 4 | A declared tool alias takes over from the self-alias an earlier ingest created. |
 | [test_tool_presenters.py](test_tool_presenters.py) | 39 | Tests for painted bridge tool-specific presenters and fidelity integration. |
 | [test_transcript_tags.py](test_transcript_tags.py) | 3 | WS3: element tag chips in CLI conversation-detail transcripts. |
@@ -344,7 +351,7 @@ docstring so its row is meaningful.
 | [test_usage_rollup.py](test_usage_rollup.py) | 10 | Tests for the usage_by_conv_model rollup — the keystone derived tier. |
 | [test_usage_rollup_cache.py](test_usage_rollup_cache.py) | 6 | v10 cache-coherence: the rollup folds Anthropic cache tokens into the usage |
 | [test_usage_tool_lifecycle.py](test_usage_tool_lifecycle.py) | 12 | Raw harness fixture answers through the CLI's storage lifecycle. |
-| [test_vector_loader.py](test_vector_loader.py) | 47 | S3 — vector loader, candidate masking, cache safety, determinism. |
+| [test_vector_loader.py](test_vector_loader.py) | 45 | S3 — vector loader, candidate masking, cache safety, determinism. |
 | [test_version_skew.py](test_version_skew.py) | 4 | Slices travel between releases, so a merge may not assume anything about them. |
 | [test_wire_form_roundtrip.py](test_wire_form_roundtrip.py) | 32 | Round-trip tests for the wire-form deserializers. |
 | [test_workspace_detail.py](test_workspace_detail.py) | 7 | Behavioral tests for the workspace-detail Operation (api.stats.workspace_detail). |
@@ -387,6 +394,7 @@ docstring so its row is meaningful.
 
 | File | Tests | Summary |
 |------|-------|---------|
+| [architecture/test_byte_formatting.py](architecture/test_byte_formatting.py) | 2 | Detect literal power-of-1024 divisors in CLI and doctor code. |
 | [architecture/test_content_index_pairing.py](architecture/test_content_index_pairing.py) | 5 | Every writer of ``event_content`` is declared, and each names the function that writes its index. |
 | [architecture/test_contracts.py](architecture/test_contracts.py) | 9 | CLI behavior contract tests. |
 | [architecture/test_csp_fitness.py](architecture/test_csp_fitness.py) | 6 | CSP fitness functions (T1 + T2 of docs/guides/serve-browser-testing.md). |
@@ -396,12 +404,14 @@ docstring so its row is meaningful.
 | [architecture/test_exceptions.py](architecture/test_exceptions.py) | 4 | Every custom exception joins the taxonomy or is explicitly allowlisted. |
 | [architecture/test_hard_rules.py](architecture/test_hard_rules.py) | 32 | Static code analysis tests for architectural invariants. |
 | [architecture/test_imports.py](architecture/test_imports.py) | 6 | Test import dependency rules to enforce layered architecture. |
+| [architecture/test_lower_layers_dont_print.py](architecture/test_lower_layers_dont_print.py) | 2 | Detect direct `print(...)` calls in non-presentation packages. |
 | [architecture/test_prefix_resolution.py](architecture/test_prefix_resolution.py) | 2 | One function spells the id-prefix predicate; every resolver asks it. |
 | [architecture/test_price_resolution.py](architecture/test_price_resolution.py) | 5 | Which price a response gets is decided in one place; the sites that read `pricing` are enumerated. |
 | [architecture/test_readonly_opens.py](architecture/test_readonly_opens.py) | 3 | A read-only open derives immutability from the medium. It does not assert it. |
 | [architecture/test_replacement_carry.py](architecture/test_replacement_carry.py) | 10 | A conversation replacement is answerable to one list of what it must carry. |
 | [architecture/test_rollback_is_one_door.py](architecture/test_rollback_is_one_door.py) | 2 | Every rollback in the ingest loop goes through `_rollback`. |
 | [architecture/test_shared_mechanics.py](architecture/test_shared_mechanics.py) | 2 | One module in `tests/architecture/` locates the source tree; the rest import it. |
+| [architecture/test_status_vocabulary.py](architecture/test_status_vocabulary.py) | 2 | Detect direct print calls whose leading literal spells a status prefix. |
 | [architecture/test_timestamp_converters.py](architecture/test_timestamp_converters.py) | 2 | `dateparse` is the only module that turns a timestamp string into a datetime. |
 | [architecture/test_timestamps.py](architecture/test_timestamps.py) | 2 | Every timestamp an adapter emits carries a UTC designator. |
 | [architecture/test_tool_aliases.py](architecture/test_tool_aliases.py) | 3 | Raw tool names reach canonical `category.action` forms, or are listed as not doing so. |
@@ -411,22 +421,23 @@ docstring so its row is meaningful.
 
 | File | Tests | Summary |
 |------|-------|---------|
-| [cli/test_cli.py](cli/test_cli.py) | 30 | CLI smoke tests — verify commands parse and run without import errors. |
+| [cli/test_cli.py](cli/test_cli.py) | 31 | CLI smoke tests — verify commands parse and run without import errors. |
 | [cli/test_cli_errors.py](cli/test_cli_errors.py) | 8 | The main() taxonomy backstop: SiftdError renders clean, never a traceback. |
+| [cli/test_cli_pipe.py](cli/test_cli_pipe.py) | 4 | Exercise the CLI's real EPIPE and interruption backstops. |
 | [cli/test_cmd_embed.py](cli/test_cmd_embed.py) | 11 | CLI tests for 'siftd embed' — build / rebuild / status / error surfaces. |
 | [cli/test_cmd_peek.py](cli/test_cmd_peek.py) | 41 | Tests for siftd peek command (cmd_peek). |
 | [cli/test_cmd_search.py](cli/test_cmd_search.py) | 30 | Integration tests for 'siftd search' semantic search CLI. |
-| [cli/test_data.py](cli/test_data.py) | 108 | Tests for siftd data CLI commands (ingest, backfill, migrate, doctor, copy). |
-| [cli/test_db.py](cli/test_db.py) | 56 | Tests for siftd db namespace commands. |
-| [cli/test_embed_status_render.py](cli/test_embed_status_render.py) | 4 | Rendering tests for 'siftd embed --status' states (base lane — synthetic status). |
+| [cli/test_data.py](cli/test_data.py) | 103 | Tests for siftd data CLI commands (ingest, backfill, migrate, doctor, copy). |
+| [cli/test_db.py](cli/test_db.py) | 58 | Tests for siftd db namespace commands. |
+| [cli/test_embed_status_render.py](cli/test_embed_status_render.py) | 3 | Rendering tests for 'siftd embed --status' without loading an embedding model. |
 | [cli/test_export_cli.py](cli/test_export_cli.py) | 15 | Tests for siftd cli export — cmd_export and build_export_parser. |
 | [cli/test_filter_args.py](cli/test_filter_args.py) | 4 | Tests for the shared CLI filter argument group. |
 | [cli/test_id_cmd.py](cli/test_id_cmd.py) | 19 | Tests for 'siftd id' command - ULID classification. |
 | [cli/test_ingest_ledger.py](cli/test_ingest_ledger.py) | 15 | The ledger at ingest: counts reach IngestStats, and `siftd ingest` says so only when nonzero. |
 | [cli/test_ingest_reparse.py](cli/test_ingest_reparse.py) | 38 | ``siftd ingest --reparse`` through the argparse layer. |
-| [cli/test_install.py](cli/test_install.py) | 32 | Tests for 'siftd install plugin' and 'siftd install skill' commands. |
+| [cli/test_install.py](cli/test_install.py) | 30 | Tests for 'siftd install plugin' and 'siftd install skill' commands. |
 | [cli/test_lane_grouping.py](cli/test_lane_grouping.py) | 7 | Tests for the lane-grouped top-level help (CLI UX audit, presentation slice). |
-| [cli/test_meta.py](cli/test_meta.py) | 13 | Tests for siftd.cli.meta command handlers. |
+| [cli/test_meta.py](cli/test_meta.py) | 17 | Tests for siftd.cli.meta command handlers. |
 | [cli/test_query_anchor_window.py](cli/test_query_anchor_window.py) | 37 | Tests for anchor + window axes on siftd show <id>. |
 | [cli/test_query_noembed.py](cli/test_query_noembed.py) | 6 | Additional no-embed tests for siftd.cli.query branches. |
 | [cli/test_report.py](cli/test_report.py) | 6 | Tests for `siftd report` — the canonical named-SQL runner. |

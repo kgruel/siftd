@@ -3,13 +3,14 @@
 Regression coverage for the TTY crash: under a degenerate terminal that reports
 0 columns (e.g. a pty opened by `script`), the two-column progress layout
 derived negative widths and painted raised
-``ValueError: Block row 0 width 0 != block width -10``. The width is now floored
-so the layout stays coherent and never crashes.
+``ValueError: Block row 0 width 0 != block width -10``. The live panel now
+leaves a column free and suppresses frames when no usable viewport fits.
 """
 
 import io
 
 import pytest
+from painted.core._text_width import display_width
 
 from siftd.doctor.checks import Finding
 from siftd.doctor.view import render_findings_block, render_progress_block, severity_glyph
@@ -66,53 +67,48 @@ def _findings():
     }
 
 
-@pytest.mark.parametrize("reported_cols", [0, -5, 1, 10, 40, 120])
-def test_render_progress_block_survives_any_terminal_width(reported_cols, monkeypatch):
-    """The progress block renders (never raises) regardless of reported width.
+@pytest.fixture
+def terminal_size(monkeypatch, capfd):
+    import os
 
-    0/negative/tiny widths are the degenerate-pty case that used to crash; 40+
-    are normal terminals. All must produce a non-empty Block.
-    """
-    monkeypatch.setattr("siftd.doctor.view.term_width", lambda: reported_cols)
+    from painted import IconSet, use_icons
 
-    block = render_progress_block(
-        ["schema-version", "ingest-errors", "pricing-provenance"],
-        _findings(),
-    )
+    monkeypatch.delenv("COLUMNS", raising=False)
+    monkeypatch.delenv("LINES", raising=False)
 
-    assert block.height >= 1
-    # The no-tear invariant: the panel fits the terminal exactly (tw floored 20),
-    # never overflowing it — overflow would scroll the viewport and shred the
-    # in-place repaint, the failure class the single-column design dissolves.
-    assert block.width == max(reported_cols, 20)
+    def set_size(cols, rows=24):
+        monkeypatch.setattr(os, "get_terminal_size", lambda fd: os.terminal_size((cols, rows)))
+
+    with use_icons(IconSet()):
+        yield set_size
 
 
-@pytest.mark.parametrize("tw", [20, 30, 60, 100])
-def test_progress_panel_never_overflows_with_long_names_and_messages(tw, monkeypatch):
-    """Force the width-steal branch (check names past the 24-col cap), a 200-char
-    finding message, and a wide-char (CJK) ``current`` label — the panel must still
-    fit ``tw`` exactly (the bar label clip, the issue-row clip, and bar_row's
-    display-width padding all holding the bound)."""
-    monkeypatch.setattr("siftd.doctor.view.term_width", lambda: tw)
+@pytest.mark.parametrize(("reported_cols", "usable_cols"), [
+    (0, 80), (-5, 0), (1, 0), (10, 10), (40, 40), (120, 120),
+])
+def test_render_progress_block_survives_any_terminal_width(reported_cols, usable_cols, terminal_size):
+    terminal_size(reported_cols)
+    text = _text(render_progress_block(
+        ["schema-version", "ingest-errors", "pricing-provenance"], _findings(),
+    ))
+    if usable_cols:
+        assert text.strip()
+        assert all(display_width(line) < usable_cols for line in text.splitlines())
+    else:
+        assert text == ""
 
-    names = [f"an-extremely-long-check-name-number-{i}-well-past-the-cap" for i in range(3)]
+
+@pytest.mark.parametrize("width", [20, 30, 60, 100])
+def test_progress_panel_clips_long_names_and_messages(width, terminal_size):
+    terminal_size(width)
+    name = "an-extremely-long-check-name-number-1-well-past-the-cap"
     completed = {
-        names[0]: [Finding(check=names[0], severity="error", message="x" * 200, fix_available=False)],
+        name: [Finding(check=name, severity="error", message="x" * 200, fix_available=False)],
     }
-    block = render_progress_block(names, completed, current="非常に長い日本語のチェック名です")
-
-    assert block.width == tw  # fits exactly — never wider than the terminal
-
-
-def test_clip_truncates_label_to_display_width():
-    from painted.core._text_width import display_width
-
-    from siftd.doctor.view import _clip
-
-    assert _clip("short", 20) == "short"  # already fits → unchanged
-    assert display_width(_clip("a-very-long-check-name", 10)) <= 10
-    assert display_width(_clip("日本語チェック名です", 6)) <= 6  # wide chars
-    assert display_width(_clip("anything", 1)) <= 1  # width 1 → bare ellipsis
+    text = _text(render_progress_block([name, "next"], completed, current="非常に長い日本語のチェック名です"))
+    lines = text.splitlines()
+    assert lines and all(display_width(line) < width for line in lines)
+    assert "…" in lines[0] and "…" in lines[-1]
 
 
 def test_fit_truncates_row_to_width():
@@ -122,16 +118,14 @@ def test_fit_truncates_row_to_width():
     assert _fit([("short", None)], 20).width <= 20  # short row stays natural
 
 
-def test_render_progress_block_zero_width_no_issues(monkeypatch):
-    """The all-passed path (empty left column) also survives a 0-width pty."""
-    monkeypatch.setattr("siftd.doctor.view.term_width", lambda: 0)
-
-    block = render_progress_block(
+def test_clean_progress_panel_survives_a_zero_width_pty(terminal_size):
+    terminal_size(0)
+    text = _text(render_progress_block(
         ["schema-version", "fts-stale"],
         {"schema-version": [], "fts-stale": []},
-    )
-
-    assert block.height >= 1
+    ))
+    assert "2/2" in text and "✓" in text
+    assert "↳" not in text
 
 
 # --- severity vocabulary -----------------------------------------------------
@@ -147,11 +141,11 @@ def test_severity_rank_orders_worst_first():
 # --- the live progress panel -------------------------------------------------
 
 
-def test_progress_panel_bar_carries_current_and_count_over_issue_feed(monkeypatch):
+def test_progress_panel_bar_carries_current_and_count_over_issue_feed(terminal_size):
     """The live panel is a single activity bar (current check + done/total count)
     over an accumulating issue feed — no passed/pending lists, no running tally
     (those belong to the settled report)."""
-    monkeypatch.setattr("siftd.doctor.view.term_width", lambda: 100)
+    terminal_size(100)
 
     completed = {
         "schema-version": [],  # a clean check — does NOT get its own line
@@ -181,14 +175,14 @@ def test_progress_panel_bar_carries_current_and_count_over_issue_feed(monkeypatc
     assert "passed" not in text
     # A clean check never gets its own feed line.
     assert "schema-version" not in text
+    assert "more" not in text  # every issue fits, so nothing is elided
 
 
-def test_progress_panel_no_issue_feed_when_clean(monkeypatch):
-    monkeypatch.setattr("siftd.doctor.view.term_width", lambda: 80)
-    block = render_progress_block(["a", "b"], {"a": [], "b": []}, current="b")
-    text = _text(block)
-    assert "2/2" in text  # the bar count
-    assert "↳" not in text  # nothing failed → no issue lines
+def test_progress_panel_handles_no_checks_without_a_false_pass(terminal_size):
+    terminal_size(80)
+    text = _text(render_progress_block([], {}))
+    assert "0/0" in text
+    assert "✓" not in text
 
 
 # --- the settled findings report --------------------------------------------
@@ -230,3 +224,33 @@ def test_findings_report_hides_fix_continuation_in_show_fixes_mode():
     assert "↳" in inline and "siftd fix-it" in inline  # inline continuation
     assert "↳" not in sectioned  # suppressed; the command is in "To fix"
     assert "To fix" in sectioned and "siftd fix-it" in sectioned
+
+
+@pytest.mark.parametrize("rows", [1, 2, 3, 6, 12, 24])
+def test_progress_panel_fits_the_terminal_height(rows, terminal_size):
+    terminal_size(100, rows)
+    names = [f"check-{i}" for i in range(30)]
+    completed = {
+        n: [Finding(check=n, severity="warning", message=f"issue {i}", fix_available=False)]
+        for i, n in enumerate(names)
+    }
+    lines = _text(render_progress_block(names, completed, current="check-3")).splitlines()
+    assert len(lines) < rows, "the live panel grew past the viewport"
+    if rows > 1:
+        assert "30/30" in lines[0]
+
+
+@pytest.mark.parametrize(("rows", "visible", "hidden"), [(8, 2, 10), (24, 12, 0)])
+def test_elided_issues_are_counted_in_the_live_panel(terminal_size, rows, visible, hidden):
+    terminal_size(100, rows)
+    names = [f"check-{i:02}" for i in range(12)]
+    completed = {
+        n: [Finding(check=n, severity="warning", message=f"issue {i}", fix_available=False)]
+        for i, n in enumerate(names)
+    }
+
+    out = _text(render_progress_block(names, completed))
+    issue_lines = [line.strip() for line in out.splitlines() if "issue " in line]
+    assert issue_lines == [f"⚠ check-{i:02}: issue {i}" for i in range(visible)]
+    more_lines = [line.strip() for line in out.splitlines() if "more" in line]
+    assert more_lines == ([f"… +{hidden} more"] if hidden else [])

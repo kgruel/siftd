@@ -15,6 +15,54 @@ and link bases arrive as render-context kwargs from the caller. The HTML routes 
 The CLI and REST JSON formatters share the result projections in
 [serialization](../serialization/).
 
+**One stream rule.** Live chrome — progress regions, their plain-tier
+`chrome_line` fallback, and every `status.*` notice — goes to **stderr**;
+stdout carries the answer (data, tables, JSON payloads, `status.confirm`). A
+surface asks the capability questions (`prefers_ascii`, `should_use_ansi`,
+`ellipsis`) of *the stream it is painting*, never of stdout, so `siftd db push
+x > out` keeps Unicode frames on a Unicode stderr even though `cli.main`
+installed the ASCII IconSet for a redirected stdout. A command whose final
+frame is the answer (doctor's findings report) `dismiss()`es the panel and
+prints the answer to stdout rather than depositing a frame on stderr.
+
+**One palette.** [`theme.py`](theme.py) holds the whole visual vocabulary as
+roles on a `SiftdPalette`, and `ui.theme` swaps the palette as a unit — no
+surface names a colour. Four ship: **night** and **day** carry the Sieve web
+UI's tokens (`WEB_TOKENS`, copied from `ui/app.tamber` and held equal by
+[`tests/test_theme_tokens.py`](../../../tests/test_theme_tokens.py)) into the
+terminal; **obsidian** is the legacy warm theme and **nord** its cool
+transposition. All four are foreground-only: the terminal owns its background.
+The bath themes enforce the identity's law — pyrite is spent only on
+`metric_strong` and `kept` (*only what is kept glows*), moss only on `live` and
+`success`, and an ore only on a model's lab — and
+[`tests/test_theme_contrast.py`](../../../tests/test_theme_contrast.py) ratchets
+every text role to APCA Lc 60/45 on three plausible backgrounds per mode. The
+default, `auto`, asks the terminal for its background once at startup
+([`terminal_bg.py`](terminal_bg.py)) behind the same colour/TTY gate as every
+other capability decision, and falls back to night whenever the answer is
+unclear.
+
+**One table.** Every CLI table goes through [`table.py`](table.py), which owns
+the decisions that used to be per-command: the width budget, the lowercase
+`header_label` casing, left-ellipsis for paths, and `Col.drop_rank` — the
+order in which a table sheds columns when the terminal is too narrow for all of
+them (`tests/test_render_width.py` ratchets that the budgeted surfaces fit
+COLUMNS 60/80/120). `terminal.ellipsis()` is the one terminal truncation
+marker; file/machine surfaces keep a literal `...` because their text is a
+contract.
+
+Live output is a second axis, and it has one path: a producer emits
+`ProgressEvent`s (see [domain/progress.py](../domain/progress.py)) and
+[progress_view.py](progress_view.py)'s `ProgressConsumer` renders them over
+[live.py](live.py)'s `LiveRegion` — two block shapes (`bars`, `steps`), one
+degrade gate, one throttle, one heartbeat. Commands do not write their own
+spinners; a single blocking call uses the `blocking_step` helper. Two
+invariants hold the in-place tier together, both ratcheted by tests: a frame
+never exceeds the terminal's **width or height** (it elides with `… +k more`),
+and **nothing else writes to the stream while a frame is painting** — the
+`siftd` logger is quiesced and replayed afterwards, and every `status.*` line
+goes through `live.notice`, which clears the frame, writes, and repaints.
+
 <!-- gen:begin modules -->
 <sub>generated from module docstrings — run <code>./dev docs</code></sub>
 
@@ -35,11 +83,12 @@ The CLI and REST JSON formatters share the result projections in
 | [markdown_render.py](markdown_render.py) | Render markdown transcript bodies onto painted Lines/Blocks for the terminal. |
 | [narrative.py](narrative.py) | Presentation-layer emitters for narrative rendering. |
 | [painted_bridge.py](painted_bridge.py) | Bridge normalized narrative data onto painted rendering primitives. |
-| [progress_view.py](progress_view.py) | The generic ``ProgressEvent`` consumer — one renderer for every action bar. |
+| [progress_view.py](progress_view.py) | Render ProgressEvents as grouped bars or a step log. |
 | [row.py](row.py) | The row atom — a styled line of text segments. |
 | [status.py](status.py) | Status vocabulary — themed CLI status / notice output. |
 | [table.py](table.py) | Canonical CLI table rendering — one width-budgeted painted table. |
 | [terminal.py](terminal.py) | Terminal capabilities used by renderers and CLI stream policy. |
+| [terminal_bg.py](terminal_bg.py) | Terminal background detection — the ``ui.theme = "auto"`` input. |
 | [terminal_fmt.py](terminal_fmt.py) | Terminal output format — renders via painted Block/Line/Span primitives. |
 | [theme.py](theme.py) | Visual language — domain styles composed from painted primitives. |
 | [tool_presenters.py](tool_presenters.py) | Format-neutral tool content extraction. |

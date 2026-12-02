@@ -16,11 +16,13 @@ from siftd.output.common import (
     fmt_workspace,
     format_refs_annotation,
     live_input_tokens,
+    pluralize,
     preamble_heading,
     role_label,
     split_match_segments,
     truncate_text,
 )
+from siftd.output.terminal import ellipsis as term_ellipsis
 from siftd.output.terminal import prefers_ascii, term_width
 
 if TYPE_CHECKING:
@@ -107,7 +109,7 @@ def _append_multiline(
     text_style: Style,
     limit: int,
 ) -> None:
-    rendered = truncate_text(text.strip(), limit)
+    rendered = truncate_text(text.strip(), limit, suffix=term_ellipsis())
     if not rendered:
         return
     split = rendered.splitlines() or [rendered]
@@ -141,7 +143,7 @@ def _body_parts(text: str, ds: DomainStyles, *, width: int, ascii_mode: bool, li
     from siftd.output.markdown_render import render_markdown
 
     _, Line, _, _, _, _, _ = _painted()
-    rendered = truncate_text(text.strip(), limit)
+    rendered = truncate_text(text.strip(), limit, suffix=term_ellipsis())
     if not rendered:
         return []
     parts: list = []
@@ -237,7 +239,6 @@ def _render_tool_content_lines(
 
     pres = extract_tool_presentation(name, raw_input, raw_result, status, tool_chars)
     return _presentation_to_lines(pres, styles, width)
-
 
 
 _DEFAULT_TOOL_CHARS = 120
@@ -363,7 +364,6 @@ class PaintedEmitter:
         _, Line, Span, Style_p, _, _, _ = _painted()
         indent = "      "
         avail = max((self._width or term_width()) - len(indent), 20)
-        # A label that pops: a warm ✻ glyph (amber, the gold thread) + the word
         # in bold, over the dim italic reasoning. Glyph degrades to * for ASCII.
         glyph = "* " if self._ascii else "✻ "
         self._block_break()
@@ -545,13 +545,8 @@ def _gutter_ctx(width: int | None, ascii_mode: bool):
 
 
 def conversation_header_pairs(detail, ds: DomainStyles) -> list[tuple[str, list[tuple[str, Style]]]]:
-    """The conversation-summary header as ``definitions`` pairs.
+    from siftd.output.theme import model_style
 
-    The single source of the themed metadata header — ids ride ``ds.identifier``,
-    the token line rides the amber metric thread (grand-total bright, the in/out
-    split dim). Both the detail-view block (``render_query_detail_block``) and the
-    ``--summary`` path (``cli.query``) compose this so the two reads stay identical.
-    """
     ws_name = fmt_workspace(detail.workspace_path)
     started = fmt_timestamp(detail.started_at)
     total_tokens = detail.total_input_tokens + detail.total_output_tokens
@@ -562,7 +557,7 @@ def conversation_header_pairs(detail, ds: DomainStyles) -> list[tuple[str, list[
     if ws_name:
         header_pairs.append(("Workspace", [(ws_name, ds.workspace)]))
     header_pairs.append(("Started", [(started, ds.temporal)]))
-    header_pairs.append(("Model", [(detail.model or "unknown", ds.model)]))
+    header_pairs.append(("Model", [(detail.model or "unknown", model_style(detail.model))]))
     header_pairs.append((
         "Tokens",
         [
@@ -583,13 +578,6 @@ def conversation_header_pairs(detail, ds: DomainStyles) -> list[tuple[str, list[
 
 
 def render_conversation_summary_block(detail, *, fidelity: Fidelity) -> Block:
-    """Render the ``query --summary`` metadata-only view as a painted block.
-
-    The detail view's header (``conversation_header_pairs``) plus a ``Turns:``
-    count on the amber metric thread — no turn bodies. Single-sources the header
-    with ``render_query_detail_block`` so a summary reads identically to a full
-    detail's top.
-    """
     from siftd.output.listing import definitions
     from siftd.output.theme import domain_styles
 
@@ -706,7 +694,7 @@ def render_peek_detail_block(
 ) -> Block:
     """Render a peek session detail view as a painted block."""
     from siftd.output.listing import definitions
-    from siftd.output.theme import domain_styles
+    from siftd.output.theme import domain_styles, model_style
 
     Block, _, _, _, _, join_vertical, _ = _painted()
 
@@ -732,7 +720,7 @@ def render_peek_detail_block(
         header_pairs.append(("Started", [(started, ds.temporal)]))
     if last_activity:
         header_pairs.append(("Last activity", [(last_activity, ds.temporal)]))
-    header_pairs.append(("Model", [(info.model or "unknown", ds.model)]))
+    header_pairs.append(("Model", [(info.model or "unknown", model_style(info.model))]))
     for usage in getattr(info, "session_usage", []):
         inputs = str(usage.input_tokens) if usage.input_tokens is not None else "unknown"
         outputs = str(usage.output_tokens) if usage.output_tokens is not None else "unknown"
@@ -941,13 +929,11 @@ def render_list_block(
 
     from siftd.output.common import fmt_model, fmt_timestamp, fmt_tokens, fmt_workspace
     from siftd.output.table import Col, render_table, table_budget
-    from siftd.output.theme import domain_styles
+    from siftd.output.theme import domain_styles, model_style
 
     ds = domain_styles(fidelity)
     depth = fidelity.depth
 
-    # Columns name their semantic role (ds.*), not a raw palette slot: temporal and
-    # metric both rode `p.muted` before the theme split them (metric → amber thread).
     cols: list[Col] = [
         Col("id", lambda c: short_id(c.id) if c.id else "", style=ds.identifier),
         Col("started_at", lambda c: fmt_timestamp(c.started_at), style=ds.temporal),
@@ -961,15 +947,19 @@ def render_list_block(
     ]
     if depth >= 1:
         cols.extend([
-            Col("model", lambda c: fmt_model(c.model) if c.model else "", style=ds.model),
-            Col("turns", lambda c: fmt_count(c.turn_count), style=ds.metric, align=Align.END),
-            Col("tokens", lambda c: fmt_tokens(c.total_tokens), style=ds.metric, align=Align.END),
+            Col("model", lambda c: fmt_model(c.model) if c.model else "",
+                style=lambda c: model_style(c.model), drop_rank=4),
+            Col("turns", lambda c: fmt_count(c.turn_count), style=ds.metric, align=Align.END,
+                drop_rank=3),
+            Col("tokens", lambda c: fmt_tokens(c.total_tokens), style=ds.metric, align=Align.END,
+                drop_rank=2),
         ])
     if depth >= 3:
         cols.extend([
-            Col("cost", lambda c: _fmt_cost(c), style=ds.metric, align=Align.END),
-            Col("responses", lambda c: fmt_count(c.response_count), style=ds.metric, align=Align.END),
-            Col("tags", lambda c: ", ".join(c.tags) if c.tags else "", style=ds.tag),
+            Col("cost", lambda c: _fmt_cost(c), style=ds.metric, align=Align.END, drop_rank=7),
+            Col("responses", lambda c: fmt_count(c.response_count), style=ds.metric,
+                align=Align.END, drop_rank=6),
+            Col("tags", lambda c: ", ".join(c.tags) if c.tags else "", style=ds.tag, drop_rank=5),
         ])
 
     width, as_ascii = table_budget()
@@ -995,7 +985,7 @@ def render_peek_list_block(
 
     from siftd.output import fmt_ago, fmt_model
     from siftd.output.table import Col, render_table, table_budget
-    from siftd.output.theme import domain_styles
+    from siftd.output.theme import domain_styles, model_style
 
     ds = domain_styles()
     now = time.time()
@@ -1008,7 +998,7 @@ def render_peek_list_block(
 
     def _exchanges(s) -> str:
         if s.preview_available:
-            return f"{s.exchange_count} exchanges"
+            return pluralize(s.exchange_count, "exchange")
         return "(preview unavailable)"
 
     def _suffix(s) -> str:
@@ -1019,10 +1009,11 @@ def render_peek_list_block(
         Col("session", lambda s: short_id(s.session_id), style=ds.identifier),
         Col("workspace", _workspace, fill=True, min_width=12, ellipsis_left=True),
         Col("activity", lambda s: fmt_ago(now - s.last_activity), style=ds.temporal),
-        Col("exchanges", _exchanges, style=ds.metric),
-        Col("model", lambda s: fmt_model(s.model), style=ds.model),
-        Col("adapter", lambda s: s.adapter_name or "", style=ds.adapter),
-        Col("agents", _suffix, style=ds.agent),
+        Col("exchanges", _exchanges, style=ds.metric, drop_rank=2),
+        Col("model", lambda s: fmt_model(s.model),
+            style=lambda s: model_style(s.model), drop_rank=3),
+        Col("adapter", lambda s: s.adapter_name or "", style=ds.adapter, drop_rank=4),
+        Col("agents", _suffix, style=ds.agent, drop_rank=5),
     ]
 
     width, as_ascii = table_budget()
@@ -1075,18 +1066,13 @@ def _search_width(fidelity: Fidelity) -> tuple[int | None, bool]:
 
 
 def _match_spans(text: str) -> list:
-    """Split text into spans — matched terms in accent, literals plain.
+    _, _, Span, Style, _, _, _ = _painted()
+    from siftd.output.theme import kept_style
 
-    Delegates the marker parse to the shared, painted-free splitter
-    (``split_match_segments``) so the terminal and markdown paths agree on the
-    delimiters; here the matched runs become accent (weight-only) spans. The
-    splitter always yields at least one segment, so the result is never empty.
-    """
-    _, _, Span, Style, current_palette, _, _ = _painted()
-    accent = current_palette().accent
+    kept = kept_style()
     plain = Style()
     return [
-        Span(seg, accent if is_match else plain)
+        Span(seg, kept if is_match else plain)
         for seg, is_match in split_match_segments(text)
     ]
 
@@ -1135,7 +1121,7 @@ def _snippet_block(
     _, Line, _, _, _, join_vertical, _ = _painted()
     from painted import truncate
 
-    ellipsis = "..." if ascii_mode else "…"
+    ellipsis = term_ellipsis(as_ascii=ascii_mode)
 
     if oneline:
         flat = " ".join(text.split())
@@ -1176,10 +1162,12 @@ def _relevance_rail(
 
     p = current_palette()
     ic = current_icons()
+    from siftd.output.theme import kept_style
+
     if force_tail or rank >= expand:
         glyph, style = ic.rank_tail, p.muted
     elif rank == 0:
-        glyph, style = ic.rank_top, p.accent
+        glyph, style = ic.rank_top, kept_style()
     else:
         glyph, style = ic.rank_mid, p.accent
     rows = [(f"{glyph} ", style)] + [("  ", Style())] * max(0, height - 1)
@@ -1257,24 +1245,10 @@ def render_search_block(
     caveats: list | None = None,
     **_ignore,
 ) -> Block:
-    """Render search results as a painted Block (chunks / conversations / thread).
+    from painted import join_vertical
 
-    ``mode`` is the view shape; ``engine`` is the resolved engine that ran
-    ("fts"/"semantic"/"hybrid") — rendered as a muted ``[engine]`` tag after the
-    query, mirroring the markdown/html surfaces so a degraded search reads truthfully
-    on the terminal too.
+    from siftd.output.theme import domain_styles, kept_style
 
-    Matched terms render as accent spans; a left rail encodes relevance rank. Like
-    the detail/peek paths, the meta line reads off DomainStyles (ids terracotta,
-    workspace/timestamps their roles, the role label via the shared _role_prefix)
-    rather than raw palette slots, and degrades its rail/ellipsis glyphs on a
-    non-Unicode stream. Returns a Block consumed by emit_output like render_detail.
-    """
-    from painted import current_palette, join_vertical
-
-    from siftd.output.theme import domain_styles
-
-    p = current_palette()
     ds = domain_styles(fidelity)
     ascii_mode = prefers_ascii()
     caveats = caveats or []
@@ -1283,7 +1257,7 @@ def render_search_block(
 
     out: list[Block] = []
     title_label = "Conversations for: " if mode == "conversations" else "Results for: "
-    title_segs = [(title_label, ds.label), (query, p.accent)]
+    title_segs = [(title_label, ds.label), (query, kept_style())]
     if engine:
         title_segs.append((f" [{engine}]", ds.summary))
     out.append(_line_block(_line(*title_segs)))
@@ -1406,8 +1380,5 @@ def render_search_block(
 
             out.append(_railed(join_vertical(*rows), rank, expand))
             out.append(_blank_block())
-
-    for c in caveats:
-        out.append(_line_block(_line((f"note: {c.message}", ds.separator))))
 
     return join_vertical(*out) if out else _blank_block()

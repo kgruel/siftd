@@ -1,20 +1,29 @@
 """Terminal capabilities used by renderers and CLI stream policy."""
 
 import os
-import shutil
 import sys
-from typing import TextIO
+from typing import Literal, TextIO
+
+ColorMode = Literal["always", "never"]
+COLOR_MODES: dict[str, ColorMode] = {"always": "always", "never": "never"}
+
+_color_override: ColorMode | None = None
+_ascii_override: bool | None = None
 
 
-def supports_unicode() -> bool:
-    """Whether stdout can encode the Unicode glyphs the painted UI draws.
+def set_color_override(mode: str | None) -> None:
+    global _color_override
+    _color_override = COLOR_MODES.get(mode or "")
 
-    A terminal under a non-UTF-8 locale (e.g. ``LANG=C``) is a TTY but can't
-    render box-drawing/check glyphs; callers route it to a plain ASCII path
-    instead of crashing or garbling. Evaluated against the live ``sys.stdout``
-    (not cached) so redirected/captured streams are respected.
-    """
-    enc = getattr(sys.stdout, "encoding", None) or "ascii"
+
+def set_ascii_override(value: bool | None) -> None:
+    global _ascii_override
+    _ascii_override = value
+
+
+def supports_unicode(stream: TextIO | None = None) -> bool:
+    out = stream if stream is not None else sys.stdout
+    enc = getattr(out, "encoding", None) or "ascii"
     try:
         # The full glyph surface the painted UI draws: severity marks, the
         # progress bar fill, rounded box corners, separators, the search rank
@@ -27,17 +36,15 @@ def supports_unicode() -> bool:
 
 
 def prefers_ascii(stream: "TextIO | None" = None) -> bool:
-    """Whether ``stream`` should get the plain ASCII glyph/rule forms.
-
-    The single capability gate behind ASCII degradation: a non-TTY (a pipe) or a
-    non-UTF-8 TTY (``LANG=C``) can't render — or shouldn't be sent — the painted
-    Unicode set (severity marks, the ``─`` rules, box corners), so it gets the
-    ``-``/``x``/``!`` forms instead. This is the ``not (isatty and
-    supports_unicode())`` couplet the status, doctor, and table surfaces each
-    used to compute by hand, named once. ``stream`` defaults to ``sys.stdout``.
-    """
+    if _ascii_override is not None:
+        return _ascii_override
     out = stream if stream is not None else sys.stdout
-    return not (out.isatty() and supports_unicode())
+    return not (out.isatty() and supports_unicode(out))
+
+
+def ellipsis(stream: "TextIO | None" = None, *, as_ascii: bool | None = None) -> str:
+    ascii_mode = prefers_ascii(stream) if as_ascii is None else as_ascii
+    return "..." if ascii_mode else "…"
 
 
 def should_use_ansi(stream: "TextIO | None" = None) -> bool:
@@ -51,18 +58,32 @@ def should_use_ansi(stream: "TextIO | None" = None) -> bool:
     does not. Callers pass the result as ``print_block(..., use_ansi=...)``.
     ``stream`` defaults to ``sys.stdout``.
     """
+    if _color_override == "always":
+        return True
+    if _color_override == "never":
+        return False
     out = stream if stream is not None else sys.stdout
     isatty = hasattr(out, "isatty") and out.isatty()
     return isatty and not os.environ.get("NO_COLOR")
 
 
-def term_width(fallback: int = 80) -> int:
-    """Current terminal width in columns.
+def _terminal_dimension(stream: TextIO | None, axis: int, name: str, fallback: int) -> int:
+    try:
+        override = int(os.environ.get(name, "0"))
+    except ValueError:
+        override = 0
+    if override > 0:
+        return override
+    try:
+        out = stream if stream is not None else sys.stdout
+        return os.get_terminal_size(out.fileno())[axis] or fallback
+    except (AttributeError, OSError, ValueError):
+        return fallback
 
-    The single terminal-width helper for the whole output layer (tables,
-    search snippets, doctor progress). Uses ``shutil.get_terminal_size`` so the
-    ``COLUMNS`` env var is honored — which lets callers and tests pin a width
-    (e.g. eyeballing at ``COLUMNS=80``) and degenerate ptys fall back cleanly
-    instead of reporting 0.
-    """
-    return shutil.get_terminal_size((fallback, 24)).columns
+
+def term_width(fallback: int = 80, *, stream: TextIO | None = None) -> int:
+    return _terminal_dimension(stream, 0, "COLUMNS", fallback)
+
+
+def term_height(fallback: int = 24, *, stream: TextIO | None = None) -> int:
+    return _terminal_dimension(stream, 1, "LINES", fallback)

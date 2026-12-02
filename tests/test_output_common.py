@@ -3,13 +3,18 @@
 from dataclasses import dataclass
 from datetime import timedelta, timezone
 
+import pytest
+
 from siftd.output.common import (
     fmt_ago,
+    fmt_bytes,
+    fmt_duration,
     fmt_model,
     fmt_timestamp,
     fmt_tokens,
     fmt_workspace,
     format_refs_annotation,
+    pluralize,
     prefers_ascii,
     print_refs_content,
     role_label,
@@ -18,6 +23,14 @@ from siftd.output.common import (
     supports_unicode,
     truncate_text,
 )
+
+
+def test_pluralize_preserves_the_count_and_uses_singular_only_at_one():
+    for count in range(-3, 4):
+        for noun, plural, option in [("exchange", "exchanges", None), ("child", "children", "children")]:
+            amount, word = pluralize(count, noun, plural=option).split()
+            assert (int(amount), word) == (count, noun if count == 1 else plural)
+
 
 # --- fmt_timestamp ---
 
@@ -98,6 +111,32 @@ def test_fmt_ago():
     assert fmt_ago(120) == "2m ago"
     assert fmt_ago(3700) == "1h 1m ago"
     assert fmt_ago(7200) == "2h ago"
+
+
+def test_fmt_ago_rolls_over_to_days():
+    assert fmt_ago(30 * 86400) == "30d ago"
+    assert fmt_ago(86400) == "1d ago"
+    assert fmt_ago(86400 + 3600 * 5) == "1d 5h ago"
+    assert fmt_ago(23 * 3600) == "23h ago"
+
+
+@pytest.mark.parametrize(("seconds", "expected"), [
+    (0, "0s"), (59.9, "59s"), (60, "1m"), (90, "1m 30s"),
+    (3599, "59m 59s"), (3600, "1h"), (3661, "1h 1m"),
+    (86399, "23h 59m"), (86400, "1d"), (97259, "1d 3h"),
+])
+def test_fmt_duration_uses_the_two_largest_units_and_truncates(seconds, expected):
+    assert fmt_duration(seconds) == expected
+
+
+@pytest.mark.parametrize(("count", "expected"), [
+    (0, "0 B"), (1023, "1023 B"), (1024, "1.0 KiB"),
+    (1536, "1.5 KiB"), (1048575, "1024.0 KiB"), (1048576, "1.0 MiB"),
+    (954408960, "910.2 MiB"), (1073741824, "1.0 GiB"),
+    (1099511627776, "1.0 TiB"), (1125899906842624, "1024.0 TiB"),
+])
+def test_fmt_bytes_uses_binary_units_to_one_decimal_place(count, expected):
+    assert fmt_bytes(count) == expected
 
 
 # --- fmt_model ---

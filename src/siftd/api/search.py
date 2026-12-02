@@ -17,6 +17,7 @@ from pathlib import Path
 from statistics import mean as _mean
 from typing import TYPE_CHECKING, Any
 
+from siftd.domain.progress import ProgressSink
 from siftd.domain.search_types import (
     ConversationSearchSummary,
     ScoreBreakdown,
@@ -923,6 +924,7 @@ def build_index(
     embed_db_path: Path | None = None,
     rebuild: bool = False,
     verbose: bool = False,
+    on_progress: ProgressSink | None = None,
 ) -> dict:
     """Build or incrementally update the embeddings index.
 
@@ -933,7 +935,8 @@ def build_index(
         db_path: Path to main database. Uses default if not specified.
         embed_db_path: Path to embeddings database. Uses default if not specified.
         rebuild: If True, clear and rebuild from scratch.
-        verbose: Print progress messages.
+        verbose: Log the backend identity and per-stage notes.
+        on_progress: Optional ``ProgressEvent`` sink for the caller to render.
 
     Returns:
         Dict with add/remove counts and backend identity.
@@ -955,6 +958,7 @@ def build_index(
         embed_db_path=embed_db_path,
         rebuild=rebuild,
         verbose=verbose,
+        on_progress=on_progress,
     )
     return {
         "chunks_added": stats.chunks_added,
@@ -2081,8 +2085,11 @@ def search_view(
     # local, REST route, HTML pane), so ``executed_mode`` on the SearchView is the
     # owner-safe channel that reports what actually ran.
     from siftd.embeddings.contract import EmbeddingTransientError
+    from siftd.storage.embeddings import IndexCompatError
 
     executed_mode = mode
+    degraded_reason: str | None = None
+    degraded_hint: str | None = None
     try:
         chunks = _run_engine(mode)
     except EmbeddingTransientError:
@@ -2090,11 +2097,20 @@ def search_view(
             raise  # fts never embeds — not our failure to swallow
         executed_mode = "fts"
         chunks = _run_engine("fts")
+    except IndexCompatError as exc:
+        if mode != "hybrid":
+            raise
+        executed_mode = "fts"
+        degraded_reason, degraded_hint = exc.kind, exc.hint
+        chunks = _run_engine("fts")
 
     degraded = executed_mode if executed_mode != mode else None
 
     if not chunks:
-        sv = SearchView(results=[], view=view, executed_mode=degraded)
+        sv = SearchView(
+            results=[], view=view, executed_mode=degraded,
+            degraded_reason=degraded_reason, degraded_hint=degraded_hint,
+        )
         search_event_id = _capture_search(
             q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
             recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,
@@ -2128,7 +2144,9 @@ def search_view(
     if degraded is not None:
         import dataclasses
 
-        sv = dataclasses.replace(sv, executed_mode=degraded)
+        sv = dataclasses.replace(
+            sv, executed_mode=degraded, degraded_reason=degraded_reason, degraded_hint=degraded_hint,
+        )
     search_event_id = _capture_search(
         q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
         recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,

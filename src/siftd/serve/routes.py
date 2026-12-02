@@ -252,7 +252,7 @@ def _dispatch(
         # IncrementalCompatError/IndexCompatError → 503) carry their wire
         # status on the class, so serve maps them without importing
         # siftd.embeddings (tests/architecture/test_imports.py).
-        return Response(content={"error": str(e)}, status_code=e.http_status)
+        return Response(content={"error": e.wire_message}, status_code=e.http_status)
     except Exception as exc:
         if _database_busy(exc):
             return _database_busy_response()
@@ -1146,6 +1146,7 @@ def search_route(
     # Engine selector: auto|fts|semantic|hybrid. 'auto' resolves to hybrid when
     # this server has embeddings, else fts (resolve_search_mode is shared with the CLI).
     mode: str = Parameter(query="mode", default="auto"),
+    requested_mode: str | None = Parameter(query="requested_mode", default=None),
     # Post-processing recipe controls (Slice 4): the route runs the same
     # search_view recipe the CLI does, so REST/HTML inherit the full view
     # repertoire. Defaults reproduce the prior flat chunks envelope.
@@ -1180,6 +1181,8 @@ def search_route(
     from siftd.paths import embeddings_db_path
 
     has_embed = embeddings_available() and embeddings_db_path().exists()
+    if requested_mode is None:
+        requested_mode = mode
     try:
         mode = resolve_search_mode(mode, has_embeddings=has_embed)
     except EmbeddingsRequiredError as e:
@@ -1193,7 +1196,7 @@ def search_route(
         return _dispatch(
             "/api/v1/search", "GET", search_view,
             {"q": q, "db_path": db_path, "n": n, "recall": recall,
-             "mode": mode, "workspace": workspace,
+             "mode": mode, "requested_mode": requested_mode, "workspace": workspace,
              "model": model, "since": since, "before": before,
              "exclude_active": exclude_active,
              "rerank": rerank, "lambda_": lambda_, "recency": recency,

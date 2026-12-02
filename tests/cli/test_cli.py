@@ -1,5 +1,6 @@
 """CLI smoke tests — verify commands parse and run without import errors."""
 
+import subprocess
 import sys
 
 import pytest
@@ -8,11 +9,17 @@ from conftest import FIXTURES_DIR
 from siftd.cli import _relax_output_encoding, main
 
 
-def test_help_exits_zero():
-    """siftd --help exits with code 0."""
-    with pytest.raises(SystemExit) as exc_info:
-        main(["--help"])
-    assert exc_info.value.code == 0
+@pytest.mark.parametrize("argv", [[], ["--help"]], ids=["bare-command", "help-flag"])
+def test_help_goes_to_stdout_and_exits_zero(argv, capsys):
+    if argv:
+        with pytest.raises(SystemExit) as exc:
+            main(argv)
+        assert exc.value.code == 0
+    else:
+        assert main(argv) == 0
+    out, err = capsys.readouterr()
+    assert "usage: siftd" in out.lower()
+    assert err == ""
 
 
 def test_db_stats_with_db(test_db):
@@ -27,25 +34,53 @@ def test_query_with_db(test_db):
     assert rc == 0
 
 
-def test_main_installs_ascii_icons_on_nonunicode_stream(test_db, monkeypatch):
-    """main() drives the icon lever: when stdout can't render Unicode (a pipe or a
-    LANG=C TTY) the ambient IconSet becomes ASCII process-wide, so every glyph
-    consumer degrades from one control point."""
-    from painted import ASCII_ICONS, current_icons
+@pytest.mark.parametrize(("tty", "config", "env", "ascii_mode"), [
+    (False, None, None, True),
+    (True, None, None, False),
+    (True, True, None, True),
+    (True, False, "1", True),
+    (False, True, "0", False),
+])
+def test_version_glyphs_follow_ascii_precedence(
+    terminal_streams, tmp_path, capsys, monkeypatch, tty, config, env, ascii_mode,
+):
+    terminal_streams(stdout=tty)
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.delenv("SIFTD_ASCII", raising=False)
+    if env is not None:
+        monkeypatch.setenv("SIFTD_ASCII", env)
+    if config is not None:
+        path = tmp_path / "_xdg_config" / "siftd" / "config.toml"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"[ui]\nascii = {str(config).lower()}\n")
 
-    monkeypatch.setattr("siftd.output.terminal.prefers_ascii", lambda *a, **k: True)
-    main(["--db", str(test_db), "query"])
-    assert current_icons() is ASCII_ICONS
+    with pytest.raises(SystemExit) as exc:
+        main(["--version"])
+    assert exc.value.code == 0
+    out, err = capsys.readouterr()
+    assert err == ""
+    capability = next(line for line in out.splitlines() if "python " in line)
+    assert capability.count(" - " if ascii_mode else " · ") == 2
+    assert (" — " in out) is not ascii_mode
+    assert ("·" in out) is not ascii_mode
 
 
-def test_main_keeps_unicode_icons_on_capable_tty(test_db, monkeypatch):
-    """On a Unicode-capable stream the lever doesn't fire — the ambient set stays
-    the default Unicode IconSet that use_theme installed (the rail keeps ◆/│/·)."""
-    from painted import IconSet, current_icons
+@pytest.mark.parametrize(("ascii_env", "rank"), [("1", "*"), ("0", "◆")])
+def test_terminal_search_uses_requested_relevance_glyph(
+    test_db, capsys, terminal_streams, monkeypatch, ascii_env, rank,
+):
+    from siftd.api import run_rebuild_fts
 
-    monkeypatch.setattr("siftd.output.terminal.prefers_ascii", lambda *a, **k: False)
-    main(["--db", str(test_db), "query"])
-    assert current_icons() == IconSet()
+    run_rebuild_fts(db_path=test_db)
+    terminal_streams(stdout=True)
+    monkeypatch.setenv("SIFTD_ASCII", ascii_env)
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("COLUMNS", "100")
+
+    assert main(["--db", str(test_db), "search", "--mode", "fts", "Python"]) == 0
+    out, _ = capsys.readouterr()
+    assert any(line.lstrip().startswith(f"{rank} ") for line in out.splitlines()), out
+    assert "What is Python?" in out
 
 
 def test_unknown_subcommand():
@@ -188,7 +223,7 @@ class TestIngestCommand:
 
     def test_ingest_creates_db(self, tmp_path, capsys, monkeypatch):
         """siftd ingest creates database if it doesn't exist."""
-        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        monkeypatch.setattr("sys.stderr.isatty", lambda: True)
         db_path = tmp_path / "new.db"
         fixture = FIXTURES_DIR / "claude_code_minimal.jsonl"
         dest = tmp_path / "projects" / "test-session" / "conversation.jsonl"
@@ -204,12 +239,14 @@ class TestIngestCommand:
 
         assert rc == 0
         assert db_path.exists()
-        captured = capsys.readouterr()
-        assert "Creating database" in captured.out
+        out, err = capsys.readouterr()
+        assert "Creating database" not in out
+        assert f"Creating database: {db_path}" in err
+        assert "1 conversation" in out
 
     def test_ingest_with_existing_db(self, test_db, capsys, monkeypatch):
         """siftd ingest works with existing database."""
-        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        monkeypatch.setattr("sys.stderr.isatty", lambda: True)
         rc = main([
             "--db", str(test_db),
             "ingest",
@@ -218,8 +255,9 @@ class TestIngestCommand:
         ])
 
         assert rc == 0
-        captured = capsys.readouterr()
-        assert "Using database" in captured.out
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert f"Using database: {test_db}" in err
 
     def test_ingest_verbose_flag(self, tmp_path, capsys):
         """siftd ingest --verbose shows skipped files."""
@@ -271,14 +309,41 @@ class TestIngestCommand:
 class TestBackfillCommand:
     """Smoke tests for siftd backfill command."""
 
-    def test_backfill_derivative_tags(self, test_db, capsys):
-        """siftd backfill --derivative-tags runs successfully."""
-        rc = main(["--db", str(test_db), "backfill", "--derivative-tags"])
+    def test_backfill_derivative_tags_is_idempotent(self, test_db, capsys):
+        import json
+        from contextlib import closing
 
-        assert rc == 0
-        captured = capsys.readouterr()
-        # Should indicate completion (may find 0 or more)
-        assert "derivative" in captured.out.lower() or "tagged" in captured.out.lower() or "No" in captured.out
+        from siftd.storage.sqlite import get_or_create_tool, insert_tool_call, open_database
+
+        with closing(open_database(test_db)) as conn:
+            rows = conn.execute(
+                "SELECT id, conversation_id FROM events WHERE kind = 'response' ORDER BY timestamp"
+            ).fetchall()
+            tool = get_or_create_tool(conn, "shell.execute")
+            for row, command in zip(rows, ["siftd query", "pytest"], strict=True):
+                insert_tool_call(
+                    conn, row["id"], row["conversation_id"], tool, f"tool-{row['id']}",
+                    json.dumps({"command": command}), "{}", "success", "2024-01-16T10:00:01Z",
+                )
+            conn.commit()
+
+        prefix = ["--db", str(test_db)]
+        assert main([*prefix, "backfill", "--derivative-tags"]) == 0
+        out, err = capsys.readouterr()
+        assert "Tagged 1 conversations as siftd:derivative" in out
+        assert "Tagged" not in err
+
+        with closing(open_database(test_db, read_only=True)) as conn:
+            tagged = conn.execute("""
+                SELECT ta.target_id FROM tag_assignments ta
+                JOIN tags t ON t.id = ta.tag_id
+                WHERE t.name = 'siftd:derivative' AND ta.target_kind = 'conversation'
+            """).fetchall()
+        assert [row["target_id"] for row in tagged] == [rows[0]["conversation_id"]]
+
+        assert main([*prefix, "backfill", "--derivative-tags"]) == 0
+        out, err = capsys.readouterr()
+        assert "No untagged derivative conversations found" in err and "Tagged" not in out
 
     def test_backfill_shell_tags(self, test_db_with_tool_tags, capsys):
         """siftd backfill --shell-tags runs on database with tool calls."""
@@ -464,3 +529,30 @@ class TestRelaxOutputEncoding:
         monkeypatch.setattr(sys, "stdout", NoReconfigure())
         monkeypatch.setattr(sys, "stderr", RejectsReconfigure())
         _relax_output_encoding()  # must return cleanly, no exception
+
+
+def test_cli_logging_follows_the_current_stderr():
+    # Redirect only in a child process, not in pytest's capture machinery.
+    result = subprocess.run(
+        [sys.executable, "-c", """
+from contextlib import redirect_stderr
+from io import StringIO
+from siftd.cli import main
+from siftd.paths import config_file
+
+path = config_file()
+path.parent.mkdir(parents=True)
+for key in ("first_unknown", "second_unknown"):
+    path.write_text(f'{key} = "value"\\n')
+    with StringIO() as stream, redirect_stderr(stream):
+        assert main(["config"]) == 0
+        print(stream.getvalue(), end="")
+"""],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    diagnostics = [line for line in result.stdout.splitlines() if "Unknown config key" in line]
+    assert len(diagnostics) == 2
+    assert "first_unknown" in diagnostics[0]
+    assert "second_unknown" in diagnostics[1]
+    assert result.stderr == ""

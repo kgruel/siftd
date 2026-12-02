@@ -91,20 +91,22 @@ class _PushProgress:
         self._convs = 0
         self._bytes = 0
         self._bisected = False
+        self._phase: str | None = None
 
     def _emit(self, *, terminal: bool, status: str = "progress") -> None:
         if self._sink is None:
             return
-        from siftd.domain.progress import ProgressEvent
+        from siftd.domain.progress import ByteCount, ProgressEvent
 
         try:
             self._sink(ProgressEvent(
                 group="windows",
                 index=self._done,
                 total=None if self._bisected else self._total,
-                tally={"conversations": self._convs, "bytes": self._bytes},
+                tally={"conversations": self._convs, "bytes": ByteCount(self._bytes)},
                 status=status,
                 terminal=terminal,
+                message=self._phase if status == "progress" else None,
             ))
         except Exception:  # noqa: BLE001 — a rendering fault must not fail the push
             self._sink = None  # stop trying after the first failure
@@ -112,6 +114,14 @@ class _PushProgress:
     def start(self) -> None:
         """Paint the empty bar before the first window posts."""
         self._emit(terminal=True)
+
+    def phase(self, text: str | None) -> None:
+        self._phase = text
+        self._emit(terminal=False)
+
+    def uploading(self, sent: int, size: int) -> None:
+        pct = int(100 * sent / size) if size else 100
+        self.phase(f"uploading {pct}%")
 
     def bisecting(self) -> None:
         """A window split on 413 — flip to the indeterminate sweep for the rest."""
@@ -123,6 +133,7 @@ class _PushProgress:
         self._done += 1
         self._convs += conversations
         self._bytes += size_bytes
+        self._phase = None
         self._emit(terminal=True)
 
     def done(self) -> None:
@@ -137,9 +148,51 @@ class _PushProgress:
         self._emit(terminal=True, status="done")
 
 
+class _PullProgress:
+    def __init__(self, sink: ProgressSink | None) -> None:
+        self._sink = sink
+        self._phase: str | None = None
+        self._convs = 0
+        self._bytes = 0
+
+    def _emit(self, *, terminal: bool, status: str = "progress") -> None:
+        if self._sink is None:
+            return
+        from siftd.domain.progress import ByteCount, ProgressEvent
+
+        try:
+            self._sink(ProgressEvent(
+                group="pull", total=None, status=status, terminal=terminal,
+                tally={"conversations": self._convs, "bytes": ByteCount(self._bytes)},
+                message=self._phase if status == "progress" else None,
+            ))
+        except Exception:
+            self._sink = None
+
+    def phase(
+        self, text: str | None, *, received: int | None = None, terminal: bool = False,
+    ) -> None:
+        self._phase = text
+        if received is not None:
+            self._bytes = received
+        self._emit(terminal=terminal)
+
+    def done(self, conversations: int, size_bytes: int) -> None:
+        self._convs = conversations
+        self._bytes = size_bytes
+        self._emit(terminal=True, status="done")
+
+    def failed(self) -> None:
+        self._emit(terminal=True, status="error")
+
+
+def is_http_target(path: str) -> bool:
+    return path.startswith(("http://", "https://"))
+
+
 def _is_http_remote(remote: SyncRemote) -> bool:
     """Check if remote uses HTTP transport (URL-based detection)."""
-    return remote.path.startswith(("http://", "https://"))
+    return is_http_target(remote.path)
 
 
 def _receive_or_sync_error(
@@ -692,7 +745,13 @@ def _count_conversations(db_path: Path) -> int:
         conn.close()
 
 
-def _push_slice_http(client: Any, url: str, headers: dict[str, str], slice_path: Path) -> Any:
+def _push_slice_http(
+    client: Any,
+    url: str,
+    headers: dict[str, str],
+    slice_path: Path,
+    progress: _PushProgress | None = None,
+) -> Any:
     """Stream-POST a pre-built slice file. Returns the httpx Response.
 
     Raises SyncError on ConnectError; callers check status_code for 4xx/5xx.
@@ -702,12 +761,18 @@ def _push_slice_http(client: Any, url: str, headers: dict[str, str], slice_path:
     file_size = slice_path.stat().st_size
 
     def _body_iter():
+        sent = 0
         with slice_path.open("rb") as fh:
             while True:
                 chunk = fh.read(SYNC_HTTP_CHUNK_SIZE)
                 if not chunk:
                     break
                 yield chunk
+                sent += len(chunk)
+                if progress is not None:
+                    progress.uploading(sent, file_size)
+        if progress is not None:
+            progress.phase("remote merging")
 
     try:
         return client.post(
@@ -765,13 +830,15 @@ def _post_window_with_bisect(
 
     with tempfile.TemporaryDirectory(prefix="siftd-push-") as tmp:
         slice_path = Path(tmp) / "push-slice.db"
+        if progress is not None:
+            progress.phase("slicing")
         copied, size_bytes = slice_conversation_ids(db_path, slice_path, revisions)
         conversations = len(copied)
 
         if conversations == 0:
             return True, 0, 0, None
 
-        resp = _push_slice_http(client, url, headers, slice_path)
+        resp = _push_slice_http(client, url, headers, slice_path, progress)
 
         if resp.status_code == 401 and token_source:
             from siftd.api.auth import refresh_bearer_after_401
@@ -780,7 +847,7 @@ def _post_window_with_bisect(
             new_token = refresh_bearer_after_401(rejected, token_source) if rejected else None
             if new_token:
                 headers = {**headers, "Authorization": f"Bearer {new_token}"}
-                resp = _push_slice_http(client, url, headers, slice_path)
+                resp = _push_slice_http(client, url, headers, slice_path, progress)
 
         if resp.status_code == 413:
             if conversations == 1:
@@ -987,40 +1054,26 @@ def sync_pull(
     effective_since = _resolve_pull_since(since, pull_all, remote, current_sig)
     should_update_last_pull = since is None
 
-    # Pull has no per-window granularity (one streamed blob); surface it as a
-    # single indeterminate sweep that resolves to the count. Best-effort: a
-    # rendering fault must not break the transfer (mirrors _PushProgress._emit).
-    def _emit_pull(status: str, conversations: int = 0, size_bytes: int = 0) -> None:
-        if on_progress is None:
-            return
-        from siftd.domain.progress import ProgressEvent
+    progress = _PullProgress(on_progress)
 
-        try:
-            on_progress(ProgressEvent(
-                group="pull", total=None, status=status, terminal=True,
-                tally={"conversations": conversations, "bytes": size_bytes},
-            ))
-        except Exception:  # noqa: BLE001 — decoration must not fail the pull
-            pass
-
-    _emit_pull("progress")
+    progress.phase("connecting", terminal=True)
     try:
         if _is_http_remote(remote):
             conversations, size_bytes = _pull_http(
-                remote, db_path, effective_since, filters, dry_run,
+                remote, db_path, effective_since, filters, dry_run, progress,
             )
         elif remote.host:
             conversations, size_bytes = asyncio.run(
-                _pull_ssh(remote, db_path, effective_since, filters, dry_run)
+                _pull_ssh(remote, db_path, effective_since, filters, dry_run, progress)
             )
         else:
             conversations, size_bytes = _pull_local(
-                remote, db_path, effective_since, filters, dry_run,
+                remote, db_path, effective_since, filters, dry_run, progress,
             )
     except Exception:
-        _emit_pull("error")
+        progress.failed()
         raise
-    _emit_pull("done", conversations, size_bytes)
+    progress.done(conversations, size_bytes)
 
     if conversations == 0:
         return PullResult(
@@ -1081,6 +1134,7 @@ async def _pull_ssh(
     since: str | None,
     filters: dict,
     dry_run: bool,
+    progress: _PullProgress | None = None,
 ) -> tuple[int, int]:
     """Pull via asyncssh by running ``siftd db send`` on the remote.
 
@@ -1108,6 +1162,7 @@ async def _pull_ssh(
     if owner is not None:
         send_cmd += f" --owner {shlex.quote(owner)}"
 
+    progress = progress or _PullProgress(None)
     hostname, connect_opts = _build_ssh_options(remote)
 
     from siftd.config_sync import get_sync_timeouts
@@ -1118,7 +1173,10 @@ async def _pull_ssh(
         connect_opts["connect_timeout"] = connect_timeout
 
     try:
+        progress.phase(f"connecting to {hostname}", terminal=True)
         async with asyncssh.connect(hostname, **connect_opts) as conn:
+            # asyncssh's run() exposes no byte-level granularity; one phase covers it.
+            progress.phase("receiving", terminal=True)
             result = await conn.run(
                 send_cmd, encoding=None, timeout=command_timeout,
             )
@@ -1164,6 +1222,7 @@ async def _pull_ssh(
         raw_bytes = raw_bytes[8:]
 
     size_bytes = len(raw_bytes)
+    progress.phase("received", received=size_bytes)
 
     if dry_run:
         return conversations, size_bytes
@@ -1176,6 +1235,7 @@ async def _pull_ssh(
 
     try:
         tmp_path.write_bytes(raw_bytes)
+        progress.phase("merging", terminal=True)
         _receive_or_sync_error(tmp_path, local_db)
         return conversations, size_bytes
     finally:
@@ -1188,6 +1248,7 @@ def _pull_local(
     since: str | None,
     filters: dict,
     dry_run: bool,
+    progress: _PullProgress | None = None,
 ) -> tuple[int, int]:
     """Pull from a local-path remote. Returns (conversations, size_bytes)."""
     source = Path(remote.path)
@@ -1196,8 +1257,10 @@ def _pull_local(
 
     from siftd.api.slice import slice_database
 
+    progress = progress or _PullProgress(None)
     with tempfile.TemporaryDirectory(prefix="siftd-pull-") as tmp:
         slice_path = Path(tmp) / "pull-slice.db"
+        progress.phase("slicing the remote database", terminal=True)
         result = slice_database(
             source_db=source,
             target_path=slice_path,
@@ -1215,6 +1278,7 @@ def _pull_local(
         if dry_run:
             return conversations, size_bytes
 
+        progress.phase("merging", received=size_bytes, terminal=True)
         _receive_or_sync_error(slice_path, local_db)
         return conversations, size_bytes
 
@@ -1225,6 +1289,7 @@ def _pull_http(
     since: str | None,
     filters: dict,
     dry_run: bool,
+    progress: _PullProgress | None = None,
 ) -> tuple[int, int]:
     """Pull via HTTP GET from remote /api/v1/pull endpoint.
 
@@ -1235,6 +1300,7 @@ def _pull_http(
     from siftd.api.auth import resolve_sync_bearer
     from siftd.config_sync import get_sync_remote
 
+    progress = progress or _PullProgress(None)
     remote_cfg = get_sync_remote(remote.name)
     auth = remote_cfg.get("auth") if remote_cfg else None
     headers: dict[str, str] = {}
@@ -1274,6 +1340,7 @@ def _pull_http(
                 pool=connect_timeout,
             ),
         ) as client:
+            progress.phase(f"connecting to {remote.path}", terminal=True)
             with client.stream("GET", url, params=params, headers=headers) as resp:
                 resp.raise_for_status()
                 conversations = int(resp.headers.get("X-Siftd-Conversations", 0))
@@ -1294,7 +1361,9 @@ def _pull_http(
                         for chunk in resp.iter_bytes(chunk_size=SYNC_HTTP_CHUNK_SIZE):
                             tmp.write(chunk)
                             size_bytes += len(chunk)
+                            progress.phase("receiving", received=size_bytes)
 
+                    progress.phase("merging", received=size_bytes, terminal=True)
                     _receive_or_sync_error(tmp_path, local_db)
                     return conversations, size_bytes
                 finally:

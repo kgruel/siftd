@@ -11,6 +11,12 @@ The backend protocol, settings and shared exceptions live in [contract.py](contr
 The resolver and cheap status check construct remote clients through the same
 preset factory in [remote.py](remote.py).
 
+The indexer narrates through `on_progress` (a `ProgressEvent` sink) and the
+`siftd` logger, never `print()` — what a build looks like is the calling
+command's decision, and a stray write during a live frame tears it. A ratchet
+in `tests/architecture/` keeps this package (and `storage/`, `ingestion/`,
+`api/`) print-free.
+
 Mind the dependency boundary. `numpy` — the vector math for cosine scoring and
 MMR — is a *base* dependency, so hybrid search against a remote backend works
 without the `[embed]` extra; only the local ONNX inference chain is extra-gated.
@@ -25,6 +31,14 @@ Because the local backend is optional, its tests carry
 (`./dev test-embed` / `./dev test-all`). The base-lane edge tests
 (`test_embeddings_base_edges.py`, `test_embeddings_remote_edges.py`) exercise
 resolution and the remote backend with fakes and no fastembed installed.
+
+An index that doesn't match this build or this config is reported, never
+re-decided: `indexer` reads `storage.embeddings.index_compat_issues` for both
+its own refusal (`IncrementalCompatError`) and the `EmbedIndexStatus.compat`
+list `siftd embed --status` renders, so the remedy is the one `search` and
+`doctor` give. `needs_rebuild` on that status means exactly "the remedy
+re-embeds the corpus" — a v2 index, which `build_index` upgrades in place via
+`migrate_schema`, is not one.
 
 Provider presets are reference data, not code: `data/embed_presets.toml`
 (loaded by `presets.py`) supplies per-provider model/dimension defaults for the

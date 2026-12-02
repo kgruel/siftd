@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
+    from typing import TextIO
 
     from painted import Block, Style
 
@@ -224,6 +225,25 @@ def print_definitions(
     )
 
 
+def print_lines(
+    items: Iterable[ValueCell],
+    *,
+    indent: int = 2,
+    style: Style | None = None,
+    stream: TextIO | None = None,
+) -> None:
+    import sys
+
+    from painted import print_block
+
+    from siftd.output.terminal import should_use_ansi
+
+    out = stream if stream is not None else sys.stdout
+    block = lines(items, indent=indent, style=style)
+    if block.height > 0:
+        print_block(block, out, use_ansi=should_use_ansi(out))
+
+
 class StatusReport:
     """Accumulator that composes the report-structure atoms into one report.
 
@@ -264,6 +284,30 @@ class StatusReport:
     def lines_section(self, title: str, items: Iterable[ValueCell]) -> None:
         """A titled free-form section — ``heading`` over a ``lines`` body."""
         self._append_titled(title, lines(items))
+
+    def table_section(
+        self,
+        title: str,
+        headers: Sequence[str],
+        rows: Sequence[Sequence[str]],
+        *,
+        keep_tail: Sequence[str] = (),
+    ) -> None:
+        from painted import pad
+
+        from siftd.output.table import render_string_table, table_budget
+
+        if not rows:
+            return
+        width, as_ascii = table_budget()
+        body = render_string_table(
+            list(headers),
+            [list(r) for r in rows],
+            width=None if width is None else max(width - 2, 20),
+            as_ascii=as_ascii,
+            keep_tail=keep_tail,
+        )
+        self._append_titled(title, pad(body, left=2))
 
     def note(self, *items: ValueCell) -> None:
         """A trailing free-form line (or lines), set off by the unit blank."""

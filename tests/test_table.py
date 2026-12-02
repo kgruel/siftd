@@ -181,6 +181,22 @@ def test_table_budget_keeps_budget_on_a_capable_tty(monkeypatch):
 # --- left-ellipsis keeps the path leaf --------------------------------------
 
 
+def test_column_dropping_accounts_for_fill_minimum_even_with_short_content():
+    cols = [
+        Col("key", lambda r: r[0], fill=True, min_width=10),
+        Col("extra", lambda r: r[1], drop_rank=1),
+    ]
+    rows = [["x", "y" * 49]]
+    narrow = render_table(cols, rows, width=60)
+    lines = _text(narrow).splitlines()
+    assert lines[0].strip() == "key"
+    assert lines[-1].strip() == "x"
+    assert "extra" not in "\n".join(lines) and "yyy" not in "\n".join(lines)
+    assert all(len(line) <= 60 for line in lines)
+    wide = _text(render_table(cols, rows, width=80))
+    assert "extra" in wide and "y" * 49 in wide
+
+
 def test_fill_left_ellipsis_keeps_leaf():
     cols = [
         Col("id", lambda r: r[0]),
@@ -222,3 +238,24 @@ def test_render_string_table_gilds_numeric_columns_with_metric():
         }
     assert digit_fgs == {ds.metric.fg}  # the count column is gilded amber
     assert ds.metric.fg not in text_fgs  # the text column is not
+
+
+def test_headers_are_lowercased_with_underscores_spelled_out():
+    block = render_string_table(["TOOL_CALLS", "Started_At"], [["1", "x"]], width=None)
+    text = _text(block)
+    assert "tool calls" in text and "started at" in text
+    assert "TOOL_CALLS" not in text
+
+
+def test_verbatim_headers_leave_document_content_alone():
+    block = render_string_table(
+        ["Release Notes"], [["x"]], width=None, verbatim_headers=True
+    )
+    assert "Release Notes" in _text(block)
+
+
+def test_col_spec_tables_take_the_same_rule():
+    block = render_table(
+        [Col("STARTED_AT", lambda r: r[0])], [["now"]], width=None
+    )
+    assert "started at" in _text(block)

@@ -82,7 +82,7 @@ class OpSpec:
 # ``around``/``turns``/``view``/``sort``/``select``/``threshold``/``full`` ARE
 # recipe params on ``search_view`` (Slice 4), so they are not excluded locally
 # and travel on the wire.
-_LOCAL_FN_EXCLUDE_SEARCH = frozenset({"action"})
+_LOCAL_FN_EXCLUDE_SEARCH = frozenset({"action", "requested_mode"})
 _WIRE_EXCLUDE_COMMON = frozenset({"db_path", "around"})
 
 

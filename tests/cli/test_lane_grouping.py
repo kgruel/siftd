@@ -20,16 +20,11 @@ def _root_help(capsys) -> str:
 
 
 def _listed_commands(help_text: str) -> set[str]:
-    """Command names offered in the terse inline lane legend.
-
-    Each lane is one row — ``  EXPLORE   query · search · …`` — so the names follow
-    the (uppercase) lane label and are ``·``-separated. Collect them across lanes.
-    """
     names: set[str] = set()
     for line in help_text.splitlines():
-        m = re.match(r"  [A-Z][A-Z]+ {2,}(.+)$", line)
+        m = re.fullmatch(r" +([a-z][\w-]*) +\S.*", line)
         if m:
-            names.update(p.strip() for p in m.group(1).split("·") if p.strip())
+            names.add(m.group(1))
     return names
 
 
@@ -46,13 +41,11 @@ class TestLaneGrouping:
 
     def test_plumbing_hidden_from_listing(self, capsys):
         out = _root_help(capsys)
-        listed = _listed_commands(out)
-        # Not offered as commands in the listing...
-        assert _PLUMBING.isdisjoint(listed), f"plumbing leaked into listing: {_PLUMBING & listed}"
-        # ...but named in the 'Advanced (hidden)' line so they remain discoverable.
-        assert "Advanced (hidden):" in out
-        for cmd in _PLUMBING:
-            assert cmd in out
+        hidden = {"backfill", "copy", "id", "migrate", "register", "session-id", "upgrade"}
+        listing, label, footer = out.partition("Advanced (hidden):")
+        assert label
+        assert hidden.isdisjoint(_listed_commands(listing))
+        assert {cmd.strip() for cmd in footer.split(",")} == hidden
 
     def test_usage_line_is_clean(self, capsys):
         """No giant {cmd,cmd,...} brace in usage — just <command>.
@@ -61,9 +54,12 @@ class TestLaneGrouping:
         rather than assuming it is first.
         """
         out = _root_help(capsys)
-        usage = next(line for line in out.splitlines() if line.startswith("usage:"))
+        lines = out.splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("usage:"))
+        end = next(i for i in range(start, len(lines)) if lines[i] == "")
+        usage = " ".join(lines[start:end])
         assert "<command>" in usage
-        assert "{" not in usage
+        assert not re.search(r"\{\s*[\w-]+\s*(,\s*[\w-]+\s*){3,}\}", usage)
 
     def test_every_command_is_laned_or_plumbing(self):
         """Every registered sub-command must be in a lane or in _PLUMBING.

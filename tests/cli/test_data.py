@@ -1,7 +1,7 @@
 """Tests for siftd data CLI commands (ingest, backfill, migrate, doctor, copy)."""
 
-import io
 import json
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,16 +13,6 @@ from conftest import FIXTURES_DIR
 import siftd.cli.data as data_cli
 from siftd.cli import main
 from siftd.cli.data import _AdapterCounts, _IngestJsonRenderer, _IngestTextRenderer
-from siftd.output.live import LiveRegion
-from siftd.output.progress_view import ProgressConsumer
-
-
-class _FakeTTY(io.StringIO):
-    """A StringIO that claims to be a terminal (drives the live path active)."""
-
-    def isatty(self) -> bool:
-        return True
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -208,24 +198,32 @@ class TestIngestTextRenderer:
         assert "2 conversations" in out
         assert "4 prompts" in out
 
-    def test_print_summary_table_shows_per_adapter_content(self, capsys):
-        # The summary pivots to per-adapter CONTENT yield (from by_harness) —
-        # not the file disposition the bars already carried.
-        renderer = _IngestTextRenderer(verbose=False)
+    def test_ingest_summary_reports_content_by_adapter(self, tmp_path, monkeypatch, capsys):
         stats = FakeStats(
-            files_found=5, files_errored=0, conversations=3, prompts=8, responses=8, tool_calls=2,
+            files_found=5, files_errored=0, conversations=3, prompts=8, responses=7, tool_calls=2,
             by_harness={
-                "claude_code": {"conversations": 2, "prompts": 6, "responses": 6, "tool_calls": 2},
+                "claude_code": {"conversations": 2, "prompts": 6, "responses": 5, "tool_calls": 2},
                 "aider": {"conversations": 1, "prompts": 2, "responses": 2, "tool_calls": 0},
             },
         )
-        renderer.print_summary(stats)
-        out = capsys.readouterr().out
-        for header in ("ADAPTER", "CONVERSATIONS", "PROMPTS", "RESPONSES", "TOOL_CALLS"):
-            assert header in out
-        assert "NEW" not in out and "SKIPPED" not in out  # no longer file disposition
-        assert "claude_code" in out and "aider" in out
-        assert "3 conversations" in out  # grand-total footer
+        monkeypatch.setattr("siftd.api.run_ingest", lambda **kwargs: SimpleNamespace(
+            skipped_locked=False, stats=stats, elapsed_ms=None,
+            adapters=["claude_code", "aider"], adapter_tiers={}, disabled_adapters=[],
+            dropin_failures=[], auto_index=None,
+        ))
+        monkeypatch.setenv("COLUMNS", "100")
+
+        assert main(["--db", str(tmp_path / "db"), "ingest", "-v"]) == 0
+        out, err = capsys.readouterr()
+        lines = out.splitlines()
+        assert any(all(label in line for label in (
+            "adapter", "conversations", "prompts", "responses", "tool calls",
+        )) for line in lines)
+        assert ["claude_code", "2", "6", "5", "2"] in [line.split() for line in lines]
+        assert ["aider", "1", "2", "2", "0"] in [line.split() for line in lines]
+        for total in ["3 conversations", "8 prompts", "7 responses", "2 tool calls"]:
+            assert total in out.replace("tool_calls", "tool calls")
+            assert total not in err.replace("tool_calls", "tool calls")
 
     def test_print_summary_table_excludes_adapters_with_no_content(self, capsys):
         # An all-skip adapter yields nothing → no row in the content table.
@@ -254,42 +252,37 @@ class TestIngestTextRenderer:
         assert "errored" in err
         assert "all up to date" not in err
 
-    def test_active_ingest_bars_paint_to_tty(self, monkeypatch):
-        # The active live path: handle_event feeds the ProgressConsumer, which
-        # drives the REAL InPlaceRenderer (against a fake-TTY sink); `with
-        # consumer` deposits the final bar frame on a clean exit.
-        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
-        stream = _FakeTTY()
-        consumer = ProgressConsumer(shape="bars", live=LiveRegion(stream=stream))
-        assert consumer.active
-        renderer = _IngestTextRenderer(verbose=False)
-        renderer.attach_consumer(consumer)
-        with consumer:
-            renderer.handle_event(FakeEvent(adapter="claude_code", status="ingested", index=1, total=2))
-            renderer.handle_event(
-                FakeEvent(adapter="claude_code", status="skipped", reason="unchanged", index=2, total=2)
-            )
-        out = stream.getvalue()
-        assert "━" in out  # a (thin) progress bar was painted
-        assert "claude_code" in out  # the adapter label rode the bar row
+    @pytest.mark.parametrize("events", ["empty", "known-total", "zero-total"])
+    def test_ingest_live_progress_handles_known_and_unknown_totals(
+        self, tmp_path, monkeypatch, capsys, terminal_streams, events,
+    ):
+        terminal_streams(stderr=True)
+        monkeypatch.setenv("SIFTD_ASCII", "0")
 
-    def test_ingest_consumer_lifecycle_survives_empty_frames(self, monkeypatch):
-        renderer = _IngestTextRenderer(verbose=False)
+        notice = "Semantic indexing is about to send conversation content."
 
-        # Inactive consumer (not a TTY): attach + `with consumer` is a clean
-        # no-op even with no events fed.
-        inactive = ProgressConsumer(shape="bars", live=LiveRegion(stream=io.StringIO()))
-        renderer.attach_consumer(inactive)
-        with inactive:
-            pass
+        def ingest(*, on_event, on_notice, **kwargs):
+            if events == "known-total":
+                on_event(FakeEvent(adapter="claude_code", status="ingested", index=1, total=2))
+                on_event(FakeEvent(adapter="claude_code", status="skipped", index=2, total=2))
+            elif events == "zero-total":
+                on_event(FakeEvent(adapter="claude_code", index=1, total=0))
+            on_notice(notice)
+            return SimpleNamespace(skipped_locked=False, stats=None)
 
-        # Active but zero adapters fed → the deposited final block is empty; the
-        # clean-exit finalize on an empty Block must not raise.
-        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
-        active = ProgressConsumer(shape="bars", live=LiveRegion(stream=_FakeTTY()))
-        renderer.attach_consumer(active)
-        with active:
-            pass
+        monkeypatch.setattr("siftd.api.run_ingest", ingest)
+        assert main(["--db", str(tmp_path / "db"), "ingest"]) == 0
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert err.count(notice) == 1
+        assert ("claude_code" in err) is (events != "empty")
+        assert ("⠋" in err or "━" in err or "╺" in err) is (events != "empty")
+        if events != "empty":
+            assert "\x1b[?25l" in err and "\x1b[?25h" in err
+        if events == "known-total":
+            assert "2/2" in err
+        elif events == "zero-total":
+            assert not re.search(r"(?<!\d)1/\d+", err)
 
     def test_progress_event_maps_error_adapter(self):
         # The boundary helper: a completed adapter that hit a file error maps to a
@@ -434,30 +427,29 @@ class TestCmdIngest:
         assert "db" in types
         assert "summary" in types
 
-    def test_ingest_quiet_mode(self, tmp_path, capsys):
-        """--quiet suppresses per-file output."""
-        db_path = tmp_path / "test.db"
+    def test_ingest_rebuild_fts_restores_missing_search_results(
+        self, test_db, capsys, terminal_streams,
+    ):
+        import sqlite3
+        from contextlib import closing
 
-        rc = main([
-            "--db", str(db_path),
-            "ingest", "--quiet",
-            "--adapter", "claude_code",
-            "--path", "/nonexistent/path",
-        ])
+        terminal_streams(stderr=True)
+        with closing(sqlite3.connect(test_db)) as conn:
+            conn.execute("DELETE FROM content_fts")
+            conn.commit()
 
-        assert rc == 0
-        out = capsys.readouterr().out
-        # Quiet mode: no "Creating database" or per-file lines
-        assert "Creating database" not in out
+        prefix = ["--db", str(test_db)]
+        assert main([*prefix, "search", "--mode", "fts", "Python"]) == 0
+        assert "What is Python?" not in capsys.readouterr().out.replace("**", "")
 
-    def test_ingest_rebuild_fts(self, test_db, capsys, monkeypatch):
-        """--rebuild-fts rebuilds index without ingesting."""
-        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
-        rc = main(["--db", str(test_db), "ingest", "--rebuild-fts"])
-        assert rc == 0
-        out = capsys.readouterr().out
-        assert "Rebuilding FTS index" in out
-        assert "FTS index rebuilt" in out
+        assert main([*prefix, "ingest", "--rebuild-fts"]) == 0
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert "Rebuilding FTS index" in err and "FTS index rebuilt" in err
+
+        assert main([*prefix, "search", "--mode", "fts", "Python"]) == 0
+        out, _ = capsys.readouterr()
+        assert "What is Python?" in out.replace("**", "")
 
     def test_ingest_rebuild_fts_json(self, test_db, capsys):
         """--rebuild-fts --json emits JSON events."""
@@ -470,12 +462,13 @@ class TestCmdIngest:
 
     def test_ingest_rebuild_fts_auto_quiet_emits_hint(self, test_db, capsys, monkeypatch):
         """When piped, --rebuild-fts is quiet by default and emits the behavior-change hint."""
-        monkeypatch.setattr("sys.stdout.isatty", lambda: False)
+        monkeypatch.setattr("sys.stderr.isatty", lambda: False)
         rc = main(["--db", str(test_db), "ingest", "--rebuild-fts"])
         assert rc == 0
         out, err = capsys.readouterr()
-        assert "Rebuilding FTS index" not in out
-        assert "FTS index rebuilt" not in out
+        assert out == ""
+        assert "Rebuilding FTS index" not in err
+        assert "FTS index rebuilt" not in err
         assert "quieted" in err
 
 
@@ -492,49 +485,36 @@ class TestCmdIngestAlreadyRunning:
         return ["--db", str(db_path), "ingest", "--adapter", "claude_code",
                 "--path", "/nonexistent/path", *extra]
 
-    def test_reports_and_exits_zero(self, tmp_path, capsys, monkeypatch):
-        from siftd.api import ingest as ingest_api
+    @pytest.mark.parametrize(("tty", "flags", "notice"), [
+        (True, [], True), (True, ["--quiet"], False), (False, [], True),
+    ])
+    def test_overlapping_scoped_ingest_reports_skip_unless_explicitly_quiet(
+        self, tmp_path, terminal_streams, capsys, tty, flags, notice,
+    ):
+        from siftd.api import run_ingest
 
-        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
-        db_path = tmp_path / "test.db"
-        with ingest_api._ingest_lock(db_path) as held:
-            assert held is True
-            rc = main(self._args(db_path, []))
+        terminal_streams(stderr=tty)
+        db = tmp_path / "ingest.db"
+        projects = tmp_path / "projects"
+        projects.mkdir()
+        (projects / "conversation.jsonl").write_bytes(
+            (FIXTURES_DIR / "claude_code_minimal.jsonl").read_bytes()
+        )
+        attempts = []
 
-        assert rc == 0
-        assert "Another ingest is already running" in capsys.readouterr().err
+        def overlap(_event):
+            assert main(self._args(db, flags)) == 0
+            attempts.append(capsys.readouterr())
 
-    def test_quiet_says_nothing(self, tmp_path, capsys, monkeypatch):
-        from siftd.api import ingest as ingest_api
-
-        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
-        db_path = tmp_path / "test.db"
-        with ingest_api._ingest_lock(db_path):
-            rc = main(self._args(db_path, ["--quiet"]))
-
-        assert rc == 0
-        out, err = capsys.readouterr()
-        assert "already running" not in out + err
-
-    def test_scoped_run_says_so_even_when_auto_quieted(self, tmp_path, capsys, monkeypatch):
-        """A scoped ingest that did nothing must say so on a pipe.
-
-        The lock is per-database — never per-adapter or per-path — so a run that
-        asked for specific work did none of it. Auto-quiet fires on any non-TTY,
-        which is every ``siftd ingest --path … && siftd search …`` in a script,
-        and swallowing the notice there makes the chain look like it worked.
-        """
-        from siftd.api import ingest as ingest_api
-
-        monkeypatch.setattr("sys.stdout.isatty", lambda: False)
-        db_path = tmp_path / "test.db"
-        with ingest_api._ingest_lock(db_path):
-            rc = main(self._args(db_path, []))
-
-        assert rc == 0
-        err = capsys.readouterr().err
-        assert "Another ingest is already running" in err
-        assert "were not ingested" in err
+        result = run_ingest(
+            db_path=db, adapter_names=["claude_code"], scan_paths=[str(projects)],
+            on_event=overlap, no_fetch=True,
+        )
+        assert result.stats.conversations == 1
+        ((out, err),) = attempts
+        assert out == ""
+        assert ("Another ingest is already running" in err) is notice
+        assert ("were not ingested" in err) is notice
 
     def test_json_mode_emits_a_skipped_event(self, tmp_path, capsys, monkeypatch):
         from siftd.api import ingest as ingest_api
@@ -562,57 +542,28 @@ class TestCmdIngestAlreadyRunning:
 class TestCmdIngestQuietDefaults:
     """Auto-quiet: quiet by default when not a TTY; verbose by default when TTY."""
 
-    def _run(self, tmp_path, extra_args, monkeypatch, isatty):
-        monkeypatch.setattr("sys.stdout.isatty", lambda: isatty)
-        db_path = tmp_path / "test.db"
-        return main([
-            "--db", str(db_path),
-            "ingest",
-            "--adapter", "claude_code",
-            "--path", "/nonexistent/path",
-            *extra_args,
-        ])
-
-    def test_piped_auto_quiet_suppresses_progress(self, tmp_path, capsys, monkeypatch):
-        """When not a TTY and no flags, per-file output is suppressed."""
-        rc = self._run(tmp_path, [], monkeypatch, isatty=False)
-        assert rc == 0
-        out = capsys.readouterr().out
-        assert "Creating database" not in out
-        assert "Ingesting" not in out
-
-    def test_piped_auto_quiet_emits_hint_to_stderr(self, tmp_path, capsys, monkeypatch):
-        """Auto-quiet emits a one-time behavior-change hint to stderr."""
-        rc = self._run(tmp_path, [], monkeypatch, isatty=False)
-        assert rc == 0
-        err = capsys.readouterr().err
-        assert "quieted" in err
-        assert "-v" in err
-
-    def test_tty_verbose_by_default(self, tmp_path, capsys, monkeypatch):
-        """When stdout is a TTY, verbose behavior is unchanged (no hint)."""
-        rc = self._run(tmp_path, [], monkeypatch, isatty=True)
-        assert rc == 0
+    @pytest.mark.parametrize(("tty", "flags", "progress", "hint"), [
+        (False, [], False, True),
+        (True, [], True, False),
+        (True, ["-q"], False, False),
+        (False, ["-v"], True, False),
+    ])
+    def test_ingest_progress_defaults_to_stderr_tty_unless_overridden(
+        self, tmp_path, capsys, terminal_streams, tty, flags, progress, hint,
+    ):
+        terminal_streams(stdout=not tty, stderr=tty)
+        db = tmp_path / "test.db"
+        assert main([
+            "--db", str(db), "ingest", "--adapter", "claude_code",
+            "--path", str(tmp_path / "missing"), *flags,
+        ]) == 0
         out, err = capsys.readouterr()
-        assert "Creating database" in out
-        assert "Ingesting" in out
-        assert "quieted" not in err
-
-    def test_explicit_quiet_suppresses_hint(self, tmp_path, capsys, monkeypatch):
-        """Explicit -q: quiet mode active, but no auto-quiet hint."""
-        rc = self._run(tmp_path, ["-q"], monkeypatch, isatty=False)
-        assert rc == 0
-        err = capsys.readouterr().err
-        assert "quieted" not in err
-
-    def test_explicit_verbose_overrides_auto_quiet(self, tmp_path, capsys, monkeypatch):
-        """Explicit -v: verbose output even when piped; no hint."""
-        rc = self._run(tmp_path, ["-v"], monkeypatch, isatty=False)
-        assert rc == 0
-        out, err = capsys.readouterr()
-        assert "Creating database" in out
-        assert "Ingesting" in out
-        assert "quieted" not in err
+        assert out == ""
+        assert (f"Creating database: {db}" in err) is progress
+        assert ("Ingesting" in err) is progress
+        assert ("quieted" in err) is hint
+        if hint:
+            assert "-v" in err
 
 
 # ---------------------------------------------------------------------------
@@ -628,12 +579,49 @@ class TestCmdBackfill:
         out = capsys.readouterr().out
         assert "cache tokens" in out.lower() or "attributes" in out.lower()
 
-    def test_backfill_filter_binary_dry_run(self, test_db, capsys):
+    def test_backfill_filter_binary_dry_run(self, test_db_with_tool_tags, capsys):
         """--filter-binary --dry-run previews without changing data."""
-        rc = main(["--db", str(test_db), "backfill", "--filter-binary", "--dry-run"])
-        assert rc == 0
-        out = capsys.readouterr().out
-        assert "dry run" in out.lower()
+        import sqlite3
+        from contextlib import closing
+
+        binary = json.dumps({"content": [{
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo"},
+        }]})
+        db = test_db_with_tool_tags
+        with closing(sqlite3.connect(db)) as conn:
+            (event_id,) = conn.execute("SELECT event_id FROM event_tool_call LIMIT 1").fetchone()
+            conn.execute(
+                "INSERT INTO content_blobs VALUES ('unfiltered', ?, 1, '2024-01-01')",
+                (binary,),
+            )
+            conn.execute(
+                "UPDATE event_tool_call SET result_hash = 'unfiltered' WHERE event_id = ?",
+                (event_id,),
+            )
+            conn.commit()
+
+        def tool_result():
+            with closing(sqlite3.connect(db)) as conn:
+                (value,) = conn.execute("""
+                    SELECT b.content FROM event_tool_call t
+                    JOIN content_blobs b ON b.hash = t.result_hash
+                    WHERE t.event_id = ?
+                """, (event_id,)).fetchone()
+                return value
+
+        argv = ["--db", str(db), "backfill", "--filter-binary"]
+        assert main([*argv, "--dry-run"]) == 0
+        out, err = capsys.readouterr()
+        assert "dry run" in err.lower()
+        assert "Filtered 1" in " ".join(out.split())
+        assert tool_result() == binary
+
+        assert main(argv) == 0
+        out, err = capsys.readouterr()
+        assert "Filtered 1" in " ".join(out.split())
+        assert "dry run" not in err.lower()
+        assert "iVBORw0KGgo" not in tool_result()
 
     def test_backfill_filter_binary(self, test_db, capsys):
         """--filter-binary runs without error."""
@@ -687,17 +675,19 @@ class TestCmdMigrate:
 class TestCmdCopy:
     def test_copy_adapter_no_name_lists_available(self, capsys):
         """siftd copy adapter (no name) lists available adapters."""
-        rc = main(["copy", "adapter"])
-        assert rc == 1
-        out = capsys.readouterr().out
-        assert "Available adapters:" in out
+        assert main(["copy", "adapter"]) == 1
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert "siftd copy adapter <name> [--force]" in err
+        assert "Available adapters:" in err and "claude_code" in err
 
     def test_copy_query_no_name_lists_available(self, capsys):
         """siftd copy query (no name) lists available queries."""
-        rc = main(["copy", "query"])
-        assert rc == 1
-        out = capsys.readouterr().out
-        assert "Usage:" in out
+        assert main(["copy", "query"]) == 1
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert "siftd copy query <name> [--force]" in err
+        assert "Available queries:" in err and "daily-activity" in err
 
     def test_copy_adapter_by_name(self, tmp_path, monkeypatch, capsys):
         """siftd copy adapter <name> copies to config dir."""
@@ -866,6 +856,29 @@ class TestCmdDoctor:
         assert rc == 0
         out = capsys.readouterr().out
         assert "ingest-pending" in out
+
+    def test_doctor_help_does_not_claim_fix_only_shows_commands(self, capsys):
+        with pytest.raises(SystemExit):
+            main(["doctor", "--help"])
+        out = capsys.readouterr().out
+        assert "siftd doctor fix " in out
+
+        def _example_text(prefix: str) -> str:
+            lines = out.splitlines()
+            start = next(i for i, ln in enumerate(lines) if ln.strip().startswith(prefix))
+            end = start + 1
+            while end < len(lines) and lines[end].strip().startswith("#"):
+                end += 1
+            return " ".join(lines[start:end])
+
+        fix_line = _example_text("siftd doctor fix ")
+        assert "show fix commands" not in fix_line
+        assert "apply" in fix_line.lower()
+        assert "same as 'fix'" not in out
+        fixes_line = _example_text("siftd doctor fixes")
+        assert "preview" in fixes_line.lower()
+        assert "refreshes the cache" in " ".join(out.split())
+        assert "no changes made" not in out
 
 
 class TestDoctorFixPendingTagsRecovery:
@@ -1288,120 +1301,152 @@ class TestDoctorFixPendingTagsRecovery:
 
 
 class TestDataDirectBranches:
-    def test_run_fix_steps_plain_log_and_error_count(self, capsys):
-        # Non-TTY (capsys): the dissolved spinner prints a plain step-log and
-        # returns the error count. A failing step is reported, not raised.
-        def boom(conn, db):
-            raise RuntimeError("nope")
+    @pytest.mark.parametrize("tty", [False, True])
+    def test_doctor_fix_reports_success_and_failure_on_stderr(
+        self, test_db, terminal_streams, monkeypatch, capsys, tty,
+    ):
+        terminal_streams(stderr=tty)
+        monkeypatch.setenv("SIFTD_ASCII", "0")
+        self._cache_fixes(test_db, monkeypatch, capsys, "siftd ingest", "siftd embed")
 
-        steps = [("Good", lambda conn, db: "did 3"), ("Bad", boom)]
-        errors, not_applied = data_cli._run_fix_steps(steps, conn=None, db=None)
-        assert (errors, not_applied) == (1, 0)
-        out = capsys.readouterr().out
-        assert "Good: did 3" in out
-        assert "Bad: nope" in out
+        def fail(**kwargs):
+            raise RuntimeError("service unavailable")
 
-    def test_run_fix_steps_active_paints_spinner_log(self, monkeypatch, capsys):
-        # Active TTY: the dissolved spinner paints through the real InPlaceRenderer
-        # (pending → resolved in place) rather than the plain per-step print.
-        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
-        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        monkeypatch.setattr("siftd.api.search.build_index", fail)
+        monkeypatch.setattr("siftd.api.run_ingest", lambda **kw: SimpleNamespace(
+            skipped_locked=False, stats=SimpleNamespace(files_ingested=3, files_skipped=1),
+        ))
 
-        def boom(conn, db):
-            raise RuntimeError("nope")
+        assert main(["--db", str(test_db), "doctor", "fix"]) == 1
+        out, err = capsys.readouterr()
+        assert "Applying 2 fix(es)" in out
+        assert "3 file(s) ingested, 1 skipped" in err
+        assert "service unavailable" in err
+        assert "Done with 1 error(s)" in err
+        assert "service unavailable" not in out
+        assert ("\x1b[?25l" in err) is tty
 
-        errors, not_applied = data_cli._run_fix_steps(
-            [("Good", lambda conn, db: "ok"), ("Bad", boom)], conn=None, db=None
-        )
-        assert (errors, not_applied) == (1, 0)
-        out = capsys.readouterr().out
-        assert "Good: ok" in out and "Bad: nope" in out
-        # A live frame was painted (spinner and/or resolved glyph), not a plain log.
-        assert "⠋" in out or "✓" in out
+    @staticmethod
+    def _cache_fixes(db, monkeypatch, capsys, *commands):
+        from siftd.doctor.checks import Finding
 
-    def test_copy_query_and_formatter_branches(self, monkeypatch, capsys):
-        monkeypatch.setattr("siftd.api.list_builtin_queries", lambda: [])
-        rc = data_cli.cmd_copy(SimpleNamespace(resource_type="query", name=None, force=False, all=True))
-        assert rc == 1
+        findings = [
+            Finding(check="fixture", severity="warning", message=f"needs {command}",
+                    fix_available=True, fix_command=command)
+            for command in commands
+        ]
+        monkeypatch.setattr("siftd.api.run_checks", lambda **kw: findings)
+        assert main(["--db", str(db), "doctor", "--json"]) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert [f["fix_command"] for f in payload["findings"]] == list(commands)
 
-        monkeypatch.setattr("siftd.api.list_builtin_queries", lambda: ["cost"])
-        monkeypatch.setattr("siftd.api.copy_query", lambda n, force=False: f"/tmp/{n}.sql")
-        rc = data_cli.cmd_copy(SimpleNamespace(resource_type="query", name=None, force=False, all=False))
-        assert rc == 1
-        assert "Available queries" in capsys.readouterr().out
+    @pytest.mark.parametrize(("kind", "name", "relative"), [
+        ("query", "cost", "queries/cost.sql"),
+        ("formatter", "markdown", "formatters/markdown_fmt.py"),
+    ])
+    def test_copy_named_resource_persists_user_file(
+        self, tmp_path, capsys, kind, name, relative,
+    ):
+        argv = ["copy", kind, name]
+        path = tmp_path / "_xdg_config" / "siftd" / relative
+        assert main(argv) == 0
+        out, err = capsys.readouterr()
+        assert str(path) in out and err == ""
+        original = path.read_bytes()
+        assert original.strip()
 
-        rc = data_cli.cmd_copy(SimpleNamespace(resource_type="query", name="cost", force=False, all=False))
-        assert rc == 0
+        path.write_text("local edits")
+        assert main(argv) == 1
+        out, err = capsys.readouterr()
+        assert out == "" and err
+        assert path.read_text() == "local edits"
 
-        monkeypatch.setattr("siftd.api.list_builtin_formatters", lambda: [])
-        rc = data_cli.cmd_copy(SimpleNamespace(resource_type="formatter", name=None, force=False, all=True))
-        assert rc == 1
+        assert main([*argv, "--force"]) == 0
+        assert path.read_bytes() == original
 
-        monkeypatch.setattr("siftd.api.list_builtin_formatters", lambda: ["markdown"])
-        monkeypatch.setattr("siftd.api.copy_formatter", lambda n, force=False: f"/tmp/{n}.py")
-        rc = data_cli.cmd_copy(SimpleNamespace(resource_type="formatter", name="markdown", force=False, all=False))
-        assert rc == 0
-
-        rc = data_cli.cmd_copy(SimpleNamespace(resource_type="unknown", name=None, force=False, all=False))
-        assert rc == 1
+    @pytest.mark.parametrize("kind", ["query", "formatter"])
+    def test_copy_all_without_builtins_fails(self, capsys, monkeypatch, kind):
+        source = "queries" if kind == "query" else "formatters"
+        monkeypatch.setattr(f"siftd.api.list_builtin_{source}", lambda: [])
+        assert main(["copy", kind, "--all"]) == 1
+        out, err = capsys.readouterr()
+        assert out == "" and err
 
     def test_doctor_fix_paths_and_registry_fixes(self, test_db, monkeypatch, capsys):
-        monkeypatch.setattr("siftd.doctor.fixes.load_findings_cache", lambda: [])
-        rc = data_cli._doctor_fix(SimpleNamespace(db=str(test_db)))
-        assert rc == 1
+        argv = ["--db", str(test_db), "doctor", "fix"]
+        assert main(argv) == 1
+        assert capsys.readouterr().err
 
-        monkeypatch.setattr("siftd.doctor.fixes.load_findings_cache", lambda: [{"fix_command": "unknown"}])
-        monkeypatch.setattr("siftd.doctor.fixes.clear_findings_cache", lambda: None)
-        monkeypatch.setattr("siftd.api.open_database", lambda *_a, **_k: SimpleNamespace(close=lambda: None))
-        rc = data_cli._doctor_fix(SimpleNamespace(db=str(test_db)))
-        assert rc == 0
+        self._cache_fixes(test_db, monkeypatch, capsys, "siftd config")
+        assert main(argv) == 0
+        assert "No actionable fixes" in capsys.readouterr().err
 
-        # _fix helpers
-        monkeypatch.setattr(
-            "siftd.api.run_ingest",
-            lambda db_path, on_notice=None: SimpleNamespace(
-                skipped_locked=False,
-                stats=SimpleNamespace(files_ingested=1, files_skipped=2),
-            ),
+        self._cache_fixes(
+            test_db, monkeypatch, capsys, "siftd ingest --rebuild-fts",
+            "siftd backfill --git-remote", "siftd doctor fix --pending-tags",
         )
-        assert "1 file" in data_cli._fix_ingest(object(), Path("/d"))
-
         monkeypatch.setattr("siftd.api.search.rebuild_fts_index", lambda conn: None)
-        assert "FTS index rebuilt" in data_cli._fix_rebuild_fts(object(), Path("/d"))
-
-        monkeypatch.setattr("siftd.api.search.build_index", lambda **k: {"chunks_added": 3})
-        assert "3 chunk" in data_cli._fix_embed(object(), Path("/d"))
-        assert "3 chunk" in data_cli._fix_embed_rebuild(object(), Path("/d"))
-
         monkeypatch.setattr("siftd.api.migrations.backfill_git_remotes", lambda conn: {"updated": 5})
-        assert "5 workspace" in data_cli._fix_backfill_git_remote(object(), Path("/d"))
 
-        # The batch path applies and reports; it never discards.
         from siftd.storage.sessions import (
             AppliedPendingTag,
             PendingTagRecovery,
             UnresolvedPendingTag,
         )
 
-        def _fake_recover(conn, **kwargs):
-            assert kwargs.get("discard_unresolved", False) is False
+        def recover(conn, *, discard_unresolved=False, **kwargs):
+            stranded = [UnresolvedPendingTag("s2", "t2", "why", "session-unresolvable")] * 8
             return PendingTagRecovery(
                 applied=[AppliedPendingTag("s", "t", "conversation", "c", False)] * 7,
                 unresolved=(
-                    [UnresolvedPendingTag("s2", "t2", "why", "session-unresolvable")] * 8
+                    ([] if discard_unresolved else stranded)
                     + [UnresolvedPendingTag("s3", "t3", "no target yet", "target-pending")] * 3
                 ),
-                discarded=[],
+                discarded=stranded if discard_unresolved else [],
                 stale_sessions_pruned=2,
             )
 
-        monkeypatch.setattr("siftd.api.sessions.recover_pending_tags", _fake_recover)
-        summary = data_cli._fix_pending_tags(object(), Path("/d"))
-        assert "7 tag(s) applied" in summary
-        # The batch summary splits the two kept buckets: they call for
-        # different next steps, and only one of them is ever discardable.
-        assert "3 awaiting a target (kept)" in summary
-        assert "8 matching no conversation (kept)" in summary
+        monkeypatch.setattr("siftd.api.sessions.recover_pending_tags", recover)
+        assert main(argv) == 0
+        out, err = capsys.readouterr()
+        assert "Applying 3 fix(es)" in out
+        for result in [
+            "FTS index rebuilt", "5 workspace(s) updated", "7 tag(s) applied",
+            "3 awaiting a target (kept)", "8 matching no conversation (kept)",
+        ]:
+            assert result in err and result not in out
+
+    @pytest.mark.parametrize("fails", [True, False])
+    def test_doctor_embed_discloses_before_send_and_retries_after_failure(
+        self, test_db, monkeypatch, capsys, fails,
+    ):
+        from siftd.paths import embeddings_db_path
+        from siftd.storage.embeddings import open_embeddings_db
+
+        monkeypatch.setattr("siftd.embeddings.availability.embedding_status", lambda: SimpleNamespace(
+            backend="remote:openai", usable=True,
+        ))
+        embed_db = embeddings_db_path()
+        embed_db.parent.mkdir(parents=True, exist_ok=True)
+        open_embeddings_db(embed_db).close()
+        disclosure = "semantic indexing sends conversation content to openai"
+        command = "siftd embed --rebuild" if fails else "siftd embed"
+        observed = []
+
+        def build_index(*, rebuild, **kwargs):
+            observed.append((rebuild, disclosure in capsys.readouterr().err))
+            if fails:
+                raise RuntimeError("service unavailable")
+            return {"chunks_added": 3}
+
+        monkeypatch.setattr("siftd.api.search.build_index", build_index)
+        for _ in range(2):
+            self._cache_fixes(test_db, monkeypatch, capsys, command)
+            assert main(["--db", str(test_db), "doctor", "fix"]) == int(fails)
+            out, err = capsys.readouterr()
+            assert ("service unavailable" if fails else "3 chunk(s) indexed") in err
+            assert disclosure not in out + err
+        assert observed == [(fails, True), (fails, fails)]
 
     def test_doctor_fix_dispatches_embed_through_registry(self, test_db, monkeypatch, capsys):
         """Integration: a cached 'siftd embed' finding resolves through _FIX_REGISTRY and
@@ -1457,112 +1502,102 @@ class TestDataDirectBranches:
         assert "All fixes applied" not in combined
         assert not cleared, "a pending fix must stay in the cache"
 
-    def test_fix_ingest_forwards_egress_notice(self, monkeypatch, capsys):
-        """_fix_ingest passes on_notice to run_ingest so the remote first-egress disclosure
-        prints live, BEFORE content leaves — without it the notice lands on a discarded
-        result (F3'). Focused check: on_notice is a callable that prints via status."""
-        captured = {}
+    def test_doctor_ingest_discloses_before_send(self, test_db, monkeypatch, capsys):
+        self._cache_fixes(test_db, monkeypatch, capsys, "siftd ingest")
+        notice = "Uploading conversation content to remote:openai for the first time."
+        observed = []
 
-        def fake_run_ingest(*, db_path, on_notice=None):
-            captured["on_notice"] = on_notice
+        def fake_run_ingest(*, db_path, on_notice=None, **kwargs):
             if on_notice is not None:
-                on_notice("Uploading conversation content to remote:openai for the first time.")
+                on_notice(notice)
+            out, err = capsys.readouterr()
+            observed.append((notice in out, notice in err))
             return SimpleNamespace(
                 skipped_locked=False,
                 stats=SimpleNamespace(files_ingested=0, files_skipped=0),
             )
 
         monkeypatch.setattr("siftd.api.run_ingest", fake_run_ingest)
-        data_cli._fix_ingest(object(), Path("/d"))
+        assert main(["--db", str(test_db), "doctor", "fix"]) == 0
+        assert observed == [(False, True)]
+        assert notice not in "".join(capsys.readouterr())
 
-        assert callable(captured["on_notice"])
-        # status.info writes to stderr.
-        assert "Uploading conversation content" in capsys.readouterr().err
+    @pytest.mark.parametrize("exception", [FileNotFoundError("missing"), ValueError("bad")])
+    @pytest.mark.parametrize("json_mode", [False, True])
+    def test_doctor_routes_errors(self, test_db, monkeypatch, capsys, exception, json_mode):
+        def fail(**kwargs):
+            raise exception
 
-    def test_doctor_run_json_plain_and_painted_error_paths(self, test_db, monkeypatch):
-        args = SimpleNamespace(db=str(test_db), json=False, strict=False)
+        monkeypatch.setattr("siftd.api.run_checks", fail)
+        argv = ["--db", str(test_db), "doctor"]
+        assert main([*argv, "--json"] if json_mode else argv) == 1
+        out, err = capsys.readouterr()
+        if json_mode:
+            assert isinstance(json.loads(out)["error"], str)
+            assert json.loads(out)["error"]
+            assert err == ""
+        else:
+            assert out == ""
+            assert err
 
-        monkeypatch.setattr("siftd.api.run_checks", lambda **k: (_ for _ in ()).throw(FileNotFoundError("missing")))
-        assert data_cli._doctor_run_json(args, None, False, Path(test_db)) == 1
-        assert data_cli._doctor_run_plain(args, None, False, Path(test_db)) == 1
-
-        monkeypatch.setattr("siftd.api.run_checks", lambda **k: (_ for _ in ()).throw(ValueError("bad")))
-        assert data_cli._doctor_run_json(args, None, False, Path(test_db)) == 1
-        assert data_cli._doctor_run_plain(args, None, False, Path(test_db)) == 1
-
-        # The painted path with a non-TTY stdout: LiveRegion is inactive, so it
-        # paints nothing and just returns the exit code (run_checks → no findings
-        # → 0). The active render path is exercised separately below.
-        monkeypatch.setattr("siftd.api.list_checks", lambda: [SimpleNamespace(name="c1")])
-        monkeypatch.setattr("siftd.api.run_checks", lambda **k: [])
-        monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", lambda findings: None)
-        assert data_cli._doctor_run_painted(args, ["c1"], False, Path(test_db)) == 0
-
-    def test_doctor_run_painted_active_paints_panel_and_report(self, monkeypatch):
-        """The active live path: a real LiveRegion + the real view renderers paint
-        to a fake TTY. on_check_done drives the panel frames; finalize deposits the
-        settled findings report (the check name + tally land in the stream)."""
+    @pytest.mark.parametrize(("answer_tty", "chrome_tty"), [
+        (True, True), (True, False), (False, True), (False, False),
+    ])
+    def test_doctor_report_and_progress_follow_their_own_streams(
+        self, test_db, terminal_streams, monkeypatch, capsys, answer_tty, chrome_tty,
+    ):
         from siftd.doctor.checks import Finding
 
-        monkeypatch.setattr("siftd.output.terminal.supports_unicode", lambda: True)
-        stream = _FakeTTY()
-        monkeypatch.setattr("sys.stdout", stream)
+        terminal_streams(stdout=answer_tty, stderr=chrome_tty)
+        monkeypatch.delenv("SIFTD_ASCII", raising=False)
+        monkeypatch.setenv("NO_COLOR", "1")
+        monkeypatch.setenv("COLUMNS", "100")
+        names = ("schema-current", "ingest-errors")
+        findings = [
+            Finding(check="ingest-errors", severity="warning", message=f"{name}: files failed",
+                    fix_available=True, fix_command="siftd doctor --verbose")
+            for name in ("claude_code", "codex_cli")
+        ]
 
-        warning = Finding(
-            check="ingest-errors", severity="warning",
-            message="claude_code: 8 file(s) failed", fix_available=True,
-            fix_command="siftd doctor --verbose",
-        )
+        def run_checks(*, on_check_done=None, **kwargs):
+            if on_check_done is not None:
+                on_check_done(names[0], [])
+                on_check_done(names[1], findings)
+            return findings
 
-        def fake_run_checks(*, checks, db_path, deep, fast, on_check_done):
-            on_check_done("schema-current", [])  # a clean check → passed
-            on_check_done("ingest-errors", [warning])  # an issue
-            return [warning]
+        from siftd.doctor.fixes import load_findings_cache
 
-        monkeypatch.setattr("siftd.api.run_checks", fake_run_checks)
-        monkeypatch.setattr(
-            "siftd.api.list_checks",
-            lambda: [SimpleNamespace(name="schema-current"), SimpleNamespace(name="ingest-errors")],
-        )
-        saved: list = []
-        monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", lambda findings: saved.append(findings))
+        monkeypatch.setattr("siftd.api.run_checks", run_checks)
+        monkeypatch.setattr("siftd.api.list_checks", lambda: [
+            SimpleNamespace(name=name, cost="fast") for name in names
+        ])
+        assert main(["--db", str(test_db), "doctor"]) == 0
+        out, err = capsys.readouterr()
+        assert "ingest-errors" in out and "2 warnings" in out
+        assert ("1 passed" in out) is answer_tty
+        assert ("\x1b[?25l" in err) is chrome_tty
+        assert "1 passed" not in err and "2 warnings" not in err
+        assert load_findings_cache() == [{
+            "fix_command": "siftd doctor --verbose", "check": "ingest-errors",
+            "severity": "warning", "message": "claude_code: files failed",
+        }]
 
-        args = SimpleNamespace(db=None, json=False, strict=False, no_hints=False)
-        rc = data_cli._doctor_run_painted(args, None, False, None)
-
-        assert rc == 0  # a warning, non-strict → does not fail
-        out = stream.getvalue()
-        assert "ingest-errors" in out  # the issue surfaced (panel + report)
-        assert "passed" in out  # the report's severity tally (a report-only token)
-        assert "1 passed" in out  # tally counts the clean check → the report deposited
-        assert saved == [[warning]]  # the filtered findings were cached for `doctor fix`
-
-    def test_doctor_run_painted_return_codes(self, monkeypatch):
-        """The painted path's strict/error return contract (inactive stdout isolates
-        the return logic from rendering): an error fails non-strict; a warning fails
-        only under --strict. The full-stack strict test uses --json, a different path."""
+    @pytest.mark.parametrize(("severity", "strict", "expected"), [
+        ("error", False, 1), ("warning", False, 0), ("warning", True, 1),
+    ])
+    def test_doctor_report_return_codes(self, test_db, monkeypatch, capsys, severity, strict, expected):
         from siftd.doctor.checks import Finding
 
         monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", lambda findings: None)
-        monkeypatch.setattr("siftd.api.list_checks", lambda: [SimpleNamespace(name="c1")])
+        finding = Finding(check="c1", severity=severity, message="diagnostic", fix_available=False)
+        monkeypatch.setattr("siftd.api.run_checks", lambda **kwargs: [finding])
+        argv = ["--db", str(test_db), "doctor"]
+        assert main([*argv, "--strict"] if strict else argv) == expected
+        out, err = capsys.readouterr()
+        assert f"1 {severity}," in out
+        assert "0 info" in out and "0 infos" not in out
+        assert err == ""
 
-        def run_returning(findings):
-            def _run(*, checks, db_path, deep, fast, on_check_done):
-                return findings
-            return _run
-
-        error = Finding(check="c1", severity="error", message="bad", fix_available=False)
-        warning = Finding(check="c1", severity="warning", message="careful", fix_available=False)
-
-        # error → fail even non-strict
-        monkeypatch.setattr("siftd.api.run_checks", run_returning([error]))
-        args = SimpleNamespace(db=None, json=False, strict=False, no_hints=False)
-        assert data_cli._doctor_run_painted(args, None, False, None) == 1
-
-        # warning → passes non-strict, fails under --strict
-        monkeypatch.setattr("siftd.api.run_checks", run_returning([warning]))
-        assert data_cli._doctor_run_painted(SimpleNamespace(db=None, json=False, strict=False, no_hints=False), None, False, None) == 0
-        assert data_cli._doctor_run_painted(SimpleNamespace(db=None, json=False, strict=True, no_hints=False), None, False, None) == 1
 
     def test_migrate_merge_verbose_and_dry_run_outputs(self, test_db, monkeypatch, capsys):
         from siftd.domain.progress import ProgressEvent
@@ -1691,85 +1726,39 @@ class TestDataDirectBranches:
         monkeypatch.setitem(data_cli._FIX_REGISTRY, "siftd ingest", ("Ingest", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("bad"))))
         assert data_cli._doctor_fix(SimpleNamespace(db=str(test_db))) == 1
 
-        # _doctor_run_plain no findings and show_fixes list
-        monkeypatch.setattr("siftd.api.run_checks", lambda **k: [])
-        monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", lambda findings: None)
-        assert data_cli._doctor_run_plain(SimpleNamespace(strict=False), None, False, Path(test_db)) == 0
+    def test_clean_doctor_report_replaces_previous_fix_cache(self, test_db, monkeypatch, capsys):
+        self._cache_fixes(test_db, monkeypatch, capsys, "siftd ingest")
+        monkeypatch.setattr("siftd.api.run_checks", lambda **kwargs: [])
+        argv = ["--db", str(test_db), "doctor"]
+        assert main(argv) == 0
+        assert capsys.readouterr().out.strip().endswith("No issues found.")
+        # If the clean report left the previous cache intact, fix would run.
+        def unexpected_ingest(**kwargs):
+            pytest.fail("clean report left a stale ingest fix")
 
-        f = SimpleNamespace(severity="warning", check="c", message="m", fix_available=True, fix_command="siftd ingest", context={}, channel="both")
-        monkeypatch.setattr("siftd.api.run_checks", lambda **k: [f])
-        assert data_cli._doctor_run_plain(SimpleNamespace(strict=False), None, True, Path(test_db)) == 0
+        monkeypatch.setattr("siftd.api.run_ingest", unexpected_ingest)
+        assert main([*argv, "fix"]) == 1
+        out, err = capsys.readouterr()
+        assert out == "" and err
 
-    def test_doctor_run_router_tty_and_painted_exceptions(self, test_db, monkeypatch):
-        # _doctor_run should choose painted on tty
-        real_painted = data_cli._doctor_run_painted
-        real_stdout = data_cli.sys.stdout
-        monkeypatch.setattr("siftd.cli.data._doctor_run_painted", lambda *a, **k: 7)
+    def test_doctor_fixes_previews_without_running_commands(self, test_db, monkeypatch, capsys):
+        from siftd.doctor.checks import Finding
 
-        class _Std:
-            encoding = "utf-8"  # a Unicode-capable TTY routes to painted
+        finding = Finding(
+            check="c", severity="warning", message="m", fix_available=True, fix_command="siftd ingest",
+        )
+        monkeypatch.setattr("siftd.api.run_checks", lambda **kwargs: [finding])
 
-            def isatty(self):
-                return True
+        def unexpected_ingest(**kwargs):
+            pytest.fail("preview executed its suggested fix")
 
-        monkeypatch.setattr(data_cli.sys, "stdout", _Std())
-        assert data_cli._doctor_run(SimpleNamespace(db=str(test_db), json=False), None, False) == 7
-
-        # An ASCII-only TTY (e.g. a non-UTF-8 locale) degrades to the plain path
-        # rather than rendering garbled box-drawing glyphs.
-        monkeypatch.setattr("siftd.cli.data._doctor_run_plain", lambda *a, **k: 9)
-
-        class _AsciiStd:
-            encoding = "ascii"
-
-            def isatty(self):
-                return True
-
-        monkeypatch.setattr(data_cli.sys, "stdout", _AsciiStd())
-        assert data_cli._doctor_run(SimpleNamespace(db=str(test_db), json=False), None, False) == 9
-
-        monkeypatch.setattr("siftd.cli.data._doctor_run_painted", real_painted)
-        monkeypatch.setattr(data_cli.sys, "stdout", real_stdout)
-
-        # _doctor_run_painted: drive on_done and exception branches
-        class _R:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_a):
-                return False
-
-            def render(self, *_a, **_k):
-                return None
-
-            def finalize(self, *_a, **_k):
-                return None
-
-        class _Theme:
-            def __enter__(self):
-                return None
-
-            def __exit__(self, *_a):
-                return False
-
-        monkeypatch.setitem(__import__("sys").modules, "painted", SimpleNamespace(InPlaceRenderer=_R, use_theme=lambda *_a, **_k: _Theme()))
-        monkeypatch.setitem(__import__("sys").modules, "siftd.output.theme", SimpleNamespace(siftd_theme=object()))
-        monkeypatch.setattr("siftd.api.list_checks", lambda: [SimpleNamespace(name="c1")])
-        monkeypatch.setattr("siftd.doctor.view.render_progress_block", lambda *_a, **_k: "blk")
-        monkeypatch.setattr("siftd.doctor.fixes.save_findings_cache", lambda findings: None)
-
-        def _run_checks_ok(**kwargs):
-            kwargs["on_check_done"]("c1", [])
-            return []
-
-        monkeypatch.setattr("siftd.api.run_checks", _run_checks_ok)
-        assert data_cli._doctor_run_painted(SimpleNamespace(strict=False), ["c1"], False, Path(test_db)) == 0
-
-        monkeypatch.setattr("siftd.api.run_checks", lambda **k: (_ for _ in ()).throw(FileNotFoundError("missing")))
-        assert data_cli._doctor_run_painted(SimpleNamespace(strict=False), ["c1"], False, Path(test_db)) == 1
-
-        monkeypatch.setattr("siftd.api.run_checks", lambda **k: (_ for _ in ()).throw(ValueError("bad")))
-        assert data_cli._doctor_run_painted(SimpleNamespace(strict=False), ["c1"], False, Path(test_db)) == 1
+        monkeypatch.setattr("siftd.api.run_ingest", unexpected_ingest)
+        assert main(["--db", str(test_db), "doctor", "fixes"]) == 0
+        out, err = capsys.readouterr()
+        assert err == ""
+        _, heading, commands = out.partition("To fix these issues, run:")
+        assert heading
+        assert commands.split() == ["siftd", "ingest"]
 
     def test_last_missing_branches(self, test_db, monkeypatch, capsys):
         # migrate merge non-dry-run summary lines (505/506)
@@ -1803,10 +1792,10 @@ class TestDataDirectBranches:
 
         # copy formatter usage listing lines (636-641)
         monkeypatch.setattr("siftd.api.list_builtin_formatters", lambda: ["markdown", "json"])
-        rc = data_cli.cmd_copy(SimpleNamespace(resource_type="formatter", name=None, force=False, all=False))
-        assert rc == 1
-        out = capsys.readouterr().out
-        assert "Usage: siftd copy formatter" in out and "markdown" in out
+        capsys.readouterr()
+        assert main(["copy", "formatter"]) == 1
+        out, err = capsys.readouterr()
+        assert out == "" and "siftd copy formatter <name> [--force]" in err and "markdown" in err
 
         # doctor fix pending tags non-json report: applied + pruned on stdout,
         # the kept-not-deleted warning on stderr.

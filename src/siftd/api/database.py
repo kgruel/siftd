@@ -5,6 +5,7 @@ Exposes database connection management to CLI without direct storage imports.
 
 import logging
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 from siftd.errors import SiftdError
@@ -133,7 +134,12 @@ def open_database(
     return _open_database(path, read_only=read_only, auto_upgrade=auto_upgrade)
 
 
-def backup_database(source_path: Path, target_path: Path) -> None:
+def backup_database(
+    source_path: Path,
+    target_path: Path,
+    *,
+    on_pages: Callable[[int, int], None] | None = None,
+) -> None:
     """Create a consistent online backup using sqlite3.Connection.backup().
 
     The source is read through the derived read-only open, so a database on
@@ -142,6 +148,7 @@ def backup_database(source_path: Path, target_path: Path) -> None:
     Args:
         source_path: Path to the source database.
         target_path: Path to write the backup. Parent directory is created if needed.
+        on_pages: Optional ``(copied, total)`` progress callback.
 
     Raises:
         FileNotFoundError: If source database does not exist.
@@ -151,7 +158,7 @@ def backup_database(source_path: Path, target_path: Path) -> None:
     """
     from siftd.storage.sqlite import backup_database as _backup
 
-    _backup(source_path, target_path)
+    _backup(source_path, target_path, on_pages=on_pages)
 
 
 def recreate_blob_triggers(conn: sqlite3.Connection) -> None:

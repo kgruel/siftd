@@ -781,7 +781,12 @@ def _replace_retry_snapshot(staging: Path, target: Path) -> None:
         raise DriftError(f"Cannot replace retry backup {target}. Close any open viewer and check permissions.") from exc
 
 
-def backup_database(source_path: Path, target_path: Path) -> None:
+def backup_database(
+    source_path: Path,
+    target_path: Path,
+    *,
+    on_pages: Callable[[int, int], None] | None = None,
+) -> None:
     """Create a consistent online backup using sqlite3.Connection.backup().
 
     Args:
@@ -810,7 +815,13 @@ def backup_database(source_path: Path, target_path: Path) -> None:
     try:
         dest_conn = sqlite3.connect(str(target_path))
         try:
-            source_conn.backup(dest_conn)
+            if on_pages is None:
+                source_conn.backup(dest_conn)
+            else:
+                def _progress(_status: int, remaining: int, total: int) -> None:
+                    on_pages(total - remaining, total)
+
+                source_conn.backup(dest_conn, pages=2048, progress=_progress)
         finally:
             dest_conn.close()
     finally:
@@ -3473,7 +3484,6 @@ def insert_conversation(
         (ulid, external_id, harness_id, workspace_id, branch, started_at, ended_at)
     )
     return ulid
-
 
 
 # =============================================================================

@@ -333,40 +333,59 @@ class TestIngestLock:
             assert after is True
 
     def test_lock_is_released_before_the_auto_index(self, tmp_path, monkeypatch):
-        """The lock covers the database phase, not the embedding that follows it.
+        from conftest import ClaudeSession
+        from fakes.embedding_corpus import use_backend
+        from fakes.embeddings import FakeBackend
+        from painted import Fidelity
 
-        Auto-indexing a stale set against a rate-limited remote backend runs for
-        minutes after every database write has landed. Holding the lock across it
-        made every overlapping run — a cron tick, a scoped `--path` request — a
-        silent `skipped_locked`, which is the missed-ingest shape this release
-        exists to remove. So: a second run must proceed *while* the auto-index is
-        running, and must actually ingest rather than skip.
-        """
+        from siftd.api import list_conversations
+        from siftd.api.search import build_index
+        from siftd.config import set_config
+
         db = tmp_path / "phased.db"
-        stats = IngestStats(files_found=1)
-        self._wire(monkeypatch, stats)
-        seen = {}
+        for session in ("initial", "outer", "overlap"):
+            logs = tmp_path / session
+            logs.mkdir()
+            ClaudeSession(logs, session_id=session, name=f"{session}.jsonl").build()
 
-        def _auto_index(path, embed_db_path=None, *, on_notice=None):
-            with ingest_api._ingest_lock(db) as during:
-                seen["lock_free"] = during
-            # A real overlapping invocation, not just the lock probe: it must
-            # reach ingest_all rather than return skipped_locked.
-            seen["nested"] = ingest_api.run_ingest(db_path=db)
-            return ingest_api.AutoIndexReport(ran=True, chunks_added=3)
+        def ingest(session, **kwargs):
+            return ingest_api.run_ingest(
+                db_path=db, adapter_names=["claude_code"],
+                scan_paths=[str(tmp_path / session)], no_fetch=True, **kwargs,
+            )
 
-        monkeypatch.setattr(ingest_api, "_maybe_auto_index", _auto_index)
+        use_backend(monkeypatch, FakeBackend("fastembed", "bge-small"))
+        assert ingest("initial").stats.files_ingested == 1
+        build_index(db_path=db)
+        during_ingest = []
+        during_embedding = []
 
-        result = ingest_api.run_ingest(db_path=db)
+        def on_file(_event):
+            during_ingest.append(ingest("overlap"))
 
-        assert seen["lock_free"] is True, "the lock was still held during auto-index"
-        assert seen["nested"].skipped_locked is False
-        assert seen["nested"].stats is stats
-        # The outer run still reports its own auto-index, and the elapsed clock
-        # still covers the embedding step it waited for.
-        assert result.skipped_locked is False
-        assert result.auto_index.chunks_added == 3
-        assert result.elapsed_ms >= 0
+        class OverlappingBackend(FakeBackend):
+            def embed_documents(self, texts):
+                # Let the overlapping ingest write its own log without starting
+                # another embedding while the first request is still in flight.
+                set_config("embed.auto_index", "false")
+                try:
+                    during_embedding.append(ingest("overlap"))
+                finally:
+                    set_config("embed.auto_index", "true")
+                return super().embed_documents(texts)
+
+        use_backend(monkeypatch, OverlappingBackend("fastembed", "bge-small"))
+        result = ingest("outer", on_event=on_file)
+
+        competing, = during_ingest
+        assert competing.skipped_locked is True
+        overlap, = during_embedding
+        assert overlap.skipped_locked is False and overlap.stats.files_ingested == 1
+        assert result.skipped_locked is False and result.stats.files_ingested == 1
+        assert result.auto_index.ran is True and result.auto_index.chunks_added == 1
+        assert {c.external_id for c in list_conversations(db_path=db, fidelity=Fidelity())} == {
+            "claude_code::initial", "claude_code::outer", "claude_code::overlap",
+        }
 
     def test_database_phase_still_locks_out_an_overlapping_run(self, tmp_path, monkeypatch):
         """Narrowing the scope must not narrow it past the writes it protects.

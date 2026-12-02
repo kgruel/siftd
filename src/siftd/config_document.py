@@ -1,6 +1,6 @@
 """Read and atomically persist the user's comment-preserving TOML document."""
 
-import sys
+import logging
 from pathlib import Path
 
 import tomlkit
@@ -17,7 +17,9 @@ def read_config_document(path: Path, *, warn_on_invalid: bool = False) -> TOMLDo
             return tomlkit.parse(path.read_text())
         except TOMLKitError as exc:
             if warn_on_invalid:
-                print(f"Warning: Invalid config file {path}: {exc}", file=sys.stderr)
+                logging.getLogger("siftd.config").warning(
+                    "Invalid config file %s: %s", path, exc
+                )
     return tomlkit.document()
 
 

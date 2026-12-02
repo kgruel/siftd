@@ -15,12 +15,14 @@ Usage:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from painted import LIGHT, Palette, Style, Theme, current_palette
 
 if TYPE_CHECKING:
     from painted import Fidelity
+
+Scheme = Literal["day", "night"]
 
 
 @dataclass(frozen=True)
@@ -57,9 +59,8 @@ class DomainStyles:
 
     # --- Table / list data ---
     temporal: Style      # timestamps, "ago" values — recedes
-    metric: Style        # tokens, cost, counts — the quiet amber thread (amber-dim)
-    metric_strong: Style # headline totals — loud amber (the conversation grand-total
-                         # today; reserved for a future stats/report surface)
+    metric: Style
+    metric_strong: Style
     workspace: Style     # project context — moderate prominence
     model: Style         # AI model name — informational
     adapter: Style       # source tool adapter — supporting detail
@@ -97,31 +98,47 @@ class DomainStyles:
 # palette is active and ``text`` is unset.
 _CREAM = "#e4d9bf"
 
+class Pair(NamedTuple):
+    day: str
+    night: str
+
+
+class Ores(NamedTuple):
+    clay: Style
+    jade: Style
+    lapis: Style
+    slate: Style
+
+
+WEB_TOKENS: dict[str, Pair] = {
+    "ink": Pair("#131f2e", "#eaf0f6"),
+    "ink.soft": Pair("#3d4b5c", "#becde1"),
+    "ink.mute": Pair("#566270", "#a8bbd3"),
+    "ink.faint": Pair("#8b949e", "#415978"),
+    "kept": Pair("#ad7408", "#f4be42"),
+    "kept.ink": Pair("#7d5402", "#f4be42"),
+    "moss": Pair("#4a6718", "#9edcae"),
+    "line.strong": Pair("#131f2e", "#406291"),
+    "ore.clay": Pair("#bc533b", "#e6836b"),
+    "ore.jade": Pair("#1d716b", "#54c6bd"),
+    "ore.lapis": Pair("#2658a8", "#61a2ea"),
+    "ore.slate": Pair("#6f7e8d", "#77889b"),
+}
+
+
+def _tok(name: str, scheme: Scheme) -> str:
+    return getattr(WEB_TOKENS[name], scheme)
+
+
+_LAB_ORE: dict[str, str] = {"anthropic": "clay", "openai": "jade", "google": "lapis"}
+
 
 @dataclass(frozen=True)
 class SiftdPalette(Palette):
-    """painted's Palette carrying siftd's identity — the warm-obsidian theme.
-
-    Re-declares painted's five universal roles with siftd's warm values and adds
-    the identity roles that vocabulary can't name, so a default-constructed
-    ``SiftdPalette()`` IS siftd's theme and the nord preset just overrides the
-    fields. ``domain_styles()`` maps these roles onto the domain vocabulary.
-    Frozen, like the base — a swap installs a whole new value, never mutates one.
-    (Re-declaring the base roles also keeps each one a field the subclass owns, so
-    the presets can set them by keyword. The hexes render truecolor and downsample
-    on lesser terminals; they assume a dark background — on a light terminal they
-    lose contrast, notably the bright amber.)
-    """
-
     # --- painted's universal roles, defaulted to the warm-obsidian values ---
-    # Backgrounds are deliberately omitted: the terminal owns its substrate, so only
-    # foregrounds cross over from the served Swiss UI (serve/static/siftd.css).
     success: Style = field(default_factory=lambda: Style(fg="#5ba8a0"))   # teal
     warning: Style = field(default_factory=lambda: Style(fg="#d4a843"))   # gold
     error: Style = field(default_factory=lambda: Style(fg="#c85050"))     # soft red
-    # accent carries NO hue, only bold — the one cool note (a blue) read as an
-    # intruder in an otherwise-warm identity, so structure pops by WEIGHT (see
-    # structure_style). Gold/amber (the `metric` thread) is the only structural hue.
     accent: Style = field(default_factory=lambda: Style(bold=True))
     # The dim chrome floor — timestamps, tool-status, arrows, separators. Warm
     # grey-gold; single point of control (every muted consumer lifts at once).
@@ -159,25 +176,78 @@ class SiftdPalette(Palette):
     # Tertiary chrome BELOW the muted floor — help defaults, example comments, the
     # breadcrumb chevron, the version dash. Deliberately sub-floor (see DomainStyles).
     faint: Style = field(default_factory=lambda: Style(fg="#56564e"))
+    literal_soft: Style = field(default_factory=lambda: Style(fg="#d69a58"))
+    kept: Style = field(default_factory=lambda: Style(bold=True))
+    live: Style = field(default_factory=lambda: Style(fg="#a8884a"))
+    ores: Ores = field(
+        default_factory=lambda: Ores(
+            Style(fg="#a89a82"), Style(fg="#a89a82"),
+            Style(fg="#a89a82"), Style(fg="#a89a82"),
+        )
+    )
 
 
 # The warm-obsidian identity is the default-constructed palette (one home for the
 # warm values: the field defaults above).
 SIFTD_PALETTE = SiftdPalette()
 
-# The "nord" variant — the same identity story transposed into the official Nord
-# palette. Aurora carries the meaning-colours, Frost the accent, Snow Storm the
-# body, Polar Night the chrome floor. The one principled divergence from the warm
-# law: nord RE-ADMITS blue as accent (Frost #81a1c1 + weight). The warm theme's
-# no-blue rule was a temperature-clash mitigation, and a cool palette's native
-# Frost blue is no intruder — so structure_style() pops blue-and-bold here and
-# bold-only in warm from ONE unchanged definition. (Giving accent a hue recolours
-# EVERY accent consumer as a unit — the search rank rail, match highlight, query
-# echo, markdown-strong, progress fill, spinners — not just structure_style; that
-# is the point of routing them all through the one role.) Two tones are DERIVED midtones
-# — Nord's 16 colours leave gaps the warm ramp filled by darkening/midpointing
-# (metric inline #d0a85f, secondary #9aa3b4) — the spots to eyeball on a real
-# terminal. (The dark-substrate/light-terminal caveat above applies here too.)
+
+SIFTD_NIGHT_PALETTE = SiftdPalette(
+    success=Style(fg=_tok("moss", "night")),
+    warning=Style(fg=_tok("ink", "night"), bold=True),
+    error=Style(fg="#ff9a9a"),
+    accent=Style(bold=True),
+    muted=Style(fg=_tok("ink.mute", "night")),
+    text=Style(fg=_tok("ink", "night")),
+    series=(
+        Style(fg="#f3a28c"), Style(fg=_tok("ore.jade", "night")),
+        Style(fg="#8ab9f0"), Style(fg="#a8b7c9"),
+    ),
+    literal=Style(fg=_tok("ink", "night")),
+    literal_soft=Style(fg=_tok("ink.soft", "night")),
+    metric=Style(fg=_tok("ink.soft", "night")),
+    metric_strong=Style(fg=_tok("kept.ink", "night")),
+    kept=Style(fg=_tok("kept.ink", "night"), bold=True),
+    live=Style(fg=_tok("moss", "night")),
+    marker=Style(fg=_tok("ink", "night"), bold=True),
+    secondary=Style(fg=_tok("ink.soft", "night")),
+    faint=Style(fg="#8c9eb4"),
+    ores=Ores(
+        Style(fg="#f3a28c"),
+        Style(fg=_tok("ore.jade", "night")),
+        Style(fg="#8ab9f0"),
+        Style(fg="#a8b7c9"),
+    ),
+)
+
+SIFTD_DAY_PALETTE = SiftdPalette(
+    success=Style(fg=_tok("moss", "day")),
+    warning=Style(fg=_tok("ink", "day"), bold=True),
+    error=Style(fg="#9e3c27"),
+    accent=Style(bold=True),
+    muted=Style(fg=_tok("ink.mute", "day")),
+    text=Style(fg=_tok("ink", "day")),
+    series=(
+        Style(fg="#ab4631"), Style(fg=_tok("ore.jade", "day")),
+        Style(fg=_tok("ore.lapis", "day")), Style(fg="#5c6a78"),
+    ),
+    literal=Style(fg=_tok("ink", "day")),
+    literal_soft=Style(fg=_tok("ink.soft", "day")),
+    metric=Style(fg=_tok("ink.soft", "day")),
+    metric_strong=Style(fg=_tok("kept.ink", "day")),
+    kept=Style(fg=_tok("kept.ink", "day"), bold=True),
+    live=Style(fg=_tok("moss", "day")),
+    marker=Style(fg=_tok("ink", "day"), bold=True),
+    secondary=Style(fg=_tok("ink.soft", "day")),
+    faint=Style(fg="#6e7781"),
+    ores=Ores(
+        Style(fg="#ab4631"),
+        Style(fg=_tok("ore.jade", "day")),
+        Style(fg=_tok("ore.lapis", "day")),
+        Style(fg="#5c6a78"),
+    ),
+)
+
 SIFTD_NORD_PALETTE = SiftdPalette(
     success=Style(fg="#a3be8c"),            # Aurora green
     warning=Style(fg="#ebcb8b"),            # Aurora yellow
@@ -192,6 +262,13 @@ SIFTD_NORD_PALETTE = SiftdPalette(
         Style(fg="#81a1c1"),
     ),
     literal=Style(fg="#d08770"),            # Aurora orange — the literal hue
+    literal_soft=Style(fg="#d08770"),
+    kept=Style(fg="#81a1c1", bold=True),
+    live=Style(fg="#d0a85f"),
+    ores=Ores(
+        Style(fg="#9aa3b4"), Style(fg="#9aa3b4"),
+        Style(fg="#9aa3b4"), Style(fg="#9aa3b4"),
+    ),
     metric=Style(fg="#d0a85f"),             # derived dim Aurora yellow — inline metric
     metric_strong=Style(fg="#ebcb8b"),      # Aurora yellow — headline metric
     marker=Style(fg="#8fbcbb"),             # Frost teal — Nord's real teal
@@ -204,25 +281,64 @@ SIFTD_NORD_PALETTE = SiftdPalette(
 # variants — a theme swap is a pure RECOLOUR, one axis of change.
 SIFTD_THEME: Theme = Theme(palette=SIFTD_PALETTE, borders=LIGHT)
 SIFTD_NORD_THEME: Theme = Theme(palette=SIFTD_NORD_PALETTE, borders=LIGHT)
+SIFTD_NIGHT_THEME: Theme = Theme(palette=SIFTD_NIGHT_PALETTE, borders=LIGHT)
+SIFTD_DAY_THEME: Theme = Theme(palette=SIFTD_DAY_PALETTE, borders=LIGHT)
 
-# The default identity. Importers (cli, doctor, tests) bind this by name; keeping
-# the alias avoids a rename sweep across the ~18 lazy importers.
-siftd_theme: Theme = SIFTD_THEME
+siftd_theme: Theme = SIFTD_NIGHT_THEME
 
 # The config-selectable variants. THEME_NAMES is the single source the `ui.theme`
 # help text and the doctor `config-valid` check validate against.
-_THEMES: dict[str, Theme] = {"siftd": SIFTD_THEME, "nord": SIFTD_NORD_THEME}
-THEME_NAMES: tuple[str, ...] = tuple(_THEMES)
+_THEMES: dict[str, Theme] = {
+    "night": SIFTD_NIGHT_THEME,
+    "day": SIFTD_DAY_THEME,
+    "obsidian": SIFTD_THEME,
+    "nord": SIFTD_NORD_THEME,
+}
+_THEME_ALIASES: dict[str, str] = {"siftd": "obsidian"}
+
+AUTO_THEME_NAME = "auto"
+DEFAULT_THEME_NAME = AUTO_THEME_NAME
+THEME_NAMES: tuple[str, ...] = (AUTO_THEME_NAME, *_THEMES)
+
+
+def normalize_theme_name(name: str | None) -> str:
+    key = (name or "").strip().lower()
+    return _THEME_ALIASES.get(key, key)
 
 
 def theme_for_name(name: str | None) -> Theme:
-    """Resolve a ``ui.theme`` config value to a Theme.
+    return _THEMES.get(normalize_theme_name(name), SIFTD_NIGHT_THEME)
 
-    Unknown or unset names fall back to siftd's default — graceful by design; the
-    doctor ``config-valid`` check is what surfaces a bad name (mirroring how
-    ``search.formatter`` is validated), not this lookup.
-    """
-    return _THEMES.get((name or "siftd").strip().lower(), SIFTD_THEME)
+
+def resolve_theme(name: str | None) -> Theme:
+    if (name or DEFAULT_THEME_NAME).strip().lower() != AUTO_THEME_NAME:
+        return theme_for_name(name)
+    from siftd.output.terminal_bg import auto_scheme
+
+    return SIFTD_DAY_THEME if auto_scheme() == "light" else SIFTD_NIGHT_THEME
+
+
+def identity_palette() -> SiftdPalette:
+    p = current_palette()
+    return p if isinstance(p, SiftdPalette) else SIFTD_PALETTE
+
+
+def kept_style() -> Style:
+    return identity_palette().kept
+
+
+def live_style() -> Style:
+    return identity_palette().live
+
+
+def model_style(raw_model: str | None) -> Style:
+    sp = identity_palette()
+    if not raw_model:
+        return sp.secondary
+    from siftd.model_names import parse_model_name
+
+    creator = parse_model_name(raw_model).get("creator")
+    return getattr(sp.ores, _LAB_ORE.get(creator or "", "slate"))
 
 
 def structure_style() -> Style:
@@ -246,20 +362,11 @@ def structure_style() -> Style:
     return text.merge(p.accent)
 
 
+def body_style() -> Style:
+    return current_palette().text or Style(fg=_CREAM)
+
+
 def domain_styles(fidelity: Fidelity | None = None) -> DomainStyles:
-    """Build domain styles from the ambient palette.
-
-    Reads the identity roles off the active SiftdPalette (installed by
-    ``use_theme``), so a palette swap (``ui.theme``) recolours the whole vocabulary
-    at once: ``code``/``identifier`` ride ``literal``; the metric thread rides
-    ``metric``/``metric_strong``; ``tag``/``agent`` ride ``marker``; ``label``/
-    ``model``/``summary`` ride ``secondary``; the body (``cream``) is the palette's
-    ``text`` substrate. The five universal roles (muted/error/...) are read straight
-    off the palette as before.
-
-    When fidelity is provided, depth-gated styles adjust:
-        - thinking: secondary italic at default, body (brighter) when shown
-    """
     p = current_palette()
     # Fall back to the warm preset when a bare (non-identity) painted palette is
     # active — e.g. a test installing MONO_PALETTE: such palettes lack the identity
@@ -267,12 +374,12 @@ def domain_styles(fidelity: Fidelity | None = None) -> DomainStyles:
     # recolour them. This keeps domain_styles() from ever crashing on a missing role.
     sp = p if isinstance(p, SiftdPalette) else SIFTD_PALETTE
 
-    cream = sp.text or Style(fg=_CREAM)  # body text — warm + bright; the substrate
+    body = sp.text or Style(fg=_CREAM)
 
     # Thinking prominence: secondary italic by default, body when explicitly shown.
     thinking_visible = fidelity is not None and fidelity.shows("thinking")
     if thinking_visible:
-        thinking = cream.merge(Style(italic=True))
+        thinking = body.merge(Style(italic=True))
     else:
         thinking = sp.secondary.merge(Style(italic=True))
 
@@ -283,14 +390,13 @@ def domain_styles(fidelity: Fidelity | None = None) -> DomainStyles:
         identifier=sp.literal.merge(Style(bold=True)),
         tag=sp.marker,
 
-        # Narrative roles — body cream; prompt/role labels cream + weight.
-        prompt=cream.merge(Style(bold=True)),
-        assistant=cream,
+        prompt=body.merge(Style(bold=True)),
+        assistant=body,
         thinking=thinking,
-        code=sp.literal,  # the literal hue — readable, distinct from prose
+        code=sp.literal_soft,
 
         # Tool rendering
-        tool_name=cream.merge(Style(bold=True)),
+        tool_name=body.merge(Style(bold=True)),
         tool_input=p.muted,
         tool_result=Style(),
         tool_error=p.error,

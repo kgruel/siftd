@@ -5,6 +5,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tomllib
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -333,6 +334,25 @@ class TestDbRemoteSubcommands:
         assert rc == 0
         assert called == [("nas", None, "/mnt/team.db")]
 
+    @pytest.mark.parametrize(("target", "local"), [
+        ("https://example.invalid/siftd", False),
+        ("http://example.invalid:8080/siftd", False),
+        ("/mnt/backup.db", True),
+    ])
+    def test_remote_persists_target_and_labels_local_paths_only(self, capsys, tmp_path, target, local):
+        assert main(["db", "remote", "add", "homelab", target]) == 0
+        out, err = capsys.readouterr()
+        assert "homelab" in out and target in out and err == ""
+        assert ("(local)" in out) is local
+
+        path = tmp_path / "_xdg_config" / "siftd" / "config.toml"
+        assert tomllib.loads(path.read_text())["sync"]["remotes"]["homelab"] == {"path": target}
+
+        assert main(["db", "remote", "list"]) == 0
+        out, err = capsys.readouterr()
+        assert "homelab" in out and target in out and err == ""
+        assert ("(local)" in out) is local
+
     def test_remote_list_empty(self, monkeypatch, capsys):
         monkeypatch.setattr("siftd.config_sync.get_sync_remotes", lambda: [])
         rc = main(["db", "remote", "list"])
@@ -410,6 +430,21 @@ class TestDbPushPull:
         rc = main(["--db", str(test_db), "db", "push", "r"])
         assert rc == 0
         assert "new remote database" in capsys.readouterr().out
+
+    def test_push_success_groups_conversation_and_owned_counts(self, test_db, monkeypatch, capsys):
+        monkeypatch.setattr("siftd.config_sync.get_sync_remote", lambda n: _remote_cfg())
+        monkeypatch.setattr(
+            "siftd.api.sync.sync_push",
+            lambda **kw: SimpleNamespace(conversations=12345, size_bytes=2048, dry_run=False,
+                                         remote_existed=True, windows=1,
+                                         last_push_updated=True, owned=6789),
+        )
+        rc = main(["--db", str(test_db), "db", "push", "r"])
+        assert rc == 0
+        out, err = capsys.readouterr()
+        assert "12,345 conversations" in out
+        assert "6,789 owned" in out
+        assert "Pushing to r" in err and "12,345 conversations" not in err
 
     def test_pull_sync_error_empty_dry_run_and_success(self, test_db, monkeypatch, capsys):
         from siftd.api.sync import SyncError
@@ -957,5 +992,4 @@ class TestDbReceiveDryRun:
         rc = main(["--db", str(existing_db), "db", "receive", "--dry-run"])
         assert rc == 0
         assert "would merge" in capsys.readouterr().out.lower()
-
 

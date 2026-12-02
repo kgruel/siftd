@@ -7,9 +7,11 @@ unlike search's shared-data query surface. Imports flow only through ``siftd.api
 
 import argparse
 from pathlib import Path
+from time import perf_counter
 
-from siftd.cli._common import embedding_awaiting_message, resolve_db
-from siftd.output import fmt_count, status
+from siftd.cli._common import embedding_awaiting_message, embedding_egress_notice, resolve_db
+from siftd.output import fmt_bytes, fmt_count, fmt_duration, fmt_timestamp, status
+from siftd.output.live import chrome_line
 from siftd.paths import embeddings_db_path
 
 
@@ -39,25 +41,20 @@ def cmd_embed(args) -> int:
         )
         return 1
 
-    from siftd.api import (
-        build_index,
-        egress_notice_pending,
-        mark_egress_notified,
-    )
+    from siftd.api import build_index
+    from siftd.output.progress_view import ProgressConsumer
 
-    # One-time remote first-egress disclosure: the explicit build is often the FIRST
-    # egress (initial backlog), so it discloses too — before any content leaves. The
-    # shown-flag persists only after a successful build (a failed run re-discloses),
-    # and burning it also unblocks callback-less programmatic auto-indexing
-    # (see api.ingest._maybe_auto_index).
-    notice = egress_notice_pending(embed_db_path=embed_db)
-    if notice:
-        status.info(notice)
-
+    started = perf_counter()
+    consumer = ProgressConsumer(shape="bars", plain=chrome_line)
     try:
-        result = build_index(
-            db_path=db, embed_db_path=embed_db, rebuild=args.rebuild, verbose=True
-        )
+        with consumer, embedding_egress_notice(embed_db):
+            result = build_index(
+                db_path=db,
+                embed_db_path=embed_db,
+                rebuild=args.rebuild,
+                verbose=True,
+                on_progress=consumer.feed,
+            )
     except FileNotFoundError as e:
         status.error(str(e), hint="Run 'siftd ingest' to create it.")
         return 1
@@ -68,9 +65,7 @@ def cmd_embed(args) -> int:
         status.error(str(e))
         return 1
 
-    if notice:
-        mark_egress_notified(embed_db_path=embed_db)
-
+    elapsed = fmt_duration(perf_counter() - started)
     added = result["chunks_added"]
     removed = result["chunks_removed"]
     pruned = result["conversations_pruned"]
@@ -87,7 +82,9 @@ def cmd_embed(args) -> int:
         parts.append(f"{fmt_count(removed)} chunk(s) removed")
     if pruned:
         parts.append(f"{pruned} conversation(s) pruned")
-    status.confirm(f"{', '.join(parts)}. Index has {fmt_count(total)} chunks.")
+    status.confirm(
+        f"{', '.join(parts)}. Index has {fmt_count(total)} chunks in {elapsed}."
+    )
     return 0
 
 
@@ -136,22 +133,9 @@ def _embed_status(args, db: Path, embed_db: Path) -> int:
         status.info("Run 'siftd embed' to build the index.")
         return 0
 
-    if report.needs_rebuild:
-        status.warning(
-            f"Index schema is outdated (v{report.schema_version or 1}); a rebuild is required.",
-            hint="Run 'siftd embed --rebuild'.",
-        )
-    elif report.backend_mismatch:
-        set_hint = (
-            f" or set embed.backend = {report.stored_backend_config}"
-            if report.stored_backend_config
-            else ""
-        )
-        status.warning(
-            f"Index was built with a different backend ({report.stored_backend}) than the "
-            f"configured one ({report.configured_backend}); the next 'siftd embed' would fail.",
-            hint=f"Run 'siftd embed --rebuild'{set_hint}.",
-        )
+    for issue in report.compat:
+        emit = status.info if issue.remedy.severity == "info" else status.warning
+        emit(issue.message, hint=issue.hint)
 
     stored = report.stored_backend or "unknown"
     if report.stored_model:
@@ -178,25 +162,15 @@ def _embed_status(args, db: Path, embed_db: Path) -> int:
         rows.append(("By type", cell(chunk_breakdown)))
     rows.append(("Coverage", [(coverage, ds.metric), (" conversations", None)]))
     rows.append(("Stale", cell(report.conversations_stale, ds.metric)))
-    rows.append(("Size", cell(_human_size(report.db_size_bytes))))
+    rows.append(("Size", cell(fmt_bytes(report.db_size_bytes))))
     if report.built_at:
-        rows.append(("Built", cell(report.built_at)))
+        rows.append(("Built", cell(fmt_timestamp(report.built_at))))
     print_definitions(rows)
 
     if report.conversations_stale and not report.needs_rebuild:
         subject, hint = embedding_awaiting_message(report.conversations_stale)
         status.info(subject, hint=hint)
     return 0
-
-
-def _human_size(n: int) -> str:
-    """Format a byte count as a compact human-readable size."""
-    size = float(n)
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if size < 1024 or unit == "TB":
-            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
-        size /= 1024
-    return f"{size:.1f} TB"
 
 
 def build_embed_parser(subparsers) -> None:

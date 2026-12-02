@@ -15,13 +15,15 @@ import sqlite3
 import sys
 import tempfile
 from pathlib import Path
+from time import perf_counter
 
 from siftd.api import remove_database
 from siftd.cli._common import resolve_db
 from siftd.cli._filters import date_arg
 from siftd.dateparse import DATE_VOCABULARY
 from siftd.errors import SiftdError
-from siftd.output import fmt_count, status
+from siftd.output import fmt_bytes, fmt_count, fmt_duration, fmt_timestamp, status
+from siftd.output.live import chrome_line
 
 
 def cmd_db_info(args) -> int:
@@ -39,14 +41,11 @@ def cmd_db_info(args) -> int:
     info = inspect_database(db)
     ds = domain_styles()
     report = StatusReport()
-    # Counts ride the amber metric thread (the page/byte tallies); the KB size
-    # stays plain to match the sibling ``db vacuum`` report. Path / mode / version
-    # are plain facts.
     report.preamble(
         {
             "Path": str(db),
             "Size": [
-                (f"{info.size_bytes / 1024:.1f} KB (", None),
+                (f"{fmt_bytes(info.size_bytes)} (", None),
                 (fmt_count(info.size_bytes), ds.metric),
                 (" bytes)", None),
             ],
@@ -173,20 +172,23 @@ def cmd_db_vacuum(args) -> int:
         return 1
 
     from siftd.api.database import vacuum_database
+    from siftd.output.progress_view import blocking_step
 
     size_before = db.stat().st_size
-    vacuum_database(db)
+    with blocking_step("vacuum") as step:
+        step.phase(f"compacting {fmt_bytes(size_before)}")
+        vacuum_database(db)
     size_after = db.stat().st_size
     saved = size_before - size_after
 
     from siftd.output.listing import StatusReport
 
     pairs = {
-        "Before": f"{size_before / 1024:.1f} KB",
-        "After": f"{size_after / 1024:.1f} KB",
+        "Before": fmt_bytes(size_before),
+        "After": fmt_bytes(size_after),
     }
     if saved > 0:
-        pairs["Saved"] = f"{saved / 1024:.1f} KB ({saved / size_before * 100:.1f}%)"
+        pairs["Saved"] = f"{fmt_bytes(saved)} ({saved / size_before * 100:.1f}%)"
     report = StatusReport()
     report.preamble(pairs)
     if saved <= 0:
@@ -212,11 +214,17 @@ def cmd_db_backup(args) -> int:
         target.unlink()
 
     from siftd.api.database import backup_database
+    from siftd.output.progress_view import blocking_step
 
-    backup_database(db, target)
+    with blocking_step("backup") as step:
+        def _pages(copied: int, total: int) -> None:
+            pct = int(100 * copied / total) if total else 100
+            step.phase(f"copying {pct}%")
+
+        backup_database(db, target, on_pages=_pages)
 
     size = target.stat().st_size
-    status.confirm(f"Backed up to: {target} ({size / 1024:.1f} KB)")
+    status.confirm(f"Backed up to: {target} ({fmt_bytes(size)})")
     return 0
 
 
@@ -285,10 +293,13 @@ def cmd_db_restore(args) -> int:
         return 1
 
     from siftd.api.database import restore_database
+    from siftd.output.progress_view import blocking_step
 
-    restore_database(source, db, overwrite=args.force)
+    with blocking_step("restore") as step:
+        step.phase(f"restoring {fmt_bytes(source.stat().st_size)}")
+        restore_database(source, db, overwrite=args.force)
     size = db.stat().st_size
-    status.confirm(f"Restored to: {db} ({size / 1024:.1f} KB)")
+    status.confirm(f"Restored to: {db} ({fmt_bytes(size)})")
     return 0
 
 
@@ -310,34 +321,38 @@ def cmd_db_slice(args) -> int:
     if target.exists():
         target.unlink()
 
+    from siftd.output.progress_view import blocking_step
+
     filters = extract_filter_args(args)
     rebuild_fts = not args.no_fts
 
     try:
-        result = slice_database(
-            source_db=db,
-            target_path=target,
-            workspace=filters.workspace,
-            model=filters.model,
-            since=filters.since,
-            before=filters.before,
-            tag=filters.tag,
-            all_tags=filters.all_tags,
-            no_tag=filters.no_tag,
-            tag_kind=filters.tag_kind,
-            tool=filters.tool,
-            tool_tag=filters.tool_tag,
-            search=filters.search,
-            owner=filters.owner,
-            rebuild_fts=rebuild_fts,
-        )
+        with blocking_step("slice") as step:
+            step.phase("copying matching conversations")
+            result = slice_database(
+                source_db=db,
+                target_path=target,
+                workspace=filters.workspace,
+                model=filters.model,
+                since=filters.since,
+                before=filters.before,
+                tag=filters.tag,
+                all_tags=filters.all_tags,
+                no_tag=filters.no_tag,
+                tag_kind=filters.tag_kind,
+                tool=filters.tool,
+                tool_tag=filters.tool_tag,
+                search=filters.search,
+                owner=filters.owner,
+                rebuild_fts=rebuild_fts,
+            )
     except FileNotFoundError as e:
         status.error(str(e))
         return 1
 
     count = result["conversations"]
     size = result["size_bytes"]
-    status.confirm(f"Sliced {count} conversation(s) to: {target} ({size / 1024:.1f} KB)")
+    status.confirm(f"Sliced {count} conversation(s) to: {target} ({fmt_bytes(size)})")
     return 0
 
 
@@ -363,18 +378,21 @@ def cmd_db_merge(args) -> int:
         return 1
 
     from siftd.api.merge import merge_database
+    from siftd.output.progress_view import blocking_step
 
     dry_run = args.dry_run
     replace = not args.no_replace
 
     try:
-        result = merge_database(
-            target_db=db,
-            source_path=source,
-            dry_run=dry_run,
-            replace=replace,
-            preflight=not args.no_preflight,
-        )
+        with blocking_step("merge") as step:
+            step.phase(f"merging {fmt_bytes(source.stat().st_size)}")
+            result = merge_database(
+                target_db=db,
+                source_path=source,
+                dry_run=dry_run,
+                replace=replace,
+                preflight=not args.no_preflight,
+            )
     except (RuntimeError, SiftdError) as e:
         # SiftdError: PreflightError/SchemaUpgradeRequiredError shed their
         # RuntimeError base; catch locally to keep the "Merge failed:" context
@@ -498,10 +516,9 @@ def cmd_db_receive(args) -> int:
             from siftd.api.inbox import stage_payload
 
             if getattr(args, "no_preflight", False):
-                print(
-                    "Note: --no-preflight is ignored when staging; "
-                    "preflight runs at process time.",
-                    file=sys.stderr,
+                status.info(
+                    "--no-preflight is ignored when staging; "
+                    "preflight runs at process time."
                 )
             result = stage_payload(tmp_path, db)
             print(json.dumps(result))
@@ -687,10 +704,11 @@ def cmd_db_pull(args) -> int:
     location = f"{remote.host}:{remote.path}" if remote.host else remote.path
 
     if not dry_run:
-        print(f"Pulling from {args.name} ({location})...", file=sys.stderr)
+        chrome_line(f"Pulling from {args.name} ({location})...")
 
     # Live transfer bar only on a real run (dry-run just queries the remote).
     live, on_progress = _transfer_progress(enabled=not dry_run)
+    started = perf_counter()
     try:
         with live:
             result = sync_pull(
@@ -713,26 +731,30 @@ def cmd_db_pull(args) -> int:
         status.confirm(f"Nothing new to pull from {args.name}.")
         return 0
 
-    size_kb = result.size_bytes / 1024
+    size = fmt_bytes(result.size_bytes)
 
     if result.dry_run:
-        status.confirm(f"Would pull {result.conversations} conversations from {args.name} ({size_kb:.1f} KB)")
+        status.confirm(f"Would pull {fmt_count(result.conversations)} conversations from {args.name} ({size})")
     else:
-        status.confirm(f"Pulled {result.conversations} conversations ({size_kb:.1f} KB)")
+        status.confirm(
+            f"Pulled {fmt_count(result.conversations)} conversations ({size}) "
+            f"in {fmt_duration(perf_counter() - started)}"
+        )
     return 0
 
 
 def cmd_db_remote_add(args) -> int:
     """Register a sync remote."""
+    from siftd.api.sync import is_http_target
     from siftd.config_sync import set_sync_remote
 
     name = args.name
     target = args.target
 
-    # Parse host:path vs local path
-    # Heuristic: if it contains ':' and the part before ':' doesn't look like
-    # a drive letter (Windows) or start with '/', treat as host:path.
-    if ":" in target and not target.startswith("/"):
+    if is_http_target(target):
+        host = None
+        path = target
+    elif ":" in target and not target.startswith("/"):
         parts = target.split(":", 1)
         host = parts[0]
         path = parts[1]
@@ -742,7 +764,9 @@ def cmd_db_remote_add(args) -> int:
 
     set_sync_remote(name, host, path)
 
-    if host:
+    if is_http_target(path):
+        status.confirm(f"Added remote '{name}': {path}")
+    elif host:
         status.confirm(f"Added remote '{name}': {host}:{path}")
     else:
         status.confirm(f"Added remote '{name}': {path} (local)")
@@ -751,27 +775,30 @@ def cmd_db_remote_add(args) -> int:
 
 def cmd_db_remote_list(args) -> int:
     """List sync remotes."""
+    from siftd.api.sync import is_http_target
     from siftd.config_sync import get_sync_remotes
 
     remotes = get_sync_remotes()
     if not remotes:
         status.info(
             "No remotes configured.",
-            hint="Add one with: siftd db remote add <name> <host:path>",
+            hint="Add one with: siftd db remote add <name> <host:path> (or an http(s):// URL)",
         )
         return 0
 
-    # name → location listing (wcwidth-correct alignment, replacing the ad-hoc
-    # ``:20s`` pad that misaligned on CJK); per-remote last-push/pull ride keyless
-    # sub-rows under each remote.
     pairs: list[tuple[str, str]] = []
     for r in remotes:
-        location = f"{r['host']}:{r['path']}" if r["host"] else f"{r['path']} (local)"
+        if is_http_target(r["path"]):
+            location = r["path"]
+        elif r["host"]:
+            location = f"{r['host']}:{r['path']}"
+        else:
+            location = f"{r['path']} (local)"
         pairs.append((r["name"], location))
         if r["last_push"]:
-            pairs.append(("", f"last push: {r['last_push']}"))
+            pairs.append(("", f"last push: {fmt_timestamp(r['last_push'])}"))
         if r.get("last_pull"):
-            pairs.append(("", f"last pull: {r['last_pull']}"))
+            pairs.append(("", f"last pull: {fmt_timestamp(r['last_pull'])}"))
 
     from siftd.output.listing import print_definitions
 
@@ -792,23 +819,13 @@ def cmd_db_remote_remove(args) -> int:
 
 
 def _transfer_progress(enabled: bool):
-    """Return ``(context, on_progress)`` for a push/pull transfer bar.
-
-    These are human commands (live bar OK), but ``cmd_db_push``/``cmd_db_pull``
-    write their status to **stderr** (the preamble + error/warning callouts) and
-    reserve stdout for the final success line / any piping. So the bar rides
-    stderr too — it sits with the preamble and never collides with stdout.
-
-    ``enabled`` is False for a dry-run (no per-window work) or any non-bar caller:
-    then the context is a no-op and ``on_progress`` is None, so sync runs bare.
-    """
     import contextlib
 
     from siftd.output.live import LiveRegion
     from siftd.output.progress_view import ProgressConsumer
 
     if enabled:
-        consumer = ProgressConsumer(shape="bars", live=LiveRegion(stream=sys.stderr))
+        consumer = ProgressConsumer(shape="bars", live=LiveRegion())
         if consumer.active:
             return consumer, consumer.feed
     return contextlib.nullcontext(), None
@@ -841,23 +858,41 @@ def cmd_db_push(args) -> int:
     location = f"{remote.host}:{remote.path}" if remote.host else remote.path
 
     if not dry_run:
-        print(f"Pushing to {args.name} ({location})...", file=sys.stderr)
+        chrome_line(f"Pushing to {args.name} ({location})...")
 
     # Live transfer bar only on a real run (a dry-run does no per-window work).
     live, on_progress = _transfer_progress(enabled=not dry_run)
+
+    since = getattr(args, "since", None)
+    push_all = getattr(args, "push_all", False)
+    can_resume = not dry_run and since is None and not push_all and remote.strategy != "full"
+    delivered = False
+
+    def _track(event) -> None:
+        nonlocal delivered
+        if event.group == "windows" and event.tally.get("conversations", 0) > 0:
+            delivered = True
+        if on_progress is not None:
+            on_progress(event)
+
+    resume = "Re-run the same command to continue with the same filters."
+
+    started = perf_counter()
     try:
-        with live:
+        with status.interrupt_hint(
+            lambda: f"{resume} Revisions recorded as delivered will be skipped." if can_resume and delivered else None,
+        ), live:
             result = sync_push(
                 db_path=db,
                 remote=remote,
-                since=getattr(args, "since", None),
-                push_all=getattr(args, "push_all", False),
+                since=since,
+                push_all=push_all,
                 workspace=getattr(args, "workspace", None),
                 tag=getattr(args, "tag", None),
                 no_tag=getattr(args, "no_tag", None),
                 owner=getattr(args, "owner", None),
                 dry_run=dry_run,
-                on_progress=on_progress,
+                on_progress=_track if can_resume or on_progress is not None else None,
             )
     except SyncError as e:
         status.error(f"Push failed: {e}")
@@ -870,23 +905,27 @@ def cmd_db_push(args) -> int:
         status.confirm(f"Nothing new to push to {args.name}.")
         return 0
 
-    size_kb = result.size_bytes / 1024
+    size = fmt_bytes(result.size_bytes)
     suffix = " (new remote database)" if not result.remote_existed else ""
 
     if result.dry_run:
         window_hint = f" in {result.windows} windows" if result.windows > 1 else ""
-        status.confirm(f"Would push {result.conversations} conversations to {args.name} ({size_kb:.1f} KB){window_hint}")
+        status.confirm(f"Would push {fmt_count(result.conversations)} conversations to {args.name} ({size}){window_hint}")
     else:
         window_hint = f" ({result.windows} windows)" if result.windows > 1 else ""
         # Server-stamped ownership count: only authenticated HTTP pushes to a
         # server that reports it set this — None (older server, no auth,
         # local/SSH transport) omits the suffix rather than showing a fake 0.
-        owned_hint = f", {result.owned} owned" if result.owned is not None else ""
-        status.confirm(f"Pushed {result.conversations} conversations ({size_kb:.1f} KB{owned_hint}){suffix}{window_hint}")
-        if result.windows > 1 and not result.last_push_updated:
+        owned_hint = f", {fmt_count(result.owned)} owned" if result.owned is not None else ""
+        elapsed = fmt_duration(perf_counter() - started)
+        status.confirm(
+            f"Pushed {fmt_count(result.conversations)} conversations "
+            f"({size}{owned_hint}){suffix}{window_hint} in {elapsed}"
+        )
+        if can_resume and result.windows > 1 and not result.last_push_updated:
             status.warning(
                 "Partial push — some windows may not have completed.",
-                hint=f"Re-run 'siftd db push {args.name}' to resume from the last successful window.",
+                hint=resume,
             )
     return 0
 
@@ -895,11 +934,9 @@ def build_db_parser(subparsers) -> None:
     """Add the 'db' subparser with nested subcommands."""
     p_db = subparsers.add_parser(
         "db",
-        help="Database operations (info, schema-version, backup, restore, vacuum, slice, merge, send, receive, remote, push, pull)",
+        help="Container-level operations on the siftd database",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""Container-level operations on the siftd database.
-
-Inspection:
+        epilog="""Inspection:
   siftd db info                          # database file metadata
   siftd db schema-version                # migration triage info
   siftd db stats                         # full statistics
@@ -1092,6 +1129,7 @@ examples:
         epilog="""examples:
   siftd db remote add alcove alcove:/data/team.db   # SSH remote
   siftd db remote add nas /mnt/nas/siftd/team.db    # local path
+  siftd db remote add homelab https://siftd.example.com  # HTTP(S) remote
   siftd db remote list                               # show all remotes
   siftd db remote remove alcove                      # unregister""",
     )
@@ -1099,7 +1137,7 @@ examples:
 
     p_remote_add = remote_sub.add_parser("add", help="Register a sync remote")
     p_remote_add.add_argument("name", help="Remote name")
-    p_remote_add.add_argument("target", help="host:path (SSH) or /local/path")
+    p_remote_add.add_argument("target", help="host:path (SSH), /local/path, or an http(s):// URL")
     p_remote_add.set_defaults(func=cmd_db_remote_add)
 
     p_remote_list = remote_sub.add_parser("list", help="List sync remotes")

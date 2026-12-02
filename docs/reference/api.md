@@ -80,6 +80,7 @@ A single issue detected by a check.
 | `message` | `str` | Human-readable description of the issue. |
 | `fix_available` | `bool` | Whether a fix suggestion exists. |
 | `fix_command` | `str \| None` | CLI command to fix the issue (advisory only, not executed automatically). User must run this command manually. |
+| `hint` | `str \| None` | Remediation prose for an issue with no single command to run — shown the way ``fix_command`` is, never folded into ``message``. |
 | `context` | `dict \| None` | Optional structured data for programmatic consumers. |
 | `target` | `str \| None` | Optional row-scope identifier — when set, the finding refers to a specific entity (e.g., a conversation id) rather than the whole result set or DB. Used by the caveats producer registry to thread row-level annotations through dispatch into renderers. |
 | `channel` | `Literal[text, json, both]` | Controls output-format visibility. "text" findings are excluded from --json output; "json" findings are excluded from text/TTY output; "both" (default) appears everywhere. |
@@ -700,6 +701,8 @@ Post-processed, render-ready search output — the recipe's single product.
 | `empty_reason` | `str \| None` |  |
 | `executed_mode` | `str \| None` |  |
 | `search_event_id` | `str \| None` |  |
+| `degraded_reason` | `str \| None` |  |
+| `degraded_hint` | `str \| None` |  |
 
 ### ScoreBreakdown
 
@@ -910,7 +913,7 @@ def first_mention(results: list[siftd.domain.search_types.SearchChunk] | list[di
 Build or incrementally update the embeddings index.
 
 ```python
-def build_index(*, db_path: pathlib.Path | None = ..., embed_db_path: pathlib.Path | None = ..., rebuild: bool = ..., verbose: bool = ...) -> dict
+def build_index(*, db_path: pathlib.Path | None = ..., embed_db_path: pathlib.Path | None = ..., rebuild: bool = ..., verbose: bool = ..., on_progress: collections.abc.Callable[[siftd.domain.progress.ProgressEvent], None] | None = ...) -> dict
 ```
 
 **Parameters:**
@@ -918,6 +921,7 @@ def build_index(*, db_path: pathlib.Path | None = ..., embed_db_path: pathlib.Pa
 - `db_path`: Path to main database. Uses default if not specified.
 - `embed_db_path`: Path to embeddings database. Uses default if not specified.
 - `rebuild`: If True, clear and rebuild from scratch.
+- `verbose`: Log the backend identity and per-stage notes.
 
 **Returns:** Dict with add/remove counts and backend identity.
 
@@ -1408,6 +1412,7 @@ Snapshot for ``siftd embed --status`` — configured backend + built-index stats
 | `total_chunks` | `int` |  |
 | `backend_mismatch` | `bool` |  |
 | `stored_backend_config` | `str \| None` |  |
+| `compat` | `list[IndexCompatIssue]` |  |
 | `chunk_counts` | `dict[str, int]` |  |
 | `conversations_indexed` | `int` |  |
 | `conversations_total` | `int` |  |
@@ -1520,12 +1525,13 @@ def audit_db_integrity(path: Path) -> list
 Create a consistent online backup using sqlite3.Connection.backup().
 
 ```python
-def backup_database(source_path: Path, target_path: Path) -> None
+def backup_database(source_path: Path, target_path: Path, *, on_pages: collections.abc.Callable[[int, int], None] | None = ...) -> None
 ```
 
 **Parameters:**
 
 - `source_path`: Path to the source database.
+- `target_path`: Path to write the backup. Parent directory is created if needed.
 
 **Raises:**
 
@@ -1772,7 +1778,7 @@ def mark_egress_notified(embed_db_path: pathlib.Path | None = ...) -> None
 Run ingestion from discovered adapters.
 
 ```python
-def run_ingest(*, db_path: Path, adapter_names: list[str] | None = ..., scan_paths: list[str] | None = ..., filter_binary: bool | None = ..., on_event: collections.abc.Callable[[siftd.ingestion.orchestration.IngestEvent], None] | None = ..., on_notice: collections.abc.Callable[[str], None] | None = ..., reparse: bool = ..., force: bool = ..., imports: list[str] | None = ..., no_fetch: bool = ...) -> IngestRunResult
+def run_ingest(*, db_path: Path, adapter_names: list[str] | None = ..., scan_paths: list[str] | None = ..., filter_binary: bool | None = ..., on_event: collections.abc.Callable[[siftd.ingestion.orchestration.IngestEvent], None] | None = ..., on_notice: collections.abc.Callable[[str], None] | None = ..., on_progress: collections.abc.Callable[[siftd.domain.progress.ProgressEvent], None] | None = ..., reparse: bool = ..., force: bool = ..., imports: list[str] | None = ..., no_fetch: bool = ...) -> IngestRunResult
 ```
 
 ### run_rebuild_fts

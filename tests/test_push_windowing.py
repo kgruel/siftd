@@ -541,6 +541,51 @@ class TestCmdDbPushOutput:
         assert rc == 0
         assert "Re-run" in err
 
+    @pytest.mark.parametrize(("flags", "delivered", "resume"), [
+        ([], 1, True),
+        ([], 0, False),
+        (["--since", "2023-01-01"], 1, False),
+        (["--all"], 1, False),
+        (["--strategy", "full"], 1, False),
+    ])
+    def test_interrupted_push_only_suggests_the_same_resumable_command(
+        self, tmp_path, monkeypatch, capsys, terminal_streams, flags, delivered, resume,
+    ):
+        import httpx
+        from fakes.push_receiver import PushReceiver
+
+        from siftd.cli import main
+        from siftd.config_sync import set_sync_remote
+
+        terminal_streams(stderr=True)
+        monkeypatch.setenv("NO_COLOR", "1")
+        db = _make_push_db(tmp_path, n_convs=2)
+        remaining = delivered
+
+        def respond(upload):
+            nonlocal remaining
+            if not remaining:
+                raise KeyboardInterrupt
+            remaining -= 1
+            return httpx.Response(200, json={"status": "ok"})
+
+        receiver = PushReceiver(monkeypatch, tmp_path, respond, max_body_size=1)
+        set_sync_remote("t", None, receiver.url)
+        command = ["--db", str(db), "db", "push", "t", "-w", "test/project"]
+        assert main(command + flags) == 130
+        assert len(receiver.uploads) == delivered + 1
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert err.index("\x1b[?25l") < err.index("\x1b[?25h") < err.index("Interrupted.")
+        assert ("Re-run the same command to continue with the same filters." in err) is resume
+        assert "siftd db push" not in err
+
+        if resume:
+            # A later interrupt in this process is not entitled to the first run's hint.
+            assert main(command) == 130
+            _, second_error = capsys.readouterr()
+            assert "Interrupted." in second_error and "Re-run" not in second_error
+
     def test_dry_run_shows_window_count(self, tmp_path):
         db = _make_push_db(tmp_path, n_convs=2)
         result = PushResult(
@@ -553,31 +598,20 @@ class TestCmdDbPushOutput:
         assert rc == 0
         assert "4 windows" in out
 
-    def test_owned_suffix_shown_when_server_reports_it(self, tmp_path):
-        db = _make_push_db(tmp_path, n_convs=2)
-        result = PushResult(
-            conversations=2, size_bytes=1024, remote_name="t",
-            remote_existed=True, dry_run=False, last_push_updated=True,
-            windows=1, owned=2,
-        )
-        args = _build_args()
-        args.db = str(db)
-        rc, out, err = _run_cmd_push(args, result, db)
-        assert rc == 0
-        assert "(1.0 KB, 2 owned)" in out
+    @pytest.mark.parametrize(("owned", "size_detail"), [(2, "1.0 KiB, 2 owned"), (None, "1.0 KiB")])
+    def test_reports_iec_size_and_only_reported_ownership(self, tmp_path, monkeypatch, capsys, owned, size_detail):
+        from siftd.cli import main
+        from siftd.config_sync import set_sync_remote
 
-    def test_owned_suffix_absent_when_not_reported(self, tmp_path):
-        # owned=None (older server, no auth, local/SSH transport) must omit the
-        # suffix entirely — not render a fake "0 owned".
         db = _make_push_db(tmp_path, n_convs=2)
+        set_sync_remote("t", None, str(tmp_path / "remote.db"))
         result = PushResult(
             conversations=2, size_bytes=1024, remote_name="t",
-            remote_existed=True, dry_run=False, last_push_updated=True,
-            windows=1, owned=None,
+            remote_existed=True, dry_run=False, last_push_updated=True, windows=1, owned=owned,
         )
-        args = _build_args()
-        args.db = str(db)
-        rc, out, err = _run_cmd_push(args, result, db)
-        assert rc == 0
-        assert "owned" not in out
-        assert "(1.0 KB)" in out
+        monkeypatch.setattr("siftd.api.sync.sync_push", lambda **_: result)
+        assert main(["--db", str(db), "db", "push", "t"]) == 0
+        out, err = capsys.readouterr()
+        assert out.startswith(f"+ Pushed 2 conversations ({size_detail}) in ")
+        assert err.startswith("Pushing to t ")
+        assert "Pushed 2 conversations" not in err

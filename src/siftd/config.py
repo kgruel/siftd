@@ -7,8 +7,8 @@ Example config:
     formatter = "verbose"
 """
 
+import logging
 import re
-import sys
 from collections.abc import Callable, Iterable
 from typing import NamedTuple, cast
 
@@ -123,7 +123,12 @@ _CONFIG_SCHEMA: list[_SchemaEntry] = [
                  "Max characters for tool content in detail view", "120"),
     # UI
     _SchemaEntry("ui.theme", "string", _is_str,
-                 "Terminal colour theme (values: siftd, nord); terminal only — does not affect the web UI", "siftd"),
+                 "Terminal colour theme (values: auto, night, day, obsidian, nord); auto follows the "
+                 "terminal's background, falling back to night; terminal only — does not affect the web UI",
+                 "auto"),
+    _SchemaEntry("ui.ascii", "bool", _is_bool_like,
+                 "Force ASCII glyphs instead of Unicode, overriding TTY/locale detection "
+                 "(same effect as SIFTD_ASCII=1; unset auto-detects)", ""),
     # Embeddings — semantic search backend selection. Configuring a remote backend is the
     # data-egress opt-in; unset falls back to the local fastembed backend if installed.
     _SchemaEntry("embed.backend", "string", _is_str,
@@ -251,6 +256,12 @@ _CONFIG_SCHEMA: list[_SchemaEntry] = [
                  "Timestamp of last pull (managed by siftd)", ""),
     _SchemaEntry("sync.remotes.*.last_sent", "string", _is_str,
                  "Timestamp of last staged delivery (managed by siftd)", ""),
+    _SchemaEntry("sync.remotes.*.last_push_filters", "string", _is_str,
+                 "Filter signature that produced last_push (managed by siftd)", ""),
+    _SchemaEntry("sync.remotes.*.last_pull_filters", "string", _is_str,
+                 "Filter signature that produced last_pull (managed by siftd)", ""),
+    _SchemaEntry("sync.remotes.*.last_sent_filters", "string", _is_str,
+                 "Filter signature that produced last_sent (managed by siftd)", ""),
     _SchemaEntry("sync.remotes.*.connect_timeout_s", "int", _is_int_like,
                  "Per-remote connection timeout override", ""),
     _SchemaEntry("sync.remotes.*.command_timeout_s", "int", _is_int_like,
@@ -312,7 +323,7 @@ def _iter_config_items(obj: object, prefix: str = "") -> Iterable[tuple[str, obj
 
 
 def _warn_validation(message: str) -> None:
-    print(f"Warning: {message}", file=sys.stderr)
+    logging.getLogger("siftd.config").warning(message)
 
 
 def _validate_config(doc: TOMLDocument) -> None:
@@ -356,6 +367,13 @@ def get_config(key: str) -> str | None:
     if isinstance(current, (dict, list)):
         return None
     return str(current) if current is not None else None
+
+
+def get_schema_default(key: str) -> str | None:
+    entry = _match_schema(key)
+    if entry is None or not entry.default:
+        return None
+    return entry.default
 
 
 def get_config_table(prefix: str) -> dict | None:
@@ -505,7 +523,6 @@ def remove_config_list(key: str, value: str) -> bool:
     return True
 
 
-
 # Built-in tag-prefix conventions. User config under [tag_prefixes] merges
 # over these defaults — see get_tag_prefixes(). Names are advisory; the
 # actual matcher (`siftd query -l <prefix>:`) is independent of this table.
@@ -554,8 +571,6 @@ def get_query_defaults() -> dict:
                     pass  # skip non-int values
 
     return defaults
-
-
 
 
 def _coerce_bool(value, default: bool) -> bool:

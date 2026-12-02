@@ -235,11 +235,9 @@ def test_search_op_keys_accepted_by_route():
         f"{sorted(leftover)}. Any new addition needs either a Parameter() on the "
         f"route or an entry in the search OpSpec's wire_excludes in siftd.api.op_spec.SPECS."
     )
-    # Inverse direction (I19): a route query param the CLI op never sends is
-    # dead delegation surface. Anything the server genuinely accepts on its own
-    # (no CLI counterpart) must be listed here with a per-entry reason.
-    SERVER_ONLY_SEARCH_PARAMS: set[str] = set()
-    dead = route_keys - wire_keys - SERVER_ONLY_SEARCH_PARAMS
+    # Inverse parity for the keys this fixture represents. The literal mode is
+    # exercised through CLI-to-HTTP delegation in TestSearchModeWireContract.
+    dead = route_keys - wire_keys - {"requested_mode"}
     assert not dead, (
         f"search_route declares query params the CLI op never sends: {sorted(dead)}. "
         f"Either remove the dead Parameter()+forward, or add it to "

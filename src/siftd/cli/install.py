@@ -8,6 +8,7 @@ import subprocess
 import sys
 from importlib.metadata import distribution
 from pathlib import Path
+from typing import NamedTuple
 
 from siftd.output import status
 
@@ -136,19 +137,41 @@ def _install_commands(extra: str, *, source_path: str | None = None) -> dict[str
     return cmds
 
 
-def _run_extra_install(args, extra: str, *, is_installed, already_msg: str, success_msg: str) -> int:
-    """Common flow: detect method, run subprocess, verify."""
+class InstallOutcome(NamedTuple):
+    subject: str
+    lead: str
+    steps: list[str]
+
+
+def _outcome(outcome: InstallOutcome) -> None:
+    from siftd.output.listing import print_lines
+
+    status.confirm(outcome.subject)
+    print()
+    print(outcome.lead)
+    print_lines(outcome.steps)
+
+
+def _run_extra_install(
+    args,
+    extra: str,
+    *,
+    is_installed,
+    already: InstallOutcome,
+    success: InstallOutcome,
+) -> int:
     if is_installed():
-        print(already_msg)
+        _outcome(already)
         return 0
 
     method = detect_install_method()
     method_label = METHOD_LABELS.get(method, method)
 
     if method == "unknown":
-        status.error("Could not detect installation method.")
-        print()
-        print(f"Try: {install_hint(extra)}")
+        status.error(
+            "Could not detect installation method.",
+            hint=install_hint(extra),
+        )
         return 1
 
     # Resolve source path for editable installs
@@ -168,10 +191,11 @@ def _run_extra_install(args, extra: str, *, is_installed, already_msg: str, succ
     if method == "editable":
         cwd = source_path
         if not cwd:
-            status.error("Detected editable install but could not find project root.")
-            print()
-            print("Run from your project directory:")
-            print(f"  pip install -e '.[{extra}]'")
+            status.error(
+                "Detected editable install but could not find project root.",
+                detail="Run from your project directory:",
+                hint=f"pip install -e '.[{extra}]'",
+            )
             return 1
 
     cmd_str = install_hint(extra_spec)
@@ -195,24 +219,27 @@ def _run_extra_install(args, extra: str, *, is_installed, already_msg: str, succ
     try:
         result = subprocess.run(cmd, cwd=cwd, check=False)
         if result.returncode != 0:
-            print()
-            status.error(f"Command failed with exit code {result.returncode}")
-            print(f"You may need to run manually: {cmd_str}")
+            status.error(
+                f"Command failed with exit code {result.returncode}",
+                hint=f"Run it manually: {cmd_str}",
+            )
             return result.returncode
     except FileNotFoundError:
         pkg_manager = cmd[0]
-        status.error(f"'{pkg_manager}' not found in PATH")
-        print()
-        if pkg_manager == "uv":
-            print("Install uv: https://docs.astral.sh/uv/getting-started/installation/")
-        elif pkg_manager == "pipx":
-            print("Install pipx: https://pipx.pypa.io/stable/installation/")
+        install_docs = {
+            "uv": "https://docs.astral.sh/uv/getting-started/installation/",
+            "pipx": "https://pipx.pypa.io/stable/installation/",
+        }
+        status.error(
+            f"'{pkg_manager}' not found in PATH",
+            hint=install_docs.get(pkg_manager),
+        )
         return 1
 
     # Verify
     print()
     if is_installed():
-        print(success_msg)
+        _outcome(success)
     else:
         status.warning(
             f"Installation completed but [{extra}] dependencies not detected.",
@@ -243,17 +270,17 @@ def _install_embed(args) -> int:
         args,
         "embed",
         is_installed=embed_installed,
-        already_msg=(
-            "Embed dependencies already installed.\n\n"
-            "Semantic search is ready:\n"
-            "  siftd embed             # build embeddings index\n"
-            '  siftd search "query"    # search'
+        already=InstallOutcome(
+            "Embed dependencies already installed.",
+            "Semantic search is ready:",
+            ["siftd embed             # build embeddings index",
+             'siftd search "query"    # search'],
         ),
-        success_msg=(
-            "Embed dependencies installed successfully.\n\n"
-            "Next steps:\n"
-            "  siftd embed             # build embeddings index\n"
-            '  siftd search "query"    # search'
+        success=InstallOutcome(
+            "Embed dependencies installed successfully.",
+            "Next steps:",
+            ["siftd embed             # build embeddings index",
+             'siftd search "query"    # search'],
         ),
     )
 
@@ -271,15 +298,15 @@ def _install_serve(args) -> int:
         args,
         "serve",
         is_installed=_serve_installed,
-        already_msg=(
-            "Serve dependencies already installed.\n\n"
-            "Start the server:\n"
-            "  siftd serve"
+        already=InstallOutcome(
+            "Serve dependencies already installed.",
+            "Start the server:",
+            ["siftd serve"],
         ),
-        success_msg=(
-            "Serve dependencies installed successfully.\n\n"
-            "Start the server:\n"
-            "  siftd serve"
+        success=InstallOutcome(
+            "Serve dependencies installed successfully.",
+            "Start the server:",
+            ["siftd serve"],
         ),
     )
 
@@ -517,10 +544,12 @@ def cmd_install(args) -> int:
         print_definitions([(key, info["display_name"]) for key, info in HARNESS_INFO.items()])
         print()
         print_heading("Usage")
-        print("  siftd install skill                          # Claude Code (default)")
-        print("  siftd install skill --harness codex_cli      # Codex CLI")
-        print("  siftd install skill --harness gemini_cli     # Gemini CLI")
-        print("  siftd install plugin                         # Full Claude Code plugin")
+        print_definitions([
+            ("siftd install skill", "Claude Code (default)"),
+            ("siftd install skill --harness codex_cli", "Codex CLI"),
+            ("siftd install skill --harness gemini_cli", "Gemini CLI"),
+            ("siftd install plugin", "Full Claude Code plugin"),
+        ])
         return 0
 
     if args.extra == "embed":

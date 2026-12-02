@@ -102,6 +102,11 @@ def fmt_tokens(n: int) -> str:
     return str(n)
 
 
+def pluralize(n: int, noun: str, *, plural: str | None = None) -> str:
+    word = noun if n == 1 else (plural or f"{noun}s")
+    return f"{n} {word}"
+
+
 def fmt_count(n: int) -> str:
     """Format an exact integer for display with digit grouping: 46590 -> '46,590'.
 
@@ -122,6 +127,18 @@ def fmt_workspace(path: str | None) -> str:
     return Path(path).name
 
 
+def fmt_path(path: str | Path | None) -> str:
+    if path is None:
+        return ""
+    text = str(path)
+    if not text:
+        return ""
+    home = str(Path.home()).rstrip("/")
+    if home and (text == home or text.startswith(home + "/")):
+        return "~" + text[len(home):]
+    return text
+
+
 def fmt_ago(seconds: float) -> str:
     """Format seconds as a human-readable 'ago' string.
 
@@ -137,10 +154,41 @@ def fmt_ago(seconds: float) -> str:
     if minutes < 60:
         return f"{minutes}m ago"
     hours = minutes // 60
+    if hours >= 24:
+        days = hours // 24
+        remaining_hours = hours % 24
+        if remaining_hours:
+            return f"{days}d {remaining_hours}h ago"
+        return f"{days}d ago"
     remaining = minutes % 60
     if remaining:
         return f"{hours}h {remaining}m ago"
     return f"{hours}h ago"
+
+
+def fmt_duration(seconds: float) -> str:
+    total = int(seconds)
+    if total < 60:
+        return f"{total}s"
+    if total < 3600:
+        minutes, secs = divmod(total, 60)
+        return f"{minutes}m {secs}s" if secs else f"{minutes}m"
+    if total < 86400:
+        hours, rem = divmod(total, 3600)
+        minutes = rem // 60
+        return f"{hours}h {minutes}m" if minutes else f"{hours}h"
+    days, rem = divmod(total, 86400)
+    hours = rem // 3600
+    return f"{days}d {hours}h" if hours else f"{days}d"
+
+
+def fmt_bytes(n: int) -> str:
+    size = float(n)
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if size < 1024:
+            return f"{n} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} TiB"
 
 
 def fmt_timestamp(

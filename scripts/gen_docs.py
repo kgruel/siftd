@@ -29,6 +29,7 @@ import dataclasses
 import inspect
 import re
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, get_type_hints
 
@@ -648,22 +649,40 @@ def generate_schema_docs() -> str:
 CANONICAL_PYTHON = (3, 12)
 
 
+HELP_ISOLATION_KEYS = ("XDG_DATA_HOME", "XDG_CONFIG_HOME")
+
+
+def env_without_user_config(base: Mapping[str, str]) -> dict[str, str]:
+    """Copy of ``base`` with the keys that point siftd at a real store removed.
+
+    Help rendering reads config; a machine's own data/config home must never
+    reach a generated doc or a help snapshot.
+    """
+    return {k: v for k, v in base.items() if k not in HELP_ISOLATION_KEYS}
+
+
 def run_help(args: list[str]) -> str:
     """Run siftd CLI with given args and capture help output."""
     import io
+    import os
     from contextlib import redirect_stderr, redirect_stdout
+    from unittest.mock import patch
 
     from siftd.cli import main as cli_main
 
-    # Capture stdout/stderr from argparse --help
     stdout = io.StringIO()
     stderr = io.StringIO()
 
+    isolated = env_without_user_config(os.environ)
     try:
-        with redirect_stdout(stdout), redirect_stderr(stderr):
+        with (
+            patch.dict(os.environ, isolated, clear=True),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
             cli_main(args)
     except SystemExit:
-        pass  # argparse exits after --help
+        pass
 
     return stdout.getvalue() or stderr.getvalue()
 
@@ -786,6 +805,33 @@ def generate_config_docs() -> str:
         "# Disable update checks",
         "siftd config set update.check false",
         "```",
+        "",
+    ])
+
+    lines.extend([
+        "## Terminal output",
+        "",
+        "Settings that shape how siftd renders to a terminal — colour, theme, glyphs,",
+        "and width — in one place:",
+        "",
+        "| Setting | Kind | Effect |",
+        "|---------|------|--------|",
+        "| `ui.theme` | config | Colour palette (`auto`, `night`, `day`, `obsidian`, `nord`); "
+        "`auto` follows the terminal's background. See the [ui] table above. |",
+        "| `ui.ascii` | config | Force ASCII glyphs instead of Unicode; see the [ui] table above. |",
+        "| `--color auto\\|always\\|never` | CLI flag | Force colour on/off regardless of TTY/`NO_COLOR` (`auto` is the default: colour on a TTY, off when piped). |",
+        "| `NO_COLOR` | env | Disables colour even on a TTY when set to any non-empty value (https://no-color.org). Overridden by an explicit `--color`. |",
+        "| `SIFTD_ASCII` | env | Force ASCII glyphs instead of Unicode (`1`/`true` to force on, `0`/`false` to force off); overrides `ui.ascii`. |",
+        "| `SIFTD_DEBUG_THEME` | env | With `ui.theme = \"auto\"`, print the detected background (`light`/`dark`/`undetermined`) and how long the query took to stderr. |",
+        "| `COLORFGBG` | env | Read by `ui.theme = \"auto\"` (set by some terminals): a background index of 7 or 15 means a light background, and skips the terminal query entirely. |",
+        "| `COLUMNS` / `LINES` | env | Pin the terminal width/height siftd renders to (tables, help, live progress), overriding the detected size. |",
+        "",
+        "Without an explicit override, siftd degrades to ASCII glyphs automatically",
+        "when stdout isn't a TTY (piped output) or can't encode the Unicode glyph set",
+        "(e.g. a non-UTF-8 locale) — `SIFTD_ASCII=1` / `ui.ascii = true` forces that",
+        "degradation even on a capable terminal (a font missing the glyphs despite a",
+        "UTF-8 locale), and `SIFTD_ASCII=0` forces Unicode even where detection would",
+        "otherwise degrade.",
         "",
     ])
 

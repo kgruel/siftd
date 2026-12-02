@@ -180,7 +180,10 @@ def note_local_fallback(base_url: str, reason: str) -> None:
     """
     import sys
 
-    print(f"siftd: {base_url} didn't answer ({reason}); answering from the local database", file=sys.stderr)
+    from siftd.output.live import notice
+
+    text = f"siftd: {base_url} didn't answer ({reason}); answering from the local database"
+    notice(lambda: print(text, file=sys.stderr))
 
 
 def try_delegate(

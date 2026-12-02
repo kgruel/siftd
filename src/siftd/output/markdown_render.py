@@ -127,9 +127,6 @@ def _heading(tok, ds, width, ascii_mode, indent):
     _, _, _, Style, current_palette, _ = _pp()
     p = current_palette()
     level = tok.get("attrs", {}).get("level", 1)
-    # A heading is the body tone + weight (so it tracks the cream body, not the
-    # hue-less accent); the top two levels add an underline so they read as
-    # headings rather than mere inline bold.
     base = ds.assistant.merge(p.accent)
     if level <= 2:
         base = base.merge(Style(underline=True))
@@ -193,7 +190,9 @@ def _table(tok, width, ascii_mode, indent):
     # painted ellipsize overflow with its hardcoded ``…``, which would crash a
     # strict-ASCII TTY — the same sidestep ``table.print_table`` makes.
     avail = None if (ascii_mode or width is None) else max(10, width - len(indent))
-    block = render_string_table(headers, rows, width=avail, as_ascii=ascii_mode)
+    block = render_string_table(
+        headers, rows, width=avail, as_ascii=ascii_mode, verbatim_headers=True
+    )
     return pad(block, left=len(indent)) if indent else block
 
 
