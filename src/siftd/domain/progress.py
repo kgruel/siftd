@@ -42,6 +42,7 @@ class ProgressEvent:
     """
 
     message: str | None = None
+    """The group's *current* phase text — not sticky: an event without one clears it."""
 
 
 class ByteCount(int):
