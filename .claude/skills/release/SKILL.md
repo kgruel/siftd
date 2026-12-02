@@ -57,20 +57,29 @@ what belongs in the release — don't invent changelog content.
    `siftd.api.compat` entry whose removal version this release reaches: remove
    the surface with its entry, or restate the entry with a later version.
 
-7. **Confirm with the user before pushing** — tagging and pushing to origin
+7. **Confirm with the user before pushing** — pushing the tag to GitHub
    triggers a public PyPI publish. Use AskUserQuestion if not already
    explicitly authorized in this conversation.
 
-8. **Commit, tag, push**:
+8. **Remotes**: CI and the publish run on **GitHub**. `git remote -v` — the
+   remote pointing at `github.com/kgruel/siftd` is the publish remote
+   (named `github` here); `origin` is the self-hosted forge, which does
+   **not** mirror to GitHub. Push both, publish remote first.
+
+9. **Commit, push `main`, wait for green, then tag**:
    ```bash
    git add CHANGELOG.md docs/reference/*.md pyproject.toml uv.lock
    git commit -m "chore(release): X.Y.Z\n\n<1-2 sentence summary of the release>"
+   git push github main && git push origin main
+   gh run watch "$(gh run list --workflow ci.yml --branch main --limit 1 --json databaseId -q '.[0].databaseId')" --exit-status
    git tag -a vX.Y.Z -m "vX.Y.Z - <short tagline>"
-   git push origin main
-   git push origin vX.Y.Z
+   git push github vX.Y.Z && git push origin vX.Y.Z
    ```
-   Leave unrelated dirty files (e.g. `.loops/data/project.db`) out of the
-   release commit unless the user asked for them.
+   Tag only after `ci.yml` is green on the pushed `main`: CI covers what a
+   local run can miss (other Python versions, a clean environment), and a
+   tag pushed onto a red commit is burned. Leave unrelated dirty files (e.g.
+   `.loops/data/project.db`) out of the release commit unless the user asked
+   for them.
 
 ## Monitor CI/PyPI
 
@@ -113,8 +122,12 @@ siftd doctor      # sanity check, pre-existing warnings are fine
 
 ## Scope notes
 
-- Never `--force` push or rewrite a pushed tag — PyPI publishes are
-  permanent per version; if a release is broken, ship a new patch version,
-  don't retag.
+- Never `--force` push or rewrite a pushed tag once PyPI has the version —
+  publishes are permanent per version; if a published release is broken, ship
+  a new patch version. The one exception: the `publish` job never ran (CI
+  gate failed) and `https://pypi.org/pypi/siftd/json` lacks the version.
+  Then, with the user's go-ahead, land the fix on `main`, delete the tag on
+  both remotes (`git push <remote> :refs/tags/vX.Y.Z`), and re-tag the fixed
+  commit.
 - `update-homebrew` runs automatically off the `publish` job; no manual tap
   step needed.
