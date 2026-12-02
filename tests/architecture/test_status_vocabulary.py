@@ -8,7 +8,12 @@ from architecture.support import SRC, source_files
 
 STATUS_PREFIXES = ("Error", "Warning", "Warn", "Usage", "Tip", "Note", "note:", "Hint")
 
-ALLOWED: dict[str, str] = {}
+ALLOWED: dict[str, str] = {
+    "cli/data.py:_print_doctor_findings": (
+        "doctor's plain-text report body: the 'Hint:' continuation under a finding is "
+        "the sibling of its 'Fix:' line, not a status line (owner: cli/data.py)"
+    ),
+}
 
 
 def _leading_literal(node: ast.expr) -> str | None:

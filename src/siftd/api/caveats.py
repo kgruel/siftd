@@ -698,12 +698,10 @@ def _search_index_incompatible_caveats(op, result, ctx: ProducerContext) -> list
         check="search-index-incompatible",
         severity="warning",
         channel="both",
-        message=(
-            "Embeddings index is not usable by this build — search ran keyword-only "
-            f"(fts). {hint}"
-        ),
+        message="Embeddings index is not usable by this build — search ran keyword-only (fts).",
         fix_available=remedy.command is not None,
         fix_command=remedy.command,
+        hint=None if remedy.command else hint,
         context={"kind": kind},
     )]
 

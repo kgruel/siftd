@@ -52,9 +52,10 @@ class EmbeddingsCompatCheck:
             Finding(
                 check=self.name,
                 severity=issue.remedy.severity,
-                message=issue.message if issue.command else issue.line(),
+                message=issue.message,
                 fix_available=issue.command is not None,
                 fix_command=issue.command,
+                hint=None if issue.command else issue.hint,
                 context={**issue.context, "kind": issue.kind},
             )
             for issue in issues

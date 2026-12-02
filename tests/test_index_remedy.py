@@ -120,7 +120,7 @@ def test_search_status_and_doctor_agree_on_the_remedy(kind, embedding_corpus, ca
     assert search["mode"] == "fts" and search["result_count"] > 0
     caveats = {finding["check"]: finding for finding in search["caveats"]}
     assert "search-degraded-unreachable" not in caveats
-    assert remedy.hint in caveats["search-index-incompatible"]["message"]
+    assert caveats["search-index-incompatible"]["hint"] == (None if command else remedy.hint)
     assert caveats["search-index-incompatible"]["fix_command"] == command
 
     report = run_json("embed", "--status")
@@ -135,8 +135,8 @@ def test_search_status_and_doctor_agree_on_the_remedy(kind, embedding_corpus, ca
     finding, = run_json("doctor", "run", "embeddings-compat")["findings"]
     assert finding["context"]["kind"] == kind and finding["severity"] == remedy.severity
     assert finding["fix_command"] == command and finding["fix_available"] is (command is not None)
-    if command is None:
-        assert remedy.hint in finding["message"]
+    assert finding["hint"] == (None if command else remedy.hint)
+    assert remedy.hint not in finding["message"]
 
 
 def test_explicit_semantic_does_not_silently_fall_back(embedding_corpus, capsys):

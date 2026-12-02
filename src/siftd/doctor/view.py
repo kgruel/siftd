@@ -177,6 +177,8 @@ def render_findings_block(
         items.append(_issue_segments(f))
         if f.fix_command and not show_fixes:
             items.append([("  ↳ ", muted), (f.fix_command, muted)])
+        elif f.hint and not f.fix_command:
+            items.append([("  ↳ ", muted), (f.hint, muted)])
     report.note(*items)
 
     report.note(_summary_segments(findings, total_checks))

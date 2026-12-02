@@ -23,6 +23,8 @@ class Finding:
         fix_available: Whether a fix suggestion exists.
         fix_command: CLI command to fix the issue (advisory only, not executed
             automatically). User must run this command manually.
+        hint: Remediation prose for an issue with no single command to run —
+            shown the way ``fix_command`` is, never folded into ``message``.
         context: Optional structured data for programmatic consumers.
         target: Optional row-scope identifier — when set, the finding refers to
             a specific entity (e.g., a conversation id) rather than the whole
@@ -38,6 +40,7 @@ class Finding:
     message: str
     fix_available: bool
     fix_command: str | None = None
+    hint: str | None = None
     context: dict | None = None
     target: str | None = None
     channel: Literal["text", "json", "both"] = "both"

@@ -1632,6 +1632,7 @@ def _doctor_run_json(args, check_names, show_fixes, db, deep=False, fast=False) 
                 "message": f.message,
                 "fix_available": f.fix_available,
                 "fix_command": f.fix_command,
+                "hint": f.hint,
                 "context": f.context,
                 "target": f.target,
             }
@@ -1668,6 +1669,8 @@ def _print_doctor_findings(findings, show_fixes, error_count, warning_count) -> 
         print(f"[{glyph}] {finding.check}: {finding.message}")
         if finding.fix_command and not show_fixes:
             print(f"    Fix: {finding.fix_command}")
+        elif finding.hint and not finding.fix_command:
+            print(f"    Hint: {finding.hint}")
 
     info_count = sum(1 for f in findings if f.severity == "info")
     print()

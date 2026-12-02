@@ -80,6 +80,7 @@ A single issue detected by a check.
 | `message` | `str` | Human-readable description of the issue. |
 | `fix_available` | `bool` | Whether a fix suggestion exists. |
 | `fix_command` | `str \| None` | CLI command to fix the issue (advisory only, not executed automatically). User must run this command manually. |
+| `hint` | `str \| None` | Remediation prose for an issue with no single command to run — shown the way ``fix_command`` is, never folded into ``message``. |
 | `context` | `dict \| None` | Optional structured data for programmatic consumers. |
 | `target` | `str \| None` | Optional row-scope identifier — when set, the finding refers to a specific entity (e.g., a conversation id) rather than the whole result set or DB. Used by the caveats producer registry to thread row-level annotations through dispatch into renderers. |
 | `channel` | `Literal[text, json, both]` | Controls output-format visibility. "text" findings are excluded from --json output; "json" findings are excluded from text/TTY output; "both" (default) appears everywhere. |

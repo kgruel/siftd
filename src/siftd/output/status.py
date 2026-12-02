@@ -203,6 +203,6 @@ def caveats(items: Iterable[object], *, stream: TextIO | None = None) -> None:
         _emit(
             getattr(c, "message", str(c)),
             severity,
-            hint=getattr(c, "fix_command", None),
+            hint=getattr(c, "fix_command", None) or getattr(c, "hint", None),
             stream=stream,
         )
