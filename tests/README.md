@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 232 | 4000 |
+| `tests/` | 232 | 3994 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 22 | 111 |
 | `tests/cli/` | 32 | 714 |
@@ -228,7 +228,7 @@ docstring so its row is meaningful.
 | [test_lazy_imports.py](test_lazy_imports.py) | 4 | Import-budget assertions: the CLI start path must stay cheap. |
 | [test_listing.py](test_listing.py) | 26 | Tests for siftd.output.listing — the aligned key:value report atom. |
 | [test_listing_plan.py](test_listing_plan.py) | 2 | The listing's per-row preamble check stays a per-conversation lookup. |
-| [test_live.py](test_live.py) | 23 | Tests for the live-render policy (output/live.py). |
+| [test_live.py](test_live.py) | 22 | Terminal motion, cursor safety, and notices as seen on an in-memory screen. |
 | [test_live_tagging.py](test_live_tagging.py) | 29 | Integration tests for live session tagging flow. |
 | [test_maker_pricing.py](test_maker_pricing.py) | 14 | A response is priced at its serving provider's rate, else at its model maker's. |
 | [test_markdown_render.py](test_markdown_render.py) | 21 | Tests for terminal markdown rendering of transcript bodies. |
@@ -267,10 +267,10 @@ docstring so its row is meaningful.
 | [test_pricing_sync.py](test_pricing_sync.py) | 26 | Pricing sync (scripts/pricing_sync.py): models.dev -> src/siftd/data/pricing.toml. |
 | [test_probe.py](test_probe.py) | 33 | Conservation probe (scripts/probe.py): native raw-file counts vs parse() output. |
 | [test_progress.py](test_progress.py) | 5 | Tests for the ProgressEvent contract (domain/progress.py). |
-| [test_progress_producers.py](test_progress_producers.py) | 7 | Progress producers emit typed phases, terminal outcomes, and no stdout chrome. |
-| [test_progress_view.py](test_progress_view.py) | 22 | Tests for the generic ProgressEvent consumer (output/progress_view.py). |
+| [test_progress_producers.py](test_progress_producers.py) | 7 | Public ingest, index, and pull progress streams against local fixtures. |
+| [test_progress_view.py](test_progress_view.py) | 22 | What progress events leave on interactive terminals and plain streams. |
 | [test_push_error_mapping.py](test_push_error_mapping.py) | 5 | I1 — push failures surface a structured, actionable error (client side). |
-| [test_push_windowing.py](test_push_windowing.py) | 23 | HTTP push batching, progress, retry and capability negotiation. |
+| [test_push_windowing.py](test_push_windowing.py) | 22 | HTTP push batching, progress, retry and capability negotiation. |
 | [test_queries.py](test_queries.py) | 30 | Tests for storage/queries.py correctness and efficiency. |
 | [test_query_files.py](test_query_files.py) | 25 | Tests for user-defined SQL query files with dual variable syntax. |
 | [test_reader.py](test_reader.py) | 34 | Tests for siftd.peek.reader — session file reading utilities. |
@@ -322,13 +322,13 @@ docstring so its row is meaningful.
 | [test_stats_cache.py](test_stats_cache.py) | 10 | Tests for stats serialization and the process-local stats cache. |
 | [test_stats_tier.py](test_stats_tier.py) | 12 | The statistics sweep reads the derived tier; these pin what that must not change. |
 | [test_stats_usage_owner_scope.py](test_stats_usage_owner_scope.py) | 5 | Owner-scoping regression tests for the /stats usage breakdowns. |
-| [test_status.py](test_status.py) | 18 | Contract tests for the status vocabulary (output/status.py). |
+| [test_status.py](test_status.py) | 17 | Contract tests for the status vocabulary (output/status.py). |
 | [test_storage.py](test_storage.py) | 99 | Tests for siftd storage layer coverage. |
 | [test_store_preamble.py](test_store_preamble.py) | 3 | A response that precedes every prompt is stored with no parent, not dropped. |
 | [test_sync.py](test_sync.py) | 84 | Tests for siftd.api.sync — sync protocol utilities. |
 | [test_sync_e2e.py](test_sync_e2e.py) | 12 | End-to-end sync tests: db send → db receive with real subprocesses. |
 | [test_sync_http_streaming.py](test_sync_http_streaming.py) | 20 | Tests for Y3: HTTP streaming for sync push and pull. |
-| [test_sync_progress.py](test_sync_progress.py) | 14 | Tests for push/pull progress emission (api/sync.py). |
+| [test_sync_progress.py](test_sync_progress.py) | 11 | Progress events from push and pull, including real HTTP request bodies sent to a fake peer. |
 | [test_sync_transport.py](test_sync_transport.py) | 15 | Tests for SSH transport in siftd.api.sync using FakeSSH. |
 | [test_table.py](test_table.py) | 17 | Tests for siftd.output.table — the one width-budgeted painted table. |
 | [test_tag_activity_enrichment.py](test_tag_activity_enrichment.py) | 3 | Fidelity-gated tag activity enrichment (api.tags.list_tags + 'activity' tag). |

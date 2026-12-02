@@ -1,16 +1,12 @@
-"""Tests for the live-render policy (output/live.py).
-
-Covers the siftd POLICY layer — the degrade gate, the throttle, and cursor
-safety — over painted's ``InPlaceRenderer``, plus the thin row builders. The
-renderer mechanism itself is painted's; here we pin that siftd drives it only on
-a Unicode TTY, never drops a forced frame, and always restores the cursor.
-"""
+"""Terminal motion, cursor safety, and notices as seen on an in-memory screen."""
 
 from __future__ import annotations
 
 import io
+import logging
 
 import pytest
+from fakes.live_screen import Clock, LiveScreen
 from fakes.terminal import FakeTTY, block_text
 
 from siftd.output.live import (
@@ -23,6 +19,14 @@ from siftd.output.live import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _terminal_defaults(terminal_streams):
+    from siftd.output import terminal
+
+    terminal.set_ascii_override(None)
+    terminal.set_color_override(None)
+
+
 @pytest.mark.parametrize(("tty", "encoding", "enabled", "force_unicode", "active"), [
     (False, "utf-8", True, False, False),
     (False, "utf-8", True, True, False),
@@ -30,184 +34,166 @@ from siftd.output.live import (
     (True, "ascii", True, False, False),
     (True, "utf-8", True, False, True),
 ])
-def test_region_paints_only_on_an_enabled_unicode_tty(
-    monkeypatch, tty, encoding, enabled, force_unicode, active,
-):
-    monkeypatch.setattr("siftd.output.terminal._ascii_override", False if force_unicode else None)
-    stream = FakeTTY(encoding) if tty else io.StringIO()
+def test_region_paints_only_on_an_enabled_unicode_tty(tty, encoding, enabled, force_unicode, active):
+    from siftd.output.terminal import set_ascii_override
+
+    if force_unicode:
+        set_ascii_override(False)
+    stream = (LiveScreen() if encoding == "utf-8" else FakeTTY(encoding)) if tty else io.StringIO()
     frame = text_row([("working", None)])
     with LiveRegion(stream=stream, enabled=enabled) as region:
         assert region.active is active
         region.update(frame, force=True)
+        if active:
+            assert stream.lines == ("working",)
+            assert not stream.cursor_visible
         region.finalize(frame)
-    out = stream.getvalue()
     if active:
-        assert "working" in out
-        assert "\x1b[?25l" in out and "\x1b[?25h" in out
+        assert stream.lines == ("working",)
+        assert stream.cursor_visible
     else:
-        assert out == ""
+        assert stream.getvalue() == ""
 
 
 def test_no_color_preserves_motion_on_stderr_even_when_stdout_is_piped(
     terminal_streams, capsys, monkeypatch,
 ):
-    from painted import ASCII_ICONS, Block, IconSet, Style, current_icons, use_icons
+    from painted import ASCII_ICONS, Block, Style, use_icons
 
     terminal_streams(stderr=True)
-    monkeypatch.setattr("siftd.output.terminal._ascii_override", None)
-    monkeypatch.setattr("siftd.output.terminal._color_override", None)
     monkeypatch.setenv("NO_COLOR", "1")
     with use_icons(ASCII_ICONS):
-        with pytest.raises(RuntimeError, match="interrupted"):
+        with pytest.raises(RuntimeError):
             with LiveRegion() as region:
-                assert current_icons().ok == IconSet().ok
-                region.update(Block.text("working", Style(fg="red")), force=True)
-                raise RuntimeError("interrupted")
-        assert current_icons() == ASCII_ICONS
+                region.update(Block.text(f"{spinner_glyph()} working", Style(fg="red")), force=True)
+                raise RuntimeError
+        assert spinner_glyph() == "-"
     out, err = capsys.readouterr()
     assert out == ""
-    assert "working" in err
-    assert "\x1b[?25l" in err and "\x1b[?25h" in err
+    assert "⠋ working" in err
+    assert err.index("\x1b[?25l") < err.index("working") < err.rindex("\x1b[?25h")
     assert "\x1b[31m" not in err
     chrome_line("scanning")
     assert capsys.readouterr() == ("", "scanning\n")
 
 
-def test_empty_frames_never_reach_in_place_renderer(paint_log):
+def test_empty_frames_leave_no_ghost_row():
     from painted import Block
 
-    with LiveRegion(stream=FakeTTY()) as region:
-        for _ in range(2):
-            region.update(Block.empty(0, 0), force=True)
+    screen = LiveScreen()
+    with LiveRegion(stream=screen) as region:
+        region.update(Block.empty(0, 0), force=True)
+        assert screen.lines == ()
+        region.update(text_row([("transient", None)]), force=True)
+        assert screen.lines == ("transient",)
         region.finalize(Block.empty(0, 0))
-    assert paint_log[0].renders == []
-    assert paint_log[0].finalized is None
+    assert screen.lines == ()
+    assert screen.cursor_visible
 
 
 @pytest.mark.parametrize("dismiss", [False, True], ids=["settle", "doctor-dismiss"])
-def test_throttle_force_and_finalization(paint_log, dismiss):
-    frame = text_row([("working", None)])
-    forced = text_row([("forced", None)])
-    final = text_row([("done", None)])
-    region = LiveRegion(stream=FakeTTY(), min_interval=3600.0)
-    with region:
-        region.update(frame)
-        region.update(lambda: pytest.fail("built a throttled frame"))
-        region.update(forced, force=True)
+def test_throttle_force_and_finalization(dismiss):
+    screen = LiveScreen()
+    with LiveRegion(stream=screen, min_interval=3600.0) as region:
+        region.update(text_row([("working", None)]))
+        assert screen.lines == ("working",)
+        region.update(text_row([("throttled", None)]))
+        assert screen.lines == ("working",)
+        region.update(text_row([("forced", None)]), force=True)
+        assert screen.lines == ("forced",)
         if dismiss:
             region.dismiss()
         else:
-            region.finalize(final)
-    painter = paint_log[0]
-    assert painter.renders == [frame, forced]
-    assert painter.clears == int(dismiss)
-    assert painter.finalized is (None if dismiss else final)
-    assert not region.painting
+            region.finalize(text_row([("done", None)]))
+    assert screen.lines == (() if dismiss else ("done",))
+    assert screen.cursor_visible
 
 
-def test_builder_notice_restores_last_painted_frame_without_recursing(paint_log):
+def test_builder_notice_restores_last_painted_frame_without_recursing():
     from siftd.output.live import notice
 
-    written = []
-    old = text_row([("old", None)])
-    new = text_row([("new", None)])
+    screen = LiveScreen()
 
     def build():
-        notice(lambda: written.append("notice"))
-        return new
+        notice(lambda: screen.write("notice\n"))
+        assert screen.lines == ("notice", "old")
+        return text_row([("new", None)])
 
-    with LiveRegion(stream=FakeTTY()) as region:
-        region.update(old, force=True)
+    with LiveRegion(stream=screen) as region:
+        region.update(text_row([("old", None)]), force=True)
         region.update(build, force=True)
-    assert written == ["notice"]
-    assert paint_log[0].renders == [old, old, new]
-    assert paint_log[0].finalized is new
+    assert screen.lines == ("notice", "new")
+    assert screen.cursor_visible
 
 
-def test_failed_final_builder_releases_region(paint_log):
-    import logging
-
+def test_failed_final_builder_releases_region():
     from siftd.output.live import notice
+
+    def fail():
+        raise RuntimeError
+
+    screen = LiveScreen()
+    with pytest.raises(RuntimeError):
+        with LiveRegion(stream=screen) as region:
+            region.update(text_row([("working", None)]))
+            region.finalize(fail)
+    assert screen.cursor_visible
+    notice(lambda: screen.write("after failure\n"))
+    assert screen.lines == ("working", "after failure")
+    with LiveRegion(stream=screen) as region:
+        region.update(text_row([("recovered", None)]))
+    assert screen.lines == ("working", "after failure", "recovered")
+
+
+@pytest.mark.parametrize(("theme", "fg"), [("day", "#4a6718"), ("night", "#9edcae")])
+def test_heartbeat_inherits_the_run_theme(theme, fg, monkeypatch):
+    from painted import use_theme
+
     from siftd.output.progress_view import ProgressConsumer
-
-    class FailedFinal(ProgressConsumer):
-        def _block(self):
-            raise RuntimeError("bad final frame")
-
-    log = logging.getLogger("siftd")
-    handlers = log.handlers
-    region = LiveRegion(stream=FakeTTY())
-    try:
-        with pytest.raises(RuntimeError, match="bad final frame"):
-            with FailedFinal(live=region, heartbeat=None):
-                pass
-        assert paint_log[0].exited
-        assert not region.painting
-        assert log.handlers == handlers
-        assert notice(lambda: None) is False
-    finally:
-        if region.painting:
-            region.__exit__(None, None, None)
-
-
-def test_heartbeat_inherits_the_run_theme(paint_log):
-    import threading
-
-    from painted import current_palette, use_theme
-
     from siftd.output.theme import resolve_theme
 
-    seen = []
-    painted = threading.Event()
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    screen = LiveScreen()
+    clock = Clock()
+    with use_theme(resolve_theme(theme)), ProgressConsumer(
+        shape="steps", live=LiveRegion(stream=screen), clock=clock, heartbeat=0.01,
+    ) as progress:
+        from siftd.domain.progress import ProgressEvent
 
-    def build():
-        seen.append(current_palette())
-        painted.set()
-        return text_row([("tick", None)])
-
-    with use_theme(resolve_theme("day")):
-        expected = current_palette()
-        with LiveRegion(stream=FakeTTY()) as region:
-            region.start_heartbeat(build, interval=0.001)
-            assert painted.wait(2)
-    assert seen and all(palette is expected for palette in seen)
-    assert region._hb_thread is None
+        progress.feed(ProgressEvent(group="merge"))
+        before = len(screen.getvalue())
+        clock.t = 0.125
+        assert screen.wait_for_lines(lambda lines: lines == ("  ⠙ merge...",))
+        color = ";".join(map(str, bytes.fromhex(fg[1:])))
+        assert f"\x1b[38;2;{color}m  ⠙" in screen.getvalue()[before:]
 
 
-def test_log_quiesce_buffers_during_region_and_replays_after(paint_log):
-    import logging
-
+def test_log_quiesce_buffers_during_region_and_replays_after(monkeypatch):
     log = logging.getLogger("siftd")
-    saved = (log.handlers[:], log.level, log.propagate)
-    seen: list[str] = []
-
-    class _Cap(logging.Handler):
-        def emit(self, record):
-            seen.append(record.getMessage())
-
-    try:
-        log.handlers = [_Cap()]
-        log.setLevel(logging.WARNING)
-        log.propagate = False
-        with LiveRegion(stream=FakeTTY()):
-            log.warning("mid-frame")
-            assert seen == []  # held off the live frame, not emitted yet
-        assert "mid-frame" in seen  # replayed once the region closed
-        assert isinstance(log.handlers[0], _Cap)  # original handler restored
-    finally:
-        log.handlers, log.level, log.propagate = saved
+    screen = LiveScreen()
+    handler = logging.StreamHandler(screen)
+    monkeypatch.setattr(log, "handlers", [handler])
+    monkeypatch.setattr(log, "level", logging.WARNING)
+    monkeypatch.setattr(log, "propagate", False)
+    with LiveRegion(stream=screen) as region:
+        region.update(text_row([("working", None)]))
+        log.warning("mid-frame")
+        assert screen.lines == ("working",)
+        region.finalize(text_row([("finished", None)]))
+    log.warning("after region")
+    assert screen.lines == ("finished", "mid-frame", "after region")
+    assert screen.cursor_visible
 
 
-def test_log_quiesce_replays_propagated_records(paint_log, caplog, monkeypatch):
-    import logging
-
+def test_log_quiesce_replays_propagated_records(caplog, monkeypatch):
     log = logging.getLogger("siftd")
     monkeypatch.setattr(log, "handlers", [])
     monkeypatch.setattr(log, "propagate", True)
-    with LiveRegion(stream=FakeTTY()):
+    with LiveRegion(stream=LiveScreen()):
         log.warning("deferred-root-record")
-        assert "deferred-root-record" not in caplog.messages
-    assert "deferred-root-record" in caplog.messages
+        assert not caplog.messages
+    log.warning("later-root-record")
+    assert caplog.messages == ["deferred-root-record", "later-root-record"]
 
 
 # --- the row builders ------------------------------------------------------
@@ -218,9 +204,7 @@ def test_bar_row_is_one_line_with_fill_and_glyph():
         "claude", 0.5, label_width=8, bar_width=10,
         segments=[("12/24  ", None), ("new ", None), ("3", None)], glyph="OK",
     )
-    assert block.height == 1
-    text = block_text(block)
-    assert "claude" in text and "12/24" in text and "OK" in text
+    assert block_text(block).rstrip() == "claude    █████░░░░░  12/24  new 3  OK"
 
 
 def test_bar_row_clamps_fraction_over_one():
@@ -242,8 +226,7 @@ def test_bar_row_degrades_to_ascii_under_ascii_icons():
 
     with use_icons(ASCII_ICONS):
         block = bar_row("x", 1.0, label_width=2, bar_width=6)
-    text = block_text(block)
-    assert "█" not in text and "░" not in text  # no Unicode bar glyphs
+    assert block_text(block).rstrip() == "x   ######"
 
 
 # --- the sweep row (indeterminate bar) -------------------------------------
@@ -254,23 +237,12 @@ def test_sweep_row_is_one_line_with_label_and_glyph():
         "windows", 3, label_width=8, bar_width=12,
         segments=[("conversations ", None), ("30", None)], glyph="OK",
     )
-    assert block.height == 1
-    text = block_text(block)
-    assert "windows" in text and "conversations" in text and "OK" in text
-
-
-def test_sweep_row_window_moves_with_frame():
-    # The lit window's column position changes between frames — that is the sweep.
-    a = block_text(sweep_row("x", 0, label_width=2, bar_width=20))
-    b = block_text(sweep_row("x", 6, label_width=2, bar_width=20))
-    assert a != b
+    assert block_text(block).rstrip() == "windows   ░░░███░░░░░░  conversations 30  OK"
 
 
 def test_sweep_row_uses_given_fill_chars():
     block = sweep_row("x", 5, label_width=2, bar_width=20, filled_char="━", empty_char="─")
-    text = block_text(block)
-    assert "█" not in text and "░" not in text  # honored the thin-rule override
-    assert "━" in text  # the lit window is drawn somewhere on the track
+    assert block_text(block).strip() == "x   ─────━━━━━──────────"
 
 
 def test_sweep_window_is_always_win_wide_and_toroidal():
@@ -286,16 +258,12 @@ def test_sweep_window_is_always_win_wide_and_toroidal():
     assert 0 in near_seam and width - 1 in near_seam
 
 
-def test_sweep_row_lit_count_is_constant_across_frames():
-    # Row-level guard for finding #1: the count of lit cells never grows as the
-    # window enters (the old code lit 1, 2, 3… cells, reading as a fill).
-    counts = {
-        block_text(
-            sweep_row("x", f, label_width=2, bar_width=20, filled_char="━", empty_char="─")
-        ).count("━")
-        for f in range(12)
-    }
-    assert len(counts) == 1  # one constant lit-width across every frame
+def test_sweep_window_is_full_width_even_when_wrapping():
+    for frame in range(40):
+        row = block_text(sweep_row("x", frame, label_width=2, bar_width=20))
+        track = "".join(c for c in row if c in "█░")
+        assert len(track) == 20 and track.count("█") == 5
+        assert {i for i, cell in enumerate(track) if cell == "█"} == {(frame + j) % 20 for j in range(5)}
 
 
 def test_bar_row_shimmer_recolors_the_window_over_the_fill():
@@ -325,24 +293,19 @@ def test_bar_row_shimmer_recolors_the_window_over_the_fill():
 
 
 def test_bar_row_plain_honors_fill_and_empty_style():
-    from painted import current_palette, use_theme
+    from painted import Style
 
-    from siftd.output.theme import domain_styles, siftd_theme
-
-    with use_theme(siftd_theme):
-        ds, pal = domain_styles(), current_palette()
-        block = bar_row(
-            "push", 0.5, label_width=4, bar_width=20,
-            fill_style=ds.metric, empty_style=pal.muted,
-            filled_char="━", empty_char="─",
-        )
-        fgs = {
-            cell.style.fg
-            for cell in block._rows[0]
-            if getattr(cell, "char", "") in ("━", "─")
-        }
-    assert ds.metric.fg in fgs  # the fill carries fill_style
-    assert pal.muted.fg in fgs  # the track carries empty_style
+    screen = LiveScreen()
+    block = bar_row(
+        "push", 0.5, label_width=4, bar_width=20,
+        fill_style=Style(fg="#010203"), empty_style=Style(fg="#040506"),
+        filled_char="━", empty_char="─",
+    )
+    with LiveRegion(stream=screen) as region:
+        region.update(block)
+    assert screen.lines == ("push  ━━━━━━━━━━──────────",)
+    assert "\x1b[38;2;1;2;3m━━━━━━━━━━" in screen.getvalue()
+    assert "\x1b[38;2;4;5;6m──────────" in screen.getvalue()
 
 
 def test_bar_row_plain_label_pads_by_display_width():
@@ -362,36 +325,28 @@ def test_bar_row_without_shimmer_is_unchanged():
     # in test_bar_row_plain_honors_fill_and_empty_style).
     plain = block_text(bar_row("x", 0.5, label_width=2, bar_width=10, filled_char="━", empty_char="─"))
     only_frame = block_text(bar_row("x", 0.5, label_width=2, bar_width=10, frame=3, filled_char="━", empty_char="─"))
-    assert plain == only_frame  # frame alone (no shimmer_style) changes nothing
+    assert plain.rstrip() == only_frame.rstrip() == "x   ━━━━━─────"
 
 
 @pytest.mark.parametrize("builder", [False, True], ids=["doctor-panel", "lazy-progress"])
-def test_status_notice_clears_then_restores_the_frame_synchronously(paint_log, builder):
+def test_status_notice_clears_then_restores_the_frame_synchronously(builder):
     from siftd.output import status
     from siftd.output.live import notice
 
-    stderr = io.StringIO()
+    screen = LiveScreen()
     frame = text_row([("frame", None)])
-    with LiveRegion(stream=FakeTTY()) as region:
+    with LiveRegion(stream=screen) as region:
         region.update((lambda: frame) if builder else frame, force=True)
-        painter = paint_log[0]
 
         def emit():
-            assert painter.clears == 1
-            assert painter.renders == [frame]
-            stderr.write("content is leaving for remote:openai")
+            assert screen.lines == ()
+            screen.write("content is leaving for remote:openai\n")
 
         assert notice(emit) is True
-        assert painter.renders == [frame, frame]
-        status.info("egress complete", stream=stderr)
-        assert painter.clears == 2
-        assert painter.renders == [frame, frame, frame]
+        assert screen.lines == ("content is leaving for remote:openai", "frame")
+        status.info("egress complete", stream=screen)
+        assert screen.lines == ("content is leaving for remote:openai", "ℹ egress complete", "frame")
         region.finalize(frame)
-        assert notice(lambda: stderr.write("after")) is False
-
-    assert painter.finalized is frame
-    assert "content is leaving" in stderr.getvalue()
-    assert "egress complete" in stderr.getvalue()
-    assert stderr.getvalue().endswith("after")
-    assert notice(lambda: stderr.write("outside")) is False
-    assert stderr.getvalue().endswith("afteroutside")
+        assert notice(lambda: screen.write("after\n")) is False
+    assert screen.lines == ("content is leaving for remote:openai", "ℹ egress complete", "frame", "after")
+    assert screen.cursor_visible
