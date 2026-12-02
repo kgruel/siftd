@@ -1120,10 +1120,6 @@ class IndexCompatError(DriftError):
         return cls(issue.message, hint=issue.remedy.hint, kind=issue.kind)
 
 
-# `siftd search`, `siftd embed --status`, and `siftd doctor` used to phrase
-# their own remedy for the same condition and disagreed; it is decided here, once.
-
-#: Every way a *populated* index can be incompatible with this build/config.
 INDEX_COMPAT_KINDS: tuple[str, ...] = (
     "schema-upgradable",
     "schema-too-old",
@@ -1137,24 +1133,15 @@ INDEX_COMPAT_KINDS: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class IndexRemedy:
-    """What the user should do about one incompatibility kind.
-
-    ``command`` is set only when a single command is unambiguously the fix; it
-    stays None when the cheaper path is a config decision siftd must not make
-    on the user's behalf. ``hint`` always names the whole remedy.
-    """
-
     kind: str
     hint: str
     command: str | None
     severity: Literal["info", "warning"]
-    rebuilds: bool  # True when the remedy re-embeds the corpus from scratch
+    rebuilds: bool
 
 
 @dataclass(frozen=True)
 class IndexCompatIssue:
-    """One incompatibility: the facts (``message``) plus its :class:`IndexRemedy`."""
-
     kind: str
     message: str
     remedy: IndexRemedy
@@ -1169,12 +1156,9 @@ class IndexCompatIssue:
         return self.remedy.command
 
     def line(self) -> str:
-        """Facts + remedy on one line — for surfaces with no hint channel."""
         return f"{self.message} {self.remedy.hint}"
 
 
-#: Shared command vocabulary, so other remedies (e.g. orphaned chunks) can
-#: name the same commands instead of phrasing their own string.
 EMBED_UPGRADE_COMMAND = "siftd embed"
 EMBED_REBUILD_COMMAND = "siftd embed --rebuild"
 _REBUILD = EMBED_REBUILD_COMMAND
@@ -1182,11 +1166,6 @@ _UPGRADE = EMBED_UPGRADE_COMMAND
 
 
 def index_remedy(kind: str, *, stored_backend_config: str | None = None) -> IndexRemedy:
-    """The one remedy for an incompatibility ``kind``.
-
-    ``schema-upgradable`` is the cheap path: a plain ``siftd embed`` migrates the
-    index in place (:func:`migrate_schema`), no re-embedding, every vector kept.
-    """
     if kind == "schema-upgradable":
         return IndexRemedy(
             kind,
@@ -1207,7 +1186,7 @@ def index_remedy(kind: str, *, stored_backend_config: str | None = None) -> Inde
         return IndexRemedy(
             kind,
             hint=f"Upgrade siftd — or re-embed with this build: {_REBUILD}",
-            command=None,  # upgrading siftd is not something `doctor fix` can run
+            command=None,
             severity="warning",
             rebuilds=False,
         )
@@ -1231,7 +1210,7 @@ def index_remedy(kind: str, *, stored_backend_config: str | None = None) -> Inde
                 f"Restore {restore} and run '{_UPGRADE}', "
                 f"or re-embed with the configured one: {_REBUILD}"
             ),
-            command=None,  # a config decision: never start a re-embed on the user's behalf
+            command=None,
             severity="warning",
             rebuilds=False,
         )
@@ -1249,13 +1228,6 @@ def index_compat_issues(
     backend_model: str | None = None,
     backend_dimension: int | None = None,
 ) -> list[IndexCompatIssue]:
-    """Every incompatibility of a *populated* index, worst-first.
-
-    A comparison is skipped for any arg passed as None, so callers that don't
-    resolve a live backend (e.g. ``siftd embed --status``) can still call this.
-    The first element is what a single-remedy surface reports; ``doctor`` reports
-    them all.
-    """
     issues: list[IndexCompatIssue] = []
 
     stored_ver = int(stored_schema) if stored_schema is not None else None
@@ -1323,8 +1295,6 @@ def index_compat_issues(
         and backend_model is not None
         and stored_model != backend_model
     ):
-        # Only when the backend itself matches — a backend swap already explains the
-        # model difference, and two findings for one cause is noise.
         issues.append(IndexCompatIssue(
             kind="model-mismatch",
             message=(
@@ -1353,7 +1323,6 @@ def index_compat_issues(
 
 
 def read_index_identity(conn: sqlite3.Connection) -> dict:
-    """Stored identity metadata + chunk count — the input to :func:`index_compat_issues`."""
     return {
         "stored_schema": get_meta(conn, "schema_version"),
         "stored_backend": get_meta(conn, "backend"),
@@ -1370,14 +1339,6 @@ def validate_index_compat(
     backend_dimension: int,
     current_schema_version: int,
 ) -> None:
-    """Raise if the stored index is incompatible with the current backend.
-
-    An empty index (no chunks) is never validated — a freshly created DB
-    carries no identity metadata until build time.
-
-    Raises:
-        IndexCompatError: carrying ``.hint`` (the remedy) and ``.kind``.
-    """
     identity = read_index_identity(conn)
     if identity.pop("chunk_count") == 0:
         return

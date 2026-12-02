@@ -57,7 +57,6 @@ class SiftdError(Exception):
 
     @property
     def wire_message(self) -> str:
-        """Public text for an existing wire error field."""
         return str(self)
 
 

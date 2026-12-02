@@ -323,13 +323,6 @@ def _iter_config_items(obj: object, prefix: str = "") -> Iterable[tuple[str, obj
 
 
 def _warn_validation(message: str) -> None:
-    """Report a config-file validation problem through the ``siftd`` logger.
-
-    ``config`` is a utilities-layer module and may not import ``output``
-    (tests/architecture/test_imports.py), so this logs rather than prints;
-    the CLI's handler routes ``siftd`` records to stderr and quiesces them
-    during a live-region frame.
-    """
     logging.getLogger("siftd.config").warning(message)
 
 
@@ -377,12 +370,6 @@ def get_config(key: str) -> str | None:
 
 
 def get_schema_default(key: str) -> str | None:
-    """The schema's documented default for a dotted key, or ``None``.
-
-    ``None`` covers both an unknown key and a known key with no meaningful
-    default (e.g. ``embed.backend``). Used by ``siftd config get`` to answer
-    with the schema default instead of exiting 1 when a key is unset.
-    """
     entry = _match_schema(key)
     if entry is None or not entry.default:
         return None
@@ -536,7 +523,6 @@ def remove_config_list(key: str, value: str) -> bool:
     return True
 
 
-
 # Built-in tag-prefix conventions. User config under [tag_prefixes] merges
 # over these defaults — see get_tag_prefixes(). Names are advisory; the
 # actual matcher (`siftd query -l <prefix>:`) is independent of this table.
@@ -585,8 +571,6 @@ def get_query_defaults() -> dict:
                     pass  # skip non-int values
 
     return defaults
-
-
 
 
 def _coerce_bool(value, default: bool) -> bool:

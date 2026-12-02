@@ -40,7 +40,6 @@ def test_listings_fit_terminal_at_and_between_breakpoints(
 ):
     terminal_streams(stdout=True)
     monkeypatch.delenv("SIFTD_ASCII", raising=False)
-    # NO_COLOR removes escape sequences but leaves the Unicode TTY layout.
     monkeypatch.setenv("NO_COLOR", "1")
     for columns in (60, 61, 68, 79, 80, 81, 95, 120):
         monkeypatch.setenv("COLUMNS", str(columns))
@@ -49,8 +48,6 @@ def test_listings_fit_terminal_at_and_between_breakpoints(
         assert landmark in out
         assert err == ""
         if argv == ["db", "stats"]:
-            # The budget covers the workspace table, not the status report's
-            # prose (which includes the full path to the temporary database).
             out = out.split("Workspaces (top 10)", 1)[1].split("\n\n", 1)[0]
             assert landmark in out
         for line in out.splitlines():

@@ -58,8 +58,6 @@ def _summary_segments(
         count = sum(1 for f in findings if f.severity == sev)
         if count:
             glyph, style = severity_mark(sev)
-            # "info" is uncountable ("2 info", not "2 infos") — only error/warning
-            # take the regular plural.
             text = pluralize(count, sev, plural="info") if sev == "info" else pluralize(count, sev)
             parts.append((f"{glyph} {text}", style))
     passed = total_checks - len({f.check for f in findings})
@@ -75,7 +73,6 @@ def _summary_segments(
     return segments
 
 
-# Rows reserved for the panel's own chrome (bar + separator) and prompt headroom.
 _PANEL_RESERVE = 5
 
 
@@ -85,7 +82,6 @@ def render_progress_block(
     *,
     current: str | None = None,
 ):
-    """Show check completions and an abridged issue feed on stderr."""
     from painted import Block, current_icons, current_palette, join_vertical, truncate
     from painted.core._text_width import display_width, truncate_ellipsis
 

@@ -22,20 +22,11 @@ from siftd.ingestion import IngestEvent, IngestStats, ingest_all
 
 logger = logging.getLogger(__name__)
 
-# Group for ingest's pre-adapter work (acquisition, adapter discovery, db open),
-# which happens before the first ``IngestEvent`` and can be the longest silence.
 _SETUP_GROUP = "preparing"
-# Group the post-ingest auto-index reports under (relabelled from build_index's
-# own "embed" group so one bar block reads as one run).
 _INDEX_GROUP = "embedding"
 
 
 class _SetupProgress:
-    """Phase reporter for ingest's pre-adapter work (an indeterminate sweep row).
-
-    Best-effort: a sink that raises stops being called rather than failing the ingest.
-    """
-
     def __init__(self, sink: ProgressSink | None) -> None:
         self._sink = sink
 
@@ -47,7 +38,7 @@ class _SetupProgress:
                 group=_SETUP_GROUP, total=None, status=status,
                 terminal=True, message=text,
             ))
-        except Exception:  # noqa: BLE001 — decoration must never fail an ingest
+        except Exception:
             self._sink = None
 
     def resolved(self, text: str) -> None:
@@ -399,16 +390,6 @@ def _maybe_auto_index(
     on_notice: Callable[[str], None] | None = None,
     on_progress: ProgressSink | None = None,
 ) -> AutoIndexReport | None:
-    """Embed new/stale conversations at the end of ingest (steady-state only).
-
-    Returns None when there is nothing to say — auto_index disabled, no usable backend, or
-    no stale conversations. Skips inline work (surfacing an "awaiting" report) when the index
-    is unbuilt or the backlog is large, so the first-run backlog never hangs ingest. Any
-    embedding failure is isolated onto ``report.error`` and never propagates. ``on_notice`` is
-    invoked with the remote first-egress disclosure BEFORE the embedding call (so it precedes
-    the egress); the shown-once flag is persisted only after that emission. ``on_progress``
-    receives the indexer's event stream, relabelled to the ``embedding`` group.
-    """
     from siftd.config import get_embed_auto_index
 
     if not get_embed_auto_index():
@@ -465,7 +446,7 @@ def _maybe_auto_index(
     if on_progress is not None:
         from dataclasses import replace
 
-        def index_sink(event: ProgressEvent) -> None:  # noqa: F811 — conditional binding
+        def index_sink(event: ProgressEvent) -> None:
             on_progress(replace(event, group=_INDEX_GROUP))
 
     try:

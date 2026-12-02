@@ -67,7 +67,7 @@ def test_no_color_preserves_motion_on_stderr_even_when_stdout_is_piped(
     out, err = capsys.readouterr()
     assert out == ""
     assert "working" in err
-    assert "\x1b[?25l" in err and "\x1b[?25h" in err  # Also restores on exception.
+    assert "\x1b[?25l" in err and "\x1b[?25h" in err
     assert "\x1b[31m" not in err
     chrome_line("scanning")
     assert capsys.readouterr() == ("", "scanning\n")
@@ -103,9 +103,6 @@ def test_throttle_force_and_finalization(paint_log, dismiss):
     assert painter.clears == int(dismiss)
     assert painter.finalized is (None if dismiss else final)
     assert not region.painting
-
-
-# --- log quiescing (terminal-tear prevention) ------------------------------
 
 
 def test_builder_notice_restores_last_painted_frame_without_recursing(paint_log):
@@ -149,7 +146,6 @@ def test_failed_final_builder_releases_region(paint_log):
         assert log.handlers == handlers
         assert notice(lambda: None) is False
     finally:
-        # Keep the failed regression from contaminating unrelated tests.
         if region.painting:
             region.__exit__(None, None, None)
 
@@ -329,11 +325,6 @@ def test_bar_row_shimmer_recolors_the_window_over_the_fill():
 
 
 def test_bar_row_plain_honors_fill_and_empty_style():
-    # The plain (non-shimmer) determinate bar colours its fill / track from
-    # fill_style / empty_style. push/pull/ingest's resolved bars and doctor's
-    # progress bar rely on this — before the fix the plain branch passed neither to
-    # progress_bar, so the colour (the one thing block_text strips) was silently
-    # dropped.
     from painted import current_palette, use_theme
 
     from siftd.output.theme import domain_styles, siftd_theme
@@ -393,7 +384,7 @@ def test_status_notice_clears_then_restores_the_frame_synchronously(paint_log, b
         assert notice(emit) is True
         assert painter.renders == [frame, frame]
         status.info("egress complete", stream=stderr)
-        assert painter.clears == 2  # status.* itself must use the funnel.
+        assert painter.clears == 2
         assert painter.renders == [frame, frame, frame]
         region.finalize(frame)
         assert notice(lambda: stderr.write("after")) is False

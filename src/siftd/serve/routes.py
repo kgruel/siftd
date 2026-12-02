@@ -1146,9 +1146,6 @@ def search_route(
     # Engine selector: auto|fts|semantic|hybrid. 'auto' resolves to hybrid when
     # this server has embeddings, else fts (resolve_search_mode is shared with the CLI).
     mode: str = Parameter(query="mode", default="auto"),
-    # What the user literally asked for, vs `mode` which the CLI may have already
-    # resolved against its own embeddings availability. None means an older
-    # client that doesn't send this yet; falls back to `mode` below.
     requested_mode: str | None = Parameter(query="requested_mode", default=None),
     # Post-processing recipe controls (Slice 4): the route runs the same
     # search_view recipe the CLI does, so REST/HTML inherit the full view
@@ -1185,7 +1182,7 @@ def search_route(
 
     has_embed = embeddings_available() and embeddings_db_path().exists()
     if requested_mode is None:
-        requested_mode = mode  # older client: no literal choice on the wire
+        requested_mode = mode
     try:
         mode = resolve_search_mode(mode, has_embeddings=has_embed)
     except EmbeddingsRequiredError as e:

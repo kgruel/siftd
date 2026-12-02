@@ -649,18 +649,7 @@ CANONICAL_PYTHON = (3, 12)
 
 
 def run_help(args: list[str]) -> str:
-    """Run siftd CLI with given args and capture help output.
-
-    The root ``--db`` option's help text bakes in ``db_path()``'s live-resolved
-    default, and the root footer's config pointer bakes in ``config_file()``'s —
-    both follow ``XDG_DATA_HOME``/``XDG_CONFIG_HOME``, so generating under
-    pytest's autouse DB sandbox (which redirects them to a throwaway dir) would
-    render different, non-reproducible paths than a plain ``./dev docs`` run.
-    Popping them here — the same normalization ``tests/snapshots/test_help.py``'s
-    ``run_siftd`` already applies for the same reason — pins the doc to the
-    canonical ``~/.local/share/siftd``/``~/.config/siftd`` defaults regardless of
-    caller env.
-    """
+    """Run siftd CLI with given args and capture help output."""
     import io
     import os
     from contextlib import redirect_stderr, redirect_stdout
@@ -806,10 +795,6 @@ def generate_config_docs() -> str:
         "",
     ])
 
-    # Terminal output: the settings governing colour, glyphs, and width live
-    # outside [ui] too (env vars, not config keys) — one place for all of them,
-    # since they were previously undocumented (NO_COLOR) or only in `ui.theme`'s
-    # own table row.
     lines.extend([
         "## Terminal output",
         "",

@@ -137,7 +137,6 @@ def _install_commands(extra: str, *, source_path: str | None = None) -> dict[str
 
 
 def _outcome(subject: str, lead: str, steps: list[str]) -> None:
-    """A ✓ line plus an indented listing of next steps."""
     from siftd.output.listing import print_lines
 
     status.confirm(subject)
@@ -154,11 +153,6 @@ def _run_extra_install(
     already: tuple[str, str, list[str]],
     success: tuple[str, str, list[str]],
 ) -> int:
-    """Common flow: detect method, run subprocess, verify.
-
-    ``already`` / ``success`` are ``(subject, lead, steps)``: the status line, the
-    sentence that introduces the follow-on commands, and the commands.
-    """
     if is_installed():
         _outcome(*already)
         return 0

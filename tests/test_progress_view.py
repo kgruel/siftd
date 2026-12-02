@@ -31,18 +31,14 @@ def _themed():
 
 
 def test_determinate_in_flight_carries_the_shimmer_tier():
-    # The dc.html loading + sweep: an in-flight determinate bar is the LIVE role's
-    # fill with the body tone sweeping across it. A progress bar is chrome in
-    # motion, so it takes the live role and never the kept glow (the theme is
-    # applied by the autouse fixture).
     from siftd.output.theme import body_style, kept_style, live_style
 
     c = ProgressConsumer(shape="bars", bar_width=24, label_width=8)
     c.feed(ProgressEvent(group="claude", index=12, total=24))
     fgs = {cell.style.fg for row in c._block()._rows for cell in row}
-    assert body_style().fg in fgs   # the shimmer window is present
-    assert live_style().fg in fgs   # riding the live fill
-    assert kept_style().fg not in fgs  # chrome never glows
+    assert body_style().fg in fgs
+    assert live_style().fg in fgs
+    assert kept_style().fg not in fgs
 
 
 def test_bar_tallies_and_counts_align_in_first_seen_order():
@@ -63,7 +59,7 @@ def test_push_bisection_changes_a_known_total_into_a_sweep_then_a_full_bar():
     progress.feed(ProgressEvent(group="windows", index=1, total=None, tally={"conversations": 30}))
     sweeping = block_text(progress._block())
     assert "windows" in sweeping and "conversations 30" in sweeping
-    assert "/" not in sweeping and "%" not in sweeping  # No fraction or stale phase.
+    assert "/" not in sweeping and "%" not in sweeping
     progress.feed(ProgressEvent(group="windows", total=None, status="done"))
     settled = block_text(progress._block())
     assert "✓" in settled and settled.count("━") == 20
@@ -79,15 +75,12 @@ class _Clock:
 
 
 def test_sweep_window_advances_with_wall_time_not_events():
-    # The frame is wall-clock driven: with no further events, advancing the
-    # clock moves the lit window (a blocked producer must not freeze it) …
     clock = _Clock()
     c = ProgressConsumer(shape="bars", bar_width=20, label_width=8, clock=clock, heartbeat=None)
     c.feed(ProgressEvent(group="windows", total=None))
     first = block_text(c._block())
     clock.t += 6 * TICK
     assert block_text(c._block()) != first
-    # … and a burst of events with the clock still does not.
     frozen = block_text(c._block())
     for _ in range(50):
         c.feed(ProgressEvent(group="windows", total=None))
@@ -102,7 +95,7 @@ def test_spinner_turns_with_wall_time():
     for _ in range(4):
         glyphs.add(block_text(c._block()).strip()[0])
         clock.t += TICK
-    assert len(glyphs) == 4  # a different spinner frame each tick
+    assert len(glyphs) == 4
 
 
 def test_in_flight_bar_shows_phase_message_and_clears_it():
@@ -173,20 +166,13 @@ def test_terminal_event_forces_paint_past_throttle_and_clean_exit_deposits_it(pa
 
 
 def test_exception_settles_the_frame_it_had_rather_than_building_a_new_one(paint_log):
-    """On an error / Ctrl+C the consumer builds no fresh frame, but the region
-    still *settles* the last one it painted (LiveRegion.__exit__).
-
-    painted's renderer ``__exit__`` only shows the cursor — it does not move it —
-    so an abandoned frame left the cursor inside the bars and the next write (the
-    error callout, the "Interrupted." line) landed on top of them.
-    """
     c = ProgressConsumer(shape="steps", live=LiveRegion(stream=FakeTTY()))
     with pytest.raises(RuntimeError):
         with c:
             c.feed(ProgressEvent(group="g", status="progress", message="g", terminal=True))
             raise RuntimeError("boom")
-    assert paint_log[0].finalized != "<unset>"  # finalize() ran → cursor below the frame
-    assert block_text(paint_log[0].finalized) == block_text(paint_log[0].renders[-1])  # the frame it had
+    assert paint_log[0].finalized != "<unset>"
+    assert block_text(paint_log[0].finalized) == block_text(paint_log[0].renders[-1])
 
 
 def test_unknown_shape_rejected():
@@ -194,11 +180,7 @@ def test_unknown_shape_rejected():
         ProgressConsumer(shape="pie")
 
 
-# --- width ratchet: a live frame never exceeds the terminal ------------------
-
-
 def _shapes():
-    """Representative producer frames: push (in flight + phase), ingest's 4 adapters."""
     from siftd.domain.progress import ByteCount
 
     push = [ProgressEvent(
@@ -228,19 +210,9 @@ def test_bars_frame_never_exceeds_terminal_width(monkeypatch, columns, shape):
         assert display_width(line.rstrip()) < columns, (shape, columns, line)
 
 
-# --- height ratchet: a live frame never exceeds the terminal rows ------------
-
-
 @pytest.mark.parametrize("rows", [1, 2, 6, 10, 24])
 @pytest.mark.parametrize("shape", ["bars", "steps"])
 def test_frame_never_exceeds_terminal_height(monkeypatch, rows, shape):
-    """The companion of the width ratchet, for the other axis.
-
-    A frame taller than the viewport scrolls its own top rows away, and the
-    in-place renderer addresses rows relatively — so every later repaint lands
-    off by the overflow. Twenty discovered adapters on a short terminal is the
-    realistic case, so the block elides the remainder instead.
-    """
     monkeypatch.setenv("LINES", str(rows))
     c = ProgressConsumer(shape=shape, heartbeat=None)
     for i in range(20):
@@ -274,17 +246,13 @@ def test_elided_groups_are_counted_not_dropped_silently(monkeypatch):
     assert "+" in out and "more" in out, out
 
 
-# --- the plain (non-TTY) path -----------------------------------------------
-
-
 def test_plain_sink_prints_resolutions_and_throttles_progress():
-    """Degraded does not mean silent: a pipe still gets the story, bounded."""
     lines: list[str] = []
     clock = _Clock()
     c = ProgressConsumer(shape="bars", plain=lines.append, clock=clock, plain_interval=2.0)
     assert not c.active
     c.feed(ProgressEvent(group="embed", index=64, total=640, message="embedding"))
-    for i in range(2, 10):  # a burst inside the interval is dropped
+    for i in range(2, 10):
         c.feed(ProgressEvent(group="embed", index=64 * i, total=640, message="embedding"))
     assert len(lines) == 1
     clock.t += 5.0
@@ -300,13 +268,12 @@ def test_bytes_are_formatted_on_both_progress_tiers():
     consumer = ProgressConsumer(heartbeat=None, plain=lines.append)
     size = ByteCount(2048)
     consumer.feed(ProgressEvent(group="copy", tally={"copied": size, "files": 2}))
-    assert str(size) == "2048"  # domain values retain ordinary numeric behavior
+    assert str(size) == "2048"
     assert "copied 2.0 KiB" in lines[0]
     assert "copied 2.0 KiB" in block_text(consumer._block())
 
 
 def test_plain_steps_print_each_distinct_phase():
-    """Step phases are a handful of discrete stages, so none are rate-limited."""
     lines: list[str] = []
     c = ProgressConsumer(shape="steps", plain=lines.append)
     for text in ("connecting", "receiving", "receiving", "merging"):
@@ -315,7 +282,6 @@ def test_plain_steps_print_each_distinct_phase():
 
 
 def test_blocking_step_resolves_and_reports_failures():
-    """The one-step helper behind vacuum/backup/slice/merge and the rebuilds."""
     from siftd.output.progress_view import blocking_step
 
     lines: list[str] = []

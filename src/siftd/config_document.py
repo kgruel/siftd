@@ -17,7 +17,6 @@ def read_config_document(path: Path, *, warn_on_invalid: bool = False) -> TOMLDo
             return tomlkit.parse(path.read_text())
         except TOMLKitError as exc:
             if warn_on_invalid:
-                # Logged, not printed: a utilities-layer module can't reach status.*.
                 logging.getLogger("siftd.config").warning(
                     "Invalid config file %s: %s", path, exc
                 )

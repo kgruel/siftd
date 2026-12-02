@@ -13,11 +13,6 @@ logger = logging.getLogger(__name__)
 
 
 def _warn(message: str) -> None:
-    """A plugin-load caution through the ``siftd`` logger.
-
-    Discovery is a utilities-layer module and may not import ``output``, so
-    this logs rather than printing.
-    """
     logger.warning(message)
 
 

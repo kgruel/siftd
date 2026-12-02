@@ -2,12 +2,6 @@ from siftd.doctor.contract import CheckContext, CheckCost, Finding
 
 
 class OrphanedChunksCheck:
-    """Detects embedding chunks whose conversations no longer exist in the main DB.
-
-    A plain `siftd embed` already prunes these on every incremental run, so the
-    fix is that cheap command, not a full `--rebuild`.
-    """
-
     name = "orphaned-chunks"
     description = "Embedding chunks referencing deleted conversations"
     has_fix = True

@@ -29,12 +29,6 @@ def test_closed_stdout_pipe_exits_quietly(argv, test_db):
 
 
 class TestInterruptBackstop:
-    """P5: Ctrl+C leaves one line behind, on stderr, with exit 130.
-
-    In-process: ``main`` catches ``KeyboardInterrupt`` from the handler, so a
-    command that raises it exercises the same path a real SIGINT takes.
-    """
-
     def test_interrupt_reports_and_exits_130(self, monkeypatch, capsys):
         from siftd.cli import main
 
@@ -44,9 +38,9 @@ class TestInterruptBackstop:
         monkeypatch.setattr("siftd.cli.data.cmd_doctor", boom)
         rc = main(["doctor"])
         out, err = capsys.readouterr()
-        assert rc == 130  # 128 + SIGINT
+        assert rc == 130
         assert "Interrupted." in err
-        assert out == ""  # never on the answer stream
+        assert out == ""
 
     def test_a_commands_resume_hint_rides_the_interrupt_line(self, monkeypatch, capsys):
         from siftd.cli import main

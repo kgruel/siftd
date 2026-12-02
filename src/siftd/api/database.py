@@ -148,8 +148,7 @@ def backup_database(
     Args:
         source_path: Path to the source database.
         target_path: Path to write the backup. Parent directory is created if needed.
-        on_pages: Optional ``(copied, total)`` progress callback, so the CLI can
-            draw a determinate copy percentage.
+        on_pages: Optional ``(copied, total)`` progress callback.
 
     Raises:
         FileNotFoundError: If source database does not exist.

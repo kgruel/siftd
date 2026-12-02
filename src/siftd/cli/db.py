@@ -41,9 +41,6 @@ def cmd_db_info(args) -> int:
     info = inspect_database(db)
     ds = domain_styles()
     report = StatusReport()
-    # Counts ride the metric thread (the page/byte tallies); the KB size
-    # stays plain to match the sibling ``db vacuum`` report. Path / mode / version
-    # are plain facts.
     report.preamble(
         {
             "Path": str(db),
@@ -178,7 +175,6 @@ def cmd_db_vacuum(args) -> int:
     from siftd.output.progress_view import blocking_step
 
     size_before = db.stat().st_size
-    # VACUUM has no progress hook of its own; show an indeterminate spinner instead.
     with blocking_step("vacuum") as step:
         step.phase(f"compacting {fmt_bytes(size_before)}")
         vacuum_database(db)
@@ -220,7 +216,6 @@ def cmd_db_backup(args) -> int:
     from siftd.api.database import backup_database
     from siftd.output.progress_view import blocking_step
 
-    # sqlite's online backup API reports pages copied/remaining.
     with blocking_step("backup") as step:
         def _pages(copied: int, total: int) -> None:
             pct = int(100 * copied / total) if total else 100
@@ -756,10 +751,6 @@ def cmd_db_remote_add(args) -> int:
     name = args.name
     target = args.target
 
-    # An HTTP(S) URL is stored whole in `path` with `host` left None (the
-    # convention `is_http_target` reads back, shared with push/pull/remote list).
-    # Otherwise: if it contains ':' and the part before ':' doesn't look like
-    # a drive letter (Windows) or start with '/', treat as host:path.
     if is_http_target(target):
         host = None
         path = target
@@ -795,10 +786,6 @@ def cmd_db_remote_list(args) -> int:
         )
         return 0
 
-    # name → location listing (wcwidth-correct alignment, replacing the ad-hoc
-    # ``:20s`` pad that misaligned on CJK); per-remote last-push/pull ride keyless
-    # sub-rows under each remote. The http(s) check must come before the `host`
-    # check — an HTTP(S) remote stores its URL in `path` with `host` left None.
     pairs: list[tuple[str, str]] = []
     for r in remotes:
         if is_http_target(r["path"]):
@@ -832,16 +819,6 @@ def cmd_db_remote_remove(args) -> int:
 
 
 def _transfer_progress(enabled: bool):
-    """Return ``(context, on_progress)`` for a push/pull transfer bar.
-
-    These are human commands (live bar OK), but ``cmd_db_push``/``cmd_db_pull``
-    write their status to **stderr** (the preamble + error/warning callouts) and
-    reserve stdout for the final success line / any piping. The bar rides stderr
-    too — the house rule every live region now follows by default.
-
-    ``enabled`` is False for a dry-run (no per-window work) or any non-bar caller:
-    then the context is a no-op and ``on_progress`` is None, so sync runs bare.
-    """
     import contextlib
 
     from siftd.output.live import LiveRegion
@@ -893,7 +870,6 @@ def cmd_db_push(args) -> int:
 
     def _track(event) -> None:
         nonlocal delivered
-        # A nonempty HTTP window is reported after its revisions are recorded.
         if event.group == "windows" and event.tally.get("conversations", 0) > 0:
             delivered = True
         if on_progress is not None:

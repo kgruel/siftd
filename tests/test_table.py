@@ -236,27 +236,17 @@ def test_render_string_table_gilds_numeric_columns_with_metric():
     assert ds.metric.fg not in text_fgs  # the text column is not
 
 
-# --- the one header casing --------------------------------------------------
-
-
 def test_headers_are_lowercased_with_underscores_spelled_out():
-    """One casing for every CLI table, decided by the atom, not the call site.
-
-    `query`/`peek` wrote lowercase snake, `adapters` / the ingest summary /
-    `doctor --list` wrote UPPER. The rule lives in `header_label` so a new table
-    cannot introduce a fourth casing by writing its headers a fourth way.
-    """
     from siftd.output.table import header_label
 
     block = render_string_table(["TOOL_CALLS", "Started_At"], [["1", "x"]], width=None)
     text = _text(block)
     assert "tool calls" in text and "started at" in text
     assert "TOOL_CALLS" not in text
-    assert header_label(header_label("TOOL_CALLS")) == "tool calls"  # idempotent
+    assert header_label(header_label("TOOL_CALLS")) == "tool calls"
 
 
 def test_verbatim_headers_leave_document_content_alone():
-    """The documented exception: headers that are the user's words, not ours."""
     block = render_string_table(
         ["Release Notes"], [["x"]], width=None, verbatim_headers=True
     )

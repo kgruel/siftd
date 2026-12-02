@@ -199,12 +199,6 @@ class TestCommandReferences:
         )
         assert result.returncode == 0, f"Failed to get help: {result.stderr}"
 
-        # Extract subcommands from the lane-grouped command listing: each lane is
-        # a bold heading (e.g. `EXPLORE`, unindented) over two-column command rows
-        # (`  query   List and filter …`, name left at 2-space indent, help right) —
-        # the same two-column grammar a branch's own COMMANDS listing uses. A
-        # lowercase token at 2-space indent is a command row; OPTIONS rows
-        # (`--db`) don't match.
         valid_subcommands = set()
         for line in result.stdout.splitlines():
             match = re.match(r"^ {2}([a-z][\w-]*)\s+\S", line)

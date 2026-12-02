@@ -211,7 +211,6 @@ def cmd_search(args) -> int:
             "db_path": db,
             "n": args.limit,
             "mode": search_mode,
-            # What the user asked for, so caveats can tell a chosen engine from a resolved one.
             "requested_mode": requested_mode,
             "workspace": filters.workspace,
             "model": filters.model,
@@ -318,7 +317,6 @@ def cmd_search(args) -> int:
     from siftd.output.painted_bridge import emit_output
 
     emit_output(output)
-    # Terminal rendering only; json/markdown carry caveats inside their payload.
     if not isinstance(output, (str, dict)):
         status.caveats(caveats)
 
@@ -398,7 +396,6 @@ def _search_fts_only(args, db: Path, query: str, filters=None) -> int:
             "db_path": db,
             "n": args.limit,
             "mode": "fts",
-            # This path is only reached via an explicit `--mode fts` (see cmd_search).
             "requested_mode": "fts",
             "workspace": filters.workspace,
             "model": filters.model,
@@ -501,7 +498,7 @@ def _search_fts_only(args, db: Path, query: str, filters=None) -> int:
         from siftd.output.painted_bridge import emit_output
 
         emit_output(output)
-        if not isinstance(output, str):  # terminal block → caveats to stderr
+        if not isinstance(output, str):
             status.caveats(caveats)
 
     return 0

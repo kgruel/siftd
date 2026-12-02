@@ -112,11 +112,10 @@ def test_fmt_ago():
 
 
 def test_fmt_ago_rolls_over_to_days():
-    # 30 days must not render as "720h ago" (I2).
     assert fmt_ago(30 * 86400) == "30d ago"
     assert fmt_ago(86400) == "1d ago"
     assert fmt_ago(86400 + 3600 * 5) == "1d 5h ago"
-    assert fmt_ago(23 * 3600) == "23h ago"  # just under the day threshold
+    assert fmt_ago(23 * 3600) == "23h ago"
 
 
 def test_fmt_duration_is_monotone_at_rollovers_and_round_trips_to_display_precision():

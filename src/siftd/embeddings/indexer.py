@@ -54,10 +54,6 @@ from siftd.storage.embeddings import (
 from siftd.storage.queries import fetch_conversation_fingerprints
 from siftd.storage.sqlite import open_database
 
-# Bump when index_meta keys or chunk/state table structure changes incompatibly.
-# Version 1: initial (chunks + index_meta; broken append detection).
-# Version 2: indexed_state fingerprints + widened source_ids (upgrades to v3 in place).
-# Version 3: chunk_events (event→chunk bridge derived from v2 source_ids).
 SCHEMA_VERSION = 3
 
 _BATCH_SIZE = 64
@@ -66,13 +62,6 @@ _logger = logging.getLogger(__name__)
 
 
 class _IndexProgress:
-    """Emits ``ProgressEvent``\\s for an embeddings build.
-
-    One group (``"embed"``), ``index``/``total`` in chunks, and a tally of
-    chunks stored / conversations completed. Emission is best-effort: a sink
-    that raises must never fail a build, so ``_emit`` swallows and stops.
-    """
-
     def __init__(self, sink: ProgressSink | None, group: str = "embed") -> None:
         self._sink = sink
         self._group = group
@@ -95,34 +84,29 @@ class _IndexProgress:
                 terminal=terminal,
                 message=self._phase if status == "progress" else None,
             ))
-        except Exception:  # noqa: BLE001 — a rendering fault must not fail the build
+        except Exception:
             self._sink = None
 
     def phase(self, text: str | None, *, terminal: bool = False) -> None:
-        """Report the current phase (``scanning``, ``embedding``, ``writing vectors``)."""
         self._phase = text
         self._emit(terminal=terminal)
 
     def sizing(self, total_chunks: int) -> None:
-        """The chunk set is known — switch from the sweep to a determinate bar."""
         self._total = total_chunks
         self._emit(terminal=True)
 
     def advance(self, *, chunks: int, conversations: int) -> None:
-        """One batch committed: ``chunks`` stored so far, ``conversations`` completed."""
         self._done = chunks
         self._chunks = chunks
         self._conversations = conversations
         self._emit(terminal=False)
 
     def done(self) -> None:
-        """The build finished — the resolved (✓) frame."""
         if self._total is None:
             self._total = self._done or None
         self._emit(terminal=True, status="done")
 
     def failed(self) -> None:
-        """The build raised — freeze the bar with ✗ rather than leaving it spinning."""
         self._emit(terminal=True, status="error")
 
 
@@ -166,8 +150,6 @@ class EmbedIndexStatus:
     configured_usable: bool
     configured_reason: str
     index_exists: bool
-    # True only when the remedy actually re-embeds the corpus — a v2 index
-    # upgrades in place and is NOT a rebuild (see ``compat``).
     needs_rebuild: bool
     stored_backend: str | None
     stored_model: str | None
@@ -182,8 +164,6 @@ class EmbedIndexStatus:
     # The ``embed.backend`` config token for the stored backend (``remote:`` stripped),
     # so a mismatch hint can name the exact value to restore.
     stored_backend_config: str | None = None
-    # Every incompatibility of the built index, worst-first. Empty for a healthy
-    # or unbuilt index.
     compat: list = field(default_factory=list)
     chunk_counts: dict[str, int] = field(default_factory=dict)
     conversations_indexed: int = 0
@@ -212,25 +192,6 @@ def build_embeddings_index(
     verbose: bool = False,
     on_progress: ProgressSink | None = None,
 ) -> IndexStats:
-    """Build or incrementally update the embeddings index.
-
-    Args:
-        db_path: Path to the main database. Uses the configured default if omitted.
-        embed_db_path: Path to the embeddings database. Uses the default if omitted.
-        rebuild: If True, clear everything and rebuild from scratch.
-        verbose: Log the backend identity and per-stage notes via the ``siftd``
-            logger (never stdout).
-        on_progress: Optional ``ProgressEvent`` sink for a determinate chunk bar.
-
-    Returns:
-        IndexStats with add/remove counts and backend identity.
-
-    Raises:
-        FileNotFoundError: If the main database doesn't exist.
-        IncrementalCompatError: If an incremental build can't proceed (stale schema,
-            undescribed index, or backend/model mismatch).
-        RuntimeError / EmbeddingConfigError: If no embedding backend is configured.
-    """
     db = db_path or default_db_path()
     embed_db = embed_db_path or default_embed_path()
 
@@ -289,7 +250,6 @@ def build_embeddings_index(
                 cid for cid, fp in fingerprints.items()
                 if stored_state.get(cid, (None, 0))[0] != fp
             }
-            # A partial batch can leave chunks without an indexed_state marker.
             to_prune = (stored_state.keys() | get_indexed_conversation_ids(embed_conn)) - main_ids
 
             # Prune removed conversations up front: nothing is reinserted for them, so an
@@ -433,7 +393,7 @@ def build_embeddings_index(
             conversations_pruned=len(to_prune),
         )
     except BaseException:
-        progress.failed()  # resolve the bar to ✗ rather than leaving it frozen
+        progress.failed()
         raise
     finally:
         # The seed is this RUN's expectation, not the backend's own knowledge: the backend
@@ -531,8 +491,6 @@ def _validate_incremental_compat(conn, backend) -> str | None:
 
     stored_schema = get_meta(conn, "schema_version")
 
-    # Upgrade first, then validate what's left: a described v2 index converges
-    # to current here (in place) and raises nothing.
     upgrade: str | None = None
     if stored_schema is not None and int(stored_schema) < SCHEMA_VERSION:
         try:
@@ -619,9 +577,6 @@ def embed_index_status(
         stored_dim = get_meta(embed_conn, "dimension")
         indexed_state = get_indexed_state(embed_conn)
 
-        # An empty index (no chunks) is "unbuilt", never incompatible, so compat is
-        # evaluated only for a *populated* index. No live backend is resolved here
-        # (status stays cheap), so no dimension is compared.
         compat = (
             index_compat_issues(
                 current_schema_version=SCHEMA_VERSION,
@@ -634,8 +589,6 @@ def embed_index_status(
             if populated
             else []
         )
-        # needs_rebuild: does the remedy re-embed the corpus? A v2 index upgrades
-        # in place, so it is NOT a rebuild.
         needs_rebuild = any(issue.remedy.rebuilds for issue in compat)
         backend_mismatch = any(
             issue.kind in ("backend-mismatch", "model-mismatch") for issue in compat

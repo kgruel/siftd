@@ -43,7 +43,6 @@ def test_query_with_db(test_db):
 def test_version_glyphs_follow_ascii_precedence(
     terminal_streams, tmp_path, capsys, monkeypatch, tty, config, env, ascii_mode,
 ):
-    """The capability bullets and the sentence dash degrade together (P6)."""
     from painted import ASCII_ICONS, IconSet, current_icons
 
     terminal_streams(stdout=tty)
@@ -225,7 +224,6 @@ class TestIngestCommand:
         assert rc == 0
         assert db_path.exists()
         captured = capsys.readouterr()
-        # Narration is live chrome → stderr; stdout carries the summary.
         assert "Creating database" in captured.err
 
     def test_ingest_with_existing_db(self, test_db, capsys, monkeypatch):
@@ -298,8 +296,6 @@ class TestBackfillCommand:
 
         assert rc == 0
         captured = capsys.readouterr()
-        # The step log is chrome (stderr); the outcome line lands wherever its
-        # status severity sends it — either stream may carry the word.
         both = (captured.out + captured.err).lower()
         assert "derivative" in both or "tagged" in both
 
@@ -490,9 +486,6 @@ class TestRelaxOutputEncoding:
 
 
 def test_cli_logging_follows_the_current_stderr(monkeypatch):
-    """The siftd log handler writes to whatever sys.stderr is now, not the stream
-    captured when it was installed (a swapped/closed stderr used to raise
-    "--- Logging error ---" tracebacks)."""
     import io
     import logging
 
@@ -502,7 +495,7 @@ def test_cli_logging_follows_the_current_stderr(monkeypatch):
     first = io.StringIO()
     monkeypatch.setattr(sys, "stderr", first)
     logging.getLogger("siftd.test").info("one")
-    first.close()  # the old stream is gone, as after a capture swap
+    first.close()
     second = io.StringIO()
     monkeypatch.setattr(sys, "stderr", second)
     logging.getLogger("siftd.test").info("two")

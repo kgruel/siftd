@@ -97,7 +97,6 @@ def _sandbox_db_home(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _block_terminal_device(monkeypatch):
-    """Auto theme detection may not open the controlling tty during a test."""
     from siftd.output import terminal_bg
 
     def no_terminal(*args, **kwargs):
@@ -108,7 +107,6 @@ def _block_terminal_device(monkeypatch):
 
 @pytest.fixture
 def terminal_streams(capsys, monkeypatch):
-    """Give captured CLI streams TTY capabilities without replacing the streams."""
     from siftd.output import terminal
 
     def configure(*, stdout=False, stderr=False):
@@ -123,7 +121,6 @@ def terminal_streams(capsys, monkeypatch):
 
 @pytest.fixture
 def paint_log(monkeypatch):
-    """Record paint operations at the painted boundary, including heartbeat frames."""
     from fakes.terminal import PaintRecorder
 
     renderers = []

@@ -11,9 +11,6 @@ from siftd.paths import cache_dir, config_dir, config_file, data_dir, db_path
 
 
 def _harness_descriptor(h) -> str:
-    """``(source, log_format)`` for a stats adapter entry, dropping unset fields
-    rather than rendering Python's ``None`` as text.
-    """
     parts = [p for p in (h.source, h.log_format) if p]
     return f"({', '.join(parts)})" if parts else ""
 
@@ -141,9 +138,6 @@ def cmd_status(args) -> int:
             "Size": fmt_bytes(stats.db_size_bytes),
         }
     )
-    # Counts join the metric thread (consistent with the query/peek lists
-    # and the ingest summary table). Conversations — the primary entity every
-    # other count is a child or dimension of — takes the bright grand-total tier.
     report.section(
         "Counts",
         {
@@ -162,8 +156,6 @@ def cmd_status(args) -> int:
         "Adapters",
         [(h.name, _harness_descriptor(h)) for h in stats.harnesses],
     )
-    # Table, not a listing: deep paths run off the terminal, so the path
-    # ellipsizes from the left, keeping the leaf.
     report.table_section(
         "Workspaces (top 10)",
         ["workspace", "conversations", "last activity"],
@@ -172,7 +164,7 @@ def cmd_status(args) -> int:
              fmt_timestamp(w.last_activity) or ""]
             for w in stats.top_workspaces
         ],
-        keep_tail=["workspace"],  # a truncated path keeps its leaf
+        keep_tail=["workspace"],
     )
     report.lines_section("Models", list(stats.models))
     report.section(
@@ -308,8 +300,6 @@ def cmd_workspaces(args) -> int:
     from siftd.output.listing import print_definitions
     from siftd.output.theme import domain_styles
 
-    # Aligned workspace -> count listing; the conversation count joins the
-    # metric thread (consistent with query/peek and the status Workspaces section).
     ds = domain_styles()
     pairs = []
     for row in rows:
@@ -348,13 +338,11 @@ def cmd_path(args) -> int:
 
 
 def cmd_config_path(args) -> int:
-    """Show the config file path."""
     print(config_file())
     return 0
 
 
 def cmd_config_tag_prefixes(args) -> int:
-    """Show the resolved tag-prefix convention table."""
     from siftd.config import get_tag_prefixes
 
     prefixes = get_tag_prefixes()
@@ -366,17 +354,11 @@ def cmd_config_tag_prefixes(args) -> int:
         return 0
     from siftd.output.listing import print_definitions
 
-    # Sorted name → prefix mapping, one aligned pair per line.
     print_definitions([(name, prefixes[name]) for name in sorted(prefixes)])
     return 0
 
 
 def cmd_config_get(args) -> int:
-    """Get a config value; falls back to the schema default when unset.
-
-    The default prints with a visible ``(default)`` marker on a TTY only, so a
-    script reading the output doesn't have to strip it.
-    """
     import sys
 
     from siftd.config import get_config, get_schema_default
@@ -400,7 +382,6 @@ def cmd_config_get(args) -> int:
 
 
 def cmd_config_set(args) -> int:
-    """Set a config value."""
     from siftd.config import get_config, set_config
 
     try:
@@ -408,14 +389,12 @@ def cmd_config_set(args) -> int:
     except ValueError as exc:
         status.error(str(exc))
         return 1
-    # Re-read to show stored value (confirms type coercion)
     stored = get_config(args.key)
     status.confirm(f"Set {args.key} = {stored}")
     return 0
 
 
 def cmd_config_append(args) -> int:
-    """Append a value to a list-valued config key."""
     from siftd.config import append_config_list
 
     try:
@@ -431,7 +410,6 @@ def cmd_config_append(args) -> int:
 
 
 def cmd_config_remove(args) -> int:
-    """Remove a value from a list-valued config key."""
     from siftd.config import remove_config_list
 
     try:
@@ -447,7 +425,6 @@ def cmd_config_remove(args) -> int:
 
 
 def cmd_config(args) -> int:
-    """Show the full config file (``siftd config`` with no subcommand)."""
     from siftd.config import _validate_config, load_config
 
     path = config_file()
@@ -519,7 +496,6 @@ def cmd_adapters(args) -> int:
         ]
         for a in adapters
     ]
-    # Narrow terminals drop mirror/origin/tier first; name and locations stay.
     print_table(
         ["name", "origin", "tier", "locations", "mirror"],
         str_rows,
@@ -536,12 +512,6 @@ def cmd_adapters(args) -> int:
 
 
 def build_meta_parser(subparsers) -> None:
-    """Add 'config' and 'adapters' subparsers.
-
-    Each 'config' action (get/set/path/append/remove/tag-prefixes) is its own
-    subparser, so a missing 'key'/'value' is a normal argparse usage error.
-    Bare 'siftd config' falls through to cmd_config (dumps the whole file).
-    """
     # config
     p_config = subparsers.add_parser(
         "config",

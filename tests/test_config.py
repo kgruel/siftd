@@ -160,13 +160,6 @@ class TestSchema:
         assert list(_iter_config_items("not a dict")) == []
 
     def test_validate_warns(self, caplog):
-        """Validation cautions are logged, not printed.
-
-        ``config`` is a utilities-layer module: it may not import the status
-        vocabulary, and a raw write would tear an in-place progress frame. The
-        CLI's ``siftd`` handler puts these records on stderr; the live region
-        holds them until its frame is deposited.
-        """
         doc = tomlkit.parse('unknown_key = "v"\n[query]\nlimit = "x"\n')
         with caplog.at_level("WARNING", logger="siftd.config"):
             _validate_config(doc)
@@ -179,10 +172,6 @@ class TestSchema:
         assert caplog.records == []
 
     def test_validate_does_not_warn_on_siftds_own_sync_state_keys(self, capsys):
-        """P4: the cursor keys update_last_push/pull/sent write
-        (config_sync._update_cursor's '<key>_filters' sibling) must be in the
-        schema, or every 'siftd db push/pull' to a configured remote prints a
-        spurious 'Unknown config key' warning about a key siftd itself wrote."""
         doc = tomlkit.parse(
             "[sync.remotes.homelab]\n"
             'host = "alcove"\n'
@@ -201,7 +190,7 @@ class TestSchema:
         from siftd.config import get_schema_default
 
         assert get_schema_default("ui.theme") == "auto"
-        assert get_schema_default("embed.backend") is None  # known key, no default
+        assert get_schema_default("embed.backend") is None
         assert get_schema_default("totally.unknown.key") is None
 
     def test_ensure_parent(self):
@@ -225,7 +214,6 @@ class TestConfigCRUD:
         _w(config_dir, "invalid [ toml")
         with caplog.at_level("WARNING", logger="siftd.config"):
             assert len(load_config()) == 0
-        # Logged rather than printed (see TestSchema.test_validate_warns).
         assert any("Invalid config file" in r.getMessage() for r in caplog.records)
 
     @pytest.mark.parametrize("key,expected", [

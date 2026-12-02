@@ -775,13 +775,6 @@ class TestTerminalRenderSearch:
         assert "error" in output
 
     def test_caveats_are_not_written_onto_the_terminal_answer(self):
-        """Caveats are narration: the CLI replays them with status.caveats (stderr).
-
-        The terminal block used to append "note: …" lines to stdout while every
-        other surface (query, the empty-result branch of search itself) routed
-        the same findings through the status vocabulary. The block now carries
-        results only; json/markdown keep their caveats in-band.
-        """
         from siftd.doctor.checks import Finding
         from siftd.output.terminal_fmt import render_search
 
@@ -1584,7 +1577,6 @@ class TestRenderPeekListBlock:
         assert "+1 agents" in text
 
     def test_single_exchange_is_singular(self):
-        """I6: a session with exactly one exchange reads '1 exchange', not '1 exchanges'."""
         from siftd.output.painted_bridge import render_peek_list_block
 
         info = FakePeekInfo(last_activity=0.0, exchange_count=1)

@@ -61,15 +61,6 @@ def run_siftd(*args: str) -> str:
     # Set fixed terminal width for consistent argparse formatting
     env = os.environ.copy()
     env["COLUMNS"] = "80"
-    # The autouse DB sandbox sets XDG_DATA_HOME (and the config sandbox sets
-    # XDG_CONFIG_HOME) to throwaway, per-test tmp dirs so no test touches the
-    # real database/config. --help is display-only (it never opens either), but
-    # it *renders* both defaults — db_path() in --db's help, config_file() in the
-    # root footer's config pointer — so drop both sandbox overrides here to keep
-    # the rendered defaults at the canonical ~/.local/share/siftd/siftd.db and
-    # ~/.config/siftd/config.toml, which the HOME→~ normalization expects. Left
-    # un-popped, XDG_CONFIG_HOME's throwaway path varies by test run (a fresh
-    # tmp_path every time), making the snapshot nondeterministic.
     env.pop("XDG_DATA_HOME", None)
     env.pop("XDG_CONFIG_HOME", None)
     result = subprocess.run(

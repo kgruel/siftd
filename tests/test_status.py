@@ -90,11 +90,10 @@ def test_unicode_glyph_and_color_on_a_tty(monkeypatch):
     from painted import ASCII_ICONS, use_icons
 
     buf = _FakeTTY()
-    # stdout is redirected, so CLI startup selected ASCII as the ambient set.
     with use_icons(ASCII_ICONS):
         status.info("ok", stream=buf)
     text = buf.getvalue()
-    assert "ℹ" in text  # Unicode glyph, not the ambient ASCII fallback
+    assert "ℹ" in text
     assert "ok" in text
     assert "\x1b[" in text  # color applied for a TTY stream
 
@@ -131,11 +130,7 @@ def test_severity_mark_resolves_the_glyph_to_a_palette_style():
     assert severity_mark("warning", as_ascii=True)[0] == "!"
 
 
-# --- interruption -----------------------------------------------------------
-
-
 def test_interrupted_says_so_on_stderr(capsys):
-    """Ctrl+C is reported, not silent: exit 130 alone looked like a clean finish."""
     status.interrupted()
     out, err = capsys.readouterr()
     assert "Interrupted." in err
@@ -143,7 +138,6 @@ def test_interrupted_says_so_on_stderr(capsys):
 
 
 def _interrupt_under(provider):
-    """Raise a Ctrl+C inside an interrupt_hint block, as a command would."""
     try:
         with status.interrupt_hint(provider):
             raise KeyboardInterrupt
@@ -158,7 +152,6 @@ def test_interrupted_carries_the_hint_resolved_as_the_interrupt_passed(capsys):
 
 
 def test_a_hint_provider_with_nothing_true_to_say_stays_silent(capsys):
-    """A resume claim is only made when it is true (push: a window was delivered)."""
     _interrupt_under(lambda: None)
     status.interrupted()
     err = capsys.readouterr().err
@@ -177,5 +170,5 @@ def test_the_hint_is_consumed_once(capsys):
     _interrupt_under(lambda: "resumable")
     status.interrupted()
     capsys.readouterr()
-    status.interrupted()  # a later, unrelated interrupt must not inherit it
+    status.interrupted()
     assert "resumable" not in capsys.readouterr().err

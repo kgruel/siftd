@@ -182,14 +182,14 @@ class TestWindowPhases:
         p = _PushProgress(seen.append, windows_total=2)
         p.phase("slicing")
         assert seen[-1].message == "slicing"
-        assert seen[-1].terminal is False  # phases ride the throttle
+        assert seen[-1].terminal is False
         p.uploading(50, 200)
         assert seen[-1].message == "uploading 25%"
         p.window_done(10, 200)
-        assert seen[-1].message is None  # a finished window has no phase
+        assert seen[-1].message is None
         p.phase("remote merging")
         p.done()
-        assert seen[-1].message is None  # the resolved frame carries no phase
+        assert seen[-1].message is None
 
     def test_bytes_tally_marks_its_unit(self):
         from siftd.domain.progress import ByteCount
@@ -198,7 +198,7 @@ class TestWindowPhases:
         p = _PushProgress(seen.append, windows_total=1)
         p.window_done(1, 1216548864)
         value = seen[-1].tally["bytes"]
-        assert value == 1216548864  # still an int for arithmetic/equality
+        assert value == 1216548864
         assert isinstance(value, ByteCount)
 
     def test_streamed_body_reports_upload_then_remote_merging(self, tmp_path):

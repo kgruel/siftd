@@ -1481,7 +1481,6 @@ class TestEmbeddingsStaleProducer:
         assert _is_search_view_for_render(op) is False
 
 
-
 class TestPendingTagsProducer:
     """Tests for the pending-tags producer.
 
@@ -2140,8 +2139,6 @@ class TestSearchModeDegradedProducer:
         from siftd.api.search import search_view
         from siftd.domain.search_types import SearchChunk
 
-        # The nudge is gated on embeddings actually being unavailable (I7); the
-        # explicit-choice half is covered in tests/test_index_remedy.py.
         monkeypatch.setattr(
             "siftd.embeddings.availability.embeddings_available", lambda: False
         )

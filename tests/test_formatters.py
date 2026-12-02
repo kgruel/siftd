@@ -625,8 +625,6 @@ def render_detail(turns, fidelity, **context):
         # Should only have the 3 builtins, not the invalid dropin
         names = [p.name for p in plugins]
         assert "invalid" not in names
-        # The caution is logged (stderr via the CLI handler), not printed: a raw
-        # write would tear a live frame and could not be silenced.
         assert any("missing" in r.getMessage() for r in caplog.records)
 
     def test_skip_underscore_files(self, tmp_path):

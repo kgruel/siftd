@@ -34,8 +34,8 @@ class _StderrHandler(logging.StreamHandler):
     swap (pytest's capture, a redirect) leaves it writing to a stale object.
     """
 
-    @property  # type: ignore[override]
-    def stream(self):  # noqa: D102
+    @property
+    def stream(self):
         return sys.stderr
 
     @stream.setter
@@ -231,7 +231,6 @@ def _render_version() -> None:
     p = current_palette()
     ds = domain_styles()
     dash = " - " if as_ascii else " — "
-    # The capability line's separator degrades the same way the sentence's dash.
     bullet = " - " if as_ascii else " · "
 
     sentence = row_line([
@@ -341,7 +340,6 @@ def _prescan_color_flag(argv: list[str]) -> str | None:
 
 
 def _resolve_ascii_override() -> bool | None:
-    """``SIFTD_ASCII`` env, then ``ui.ascii`` config — first set wins; else ``None`` (auto-detect)."""
     import os
 
     env = os.environ.get("SIFTD_ASCII")
@@ -361,7 +359,6 @@ def _run_cli(argv) -> int:
     _relax_output_encoding()
     from siftd.output.terminal import set_ascii_override, set_color_override
 
-    # Resolve before argparse can render help or version and exit.
     set_color_override(_prescan_color_flag(argv if argv is not None else sys.argv[1:]))
     set_ascii_override(_resolve_ascii_override())
 
@@ -371,7 +368,6 @@ def _run_cli(argv) -> int:
     from siftd.output.theme import resolve_theme
 
     use_theme(resolve_theme(get_config("ui.theme")))
-    # This ambient IconSet is for stdout; stderr surfaces pick their own glyphs.
     from siftd.output.terminal import prefers_ascii
 
     if prefers_ascii():

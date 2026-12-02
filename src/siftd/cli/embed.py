@@ -42,8 +42,6 @@ def cmd_embed(args) -> int:
         return 1
 
     from siftd.api import build_index
-
-    # A determinate chunks done/total bar on a Unicode TTY, plain lines when piped.
     from siftd.output.progress_view import ProgressConsumer
 
     started = perf_counter()
@@ -135,7 +133,6 @@ def _embed_status(args, db: Path, embed_db: Path) -> int:
         status.info("Run 'siftd embed' to build the index.")
         return 0
 
-    # --status renders what index_compat_issues decided (one remedy source).
     for issue in report.compat:
         emit = status.info if issue.remedy.severity == "info" else status.warning
         emit(issue.message, hint=issue.hint)

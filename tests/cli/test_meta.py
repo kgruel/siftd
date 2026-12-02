@@ -78,7 +78,6 @@ def test_cmd_config_path_get_set(monkeypatch, capsys):
 
     assert cmd_config_path(_args()) == 0
 
-    # Unset key with no schema default (e.g. an unknown key) still errors.
     monkeypatch.setattr("siftd.config.get_config", lambda key: None)
     monkeypatch.setattr("siftd.config.get_schema_default", lambda key: None)
     assert cmd_config_get(_args(key="x.y")) == 1
@@ -99,8 +98,6 @@ def test_cmd_config_get_db_path_uses_the_xdg_default(tmp_path, monkeypatch, caps
 
 
 def test_cmd_config_get_falls_back_to_schema_default(monkeypatch, capsys):
-    """P4: an unset key with a schema default answers with that default rather
-    than erroring — marked '(default)' on a TTY, plain when piped (scriptable)."""
     monkeypatch.setattr("siftd.config.get_config", lambda key: None)
     monkeypatch.setattr("siftd.config.get_schema_default", lambda key: "siftd")
 
@@ -114,8 +111,6 @@ def test_cmd_config_get_falls_back_to_schema_default(monkeypatch, capsys):
 
 
 def test_config_get_missing_key_is_an_argparse_error(capsys):
-    """Bullet 5 / I3: 'siftd config get' with no key is a standard argparse usage
-    error (exit 2, 'usage: ...' on stderr), not a hand-printed 'Usage:' line."""
     import pytest
 
     from siftd.cli import main
@@ -253,12 +248,6 @@ def test_adapters_argparse_parse_through(monkeypatch, capsys):
 
 
 def test_cmd_status_harness_descriptor_omits_none(monkeypatch, tmp_path, capsys):
-    """I6: an adapter with no recorded log_format must not print 'None'.
-
-    Also: the terminal labels say "Adapters" (the term the rest of the CLI
-    uses), not "Harnesses" — the JSON wire shape (counts.harnesses /
-    'harnesses' key) is unrelated and unchanged.
-    """
     stats = _stats_obj(tmp_path)
     stats.harnesses = [
         SimpleNamespace(name="chatgpt_web", source="openai", log_format=None),
@@ -334,8 +323,6 @@ def test_status_and_workspaces_remaining_branches(monkeypatch, tmp_path, capsys)
 
 
 def test_config_and_adapters_remaining_branches(monkeypatch, tmp_path, capsys):
-    # config validation errors (missing key/value is now an argparse-level
-    # concern — see test_config_get_missing_key_is_an_argparse_error)
     monkeypatch.setattr("siftd.config.set_config", lambda k, v: (_ for _ in ()).throw(ValueError("bad")))
     assert cmd_config_set(_args(key="a", value="b")) == 1
 
