@@ -29,6 +29,20 @@ test('everything fits on a wide pan, and nothing is folded', () => {
   expect(f).toEqual({ viaShown: 5, viaMore: 0, byShown: 5, byMore: 0, shareBar: 168 });
 });
 
+test('an exactly fitting share replaces the folded count', () => {
+  const via = [share('A', 1)];
+  const names = { via: 1, by: 0 };
+  const stripAndBar = 20 + 2 * 12 + 168 + 6 + 28;
+  const button = 13 + 6 + 12 * (1434 / 2048) + 6 + 7.15;
+  const width = stripAndBar + button;
+  expect(fitShares(via, [], width - 0.01, names)).toEqual({
+    viaShown: 0, viaMore: 1, byShown: 0, byMore: 0, shareBar: 168,
+  });
+  expect(fitShares(via, [], width, names)).toEqual({
+    viaShown: 1, viaMore: 0, byShown: 0, byMore: 0, shareBar: 168,
+  });
+});
+
 test('the lines take turns, keep their largest, and say how many names are left', () => {
   const f = fitShares(realVia, realBy, 1100, { via: 5, by: 5 });
   expect(f.viaShown).toBeGreaterThan(0);

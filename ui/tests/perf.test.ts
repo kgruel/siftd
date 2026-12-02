@@ -3,7 +3,7 @@
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { LOUPE_W, LOUPE_ZONE, SHED_AWAKE, loupeLeft, resetDraw, shedsByCount } from '../lib/field/draw';
-import { LOUPE_R, resetLens } from '../lib/field/lens';
+import { resetLens } from '../lib/field/lens';
 import { DIAMOND, FIELD, blankTargets, keepTargets, resetTargets, type Targets } from '../lib/field/store';
 import { resetSim } from '../lib/field/sim';
 import { drawField } from '../lib/field';
@@ -23,14 +23,13 @@ group('the loupe has a canvas of its own, moved only when the pointer leaves its
   });
 
   test('the loupe, its reveal\'s soft ends and a ring always lie inside it', () => {
-    let lx = 0;
-    for (let x = 102; x < 1412; x += 7) {
-      lx = loupeLeft(lx, x, 1440);
-      expect(x - LOUPE_R - 18 - 6).toBeGreaterThanOrEqual(Math.min(lx, x - LOUPE_R - 24));
-      if (lx > 0 && lx < 1440 - LOUPE_W) {
-        expect(x - LOUPE_R - 18).toBeGreaterThanOrEqual(lx);
-        expect(x + LOUPE_R + 18).toBeLessThanOrEqual(lx + LOUPE_W);
-      }
+    const viewport = 1440;
+    const reach = 90 + 18 + 6;
+    let left = 0;
+    for (let x = 0; x <= viewport; x++) {
+      left = loupeLeft(left, x, viewport);
+      expect(left).toBeLessThanOrEqual(Math.max(0, x - reach));
+      expect(left + 480).toBeGreaterThanOrEqual(Math.min(viewport, x + reach));
     }
   });
 

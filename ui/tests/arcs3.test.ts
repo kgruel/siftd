@@ -343,21 +343,42 @@ group('R6: light in the dark', () => {
     for (const dark of [false, true]) {
       resetDraw(); resetGhosts();
       const strokes: { style: string; op: string }[] = [];
+      const rings: { x: number; y: number; style: string; op: string }[] = [];
       const state: Record<string, unknown> = { fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1, globalCompositeOperation: 'source-over', lineCap: 'butt', lineJoin: 'miter', shadowBlur: 0, shadowColor: '' };
       const ctx: any = new Proxy(state, {
-        get(o, k) { if (k in o) return (o as any)[k]; return (...a: unknown[]) => { if (k === 'stroke') strokes.push({ style: String(o.strokeStyle), op: String(o.globalCompositeOperation) }); void a; }; },
+        get(o, k) {
+          if (k in o) return o[k as string];
+          if (k === 'createImageData' || k === 'measureText') return undefined;
+          const stroke = () => ({ style: String(o.strokeStyle), op: String(o.globalCompositeOperation) });
+          if (k === 'stroke') return () => { strokes.push(stroke()); };
+          if (k === 'arc') return (x: number, y: number) => { rings.push({ x, y, ...stroke() }); };
+          if (['beginPath', 'bezierCurveTo', 'clearRect', 'clip', 'fill', 'fillRect', 'fillText', 'lineTo',
+            'moveTo', 'restore', 'save', 'setLineDash'].includes(String(k))) return () => {};
+          throw new Error(`Unexpected canvas method: ${String(k)}`);
+        },
         set(o, k, v) { if (k === 'fillStyle' && v === 'currentColor') v = dark ? '#eaf0f6' : '#131f2e'; (o as any)[k] = v; return true; },
       });
       const frame = (time: number, cause = 'args') => ({ time, mounted: 0, cause, causes: [cause], width: 1440, height: 848, pixelWidth: 1440, pixelHeight: 848, scale: 1 }) as any;
       const t = split(0, 600);
       drawField('fieldFly', [t.seq, true, -1, -1, false, -1, '', '', -1, ''], ctx, frame(0, 'mount'));
       strokes.length = 0;
+      rings.length = 0;
       drawField('fieldFly', [t.seq, true, -1, -1, false, -1, '', '', 0, ''], ctx, frame(16));
       const P = paint(dark), tints = P.tint.map((h) => h.toLowerCase()), ores = P.ore.map((h) => h.toLowerCase());
       const rgbOf = (h: string) => `${parseInt(h.slice(1, 3), 16)}, ${parseInt(h.slice(3, 5), 16)}, ${parseInt(h.slice(5, 7), 16)}`;
       const ghostly = strokes.filter((s) => (dark ? tints : ores).some((h) => s.style.includes(rgbOf(h))));
       expect(ghostly.length).toBeGreaterThan(4);
       for (const s of ghostly) expect(s.op).toBe(dark ? 'lighter' : 'source-over');
+      const inks = dark ? tints : ores;
+      const g = ghostsOf(t, 0);
+      const expectedRings = range(0, g.n).filter((q) => g.own[q]).map((q) =>
+        `${g.bx[q]},${g.by[q]}:${rgbOf(inks[t.c[g.i[q]!]!]!)}`);
+      expect(new Set(expectedRings.map((ring) => ring.split(':')[1])).size).toBeGreaterThan(1);
+      const actualRings = rings.map(({ x, y, style, op }) => {
+        expect(op).toBe(dark ? 'lighter' : 'source-over');
+        return `${x},${y}:${style.match(/^rgba\((\d+, \d+, \d+),/)?.[1]}`;
+      });
+      expect(actualRings.sort()).toEqual(expectedRings.sort());
       // In the dark nothing ghostly is drawn in the ore (the brown smoke).
       if (dark) expect(strokes.filter((s) => ores.some((h) => s.style.includes(rgbOf(h))) && s.op === 'lighter').length).toBe(0);
     }

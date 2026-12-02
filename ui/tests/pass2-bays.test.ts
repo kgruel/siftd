@@ -4,6 +4,8 @@ import { describe as group, expect, test } from 'bun:test';
 import { BAY_BEADS, BAY_TOP, HOPPER, MOUND_ROOM, PLATE_SLIDE, READ_H, SCREEN, TALUS_FILL, type Item } from '../lib/table';
 import { DRAFT, FIELD, HELD, JEWEL, MERGED, type Targets } from '../lib/field/store';
 import { crestAt, extentAt } from '../lib/field/strata';
+import { retarget } from '../lib/field/sim';
+import { fieldProbe } from '../lib/field/sources';
 import { money, readoutOf } from '../lib/sift';
 import { conv } from './fixtures';
 import { dearest, inGrid, lay, range, stackOf, targets, world } from './pass2-kit';
@@ -48,7 +50,9 @@ group('the threshold between beads and sediment', () => {
     const items = world(900);
     const band = items.map((_, i) => (i < 10 ? 0 : i < 60 ? 1 : 2));
     const { t } = lay(items, { committed: 2, band, stack: 'a|b' });
-    expect(t.bays.map((b, k) => `${k}:${b.mode}:${b.held}`).join(',')).toBe('0:beads:10,1:strata:50');
+    retarget(t, true, 0);
+
+    expect(fieldProbe([0], {} as never, {} as never)).toMatchObject({ bays: '0:beads:10,1:strata:50' });
   });
 });
 
@@ -376,6 +380,16 @@ group('the plate', () => {
         expect(t.y[i]! + t.r[i]!).toBeLessThanOrEqual(floor);
       }
     }
+  });
+
+  test('two beads at the same cost sit beside each other', () => {
+    const items = world(4).map((item, i) => ({ ...item, cost: [1, 1, 0.1, 10][i]! }));
+    const { t } = lay(items, { arrange: 'plate', committed: 1, stack: 'q', band: [0, 0, 1, 1] });
+
+    expect(t.bays[0]!.mode).toBe('beads');
+    expect(t.y[0]).toBeCloseTo(costHeight(t, 1), 4);
+    expect(t.y[1]).toBe(t.y[0]);
+    expect(Math.abs(t.x[0]! - t.x[1]!)).toBeGreaterThanOrEqual(t.r[0]! + t.r[1]!);
   });
 
   test('a large catch: at most 12 jewels, exactly the costliest, at their true cost height, outside the drift; the rest merged inside it', () => {
