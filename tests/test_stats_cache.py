@@ -227,29 +227,37 @@ class TestInMemoryStatsCache:
             reader.close()
 
     def test_economy_is_cached_per_owner_and_scope_until_a_write(self, tmp_path, monkeypatch):
-        """``GET /api/v1/stats/economy`` reads through the same witnessed cache as stats."""
-        from siftd.api import stats as stats_api
+        from siftd.api.stats import get_cached_economy
         from siftd.storage.sqlite import get_or_create_harness, get_or_create_workspace, insert_conversation
 
         db = tmp_path / "economy.db"
         make_db(db, conversations=[{"external_id": "c1"}])
-        calls: list[tuple] = []
-        real = stats_api.get_economy
+        connect = sqlite3.connect
+        database_opens = []
 
-        def counting(*, db_path=None, owner=None, model_name=None, workspace_id=None):
-            calls.append((owner, model_name))
-            return real(db_path=db_path, owner=owner, model_name=model_name, workspace_id=workspace_id)
+        def count_opens(database, *args, **kwargs):
+            database_opens.append(database)
+            return connect(database, *args, **kwargs)
 
-        monkeypatch.setattr("siftd.api.stats.get_economy", counting)
-        first = stats_api.get_cached_economy(db)
-        assert stats_api.get_cached_economy(db) is first
-        scoped = stats_api.get_cached_economy(db, model_name="m")
-        alice = stats_api.get_cached_economy(db, owner="alice")
-        assert scoped is not first and alice is not first
-        assert stats_api.get_cached_economy(db, model_name="m") is scoped
-        assert calls == [(None, None), (None, "m"), ("alice", None)]
+        def count(**scope):
+            return get_cached_economy(db, **scope).usage.total_conversations
 
-        reader = open_database(db, read_only=True)  # the commit stays in the WAL, as under serve
+        def assert_cached_counts(total):
+            archive = count()
+            assert archive == total
+            assert count(owner="alice") == 0
+            assert count(model_name="test-model") == 1
+            opens = len(database_opens)
+            assert opens
+            assert count() == total
+            assert count(owner="alice") == 0
+            assert count(model_name="test-model") == 1
+            assert len(database_opens) == opens
+
+        monkeypatch.setattr(sqlite3, "connect", count_opens)
+        assert_cached_counts(1)
+
+        reader = open_database(db, read_only=True)
         try:
             writer = open_database(db)
             try:
@@ -259,14 +267,13 @@ class TestInMemoryStatsCache:
                 writer.commit()
             finally:
                 writer.close()
-            after = stats_api.get_cached_economy(db)
+            assert_cached_counts(2)
+            invalidate_stats_cache(db)
+            opens = len(database_opens)
+            assert count() == 2
+            assert len(database_opens) > opens
         finally:
             reader.close()
-        assert after is not first and calls[-1] == (None, None)
-        # Storing the fresh answer dropped the answers the write outdated.
-        assert {k[3] for k in stats_api._stats_cache if k[2] == "economy"} == {(None, None)}
-        invalidate_stats_cache(db)
-        assert not stats_api._stats_cache
 
     def test_write_mid_sweep_is_not_certified_fresh(self, tmp_path, monkeypatch):
         db = tmp_path / "race.db"

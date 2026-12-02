@@ -7,11 +7,9 @@ import pytest
 from siftd.api.conversations import _HAS_PREAMBLE_SET_SQL, _HAS_PREAMBLE_SQL
 from siftd.storage.economy import WHOLE_ARCHIVE_AT
 from siftd.storage.queries import (
-    _keep_opening,
     fetch_opening_prompt_texts,
     fetch_tool_call_tag_counts,
 )
-from siftd.storage.sql_helpers import batched_in_query, event_order
 from siftd.storage.sqlite import (
     create_database,
     get_or_create_harness,
@@ -26,18 +24,6 @@ from siftd.storage.sqlite import (
 )
 from siftd.storage.tags import apply_tag, get_or_create_tag
 from siftd.storage.usage_rollup import rebuild_rollups
-
-
-# The opening as it was read before the two-step form: one pick per conversation, over every prompt.
-_OPENING_PICK = (
-    "SELECT c.id AS conversation_id,"
-    " (SELECT substr(json_extract(x.content, '$.text'), 1, ?) FROM event_content x"
-    "   WHERE x.id = (SELECT ec.id FROM events f"
-    "     JOIN event_content ec ON ec.event_id = f.id"
-    "     WHERE f.conversation_id = c.id AND f.kind = 'prompt' AND ec.block_type = 'text'"
-    f"     ORDER BY {event_order('f')}, ec.block_index LIMIT 1)) AS text"
-    " FROM conversations c WHERE c.id IN ({placeholders})"
-)
 
 
 def _text(s):
@@ -138,15 +124,18 @@ def test_tag_counts_drop_conversations_outside_the_ask(conn):
     assert fetch_tool_call_tag_counts(conn, _padded(only, WHOLE_ARCHIVE_AT)) == {}
 
 
-@pytest.mark.parametrize("max_chars,read_chars", [(240, None), (None, 4000), (10, 8), (240, 5)])
-def test_openings_two_step_equals_the_per_conversation_pick(conn, max_chars, read_chars):
-    ids = list(conn.ids.values())
-    window = read_chars if read_chars is not None else (max_chars or 240) * 4
-    oracle: dict[str, str] = {}
-    for row in batched_in_query(conn, _OPENING_PICK, ids, prefix_params=(window,)):
-        _keep_opening(oracle, row["conversation_id"], row["text"], max_chars)
-    got = fetch_opening_prompt_texts(conn, ids, max_chars=max_chars, read_chars=read_chars)
-    assert got == oracle
+@pytest.mark.parametrize(
+    "max_chars,read_chars,expected",
+    [
+        (240, None, {"plain": "hello there", "imagefirst": "second prompt", "long": "word " * 47 + "word…"}),
+        (None, 4000, {"plain": "hello there", "imagefirst": "second prompt", "long": "word " * 199 + "word"}),
+        (10, 8, {"plain": "hello", "imagefirst": "second p", "long": "word wor"}),
+        (240, 5, {"plain": "hel", "imagefirst": "secon", "long": "word"}),
+    ],
+)
+def test_openings_obey_cut_and_read_limits(conn, max_chars, read_chars, expected):
+    got = fetch_opening_prompt_texts(conn, list(conn.ids.values()), max_chars=max_chars, read_chars=read_chars)
+    assert got == {conn.ids[name]: text for name, text in expected.items()}
 
 
 def test_openings_awkward_cases(conn):

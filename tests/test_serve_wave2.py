@@ -136,7 +136,11 @@ class TestRelated:
         assert body["id"] == cid and body["status"] == "ready" and len(body["related"]) == 12
         assert body["basis"] == "conversation-mean-centred" and body["dropped"] == {"duplicate": 0}
         assert all(list(row) == ["id", "score", "kin"] for row in body["related"])
-        assert {row["kin"] for row in body["related"]} - {None} <= {"parent", "sibling"}
+        assert {row["id"]: row["kin"] for row in body["related"] if row["kin"]} == {
+            archive.ids["lighthouse0"]: "parent",
+            archive.ids["lighthouse2"]: "sibling",
+            archive.ids["lighthouse3"]: "sibling",
+        }
         short = client.get(f"/api/v1/conversations/{cid}/related", params={"n": 3, "kin": "exclude"}).json()
         assert len(short["related"]) == 3 and all(row["kin"] is None for row in short["related"])
 
@@ -191,12 +195,25 @@ class TestSearchLog:
         monkeypatch.setattr("siftd.config.get_search_log_enabled", lambda: True)
 
     def test_log_false_runs_the_search_and_records_nothing(self, archive, client):
+        from contextlib import closing
+
+        from siftd.storage.fts import rebuild_fts_index
+
         before = _rows(archive.db, "search_events")
+        unindexed = client.get("/api/v1/search", params={"q": "lamp", "mode": "fts"})
+        assert unindexed.status_code == 200 and unindexed.json()["results"] == []
+        assert _rows(archive.db, "search_events") == before + 1
+
+        with closing(open_database(archive.db)) as conn:
+            rebuild_fts_index(conn)
+            conn.commit()
         r = client.get("/api/v1/search", params={"q": "lamp", "mode": "fts", "log": "false"})
         assert r.status_code == 200
-        assert _rows(archive.db, "search_events") == before
-        assert client.get("/api/v1/search", params={"q": "lamp", "mode": "fts"}).status_code == 200
+        result_ids = {row["conversation_id"] for row in r.json()["results"]}
+        assert archive.ids["lighthouse0"] in result_ids
         assert _rows(archive.db, "search_events") == before + 1
+        assert client.get("/api/v1/search", params={"q": "lamp", "mode": "fts"}).status_code == 200
+        assert _rows(archive.db, "search_events") == before + 2
 
     def test_a_windowed_refetch_is_not_another_open(self, archive, client):
         from siftd.storage.search_log import SearchEventFingerprint, record_search

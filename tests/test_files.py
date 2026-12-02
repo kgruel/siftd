@@ -68,18 +68,20 @@ def test_a_conversation_that_worked_through_the_shell_says_its_files_are_not_kno
     assert r.coverage.note == "which files it touched is not recorded: codex_cli worked through 1 shell command"
 
 
-def _conversation(arch, name: str, harness_of: str, calls: list[tuple[str, dict]]) -> str:
+def _conversation(
+    arch, name: str, harness_of: str, calls: list[tuple[str, dict]], *, day: str = "2026-11-21",
+) -> str:
     """A new conversation of ``harness_of``'s harness: one prompt, one response making ``calls``."""
     conn = open_database(arch.db)
     harness, ws = conn.execute(
         "SELECT harness_id, workspace_id FROM conversations WHERE id = ?", (arch.ids[harness_of],),
     ).fetchone()
-    cid = insert_conversation(conn, f"x::{name}", harness, ws, "2026-11-21T10:00:00Z")
-    pid = insert_prompt(conn, cid, f"p-{name}", "2026-11-21T10:00:00Z")
-    rid = insert_response(conn, cid, pid, None, None, f"r-{name}", "2026-11-21T10:00:05Z")
+    cid = insert_conversation(conn, f"x::{name}", harness, ws, f"{day}T10:00:00Z")
+    pid = insert_prompt(conn, cid, f"p-{name}", f"{day}T10:00:00Z")
+    rid = insert_response(conn, cid, pid, None, None, f"r-{name}", f"{day}T10:00:05Z")
     for k, (tool, payload) in enumerate(calls):
         insert_tool_call(conn, rid, cid, get_or_create_tool(conn, tool), f"t-{name}-{k}", json.dumps(payload), None,
-                         "success", f"2026-11-21T10:00:0{6 + k}Z")
+                         "success", f"{day}T10:00:{6 + k:02d}Z")
     conn.commit()
     conn.close()
     return cid
@@ -118,14 +120,22 @@ def test_a_conversation_that_called_nothing_touched_nothing(archive):
 
 
 def test_the_shared_list_ranks_by_files_shared_then_recency(archive):
+    wick = "/home/u/alpha/wick.md"
+    overlap = _conversation(
+        archive, "overlap", "lighthouse0",
+        [("file.read", {"file_path": LAMP}), ("file.read", {"file_path": wick})],
+        day="2026-10-01",
+    )
     r = _files(archive, "lighthouse0")
     assert r.shared_status == "ready"
     shared = {s.id: s for s in r.shared}
     ids = archive.ids
     expected = {ids[f"lighthouse{n}"] for n in range(1, 9)} | {ids["compiler0"], ids["glacier0"]}
-    assert set(shared) == expected
-    assert all(s.files == 1 and s.paths == [LAMP] for s in r.shared)
-    stamps = [s.last_at for s in r.shared]
+    assert set(shared) == expected | {overlap}
+    first, *others = r.shared
+    assert (first.id, first.files, set(first.paths)) == (overlap, 2, {LAMP, wick})
+    assert all(s.files == 1 and s.paths == [LAMP] for s in others)
+    stamps = [s.last_at for s in others]
     assert stamps == sorted(stamps, reverse=True)
 
 

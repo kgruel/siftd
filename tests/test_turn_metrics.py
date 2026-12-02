@@ -96,6 +96,13 @@ def metrics_db(tmp_path):
     # codex input is cache-inclusive: 9,000 of these 10,000 were read from cache.
     response(cid, p, "c-r1", gpt, openai, "2024-02-03T10:00:05Z", 10_000, 600, 9_000)
 
+    cid = ids["collapsed"] = insert_conversation(conn, "claude_code::run", claude_h, ws, "2024-02-04T10:00:00Z")
+    p = prompt(cid, "run-p", "2024-02-04T10:00:00Z")
+    r = response(cid, p, "run-r", claude, anthropic, "2024-02-04T10:00:05Z", 10, 5)
+    for i, tag in enumerate((vcs, test_tag), start=6):
+        call = insert_tool_call(conn, r, cid, shell, f"run-t{i}", "{}", None, "success", f"2024-02-04T10:00:{i:02d}Z")
+        apply_tag(conn, "tool_call", call, tag)
+
     rebuild_rollups(conn)
     conn.commit()
     conn.close()
@@ -208,10 +215,7 @@ def test_tool_call_blocks_carry_their_element_tags_only_on_request(metrics_db):
 
 def test_a_collapsed_run_carries_the_union_of_its_calls_tags(metrics_db):
     path, ids = metrics_db
-    # Two failing-then-succeeding calls of one tool are two entries; collapse needs a run.
-    from siftd.api.conversations import ToolCallDetail, _collapse_tool_details
-
-    run = [ToolCallDetail("shell.execute", "success", tool_call_id=c, member_ids=[c]) for c in ("x", "y")]
-    (collapsed,) = _collapse_tool_details(run, collapse=True)
-    assert collapsed.count == 2 and collapsed.tool_call_id is None
-    assert collapsed.member_ids == ["x", "y"]
+    [turn] = _metrics(path, ids["collapsed"])["turns"]
+    [run] = [block for block in turn["narrative"] if block["type"] == "tool_call"]
+    assert run["count"] == 2
+    assert run["tags"] == ["shell:test", "shell:vcs"]

@@ -103,20 +103,36 @@ class TestCmdServe:
         assert rc == 0
         assert captured["auth_config"] == {"issuer": "https://idp"}
 
-    def test_ui_flag_is_forwarded_as_a_path(self, monkeypatch, tmp_path):
-        """--ui DIR reaches create_app as ui_dir; without it the kwarg is absent."""
-        from pathlib import Path
+    @pytest.mark.serve
+    def test_ui_flag_changes_the_root_page(self, monkeypatch, tmp_path, capsys):
+        pytest.importorskip("litestar")
+        uvicorn = pytest.importorskip("uvicorn")
+        from litestar.testing import TestClient
 
-        captured = {}
-        self._setup_serve_mocks(monkeypatch, tmp_path, captured)
-        args = SimpleNamespace(no_auth=True, host=None, port=None, db=None, ui=str(tmp_path / "dist"))
-        assert cmd_serve(args) == 0
-        assert captured["ui_dir"] == Path(tmp_path / "dist")
+        from siftd.cli import main
 
-        captured.clear()
-        args = SimpleNamespace(no_auth=True, host=None, port=None, db=None, ui=None)
-        assert cmd_serve(args) == 0
-        assert "ui_dir" not in captured
+        build = tmp_path / "dist"
+        build.mkdir()
+        shell = "<!doctype html><title>Test build</title>"
+        (build / "shell.html").write_text(shell)
+        (build / "routes.json").write_text('{"routes":[{"pattern":"/"}]}')
+        responses = []
+
+        def serve_once(app, *, host, port, log_level):
+            with TestClient(app) as client:
+                responses.append(client.get("/"))
+
+        monkeypatch.setattr(uvicorn, "run", serve_once)
+        args = ["--db", str(tmp_path / "team.db"), "serve", "--no-auth"]
+        assert main([*args, "--ui", str(build)]) == 0
+        assert main(args) == 0
+        prebuilt, default = responses
+        assert prebuilt.status_code == default.status_code == 200
+        assert prebuilt.text == shell
+        assert "siftd" in default.text and default.text != shell
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert str(build) in captured.err
 
     def test_removed_fts_rebuild_config_is_tolerated(self, monkeypatch, tmp_path):
         """A leftover `[serve] fts_rebuild` key starts serve and is not forwarded.

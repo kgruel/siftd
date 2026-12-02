@@ -7,7 +7,6 @@ import pytest
 from fakes.archive import TOPICS, build_archive, write_index
 
 from siftd.api import atlas as atlas_api
-from siftd.embeddings.atlas import WORD, tool_words
 from siftd.storage.embeddings import open_embeddings_db, set_meta
 
 
@@ -25,19 +24,6 @@ def archive(tmp_path):
 
 def _atlas(arch, **kwargs):
     return atlas_api.get_atlas(db_path=arch.db, embed_db=arch.embed_db, **kwargs)
-
-
-def _cold_surveys(monkeypatch) -> list[int]:
-    """Count cold surveys from here on."""
-    calls: list[int] = []
-    real = atlas_api._cold_survey
-
-    def counted(*args, **kwargs):
-        calls.append(1)
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(atlas_api, "_cold_survey", counted)
-    return calls
 
 
 class TestStatus:
@@ -114,10 +100,12 @@ class TestSurvey:
         assert len({p.name for p in a.places}) == 4
 
     def test_names_never_contain_a_tool_name(self, archive):
-        struck = tool_words(["file.read", "file.edit", "file.write", "read_file", "send_message", "shell.execute"])
-        for place in _atlas(archive).places:
-            words = set(WORD.findall(place.name)) | set(place.terms)
-            assert not words & (struck | {"update_goal"}), place.name
+        forbidden = {"file.read", "file.edit", "file.write", "read_file", "send_message", "shell.execute", "update_goal"}
+        places = _atlas(archive).places
+        assert places
+        for place in places:
+            words = set(place.name.split(" / ")) | set(place.terms)
+            assert words.isdisjoint(forbidden), place.name
 
     def test_neighbours_are_never_kin(self, archive):
         a = _atlas(archive)
@@ -136,14 +124,12 @@ class TestSurvey:
             }.get(member, (brood | {ids["lighthouse0"]}) - {member})
             assert not neighbours & kin, member
 
-    def test_the_same_index_gives_the_same_survey(self, archive, tmp_path, monkeypatch):
+    def test_the_same_index_gives_the_same_survey(self, archive, tmp_path):
         first = _atlas(archive)
         atlas_api.clear_atlas_cache()
         for f in (tmp_path / "_xdg_cache" / "siftd").glob("atlas-*"):
             f.unlink()
-        calls = _cold_surveys(monkeypatch)
         second = _atlas(archive)
-        assert calls == [1]
         for a in (first, second):
             a.layout.pop("surveyed_at")
         assert json.dumps(first.__dict__, default=lambda o: o.__dict__) == json.dumps(
@@ -153,23 +139,40 @@ class TestSurvey:
 
 class TestCache:
     def test_a_survey_is_reused_from_memory_and_then_from_its_file(self, archive, monkeypatch, tmp_path):
-        first = _atlas(archive)
-        calls = _cold_surveys(monkeypatch)
-        assert _atlas(archive) is first
-        atlas_api.clear_atlas_cache()
-        again = _atlas(archive)
-        assert calls == [] and again.x == first.x and again.layout == first.layout
-        names = sorted(f.name.split("-")[1] for f in (tmp_path / "_xdg_cache" / "siftd").glob("atlas-*"))
-        assert names == ["survey", "vectors"]
+        import sqlite3
 
-    def test_a_new_model_is_a_new_survey(self, archive, monkeypatch):
+        _add_unplaceable(archive)
         first = _atlas(archive)
-        calls = _cold_surveys(monkeypatch)
+        cache = tmp_path / "_xdg_cache" / "siftd"
+        [survey] = cache.glob("atlas-survey-*.json")
+        saved_at = survey.stat().st_mtime_ns
+        connect = sqlite3.connect
+        reads = []
+
+        def trace_database_reads(database, *args, **kwargs):
+            conn = connect(database, *args, **kwargs)
+            if str(archive.db) in str(database):
+                conn.set_trace_callback(reads.append)
+            return conn
+
+        monkeypatch.setattr(sqlite3, "connect", trace_database_reads)
+        assert _atlas(archive).layout == first.layout
+        assert not any("event_content" in statement.lower() for statement in reads)
+
+        atlas_api.clear_atlas_cache()
+        reads.clear()
+        again = _atlas(archive)
+        assert again.x == first.x and again.layout == first.layout
+        assert any("event_content" in statement.lower() for statement in reads)
+        assert survey.stat().st_mtime_ns == saved_at
+        assert list(cache.glob("atlas-vectors-*.npz"))
+
+    def test_a_new_model_is_a_new_survey(self, archive):
+        first = _atlas(archive)
         conn = open_embeddings_db(archive.embed_db)
         set_meta(conn, "model", "another/model")
         conn.close()
         second = _atlas(archive)
-        assert calls == [1]
         assert second.index["model"] == "another/model"
         assert second.layout["survey"] != first.layout["survey"]
 
@@ -366,12 +369,10 @@ class TestStandingSurvey:
         arch = build_archive(tmp_path, indexed=[n for n in _names() if n not in self.LATER])
         return arch, _atlas(arch)
 
-    def test_new_grains_join_their_place_and_old_ones_stay_put(self, tmp_path, monkeypatch):
+    def test_new_grains_join_their_place_and_old_ones_stay_put(self, tmp_path):
         arch, before = self._first(tmp_path)
-        calls = _cold_surveys(monkeypatch)
         write_index(arch.embed_db, arch, self.LATER)
         after = _atlas(arch)
-        assert calls == []
         assert after.layout["survey"] == before.layout["survey"]
         assert after.layout["placed_later"] == 6 and after.layout["surveyed_at"] == before.layout["surveyed_at"]
         was = {cid: (x, y, c) for cid, x, y, c in zip(before.ids, before.x, before.y, before.cluster, strict=True)}
@@ -387,14 +388,13 @@ class TestStandingSurvey:
         n = len(after.ids)
         assert len(after.nn) == 3 * n and all(-1 <= j < n for j in after.nn)
 
-    def test_the_standing_survey_is_kept_on_disk(self, tmp_path, monkeypatch):
+    def test_the_standing_survey_is_kept_on_disk(self, tmp_path):
         arch, _ = self._first(tmp_path)
         write_index(arch.embed_db, arch, self.LATER)
         extended = _atlas(arch)
         atlas_api.clear_atlas_cache()
-        calls = _cold_surveys(monkeypatch)
         again = _atlas(arch)
-        assert calls == [] and again.x == extended.x and again.layout["placed_later"] == 6
+        assert again.x == extended.x and again.layout["placed_later"] == 6
 
     def test_a_removed_grain_leaves_and_moves_nothing(self, tmp_path):
         arch = build_archive(tmp_path)
@@ -412,14 +412,12 @@ class TestStandingSurvey:
         assert after.layout["survey"] == before.layout["survey"]
         assert all(after.ids[j] != gone for j in after.nn if j >= 0)
 
-    def test_more_than_a_quarter_placed_later_is_surveyed_afresh(self, tmp_path, monkeypatch):
+    def test_more_than_a_quarter_placed_later_is_surveyed_afresh(self, tmp_path):
         later = [f"{t}{n}" for t in ("orchard", "compiler") for n in range(3, 9)]  # 12 of 36
         arch = build_archive(tmp_path, indexed=[n for n in _names() if n not in later])
         before = _atlas(arch)
-        calls = _cold_surveys(monkeypatch)
         write_index(arch.embed_db, arch, later)
         after = _atlas(arch)
-        assert calls == [1]
         assert after.layout["survey"] != before.layout["survey"] and after.layout["placed_later"] == 0
 
     def test_at_scale_the_old_sheet_stands_while_the_new_one_is_built(self, tmp_path, monkeypatch):

@@ -241,6 +241,7 @@ def test_search_op_keys_accepted_by_route():
     # log: the web UI's switch for a draft search it has not committed (log=false writes
     # no search-log row). The CLI's searches are always committed, so it never sends it.
     SERVER_ONLY_SEARCH_PARAMS: set[str] = {"log"}
+    assert SERVER_ONLY_SEARCH_PARAMS <= route_keys - wire_keys
     dead = route_keys - wire_keys - SERVER_ONLY_SEARCH_PARAMS
     assert not dead, (
         f"search_route declares query params the CLI op never sends: {sorted(dead)}. "
