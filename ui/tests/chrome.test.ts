@@ -8,6 +8,7 @@ import { describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { contractBlock } from './fixtures';
+import { group as groupCount } from '../lib/format';
 import { BAR, BAR_NARROW } from '../lib/table';
 
 const UI = join(import.meta.dir, '..');
@@ -183,11 +184,12 @@ group('the director\'s rulings', () => {
     expect(app).toContain('column padding="4px 14px 0 5px" gap=4 align-items="stretch"');
   });
 
-  test('every count above 9,999 is grouped: one fn in the contract, one in the data module, the same text', () => {
+  test('the bar groups five- and six-digit counts, as does the data formatter', () => {
     expect(parts).toContain('fn grouped(n: number): string = n < 10000 ? `${n}` : n < 1000000 ? `${floor(n / 1000)},${n % 1000 < 10 ? "00" : n % 1000 < 100 ? "0" : ""}${n % 1000}` : `${n}`');
     expect(parts).toContain('fn plural(n: number, one: string, many: string): string = `${grouped(n)} ');
     for (const at of ['text `of ${grouped(sieve.total)}`', 'text grouped(total) class=Fact', 'text grouped(s.count) class=Fact', 'text grouped(m.held)']) expect(app).toContain(at);
     expect(app).not.toMatch(/text `\$\{(total|s\.count|m\.held|sieve\.kept)\}`/);
+    expect([9999, 10000, 21094, 999999].map(groupCount)).toEqual(['9999', '10,000', '21,094', '999,999']);
   });
 
   test('the well\'s rim and its hint tell the same truth: both read `typing`, which the field\'s own focus and blur set', () => {

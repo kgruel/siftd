@@ -55,7 +55,9 @@ test('seats and padding: the XRAY key sits in a foot of the tray, in its flow; e
   expect(tray).toContain('row flex="none" justify-content="center" testId="xray-latch"');
   expect(tray).not.toContain('bottom=-15');
   expect(xray).toContain('view flex="none" height=70 position="relative"');
-  for (const l of xray.split('\n').filter((x) => x.includes('view class=HeadIn'))) expect(l).toMatch(/left=(0 right=0|4 right=4)/);
+  const heads = xray.split('\n').filter((line) => /^\s*view\s.*\bclass=HeadIn\b/.test(line));
+  const insets = heads.map((line) => ['left', 'right'].map((edge) => line.match(new RegExp(`\\b${edge}=(\\d+)\\b`))?.[1]));
+  expect(insets).toEqual([['0', '0'], ['4', '4'], ['4', '4']]);
   expect(lineOf(xray, 'text "calls" class=Stamp')).toContain('left=4');
   expect(lineOf(xray, 'text c class=Stamp color="ink.mute"')).toContain('left=max(4, f * 11)');
 });

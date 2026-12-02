@@ -89,6 +89,8 @@ group('the slab and its keys', () => {
   test('no lab\'s ore is chrome in the Reader, and nothing is red for failure: a lab\'s colour comes from the data alone', () => {
     expect(reader).not.toMatch(/"ore\.(clay|jade|lapis|slate)"/);
     expect(reader).toContain('color=script.ore');
+    const badges = [...reader.matchAll(/^\s*text (?:`\$\{[te]\.failed\} failed`|"failed") class=Stamp[^\n]*\bcolor="([^"]+)"/gm)];
+    expect(badges.map((badge) => badge[1])).toEqual(['ink.soft', 'ink.soft', 'ink']);
   });
 
   test('nothing a person reads in the Reader is under 11 px', () => {
