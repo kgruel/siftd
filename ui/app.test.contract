@@ -681,7 +681,7 @@ test "the assay's basis switches every plate and caption together"
   expect text "plate-1-note" == "tokens above · dollars below"
   expect text "plate-2-note" == "by tokens"
 
-test "a flow node pressed stands its mesh"
+test "a flow-table button applies its mesh"
   at "/assay"
   clock data
   clock settle
@@ -813,7 +813,7 @@ test "a span of days, typed by hand, keeps those days inclusive"
   clock data
   expect tree has "slot-odd"
 
-test "a meaning mesh waits for Return, then asks once"
+test "a meaning mesh waits for Return, then keeps its matches"
   type "field" "~sqlite"
   clock +200
   clock data
