@@ -260,13 +260,12 @@ group('the loupe', () => {
     for (let x = 400; x < 600; x += 3) expect(distort(x + 3, 500, 6)).toBeGreaterThanOrEqual(distort(x, 500, 6));
   });
   test('picks the nearest in the loupe\'s space and holds it within 4 px', () => {
-    const t = targets(3, (i) => [500 + i * 2, 280], { mode: 'when', pitch: 2, kept: 3 });
+    const t = targets(3, (i) => [500 + i, 280], { mode: 'when', pitch: 2, kept: 3 });
     t.clock = { x0: 200, x1: 1200, y0: 128, y1: 288, t0: 0, t1: 1, offset: 0, minor: 1, days: false, ticks: new Float32Array(0) };
     t.grid = buildGrid(t.x, t.y, t.r, 3, 1440, 900, () => true);
-    expect(pick(t, 502, 280)).toBe(1);
-    // Moving 3 px toward the next keeps the ring.
-    expect(pick(t, 503, 279)).toBe(1);
-    expect(pick(t, 504.5, 280)).toBe(2);
+    expect(pick(t, 501, 280)).toBe(1);
+    expect(pick(t, 501.6, 280)).toBe(1);
+    expect(pick(t, 502.1, 280)).toBe(2);
     // Under a wall: nothing.
     t.solids = [{ x0: 0, y0: 300, x1: 1440, y1: 900 }];
     expect(pick(t, 502, 400)).toBe(-1);

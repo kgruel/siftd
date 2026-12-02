@@ -220,8 +220,12 @@ group('the mound\'s height', () => {
 
   test('on a short window the maximum shrinks with the room, never below the minimum', () => {
     const tall = one(300, 290, { height: 900 }), short = one(300, 290, { height: 560 });
-    expect(peak(short.t.strata.find((s) => s.bay === 0)!)).toBeLessThanOrEqual(peak(tall.t.strata.find((s) => s.bay === 0)!) + 1e-6);
-    expect(peak(short.t.strata.find((s) => s.bay === 0)!)).toBeGreaterThanOrEqual(least(short.t) - 1.5);
+    const shortPeak = peak(short.t.strata.find((s) => s.bay === 0)!);
+    const tallPeak = peak(tall.t.strata.find((s) => s.bay === 0)!);
+    const shortRoom = short.t.bays[0]!.floor - BAY_TOP - MOUND_ROOM;
+    expect(shortPeak).toBeLessThan(tallPeak);
+    expect(shortPeak).toBeLessThanOrEqual(shortRoom + 1.5);
+    expect(shortPeak).toBeGreaterThanOrEqual(least(short.t) - 1.5);
   });
 });
 

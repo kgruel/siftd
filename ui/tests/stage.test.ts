@@ -321,7 +321,7 @@ group('drafted lines', () => {
     const g = ghostsOf(t, 0);
     expect(g.n).toBeGreaterThan(20);
     const s = ghostStrokes(t, g, 4, false);
-    let checked = 0;
+    let checked = 0, checks = 0;
     for (let q = 0; q < g.n; q++) {
       let total = 0;
       const lens: number[] = [];
@@ -335,10 +335,12 @@ group('drafted lines', () => {
         if (lens[k]! < 0.5) continue;
         const periods = lens[k]! / DASH_PERIOD;
         expect(Math.abs(periods - Math.round(periods)) < 0.35 || lens[k]! > 3 * DASH_PERIOD).toBe(true);
+        checks++;
       }
       checked++;
     }
     expect(checked).toBeGreaterThan(5);
+    expect(checks).toBeGreaterThanOrEqual(2 * checked);
   });
 
   test('each arc that rises is ticked at its apex, its highest point, and only there', () => {
@@ -438,6 +440,9 @@ group('drafted lines', () => {
 
 group('the loupe: its card, its reticle, its crosshair', () => {
   test('the card stands at the stage\'s top, inside the field\'s edges, beside the grain and never over it', () => {
+    const flipped = placeCard(350, 80, 288, 110, 0, 336, 1412);
+    expect(flipped).toEqual({ x: 380, y: 4, w: 288, h: 110, cornerX: 380, cornerY: 114 });
+
     for (const lx of [0, 300, 900]) {
       for (let gx = lx + 30; gx < lx + LOUPE_W - 30; gx += 37) {
         for (const gy of [80, 120, 170, 210]) {

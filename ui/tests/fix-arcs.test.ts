@@ -214,7 +214,7 @@ group('the arcs\' geometry', () => {
 
   test('liftFor: higher the further it sails, lower for the dear', () => {
     let last = 0;
-    for (const dx of [20, 80, 200, 500, 900, 1300]) { const h = liftFor(dx, 1300, 100, 1); expect(h).toBeGreaterThanOrEqual(last); last = h; }
+    for (const dx of [20, 80, 200, 500, 900, 1300]) { const h = liftFor(dx, 1300, 100, 1); expect(h).toBeGreaterThan(last); last = h; }
     expect(liftFor(1300, 1300, 100, 1)).toBeCloseTo(100, 3);
     expect(liftFor(600, 1300, 100, 4)).toBeLessThan(liftFor(600, 1300, 100, 1));
     expect(liftFor(600, 1300, 100, 4)).toBeGreaterThanOrEqual(liftFor(600, 1300, 100, 1) / 2 - 1e-6);
@@ -284,7 +284,11 @@ group('the arcs\' geometry', () => {
     const t = three(), g = ghostsOf(t, 0);
     // Among the arcs into the pan (a hop into a bay downstream lobs over its readout and drops by its
     // wire, high however short: the readout, not the distance, sets that one).
-    const rows = range(0, g.n).filter((q) => g.to[q] === -1).map((q) => ({ d: Math.abs(g.arc[q * 8 + 6]! - g.arc[q * 8]!), rise: g.rise[q]! })).sort((a, b) => a.d - b.d);
+    const rows = range(0, g.n).filter((q) => g.to[q] === -1).map((q) => {
+      const [x0, y0] = at(g, q, 0), [x1, y1] = at(g, q, 1);
+      const apex = Math.min(...Array.from({ length: 65 }, (_, k) => at(g, q, k / 64)[1]));
+      return { d: Math.abs(x1 - x0), rise: Math.min(y0, y1) - apex };
+    }).sort((a, b) => a.d - b.d);
     expect(rows.length).toBeGreaterThan(60);
     const quarter = Math.floor(rows.length / 4);
     const mean = (xs: typeof rows) => xs.reduce((s, r) => s + r.rise, 0) / xs.length;

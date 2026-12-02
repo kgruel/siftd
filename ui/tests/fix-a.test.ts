@@ -4,7 +4,8 @@ import { crestAt, smooth } from '../lib/field/strata';
 import { FIELD, JEWEL, MERGED, type Targets } from '../lib/field/store';
 import { xOf } from '../lib/field/clock';
 import { BAY_BEAD_SCALE, BAY_JEWEL_SCALE, BAY_TOP, BEADS, bayJewelCount, costliest } from '../lib/table';
-import { readoutOf, wordFits } from '../lib/sift';
+import { seedCorpus } from '../lib/corpus';
+import { readoutOf, sift } from '../lib/sift';
 import { conv } from './fixtures';
 import { DAY, lay, range, stackOf, targets, world } from './pass2-kit';
 
@@ -58,17 +59,23 @@ group('A5: unknown cost is `–`, never blank', () => {
 });
 
 group('A8: one readout format across a stage\'s bays', () => {
-  const held = (costs: (number | null)[]) => costs.map((c) => conv({ cost: c }));
-  test('`held` only if every bay has room for it', () => {
-    for (const unit of [72, 90, 116]) {
-      const bays = [held([0.5]), held([12_000.5, 900]), held([null])];
-      const word = bays.every((b) => wordFits(b, unit));
-      const reads = bays.map((b) => readoutOf(b, unit, { pan: 0, to: [] }, word).readout);
-      expect(new Set(reads.map((s) => s.endsWith(' held'))).size).toBe(1);
-      for (const s of reads) expect(s.length * 6.9).toBeLessThanOrEqual(unit - 10 - 16 + 1);
+  test('`held` only if every bay has room for it', async () => {
+    seedCorpus([
+      conv({ vendor: 'google', cost: null }),
+      conv({ name: 'beta', cost: 12_900 }),
+      conv({ name: 'alpha', harness: 'codex_cli', cost: 3 }),
+      conv({ name: 'alpha' }),
+    ]);
+    try {
+      const args = (width: number): Parameters<typeof sift>[0] =>
+        ['by:anthropic|in:alpha|via:claude', '', '', 120, 'when', '', width, 900, 0, '', Date.UTC(2026, 10, 28)];
+      const narrow = await sift(args(900), {} as never, {} as never);
+      const wide = await sift(args(1440), {} as never, {} as never);
+      expect(narrow.meshes.filter((m) => !m.slot).map((m) => m.readout)).toEqual(['–', '$13k', '$3.00']);
+      expect(wide.meshes.filter((m) => !m.slot).map((m) => m.readout)).toEqual(['– held', '$13k held', '$3.00 held']);
+    } finally {
+      seedCorpus(null);
     }
-    // A wide unit with short figures says `held` in every bay.
-    expect([held([0.5]), held([3])].every((b) => wordFits(b, 116))).toBe(true);
   });
 });
 
