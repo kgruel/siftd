@@ -47,7 +47,7 @@ test('the page: a light day is still seen, an empty one is a seed', () => {
   const days = daysOf(records, { utcOffset: 0, width: 344 });
   const light = days.dots.find((d) => d.key === '2026-11-08')!;
   expect(light.r).toBeGreaterThanOrEqual(2);
-  expect(days.dots.find((d) => d.key === '2026-11-19')!.count).toBe(0);
+  expect(days.dots.find((d) => d.key === '2026-11-19')).toMatchObject({ count: 0, r: 1.5 });
 });
 
 test('the page: weekday and week names sit on their dots, and a numeral points at its own day', () => {
@@ -72,4 +72,5 @@ test('bands keep their dots centred', () => {
   expect(days.form).toBe('bands');
   expect(days.nudge).toBe(0);
   expect(days.rMax).toBeCloseTo(days.pitch * 0.45);
+  expect(days.dots.find((d) => d.key === '2026-01-02')!.x).toBeCloseTo(1000 / 53 / 2);
 });

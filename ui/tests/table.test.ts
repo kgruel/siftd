@@ -1,7 +1,7 @@
 import { describe as group, expect, test } from 'bun:test';
 import {
-  BAR, FIELD_H, FOLD, HEAD, HOPPER, LABEL_CHAR, PAD, PILE_GAP, FLOOR_GAP, SCREEN, STRIP_H, WIDE, WS_NAMED, GUTTER, HELD_ALPHA, DRAFT_ALPHA,
-  ASSAY_H, ASSAY_GAP, AXIS_H, LIST_GAP, RIBBON_H, SLOT_W, STAGE_FOOT, BEADS, BEAD_GAP, NORMAL, RESUMED_MS, TAIL, clipLabel, fitLabels, layoutTable, rowsToFit, unitWidth, type Item, type Table, type TableInput,
+  BAR, FIELD_H, HEAD, HOPPER, LABEL_CHAR, PAD, PILE_GAP, FLOOR_GAP, SCREEN, WIDE, GUTTER, HELD_ALPHA, DRAFT_ALPHA,
+  ASSAY_H, ASSAY_GAP, LIST_GAP, RIBBON_H, SLOT_W, STAGE_FOOT, BEADS, BEAD_GAP, NORMAL, RESUMED_MS, TAIL, clipLabel, fitLabels, layoutTable, rowsToFit, unitWidth, type Item, type Table, type TableInput,
 } from '../lib/table';
 import { DIAMOND, DRAFT, FIELD, HELD, HOLLOW, JEWEL, MERGED, WEAVE, targetsFor } from '../lib/field/store';
 import { BEAD_HELD_ALPHA, BAY_TOP, HORIZON_FILL } from '../lib/table';
@@ -203,12 +203,12 @@ group('the heap', () => {
     const strand = Array.from(g.strand.slice(g.strandStart[s]!, g.strandStart[s + 1]!));
     expect(strand).toEqual([p, ...kids]);
     // Up the parent's column, then down the next.
-    for (let k = 1; k < FOLD; k++) {
+    for (let k = 1; k < 8; k++) {
       expect(g.x[strand[k]!]).toBe(g.x[p]!);
       expect(g.y[strand[k]!]!).toBeLessThan(g.y[strand[k - 1]!]!);
     }
-    expect(g.x[strand[FOLD]!]!).toBeCloseTo(g.x[p]! + t.pitch, 3);
-    for (let k = FOLD + 1; k < strand.length; k++) expect(g.y[strand[k]!]!).toBeGreaterThan(g.y[strand[k - 1]!]!);
+    expect(g.x[strand[8]!]!).toBeCloseTo(g.x[p]! + t.pitch, 3);
+    for (let k = 9; k < strand.length; k++) expect(g.y[strand[k]!]!).toBeGreaterThan(g.y[strand[k - 1]!]!);
   });
 
   test('a draft never changes the strata or the band: they stand on what the committed meshes pass', () => {
@@ -355,12 +355,12 @@ group('facets', () => {
   test('workspaces by size, the tail as one other, kept grains in their bin', () => {
     const items = corpus(400, DAY / 4, 30);
     const band = bands(items, 2, 3);
-    const t = layoutTable(input(items, { arrange: 'ws', committed: 2, band }));
+    const t = layoutTable(input(items, { width: 2560, arrange: 'ws', committed: 2, band }));
     const g = targetsFor(t.seq)!;
     // A10: the new-strata zone's label (FRESH_TOKEN) follows the compartments; `other` is the last of them.
     const comps = t.bins.filter((b) => b.token !== '+new');
     expect(comps.at(-1)!.token).toBe('');
-    expect(comps.length).toBeLessThanOrEqual(WS_NAMED + 1);
+    expect(comps).toHaveLength(13);
     for (let i = 1; i < comps.length - 1; i++) expect(comps[i]!.total).toBeLessThanOrEqual(comps[i - 1]!.total);
     const cells = new Set(kept(t, band, 2).map((i) => `${g.x[i]},${g.y[i]}`));
     expect(cells.size).toBe(kept(t, band, 2).length);
@@ -440,7 +440,7 @@ group('the narrow strip', () => {
     const t = layoutTable(input(items, { width: 390, height: 844, committed: 2, band }));
     const g = targetsFor(t.seq)!;
     expect(t.geo.wide).toBe(false);
-    expect(t.geo.stripH).toBe(STRIP_H);
+    expect(t.geo.stripH).toBe(96);
     expect(g.mode).toBe('strip');
     expect(g.screens).toEqual([]);
     for (let i = 0; i < items.length; i++) {
@@ -453,7 +453,7 @@ group('the narrow strip', () => {
       expect(g.x[i]!).toBeGreaterThanOrEqual(0);
       expect(g.x[i]!).toBeLessThanOrEqual(390 - 32);
       expect(g.y[i]!).toBeGreaterThanOrEqual(0);
-      expect(g.y[i]!).toBeLessThanOrEqual(STRIP_H);
+      expect(g.y[i]!).toBeLessThanOrEqual(96);
     }
 });
 });
@@ -464,7 +464,7 @@ test('the vertical: the field band is fixed, so a refit never moves the list', (
     expect(t.geo.height).toBe(900 - BAR);
     expect(t.geo.fieldY).toBe(HEAD + ASSAY_H + ASSAY_GAP);
     expect(t.geo.fieldH).toBe(FIELD_H);
-    expect(t.geo.stageH).toBe(t.geo.fieldY + FIELD_H + AXIS_H + STAGE_FOOT);
+    expect(t.geo.stageH).toBe(t.geo.fieldY + FIELD_H + 20 + STAGE_FOOT);
     expect(t.geo.stageH).toBeLessThanOrEqual(260);
     expect(t.geo.listY).toBe(t.geo.stageH + LIST_GAP);
   }

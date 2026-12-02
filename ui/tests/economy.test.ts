@@ -63,10 +63,15 @@ test('nothing priced: every dollar is null, never 0', () => {
   expect(tableOfKinds(e).every((r) => r.dollarsText === '–')).toBe(true);
 });
 
-test('a null dividend inside a priced conversation is skipped, not read as 0', () => {
-  const e = weigh([usage({ input: 10, cost: 1 }), usage({ input: 10, cost: 2, dividend: 4 })]);
-  expect(e.paid).toBe(3);
-  expect(e.dividend).toBe(4);
+test('known dividends add up across priced conversations with a missing dividend', () => {
+  const e = weigh([
+    usage({ input: 10, cost: 2, dividend: 4 }),
+    usage({ input: 10, cost: 1 }),
+    usage({ input: 10, cost: 3, dividend: 1 }),
+  ]);
+  expect(e.paid).toBe(6);
+  expect(e.dividend).toBe(5);
+  expect(e.full).toBe(11);
 });
 
 test('tableOfKinds', () => {

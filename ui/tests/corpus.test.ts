@@ -6,7 +6,7 @@ const NOW = at('2026-11-28T12:00:00Z');
 
 // One sub-agent (c1) of one parent (p1), an unpriced fork (f1) of p1, a root with nothing (r1).
 const raw = [
-  { id: 'p1', workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', prompts: 2, tokens: 1000, cost: 1, tags: [], branch: 'main', error_count: 1, tool_calls: { 'file.edit': 2 }, tool_errors: { 'file.edit': 1 }, tool_tags: {} },
+  { id: 'p1', workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', prompts: 2, tokens: 1000, cost: 1, tags: [], branch: 'main', error_count: 1, tool_calls: { 'file.edit': 2 }, tool_errors: { 'file.edit': 1 }, tool_tags: { 'shell:vcs': 1, 'invalid': '2' } },
   { id: 'c1', workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T10:05:00Z', ended_at: '2026-11-20T10:09:00Z', prompts: 1, tokens: 500, cost: 0.5, tags: [], parent_id: 'p1', agent_type: 'Explore', agent_description: 'Survey the adapters', links: [{ kind: 'subagent', parent_id: 'p1' }] },
   { id: 'f1', workspace: '/w/siftd', model: 'gpt-6', harness: 'codex_cli', started_at: '2026-11-21T10:00:00Z', prompts: 1, tokens: 100, cost: null, tags: [], parent_id: 'p1', links: [{ kind: 'fork', parent_id: 'p1' }] },
   { id: 'r1', workspace: '/w/portal', model: 'gpt-6', harness: 'codex_cli', started_at: '2026-11-22T10:00:00Z', prompts: 1, tokens: 50, cost: 0.1, tags: [] },
@@ -19,7 +19,9 @@ let searchFails = false;
 function stubFetch() {
   asked = [];
   globalThis.fetch = (async (input: Request | string) => {
-    const url = new URL(typeof input === 'string' ? input : input.url);
+    const request = typeof input === 'string' ? new Request(input) : input;
+    const url = new URL(request.url);
+    if (request.method !== 'GET' || url.origin !== 'http://siftd.test') throw new Error('Unexpected corpus request: ' + request.method + ' ' + url.href);
     asked.push(url.pathname + url.search);
     if (url.pathname === '/api/v1/conversations') return Response.json({ conversations: raw });
     if (url.pathname === '/api/v1/search') {
@@ -28,7 +30,7 @@ function stubFetch() {
         { conversation_id: 'r1', max_score: 0.71 }, { conversation_id: 'c1', max_score: 0.4321 }, { conversation_id: 'r1', max_score: 0.1 },
       ] });
     }
-    return new Response('', { status: 404 });
+    throw new Error('Unexpected corpus route: ' + url.href);
   }) as typeof fetch;
 }
 const searches = () => asked.filter((a) => a.startsWith('/api/v1/search'));
@@ -51,7 +53,7 @@ group('what lineage, timing and economy add to a conversation', () => {
   test('timing and tools: ended, branch, errors and the three counts', () => {
     const [p, c] = raw.map(toConversation);
     expect(c!.ended).toBe(at('2026-11-20T10:09:00Z'));
-    expect(p).toMatchObject({ branch: 'main', errors: 1, tools: { 'file.edit': 2 }, toolErrors: { 'file.edit': 1 }, toolTags: {} });
+    expect(p).toMatchObject({ branch: 'main', errors: 1, tools: { 'file.edit': 2 }, toolErrors: { 'file.edit': 1 }, toolTags: { 'shell:vcs': 1 } });
     // Without ended_at a conversation ends when it began.
     expect(p!.ended).toBe(p!.at);
   });
@@ -90,12 +92,14 @@ group('what lineage, timing and economy add to a conversation', () => {
 });
 
 group('kinOf and agentParents', () => {
-  test('each parent\'s children, by parent, in corpus order; built once per corpus', async () => {
+  test('each parent\'s children, by parent, in corpus order', async () => {
     const all = await loadCorpus();
     const kin = kinOf(all);
     expect(kin.get('p1')).toEqual(['f1', 'c1']);
     expect(kin.has('c1')).toBe(false);
-    expect(kinOf(all)).toBe(kin);
+    expect(Array.from(kin)).toEqual([['p1', ['f1', 'c1']]]);
+    expect(Array.from(kinOf([all.find((c) => c.id === 'c1')!]))).toEqual([['p1', ['c1']]]);
+    expect(Array.from(kinOf(all))).toEqual([['p1', ['f1', 'c1']]]);
   });
 
   test('only a sub-agent makes its parent a parent of agents', async () => {

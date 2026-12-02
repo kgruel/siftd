@@ -2,8 +2,8 @@
 // flags, alphas and threads) of a set of corpora, hashed, must stay what it was before the
 // speed work (lib/table.ts: placeMounds, pour). A changed hash is a moved bead.
 import { describe as group, expect, test } from 'bun:test';
-import { NORMAL, READ_H, type Item, type TableInput } from '../lib/table';
-import { READ_CHAR, readoutOf, readoutWidth } from '../lib/sift';
+import { NORMAL, type Item, type TableInput } from '../lib/table';
+import { readoutOf, readoutWidth } from '../lib/sift';
 import { JEWEL, type Targets } from '../lib/field/store';
 import { crestAt } from '../lib/field/strata';
 import { DAY, HOUR, NOW, ORES, lay, world } from './pass2-kit';
@@ -167,7 +167,7 @@ group('the mound\'s crown', () => {
 group('the plate\'s readout', () => {
   test('a readout is as wide as its letters and its marks', () => {
     const r = { readout: '$31K HELD', readLabs: ['anthropic', 'openai'] };
-    expect(readoutWidth(r)).toBeCloseTo(9 * READ_CHAR + 2 * 14, 6);
+    expect(readoutWidth(r)).toBeCloseTo(90.1, 6);
     expect(readoutWidth({ readout: '', readLabs: [] })).toBe(0);
     expect(readoutOf([], 116, { pan: 0, to: [] }).readout).toBe('');
   });
@@ -183,7 +183,7 @@ group('the plate\'s readout', () => {
         for (const i of dear) {
           if (!(t.f[i]! & JEWEL)) continue;
           beads++;
-          const crosses = t.x[i]! + t.r[i]! > x0 && t.x[i]! - t.r[i]! < x1 && t.y[i]! + t.r[i]! > y0 && t.y[i]! - t.r[i]! < y0 + READ_H;
+          const crosses = t.x[i]! + t.r[i]! > x0 && t.x[i]! - t.r[i]! < x1 && t.y[i]! + t.r[i]! > y0 && t.y[i]! - t.r[i]! < y0 + 14;
           expect([i, crosses]).toEqual([i, false]);
         }
         expect(beads).toBeGreaterThan(0);

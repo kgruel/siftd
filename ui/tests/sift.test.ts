@@ -102,13 +102,18 @@ group('the corpus', () => {
 });
 
 group('sifted', () => {
-  test('bands: the first mesh that holds each, or past them all', async () => {
+  test('bands: the first mesh that holds each and where its catch goes when lifted', async () => {
     const s = await sifted('ws:siftd|by:openai', '', NOW, 0);
     expect(s.tokens).toEqual(['ws:siftd', 'by:openai']);
     expect(s.committed).toBe(2);
     expect(s.band).toEqual([1, 2, 0, 0, 0]);
     expect(s.held).toEqual([3, 1]);
     expect(s.kept.map((c) => c.id)).toEqual(['01B']);
+    const sieve = await ask({ stack: 'ws:siftd|by:openai' });
+    expect(sieve.meshes.slice(0, 2).map((m) => m.liftNote)).toEqual([
+      'Lift it out: 1 to the pan, 2 to by:openai',
+      'Lift it out: 1 to the pan',
+    ]);
   });
 
   test('the draft counts as a mesh, after the committed ones', async () => {
@@ -132,6 +137,10 @@ group('sifted', () => {
     expect(f.kept.map((c) => c.id)).toEqual(['01C', '01D']);
     const sieve = await ask({ stack: 'ws:portal', draft: 'migration' });
     expect(sieve.meshes.map((m) => m.state)).toEqual(['ok', 'error']);
+    searchFails = false;
+    const retried = await sifted('ws:siftd', 'migration', NOW, 0);
+    expect(retried.failed).toEqual([false, false]);
+    expect(retried.kept.map((c) => c.id)).toEqual(['01A']);
   });
 
   test('on: under the viewer\'s offset', async () => {
