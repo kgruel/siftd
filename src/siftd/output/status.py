@@ -165,26 +165,26 @@ def error(subject: str, *, detail: str | None = None, hint: str | None = None,
     _emit(subject, "error", detail=detail, hint=hint, stream=stream)
 
 
-_pending_hint: str | None = None
+_HINT_ATTR = "_siftd_hint"
 
 
 @contextmanager
 def interrupt_hint(provider: Callable[[], str | None]) -> Iterator[None]:
-    global _pending_hint
     try:
         yield
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as exc:
+        hint = None
         try:
-            _pending_hint = provider() or _pending_hint
+            hint = provider()
         except Exception:
             pass
+        if hint:
+            setattr(exc, _HINT_ATTR, hint)
         raise
 
 
-def interrupted() -> None:
-    global _pending_hint
-    hint, _pending_hint = _pending_hint, None
-    warning("Interrupted.", hint=hint)
+def interrupted(exc: BaseException | None = None) -> None:
+    warning("Interrupted.", hint=getattr(exc, _HINT_ATTR, None))
 
 
 def db_missing(db: str | Path, *, stream: TextIO | None = None) -> None:

@@ -137,38 +137,61 @@ def test_interrupted_says_so_on_stderr(capsys):
     assert out == ""
 
 
-def _interrupt_under(provider):
+def _interrupt_under(provider) -> KeyboardInterrupt:
     try:
         with status.interrupt_hint(provider):
             raise KeyboardInterrupt
-    except KeyboardInterrupt:
-        pass
+    except KeyboardInterrupt as exc:
+        return exc
+    raise AssertionError("the interrupt did not propagate")
 
 
 def test_interrupted_carries_the_hint_resolved_as_the_interrupt_passed(capsys):
-    _interrupt_under(lambda: "Re-run 'siftd db push box' to continue")
-    status.interrupted()
+    exc = _interrupt_under(lambda: "Re-run 'siftd db push box' to continue")
+    status.interrupted(exc)
     assert "Re-run 'siftd db push box' to continue" in capsys.readouterr().err
 
 
 def test_a_hint_provider_with_nothing_true_to_say_stays_silent(capsys):
-    _interrupt_under(lambda: None)
-    status.interrupted()
+    exc = _interrupt_under(lambda: None)
+    status.interrupted(exc)
     err = capsys.readouterr().err
     assert "Interrupted." in err
     assert "Re-run" not in err
 
 
+def test_a_failing_hint_provider_does_not_mask_the_interrupt(capsys):
+    def boom():
+        raise RuntimeError("provider is broken")
+
+    exc = _interrupt_under(boom)
+    status.interrupted(exc)
+    err = capsys.readouterr().err
+    assert "Interrupted." in err
+    assert "broken" not in err
+
+
+def test_the_outer_block_wins_when_it_has_a_hint_of_its_own(capsys):
+    try:
+        with status.interrupt_hint(lambda: "outer"), status.interrupt_hint(lambda: "inner"):
+            raise KeyboardInterrupt
+    except KeyboardInterrupt as exc:
+        status.interrupted(exc)
+    err = capsys.readouterr().err
+    assert "outer" in err and "inner" not in err
+
+
+def test_a_silent_outer_block_keeps_the_inner_hint(capsys):
+    try:
+        with status.interrupt_hint(lambda: None), status.interrupt_hint(lambda: "inner"):
+            raise KeyboardInterrupt
+    except KeyboardInterrupt as exc:
+        status.interrupted(exc)
+    assert "inner" in capsys.readouterr().err
+
+
 def test_a_completed_block_leaves_no_hint_behind(capsys):
     with status.interrupt_hint(lambda: "resumable"):
         pass
-    status.interrupted()
-    assert "resumable" not in capsys.readouterr().err
-
-
-def test_the_hint_is_consumed_once(capsys):
-    _interrupt_under(lambda: "resumable")
-    status.interrupted()
-    capsys.readouterr()
-    status.interrupted()
+    status.interrupted(KeyboardInterrupt())
     assert "resumable" not in capsys.readouterr().err

@@ -401,8 +401,8 @@ def main(argv=None) -> int:
     try:
         try:
             return _run_cli(argv)
-        except KeyboardInterrupt:
-            status.interrupted()
+        except KeyboardInterrupt as exc:
+            status.interrupted(exc)
             return 130
         except SiftdError as e:
             status.error(str(e), hint=e.hint)

@@ -53,3 +53,24 @@ class TestInterruptBackstop:
         monkeypatch.setattr("siftd.cli.data.cmd_doctor", boom)
         assert main(["doctor"]) == 130
         assert "Re-run 'siftd db push box' to continue" in capsys.readouterr().err
+
+    def test_a_later_interrupt_does_not_inherit_an_earlier_hint(self, monkeypatch, capsys):
+        from siftd.cli import main
+        from siftd.output import status
+
+        def hinted(_args):
+            with status.interrupt_hint(lambda: "Re-run 'siftd db push box' to continue"):
+                raise KeyboardInterrupt
+
+        def bare(_args):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr("siftd.cli.data.cmd_doctor", hinted)
+        assert main(["doctor"]) == 130
+        capsys.readouterr()
+
+        monkeypatch.setattr("siftd.cli.data.cmd_doctor", bare)
+        assert main(["doctor"]) == 130
+        err = capsys.readouterr().err
+        assert "Interrupted." in err
+        assert "Re-run" not in err
