@@ -6,6 +6,7 @@
 import { describe as group, expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { contractBlock } from './fixtures';
 import { KEPT_P3_DARK, LIGHT, floorOf, oklchOf, oklchOfP3 } from '../lib/field/palette';
 import { P3_DARK } from '../lib/plates/palette';
 import { CHARS, MONO_EM, SANS_ADVANCE, SANS_UNITS, STAMP_ADVANCE, STAMP_PX, STAMP_TRACK, STAMP_UNITS, stampWidth } from '../lib/type';
@@ -161,16 +162,24 @@ group('the tokens, proved', () => {
 
   test('every lifted slab takes the one recipe, and no 4 px offset is written by hand', () => {
     const parts = read('parts.contract');
-    expect(parts).toContain('style Slab\n  box-shadow="4px 4px 0 -1px var(--slab.fill), 4px 4px 0 0 var(--slab.edge)"');
-    // Two offset recipes in all, the slab's and the key's: the pyrite-edged loupe is a slab like the rest.
-    expect(parts).not.toMatch(/style SlabKept|slab\.edge\.kept/);
+    const recipe = 'box-shadow="4px 4px 0 -1px var(--slab.fill), 4px 4px 0 0 var(--slab.edge)"';
+    const styleNames = [...parts.matchAll(/^style (\w+)$/gm)].map((match) => match[1]!);
+    const shared = styleNames.filter((name) => contractBlock(parts, new RegExp(`^style ${name}$`)).includes(recipe));
+    expect(shared).toHaveLength(1);
+    const slab = shared[0]!;
+    expect(parts).toMatch(new RegExp(`class=${slab} [^\n]*border="1\\.5px solid var\\(--kept\\)"`));
     const app = read('app.contract');
-    // The loupe's card (parts.contract `LoupeCard`), the tray and the legend.
-    expect(parts.slice(parts.indexOf('component LoupeCard'))).toMatch(/class=Slab [^\n]*border="1\.5px solid var\(--kept\)"/);
-    expect(app).toMatch(/testId="legend"/);
-    expect(app.match(/class=Slab\b/g)?.length).toBe(2);
-    expect(parts.match(/class=Slab\b/g)?.length).toBe(1);
-    for (const f of ['app.contract', 'parts.contract']) expect([f, /4px 4px 0 var\(--shadow\)/.test(read(f))]).toEqual([f, false]);
+    for (const id of ['tray', 'legend']) {
+      const line = app.split('\n').find((l) => l.includes(`testId="${id}"`));
+      expect(line).toContain(`class=${slab} `);
+    }
+    const slabs = new RegExp(`class=${slab}\\b`, 'g');
+    expect(app.match(slabs)).toHaveLength(2);
+    expect(parts.match(slabs)).toHaveLength(1);
+    expect(parts).not.toContain('slab.edge.kept');
+    for (const f of ['app.contract', 'parts.contract', 'reader.contract', 'xray.contract']) {
+      expect([f, /4px 4px 0 var\(--shadow\)/.test(read(f))]).toEqual([f, false]);
+    }
   });
 });
 
@@ -237,8 +246,10 @@ group('the four type roles', () => {
   });
 
   test('the retired faces are gone from every source', () => {
-    const files = ['app.contract', 'parts.contract', 'reader.contract', 'assay.contract', 'README.md', ...readdirSync(join(UI, 'lib')).filter((f) => f.endsWith('.ts')).map((f) => `lib/${f}`),
-      ...readdirSync(join(UI, 'lib', 'field')).map((f) => `lib/field/${f}`), ...readdirSync(join(UI, 'lib', 'plates')).map((f) => `lib/plates/${f}`)];
+    const root = readdirSync(UI).filter((f) => /\.(contract|tamber|ts)$/.test(f) && !f.endsWith('.d.ts') && !f.endsWith('.test.contract'));
+    const lib = readdirSync(join(UI, 'lib'), { recursive: true, encoding: 'utf8' })
+      .filter((f) => f.endsWith('.ts')).map((f) => `lib/${f}`);
+    const files = [...root, ...lib, 'README.md'];
     // (Spelt in halves, so a search of the repository for them finds nothing, this file included.)
     const retired = new RegExp(`${'News'}${'reader'}|${'Ioske'}${'ley'}`, 'i');
     for (const f of files) expect([f, retired.test(read(f))]).toEqual([f, false]);
@@ -322,7 +333,7 @@ group('the stamp is ASCII', () => {
   test('no `Stamp` text, in any contract, has a character the stamp face lacks', () => {
     const bad: string[] = [];
     for (const file of readdirSync(UI).filter((f) => f.endsWith('.contract') && !f.endsWith('.test.contract') && !SKIP.includes(f))) {
-      const lines = read(file).split('\n');
+      const lines = read(file).split('\n').map((line) => line.trimStart().startsWith('//') ? '' : line);
       const indent = (l: string) => l.length - l.trimStart().length;
       lines.forEach((line, i) => {
         if (!/class=Stamp\b/.test(line)) return;

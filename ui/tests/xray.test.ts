@@ -1,6 +1,6 @@
 // The X-Ray's sources (lib/xray.ts, lib/files.ts, lib/related.ts): each read field by field, each exactly its
 // shape, and a route or a key the server does not have read as `none`, never as zeros.
-import { afterEach, expect, test } from 'bun:test';
+import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { metricOf, xrayOf } from '../lib/xray';
@@ -37,9 +37,9 @@ const ROW = {
 };
 
 test('a turn\'s measurements are read field by field; what was not measured is -1, never 0', () => {
-  const m = metricOf(ROW);
+  const m = metricOf({ ...ROW, turn: 2, cumulative_cost: 3.5 });
   expect(m).toEqual({
-    turn: 0, at: Date.parse('2026-11-20T18:30:11.673Z'), duration: 138939, context: 96891, cost: 1.485766, cumulative: 1.485766,
+    turn: 2, at: Date.parse('2026-11-20T18:30:11.673Z'), duration: 138939, context: 96891, cost: 1.485766, cumulative: 3.5,
     responses: 14, calls: 21, errors: 0, models: ['claude-opus-5-5'],
     tags: [{ name: 'shell:file', calls: 6 }, { name: 'shell:search', calls: 3 }, { name: 'shell:vcs', calls: 2 }],
   });
@@ -51,15 +51,16 @@ test('the log is ready when the base fetch carries turn_metrics, and none when a
   const v = xrayOf({ id: 'c1', turns: [], turn_metrics: { cost_basis: 'session', rows: [{ ...ROW, cost: null, cumulative_cost: null }] } });
   expect([v.status, v.costBasis, v.rows.length, v.rows[0]!.cost]).toEqual(['ready', 'session', 1, -1]);
   exactly(v, 'XRayView', 'ready');
-  expect([xrayOf({ id: 'c1', turns: [] }).status, xrayOf({ id: 'c1', turns: [] }).costBasis, xrayOf({ id: 'c1', turns: [] }).rows]).toEqual(['none', '', []]);
+  const legacy = xrayOf({ id: 'c1', turns: [{ prompt: 'Measure the readout', narrative: [] }] });
+  expect([legacy.status, legacy.costBasis, legacy.rows]).toEqual(['none', '', []]);
   exactly(xrayOf(undefined), 'XRayView', 'none');
 });
 
 test('the Reader\'s base fetch asks for the metrics, and the X-Ray reads that same cached answer', async () => {
   const log: string[] = [];
   const deps: Deps = {
-    getJson: async <T>(path: string) => { log.push(path); return { conversation: { id: 'c1', turns: [], turn_metrics: { cost_basis: 'responses', rows: [ROW] } } } as T; },
-    postJson: async <T>() => ({}) as T,
+    getJson: async <T>(path: string) => { expect(path).toBe('/api/v1/conversations/c1?include_thinking=true&visible=metrics'); log.push(path); return { conversation: { id: 'c1', turns: [], turn_metrics: { cost_basis: 'responses', rows: [ROW] } } } as T; },
+    postJson: async () => { throw new Error('unexpected write'); },
     findConversation: async () => undefined,
     setTags: () => {},
     oreOf: () => 'ore.slate',
@@ -82,7 +83,7 @@ test('the files a conversation touched, and how many of the conversations that s
   };
   const v = filesOf(body);
   expect(v.files.map((f) => [f.basename, f.reads, f.edits, f.writes, f.turns, f.others])).toEqual([['routes.py', 3, 2, 0, [4, 9], 2], ['README.md', 1, 0, 0, [1], 1]]);
-  expect([v.status, v.recorded, v.note.startsWith('codex_cli'), v.shared.map((s) => s.last)]).toEqual(['ready', false, true, ['2026-11-22T10:00:00Z', '']]);
+  expect([v.status, v.recorded, v.note, v.shared.map((s) => s.last)]).toEqual(['ready', false, 'codex_cli edits files through shell commands; no file tool calls are recorded', ['2026-11-22T10:00:00Z', '']]);
   exactly(v, 'FilesView', 'files');
   exactly(filesOf({}), 'FilesView', 'empty');
 });
@@ -92,5 +93,3 @@ test('related: ids and scores from the wire, best first, a kin flag kept as the 
   expect(n).toEqual({ status: 'ready', related: [{ id: 'c2', score: 0.712, kin: '' }, { id: 'c3', score: 0.705, kin: 'sibling' }] });
   expect(neighboursOf({ status: 'no_index', related: [] })).toEqual({ status: 'no_index', related: [] });
 });
-
-afterEach(() => {});

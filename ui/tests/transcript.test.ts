@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { familyOf, summarizeInput, toTranscript, unlinkLocal, coreScale, coreArt, BEDS_MAX, BED_FLOOR, CALL_CHARS } from '../lib/transcript';
+import { familyOf, summarizeInput, toTranscript, unlinkLocal, coreScale, coreArt, BEDS_MAX } from '../lib/transcript';
 
 const call = (name: string, extra: object = {}) => ({ type: 'tool_call', name, count: 1, status: 'success', ...extra });
 const conv = (turns: object[], extra: object = {}) => ({
@@ -44,6 +44,10 @@ test('layers count the whole conversation and leave out empty families', () => {
     { key: 'searched', name: 'searched', count: 1, on: false },
     { key: 'failed', name: 'failed', count: 1, on: false },
   ]);
+  const hidden = toTranscript(conv([turnOf('Visible.', []), TURN]), { ...base, show: 'ran,thought', shown: 1 });
+  expect(hidden.turns.map((turn) => turn.prompt)).toEqual(['Visible.']);
+  expect(hidden.layers).toEqual(t.layers);
+
   const empty = run(conv([{ timestamp: '', prompt: 'x', narrative: [] }]));
   expect(empty.layers.map((l) => [l.key, l.count])).toEqual([['thought', 0], ['calls', 0], ['failed', 0]]);
 });
@@ -275,13 +279,13 @@ test('the core is every turn of the conversation, a bed each, whatever is shown'
 test('a bed holds its kinds as shares in the order a turn runs: asked, thought, tools; said is the rest', () => {
   // asked 18 characters, thought 3, five calls at 40, said 8 (a blank reply is not said)
   const [b] = run(conv([TURN])).beds;
-  const all = 18 + 3 + 5 * CALL_CHARS + 8;
+  const all = 18 + 3 + 5 * 40 + 8;
   expect(b!.asked).toBeCloseTo(18 / all, 4);
   expect(b!.thought).toBeCloseTo(3 / all, 4);
-  expect(b!.tools).toBeCloseTo((5 * CALL_CHARS) / all, 4);
+  expect(b!.tools).toBeCloseTo((5 * 40) / all, 4);
   expect(1 - b!.asked - b!.thought - b!.tools).toBeCloseTo(8 / all, 3);
   expect([b!.calls, b!.failed]).toEqual([5, 1]);
-  expect(b!.weight).toBeCloseTo(Math.sqrt(all / CALL_CHARS), 2);
+  expect(b!.weight).toBeCloseTo(Math.sqrt(all / 40), 2);
   expect(b!.label).toBe('Turn 1, 23:48: 5 tool calls, 1 failed, thought');
   // A turn of nothing but words has no tools and no thought; one with no prompt opens with no asked band.
   const words = run(conv([turnOf('', [{ type: 'text', content: 'Only words.' }])])).beds[0]!;
@@ -310,11 +314,11 @@ test('a bed stands as the root of what it holds: never under 1, taller as it hol
 
 test('a long core stays light: past BEDS_MAX turns neighbours share a bed, every turn in exactly one, in order', () => {
   const many = (n: number) => run(conv(Array.from({ length: n }, (_, i) => turnOf(`p${i}`, [call('file.read', { count: 1 + (i % 5) }), { type: 'text', content: 'ok' }]))));
-  for (const n of [1, 9, 60, BEDS_MAX, BEDS_MAX + 1, 300, 1234]) {
+  for (const n of [1, 9, 60, 61, 300, 1234]) {
     const t = many(n);
-    const { per } = coreScale(n);
+    const per = Math.ceil(n / 60);
     expect(t.perBed).toBe(per);
-    expect(t.beds.length).toBeLessThanOrEqual(BEDS_MAX);
+    expect(t.beds.length).toBe(Math.ceil(n / per));
     expect(t.beds[0]!.first).toBe(0);
     expect(t.beds.at(-1)!.last).toBe(n - 1);
     t.beds.forEach((b, j) => {
@@ -358,9 +362,9 @@ test('the beds lie end to end by weight, so the pyrite mark can be laid over one
   const all = beds.reduce((s, b) => s + b.weight, 0);
   for (const b of beds) expect(b.span).toBeCloseTo(b.weight / all, 3);
   // Before the floor a one-call bed was √(41/40) against the heavy one's √(400): now it is at least the floor.
-  const raw = turns.map((_, i) => Math.max(1, Math.sqrt((1 + (i === 5 ? 400 : 1) * CALL_CHARS) / CALL_CHARS)));
+  const raw = turns.map((_, i) => Math.max(1, Math.sqrt((1 + (i === 5 ? 400 : 1) * 40) / 40)));
   const mean = raw.reduce((s, x) => s + x, 0) / raw.length;
-  expect(beds[0]!.weight).toBeCloseTo(Math.max(raw[0]!, BED_FLOOR * mean), 1);
+  expect(beds[0]!.weight).toBeCloseTo(Math.max(raw[0]!, 0.4 * mean), 1);
   expect(beds[0]!.weight).toBeGreaterThan(raw[0]!);
   expect(beds[5]!.weight).toBeCloseTo(raw[5]!, 1);
 });
