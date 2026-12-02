@@ -162,6 +162,7 @@ def test_progress_panel_bar_carries_current_and_count_over_issue_feed(monkeypatc
     assert "passed" not in text
     # A clean check never gets its own feed line.
     assert "schema-version" not in text
+    assert "more" not in text  # every issue fits, so nothing is elided
 
 
 def test_progress_panel_no_issue_feed_when_clean(monkeypatch):

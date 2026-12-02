@@ -136,7 +136,7 @@ def render_progress_block(
     )
     room = min(height - 3, max(1, height - _PANEL_RESERVE))
     if issues and room > 0:
-        keep = room if len(issues) <= room else room - 1
+        keep = len(issues) if len(issues) <= room else room - 1
         parts.append(Block.empty(0, 1))
         parts.extend(_fit(_issue_segments(f), tw) for f in issues[:keep])
         if hidden := len(issues) - keep:
