@@ -5,7 +5,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, NamedTuple
 
 from siftd.domain.stats import (
     DatabaseStats,
@@ -310,28 +310,43 @@ def db_witness(db_path: Path | None = None) -> _Witness:
     return (*_pair_stat(path), wal_mtime if wal_size else 0, wal_size)
 
 
+class _StatsCacheKey(NamedTuple):
+    db_path: Path
+    owner: str | None
+    read: Literal["stats", "economy"]
+    scope: tuple[str | None, ...]
+
+
+@dataclass(frozen=True)
+class _StatsCacheEntry:
+    witness: _Witness
+    value: Any
+
+
 _stats_cache_lock = threading.Lock()
-_stats_cache: dict[tuple[Path, str | None, str, tuple], tuple[_Witness, Any]] = {}
+_stats_cache: dict[_StatsCacheKey, _StatsCacheEntry] = {}
 
 
-def _cached[T](db_path: Path, owner: str | None, read: str, scope: tuple, compute: Callable[[], T]) -> T:
-    key = (db_path.resolve(), owner, read, scope)
-    witness = db_witness(db_path)
+def _cached[T](key: _StatsCacheKey, compute: Callable[[], T]) -> T:
+    witness = db_witness(key.db_path)
     with _stats_cache_lock:
         entry = _stats_cache.get(key)
-        if entry is not None and entry[0] == witness:
-            return entry[1]
+        if entry is not None and entry.witness == witness:
+            return entry.value
     value = compute()
     with _stats_cache_lock:
-        for stale in [k for k, (w, _) in _stats_cache.items() if k[0] == key[0] and w != witness]:
+        for stale in [k for k, entry in _stats_cache.items() if k.db_path == key.db_path and entry.witness != witness]:
             del _stats_cache[stale]
-        _stats_cache[key] = (witness, value)
+        _stats_cache[key] = _StatsCacheEntry(witness, value)
     return value
 
 
 def get_cached_stats(db_path: Path, *, owner: str | None = None) -> DatabaseStats:
     """Return process-cached stats for ``(db_path, owner)``, recomputing on write."""
-    return _cached(db_path, owner, "stats", (), lambda: get_stats(db_path=db_path, owner=owner))
+    return _cached(
+        _StatsCacheKey(db_path.resolve(), owner, "stats", ()),
+        lambda: get_stats(db_path=db_path, owner=owner),
+    )
 
 
 def get_cached_economy(
@@ -343,7 +358,7 @@ def get_cached_economy(
 ) -> "EconomyReport":
     """:func:`get_economy` for ``(db_path, owner)`` and the scope, cached as :func:`get_cached_stats` is."""
     return _cached(
-        db_path, owner, "economy", (model_name, workspace_id),
+        _StatsCacheKey(db_path.resolve(), owner, "economy", (model_name, workspace_id)),
         lambda: get_economy(db_path=db_path, owner=owner, model_name=model_name, workspace_id=workspace_id),
     )
 
@@ -355,7 +370,7 @@ def invalidate_stats_cache(db_path: Path | None = None) -> None:
             _stats_cache.clear()
         else:
             resolved = db_path.resolve()
-            for key in [k for k in _stats_cache if k[0] == resolved]:
+            for key in [k for k in _stats_cache if k.db_path == resolved]:
                 del _stats_cache[key]
 
 

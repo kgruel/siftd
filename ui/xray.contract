@@ -260,7 +260,7 @@ component Papers
         column gap=0 testId="paper-files-open"
           PaperHead(name="files", facts=filesFacts(files.status, files.recorded, files.files.length, files.sharing, files.shared.length))
           if not files.recorded
-            text filesNote(files.note, via, ran) font-size=13 font-style="italic" color="ink.soft" padding="8px 0" border-bottom="1px solid var(--line.soft)" testId="files-note"
+            text filesNote(files, via, ran) font-size=13 font-style="italic" color="ink.soft" padding="8px 0" border-bottom="1px solid var(--line.soft)" testId="files-note"
           for f in files.files.slice(0, 40) key=f.path
             row align-items="center" gap=12 height=30 border-bottom="1px solid var(--line.soft)" min-width=0
               text f.label class=Fact font-size=12 color="ink" title=f.path flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
@@ -322,10 +322,10 @@ component Papers
 fn filesFacts(status: string, recorded: bool, n: number, sharing: string, shared: number): string =
   status != "ready" ? "the server keeps no record of files" : not recorded ? "not recorded" : `${n} touched (r read, e edited, w written) · ${sharedSaid(sharing, shared)}`
 
-fn filesNote(note: string, via: string, ran: number): string =
-  note == "" ? "This service edits files through the shell; no file calls are recorded." : not note.includes(" shell command") or ran <= 0 ? note : `which files it touched is not recorded: ${via != "" ? via : "it"} worked through the shell, the ${grouped(ran)} ${ran == 1 ? "call" : "calls"} under RAN${unnamedOf(note)}`
-fn unnamedOf(note: string): string =
-  match note.split(" and ").filter(p => p.includes("no path")).at(0) { case some(p) => ` and ${p}`, case none => "" }
+fn filesNote(files: FilesView, via: string, ran: number): string =
+  (files.shellCommands > 0 and ran > 0) ? `which files it touched is not recorded: ${via != "" ? via : "it"} worked through the shell, the ${grouped(ran)} ${ran == 1 ? "call" : "calls"} under RAN${unnamedFileCallsNote(files.unnamedFileCalls)}` : files.note != "" ? files.note : "This service edits files through the shell; no file calls are recorded."
+fn unnamedFileCallsNote(n: number): string =
+  n == 0 ? "" : ` and ${grouped(n)} ${n == 1 ? "file call that names" : "file calls that name"} no path`
 
 fn opsOf(r: number, e: number, w: number): string = [r > 0 ? `${r}r` : "", e > 0 ? `${e}e` : "", w > 0 ? `${w}w` : ""].filter(x => x != "").join(" ")
 

@@ -42,13 +42,12 @@ import hashlib
 import json
 import logging
 import os
-import sqlite3
 import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 if TYPE_CHECKING:
     import numpy as np
@@ -227,7 +226,7 @@ class _Vectors:
 
 @dataclass
 class _IndexInfo:
-    status: str
+    status: Literal["ready", "building", "no_index", "empty", "needs_rebuild"]
     meta: dict[str, str] = field(default_factory=dict)
     vectors: _Vectors | None = None
 
@@ -253,15 +252,11 @@ def _read_index(embed: Path, *, background: bool = False) -> _IndexInfo:
         key = _vectors_key(embed, meta)
         with _LOCK:
             hit = _VECTORS.get(key)
-        if hit is not None:
-            try:
-                if hit.fingerprint == index_fingerprint(conn):
-                    return _IndexInfo("ready", meta, hit)
-            except sqlite3.OperationalError:
-                pass
         if not chunks_readable(conn):
             return _IndexInfo("needs_rebuild", meta)
         fp = index_fingerprint(conn)
+        if hit is not None and hit.fingerprint == fp:
+            return _IndexInfo("ready", meta, hit)
         if not has_chunks(conn):
             return _IndexInfo("empty", meta)
         cached = hit is not None or _cache_file(f"atlas-vectors-{key}.npz").exists()
@@ -402,6 +397,11 @@ def _view(vectors: _Vectors, ground: _Ground) -> _View:
 
 
 
+class _SurveyBasis(NamedTuple):
+    vector_fingerprint: tuple
+    ground_digest: str
+
+
 @dataclass
 class _Survey:
     survey: str
@@ -417,7 +417,7 @@ class _Survey:
     nn: list[list[int]]
     nn_score: list[list[float]]
     places: list[dict]
-    basis: list
+    basis: _SurveyBasis | None = None
     format: int = _FORMAT
 
     @property
@@ -437,6 +437,9 @@ def _load_survey_file(key: str) -> _Survey | None:
         data = json.loads(path.read_text())
         if data.get("format") != _FORMAT:
             return None
+        if (basis := data.pop("basis", None)):
+            vector_fingerprint, ground_digest = basis
+            data["basis"] = _SurveyBasis(tuple(vector_fingerprint), ground_digest)
         return _Survey(**data)
     except (OSError, ValueError, TypeError):
         _logger.warning("ignoring an unreadable atlas survey file %s", path, exc_info=True)
@@ -507,7 +510,6 @@ def _cold_survey(view: _View, db: Path, embed: Path, owner: str | None, key: str
         nn=[[int(v) for v in row] for row in nn],
         nn_score=[[round(float(v), 6) if np.isfinite(v) else -2.0 for v in row] for row in nn_score],
         places=places,
-        basis=[],
     )
     _logger.info("atlas: surveyed %d grains in %.1f s", n, time.perf_counter() - started)
     return survey
@@ -705,7 +707,7 @@ def _extend(survey: _Survey, view: _View, db: Path, owner: str | None) -> _Surve
         x=[float(v) for v in x], y=[float(v) for v in y], cluster=[int(v) for v in labels], later=later,
         nn=[[int(v) for v in row] for row in nn],
         nn_score=[[round(float(v), 6) if np.isfinite(v) else -2.0 for v in row] for row in score],
-        places=survey.places, basis=[],
+        places=survey.places,
     )
 
 
@@ -763,7 +765,7 @@ def _standing_survey(
 ) -> _Survey | None:
     """The survey for ``view``: kept, extended, or surveyed afresh. None while a cold survey is being built."""
     key = _survey_key(vectors.key, owner)
-    basis = [list(vectors.fingerprint), ground.digest]
+    basis = _SurveyBasis(vectors.fingerprint, ground.digest)
     with _key_lock(f"s:{key}"):
         with _LOCK:
             survey = _SURVEYS.get(key)
@@ -791,7 +793,7 @@ def _standing_survey(
         return survey
 
 
-def _start_build(key: str, view: _View, db: Path, embed: Path, owner: str | None, basis: list) -> None:
+def _start_build(key: str, view: _View, db: Path, embed: Path, owner: str | None, basis: _SurveyBasis) -> None:
     """Survey cold in a background thread; the next request after it finishes is served from it."""
     with _LOCK:
         running = _BUILDS.get(key)

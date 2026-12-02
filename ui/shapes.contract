@@ -894,6 +894,8 @@ shape FilesView
   // Whether its service records file calls at all; if not, what the server says of it.
   recorded: bool
   note: string
+  shellCommands: number
+  unnamedFileCalls: number
 
 shape RelatedRow
   id: string

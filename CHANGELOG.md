@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The conversation files view refreshes its shared-path index when file touches are removed alongside new events. File coverage also includes structured counts for shell commands and file calls with no recorded path, so the web UI can use those counts independently of the API’s explanatory note.
+
 - A search result's file references now include Pi's file calls (which name the path `path`) and Antigravity's (`read_file`, `edit_file`, `write_file`, with `Path`), not only Claude Code's: about a third of the file touches on a real archive were missing.
 
 - `GET /api/v1/conversations/{id}` no longer records an "opened" signal for a refetch of a window of the conversation (`anchor` set): the web reader asks for windows of a conversation it already has open, and each was being counted as another open of whatever search had last listed it.

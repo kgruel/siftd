@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Sequence
+from typing import NamedTuple
 
 from siftd.storage.sql_helpers import batched_in_query, event_order
 
@@ -91,11 +92,28 @@ def unnamed_file_work(conn: sqlite3.Connection, conversation_id: str) -> tuple[i
     return int(row[0]), int(row[1])
 
 
-def events_high_water(conn: sqlite3.Connection) -> tuple[int, int]:
-    """``(last event rowid, conversations)``: changes whenever a conversation's events are written or removed."""
-    rowid = conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0] or 0
-    count = conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
-    return int(rowid), int(count)
+class EventsHighWater(NamedTuple):
+    rowid: int
+    event_id: str | None
+    count: int
+
+
+def events_high_water(conn: sqlite3.Connection) -> EventsHighWater:
+    """Capture the last event and total count in the current read snapshot."""
+    row = conn.execute("SELECT rowid, id FROM events ORDER BY rowid DESC LIMIT 1").fetchone()
+    count = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    return EventsHighWater(int(row[0]), row[1], int(count)) if row else EventsHighWater(0, None, 0)
+
+
+def events_appended(conn: sqlite3.Connection, previous: EventsHighWater, current: EventsHighWater) -> bool:
+    """Check for a contiguous addition of event rows at the old end."""
+    added = current.rowid - previous.rowid
+    if added <= 0 or current.count - previous.count != added:
+        return False
+    if previous.event_id is None:
+        return True
+    row = conn.execute("SELECT id FROM events WHERE rowid = ?", (previous.rowid,)).fetchone()
+    return row is not None and row[0] == previous.event_id
 
 
 def conversation_harness(conn: sqlite3.Connection, conversation_id: str) -> str | None:

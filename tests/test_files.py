@@ -157,6 +157,22 @@ def test_the_path_index_is_built_off_the_request(archive, monkeypatch):
     assert second.shared_status == "ready" and len(second.shared) == 10
 
 
+def test_index_drops_removed_touches_when_events_are_also_appended(archive):
+    viewer = archive.ids["lighthouse1"]
+    assert viewer in {row.id for row in _files(archive, "lighthouse0").shared}
+    conn = open_database(archive.db)
+    try:
+        conn.execute("DELETE FROM events WHERE conversation_id = ? AND kind = 'tool_call'", (viewer,))
+        conn.commit()
+    finally:
+        conn.close()
+    added = _conversation(archive, "added", "lighthouse0", [("file.edit", {"file_path": LAMP})])
+
+    shared = {row.id for row in _files(archive, "lighthouse0").shared}
+    assert viewer not in shared
+    assert added in shared
+
+
 def test_the_index_takes_in_new_touches_without_a_rebuild(archive, monkeypatch):
     _files(archive, "lighthouse0")
     builds = []

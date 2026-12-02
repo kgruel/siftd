@@ -22,5 +22,8 @@ def serialize_conversation_files(result: Any) -> dict[str, Any]:
         "shared_status": result.shared_status,
         "coverage": None if coverage is None else {
             "harness": coverage.harness, "recorded": coverage.recorded, "note": coverage.note,
+            **({} if coverage.recorded else {
+                "shell_commands": coverage.shell_commands, "unnamed_file_calls": coverage.unnamed_file_calls,
+            }),
         },
     }

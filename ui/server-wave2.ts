@@ -73,7 +73,11 @@ export function wave2(host: Host) {
         const c = host.find(req.params.id);
         if (!c) return host.send({ error: 'conversation not found' }, 404);
         const others = host.all().filter((o) => o.workspace === c.workspace && o.id !== c.id).map((o) => ({ id: o.id, touches: touchesOf(o) }));
-        return host.send(buildFiles(c.id, c.harness, touchesOf(c), others, c.harness !== 'codex_cli'));
+        const own = touchesOf(c);
+        const shellCommands = own.length === 0
+          ? host.turnsOf(c).reduce((n, turn) => n + turn.calls.filter((call) => call.name === 'shell.execute').length, 0)
+          : 0;
+        return host.send(buildFiles(c.id, c.harness, own, others, shellCommands));
       },
       '/__index': async (req: Request) => {
         if (req.method !== 'POST') return host.send({ error: 'method not allowed' }, 405);

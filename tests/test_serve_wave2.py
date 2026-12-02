@@ -169,6 +169,8 @@ class TestFiles:
         assert body["coverage"] == {"harness": "claude_code", "recorded": True, "note": None}
         codex = client.get(f"/api/v1/conversations/{archive.ids['orchard0']}/files").json()
         assert codex["files"] == [] and codex["coverage"]["recorded"] is False
+        assert codex["coverage"]["shell_commands"] == 1
+        assert codex["coverage"]["unnamed_file_calls"] == 0
 
     def test_an_unknown_id_is_404(self, client):
         assert client.get("/api/v1/conversations/NOPE/files").status_code == 404

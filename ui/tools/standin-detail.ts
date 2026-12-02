@@ -116,7 +116,7 @@ export function turnMetrics(c: MetricsConv, turns: TurnSkel[]): { cost_basis: 'r
 export interface FileTouch { path: string; op: 'r' | 'e' | 'w'; turn: number; at: number }
 
 /** `/conversations/:id/files`: this conversation's touches by path, and the conversations sharing paths with it. */
-export function buildFiles(id: string, harness: string, own: FileTouch[], others: Iterable<{ id: string; touches: FileTouch[] }>, recorded: boolean) {
+export function buildFiles(id: string, harness: string, own: FileTouch[], others: Iterable<{ id: string; touches: FileTouch[] }>, shellCommands: number) {
   const by = new Map<string, { path: string; ops: { r: number; e: number; w: number }; turns: Set<number>; first: number; last: number }>();
   for (const f of own) {
     const e = by.get(f.path) ?? { path: f.path, ops: { r: 0, e: 0, w: 0 }, turns: new Set<number>(), first: f.at, last: f.at };
@@ -137,7 +137,9 @@ export function buildFiles(id: string, harness: string, own: FileTouch[], others
   shared.sort((a, b) => b.files - a.files || (a.last_at < b.last_at ? 1 : a.last_at > b.last_at ? -1 : a.id < b.id ? -1 : 1));
   return {
     id, files, shared: shared.slice(0, 50),
-    coverage: recorded ? { harness, recorded: true } : { harness, recorded: false, note: `${harness} edits files through shell commands; no file tool calls are recorded` },
+    coverage: own.length > 0 || shellCommands === 0
+      ? { harness, recorded: true, note: null }
+      : { harness, recorded: false, note: 'The paths for these calls were unavailable.', shell_commands: shellCommands, unnamed_file_calls: 0 },
   };
 }
 
@@ -437,7 +439,10 @@ export function filesBodyOf(c: DConv, ctx: DCtx) {
   const own = touchesOf(c, ctx);
   const ids = new Set<string>();
   for (const p of new Set(own.map((f) => f.path))) for (const oid of idx.paths.get(p) ?? []) ids.add(oid);
-  return buildFiles(c.id, c.harness, own, [...ids].map((id) => ({ id, touches: idx.touches.get(id)! })), c.harness !== 'codex_cli');
+  const shellCommands = own.length === 0
+    ? planOf(c, ctx).turns.reduce((n, turn) => n + turn.calls.filter((call) => call.name === 'shell.execute').length, 0)
+    : 0;
+  return buildFiles(c.id, c.harness, own, [...ids].map((id) => ({ id, touches: idx.touches.get(id)! })), shellCommands);
 }
 const wsIndex = new Map<string, { paths: Map<string, string[]>; touches: Map<string, FileTouch[]> }>();
 function sharedIndexOf(ws: string, ctx: DCtx) {

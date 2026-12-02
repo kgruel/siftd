@@ -4,7 +4,8 @@
 conversation's own files are read on the request (one indexed query). The
 conversations that touched the same files come from an in-memory path index
 built once from every file touch in the archive and then brought up to date
-with the touches added since (``events`` rows past its high-water mark). The
+with the appended event rows. A shorter or discontinuous event sequence rebuilds
+the index. The
 first build always runs off the request; the request that starts it waits at
 most :data:`WAIT_SECONDS` for it, and every answer until it is ready says
 ``shared_status: "building"`` with ``shared`` empty.
@@ -26,7 +27,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from siftd.api.stats import _Witness, db_witness
 from siftd.dateparse import to_utc
+from siftd.storage.file_touches import EventsHighWater
 
 _logger = logging.getLogger(__name__)
 
@@ -64,6 +67,8 @@ class FileCoverage:
     harness: str | None
     recorded: bool
     note: str | None = None
+    shell_commands: int = 0
+    unnamed_file_calls: int = 0
 
 
 @dataclass
@@ -79,7 +84,8 @@ class ConversationFiles:
 
 @dataclass
 class _PathIndex:
-    high_water: tuple[int, int]
+    witness: _Witness
+    high_water: EventsHighWater
     by_path: dict[str, dict[str, str | None]] = field(default_factory=dict)
 
     def add(self, rows: Iterable) -> None:
@@ -111,30 +117,34 @@ def _build(db: Path) -> _PathIndex:
     from siftd.storage.file_touches import events_high_water, fetch_file_touches
     from siftd.storage.sqlite import open_database
 
+    witness = db_witness(db)
     conn = open_database(db, read_only=True)
     try:
-        index = _PathIndex(events_high_water(conn))
+        conn.execute("BEGIN")
+        index = _PathIndex(witness, events_high_water(conn))
         index.add(fetch_file_touches(conn, after_rowid=0))
         return index
     finally:
         conn.close()
 
 
-def _path_index(conn, db: Path) -> _PathIndex | None:
-    """The path index, current to the archive; None while its first build runs off the request."""
-    from siftd.storage.file_touches import events_high_water, fetch_file_touches
+def _path_index(conn, db: Path, witness: _Witness) -> _PathIndex | None:
+    """The path index, current to the archive; None while a build runs off the request."""
+    from siftd.storage.file_touches import events_appended, events_high_water, fetch_file_touches
 
     key = str(db)
-    high_water = events_high_water(conn)
     with _LOCK:
         index = _INDEXES.get(key)
         if index is not None:
-            if index.high_water == high_water:
+            if index.witness == witness:
                 return index
-            if high_water[0] >= index.high_water[0]:
-                index.add(fetch_file_touches(conn, after_rowid=index.high_water[0]))
+            high_water = events_high_water(conn)
+            if events_appended(conn, index.high_water, high_water):
+                index.add(fetch_file_touches(conn, after_rowid=index.high_water.rowid))
+                index.witness = witness
                 index.high_water = high_water
                 return index
+            del _INDEXES[key]
     started = None
     with _LOCK:
         running = _BUILDS.get(key)
@@ -201,8 +211,10 @@ def conversation_files(id: str, *, db_path: Path | None = None, owner: str | Non
     db = db_path or default_db_path()
     if not db.exists():
         raise FileNotFoundError(f"Database not found: {db}")
+    witness = db_witness(db)
     conn = open_database(db, read_only=True)
     try:
+        conn.execute("BEGIN")
         cid = resolve_entity_id(conn, "conversation", id, owner=owner)
         if not cid:
             return None
@@ -210,7 +222,7 @@ def conversation_files(id: str, *, db_path: Path | None = None, owner: str | Non
         shell, unnamed = (0, 0) if touches else unnamed_file_work(conn, cid)
         ordinal = ordinals_by_event(load_turns(conn, cid))
         harness = conversation_harness(conn, cid)
-        index = _path_index(conn, db)
+        index = _path_index(conn, db, witness)
     finally:
         conn.close()
 
@@ -236,7 +248,11 @@ def conversation_files(id: str, *, db_path: Path | None = None, owner: str | Non
     recorded = not (shell or unnamed)
     note = None if recorded else _unrecorded_note(harness, shell, unnamed)
     result = ConversationFiles(
-        id=cid, files=list(files.values()), coverage=FileCoverage(harness=harness, recorded=recorded, note=note),
+        id=cid,
+        files=list(files.values()),
+        coverage=FileCoverage(
+            harness=harness, recorded=recorded, note=note, shell_commands=shell, unnamed_file_calls=unnamed,
+        ),
     )
     if index is None:
         result.shared_status = "building"
@@ -244,18 +260,19 @@ def conversation_files(id: str, *, db_path: Path | None = None, owner: str | Non
 
     visible = visible_conversation_ids(db, owner)
     agg: dict[str, SharedConversation] = {}
-    for path in files:
-        for other, last in index.by_path.get(path, {}).items():
-            if other == cid or other not in visible:
-                continue
-            hit = agg.get(other)
-            if hit is None:
-                hit = agg[other] = SharedConversation(id=other, files=0, paths=[], last_at=last)
-            hit.files += 1
-            if len(hit.paths) < SHARED_PATHS:
-                hit.paths.append(path)
-            if _later(last, hit.last_at):
-                hit.last_at = last
+    with _LOCK:
+        for path in files:
+            for other, last in index.by_path.get(path, {}).items():
+                if other == cid or other not in visible:
+                    continue
+                hit = agg.get(other)
+                if hit is None:
+                    hit = agg[other] = SharedConversation(id=other, files=0, paths=[], last_at=last)
+                hit.files += 1
+                if len(hit.paths) < SHARED_PATHS:
+                    hit.paths.append(path)
+                if _later(last, hit.last_at):
+                    hit.last_at = last
     ranked = sorted(agg.values(), key=lambda s: s.id)
     ranked.sort(key=lambda s: _instant(s.last_at), reverse=True)
     ranked.sort(key=lambda s: s.files, reverse=True)
