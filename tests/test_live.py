@@ -146,7 +146,7 @@ def test_failed_final_builder_releases_region():
 
 
 @pytest.mark.parametrize(("theme", "fg"), [("day", "#4a6718"), ("night", "#9edcae")])
-def test_heartbeat_inherits_the_run_theme(theme, fg, monkeypatch):
+def test_heartbeat_inherits_the_run_theme(truecolor, theme, fg, monkeypatch):
     from painted import use_theme
 
     from siftd.output.progress_view import ProgressConsumer
@@ -292,7 +292,7 @@ def test_bar_row_shimmer_recolors_the_window_over_the_fill():
     assert fgs[0] == ds.metric_strong.fg  # the window leads the fill at frame 0
 
 
-def test_bar_row_plain_honors_fill_and_empty_style():
+def test_bar_row_plain_honors_fill_and_empty_style(truecolor):
     from painted import Style
 
     screen = LiveScreen()

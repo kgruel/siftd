@@ -38,7 +38,7 @@ def live_progress(*, min_interval=0, heartbeat=None, **options):
         yield progress.feed, screen
 
 
-def test_determinate_in_flight_carries_the_shimmer_tier():
+def test_determinate_in_flight_carries_the_shimmer_tier(truecolor):
     # Translate the expected palette roles into true-color terminal escapes.
     def sgr(style: Style):
         rgb = bytes.fromhex(str(style.fg).removeprefix("#"))

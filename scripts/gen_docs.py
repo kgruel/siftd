@@ -650,15 +650,20 @@ CANONICAL_PYTHON = (3, 12)
 
 
 HELP_ISOLATION_KEYS = ("XDG_DATA_HOME", "XDG_CONFIG_HOME")
+DOCS_HOME = "/home/user"
 
 
 def env_without_user_config(base: Mapping[str, str]) -> dict[str, str]:
-    """Copy of ``base`` with the keys that point siftd at a real store removed.
+    """Copy of ``base`` with the keys that point siftd at a real store removed,
+    and ``HOME`` pinned to a placeholder.
 
-    Help rendering reads config; a machine's own data/config home must never
-    reach a generated doc or a help snapshot.
+    Help renders default paths; a machine's own home, data or config location
+    must never reach a generated doc, and the fixed length keeps wrapping
+    identical on every host.
     """
-    return {k: v for k, v in base.items() if k not in HELP_ISOLATION_KEYS}
+    env = {k: v for k, v in base.items() if k not in HELP_ISOLATION_KEYS}
+    env["HOME"] = DOCS_HOME
+    return env
 
 
 def run_help(args: list[str]) -> str:

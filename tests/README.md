@@ -119,7 +119,7 @@ docstring so its row is meaningful.
 |-----------|------------|----------------|
 | `tests/` | 232 | 3983 |
 | `tests/adapters/` | 24 | 509 |
-| `tests/architecture/` | 22 | 111 |
+| `tests/architecture/` | 23 | 112 |
 | `tests/cli/` | 32 | 703 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
@@ -394,6 +394,7 @@ docstring so its row is meaningful.
 
 | File | Tests | Summary |
 |------|-------|---------|
+| [architecture/test_acceptance_collected.py](architecture/test_acceptance_collected.py) | 1 | Every prysk acceptance file is collected, wherever the checkout lives. |
 | [architecture/test_byte_formatting.py](architecture/test_byte_formatting.py) | 2 | Detect literal power-of-1024 divisors in CLI and doctor code. |
 | [architecture/test_content_index_pairing.py](architecture/test_content_index_pairing.py) | 5 | Every writer of ``event_content`` is declared, and each names the function that writes its index. |
 | [architecture/test_contracts.py](architecture/test_contracts.py) | 9 | CLI behavior contract tests. |

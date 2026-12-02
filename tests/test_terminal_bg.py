@@ -70,7 +70,7 @@ def test_invalid_colorfgbg_falls_through(value):
     (False, True, False, [], "light"),
 ])
 def test_help_queries_only_a_color_tty(
-    terminal_streams, monkeypatch, capsys, fake_terminal,
+    truecolor, terminal_streams, monkeypatch, capsys, fake_terminal,
     stdout_tty, stderr_tty, no_color, flags, expected,
 ):
     terminal_streams(stdout=stdout_tty, stderr=stderr_tty)
@@ -100,7 +100,7 @@ def test_help_queries_only_a_color_tty(
 
 
 def test_config_can_select_a_theme_without_probing(
-    tmp_path, terminal_streams, monkeypatch, capsys, fake_terminal,
+    truecolor, tmp_path, terminal_streams, monkeypatch, capsys, fake_terminal,
 ):
     terminal_streams(stdout=True)
     config = tmp_path / "_xdg_config" / "siftd" / "config.toml"

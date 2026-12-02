@@ -37,13 +37,13 @@ SETUP
 OPTIONS
   --version                    show program's version number and exit
   --db PATH                    Database path (default:
-                               /home/kaygee/.local/share/siftd/siftd.db)
+                               /home/user/.local/share/siftd/siftd.db)
   --color {auto,always,never}  Colour output: auto (default), always, never
                                (also: NO_COLOR env)
 
 Run 'siftd <command> --help' for details.
-Config: /home/kaygee/.config/siftd/config.toml (see 'siftd config path') ·
-theme: ui.theme · colour: --color / NO_COLOR · docs/reference/config.md
+Config: /home/user/.config/siftd/config.toml (see 'siftd config path') · theme:
+ui.theme · colour: --color / NO_COLOR · docs/reference/config.md
 Advanced (hidden): backfill, copy, id, migrate, register, session-id, upgrade
 ```
 

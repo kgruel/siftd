@@ -66,6 +66,18 @@ def pytest_configure(config: pytest.Config) -> None:
     ver = f"py{sys.version_info.major}{sys.version_info.minor}"
     config.option.snapshot_dirname = f"__snapshots__/{ver}"
 
+def pytest_collect_file(parent, file_path):
+    # pytest-prysk skips a .t file when ANY component of its absolute path starts
+    # with "." — so a checkout under e.g. ~/code/.worktrees silently runs no
+    # acceptance tests. Collect them when only the ancestors above rootdir are dotted.
+    if file_path.suffix != ".t" or not any(p.startswith(".") for p in file_path.parts):
+        return None
+    if any(p.startswith(".") for p in file_path.relative_to(parent.config.rootpath).parts):
+        return None
+    from pytest_prysk import File
+
+    return File.from_parent(parent, path=file_path)
+
 
 @pytest.fixture(autouse=True)
 def _sandbox_db_home(tmp_path, monkeypatch):
@@ -132,6 +144,18 @@ def paint_log(monkeypatch):
 
     monkeypatch.setattr("painted.InPlaceRenderer", record)
     return renderers
+
+
+@pytest.fixture(autouse=True)
+def _default_color_depth(monkeypatch):
+    """Tests see the colour depth CI sees, not the developer's terminal."""
+    monkeypatch.delenv("COLORTERM", raising=False)
+
+
+@pytest.fixture
+def truecolor(monkeypatch):
+    """A terminal that advertises 24-bit colour, for tests asserting exact RGB SGRs."""
+    monkeypatch.setenv("COLORTERM", "truecolor")
 
 
 @pytest.fixture(autouse=True)
