@@ -1,5 +1,6 @@
 """CLI smoke tests — verify commands parse and run without import errors."""
 
+import subprocess
 import sys
 
 import pytest
@@ -43,8 +44,6 @@ def test_query_with_db(test_db):
 def test_version_glyphs_follow_ascii_precedence(
     terminal_streams, tmp_path, capsys, monkeypatch, tty, config, env, ascii_mode,
 ):
-    from painted import ASCII_ICONS, IconSet, current_icons
-
     terminal_streams(stdout=tty)
     monkeypatch.setenv("NO_COLOR", "1")
     monkeypatch.delenv("SIFTD_ASCII", raising=False)
@@ -64,7 +63,24 @@ def test_version_glyphs_follow_ascii_precedence(
     assert capability.count(" - " if ascii_mode else " · ") == 2
     assert (" — " in out) is not ascii_mode
     assert ("·" in out) is not ascii_mode
-    assert current_icons() == (ASCII_ICONS if ascii_mode else IconSet())
+
+
+@pytest.mark.parametrize(("ascii_env", "rank"), [("1", "*"), ("0", "◆")])
+def test_terminal_search_uses_requested_relevance_glyph(
+    test_db, capsys, terminal_streams, monkeypatch, ascii_env, rank,
+):
+    from siftd.api import run_rebuild_fts
+
+    run_rebuild_fts(db_path=test_db)
+    terminal_streams(stdout=True)
+    monkeypatch.setenv("SIFTD_ASCII", ascii_env)
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("COLUMNS", "100")
+
+    assert main(["--db", str(test_db), "search", "--mode", "fts", "Python"]) == 0
+    out, _ = capsys.readouterr()
+    assert any(line.lstrip().startswith(f"{rank} ") for line in out.splitlines()), out
+    assert "What is Python?" in out
 
 
 def test_unknown_subcommand():
@@ -223,8 +239,10 @@ class TestIngestCommand:
 
         assert rc == 0
         assert db_path.exists()
-        captured = capsys.readouterr()
-        assert "Creating database" in captured.err
+        out, err = capsys.readouterr()
+        assert "Creating database" not in out
+        assert f"Creating database: {db_path}" in err
+        assert "1 conversation" in out
 
     def test_ingest_with_existing_db(self, test_db, capsys, monkeypatch):
         """siftd ingest works with existing database."""
@@ -237,8 +255,9 @@ class TestIngestCommand:
         ])
 
         assert rc == 0
-        captured = capsys.readouterr()
-        assert "Using database" in captured.err
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert f"Using database: {test_db}" in err
 
     def test_ingest_verbose_flag(self, tmp_path, capsys):
         """siftd ingest --verbose shows skipped files."""
@@ -290,14 +309,41 @@ class TestIngestCommand:
 class TestBackfillCommand:
     """Smoke tests for siftd backfill command."""
 
-    def test_backfill_derivative_tags(self, test_db, capsys):
-        """siftd backfill --derivative-tags runs successfully."""
-        rc = main(["--db", str(test_db), "backfill", "--derivative-tags"])
+    def test_backfill_derivative_tags_is_idempotent(self, test_db, capsys):
+        import json
+        from contextlib import closing
 
-        assert rc == 0
-        captured = capsys.readouterr()
-        both = (captured.out + captured.err).lower()
-        assert "derivative" in both or "tagged" in both
+        from siftd.storage.sqlite import get_or_create_tool, insert_tool_call, open_database
+
+        with closing(open_database(test_db)) as conn:
+            rows = conn.execute(
+                "SELECT id, conversation_id FROM events WHERE kind = 'response' ORDER BY timestamp"
+            ).fetchall()
+            tool = get_or_create_tool(conn, "shell.execute")
+            for row, command in zip(rows, ["siftd query", "pytest"], strict=True):
+                insert_tool_call(
+                    conn, row["id"], row["conversation_id"], tool, f"tool-{row['id']}",
+                    json.dumps({"command": command}), "{}", "success", "2024-01-16T10:00:01Z",
+                )
+            conn.commit()
+
+        prefix = ["--db", str(test_db)]
+        assert main([*prefix, "backfill", "--derivative-tags"]) == 0
+        out, err = capsys.readouterr()
+        assert "Tagged 1 conversations as siftd:derivative" in out
+        assert "Tagged" not in err
+
+        with closing(open_database(test_db, read_only=True)) as conn:
+            tagged = conn.execute("""
+                SELECT ta.target_id FROM tag_assignments ta
+                JOIN tags t ON t.id = ta.tag_id
+                WHERE t.name = 'siftd:derivative' AND ta.target_kind = 'conversation'
+            """).fetchall()
+        assert [row["target_id"] for row in tagged] == [rows[0]["conversation_id"]]
+
+        assert main([*prefix, "backfill", "--derivative-tags"]) == 0
+        out, err = capsys.readouterr()
+        assert "No untagged derivative conversations found" in err and "Tagged" not in out
 
     def test_backfill_shell_tags(self, test_db_with_tool_tags, capsys):
         """siftd backfill --shell-tags runs on database with tool calls."""
@@ -485,18 +531,28 @@ class TestRelaxOutputEncoding:
         _relax_output_encoding()  # must return cleanly, no exception
 
 
-def test_cli_logging_follows_the_current_stderr(monkeypatch):
-    import io
-    import logging
+def test_cli_logging_follows_the_current_stderr():
+    # Redirect only in a child process, not in pytest's capture machinery.
+    result = subprocess.run(
+        [sys.executable, "-c", """
+from contextlib import redirect_stderr
+from io import StringIO
+from siftd.cli import main
+from siftd.paths import config_file
 
-    from siftd.cli import _configure_cli_logging
-
-    _configure_cli_logging()
-    first = io.StringIO()
-    monkeypatch.setattr(sys, "stderr", first)
-    logging.getLogger("siftd.test").info("one")
-    first.close()
-    second = io.StringIO()
-    monkeypatch.setattr(sys, "stderr", second)
-    logging.getLogger("siftd.test").info("two")
-    assert second.getvalue() == "two\n"
+path = config_file()
+path.parent.mkdir(parents=True)
+for key in ("first_unknown", "second_unknown"):
+    path.write_text(f'{key} = "value"\\n')
+    with StringIO() as stream, redirect_stderr(stream):
+        assert main(["config"]) == 0
+        print(stream.getvalue(), end="")
+"""],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    diagnostics = [line for line in result.stdout.splitlines() if "Unknown config key" in line]
+    assert len(diagnostics) == 2
+    assert "first_unknown" in diagnostics[0]
+    assert "second_unknown" in diagnostics[1]
+    assert result.stderr == ""

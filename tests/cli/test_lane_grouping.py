@@ -22,7 +22,7 @@ def _root_help(capsys) -> str:
 def _listed_commands(help_text: str) -> set[str]:
     names: set[str] = set()
     for line in help_text.splitlines():
-        m = re.match(r"  ([a-z][\w-]*)\s+\S", line)
+        m = re.fullmatch(r" +([a-z][\w-]*) +\S.*", line)
         if m:
             names.add(m.group(1))
     return names
@@ -41,13 +41,11 @@ class TestLaneGrouping:
 
     def test_plumbing_hidden_from_listing(self, capsys):
         out = _root_help(capsys)
-        listed = _listed_commands(out)
-        # Not offered as commands in the listing...
-        assert _PLUMBING.isdisjoint(listed), f"plumbing leaked into listing: {_PLUMBING & listed}"
-        # ...but named in the 'Advanced (hidden)' line so they remain discoverable.
-        assert "Advanced (hidden):" in out
-        for cmd in _PLUMBING:
-            assert cmd in out
+        hidden = {"backfill", "copy", "id", "migrate", "register", "session-id", "upgrade"}
+        listing, label, footer = out.partition("Advanced (hidden):")
+        assert label
+        assert hidden.isdisjoint(_listed_commands(listing))
+        assert {cmd.strip() for cmd in footer.split(",")} == hidden
 
     def test_usage_line_is_clean(self, capsys):
         """No giant {cmd,cmd,...} brace in usage — just <command>.
@@ -61,7 +59,7 @@ class TestLaneGrouping:
         end = next(i for i in range(start, len(lines)) if lines[i] == "")
         usage = " ".join(lines[start:end])
         assert "<command>" in usage
-        assert not re.search(r"\{[\w-]+(,[\w-]+){3,}\}", usage)
+        assert not re.search(r"\{\s*[\w-]+\s*(,\s*[\w-]+\s*){3,}\}", usage)
 
     def test_every_command_is_laned_or_plumbing(self):
         """Every registered sub-command must be in a lane or in _PLUMBING.

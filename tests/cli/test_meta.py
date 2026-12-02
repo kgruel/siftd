@@ -1,17 +1,15 @@
 """Tests for siftd.cli.meta command handlers."""
 
 import json
+import tomllib
 from types import SimpleNamespace
 
+import pytest
+
 from siftd.api.adapters import AdapterInfo
+from siftd.cli import main
 from siftd.cli.meta import (
     cmd_adapters,
-    cmd_config,
-    cmd_config_append,
-    cmd_config_get,
-    cmd_config_remove,
-    cmd_config_set,
-    cmd_config_tag_prefixes,
     cmd_path,
     cmd_status,
     cmd_workspaces,
@@ -72,129 +70,104 @@ def test_cmd_path(monkeypatch, capsys):
     assert "Data directory" in out and "/db" in out
 
 
-def test_cmd_config_path_get_set(monkeypatch, capsys):
-    monkeypatch.setattr("siftd.cli.meta.config_file", lambda: "/tmp/config.yaml")
-    from siftd.cli.meta import cmd_config_path
+def test_config_path_get_set(tmp_path, capsys):
+    path = tmp_path / "_xdg_config" / "siftd" / "config.toml"
+    assert main(["config", "path"]) == 0
+    assert capsys.readouterr() == (f"{path}\n", "")
 
-    assert cmd_config_path(_args()) == 0
+    assert main(["config", "get", "unregistered.key"]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and err
 
-    monkeypatch.setattr("siftd.config.get_config", lambda key: None)
-    monkeypatch.setattr("siftd.config.get_schema_default", lambda key: None)
-    assert cmd_config_get(_args(key="x.y")) == 1
-
-    monkeypatch.setattr("siftd.config.get_config", lambda key: "v")
-    assert cmd_config_get(_args(key="x.y")) == 0
-
-    monkeypatch.setattr("siftd.config.set_config", lambda k, v: None)
-    monkeypatch.setattr("siftd.config.get_config", lambda key: "stored")
-    assert cmd_config_set(_args(key="x.y", value="z")) == 0
+    assert main(["config", "set", "query.limit", "37"]) == 0
+    capsys.readouterr()
+    assert main(["config", "get", "query.limit"]) == 0
+    assert capsys.readouterr() == ("37\n", "")
+    assert tomllib.loads(path.read_text())["query"]["limit"] == "37"
 
 
 def test_cmd_config_get_db_path_uses_the_xdg_default(tmp_path, monkeypatch, capsys):
     data = tmp_path / "custom-data"
     monkeypatch.setenv("XDG_DATA_HOME", str(data))
-    assert cmd_config_get(_args(key="db.path")) == 0
+    assert main(["config", "get", "db.path"]) == 0
     assert capsys.readouterr().out.strip() == str(data / "siftd" / "siftd.db")
 
 
-def test_cmd_config_get_falls_back_to_schema_default(monkeypatch, capsys):
-    monkeypatch.setattr("siftd.config.get_config", lambda key: None)
-    monkeypatch.setattr("siftd.config.get_schema_default", lambda key: "siftd")
-
-    monkeypatch.setattr("sys.stdout.isatty", lambda: False)
-    assert cmd_config_get(_args(key="ui.theme")) == 0
-    assert capsys.readouterr().out == "siftd\n"
-
-    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
-    assert cmd_config_get(_args(key="ui.theme")) == 0
-    assert capsys.readouterr().out == "siftd (default)\n"
+def test_config_get_marks_defaults_only_on_tty(terminal_streams, capsys):
+    for tty, expected in [(False, "auto\n"), (True, "auto (default)\n")]:
+        terminal_streams(stdout=tty)
+        assert main(["config", "get", "ui.theme"]) == 0
+        assert capsys.readouterr() == (expected, "")
 
 
 def test_config_get_missing_key_is_an_argparse_error(capsys):
-    import pytest
-
-    from siftd.cli import main
-
     with pytest.raises(SystemExit) as exc_info:
         main(["config", "get"])
     assert exc_info.value.code == 2
-    err = capsys.readouterr().err
-    assert "usage: siftd config get" in err
-    assert "the following arguments are required: key" in err
+    out, err = capsys.readouterr()
+    assert out == "" and err
 
 
-def test_cmd_config_tag_prefixes_text(monkeypatch, capsys, tmp_path):
-    """`siftd config tag-prefixes` prints a name → prefix table from defaults."""
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    assert cmd_config_tag_prefixes(_args()) == 0
-    out = capsys.readouterr().out
-    # All built-in defaults appear in the output
-    for name in ("decision", "research", "useful", "rationale", "genesis"):
-        assert name in out
-    # And the value (suffixed with colon) for at least one
-    assert "research:" in out
-
-
-def test_cmd_config_tag_prefixes_json(monkeypatch, capsys, tmp_path):
-    """`siftd config tag-prefixes --json` emits a parseable JSON object."""
-    import json
-
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    assert cmd_config_tag_prefixes(_args(json=True)) == 0
-    out = capsys.readouterr().out.strip()
-    parsed = json.loads(out)
-    assert parsed["research"] == "research:"
-    assert parsed["decision"] == "decision:"
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_config_tag_prefixes_show_builtin_conventions(capsys, json_mode):
+    argv = ["config", "tag-prefixes"]
+    assert main([*argv, "--json"] if json_mode else argv) == 0
+    out, err = capsys.readouterr()
+    assert err == ""
+    prefixes = json.loads(out) if json_mode else dict(line.split() for line in out.splitlines())
+    assert prefixes == {
+        "decision": "decision:", "genesis": "genesis:", "rationale": "rationale:",
+        "research": "research:", "useful": "useful:",
+    }
 
 
 def test_cmd_config_tag_prefixes_user_override(monkeypatch, capsys, tmp_path):
     """User-defined entries from [tag_prefixes] surface in the dump."""
-    import json
-
     cfg_dir = tmp_path / "siftd"
     cfg_dir.mkdir()
-    (cfg_dir / "config.toml").write_text('[tag_prefixes]\nmyproj = "myproj:"\n')
+    (cfg_dir / "config.toml").write_text(
+        '[tag_prefixes]\nmyproj = "myproj:"\nresearch = "work:"\n'
+    )
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    assert cmd_config_tag_prefixes(_args(json=True)) == 0
+    assert main(["config", "tag-prefixes", "--json"]) == 0
     parsed = json.loads(capsys.readouterr().out.strip())
     assert parsed["myproj"] == "myproj:"
-    # Defaults retained alongside user entries
-    assert parsed["research"] == "research:"
+    assert parsed["research"] == "work:"
+    assert parsed["decision"] == "decision:"
 
 
-def test_cmd_config_append_remove_and_show(tmp_path, monkeypatch, capsys):
-    cfg = tmp_path / "config.yaml"
-    cfg.write_text("search:\n  formatter: verbose\n")
+def test_config_append_remove_and_show(capsys):
+    key = "adapters.claude_code.locations"
 
-    monkeypatch.setattr("siftd.cli.meta.config_file", lambda: cfg)
-    monkeypatch.setattr("siftd.config.append_config_list", lambda k, v: True)
-    assert cmd_config_append(_args(key="a", value="b")) == 0
+    def locations():
+        assert main(["config"]) == 0
+        out, err = capsys.readouterr()
+        assert err == ""
+        return tomllib.loads(out)["adapters"]["claude_code"]["locations"]
 
-    monkeypatch.setattr("siftd.config.remove_config_list", lambda k, v: False)
-    assert cmd_config_remove(_args(key="a", value="b")) == 1
+    for value in ("/sessions/one", "/sessions/two", "/sessions/two"):
+        assert main(["config", "append", key, value]) == 0
+        capsys.readouterr()
+    assert locations() == ["/sessions/one", "/sessions/two"]
 
-    monkeypatch.setattr("siftd.config.load_config", lambda: {"search": {"formatter": "verbose"}})
-    monkeypatch.setattr("siftd.config._validate_config", lambda doc: None)
-    assert cmd_config(_args()) == 0
-    assert "formatter" in capsys.readouterr().out
+    assert main(["config", "remove", key, "/sessions/three"]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and err
+    assert locations() == ["/sessions/one", "/sessions/two"]
 
-
-def test_cmd_adapters_json_and_table(monkeypatch, capsys):
-    monkeypatch.setattr("siftd.api.list_adapters", lambda: [])
-    assert cmd_adapters(_args(json=True)) == 0
-
-    rows = [AdapterInfo(name="claude", origin="builtin", tier="core", locations=["~/.claude"], source_path="x", entrypoint="y")]
-    monkeypatch.setattr("siftd.api.list_adapters", lambda: rows)
-    assert cmd_adapters(_args(json=True)) == 0
-
+    assert main(["config", "remove", key, "/sessions/one"]) == 0
     capsys.readouterr()
-    assert cmd_adapters(_args(json=False)) == 0
-    headers, _, first_row = capsys.readouterr().out.splitlines()
-    assert first_row.split()[headers.split().index("tier")] == "core"
+    assert locations() == ["/sessions/two"]
 
 
-def test_cmd_adapters_reports_mirror_inventory(monkeypatch, capsys):
-    """Text and JSON status distinguish mirror presence."""
+def test_adapters_empty_json_is_an_array(monkeypatch, capsys):
+    monkeypatch.setattr("siftd.api.list_adapters", lambda: [])
+    assert main(["adapters", "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out) == [] and err == ""
+
+
+def test_adapters_reports_mirror_inventory(monkeypatch, capsys):
     rows = [
         AdapterInfo(
             name="chatgpt_web", origin="builtin", tier="contrib", locations=[],
@@ -210,21 +183,31 @@ def test_cmd_adapters_reports_mirror_inventory(monkeypatch, capsys):
         ),
     ]
     monkeypatch.setattr("siftd.api.list_adapters", lambda: rows)
+    monkeypatch.setenv("COLUMNS", "100")
 
-    assert cmd_adapters(_args(json=True)) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload[0]["mirror"] == {"present": True, "files": 2}
-    assert payload[1]["mirror"] == {"present": False, "files": 0}
-    assert payload[2]["mirror"] is None
+    assert main(["adapters", "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert err == ""
+    payload = json.loads(out)
+    assert {row["name"]: row["mirror"] for row in payload} == {
+        "chatgpt_web": {"present": True, "files": 2},
+        "claude_web": {"present": False, "files": 0},
+        "claude_code": None,
+    }
+    assert {row["name"]: row["tier"] for row in payload} == {
+        "chatgpt_web": "contrib", "claude_web": "contrib", "claude_code": "core",
+    }
 
-    assert cmd_adapters(_args()) == 0
-    assert capsys.readouterr().out == (
-        "name         origin   tier     locations  mirror\n"
-        "-----------  -------  -------  ---------  -----------------\n"
-        "chatgpt_web  builtin  contrib  -          2 files (present)\n"
-        "claude_web   builtin  contrib  -          0 files (absent)\n"
-        "claude_code  builtin  core     -          —\n"
-    )
+    assert main(["adapters"]) == 0
+    out, err = capsys.readouterr()
+    assert err == ""
+    lines = [line.split() for line in out.splitlines()]
+    assert any(line[-1] == "mirror" and "tier" in line for line in lines if line)
+    rendered = {line[0]: line[1:] for line in lines if line}
+    assert rendered["chatgpt_web"][-3:] == ["2", "files", "(present)"]
+    assert rendered["claude_web"][-3:] == ["0", "files", "(absent)"]
+    assert rendered["claude_code"][1] == "core"
+    assert rendered["claude_code"][-1] in {"—", "-"}
 
 
 def test_cmd_adapters_json_includes_tier(monkeypatch, capsys):
@@ -247,22 +230,23 @@ def test_adapters_argparse_parse_through(monkeypatch, capsys):
     assert payload[0]["tier"] == "core"
 
 
-def test_cmd_status_harness_descriptor_omits_none(monkeypatch, tmp_path, capsys):
-    stats = _stats_obj(tmp_path)
-    stats.harnesses = [
-        SimpleNamespace(name="chatgpt_web", source="openai", log_format=None),
-        SimpleNamespace(name="claude", source=None, log_format=None),
-    ]
-    monkeypatch.setattr("siftd.api.dispatch.execute", lambda op: stats)
-    monkeypatch.setattr("siftd.serve.delegation.try_serve", lambda op: None)
-    monkeypatch.setattr("siftd.embeddings.embeddings_available", lambda: False)
+def test_db_stats_harness_descriptor_omits_missing_fields(test_db, capsys):
+    from contextlib import closing
 
-    assert cmd_status(_args(json=False, db=str(tmp_path / "db.sqlite"))) == 0
-    out = capsys.readouterr().out
-    assert "None" not in out
-    assert "chatgpt_web" in out and "(openai)" in out
-    assert "Adapters" in out
-    assert "Harnesses" not in out
+    from siftd.storage.sqlite import get_or_create_harness, open_database
+
+    with closing(open_database(test_db)) as conn:
+        get_or_create_harness(conn, "chatgpt_web", source="openai")
+        get_or_create_harness(conn, "no_metadata")
+        conn.commit()
+
+    assert main(["--db", str(test_db), "db", "stats"]) == 0
+    out, err = capsys.readouterr()
+    lines = [line.split() for line in out.splitlines()]
+    assert ["chatgpt_web", "(openai)"] in lines
+    assert ["no_metadata"] in lines
+    assert ["Adapters"] in lines and ["Harnesses"] not in lines
+    assert err == ""
 
 
 def test_cmd_workspaces_and_status(monkeypatch, tmp_path, capsys):
@@ -322,26 +306,25 @@ def test_status_and_workspaces_remaining_branches(monkeypatch, tmp_path, capsys)
     assert cmd_workspaces(_args(json=False, db=str(tmp_path / "db.sqlite"), limit=1)) == 1
 
 
-def test_config_and_adapters_remaining_branches(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr("siftd.config.set_config", lambda k, v: (_ for _ in ()).throw(ValueError("bad")))
-    assert cmd_config_set(_args(key="a", value="b")) == 1
+def test_config_rejects_invalid_mutations(tmp_path, capsys):
+    path = tmp_path / "_xdg_config" / "siftd" / "config.toml"
+    assert main(["config", "set", "query.nonexistent", "many"]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and err
+    assert not path.exists()
 
-    monkeypatch.setattr("siftd.config.append_config_list", lambda k, v: (_ for _ in ()).throw(ValueError("bad")))
-    assert cmd_config_append(_args(key="a", value="b")) == 1
-    monkeypatch.setattr("siftd.config.append_config_list", lambda k, v: False)
-    assert cmd_config_append(_args(key="a", value="b")) == 0
+    assert main(["config", "set", "query.limit", "37"]) == 0
+    capsys.readouterr()
+    for verb in ("append", "remove"):
+        assert main(["config", verb, "query.limit", "7"]) == 1
+        out, err = capsys.readouterr()
+        assert out == "" and err
+    assert tomllib.loads(path.read_text())["query"] == {"limit": "37"}
 
-    monkeypatch.setattr("siftd.config.remove_config_list", lambda k, v: (_ for _ in ()).throw(ValueError("bad")))
-    assert cmd_config_remove(_args(key="a", value="b")) == 1
-    monkeypatch.setattr("siftd.config.remove_config_list", lambda k, v: True)
-    assert cmd_config_remove(_args(key="a", value="b")) == 0
 
-    # config show missing file
-    missing = tmp_path / "missing.toml"
-    monkeypatch.setattr("siftd.cli.meta.config_file", lambda: missing)
-    assert cmd_config(_args()) == 0
-
-    # adapters no rows (non-json)
+def test_missing_config_and_empty_adapters_report_on_stderr(monkeypatch, capsys):
     monkeypatch.setattr("siftd.api.list_adapters", lambda: [])
-    assert cmd_adapters(_args(json=False)) == 0
-    assert "No adapters found" in capsys.readouterr().err
+    for argv, message in [(["config"], "No config file"), (["adapters"], "No adapters found")]:
+        assert main(argv) == 0
+        out, err = capsys.readouterr()
+        assert out == "" and message in err

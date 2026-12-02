@@ -5,6 +5,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tomllib
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -333,15 +334,24 @@ class TestDbRemoteSubcommands:
         assert rc == 0
         assert called == [("nas", None, "/mnt/team.db")]
 
-    def test_remote_add_http_url(self, monkeypatch, capsys):
-        called = []
-        monkeypatch.setattr("siftd.config_sync.set_sync_remote", lambda n, h, p: called.append((n, h, p)))
-        rc = main(["db", "remote", "add", "homelab", "https://siftd.gruel.network"])
-        assert rc == 0
-        assert called == [("homelab", None, "https://siftd.gruel.network")]
-        out = capsys.readouterr().out
-        assert "https://siftd.gruel.network" in out
-        assert "(local)" not in out
+    @pytest.mark.parametrize(("target", "local"), [
+        ("https://example.invalid/siftd", False),
+        ("http://example.invalid:8080/siftd", False),
+        ("/mnt/backup.db", True),
+    ])
+    def test_remote_persists_target_and_labels_local_paths_only(self, capsys, tmp_path, target, local):
+        assert main(["db", "remote", "add", "homelab", target]) == 0
+        out, err = capsys.readouterr()
+        assert "homelab" in out and target in out and err == ""
+        assert ("(local)" in out) is local
+
+        path = tmp_path / "_xdg_config" / "siftd" / "config.toml"
+        assert tomllib.loads(path.read_text())["sync"]["remotes"]["homelab"] == {"path": target}
+
+        assert main(["db", "remote", "list"]) == 0
+        out, err = capsys.readouterr()
+        assert "homelab" in out and target in out and err == ""
+        assert ("(local)" in out) is local
 
     def test_remote_list_empty(self, monkeypatch, capsys):
         monkeypatch.setattr("siftd.config_sync.get_sync_remotes", lambda: [])
@@ -364,23 +374,6 @@ class TestDbRemoteSubcommands:
         assert rc == 0
         out = capsys.readouterr().out
         assert "team" in out and "last push" in out and "last pull" in out
-
-    def test_remote_list_http_remote_not_labeled_local(self, monkeypatch, capsys):
-        monkeypatch.setattr(
-            "siftd.config_sync.get_sync_remotes",
-            lambda: [{
-                "name": "homelab",
-                "host": None,
-                "path": "https://siftd.gruel.network",
-                "last_push": None,
-                "last_pull": None,
-            }],
-        )
-        rc = main(["db", "remote", "list"])
-        assert rc == 0
-        out = capsys.readouterr().out
-        assert "https://siftd.gruel.network" in out
-        assert "(local)" not in out
 
     def test_remote_remove(self, monkeypatch, capsys):
         monkeypatch.setattr("siftd.config_sync.remove_sync_remote", lambda n: True)
@@ -438,7 +431,7 @@ class TestDbPushPull:
         assert rc == 0
         assert "new remote database" in capsys.readouterr().out
 
-    def test_push_success_uses_fmt_count_for_conversations(self, test_db, monkeypatch, capsys):
+    def test_push_success_groups_conversation_and_owned_counts(self, test_db, monkeypatch, capsys):
         monkeypatch.setattr("siftd.config_sync.get_sync_remote", lambda n: _remote_cfg())
         monkeypatch.setattr(
             "siftd.api.sync.sync_push",
@@ -448,9 +441,10 @@ class TestDbPushPull:
         )
         rc = main(["--db", str(test_db), "db", "push", "r"])
         assert rc == 0
-        out = capsys.readouterr().out
+        out, err = capsys.readouterr()
         assert "12,345 conversations" in out
         assert "6,789 owned" in out
+        assert "Pushing to r" in err and "12,345 conversations" not in err
 
     def test_pull_sync_error_empty_dry_run_and_success(self, test_db, monkeypatch, capsys):
         from siftd.api.sync import SyncError

@@ -1,19 +1,24 @@
 """Tests for 'siftd install plugin' and 'siftd install skill' commands."""
 
+import importlib.util
+import json
 import os
 import stat
+import subprocess
 from argparse import Namespace
+from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
+from siftd.cli import main
 from siftd.cli.install import (
-    InstallOutcome,
     _editable_source_url,
     _find_plugin_source,
     _install_commands,
     _install_plugin,
     _install_skill,
-    _run_extra_install,
     cmd_install,
     detect_install_method,
     install_hint,
@@ -344,106 +349,73 @@ class TestInstallHelpers:
         assert "uv_tool_editable" in cmds
         assert cmds["pip_user"][0] in {"uv", "pip"}
 
-    def test_run_extra_install_paths(self, monkeypatch, capsys):
-        args = SimpleNamespace(dry_run=False)
-
-        rc = _run_extra_install(
-            args,
-            "embed",
-            is_installed=lambda: True,
-            already=InstallOutcome("already", "Next:", ["siftd embed"]),
-            success=InstallOutcome("ok", "Next:", ["siftd embed"]),
+    @pytest.mark.parametrize(("case", "code"), [
+        ("already", 0), ("unknown", 1), ("editable-no-root", 1),
+        ("nonzero", 7), ("missing-uv", 1), ("missing-pipx", 1),
+        ("verified", 0), ("unverified", 0), ("dry-run", 0), ("editable", 0), ("preserve", 0),
+    ])
+    def test_install_extras(self, monkeypatch, capsys, tmp_path, case, code):
+        real_find_spec = importlib.util.find_spec
+        available = {"fastembed"} if case in {"already", "preserve"} else set()
+        extra = "serve" if case == "preserve" else "embed"
+        monkeypatch.setattr(
+            importlib.util, "find_spec",
+            lambda name, *a, **kw: (
+                ModuleSpec(name, loader=None, is_package=True) if name in available else None
+            ) if name in {"fastembed", "litestar"} else real_find_spec(name, *a, **kw),
         )
-        assert rc == 0
+        tool = "pipx/venvs/siftd" if case == "missing-pipx" else "uv/tools/siftd"
+        prefix = tmp_path if case in {"unknown", "editable-no-root", "dry-run", "editable"} else tmp_path / tool
+        monkeypatch.setattr("sys.prefix", str(prefix))
+        monkeypatch.setattr("sys.base_prefix", str(prefix))
+        metadata = tmp_path / "siftd-1.0.dist-info"
+        metadata.mkdir()
+        (metadata / "METADATA").write_text("Name: siftd\nVersion: 1.0\n")
+        if case in {"editable-no-root", "dry-run", "editable"}:
+            (metadata / "direct_url.json").write_text(json.dumps({
+                "url": "https://example.invalid/siftd" if case == "editable-no-root" else tmp_path.as_uri(),
+                "dir_info": {"editable": True},
+            }))
+        monkeypatch.syspath_prepend(str(tmp_path))
+        monkeypatch.setattr("shutil.which", lambda name: "/bin/uv" if name == "uv" else None)
+        commands = []
 
-        monkeypatch.setattr("siftd.cli.install.detect_install_method", lambda: "unknown")
-        rc = _run_extra_install(
-            args,
-            "embed",
-            is_installed=lambda: False,
-            already=InstallOutcome("already", "Next:", ["siftd embed"]),
-            success=InstallOutcome("ok", "Next:", ["siftd embed"]),
-        )
-        assert rc == 1
+        def run(argv, *, cwd=None, **kwargs):
+            commands.append((argv, cwd))
+            if case.startswith("missing-"):
+                raise FileNotFoundError(argv[0])
+            if case in {"editable", "verified"}:
+                available.add("fastembed")
+            if case == "preserve":
+                available.add("litestar")
+            return subprocess.CompletedProcess(argv, 7 if case == "nonzero" else 0)
 
-        monkeypatch.setattr("siftd.cli.install.detect_install_method", lambda: "editable")
-        monkeypatch.setattr("siftd.cli.install._editable_source_url", lambda: "")
-        rc = _run_extra_install(
-            args,
-            "embed",
-            is_installed=lambda: False,
-            already=InstallOutcome("already", "Next:", ["siftd embed"]),
-            success=InstallOutcome("ok", "Next:", ["siftd embed"]),
-        )
-        assert rc == 1
-
-        monkeypatch.setattr("siftd.cli.install.detect_install_method", lambda: "pip_venv")
-        monkeypatch.setattr("siftd.cli.install.install_hint", lambda extra: "pip install x")
-        monkeypatch.setattr("siftd.cli.install._install_commands", lambda extra, source_path=None: {"pip_venv": ["pip", "install", "x"]})
-
-        class _Res:
-            returncode = 2
-
-        monkeypatch.setattr("siftd.cli.install.subprocess.run", lambda *a, **k: _Res())
-        rc = _run_extra_install(
-            args,
-            "embed",
-            is_installed=lambda: False,
-            already=InstallOutcome("already", "Next:", ["siftd embed"]),
-            success=InstallOutcome("ok", "Next:", ["siftd embed"]),
-        )
-        assert rc == 2
-
-        monkeypatch.setattr("siftd.cli.install.subprocess.run", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()))
-        monkeypatch.setattr("siftd.cli.install._install_commands", lambda extra, source_path=None: {"pip_venv": ["uv"]})
-        rc = _run_extra_install(
-            args,
-            "embed",
-            is_installed=lambda: False,
-            already=InstallOutcome("already", "Next:", ["siftd embed"]),
-            success=InstallOutcome("ok", "Next:", ["siftd embed"]),
-        )
-        assert rc == 1
-        assert "not found" in capsys.readouterr().err
-
-    def test_install_preserves_other_extra(self, monkeypatch):
-        """Force-reinstall flows must keep already-installed extras in the spec.
-
-        Installing serve while embed is already present should produce a combined
-        'siftd[embed,serve]' spec, not drop embed (regression: uv tool/pipx
-        rebuild the env from scratch).
-        """
-        args = SimpleNamespace(dry_run=False)
-
-        monkeypatch.setattr("siftd.cli.install.detect_install_method", lambda: "uv_tool")
-        monkeypatch.setattr("siftd.cli.install._editable_source_url", lambda: "")
-        # embed already installed, serve is the one being added
-        monkeypatch.setattr("siftd.cli.install.embed_installed", lambda: True)
-        monkeypatch.setattr("siftd.cli.install._serve_installed", lambda: False)
-
-        captured: dict = {}
-
-        def _fake_commands(extra, source_path=None):
-            captured["extra"] = extra
-            return {"uv_tool": ["uv", "tool", "install", f"siftd[{extra}]", "--force"]}
-
-        monkeypatch.setattr("siftd.cli.install._install_commands", _fake_commands)
-        monkeypatch.setattr("siftd.cli.install.install_hint", lambda extra: f"uv tool install 'siftd[{extra}]' --force")
-
-        class _Res:
-            returncode = 0
-
-        monkeypatch.setattr("siftd.cli.install.subprocess.run", lambda *a, **k: _Res())
-
-        rc = _run_extra_install(
-            args,
-            "serve",
-            is_installed=lambda: False,
-            already=InstallOutcome("already", "Next:", ["siftd embed"]),
-            success=InstallOutcome("ok", "Next:", ["siftd embed"]),
-        )
-        assert rc == 0
-        assert captured["extra"] == "embed,serve"
+        monkeypatch.setattr(subprocess, "run", run)
+        assert main(["install", extra, *(["--dry-run"] if case == "dry-run" else [])]) == code
+        out, err = capsys.readouterr()
+        if case in {"already", "unknown", "editable-no-root", "dry-run"}:
+            assert commands == []
+        elif case == "missing-pipx":
+            assert commands == [(["pipx", "install", "siftd[embed]", "--force"], None)]
+        elif case == "editable":
+            assert commands == [(["uv", "pip", "install", "-e", ".[embed]"], str(tmp_path))]
+            assert str(tmp_path) in out
+        else:
+            spec = "siftd[embed,serve]" if case == "preserve" else "siftd[embed]"
+            assert commands == [(["uv", "tool", "install", spec, "--force"], None)]
+        if code:
+            assert err and "siftd search" not in out
+        elif case == "dry-run":
+            assert "uv pip install -e '.[embed]'" in out and str(tmp_path) in out
+            assert err == ""
+        elif case == "unverified":
+            assert "dependencies not detected" in err and "siftd search" not in out
+        elif case == "preserve":
+            assert "siftd serve" in out and err == ""
+        else:
+            assert "siftd embed" in out and "siftd search" in out
+            assert ("already installed" if case == "already" else "installed successfully") in out
+            assert err == ""
 
     def test_cmd_install_help_and_unknown(self, capsys):
         rc = cmd_install(SimpleNamespace(extra=None))
@@ -502,35 +474,6 @@ class TestInstallRemainingBranches:
 
         assert embed_installed()
         assert _serve_installed()
-
-    def test_run_extra_install_dryrun_and_verify_warning(self, monkeypatch, capsys):
-        monkeypatch.setattr("siftd.cli.install.detect_install_method", lambda: "editable")
-        monkeypatch.setattr("siftd.cli.install._editable_source_url", lambda: "file:///tmp/src")
-        monkeypatch.setattr("siftd.cli.install._install_commands", lambda extra, source_path=None: {"editable": ["pip", "install"]})
-        monkeypatch.setattr("siftd.cli.install.install_hint", lambda extra: "pip install -e")
-
-        rc = _run_extra_install(
-            SimpleNamespace(dry_run=True),
-            "embed",
-            is_installed=lambda: False,
-            already=InstallOutcome("already", "Next:", ["siftd embed"]),
-            success=InstallOutcome("ok", "Next:", ["siftd embed"]),
-        )
-        assert rc == 0
-
-        class _Res:
-            returncode = 0
-
-        monkeypatch.setattr("siftd.cli.install.subprocess.run", lambda *a, **k: _Res())
-        rc = _run_extra_install(
-            SimpleNamespace(dry_run=False),
-            "embed",
-            is_installed=lambda: False,
-            already=InstallOutcome("already", "Next:", ["siftd embed"]),
-            success=InstallOutcome("ok", "Next:", ["siftd embed"]),
-        )
-        assert rc == 0
-        assert "Installation completed" in capsys.readouterr().err
 
     def test_install_skill_and_plugin_error_branches(self, tmp_path, monkeypatch):
         # _install_skill: missing bundled files
@@ -609,34 +552,6 @@ class TestInstallRemainingBranches:
         from siftd.cli.install import _serve_installed, embed_installed
         assert not embed_installed()
         assert not _serve_installed()
-
-        # _run_extra_install success verify + pipx not found branch
-        monkeypatch.setattr("siftd.cli.install.detect_install_method", lambda: "pipx")
-        monkeypatch.setattr("siftd.cli.install._editable_source_url", lambda: "")
-        monkeypatch.setattr("siftd.cli.install._install_commands", lambda extra, source_path=None: {"pipx": ["pipx"]})
-        monkeypatch.setattr("siftd.cli.install.install_hint", lambda extra: "pipx install")
-
-        class _Res:
-            returncode = 0
-
-        states = {"n": 0}
-
-        def _installed():
-            states["n"] += 1
-            return states["n"] > 1
-
-        monkeypatch.setattr("siftd.cli.install.subprocess.run", lambda *a, **k: _Res())
-        assert _run_extra_install(SimpleNamespace(dry_run=False), "embed", is_installed=_installed, already=InstallOutcome("a", "Next:", ["siftd embed"]), success=InstallOutcome("ok", "Next:", ["siftd embed"])) == 0
-
-        monkeypatch.setattr("siftd.cli.install.subprocess.run", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()))
-        assert _run_extra_install(SimpleNamespace(dry_run=False), "embed", is_installed=lambda: False, already=("a", "Next:", ["siftd embed"]), success=("ok", "Next:", ["siftd embed"])) == 1
-
-        # wrapper lines
-        monkeypatch.setattr("siftd.cli.install._run_extra_install", lambda *a, **k: 3)
-        from siftd.cli.install import _install_embed, _install_serve
-
-        assert _install_embed(SimpleNamespace()) == 3
-        assert _install_serve(SimpleNamespace()) == 3
 
         # _find_plugin_source direct success + exception fallback
         plugin_dir = tmp_path / "pkg" / "plugin"
