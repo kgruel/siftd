@@ -34,7 +34,9 @@ from siftd.domain.sync import (
     PushResult,
     SyncRemote,
     SyncStatus,
+    parse_remote_target,  # noqa: F401 — re-exported for CLI
     parse_sync_header,
+    remote_location,  # noqa: F401 — re-exported for CLI
 )
 from siftd.errors import DriftError, SiftdError
 from siftd.safecall import parse_json
@@ -186,15 +188,6 @@ class _PullProgress:
         self._emit(terminal=True, status="error")
 
 
-def is_http_target(path: str) -> bool:
-    return path.startswith(("http://", "https://"))
-
-
-def _is_http_remote(remote: SyncRemote) -> bool:
-    """Check if remote uses HTTP transport (URL-based detection)."""
-    return is_http_target(remote.path)
-
-
 def _receive_or_sync_error(
     source: Path,
     target: Path,
@@ -267,10 +260,10 @@ def sync_push(
     from siftd.api.slice import check_slice_source, slice_conversation_ids
 
     check_slice_source(db_path)
-    destination = remote.path if remote.host or _is_http_remote(remote) else str(Path(remote.path).resolve())
+    destination = str(Path(remote.path).resolve()) if remote.kind == "local" else remote.path
     scope = json.dumps([str(db_path.resolve()), remote.name, remote.host, destination, current_sig])
     receipts = PushReceipts(hashlib.sha256(scope.encode()).hexdigest()) if since is None else None
-    new_local = not remote.host and not _is_http_remote(remote) and not Path(remote.path).exists()
+    new_local = remote.kind == "local" and not Path(remote.path).exists()
     delivered = receipts.delivered() if receipts and not push_all and not new_local else set()
     if since or any(filters.values()):
         from painted import Fidelity
@@ -291,7 +284,7 @@ def sync_push(
     if not pending:
         return PushResult(conversations=0, size_bytes=0, remote_name=remote.name,
                           remote_existed=not new_local, dry_run=dry_run)
-    if _is_http_remote(remote):
+    if remote.kind == "http":
         return _sync_push_http(db_path, remote, pending, receipts, current_sig, dry_run, on_progress)
 
     with tempfile.TemporaryDirectory(prefix="siftd-push-") as tmp:
@@ -321,7 +314,7 @@ def sync_push(
 
         # Negotiate capabilities with the remote
         use_staged = False
-        if remote.host:
+        if remote.kind == "ssh":
             status = asyncio.run(_preflight_ssh(remote))
             if status is None:
                 raise SyncError(
@@ -350,7 +343,7 @@ def sync_push(
             # If processing fails the data is safely staged on the remote;
             # not advancing the cursor means next push may resend (idempotent).
             processing_confirmed = False
-            if remote.host:
+            if remote.kind == "ssh":
                 try:
                     asyncio.run(_process_remote_ssh(remote))
                     processing_confirmed = True
@@ -1058,11 +1051,11 @@ def sync_pull(
 
     progress.phase("connecting", terminal=True)
     try:
-        if _is_http_remote(remote):
+        if remote.kind == "http":
             conversations, size_bytes = _pull_http(
                 remote, db_path, effective_since, filters, dry_run, progress,
             )
-        elif remote.host:
+        elif remote.kind == "ssh":
             conversations, size_bytes = asyncio.run(
                 _pull_ssh(remote, db_path, effective_since, filters, dry_run, progress)
             )

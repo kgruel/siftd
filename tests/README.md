@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 232 | 3983 |
+| `tests/` | 232 | 3981 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 23 | 112 |
 | `tests/cli/` | 32 | 703 |
@@ -325,7 +325,7 @@ docstring so its row is meaningful.
 | [test_status.py](test_status.py) | 17 | Contract tests for the status vocabulary (output/status.py). |
 | [test_storage.py](test_storage.py) | 99 | Tests for siftd storage layer coverage. |
 | [test_store_preamble.py](test_store_preamble.py) | 3 | A response that precedes every prompt is stored with no parent, not dropped. |
-| [test_sync.py](test_sync.py) | 84 | Tests for siftd.api.sync — sync protocol utilities. |
+| [test_sync.py](test_sync.py) | 82 | Tests for siftd.api.sync — sync protocol utilities. |
 | [test_sync_e2e.py](test_sync_e2e.py) | 12 | End-to-end sync tests: db send → db receive with real subprocesses. |
 | [test_sync_http_streaming.py](test_sync_http_streaming.py) | 20 | Tests for Y3: HTTP streaming for sync push and pull. |
 | [test_sync_progress.py](test_sync_progress.py) | 11 | Progress events from push and pull, including real HTTP request bodies sent to a fake peer. |

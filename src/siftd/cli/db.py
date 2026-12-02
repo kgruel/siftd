@@ -745,37 +745,18 @@ def cmd_db_pull(args) -> int:
 
 def cmd_db_remote_add(args) -> int:
     """Register a sync remote."""
-    from siftd.api.sync import is_http_target
+    from siftd.api.sync import parse_remote_target, remote_location
     from siftd.config_sync import set_sync_remote
 
-    name = args.name
-    target = args.target
-
-    if is_http_target(target):
-        host = None
-        path = target
-    elif ":" in target and not target.startswith("/"):
-        parts = target.split(":", 1)
-        host = parts[0]
-        path = parts[1]
-    else:
-        host = None
-        path = target
-
-    set_sync_remote(name, host, path)
-
-    if is_http_target(path):
-        status.confirm(f"Added remote '{name}': {path}")
-    elif host:
-        status.confirm(f"Added remote '{name}': {host}:{path}")
-    else:
-        status.confirm(f"Added remote '{name}': {path} (local)")
+    host, path = parse_remote_target(args.target)
+    set_sync_remote(args.name, host, path)
+    status.confirm(f"Added remote '{args.name}': {remote_location(host, path)}")
     return 0
 
 
 def cmd_db_remote_list(args) -> int:
     """List sync remotes."""
-    from siftd.api.sync import is_http_target
+    from siftd.api.sync import remote_location
     from siftd.config_sync import get_sync_remotes
 
     remotes = get_sync_remotes()
@@ -788,13 +769,7 @@ def cmd_db_remote_list(args) -> int:
 
     pairs: list[tuple[str, str]] = []
     for r in remotes:
-        if is_http_target(r["path"]):
-            location = r["path"]
-        elif r["host"]:
-            location = f"{r['host']}:{r['path']}"
-        else:
-            location = f"{r['path']} (local)"
-        pairs.append((r["name"], location))
+        pairs.append((r["name"], remote_location(r["host"], r["path"])))
         if r["last_push"]:
             pairs.append(("", f"last push: {fmt_timestamp(r['last_push'])}"))
         if r.get("last_pull"):

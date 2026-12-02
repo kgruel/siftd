@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import struct
 from dataclasses import dataclass
+from typing import Literal
 
 # Sync wire protocol version — bump when the push/pull stream format changes.
 # Follows the same pattern as ADAPTER_INTERFACE_VERSION for system boundaries.
@@ -41,6 +42,34 @@ class SyncFilters:
     owner: str | None = None
 
 
+RemoteKind = Literal["http", "ssh", "local"]
+
+
+def parse_remote_target(target: str) -> tuple[str | None, str]:
+    """Split a ``db remote add`` target into ``(host, path)``.
+
+    ``http(s)://…`` is a URL (no host), ``host:path`` is SSH, anything else a local path.
+    """
+    if remote_kind(None, target) == "http" or ":" not in target or target.startswith("/"):
+        return None, target
+    host, path = target.split(":", 1)
+    return host, path
+
+
+def remote_kind(host: str | None, path: str) -> RemoteKind:
+    if path.startswith(("http://", "https://")):
+        return "http"
+    return "ssh" if host else "local"
+
+
+def remote_location(host: str | None, path: str) -> str:
+    """How a remote reads to a user: its URL, ``host:path``, or ``path (local)``."""
+    kind = remote_kind(host, path)
+    if kind == "ssh":
+        return f"{host}:{path}"
+    return path if kind == "http" else f"{path} (local)"
+
+
 @dataclass
 class SyncRemote:
     """A registered sync remote."""
@@ -57,6 +86,9 @@ class SyncRemote:
     strategy: str = "incremental"  # "incremental" | "full"
     filters: SyncFilters | None = None
 
+    @property
+    def kind(self) -> RemoteKind:
+        return remote_kind(self.host, self.path)
 
     @classmethod
     def from_config(cls, cfg: dict) -> SyncRemote:
