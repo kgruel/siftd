@@ -36,6 +36,7 @@ Scripts that parse terminal output should check:
 
 ### Changed
 
+- Pricing synced from models.dev: `gpt-5.6`, `gpt-5.6-sol`, and `gpt-daybreak-blue-latest` reprice to $5/$30 per Mtok; `gemini-4-argon` and `gemini-4-carbon` to $4/$20; `gemini-2.5-pro` to $0.75/$3.75. Costs of existing history change accordingly.
 - The default terminal theme is now `auto`: it follows the terminal background and falls back to Night. Set `ui.theme = "obsidian"` to restore the old look; `"siftd"` remains an alias.
 - **Live progress, notices, and terminal search caveats now go to stderr.** Answers stay on stdout, including the settled **doctor report**. JSON and explicit Markdown keep caveats in-band.
 - CLI table headers are now **lowercase**, with spaces instead of underscores; explicit Markdown and JSON are unchanged. Terminal truncation uses `…` (ASCII `...`).
