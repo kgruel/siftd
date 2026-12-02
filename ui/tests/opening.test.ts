@@ -17,7 +17,7 @@ const cut = (text: string) => {
 
 group('slash commands read as typed', () => {
   test('name, message and args: /name args', () => {
-    expect(cleanOpening('<command-name>/goal</command-name> <command-message>goal</command-message> <command-args>tidy the parser</command-args>'))
+    expect(cleanOpening('<command-name>/goal</command-name> <command-message>Goal mode</command-message> <command-args>tidy the parser</command-args>'))
       .toBe('/goal tidy the parser');
   });
 

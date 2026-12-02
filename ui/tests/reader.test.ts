@@ -25,16 +25,32 @@ function setup(total = 8, over: Partial<Deps> = {}) {
         if (m[1] === 'nope') throw new Error('siftd answered 404 for ' + path);
         const q = new URLSearchParams(m[2]);
         const head = { id: m[1], workspace: '/w/siftd', model: 'claude-fable-5-2', started_at: '2026-11-20T10:00:00Z', tags: ['review'], total_tokens: 1000, cost: 1 };
-        if (!q.get('anchor')) return { conversation: { ...head, turns: plain(total) } };
+        if (!q.has('anchor')) {
+          expect([...q]).toEqual([['include_thinking', 'true'], ['visible', 'metrics']]);
+          return { conversation: { ...head, turns: plain(total) } };
+        }
         const at = Number(q.get('anchor_value')), end = Number(q.get('window_end'));
+        expect([...q]).toEqual([
+          ['include_thinking', 'true'], ['include_tool_content', 'true'], ['anchor', 'at_turn'],
+          ['anchor_value', String(at)], ['window_start', '0'], ['window_end', String(end)],
+        ]);
+        expect([at >= 0, at < total, at % 6, end]).toEqual([true, true, 0, Math.min(5, total - 1 - at)]);
         return { conversation: { ...head, turns: rich(end + 1, at) } };
       }
       if (path === '/api/v1/events/E1') return { timestamp: '2026-11-20T10:00:00Z', tool_call: { tool_name: 'shell.execute', status: 'success', input: '{"command":"ls"}', result: '{"x":1}', attributes: { completed_at: '2026-11-20T10:00:02.400Z', stdout: 'a\nb' } } };
       throw new Error('siftd answered 404 for ' + path);
     },
     async postJson(path: string, body: unknown) {
+      expect(path).toBe('/api/v1/tag');
+      const action = (body as { action: string }).action;
+      if (action !== 'apply' && action !== 'remove') throw new Error(`unexpected tag action: ${action}`);
+      expect(body).toEqual({
+        action, tags: [action === 'apply' ? 'keep' : 'review'], entity_type: 'conversation', entity_id: 'c1',
+      });
       posts.push([path, body]);
-      return { action: 'apply', results: [{ tag: 'x', status: 'applied', count: 1 }] } as any;
+      return {
+        action, results: [{ tag: action === 'apply' ? 'keep' : 'review', status: action === 'apply' ? 'applied' : 'removed', count: 1 }],
+      } as any;
     },
     async findConversation(id: string) {
       return id === 'c1' ? { id, workspace: 'siftd', name: '', model: 'claude-fable-5-2', vendor: 'anthropic', harness: 'claude_code', opening: '', ore: 'ore.clay', at: 0, turns: 1, tokens: 1, cost: 1, tags: ['review'] } : undefined;
@@ -78,9 +94,9 @@ test('a call layer fetches rich blocks of six turns that cover what is shown, on
 test('turns outside the fetched blocks keep the plain narrative', async () => {
   const { reader } = setup(8);
   const t = await reader.transcript(['c1', 'calls', 3, 0, 0]);
-  const full = await reader.transcript(['c1', 'calls', 3, 0, 0]);
-  expect(full.turns).toHaveLength(3);
+  expect(t.turns.map((turn) => turn.prompt)).toEqual(['Prompt 0', 'Prompt 1', 'Prompt 2']);
   expect(t.total).toBe(8);
+  expect(t.beds.map((bed) => bed.calls)).toEqual([1, 1, 1, 1, 1, 1, 2, 2]);
   const all = await setup(8).reader.transcript(['c1', 'calls', 0, 0, 0]);
   expect(all.turns).toHaveLength(0);
 });
@@ -223,7 +239,8 @@ test('tag applies, removes and updates the caches', async () => {
   expect(posts[0]).toEqual(['/api/v1/tag', { action: 'apply', tags: ['keep'], entity_type: 'conversation', entity_id: 'c1' }]);
   expect(written[0]).toEqual(['c1', ['review', 'keep']]);
   expect((await reader.transcript(['c1', '', 2, 0, 0])).tags).toEqual(['review', 'keep']);
-  await reader.tag(['c1', 'review', 'remove']);
+  expect(await reader.tag(['c1', 'review', 'remove'])).toEqual({ ok: true, error: '' });
+  expect(posts[1]).toEqual(['/api/v1/tag', { action: 'remove', tags: ['review'], entity_type: 'conversation', entity_id: 'c1' }]);
   expect(written[1]).toEqual(['c1', ['keep']]);
   expect((await reader.transcript(['c1', '', 2, 0, 0])).tags).toEqual(['keep']);
 });

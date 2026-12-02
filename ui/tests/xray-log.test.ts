@@ -5,7 +5,7 @@ import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  CALLS_W, CTX_MAX, LOG, bandsOf, callBedsOf, callsOf, callsTrack, lanesOf, logScale, niceCeil, readOf, stepOf, steppedCurve, xrayOf,
+  CTX_MAX, bandsOf, callBedsOf, callsOf, callsTrack, lanesOf, logScale, niceCeil, readOf, stepOf, steppedCurve, xrayOf,
 } from '../lib/xray';
 import { toTranscript } from '../lib/transcript';
 import { shapeFields } from './fixtures';
@@ -53,13 +53,9 @@ export function conv(specs: Spec[], basis = 'responses') {
 
 test('the log\'s lanes: the tops\' names, CALLS (seven columns and a notch), CTX taking the rest, TIME; fixed but CTX', () => {
   const at1440 = lanesOf(348), at1280 = lanesOf(335);
-  expect(CALLS_W).toBe(7 * LOG.cell + LOG.notch);
-  expect([at1440.topsW, at1440.callsW, at1440.timeW]).toEqual([at1280.topsW, at1280.callsW, at1280.timeW]);
-  expect(at1440.callsX).toBe(LOG.topsW + LOG.gap);
-  expect(at1440.ctxX).toBe(at1440.callsX + CALLS_W + LOG.gap);
-  expect(at1440.timeX + at1440.timeW).toBe(348);
-  expect(at1440.ctxW - at1280.ctxW).toBe(13);
-  expect(at1280.ctxW).toBeGreaterThanOrEqual(LOG.ctxMin);
+  expect(at1440).toEqual({ topsX: 0, topsW: 70, callsX: 76, callsW: 84, ctxX: 166, ctxW: 110, timeX: 282, timeW: 66 });
+  expect(at1280).toEqual({ ...at1440, ctxW: 97, timeX: 269 });
+  expect(lanesOf(200)).toEqual({ ...at1440, ctxW: 72, timeX: 244 });
 });
 
 test('a turn\'s band is its bed\'s; a bed several turns share is cut in equal bands, one a turn', () => {
@@ -157,7 +153,8 @@ test('a missing number draws nothing: an unpriced conversation has no cost curve
 });
 
 test('context takes the common scale, or the long one when a turn passes 200K; TIME\'s bars have a stepped edge', () => {
-  expect(xrayOf(conv([{ ctx: 150_000 }]), 348, 600).ctx.hi).toBe('200K');
+  expect(xrayOf(conv([{ ctx: 200_000 }]), 348, 600).ctx.hi).toBe('200K');
+  expect(xrayOf(conv([{ ctx: 200_001 }]), 348, 600).ctx.hi).toBe('1M');
   const long = xrayOf(conv([{ ctx: 150_000 }, { ctx: 900_000 }, { ctx: 1_200_000 }]), 348, 600);
   expect(long.ctx.hi).toBe('1M');
   expect(long.ctx.marks.map((m) => m.label)).toEqual(['x2']);
@@ -298,7 +295,7 @@ test('a turn only the harness answered (`<synthetic>`: an API error, an interrup
   // Held: the synthetic turn's step stands where the turn before it stood.
   const held = xrayOf(conv(shapes[0]!), 348, 2000);
   const xs = [...held.ctx.solid.matchAll(/H([0-9.]+)V/g)].map((m) => m[1]);
-  expect(xs[1]).toBe(xs[0]);
+  expect(xs).toEqual(['39.5', '39.5', '39.5', '39.5']);
   // A model's turn that the harness's response closed keeps its model, but its context of 0 is the harness's: held too.
   const mixed = xrayOf(conv([opus(150_000), { ctx: 0, models: ['claude-opus-5-5', '<synthetic>'] }, opus(152_000)]), 348, 2000);
   expect(mixed.tops).toEqual([]);
@@ -355,6 +352,13 @@ test('a log ruled every inch reads as none: two spikes at most, three runs of fa
   expect(kinds.filter((k) => k === 'spike').length).toBe(2);
   expect(kinds.filter((k) => k === 'failed').length).toBe(3);
   expect(v.tops.length).toBeLessThanOrEqual(10);
+
+  const busy = specs.map((spec, i) => ({
+    ...spec,
+    models: [i % 2 === 0 ? 'claude-opus-5-5' : 'claude-sonnet-5-5'],
+    calls: [...(spec.calls ?? []), ...(i % 10 === 1 ? [call('task.spawn', 5)] : [])],
+  }));
+  expect(xrayOf(conv(busy), 348, 6000).tops).toHaveLength(10);
 });
 
 test('sittings: where the person went away 45 minutes or more, the record stops, an unconformity named with the gap; the foot says the sittings', () => {
@@ -376,6 +380,11 @@ test('sittings: where the person went away 45 minutes or more, the record stops,
   expect(xrayOf(conv([{ ms: 60_000 }, { ms: 60_000 }]), 348, 600).sittings).toBe('1 sitting · 2m at work · over 11m');
   expect(xrayOf(conv([{ ms: 590_000 }, { ms: 600_000 }]), 348, 600).sittings).toBe('1 sitting · 19m 50s at work');
   expect(xrayOf(conv([{ ms: null }]), 348, 600).sittings).toBe('1 sitting');
+  const boundary = stamped([
+    ['2026-11-20T10:00:00.000Z', 60_000], ['2026-11-20T10:46:00.000Z', 60_000],
+    ['2026-11-20T11:31:59.999Z', 60_000],
+  ]);
+  expect(xrayOf(boundary, 348, 600).tops.map(({ turn, name }) => [turn, name])).toEqual([[1, 'AWAY 45M']]);
 });
 
 test('a prompt nobody answered says NO RESPONSE, and neither ends a sitting nor opens a gap, though stamped after the next prompt (X15, X16)', () => {
@@ -503,8 +512,9 @@ test('no name lands on another: one near the foot stands above its rule only whe
   const { cullTops, nameTop } = await import('../lib/xray');
   // Two tops 15 px apart, the second too near the foot to hang below its rule: its name would land on the first's.
   const h = 100, top = [0.70, 0.85];
-  const kept = cullTops([{ kind: 'away', name: 'AWAY 2H', turn: 0, weight: 4.5 }, { kind: 'compacted', name: 'COMPACTED', turn: 1, weight: 6 }], top, h);
-  expect(kept.map((t) => t.name)).toEqual(['COMPACTED']);
-  const ys = kept.map((t) => nameTop(t.y, h));
-  ys.slice(1).forEach((y, i) => expect(Math.abs(y - ys[i]!)).toBeGreaterThanOrEqual(13));
+  const candidates = [{ kind: 'away', name: 'AWAY 2H', turn: 0, weight: 4.5 }, { kind: 'compacted', name: 'COMPACTED', turn: 1, weight: 6 }];
+  expect(cullTops(candidates, top, h).map((t) => t.name)).toEqual(['COMPACTED']);
+  expect(cullTops(candidates, [0.70, 0.87], h).map((t) => t.name)).toEqual(['COMPACTED']);
+  const clear = cullTops(candidates, [0.59, 0.87], h);
+  expect(clear.map((t) => [t.name, nameTop(t.y, h)])).toEqual([['AWAY 2H', 61], ['COMPACTED', 74]]);
 });
