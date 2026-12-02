@@ -74,7 +74,6 @@ def fetch_turn_file_refs(
         turns = load_turns(conn, conversation_id)
     wanted = {o: turns[o].tool_call_ids for o in ordinals if 0 <= o < len(turns)}
     call_ids = [cid for ids in wanted.values() for cid in ids]
-    # Every harness's spelling of a file call (siftd.storage.file_touches).
     ref_of_call = {
         row["tool_call_id"]: FileRef(
             path=row["path"],

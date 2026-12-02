@@ -1,6 +1,3 @@
-// The conversation reader's three sources: transcript, callDetail and tag.
-// `makeReader` takes its dependencies so the tests can stub the network; the
-// exports at the bottom wire it to lib/corpus. Nothing here reads the clock.
 import type { Sources } from '../app.contract.d.ts';
 import { getJson, postJson, findConversation, setTags, oreOf, type Conversation } from './corpus';
 import { toTranscript, wantsCalls, COMMAND_KEYS, normKey, argv } from './transcript';
@@ -56,7 +53,6 @@ export function keyValueLines(value: unknown, pad = ''): string[] {
   });
 }
 
-/** A JSON text inside a string, parsed once: what it holds when that is a string or an object, else the string. */
 function openOnce(s: string): unknown {
   if (!/^\s*["{[]/.test(s)) return s;
   const inner = parse(s);
@@ -79,7 +75,6 @@ export function inputText(input: string): string {
 
 const isArgv = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string');
 
-/** What a result is wrapped in: `{output}`, `{content}`, a `{type, text}` part, or a list of parts. */
 function isWrapper(v: unknown): boolean {
   if (Array.isArray(v)) return v.length > 0 && v.every((p) => p !== null && typeof p === 'object' && !Array.isArray(p) && typeof (p as any).type === 'string');
   if (v === null || typeof v !== 'object') return false;
@@ -87,12 +82,6 @@ function isWrapper(v: unknown): boolean {
   return 'output' in o || 'content' in o || (typeof o.text === 'string' && typeof o.type === 'string');
 }
 
-/**
- * The text a result holds: a string as itself (a JSON string or wrapper inside
- * it opened once), a part as its text (an image as `[image]`, a tool reference
- * by name), a list of parts and `{output, content}` as their texts joined by
- * real newlines. undefined when the value is none of these.
- */
 function unwrap(v: unknown, open: boolean): string | undefined {
   if (typeof v === 'string') {
     if (!open) return v;
@@ -146,8 +135,6 @@ export function makeReader(deps: Deps) {
   const base = (id: string): Promise<any> => {
     let p = bases.get(id);
     if (!p) {
-      // `visible=metrics` adds `turn_metrics` (the X-Ray's log, lib/xray.ts reads it from here); a server from
-      // before it ignores the word, and the payload is as it was.
       p = deps.getJson<{ conversation: any }>(`/api/v1/conversations/${encodeURIComponent(id)}?include_thinking=true&visible=metrics`).then((r) => r.conversation);
       bases.set(id, p);
       p.catch(() => { if (bases.get(id) === p) bases.delete(id); });
@@ -155,7 +142,6 @@ export function makeReader(deps: Deps) {
     return p;
   };
 
-  // The rich window: turns [start, start + 5] with every call uncollapsed and carrying its input and result.
   const block = (id: string, start: number, total: number): Promise<any[]> => {
     const key = `${id}:${start}`;
     let p = blocks.get(key);
@@ -187,7 +173,7 @@ export function makeReader(deps: Deps) {
       turns = plain.slice();
       for (let start = 0; start < shown; start += BLOCK) {
         let rich: any[] = [];
-        try { rich = await block(id, start, plain.length); } catch { /* keep the plain narrative for these turns */ }
+        try { rich = await block(id, start, plain.length); } catch {   }
         rich.forEach((turn, i) => { if (start + i < plain.length) turns[start + i] = turn; });
       }
     }

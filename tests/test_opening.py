@@ -100,7 +100,6 @@ class TestInjectedText:
         assert person_opening(f"{WORKFLOW_TASK}\n  \n  You are working on the parser.\n  Read the notes first.") == (
             "You are working on the parser. Read the notes first."
         )
-        # Cut before the handover: nothing of the person's is left.
         assert person_opening(WORKFLOW_REQUEST[:239] + "…") == ""
         assert person_opening(WORKFLOW_TASK[:239] + "…") == ""
         assert person_opening(f"{WORKFLOW_REQUEST} <command-name>/goal</command-name> <command-args>ship it</command-args>") == (

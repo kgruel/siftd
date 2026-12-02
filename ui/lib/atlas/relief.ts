@@ -1,20 +1,6 @@
-// The relief: how many grains lie together, drawn as a surveyor draws ground. Pure: no clock, no drawing.
-//
-// 1. Density: every grain splatted onto a grid (bilinear, so a grain's mass is one whatever the cell), then
-//    smoothed by a Gaussian of `sigma` sheet units (separable, two passes), and read as grains a CELL, the
-//    legend's own unit: a square of the sheet `cell` units a side, chosen once a survey from a 1-2-5 run so
-//    the densest ground stands about seven doublings high.
-// 2. Levels that double (1, 2, 4, 8 … grains a cell), so the legend says it in three words. Every fifth is
-//    an index contour.
 // 3. Marching squares at each level, the saddles settled by the cell's mean, chained edge to edge into
 //    polylines, never closed with closePath (Chrome's is linear in the path: README): a ring is a polyline
 //    that comes back to its first vertex. Simplified (Douglas-Peucker) to a tolerance in sheet units.
-// 4. The sun's side (Tanaka): each segment's downhill normal against the one sun, upper left. Facing it
-//    the slope is lit (thin, light), facing away it is in shade (ink, heavier), between it is plain: three
-//    hard steps, no gradient. By Night nothing is lit: the draw paints every step the same chalk.
-//
-// The ground is the whole archive, whatever the sift: it is computed once a survey, and again only for the
-// window when the view settles zoomed in (finer cells over the same smoothed ground, so the same hills).
 
 /** Facing steps: lit, plain, shade. */
 export const LIT = 0, PLAIN = 1, SHADE = 2;
@@ -56,7 +42,6 @@ export function gaussian(sc: number): Float32Array {
   return k;
 }
 
-/** One separable pass along x (dir 0) or y (dir 1), clamped at the edges as zero. */
 function pass(src: Float32Array, nx: number, ny: number, k: Float32Array, dir: number): Float32Array {
   const out = new Float32Array(src.length), r = (k.length - 1) >> 1;
   if (dir === 0) {
@@ -94,7 +79,6 @@ export function densityGrid(x: Float32Array, y: Float32Array, n: number, bx0: nu
     if (px < bx0 - reach || px > bx1 + reach || py < by0 - reach || py > by1 + reach) continue;
     const fx = (px - bx0) / s, fy = (py - by0) / s;
     const i = Math.floor(fx), j = Math.floor(fy), u = fx - i, w = fy - j;
-    // A grain past the box's edge but within reach still warms it: its mass lands on the nearest edge sample.
     const i0 = i < 0 ? 0 : i > nx - 1 ? nx - 1 : i, i1 = i + 1 < 0 ? 0 : i + 1 > nx - 1 ? nx - 1 : i + 1;
     const j0 = (j < 0 ? 0 : j > ny - 1 ? ny - 1 : j) * nx, j1 = (j + 1 < 0 ? 0 : j + 1 > ny - 1 ? ny - 1 : j + 1) * nx;
     raw[j0 + i0]! += (1 - u) * (1 - w);
@@ -104,7 +88,6 @@ export function densityGrid(x: Float32Array, y: Float32Array, n: number, bx0: nu
   }
   const k = gaussian(sigma / s);
   const v = pass(pass(raw, nx, ny, k, 0), nx, ny, k, 1);
-  // Mass a sample is grains in an s-by-s square; a legend cell is (cell / s)^2 of them.
   const scale = (cell * cell) / (s * s);
   for (let q = 0; q < v.length; q++) v[q]! *= scale;
   return { x0: bx0, y0: by0, s, nx, ny, v };
@@ -127,7 +110,6 @@ export function gradientAt(g: Grid, x: number, y: number): [number, number] {
 
 /** The legend's cell for a survey: the side from CELLS (at most `most`) whose densest ground stands about TOP_LEVELS doublings. */
 export function cellFor(peakAtUnit: number, most = Infinity): number {
-  // Density scales with the cell's area: at side c the peak is peakAtUnit * c^2. Aim it at 2^(TOP_LEVELS - 0.5).
   const aim = Math.pow(2, TOP_LEVELS - 0.5);
   let best: number = CELLS[0], err = Infinity;
   for (const c of CELLS) {
@@ -145,7 +127,6 @@ export function levelsUpTo(peak: number): number[] {
   return out;
 }
 
-// ---- Marching squares --------------------------------------------------------------------------------
 
 /** Polylines in sheet units, flat: polyline q runs over vertices start[q] to start[q + 1] - 1. */
 export interface Lines {
@@ -176,17 +157,13 @@ export function spansOf(xy: Float32Array, start: Int32Array): Float32Array {
   return out;
 }
 
-// The 16 cases: corners tl=8, tr=4, br=2, bl=1 above the level; edges top 0, right 1, bottom 2, left 3.
-// Each case's segments as pairs of edges (5 and 10, the saddles, are settled by the cell's mean below).
 const CASES: readonly (readonly number[])[] = [
   [], [3, 2], [2, 1], [3, 1], [0, 1], [], [0, 2], [3, 0],
   [3, 0], [0, 2], [], [0, 1], [3, 1], [2, 1], [3, 2], [],
 ];
 
-/** One level's contour segments, each endpoint keyed by the grid edge it crosses, then chained; each line with the sample on its high side where it starts. */
 function contour(g: Grid, level: number): { pts: number[]; hi: number }[] {
   const { nx, ny, v } = g;
-  // Edge ids: horizontal edge (i, j)-(i+1, j) is j*(nx-1)+i; vertical edge (i, j)-(i, j+1) is H + j*nx + i.
   const H = (nx - 1) * ny;
   const pos = new Map<number, [number, number]>();
   const at = (e: number): [number, number] => {
@@ -216,26 +193,22 @@ function contour(g: Grid, level: number): { pts: number[]; hi: number }[] {
       let pairs: readonly number[] = CASES[c]!;
       if (c === 5 || c === 10) {
         const mid = (tl + tr + br + bl) / 4 >= level;
-        // 5: tr and bl high. A high middle joins them (the ground runs through): cut off tl and br.
         pairs = c === 5 ? (mid ? [3, 0, 2, 1] : [0, 1, 3, 2]) : (mid ? [0, 1, 3, 2] : [3, 0, 2, 1]);
       }
       for (let q = 0; q < pairs.length; q += 2) { segA.push(e[pairs[q]!]!); segB.push(e[pairs[q + 1]!]!); }
     }
   }
-  // Chain: each edge is the end of at most two segments.
   const ends = new Map<number, number[]>();
   for (let s = 0; s < segA.length; s++) {
     for (const e of [segA[s]!, segB[s]!]) { const l = ends.get(e); if (l) l.push(s); else ends.set(e, [s]); }
   }
   const used = new Uint8Array(segA.length);
   const out: { pts: number[]; hi: number }[] = [];
-  // The sample at the high end of an edge.
   const highOf = (e: number): number => {
     if (e < H) { const j = Math.floor(e / (nx - 1)), i = e - j * (nx - 1), a = j * nx + i; return v[a]! >= level ? a : a + 1; }
     const f = e - H, j = Math.floor(f / nx), i = f - j * nx, a = j * nx + i; return v[a]! >= level ? a : a + nx;
   };
   const walk = (s0: number, from: number): { pts: number[]; hi: number } => {
-    // From edge `from` along segment s0, then onward while the far edge has an unused segment.
     const pts: number[] = [];
     let s = s0, e = from;
     const p0 = at(e);
@@ -252,7 +225,6 @@ function contour(g: Grid, level: number): { pts: number[]; hi: number }[] {
     }
     return { pts, hi: highOf(from) };
   };
-  // Open lines first (they start at an edge with one segment), then rings.
   for (const [e, l] of ends) if (l.length === 1 && !used[l[0]!]) out.push(walk(l[0]!, e));
   for (let s = 0; s < segA.length; s++) if (!used[s]) out.push(walk(s, segA[s]!));
   return out;
@@ -335,7 +307,6 @@ export function chaikin(pts: number[], passes = 2): number[] {
 export function facingOf(gx: number, gy: number): number {
   const m = Math.hypot(gx, gy);
   if (m === 0) return PLAIN;
-  // Downhill is minus the gradient.
   const d = (-gx * SUN[0] - gy * SUN[1]) / m;
   return d > FACING_CUT ? LIT : d < -FACING_CUT ? SHADE : PLAIN;
 }
@@ -351,7 +322,6 @@ export function contours(g: Grid, levels: readonly number[], tol: number, ground
   levels.forEach((l, li) => {
     for (const { pts: raw, hi } of contour(g, l)) {
       if (li === 0 && !ground(g.x0 + (hi % g.nx) * g.s, g.y0 + Math.floor(hi / g.nx) * g.s)) continue;
-      // Smoothed, then thinned again: Chaikin quadruples the vertices, most of them on near-straight runs.
       const pts = smooth > 0 ? simplify(chaikin(simplify(raw, tol), smooth), tol * 0.5) : simplify(raw, tol);
       const n = pts.length / 2;
       if (n < 2) continue;
@@ -395,7 +365,6 @@ export function summitsOf(xy: Float32Array, start: Int32Array, level: Uint8Array
 
 export const isIndex = (levelIndex: number): boolean => (levelIndex + 1) % INDEX_EVERY === 0;
 
-// ---- A survey's relief --------------------------------------------------------------------------------
 
 export interface Relief {
   /** The atlas it is of (its `seq`). */
@@ -430,12 +399,9 @@ export function reliefOf(seq: number, x: Float32Array, y: Float32Array, n: numbe
   const span = Math.max(box.x1 - box.x0, box.y1 - box.y0);
   const s = Math.max(sigma / 4, span / BASE_SAMPLES);
   const m = 3 * sigma;
-  // First at a unit cell, to find the peak; then the legend's cell is chosen and the grid rescaled.
   const g = densityGrid(x, y, n, box.x0 - m, box.y0 - m, box.x1 + m, box.y1 + m, s, sigma, 1);
   let peak = 0;
   for (let q = 0; q < g.v.length; q++) if (g.v[q]! > peak) peak = g.v[q]!;
-  // A grain alone must not reach the second level: its peak is cell^2 / (2 pi sigma^2), so the cell stays under
-  // sqrt(4 pi) sigma; then "a ring only round ground that reaches the second level" leaves a lone grain bare.
   const cell = cellFor(peak, Math.sqrt(4 * Math.PI) * sigma * 0.98);
   const c2 = cell * cell;
   for (let q = 0; q < g.v.length; q++) g.v[q]! *= c2;
@@ -469,7 +435,6 @@ export function reliefOf(seq: number, x: Float32Array, y: Float32Array, n: numbe
  */
 export function peaksOf(x: Float32Array, y: Float32Array, n: number, cluster: Int32Array, sigma: number): Map<number, { x: number; y: number; d: number; i: number }> {
   const nc = Math.ceil(1000 / sigma) + 3, cell = (v: number) => Math.min(nc - 2, Math.max(1, Math.floor(v / sigma) + 1));
-  // The members grouped by place, in order (a counting sort).
   const ids = [...new Set(Array.from(cluster.subarray(0, n)).filter((c) => c >= 0))].sort((p, q) => p - q);
   const slot = new Map(ids.map((c, k) => [c, k])), start = new Int32Array(ids.length + 1);
   for (let i = 0; i < n; i++) if (cluster[i]! >= 0) start[slot.get(cluster[i]!)! + 1]!++;
@@ -496,7 +461,6 @@ export function groundOn(g: Grid, levels: readonly number[]): (x: number, y: num
   if (levels.length < 2) return () => false;
   const { label, top } = groundsOf(g, levels[0]!);
   return (x, y) => {
-    // The cell under the point: its corner on the most ground decides.
     const i = Math.min(g.nx - 2, Math.max(0, Math.floor((x - g.x0) / g.s))), j = Math.min(g.ny - 2, Math.max(0, Math.floor((y - g.y0) / g.s)));
     let best = -1, bv = -Infinity;
     for (const q of [j * g.nx + i, j * g.nx + i + 1, (j + 1) * g.nx + i, (j + 1) * g.nx + i + 1]) if (g.v[q]! > bv) { bv = g.v[q]!; best = q; }

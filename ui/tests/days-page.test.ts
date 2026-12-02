@@ -1,18 +1,14 @@
 import { expect, test } from 'bun:test';
 import { daysOf, hitDays, NUMERAL, NUMERAL_CLEAR, type DayRecord, type Days, type Dot } from '../lib/days';
 
-// Plate III on a page: a day's numeral has its cell's top left, and no dot (the heaviest
-// included) reaches its own numeral, a neighbour's, or a neighbour's dot.
 const at = (m: number, d: number) => Date.UTC(2026, m - 1, d, 12) / 1000;
-// A 21-day span like the archive's (7 to 28 Nov), one day far heavier than the rest.
 const records: DayRecord[] = [];
 for (let d = 7; d <= 28; d++) {
-  if (d === 19) continue; // an empty day: a seed
+  if (d === 19) continue;
   const weight = d === 11 ? 400 : d === 27 ? 260 : d === 8 ? 1 : 10 + ((d * 37) % 90);
   records.push({ start: at(11, d), weight, lab: d % 3 === 0 ? 'openai' : 'anthropic' });
 }
 
-/** The numeral's ink box for a dot's cell: two digits, cap height 7 px at 8.5 px. */
 function numeral(days: Days, d: Dot) {
   const left = d.x - days.pitch / 2 - days.nudge + NUMERAL.x;
   const base = d.y - days.pitch / 2 - days.nudge + NUMERAL.baseline;
@@ -30,10 +26,8 @@ for (const width of [344, 300]) {
     const heaviest = dots.reduce((a, b) => (b.weight > a.weight ? b : a));
     expect(heaviest.key).toBe('2026-11-11');
     expect(heaviest.r).toBeCloseTo(days.rMax);
-    // Still heavy: the widest dot spans most of its cell.
     expect(2 * days.rMax).toBeGreaterThan(days.pitch * 0.7);
     for (const d of dots) {
-      // Every dot, as wide as the page allows, against every numeral on the page.
       for (const o of dots) expect(toBox(d.x, d.y, numeral(days, o)) - days.rMax).toBeGreaterThanOrEqual(NUMERAL_CLEAR - 0.01);
       for (const o of dots) {
         if (o === d) continue;

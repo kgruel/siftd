@@ -1,20 +1,3 @@
-// The sifting table's geometry: the only place a length is decided. The view
-// places its columns from these numbers and the grains land on the same ones.
-//
-// Read left to right: a hopper, one unit per committed mesh plus the slot the
-// next mesh will stand in (each unit a bay with its screen at the right edge),
-// then the pan. Everything is in pixels from the table's top-left corner; the
-// table is the viewport under the bar.
-//
-// Every conversation is a grain, all of them (no cap): this writes where each
-// one rests into a `Targets` (lib/field/store.ts) and answers its sequence
-// number. The field draws from there; nothing per grain crosses the view.
-//
-//   WHEN   the heap: a true clock across, a count stacked from the floor; a swarm a strand
-//   PLATE  the observatory plate: start time across, log10 cost up, exposure trails and combs
-//   WHERE VIA BY   compartments: a bin per workspace, service or lab, filled from the floor
-//
-// Below 900 px the same sift is a 96 px strip: a 14 px bay per mesh, then the heap.
 import type { Result } from '../app.contract.d.ts';
 import { HARNESS_MARKS, vendorMark } from './marks';
 import { PERIODS, spanAt, type MeshSpec, type Period, type Span } from './mesh';
@@ -37,7 +20,6 @@ export const BAR_NARROW = 94;
 /** Below this the table is a strip. */
 export const WIDE = 900;
 export const HOPPER = 56;
-/** The hopper's count as its key shows it (parts.contract `grouped`: plain under 10,000 and from 1,000,000). */
 const hopperFigure = (n: number): string => (n < 10_000 || n >= 1_000_000 ? `${n}` : n.toLocaleString('en-US'));
 /** The hopper's key (ruling K1): its count in Martian Mono 12 (0.65 em a figure, whole px) with 3 px of air inside each
  *  1.5 px border, never under 44; app.contract `hopperKeyW` is the same rule, so it holds 21,094 and 1,000,000 whole. */
@@ -241,7 +223,6 @@ export interface Table {
   readY: number[];
 }
 
-// ---- Horizontal -----------------------------------------------------------------
 
 export function unitWidth(width: number, committed: number, hopper = HOPPER): number {
   return clamp(UNIT_MIN, Math.floor((0.4 * width - hopper) / (committed + 1)), UNIT_MAX);
@@ -250,26 +231,20 @@ export function unitWidth(width: number, committed: number, hopper = HOPPER): nu
 /** The field band's height for a window: 160 px, less on a short one. */
 export const fieldHeight = (tableH: number) => clamp(FIELD_H_MIN, Math.round(tableH * 0.165), FIELD_H);
 
-// ---- Per corpus ------------------------------------------------------------------
 
 interface Facts {
   ids: string[];
   mass: Float32Array;
   colour: Uint8Array;
-  /** Size class 0..3 by tokens. */
   size: Uint8Array;
   flags: Uint8Array;
   parentOf: Int32Array;
-  /** Children by index, in corpus order (newest first). */
   children: Map<number, number[]>;
-  /** Lab rank (commonest 0): the order the heap settles in, fixed per corpus. */
   labRank: Uint8Array;
-  /** The ore of each lab rank (rank 0 the commonest). */
   rankOre: Uint8Array;
   costRank: Float32Array;
   at: Float64Array;
   tokens: Float64Array;
-  /** Cost, NaN when unpriced. */
   cost: Float32Array;
 }
 const perCorpus = new WeakMap<readonly Item[], Facts>();
@@ -315,9 +290,7 @@ function factsOf(items: readonly Item[]): Facts {
   return f;
 }
 
-// ---- Strata ----------------------------------------------------------------------
 
-/** A stratum as a grouping makes it, before it has a place. */
 interface Stratum {
   token: string;
   name: string;
@@ -329,7 +302,6 @@ interface Stratum {
 }
 
 interface Grouping {
-  /** Per item, its bin, or -1 when a committed mesh holds it. */
   of: Int32Array;
   bins: Stratum[];
 }
@@ -359,7 +331,6 @@ function facetGroupings(items: readonly Item[], base: Uint8Array, arrange: 'ws' 
     : arrange === 'via'
       ? { token: `via:${key}`, name: harnessName(key), mark: harnessKey(key) }
       : { token: `by:${key}`, name: vendorMark(key).name, mark: key };
-  // Every value named, then a bigger and bigger `other` (merging one value alone changes nothing).
   const total = ranked.length;
   const named: number[] = [];
   const first = Math.min(total, arrange === 'ws' ? WS_NAMED : total);
@@ -379,10 +350,8 @@ function facetGroupings(items: readonly Item[], base: Uint8Array, arrange: 'ws' 
 /** A stratum's name is set in `Meta` (Martian Mono 10 px, untracked): this wide a letter (lib/type.ts). */
 export const LABEL_CHAR = MONO_EM * 10;
 const LABEL_GAP = 10;
-/** A mark before a name, with its gap. */
 const MARK_W = 15;
 
-/** How many letters of a name a stratum this wide has room for. */
 const roomFor = (w: number, mark: string, pitch: number) => Math.floor((w + pitch - LABEL_GAP - (mark === '' ? 0 : MARK_W)) / LABEL_CHAR);
 
 /**
@@ -414,7 +383,6 @@ export function fitLabels(
   };
   const lettered = (text: string) => /[a-z]/i.test(text);
   const order = bins.map((_, i) => i).sort((a, b) => bins[b]!.kept - bins[a]!.kept || bins[b]!.total - bins[a]!.total || b - a);
-  // A label that names a year goes first (A6); then the months.
   const yearOf = (text: string) => /'\d\d$/.test(text);
   for (const i of order) if (yearOf(bins[i]!.label)) place(i, bins[i]!.label);
   for (const i of order) if (out[i] === '' && lettered(bins[i]!.label)) place(i, bins[i]!.label);
@@ -431,7 +399,6 @@ export function fitLabels(
 export const clipLabel = (x: number, label: string, x0: number, x1: number): string =>
   label === '' || x < x0 - 2 || x + label.length * LABEL_CHAR > x1 + 2 ? '' : label;
 
-/** Columns left over go to the strata whose names are cut: one each, from the left, round and round. */
 function widen(cols: number[], bins: readonly Stratum[], avail: number, pitch: number): void {
   let spare = avail - cols.reduce((n, c) => n + c, 0) - Math.max(0, cols.length - 1);
   while (spare > 0) {
@@ -443,7 +410,6 @@ function widen(cols: number[], bins: readonly Stratum[], avail: number, pitch: n
   }
 }
 
-/** Columns a grouping needs at `rows` rows: each bin side by side, one empty column between. */
 const columnsAt = (counts: readonly number[], minw: number, rows: number) =>
   counts.reduce((n, c) => n + Math.max(minw, Math.ceil(c / rows)), 0) + Math.max(0, counts.length - 1);
 
@@ -460,10 +426,6 @@ export function rowsToFit(counts: readonly number[], minw: number, avail: number
   return lo;
 }
 
-/**
- * A compartment arrangement: the finest grouping with the largest pitch that fits the band, in the
- * field's width less `reserve(pitch)` (the new-strata zone's, when held grains would open one).
- */
 function chooseFacet(groupings: readonly Grouping[], fieldW: number, band: number, reserve: (p: number) => number = () => 0): { pick: number; pitch: number; rows: number } {
   for (let g = 0; g < groupings.length; g++) {
     const counts = groupings[g]!.bins.map((b) => b.count);
@@ -483,16 +445,11 @@ function chooseFacet(groupings: readonly Grouping[], fieldW: number, band: numbe
 export const freshGap = (pitch: number) => Math.max(3 * pitch, FRESH_GAP);
 export const freshWidth = (pitch: number) => Math.ceil(Math.max(2 * pitch, 3 * LABEL_CHAR + LABEL_GAP) / pitch) * pitch;
 
-// ---- The heap ---------------------------------------------------------------------
-// A unit is a root of the base set and its descendants in it (a swarm), placed
-// in the root's column, settling by lab (commonest lowest), then start time.
 
 interface Heap {
   pitch: number;
-  /** Vertical pitch: the pitch, or less when even 1.5 px does not fit the band. */
   py: number;
   cols: number;
-  /** Units in placement order (by column, lab, start), each as `members[unitStart[u]..unitStart[u+1]]`. */
   unitStart: Int32Array;
   members: Int32Array;
   unitCol: Int32Array;
@@ -501,7 +458,6 @@ interface Heap {
 function unitsOf(items: readonly Item[], f: Facts, base: Uint8Array): { roots: number[]; start: Int32Array; members: Int32Array } {
   const n = base.length, roots: number[] = [], seen = new Uint8Array(n);
   const list: number[] = [], start: number[] = [0];
-  // A root is in the base set and its parent is not (or it has none).
   for (let i = n - 1; i >= 0; i--) {
     if (!base[i] || (f.parentOf[i]! >= 0 && base[f.parentOf[i]!])) continue;
     roots.push(i);
@@ -515,7 +471,6 @@ function unitsOf(items: readonly Item[], f: Facts, base: Uint8Array): { roots: n
       const kids = f.children.get(k);
       if (kids) for (const c of kids) if (base[c] && !seen[c]) stack.push(c);
     }
-    // The root first, then its swarm in spawn order (oldest first: corpus order is newest first).
     const head = unit[0]!;
     const rest = unit.slice(1).sort((a, b) => items[a]!.at - items[b]!.at || b - a);
     list.push(head, ...rest);
@@ -524,7 +479,6 @@ function unitsOf(items: readonly Item[], f: Facts, base: Uint8Array): { roots: n
   return { roots, start: Int32Array.from(start), members: Int32Array.from(list) };
 }
 
-/** How many slots each column takes for these units at `cols` columns, folds included. */
 function loads(unitCol: Int32Array, start: Int32Array, cols: number): Int32Array {
   const h = new Int32Array(cols + 64);
   for (let u = 0; u < unitCol.length; u++) {
@@ -550,7 +504,6 @@ function heapOf(items: readonly Item[], f: Facts, base: Uint8Array, clock: Clock
     for (let c = 0; c < h.length; c++) tallest = Math.max(tallest, h[c]!);
     const fits = tallest * p <= band;
     if (fits || p === pitches[pitches.length - 1]) {
-      // Placement order: by column, then lab (commonest lowest), then start.
       const order = Array.from({ length: roots.length }, (_, u) => u).sort((a, b) =>
         unitCol[a]! - unitCol[b]! || f.labRank[roots[a]!]! - f.labRank[roots[b]!]! || atOf(roots[a]!) - atOf(roots[b]!) || roots[b]! - roots[a]!);
       const us = new Int32Array(order.length + 1), ms = new Int32Array(members.length), uc = new Int32Array(order.length);
@@ -567,9 +520,6 @@ function heapOf(items: readonly Item[], f: Facts, base: Uint8Array, clock: Clock
   return best!;
 }
 
-// One answer's slow parts are kept: they depend on the corpus, the base set (what
-// passes every committed mesh), the arrangement, the clock and the band only, so
-// typing a draft never recomputes them. The base set is compared in full.
 const sameSet = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
 let groupMemo: { items: readonly Item[]; base: Uint8Array; arrange: string; offset: number; groupings: Grouping[] } | null = null;
 let heapMemo: { items: readonly Item[]; base: Uint8Array; key: string; heap: Heap } | null = null;
@@ -589,9 +539,7 @@ function heapFor(items: readonly Item[], f: Facts, base: Uint8Array, clock: Cloc
   return heap;
 }
 
-// ---- The clock and its ruler -------------------------------------------------------
 
-/** A true clock over what the committed meshes keep, padded 2% a side, at least an hour. */
 function clockOf(items: readonly Item[], base: Uint8Array, x0: number, x1: number, y0: number, y1: number, offset: number): Clock {
   let lo = Infinity, hi = -Infinity;
   for (let i = 0; i < base.length; i++) {
@@ -609,7 +557,6 @@ function clockOf(items: readonly Item[], base: Uint8Array, x0: number, x1: numbe
   return c;
 }
 
-/** The ruler's strata: the finest period at least 16 px wide, every one across the clock. */
 function rulerOf(items: readonly Item[], base: Uint8Array, kept: (i: number) => boolean, c: Clock): { bins: Stratum[]; x: number[]; w: number[]; kept: number[] } {
   const off = c.offset * 60_000;
   const xOf = (s: number) => c.x0 + ((s - off - c.t0) / (c.t1 - c.t0)) * (c.x1 - c.x0);
@@ -625,7 +572,6 @@ function rulerOf(items: readonly Item[], base: Uint8Array, kept: (i: number) => 
   for (let i = 0; i < base.length; i++) {
     if (!base[i]) continue;
     const at = items[i]!.at + off;
-    // Binary search for the span.
     let lo = 0, hi = spans.length - 1;
     while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (spans[mid]!.start <= at) lo = mid; else hi = mid - 1; }
     if (spans[lo] && at >= spans[lo]!.start && at < spans[lo]!.end) { counts[lo]++; if (kept(i)) keptN[lo]++; }
@@ -645,7 +591,6 @@ function rulerOf(items: readonly Item[], base: Uint8Array, kept: (i: number) => 
   });
   const xs = spans.map((sp) => Math.max(c.x0, xOf(sp.start)));
   const ws = spans.map((sp, b) => Math.max(1, Math.min(c.x1, xOf(sp.end)) - xs[b]!));
-  // A month is said once, on its first stratum that keeps anything (or its first).
   const lead = new Map<number, number>();
   bins.forEach((b, i) => {
     if (b.month < 0) return;
@@ -653,11 +598,9 @@ function rulerOf(items: readonly Item[], base: Uint8Array, kept: (i: number) => 
     if (at === undefined || (keptN[at] === 0 && keptN[i] > 0)) lead.set(b.month, i);
   });
   bins.forEach((b, i) => { if (b.month >= 0 && lead.get(b.month) === i) b.label = b.lead; });
-  // A clock that crosses a year names it (A6): the first label of each year carries it (`Jan '26`, `1 Jun '25`).
   if (unit !== 'year' && unit !== 'quarter') {
     const yearAt = (i: number) => new Date(spans[i]!.start).getUTCFullYear();
     const years = [...new Set(spans.map((_, i) => yearAt(i)))];
-    // On the year's first label that says a month, else its first label.
     if (years.length > 1) for (const year of years) {
       const of = bins.map((_, i) => i).filter((i) => yearAt(i) === year && bins[i]!.label !== '');
       const at = of.find((i) => /[a-z]/i.test(bins[i]!.label)) ?? of[0];
@@ -667,7 +610,6 @@ function rulerOf(items: readonly Item[], base: Uint8Array, kept: (i: number) => 
   return { bins, x: xs, w: ws, kept: keptN };
 }
 
-/** The plate's cost scale: $0.01 up to the decade above the costliest, fixed per corpus. */
 function scaleOf(items: readonly Item[]): { lo: number; hi: number } {
   let max = 0.01;
   for (const c of items) if (c.cost !== null && c.cost > max) max = c.cost;
@@ -678,13 +620,11 @@ const scaleMemo = new WeakMap<readonly Item[], { lo: number; hi: number }>();
 const decadeLabel = (e: number) => (e <= -1 ? `$.${"0".repeat(-e - 1)}1` : e < 3 ? `$${10 ** e}` : e < 6 ? `$${10 ** (e - 3)}k` : `$${10 ** (e - 6)}M`);
 const decadeToken = (e: number) => `$>${e <= -1 ? (10 ** e).toFixed(-e) : 10 ** e}`;
 
-// ---- Screens ----------------------------------------------------------------------
 
 function weaveOf(spec: MeshSpec | undefined): number {
   if (!spec) return WEAVE.words;
   switch (spec.kind as string) {
     case 'text': return WEAVE.words;
-    // A place or a claim on the atlas is a meaning's, as `~` is.
     case 'near': case 'atlas': return WEAVE.near;
     case 'when': case 'on': case 'at': case 'dow': return WEAVE.time;
     case 'cost': case 'tokens': case 'turns': return WEAVE.plate;
@@ -695,7 +635,6 @@ function weaveOf(spec: MeshSpec | undefined): number {
   }
 }
 
-// ---- The layout ---------------------------------------------------------------------
 
 export function layoutTable(input: TableInput): Table {
   const W = input.width, wide = W >= WIDE, tableH = input.height - (wide ? BAR : BAR_NARROW);
@@ -703,8 +642,6 @@ export function layoutTable(input: TableInput): Table {
   const arrange = normaliseArrange(input.arrange);
   const n = input.committed + 1;
   const meshCount = input.committed + (input.drafting ? 1 : 0);
-  // Every standing mesh and a draft has a bay; with no draft the slot is a slim wire. The hopper is as wide as its
-  // key's count needs (`hopperOf`).
   const HOPPER = hopperOf(input.items.length);
   const unit = unitWidth(W, Math.max(0, meshCount - 1), HOPPER);
   const slotW = input.drafting ? unit : SLOT_W;
@@ -715,8 +652,6 @@ export function layoutTable(input: TableInput): Table {
   const band = input.band;
   const bandH = fieldHeight(tableH);
 
-  // The stage: one full-width plane under the bar (hopper, bays, the pan's field), the list
-  // under it at full width. Reading, the stage is a ribbon and the reader has the rest.
   const fieldX = panX + PAD, fieldX1 = W - PAD;
   const assayY = HEAD;
   const assayH = reading ? 0 : ASSAY_H;
@@ -759,17 +694,12 @@ export function layoutTable(input: TableInput): Table {
     t.bay[i] = isKept(i) ? -1 : band[i]!;
   }
 
-  // ---- The narrow strip --------------------------------------------------------------
   if (!wide) {
-    // The strip is the pan's field alone, full width. What a mesh holds is said on its chip
-    // (a bar and a count); its grains leave the field toward the chip, up and to the left,
-    // and fade as they reach it, and come back from it when the mesh is lifted.
     const sw = Math.max(1, W - 2 * STRIP_GUTTER), sh = STRIP_H;
     const floorY = sh - STRIP_AXIS;
     const clock = clockOf(items, base, 2, sw - 2, 4, floorY, input.offset);
     const ruler = rulerOf(items, base, isKept, clock);
     const bins = ruler.bins.map((b, i): Bin => ({ token: b.token, x: 0, w: 0, label: b.label, mark: '', kept: ruler.kept[i]!, total: b.count, title: `${b.name} · ${ruler.kept[i]} of ${b.count} kept` }));
-    // Dense, the strip is the same horizon as the stage's, its jewels a little smaller.
     const dense = baseN > NORMAL;
     const heap = placeHeap(t, items, f, base, isKept, clock, dense ? Math.floor((floorY - 4) * HORIZON_FILL) : floorY - 4, STRIP_PITCHES, keptN > MANY ? SIDES_MANY : SIDES, 1, floorY);
     if (dense) horizonOf(t, f, isKept, clock, heap, floorY, 4, JEWEL_SCALE * 0.75);
@@ -787,7 +717,6 @@ export function layoutTable(input: TableInput): Table {
     return { geo, meshX, bins, decades: [], arrange, rows: 0, pitch: t.pitch, drawn: N, seq, targets: t, readY: [] };
   }
 
-  // ---- The field band ----------------------------------------------------------------
   const floorY = fieldY + bandH;
   t.stageH = stageH;
   let bins: Bin[] = [];
@@ -806,7 +735,6 @@ export function layoutTable(input: TableInput): Table {
     if (arrange === 'when' && beads) {
       if (!reading) { const m = placeMounds(t, items, f, isKept, clock, bandH); pitch = m.pitch; rows = m.rows; }
     } else if (arrange === 'when') {
-      // Dense (Note 4): the heap fills 70% of the band and is drawn as a horizon; its jewels float in the rest.
       const heap = placeHeap(t, items, f, base, isKept, clock, Math.floor(bandH * HORIZON_FILL), PITCHES, sides, reading ? 0 : 1, floorY);
       pitch = heap.pitch; rows = Math.round(bandH / heap.py);
       if (!reading) horizonOf(t, f, isKept, clock, heap, floorY, fieldY, JEWEL_SCALE);
@@ -816,15 +744,11 @@ export function layoutTable(input: TableInput): Table {
       const top = fieldY + 6, bottom = floorY - GUTTER - 4;
       const yOf = (cost: number) => bottom - ((Math.log10(Math.max(0.01, cost)) - scale.lo) / (scale.hi - scale.lo)) * (bottom - top);
       plateY = yOf;
-      // Each decade's y, once: its label stands on it and the still layer draws its dashed line along it.
       const ys: number[] = [];
       for (let e = scale.lo; e <= scale.hi; e++) ys.push(Math.round(yOf(10 ** e)));
       decades = ys.map((y, k) => ({ token: decadeToken(scale.lo + k), y, label: decadeLabel(scale.lo + k) }));
-      // The labels are 9 px Martian Mono, right-aligned 4 px in from the viewport's edge (never touching it, however
-      // long the figure: `$10k`, `$100k`); the longest, counted whole, sets where the dashes end (3 px short of it).
       const labelW = Math.ceil(Math.max(...decades.map((d) => d.label.length)) * MONO_EM * 9);
       t.plate = { top, bottom, lo: scale.lo, hi: scale.hi, gutter: floorY - GUTTER / 2, decades: ys, labelX: W - 4 - labelW };
-      // The unpriced gutter's label (A5): unknown cost is `–`, never "under a cent". No token: not a mesh.
       decades.push({ token: '', y: Math.round(floorY - GUTTER / 2), label: '–' });
       if (!reading) placePlate(t, items, f, isKept, clock, yOf, floorY - GUTTER / 2, sides, keptN, beads);
       pitch = 0; rows = 0;
@@ -835,9 +759,6 @@ export function layoutTable(input: TableInput): Table {
     const keyOf = arrange === 'ws' ? (c: Item) => c.name : arrange === 'via' ? (c: Item) => c.harness : (c: Item) => c.vendor;
     const present = new Set<string>();
     for (let i = 0; i < N; i++) if (base[i]) present.add(keyOf(items[i]!));
-    // A held grain whose value the pan has none of would open a compartment there were its mesh
-    // lifted: the new-strata zone's room (its gap, its pile, its label) is then kept at layout time,
-    // the compartments compressed for it, so it is never laid over the last of them (R2).
     let opens = false;
     for (let i = 0; i < N && !opens; i++) if (band[i]! < meshCount && !present.has(keyOf(items[i]!))) opens = true;
     const reserve = (p: number) => (opens && !reading ? freshGap(p) + freshWidth(p) : 0);
@@ -858,13 +779,10 @@ export function layoutTable(input: TableInput): Table {
       col += cols + 1;
       return { token: b.token, x, w, label: b.name, mark: b.mark, kept: kept[index]!, total: b.count, title: `${b.name} · ${kept[index]!} of ${b.count} kept` };
     });
-    // Where a held grain would land were its mesh lifted: its own compartment, the `other`
-    // that took its value, or a new-strata zone right of the last one (Note 8).
     t.boxes = Float32Array.from(bins.flatMap((b) => [b.x, b.w]));
     t.boxFill = Int32Array.from(kept);
     t.rows = rows;
     const last = bins[bins.length - 1];
-    // The new-strata zone stands a clear gutter right of the last compartment (A10), in the room kept for it.
     t.freshX = Math.min(opens ? fieldX1 - freshWidth(pitch) : fieldX1 - 24, last ? last.x + last.w + freshGap(pitch) : fieldX);
     t.freshW = opens ? freshWidth(pitch) : 0;
     const prefix = `${arrange}:`;
@@ -877,8 +795,6 @@ export function layoutTable(input: TableInput): Table {
       t.facet[i] = at !== undefined ? at : otherAt >= 0 && present.has(key) ? otherAt : -1;
     }
     if (!reading) {
-      // At a normal count the beads lie in offset rows (A10): each row shifted a quarter pitch the other
-      // way from the one below, so they nest a little lower than a square grid. Dense, the grid stands.
       const py = beads ? pitch * 0.9 : pitch;
       const placed = new Int32Array(grouping.bins.length);
       for (let i = N - 1; i >= 0; i--) {
@@ -892,26 +808,20 @@ export function layoutTable(input: TableInput): Table {
         t.f[i]! |= FIELD;
       }
     }
-    // The new-strata zone's quiet label (A10), while a bay holds grains that would start a stratum there.
     let fresh = 0;
     for (let i = 0; i < N; i++) if (band[i]! < meshCount && t.facet[i] === -1) fresh++;
     if (fresh > 0 && !reading) bins.push({ token: FRESH_TOKEN, x: t.freshX, w: t.freshW, label: 'new', mark: '', kept: 0, total: fresh, title: `new: ${fresh} held would start a stratum here` });
   }
   const fitted = fitLabels(bins, arrange, Math.max(1, pitch));
-  // A label never runs past the table's edge.
   bins.forEach((b, i) => { b.label = clipLabel(b.x, fitted[i]!, fieldX, fieldX1); });
-  // The ruler's graduations (lib/field/draw.ts, drawRuler): each period's start on the clock, longer where
-  // it is named, longest where a year begins (its token's year differs from the period before it).
   if (arrange === 'when' || arrange === 'plate') {
     const time = bins.map((b, i) => [b, i] as const).filter(([b]) => b.token !== FRESH_TOKEN);
     const yearOf = (k: number) => bins[k]!.token.slice(3, 7);
     const shown = time.filter(([b]) => b.x > clock.x0 + 0.5);
     clock.marks = Float32Array.from(shown.map(([b]) => b.x));
     clock.markKind = Uint8Array.from(shown.map(([b, i]) => (i > 0 && yearOf(i) !== yearOf(i - 1) ? MARK_YEAR : b.label !== '' ? MARK_NAMED : MARK_SPAN)));
-    // Each name the ruler shows (the first period's too, though it has no graduation), counted as the view sets it.
     clock.names = Float32Array.from(time.filter(([b]) => b.label !== '').flatMap(([b]) => [b.x, b.label.length * LABEL_CHAR]));
   }
-  // The new-strata zone's label gives way to the last compartment's name (at the field's edge they can meet).
   const freshAt = bins.findIndex((b) => b.token === FRESH_TOKEN);
   if (freshAt > 0) {
     const prev = bins[freshAt - 1]!;
@@ -919,7 +829,6 @@ export function layoutTable(input: TableInput): Table {
   }
   t.pitch = pitch;
 
-  // ---- The spine, when reading: the kept down the pan's left gutter ----------------------
   if (reading) {
     const top = HEAD + 16, bottom = tableH - 24;
     let k = 0;
@@ -936,24 +845,19 @@ export function layoutTable(input: TableInput): Table {
     t.strand = new Int32Array(0);
   }
 
-  // ---- The bays: each catch piled against its screen, beads or sediment (Note 7) ----------------
-  // On the stage's floor, the same line as the heap's: each bay's pile under its nameplate, against its wire.
   const written0 = (input.stack ?? '') === '' ? [] : input.stack!.split('|');
   const unsign = (k: string) => (k.startsWith('-') ? k.slice(1) : k);
   const bayKey = (b: number) => `bay:${unsign(b < input.committed ? (written0[b] ?? `${b}`) : (input.draft ?? ''))}`;
   const readY = pileBays(t, f, band, meshCount, input.drafting, input.committed,
     (b) => ({ x0: HOPPER + b * unit + 6, x1: HOPPER + b * unit + unit - SCREEN - 2, y0: BAY_TOP, y1: floorY - 1, key: bayKey(b), readW: b < input.committed ? input.readW?.[b] : undefined }),
     arrange === 'plate' && plateY ? { yOf: (i) => (Number.isNaN(f.cost[i]!) ? floorY - GUTTER / 2 : plateY!(f.cost[i]!)), top: fieldY + 6, gutterY: floorY - GUTTER / 2 } : null);
-  // The pan's surface, where a lifted bay's grains would land.
   if (!t.sky && !reading) t.sky = skyFromGrains(t, fieldX - PAD, fieldX1 + PAD, floorY, (i) => isKept(i) && (t.f[i]! & FIELD) !== 0);
 
-  // ---- Screens, solids, glow, the hit grid ---------------------------------------------
   t.screens = [];
   const written = (input.stack ?? '') === '' ? [] : input.stack!.split('|');
   for (let m = 0; m < n; m++) {
     const spec = input.specs?.[m];
     const slot = m >= input.committed;
-    // Keyed as the view keys its unit: without the sign, so a turned-over screen keeps its wire.
     const token = written[m] ?? `${m}`;
     const key = slot ? ' slot' : token.startsWith('-') ? token.slice(1) : token;
     let arriving = 0, pass = 0;
@@ -967,13 +871,11 @@ export function layoutTable(input: TableInput): Table {
   const solids: Solid[] = [];
   const big = tableH + 400;
   const trayWide = Math.min(460, panW - 340);
-  // The stage's floor is the wall now: the list is below the stage and out of every flight.
   void trayWide;
   solids.push({ x0: 0, y0: floorY, x1: W, y1: big });
   t.solids = solids;
   t.hopperX = HOPPER / 2; t.hopperY = fieldY + bandH / 2;
 
-  // The heaviest of the kept glow in dark mode (dense, the jewels: horizonOf chose them).
   if (!t.horizon) {
     const priced: number[] = [];
     for (let i = 0; i < N; i++) if (isKept(i) && f.costRank[i]! > 0 && !reading) priced.push(i);
@@ -981,18 +883,13 @@ export function layoutTable(input: TableInput): Table {
     t.glow = Int32Array.from(priced.slice(0, Math.min(GLOW_MAX, Math.ceil(keptN * GLOW_SHARE))));
   }
 
-  // Hit-testing: every grain not under the list, a tray or the reader.
   const under = (i: number) => solids.some((s) => t.x[i]! > s.x0 && t.x[i]! < s.x1 && t.y[i]! > s.y0 && t.y[i]! < s.y1);
-  // The floor is a wall: a grain whose rest overlapped it would be held off its rest by the contact and
-  // never sleep (the field would never come to rest). Every rest above the floor clears it.
   for (let i = 0; i < N; i++) if (t.y[i]! < floorY && t.y[i]! + t.r[i]! > floorY) t.y[i] = floorY - t.r[i]! - 0.01;
-  // A merged grain is part of a body of strata at rest: never picked there.
   t.grid = buildGrid(t.x, t.y, t.r, N, W, tableH, (i) => t.a[i]! > 0 && !(t.f[i]! & MERGED) && !under(i));
   const seq = keepTargets(t);
   return { geo, meshX, bins, decades, arrange, rows, pitch, drawn: N, seq, targets: t, readY };
 }
 
-/** The heap: each unit in its column from the floor, a strand folding at FOLD. Writes kept grains and strands. */
 function placeHeap(
   t: Targets, items: readonly Item[], f: Facts, base: Uint8Array, isKept: (i: number) => boolean, clock: Clock, band: number,
   pitches: readonly number[], sides: readonly number[], live: number, floorAt?: number,
@@ -1014,13 +911,10 @@ function placeHeap(
       const seg = Math.floor(k / FOLD), len = Math.min(FOLD, kept.length - k);
       const c = Math.min(h.length - 1, col0 + seg), base0 = h[c]!;
       for (let j = 0; j < len; j++) {
-        // Up the first column, down the next: a strand folds.
         const slot = seg % 2 === 0 ? base0 + j : base0 + len - 1 - j;
         const i = kept[k + j]!;
         t.x[i] = clock.x0 + Math.min(c, cols - 1) * p + p / 2;
         t.y[i] = Math.max(clock.y0 + 1, floorY - slot * py - py / 2);
-        // A stone never covers its neighbour in a dense heap (so the count stays legible and
-        // dark mode's added light does not sum to white); in a sparse one it may by a pixel.
         const side = Math.min(sides[f.size[i]!]!, py < 3 ? Math.max(1, py) : py + 1);
         t.r[i] = side / 2;
         t.a[i] = 1;
@@ -1038,28 +932,6 @@ function placeHeap(
   return heap;
 }
 
-/**
- * The heap at a normal count: beads poured into mounds. Every bead is dropped at
- * its true time and comes to rest in a pocket (held from both sides, or on the
- * floor), choosing the pocket that is lowest for the least sideways travel: one
- * that is `d` px from its time must sit `REPOSE · d + CURVE · d²` lower than one
- * at its time, so a flank stands no steeper than its angle of repose, steepening
- * away from a rounded crest, and a busy hour is a mound, never a column. Sizes
- * and gaps differ (`GAP_JITTER`), so rows do not line up.
- *
- * First every single bead (and every swarm smaller than `BUNCH`), lab by lab,
- * commonest first (so it lies lowest), in a shuffled order (their ids hashed), so
- * the pour has no direction and a mound does not lean toward later. Then each
- * larger swarm, lab by lab, largest first, as a bunch (`pour`): built on level
- * ground with its parent at the foot, set down whole where it fits near the
- * parent's time, and poured there for real, so it is one rounded lump; everything
- * else keeps `SWARM_AIR` from it. Bunches go last so no single bead is poured into
- * the gap between two of them, and none is buried.
- *
- * One scale for all beads: the largest at which no bead would stand higher than
- * `CREST_AIR` under the band's top; at half scale a bead that would still stand
- * too high spreads sideways instead.
- */
 function placeMounds(t: Targets, items: readonly Item[], f: Facts, isKept: (i: number) => boolean, clock: Clock, band: number): { pitch: number; rows: number } {
   const N = items.length, kept = new Uint8Array(N);
   for (let i = 0; i < N; i++) if (isKept(i)) kept[i] = 1;
@@ -1080,7 +952,6 @@ function placeMounds(t: Targets, items: readonly Item[], f: Facts, isKept: (i: n
   const ceiling = band - CREST_AIR;
   let scale = 1, poured = pour(seq, unitAt, f, keys, timeX, fieldW, ceiling, scale);
   for (let tries = 0; poured.wanted > ceiling && scale > BEAD_MIN_SCALE; tries++) {
-    // Heights shrink about as the scale (a little faster): the first guess is bold, then smaller steps.
     scale = Math.max(BEAD_MIN_SCALE, scale * Math.min(0.95, (ceiling / poured.wanted) ** (tries === 0 ? 0.8 : 0.5)));
     poured = pour(seq, unitAt, f, keys, timeX, fieldW, ceiling, scale);
   }
@@ -1093,8 +964,6 @@ function placeMounds(t: Targets, items: readonly Item[], f: Facts, isKept: (i: n
     t.a[i] = 1;
     t.f[i]! |= FIELD;
   }
-  // A swarm's thread, root first and then its children in spawn order: drawn only in flight (a
-  // beaded string that stretches between time and the bunch) or lit (in short hops, by the draw).
   const strandStart: number[] = [0], strand: number[] = [];
   for (let u = 0; u < roots.length; u++) {
     if (size(u) < 2) continue;
@@ -1108,10 +977,8 @@ function placeMounds(t: Targets, items: readonly Item[], f: Facts, isKept: (i: n
   return { pitch: p, rows: Math.max(1, Math.floor(band / p)) };
 }
 
-/** The pour's resolution (px): a bead rests on a cell. */
 const CELL = 1;
 const shuffled = new WeakMap<readonly Item[], Uint32Array>();
-/** Per conversation, its id hashed (FNV-1a): the single beads' pouring order, the same on every reload. */
 function shuffleKeys(items: readonly Item[]): Uint32Array {
   let keys = shuffled.get(items);
   if (keys) return keys;
@@ -1126,22 +993,11 @@ function shuffleKeys(items: readonly Item[]): Uint32Array {
   return keys;
 }
 
-/**
- * Pour `seq` (units at `unitAt`, in order) at one scale. The ground is kept as
- * the height a bead's centre would rest at in each cell, one profile per size
- * class and per view: as a single bead sees it, and as a swarm's bead sees it
- * (everything else, with air round it); the swarm being poured has its own. Answers
- * each bead's centre (x from the field's left, height above the floor) and the
- * highest any bead wanted to stand.
- */
 function pour(
   seq: Int32Array, unitAt: Int32Array, f: Facts, keys: Uint32Array, timeX: Float32Array, fieldW: number, ceiling: number, scale: number,
 ): { x: Float32Array; h: Float32Array; wanted: number } {
   const last = scale <= BEAD_MIN_SCALE;
   const cells = Math.max(3, Math.ceil(fieldW / CELL) + 1);
-  // Per size class: the radius a bead keeps clear (half the gap included; a diamond's tips reach
-  // 1.2 r as drawn, but against a neighbour in a pocket about 1.05 r, so round and diamond share
-  // it), and how high its top stands over its centre (by shape: size class * 2 + diamond).
   const bulkOf = new Float32Array(4), topOf = new Float32Array(8);
   for (let s = 0; s < 4; s++) {
     const r = (BEADS[s]! * scale) / 2;
@@ -1150,16 +1006,12 @@ function pour(
   }
   const sizeOf = (i: number) => f.size[i]!;
   const topAt = (i: number) => topOf[2 * f.size[i]! + (f.flags[i]! & DIAMOND ? 1 : 0)]!;
-  // A landed bead keeps a little more or less room than its class's, by its own hash: equal beads do not settle into rows.
   const bulkAt = (i: number) => bulkOf[sizeOf(i)]! + (((keys[i]! >>> 8) & 0xff) / 255 - 0.5) * GAP_JITTER;
-  // The ground, per size class: the height a bead's centre would rest at in each cell.
   const single = new Float32Array(4 * cells), swarm = new Float32Array(4 * cells);
   for (let s = 0; s < 4; s++) { single.fill(bulkOf[s]!, s * cells, (s + 1) * cells); swarm.fill(bulkOf[s]!, s * cells, (s + 1) * cells); }
   const X = new Float32Array(seq.length), H = new Float32Array(seq.length);
   const air = SWARM_AIR * Math.max(0.6, scale);
   let wanted = 0;
-  // Which class rows a view still needs: after the last unit that reads a row, raising it changes nothing.
-  // `single` is read by single beads (their class); `swarm` by every bead of a swarm (dropped, or under it as it is set down).
   const units = unitAt.length - 1;
   const lastSingle = new Int32Array(4).fill(-1), lastSwarm = new Int32Array(4).fill(-1);
   for (let u = 0; u < units; u++) {
@@ -1167,22 +1019,14 @@ function pour(
     if (to - from === 1) lastSingle[sizeOf(seq[from]!)] = u;
     else for (let j = from; j < to; j++) lastSwarm[sizeOf(seq[j]!)] = u;
   }
-  /** The rows (a bit a class) a view is still read in after unit u. */
   const rowsAfter = (last: Int32Array, u: number) => (last[0]! > u ? 1 : 0) | (last[1]! > u ? 2 : 0) | (last[2]! > u ? 4 : 0) | (last[3]! > u ? 8 : 0);
-  // The swarm being built, as each class would rest on it (0 where it would not touch it), and the cells it covers.
   const own = new Float32Array(4 * cells);
   let ownLo = cells, ownHi = -1;
-  /**
-   * Raise the class rows `rows` of `view` round a bead at cell cx, height h, bulk R (plus `pad`):
-   * each cell to `h + √(D² − u²)` at u cells from cx (D = R + pad + the class's bulk), never lower.
-   */
   const stamp = (view: Float32Array, cx: number, h: number, R: number, pad: number, rows = 15) => {
     for (let s = 0; s < 4; s++) {
       if (!(rows & (1 << s))) continue;
       const D = R + pad + bulkOf[s]!, K = Math.floor(D / CELL), base = s * cells, DD = D * D;
       if (view === own) { if (cx - K < ownLo) ownLo = Math.max(0, cx - K); if (cx + K > ownHi) ownHi = Math.min(cells - 1, cx + K); }
-      // Symmetric about cx: one root for u and -u (CELL is 1, so u·CELL·u·CELL is u·u, never over D², since u ≤ ⌊D⌋).
-      // To the right, cx + u for u in aLo..aHi; to the left, cx − u for u in bLo..bHi: only cells on the field.
       const aLo = Math.max(0, -cx), aHi = Math.min(K, cells - 1 - cx), bLo = Math.max(1, cx - (cells - 1)), bHi = Math.min(K, cx);
       for (let u = Math.min(aLo, bLo), end = Math.max(aHi, bHi); u <= end; u++) {
         const v = h + Math.sqrt(DD - u * u);
@@ -1191,7 +1035,6 @@ function pour(
       }
     }
   };
-  /** The height bead class row `base` would rest at in cell k: on `view`, or on the swarm being built when it stands higher. */
   const restOf = (view: Float32Array, base: number, k: number, child: boolean) => {
     const v = view[base + k]!;
     if (!child) return v;
@@ -1199,18 +1042,6 @@ function pour(
     return o > v ? o : v;
   };
   let dropH = 0;
-  /**
-   * Where bead i dropped at x0 comes to rest (its cell; its centre's height in dropH): the
-   * pocket that costs least, a pocket's cost its height plus `slope · d + CURVE · d²` for
-   * its distance d from x0. A swarm's child rests only where it touches its swarm
-   * (clings: its swarm stands there within 0.75 px of the ground), so a bunch grows as one
-   * lump, not a coat.
-   *
-   * Searched outward from x0, one distance at a time: nothing at distance d can cost less
-   * than resting on the floor there (R + slope · d + CURVE · d²), so the search stops when
-   * that passes the best fit. Equal costs go to the nearer of the windows of 24, 48, 96 …
-   * cells round x0, then to the left (the order the pocket search has always kept).
-   */
   const drop = (i: number, x0: number, slope: number, view: Float32Array, child: boolean, least = 0): number => {
     const s = sizeOf(i), R = bulkOf[s]!, top = topAt(i), base = s * cells;
     const lo = Math.ceil(R / CELL), hi = cells - 1 - lo;
@@ -1219,10 +1050,7 @@ function pour(
     const x0c = clamp(lo, Math.round(x0 / CELL), hi);
     let fit = -1, fitCost = Infinity, fitJ = 0, free = -1, freeCost = Infinity, freeJ = 0, loose = -1, looseCost = Infinity, looseJ = 0;
     let touch = -1, touchCost = Infinity, touchJ = 0, touchFit = -1, touchFitCost = Infinity, touchFitJ = 0;
-    // A child clings only where its swarm is (own is 0 elsewhere, and the ground is never under 0.75).
     const c0 = child ? ownLo : lo, c1 = child ? ownHi : hi;
-    // Two walkers, out to the left (kl = x0c − d) and to the right (kr = x0c + d), each carrying the
-    // resting height of its cell (Lh, Rh) and of the cell inside it (Lin, Rin).
     let Lh = restOf(view, base, x0c, child), Lin = x0c < hi ? restOf(view, base, x0c + 1, child) : 0;
     let Rin = Lh, Rh = Lin;
     const span = Math.max(x0c - lo, hi - x0c);
@@ -1231,7 +1059,6 @@ function pour(
       const sd = slope * d, cd = CURVE * d * d;
       const floor = R + sd + cd;
       if (floor > fitCost) break;
-      // Past the swarm's cells only `loose` can still change.
       if (floor > looseCost && x0c - d < c0 && x0c + d > c1) break;
       const kl = x0c - d;
       if (kl >= lo) {
@@ -1241,9 +1068,7 @@ function pour(
           if (cost < touchCost || (cost === touchCost && j === touchJ)) { touchCost = cost; touch = kl; touchJ = j; }
           if (h + top <= ceiling && (cost < touchFitCost || (cost === touchFitCost && j === touchFitJ))) { touchFitCost = cost; touchFit = kl; touchFitJ = j; }
         }
-        // Only a pocket holds a bead: nothing lower beside it.
         if (!((kl > lo && out < h) || (kl < hi && Lin < h))) {
-          // Of two equals in one window, the left was always found first.
           const cost = h + sd + cd;
           if (cost < looseCost || (cost === looseCost && j === looseJ)) { looseCost = cost; loose = kl; looseJ = j; }
           if (!child || (own[base + kl]! >= view[base + kl]! - 0.75 && !(h < least))) {
@@ -1272,8 +1097,6 @@ function pour(
         Rin = h; Rh = out;
       }
     }
-    // A child with no pocket on its swarm (beside a lone parent on level ground there is none, only the
-    // floor clear of it) rests where it touches its swarm, on its flank, before anywhere else (A9).
     if (free < 0 && touch >= 0) {
       free = touch; freeCost = touchCost;
       if (touchFit >= 0) { fit = touchFit; fitCost = touchFitCost; }
@@ -1285,13 +1108,10 @@ function pour(
     dropH = restOf(view, base, k, child);
     return k;
   };
-  // A swarm is built on level ground first (its parent at the foot, its children clinging onto
-  // it), set down whole where it fits near the parent's time, and then poured there for real.
   const flat = new Float32Array(4 * cells);
   for (let s = 0; s < 4; s++) flat.fill(bulkOf[s]!, s * cells, (s + 1) * cells);
   const mid = Math.floor(cells / 2);
   let dxOf = new Int32Array(0), hOf = new Float32Array(0);
-  /** Clear the swarm being built from `own`, over cells a..b and the reach of a bead beyond. */
   const forget = (a: number, b: number) => {
     const pad = 2 * Math.ceil((bulkOf[3]! + GAP_JITTER) / CELL) + 2;
     const c0 = Math.max(0, a - pad), c1 = Math.min(cells, b + pad + 1);
@@ -1301,8 +1121,6 @@ function pour(
   const setDown = (from: number, to: number) => {
     const n = to - from;
     if (dxOf.length < n) { dxOf = new Int32Array(n); hOf = new Float32Array(n); }
-    // Children are dropped round the parent on a bell (a golden-ratio sequence through a logistic
-    // quantile), not at one point: a pile poured at one point is a cone, a bell's is a dome.
     let pitch = 0;
     for (let j = from; j < to; j++) pitch += 2 * bulkOf[sizeOf(seq[j]!)]!;
     const spread = DOME * Math.sqrt(n) * (pitch / n);
@@ -1317,14 +1135,11 @@ function pour(
       left = Math.max(left, K - dxOf[q]!); right = Math.max(right, K + dxOf[q]!); top = Math.max(top, h + topAt(i));
     }
     forget(mid - left, mid + right);
-    // Whole: the origin (the parent's cell) that costs least, resting on the highest point under any
-    // bead; its cost counts how far its foot would hang over the ground, so it chooses ground it fits.
     const lo = left, hi = cells - 1 - right;
     const x0c = clamp(lo, Math.round(timeX[from]! / CELL), Math.max(lo, hi));
     let feet = 0;
     for (let q = 0; q < n; q++) if (hOf[q]! < bulkOf[sizeOf(seq[from + q]!)]! + 0.5) feet++;
     let hang = 0;
-    /** The lift at origin k, or -1 as soon as it passes `cut` (then that origin cannot win). */
     const liftAt = (k: number, cut: number) => {
       let z = 0, under = 0;
       for (let q = 0; q < n; q++) {
@@ -1335,15 +1150,11 @@ function pour(
       hang = z - under / Math.max(1, feet);
       return z;
     };
-    // Searched outward from x0c, a distance at a time, in the windows of 24, 48, 96 … cells the search has
-    // always kept (equal costs to the nearer window, then the left). A cost is never under its lift plus
-    // REPOSE_BUNCH · d (hang is never negative), so what cannot pass the best so far is not lifted whole.
     const EPS = 1e-6;
     let best = -1, bestCost = Infinity, bestZ = 0, bestJ = 0, loose = x0c, looseCost = Infinity, looseJ = 0;
     const span = hi >= lo ? Math.max(x0c - lo, hi - x0c) : -1;
     for (let d = 0, j = 0, jr = 24; d <= span; d++) {
       if (d > jr) {
-        // A window is enough when its cheapest costs no more than its reach.
         if (Math.min(looseCost, bestCost) <= REPOSE_BUNCH * (jr * CELL)) break;
         j++; jr *= 2;
       }
@@ -1360,20 +1171,13 @@ function pour(
         if (z + top <= ceiling && (cost < bestCost || (tie && cost === bestCost && j === bestJ))) { bestCost = cost; best = k; bestZ = z; bestJ = j; }
       }
     }
-    // There it is poured for real: the parent first, each child aimed at its place in the bunch.
     const was = wanted;
     const crest = conform(from, n, loose);
     if (crest > ceiling) {
-      // Too high where it lands: at the least scale it is set down whole where it fits, else the pour shrinks.
       if (last && best >= 0) { wanted = was; placeWhole(from, n, best, bestZ); }
       else wanted = Math.max(wanted, crest);
     }
   };
-  /**
-   * Pour a built swarm there: its parent into the pocket nearest cell k0, then its children
-   * aimed at their places in the bunch round it, clinging, none resting lower than the
-   * parent's foot. Answers its crest.
-   */
   const conform = (from: number, n: number, k0: number): number => {
     let crest = 0, a = cells, b = 0, foot = 0, at = k0;
     for (let q = 0; q < n; q++) {
@@ -1388,7 +1192,6 @@ function pour(
     forget(a, b);
     return crest;
   };
-  /** Set a built swarm down whole with its parent at cell k0, lifted z0 (where it fits under the band's top). */
   const placeWhole = (from: number, n: number, k0: number, z0: number) => {
     for (let q = 0; q < n; q++) { X[from + q] = (k0 + dxOf[q]!) * CELL; H[from + q] = hOf[q]! + z0; }
   };
@@ -1413,7 +1216,6 @@ function pour(
   return { x: X, h: H, wanted };
 }
 
-/** The plate: each kept grain at its start time and its cost; trails to its end; a comb per swarm. */
 function placePlate(
   t: Targets, items: readonly Item[], f: Facts, isKept: (i: number) => boolean, clock: Clock,
   yOf: (cost: number) => number, gutterY: number, sides: readonly number[], keptN: number, beads = false,
@@ -1434,15 +1236,12 @@ function placePlate(
     t.x[i] = x;
     t.y[i] = c.cost === null ? gutterY : yOf(c.cost);
     t.r[i] = (beads ? BEADS[f.size[i]!]! : sides[f.size[i]!]!) / 2;
-    // Nothing is jittered, so coincident marks multiply: the more kept, the lighter each mark's ink.
     t.a[i] = ink;
     t.f[i]! |= FIELD;
-    // A session that ran past RESUMED_MS was resumed: a short tail, not a line across the plate.
     const resumed = beads && c.ended - c.at > RESUMED_MS;
     const end = resumed ? Math.min(clock.x1, x + TAIL) : Math.min(clock.x1, xOf(Math.max(c.at, c.ended)));
     if (c.cost !== null && end - x >= minLen) trails.push(i);
     const p = f.parentOf[i]!;
-    // Combs at rest only when there are too many to hover one by one; at a normal count the hovered or selected swarm's.
     if (p >= 0 && isKept(p) && keptN <= MANY && !beads) tethers.push(p, i);
   }
   trails.sort((a, b) => (items[b]!.cost ?? 0) - (items[a]!.cost ?? 0));
@@ -1454,8 +1253,6 @@ function placePlate(
     t.trailW[i] = share > 0.55 ? 2 : share > 0.2 ? 1 : 0;
   }
   t.tethers = Int32Array.from(tethers);
-  // Each swarm's thread, root first and then its children by start: never drawn at rest on the
-  // plate (the comb is), but in flight a swarm is a beaded string with one streak, its root's.
   const kept = new Uint8Array(N);
   for (let i = 0; i < N; i++) if (isKept(i)) kept[i] = 1;
   const { start, members } = unitsOf(items, f, kept);
@@ -1469,7 +1266,6 @@ function placePlate(
   t.strand = Int32Array.from(strand);
 }
 
-// ---- Strata: the dense horizon, a bay's sediment, the plate's drift ----------------------------
 
 const fract = (v: number) => v - Math.floor(v);
 /** A deterministic number in [0, 1) per grain and salt: no clock, no Math.random. */
@@ -1503,12 +1299,6 @@ const clear = (placed: readonly Placed[], x: number, y: number, r: number, gap: 
   return true;
 };
 
-/**
- * The dense pan at rest (Note 4): a horizon of stacked lab strata over the heap's
- * own columns, so it and the real grains agree, with the costliest of the kept
- * floating above it as jewels. Every other kept grain is MERGED: it keeps a rest
- * point in its time column inside its lab's layer, and is drawn only in flight.
- */
 function horizonOf(t: Targets, f: Facts, isKept: (i: number) => boolean, clock: Clock, heap: Heap, floorY: number, topY: number, beadScale: number): void {
   const N = t.n, p = heap.pitch, py = heap.py, cols = heap.cols, L = f.rankOre.length;
   const kept: number[] = [];
@@ -1524,36 +1314,27 @@ function horizonOf(t: Targets, f: Facts, isKept: (i: number) => boolean, clock: 
     col[i] = c;
     count[f.labRank[i]! * n + c]!++;
   }
-  // Cumulative by layer, then smoothed: a kernel over the columns, so it reads as terrain and keeps its valleys.
-  // The kernel is normalised over the span the kept grains cover (the oldest to the newest), so a steady
-  // rate stands as high at "now" as in the middle; past the newest it is cut, not tapered into the empty.
   let tlo = Infinity, thi = -Infinity;
   for (const i of kept) { const at = f.at[i]!; if (at > 0) { if (at < tlo) tlo = at; if (at > thi) thi = at; } }
-  // In columns, as the heap binned them (`heapOf`: cols across the clock).
   const uAt = (ms: number) => ((ms - clock.t0) / (clock.t1 - clock.t0 || 1)) * cols;
   const ulo = tlo === Infinity ? 0 : uAt(tlo), uhi = tlo === Infinity ? cols : uAt(thi);
   const cover = new Float32Array(n);
   for (let k = pad; k < pad + cols; k++) {
     const a = k - pad, b = a + 1;
     if (b <= ulo || a > uhi) continue;
-    // A column the span only partly covers weighs as much as it covers (never under a quarter: it holds a grain).
     cover[k] = clamp(0.25, Math.min(b, uhi) - Math.max(a, ulo), 1);
   }
-  // A column the heap folded a grain into is in the domain, wherever its time is.
   for (let k = pad; k < pad + cols; k++) if (cover[k] === 0) for (let l = 0; l < L; l++) if (count[l * n + k]! > 0) { cover[k] = 1; break; }
   const tops = new Float32Array(L * n), run = new Float32Array(n);
   for (let l = 0; l < L; l++) {
     for (let k = 0; k < n; k++) run[k]! += count[l * n + k]! * py;
     tops.set(smooth(run, HORIZON_SIGMA / p, cover), l * n);
   }
-  // Smoothing lowers the peaks: the horizon is raised (never more than HORIZON_LIFT times) until its
-  // highest crest meets the line the heap was fitted to, so it fills its 70% and the jewels keep the rest.
   let peak = 0;
   for (let k = 0; k < n; k++) peak = Math.max(peak, tops[(L - 1) * n + k]!);
   const lift = peak > 0 ? Math.min(HORIZON_LIFT, (floorY - topY) * HORIZON_FILL / peak) : 1;
   if (lift > 1) for (let q = 0; q < tops.length; q++) tops[q]! *= lift;
   const body: Strata = { key: 'pan', side: 0, base: floorY, s0: clock.x0 + p / 2 - pad * p, ds: p, n, layers: L, ore: f.rankOre.slice(), tops, alpha: 1, bay: -1, ground: 0 };
-  // Each merged grain rests inside its own layer in its column, spread through the layer's thickness there.
   const seen = new Int32Array(L * n);
   for (const i of kept) {
     if (isJewel[i]) continue;
@@ -1562,17 +1343,11 @@ function horizonOf(t: Targets, f: Facts, isKept: (i: number) => boolean, clock: 
     t.y[i] = floorY - (lo + ((j + 0.5) / Math.max(1, cnt)) * Math.max(0, hi - lo));
     t.f[i]! |= MERGED;
   }
-  // The jewels (A7): motes just above the ridge, following it. Each wants to float a small clearance over
-  // the crest under it at its true time, lifted a little more the dearer it is (by rank among the jewels,
-  // the whole lift within JEWEL_LIFT), then is relaxed into the nearest free place: up or down, or up to
-  // 12 px sideways, never into the crest or above the field.
   const span = clock.t1 - clock.t0 || 1, J = jewels.length;
   const liftMax = Math.min(JEWEL_LIFT, (floorY - topY) * 0.12);
   const placed: Placed[] = [];
-  /** The highest crest under a jewel's footprint. */
   const crestUnder = (X: number, r: number) => { let m = 0; for (let x = X - r; x <= X + r + 1e-6; x += Math.max(0.5, r / 3)) m = Math.max(m, crestAt(body, x)); return m; };
   const blocked: [number, number][] = [];
-  // Rank: how many jewels are cheaper (the dearest first; ties share a rank; the unpriced below the priced, by tokens).
   const below = new Int32Array(J);
   for (let q = J - 2; q >= 0; q--) {
     const a = jewels[q]!, b = jewels[q + 1]!;
@@ -1591,7 +1366,6 @@ function horizonOf(t: Targets, f: Facts, isKept: (i: number) => boolean, clock: 
       const lo = topY + r, hi = floorY - crestUnder(X, r) - r - 1;
       if (hi < lo) continue;
       const want = clamp(lo, hi - JEWEL_CLEAR - lift, hi);
-      // The heights the placed jewels block at X, then the free height nearest the wanted one.
       blocked.length = 0;
       for (const p of placed) {
         const d = p.r + r + 1, ex = p.x - X;
@@ -1614,7 +1388,6 @@ function horizonOf(t: Targets, f: Facts, isKept: (i: number) => boolean, clock: 
     t.x[i] = X; t.y[i] = Y; t.r[i] = r; t.a[i] = 1;
     t.f[i] = (t.f[i]! & ~MERGED) | JEWEL | FIELD;
   });
-  // Threads would run through grains that are not drawn: the dense pan has none at rest.
   t.strandStart = new Int32Array(1); t.strand = new Int32Array(0); t.strandOf.fill(-1);
   t.strata.push(body);
   t.horizon = true;
@@ -1622,7 +1395,6 @@ function horizonOf(t: Targets, f: Facts, isKept: (i: number) => boolean, clock: 
   t.glow = Int32Array.from(jewels.slice(0, GLOW_MAX));
 }
 
-/** A sky from the tops of resting grains (the beads' mounds, the compartments). */
 function skyFromGrains(t: Targets, x0: number, x1: number, floorY: number, admit: (i: number) => boolean): Sky {
   const top = new Float32Array(Math.max(1, Math.ceil(x1 - x0) + 1)).fill(floorY);
   for (let i = 0; i < t.n; i++) {
@@ -1633,7 +1405,6 @@ function skyFromGrains(t: Targets, x0: number, x1: number, floorY: number, admit
   return { x0, top };
 }
 
-/** The readout's top above a pile: over its first `span` px from the bay's left, clear of the crest and its jewels. */
 function readAbove(sky: Sky, x0: number, span: number, y0: number, y1: number): number {
   let top = y1;
   for (let x = x0; x <= x0 + span; x++) { const k = Math.round(x - sky.x0); if (k >= 0 && k < sky.top.length) top = Math.min(top, sky.top[k]!); }
@@ -1643,10 +1414,8 @@ function readAbove(sky: Sky, x0: number, span: number, y0: number, y1: number): 
 interface BayArea { x0: number; x1: number; y0: number; y1: number; key: string; readW?: number }
 interface BayGrains { alpha: number; beadAlpha: number; heldAlpha: number }
 
-/** The tallest a bay's bead pile may stand: TALUS_FILL of the bay's maximum (A2). A mound never stands lower. */
 const talusCap = (a: BayArea) => TALUS_FILL * Math.max(1, a.y1 - a.y0 - MOUND_ROOM);
 
-/** Per grain, its id hashed (FNV-1a), as the pour wants it for its gap jitter. */
 function bayKeys(f: Facts, list: readonly number[]): Uint32Array {
   const keys = new Uint32Array(f.ids.length);
   for (const i of list) {
@@ -1658,21 +1427,12 @@ function bayKeys(f: Facts, list: readonly number[]): Uint32Array {
   return keys;
 }
 
-/**
- * A small catch (A2): a talus poured against the wire with the mounds' own packer
- * (`pour`), the dearest first so they lie at the foot against the screen. Every bead
- * is dropped at the wire and rolls to the cheapest pocket, so the pile leans on the
- * wire at its angle of repose in offset rows and grows with the count. Full size
- * (BAY_BEAD_SCALE) while the pile stands under `talusCap`; past that the beads shrink.
- */
 function beadPile(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: BayGrains): Sky {
   const fieldW = Math.max(4, Math.floor(a.x1 - a.x0)), ceiling = talusCap(a);
   const seq = Int32Array.from(costliest(list, f.cost, f.tokens, list.length));
   const unitAt = Int32Array.from({ length: seq.length + 1 }, (_, k) => k);
   const timeX = new Float32Array(seq.length).fill(fieldW);
   const keys = bayKeys(f, list);
-  // Under the cap a bead that would stand too high rolls sideways (the pour's own rule); only when one
-  // still stands above it do the beads shrink.
   const topOf = (p: { h: Float32Array }, s: number) => {
     let m = 0;
     for (let k = 0; k < seq.length; k++) m = Math.max(m, p.h[k]! + (BEADS[f.size[seq[k]!]!]! * s) / 2 * (f.flags[seq[k]!]! & DIAMOND ? 1.2 : 1));
@@ -1696,11 +1456,6 @@ function beadPile(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: 
   return skyFromGrains(t, a.x0, a.x1, a.y1, (i) => mine.has(i));
 }
 
-/**
- * Per layer and sample, each layer's thickness wavers a little along the dune, like
- * sediment (A3): exact at the wire (v = 0), never more than ±8% of its share elsewhere
- * (an amplitude of 3.5% before the layers are normalised to fill the crest).
- */
 function drape(cnt: Float32Array, held: number, v: number, seed: number, out: Float32Array): void {
   let sum = 0;
   const fade = Math.min(1, v / 0.15);
@@ -1713,13 +1468,6 @@ function drape(cnt: Float32Array, held: number, v: number, seed: number, out: Fl
   for (let l = 0; l < cnt.length; l++) out[l] = sum > 0 ? out[l]! / sum : 0;
 }
 
-/**
- * The drift's profile at v (0 at the wire, 1 at the toe), as a share of its height (A3):
- * a concave toe meeting the floor tangentially, a convex shoulder that keeps rising, gently,
- * to a rounded crest `vc` back from the wire (it falls away from the crest as the square of
- * the distance, so there is no plateau), and a short slip face falling `drop` (a share of
- * the height) to the wire.
- */
 function driftProfile(v: number, vc: number, drop: number): number {
   if (v >= 1) return 0;
   if (v < vc) return 1 - drop * Math.pow(1 - v / vc, 1.5);
@@ -1733,20 +1481,10 @@ export function moundHeight(held: number, total: number, cap: number, hmax: numb
   return Math.max(cap, cap + (hmax - cap) * g);
 }
 
-/**
- * A large catch (Note 7): a silky sediment drift the bay's full width, its crest a
- * few px back from the wire over a short slip face, rounded, falling away upstream
- * over a shoulder to a concave toe (`driftProfile`). Its height (`moundHeight`) is never
- * lower than the tallest bead pile and grows with what it holds. Stacked by lab, the
- * commonest lowest, the layers draping with the dune and thinning toward its toe.
- * Its 8 to 12 costliest rest along the crest as jewels; the rest are MERGED inside
- * their own layer.
- */
 function mound(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: BayGrains, total: number, b: number): { body: Strata; sky: Sky; jewels: number } {
   const L = f.rankOre.length, w = a.x1 - a.x0, held = list.length;
   const hmax = Math.max(1, a.y1 - a.y0 - MOUND_ROOM);
   const H = moundHeight(held, total, talusCap(a), hmax);
-  // The full bay wide, so its area goes as its height; the crest a few px back from the wire, then the slip face.
   const len = w;
   const n = Math.max(3, Math.round(len) + 1), ds = len / (n - 1), s0 = a.x1 - len;
   const back = clamp(3, len * 0.05, 6), vc = back / len, drop = Math.min(0.15, (0.67 * back) / Math.max(1, H));
@@ -1756,8 +1494,6 @@ function mound(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: Bay
   for (let k = 0; k < n; k++) {
     const pos = s0 + k * ds, v = (a.x1 - pos) / len;
     const prof = driftProfile(v, vc, drop);
-    // The crest's character: a long swell and a fine ripple, fading toward the toe, and calm over the
-    // crown (the last 40% of the height), so the rise to the peak is never broken.
     const calm = Math.min(1, Math.max(0, (1 - prof) / 0.4)) ** 2;
     const ripple = Math.min(1, H / 28) * Math.sqrt(prof) * calm * (0.9 * Math.sin(pos * 0.21 + seed * 9) + 0.45 * Math.sin(pos * 0.73 + seed * 17));
     const crest = Math.max(0, H * prof + ripple);
@@ -1767,15 +1503,12 @@ function mound(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: Bay
   }
   const body: Strata = { key: a.key, side: 0, base: a.y1, s0, ds, n, layers: L, ore: f.rankOre.slice(), tops, alpha: g.alpha, bay: b, ground: 1 };
   const sky = skyOf(body, a.x0, a.x1);
-  // The costliest along the crest (A3), the dearest at the wire: always 8 to 12 (shrunk to fit a narrow bay,
-  // down to the smallest bead), at uneven spacing (a hash per jewel), each settled a little into the crest.
   const want = costliest(list, f.cost, f.tokens, bayJewelCount(held));
   const isJewel = new Set<number>();
   const xR = a.x1 - 1, xL = s0 + len * 0.05, avail = xR - xL, J = want.length;
   const rMin = (BEADS[0] * BAY_JEWEL_SCALE) / 2;
   const r0 = want.map((i) => (BEADS[f.size[i]!]! * BAY_JEWEL_SCALE) / 2);
   let gap = 0.5, sum = r0.reduce((s, r) => s + 2 * r, 0);
-  // Shrink the larger jewels toward the smallest bead until the row fits.
   let k = 1;
   for (; sum + (J - 1) * gap > avail && k > 0.2; k -= 0.02) sum = r0.reduce((s, r) => s + 2 * Math.max(rMin, Math.min(r, r * k)), 0);
   const rs = r0.map((r) => Math.max(rMin, r * Math.min(1, k)));
@@ -1810,21 +1543,8 @@ function mound(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: Bay
   return { body, sky, jewels: isJewel.size };
 }
 
-/**
- * On the plate a bay's readout sits at its top, under the nameplate (A4): its box, which beads keep clear of.
- * The readout starts 2 px in (the view's left=8 on its unit) and runs its figure and its lab marks (`readW`);
- * given no width the box is 78 px wide, and a lab mark past that sat among the costliest jewels.
- */
 const plateRead = (a: BayArea) => ({ y: a.y0 + 2, x1: a.readW !== undefined ? Math.min(a.x1, a.x0 + 2 + a.readW + 2) : a.x0 + Math.min(a.x1 - a.x0, 78) });
 
-/**
- * Seat each grain of `order` at its own height `y`, as near the wire as it fits (`reach(y)`: how far
- * from the wire something there already stands, the drift's outline): touching the outline, or a
- * neighbour outward of it, never over another and never under the readout's box: a grain with no
- * place beside the readout at its height goes just below it. When a grain finds no room inside the
- * bay, every radius shrinks a step and all are seated again (never below `rMin`; at that, the last
- * falls back to the free place that overlaps least, still off the readout).
- */
 function seatAtHeights(
   t: Targets, order: readonly number[], a: BayArea, ys: Map<number, number>, r0: Map<number, number>,
   reach: (y: number) => number, rMin: number, sink: number, slide = 0,
@@ -1838,23 +1558,18 @@ function seatAtHeights(
       let y = ys.get(i)!;
       const under = (yy: number) => yy + r > box.y - 1 && yy - r < box.y + READ_H + 1;
       const seatAt = (yy: number) => Math.min(a.x1 - r, a.x1 - reach(yy) - r + sink * r);
-      // Taken: the jewels gather round their height against the outline, a cluster, not a row: each height
-      // within `slide` offers its nearest free place outward of the outline, costing its distance from the
-      // true height plus how far out it stands (and much more under the readout's box).
       if (slide > 0 && !clear(placed, seatAt(y), y, r, 1)) {
         let best = y, bestCost = Infinity;
         for (let d = -slide; d <= slide; d += 0.5) {
           const yy = y + d, s = seatAt(yy);
           let xx = s;
           while (xx - r >= a.x0 && !clear(placed, xx, yy, r, 1)) xx -= 0.5;
-          // Never onto the readout.
           if (xx - r < a.x0 || (under(yy) && xx - r < box.x1)) continue;
           const cost = Math.abs(d) + (s - xx);
           if (cost < bestCost) { bestCost = cost; best = yy; }
         }
         y = best;
       }
-      /** The seat at height yy: from the wire inward to the first free place, beside the readout where it is (NaN: none in the bay). */
       const seatOf = (yy: number) => {
         const u = under(yy);
         let x = seatAt(yy);
@@ -1863,9 +1578,6 @@ function seatAtHeights(
       };
       let x = seatOf(y);
       const least = k * Math.max(...r0.values()) <= rMin + 1e-6;
-      // Never under the readout (the dearest crowd the top of the scale, where it is): at the least size, a
-      // grain with no place beside it at its height takes the nearest height just below it that has one.
-      // A jewel never slides more than `slide` from its true height (A4).
       const below = box.y + READ_H + 1 + r + 0.01, lowest = slide > 0 ? ys.get(i)! + slide : Infinity;
       if (Number.isNaN(x) && least && under(y)) {
         for (let yy = below; yy <= Math.min(below + 2 * READ_H, lowest) && yy + r <= a.y1; yy += 0.5) {
@@ -1876,9 +1588,6 @@ function seatAtHeights(
       if (Number.isNaN(x)) {
         fits = false;
         if (!least) break;
-        // At the least size: off the readout (below it when that is within its slide), then the free place
-        // nearest its seat (beside the readout first), else its seat itself (inside the bay). Only a bay too
-        // narrow and too crowded for all of that leaves a grain under the readout, never over another.
         const freeAt = (yy: number, edge: number) => { for (let X = seatAt(yy); X - r >= edge; X -= 0.5) if (clear(placed, X, yy, r, 0)) return X; return NaN; };
         const off = under(y) && below <= lowest ? freeAt(below, a.x0) : NaN;
         if (!Number.isNaN(off)) { y = below; x = off; } else {
@@ -1895,7 +1604,6 @@ function seatAtHeights(
   }
 }
 
-/** The plate's small catch: beads at their cost's height, seated from the wire, clear of each other and the readout. */
 function plateBeads(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: BayGrains, yOf: (i: number) => number): void {
   const ys = new Map<number, number>(), r0 = new Map<number, number>();
   for (const i of list) { ys.set(i, yOf(i)); r0.set(i, Math.min(3.5, (BEADS[f.size[i]!]! * BAY_BEAD_SCALE) / 2)); }
@@ -1903,11 +1611,6 @@ function plateBeads(t: Targets, f: Facts, list: readonly number[], a: BayArea, g
   for (const i of list) { t.a[i] = g.beadAlpha; t.f[i]! |= JEWEL; }
 }
 
-/**
- * The plate's large catch: the same grammar on its side. A smooth drift against
- * the wire whose reach at each height is the count there, stacked by lab from the
- * wire; the costliest as beads at their true cost height, just outside it.
- */
 function plateDrift(t: Targets, f: Facts, list: readonly number[], a: BayArea, g: BayGrains, yOf: (i: number) => number, top: number, gutterY: number, b: number): { body: Strata; jewels: number; readY: number } {
   const L = f.rankOre.length, w = a.x1 - a.x0, ds = 1.5;
   const s0 = top - 6, n = Math.max(3, Math.ceil((gutterY + 6 - s0) / ds) + 1);
@@ -1924,10 +1627,8 @@ function plateDrift(t: Targets, f: Facts, list: readonly number[], a: BayArea, g
   }
   let most = 0;
   for (let k = 0; k < n; k++) most = Math.max(most, tops[(L - 1) * n + k]!);
-  // Its widest reach leaves the bay a margin outward, where its jewels are seated against it.
   const kx = Math.min(2.2, (w - 10) * 0.72 / Math.max(1e-6, most));
   for (let q = 0; q < tops.length; q++) tops[q]! *= kx;
-  // Only where the drift reaches (A4): no crest runs up the wire past its ends.
   let first = 0, last = n - 1;
   while (first < n && tops[(L - 1) * n + first]! < 0.25) first++;
   while (last > first && tops[(L - 1) * n + last]! < 0.25) last--;
@@ -1935,8 +1636,6 @@ function plateDrift(t: Targets, f: Facts, list: readonly number[], a: BayArea, g
   const cut = new Float32Array(L * m);
   for (let l = 0; l < L; l++) for (let k = 0; k < m; k++) cut[l * m + k] = k0 + k < n ? tops[l * n + k0 + k]! : 0;
   const body: Strata = { key: a.key, side: 1, base: a.x1, s0: s0 + k0 * ds, ds, n: m, layers: L, ore: f.rankOre.slice(), tops: cut, alpha: g.alpha, bay: b, ground: 1 };
-  // The costliest (A4): every one seated on the drift's outline at its true cost height (stacked outward
-  // against a neighbour where several share a height, shrunk to fit before any is left out), never demoted.
   const want = costliest(list, f.cost, f.tokens, bayJewelCount(list.length));
   const isJewel = new Set(want), ys = new Map<number, number>(), r0 = new Map<number, number>();
   for (const i of want) { ys.set(i, yOf(i)); r0.set(i, (BEADS[f.size[i]!]! * BAY_JEWEL_SCALE) / 2); }
@@ -1952,22 +1651,15 @@ function plateDrift(t: Targets, f: Facts, list: readonly number[], a: BayArea, g
     t.a[i] = g.heldAlpha;
     t.f[i]! |= MERGED;
   }
-  // The readout at the bay's top, under the nameplate (A4): never at a height on the shared cost scale.
   return { body, jewels: isJewel.size, readY: plateRead(a).y };
 }
 
-/**
- * Held grains, each bay's catch (Note 7): 35 or fewer are beads piled against the
- * wire; more are a sediment mound (or on the plate, a drift) with crest jewels.
- * Returns each bay's readout top.
- */
 function pileBays(
   t: Targets, f: Facts, band: readonly number[], meshCount: number, drafting: boolean, committed: number,
   area: (bay: number) => BayArea, plate: { yOf: (i: number) => number; top: number; gutterY: number } | null,
 ): number[] {
   const N = band.length;
   const LABS = Math.max(4, f.rankOre.length);
-  // Counting sort by bay, then lab (commonest lowest), corpus order within.
   const startOf = new Int32Array((meshCount + 1) * LABS + 1);
   for (let i = 0; i < N; i++) if (band[i]! < meshCount) startOf[band[i]! * LABS + f.labRank[i]! + 1]!++;
   for (let k = 0; k < startOf.length - 1; k++) startOf[k + 1]! += startOf[k]!;

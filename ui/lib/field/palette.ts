@@ -1,13 +1,6 @@
 // The field's colours, Day (concrete) and Night (the cyanotype bath). A draw cannot read a token (a canvas sees
 // only its own `currentColor`), so the tokens the field paints with are copied
 // here from app.tamber, and tests/field.test.ts holds the two equal.
-//
-// Grain colours are the lab's ore, one ramp a lab (RAMPS). Dark mode also carries
-// a Display-P3 form of each ramp ("minerals under ultraviolet"): the same
-// lightness and hue, its chroma pushed past sRGB (RAMPS_P3_DARK), and the kept pyrite likewise
-// (KEPT_P3_DARK). It is drawn
-// only when the canvas's bitmap is P3 (draw.ts asks the canvas); otherwise the
-// sRGB ramp is drawn.
 
 /** The tokens the field draws with, in this order in LIGHT and DARK. */
 export const TOKENS = [
@@ -42,13 +35,6 @@ export const oreIndex = (ore: string): number => {
 
 const hex = (h: string): [number, number, number] => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
 
-// ---- One colour ramp a lab ----------------------------------------------------------------------
-// Hue is the lab, everywhere: a bead, a stratum and a crest jewel of one lab are drawn from one
-// ramp, its ore token as the base (the list's lab mark is the same colour), a lighter tint (a
-// stratum's top, dark mode's lit rims and crest) and a deeper shade (a stratum's base, light mode's
-// rims and crest). The tint and the shade move the ore's lightness in OKLCH and keep its hue and
-// chroma (chroma only gives way where sRGB runs out), so no step of a ramp whitens toward cream or
-// slides toward another lab. Dark mode's light is added beneath a stone (draw.ts), never on it.
 
 const lin = (u: number) => (u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4);
 const gam = (u: number) => (u <= 0.0031308 ? 12.92 * u : 1.055 * u ** (1 / 2.4) - 0.055);
@@ -66,7 +52,6 @@ export function oklchOf(h: string): [number, number, number] {
   return [L, Math.hypot(A, B), H < 0 ? H + 360 : H];
 }
 
-/** OKLCH to linear sRGB (unclamped). */
 function linearOf(L: number, C: number, H: number): [number, number, number] {
   const A = C * Math.cos((H * Math.PI) / 180), B = C * Math.sin((H * Math.PI) / 180);
   const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3;
@@ -114,11 +99,6 @@ export const RAMPS = {
   dark: ORES.map((o) => rampOf(DARK[o], true)),
 };
 
-// ---- Display-P3: dark mode's ores past sRGB, on a canvas whose bitmap is P3 -----------------------
-// The field's canvases declare `color-space="display-p3"` (app.contract). On obsidian each ramp is
-// then drawn with its chroma pushed by P3_CHROMA, as far as P3 allows: the same lightness and the
-// same hue as the token (so still the list's lab), more saturated than sRGB can hold, "minerals
-// under ultraviolet". Light mode's ores sit inside sRGB and are drawn as they are.
 
 /** How much more chroma dark mode's ores carry on a P3 canvas. */
 export const P3_CHROMA = 1.2;
@@ -180,13 +160,6 @@ export const rgba = (h: string, a: number) => {
 /** Alpha is drawn in this many steps, so a frame sets at most COLOURS * ALPHAS fill styles per shape. */
 export const ALPHAS = 8;
 
-// ---- Held is a flat body; the lab is in the line ------------------------------------------------
-// What a mesh holds lies flat and matte: one flat fill a stratum, no tone ramp (the pan's horizon is
-// kept matter, lit, and keeps its ramp). By Day that fill is the lab's ore. By Night it is the
-// unexposed paper of the print, the same for every lab (blueprint chalk at PAPER_ALPHA over the bath),
-// and the lab is drawn as line: each band's crest and contact, a held bead's rim, 1 px in its Night ore,
-// added light none. So a held bead is a pale body with an ore rim, and a bay says which labs it holds
-// in both schemes. Lines drawn source-over emit nothing: only the kept glow.
 
 /** By Night, the unexposed paper: the chalk (`ink`) laid over the bath at this alpha. */
 export const PAPER_ALPHA = 0.16;
@@ -265,7 +238,6 @@ export function paint(dark: boolean, p3 = false): Paint {
   const fills: string[] = [], streak: string[] = [], ore: string[] = [], trail: string[] = [], rims: string[] = [];
   const ramps = rampsOf({ dark, p3 });
   ORES.forEach((_, c) => {
-    // The ore is its ramp's base: the token, or on a P3 canvas in the dark the token pushed past sRGB.
     const h = ramps[c]!.base, rim = dark ? ramps[c]!.tint : ramps[c]!.shade;
     for (let s = 0; s < ALPHAS; s++) {
       const a = (s + 1) / ALPHAS;
@@ -274,7 +246,6 @@ export function paint(dark: boolean, p3 = false): Paint {
     }
     streak.push(withAlpha(h, 0.35));
     ore.push(h);
-    // Trails: alpha 0.3 + 0.6 * sqrt(share), in three steps.
     for (const a of [0.35, 0.6, 0.85]) trail.push(withAlpha(h, a));
   });
   const p: Paint = {
@@ -286,7 +257,6 @@ export function paint(dark: boolean, p3 = false): Paint {
     wash: rgba(t.kept, dark ? 0.16 : 0.12),
     rim: rgba(LIGHT.ink, 0.28),
     tick: rgba(t['ink.soft'], 1),
-    // By Night the held body is the paper, one tone for every lab; its rim is its lab's ore (the kept fill).
     held: dark
       ? { fills: ORES.flatMap(() => Array.from({ length: ALPHAS }, (_, s) => withAlpha(PAPER, (s + 1) / ALPHAS))), rims: fills, ore, rimW: HELD_RIM }
       : { fills, rims, ore, rimW: BEAD_RIM },

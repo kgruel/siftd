@@ -1,6 +1,3 @@
-// The bore's papers: a conversation's nearest neighbours by meaning (`/api/v1/conversations/{id}/related`),
-// ids and scores from the server and everything else from the corpus the sieve already holds. Asked once a
-// conversation and kept; a server without the route (404) or one that fails answers `none`.
 import type { Result, Sources } from '../app.contract.d.ts';
 import { findConversation, getJson, type Conversation } from './corpus';
 import { shortWhen } from './format';
@@ -28,7 +25,6 @@ export function neighboursOf(body: any): { status: string; related: Neighbour[] 
 const asked = new Map<string, Promise<{ status: string; related: Neighbour[] }>>();
 
 export const related: Sources['related'] = async ([id, offset, epoch]) => {
-  // Where this bore lies on the sheet, for the ATLAS key (the atlas is loaded once a page; asked beside the neighbours).
   const sheet = loadAtlas().then((a) => { const k = a.index.get(id); return k === undefined ? [-1, -1] : [a.x[k]!, a.y[k]!]; }, () => [-1, -1]);
   let p = asked.get(id);
   if (!p) {
@@ -43,7 +39,6 @@ export const related: Sources['related'] = async ([id, offset, epoch]) => {
   }
   const rows: RelatedView['related'] = [];
   for (const r of answer.related) {
-    // A neighbour the sieve does not hold (another owner's, say) is left out: there is no row to show.
     const c = await findConversation(r.id).catch(() => undefined);
     if (!c) continue;
     rows.push({ id: r.id, score: r.score, kin: r.kin, workspace: c.name, title: relatedTitle(c), when: shortWhen(c.at, epoch, offset), via: harnessKey(c.harness), by: c.vendor, ore: c.ore });

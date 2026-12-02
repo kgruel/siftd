@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# ui.sh
 # DESC: Build the web UI (ui/, an Exact app) into ui/dist; --test runs its tests
-# Usage: ./dev ui [--test]
-# Dependencies: bun 1.4.2, an Exact checkout (EXACT, default ../exact); --test also needs Chromium
-# Idempotent: Yes
 source "$(dirname "$0")/lib/dev.sh"
 
 usage() {
@@ -58,8 +54,6 @@ main() {
         log_info "Running unit tests..."
         "$bun" test tests
 
-        # The journeys ask the stand-in server, so the build must name it; a
-        # real build (below) leaves SIFTD_API unset and asks its own origin.
         if [ -z "${CHROME:-}" ]; then
             CHROME="$(command -v chromium || command -v chromium-browser || command -v google-chrome || true)"
         fi

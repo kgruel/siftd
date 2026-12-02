@@ -22,12 +22,11 @@ for a single vector, not a matrix.
 
 from architecture.support import call_to, sites_by_function
 
-# (module, function) -> calls. Permanent: these ARE the decoders.
 DECODERS = {
-    ("storage/embeddings.py", "_load_locked"): {"frombuffer": 1},  # the streamed load
+    ("storage/embeddings.py", "_load_locked"): {"frombuffer": 1},
     ("storage/embeddings.py", "_decode_embedding_numpy"): {"frombuffer": 1},
-    ("storage/vector_sidecar.py", "_write_vectors"): {"frombuffer": 1},  # the sidecar's rewrite
-    ("storage/vector_sidecar.py", "_vectors_in_rowid_order"): {"frombuffer": 1},  # its append/patch
+    ("storage/vector_sidecar.py", "_write_vectors"): {"frombuffer": 1},
+    ("storage/vector_sidecar.py", "_vectors_in_rowid_order"): {"frombuffer": 1},
 }
 
 

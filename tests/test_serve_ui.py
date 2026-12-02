@@ -80,7 +80,6 @@ class TestStaticHost:
             assert r.headers["content-type"].startswith("text/html")
 
     def test_files_are_served_with_types_a_browser_accepts(self, client):
-        # A module script or a wasm module served as the wrong type is refused.
         expected = {
             "/app.js": "text/javascript",
             "/style.css": "text/css",
@@ -101,7 +100,7 @@ class TestStaticHost:
     def test_an_unknown_page_is_404_with_the_shell_for_a_browser(self, client):
         r = client.get("/nowhere", headers={"accept": "text/html"})
         assert r.status_code == 404
-        assert r.text == SHELL  # the client draws its own not-found page
+        assert r.text == SHELL
 
     def test_an_unknown_path_is_plain_404_for_a_program(self, client):
         r = client.get("/nowhere.js")
@@ -116,10 +115,10 @@ class TestStaticHost:
         assert SHELL not in r.text
 
     @pytest.mark.parametrize("path", [
-        "/.exact-build.json",       # the build's own bookkeeping
-        "/assets/../../team.db",    # out of the directory
+        "/.exact-build.json",
+        "/assets/../../team.db",
         "/%2e%2e/team.db",
-        "/assets/fonts",            # a directory, not a file
+        "/assets/fonts",
     ])
     def test_only_files_inside_the_build_are_served(self, client, path):
         assert client.get(path).status_code == 404
@@ -181,7 +180,6 @@ def openings_db(tmp_path):
         "plain": _conversation(conn, "plain", "2024-01-15T10:00:00Z", [
             [("text", "Fix the   flaky\n\ntest in ingest.")], [("text", "Now the docs.")],
         ]),
-        # Injected instructions are not what the person asked: skip to the first text.
         "meta_first": _conversation(conn, "meta_first", "2024-01-16T10:00:00Z", [
             [("meta_text", "# AGENTS.md instructions")], [("text", "Why is search slow?")],
         ]),
@@ -223,7 +221,6 @@ class TestOpening:
             by_id = {conv["id"]: conv for conv in asked}
             assert by_id[ids["plain"]]["opening"] == "Fix the flaky test in ingest."
             assert "opening" not in by_id[ids["meta_only"]]
-            # Asking changes nothing else about a row.
             for conv in asked:
                 conv.pop("opening", None)
             assert asked == plain
@@ -236,9 +233,7 @@ def harnesses_db(tmp_path):
     ids = {
         "claude": _conversation(conn, "claude", "2024-01-15T10:00:00Z", [[("text", "Fix it.")]], harness="claude_code"),
         "codex": _conversation(conn, "codex", "2024-01-16T10:00:00Z", [[("text", "Why?")]], harness="codex_cli"),
-        # No prompt text: has a harness but no opening.
         "quiet": _conversation(conn, "quiet", "2024-01-17T10:00:00Z", [[("meta_text", "<ctx>")]], harness="pi_agent"),
-        # Its harness row is gone (the FK is off for the edit below): no harness.
         "orphan": _conversation(conn, "orphan", "2024-01-18T10:00:00Z", [[("text", "Hello.")]], harness="gone"),
     }
     conn.commit()
@@ -284,7 +279,6 @@ class TestHarness:
             by_id = {conv["id"]: conv for conv in asked}
             assert by_id[ids["claude"]]["harness"] == "claude_code"
             assert by_id[ids["codex"]]["harness"] == "codex_cli"
-            # Unknown harness: the field is absent, as ``opening`` is without prompt text.
             assert "harness" not in by_id[ids["orphan"]]
 
     def test_opening_and_harness_combine_comma_separated(self, harnesses_db):
@@ -322,13 +316,8 @@ class TestHarness:
         assert _without(_rows(both), "opening", "harness") == _rows(plain)
 
 
-# ---------------------------------------------------------------------------
-# visible=lineage|timing|economy, /api/v1/stats/economy, and the search filter.
-# ---------------------------------------------------------------------------
 
-# Rates the fixture files by hand, so the expected dollars are arithmetic here.
 CLAUDE_RATES = {"input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_creation": 3.75}
-# No cache rates filed: the pricing code derives read = input x 0.1, creation = input x 1.25.
 GPT_RATES = {"input": 2.0, "output": 8.0, "cache_read": 0.2, "cache_creation": 2.5}
 VISIBLE_ALL = "opening,harness,lineage,timing,economy"
 LONG_DESCRIPTION = "Survey the adapters and report " * 10
@@ -463,7 +452,6 @@ class TestLineage:
         assert child["agent_type"] == "Explore"
         assert len(child["agent_description"]) == 200 and child["agent_description"].endswith("…")
         assert child["links"] == [{"kind": "subagent", "parent_id": ids["root"]}]
-        # A top-level conversation carries none of the lineage keys.
         assert not set(_LINEAGE_KEYS) & set(rows[ids["root"]])
 
     def test_an_orphan_keeps_its_edge_with_no_parent_id(self, archive_db):
@@ -513,7 +501,7 @@ class TestTiming:
         assert root["branch"] == "main"
         assert root["error_count"] == 1
         assert root["tool_calls"] == {"shell.execute": 3, "file.read": 1}
-        assert list(root["tool_calls"]) == ["shell.execute", "file.read"]  # most calls first
+        assert list(root["tool_calls"]) == ["shell.execute", "file.read"]
         assert root["tool_errors"] == {"shell.execute": 1}
         assert root["tool_tags"] == {"shell:vcs": 1}
 
@@ -543,7 +531,7 @@ class TestEconomy:
         assert root["cache_creation_tokens"] == 4_000
         assert (root["cache_creation_5m_tokens"], root["cache_creation_1h_tokens"]) == (3_000, 1_000)
         assert root["output_tokens"] == 3_000
-        assert root["reasoning_tokens"] is None  # not recorded, which is not zero
+        assert root["reasoning_tokens"] is None
         r = CLAUDE_RATES
         assert root["cost_uncached_input"] == pytest.approx(1_500 * r["input"] / 1e6)
         assert root["cost_cache_read"] == pytest.approx(110_000 * r["cache_read"] / 1e6)
@@ -560,7 +548,6 @@ class TestEconomy:
         assert len(priced) == 5
         for row in priced:
             assert sum(row[p] for p in parts) == pytest.approx(row["cost"], abs=1e-4)
-        # An inclusive-input model with derived cache rates splits the same way.
         codex = rows[ids["codex"]]
         assert codex["cost_uncached_input"] == pytest.approx(1_000 * GPT_RATES["input"] / 1e6)
         assert codex["cost_cache_read"] == pytest.approx(9_000 * GPT_RATES["cache_read"] / 1e6)
@@ -643,7 +630,7 @@ class TestEconomy:
         with TestClient(create_app(db_path=path, auth_config=None)) as c:
             eco = c.get("/api/v1/stats/economy").json()
         by_model = {m["model"]: m for m in eco["by_model"]}
-        assert list(by_model) == ["claude-x", "gpt-x", "local-x"]  # most tokens first
+        assert list(by_model) == ["claude-x", "gpt-x", "local-x"]
         assert by_model["local-x"]["cost"] is None and by_model["local-x"]["cache_dividend"] is None
         assert by_model["claude-x"]["cache_dividend"] == pytest.approx(_dividend(CLAUDE_RATES, 120_000, 4_000))
         assert by_model["gpt-x"]["cache_dividend"] == pytest.approx(_dividend(GPT_RATES, 9_000, 0))

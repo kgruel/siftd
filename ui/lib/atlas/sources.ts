@@ -1,12 +1,3 @@
-// The atlas's sources: what the view reads of the sheet. Each answers from the atlas loaded once
-// (lib/atlas/data.ts) and, for what the sift keeps, from the field's answer by its `seq`
-// (lib/field/store.ts `targetsFor`), read only. Once the atlas and the corpus are known they answer at
-// once, not a microtask later, so a move or a settle is one commit (README, "The hover card…").
-//
-//   atlasView   the sheet's status and datum, its places with what the sift keeps in each, the names that
-//               print at the settled view, the legend, and a claim's papers
-//   atlasLens   the grain under the pointer, for the loupe's card (`LoupeCard`)
-//   atlasProbe  what the atlas's draw knows, for the journeys
 import type { Result, Sources } from '../../app.contract.d.ts';
 import { kinOf, loadCorpus, type Conversation } from '../corpus';
 import { compact, dollars, longWhen } from '../format';
@@ -44,7 +35,6 @@ export function sayOf(status: string, hint: string): { said: string; run: string
   }
 }
 
-/** The place tokens that stand or are drafted (`atlas:c7@…`), by cluster id. */
 function placesOn(stack: string, draft: string, survey: string): Set<number> {
   const on = new Set<number>();
   for (const tok of [...(stack === '' ? [] : stack.split('|')), ...draft.split(/\s+/)]) {
@@ -92,7 +82,6 @@ export function placesOf(a: AtlasData, t: Targets | undefined, w = 0, h = 0, on:
         square: squareOf(x, y, a.extent),
         gx: Math.round(g.x * 1000) / 1000, gy: Math.round(g.y * 1000) / 1000, gz: Math.round(g.z * 1000) / 1000,
         on: on.has(c.id),
-        // The workspace is the head only when the name begins with it (else both words are terms).
         head: c.workspace && c.name.startsWith(`${c.workspace.name} / `) ? c.workspace.name : '',
         term: c.workspace && c.name.startsWith(`${c.workspace.name} / `) ? c.name.slice(c.workspace.name.length + 3) : c.name,
       };
@@ -111,7 +100,6 @@ export function shownOf(a: AtlasData, t: Targets | undefined): number {
   return n;
 }
 
-/** The costliest kept grains in a view, how many grains are in it, and the place holding the most kept there (-1 none) with how many. */
 function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[] | null, v: View, z: number): { grains: GrainIn[]; inView: number; most: number; mostN: number; walk: string[] } {
   const r = mapRect(v.w, v.h);
   const x0 = toSheetX(v, r.x0), x1 = toSheetX(v, r.x1), y0 = toSheetY(v, r.y0), y1 = toSheetY(v, r.y1);
@@ -119,14 +107,12 @@ function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Convers
   const steps = t ? costSteps(t.cost) : null;
   const cand: { p: number; cost: number }[] = [];
   const unpriced: number[] = [];
-  // The kept in view by place: a count by cluster id (ids are whole numbers from 0; a larger one is counted aside).
   const count = new Int32Array(a.clusters.length + 1), aside = new Map<number, number>();
   let inView = 0;
   for (let p = 0; p < a.n; p++) {
     const x = a.x[p]!, y = a.y[p]!;
     if (x < x0 || x > x1 || y < y0 || y > y1) continue;
     inView++;
-    // The kept in view, by place (every grain before the sift answers): IN VIEW names the place holding the most.
     const i = of ? of[p]! : -1;
     const kept = !t || (i >= 0 && !(t.f[i]! & HELD));
     const c = a.cluster[p]!;
@@ -136,7 +122,6 @@ function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Convers
     cand.push({ p, cost: t.cost[i]! });
   }
   cand.sort((p, q) => q.cost - p.cost || p.p - q.p);
-  // The most kept, the lowest id of equals.
   let most = -1, mostN = 0;
   for (let c = 0; c < count.length; c++) if (count[c]! > mostN) { most = c; mostN = count[c]!; }
   for (const [c, n] of aside) if (n > mostN || (n === mostN && c < most)) { most = c; mostN = n; }
@@ -147,7 +132,6 @@ function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Convers
     const st = steps![i]!, s = st === UNPRICED ? 1 : st;
     grains.push({ id: c.id, title: sheetTitleOf(c), cost, x: a.x[p]!, y: a.y[p]!, r: SQUARE_HALF[s]! * growOf(z) });
   }
-  // The keys' walk: the kept in view, costliest first, the unpriced after them.
   const walk = [...cand.map((c) => c.p), ...unpriced].slice(0, 200).map((p) => a.ids[p]!);
   return { grains, inView, most, mostN, walk };
 }
@@ -155,7 +139,6 @@ function grainsIn(a: AtlasData, t: Targets | undefined, corpus: readonly Convers
 /** The largest a grain is ever drawn at a zoom (px from its centre): a kept bead of the costliest step, and its 1 px Day shadow. */
 export const footOf = (z: number): number => BEAD_R[BEAD_R.length - 1]! * growOf(z) + 1;
 
-/** The survey's first-level ground as pieces, once a survey: a name reads which place's ground it stands on. */
 let pieced: { seq: number; pieces: Pieces | null } = { seq: -1, pieces: null };
 function piecesOf(a: AtlasData, s: Survey): Pieces | null {
   if (pieced.seq === a.seq) return pieced.pieces;
@@ -163,30 +146,17 @@ function piecesOf(a: AtlasData, s: Survey): Pieces | null {
   let pieces: Pieces | null = null;
   if (levels.length >= 1) {
     const { label, top } = groundsOf(g, levels[0]!);
-    // A piece's first contour is drawn only where its ground reaches the second level (relief.ts `groundOn`).
     const drawn = new Uint8Array(top.length);
     for (let q = 0; q < top.length; q++) drawn[q] = levels.length >= 2 && top[q]! >= levels[1]! ? 1 : 0;
     pieces = { x0: g.x0, y0: g.y0, s: g.s, nx: g.nx, ny: g.ny, label, drawn };
-    // Whose ground each piece is: a place may name itself from any island it holds the most of.
     pieces.owner = ownersOf(pieces, a.x, a.y, a.cluster, a.n);
   }
   pieced = { seq: a.seq, pieces };
   return pieces;
 }
 
-/**
- * Where the names stand at a zoom, once a survey, a sheet's size and a zoom: never re-placed for a sift, a draft
- * or a claim (names.ts `placeNames`). Bounded by every view this zoom can pan to; the keys kept clear when the view
- * cannot pan at all (`fixed`: then the zoom's names are the view's). The places as placed (`ins`), for the view's
- * own chance (names.ts `labelsAt`).
- */
 let named: { key: string; names: Label[]; ins: PlaceIn[]; fixed: boolean } = { key: '', names: [], ins: [], fixed: true };
-/** The names the view's own chance printed at the last settle, at the zoom `key` names. */
 let viewed: { key: string; labels: Label[] } = { key: '', labels: [] };
-/**
- * The zooms placed lately, the latest last (NAMED_KEPT of them): a zoom returned to (a wheel run back to the whole
- * sheet, `+` then `-`) is not placed again. The key is all a placement reads: the survey, the sheet's size, the zoom.
- */
 const NAMED_KEPT = 12;
 const namedKept: (typeof named)[] = [];
 
@@ -203,7 +173,6 @@ export function namesFor(a: AtlasData, s: Survey, w: number, h: number, v: View,
   const e = a.extent, hw = (w - 2 * COLLAR) / (2 * v.k), hh = (h - 2 * COLLAR) / (2 * v.k);
   const bound: [number, number, number, number] = [Math.min(e.cx - e.hx, e.cx - hw), Math.min(e.cy - e.hy, e.cy - hh), Math.max(e.cx + e.hx, e.cx + hw), Math.max(e.cy + e.hy, e.cy + hh)];
   const fixed = hw >= e.hx * (1 - 1e-9) && hh >= e.hy * (1 - 1e-9);
-  // The keys at the one view there is, in sheet px.
   const ox = e.cx * v.k - w / 2, oy = e.cy * v.k - h / 2;
   const keys: [number, number, number, number] | null = fixed ? [ox + KEYS_BOX.left - 4, oy + h - KEYS_BOX.bottom - KEYS_BOX.h - 4, ox + KEYS_BOX.left + KEYS_BOX.w, oy + h - KEYS_BOX.bottom + 4] : null;
   const big = new Set([...a.clusters].sort((p, q) => q.size - p.size || p.id - q.id).slice(0, 5).map((c) => c.id));
@@ -220,19 +189,11 @@ export function namesFor(a: AtlasData, s: Survey, w: number, h: number, v: View,
   return named.names;
 }
 
-/** A title printed on the sheet: a sub-agent by the task its parent gave it (its opening is its brief, "You are…"). */
 const sheetTitleOf = (c: Conversation): string => (c.kin === 'subagent' && c.agentNote !== '' ? c.agentNote : titleOf(c));
 const titleOf = (c: Conversation): string => (c.opening !== '' ? c.opening.slice(0, 160) : c.agent !== '' ? `${c.agent} · ${c.name}` : c.name);
 
 const NO_CLAIM: AtlasView['claim'] = { ...NO_PAPERS, labs: [] };
 
-/**
- * The names the view printed, for the draw: it knocks the linework out behind them, leaves a clearing's grains out,
- * and leads each to its summit. Each set the view prints is filed under a number (`AtlasView.names`, the same number
- * for the same names) and the canvases are handed that number, so a draw lays exactly the names the view shows,
- * whichever of the two runs first (an attended name, or a narrow sift's names, change the set with no other argument
- * of the draw changing).
- */
 const placed: { id: number; seq: number; sig: string; labels: Label[] }[] = [];
 let placedLast = 0;
 function fileNames(seq: number, labels: Label[]): number {
@@ -302,7 +263,6 @@ export function keptPx(a: AtlasData, t: Targets | undefined, v: View, z = 1): { 
   const r = mapRect(v.w, v.h), x0 = r.x0 - 6, x1 = r.x1 + 6, y0 = r.y0 - 6, y1 = r.y1 + 6;
   const of = t ? corpusOf(a, t) : null, half = v.w / 2 - v.cx * v.k, halfY = v.h / 2 - v.cy * v.k;
   const steps = t ? costSteps(t.cost) : null, grow = growOf(z);
-  // Room for every grain, cut to those in view (no list grown a grain at a time).
   const xs = new Int32Array(a.n), ys = new Int32Array(a.n), cxs = new Float64Array(a.n), cys = new Float64Array(a.n), rs = new Float64Array(a.n);
   let n = 0;
   for (let p = 0; p < a.n; p++) {
@@ -317,16 +277,11 @@ export function keptPx(a: AtlasData, t: Targets | undefined, v: View, z = 1): { 
   return { x: xs.subarray(0, n), y: ys.subarray(0, n), cx: cxs.subarray(0, n), cy: cys.subarray(0, n), r: rs.subarray(0, n), n };
 }
 
-/** Whether a disc (px) meets a box (px): the box's nearest point to its centre lies inside it. */
 const discMeets = (b: readonly number[], x: number, y: number, r: number): boolean => {
   const dx = Math.max(b[0]! - x, 0, x - b[2]!), dy = Math.max(b[1]! - y, 0, y - b[3]!);
   return dx * dx + dy * dy < r * r;
 };
 
-/**
- * How many kept beads (`keptPx`) a box (px) meets, and whether any does (`stop` 1): a bead's whole disc counts, and its
- * Day shadow 1 px down and right with it (tested by Night too, so the two print the same names).
- */
 const keptMeet = (k: ReturnType<typeof keptPx>, b: readonly number[], stop = Infinity): number => {
   let n = 0;
   for (let i = 0; i < k.n && n < stop; i++) if (discMeets(b, k.cx[i]!, k.cy[i]!, k.r[i]!) || discMeets(b, k.cx[i]! + 1, k.cy[i]! + 1, k.r[i]!)) n++;
@@ -347,8 +302,6 @@ export function siftedNames(labels: readonly Label[], kept: ReturnType<typeof ke
 export function keptHiddenIn(labels: readonly Label[], kept: ReturnType<typeof keptPx>, v: View, g: number): number {
   const boxes = labels.filter((l) => l.clearing).map((l) => veilBox(l, v, g));
   if (boxes.length === 0) return 0;
-  // Each kept grain once, in any box. A grain's px are whole, so the boxes over each whole row y (those from
-  // ceil(top) to floor(bottom)) are all a grain on that row is tested against.
   let y0 = Infinity, y1 = -Infinity;
   for (const b of boxes) { y0 = Math.min(y0, Math.ceil(b[1])); y1 = Math.max(y1, Math.floor(b[3])); }
   if (y1 < y0) return 0;
@@ -380,24 +333,14 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     const z = v.k / fitScale(a.extent, w, h);
     const { grains, most, mostN, walk: walking } = grainsIn(a, t, corpus, v, z);
     walk = walking;
-    // Where the names stand is the survey's, the size's and the zoom's (and, at the view's edge, the view's); only
-    // whether a name is in the sift is the sift's.
     const zoomNames = namesFor(a, s!, w, h, v, z);
     const chance = named.fixed ? null : { places: named.ins, pieces: piecesOf(a, s!), veil: veilOf(z), cap: CLEARING_HIDES, prior: viewed.key === named.key ? viewed.labels : [] };
     const printed = labelsAt(v, zoomNames, grains, z, s!.hits, footOf(z), chance);
     const zoom = new Map(zoomNames.map((l) => [l.place, l]));
     viewed = { key: named.key, labels: printed.filter((l) => l.kind === 'place' && zoom.get(l.place) !== l) };
-    // Under a standing sift or a draft, a narrow sift's kept beads are whole (A10, R5-2): a name whose plate would
-    // meet one does not print here; the rest stand where they stood.
     const sifted = stack !== '' || draft !== '', keptIn = new Map(places.map((p) => [p.id, p]));
     const kept = sifted ? keptPx(a, t, v, z) : null, g = veilOf(z);
     const standing = kept ? siftedNames(printed, kept, v, g) : printed;
-    // The place a row or the card holds (`ahead`; G4, A13) prints ahead of every other name while it has it, on a
-    // clearing if need be. It is placed afresh while it has attention, by the same test (a clearing whose plate meets
-    // a narrow sift's kept bead is passed over for the next least), so under a sift it may stand elsewhere (R5-2). A
-    // name attended under the pointer is not placed again: it prints where it prints, and when it steps down the App
-    // lets it go (R5-1). The canvases draw the names this view files (`names`), so its clearing's grains are left out
-    // with it.
     const heeded = ahead >= 0 ? named.ins.find((p) => p.id === ahead) : undefined;
     const forbid = kept && kept.n <= BEADS_OFF ? (b: readonly number[]) => keptMeet(kept, [b[0]! - g, b[1]! - g, b[2]! + g, b[3]! + g], 1) > 0 : undefined;
     const shown = heeded ? precede(v, standing, heeded, named.ins, s!.hits, footOf(z), piecesOf(a, s!), g, forbid) : standing;
@@ -405,9 +348,7 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     names = fileNames(a.seq, at);
     hidden = hiddenIn(s!, at, v, z);
     hiddenKept = kept ? keptHiddenIn(at, kept, v, g) : -1;
-    // The place of attention's grains whose rings the names cover (A11): its card says how many.
     if (attend >= 0) heedUnder = ringsOf(a, v, attend, z, at).under;
-    // The names answer the sift: under a standing sift or a draft, kept of size; a place keeping nothing is quiet.
     labels = at.map((l) => {
       const p = keptIn.get(l.place), kept = p ? p.kept : 0, size = p ? p.size : 0;
       return {
@@ -416,8 +357,6 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
         on: l.on, term: l.term, term2: l.term2, px: l.px, termPx: l.termPx, clearing: l.clearing,
       };
     });
-    // The title block says whose ground the view is, at every view whether names print or not (F15): the place holding
-    // the most kept grains here.
     inView = most >= 0 ? a.clusters.find((c) => c.id === most)?.name ?? '' : '';
     inViewKept = most >= 0 ? mostN : 0;
   }
@@ -439,12 +378,9 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
     placedLater: a.placedLater,
     unplaced: a.unplaced.length,
     shown: ready ? shownOf(a, t) : 0,
-    // What the sheet does not show: pending (`siftd embed` would place it) and empty (nothing to survey).
     surveyed: ready ? tallyOf(a).surveyed : '',
     unsurveyed: ready ? tallyOf(a).pending : 0,
     empty: ready ? tallyOf(a).empty : 0,
-    // The margin's own readings (lib/atlas/place.ts): the labs of the grains the sheet shows, the IN VIEW line's
-    // count and room, and each place's card.
     labs: ready ? labsOf(a, t, corpus) : [],
     inViewKept,
     inViewRoom: ready ? inViewRoom(a) : 0,
@@ -471,20 +407,16 @@ export function sheetView(a: AtlasData, t: Targets | undefined, corpus: readonly
   };
 }
 
-// The corpus once loaded (it is loaded once and kept): known here so the view and the card answer at once.
 let known: readonly Conversation[] | null = null;
 
 export const atlasView: Sources['atlasView'] = (args) => {
   const [fieldSeq, w, h, vx, vy, vz, claim, stack, draft, attend, ahead] = args as unknown as [number, number, number, number, number, number, string, string, string, number | undefined, number | undefined];
-  // The sheet does not wait for the corpus: it is drawn as soon as the atlas is in (every grain kept, in slate,
-  // until the sift answers), and the titles and a claim's labs follow when the corpus is known.
   if (!known) void loadCorpus().then((all) => { known = all; });
   const a = latestAtlas();
   if (a.seq > 0 && a.status !== 'building') return sheetView(a, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft, attend ?? -1, ahead ?? attend ?? -1);
   return loadAtlas().then((b) => sheetView(b, targetsFor(fieldSeq), known, w, h, vx, vy, vz, claim, stack, draft, attend ?? -1, ahead ?? attend ?? -1));
 };
 
-// ---- The card ---------------------------------------------------------------------------------------------
 
 const NO_LENS: Lens = { id: '', x: 0, y: 0, title: '', workspace: '', via: '', viaName: '', by: '', ore: '', model: '', when: '', took: '', tokens: '', cost: '', cache: '', agents: '', errors: '', branch: '', kin: '', near: false, fresh: 0, spill: false, w: 0, h: 0, eh: CARD.eyebrow, cx: 0, cy: 0, lines: 1, lineage: false, cross: false, place: '', placeLines: 0 };
 
@@ -532,7 +464,6 @@ function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
   if (!a || a.status !== 'ready' || (px! < 0 && key === '') || !(w! > 0)) { seen.hot = ''; return NO_LENS; }
   const t = targetsFor(fieldSeq!);
   const v = viewOf(a.extent, w!, h!, ax!, ay!, az!, zMaxOf(a, w!, h!));
-  // The keys' walk names a grain (`j`, `k`); else the pointer picks one.
   const p = key !== '' ? a.index.get(key) ?? -1 : hotOf(a, t, v, px!, py!);
   if (p < 0) { seen.hot = ''; return NO_LENS; }
   const of = t ? corpusOf(a, t) : null;
@@ -545,7 +476,6 @@ function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
   const near = key !== '' || Math.hypot(gx - px!, gy - py!) <= Math.max(ON_GRAIN, drawnHalf(t, of, p, z, false) + 3);
   if (card.seq !== a.seq || card.p !== p || lensCard(a.seq, p) === null) {
     const kids = kinOf(all).get(c.id)?.length ?? 0;
-    // Its title through `titled()`, as the sheet's are: a harness preamble (or a bare command) shows the workspace.
     const said = titleOf(c);
     const fitted = fitCard({
       title: (titled(said) ? said : c.name).slice(0, 120),
@@ -561,7 +491,6 @@ function lensOf(args: unknown[], all: readonly Conversation[]): Lens {
       errors: c.errors > 0 ? `${c.errors}† failed call${c.errors === 1 ? '' : 's'}` : '',
       branch: c.branch,
     }, ATLAS_FACT_PX);
-    // The place the grain is in (G4): `IN vertex / tick · D5 · 734`, on as many lines as its words take.
     const pl = placeLineOf(a, p, roomOf(fitted.w) - PLACE_STAMP);
     const ch = fitted.h + (pl.lines > 0 ? PLACE_GAP + pl.lines * CARD.row : 0);
     const th = threadsOf(a, t, p);

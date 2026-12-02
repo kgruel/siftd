@@ -26,10 +26,6 @@ from collections.abc import Iterable, Mapping, Sequence
 
 import numpy as np
 
-# ---------------------------------------------------------------------------
-# Vectors and neighbours
-# ---------------------------------------------------------------------------
-
 
 def centre_rows(raw: np.ndarray, mean: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """``raw`` minus ``mean`` (its own row mean when None), renormalised; and the mean used."""
@@ -80,7 +76,6 @@ def _top_into(S: np.ndarray, k: int, nb: np.ndarray, sc: np.ndarray, start: int)
     take = min(k, width)
     part = np.argpartition(-S, take - 1, axis=1)[:, :take] if take < width else np.tile(np.arange(width), (len(S), 1))
     scores = np.take_along_axis(S, part, 1)
-    # Ties broken by column so the order is the same on every run.
     order = np.lexsort((part, -scores), axis=1)
     part = np.take_along_axis(part, order, 1)
     scores = np.take_along_axis(scores, order, 1)
@@ -125,9 +120,6 @@ def neighbours_kept(full: np.ndarray, sheet: np.ndarray) -> float:
     return kept / total if total else 0.0
 
 
-# ---------------------------------------------------------------------------
-# Places and the layout
-# ---------------------------------------------------------------------------
 
 
 def place_count(n: int) -> int:
@@ -276,7 +268,6 @@ def orient(Y: np.ndarray) -> np.ndarray:
     Y = Y - Y.mean(axis=0)
     if len(Y) >= 2:
         cov = Y.T @ Y
-        # The long axis of a 2-by-2 covariance, in closed form.
         angle = 0.5 * math.atan2(2 * cov[0, 1], cov[0, 0] - cov[1, 1])
         c, s = math.cos(angle), math.sin(angle)
         Y = _fix_signs(Y @ np.array([[c, -s], [s, c]]))
@@ -322,7 +313,6 @@ def set_down(
     for r, row in enumerate(near):
         votes = collections.Counter(int(labels[j]) for j in row)
         top = max(votes.values())
-        # Ties go to the place of the nearest neighbour among the tied.
         places[r] = next(int(labels[j]) for j in row if votes[int(labels[j])] == top)
     for r, cid in enumerate(ids):
         digest = hashlib.sha1(cid.encode()).digest()
@@ -332,9 +322,6 @@ def set_down(
     return np.clip(pos, -1.0, 1.0), places
 
 
-# ---------------------------------------------------------------------------
-# Place terms (c-TF-IDF, no model call)
-# ---------------------------------------------------------------------------
 
 WORD = re.compile(r"[a-z][a-z0-9]+(?:[-_][a-z0-9]+)*")
 
@@ -353,8 +340,6 @@ http https www com org json py md txt ts js html css yaml yml toml tmp users hom
 item items work works working done think know file_path path paths line content text value values type types
 """.split())
 
-# Words the harnesses wrap their transcripts in, and their own tool vocabulary: they
-# say which tool recorded a conversation, not what it was about.
 HARNESS_VOCABULARY = frozenset("""
 command-name command-message command-args command-stdout local-command-stdout local-command-caveat
 system-reminder user-prompt-submit-hook u2501 u2500 u2502 task subagent agent update_goal send_message
@@ -371,7 +356,7 @@ def tokens(text: str, strike: frozenset[str] | set[str] = frozenset()) -> list[s
 def _nameable(word: str) -> bool:
     if len(word) < 3 or len(word) > 24 or word in STOPWORDS or word in HARNESS_VOCABULARY:
         return False
-    return sum(ch.isdigit() for ch in word) <= 2  # not a hash, an id or a version
+    return sum(ch.isdigit() for ch in word) <= 2
 
 
 def tool_words(tool_names: Iterable[str]) -> set[str]:
@@ -416,7 +401,6 @@ def place_terms(
         n_docs = max(1, len(docs[c]))
         floor = max(2, math.ceil(0.1 * n_docs))
         own = (strike or {}).get(c, frozenset())
-        # A word every place holds says nothing about this one (unless there is only one).
         scored = [
             ((f / n_docs) * math.log(K / spread[w]), w)
             for w, f in held[c].items()

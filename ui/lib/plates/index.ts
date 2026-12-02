@@ -1,11 +1,3 @@
-// The assay's canvas surfaces: its plates and the specimen card.
-// `app.ts` hands every surface named here to `drawPlate`.
-//
-// Every plate reads its geometry from `plates` by the sequence number the view
-// passes, so the DOM's numbers and the drawing come from one answer. When the
-// next answer weighs the same sift on another basis, the plate morphs to it over
-// 460 ms and asks for frames only meanwhile; any other change (a sift, reduced
-// motion) is a cut.
 import type { Ctx2D, Frame } from '../../app.contract.d.ts';
 import type { Days } from '../days';
 import { hitDays } from '../days';
@@ -49,16 +41,13 @@ export const plateSurfaces: Record<string, number> = {
   swarm: 2,
 };
 
-/** The canvas's own `color` is ink: its luminance says paper or obsidian. */
 function paletteOf(c: Ctx2D): Palette {
   c.fillStyle = 'currentColor';
   return palette(darkFromInk(String(c.fillStyle)), true);
 }
 
-/** What each plate canvas last followed, so a new answer can be told from a repeat. */
 const followed = new Map<string, Kept<Plates>>();
 
-/** Follow the answer `seq` on one surface: begin the morph, or cut to it. */
 function follow<G>(surface: string, seq: number, still: boolean, now: number, morph: Morph<G>, pick: (p: Plates) => G): Kept<Plates> | undefined {
   const kept = plates.get(seq);
   if (!kept) return undefined;
@@ -71,10 +60,6 @@ function follow<G>(surface: string, seq: number, still: boolean, now: number, mo
   return kept;
 }
 
-/**
- * A plate's canvas as a specimen: cleared whole, its crop marks in the margin, then `draw` given the
- * figure's frame (CROP in from every edge) with the context translated there, and put back after.
- */
 function specimen<T>(c: Ctx2D, p: Palette, f: Frame, draw: (inner: Frame) => T, margin?: (inner: Frame) => void): T {
   c.clearRect(0, 0, f.width, f.height);
   const inner = { ...f, width: Math.max(0, f.width - 2 * CROP), height: Math.max(0, f.height - 2 * CROP) } as Frame;
@@ -87,13 +72,6 @@ function specimen<T>(c: Ctx2D, p: Palette, f: Frame, draw: (inner: Frame) => T, 
   return out;
 }
 
-/**
- * What each plate last drew, as a signature of everything its picture depends on. A pointer move
- * changes a plate's arguments on every event; when nothing it shows has changed (the same node lit,
- * the same day ringed) and the draw was asked for by those arguments alone, the canvas keeps the
- * bitmap it has and the plate draws nothing. Any other cause (a mount, a size, a font, the scheme, a
- * frame of a fade or a morph) draws.
- */
 const drawn = new Map<string, string>();
 export function unchanged(surface: string, sig: string, f: Frame): boolean {
   if (f.causes.length > 0 && f.causes.every((c) => c === 'args') && drawn.get(surface) === sig) return true;
@@ -102,12 +80,10 @@ export function unchanged(surface: string, sig: string, f: Frame): boolean {
 }
 const sizeOf = (f: Frame, p: Palette) => `${f.width}x${f.height}@${f.scale}${p.dark ? 'n' : 'd'}`;
 
-/** Plate II's stations: a registration tick over each of the five stages' columns. */
 function stationTicks(g: FlowGeo) {
   return g.flow.stages.map((s) => ({ at: (g.vertical ? FLOW_TOP : 0) + s.x + g.flow.nodeWidth / 2, len: 6 }));
 }
 
-/** Labels fade out over the morph's first half and in, with the new figures, over its second. */
 const labelAlpha = (moving: boolean, t: number) => (moving ? Math.abs(1 - 2 * t) : 1);
 
 /** Draws one plate; true asks for another frame. */
@@ -120,7 +96,6 @@ export function drawPlate(surface: string, args: any[], ctx: Ctx2D, frame: Frame
       if (!follow(surface, seq, still || !seen, frame.time, oneMorph, (d) => d.one)) { c.clearRect(0, 0, frame.width, frame.height); return false; }
       if (!seen) return false;
       const at = oneMorph.at(frame.time)!;
-      // Its scale is the bar above's: a tick every tenth of what it weighs, the ends as long as a crop mark.
       specimen(c, p, frame, (f) => drawOne(c, p, at.geo, f, labelAlpha(at.moving, at.t)), () => scale(c, p, percentTicks(at.geo.pricedW), 'top'));
       return at.moving;
     }
@@ -135,7 +110,6 @@ export function drawPlate(surface: string, args: any[], ctx: Ctx2D, frame: Frame
       const d = { geo: at.geo, moving: at.moving, lit: focus !== '' ? focus : hit?.key ?? '', still, labOf: vendorOf };
       const l = flowLighting(d, frame.time, seq);
       if (unchanged(surface, `${seq}|${l.key}|${l.dim.toFixed(4)}|${at.moving ? frame.time : ''}|${sizeOf(frame, p)}`, frame)) return l.fading;
-      // Its registration marks stand at the five stations, harness to bill.
       return specimen(c, p, frame, (f) => drawFlow(c, p, d, f, seq), (f) => scale(c, p, stationTicks(at.geo), at.geo.vertical ? 'left' : 'top', f.height));
     }
     case 'plateDays': {
@@ -171,15 +145,12 @@ export function drawPlate(surface: string, args: any[], ctx: Ctx2D, frame: Frame
       if (!seen) return false;
       const kept = plates.get(seq);
       const page = paletteOf(c);
-      // `day` or `night`, or the page's own scheme ('' follows it); `paper` and `obsidian` are the old names.
       const dark = theme === 'night' || theme === 'obsidian' ? true : theme === 'day' || theme === 'paper' ? false : page.dark;
       if (!kept) { c.clearRect(0, 0, frame.width, frame.height); return false; }
       drawCard(c, palette(dark, true), kept.data.card, { names, frame });
       return false;
     }
     case 'hallmark': {
-      // The page's certificate is struck as the card is: its hallmark in the foot, in rows as wide as
-      // the canvas (the view sizes it by `hallmarkLayout`). Drawn once an answer; nothing at rest.
       const [seq] = args as [number];
       const kept = plates.get(seq);
       c.clearRect(0, 0, frame.width, frame.height);

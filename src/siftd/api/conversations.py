@@ -553,7 +553,6 @@ def _list_conversations_impl(
     wb.owner(owner)
 
     if search:
-        # A malformed expression is the caller's input, not a server fault.
         if (reason := fts5_query_error(conn, search)) is not None:
             raise InvalidSearchQuery(search, reason)
         wb.add(
@@ -613,8 +612,6 @@ def _list_conversations_impl(
         return []
 
     if "ids" in fidelity.visible:
-        # Only the ids were asked for (a mesh that matches by id reads nothing else):
-        # the rows are the phase-1 pick, with none of the per-row reads.
         return [
             ConversationSummary(
                 id=cid, workspace_path=None, model=None, started_at=None,
@@ -701,8 +698,6 @@ def _list_conversations_impl(
             conv_ids,
         ).fetchall()
 
-    # ``"no_token_coverage"`` in ``Fidelity.visible`` (the route's ``omit=token_coverage``)
-    # skips the read of every response row that coverage counts; the field is then absent.
     with_coverage = "no_token_coverage" not in fidelity.visible
     coverage_by_conv = fetch_conversation_token_coverage(conn, conv_ids) if with_coverage else {}
     # Bulk-fetch tags, owners, and sub-agent types
@@ -710,7 +705,6 @@ def _list_conversations_impl(
     owner_by_conv = _fetch_owners_for_conversations(conn, conv_ids)
     agent_by_conv = fetch_agent_attributes(conn, conv_ids)
     parents_by_conv = _fetch_subagent_parents(conn, conv_ids, owner=owner)
-    # Opt-in enrichments, each a batched read, so only on request.
     asked = fidelity.visible
     opening_by_conv = _fetch_openings(conn, conv_ids) if "opening" in asked else {}
     harness_by_conv = fetch_harness_names(conn, conv_ids) if "harness" in asked else {}
@@ -823,7 +817,6 @@ def _fetch_timing(conn: sqlite3.Connection, conversation_ids: list[str]) -> dict
     return out
 
 
-# Dollars are carried to a millionth: summing ~20,000 rows stays well inside a cent.
 _DOLLAR_PLACES = 6
 
 
@@ -1052,7 +1045,6 @@ def get_conversation(
         if not conv_id:
             return None
 
-        # record_open=False: a refetch of a window of a conversation already open.
         if record_open:
             _capture_open(conv_id, db=db, owner=owner, search_event_id=search_event_id)
 
@@ -1186,8 +1178,6 @@ def get_conversation(
 
         turn_metrics = None
         if "metrics" in fidelity.visible:
-            # Over the whole fold, before any window is cut, so the curves arrive
-            # with the first page of the transcript.
             turn_metrics = build_turn_metrics(
                 conn, conv_id, spans,
                 prompt_stamps={p["id"]: p["timestamp"] for p in prompts},

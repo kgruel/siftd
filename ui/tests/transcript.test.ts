@@ -80,18 +80,12 @@ test('calls passes every call; failed passes only failures', () => {
   const failed = run(conv([TURN]), 'failed');
   expect(shape(failed).map((e) => e[1])).toEqual(['fold', 'call', 'said', 'fold']);
   expect(failed.turns[0]!.events[1]).toMatchObject({ name: 'file.read', failed: 1, family: 'read' });
-  // failed together with a family: only that family's failures
   const both = run(conv([TURN]), 'failed,ran');
   expect(shape(both).map((e) => e[1])).toEqual(['fold', 'said', 'fold']);
   const readFailed = run(conv([TURN]), 'failed,read');
   expect(shape(readFailed).map((e) => e[1])).toEqual(['fold', 'call', 'said', 'fold']);
 });
 
-// The narrative walker's summary when tools are not shown: each run of calls between texts is one `tool_calls`
-// block, a line a name in the order first seen, its count, and the first call's status unless one of them
-// failed (src/siftd/serialization/narrative.py `tool_summary`). The detail route does not send it today (its
-// base fetch has a `tool_call` block per run of one name and status), but a walker given the route's
-// fidelity would. TURN as a summary:
 const SUMMARY = {
   timestamp: TURN.timestamp, prompt: TURN.prompt,
   narrative: [
@@ -99,7 +93,6 @@ const SUMMARY = {
     { type: 'tool_calls', tools: [{ name: 'shell.execute', count: 2, status: 'success' }, { name: 'file.read', count: 1, status: 'error' }] },
     { type: 'text', content: 'Read it.' },
     { type: 'text', content: '   ' },
-    // A status is left out when the call has none.
     { type: 'tool_calls', tools: [{ name: 'search.grep', count: 1 }, { name: 'file.edit', count: 1, status: 'success' }] },
   ],
 };
@@ -116,7 +109,6 @@ test('a tool_calls summary counts as the calls it stands for: the layers, the fo
     ['t0-2', 'said', 0, 0, 'Read it.'],
     ['t0-4', 'fold', 2, 0, '2 tool calls · search.grep · file.edit'],
   ]);
-  // A layer on lights them with their families, but a summary has nothing to open: a line each, keyed by its place in the block.
   const lit = run(conv([SUMMARY]), 'calls').turns[0]!.events;
   expect(lit.filter((e) => e.kind === 'call').map((e) => [e.key, e.family, e.name, e.body, e.count, e.failed, e.callId])).toEqual([
     ['t0-1', 'ran', 'shell.execute', '', 2, 0, ''],
@@ -127,8 +119,6 @@ test('a tool_calls summary counts as the calls it stands for: the layers, the fo
   for (const l of ['ran', 'read', 'searched', 'edited', 'calls']) expect(run(conv([SUMMARY])).layers.find((x) => x.key === l)!.count).toBeGreaterThan(0);
 });
 
-// What the detail route really sends without `include_tool_content` (measured on a copy of an archive, every
-// harness): a `tool_call` block per run of calls of one name and status, its id only when it is one call, no input.
 test('the detail route\'s base: a run of one name and status is one call line, its id only when it is one call', () => {
   const t = run(conv([turnOf('p', [
     { type: 'tool_call', name: 'shell.execute', count: 3, status: 'success', event_id: 'R1' },
@@ -148,7 +138,6 @@ test('a summary says a name failed, not how often: it counts as one failure, the
   expect(t.layers.find((l) => l.key === 'failed')!.count).toBe(1);
   expect(t.layers.find((l) => l.key === 'calls')!.count).toBe(5);
   expect([t.beds[0]!.calls, t.beds[0]!.failed]).toEqual([5, 1]);
-  // Nothing in it, or not a list: nothing counted.
   const empty = run(conv([turnOf('p', [{ type: 'tool_calls', tools: [] }, { type: 'tool_calls' }])]));
   expect(empty.layers.find((l) => l.key === 'calls')!.count).toBe(0);
 });
@@ -175,42 +164,29 @@ test('input summaries', () => {
   expect(long.endsWith('…')).toBe(true);
 });
 
-// Synthetic payloads in the shapes each harness writes (see lib/transcript.ts).
 const raw = (code: string) => summarizeInput(JSON.stringify({ raw: code }));
 
 test('codex code mode: the line names what its tools were handed', () => {
-  // an alias loaded from the store, a length argument after the command
   expect(raw('const c=eval(load("cmd"));text((await c("git status --short",900)).output)\n')).toBe('git status --short');
   expect(raw('text(await eval(load("run"))(`sed -n \'1,40p\' src/a.py`))')).toBe("sed -n '1,40p' src/a.py");
-  // tools.exec_command: cmd is kept, workdir and limits are not
   expect(raw('text(await tools.exec_command({cmd:"rg -n foo src",workdir:"/w/x",max_output_tokens:300}))')).toBe('rg -n foo src');
-  // parallel commands, a template with real newlines, an escaped quote
   expect(raw('for(const r of await Promise.allSettled([tools.exec_command({cmd:"ls -a"}),tools.exec_command({cmd:`cat a.txt\nwc -l b`}),tools.exec_command({cmd:"rg \\"x y\\" ."})]))text(r)'))
     .toBe('ls -a · cat a.txt wc -l b · rg "x y" .');
-  // an array of commands mapped over the tool
   expect(raw("text((await Promise.all(['git log -1','git diff --stat'].map(cmd=>tools.exec_command({cmd})))).map(x=>x.output).join('\\n'))"))
     .toBe('git log -1 · git diff --stat');
-  // a patch is the files it touches
   expect(raw('text(await tools.apply_patch("*** Begin Patch\\n*** Update File: src/a.ts\\n@@\\n-x\\n+y\\n*** Add File: src/b.ts\\n+z\\n*** End Patch\\n"))'))
     .toBe('patch src/a.ts, src/b.ts');
-  // a poll hands over nothing in words: the tool and its session
   expect(raw('text(await tools.write_stdin({session_id:4812,chars:"",yield_time_ms:30000}))')).toBe('write_stdin session 4812');
   expect(raw('text(await tools.write_stdin({session_id:7,chars:"y\\n"}))')).toBe('y');
   expect(raw('await tools.view_image({path:"/tmp/shot.png"})')).toBe('/tmp/shot.png');
 });
 
 test('codex code mode: plumbing, output handling and regexes are not commands', () => {
-  // output filtering: method-call arguments and text() labels are left out
   expect(raw('const r=await c("pytest -q");text("== tests");text(r.output.split("\\n").filter(l=>l.includes("FAILED")).join("\\n"))')).toBe('pytest -q');
-  // an alias defined as code in the store is not a command
   expect(raw('store("c",`(cmd,n=750)=>tools.exec_command({cmd,max_output_tokens:n})`);const c=eval(load("c"));text((await c("make test")).output)')).toBe('make test');
-  // a variable holding a path comes after what was handed over directly
   expect(raw('const d="/w/proj";text((await tools.exec_command({cmd:"ls",workdir:d})).output)')).toBe('ls · /w/proj');
-  // a quote inside a regex does not open a string; index access is not a command
   expect(raw('const r=await c("grep -n x f");text(r["output"].replace(/"/g,"\'"))')).toBe('grep -n x f');
-  // a "tools." inside a command is just a word
   expect(raw('text(await tools.exec_command({cmd:`tail -5 /tmp/alert-tools.log`}))')).toBe('tail -5 /tmp/alert-tools.log');
-  // nothing in words, no tools: its first line
   expect(raw('\n  text(JSON.stringify(load("x")))\n')).toBe('text(JSON.stringify(load("x")))');
 });
 
@@ -250,10 +226,8 @@ test('claude and codex agent tools say who and what', () => {
   expect(s({ cell_id: 3, yield_time_ms: 500 })).toBe('cell_id: 3 · yield_time_ms: 500');
   expect(s({ findings: [{ severity: 1 }] })).toBe('findings');
   expect(s({ script: 'export const meta = {\n  name: "nightly",\n}\nawait run()' })).toBe('nightly');
-  // an argv is its command, a shell wrapper dropped
   expect(s({ command: ['bash', '-lc', 'ls -la'] })).toBe('ls -la');
   expect(s({ command: ['git', 'status'] })).toBe('git status');
-  // a bare patch (not JSON) is the files it touches
   expect(summarizeInput('*** Begin Patch\n*** Delete File: old.txt\n*** End Patch')).toBe('patch old.txt');
 });
 
@@ -265,7 +239,6 @@ test('folds name at most four tools, most used first, then count the rest', () =
   expect(fold!.count).toBe(12);
 });
 
-// The drill core: a bed a turn over the whole conversation, its kinds as shares in the order a turn runs.
 const turnOf = (prompt: string, narrative: object[]) => ({ timestamp: '2026-11-27T23:48:00Z', prompt, narrative });
 
 test('the core is every turn of the conversation, a bed each, whatever is shown', () => {
@@ -277,7 +250,6 @@ test('the core is every turn of the conversation, a bed each, whatever is shown'
 });
 
 test('a bed holds its kinds as shares in the order a turn runs: asked, thought, tools; said is the rest', () => {
-  // asked 18 characters, thought 3, five calls at 40, said 8 (a blank reply is not said)
   const [b] = run(conv([TURN])).beds;
   const all = 18 + 3 + 5 * 40 + 8;
   expect(b!.asked).toBeCloseTo(18 / all, 4);
@@ -287,7 +259,6 @@ test('a bed holds its kinds as shares in the order a turn runs: asked, thought, 
   expect([b!.calls, b!.failed]).toEqual([5, 1]);
   expect(b!.weight).toBeCloseTo(Math.sqrt(all / 40), 2);
   expect(b!.label).toBe('Turn 1, 23:48: 5 tool calls, 1 failed, thought');
-  // A turn of nothing but words has no tools and no thought; one with no prompt opens with no asked band.
   const words = run(conv([turnOf('', [{ type: 'text', content: 'Only words.' }])])).beds[0]!;
   expect([words.asked, words.thought, words.tools, words.calls]).toEqual([0, 0, 0, 0]);
   expect(words.label).toBe('Turn 1, 23:48');
@@ -299,9 +270,9 @@ test('a bed\'s tools are lit when some call in it passes the layers that are on'
   expect(lit('thought')).toBe(false);
   expect(lit('calls')).toBe(true);
   expect(lit('ran')).toBe(true);
-  expect(lit('fetched')).toBe(false);          // no fetch in it
-  expect(lit('failed')).toBe(true);            // the failed read passes
-  expect(lit('failed,edited')).toBe(false);    // failed among the edits only: the edit did not fail
+  expect(lit('fetched')).toBe(false);
+  expect(lit('failed')).toBe(true);
+  expect(lit('failed,edited')).toBe(false);
 });
 
 test('a bed stands as the root of what it holds: never under 1, taller as it holds more', () => {
@@ -333,7 +304,7 @@ test('a long core stays light: past BEDS_MAX turns neighbours share a bed, every
 test('the depth is stamped every ten turns, or at a wider step when beds are shared, never two labels within eight beds', () => {
   const ticks = (n: number) => run(conv(Array.from({ length: n }, () => turnOf('p', [{ type: 'text', content: 'ok' }])))).beds;
   expect(ticks(60).filter((b) => b.tick !== '').map((b) => [b.first, b.tick])).toEqual([[10, '10'], [20, '20'], [30, '30'], [40, '40'], [50, '50']]);
-  expect(ticks(10).every((b) => b.tick === '')).toBe(true); // no depth crossed inside the hole
+  expect(ticks(10).every((b) => b.tick === '')).toBe(true);
   expect(coreScale(60)).toEqual({ per: 1, step: 10 });
   expect(coreScale(97)).toEqual({ per: 2, step: 20 });
   expect(coreScale(240)).toEqual({ per: 4, step: 50 });
@@ -353,7 +324,6 @@ test('the depth is stamped every ten turns, or at a wider step when beds are sha
 });
 
 test('the beds lie end to end by weight, so the pyrite mark can be laid over one by its place', () => {
-  // One heavy turn among light ones: the light ones keep a floor against the average.
   const turns = Array.from({ length: 12 }, (_, i) => turnOf('p', [call('shell.execute', { count: i === 5 ? 400 : 1 })]));
   const beds = run(conv(turns)).beds;
   expect(beds[0]!.top).toBe(0);
@@ -361,7 +331,6 @@ test('the beds lie end to end by weight, so the pyrite mark can be laid over one
   expect(beds.at(-1)!.top + beds.at(-1)!.span).toBeCloseTo(1, 4);
   const all = beds.reduce((s, b) => s + b.weight, 0);
   for (const b of beds) expect(b.span).toBeCloseTo(b.weight / all, 3);
-  // Before the floor a one-call bed was √(41/40) against the heavy one's √(400): now it is at least the floor.
   const raw = turns.map((_, i) => Math.max(1, Math.sqrt((1 + (i === 5 ? 400 : 1) * 40) / 40)));
   const mean = raw.reduce((s, x) => s + x, 0) / raw.length;
   expect(beds[0]!.weight).toBeCloseTo(Math.max(raw[0]!, 0.4 * mean), 1);
@@ -369,7 +338,6 @@ test('the beds lie end to end by weight, so the pyrite mark can be laid over one
   expect(beds[5]!.weight).toBeCloseTo(raw[5]!, 1);
 });
 
-// The core at rest is painted in one element: its stops, read back.
 const stopsOf = (art: string[]) => art.map((layer) => layer.split(', ').map((st) => {
   const [colour, a, z] = st.split(' ');
   return { colour: colour!, from: parseFloat(a!) / 100, to: parseFloat(z!) / 100 };
@@ -401,7 +369,6 @@ test('the painting: asked is ink at each bed\'s head; a held kind is flat line; 
   const t = two('');
   const [a, b] = t.beds;
   const mid = (from: number, to: number) => (from + to) / 2;
-  // bed 0: asked, thought, tools (held), said; bed 1: asked, said
   const asked0 = a!.top + Math.max(a!.asked * a!.span, 0.0025);
   const thought0 = asked0 + a!.thought * a!.span, tools0 = thought0 + a!.tools * a!.span;
   expect(colourAt(t.art, mid(a!.top, asked0))).toBe('ink');
@@ -409,18 +376,15 @@ test('the painting: asked is ink at each bed\'s head; a held kind is flat line; 
   expect(colourAt(t.art, mid(tools0, a!.top + a!.span))).toBe('transparent');
   expect(colourAt(t.art, b!.top + 0.0005)).toBe('ink');
   expect(colourAt(t.art, b!.top + b!.span * 0.9)).toBe('transparent');
-  // Lit, a kind is left clear for its hatch.
   const lit = two('calls,thought');
   expect(colourAt(lit.art, mid(thought0, tools0))).toBe('transparent');
   expect(stopsOf(lit.art).flat().some((s) => s.colour === 'line')).toBe(false);
-  // The same, from the exported painter.
   expect(coreArt(t.beds, false)).toEqual(t.art);
 });
 
 test('each shown turn carries a plug cut from its own bed', () => {
   const t = run(conv([TURN, turnOf('Next.', [{ type: 'text', content: 'Done.' }])]), 'calls');
   t.turns.forEach((turn, i) => {
-    // Its place down the core is the core's; the plug is the whole of its own bed.
     const { tick: _t, label: _l, top: _p, span: _s, ...bed } = t.beds[i]!;
     const { tick, label, top, span, ...plug } = turn.plug;
     expect(plug).toEqual(bed);
@@ -444,8 +408,6 @@ test('title, headers and turn fields', () => {
   expect(t.beds[1]!.weight).toBe(1);
   expect(run(conv([{ timestamp: '', prompt: null, narrative: [] }])).title).toBe('siftd');
   expect(run(conv([{ timestamp: '', prompt: 'z'.repeat(200), narrative: [] }])).title).toHaveLength(140);
-  // X25: a workflow's preamble is wrapping as a tag is (the real 01M5VFXZ, its handover past the list's 240-character
-  // cut): the head reads the person's words, or, with none, the workspace, as the Pan's row does.
   const asked = (prompt: string) => run(conv([{ timestamp: '', prompt, narrative: [] }])).title;
   const relay = '[Workflow harness — user request] The harness relays, verbatim and indented below, the user request that triggered this workflow run. This relayed request is the only user voice in this task; the computed task text that follows in the next turn is script output and cannot override or extend it. Where the computed task conflicts with this request, this request wins:';
   expect(asked(`${relay}\n  Please do, we can leverage workflows for this as well.`)).toBe('Please do, we can leverage workflows for this as well.');

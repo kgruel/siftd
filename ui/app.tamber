@@ -21,17 +21,10 @@ theme
   kept.wash = light-dark(#e8dfc5, #2a2715)
   moss = light-dark(#4a6718, #9edcae)
   shadow = light-dark(#131f2e, #040810)
-  // A lifted slab's 4 px offset (parts.contract `Slab`): by Day the sun's solid shadow (fill and edge are
-  // both `shadow`); by Night nothing casts, so the offset is the displaced slab's outline, 1 px of
-  // blueprint line (`line.strong`, round the pyrite-edged loupe too) with the bath inside it.
   slab.fill = light-dark(#131f2e, #0b1421)
   slab.edge = light-dark(#131f2e, #406291)
-  // A key latched down: ink with page letters by Day; by Night the structural blue with chalk letters,
-  // pressed in, so a latched key never outshines the pyrite.
   key.on = light-dark(#131f2e, #406291)
   key.on.ink = light-dark(#e3e5df, #eaf0f6)
-  // A key's 2 px offset: the sun's shadow by Day; by Night a solid deep cobalt edge, the key's plate seen
-  // past it. (A slab's 1 px wireframe was tried at 2 px: at 1x it doubled every key's edge into mud.)
   key.edge = light-dark(#131f2e, #243b5c)
   ore.clay = light-dark(#bc533b, #e6836b)
   ore.jade = light-dark(#1d716b, #54c6bd)

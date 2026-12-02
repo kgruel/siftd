@@ -46,12 +46,8 @@ DETAIL_TOKEN_KEYS: dict[str, str] = {
 
 _MODEL_NAME_SQL = "COALESCE((SELECT COALESCE(_m.name, _m.raw_name) FROM models _m WHERE _m.id = {model_id}), 'unknown')"
 
-# A request for at least this many conversations reads the detail tokens in one
-# pass over the attribute index instead of probing each conversation's responses.
 WHOLE_ARCHIVE_AT = 2000
 
-# One value per (detail key, response), in the key index's own order: the rollup's
-# MAX-per-response rule, so a key stored under two scopes counts once.
 _DETAIL_VALUES = (
     "SELECT a.key, a.target_id, MAX(CAST(a.value AS INTEGER)) AS v FROM attributes a"
     f" WHERE a.key IN ({', '.join('?' * len(DETAIL_TOKEN_KEYS))}) AND a.target_kind = 'response'"
@@ -120,9 +116,6 @@ def _priced_usage_sql(conn: sqlite3.Connection, where: str) -> str:
     def billed(expr: str) -> str:
         return f"(CASE WHEN {priced} THEN {expr} END) / 1000000.0"
 
-    # input_tokens is the true total (uncached + cache read + cache creation), so
-    # the uncached part is the remainder; MAX(0, ...) as the rollup bills a
-    # session-reported group whose cache exceeds its stated input.
     uncached = "MAX(0, r.input_tokens - r.cache_read_tokens - r.cache_creation_tokens)"
     return (
         f"SELECT {columns}, {priced} AS priced,"
@@ -174,8 +167,6 @@ def fetch_detail_tokens(
         return {}
     keys = list(DETAIL_TOKEN_KEYS)
     if len(conversation_ids) >= WHOLE_ARCHIVE_AT:
-        # Most of an archive: one pass over the keys' index beats a probe per
-        # response (~4x on 20,000 conversations); rows outside the ask are dropped.
         wanted = set(conversation_ids)
         rows = [
             row for row in conn.execute(
@@ -316,8 +307,6 @@ def fetch_tool_call_totals(
             f" WHERE e.kind = 'tool_call'{where} GROUP BY etc.tool_id"
         )
     else:
-        # Unscoped, the calls alone answer it: every event_tool_call row is a
-        # tool-call event's (its event_id cascades), so no join is needed.
         counts = (
             "SELECT tool_id, COUNT(*) AS calls, SUM(status = 'error') AS errors"
             " FROM event_tool_call GROUP BY tool_id"

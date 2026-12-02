@@ -35,8 +35,6 @@ export function took(ms: number): string {
   return `${Math.round(h / 24)} d`;
 }
 
-// The card's layout and placement live in card.ts (the loupe's draw reads the placement for its
-// leader); they are re-exported here, where the card is answered.
 export { CARD, EYEBROW_DROP, FACTS_DROP, META_DROP, fitCard, placeCard, type CardFacts } from './card';
 
 /** The share of a conversation's input read from the cache, as the card says it (`96% cache`), or '' when unknown. */
@@ -47,12 +45,7 @@ export const cacheShare = (u: Conversation['usage']): string => (u && u.input > 
 // second one a microtask later, and Exact runs its whole-tree hooks after every commit
 // (README, "Exact"). Only the first ask, before the corpus is known here, waits for it.
 let known: readonly Conversation[] | null = null;
-// Where the card stands for the grain it shows: where the loupe showed that grain when it was
-// picked. The loupe moves the grain under the pointer; the card does not follow (it never slides).
-// `fresh` counts the grains picked: the card stays mounted while the pointer goes from grain to
-// grain (a remount cost more than the move), and fades in again when this changes.
 let shown = { seq: -1, i: -1, x: 0, y: 0, fresh: 0 };
-// The card's facts, size and place for the grain shown, fitted once a grain (not on every move).
 let card: FittedCard & { place: Placed } = { facts: { title: '', via: '', model: '', workspace: '', when: '', took: '', tokens: '', cost: '', cache: '', agents: '', errors: '', branch: '' }, w: CARD.min, h: 0, lines: 1, lineage: false, place: { x: 0, y: 0, w: 0, h: 0, cornerX: 0, cornerY: 0 } };
 
 export const fieldLens: Sources['fieldLens'] = (args) =>
@@ -83,7 +76,6 @@ function lensOf([px, py, seq, offset, lx]: [number, number, number, number, numb
       errors: c.errors > 0 ? `${c.errors}† failed call${c.errors === 1 ? '' : 's'}` : '',
       branch: c.branch,
     });
-    // Placed once a grain, beside where the loupe showed it then, inside the field's edges.
     const x0 = t.clock ? t.clock.x0 : 8, x1 = t.clock ? t.clock.x1 : t.width - 8;
     card = { ...fitted, place: placeCard(shown.x, shown.y, fitted.w, fitted.h, lx ?? 0, x0, x1) };
     showCard(t.seq, i, card.place);
@@ -119,7 +111,6 @@ function lensOf([px, py, seq, offset, lx]: [number, number, number, number, numb
     cy: card.place.y,
     lines: card.lines,
     lineage: card.lineage,
-    // Under the loupe, a grain of the pan drops its crosshair to the ruler (and on the plate to the cost scale).
     cross: inBand(t, px, py) && (t.mode === 'when' || t.mode === 'plate') && !(t.f[i]! & HELD),
     place: '',
     placeLines: 0,
@@ -133,7 +124,6 @@ export const fieldBrush: Sources['fieldBrush'] = ([bx, px, seq]) => {
   const token = spanToken(t.clock, span);
   let count = 0;
   for (let i = 0; i < t.n; i++) {
-    // What reaches the slot: the kept, and what the draft holds.
     if (t.f[i]! & HELD && !(t.f[i]! & DRAFT)) continue;
     const at = t.at[i]!;
     if (at >= span.a && at < span.b) count++;
@@ -142,13 +132,11 @@ export const fieldBrush: Sources['fieldBrush'] = ([bx, px, seq]) => {
   return { token, x0: Math.round(span.x0), x1: Math.round(span.x1), label: range?.name ?? token.slice(3), count };
 };
 
-// ---- Landings: the heaviest grains of a flight, predicted from the same model --------------
 
 const SOUNDING = new Set(['commit', 'lift', 'turn', 'arrange']);
 /** At most this many landings a flight (twelve voices a second), four to a frame. */
 export const VOICES = 12, PER_FRAME = 4;
 
-/** When grain i lands (ms from now), by the same transitions the draw steps it with (contact left out). */
 function landingOf(t: Targets, i: number, fresh: boolean, factor: number): number {
   const m = t.mass[i]!;
   let dx = S.x[i]! - t.x[i]!, dy = S.y[i]! - t.y[i]!, vx = S.vx[i]!, vy = S.vy[i]! - (fresh ? (J * factor) / m : 0);
@@ -199,7 +187,6 @@ export const fieldLandings: Sources['fieldLandings'] = ([seq]) => {
   return { seq, hits };
 };
 
-/** The pan's jewels and each bay's mode, for a journey to assert without reading pixels. */
 function strataOf(t: Targets | undefined): { horizon: boolean; jewels: number; bays: string } {
   if (!t) return { horizon: false, jewels: 0, bays: '' };
   let jewels = 0;

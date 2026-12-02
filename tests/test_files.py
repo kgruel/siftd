@@ -20,7 +20,6 @@ from siftd.storage.sqlite import (
 
 @pytest.fixture(autouse=True)
 def _fresh_memory(monkeypatch):
-    # Wait for the path index however loaded the machine is; the building test opts out.
     monkeypatch.setattr(files_api, "WAIT_SECONDS", 30)
     files_api.clear_files_cache()
     clear_atlas_cache()
@@ -142,7 +141,7 @@ def test_the_shared_list_ranks_by_files_shared_then_recency(archive):
 def test_shared_respects_the_owner(tmp_path):
     arch = build_archive(tmp_path, owners=True)
     r = files_api.conversation_files(arch.ids["lighthouse0"], db_path=arch.db, owner="alice")
-    assert arch.ids["glacier0"] not in {s.id for s in r.shared}  # bob's
+    assert arch.ids["glacier0"] not in {s.id for s in r.shared}
     assert files_api.conversation_files(arch.ids["glacier0"], db_path=arch.db, owner="alice") is None
 
 
@@ -159,13 +158,29 @@ def test_the_path_index_is_built_off_the_request(archive, monkeypatch):
     monkeypatch.setattr(files_api, "WAIT_SECONDS", 0)
     first = _files(archive, "lighthouse0")
     assert first.shared_status == "building" and first.shared == []
-    assert {f.path for f in first.files} == {LAMP, "/home/u/alpha/wick.md"}  # its own files answer at once
+    assert {f.path for f in first.files} == {LAMP, "/home/u/alpha/wick.md"}
     release.set()
     deadline = time.monotonic() + 30
     while files_api.index_building() and time.monotonic() < deadline:
         time.sleep(0.05)
     second = _files(archive, "lighthouse0")
     assert second.shared_status == "ready" and len(second.shared) == 10
+
+
+def test_index_drops_removed_touches_when_events_are_also_appended(archive):
+    viewer = archive.ids["lighthouse1"]
+    assert viewer in {row.id for row in _files(archive, "lighthouse0").shared}
+    conn = open_database(archive.db)
+    try:
+        conn.execute("DELETE FROM events WHERE conversation_id = ? AND kind = 'tool_call'", (viewer,))
+        conn.commit()
+    finally:
+        conn.close()
+    added = _conversation(archive, "added", "lighthouse0", [("file.edit", {"file_path": LAMP})])
+
+    shared = {row.id for row in _files(archive, "lighthouse0").shared}
+    assert viewer not in shared
+    assert added in shared
 
 
 def test_the_index_takes_in_new_touches_without_a_rebuild(archive, monkeypatch):

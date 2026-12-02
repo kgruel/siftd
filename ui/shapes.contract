@@ -12,9 +12,6 @@ shape Viewport
   prefersReducedMotion: bool
   prefersColorScheme: string
 
-// Where things are, in pixels from the table's top-left corner (the table is
-// everything under the bar). lib/table.ts is the only place these are decided:
-// the view places its columns from them and the grains land on the same numbers.
 shape Geo
   wide: bool
   width: number
@@ -42,8 +39,6 @@ shape Geo
   slotW: number
   ribbonH: number
 
-// One mesh and its bay. The last one is always the slot the next mesh will
-// stand in: empty (key "") or holding what is being typed.
 shape Mesh
   key: string
   n: number
@@ -65,14 +60,11 @@ shape Mesh
   heldSaid: string
   liftNote: string
 
-// The plate's cost scale: a decade's height in the field and the mesh it stands ($>10).
 shape Decade
   token: string
   y: number
   label: string
 
-// The grain under the pointer, for the card above the field (lib/field/sources.ts).
-// x and y are where the loupe shows it, in table px; "" for none.
 shape Lens
   id: string
   x: number
@@ -118,7 +110,6 @@ shape Lens
   place: string
   placeLines: number
 
-// A drag on the field or its ruler: the snapped span as the draft it writes.
 shape Brush
   token: string
   x0: number
@@ -126,7 +117,6 @@ shape Brush
   label: string
   count: number
 
-// What the field's draw knows, for the journeys (a canvas has no text to read).
 shape FieldProbe
   n: number
   awake: number
@@ -152,7 +142,6 @@ shape FieldProbe
   // says so only in its journal, so a journey reads this and a silent refusal cannot ship.
   refused: string
 
-// A landing the flight model predicts: when (ms after the answer), how loud, how high, where.
 shape Landing
   src: string
   dt: number
@@ -165,7 +154,6 @@ shape Landings
   seq: number
   hits: Landing[]
 
-// One voice for playSounds, its fields in the order it reads them.
 shape SoundHit
   src: string
   at: number
@@ -183,7 +171,6 @@ shape Share
   ore: string
   on: bool
 
-// One stratum of the field: a week, a workspace, a service or a lab.
 shape Bin
   token: string
   x: number
@@ -277,15 +264,12 @@ shape Sieve
   byMore: number
   shareBar: number
 
-// Why a conversation matched the last text mesh: the passage around the hit.
 shape Quote
   id: string
   before: string
   hit: string
   after: string
 
-// One thing that happened in a turn, in order. kind is said, thought, call or
-// fold (a run the conversation's own sieve is holding back, as one line).
 shape Event
   key: string
   kind: string
@@ -296,10 +280,6 @@ shape Event
   failed: number
   callId: string
 
-// One bed of a conversation's drill core: a turn, or in a long conversation a run
-// of neighbouring turns (`first` to `last`). `top` and `span` are its place down
-// the core and its share of it. Its kinds lie in the order a turn runs, as shares
-// of the bed: asked, thought, tools; what was said is the rest.
 shape Bed
   key: string
   first: number
@@ -326,8 +306,6 @@ shape Turn
   calls: number
   failed: number
 
-// One mesh of a conversation's own sieve: thought, calls, a family of tool
-// (ran, read, edited, searched, fetched, delegated, other) or failed.
 shape Layer
   key: string
   name: string
@@ -357,7 +335,6 @@ shape Transcript
   // The core at rest, painted: up to four lists of gradient stops (lib/transcript.ts `coreArt`).
   art: string[]
 
-// A tool call opened up: what it was given and what came back.
 shape Call
   id: string
   name: string
@@ -371,12 +348,7 @@ shape Reply
   ok: bool
   error: string
 
-// ---- The assay ----------------------------------------------------------------
-// The page weighs the pan. Its plates are canvases that read their geometry from
-// module state by `seq`; what the view itself shows (sentences, set tables, the
-// twins of every pressable mark, the label positions) is here.
 
-// A name and how much of the pan it is, with the mesh a press adds.
 shape Line
   token: string
   mark: string
@@ -392,7 +364,6 @@ shape Fact
   label: string
   value: string
 
-// A checked figure: token is the mesh it stands, '' when it is not one.
 shape Figure
   label: string
   value: string
@@ -401,7 +372,6 @@ shape Figure
   // The number of the note that qualifies it, '' for none.
   note: string
 
-// Plate I's set table: one kind of token, its tokens and its dollars ("–" unpriced).
 shape KindRow
   key: string
   label: string
@@ -411,7 +381,6 @@ shape KindRow
   dollars: string
   dollarShare: string
 
-// Plate II's keyboard twin: each stage's nodes, heaviest first.
 shape FlowItem
   key: string
   label: string
@@ -428,14 +397,12 @@ shape FlowStage
   title: string
   items: FlowItem[]
 
-// What the pointer, or a focused twin, is on: its mesh and the running caption.
 shape Aim
   key: string
   token: string
   pooled: bool
   caption: string
 
-// A pressable name placed over a plate, in its canvas's pixels.
 shape Spot
   key: string
   kind: string
@@ -445,7 +412,6 @@ shape Spot
   y: number
   said: string
 
-// Plate III's set table: a week and the days in it that were worked.
 shape WeekRow
   key: string
   label: string
@@ -453,7 +419,6 @@ shape WeekRow
   value: string
   days: Spot[]
 
-// Table V: a tool or a shell family, its calls and where it failed.
 shape ToolRow
   name: string
   token: string
@@ -466,7 +431,6 @@ shape ToolRow
   failShare: number
   loud: bool
 
-// A margin note: a tool that failed more than twice as often as the pan does.
 shape ToolNote
   tool: string
   token: string
@@ -476,7 +440,6 @@ shape ToolNote
   modelToken: string
   rate: string
 
-// Section VI: a workspace of the pan, as a line of the gazetteer.
 shape FloorRow
   n: string
   name: string
@@ -490,7 +453,6 @@ shape FloorRow
   fail: string
   dots: number[]
 
-// A floor opened in place: its own figures, and what the server says of it.
 shape FloorSheet
   ready: bool
   name: string
@@ -505,14 +467,12 @@ shape FloorSheet
   swarmH: number
   swarmNote: string
 
-// A label of the archive, and its last twelve weeks (each 0 to 1).
 shape LabelRow
   name: string
   token: string
   count: string
   weeks: number[]
 
-// A mark in the certificate's legend: its key (marks.contract), its ink, its count as written.
 shape LegendMark
   mark: string
   ore: string
@@ -595,12 +555,7 @@ shape Assay
   heaviest: Row[]
   footnotes: string[]
 
-// ---- Atlas (the atlas builder's) ----------------------------------------------------------------
-// The survey sheet (`/atlas`, atlas.contract). lib/atlas loads /api/v1/atlas once into columns kept
-// under `seq` (lib/atlas/data.ts); these are the small answers the view reads. A place on the sheet is
-// in sheet units: the wire's x and y (-1 to 1) as `(v + 1) × 500`, so 0 to 1000 on both axes.
 
-// A named place: the gazetteer's line, and where its name stands.
 shape AtlasPlace
   // Its cluster on the wire, and the mesh that keeps it (`atlas:c7@5f1c9a`).
   id: number
@@ -631,8 +586,6 @@ shape AtlasPlace
   head: string
   term: string
 
-// A name or a title printed on the sheet at the view as it settled (lib/atlas/names.ts): its anchor in sheet
-// units, and its block's offset from the anchor's px and size, so the view moves it with the ground.
 shape AtlasLabel
   key: string
   // `place` (a stamp, its spot height under it) or `title` (a costly grain's, beside it).
@@ -670,8 +623,6 @@ shape AtlasLabel
   // The name stands on a clearing: the grains within reach of its box are not drawn (lib/atlas/names.ts).
   clearing: bool
 
-// A place's card (lib/atlas/place.ts `cardsOf`): what it is, in measured things only, laid over the legend while the
-// place has attention. A fact that is not known, or not held (an opening that begins under half of it), is ''.
 shape AtlasCard
   id: number
   // Its name in its two parts as the gazetteer has them (`head` stamped only when the name begins with its workspace),
@@ -703,16 +654,12 @@ shape AtlasCard
   // Its exemplars (the wire's three nearest its middle) as rows that open the Reader.
   exemplars: AtlasExemplar[]
 
-// An exemplar's row: its title (its opening's first words that fit the row, whole, or its workspace when the opening
-// is a harness's preamble), its cost, and where the row ends, counted from the card's top (px, the card's foot rule
-// in): the view lays only the rows that end inside the legend's box.
 shape AtlasExemplar
   id: string
   title: string
   cost: string
   bottom: number
 
-// A claim drawn on the sheet: its token, and its papers (grains inside, the kept of them, their cost and labs).
 shape AtlasClaim
   token: string
   count: number
@@ -721,7 +668,6 @@ shape AtlasClaim
   squares: string
   labs: Share[]
 
-// The sheet: its survey's status and datum, its places, and the answer kept in module state under `seq`.
 shape AtlasView
   // The place of attention these labels were made with (-1 none): the sheet's canvas redraws on it, so the attended
   // name's clearing leaves its grains out only once the names it lays are the ones that print (G4).
@@ -791,7 +737,6 @@ shape AtlasView
   names: number
   claim: AtlasClaim
 
-// What the atlas's draw knows, for the journeys (a canvas has no text to read).
 shape AtlasProbe
   seq: number
   status: string
@@ -808,18 +753,12 @@ shape AtlasProbe
   // The grain under the loupe (a conversation id, '' none) and the names printing.
   hot: string
   labels: number
-// ---- end Atlas
 
-// ---- X-Ray (the x-ray builder's) ----------------------------------------------------------------
-// The Session X-Ray (the Reader, XRAY latched): the log of one bore, on the core's own depth axis, and
-// its papers. A number nobody measured is -1 here and `–` on the page, never 0.
 
-// A tag of a turn's calls (`shell:vcs`) and how many carried it.
 shape TurnTag
   name: string
   calls: number
 
-// One turn's measurements (`turn_metrics` on `?visible=metrics`).
 shape TurnMetric
   // Its ordinal (0-based), its start (epoch ms, 0 unknown) and how long it ran (ms).
   turn: number
@@ -837,8 +776,6 @@ shape TurnMetric
   models: string[]
   tags: TurnTag[]
 
-// Where each track of the log stands across its depth box, in px from its left: the tops' names, CALLS (seven
-// family columns and the failures' notch), CTX and COST on one track, TIME. Fixed but CTX's, which takes the rest.
 shape XRayLanes
   topsX: number
   topsW: number
@@ -849,10 +786,6 @@ shape XRayLanes
   timeX: number
   timeW: number
 
-// A curve's (or the bars') track, drawn: its header (name, unit, the numerals at its scale's two ends, and when it
-// has nothing to draw, why: UNPRICED, SESSION, NOT MEASURED), its paths in the track's own px (the stepped line on
-// its scale, and the stretches that left the scale and came back in from the other edge, dashed), the scale's
-// divisions, and where a wrapped stretch is stamped with how many times round (`x2`).
 shape XRayCurve
   name: string
   unit: string
@@ -872,22 +805,17 @@ shape XRayMark
   y: number
   label: string
 
-// A run of turns with a failed call: the notch cut into CALLS's edge, as on the core.
 shape XRayNotch
   y: number
   h: number
   turn: number
 
-// A formation top: where the ground changes (kind: compacted, model, away, swarm, failed, spike, longest), its stamped
-// name, the turn it opens and its depth in px. Culled so no two names touch; the heaviest win.
 shape XRayTop
   kind: string
   name: string
   turn: number
   y: number
 
-// What the readout says of one turn, written out (Martian Mono): its time of day, how long, its cost, its
-// context, its calls by family and its failures, the shell's families (`tool_tags`), its model when it changed.
 shape XRayRead
   clock: string
   took: string
@@ -936,8 +864,6 @@ shape XRayView
   tops: XRayTop[]
   read: XRayRead[]
 
-// A file the conversation touched: how (reads, edits, writes), at which turns (0-based), and how many of the
-// other conversations that share files with it name it (the wire lists at most five paths each: at least this many).
 shape FileRow
   path: string
   basename: string
@@ -952,7 +878,6 @@ shape FileRow
   // Its depth strip: a tick at each turn that touched it, depth running right (a path in a 160 by 24 drawing).
   strip: string
 
-// Another conversation that touched some of the same files: how many, which (at most five), and when last.
 shape SharedRow
   id: string
   files: number
@@ -969,8 +894,9 @@ shape FilesView
   // Whether its service records file calls at all; if not, what the server says of it.
   recorded: bool
   note: string
+  shellCommands: number
+  unnamedFileCalls: number
 
-// A near neighbour by meaning, with what the corpus knows of it.
 shape RelatedRow
   id: string
   // Cosine similarity, 0 to 1.
@@ -995,7 +921,6 @@ shape RelatedView
   // The workspace column's width, px: the longest workspace shown, whole (lib/related.ts `workspaceW`).
   wsW: number
 
-// A depth the swarm left the bore at, and how many sidetracks left there.
 shape SwarmSent
   turn: number
   count: number
@@ -1005,7 +930,6 @@ shape SwarmSent
   x: number
   stamp: bool
 
-// A sidetrack: a sub-agent (or a fork) drilled off the bore, the turn of the bore it left at (-1 before the first).
 shape SidetrackRow
   id: string
   title: string
@@ -1021,9 +945,6 @@ shape SidetrackRow
   // The conversation open now.
   self: bool
 
-// The bore's swarm, drafted down: the hole it left (this conversation, or its parent when this is a sub-agent), the
-// depths it was sent from, their combs and the open conversation's own leg (paths in a 168 px square, lib/lineage.ts
-// `BORE`), and each sidetrack.
 shape SwarmView
   status: string
   rootId: string
@@ -1036,4 +957,3 @@ shape SwarmView
   comb: string
   selfLeg: string
   sidetracks: SidetrackRow[]
-// ---- end X-Ray

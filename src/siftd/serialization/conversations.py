@@ -37,11 +37,8 @@ def serialize_conversation_summary(conv: ConversationSummary) -> dict[str, Any]:
     # payload it always had; "prompts" still counts prompt events.
     if getattr(conv, "has_preamble", False):
         d["preamble"] = True
-    # Present only when the caller asked for it (?visible=opening) and the
-    # conversation has prompt text; the default payload is unchanged.
     if (opening := getattr(conv, "opening", None)) is not None:
         d["opening"] = opening
-    # Likewise only on request (?visible=harness) and when the harness is known.
     if (harness := getattr(conv, "harness", None)) is not None:
         d["harness"] = harness
     if (lineage := getattr(conv, "lineage", None)) is not None:
@@ -84,8 +81,6 @@ def serialize_timing(timing: Any) -> dict[str, Any]:
     return d
 
 
-# Every key always present under ?visible=economy, null when unknown, so a client
-# can sum any subset without a missing-key branch.
 _ECONOMY_KEYS = (
     "input_tokens",
     "cache_read_tokens",
@@ -138,7 +133,6 @@ def serialize_conversation_detail(
             + getattr(detail, "total_output_tokens", 0)
         )
 
-    # ?visible=metrics also tags each tool_call block with its calls' element tags.
     metrics = getattr(detail, "turn_metrics", None)
     event_tags = getattr(detail, "event_tags", None) or {}
 
@@ -194,10 +188,8 @@ def serialize_conversation_detail(
     if hasattr(detail, "total_input_tokens") and hasattr(detail, "total_output_tokens"):
         result["total_input_tokens"] = detail.total_input_tokens
         result["total_output_tokens"] = detail.total_output_tokens
-    # Only on request (?visible=lineage), sparse as on the listing row.
     if (lineage := getattr(detail, "lineage", None)) is not None:
         result.update(serialize_lineage(lineage))
-    # Only on request (?visible=metrics): one row per turn of the whole fold.
     if metrics is not None:
         result["turn_metrics"] = serialize_turn_metrics(metrics)
     return result
@@ -218,7 +210,7 @@ def _tag_tool_call_blocks(blocks: list[dict], narrative: list, event_tags: dict)
     ]
     emitted = [b for b in blocks if b.get("type") == "tool_call"]
     if len(entries) != len(emitted):
-        return  # tool calls were summarized, not emitted one by one
+        return
     for block, entry in zip(emitted, entries, strict=True):
         ids = getattr(entry, "member_ids", ()) or (
             (entry.tool_call_id,) if getattr(entry, "tool_call_id", None) else ()

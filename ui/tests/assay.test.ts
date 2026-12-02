@@ -9,7 +9,7 @@ import { plates } from '../lib/plates';
 import { CROP } from '../lib/plates/frame';
 import { conv, shapeFields, usageOf } from './fixtures';
 
-const OFFSET = 120; // UTC+2
+const OFFSET = 120;
 const EPOCH = Date.UTC(2026, 10, 28, 12, 0);
 const at = (m: number, d: number, h = 12, min = 0) => Date.UTC(2026, m - 1, d, h, min);
 const SHAPES = shapeFields(readFileSync(join(import.meta.dir, '..', 'shapes.contract'), 'utf8'));
@@ -27,7 +27,6 @@ const kept: Conversation[] = [
   conv({ at: at(11, 20, 10), tokens: 400_000, cost: 3, harness: 'aider' }),
   conv({ at: at(11, 27, 23), tokens: 1_500_000, cost: 6, ...gpt, name: 'web', workspace: '/w/web' }),
 ];
-// Lineage: the first api conversation ran two sub-agents.
 const children = [
   conv({ at: at(11, 3, 9, 10), parent: kept[0]!.id, kin: 'subagent', agent: 'Explore', name: 'api', workspace: '/w/api' }),
   conv({ at: at(11, 3, 9, 20), parent: kept[0]!.id, kin: 'subagent', agent: 'general-purpose', name: 'api', workspace: '/w/api' }),
@@ -42,7 +41,6 @@ const run = (weigh = 'tokens', stack = '', list = kept, width = 1440) =>
 
 afterEach(() => plates.clear());
 
-/** Every key the shape names and no other, all the way down. */
 function exactly(value: unknown, type: string, where: string) {
   if (type.endsWith('[]')) {
     expect(Array.isArray(value), where).toBe(true);
@@ -86,7 +84,6 @@ test('the hero sets the dividend as the card does, one line of figures, and the 
   expect(a.heroFigure).toBe('$3,610');
   expect(a.heroLine).toBe('of $4,061 at full price · paid $451.20 · 95.0% cached');
   expect(a.heroCache).toBe('95.0% cached');
-  // The four stamped cells: real figures, the failures a mesh.
   expect(a.tiles.map((t) => t.label)).toEqual(['conversations', 'tokens', 'days worked', 'failed calls']);
   const cell = Object.fromEntries(a.tiles.map((t) => [t.label, t]));
   expect(cell.conversations!.value).toBe('8');
@@ -96,22 +93,17 @@ test('the hero sets the dividend as the card does, one line of figures, and the 
   expect(cell.tokens!.value).toBe('263M');
   expect(a.heroSaid).toContain('were served again from cache');
   expect(a.heroSaid).toContain('Caching kept');
-  // Caching that cost more than it saved says so, with the numeral.
   const loss = run('tokens', '', [conv({ usage: { ...usageOf(1000, 1), dividend: -0.5 } })]);
   expect([loss.heroLabel, loss.heroFigure]).toEqual(['Caching cost', '$0.50']);
   expect(loss.heroLine).toStartWith('more than it saved · paid $1.00');
   expect(loss.heroSaid).toContain('Caching cost $0.50 more than it saved.');
-  // Nothing priced: a dash, never $0.
   const none = run('tokens', '', [conv({ cost: null, usage: usageOf(1000, null) })]);
   expect([none.heroFigure, none.heroLine]).toEqual(['–', 'no price known in the pan']);
   expect(none.heroCache).toBe('');
-  // No cache at all.
   const flat = run('tokens', '', [conv({ usage: { ...usageOf(1000, 2), cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 } })]);
   expect([flat.heroLabel, flat.heroFigure, flat.heroLine]).toEqual(['The pan cost', '$2.00', 'no cache in the pan']);
-  // Dollars that cover under half the tokens say so.
   const thin = run('tokens', '', [conv({ tokens: 1000 }), conv({ tokens: 9000, cost: null, usage: usageOf(9000, null) })]);
   expect(thin.heroLine).toEndWith('· dollars cover 10% of tokens');
-  // A server that sends no economy.
   const old = run('tokens', '', [conv({ usage: null })]);
   expect(old.heroFigure).toBe('–');
   expect(old.heroSaid).toContain('no dividend to weigh');
@@ -122,17 +114,14 @@ test('the certificate: checked figures, unknown cost as –, failures as a mesh'
   const fig = Object.fromEntries(a.certificate.map((f) => [f.label, f]));
   expect(fig.conversations!.value).toBe('8');
   expect(fig.turns!.value).toBe('1,014');
-  // Local days (UTC+2): 3, 4, 17, 18, 20 (22:00Z on the 19th), 20, 28 (23:00Z on the 27th).
   expect(fig['days worked']!.value).toBe('6');
   expect(fig['failed calls']!.value).toBe('9 †');
   expect(fig['failed calls']!.token).toBe('has:error');
   expect(fig.unpriced!.value).toBe('1 conversation · –');
   const none = run('tokens', '', [conv({ cost: null, usage: usageOf(1000, null) })]);
   expect(Object.fromEntries(none.certificate.map((f) => [f.label, f.value])).cost).toBe('–');
-  // Plate I's table: dollars are – where nothing is priced, never $0.
   expect(none.kinds.every((k) => k.dollars === '–')).toBe(true);
   expect(a.kinds.map((k) => k.key)).toEqual(['cacheRead', 'uncached', 'write5m', 'write1h', 'writeOther', 'output']);
-  // The caveats are one numbered list; the figures they qualify carry their number.
   const n1h = a.footnotes.findIndex((n) => n.includes('5-minute rate')) + 1;
   expect(n1h).toBeGreaterThan(0);
   expect(fig.cost!.note).toBe(String(n1h));
@@ -170,7 +159,6 @@ test('the flow: five stages, each a list of meshes; the cost basis draws no unpr
   expect(c.stages[4]!.items.some((i) => i.key === 'bill:unpriced')).toBe(false);
   expect(c.flowNote).toMatch(/^[\d.]+k unpriced not drawn$/);
   expect(run('count').flowNote).toBe('bill: priced or not');
-  // A narrow window turns the flow: stages run down.
   const narrow = run('tokens', '', kept, 390);
   expect(narrow.vertical).toBe(true);
   expect(narrow.flowH).toBeGreaterThan(narrow.flowW);
@@ -246,7 +234,6 @@ test('the pointer on a plate answers its mesh and caption from the kept geometry
 test('the measures: a body and a margin at 1440, one column when narrow', () => {
   const m = measures(1440, '');
   expect(m.twoCols).toBe(true);
-  // A slab's text has its figure's inset: body, gap and margin fill the figure's width exactly.
   expect(m.plateW).toBe(m.fullW - 2);
   expect(m.figW).toBe(m.plateW - 2 * CROP);
   expect(m.bodyW + m.marginW + 44).toBe(m.figW);
@@ -270,7 +257,6 @@ test('every plate canvas is its figure plus the crop margin, and the pointer is 
   // Hour 11, halfway through its sector at radius 154 from the canvas centre (204, 204).
   const on = plateAim(['dial', 224, 357, -1, -1, false, '', a.seq], {} as any, {} as any) as any;
   expect(on.token).toBe('at:11');
-  // In the margin, nothing.
   expect((plateAim(['dial', 4, 4, -1, -1, false, '', a.seq], {} as any, {} as any) as any).key).toBe('');
 });
 

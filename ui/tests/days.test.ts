@@ -7,7 +7,7 @@ const opts = { utcOffset: 0, width: 1000 };
 const dot = (days: ReturnType<typeof daysOf>, key: string) => days.dots.find((d) => d.key === key)!;
 
 test('a span of up to 62 days is a page, longer is bands', () => {
-  const sixtyTwo = daysOf([rec(2026, 10, 1), rec(2026, 12, 1)], opts); // Oct 1 .. Dec 1 is 62 days
+  const sixtyTwo = daysOf([rec(2026, 10, 1), rec(2026, 12, 1)], opts);
   expect(sixtyTwo.facts.spanDays).toBe(62);
   expect(sixtyTwo.form).toBe('page');
   const sixtyThree = daysOf([rec(2026, 10, 1), rec(2026, 12, 2)], opts);
@@ -17,7 +17,7 @@ test('a span of up to 62 days is a page, longer is bands', () => {
 });
 
 test('the page: Monday-first week rows at pitch 44', () => {
-  const d = daysOf([rec(2026, 11, 11), rec(2026, 11, 20)], opts); // Wed .. Fri
+  const d = daysOf([rec(2026, 11, 11), rec(2026, 11, 20)], opts);
   expect(d.pitch).toBe(44);
   expect(d.dots.map((x) => x.key)).toEqual(Array.from({ length: 10 }, (_, i) => `2026-11-${String(11 + i).padStart(2, '0')}`));
   const wed = dot(d, '2026-11-11'), mon = dot(d, '2026-11-16'), next = dot(d, '2026-11-12');
@@ -42,17 +42,15 @@ test('bands: one per year, pitch min(20, width/53)', () => {
   expect(d.dots).toHaveLength(365 * 3);
   expect(d.pitch).toBeCloseTo(1000 / 53);
   expect(daysOf([rec(2025, 12, 30), rec(2027, 1, 2)], { utcOffset: 0, width: 2000 }).pitch).toBe(20);
-  expect(d.dots.filter((x) => x.inSpan)).toHaveLength(2 + 365 + 2); // Dec 30-31, all 2026, Jan 1-2
+  expect(d.dots.filter((x) => x.inSpan)).toHaveLength(2 + 365 + 2);
   expect(dot(d, '2026-01-01').row).toBe(weekday(dayNumber(2026, 0, 1)));
-  expect(dot(d, '2026-01-01').row).toBe(3); // a Thursday
-  // Years are stacked and labelled with their token.
+  expect(dot(d, '2026-01-01').row).toBe(3);
   const years = d.labels.filter((l) => l.kind === 'year');
   expect(years.map((l) => [l.text, l.token])).toEqual([['2025', 'on:2025'], ['2026', 'on:2026'], ['2027', 'on:2027']]);
   expect(years[1]!.y).toBeGreaterThan(years[0]!.y);
   const months = d.labels.filter((l) => l.kind === 'month' && l.token.startsWith('on:2026'));
   expect(months).toHaveLength(12);
   expect(months[10]).toMatchObject({ text: 'Nov', token: 'on:2026-11' });
-  // The two years' dots never share a place.
   expect(new Set(d.dots.map((x) => `${x.x},${x.y}`)).size).toBe(d.dots.length);
   expect(d.height).toBeGreaterThan(3 * 7 * d.pitch);
 });
@@ -61,7 +59,7 @@ test('ISO weeks at a year edge', () => {
   expect(isoOf(dayNumber(2026, 11, 31))).toBe('2026-12-31');
   const monday = dayNumber(2026, 11, 28);
   expect(weekday(monday)).toBe(0);
-  expect(isoWeek(monday)).toEqual({ year: 2026, week: 53 }); // holds 2026-12-31 and 2027-01-01
+  expect(isoWeek(monday)).toEqual({ year: 2026, week: 53 });
   expect(isoWeek(dayNumber(2027, 0, 4))).toEqual({ year: 2027, week: 1 });
   expect(isoWeek(dayNumber(2026, 10, 16))).toEqual({ year: 2026, week: 47 });
   const d = daysOf([rec(2026, 12, 30), rec(2027, 1, 5)], opts);
@@ -69,7 +67,6 @@ test('ISO weeks at a year edge', () => {
   expect(d.labels.filter((l) => l.kind === 'week').map((l) => [l.text, l.token])).toEqual([
     ['W53', 'on:2026-W53'], ['W01', 'on:2027-W01'],
   ]);
-  // Both edge days sit in one row.
   expect(dot(d, '2026-12-31').row).toBe(dot(d, '2027-01-01').row);
 });
 
@@ -90,10 +87,10 @@ test('range tokens are ordered', () => {
 
 test('a dot is the lab only when one lab holds two thirds', () => {
   const d = daysOf([
-    rec(2026, 11, 1, 2, 'a'), rec(2026, 11, 1, 1, 'b'), // exactly two thirds
-    rec(2026, 11, 2, 1, 'a'), rec(2026, 11, 2, 1, 'b'), // half
-    rec(2026, 11, 3, 5, 'b'), // all
-    rec(2026, 11, 4, 3, 'a'), rec(2026, 11, 4, 2, 'b'), // 60%
+    rec(2026, 11, 1, 2, 'a'), rec(2026, 11, 1, 1, 'b'),
+    rec(2026, 11, 2, 1, 'a'), rec(2026, 11, 2, 1, 'b'),
+    rec(2026, 11, 3, 5, 'b'),
+    rec(2026, 11, 4, 3, 'a'), rec(2026, 11, 4, 2, 'b'),
   ], { ...opts, ore: (lab) => `ore.${lab}` });
   expect(dot(d, '2026-11-01').ore).toBe('ore.a');
   expect(dot(d, '2026-11-02').ore).toBeNull();
@@ -108,7 +105,7 @@ test('area is weight, an empty day is a seed', () => {
   expect(dot(d, '2026-11-03').r).toBeCloseTo(d.rMax / 2);
   expect(dot(d, '2026-11-02').r).toBe(SEED);
   expect(dot(d, '2026-11-02')).toMatchObject({ count: 0, weight: 0 });
-  expect(dot(d, '2026-11-05')).toMatchObject({ r: SEED, count: 1 }); // active but weightless: a seed, not a zero day
+  expect(dot(d, '2026-11-05')).toMatchObject({ r: SEED, count: 1 });
 });
 
 test('priced: only a day of nothing but unpriced records is hollow', () => {
@@ -139,7 +136,7 @@ test('hitDays finds the cell under the point', () => {
 
 test('summary facts: active days, longest run, heaviest', () => {
   const d = daysOf([
-    rec(2026, 11, 10, 1), rec(2026, 11, 11, 2), rec(2026, 11, 12, 9), // a run of three
+    rec(2026, 11, 10, 1), rec(2026, 11, 11, 2), rec(2026, 11, 12, 9),
     rec(2026, 11, 14, 1), rec(2026, 11, 16, 3),
   ], opts);
   expect(d.facts).toEqual({ activeDays: 5, spanDays: 7, longestRun: 3, heaviest: { key: '2026-11-12', weight: 9, label: '12 Nov' } });

@@ -1,14 +1,3 @@
-// The margin's own readings of the sheet (atlas.contract: the title block, the gazetteer, the place card), each
-// measured from the wire and the corpus the page already holds, never estimated:
-//
-//   labsOf       the title block's labs row: the labs of the grains the sheet shows (kept and surveyed), so its
-//                marks and its `+N` sum to the loud figure
-//   inViewRoom   the IN VIEW line's room: as many lines as any place's name and count can take, so it never grows
-//   cardsOf      each place's card: what it is (its workspace and harness with the wire's shares, its sub-agent
-//                share, the opening half or more of it begins with, its first and last day, its cost) and its three
-//                exemplars as rows that open, each counted to where it ends so the view drops whole rows to fit
-//
-// Pure apart from what it reads of the loaded atlas, the corpus and the sift.
 import { isPreamble } from '../opening';
 import type { Result } from '../../app.contract.d.ts';
 import type { Conversation } from '../corpus';
@@ -24,7 +13,6 @@ type Share = AtlasView['labs'][number];
 type AtlasPlace = AtlasView['places'][number];
 type AtlasCard = AtlasView['cards'][number];
 
-// ---- The corpus by id --------------------------------------------------------------------------------------
 
 const byIds = new WeakMap<readonly Conversation[], Map<string, Conversation>>();
 /** The corpus by conversation id, once a corpus. */
@@ -34,7 +22,6 @@ export function byIdOf(corpus: readonly Conversation[]): Map<string, Conversatio
   return m;
 }
 
-// ---- The labs row ------------------------------------------------------------------------------------------
 
 /** The conversations the sheet shows: kept by the sift and surveyed (every surveyed one before the sift answers). */
 export function shownRows(a: AtlasData, t: Targets | undefined, corpus: readonly Conversation[]): Conversation[] {
@@ -64,9 +51,6 @@ export function labsOf(a: AtlasData, t: Targets | undefined, corpus: readonly Co
   labsKept = { seq: a.seq, t, corpus, labs };
   return labs;
 }
-// ---- The IN VIEW line ----------------------------------------------------------------------------------------
-// The title block always keeps the line's room, and as many lines as the longest place's name and count can take
-// beside its stamp, so the margin never moves as the view does (atlas.contract `atlas-in-view`).
 
 /** The IN VIEW line: its name and count in Fact at 11.5 on a 14 px line, beside the `IN VIEW:` stamp and a 6 px gap,
  *  in the title block's 281 px (304, less its 1.5 px rules and 10 px sides). */
@@ -98,37 +82,19 @@ export function inViewRoom(a: AtlasData): number {
   return roomKept.h;
 }
 
-// ---- The place card ------------------------------------------------------------------------------------------
-// While a place has attention its card lies over the legend and the datum note, in exactly their box
-// (atlas.contract `atlas-card`). It says only what is measured, from the wire (the workspace and harness with their
-// shares, the exemplars) and the corpus (each conversation's parent, opening, start and cost). The card is counted,
-// not measured, as the loupe's is: CARD is the contract's sizes, and each exemplar row carries where it ends, so the
-// view drops whole rows from the bottom to fit the box it is given, and shrinks nothing.
 
 export const CARD = {
-  /** The margin's width; the card's rule (1.5 px `line.strong`) and its top part's padding. */
   width: 304, border: 1.5, padTop: 7, padBottom: 7, padX: 10,
-  /** Every line above the exemplars (stamps on it, Fact 11 and 11.5), the gap between them, a hairline. */
   line: 14, gap: 3, rule: 1,
-  /** The facts: the stamped label's column (`SUB-AGENTS`, ten letters at 7 px), the share's (`100%`), their gaps. */
   label: 72, share: 32, colGap: 6, fact: 11,
-  /** The name: Fact at 11.5 after the workspace's stamp, beside the square's 21 px and an 8 px gap. */
   name: 11.5, square: 21,
-  /** An exemplar row (the gazetteer's GazRow): a 1 px rule above, 4 px, a 16 px line of Schibsted at 12.5, 4 px;
-   *  3 px of rule and 7 px before the title, 8 px after the cost's 52 px column and an 8 px gap before it. */
   rowRule: 1, rowPad: 4, rowLine: 16, title: 12.5, rowLeft: 10, rowRight: 8, cost: 52, rowGap: 8,
 };
 const INNER = CARD.width - 2 * CARD.border - 2 * CARD.padX;
-/** A fact's value beside its label and share; DAYS, with no share, runs to the edge. */
 const VALUE = INNER - CARD.label - 2 * CARD.colGap - CARD.share;
 const NAME = INNER - CARD.square - 8;
 const TITLE = CARD.width - 2 * CARD.border - CARD.rowLeft - CARD.rowRight - CARD.rowGap - CARD.cost;
 
-/**
- * Harness preambles: an opening that begins so is the harness's, not a title (ruling G6 puts this list in
- * lib/opening.ts for the whole app; until it lands there the card keeps it here).
- */
-// The harness preambles are one list, in lib/opening.ts (the sheet's titles reject them too).
 export { isPreamble };
 
 /** The first words of `s`, whole, that fit `fits` ('' when not even the first does): never an ellipsis. */
@@ -165,7 +131,6 @@ interface Facts {
   last: number;
   cost: number;
   priced: number;
-  /** Its conversations by workspace (path: its leaf and how many) and by harness. */
   ws: Map<string, { name: string; n: number }>;
   hs: Map<string, number>;
 }
@@ -196,7 +161,6 @@ export function factsOf(a: AtlasData, corpus: readonly Conversation[]): Map<numb
     if (key !== '') { const m = opens.get(k)!; m.set(key, (m.get(key) ?? 0) + 1); }
   }
   for (const [k, f] of facts) {
-    // The opening most of it begins with, when half or more does (ties to the first counted).
     for (const [key, n] of opens.get(k)!) if (n > f.opensN) { f.opens = key; f.opensN = n; }
     if (f.opensN * 2 < f.n) { f.opens = ''; f.opensN = 0; }
   }
@@ -241,16 +205,12 @@ export function cardsOf(a: AtlasData, corpus: readonly Conversation[] | null, pl
     const c = clusters.get(p.id)!, f = facts.get(p.id);
     const all = f && f.priced > 0 ? dollars(f.cost) : '–';
     const kept = p.spent >= 0 ? dollars(p.spent) : '–';
-    // When the leading workspace or harness holds under LEADS of the place, it is not the place's: the two leading,
-    // each with its share of the place's conversations (`agent-auth 17% · meta-discussion 17%`).
-    const two = (rows: { name: string; n: number }[]): string => rows.sort((x, y) => y.n - x.n || (x.name < y.name ? -1 : 1)).slice(0, 2).map((r) => `${r.name} ${pctOf(r.n, f!.n)}`).join(' · '); // a share never wraps from its leaf
+    const two = (rows: { name: string; n: number }[]): string => rows.sort((x, y) => y.n - x.n || (x.name < y.name ? -1 : 1)).slice(0, 2).map((r) => `${r.name} ${pctOf(r.n, f!.n)}`).join(' · ');
     const wsTwo = !!c.workspace && c.workspace.share < LEADS && !!f && f.ws.size >= 2;
     const hsTwo = !!c.harness && c.harness.share < LEADS && !!f && f.hs.size >= 2;
     const workspace = wsTwo ? two([...f!.ws.values()].map((r) => ({ ...r }))) : c.workspace?.name ?? '';
     const harness = hsTwo ? two([...f!.hs].map(([h, n]) => ({ name: harnessName(h), n }))) : c.harness ? harnessName(c.harness.name) : '';
     const opens = f && f.opens !== '' ? `"${f.opens}"` : '';
-    // The cost says how many of the place are unpriced (its sum leaves them out): on the figures' line when it fits
-    // there whole, else on a line of its own beneath.
     const unpriced = f && f.n > f.priced ? `${group(f.n - f.priced)} unpriced` : '';
     const keptText = `${group(p.kept)} of ${group(p.size)}`, costText = sifted && all !== '–' ? `${kept} of ${all}` : all;
     const inline = unpriced !== '' && monoWidth(keptText, CARD.name) + 20 + monoWidth(`${costText} · ${unpriced}`, CARD.name) <= INNER;
@@ -265,7 +225,6 @@ export function cardsOf(a: AtlasData, corpus: readonly Conversation[] | null, pl
       opens, opensShare: f && opens !== '' ? pctOf(f.opensN, f.n) : '',
       first: f?.first ?? 0, last: f?.last ?? 0,
     };
-    // Where the card's top part ends: its rule and padding, the name, the figures, a hairline, each fact.
     const lines = [nameLines(p.head, p.term), 1, ...(card.unpriced !== '' ? [1] : []), 0];
     if (workspace !== '') lines.push(monoLines(workspace, CARD.fact, VALUE));
     if (harness !== '') lines.push(monoLines(harness, CARD.fact, VALUE));
@@ -274,8 +233,6 @@ export function cardsOf(a: AtlasData, corpus: readonly Conversation[] | null, pl
     if (card.first > 0) lines.push(1);
     const top = CARD.border + CARD.padTop + lines.reduce((h, n) => h + (n === 0 ? CARD.rule : n * CARD.line), 0) + (lines.length - 1) * CARD.gap + CARD.padBottom;
     const row = CARD.rowRule + 2 * CARD.rowPad + CARD.rowLine;
-    // Never two rows that read the same (R5-4): where an exemplar's title repeats one above, the next with a title of
-    // its own takes the row; fewer distinct, fewer rows.
     const said = new Set<string>();
     const distinct = c.exemplars.flatMap((id) => (ids.has(id) ? [ids.get(id)!] : [])).flatMap((e) => {
       const title = exemplarTitle(e);

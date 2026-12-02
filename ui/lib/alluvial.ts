@@ -1,6 +1,3 @@
-// Plate II, the course of the weight: harness -> lab -> model -> workspace -> bill,
-// laid out as numbers. No DOM, no canvas: a drawer places nodes and strokes the
-// ribbon paths it is given; hit-testing and drawing share `ribbonPath`'s maths.
 import { lend } from './economy';
 
 export type StageName = 'harness' | 'lab' | 'model' | 'workspace' | 'bill';
@@ -38,9 +35,7 @@ export interface FlowOptions {
 
 export interface Lookups {
   name(stage: StageName, value: string): string;
-  /** The mesh token that stands this value up, or '' when it has none. */
   mesh(stage: StageName, value: string): string;
-  /** The ore token the value wears, or null. */
   ore(stage: StageName, value: string): string | null;
 }
 
@@ -105,8 +100,8 @@ interface Item {
   idx: number;
   weight: number;
   lab: string;
-  vals: [string, string, string, string]; // raw harness, lab, model, workspace
-  keys: [string, string, string, string]; // displayed node keys
+  vals: [string, string, string, string];
+  keys: [string, string, string, string];
   bill: { key: string; weight: number }[];
 }
 
@@ -122,7 +117,6 @@ function stagesAt(width: number, nodeWidth: number): Flow['stages'] {
   return STAGES.map((key, i) => ({ key, title: STAGE_TITLES[key], x: (span * i) / (STAGES.length - 1) }));
 }
 
-/** The key of the ribbon between two displayed nodes; `stage` is the index of its source stage. */
 function ribbonKey(stage: number, from: string, to: string, lab: string): string {
   const split = stage === 3 || (stage === 2 && from === nodeKey('model', POOL));
   return split ? `${from}>${to}~${lab}` : `${from}>${to}`;
@@ -139,7 +133,6 @@ export function flowOf(records: readonly FlowRecord[], opts: FlowOptions, look: 
     return i < 0 ? order.length : i;
   };
 
-  // 1. Normalise: drop what has no weight, rescale each bill to its record's weight.
   const items: Item[] = [];
   records.forEach((r, idx) => {
     if (!(r.weight > 0) || !Number.isFinite(r.weight)) return;
@@ -159,7 +152,6 @@ export function flowOf(records: readonly FlowRecord[], opts: FlowOptions, look: 
   const total = items.reduce((n, it) => n + it.weight, 0);
   if (!(total > 0)) return emptyFlow(o, 0);
 
-  // 2. Pool beyond the caps.
   const pooledValues: Record<'model' | 'workspace', Set<string>> = { model: new Set(), workspace: new Set() };
   const caps: [2 | 3, 'model' | 'workspace', number][] = [[2, 'model', o.maxModels], [3, 'workspace', o.maxWorkspaces]];
   for (const [at, stage, cap] of caps) {
@@ -173,7 +165,6 @@ export function flowOf(records: readonly FlowRecord[], opts: FlowOptions, look: 
     }
   }
 
-  // 3. Ribbons under minRibbon of the total merge into the stage's pool, one ribbon per source node.
   for (const [at, stage] of caps) {
     const edge = new Map<string, number>();
     const pool = nodeKey(stage, POOL);
@@ -181,7 +172,6 @@ export function flowOf(records: readonly FlowRecord[], opts: FlowOptions, look: 
       const k = `${it.keys[at - 1]}>${it.keys[at]}`;
       edge.set(k, (edge.get(k) ?? 0) + it.weight);
     }
-    // Split by lab at the lab-bearing stages is not needed to decide thinness: a ribbon is a node pair.
     for (const it of items) {
       if (it.keys[at] === pool) continue;
       if (edge.get(`${it.keys[at - 1]}>${it.keys[at]}`)! < o.minRibbon * total) {
@@ -191,7 +181,6 @@ export function flowOf(records: readonly FlowRecord[], opts: FlowOptions, look: 
     }
   }
 
-  // 4. Nodes and edges.
   interface Meta { stage: StageName; value: string; pooled: boolean }
   const meta = new Map<string, Meta>();
   const weight = new Map<string, number>();
@@ -230,7 +219,6 @@ export function flowOf(records: readonly FlowRecord[], opts: FlowOptions, look: 
     }
   }
 
-  // 5. Order each stage.
   const keysOf = (stage: StageName) => [...meta].filter(([, m]) => m.stage === stage).map(([k]) => k);
   const poolLast = (keys: string[]) => {
     const pool = keys.filter((k) => meta.get(k)!.pooled);
@@ -253,7 +241,6 @@ export function flowOf(records: readonly FlowRecord[], opts: FlowOptions, look: 
     const la = labRank.get(nodeKey('lab', labOf(a)))!, lb = labRank.get(nodeKey('lab', labOf(b)))!;
     return la - lb || heavy(a, b);
   }));
-  // Workspaces by the barycentre of their incoming ribbons, in the model stage's weight coordinates.
   const mid = new Map<string, number>();
   let run = 0;
   for (const k of orders.model) { mid.set(k, run + weight.get(k)! / 2); run += weight.get(k)!; }
@@ -269,14 +256,13 @@ export function flowOf(records: readonly FlowRecord[], opts: FlowOptions, look: 
   }));
   orders.bill = keysOf('bill').sort((a, b) => billRank(meta.get(a)!.value) - billRank(meta.get(b)!.value) || (a < b ? -1 : a > b ? 1 : 0));
 
-  // 6. Place nodes: one pixel scale for every stage, so a ribbon is as thick at either end.
   const stages = stagesAt(o.width, o.nodeWidth);
   let k = Infinity;
   for (const s of STAGES) k = Math.min(k, (o.height - o.gap * Math.max(0, orders[s].length - 1)) / total);
   k = Math.max(0, k);
   const nodes: FlowNode[] = [];
   const nodeBy = new Map<string, FlowNode>();
-  const position = new Map<string, number>(); // index in its stage
+  const position = new Map<string, number>();
   for (const [si, s] of STAGES.entries()) {
     const keys = orders[s];
     const hs = lend(keys.map((key) => weight.get(key)!), total, k * total, o.minNode);
@@ -299,7 +285,6 @@ export function flowOf(records: readonly FlowRecord[], opts: FlowOptions, look: 
     });
   }
 
-  // 7. Ribbons: stacked in each node in the order of their far end, so none cross inside a node.
   const labIndex = (lab: string) => labRank.get(nodeKey('lab', lab)) ?? 0;
   const list = [...edges.values()].sort((a, b) =>
     a.stage - b.stage || position.get(a.from)! - position.get(b.from)! || position.get(a.to)! - position.get(b.to)! || labIndex(a.lab) - labIndex(b.lab) || (a.key < b.key ? -1 : 1));
@@ -330,7 +315,6 @@ export function flowOf(records: readonly FlowRecord[], opts: FlowOptions, look: 
   }
   const ribbons = list.map((e) => ribbonBy.get(e.key)!);
 
-  // 8. Threads: every distinct path.
   const threads = new Map<string, Thread>();
   for (const it of items) for (const b of it.bill) {
     const nodesOf = [...it.keys, nodeKey('bill', b.key)];
@@ -351,7 +335,6 @@ export function flowOf(records: readonly FlowRecord[], opts: FlowOptions, look: 
   };
 }
 
-// ---- Tracing -----------------------------------------------------------------------
 
 export interface Trace {
   nodes: Set<string>;
@@ -407,7 +390,6 @@ export function captionOf(flow: Flow, key: string): Caption {
   return { key, names, weight: tr.weight, share: tr.share, conversations: records.size, heaviest };
 }
 
-// ---- Drawing and hit-testing -------------------------------------------------------
 
 /**
  * A ribbon's top edge as a cubic Bezier with horizontal tangents:
@@ -435,7 +417,7 @@ export function bandAt(r: FlowRibbon, x: number): { top: number; bottom: number 
     if (xAt(m) < x) lo = m; else hi = m;
   }
   const t = (lo + hi) / 2;
-  const s = 3 * t * t - 2 * t * t * t; // y runs y0 -> y1 by this, since both of its controls sit at the ends
+  const s = 3 * t * t - 2 * t * t * t;
   const top = r.y0 + (r.y1 - r.y0) * s;
   return { top, bottom: top + r.h0 + (r.h1 - r.h0) * s };
 }
@@ -454,7 +436,6 @@ export function hitFlow(flow: Flow, x: number, y: number, pad = 0): Hit {
   return null;
 }
 
-// ---- The morph ---------------------------------------------------------------------
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
@@ -503,7 +484,6 @@ export function mixFlow(a: Flow, b: Flow, t: number): Flow {
   };
 }
 
-// ---- The keyboard twin -------------------------------------------------------------
 
 export interface StageItem {
   key: string;

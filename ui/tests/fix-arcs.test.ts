@@ -1,6 +1,3 @@
-// The ghost arcs' fix round (B1): a sample that says where the catch goes, out-of-window
-// landings as a talus of ghost beads in the gutter, arcs that leave from the crest and rise
-// with the distance they sail, and a count at every destination.
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { FIELD, HELD, MERGED, resetTargets } from '../lib/field/store';
 import { ARC_LEVELS, ARC_SEGS, BEAM_CAP, CAPTION_PX, GHOSTS, allocate, arcRamp, captionW, ghostCounts, ghostStrokes, ghostSummary, ghostsOf, liftFor, readoutBox, resetGhosts } from '../lib/field/ghosts';
@@ -33,13 +30,11 @@ group('the sample', () => {
       expect(out.reduce((s, n) => s + n, 0)).toBe(Math.min(cap, sizes.reduce((s, n) => s + n, 0)));
       out.forEach((n, d) => { expect(n).toBeLessThanOrEqual(sizes[d]!); });
     }
-    // 237 to a bay, 142 to the pan: 125 and 75.
     expect(allocate([237, 142], 200)).toEqual([125, 75]);
   });
 
   test('a bay sending most to the pan and a few to two bays downstream draws arcs to each, in proportion', () => {
     const items = world(4000, { every: DAY / 40 });
-    // Bay 0 holds every 4th: 1000. Of those, 8 go to bay 1, 60 to bay 2, the rest to the pan.
     const held = range(0, 4000).filter((i) => i % 4 === 0);
     const band = items.map((_, i) => (i % 4 === 0 ? 0 : i % 4 === 1 ? 1 : i % 4 === 2 ? 2 : 3));
     const route = items.map((_, i) => 3);
@@ -52,7 +47,6 @@ group('the sample', () => {
     expect(Math.abs(to(1) - 2)).toBeLessThanOrEqual(1);
     expect(Math.abs(to(2) - 12)).toBeLessThanOrEqual(1);
     expect(Math.abs(to(-1) - 186)).toBeLessThanOrEqual(2);
-    // The counts are of the whole bay.
     expect(g.bays.get(1)).toBe(8);
     expect(g.bays.get(2)).toBe(60);
     expect(g.pan).toBe(932);
@@ -60,7 +54,6 @@ group('the sample', () => {
   });
 
   test('every compartment that would take any gets an arc, however few', () => {
-    // 1,800 kept over five workspaces; the bay holds 600 of ws0..ws3 and 2 of ws4.
     const items = world(2400, { ws: (i) => `ws${i % 5}` });
     const band = items.map((_, i) => (i < 600 ? (i % 5 === 4 ? 1 : 0) : i < 610 && i % 5 === 4 ? 0 : 1));
     for (const arrange of ['ws', 'via', 'by']) {
@@ -74,7 +67,6 @@ group('the sample', () => {
   });
 
   test('a destination\'s unpriced are drawn (they weigh least, so the heaviest alone would hide them)', () => {
-    // Every third unpriced; the bay holds 900.
     const items = world(3000, { every: DAY / 30, nullEvery: 3 });
     const band = items.map((_, i) => (i % 10 < 3 ? 0 : 1));
     const { t } = lay(items, { committed: 1, band, route: items.map(() => 1), stack: 'q' });
@@ -91,14 +83,12 @@ group('the sample', () => {
     const g = ghostsOf(plate, 0);
     const priced = range(0, plate.n).filter((i) => band[i] === 0 && !Number.isNaN(plate.cost[i]!)).sort((a, b) => plate.mass[b]! - plate.mass[a]! || a - b);
     const drawn = new Set(g.i);
-    // The dozen heaviest are all drawn; the drawn reach down to the lightest decile.
     for (const i of priced.slice(0, 12)) expect(drawn.has(i)).toBe(true);
     const rank = new Map(priced.map((i, r) => [i, r]));
     const ranks = Array.from(g.i).filter((i) => rank.has(i)).map((i) => rank.get(i)! / priced.length);
     expect(Math.max(...ranks)).toBeGreaterThan(0.9);
     expect(ranks.filter((r) => r > 0.5).length).toBeGreaterThan(ranks.length * 0.4);
     resetGhosts();
-    // On WHEN the same catch draws its heaviest first.
     const when = lay(items, { committed: 1, band, route: items.map(() => 1), stack: 'q' }).t, w = ghostsOf(when, 0);
     expect(Math.max(...Array.from(w.i).filter((i) => rank.has(i)).map((i) => rank.get(i)! / priced.length))).toBeLessThan(0.3);
   });
@@ -112,7 +102,6 @@ group('the sample', () => {
 });
 
 group('out of the window: a talus of ghost beads in the gutter, and a caption', () => {
-  /** A bay holding the oldest `b` (and the newest `a`); everything held goes to the pan, mostly outside its clock. */
   const split = (a: number, b: number, arrange = 'when', n = 2400) => {
     const items = world(n, { every: DAY / 20 });
     const band = items.map((_, i) => (i < a || i >= n - b ? 0 : 1));
@@ -124,18 +113,14 @@ group('out of the window: a talus of ghost beads in the gutter, and a caption', 
     expect(g.early).toBe(g.edge);
     expect(g.early).toBeGreaterThan(500);
     const out = range(0, g.n).filter((q) => t.at[g.i[q]!]! < k.t0);
-    // (The clock is padded a little: the newest of them land inside it.)
     expect(out.length).toBeGreaterThan(g.n - 8);
-    // Nearest in time first.
     out.sort((p, q) => t.at[g.i[q]!]! - t.at[g.i[p]!]!);
     let lastX = Infinity, lastA = Infinity;
     const cols = new Map<number, number[]>();
     for (const q of out) {
       const x = g.bx[q]!, y = g.by[q]!, r = g.br[q]!;
-      // Small: the gutter's beads are a little smaller than a landing's (2 to 2.5 px), so the talus stays low.
       expect(r).toBeGreaterThanOrEqual(1.5);
       expect(r).toBeLessThanOrEqual(2.5);
-      // Inside the gutter: between its outer edge and the clock's start, clear of both.
       expect(x - r).toBeGreaterThanOrEqual(k.x0 - 28 + 3);
       expect(x + r).toBeLessThanOrEqual(k.x0 - 2);
       expect(y + r).toBeLessThanOrEqual(floor);
@@ -145,17 +130,14 @@ group('out of the window: a talus of ghost beads in the gutter, and a caption', 
       const col = Math.round(x * 10);
       cols.set(col, [...(cols.get(col) ?? []), y]);
     }
-    // A talus, not a ladder: several columns, staggered, tallest at the clock's edge and lower outward, standing on the floor.
     expect(cols.size).toBeGreaterThanOrEqual(5);
     const byOut = [...cols.entries()].sort((p, q) => q[0] - p[0]);
     const tops = byOut.map(([, ys]) => Math.min(...ys));
     expect(Math.min(tops[0]!, tops[1]!)).toBe(Math.min(...tops));
     expect(tops[tops.length - 1]!).toBeGreaterThan(tops[0]! + 10);
     expect(Math.max(...out.map((q) => g.by[q]! + g.br[q]!))).toBeGreaterThan(floor - 1.5);
-    // The oldest is fainter than the nearest, but still there.
     expect(g.a[out[out.length - 1]!]!).toBeLessThan(0.5);
     expect(g.a[out[out.length - 1]!]!).toBeGreaterThan(0.3);
-    // The caption: the whole count, over the talus, starting at the gutter's outer edge.
     const cap = g.labels.find((l) => l.text.endsWith('EARLIER'))!;
     expect(cap.text).toBe(`${g.early} EARLIER`);
     expect(cap.align).toBe('left');
@@ -198,13 +180,11 @@ group('out of the window: a talus of ghost beads in the gutter, and a caption', 
 });
 
 group('the arcs\' geometry', () => {
-  /** A point of arc q at u. */
   const at = (g: ReturnType<typeof ghostsOf>, q: number, u: number): [number, number] => {
     const a = g.arc, o = q * 8, v = 1 - u;
     const f = (k: number) => v * v * v * a[o + k]! + 3 * v * v * u * a[o + k + 2]! + 3 * v * u * u * a[o + k + 4]! + u * u * u * a[o + k + 6]!;
     return [f(0), f(1)];
   };
-  /** Three bays (a mound of 600, 20 beads, a mound of 200) then the pan; bay 0 sends to each. */
   const three = (arrange = 'when') => {
     const items = world(3000, { every: DAY / 25 });
     const band = items.map((_, i) => (i % 5 === 0 ? 0 : i < 400 && i % 5 === 1 ? 1 : i < 1000 && i % 5 === 2 ? 2 : 3));
@@ -231,38 +211,28 @@ group('the arcs\' geometry', () => {
         const x0 = g.arc[q * 8]!, y0 = g.arc[q * 8 + 1]!;
         expect(x0).toBeGreaterThanOrEqual(b.x0);
         expect(x0).toBeLessThanOrEqual(b.x1 + 1);
-        // The plate's drift lies on its side, its foot on the wire: each leaves from there, at its own cost
-        // height (one inside the band of the readouts at the bays' tops leaves just above that band).
         if (b.drift) {
           expect(x0).toBeCloseTo(b.drift.base + 0.5, 3);
           const band = boxes.slice(1), top = Math.min(...band.map((r) => r!.y0)), bottom = Math.max(...band.map((r) => r!.y1));
           const own = t.y[g.i[q]!]!;
           expect(y0).toBeCloseTo(own > top - 3 && own < bottom + 6 ? top - 3 : own, 3);
         }
-        // On the surface there (not inside the body, not floating above it).
         if (!b.drift) {
           const top = Math.min(skyAt(b.sky, x0, b.floor), ...[-1, 0, 1].map((d) => skyAt(b.sky, x0 + d, b.floor)));
           expect(y0).toBeLessThanOrEqual(skyAt(b.sky, x0, b.floor));
           expect(y0).toBeGreaterThanOrEqual(top - 3);
         }
-        // The arc ends on its bead's top.
-        // (One sharing a capped pile's top bead comes down across its top, not on one point.)
         expect(Math.hypot(g.arc[q * 8 + 6]! - g.bx[q]!, g.arc[q * 8 + 7]! - g.by[q]!)).toBeCloseTo(g.br[q]!, 3);
         if (g.own[q]) expect(g.arc[q * 8 + 6]!).toBeCloseTo(g.bx[q]!, 3);
         for (let s = 1; s < 64; s++) {
           const [x, y] = at(g, q, s / 64);
           samples++;
-          // The ceiling: under the nameplates over the bays, the field's top over the pan. (On the plate the
-          // readouts stand at the bays' tops, A4: there the field's top over the bays as well.)
           const ceil = x < t.clock!.x0 - 28 && arrange !== 'plate' ? BAY_TOP - 3 : t.fieldY + 1;
           if (y < ceil - 0.5 && y0 >= ceil) misses++;
           for (const r of boxes) if (x > r!.x0 + 1 && x < r!.x1 - 1 && y > r!.y0 + 1 && y < r!.y1 - 1) misses++;
-          // Over the launching bay, clear of its body once it has left the crest.
           if (!b.drift && x > x0 + 4 && x <= b.x1 && x >= b.x0) { if (y > skyAt(b.sky, x, b.floor) + 0.5) misses++; }
         }
       }
-      // A handful may graze (on the plate an arc from a bay's top to the floor of the next, right of its
-      // readout, has no smooth path clear of it); none in bulk.
       expect(misses / samples).toBeLessThan(arrange === 'plate' ? 0.01 : 0.005);
     });
   }
@@ -282,8 +252,6 @@ group('the arcs\' geometry', () => {
 
   test('the apex rises with the distance sailed: the far sails high, the short hops low', () => {
     const t = three(), g = ghostsOf(t, 0);
-    // Among the arcs into the pan (a hop into a bay downstream lobs over its readout and drops by its
-    // wire, high however short: the readout, not the distance, sets that one).
     const rows = range(0, g.n).filter((q) => g.to[q] === -1).map((q) => {
       const [x0, y0] = at(g, q, 0), [x1, y1] = at(g, q, 1);
       const apex = Math.min(...Array.from({ length: 65 }, (_, k) => at(g, q, k / 64)[1]));
@@ -294,7 +262,6 @@ group('the arcs\' geometry', () => {
     const mean = (xs: typeof rows) => xs.reduce((s, r) => s + r.rise, 0) / xs.length;
     const near = rows.slice(0, quarter), far = rows.slice(-quarter);
     expect(mean(far)).toBeGreaterThan(mean(near) * 1.5);
-    // Nothing flies out of the field band.
     for (let q = 0; q < g.n; q++) for (let s = 0; s <= 32; s++) expect(at(g, q, s / 32)[1]).toBeGreaterThanOrEqual(t.fieldY - 0.5);
   });
 });
@@ -302,14 +269,12 @@ group('the arcs\' geometry', () => {
 group('the stroke', () => {
   test('one smooth grade per arc (faint at the crest, strongest at the landing), and a crowd landing together stays under the beam cap', () => {
     const items = world(3000, { every: DAY / 25 });
-    // Bay 0 holds 600; a third of them land in one day of the pan (a crowd).
     const band = items.map((_, i) => (i % 5 === 0 ? 0 : 1));
     const { t } = lay(items, { committed: 1, band, route: items.map(() => 1), stack: 'q' });
     const g = ghostsOf(t, 0);
     expect(arcRamp(0)).toBeLessThan(0.15);
     expect(arcRamp(1)).toBeCloseTo(1, 6);
     for (let u = 0; u < 1; u += 0.05) expect(arcRamp(u + 0.05)).toBeGreaterThan(arcRamp(u));
-    // Pieces of one arc step up by at most a few of ARC_LEVELS at a time: no visible jumps.
     const s = ghostStrokes(t, g);
     const lv = new Int16Array(g.n * ARC_SEGS);
     for (let b = 0; b < s.arcStart.length - 1; b++) for (let j = s.arcStart[b]!; j < s.arcStart[b + 1]!; j++) lv[s.arcAt[j]!] = (b % ARC_LEVELS) + 1;
@@ -317,8 +282,6 @@ group('the stroke', () => {
       expect(lv[q * ARC_SEGS + k]!).toBeGreaterThanOrEqual(lv[q * ARC_SEGS + k - 1]!);
       expect(lv[q * ARC_SEGS + k]! - lv[q * ARC_SEGS + k - 1]!).toBeLessThanOrEqual(3);
     }
-    // A bundle too crowded to share its ink is thinned, never drawn as nothing: every arc either has ink
-    // enough to show along its landing half, or none at all.
     const drawnArcs = new Set<number>();
     for (const j of s.arcAt) drawnArcs.add(Math.floor(j / ARC_SEGS));
     for (let q = 0; q < g.n; q++) {
@@ -327,7 +290,6 @@ group('the stroke', () => {
       expect(g.w[q]! * 0.42).toBeGreaterThanOrEqual(0.12 - 1e-6);
     }
     expect(drawnArcs.size).toBeGreaterThan(0);
-    // Arcs landing in one 4 px cell share their ink: the sum of their alphas there stays near the cap.
     const cells = new Map<string, number[]>();
     for (let q = 0; q < g.n; q++) { const k = `${Math.round(g.bx[q]! / 4)},${Math.round(g.by[q]! / 4)}`; cells.set(k, [...(cells.get(k) ?? []), q]); }
     const crowd = [...cells.values()].sort((a, b) => b.length - a.length)[0]!;
@@ -353,13 +315,10 @@ group('how many: a count at each destination', () => {
         for (const mesh of sieve.meshes.filter((m) => !m.slot)) {
           resetGhosts();
           const g = ghostsOf(t, mesh.n - 1);
-          // The lift note's numbers, in its order, are ghostCounts'.
-          // Every ghost bead inside the field band (never up in the assay strip).
           for (let q = 0; q < g.n; q++) {
             expect([stack, arrange, g.by[q]! - g.br[q]! >= t.fieldY - 0.01]).toEqual([stack, arrange, true]);
             expect(g.by[q]! + g.br[q]!).toBeLessThanOrEqual(t.fieldY + t.fieldH + 0.01);
           }
-          // No two counts overlap, and an edge's caption stands clear of the pan's grains beside it.
           const boxes = g.labels.map((l) => { const w = captionW(l.text), x = l.align === 'left' ? l.x : l.align === 'right' ? l.x - w : l.x - w / 2; return [x, l.y - CAPTION_PX, x + w, l.y] as const; });
           boxes.forEach((a, p) => boxes.forEach((b, q) => { if (p < q) expect([stack, arrange, a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]]).toEqual([stack, arrange, false]); }));
           g.labels.forEach((l, p) => {
@@ -373,7 +332,6 @@ group('how many: a count at each destination', () => {
           });
           const said = [...mesh.liftNote.matchAll(/(\d+) to /g)].map((m) => Number(m[1]));
           expect([stack, mesh.n, ghostCounts(g).map((c) => c.n)]).toEqual([stack, mesh.n, said]);
-          // Each is on the canvas: `+N` over a bay downstream; the pan's as `+N`, or as its edge's caption when all lie past it.
           for (const { to, n } of ghostCounts(g)) {
             const mine = g.labels.filter((l) => l.to === to);
             if (to >= 0) {
@@ -389,7 +347,6 @@ group('how many: a count at each destination', () => {
                 expect(overlap).toBe(false);
               }
             } else if (arrange !== 'when' && arrange !== 'plate') {
-              // On the compartments the pan's count is its piles', each over its own (no total beside them).
               expect(mine.length).toBe(0);
               const piles = g.labels.filter((l) => l.to <= -4).reduce((s, l) => s + Number(l.text.slice(1).replace(/,/g, '')), 0);
               expect([stack, arrange, piles]).toEqual([stack, arrange, n]);
@@ -397,8 +354,6 @@ group('how many: a count at each destination', () => {
               const texts = mine.map((l) => l.text);
               expect(texts.includes(`+${n}`) || texts.includes(`${n} EARLIER`) || texts.includes(`${n} LATER`)).toBe(true);
               const plus = mine.find((l) => l.text === `+${n}`);
-              // By the pan's landings (R8, which replaced "at the field's top"): near the middle of where
-              // they come down, clear of every grain; or over its edge's caption when nearly all lie past it.
               if (plus) {
                 expect(plus.y).toBeGreaterThan(t.fieldY);
                 const cap = mine.find((l) => / (EARLIER|LATER)$/.test(l.text));

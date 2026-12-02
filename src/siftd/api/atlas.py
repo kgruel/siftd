@@ -42,13 +42,12 @@ import hashlib
 import json
 import logging
 import os
-import sqlite3
 import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 if TYPE_CHECKING:
     import numpy as np
@@ -57,27 +56,20 @@ _logger = logging.getLogger(__name__)
 
 METHOD = "knn-force"
 LAYOUT_VERSION = 1
-NEIGHBOURS = 15  # the layout's kNN graph
+NEIGHBOURS = 15
 EPOCHS = 200
 SEED = 0
-NN = 3  # non-kin neighbours sent per grain
-SAMPLE_TERMS_FROM = 50  # members nearest each place's centroid whose first chunks name it
-#: A cold survey of at most this many grains runs on the request (590 take about a second).
+NN = 3
+SAMPLE_TERMS_FROM = 50
 SYNC_LIMIT = 2000
-#: More than this share of grains placed later, and the sheet is surveyed afresh.
 RESURVEY_SHARE = 0.25
 BASIS = "conversation-mean-centred"
-#: A neighbour this close to the conversation, or to a nearer neighbour, is a copy of it
-#: (measured: 2 pairs of 590 on a real archive, both the same session stored twice).
 DUPLICATE_AT = 0.99
 HINT_EMBED = "siftd embed"
 HINT_REBUILD = "siftd embed --rebuild"
-_FORMAT = 1  # of the cache files; a different value is ignored and recomputed
+_FORMAT = 1
 
 
-# ---------------------------------------------------------------------------
-# Results
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -132,9 +124,6 @@ class Related:
     duplicates: int = 0
 
 
-# ---------------------------------------------------------------------------
-# Caches
-# ---------------------------------------------------------------------------
 
 _LOCK = threading.RLock()
 _KEY_LOCKS: dict[str, threading.Lock] = {}
@@ -179,9 +168,6 @@ def _write_atomic(path: Path, write) -> None:
         _logger.warning("could not write the atlas cache file %s", path, exc_info=True)
 
 
-# ---------------------------------------------------------------------------
-# Who may see what
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -222,9 +208,6 @@ def _ground(db: Path, owner: str | None) -> _Ground:
     return ground
 
 
-# ---------------------------------------------------------------------------
-# Layer 1: vectors
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -243,7 +226,7 @@ class _Vectors:
 
 @dataclass
 class _IndexInfo:
-    status: str  # ready | building | no_index | empty | needs_rebuild
+    status: Literal["ready", "building", "no_index", "empty", "needs_rebuild"]
     meta: dict[str, str] = field(default_factory=dict)
     vectors: _Vectors | None = None
 
@@ -269,15 +252,11 @@ def _read_index(embed: Path, *, background: bool = False) -> _IndexInfo:
         key = _vectors_key(embed, meta)
         with _LOCK:
             hit = _VECTORS.get(key)
-        if hit is not None:
-            try:
-                if hit.fingerprint == index_fingerprint(conn):
-                    return _IndexInfo("ready", meta, hit)  # read as it was when this fingerprint was last seen
-            except sqlite3.OperationalError:
-                pass  # the chunks table changed shape; the check below says how
         if not chunks_readable(conn):
             return _IndexInfo("needs_rebuild", meta)
         fp = index_fingerprint(conn)
+        if hit is not None and hit.fingerprint == fp:
+            return _IndexInfo("ready", meta, hit)
         if not has_chunks(conn):
             return _IndexInfo("empty", meta)
         cached = hit is not None or _cache_file(f"atlas-vectors-{key}.npz").exists()
@@ -379,9 +358,6 @@ def _load_vectors_file(path: Path, key: str) -> _Vectors | None:
         return None
 
 
-# ---------------------------------------------------------------------------
-# An owner's view of the vectors
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -419,9 +395,11 @@ def _view(vectors: _Vectors, ground: _Ground) -> _View:
     return view
 
 
-# ---------------------------------------------------------------------------
-# Layer 2: the survey
-# ---------------------------------------------------------------------------
+
+
+class _SurveyBasis(NamedTuple):
+    vector_fingerprint: tuple
+    ground_digest: str
 
 
 @dataclass
@@ -436,10 +414,10 @@ class _Survey:
     y: list[float]
     cluster: list[int]
     later: list[bool]
-    nn: list[list[int]]  # per grain, indices into ids
+    nn: list[list[int]]
     nn_score: list[list[float]]
     places: list[dict]
-    basis: list  # (vectors fingerprint, ground digest) the record was last brought up to
+    basis: _SurveyBasis | None = None
     format: int = _FORMAT
 
     @property
@@ -459,6 +437,9 @@ def _load_survey_file(key: str) -> _Survey | None:
         data = json.loads(path.read_text())
         if data.get("format") != _FORMAT:
             return None
+        if (basis := data.pop("basis", None)):
+            vector_fingerprint, ground_digest = basis
+            data["basis"] = _SurveyBasis(tuple(vector_fingerprint), ground_digest)
         return _Survey(**data)
     except (OSError, ValueError, TypeError):
         _logger.warning("ignoring an unreadable atlas survey file %s", path, exc_info=True)
@@ -511,7 +492,6 @@ def _cold_survey(view: _View, db: Path, embed: Path, owner: str | None, key: str
     Y = maths.orient(maths.force_layout(maths.pca_2d(M), nb, sc, epochs=EPOCHS, seed=SEED))
     Y = np.round(Y, 4)
     labels = maths.kmeans(M, maths.place_count(n), seed=SEED)
-    # The datum: measured on every grain up to 2,000, on 2,000 evenly spaced beyond.
     rows = maths.sample_rows(n)
     kept = round(maths.neighbours_kept(nb[rows, :10], maths.nearest_2d(Y, 10, rows)), 2)
     places = _survey_places(view, M, Y, labels, db, embed)
@@ -530,7 +510,6 @@ def _cold_survey(view: _View, db: Path, embed: Path, owner: str | None, key: str
         nn=[[int(v) for v in row] for row in nn],
         nn_score=[[round(float(v), 6) if np.isfinite(v) else -2.0 for v in row] for row in nn_score],
         places=places,
-        basis=[],
     )
     _logger.info("atlas: surveyed %d grains in %.1f s", n, time.perf_counter() - started)
     return survey
@@ -559,9 +538,6 @@ def _survey_places(view: _View, M, Y, labels, db: Path, embed: Path) -> list[dic
         order = rows[np.lexsort((rows, -(M[rows] @ centroid)))]
         nearest[c] = [int(r) for r in order]
 
-    # Named from the members nearest each centroid, by their first exchange chunks
-    # (the first holds the opening prompt; reading openings from the main database
-    # instead costs seconds on a large archive and adds nothing).
     sample = [ids[r] for c in range(k) for r in nearest[c][:SAMPLE_TERMS_FROM]]
     conn = open_database(db, read_only=True)
     try:
@@ -628,8 +604,6 @@ def _place_name(
     A place with neither falls back to its largest workspace's leaf, then its
     harness: words that are really in those conversations, never a number.
     """
-    # Candidates in order: its terms, then its largest workspace's leaf, then its harness.
-    # A word that holds, or is held in, one already chosen would say it twice.
     def same(a: str, b: str) -> bool:
         a, b = a.replace("_", "-"), b.replace("_", "-")
         return a in b or b in a
@@ -706,8 +680,6 @@ def _extend(survey: _Survey, view: _View, db: Path, owner: str | None) -> _Surve
         for r in rows:
             later[int(r)] = True
 
-    # Neighbours: the old lists carried over, a new grain's computed in full, and each
-    # old list offered the new grains (and recomputed whole if it lost a member).
     kin = _kin_rows(db, ids, owner)
     nn = np.full((len(ids), NN), -1, dtype=np.int64)
     score = np.full((len(ids), NN), -np.inf, dtype=np.float32)
@@ -735,7 +707,7 @@ def _extend(survey: _Survey, view: _View, db: Path, owner: str | None) -> _Surve
         x=[float(v) for v in x], y=[float(v) for v in y], cluster=[int(v) for v in labels], later=later,
         nn=[[int(v) for v in row] for row in nn],
         nn_score=[[round(float(v), 6) if np.isfinite(v) else -2.0 for v in row] for row in score],
-        places=survey.places, basis=[],
+        places=survey.places,
     )
 
 
@@ -747,7 +719,7 @@ def _nn_rows(M, rows, cols, kin, nn, score, block: int = 1024) -> None:
         chunk = rows[start:start + block]
         S = M[chunk] @ M[cols].T
         for r, i in enumerate(chunk):
-            S[r, i] = -np.inf  # cols is every row, so a row's own column is its index
+            S[r, i] = -np.inf
             if (others := kin.get(int(i))):
                 S[r, others] = -np.inf
         take = min(NN, S.shape[1])
@@ -776,7 +748,6 @@ def _offer(M, rows, fresh, kin, nn, score) -> None:
             for i in kin.get(int(j), ()):
                 if where[i] >= 0:
                     S[where[i], c] = -np.inf
-        # Only a row whose best new score beats its worst kept one changes.
         worst = score[rows, -1]
         for r in np.flatnonzero(S.max(axis=1) > worst):
             i = int(rows[r])
@@ -794,7 +765,7 @@ def _standing_survey(
 ) -> _Survey | None:
     """The survey for ``view``: kept, extended, or surveyed afresh. None while a cold survey is being built."""
     key = _survey_key(vectors.key, owner)
-    basis = [list(vectors.fingerprint), ground.digest]
+    basis = _SurveyBasis(vectors.fingerprint, ground.digest)
     with _key_lock(f"s:{key}"):
         with _LOCK:
             survey = _SURVEYS.get(key)
@@ -810,7 +781,7 @@ def _standing_survey(
             survey.basis = basis
             if survey.placed_later > RESURVEY_SHARE * len(survey.ids):
                 if len(view.ids) > SYNC_LIMIT:
-                    _start_build(key, view, db, embed, owner, basis)  # the extended sheet stands meanwhile
+                    _start_build(key, view, db, embed, owner, basis)
                 else:
                     survey = _cold_survey(view, db, embed, owner, key)
                     survey.basis = basis
@@ -822,7 +793,7 @@ def _standing_survey(
         return survey
 
 
-def _start_build(key: str, view: _View, db: Path, embed: Path, owner: str | None, basis: list) -> None:
+def _start_build(key: str, view: _View, db: Path, embed: Path, owner: str | None, basis: _SurveyBasis) -> None:
     """Survey cold in a background thread; the next request after it finishes is served from it."""
     with _LOCK:
         running = _BUILDS.get(key)
@@ -854,9 +825,6 @@ def survey_building() -> bool:
         return any(t.is_alive() for t in _BUILDS.values())
 
 
-# ---------------------------------------------------------------------------
-# GET /api/v1/atlas
-# ---------------------------------------------------------------------------
 
 
 def _empty_count(db: Path, ground: _Ground, view: _View | None) -> int:
@@ -885,7 +853,7 @@ def _index_block(info: _IndexInfo, ground: _Ground, view: _View | None, db: Path
         return None
     meta = info.meta
     dimension = meta.get("dimension")
-    unknown = view is None and info.status == "building"  # not counted yet: null, not 0
+    unknown = view is None and info.status == "building"
     return {
         "built_at": meta.get("built_at"),
         "model": meta.get("model"),
@@ -933,7 +901,6 @@ def get_atlas(
     from siftd.api.stats import db_witness
 
     key = _survey_key(vectors.key, owner)
-    # Any write to the database can give an empty conversation an exchange (the count in `index`).
     basis = (vectors.fingerprint, ground.digest, db_witness(db))
     with _LOCK:
         cached = _ANSWERS.get(key)
@@ -978,9 +945,6 @@ def _compose(survey: _Survey, info: _IndexInfo, ground: _Ground, view: _View, db
     )
 
 
-# ---------------------------------------------------------------------------
-# GET /api/v1/conversations/{id}/related
-# ---------------------------------------------------------------------------
 
 
 def related_conversations(
@@ -1046,7 +1010,6 @@ def related_conversations(
     for j in order:
         if len(kept) == n or not np.isfinite(scores[j]):
             break
-        # A copy of the conversation, or of a nearer neighbour, is collapsed into it.
         if scores[j] >= DUPLICATE_AT or any(float(view.centred[j] @ view.centred[k]) >= DUPLICATE_AT for k in kept):
             duplicates += 1
             continue

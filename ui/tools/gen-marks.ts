@@ -1,6 +1,3 @@
-// Writes marks.contract from lib/marks.ts, so the view draws each service's and
-// lab's mark from a literal path and the two can never disagree:
-//   bun tools/gen-marks.ts          (tests/marks.test.ts fails when it is stale)
 import { HARNESS_MARKS, VENDOR_MARKS, type Mark } from '../lib/marks';
 
 export function marksContract(): string {

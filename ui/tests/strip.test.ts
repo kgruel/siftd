@@ -2,17 +2,14 @@ import { expect, test } from 'bun:test';
 import { fitShares, moreWidth, shareWidth, STRIP } from '../lib/sift';
 import { layoutTable, PAD } from '../lib/table';
 
-// The assay strip shows only whole shares, then one `+N`: never a partial word or a sliced mark.
 type Share = Parameters<typeof shareWidth>[0];
 const share = (name: string, count: number, token = `via:${name.toLowerCase()}`): Share =>
   ({ token, mark: name.toLowerCase(), name, count, pct: '', ore: 'ink', on: false });
-// The archive's make-up (Wave 1 captures), and a 20,000-conversation one with five services and `other`.
 const realVia = [share('Claude Code', 325), share('Codex CLI', 120), share('Antigravity', 60), share('Pi', 9), share('Aider', 4)];
 const realBy = [share('Anthropic', 323, 'by:anthropic'), share('OpenAI', 130, 'by:openai'), share('Google', 52, 'by:google'), share('Unknown', 13, 'by:unknown'), share('DeepSeek', 3, 'by:deepseek')];
 const bigVia = [share('Claude Code', 12279), share('Codex CLI', 4846), share('Antigravity', 1902), share('Pi', 690), share('Gemini CLI', 210), share('other', 73, '')];
 const bigBy = [share('Anthropic', 12120, 'by:anthropic'), share('OpenAI', 5036, 'by:openai'), share('Google', 1973, 'by:google'), share('Unknown', 871, 'by:unknown')];
 
-/** What the strip draws for a fit, by ShareLine's own lengths: each line's width, and the two together. */
 function drawn(via: Share[], by: Share[], f: ReturnType<typeof fitShares>) {
   const line = (shares: Share[], k: number, more: number) => {
     if (shares.length === 0) return 0;
@@ -54,7 +51,6 @@ test('the lines take turns, keep their largest, and say how many names are left'
 });
 
 test('`other` folds into the +N with the names it holds', () => {
-  // Five named and `other` holding three more services: hiding the last two named leaves 2 + 3.
   const f = fitShares(bigVia, bigBy, 1000, { via: 8, by: 4 });
   expect(f.viaShown).toBeLessThan(bigVia.length);
   const namedShown = bigVia.slice(0, f.viaShown).filter((s) => s.token !== '').length;
@@ -76,7 +72,6 @@ test('at every pan from a 900 px window with six meshes to 1920 px, what is draw
         const geo = layoutTable({ width, height: 900, committed, drafting: false, openId: '', arrange: 'when', items: [], band: [], offset: 0, epoch: 0 }).geo;
         const room = geo.panW - 2 * PAD;
         const f = fitShares([...via], [...by], room, names);
-        // Whole shares only, a +N for whatever is left, and the lot inside the pan's room.
         expect(drawn([...via], [...by], f)).toBeLessThanOrEqual(room);
         expect(f.viaMore > 0).toBe(f.viaShown < via.length);
         expect(f.byMore > 0).toBe(f.byShown < by.length);

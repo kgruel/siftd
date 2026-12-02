@@ -1,7 +1,3 @@
-// The service and lab marks on a canvas: lib/marks.ts holds them as SVG path data
-// (a 24 px box, fill = currentColor); a canvas has no Path2D here, so each path is
-// read once into absolute moves, lines and cubic curves (arcs and quadratics become
-// cubics) and replayed into the context at any size.
 import { HARNESS_MARKS, VENDOR_MARKS, type Mark } from '../marks';
 
 type Op = ['M', number, number] | ['L', number, number] | ['C', number, number, number, number, number, number] | ['Z'];
@@ -10,7 +6,6 @@ export interface Glyph { ops: Op[]; evenodd: boolean }
 
 const NUMBER = /[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g;
 
-/** An SVG arc (endpoint form) as cubic Beziers, by the SVG spec's centre conversion. */
 function arcToCubics(x1: number, y1: number, rx: number, ry: number, phiDeg: number, large: boolean, sweep: boolean, x2: number, y2: number): Op[] {
   if (rx === 0 || ry === 0) return [['L', x2, y2]];
   const phi = (phiDeg * Math.PI) / 180;
@@ -60,8 +55,8 @@ export function parsePath(d: string): Op[] {
   const out: Op[] = [];
   const re = /([MmLlHhVvCcSsQqTtAaZz])([^MmLlHhVvCcSsQqTtAaZz]*)/g;
   let x = 0, y = 0, sx = 0, sy = 0;
-  let lastC: [number, number] | null = null; // the last cubic's second control, for S
-  let lastQ: [number, number] | null = null; // the last quadratic's control, for T
+  let lastC: [number, number] | null = null;
+  let lastQ: [number, number] | null = null;
   for (let m; (m = re.exec(d)); ) {
     const cmd = m[1]!;
     const n = (m[2]!.match(NUMBER) ?? []).map(Number);

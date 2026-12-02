@@ -1,6 +1,3 @@
-// Note 4, from the requirements: above 1,200 kept the pan is a stacked horizon by lab with the
-// costliest as jewels; the loupe over it reveals every real grain of its span; nothing rests
-// below the stage floor, in any arrangement, at any size.
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { HORIZON_FILL, JEWELS_MAX, JEWELS_MIN, NORMAL, type Item } from '../lib/table';
 import { FIELD, HELD, JEWEL, MERGED, type Targets } from '../lib/field/store';
@@ -64,7 +61,6 @@ group('the jewels', () => {
         expect(t.f[i]! & MERGED).toBe(0);
         expect(t.y[i]! + t.r[i]!).toBeLessThanOrEqual(body.base - crestAt(body, t.x[i]!) + 0.01);
         expect(t.y[i]! - t.r[i]!).toBeGreaterThanOrEqual(t.fieldY - 1e-3);
-        // Near its true time.
         expect(Math.abs(t.x[i]! - xOf(k, t.at[i]!))).toBeLessThanOrEqual(12.5);
       }
       for (let a = 0; a < jewels.length; a++) for (let b = a + 1; b < jewels.length; b++) {
@@ -80,7 +76,6 @@ group('the jewels', () => {
     const jewels = keptJewels(t), priced = range(0, 2000).filter((i) => items[i]!.cost !== null);
     expect(priced.length).toBeGreaterThan(jewels.length);
     expect(jewels.every((i) => items[i]!.cost !== null)).toBe(true);
-    // Almost nothing priced: the priced all become jewels, then the unpriced by tokens.
     const sparse = world(2000, { every: DAY / 100, nullEvery: 1 });
     sparse[5]!.cost = 3; sparse[900]!.cost = 40;
     const s = targets(sparse), sj = keptJewels(s);
@@ -100,7 +95,6 @@ group('the jewels', () => {
     }
   });
 
-  // A bulk import: 1,500 conversations within two hours, one old one 60 days back, so the whole cluster is a few px wide.
   const clustered = (): Item[] => {
     const items = world(1501, { every: 4000 });
     items[1500]!.at = NOW - 60 * DAY; items[1500]!.ended = items[1500]!.at + 600_000;
@@ -154,7 +148,6 @@ group('merged grains and the strata', () => {
       }
       expect(peak).toBeLessThanOrEqual(t.fieldH * HORIZON_FILL + 1e-3);
       expect(peak).toBeGreaterThan(0);
-      // The commonest lab (anthropic here) lowest.
       expect(body.ore[0]).toBe(0);
       expect(body.base).toBe(t.fieldY + t.fieldH);
     }
@@ -194,7 +187,6 @@ group('the loupe over the horizon', () => {
       const p = t.pitch;
       for (const i of kept) {
         const tx = xOf(k, t.at[i]!);
-        // Well inside the span: shown. Well outside it: not.
         if (Math.abs(tx - fx) <= half - 2 * p) expect([fx, i, seen.has(i)]).toEqual([fx, i, true]);
         if (Math.abs(tx - fx) > half + 2 * p) expect([fx, i, seen.has(i)]).toEqual([fx, i, false]);
       }
@@ -217,7 +209,6 @@ group('the loupe over the horizon', () => {
     resetLens();
     const r = reveal(t, cx, m), seen = new Set(Array.from(r.i.subarray(0, r.n)));
     expect(seen.size).toBe(r.n);
-    // Every conversation of the cluster whose time is within the span is among them.
     const missing = range(0, 1500).filter((i) => Math.abs(xOf(k, t.at[i]!) - cx) <= LOUPE_R / m - 2 * t.pitch && !seen.has(i));
     expect(missing).toEqual([]);
     expect(r.n).toBeGreaterThan(1000);
@@ -250,7 +241,6 @@ group('the loupe over the horizon', () => {
           const q2 = at.get(prev.i[q]!);
           if (q2 === undefined) continue;
           both++;
-          // The same bead keeps its height, and its x slides by at most the magnification a pixel.
           expect(next.y[q2]!).toBeCloseTo(prev.y[q]!, 3);
           expect(Math.abs(next.x[q2]! - prev.x[q]!)).toBeLessThanOrEqual(m + 1.5);
         }
@@ -270,7 +260,6 @@ group('the loupe over the horizon', () => {
         const got = pick(t, px, py), r = reveal(t, px, m);
         let best = -1, bestD = LOUPE_R * LOUPE_R;
         for (let q = 0; q < r.n; q++) {
-          // A bead in the pane's edge strip is shown but not ringed: the reticle would cross the edge (N4).
           if (r.x[q]! < r.x0 + PANE_CLEAR || r.x[q]! > r.x1 - PANE_CLEAR) continue;
           const d = (r.x[q]! - px) ** 2 + (r.y[q]! - py) ** 2;
           if (d < bestD || (d === bestD && r.i[q]! < best)) { bestD = d; best = r.i[q]!; }
@@ -280,7 +269,6 @@ group('the loupe over the horizon', () => {
       }
     }
     expect(picked).toBeGreaterThan(10);
-    // Outside the band nothing is revealed: a pointer under the floor picks nothing here.
     resetLens();
     expect(pick(t, (k.x0 + k.x1) / 2, t.fieldY + t.fieldH + 40)).toBe(-1);
   });
@@ -302,7 +290,6 @@ group('nothing rests below the stage floor', () => {
             const strayed: number[] = [];
             for (let i = 0; i < t.n; i++) {
               if (!Number.isFinite(t.x[i]!) || !Number.isFinite(t.y[i]!)) { strayed.push(i); continue; }
-              // Grains parked off the table's top-left (the strip's chips) and held ones are placed by their own rules.
               if (t.y[i]! < 0) continue;
               if (t.y[i]! > floor + 1e-3) strayed.push(i);
             }

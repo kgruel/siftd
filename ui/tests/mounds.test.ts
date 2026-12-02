@@ -1,5 +1,3 @@
-// The heap at a normal count: beads poured into mounds (lib/table.ts, placeMounds), and
-// how a swarm's thread is kept for the draw (one streak, a beaded string in flight).
 import { describe as group, expect, test } from 'bun:test';
 import {
   BEADS, BEAD_GAP, BEAD_MIN_SCALE, BUNCH, CREST_AIR, GAP_JITTER, NORMAL, SWARM_AIR, layoutTable, type Item, type TableInput,
@@ -10,24 +8,20 @@ const HOUR = 3_600_000, DAY = 24 * HOUR;
 const NOW = Date.parse('2026-11-28T12:00:00Z');
 const ORES: Record<string, string> = { anthropic: 'ore.clay', openai: 'ore.jade', google: 'ore.lapis' };
 
-/** A conversation at `at`, of `vendor`, `tokens` big. */
 function item(id: string, at: number, vendor = 'anthropic', tokens = 1000, over: Partial<Item> = {}): Item {
   return {
     id, at, ended: at + HOUR, name: 'ws', harness: 'claude_code', vendor, tokens, cost: 1, ore: ORES[vendor]!, parent: '', kin: '', errors: 0, ...over,
   };
 }
 
-/** Deterministic noise in [0, 1). */
 const noise = (k: number) => ((Math.sin(k * 12.9898) * 43758.5453) % 1 + 1) % 1;
 
-/** `n` conversations, newest first, spread round `centres` (ms) with a spread of `spread` ms. */
 function busy(n: number, centres: number[], spread: number, vendors = ['anthropic', 'anthropic', 'openai', 'google']): Item[] {
   return Array.from({ length: n }, (_, k) => item(
     `b${String(k).padStart(4, '0')}`, centres[k % centres.length]! + (noise(k) - 0.5) * spread, vendors[k % vendors.length]!, [500, 2000, 8000, 60000][k % 4]!,
   )).sort((a, b) => b.at - a.at);
 }
 
-/** A swarm: a parent and `kids` sub-agents spawned a minute apart after it. */
 function swarm(id: string, at: number, kids: number, vendor = 'anthropic'): Item[] {
   return [
     item(id, at, vendor, 90_000),
@@ -46,7 +40,6 @@ function lay(items: Item[], over: Partial<TableInput> = {}) {
   return { table, g, items: sorted, field, top: table.geo.fieldY, floor: table.geo.fieldY + table.geo.fieldH };
 }
 
-/** Where a conversation's start falls on the clock. */
 const timeX = (g: Targets, at: number) => g.clock!.x0 + ((at - g.clock!.t0) / (g.clock!.t1 - g.clock!.t0)) * (g.clock!.x1 - g.clock!.x0);
 const gapOf = (g: Targets, a: number, b: number) => Math.hypot(g.x[a]! - g.x[b]!, g.y[a]! - g.y[b]!) - g.r[a]! - g.r[b]!;
 const strandOf = (g: Targets, i: number) => Array.from(g.strand.slice(g.strandStart[g.strandOf[i]!]!, g.strandStart[g.strandOf[i]! + 1]!));
@@ -62,11 +55,9 @@ group('mounds at a normal count', () => {
 
   test('the tallest crest fits under the band with air above; a crowded field shrinks the beads, never below half', () => {
     for (const n of [80, 500, NORMAL]) {
-      // All within two hours of three weeks (the clock refits to what is kept): the tallest pile a normal count can make.
       const anchors = [item('first', NOW - 21 * DAY), item('last', NOW)];
       const { g, field, top, floor } = lay([...busy(n - 2, [NOW - 2 * DAY], 2 * HOUR), ...anchors]);
       for (const i of field) {
-        // Diamonds' tips reach 1.2 r.
         expect(g.y[i]! - g.r[i]! * (g.f[i]! & DIAMOND ? 1.2 : 1)).toBeGreaterThanOrEqual(top + CREST_AIR - 0.01);
         expect(g.y[i]! + g.r[i]!).toBeLessThanOrEqual(floor);
       }
@@ -74,7 +65,6 @@ group('mounds at a normal count', () => {
       expect(scale).toBeGreaterThanOrEqual(BEAD_MIN_SCALE - 1e-6);
       if (n === 80) expect(scale).toBe(1);
       if (n === NORMAL) expect(scale).toBeLessThan(1);
-      // One scale for all: every bead is its class's size at that scale.
       for (const i of field) expect((BEADS as readonly number[]).includes(Math.round((g.r[i]! * 2 / scale) * 100) / 100)).toBe(true);
     }
   });
@@ -92,12 +82,9 @@ group('mounds at a normal count', () => {
     const { g, field, floor } = lay(busy(240, [NOW - 2 * DAY], HOUR / 2, ['anthropic']));
     const xs = field.map((i) => g.x[i]!), height = Math.max(...field.map((i) => floor - g.y[i]!));
     const width = Math.max(...xs) - Math.min(...xs);
-    // Wider than it is tall, though every bead started within half an hour (about 1 px of the clock).
     expect(width).toBeGreaterThan(1.4 * height);
-    // No column: the crest is never a stack of beads one over another.
     const crest = field.reduce((a, b) => (g.y[a]! < g.y[b]! ? a : b));
     expect(field.filter((i) => Math.abs(g.x[i]! - g.x[crest]!) < 1).length).toBeLessThanOrEqual(3);
-    // Rounded: the top tenth of the height spans more than one bead.
     const cap = field.filter((i) => floor - g.y[i]! > 0.9 * height);
     expect(Math.max(...cap.map((i) => g.x[i]!)) - Math.min(...cap.map((i) => g.x[i]!)) + 0.001).toBeGreaterThan(0);
   });
@@ -105,7 +92,6 @@ group('mounds at a normal count', () => {
   test('no lattice: beads of one size never stand one over another in columns', () => {
     const items = Array.from({ length: 150 }, (_, k) => item(`e${k}`, NOW - DAY + (noise(k) - 0.5) * 3 * HOUR, 'anthropic', 1000)).sort((a, b) => b.at - a.at);
     const { g, field } = lay(items);
-    // A grid stacks nearly every bead straight over the one below; a pour nests each in a pocket.
     let over = 0;
     for (const a of field) for (const b of field) if (a !== b && Math.abs(g.x[a]! - g.x[b]!) < 1.5 && g.y[a]! < g.y[b]! && g.y[b]! - g.y[a]! < 2.5 * g.r[a]! + BEAD_GAP + GAP_JITTER) over++;
     expect(over).toBeLessThan(field.length * 0.1);
@@ -138,15 +124,11 @@ group('a swarm at a normal count', () => {
     const bunch = strandOf(g, p);
     expect(bunch).toHaveLength(39);
     expect(bunch[0]).toBe(p);
-    // At the foot: nothing of its swarm rests lower.
     expect(Math.max(...bunch.map((i) => g.y[i]! + g.r[i]!))).toBeLessThanOrEqual(g.y[p]! + g.r[p]! + 1);
-    // One lump: every child within a gap of another bead of its swarm.
     for (const i of bunch.slice(1)) expect(Math.min(...bunch.filter((o) => o !== i).map((o) => gapOf(g, i, o)))).toBeLessThan(BEAD_GAP + GAP_JITTER + 1);
-    // Tapered: the lowest quarter of its height is wider than the highest quarter.
     const lo = Math.min(...bunch.map((i) => g.y[i]!)), hi = Math.max(...bunch.map((i) => g.y[i]!));
     const span = (sel: number[]) => Math.max(...sel.map((i) => g.x[i]!)) - Math.min(...sel.map((i) => g.x[i]!));
     expect(span(bunch.filter((i) => g.y[i]! > hi - (hi - lo) / 4))).toBeGreaterThan(span(bunch.filter((i) => g.y[i]! < lo + (hi - lo) / 4)));
-    // Not a ribbon: far more than three columns.
     expect(new Set(bunch.map((i) => Math.round(g.x[i]!))).size).toBeGreaterThan(12);
   });
 
@@ -161,9 +143,7 @@ group('a swarm at a normal count', () => {
     const { g, items } = lay(field());
     const p = items.findIndex((c) => c.id === 'big');
     const bunch = strandOf(g, p), width = Math.max(...bunch.map((i) => g.x[i]!)) - Math.min(...bunch.map((i) => g.x[i]!));
-    // It would rather stand at the mound's foot than on its crest (REPOSE_BUNCH), so it moves aside.
     expect(Math.abs(g.x[p]! - timeX(g, items[p]!.at))).toBeLessThan(3 * width);
-    // Alone, it stands on its minute.
     const alone = lay(swarm('solo', NOW - 2 * DAY, 20));
     const q = alone.items.findIndex((c) => c.id === 'solo');
     expect(Math.abs(alone.g.x[q]! - timeX(alone.g, alone.items[q]!.at))).toBeLessThanOrEqual(1);
@@ -184,7 +164,6 @@ group('a swarm at a normal count', () => {
     const p = sorted.findIndex((c) => c.id === 'pl');
     const strand = strandOf(g, p).map((i) => sorted[i]!.id);
     expect(strand).toEqual(['pl', ...Array.from({ length: 6 }, (_, k) => `plk${k}`)]);
-    // The comb is the plate's device at rest; at a normal count it is drawn only when lit.
     expect(Array.from(g.tethers)).toEqual([]);
   });
 });

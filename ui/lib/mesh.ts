@@ -1,20 +1,3 @@
-// A mesh is one test a conversation passes or is held by. Its written form is
-// one token, the same in the address bar, the field and the stack:
-//   sqlite migration     full text (quote a phrase)
-//   ws:siftd  in:siftd   in that workspace
-//   via:claude_code      made with that harness (also harness:)
-//   by:openai            a model from that lab (its key, or the start of its name)
-//   model:fable  tag:review  #review
-//   7d  24h  2w          started within
-//   on:2026  on:2026-Q4  on:2026-11  on:2026-W47  on:2026-11-20
-//   2026-11  2026-W47  2026-11-20     the same, the three unambiguous ones bare
-//   $>5  $<1  tokens:>1m  turns:>10
-//   is:subagent  is:root  has:error  has:agents
-//   tool:edit  failed:edit  shell:vcs  branch:main  agent:explore
-//   on:2026-11-10..2026-11-17  on:2026-11-27T13:45..18:15   a span of days or minutes
-//   at:22  at:21-02  dow:mon  dow:weekend                  the hour of the day, the day of the week
-//   ~migration plan                                       near that meaning (asks the server, once)
-// A leading "-" turns any of them over: it keeps what it would have held.
 import { dayKey } from './format';
 import { readAtlasToken, type AtlasToken } from './atlas/mesh';
 import { HARNESS_MARKS, VENDOR_MARKS, vendorMark } from './marks';
@@ -26,10 +9,6 @@ const SPAN_NAME: Record<string, string> = { h: 'hour', d: 'day', w: 'week', m: '
 const SCALE: Record<string, number> = { '': 1, k: 1e3, m: 1e6, b: 1e9 };
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-// ---- The calendar -----------------------------------------------------------
-// Days, weeks and months are the viewer's: an instant is shifted by the UTC
-// offset (minutes) and read as UTC. A span's start and end are in that same
-// shifted time, so a test is `start <= at + offset < end`.
 
 export type Period = 'day' | 'week' | 'month' | 'quarter' | 'year';
 /** Finest first. */
@@ -48,9 +27,8 @@ export interface Span {
 
 const two = (n: number) => String(n).padStart(2, '0');
 const shifted = (ms: number, offset: number) => new Date(ms + offset * 60_000);
-const weekday = (utc: number) => (new Date(utc).getUTCDay() + 6) % 7; // Monday 0
+const weekday = (utc: number) => (new Date(utc).getUTCDay() + 6) % 7;
 
-/** The ISO week (Monday start; week 1 holds the year's first Thursday) of a calendar day. */
 function isoWeek(year: number, month: number, day: number): { year: number; week: number } {
   const t = Date.UTC(year, month, day);
   const thursday = t + (3 - weekday(t)) * DAY;
@@ -63,7 +41,6 @@ const isoWeekStart = (year: number, week: number) => {
   return jan4 - weekday(jan4) * DAY + (week - 1) * 7 * DAY;
 };
 
-/** 52 or 53: Dec 28 is always in a year's last ISO week. */
 const weeksIn = (year: number) => isoWeek(year, 11, 28).week;
 
 function daySpan(y: number, m: number, d: number): Span {
@@ -128,10 +105,6 @@ export function parseSpan(text: string, bare = false): Span | null {
 }
 
 
-// ---- Spans of days and of minutes ------------------------------------------------
-//   on:2026-11-10..2026-11-17            whole days, both ends inclusive
-//   on:2026-11-27T13:45..2026-11-27T18:15  minutes, both ends inclusive
-//   on:2026-11-27T13:45..18:15           the short form: the same day as the start
 
 interface Stamp { y: number; m: number; d: number; minute: number | null }
 
@@ -185,7 +158,6 @@ export function parseRange(text: string): Span | null {
   };
 }
 
-// ---- Hours and weekdays ------------------------------------------------------------
 
 const DOW_NAMES = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const DOW_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -207,63 +179,32 @@ export function inHours(ms: number, offset: number, from: number, to: number): b
 
 export const dowOf = (ms: number, offset: number) => weekday(ms + offset * 60_000);
 
-// ---- The grammar --------------------------------------------------------------
 
 export type MeshSpec = { negate: boolean } & (
-  /** `odd`: it looks like a filter that did not parse; it still searches the words. */
   | { kind: 'text'; value: string; odd: boolean }
   | { kind: 'ws' | 'model' | 'tag' | 'via' | 'by'; value: string }
   | { kind: 'when'; value: string; amount: number }
   | { kind: 'on'; value: string; unit: Period; key: string; start: number; end: number }
   | { kind: 'cost' | 'tokens' | 'turns'; value: string; op: '<' | '>'; amount: number }
-  /** `is:subagent` / `is:root`; `has:error` / `has:agents`. */
   | { kind: 'is'; value: 'subagent' | 'root' }
   | { kind: 'has'; value: 'error' | 'agents' }
-  /** A text a tool name, a failed tool's name, a shell tag (`vcs`, or `*`), a branch or an agent type contains. */
   | { kind: 'tool' | 'failed' | 'shell' | 'branch' | 'agent'; value: string }
-  /** The hours of the day, local, both ends inclusive; `from > to` wraps midnight. */
   | { kind: 'at'; value: string; from: number; to: number }
-  /** Days of the week, local, Monday 0. */
   | { kind: 'dow'; value: string; days: number[] }
-  /** Near a meaning: the server decides which conversations (a draft decides nothing). */
   | { kind: 'near'; value: string }
-  /**
-   * A place on the atlas, or a claim drawn on it (lib/atlas/mesh.ts), on the survey it names. The sift
-   * sets `resurveyed` once it has asked the atlas: drawn on another survey, it keeps nothing, turned over or not.
-   */
   | { kind: 'atlas'; value: string; token: AtlasToken; resurveyed: boolean }
 );
 
-// ---- What looks like a filter ----------------------------------------------------
-// A text mesh is odd when one of its words, outside a quoted phrase (a quote is
-// always words to find), is:
-//   - one of our prefixes (`on:`, `in:`, `tokens:` …) the parser did not take:
-//     an empty or impossible value, or a filter typed inside a word search;
-//   - a prefix from LOOKALIKE (`date:`, `service:`, `lab:`, `label:` …);
-//   - a comparison: `$` alone or followed by `<` or `>`, or `<`/`>` (with `=`)
-//     followed by `$` or a digit;
-//   - a bare date of the shape on: takes bare (`2026-02-30`, `2025-W53`) that is
-//     no day, week or month.
-// A prefix counts only as a run of letters straight before the colon and not
-// followed by `/` or another `:`, so `http://…`, `foo::bar`, `key: value` (key is
-// no filter word), `a:b`, `$5`, `$HOME`, `<div>`, `->` and `#123` are content.
 
 const OURS = new Set(['ws', 'workspace', 'in', 'via', 'harness', 'by', 'model', 'tag', 'on', 'when', 'since', 'last', 'cost', 'tokens', 'turns', 'is', 'has', 'tool', 'failed', 'shell', 'branch', 'agent', 'at', 'dow', 'atlas']);
 /** Words a person may reach for meaning one of ours. */
 export const LOOKALIKE: ReadonlySet<string> = new Set([
-  // where
   'project', 'proj', 'repo', 'repository', 'dir', 'directory', 'folder', 'path', 'cwd', 'workspaces',
-  // which service
   'service', 'tool', 'app', 'client', 'cli', 'agent', 'harnesses', 'source', 'adapter', 'platform',
-  // which lab, which model
   'lab', 'labs', 'vendor', 'provider', 'maker', 'company', 'org', 'models', 'llm',
-  // labels
   'label', 'labels', 'tags', 'tagged',
-  // when
   'date', 'day', 'days', 'week', 'month', 'year', 'time', 'during', 'before', 'after', 'until', 'from', 'ago', 'started', 'age',
-  // how much
   'price', 'spend', 'spent', 'dollars', 'usd', 'token', 'size', 'turn', 'prompts', 'messages', 'length',
-  // the words themselves, GitHub style
   'text', 'word', 'words', 'mentions', 'query', 'search', 'has', 'is',
 ]);
 
@@ -291,9 +232,7 @@ export function parseMesh(token: string): MeshSpec {
   const t = negate ? raw.slice(1).trim() : raw;
   let m: RegExpMatchArray | null;
 
-  // A prefix takes a value that is not blank: `via:` alone is still being typed.
   if ((m = t.match(/^~\s*(\S.*)$/))) return { negate, kind: 'near', value: m[1]!.trim() };
-  // A place or a claim on the atlas; anything else after `atlas:` is words, and odd.
   if ((m = t.match(/^atlas:(\S+)$/i))) {
     const token = readAtlasToken(m[1]!);
     if (token) return { negate, kind: 'atlas', value: token.place >= 0 ? 'a place on the sheet' : 'a claim on the sheet', token, resurveyed: false };
@@ -359,7 +298,6 @@ export function describe(spec: MeshSpec): { kind: string; value: string } {
   return { kind: spec.negate ? `not ${NOUN[spec.kind]}` : NOUN[spec.kind], value: spec.value };
 }
 
-// ---- The test -------------------------------------------------------------------
 
 /** What a mesh reads of a conversation. */
 export interface Sample {
@@ -374,7 +312,6 @@ export interface Sample {
   cost: number | null;
   tokens: number;
   turns: number;
-  // What lineage, timing and tool calls add. Absent from a sample that has none of it.
   parent?: string;
   kin?: '' | 'subagent' | 'fork';
   agent?: string;
@@ -385,7 +322,6 @@ export interface Sample {
   toolTags?: Record<string, number>;
 }
 
-/** A vendor's lowercased name, by key: `by:` matches the start of it. */
 const VENDOR_NAMES = new Map(Object.keys(VENDOR_MARKS).map((k) => [k, VENDOR_MARKS[k]!.name.toLowerCase()]));
 const vendorName = (vendor: string) => VENDOR_NAMES.get(vendor) ?? vendorMark(vendor).name.toLowerCase();
 
@@ -405,7 +341,6 @@ export function inWorkspace(value: string, name: string, workspace: string): boo
   return path.includes(value.startsWith('/') ? value : `/${value}`);
 }
 
-/** Strictly more or strictly less. */
 const compare = (op: '<' | '>', n: number, amount: number) => (op === '<' ? n < amount : n > amount);
 
 const anyKey = (counts: Record<string, number> | undefined, test: (key: string) => boolean) =>
@@ -420,9 +355,7 @@ const anyKey = (counts: Record<string, number> | undefined, test: (key: string) 
  */
 export function passes(spec: MeshSpec, c: Sample, now: number, offset: number, found: Set<string> | null): boolean {
   let ok: boolean;
-  // A meaning that has not been asked for (a draft, a failed search) holds nothing, turned over or not.
   if (spec.kind === 'near' && found === null) return true;
-  // Drawn on another survey: it keeps nothing, turned over or not (it never quietly keeps something else).
   if (spec.kind === 'atlas' && spec.resurveyed) return false;
   switch (spec.kind) {
     case 'text': ok = found === null || found.has(c.id); break;
@@ -451,7 +384,6 @@ export function passes(spec: MeshSpec, c: Sample, now: number, offset: number, f
   return spec.negate ? !ok : ok;
 }
 
-// ---- Marks -----------------------------------------------------------------------
 
 const rank = (key: string, value: string) => (key === value ? 0 : key.startsWith(value) ? 1 : 2);
 

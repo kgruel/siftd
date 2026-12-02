@@ -35,7 +35,6 @@ DIM = 16
 BUILT_AT = "2026-11-29T18:01:34Z"
 MODEL = "BAAI/bge-small-en-v1.5"
 
-# topic -> (workspace, harness, words that are really in its conversations)
 TOPICS = {
     "lighthouse": ("/home/u/alpha", "claude_code", ["lighthouse", "lamp", "keeper", "wick"]),
     "orchard": ("/home/u/beta", "codex_cli", ["orchard", "apple", "graft", "pruning"]),
@@ -51,8 +50,8 @@ class Archive:
 
     db: Path
     embed_db: Path
-    ids: dict[str, str] = field(default_factory=dict)  # name -> conversation id
-    topic_of: dict[str, str] = field(default_factory=dict)  # conversation id -> topic
+    ids: dict[str, str] = field(default_factory=dict)
+    topic_of: dict[str, str] = field(default_factory=dict)
 
 
 def _topic_centres() -> dict[str, np.ndarray]:
@@ -114,7 +113,6 @@ def build_archive(
                     started.replace(":00:00Z", f":00:0{6 + k}Z"),
                 )
                 calls[name].append((tc, payload))
-            # A second turn, so a file can be touched at two ordinals.
             pid2 = insert_prompt(conn, cid, f"p2-{name}", started.replace(":00:00Z", ":10:00Z"))
             insert_prompt_content(conn, pid2, 0, "text", json.dumps({"text": "and again"}))
             rid2 = insert_response(conn, cid, pid2, None, None, f"r2-{name}", started.replace(":00:00Z", ":10:05Z"))

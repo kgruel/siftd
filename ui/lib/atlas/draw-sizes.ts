@@ -1,4 +1,3 @@
-// A grain's drawn size on the sheet, shared by the draw and the pick (so a press lands where the grain is drawn).
 
 /** Beads when about this many grains or fewer are in view (with a little hysteresis either side). */
 export const BEADS = 1200;

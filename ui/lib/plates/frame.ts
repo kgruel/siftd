@@ -1,8 +1,3 @@
-// A plate as a minted specimen: its figure sits CROP px inside its canvas, and the margin carries
-// the printer's crop marks at the figure's four corners and a drafted scale along one edge, so a
-// registration mark is also a graduation of what the plate measures (Plate I's percent, Plate II's
-// stages, Plate III's weeks). Everything here is drawn with the plate, in the frame it is drawn
-// anyway: a plate at rest asks for nothing.
 import { alpha, type Palette } from './palette';
 import type { C2 } from './ink';
 
@@ -18,7 +13,6 @@ export const OUT = 5, ARM = 8;
 export const frameInk = (p: Palette) => (p.dark ? alpha(p.inkSoft, 0.55) : alpha(p.ink, 0.5));
 export const tickInk = (p: Palette) => (p.dark ? alpha(p.inkSoft, 0.42) : alpha(p.ink, 0.34));
 
-/** Whole-pixel line positions: a 1 px stroke centred on a half pixel. */
 const px = (v: number) => Math.round(v) + 0.5;
 
 /**
@@ -55,7 +49,6 @@ export function scale(c: C2, p: Palette, ticks: readonly Tick[], edge: 'top' | '
   c.lineWidth = 1;
   c.beginPath();
   for (const t of ticks) {
-    // A corner's bracket already marks the trim's ends.
     if (t.at < ARM || t.at > (edge === 'left' ? h : Infinity)) continue;
     const len = Math.min(CROP - 2, t.len);
     if (edge === 'top') { const x = px(CROP + t.at); c.moveTo(x, CROP - 1); c.lineTo(x, CROP - 1 - len); }

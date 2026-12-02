@@ -1,8 +1,3 @@
-// The field band's time axis: a true clock from what the committed meshes keep.
-// x is linear in time; the brush snaps to the axis's minor unit (15 minutes to a
-// month) in the viewer's calendar and writes the range the mesh grammar reads:
-// `on:2026-11-12..2026-11-19` (whole days, both ends inclusive) or
-// `on:2026-11-27T13:45..18:15` (minutes, both ends inclusive).
 import type { Clock } from './store';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -38,7 +33,6 @@ export function floorUnit(c: Clock, t: number): number {
 export function nextUnit(c: Clock, start: number): number {
   const m = c.minor;
   if (m <= 7 * DAY) {
-    // A day keeps its calendar length (no DST in a shifted-UTC calendar).
     return start + m;
   }
   const d = new Date(shift(c, start));

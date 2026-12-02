@@ -1,11 +1,3 @@
-// Plate II, the course of the weight: harness -> lab -> model -> workspace -> bill,
-// laid out by alluvial.ts and drawn here. Ribbons wear their lab's ore end to end:
-// by Day a flat translucent band with a 1 px edge in the full ore, by Night a dim
-// fill whose edges are lit, chalk pulled along a curve. Nodes are hard bars in ink
-// (the bill's in Plate I's section hatches); their labels sit over them. Pointing at a node or a ribbon traces its
-// lineage through all five stages and dims the rest; the morph re-proportions the
-// whole figure when the basis changes. On a narrow window the same figure runs
-// top to bottom.
 import type { Frame } from '../../app.contract.d.ts';
 import { hitFlow, mixFlow, ribbonPath, trace, type Flow, type FlowNode, type Hit, type Trace } from '../alluvial';
 import { KIND_HATCH, type Hatch, type KindKey } from '../economy';
@@ -27,7 +19,6 @@ export interface FlowGeo {
 
 export const flowMorph = new Morph<FlowGeo>((a, b, t) => ({ flow: mixFlow(a.flow, b.flow, t), vertical: b.vertical }));
 
-/** A node's fill: a hard bar in ink; the bill's wear Plate I's section hatches in a cut line; a pool is hatched. */
 function nodeFill(c: C2, p: Palette, n: FlowNode, x: number, y: number, w: number, h: number, a: number) {
   if (n.pooled) { fillKind(c, p, 'horizontal', x, y, w, h, a); c.save(); c.globalAlpha = a; c.strokeStyle = p.inkMute; c.lineWidth = 1; c.strokeRect(x + 0.5, y + 0.5, w - 1, Math.max(0, h - 1)); c.restore(); return; }
   if (n.stage === 'bill') {
@@ -43,7 +34,6 @@ function nodeFill(c: C2, p: Palette, n: FlowNode, x: number, y: number, w: numbe
   c.restore();
 }
 
-/** The mark a node wears beside its name: the harness's own, or its lab's. */
 function glyphFor(n: FlowNode, labOf: (model: string) => string) {
   if (n.pooled) return null;
   if (n.stage === 'harness') return harnessGlyph(n.value);
@@ -56,20 +46,17 @@ interface Light { key: string; from: number; dimFrom: number; dimTo: number; tra
 const light: Light = { key: '', from: 0, dimFrom: 1, dimTo: 1, trace: null, seq: -1 };
 const DIM = 0.1;
 
-/** The lighting at `now`: how much the untraced fades (1 = not at all), and whether it is still fading. */
 function lighting(now: number, still: boolean): { dim: number; moving: boolean } {
   const raw = still ? 1 : (now - light.from) / LIGHT_MS;
   if (raw >= 1) return { dim: light.dimTo, moving: false };
   return { dim: light.dimFrom + (light.dimTo - light.dimFrom) * OUT(Math.max(0, raw)), moving: true };
 }
 
-/** Point the lighting at `key` ('' for none) from `now`. */
 function aim(key: string, flow: Flow, seq: number, now: number, still: boolean) {
   if (key === light.key && seq === light.seq) return;
   const before = lighting(now, still).dim;
   const to = key === '' ? 1 : DIM;
   light.trace = key === '' ? (seq === light.seq ? light.trace : null) : trace(flow, key);
-  // Already where it is going (a new answer with nothing lit): no fade to run.
   light.from = Math.abs(before - to) < 1e-6 ? now - LIGHT_MS : now;
   light.dimFrom = before;
   light.dimTo = to;
@@ -108,7 +95,6 @@ export function drawFlow(c: C2, p: Palette, d: FlowDraw, f: Frame, seq: number):
   const lit = light.trace;
   c.clearRect(0, 0, f.width, f.height);
 
-  // The stage names, over their columns (turned, down the left).
   for (const s of flow.stages) {
     if (vertical) stampText(c, s.title, 0, FLOW_TOP + s.x - 4, p.inkMute);
     else stampText(c, s.title, s.x, 12, p.inkMute);
@@ -118,12 +104,7 @@ export function drawFlow(c: C2, p: Palette, d: FlowDraw, f: Frame, seq: number):
   if (vertical) c.transform(0, 1, 1, 0, 0, FLOW_TOP);
   else c.translate(0, FLOW_TOP);
 
-  // Ribbons. By Day a flat translucent band of the lab's ore with a 1 px edge in the full ore; by
-  // Night a dim fill with lit edges, chalk pulled along a curve. No blur: a lit lineage by Night
-  // brightens its fill and its edges, and the rest fade as by Day.
   const fillA = p.dark ? 0.16 : 0.3, edgeA = p.dark ? 0.85 : 0.75;
-  // Edges are gathered by their ink and stroked once an ink, after the fills: a stroke a ribbon
-  // was the plate's dearest call on a pointer move.
   const edges = new Map<string, (readonly number[])[]>();
   for (const r of flow.ribbons) {
     const on = lit !== null && lit.ribbons.has(r.key);
@@ -138,12 +119,9 @@ export function drawFlow(c: C2, p: Palette, d: FlowDraw, f: Frame, seq: number):
     c.lineTo(bottom[6], bottom[7]);
     c.bezierCurveTo(bottom[4], bottom[5], bottom[2], bottom[3], bottom[0], bottom[1]);
     c.closePath();
-    // A thread too thin for two edges is its edge's ink.
     c.fillStyle = alpha(ore, (thin ? edgeA * 0.8 : p.dark && on && dim < 0.99 ? fillA * 1.9 : fillA) * k);
     c.fill();
     if (thin) continue;
-    // A ribbon fading behind a lit lineage loses its edge first (gone by the time it is at 30%), so a
-    // hover strokes only what it lights.
     const ek = lit === null || on ? k : Math.max(0, (k - 0.3) / 0.7);
     if (ek <= 0.01) continue;
     const ink = alpha(ore, edgeA * ek);
@@ -158,7 +136,6 @@ export function drawFlow(c: C2, p: Palette, d: FlowDraw, f: Frame, seq: number):
     c.stroke();
   }
 
-  // Nodes over the ribbons.
   for (const n of flow.nodes) {
     if (n.h <= 0.05) continue;
     const on = lit === null || lit.nodes.has(n.key);
@@ -166,9 +143,7 @@ export function drawFlow(c: C2, p: Palette, d: FlowDraw, f: Frame, seq: number):
   }
   c.restore();
 
-  // Names: on nodes of 12 px or more, with their mark, over a page-coloured plate.
   const font = mono(vertical ? 9.5 : 10.5);
-  // A name never overprints the one above it in its stage.
   const floorOf = new Map<string, number>();
   for (const n of flow.nodes) {
     if (n.h < 12) continue;

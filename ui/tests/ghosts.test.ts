@@ -1,6 +1,3 @@
-// Truthful ghost arcs (Note 8): each held grain is routed to where it would go
-// were its mesh lifted (the next mesh downstream that holds it too, or the pan),
-// and lands there as the pan is arranged now.
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { layoutTable, PAD, type Item, type TableInput } from '../lib/table';
 import { HELD, targetsFor, type Targets } from '../lib/field/store';
@@ -48,7 +45,6 @@ group('routing', () => {
       const stop = s.band[i]!;
       if (stop === 2) { expect(s.next[i]).toBe(2); return; }
       if (stop === 0) {
-        // Held for its lab; were that lifted, its workspace decides.
         expect(c.vendor).toBe('anthropic');
         expect(s.next[i]).toBe(c.name === 'beta' ? 1 : 2);
       } else {
@@ -66,10 +62,8 @@ group('routing', () => {
     const t = layout(items, { committed: 2, band, route, stack: 'a|b' });
     const g = ghostsOf(t, 0);
     expect(g.n).toBe(GHOSTS);
-    // Half go to bay 1, half to the pan: so do half the arcs (not the costliest wherever they go).
     const toBay = Array.from(g.to).filter((to) => to === 1).length;
     expect(Math.abs(toBay - 100)).toBeLessThanOrEqual(2);
-    // Within bay 1's share the priced drawn are its heaviest priced.
     const drawn = new Set(g.i);
     const mine = range(0, t.n).filter((i) => band[i] === 0 && route[i] === 1 && !Number.isNaN(t.cost[i]!));
     const lightest = Math.min(...mine.filter((i) => drawn.has(i)).map((i) => t.mass[i]!));
@@ -82,14 +76,12 @@ group('routing', () => {
         expect(g.to[q]).toBe(1);
         expect(g.x[q]!).toBeGreaterThanOrEqual(b1.x0);
         expect(g.x[q]!).toBeLessThanOrEqual(b1.x1);
-        // On that bay's pile: its surface there.
         expect(g.y[q]!).toBeCloseTo(skyAt(b1.sky, g.x[q]!, b1.floor) - 1, 3);
       } else {
         expect(g.to[q]).toBe(-1);
         expect(g.x[q]!).toBeGreaterThan(t.clock!.x0 - PAD);
       }
     }
-    // Every held grain is counted, not only the drawn.
     expect(g.pan + (g.bays.get(1) ?? 0)).toBe(1000);
     expect(g.bays.get(1)).toBe(500);
     expect(ghostSummary(g)).toBe(`pan:500,bay1:500,edge:${g.edge}`);
@@ -100,18 +92,15 @@ group('landing in the pan', () => {
   test('WHEN: at its true time on the surface there; outside the clock, a monotone spread in the gutter, never on the edge', () => {
     for (const older of [true, false]) {
       const items = corpus(1600, DAY / 20);
-      // Mesh 0 holds the oldest 500 (or the newest): all outside the clock of what passes.
       const band = items.map((_, i) => ((older ? i >= 1100 : i < 500) ? 0 : 1));
       const t = layout(items, { committed: 1, band, route: items.map(() => 1), stack: 'q' });
       const k = t.clock!, g = ghostsOf(t, 0);
-      // The clock is padded a little each side: those in the padding land at their time.
       const outside = (i: number) => t.at[i]! < k.t0 || t.at[i]! > k.t1;
       expect(g.edge).toBe(items.filter((_, i) => band[i] === 0 && outside(i)).length);
       expect(g.edge).toBeGreaterThan(450);
       const seenAt = new Set<string>();
       const order = Array.from({ length: g.n }, (_, q) => q).filter((q) => outside(g.i[q]!))
         .sort((a, b) => (older ? t.at[g.i[b]!]! - t.at[g.i[a]!]! : t.at[g.i[a]!]! - t.at[g.i[b]!]!));
-      // The gutter's talus holds a few dozen: the caption carries the count.
       expect(order.length).toBeGreaterThan(30);
       let last = older ? Infinity : -Infinity;
       for (const q of order) {
@@ -126,7 +115,6 @@ group('landing in the pan', () => {
         expect(g.a[q]!).toBeGreaterThan(0.3);
       }
     }
-    // Inside the clock: its true time, on the surface.
     const items = corpus(900, DAY / 10);
     const band = items.map((_, i) => (i % 4 === 0 ? 0 : 1));
     const t = layout(items, { committed: 1, band, route: items.map(() => 1), stack: 'q' });
@@ -155,7 +143,6 @@ group('landing in the pan', () => {
 
   test('WHERE: on top of its own compartment; a facet with none yet in a new-strata zone right of the last', () => {
     const items = corpus(900, DAY / 10, (i) => (i % 9 === 0 ? `fresh${i % 2}` : `ws${i % 5}`));
-    // Mesh 0 holds every ninth (the fresh workspaces) and every seventh.
     const band = items.map((_, i) => (i % 9 === 0 || i % 7 === 0 ? 0 : 1));
     for (const arrange of ['ws', 'via', 'by']) {
       const t = layout(items, { committed: 1, band, route: items.map(() => 1), stack: 'q', arrange });
@@ -172,8 +159,6 @@ group('landing in the pan', () => {
         expect(box).toBeGreaterThanOrEqual(0);
         expect(g.x[q]!).toBeGreaterThanOrEqual(t.boxes[box * 2]!);
         expect(g.x[q]!).toBeLessThanOrEqual(t.boxes[box * 2]! + t.boxes[box * 2 + 1]!);
-        // (R1, which replaced "level with the compartment's top": a slot of the compartment's own
-        // packing, continuing its column upward, at its pitch; tests/arcs3.test.ts holds the rest.)
         const p = t.pitch, py = t.beads ? 0.9 * p : p, row = (t.fieldY + t.fieldH - p / 2 - g.y[q]!) / py;
         expect(Math.abs(row - Math.round(row))).toBeLessThan(1e-3);
         expect(Math.round(row)).toBeGreaterThanOrEqual(0);
@@ -197,11 +182,9 @@ group('the draw', () => {
     drawField('fieldFly', [t.seq, true, -1, -1, false, -1, '', '', -1, ''], ctx, frame(0, 'mount'));
     calls.length = 0;
     drawField('fieldFly', [t.seq, true, -1, -1, false, -1, '', '', 0, ''], ctx, frame(16));
-    // Bucketed by ore and ink step: at most one stroke per ore and step, arcs and rings (and the screens' few).
     expect(calls.filter((c) => c === 'stroke').length).toBeLessThanOrEqual(4 * ARC_LEVELS + 4 * RING_LEVELS + 8);
     const g = ghostsOf(t, 0), s = ghostStrokes(t, g);
     expect(calls.filter((c) => c === 'bezierCurveTo').length).toBe(s.arcAt.length);
-    // (Every arc drawn is drawn nearly whole; a crowd's thinned strands are not drawn at all, R4.)
     expect(s.arcAt.length).toBeGreaterThan(Array.from(g.w).filter((w) => w > 0).length * (ARC_SEGS - 1));
     expect(calls.filter((c) => c === 'arc').length).toBeGreaterThanOrEqual(g.n);
     expect(calls).not.toContain('closePath');

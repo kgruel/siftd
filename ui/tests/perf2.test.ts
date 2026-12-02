@@ -1,6 +1,3 @@
-// The poured mounds are made faster, never different: every placed x, y and r (and the
-// flags, alphas and threads) of a set of corpora, hashed, must stay what it was before the
-// speed work (lib/table.ts: placeMounds, pour). A changed hash is a moved bead.
 import { describe as group, expect, test } from 'bun:test';
 import { NORMAL, type Item, type TableInput } from '../lib/table';
 import { readoutOf, readoutWidth } from '../lib/sift';
@@ -8,7 +5,6 @@ import { JEWEL, type Targets } from '../lib/field/store';
 import { crestAt } from '../lib/field/strata';
 import { DAY, HOUR, NOW, ORES, lay, world } from './pass2-kit';
 
-/** FNV-1a over the bytes of every typed array that says where a grain rests and how it is drawn. */
 function hashOf(t: Targets): string {
   let h = 2166136261;
   const eat = (a: ArrayBufferView) => {
@@ -20,7 +16,6 @@ function hashOf(t: Targets): string {
   return (h >>> 0).toString(16).padStart(8, '0');
 }
 
-/** Deterministic noise in [0, 1). */
 const noise = (k: number) => ((Math.sin(k * 12.9898) * 43758.5453) % 1 + 1) % 1;
 
 function item(id: string, at: number, vendor = 'anthropic', tokens = 1000, over: Partial<Item> = {}): Item {
@@ -52,7 +47,6 @@ function withSwarms(singles: number, swarms: number, kids: number): Item[] {
   }
   return items;
 }
-/** The real archive's shape: 521 over 21 days, busier toward now, two swarms of 39. */
 function archiveShape(): Item[] {
   const singles = 521 - 78;
   const items = world(singles);
@@ -61,9 +55,7 @@ function archiveShape(): Item[] {
 }
 const newestFirst = (items: Item[]) => [...items].sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : 1));
 
-/** A draft that holds every third grain (by hash), with nothing committed: a keystroke. */
 const drafted = (items: Item[]): Partial<TableInput> => ({ drafting: true, draft: 'x', band: items.map((_, i) => (noise(i + 3) < 0.34 ? 0 : 1)) });
-/** One committed mesh holding a few (a bead pile in its bay) and a draft holding more. */
 const committedAndDraft = (items: Item[], few: number): Partial<TableInput> => ({
   committed: 1, drafting: true, stack: 'm0', draft: 'x',
   band: items.map((_, i) => (i % Math.max(1, Math.floor(items.length / few)) === 0 ? 0 : noise(i + 9) < 0.3 ? 1 : 2)),
@@ -92,7 +84,6 @@ export const CORPORA: [string, () => Item[], (items: Item[]) => Partial<TableInp
   ['1,200 in 5 bursts, a bay of 30 and a draft', () => bursty(NORMAL, 5, 6 * HOUR), (items) => committedAndDraft(items, 30)],
 ];
 
-/** Hashes taken before the speed work (commit d259b9ee); those marked A9 after a swarm's child came to rest against its bunch, where only swarm members moved. */
 const BEFORE: Record<string, string> = {
   "20 evenly spread": '051d66f3',
   "400 evenly spread": '703bf9f3',
@@ -100,20 +91,20 @@ const BEFORE: Record<string, string> = {
   "1,200 in 5 bursts": '7d3315f9',
   "1,200 in 2 tight bursts": '6d9f5c67',
   "900 in an hour, one 60 days back": '18c9c532',
-  "300 singles, 25 swarms of 8": '601f5539', // A9: its swarms' beads moved
+  "300 singles, 25 swarms of 8": '601f5539',
   "1,200 busy round three days": '1dd85f1c',
   "1,200 within two hours of three weeks": 'acd11a8e',
   "500 within two hours of three weeks": 'c9f5ca72',
   "240 in half an hour, one lab": 'a0e7d7b2',
-  "160 busy, a swarm of 39 and one of 3": '9f41365c', // A9: its swarms' beads moved
-  "a swarm of 21 alone": 'd779c83a', // A9: its swarms' beads moved
-  "a swarm of 8 alone": 'a15f38ab', // A9: its swarms' beads moved
-  "the archive's shape": 'd426687b', // A9: its swarms' beads moved
-  "the archive's shape, a draft holding a third": '6408e698', // A9 (its swarms), then the crown (its drafted bay); then the bays' unit max 116 -> 124 (a nameplate that holds `not used tool`)
-  "the archive's shape, a bay of 20 and a draft": '01688782', // A9 (its swarms), then the crown (its drafted bay); then the bays' unit max 116 -> 124
-  "the archive's shape at 1,000 px": '79773cfc', // A9: its swarms' beads moved
-  "the archive's shape at 2,400 px": '89675f75', // A9: its swarms' beads moved
-  "1,200 in 5 bursts, a bay of 30 and a draft": '5cc92d30', // the crown: its drafted bay's mound and merged grains moved; then the bays' unit max 116 -> 124
+  "160 busy, a swarm of 39 and one of 3": '9f41365c',
+  "a swarm of 21 alone": 'd779c83a',
+  "a swarm of 8 alone": 'a15f38ab',
+  "the archive's shape": 'd426687b',
+  "the archive's shape, a draft holding a third": '6408e698',
+  "the archive's shape, a bay of 20 and a draft": '01688782',
+  "the archive's shape at 1,000 px": '79773cfc',
+  "the archive's shape at 2,400 px": '89675f75',
+  "1,200 in 5 bursts, a bay of 30 and a draft": '5cc92d30',
 };
 
 group('the mounds are placed exactly as before', () => {
@@ -128,8 +119,6 @@ group('the mounds are placed exactly as before', () => {
   }
 });
 
-// Touch-up (a): past 35 held a bay's mound has no plateau. Its crest rises, gently and all the way, to a
-// rounded peak a few px back from the wire, then the slip face falls to the wire.
 group('the mound\'s crown', () => {
   const oneBay = (n: number, held: number) => {
     const items = world(n);
@@ -142,16 +131,11 @@ group('the mound\'s crown', () => {
       let top = 0;
       for (let k = 0; k < n; k++) if (crest(k) > crest(top)) top = k;
       const H = crest(top), third = Math.round((n - 1) * 2 / 3);
-      // Rising every px from two thirds of the way to the peak, never level for long.
       for (let k = third; k < top; k++) expect([held, k, crest(k + 1) > crest(k)]).toEqual([held, k, true]);
-      // A gentle rise, not a plateau: the last third climbs a tenth of the height or more, and 16 px short
-      // of the peak the crest stands 2% of the height lower (a rounded peak; the plateau was within 0.6%).
       expect(H - crest(third)).toBeGreaterThan(0.1 * H);
       expect(H - crest(Math.max(0, top - Math.round(16 / body.ds)))).toBeGreaterThan(0.02 * H);
-      // The slip face at the wire stays: the wire is lower than the peak, not by more than a fifth.
       expect(crest(n - 1)).toBeLessThan(H);
       expect(crest(n - 1)).toBeGreaterThan(0.8 * H);
-      // The crest jewels are seated on the new crest.
       for (let i = 0; i < held; i++) {
         if (!(t.f[i]! & JEWEL)) continue;
         const sink = t.y[i]! + t.r[i]! - (body.base - crestAt(body, t.x[i]!));
@@ -162,8 +146,6 @@ group('the mound\'s crown', () => {
   }
 });
 
-// Touch-up (b): on PLATE a bay's readout (its figure and lab marks, at the bay's top) is never crossed by
-// its beads or crest jewels, however wide it runs, when the costliest sit at the top of the scale.
 group('the plate\'s readout', () => {
   test('a readout is as wide as its letters and its marks', () => {
     const r = { readout: '$31K HELD', readLabs: ['anthropic', 'openai'] };
@@ -175,7 +157,6 @@ group('the plate\'s readout', () => {
     for (const readW of [62, 76, 90]) {
       test(`${held} held, the costliest, a readout ${readW} px wide: nothing of the bay crosses it`, () => {
         const items = world(4000);
-        // The bay holds the dearest: on the shared cost scale they sit at its top, by the readout.
         const dear = new Set([...items.keys()].sort((a, b) => (items[b]!.cost ?? -1) - (items[a]!.cost ?? -1)).slice(0, held));
         const { t, table } = lay(items, { committed: 1, band: items.map((_, i) => (dear.has(i) ? 0 : 1)), stack: 'q', arrange: 'plate', readW: [readW] });
         const bay = t.bays[0]!, y0 = table.readY[0]!, x0 = bay.x0 + 2, x1 = bay.x0 + 2 + readW;

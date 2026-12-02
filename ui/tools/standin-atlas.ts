@@ -1,24 +1,3 @@
-// The atlas stand-in: `/api/v1/atlas` and `/api/v1/conversations/:id/related`, in the exact shapes of
-// ui/target/wave2/direction.md ("The wire"), over any list of conversations. Both fakes use it:
-// tools/standin.ts (up to 20,000) and server-wave2.ts (the journeys' five rows and their extras).
-// Deterministic for a seed; no Math.random, no clock.
-//
-// How the ground is made (the real backend measures it; this draws what it will measure):
-//   * one island per big workspace, sized by that workspace's count (radius ~ count^0.45, so a small
-//     workspace is not a speck); the workspaces too small for an island of their own are taken in by one;
-//   * an island is a bent spine with a width that swells and thins, one side fatter than the other,
-//     so it is elongated and lopsided and never a circle; a big island is cut into lobes along its spine,
-//     each lobe a place (a topic: the conversations whose first real title word hashes to it);
-//   * a few satellites: small places set just off the big islands' shores;
-//   * the 2nd and 3rd islands are joined by an isthmus, a thin string of grains between their shores;
-//   * everything else is open water: islands are kept apart by a gap;
-//   * a grain's offset across the spine is heavy-tailed (|g|^1.5): a dense core and a thin shore;
-//   * a sub-agent is set down on its parent (a small jitter), as the real index puts swarms together;
-//   * the whole is centred, rotated so its long axis is x, and scaled by ONE factor so the larger of
-//     max|x| and max|y| is 1.
-// `nn` is the three nearest grains on the sheet that are not kin, with about one in ten swapped for a
-// grain on another island (the sheet's folds). Places are named like the real backend names them: the
-// workspace leaf when it holds 60% or more of the place, then terms from the members' own titles (c-TF-IDF).
 
 export interface AtlasConv { id: string; workspace: string; harness: string; title: string; parent?: string | null }
 
@@ -40,8 +19,6 @@ export const hash32 = (s: string) => {
   return h >>> 0;
 };
 
-// Words that never name a place: function words, the imperative verbs of a title, the tool names, the
-// harness vocabulary (the backend strikes the same classes out).
 const STOP = new Set(`a an the and or but if of to in on at by for with from into onto as is are was were be been am do does did can could
   should would will may might must not no yes it its this that these those there here we you i me my our your us they them their he she him her
   what why how when where which who whom whose so than then too very just also only about over under again before after while until
@@ -57,7 +34,6 @@ const wordsOf = (title: string) => title.toLowerCase().match(/[a-z][a-z0-9_]{2,}
 const keyWord = (title: string) => wordsOf(title).find((w) => !STOP.has(w)) ?? '';
 const leafOf = (path: string) => path.split('/').filter(Boolean).pop() ?? path;
 
-// ---- the model ---------------------------------------------------------------------------------
 
 export interface Atlas {
   n: number;
@@ -101,7 +77,6 @@ export interface Held { empty: number; pending: number }
 
 export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty: 0, pending: 0 }): Atlas {
   const t0 = performance.now();
-  // The held are drawn by a hash of the id (never the whole archive: one grain is always placed).
   const nEmpty = Math.max(0, Math.min(held.empty, all.length - 1));
   const nPending = Math.max(0, Math.min(held.pending, all.length - 1 - nEmpty));
   const drawn = all.map((c) => c.id).sort((a, b) => hash32(`${a}:held:${seed}`) - hash32(`${b}:held:${seed}`) || (a < b ? -1 : 1));
@@ -112,12 +87,10 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
   const ids = convs.map((c) => c.id);
   const index_of = new Map(ids.map((id, i) => [id, i]));
   const parent = new Int32Array(n).fill(-1);
-  // A parent left unplaced is -2, -3, …: no grain, but its children are still siblings (-1 is no parent).
   const heldAt = new Map(unplaced.map((id, k) => [id, -2 - k]));
   convs.forEach((c, i) => { if (c.parent) parent[i] = index_of.get(c.parent) ?? heldAt.get(c.parent) ?? -1; });
   const r0 = mulberry32(seed * 2654435761 + 17);
 
-  // --- workspaces, islands, lobes, satellites
   const wsCount = new Map<string, number>();
   for (const c of convs) wsCount.set(c.workspace, (wsCount.get(c.workspace) ?? 0) + 1);
   const wsOrder = [...wsCount].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([w]) => w);
@@ -129,7 +102,6 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
   wsOrder.forEach((w, i) => islandOfWs.set(w, i < W ? i : hash32(w + seed) % W));
   const weight = new Array<number>(W).fill(0);
   for (const [w, k] of wsCount) weight[islandOfWs.get(w)!]! += k;
-  // Lobes: one each, the rest by weight (largest remainder).
   const lobes = new Array<number>(W).fill(1);
   const extra = Math.max(0, main - W), wsum = weight.reduce((a, b) => a + b, 0) || 1;
   const quota = weight.map((w) => (w / wsum) * extra);
@@ -137,7 +109,6 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
   let left = extra - quota.reduce((a, q) => a + Math.floor(q), 0);
   [...quota.keys()].sort((a, b) => (quota[b]! % 1) - (quota[a]! % 1) || a - b).forEach((i) => { if (left-- > 0) lobes[i]!++; });
 
-  // --- geometry: place islands, largest first, with open water between them
   const wmax = Math.max(...weight, 1);
   const islands: Island[] = weight.map((w, i) => {
     const len = 0.45 + 2.3 * Math.pow(w / wmax, 0.45);
@@ -169,7 +140,6 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
   }
   const places: Place[] = [];
   for (let i = 0; i < W; i++) for (let l = 0; l < lobes[i]!; l++) { islands[i]!.places.push(places.length); places.push({ island: i, lobe: l, sat: false, members: [] }); }
-  // Satellites: small places just off the shore of the biggest islands.
   const satIsland: Island[] = [];
   for (let k = 0; k < sat; k++) {
     const host = islands[k % W]!;
@@ -184,7 +154,6 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
     s.places.push(places.length); places.push({ island: k % W, lobe: 0, sat: true, members: [] });
   }
 
-  // --- set every grain down
   const keys = convs.map((c) => keyWord(c.title));
   const px = new Float64Array(n), py = new Float64Array(n), placeOf = new Int32Array(n).fill(-1);
   const top = (i: number) => parent[i] < 0;
@@ -205,7 +174,6 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
       placeOf[i] = s.places[lobe]!;
     }
   }
-  // The isthmus: a string of the smaller joined island's own grains between the two shores.
   if (islands.length >= 3) {
     const A = islands[1]!, B = islands[2]!;
     let best = 1e9, pa = [0, 0], pb = [0, 0];
@@ -223,7 +191,6 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
     }
   }
   function placeIsSat(p: number) { return places[p]!.sat; }
-  // Sub-agents on their parent.
   const resolve = (i: number, depth = 0): number => {
     if (placeOf[i]! >= 0) return placeOf[i]!;
     const p = parent[i]!, r = mulberry32(hash32(ids[i]!) ^ (seed + 1));
@@ -233,7 +200,6 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
   };
   for (let i = 0; i < n; i++) resolve(i);
 
-  // --- centre, rotate so the long axis is x, scale by one factor
   let mx = 0, my = 0;
   for (let i = 0; i < n; i++) { mx += px[i]!; my += py[i]!; }
   mx /= Math.max(1, n); my /= Math.max(1, n);
@@ -248,14 +214,12 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
   for (let i = 0; i < n; i++) big = Math.max(big, Math.abs(X[i]!), Math.abs(Y[i]!));
   const x = Array.from(X, (v) => Math.round((v / big) * 1e4) / 1e4), y = Array.from(Y, (v) => Math.round((v / big) * 1e4) / 1e4);
 
-  // --- places that hold a grain, numbered by size
   places.forEach((p) => { p.members = []; });
   for (let i = 0; i < n; i++) places[placeOf[i]!]!.members.push(i);
   const live = places.filter((p) => p.members.length > 0).sort((a, b) => b.members.length - a.members.length || places.indexOf(a) - places.indexOf(b));
   const cluster = new Array<number>(n).fill(0);
   live.forEach((p, id) => p.members.forEach((i) => { cluster[i] = id; }));
 
-  // --- names: the workspace leaf at 60%, then terms from the members' own titles (c-TF-IDF)
   const wsLeaves = new Set<string>();
   for (const w of wsCount.keys()) for (const t of wordsOf(leafOf(w))) wsLeaves.add(t);
   const tf: Map<string, number>[] = live.map(() => new Map());
@@ -280,7 +244,6 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
     if (used.has(name) && ranked[2]) { terms = [terms[0]!, ranked[2]]; name = dominant ? `${leafOf(wsPath)} / ${terms[1]}` : terms.join(' / '); }
     while (used.has(name)) name += ' II';
     used.add(name);
-    // The centre is a real member nearest the middle; the exemplars are the three nearest it.
     mxx /= size; myy /= size;
     const near = p.members.map((i) => [i, (x[i]! - mxx) ** 2 + (y[i]! - myy) ** 2] as const).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
     const c0 = near[0]![0];
@@ -293,7 +256,6 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
     };
   });
 
-  // --- the grid and the neighbours
   const G = 300, cell = 2 / G;
   const cellOf = (i: number) => Math.min(G - 1, Math.max(0, Math.floor((x[i]! + 1) / cell))) * G + Math.min(G - 1, Math.max(0, Math.floor((y[i]! + 1) / cell)));
   const start = new Int32Array(G * G + 1), cells = new Int32Array(n);
@@ -334,7 +296,6 @@ export function buildAtlas(all: AtlasConv[], seed: number, held: Held = { empty:
 const isKin = (parent: Int32Array, i: number, j: number) => parent[i] === j || parent[j] === i || (parent[i] !== -1 && parent[i] === parent[j]);
 const kinOf = (parent: Int32Array, i: number, j: number) => (parent[i] === j ? 'parent' : parent[j] === i ? 'child' : parent[i] !== -1 && parent[i] === parent[j] ? 'sibling' : null);
 
-/** The `want` nearest grains to i on the sheet, nearest first: [index, distance]. Kin are skipped unless `withKin`. */
 function nearest(a: Atlas, i: number, want: number, withKin: boolean): [number, number][] {
   const G = a.grid.size, cell = 2 / G, { cells, start } = a.grid;
   const cx = Math.min(G - 1, Math.max(0, Math.floor((a.x[i]! + 1) / cell))), cy = Math.min(G - 1, Math.max(0, Math.floor((a.y[i]! + 1) / cell)));
@@ -365,7 +326,6 @@ function nearest(a: Atlas, i: number, want: number, withKin: boolean): [number, 
   return best.map(([j, d]) => [j, Math.sqrt(d)] as [number, number]);
 }
 
-// ---- the routes ----------------------------------------------------------------------------------
 
 /** `held`: how many conversations the index leaves unplaced, empty and pending (none by default). */
 export interface AtlasHost { convs: () => AtlasConv[]; seed: number; noIndex: boolean; held?: Held; json: (body: unknown, status?: number) => Response }
@@ -408,7 +368,6 @@ export function atlasHandlers(host: AtlasHost) {
       const related = found.map(([j, d], k) => ({
         id: a.ids[j]!, score: Math.round((0.82 - 0.019 * k - 0.006 * ((hash32(a.ids[j]! + id) % 100) / 100) - Math.min(0.08, d * 0.05)) * 1000) / 1000, kin: kinOf(a.parent, i, j),
       }));
-      // Scores fall: the sort keeps them honest after the distance term.
       related.sort((p, r) => r.score - p.score);
       return host.json({ id, status: 'ready', basis: 'conversation-mean-centred', index: { built_at: a.index.built_at, model: a.index.model }, related });
     },

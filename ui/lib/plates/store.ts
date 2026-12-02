@@ -1,10 +1,3 @@
-// What the assay's source leaves for its plates. A source answers the view with a
-// sequence number; every plate's canvas is passed that number and reads its
-// geometry here (records reach a draw as positional arrays, so nothing large or
-// shaped crosses the view). The draw and the sources run in one module instance.
-//
-// A ring of answers, not the latest: a draft is asked for and may never be
-// committed, and a canvas must draw the answer the view committed.
 
 const RING = 12;
 
@@ -20,7 +13,6 @@ export class Ring<T> {
   private readonly items: Kept<T>[] = [];
   private next = 1;
 
-  /** Keep `data` and answer its sequence number. */
   put(sift: string, basis: string, data: T): number {
     const seq = this.next++;
     this.items.push({ seq, sift, basis, data });
@@ -33,7 +25,6 @@ export class Ring<T> {
     return undefined;
   }
 
-  /** For tests. */
   clear(): void {
     this.items.length = 0;
   }

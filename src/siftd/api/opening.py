@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import re
 
-# Blocks a harness injects whose contents are never the person's words.
 _BLOCKS = (
     "system-reminder",
     "local-command-stdout",
@@ -76,7 +75,6 @@ def person_opening(text: str) -> str:
             return ""
         t = rest[handover.end():]
 
-    # Plain text (no tag, no caveat) is already the person's words.
     if "<" in t or "caveat" in t.lower():
         name = _COMMAND_NAME.search(t)
         if name is not None:

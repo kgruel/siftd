@@ -1,10 +1,3 @@
-// Plates III and IV: the days (a dot-matrix calendar) and the hours (a 24-hour dial).
-// days.ts and dial.ts hold the numbers; this draws them. Area is weight, colour the
-// lab; empty days are seeds, and every week has its drafted tick. The dial is a
-// surveyor's: a graduated ring (quarter hours, hours, the four quarters of the day),
-// the four quarters named in the stamp's pixel numerals, a reticle at its centre,
-// and one pyrite needle laid on the busiest hour. Where the working day rises and
-// sets is drafted across the ring in ink, the wash of the working day between them.
 import type { Frame } from '../../app.contract.d.ts';
 import { mixDays, NUMERAL, type Days, type Dot } from '../days';
 import { HOUR_ANGLE, hitDial, mixDial, type Dial, type DialGeometry } from '../dial';
@@ -13,7 +6,6 @@ import { mono, stampText, type C2 } from './ink';
 import { tickInk } from './frame';
 import { alpha, oreColour, type Palette } from './palette';
 
-// ---- Plate III ---------------------------------------------------------------------
 
 export const daysMorph = new Morph<Days>(mixDays);
 
@@ -32,7 +24,6 @@ function disc(c: C2, x: number, y: number, r: number) {
   c.arc(x, y, r, 0, Math.PI * 2);
 }
 
-/** A page's week ticks stand at the gutter's right edge, left of Monday's column. */
 const PAGE_TICK_X = 33;
 
 export function drawDays(c: C2, p: Palette, d: DaysDraw, f: Frame): void {
@@ -41,9 +32,7 @@ export function drawDays(c: C2, p: Palette, d: DaysDraw, f: Frame): void {
   const run = d.from !== '' && d.to !== '';
   const [lo, hi] = d.from <= d.to ? [d.from, d.to] : [d.to, d.from];
   const page = days.form === 'page';
-  // A cell's top left: its dot is nudged right and down inside it, away from the numeral.
   const cell = days.pitch / 2 + days.nudge;
-  // The run's wash first, under its dots.
   if (run) {
     c.fillStyle = p.keptWash;
     for (const dot of days.dots) {
@@ -98,7 +87,6 @@ function drawDot(c: C2, p: Palette, dot: Dot, d: DaysDraw, days: Days) {
     c.fillStyle = p.line;
     c.fillRect(dot.x - 0.75, dot.y - 0.75, 1.5, 1.5);
   } else if (d.cost && dot.weight <= 0) {
-    // Worked, but nothing in it has a known price: a hollow ring, never a zero.
     disc(c, dot.x, dot.y, Math.max(2.5, days.rMax * 0.32));
     c.strokeStyle = p.inkMute;
     c.lineWidth = 1;
@@ -118,7 +106,6 @@ function drawDot(c: C2, p: Palette, dot: Dot, d: DaysDraw, days: Days) {
   }
 }
 
-// ---- Plate IV ----------------------------------------------------------------------
 
 export const DIAL_SIZE = 380;
 
@@ -171,7 +158,6 @@ export function drawDial(c: C2, p: Palette, d: DialDraw, f: Frame, clear = true)
     return [g.cx + r * Math.cos(a), g.cy + r * Math.sin(a)] as const;
   };
 
-  // The working day: kept.wash from rises to sets, clockwise, behind the rings.
   if (dial.rises && dial.sets) {
     let a0 = dial.rises.hour * HOUR_ANGLE, a1 = dial.sets.hour * HOUR_ANGLE;
     if (a1 <= a0) a1 += Math.PI * 2;
@@ -179,7 +165,6 @@ export function drawDial(c: C2, p: Palette, d: DialDraw, f: Frame, clear = true)
     c.fillStyle = p.keptWash;
     c.fill();
   }
-  // Seven rings, Monday innermost: the week's hours bent round.
   const nudge = 0.012;
   for (const cell of dial.cells) {
     const inner = g.r0 + cell.day * (g.ringWidth + g.gap);
@@ -193,7 +178,6 @@ export function drawDial(c: C2, p: Palette, d: DialDraw, f: Frame, clear = true)
     c.lineWidth = 1;
     for (const r of [inner - 0.5, inner + g.ringWidth + 0.5]) { c.beginPath(); c.arc(g.cx, g.cy, r, 0, Math.PI * 2); c.stroke(); }
   }
-  // The rim: an hour's bar, stacked by lab.
   for (const bar of dial.rim) {
     const a0 = bar.hour * HOUR_ANGLE + 0.02, a1 = (bar.hour + 1) * HOUR_ANGLE - 0.02;
     for (const s of bar.stack) {
@@ -210,8 +194,6 @@ export function drawDial(c: C2, p: Palette, d: DialDraw, f: Frame, clear = true)
     }
   }
 
-  // The graduated ring between the week and the rim: a circle, and inward from it a tick every
-  // quarter hour, longer every hour, longest at the day's four quarters.
   const R = g.rimInner - 3.5;
   c.strokeStyle = p.dark ? p.inkMute : p.inkSoft;
   c.lineWidth = 1;
@@ -224,7 +206,6 @@ export function drawDial(c: C2, p: Palette, d: DialDraw, f: Frame, clear = true)
   }
   c.stroke();
 
-  // The reticle: a drafted cross in the open centre, broken round the pivot.
   const arm = Math.max(6, g.r0 - 10), gap = 7;
   c.strokeStyle = p.dark ? alpha(p.inkSoft, 0.6) : alpha(p.ink, 0.45);
   c.beginPath();
@@ -234,12 +215,10 @@ export function drawDial(c: C2, p: Palette, d: DialDraw, f: Frame, clear = true)
   }
   c.stroke();
 
-  // Where the working day rises and sets, drafted across the ring in ink and named outside the rim.
   const near = (h: number, x: number) => Math.min(Math.abs(h - x), 24 - Math.abs(h - x)) < 1.3;
   const hands = dial.rises && dial.sets ? [dial.rises, dial.sets] : [];
   const rl = g.rimInner + g.rimMax + 11 * k;
   if (dial.rises && dial.sets) {
-    // Two marks close together fan their names apart along the rim.
     let ra = dial.rises.hour, sa = dial.sets.hour;
     if (near(ra, sa)) {
       let dd = sa - ra;
@@ -270,21 +249,18 @@ export function drawDial(c: C2, p: Palette, d: DialDraw, f: Frame, clear = true)
     }
   }
 
-  // The day's four quarters in the stamp's pixel numerals, outside the rim, where no mark is named.
   for (const h of [0, 6, 12, 18]) {
     if (hands.some((x) => near(x.hour, h))) continue;
     const [x, y] = at(h, rl);
     stampText(c, String(h).padStart(2, '0'), x, Math.round(y + 4), p.inkSoft, undefined, 'center');
   }
 
-  // The needle: pyrite, from a counterweight through the pivot to the busiest hour's middle.
   if (dial.busiest !== null) {
     const hour = dial.busiest + 0.5;
     const [tx, ty] = at(hour, g.rimInner - 6), [bx, by] = at(hour + 12, Math.max(10, g.r0 * 0.42));
     const a = hour * HOUR_ANGLE - Math.PI / 2, nx = -Math.sin(a), ny = Math.cos(a);
     c.save();
     c.fillStyle = p.kept;
-    // A long thin blade to the tip, a short wide tail behind the pivot (one closed shape).
     const w = 2.2;
     c.beginPath();
     c.moveTo(tx, ty);
@@ -294,7 +270,6 @@ export function drawDial(c: C2, p: Palette, d: DialDraw, f: Frame, clear = true)
     c.lineTo(g.cx - nx * w, g.cy - ny * w);
     c.closePath();
     c.fill();
-    // The pivot: a pyrite boss with the slab's ground at its heart.
     c.beginPath();
     c.arc(g.cx, g.cy, 4.5, 0, Math.PI * 2);
     c.fill();

@@ -2,31 +2,16 @@
 // cannot measure text, so every length here is counted from the bundled faces' advances
 // (lib/type.ts) and the card's own fixed line heights; the view sets exactly these (app.contract,
 // the hover card), so the card is the size the leader on the loupe's canvas aims at.
-//
-// Its construction (the director's brief): opaque `raised`, a 1.5 px `kept` border, radius 3, the
-// lifted slab's 4 px offset (`Slab`: the sun's solid shadow by Day, a wireframe in `line.strong` by
-// Night, as every slab's), padding 12 by 14, at most 320 wide, in three tiers: a stamped
-// eyebrow (`LOUPE`, the harness, the model) in kept.ink; the title in Schibsted Grotesk 600 at
-// 14 px, up to two lines; telemetry in Martian Mono at 10 px, 11 on the atlas (cost in ink, cache share in moss).
-// It never cuts a word or a number: a fact is shown whole or dropped whole, in a set order.
 import { LOUPE_W } from './lens';
 import { MONO_EM, sansWidth, stampWidth } from '../type';
 import { STAMP_PX } from '../plates/ink';
 
 export const CARD = {
-  /** Its widths: the narrowest that holds every line, else the widest. */
   widths: [256, 288, 320] as const,
   min: 256, max: 320,
   border: 1.5, padX: 14, padY: 12,
-  /** Tier heights (line heights; the eyebrow's the Stamp face's own size and 2 px) and the gaps between tiers and telemetry rows. */
   eyebrow: STAMP_PX + 2, title: 18, row: 13, gapEyebrow: 6, gapTitle: 5, gapRow: 2,
-  /** The title's type, the gaps between facts (the telemetry's advance is Martian Mono's at FACT_PX). */
   titlePx: 14, gapFacts: 10,
-  /**
-   * The eyebrow: a `·` between its stamps (Martian Mono at 9 px, 5.85 px, centred in a 6 px box so the
-   * stamps after it still start on whole pixels), with this gap each side (the view's row gap: 5, since
-   * the stamp face keeps 2 px between its own letters); the lab's mark before the model.
-   */
   dot: 6, gapDot: 5, mark: 14,
 } as const;
 /** The room inside the card for its lines. */
@@ -65,7 +50,6 @@ export function titleLines(title: string, room: number, max = 2): number {
   let lines = 1, at = 0;
   for (const w of words) {
     const ww = sansWidth(w, CARD.titlePx, 600);
-    // A few tenths of a px of kerning either way: count a line as full a px early.
     if (at > 0 && at + space + ww > room - 1) { lines++; at = ww; } else at += (at > 0 ? space : 0) + ww;
   }
   return Math.min(max, lines);
@@ -96,7 +80,6 @@ export function fitCard(f: CardFacts, px = FACT_PX): FittedCard {
   return { facts: out, w, h, lines, lineage };
 }
 
-// ---- Where it stands ----------------------------------------------------------------------------
 
 /** The card's top (table px): over the stage's head, as it always stood. */
 export const CARD_TOP = 4;
@@ -119,13 +102,11 @@ export function placeCard(gx: number, gy: number, w: number, h: number, lx: numb
   const covers = (x: number) => gx > x - CARD_REACH.min / 2 && gx < x + w + CARD_REACH.min / 2 && gy < foot + CARD_REACH.min / 2;
   let right = gx < lx + LOUPE_W / 2, x = at(right);
   if (covers(x)) { right = !right; x = at(right); }
-  // The corner nearest the grain.
   const cx = Math.abs(gx - x) <= Math.abs(gx - (x + w)) ? x : x + w;
   const cy = Math.abs(gy - CARD_TOP) < Math.abs(gy - foot) ? CARD_TOP : foot;
   return { x: Math.round(x), y: CARD_TOP, w, h, cornerX: Math.round(cx), cornerY: cy };
 }
 
-// ---- The card the view is showing, for the loupe's draw ----------------------------------------
 // The source places the card when it answers; the loupe's canvas draws the leader to it. The draw
 // cannot ask the view, so the placement is kept here, for the answer and grain it is of.
 

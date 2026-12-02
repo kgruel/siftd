@@ -58,7 +58,6 @@ def conn(tmp_path):
         ids[name] = insert_conversation(c, name, harness, None, ts)
         return ids[name]
 
-    # plain: a first prompt with text, a tagged tool call, a priced response
     cid = conv("plain", "2024-01-01T10:00:00Z")
     p = insert_prompt(c, cid, "p", "2024-01-01T10:00:00Z", sequence=0)
     insert_prompt_content(c, p, 0, "text", _text("  hello   there "))
@@ -68,10 +67,8 @@ def conn(tmp_path):
     tag = get_or_create_tag(c, "shell:test")
     for (eid,) in c.execute("SELECT id FROM events WHERE kind = 'tool_call' AND conversation_id = ?", (cid,)).fetchall():
         apply_tag(c, "tool_call", eid, tag)
-    # a tag on the conversation itself must not count as a tool-call tag
     apply_tag(c, "conversation", cid, get_or_create_tag(c, "plain-tag"))
 
-    # imagefirst: the first prompt has no text block, the second does (fallback path)
     cid = conv("imagefirst", "2024-01-02T10:00:00Z")
     p1 = insert_prompt(c, cid, "p1", "2024-01-02T10:00:00Z", sequence=0)
     insert_prompt_content(c, p1, 0, "image", '{"media": "x"}')
@@ -79,21 +76,17 @@ def conn(tmp_path):
     insert_prompt_content(c, p2, 0, "text", _text("second prompt"))
     insert_response(c, cid, p2, unpriced, provider, "r2", "2024-01-02T10:00:06Z", input_tokens=3, output_tokens=1)
 
-    # empty: the first prompt's text is blank, a later prompt has words (old pick takes the blank one)
     cid = conv("empty", "2024-01-03T10:00:00Z")
     p1 = insert_prompt(c, cid, "p1", "2024-01-03T10:00:00Z", sequence=0)
     insert_prompt_content(c, p1, 0, "text", _text("   "))
     p2 = insert_prompt(c, cid, "p2", "2024-01-03T10:00:05Z", sequence=1)
     insert_prompt_content(c, p2, 0, "text", _text("later words"))
 
-    # noprompt: a response with no parent prompt (a preamble) and nothing else
     cid = conv("noprompt", "2024-01-04T10:00:00Z")
     insert_response(c, cid, None, priced, provider, "r3", "2024-01-04T10:00:00Z", input_tokens=2, output_tokens=2)
 
-    # bare: a conversation with no events at all
     conv("bare", "2024-01-05T10:00:00Z")
 
-    # long: a first prompt past the cut
     cid = conv("long", "2024-01-06T10:00:00Z")
     p = insert_prompt(c, cid, "p", "2024-01-06T10:00:00Z", sequence=0)
     insert_prompt_content(c, p, 0, "text", _text("word " * 200))
@@ -116,7 +109,7 @@ def test_tag_counts_agree_below_and_above_the_whole_archive_threshold(conn, coun
     small = fetch_tool_call_tag_counts(conn, ids)
     big = fetch_tool_call_tag_counts(conn, _padded(ids, max(count, len(ids))))
     assert big == small
-    assert small == {conn.ids["plain"]: {"shell:test": 2}}  # tool-call tags only
+    assert small == {conn.ids["plain"]: {"shell:test": 2}}
 
 
 def test_tag_counts_drop_conversations_outside_the_ask(conn):
@@ -141,8 +134,8 @@ def test_openings_obey_cut_and_read_limits(conn, max_chars, read_chars, expected
 def test_openings_awkward_cases(conn):
     got = fetch_opening_prompt_texts(conn, list(conn.ids.values()))
     assert got[conn.ids["plain"]] == "hello there"
-    assert got[conn.ids["imagefirst"]] == "second prompt"  # looks past a prompt with no text
-    assert conn.ids["empty"] not in got  # a blank first block is the opening; blank is absent
+    assert got[conn.ids["imagefirst"]] == "second prompt"
+    assert conn.ids["empty"] not in got
     assert conn.ids["noprompt"] not in got
     assert conn.ids["bare"] not in got
     assert got[conn.ids["long"]].endswith("…") and len(got[conn.ids["long"]]) == 240

@@ -1,29 +1,3 @@
-// The field's physics: every grain a body on two springs to its rest point,
-// mass-weighted (sieve-A §4, §5; the timing sheet in MOTION.md).
-//
-//   across:   K 1020, ζ 0.9     vertical: K 510, ζ 0.7      c = 2ζ√(K·m)
-//   mass:     1 + log10(1 + cost / $0.10)  (1 free or unpriced, 2 at $1, 3.3 at $20, 5 at $1,000)
-//   toss:     upward J/m on departure, J = 5,880 px/s × the trigger's factor; none within 350 ms
-//   contact:  the stage's floor is the wall: restitution 0.2, friction 0.85
-//
-// K is the direction's 680 / 340 × 1.5 (sieve-A's remedy: at 680 / 340 a full-toss 900 px
-// trip landed in 400 to 758 ms, later than the direction's 300 to 660). A toss's apex goes as
-// J/√(K·m), so J is 4,800 × √1.5 and the apexes stay the direction's: about 119 px free,
-// 84 at $1, 66 at $20, 53 at $1,000. The whole flight is the old one, 1/√1.5 as long: within
-// 2 px of a 900 px trip at 333 / 450 / 533 / 633 ms, asleep at 417 / 567 / 683 / 817 ms
-// (free / $1 / $20 / $1,000, this model stepped at 120 Hz; tests/field.test.ts steps it).
-//
-// Stepped in fixed 1/120 s steps, so a long frame takes more steps and never
-// explodes; each step is the damped spring's exact transition over 1/120 s,
-// precomputed per grain from its mass (semi-implicit Euler at this step lofted
-// a free grain 96 px, not 120: its damping step is too coarse), with contact
-// resolved between steps. A clock jump past MAX_DT (a hidden tab, the
-// test driver's `clock +1000`) lands everything at once, as reduced motion does.
-// Only awake grains are stepped; a grain within 0.3 px and 6 px/s of rest
-// sleeps, and an idle field costs nothing.
-//
-// Structure of arrays (Float32Array per quantity), grown to the corpus. No
-// clock of its own: `now` is the draw's `frame.time`.
 import { DRAFT, FIELD, HELD, type Screen, type Targets } from './store';
 
 export const KX = 1020, ZX = 0.9, KY = 510, ZY = 0.7;
@@ -46,24 +20,20 @@ export const POUR_MS = 500;
 
 export const massOf = (cost: number | null): number => (cost === null || !(cost > 0) ? 1 : 1 + Math.log10(1 + cost / 0.1));
 
-// ---- The bodies ------------------------------------------------------------------
 
 function grow(cap: number) {
   return {
     x: new Float32Array(cap), y: new Float32Array(cap), r: new Float32Array(cap), a: new Float32Array(cap),
     vx: new Float32Array(cap), vy: new Float32Array(cap),
     tx: new Float32Array(cap), ty: new Float32Array(cap), tr: new Float32Array(cap), ta: new Float32Array(cap),
-    // Per grain, from its mass: each axis's step as a 2x2 transition of (offset, velocity).
     x11: new Float32Array(cap), x12: new Float32Array(cap), x21: new Float32Array(cap), x22: new Float32Array(cap),
     y11: new Float32Array(cap), y12: new Float32Array(cap), y21: new Float32Array(cap), y22: new Float32Array(cap),
     m: new Float32Array(cap),
     c: new Uint8Array(cap), f: new Uint8Array(cap),
-    /** When it leaves (the pour); 0 once it has. */
     launch: new Float64Array(cap),
     tossed: new Float64Array(cap),
     awake: new Int32Array(cap), isAwake: new Uint8Array(cap),
     landed: new Int32Array(cap),
-    /** x at the start of the frame, for screens a grain passes. */
     px: new Float32Array(cap),
   };
 }
@@ -74,22 +44,18 @@ export const S = {
   ...grow(0),
   awakeN: 0,
   landedN: 0,
-  /** The answer followed, the one before it, and the clock (ms) of the last step (-1 before the first). */
   seq: 0,
   prevSeq: 0,
   t: -1,
   acc: 0,
-  /** The last trigger, for the probe and the sound. */
   trigger: '',
   toss: 0,
   poured: false,
   pouring: false,
-  /** Counters for the probe. */
   steps: 0,
   grainSteps: 0,
   retargets: 0,
   moved: 0,
-  /** The solid rectangles in force (the list, a tray, the reader). */
   solids: [] as { x0: number; y0: number; x1: number; y1: number }[],
   solidTop: Infinity,
 };
@@ -154,7 +120,6 @@ export function retarget(t: Targets, snap: boolean, now: number, noToss = false)
   ensure(t.n);
   const trigger = triggerOf(followedTargets, t);
   const was = S.n;
-  // The clock starts now: an idle field's last step may be minutes old.
   if (S.awakeN === 0) { S.t = now; S.acc = 0; }
   const land = snap || trigger === 'size';
   const pour = trigger === 'pour' && !snap && !S.poured && t.n > 0;
@@ -182,7 +147,6 @@ export function retarget(t: Targets, snap: boolean, now: number, noToss = false)
       continue;
     }
     if (pour) {
-      // From the hopper, oldest first over POUR_MS, tossed.
       S.x[i] = t.hopperX; S.y[i] = t.hopperY; S.r[i] = t.r[i]!; S.a[i] = 0;
       S.vx[i] = 0; S.vy[i] = 0;
       S.launch[i] = now + (t.n <= 1 ? 0 : (POUR_MS * (t.n - 1 - i)) / (t.n - 1));
@@ -191,7 +155,6 @@ export function retarget(t: Targets, snap: boolean, now: number, noToss = false)
       continue;
     }
     if (fresh) {
-      // New to the field: it appears where it rests and fades in.
       S.x[i] = nx; S.y[i] = ny; S.r[i] = t.r[i]!; S.a[i] = 0; S.vx[i] = 0; S.vy[i] = 0; S.launch[i] = 0;
       wake(i); moved++;
       continue;
@@ -209,7 +172,6 @@ export function retarget(t: Targets, snap: boolean, now: number, noToss = false)
     for (let k = 0; k < S.awakeN; k++) S.isAwake[S.awake[k]!] = 0;
     S.awakeN = 0;
   }
-  // Grains past the new count leave the field.
   for (let k = 0; k < S.awakeN; k++) {
     if (S.awake[k]! >= t.n) { S.isAwake[S.awake[k]!] = 0; S.awake[k--] = S.awake[--S.awakeN]!; }
   }
@@ -256,7 +218,6 @@ export function step(now: number): number {
   return S.awakeN;
 }
 
-// Size and alpha ease, they do not fly: an exponential approach with a 60 ms time constant.
 const EASE_TAU = 0.06;
 
 function stepGrains(steps: number, now: number) {
@@ -280,7 +241,6 @@ function stepGrains(steps: number, now: number) {
       const ox = X, oy = Y, dx = X - TX, dy = Y - TY;
       X = TX + A11 * dx + A12 * VX; VX = A21 * dx + A22 * VX;
       Y = TY + B11 * dy + B12 * VY; VY = B21 * dy + B22 * VY;
-      // Contact: only a grain that enters a solid from outside is stopped; one already under it (its rest is there) is not.
       if (ns > 0 && Y + R > solidTop) {
         for (let q = 0; q < ns; q++) {
           const b = solids[q]!;
@@ -312,10 +272,6 @@ function stepGrains(steps: number, now: number) {
   if (S.awakeN === 0) S.pouring = false;
 }
 
-// ---- The screens' wire -----------------------------------------------------------
-// Each screen's strip is a wire of NODES springs (K 900, ζ 0.25) that bows up to
-// 3 px where grains strike or pass and rings for about 250 ms. Its x rides with
-// its unit on a critically damped spring of the drawer's 240 ms.
 
 export const NODES = 16;
 const WK = 900, WC = 2 * 0.25 * Math.sqrt(WK), WT = 600, WMAX = 3;
@@ -352,7 +308,6 @@ export function wiresAwake(): boolean {
 function stepWires(steps: number, _now: number) {
   const dt = steps * H;
   for (const w of wires.values()) {
-    // The ride: critically damped, closed form.
     const d0 = w.x - w.tx, c0 = w.v + RIDE * d0, p = d0 + c0 * dt, e = Math.exp(-RIDE * dt);
     w.x = w.tx + p * e; w.v = (c0 - RIDE * p) * e;
     if (Math.abs(w.x - w.tx) < 0.2 && Math.abs(w.v) < 1) { w.x = w.tx; w.v = 0; }
@@ -379,14 +334,12 @@ function kick(w: Wire, y: number, dv: number) {
 
 const screenList: Wire[] = [];
 
-/** Grains that crossed a screen this frame pull its wire the way they went. */
 function passes() {
   if (wires.size === 0) return;
   screenList.length = 0;
   for (const w of wires.values()) if (!w.screen.empty) screenList.push(w);
   if (screenList.length === 0) return;
   const { x, y, px, vx, awake, m } = S;
-  // A sample of the moving grains is enough to ring a wire.
   const stride = S.awakeN > 4000 ? 4 : 1;
   for (let k = 0; k < S.awakeN; k += stride) {
     const i = awake[k]!, a = px[i]!, b = x[i]!;
@@ -398,7 +351,6 @@ function passes() {
   }
 }
 
-/** A held grain landing against its screen strikes it. */
 function strike(i: number) {
   if (!(S.f[i]! & HELD) || wires.size === 0) return;
   const gx = S.x[i]!;

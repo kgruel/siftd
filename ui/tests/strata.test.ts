@@ -1,6 +1,3 @@
-// Pass two of the pan's clarity: the mineral strata (Notes 4 and 7). The dense
-// pan's horizon and jewels, a bay's beads or sediment with crest jewels, the
-// plate's drift, the readout's place, and what the hit grid admits.
 import { describe as group, expect, test } from 'bun:test';
 import {
   BAY_BEADS, BAY_JEWELS_MAX, BAY_JEWELS_MIN, BAY_TOP, BEAD_HELD_ALPHA, HOPPER, HORIZON_FILL, JEWELS_MAX, JEWELS_MIN, MOUND_ROOM, NORMAL, PLATE_SLIDE, READ_H, SCREEN, TALUS_FILL,
@@ -16,7 +13,6 @@ const NOW = Date.parse('2026-11-28T12:00:00Z');
 const VENDORS = ['anthropic', 'openai', 'google'];
 const ORES: Record<string, string> = { anthropic: 'ore.clay', openai: 'ore.jade', google: 'ore.lapis' };
 
-/** `n` conversations, newest first, one every `every` ms; costs vary and every eleventh is unpriced. */
 function corpus(n: number, every = DAY / 3): Item[] {
   return Array.from({ length: n }, (_, i) => {
     const vendor = VENDORS[(i * 7) % 3 === 0 ? 0 : i % 3]!;
@@ -47,12 +43,10 @@ group('the dense horizon', () => {
     const over = targets(corpus(NORMAL + 1, DAY / 10));
     expect(over.horizon).toBe(true);
     expect(over.strata.filter((s) => s.key === 'pan')).toHaveLength(1);
-    // It is what passes the committed meshes that counts, not what a draft keeps.
     const items = corpus(NORMAL + 400, DAY / 10);
     const band = items.map((_, i) => (i < 450 ? 0 : 1));
     expect(targets(items, { committed: 1, band }).horizon).toBe(false);
     expect(targets(items, { committed: 0, drafting: true, band }).horizon).toBe(true);
-    // A narrow strip draws the same horizon when dense.
     expect(targets(corpus(NORMAL + 300, DAY / 10), { width: 700 }).horizon).toBe(true);
     expect(targets(corpus(NORMAL - 300, DAY / 10), { width: 700 }).horizon).toBe(false);
   });
@@ -70,19 +64,15 @@ group('the dense horizon', () => {
         expect(t.f[i]! & MERGED).toBeTruthy();
         expect(costOf(items[i]!) ?? -1).toBeLessThanOrEqual(cheapestJewel);
       }
-      // Above the crest, at their true time, none overlapping.
       const body = t.strata.find((s) => s.key === 'pan')!;
       for (const i of jewels) {
         expect(t.y[i]! + t.r[i]!).toBeLessThanOrEqual(body.base - crestAt(body, t.x[i]!) + 0.01);
         expect(t.y[i]! - t.r[i]!).toBeGreaterThanOrEqual(t.fieldY);
         for (const j of jewels) if (j > i) expect(Math.hypot(t.x[i]! - t.x[j]!, t.y[i]! - t.y[j]!)).toBeGreaterThanOrEqual(t.r[i]! + t.r[j]! - 1e-3);
       }
-      // The dearer float higher over the ridge under them, give or take the settling (A7: they follow the
-      // ridge, so it is their clearance over the crest that grows with cost, not their height on the page).
       const priced = jewels.filter((i) => costOf(items[i]!) !== null).sort((a, b) => costOf(items[b]!)! - costOf(items[a]!)!);
       const air = (i: number) => body.base - crestAt(body, t.x[i]!) - t.y[i]!;
       const top = priced.slice(0, 5).reduce((m, i) => m + air(i), 0) / 5, low = priced.slice(-5).reduce((m, i) => m + air(i), 0) / 5;
-      // This corpus repeats its costs: equal costs float alike, so the comparison holds only where they differ.
       if (costOf(items[priced[4]!]!)! > costOf(items[priced[priced.length - 5]!]!)!) expect(top).toBeGreaterThan(low);
     }
   });
@@ -112,7 +102,6 @@ group('the dense horizon', () => {
     }
     expect(peak).toBeLessThanOrEqual(t.fieldH * HORIZON_FILL + 1e-3);
     expect(peak).toBeGreaterThan(t.fieldH * HORIZON_FILL * 0.9);
-    // Its sky is its crest.
     const x = (body.s0 + body.n * body.ds / 2);
     expect(skyAt(t.sky!, x, body.base)).toBeCloseTo(body.base - crestAt(body, x), 3);
   });
@@ -124,7 +113,6 @@ group('the dense horizon', () => {
     const m = magnification(t);
     const r = reveal(t, fx, m);
     expect(r.n).toBeGreaterThan(0);
-    // Every kept grain whose column lies inside the span, once.
     const ids = new Set(Array.from(r.i.subarray(0, r.n)));
     expect(ids.size).toBe(r.n);
     for (let q = 0; q < r.n; q++) {
@@ -134,13 +122,11 @@ group('the dense horizon', () => {
       expect(r.y[q]! + r.r[q]!).toBeLessThanOrEqual(t.fieldY + t.fieldH + 1e-3);
       expect(r.y[q]! - r.r[q]!).toBeGreaterThanOrEqual(t.fieldY);
     }
-    // Columns are anchored to time: a step of the pointer slides the beads, it does not reshuffle them.
     const r2 = reveal(t, fx + 1, m);
     const at = (rv: typeof r, i: number) => { for (let q = 0; q < rv.n; q++) if (rv.i[q] === i) return q; return -1; };
     let same = 0;
     for (let q = 0; q < r.n; q++) { const q2 = at(r2, r.i[q]!); if (q2 >= 0 && Math.abs(r2.y[q2]! - r.y[q]!) < 1e-3) same++; }
     expect(same).toBeGreaterThan(r.n * 0.8);
-    // The pick is the nearest revealed bead; the card's place is where the loupe shows it.
     const hot = pick(t, fx, fy);
     expect(ids.has(hot)).toBe(true);
     const [sx, sy] = shownAt(t, hot, fx, fy);
@@ -151,7 +137,6 @@ group('the dense horizon', () => {
 });
 
 group('a bay\'s catch', () => {
-  // Mesh 0 holds the first `held` of the corpus; the rest pass.
   const one = (n: number, held: number, over: Partial<TableInput> = {}) => {
     const items = corpus(n, DAY / 6);
     const band = items.map((_, i) => (i < held ? 0 : 1));
@@ -167,7 +152,6 @@ group('a bay\'s catch', () => {
       expect(small.t.a[i]).toBeCloseTo(BEAD_HELD_ALPHA, 5);
       expect(small.t.r[i]!).toBeGreaterThan(1.5);
     }
-    // No two beads touch.
     for (let i = 0; i < BAY_BEADS; i++) for (let j = i + 1; j < BAY_BEADS; j++) {
       expect(Math.hypot(small.t.x[i]! - small.t.x[j]!, small.t.y[i]! - small.t.y[j]!)).toBeGreaterThan(small.t.r[i]! + small.t.r[j]!);
     }
@@ -193,7 +177,6 @@ group('a bay\'s catch', () => {
     for (const i of held) {
       if (t.f[i]! & JEWEL) {
         expect(grid.has(i)).toBe(true);
-        // On the crest.
         expect(Math.abs(body.base - crestAt(body, t.x[i]!) - (t.y[i]! + t.r[i]!))).toBeLessThan(1);
         continue;
       }
@@ -201,7 +184,6 @@ group('a bay\'s catch', () => {
       expect(grid.has(i)).toBe(false);
       expect(costOf(items[i]!) ?? -1).toBeLessThanOrEqual(cheapest);
     }
-    // The dune is highest at the wire and falls away upstream, never flat-topped.
     const first = crestAt(body, body.s0 + body.ds), last = crestAt(body, body.s0 + (body.n - 2) * body.ds);
     expect(last).toBeGreaterThan(first);
     let flat = 0;
@@ -209,7 +191,6 @@ group('a bay\'s catch', () => {
     expect(flat).toBeLessThan(body.n * 0.2);
   });
 
-  // A2 changed the floor: a mound never stands lower than the tallest bead pile (TALUS_FILL of its maximum), not 10 px.
   test('a mound\'s height follows its share of the corpus, from a floor of the tallest bead pile', () => {
     let floor = 0;
     const peaks = [40, 120, 400, 700].map((held) => {
@@ -259,7 +240,6 @@ group('a bay\'s catch', () => {
     const yOf = (c: number | null) => (c === null ? p.gutter : p.bottom - ((Math.log10(Math.max(0.01, c)) - p.lo) / (p.hi - p.lo)) * (p.bottom - p.top));
     for (let i = 0; i < 300; i++) {
       if (t.f[i]! & JEWEL) {
-        // A4: at its cost height, or slid along the outline (at most PLATE_SLIDE) where several share it.
         expect(Math.abs(t.y[i]! - yOf(items[i]!.cost))).toBeLessThanOrEqual(PLATE_SLIDE + 1e-3);
         expect(t.x[i]! + t.r[i]!).toBeLessThanOrEqual(body.base - crestAt(body, t.y[i]!) + 1e-3);
       } else {
@@ -271,7 +251,6 @@ group('a bay\'s catch', () => {
         expect(reach).toBeLessThanOrEqual(extentAt(body, layer, t.y[i]!) + 1e-3);
       }
     }
-    // A small catch on the plate: beads at their cost's height.
     const small = targets(items, { committed: 1, band: items.map((_, i) => (i < 20 ? 0 : 1)), stack: 'q', arrange: 'plate' });
     for (let i = 0; i < 20; i++) { expect(small.f[i]! & JEWEL).toBeTruthy(); expect(small.y[i]!).toBeCloseTo(yOf(items[i]!.cost), 3); }
   });

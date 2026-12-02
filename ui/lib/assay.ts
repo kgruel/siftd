@@ -1,10 +1,3 @@
-// The assay: the pan, weighed. `assayOf` is pure (a sift, the viewer's offset and
-// "now" in; a record out) and leaves each plate's geometry in `plates` under the
-// answer's sequence number; the view passes that number to the canvases. The
-// sources at the bottom fetch, sift and call it, and answer the plates' pointers
-// (what is under them, as a caption and a mesh) from the same kept geometry.
-//
-// Unknown cost is "–" and never 0. Every caption names its basis and unit.
 import type { Result, Sources } from '../app.contract.d.ts';
 import { captionOf, flowOf, stageLists, type Flow, type FlowRecord, type Lookups, type StageName } from './alluvial';
 import { getJson, kinOf, oreOf, sifted, splitStack, type Conversation } from './corpus';
@@ -79,7 +72,6 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const LABS = ['anthropic', 'openai', 'google'];
 
-// ---- Small helpers -----------------------------------------------------------------
 
 export const normal = (weigh: string): Weigh => (weigh === 'tokens' || weigh === 'cost' ? weigh : 'count');
 const thousands = (n: number) => Math.round(n).toLocaleString('en-US');
@@ -88,7 +80,6 @@ const two = (n: number) => String(n).padStart(2, '0');
 const sum = (xs: Iterable<number>) => { let n = 0; for (const x of xs) n += x; return n; };
 const bump = <K>(m: Map<K, number>, k: K, n: number) => m.set(k, (m.get(k) ?? 0) + n);
 const cmpName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-/** A name that would split the stack's `|` cannot be a token. */
 const safe = (token: string, name: string) => (name.includes('|') ? '' : token);
 const known = (table: Record<string, unknown>, key: string) => (Object.hasOwn(table, key) ? key : 'unknown');
 
@@ -103,7 +94,6 @@ export function inBasis(weigh: Weigh, v: number): string {
 const basisNoun = (weigh: Weigh) => (weigh === 'tokens' ? 'tokens' : weigh === 'cost' ? 'cost' : 'conversations');
 const share = (s: number) => (s > 0 && s < 0.005 ? '<1%' : `${Math.round(s * 100)}%`);
 
-/** Local day number (days since 1970-01-01 of the viewer's calendar). */
 const localDay = (at: number, offset: number) => Math.floor((at + offset * 60_000) / DAY);
 function dayText(day: number, year = true): string {
   const d = new Date(day * DAY);
@@ -127,12 +117,9 @@ export function certificateNumber(stack: string): string {
   return `${s.slice(0, 2)}-${s.slice(2, 5)}`;
 }
 
-// ---- The page's measures ----------------------------------------------------------
 
-/** The pan content width: the window less the padding each side, the masthead's own line (the body ends where the head ends). */
 function contentWidth(width: number, stack: string): number {
   if (width < WIDE) return Math.max(240, width - 32);
-  // The assay has the full width under the stage's ribbon now: no bays beside it.
   void stack; void HOPPER; void unitWidth;
   return width - 2 * PAD;
 }
@@ -159,7 +146,6 @@ export function measures(width: number, stack: string): Measures {
   return { wide, fullW, plateW, figW, bodyW, marginW: twoCols ? figW - gap - bodyW : figW, twoCols };
 }
 
-// ---- The economy -------------------------------------------------------------------
 
 const usagesOf = (kept: readonly Conversation[]): Usage[] => kept.map((c) => c.usage ?? null).filter((u): u is Usage => u !== null);
 
@@ -168,7 +154,6 @@ const KIND_ROW_LABEL: Record<KindKey, string> = {
   writeOther: 'Cache write, tier not recorded', output: 'Output',
 };
 
-/** The hero's four stamped cells: how many, how much, over how many days, and what failed (a mesh). */
 function tilesOf(kept: readonly Conversation[], e: Economy, offset: number, notes: Notes): Figure[] {
   const days = new Set(kept.map((c) => localDay(c.at, offset))).size;
   const failed = sum(kept.map((c) => c.errors ?? 0));
@@ -204,7 +189,6 @@ function certificateOf(kept: readonly Conversation[], e: Economy, offset: number
   ];
 }
 
-// ---- Plate II: the flow ------------------------------------------------------------
 
 const BILL_NAMES: Record<string, string> = {
   cacheRead: 'cache read', uncached: 'uncached', write5m: 'write 5m', write1h: 'write 1h', writeOther: 'write, tier unrecorded',
@@ -298,12 +282,10 @@ function heaviestPaths(flow: Flow, weigh: Weigh): string {
   return `Heaviest paths, by ${basisNoun(weigh)}: ${top.join('; ')}.`;
 }
 
-// ---- Plate III: the days -----------------------------------------------------------
 
 export const PAGE_GRID = 36 + 7 * 44;
 export const PAGE_W = PAGE_GRID + 64;
 
-/** Plate III's figure for `fullW` px of room (its canvas adds the crop margin). */
 function daysPlate(kept: readonly Conversation[], weigh: Weigh, offset: number, fullW: number): { days: Days; width: number } {
   const records = kept.map((c) => ({ start: c.at / 1000, weight: measureOf(c, weigh), lab: c.vendor, priced: c.cost !== null }));
   let first = Infinity, last = -Infinity;
@@ -352,7 +334,6 @@ function weeksOf(days: Days, weigh: Weigh): Assay['weeks'] {
   });
 }
 
-// ---- Plate IV: the hours ------------------------------------------------------------
 
 function dialPlate(kept: readonly Conversation[], weigh: Weigh, offset: number): Dial {
   return dialOf(kept.map((c) => ({ start: c.at / 1000, weight: measureOf(c, weigh), lab: c.vendor })), offset, LABS);
@@ -383,7 +364,6 @@ function dialFacts(dial: Dial): Figure[] {
   ];
 }
 
-// ---- Table V: the tools --------------------------------------------------------------
 
 interface ToolTally { calls: number; errors: number; conv: number; failedConv: number; byModel: Map<string, number> }
 
@@ -453,9 +433,7 @@ function toolsOf(kept: readonly Conversation[]): Pick<Assay, 'callsTotal' | 'fai
   };
 }
 
-// ---- Section VI: the floors ---------------------------------------------------------
 
-/** A strip of the pan's span in at most `slots` parts: level 0 to 4 per part, by the basis. */
 function strip(list: readonly Conversation[], first: number, last: number, slots: number, weigh: Weigh, offset: number): number[] {
   const span = Math.max(1, last - first + 1);
   const n = Math.max(1, Math.min(slots, span));
@@ -503,7 +481,6 @@ function floorsOf(kept: readonly Conversation[], weigh: Weigh, offset: number): 
   });
 }
 
-// ---- The colophon -------------------------------------------------------------------
 
 function bytesOf(n: number): string {
   if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
@@ -529,7 +506,6 @@ function archiveOf(stats: Stats | null, epoch: number, offset: number): Fact[] {
   ];
 }
 
-/** The whole archive's economy as figures: input, cache hit, cost, the dividend, the priced share. */
 function archiveEconomyOf(e: ArchiveEconomy | null | undefined): Fact[] {
   if (!e || typeof e !== 'object') return [];
   const input = Number(e.tokens?.input ?? 0);
@@ -565,7 +541,6 @@ function heaviestOf(kept: readonly Conversation[], epoch: number, offset: number
   return [...kept].sort(order).slice(0, 6).map((c) => toRow(c, epoch, offset));
 }
 
-/** The pricing and data caveats, numbered, and the number each figure they qualify carries. */
 interface Notes { list: string[]; of(key: string): string }
 
 function notesOf(kept: readonly Conversation[], e: Economy): Notes {
@@ -582,14 +557,7 @@ function notesOf(kept: readonly Conversation[], e: Economy): Notes {
   return { list, of: (key) => (key === '' || !keys.includes(key) ? '' : String(keys.indexOf(key) + 1)) };
 }
 
-// ---- The specimen card ----------------------------------------------------------------
 
-/**
- * The certificate. `now` is the viewer's local time of the assay (epoch plus offset): the day it is
- * struck. The hallmark's figures are the card's own: the fineness is the cache share in millesimal
- * (null when no input was read), the office the sift's meshes (turned over or not), the date the day
- * struck.
- */
 function cardOf(kept: readonly Conversation[], e: Economy, weigh: Weigh, dial: Dial, number: string, span: string, now: Date, stack: string, floor: string, offset: number): CardData {
   const records = flowRecords(kept, weigh);
   const flow = flowOf(records, { width: 560 - 92, height: 108, maxWorkspaces: 6, maxModels: 6, nodeWidth: 7, gap: 3, minNode: 1.5 }, flowLookups);
@@ -638,7 +606,6 @@ function cardOf(kept: readonly Conversation[], e: Economy, weigh: Weigh, dial: D
   };
 }
 
-/** The room of a run of Martian Mono at `px` in whole pixels (lib/type.ts MONO_EM): the page boxes each run so. */
 const monoBox = (t: string, px: number) => Math.ceil([...t].length * MONO_EM * px);
 /** Between the hallmark and the legends beside it, as on the card. */
 export const LEGEND_CLEAR = 40;
@@ -659,7 +626,6 @@ export function legendsOf(card: CardData, figW: number, hallmarkW: number): { vi
   };
 }
 
-// ---- The assay ---------------------------------------------------------------------
 
 export interface Hero { label: string; figure: string; line: string; said: string; cache: string }
 
@@ -674,8 +640,6 @@ export function heroOf(kept: readonly Conversation[], e: Economy, economic: bool
   }
   const said = headline(e).map((p) => p.text).join('');
   const cover = e.paid !== null && e.tokens > 0 && e.pricedShare < 0.5 ? ` · dollars cover ${Math.round(e.pricedShare * 100)}% of tokens` : '';
-  // The cache share is the line's one living figure (set in moss): `cache` is that part of `line`. Worded and
-  // rounded as the card says it (lib/plates/card.ts): `at full price`, `97.0% cached`.
   const cache = e.input > 0 ? `${pct1(e.hitShare)} cached` : '';
   const hit = cache === '' ? '' : ` · ${cache}`;
   if (e.paid === null || e.dividend === null || e.full === null) return { label: 'Caching kept', figure: '–', line: 'no price known in the pan', said, cache: '' };
@@ -685,7 +649,6 @@ export function heroOf(kept: readonly Conversation[], e: Economy, economic: bool
   return { label: 'Caching kept', figure: dollars(Math.max(0, e.dividend)), line: `of ${dollars(e.full)} at full price · paid ${dollars(e.paid)}${hit}${cover}`, said, cache };
 }
 
-/** The floor the stack names, when exactly one workspace mesh stands and the pan is all of it. */
 function floorOfStack(stack: string, kept: readonly Conversation[]): string {
   const ws = splitStack(stack).filter((t) => /^(ws|in|workspace):/i.test(t));
   if (ws.length !== 1 || kept.length === 0) return '';
@@ -706,7 +669,6 @@ export function assayOf(kept: readonly Conversation[], all: readonly Conversatio
   const e = weighUsage(usages);
   const economic = usages.length > 0;
 
-  // The masthead.
   let first = Infinity, last = -Infinity;
   for (const c of kept) { const d = localDay(c.at, offset); first = Math.min(first, d); last = Math.max(last, d); }
   const span = kept.length > 0 ? spanText(first, last) : '';
@@ -717,13 +679,11 @@ export function assayOf(kept: readonly Conversation[], all: readonly Conversatio
   const notes = notesOf(kept, e);
   const hero = heroOf(kept, e, economic);
 
-  // Plate I: the figure across the slab, inside its crop marks.
   const one = oneGeo(e, m.figW, weigh);
   const up = weigh === 'cost' ? 'dollars' : 'tokens';
   const down = weigh === 'cost' ? 'tokens' : 'dollars';
   const oneCaption = `Plate I. ${weigh === 'count' ? 'Counted by conversations, which have no kinds, so the plate reads in tokens' : `Weighed by ${basisNoun(weigh)}`}: ${up} above, ${down} below, each kind of token joined to itself by a band. Tokens are of every conversation; dollars of the ${thousands(e.pricedConversations)} priced ones.${e.unpriced.tokens > 0 ? ` ${compact(e.unpriced.tokens)} unpriced tokens sit after the gap and end in “–”: in the ledger, in no dollar.` : ''} Reasoning is stippled inside output where it is reported.`;
 
-  // Plate II.
   const vertical = !m.wide;
   const flowH = vertical ? FLOW_H_TURNED : FLOW_H;
   const flow = flowOf(
@@ -736,7 +696,6 @@ export function assayOf(kept: readonly Conversation[], all: readonly Conversatio
   const pooledWs = flow.nodes.find((n) => n.stage === 'workspace' && n.pooled);
   const flowNote = weigh === 'cost' && e.unpriced.tokens > 0 ? `${compact(e.unpriced.tokens)} unpriced not drawn` : weigh === 'count' ? 'bill: priced or not' : '';
 
-  // Plates III and IV.
   const daysP = daysPlate(kept, weigh, offset, m.figW);
   const dialSize = Math.min(DIAL_SIZE, m.figW);
   const dial = dialPlate(kept, weigh, offset);
@@ -809,9 +768,7 @@ export function assayOf(kept: readonly Conversation[], all: readonly Conversatio
   };
 }
 
-// ---- The sources --------------------------------------------------------------------
 
-/** One GET kept for the session; a failure answers null and is asked again next time. */
 function once<T>(path: string): { get(): Promise<T | null>; forget(): void } {
   let kept: Promise<T | null> | null = null;
   return {
@@ -884,7 +841,6 @@ export function dialAim(px: number, py: number, focus: string, seq: number): Aim
   const kept = plates.get(seq);
   if (!kept) return nothing;
   if (px < 0) {
-    // A focused hour or weekday button lights its part of the dial.
     const spots = hourSpots(kept.data.dial, normal(kept.basis));
     const s = [...spots.hours, ...spots.weekdays].find((x) => x.key === focus);
     return s ? { key: s.key, token: s.token, pooled: false, caption: s.said.replace(' Sift by it.', '') } : nothing;
@@ -901,7 +857,6 @@ export function dialAim(px: number, py: number, focus: string, seq: number): Aim
   return { key: `d${hit.day}`, token: dayToken(hit.day), pooled: false, caption: `${weekdayName(hit.day)}s: ${inBasis(weigh, w)}${weigh === 'count' ? ' conversations' : ''}. Press to sift by the weekday.` };
 }
 
-/** What the pointer is on, on whichever plate it is over: the flow, the days or the dial. */
 /** What the pointer is on, on whichever plate it is over: the flow, the days or the dial. The pointer's
  * offsets are the canvas's; each figure stands CROP inside it. */
 export const plateAim: Sources['plateAim'] = ([plate, cx, cy, cx0, cy0, down, focus, seq]) => {
@@ -909,7 +864,6 @@ export const plateAim: Sources['plateAim'] = ([plate, cx, cy, cx0, cy0, down, fo
   return plate === 'flow' ? flowAim(x, y, focus, seq) : plate === 'days' ? dayAim(x, y, x0, y0, down, seq) : plate === 'dial' ? dialAim(x, y, focus, seq) : nothing;
 };
 
-// ---- A floor, opened ------------------------------------------------------------------
 
 interface WorkspaceDetail {
   git_remote?: string | null;
@@ -917,7 +871,6 @@ interface WorkspaceDetail {
   tags?: { name: string; count?: number }[];
 }
 
-/** The server's word on a workspace: its id from the list (kept), then its detail (kept per id). */
 async function detailOf(path: string): Promise<WorkspaceDetail | null> {
   const list = await workspacesOnce.get();
   const id = list?.workspaces?.find((w) => w.path === path)?.id;
@@ -954,7 +907,6 @@ export function floorSheetOf(name: string, path: string, kept: readonly Conversa
       ...(e.dividend !== null && e.dividend > 0.005 ? [`kept ${dollars(e.dividend)}`] : []),
       ...(parents.length > 0 ? [`${noun(n, 'sub-agent', 'sub-agents')} in ${noun(parents.length, 'swarm', 'swarms')}`] : [])].join(' · ');
 
-  // The swarms: parents on the floor's line of time, sub-agents hanging beneath.
   let swarm = 0, swarmH = 0;
   if (parents.length > 0) {
     const w = Math.max(200, width - FLOOR_W_PAD);
@@ -1016,6 +968,5 @@ export const floors: Sources['floors'] = async ([open, stack, draft, weigh, widt
 /** The assay's other sources, for app.ts's roster. */
 export const assaySources = { plateAim, floors };
 
-/** For the plates' tests. */
 export { flowRecords, cardOf, daysPlate };
 export type { StageName };

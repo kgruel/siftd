@@ -1,5 +1,3 @@
-// What keeps a pointer move and a flight inside the frame budget (MOTION.md, "Painting"):
-// the loupe's own small canvas, the rule that moves it, and the stage canvases' true size.
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { LOUPE_W, LOUPE_ZONE, SHED_AWAKE, loupeLeft, resetDraw, shedsByCount } from '../lib/field/draw';
@@ -36,7 +34,6 @@ group('the loupe has a canvas of its own, moved only when the pointer leaves its
   test('a sweep moves it seldom', () => {
     let lx = 0, moves = 0;
     for (let x = 200; x < 1400; x += 11) { const next = loupeLeft(lx, x, 1440); if (next !== lx) moves++; lx = next; }
-    // Centred on the pointer, it moves again after half its middle: once in about eleven moves of 11 px.
     expect(moves).toBeLessThanOrEqual(Math.ceil((1400 - 200) / ((LOUPE_W - 2 * LOUPE_ZONE) / 2)) + 1);
   });
 
@@ -63,7 +60,6 @@ group('the stage canvases are the stage\'s height', () => {
   });
 });
 
-/** n diamonds (sub-agents) resting in a row at y; a second answer moves the first `moved` of them. */
 function diamonds(n: number, y: (i: number) => number, draft = ''): Targets {
   const t = blankTargets(n);
   for (let i = 0; i < n; i++) { t.x[i] = 100 + (i % 1200); t.y[i] = y(i); t.r[i] = 2; t.a[i] = 1; t.mass[i] = 1; t.f[i] = FIELD | DIAMOND; }
@@ -81,11 +77,9 @@ function recorder() {
   return { ctx, calls };
 }
 const frame = (time: number, cause = 'args') => ({ time, mounted: 0, cause, causes: [cause], width: 1440, height: 238, pixelWidth: 1440, pixelHeight: 238, scale: 1 }) as any;
-/** Fly `n` diamonds, `moved` of them tossed; the fly layer's calls in its second frame. */
 function flight(n: number, moved: number) {
   const a = diamonds(n, () => 200);
   const fly = recorder();
-  // The first answer lands at once (as under reduced motion), so the second is a flight, not the pour.
   drawField('fieldStill', [a.seq, true], recorder().ctx, frame(0, 'mount'));
   drawField('fieldFly', [a.seq, true, -1, -1, false, -1, '', '', -1, ''], fly.ctx, frame(0, 'mount'));
   const b = diamonds(n, (i) => (i < moved ? 120 : 200), 'x');

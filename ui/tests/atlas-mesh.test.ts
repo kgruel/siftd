@@ -1,6 +1,3 @@
-// The atlas mesh (lib/atlas/mesh.ts): a place or a claim on the sheet as one token, read by the grammar,
-// asked of the atlas once, and kept, held, named and explained like any other mesh. A token drawn on another
-// survey keeps nothing and says RESURVEYED.
 import { afterEach, expect, test } from 'bun:test';
 import { parseMesh, passes, describe as plateWords, looksLikeFilter } from '../lib/mesh';
 import { seedCorpus, sifted } from '../lib/corpus';
@@ -41,7 +38,6 @@ test('the tokens survive the stack: lower case, no space, no `|`, a claim of 24 
   expect(/[\s|]/.test(token)).toBe(false);
   expect(token.length).toBeLessThanOrEqual(420);
   expect(readAtlasToken(token.slice('atlas:'.length))!.poly.length).toBe(2 * CLAIM_MAX);
-  // Vertices past the most a claim keeps are not written.
   expect(readAtlasToken(claimToken([...poly, 1, 2], 'abcdef').slice(6))!.poly.length).toBe(2 * CLAIM_MAX);
 });
 
@@ -49,10 +45,8 @@ test('point in polygon: inside and outside a square, a concave notch, and a self
   const square = [0, 0, 10, 0, 10, 10, 0, 10];
   expect([inPolygon(5, 5, square), inPolygon(15, 5, square), inPolygon(-1, -1, square), inPolygon(5, 11, square)]).toEqual([true, false, false, false]);
   const notch = [0, 0, 10, 0, 10, 10, 5, 4, 0, 10];
-  // At y = 8 the notch runs from x 1.67 to 8.33: its two lobes either side are inside, the notch is not.
   expect([inPolygon(5, 8, notch), inPolygon(5, 2, notch), inPolygon(1, 8, notch), inPolygon(9, 8, notch), inPolygon(2, 8, notch)]).toEqual([false, true, true, true, false]);
   const bow = [0, 0, 10, 10, 10, 0, 0, 10];
-  // A bow tie crossing at (5, 5): its left and right lobes are inside, the gaps above and below the crossing are not.
   expect([inPolygon(5, 2, bow), inPolygon(5, 8, bow), inPolygon(2, 5, bow), inPolygon(8, 5, bow)]).toEqual([false, false, true, true]);
 });
 
@@ -60,7 +54,6 @@ test('found: a place is its members; a claim is what lies inside it on the sheet
   seedAtlas(ATLAS_WIRE);
   const a = latestAtlas();
   expect([...foundIn({ survey: '5f1c9a', place: 1, poly: [] }, a)].sort()).toEqual(['b1', 'b2', 'b3']);
-  // Around a1 (50, 250) and a2 (100, 300), not a3 (150, 200), in sheet units.
   expect([...foundIn({ survey: '5f1c9a', place: -1, poly: [20, 220, 130, 220, 130, 330, 20, 330] }, a)].sort()).toEqual(['a1', 'a2']);
 });
 
@@ -82,11 +75,9 @@ test('end to end: a place stands as a mesh, keeps its members, is named on its p
   expect(plateOf(s.specs[0]!)).toEqual({ kind: 'in', value: 'siftd / sieve' });
   const b1 = s.all.find((c) => c.id === 'b1')!, z9 = s.all.find((c) => c.id === 'z9')!;
   expect([whyHeld(s.specs[0]!, b1, 0), whyHeld(s.specs[0]!, z9, 0)]).toEqual(['core / assignment', 'not on the sheet']);
-  // Turned over it keeps the rest, the unplaced among them.
   const over = await sifted('-atlas:c0@5f1c9a', '', EPOCH, 0);
   expect(ids(over.kept)).toEqual(['b1', 'b2', 'b3', 'z9']);
   expect(plateOf(over.specs[0]!)).toEqual({ kind: 'not in', value: 'siftd / sieve' });
-  // A claim around the b's, as a draft: it sifts before it is stood up.
   const claim = await sifted('', 'atlas:700,500,1010,500,1010,700,700,700@5f1c9a', EPOCH, 0);
   expect(ids(claim.kept)).toEqual(['b1', 'b2', 'b3']);
   expect(plateOf(claim.specs[0]!, { draft: true })).toEqual({ kind: 'claim', value: 'G7 to J10' });

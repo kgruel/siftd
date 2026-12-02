@@ -1,10 +1,3 @@
-// A big stand-in for `siftd serve --ui <dist>`: the static files of a build plus
-// the JSON API the UI reads, on one origin, over a deterministic synthetic archive.
-//   bun ui/tools/standin.ts --n 20000 --dist ui/dist.next --port 8794 [--seed 7] [--no-index] [--empty 590] [--pending 40]
-// --no-index: /api/v1/atlas answers status "no_index" (and /related too), so the empty sheet can be captured.
-// --empty, --pending: the atlas leaves that many conversations unplaced, drawn by id: the empty have no exchange
-// to embed (`index.conversations_empty`), the pending wait for `siftd embed`; /related answers `not_indexed` for both.
-// No Math.random, no clock: "now" is fixed, so the same flags give the same bytes.
 import { existsSync, statSync } from 'node:fs';
 import { join, normalize, resolve, sep } from 'node:path';
 import { atlasHandlers } from './standin-atlas.ts';
@@ -23,7 +16,6 @@ const NO_INDEX = args.includes('--no-index');
 const HELD = { empty: Math.max(0, Math.floor(Number(flag('empty', '0')))), pending: Math.max(0, Math.floor(Number(flag('pending', '0')))) };
 const NOW = Date.parse('2026-11-28T12:00:00Z');
 
-// ---- PRNG ----------------------------------------------------------------
 function mulberry32(seed: number) {
   let a = seed >>> 0;
   return () => {
@@ -45,9 +37,7 @@ function weighted<T>(r: Rng, items: readonly (readonly [T, number])[]): T {
   return items[items.length - 1]![0];
 }
 
-// ---- vocabulary ----------------------------------------------------------
 const VERBS = ['Fix', 'Add', 'Refactor', 'Review', 'Debug', 'Write', 'Rename', 'Remove', 'Explain', 'Optimize', 'Move', 'Clean up', 'Investigate', 'Document', 'Port', 'Split', 'Simplify', 'Check', 'Update', 'Wire up'];
-// Weights set how often a search word lands: sqlite, migration, refactor, test, deploy, css.
 const OBJECTS: readonly (readonly [string, number])[] = [
   ['the sqlite schema', 6], ['the sqlite connection pool', 3], ['the database migration', 6], ['the migration runner', 3], ['the FTS5 index', 3],
   ['the test suite', 6], ['the flaky integration test', 4], ['unit tests for the parser', 4], ['the deploy script', 4], ['the deploy pipeline', 3],
@@ -86,13 +76,10 @@ const MODELS: Record<string, readonly (readonly [string | null, number])[]> = {
 const HARNESS: readonly (readonly [string, number])[] = [['claude_code', 60], ['codex_cli', 25], ['antigravity_cli', 10], ['pi_agent', 3], ['opencode', 0.8], ['copilot_cli', 0.7], ['aider', 0.5]];
 const RATE: Record<string, number> = { 'claude-opus-5-5': 6, 'claude-sonnet-5-5': 1.6, 'claude-fable-5-2': 9, 'claude-haiku-5-5': 0.4, 'gpt-6.2-astra': 3, 'gpt-6.1-sol': 1.5, 'gpt-6-luna': 0.5, 'deepseek-flash': 0.15 };
 
-// ---- corpus --------------------------------------------------------------
 interface Conv {
   seed: number; id: string; workspace: string; harness: string; model: string | null; started_at: string; prompts: number;
   tokens: number; cost: number | null; tags: string[]; opening: string; reply: string; hay: string;
-  /** The conversation this one ran inside (a sub-agent), its type and task. */
   parent?: Conv; agent_type: string; agent_description: string;
-  /** Wall-clock length in milliseconds, and the git branch ('' when none). */
   dur: number; branch: string;
 }
 const BRANCHES: readonly (readonly [string, number])[] = [['main', 40], ['feat/sieve', 8], ['feat/economy', 6], ['fix/search-ranking', 5], ['ui/sieve', 8], ['release/0.9', 3], ['chore/deps', 3], ['wave1/swarms', 4], ['spike/embeddings', 3], ['fix/flaky-tests', 4]];
@@ -118,18 +105,11 @@ const replyFor = (r: Rng, opening: string) => {
   return `${pick(r, REPLY_OPEN)} ${opening ? obj : 'the repository'} ${pick(r, REPLY_MID)}`;
 };
 
-// Wall-clock length: long-tailed, median about 8 minutes, a few runs of days.
 function durationOf(r: Rng): number {
   if (r() < 0.05) return Math.min(6.5 * 864e5, Math.exp(Math.log(8 * 36e5) + r() * Math.log(18)) );
   return Math.min(6.5 * 864e5, Math.max(8e3, Math.exp(Math.log(8 * 6e4) + 1.55 * gauss(r))));
 }
 
-/**
- * Durations and branches for every conversation, and the swarms: about half of
- * all rows are sub-agents grouped under about 7% of the others (sizes long-tailed,
- * 1 to 38). A sub-agent runs in its parent's workspace and service, and starts
- * while its parent runs.
- */
 function buildLineage(out: Conv[], seed: number, times: number[]): void {
   const r = mulberry32(seed * 6151 + 29);
   for (const c of out) {
@@ -140,7 +120,6 @@ function buildLineage(out: Conv[], seed: number, times: number[]): void {
   const n = out.length;
   const kids = Math.floor(n / 2), parents = Math.min(Math.max(0, n - kids), Math.max(kids > 0 ? 1 : 0, Math.round(0.07 * (n - kids))));
   if (kids === 0 || parents === 0) return;
-  // A deterministic shuffle: the first `parents` are parents, the next `kids` their children.
   const order = Array.from({ length: n }, (_, i) => i);
   for (let i = n - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [order[i], order[j]] = [order[j]!, order[i]!]; }
   const sizes = Array.from({ length: parents }, () => Math.min(38, Math.max(1, Math.round(Math.exp(Math.log(10) + 1.0 * gauss(r))))));
@@ -176,7 +155,6 @@ function buildLineage(out: Conv[], seed: number, times: number[]): void {
 
 function buildCorpus(n: number, seed: number): Conv[] {
   const r = mulberry32(seed * 7919 + 13);
-  // Timestamps: 18 months, weekday and daytime bias, bursts around ~40 centres.
   const start = Date.parse('2025-05-28T12:00:00Z');
   const span = NOW - start;
   const centres = Array.from({ length: 40 }, () => start + r() * span);
@@ -191,7 +169,6 @@ function buildCorpus(n: number, seed: number): Conv[] {
     if (t < start || t > NOW - 6e4) continue;
     times.push(Math.floor(t / 1000) * 1000);
   }
-  // Workspaces: Zipf-like long tail.
   const wsWeights = WS_NAMES.map((name, i) => [name, 1 / Math.pow(i + 1, 1.05)] as const);
   const out: Conv[] = [];
   for (let i = 0; i < n; i++) {
@@ -222,9 +199,7 @@ function buildCorpus(n: number, seed: number): Conv[] {
     if (id <= last) id = last.slice(0, 25) + CROCKFORD[Math.min(31, CROCKFORD.indexOf(last[25]!) + 1)]!;
     c.id = last = id;
   }
-  // One harness records no price at all: every antigravity conversation is unpriced.
   for (const c of out) if (c.harness === 'antigravity_cli') c.cost = null;
-  // A few conversations are long (200 turns and more): the X-Ray needs a deep bore. Top-level claude_code ones.
   const lr = mulberry32(seed * 40503 + 11);
   const pool = out.filter((c) => !c.parent && c.harness === 'claude_code' && c.model !== null && Date.parse(c.started_at) < NOW - 3 * 864e5);
   const prompts = [420, 310, 260, 230, 210, 204];
@@ -243,7 +218,6 @@ const CORPUS = buildCorpus(N, SEED);
 const BY_ID = new Map(CORPUS.map((c) => [c.id, c]));
 const NEWEST_FIRST = [...CORPUS].reverse();
 
-// ---- Wave 2: what the detail, atlas, related and files routes need to know of this archive ----------------
 const KIDS = new Map<string, number>();
 for (const c of CORPUS) if (c.parent) KIDS.set(c.parent.id, (KIDS.get(c.parent.id) ?? 0) + 1);
 const BY_PREFIX = new Map<string, Conv>();
@@ -264,11 +238,8 @@ const asD = (c: Conv) => c as DConv;
 const atlasConvs = CORPUS.map((c) => ({ id: c.id, workspace: c.workspace, harness: c.harness, title: c.opening, parent: c.parent?.id ?? null }));
 const wave2 = atlasHandlers({ convs: () => atlasConvs, seed: SEED, noIndex: NO_INDEX, held: HELD, json: (b, st) => json(b, st) });
 
-// ---- API ------------------------------------------------------------------
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 
-// Tool calls, failures and tags: seeded by the conversation, so the same bytes come every time.
-// A failure is never recorded for Codex (api.md section 9): about 40% of the rest have at least one.
 const tally = (counts: Record<string, number>) => Object.fromEntries(Object.entries(counts).sort((a, b) => b[1] - a[1]));
 const factsCache = new WeakMap<Conv, { calls: Record<string, number>; errors: Record<string, number>; tags: Record<string, number>; failed: number }>();
 function toolFacts(c: Conv) {
@@ -293,8 +264,6 @@ function toolFacts(c: Conv) {
   return f;
 }
 
-// Token and dollar parts that add up to the row: 97% of input read from cache, claude_code split into the two
-// write tiers, only codex recording reasoning, and no dollar part when the row has no price (api.md 2d).
 function economyOf(c: Conv) {
   const r = mulberry32(c.seed ^ 0x3c6ef372);
   const output = Math.round(c.tokens * (0.02 + 0.04 * r()));
@@ -338,7 +307,6 @@ function summary(c: Conv, visible: Set<string>) {
 }
 
 type Term = { text: string; prefix: boolean };
-// Quoted terms: "word"* is a prefix, "phrase" is exact words. Bare words (no quotes) are prefixes.
 function parseTerms(search: string): Term[] {
   const terms: Term[] = [];
   const re = /"([^"]*)"(\*)?|(\S+)/g;
@@ -372,8 +340,6 @@ function paragraph(r: Rng): string {
   return t;
 }
 
-// ---- The assay's three routes (ui/assay.contract; api.md §4, §6, §7) -------
-// The whole archive's economy, the workspaces and one by id, the labels with their weeks.
 let economyKept: unknown = null;
 function archiveEconomy() {
   if (economyKept) return economyKept;
@@ -466,8 +432,6 @@ function api(url: URL): Response {
   if (p === '/api/v1/atlas') return wave2.atlas();
   const ev = /^\/api\/v1\/events\/([^/]+)$/.exec(p);
   if (ev) { const d = eventBody(decodeURIComponent(ev[1]!), dctx); return json(d.body, d.status); }
-  // mode=auto answers as a server with an embeddings index does ("hybrid": every conversation sharing a word,
-  // scored by how many, with deterministic fake scores); mode=fts as one without.
   if (p === '/api/v1/search') {
     const text = q.get('q') ?? '';
     const n = Math.max(0, Math.floor(Number(q.get('n') ?? '10')) || 0);
@@ -502,13 +466,11 @@ function api(url: URL): Response {
   return json({ error: 'not found' }, 404);
 }
 
-// ---- static ---------------------------------------------------------------
 const TYPES: Record<string, string> = {
   html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8',
   json: 'application/json', wasm: 'application/wasm', ttf: 'font/ttf', otf: 'font/otf', woff: 'font/woff', woff2: 'font/woff2',
   svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', ico: 'image/x-icon', txt: 'text/plain; charset=utf-8', map: 'application/json', plan: 'application/octet-stream',
 };
-// The CSP siftd/serve/app.py sends with `--ui` (wasm-unsafe-eval on; no OIDC issuer).
 const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
   "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'";
 
@@ -526,7 +488,6 @@ function serveStatic(pathname: string): Response {
   return new Response(Bun.file(target), { headers });
 }
 
-// The conversations worth capturing, found from the plans themselves and printed at startup.
 function notable() {
   const out: Record<string, string> = {};
   const longest = [...CORPUS].sort((a, b) => b.prompts - a.prompts)[0];

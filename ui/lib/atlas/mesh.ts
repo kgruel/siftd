@@ -1,13 +1,3 @@
-// The atlas mesh: one token that keeps the conversations in a place on the sheet, or inside a claim drawn
-// on it. It survives `canon()` (lower case) and the `|`-joined `?m=`: no spaces, at most about 400
-// characters, ending in the survey it was drawn on.
-//
-//   atlas:c7@5f1c9a                                a place: the wire's cluster 7
-//   atlas:412.377,455.301,430.1,470,401.5,480@5f1c9a  a claim: a polygon in sheet units (lib/atlas/data.ts), 3 to 24 vertices
-//
-// It is evaluated like `near`: a `found` set made once from the loaded atlas (place membership, or point
-// in polygon), then `passes` reads the set. A token drawn on another survey keeps nothing, turned over or
-// not, and its nameplate says RESURVEYED: it never quietly keeps something else.
 import { loadAtlas, placeOf, squareOf, type AtlasData } from './data';
 
 /** How much of the survey id a token carries. */
@@ -111,7 +101,6 @@ export async function askAtlas(t: AtlasToken): Promise<Asked> {
 export function atlasPlate(t: AtlasToken, resurveyed: boolean, negate: boolean, a: AtlasData): { kind: string; value: string } {
   if (resurveyed) return { kind: 'resurveyed', value: t.place >= 0 ? 'a place on an earlier sheet' : 'a claim on an earlier sheet' };
   if (t.place < 0) {
-    // A claim by the index grid's squares it spans (`C4 to E6`), as the gazetteer cites a place.
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (let k = 0; k < t.poly.length; k += 2) {
       x0 = Math.min(x0, t.poly[k]!); x1 = Math.max(x1, t.poly[k]!);

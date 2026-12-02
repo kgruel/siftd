@@ -7,8 +7,6 @@ from typing import Any
 
 from siftd.domain.stats import serialize_stats as serialize_stats
 
-# Dollars on the wire are carried to a millionth (the per-conversation economy
-# fields use the same precision, so their sums meet these totals).
 _DOLLAR_PLACES = 6
 
 

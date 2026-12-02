@@ -1,15 +1,3 @@
-// Ghost arcs (Note 8): where a bay's grains would really go were its mesh lifted.
-// The sift routes each held grain (`Targets.route`): to the next mesh downstream
-// that would hold it too, or to the pan. Up to 200 are drawn, a sample across
-// those destinations in proportion to how many go to each (every destination at
-// least one; within one the heaviest first, its unpriced never left out), and
-// each lands as a small ghost bead (an open ring): on that bay's crest; or in the
-// pan as it is arranged now (WHEN on the surface at its true time, PLATE at its
-// time and cost, the compartments on top of its own column, or a new-strata
-// zone). A grain outside the pan's clock lands in the gutter beyond that edge, in
-// a small talus of beads ordered by time (the nearest in time at the clock's
-// edge, the older further out and fainter; on PLATE at its cost height), with a
-// caption beside it: `379 EARLIER`. Computed once per answer and bay, when hovered.
 import { FIELD, HELD, JEWEL, MERGED, type Targets } from './store';
 import { crestAt, skyAt } from './strata';
 import { xOf } from './clock';
@@ -23,12 +11,10 @@ import type { Ctx2D } from '../../app.contract.d.ts';
 
 /** A bay hovered shows at most this many arcs, sampled across where they go. */
 export const GHOSTS = 200;
-/** How far outside the clock a gutter bead starts, and how far it stays from the gutter's outer edge. */
 const EDGE_IN = 3, EDGE_OUT = 4;
 /** A ghost bead's radius by token size class; the gutter's beads, their pitch across and up. */
 export const BEAD_R = [2, 2.15, 2.3, 2.5] as const;
 export const GUTTER_R = 1.6, GUTTER_PITCH = 3.4, GUTTER_ROW = 2.95;
-/** The gutter's talus stands at most this share of the field band, its outer column this share of its inner. */
 const TALUS_H = 0.33, TALUS_TOE = 0.3;
 /**
  * The captions' type: counts stamped on the drawing, so the Stamp face at its own size and tracking
@@ -110,16 +96,9 @@ export function readoutBox(t: Targets, m: number): { x0: number; x1: number; y0:
   const b = t.bays[m];
   if (!b || b.mode === 'none') return null;
   const w = readoutWidths(t)[m] ?? b.x1 - b.x0;
-  // It stands 8 px into the mesh's column, which starts 6 px left of the bay.
   return { x0: b.x0, x1: b.x0 + 2 + w + 2, y0: b.readY - 1, y1: b.readY + 15 };
 }
 
-/**
- * Each bay's readout's width, as lib/sift.ts sets it: its figure (`$563`, `–` when nothing is
- * priced), `held` after it only when every bay has room for that, then as many lab marks as fit
- * (labs counted by their ore here, the grey one counted as two since it holds every lab without its
- * own; never more than three).
- */
 const widthMemo = new WeakMap<Targets, number[]>();
 function readoutWidths(t: Targets): number[] {
   const hit = widthMemo.get(t);
@@ -145,18 +124,8 @@ function readoutWidths(t: Targets): number[] {
   return out;
 }
 
-/** A downstream bay's talus of ghost beads stands at most this many rows on its crest. */
 const BAY_TALUS_ROWS = 4;
 
-/**
- * The ghosts bound for a bay downstream (R5): a short talus of ghost beads along its crest, in their
- * labs' colours, never one ring at its corner. Slots run along the crest at the gutter's pitch, each row
- * a half pitch over and a pitch shorter at each end than the one under it, clear of the readout and
- * under the nameplate, and only where an arc from this bay can come down on them; they are filled row by
- * row from the crest up (a row not filled spread evenly along it), the heaviest first. Past the last
- * slot the rest land on the topmost beads. On the plate each keeps its cost height against the drift's
- * edge, stepping upstream off another. `x, y` is where it lands on the pile, `bx, by` its bead's centre.
- */
 function bayTalus(t: Targets, g: Ghosts, env: ArcEnv, m: number, qs: readonly number[]): void {
   const b = t.bays[m];
   const set = (q: number, x: number, y: number, bx: number, by: number, r: number) => { g.x[q] = x; g.y[q] = y; g.bx[q] = bx; g.by[q] = by; g.br[q] = r; };
@@ -168,10 +137,6 @@ function bayTalus(t: Targets, g: Ghosts, env: ArcEnv, m: number, qs: readonly nu
     for (const q of qs) {
       const i = g.i[q]!, lx = g.arc[q * 8]!, ly = g.arc[q * 8 + 1]!;
       let y = plateHeight(t, t.cost[i]!), x = edgeAt(y);
-      // Never under the readout at the bay's top. Its height is its cost, kept wherever it can be: on the
-      // drift's edge below the readout, or just right of it (by the wire), whichever an arc can come down
-      // on (else the first, its arc grazing the readout's corner). Only with no room at its height, just
-      // over or under the readout, on the side its arc comes from.
       if (box && x - 2 * r < box.x1 && y + r > box.y0 && y - r < box.y1 + 12) {
         const beside = box.x1 + 2 * r + 1.5, alt = ly < box.y0 ? box.y0 - r - 2 : Math.max(y, box.y1 + r + 5);
         const tries: [number, number][] = [];
@@ -180,8 +145,6 @@ function bayTalus(t: Targets, g: Ghosts, env: ArcEnv, m: number, qs: readonly nu
         if (tries.length === 0) tries.push([edgeAt(alt), alt]);
         [x, y] = tries.find(([tx, ty]) => reaches(env, lx, ly, tx - r + 0.5, ty, r)) ?? tries[0]!;
       }
-      // Off another bead, upstream along its height; never under the readout or just below it, where no
-      // arc from over it could come down (there it shares the bead it met).
       let bx = x - r + 0.5;
       const near = () => placed.find(([px, py]) => (px - bx) ** 2 + (py - y) ** 2 < (2 * r + 0.4) ** 2);
       const shadowed = box !== null && ly < box.y0 && y + r > box.y0 - 1 && y - r < box.y1 + 12;
@@ -197,7 +160,6 @@ function bayTalus(t: Targets, g: Ghosts, env: ArcEnv, m: number, qs: readonly nu
     }
     return;
   }
-  // The crest seen from above, jewels included: a bead rests on the highest point under it.
   const restOn = (x: number) => {
     let top = Infinity;
     for (let p = Math.floor(x - r); p <= Math.ceil(x + r); p++) top = Math.min(top, p >= 0 && p < env.W ? env.surf[p]! : Infinity);
@@ -206,7 +168,6 @@ function bayTalus(t: Targets, g: Ghosts, env: ArcEnv, m: number, qs: readonly nu
   let lo = -1, hi = -1;
   for (let k = 0; k < b.sky.top.length; k++) if (b.sky.top[k]! < b.floor - 0.5) { if (lo < 0) lo = k; hi = k; }
   const xa = (lo < 0 ? b.x0 : b.sky.x0 + lo) + r, xb = (lo < 0 ? b.x1 : b.sky.x0 + hi) - r;
-  // The launch an arc to here typically leaves from (the middle of these).
   const mid = qs[Math.floor(qs.length / 2)]!, lx = g.arc[mid * 8]!, ly = g.arc[mid * 8 + 1]!;
   const all: [number, number, number][] = [];
   for (let row = 0; row < BAY_TALUS_ROWS; row++) {
@@ -220,12 +181,10 @@ function bayTalus(t: Targets, g: Ghosts, env: ArcEnv, m: number, qs: readonly nu
   let slots = all.filter(([x, y]) => reaches(env, lx, ly, x, y, r));
   if (slots.length === 0) slots = all;
   if (slots.length === 0) {
-    // No crest to speak of: on the floor in the middle of the bay.
     const x = (b.x0 + b.x1) / 2, y = skyAt(b.sky, x, b.floor) - 1;
     qs.forEach((q, j) => { set(q, x, y, x, y - r - (j % 4) * GUTTER_ROW, r); if (j >= 4) g.own[q] = 0; });
     return;
   }
-  // Row by row from the crest up; the last row filled spread evenly along it.
   const chosen: [number, number][] = [];
   const rows = [...new Set(slots.map((s) => s[2]))].sort((a, z) => a - z);
   let left = qs.length;
@@ -243,14 +202,12 @@ function bayTalus(t: Targets, g: Ghosts, env: ArcEnv, m: number, qs: readonly nu
       set(q, x, skyAt(b.sky, x, b.floor) - 1, x, y, r);
       return;
     }
-    // Past the last slot: on the talus's beads in turn, so their arcs still come down along it.
     const [x, y] = chosen[j % chosen.length]!;
     set(q, x, skyAt(b.sky, x, b.floor) - 1, x, y, r);
     g.own[q] = 0;
   });
 }
 
-/** The top of whatever rests in the pan between x0 and x1: its surface, and every grain drawn there (the dense pan's jewels too). */
 function topUnder(t: Targets, x0: number, x1: number): number {
   let top = Infinity;
   if (t.sky) for (let x = Math.floor(x0); x <= Math.ceil(x1); x++) top = Math.min(top, skyAt(t.sky, x, Infinity));
@@ -261,10 +218,8 @@ function topUnder(t: Targets, x0: number, x1: number): number {
   return top;
 }
 
-/** An edge's caption stands this far in from the slot's line (R8). */
 const CAPTION_INSET = 4;
 
-/** The gutter's columns, and how many beads its talus holds (on the plate, where they keep their heights, a third more). */
 function gutterOf(t: Targets): { cols: number; rows: number; cap: number } {
   const usable = PAD - EDGE_IN - EDGE_OUT;
   const cols = Math.max(1, Math.floor((usable - 2 * GUTTER_R) / GUTTER_PITCH) + 1);
@@ -273,11 +228,6 @@ function gutterOf(t: Targets): { cols: number; rows: number; cap: number } {
   return { cols, rows, cap: t.mode === 'plate' ? Math.round(1.3 * cap) : cap };
 }
 
-/**
- * A talus `rows` high at the clock's edge, sloping to TALUS_TOE of that at its outer column: its
- * slots as (how far out, row), each odd row half a pitch out in the hollows of the row under it
- * (a pile, not a lattice), nearest the edge first, then lowest.
- */
 function talusSlots(rows: number, cols: number): [number, number][] {
   const slots: [number, number][] = [];
   for (let col = 0; col < cols; col++) {
@@ -290,33 +240,23 @@ function talusSlots(rows: number, cols: number): [number, number][] {
   return slots.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 }
 
-/**
- * Beyond a clock's edge (side -1 before it, 1 after): the drawn landings there, nearest in time
- * first, as a talus of beads leaning on the edge, the order in time running outward, the older
- * fainter. On the plate each keeps its cost height (moving up only to clear another), ordered across
- * the gutter by time, so the gutter shows a faint column.
- */
 function gutterTalus(t: Targets, g: Ghosts, qs: number[], side: number): void {
   const k = t.clock!, n = qs.length;
   if (n === 0) return;
   const { cols, rows } = gutterOf(t);
   const floorY = t.fieldY + t.fieldH;
   const edge = side < 0 ? k.x0 - EDGE_IN - GUTTER_R : k.x1 + EDGE_IN + GUTTER_R;
-  // The lowest talus that holds them all.
   let h = 1;
   while (h < rows && talusSlots(h, cols).length < n) h++;
   const slots = talusSlots(h, cols);
   const plate = t.mode === 'plate' && t.plate;
-  // On the plate the rings may overlap a little where costs crowd (centres 2.2 px apart, never one pixel).
   const placed: [number, number][] = [], span = (cols - 1) * GUTTER_PITCH, near = 2.2;
   for (let r = 0; r < n; r++) {
     const q = qs[r]!;
     let x: number, y: number;
     if (plate) {
-      // Across the gutter by rank in time; up only, to clear another bead, never far.
       x = edge + side * (n === 1 ? 0 : r / (n - 1)) * span;
       y = g.y[q]!;
-      // Never above the field (a crowd at the top overlaps instead).
       const ceil = t.fieldY + GUTTER_R;
       for (let tries = 0; tries < 46 && y - 1 >= ceil && placed.some(([px, py]) => (px - x) ** 2 + (py - y) ** 2 < near * near); tries++) y -= 1;
       placed.push([x, y]);
@@ -326,7 +266,6 @@ function gutterTalus(t: Targets, g: Ghosts, qs: number[], side: number): void {
       y = floorY - GUTTER_R - 0.5 - rw * GUTTER_ROW - (r >= slots.length ? (r - slots.length + 1) * GUTTER_ROW : 0);
     }
     g.x[q] = x; g.y[q] = y; g.bx[q] = x; g.by[q] = y; g.br[q] = GUTTER_R;
-    // The further out in time, the fainter.
     g.a[q] = 1 - 0.62 * (n === 1 ? 0 : r / (n - 1));
   }
 }
@@ -337,14 +276,6 @@ export const PILE_AIR = CAPTION_PX + 5;
 /** A count as the canvas writes it: grouped by thousands past 9,999 (`11,935`). */
 export const countText = (n: number) => (n > 9999 ? n.toLocaleString('en-US') : String(n));
 
-/**
- * A compartment's pile of ghosts (`box` -1: the new-strata zone's), R1: each lands in the next slot of
- * that compartment's own packing (column by column from the floor, `rows` high, at its pitch, the
- * offset rows of beads), continuing its column upward as a bead the size the grain would be there, the
- * heaviest lowest. Where the compartment has no slot left under PILE_AIR the pile is capped: the rest
- * land on its top beads without beads of their own. Every pile, capped or not, carries its own `+N`
- * (all it would take, not only the drawn). The pan is never re-laid.
- */
 function pileUp(t: Targets, g: Ghosts, box: number, qs: readonly number[], total: number): void {
   const p = t.pitch, rows = Math.max(1, t.rows || Math.floor(t.fieldH / p)), beads = t.beads;
   const py = beads ? p * 0.9 : p, floorY = t.fieldY + t.fieldH;
@@ -364,7 +295,6 @@ function pileUp(t: Targets, g: Ghosts, box: number, qs: readonly number[], total
   for (const q of qs) {
     const r = radius(g.i[q]!);
     let s = slot(k);
-    // (A slot up in the air kept under the field's top is skipped: the next column starts at the floor.)
     while (s && s[1] - r < t.fieldY + PILE_AIR) s = slot(++k);
     if (!s) break;
     k++;
@@ -373,20 +303,17 @@ function pileUp(t: Targets, g: Ghosts, box: number, qs: readonly number[], total
   }
   const rest = qs.slice(mine.length);
   if (rest.length > 0 && mine.length === 0) {
-    // No slot at all: one bead on the compartment's top, over its last column.
     const q = rest.shift()!, r = radius(g.i[q]!), x = x0 + (cols - 0.5) * p, top = t.sky ? skyAt(t.sky, x, floorY) : floorY;
     const y = Math.max(t.fieldY + r + 0.5, top - r - 0.5);
     g.x[q] = x; g.y[q] = y; g.bx[q] = x; g.by[q] = y; g.br[q] = r;
     mine.push(q);
   }
-  // Capped: the rest land on its topmost few beads (their arcs still fly, the sample's proportions hold).
   const tops = mine.slice().sort((a, b) => g.by[a]! - g.br[a]! - (g.by[b]! - g.br[b]!)).slice(0, 3);
   rest.forEach((q, j) => {
     const o = tops[j % tops.length]!;
     g.x[q] = g.bx[o]!; g.y[q] = g.by[o]!; g.bx[q] = g.bx[o]!; g.by[q] = g.by[o]!; g.br[q] = g.br[o]!;
     g.own[q] = 0;
   });
-  // Every pile says all it would take (the drawn are a sample of it), over its top, capped or not.
   let top = Infinity, sx = 0;
   for (const q of tops) { top = Math.min(top, g.by[q]! - g.br[q]!); sx += g.bx[q]!; }
   g.labels.push({ text: `+${countText(total)}`, x: sx / tops.length, y: Math.max(t.fieldY + CAPTION_PX + 1, top - 3), align: 'center', to: box >= 0 ? boxDest(box) : PAN_FRESH });
@@ -401,7 +328,6 @@ export function allocate(sizes: readonly number[], cap: number): number[] {
   if (total <= cap) return sizes.slice();
   const live = sizes.map((n, d) => [n, d] as const).filter(([n]) => n > 0);
   const out = sizes.map(() => 0);
-  // More destinations than draws: the largest each get one.
   if (live.length >= cap) {
     live.sort((a, b) => b[0] - a[0] || a[1] - b[1]).slice(0, cap).forEach(([, d]) => { out[d] = 1; });
     return out;
@@ -409,14 +335,12 @@ export function allocate(sizes: readonly number[], cap: number): number[] {
   const quota = sizes.map((n) => (cap * n) / total);
   let left = cap;
   for (const [n, d] of live) { out[d] = Math.min(n, Math.max(1, Math.floor(quota[d]!))); left -= out[d]!; }
-  // The minimum of one can overshoot: take back from the largest above their quota.
   while (left < 0) {
     let d = -1;
     for (const [, e] of live) if (out[e]! > 1 && (d < 0 || out[e]! - quota[e]! > out[d]! - quota[d]!)) d = e;
     if (d < 0) break;
     out[d]!--; left++;
   }
-  // The rest by largest remainder, ties to the larger destination, then the earlier.
   while (left > 0) {
     let d = -1;
     for (const [n, e] of live) {
@@ -440,8 +364,6 @@ export function pickOf(t: Targets, list: readonly number[], k: number): number[]
   const heavy = (a: number, b: number) => t.mass[b]! - t.mass[a]! || a - b;
   const priced = list.filter((i) => !Number.isNaN(t.cost[i]!)).sort(heavy);
   const unpriced = list.filter((i) => Number.isNaN(t.cost[i]!)).sort(heavy);
-  // On the plate a landing's height is its cost: the heaviest alone would all land in the top decade,
-  // so past the dozen heaviest the rest are taken evenly through the ranks by mass.
   const take = (xs: number[], n: number) => {
     if (t.mode !== 'plate' || n >= xs.length) return xs.slice(0, n);
     const top = Math.min(n, PLATE_TOP), rest = xs.slice(top), m = n - top;
@@ -453,10 +375,8 @@ export function pickOf(t: Targets, list: readonly number[], k: number): number[]
   const p = Math.min(priced.length, k - u);
   return [...take(priced, p), ...unpriced.slice(0, k - p)];
 }
-/** On the plate, how many of a destination's heaviest are always drawn before the rest are sampled through the ranks. */
 const PLATE_TOP = 12;
 
-/** Where a held grain goes, for the sample: a bay (its mesh index), or a part of the pan. */
 const PAN_IN = -1, PAN_EARLY = -2, PAN_LATE = -3, PAN_FRESH = -4;
 const boxDest = (box: number) => -10 - box;
 
@@ -484,7 +404,6 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
   }
   const dests = [...byDest.keys()].sort((a, b) => b - a);
   const sizes = dests.map((d) => byDest.get(d)!.length);
-  // The gutter holds a talus of so many: past it, every destination's share shrinks alike, so the proportions hold.
   const room = k && timed ? gutterOf(t).cap : Infinity;
   let cap = GHOSTS, shares = allocate(sizes, cap);
   for (let tries = 0; tries < 8; tries++) {
@@ -505,12 +424,9 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
   for (const [d, list] of byDest) { if (d === PAN_EARLY) g.early = list.length; else if (d === PAN_LATE) g.late = list.length; }
   if (n === 0 || !t.bays[bay]) { memo = g; return g; }
   const floorY = t.fieldY + t.fieldH - 1;
-  // What every arc keeps clear of, and where each leaves (before any lands: a landing in a bay is chosen where an arc can reach it).
   const env = arcEnv(t, bay);
   for (let q = 0; q < n; q++) { const [x0, y0] = launchOf(t, pick[q]!, bay, env.own); g.arc[q * 8] = x0; g.arc[q * 8 + 1] = y0; }
-  // Past an edge: to the gutter's talus, in order of how far outside.
   const out: { q: number; d: number; side: number }[] = [];
-  // The compartments' piles (-1 the new-strata zone's), each in its drawn order: the heaviest lowest; a bay's talus the same.
   const piles = new Map<number, number[]>(), taluses = new Map<number, number[]>();
   const sizeOf = (d: number) => byDest.get(d)?.length ?? 0;
   for (let q = 0; q < n; q++) {
@@ -529,8 +445,6 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
       else land(x, t.sky ? skyAt(t.sky, x, floorY) - 1 : floorY);
       continue;
     }
-    // The compartments: the pile it would join, continuing its column upward at its own pitch; or the
-    // new-strata zone's, right of the last (laid below, once every landing of a pile is known).
     const box = t.facet[i]!;
     const key = box >= 0 && box * 2 + 1 < t.boxes.length ? box : -1;
     (piles.get(key) ?? piles.set(key, []).get(key)!).push(q);
@@ -543,8 +457,6 @@ export function ghostsOf(t: Targets, bay: number): Ghosts {
       gutterTalus(t, g, these.map((o) => o.q), side);
       const count = side < 0 ? g.early : g.late;
       if (these.length === 0 || count === 0) continue;
-      // The caption over the talus, reading into the field: inset CAPTION_INSET from the slot's line (the
-      // window's edge on the right), lifted clear of the highest grain under it (R8).
       const text = `${countText(count)} ${side < 0 ? 'earlier' : 'later'}`.toUpperCase();
       const w = captionW(text), x = side < 0 ? k.x0 - PAD + CAPTION_INSET + 2 : k.x1 + PAD - CAPTION_INSET - 2, x0 = side < 0 ? x : x - w;
       let top = Infinity;
@@ -569,12 +481,6 @@ export function ghostCounts(g: Ghosts): { to: number; n: number }[] {
   return out;
 }
 
-/**
- * One count per destination while the arcs show, beside where its arcs land: `+237` over a bay
- * downstream (above its beads, clear of its readout), `+142` by the pan's landings. When every one the
- * pan would take lies past one edge of its clock, that edge's caption (`142 EARLIER`) is its count. On
- * the compartments the pan's count is its piles' (pileUp), each over its own.
- */
 function countLabels(t: Targets, g: Ghosts): void {
   const k = t.clock;
   const boxesOf = () => g.labels.map((l) => { const w = captionW(l.text), x = l.align === 'left' ? l.x : l.align === 'right' ? l.x - w : l.x - w / 2; return { x0: x - 2, x1: x + w + 2, y0: l.y - CAPTION_PX - 1, y1: l.y + 2 }; });
@@ -586,7 +492,6 @@ function countLabels(t: Targets, g: Ghosts): void {
       let sx = 0, c = 0, top = b.floor;
       for (let q = 0; q < g.n; q++) if (g.to[q] === to) { sx += g.bx[q]!; c++; top = Math.min(top, g.by[q]! - g.br[q]!); }
       const cx = Math.min(b.x1 - w / 2 - 1, Math.max(b.x0 + w / 2 + 1, c > 0 ? sx / c : (b.x0 + b.x1) / 2));
-      // Over its beads; else over its readout, under it, or beside it: the first of these clear of it.
       const box = readoutBox(t, to), lowest = BAY_TOP + CAPTION_PX;
       const clear = (x: number, y: number) => y >= lowest && y <= b.floor && (!box || !(x + w / 2 > box.x0 - 1 && x - w / 2 < box.x1 + 1 && y + 1 > box.y0 && y - CAPTION_PX - 1 < box.y1));
       const tries: [number, number][] = [[cx, top - 5]];
@@ -596,37 +501,26 @@ function countLabels(t: Targets, g: Ghosts): void {
       continue;
     }
     if (!k) continue;
-    // On the compartments each pile says its own count: a total beside them would read as one's.
     if (t.mode !== 'when' && t.mode !== 'plate') continue;
-    // All past one edge: the caption there says it.
     if ((g.early === g.pan && g.late === 0) || (g.late === g.pan && g.early === 0)) continue;
     let sx = 0, sy = 0, c = 0, drawn = 0;
     for (let q = 0; q < g.n; q++) if (g.to[q] === -1) { drawn++; if (g.bx[q]! >= k.x0 && g.bx[q]! <= k.x1) { sx += g.bx[q]!; sy += g.by[q]! - g.br[q]!; c++; } }
-    // Nearly all past an edge: over that edge's caption, the two read as one note.
     const counted = (l: GhostLabel) => Number(l.text.split(' ')[0]!.replace(/,/g, ''));
     const edgeCap = g.labels.filter((l) => l.to === -1).sort((a, b) => counted(b) - counted(a))[0];
     if (edgeCap && c < 0.1 * drawn) {
       const minY = t.fieldY + CAPTION_PX + 1, y = edgeCap.y - CAPTION_PX - 3;
       if (y >= minY) { g.labels.push({ text, x: edgeCap.x, y, align: edgeCap.align, to: -1 }); continue; }
-      // (No room above it at the field's top: beside it, toward the field, clear of what rests there.)
       const cw = captionW(edgeCap.text), inner = edgeCap.align === 'left' ? edgeCap.x + cw + 6 + w / 2 : edgeCap.x - cw - 6 - w / 2;
       const [x, yy] = clearSpot(t, g, w, inner, edgeCap.y, boxesOf());
       g.labels.push({ text, x, y: yy, align: 'center', to: -1 });
       continue;
     }
-    // By its landings (R8): the clear spot nearest just over the middle of where they come down, clear
-    // of every grain, ghost bead and count, never adrift at the ceiling.
     const [x, y] = clearSpot(t, g, w, c > 0 ? sx / c : (k.x0 + k.x1) / 2, c > 0 ? sy / c - 6 : t.fieldY + CAPTION_PX + 1, boxesOf());
     g.labels.push({ text, x, y, align: 'center', to: -1 });
   }
   spread(t, g);
 }
 
-/**
- * Where a count `w` wide stands nearest (cx, cy) (its baseline's middle) inside the pan's field, clear
- * of every grain resting there (the surface of a dense heap included), every ghost bead and every
- * count already placed. Tried on a 6 by 4 px lattice outward from there; the field's top if none is.
- */
 function clearSpot(t: Targets, g: Ghosts, w: number, cx: number, cy: number, taken: { x0: number; x1: number; y0: number; y1: number }[]): [number, number] {
   const k = t.clock!, minY = t.fieldY + CAPTION_PX + 1, maxY = t.fieldY + t.fieldH - 4;
   const xLo = k.x0 + w / 2 + 2, xHi = k.x1 - w / 2 - 2;
@@ -643,7 +537,6 @@ function clearSpot(t: Targets, g: Ghosts, w: number, cx: number, cy: number, tak
   };
   const x0 = Math.min(xHi, Math.max(xLo, cx)), y0 = Math.min(maxY, Math.max(minY, cy));
   for (let ring = 0; ring <= 60; ring++) {
-    // The ring of lattice points `ring` steps out, nearest first.
     const pts: [number, number, number][] = [];
     for (let a = -ring; a <= ring; a++) for (const b of [-ring, ring]) { pts.push([a, b, 0]); if (Math.abs(a) !== ring) pts.push([b, a, 0]); }
     for (const p of pts) p[2] = (p[0] * 6) ** 2 + (p[1] * 4) ** 2;
@@ -657,7 +550,6 @@ function clearSpot(t: Targets, g: Ghosts, w: number, cx: number, cy: number, tak
   return [x0, minY];
 }
 
-/** Counts that would overlap step apart: a later one up a line where there is room, else along. */
 function spread(t: Targets, g: Ghosts): void {
   const minY = t.fieldY + CAPTION_PX + 1;
   const boxOf = (l: GhostLabel) => { const w = captionW(l.text), x = l.align === 'left' ? l.x : l.align === 'right' ? l.x - w : l.x - w / 2; return { x0: x - 2, x1: x + w + 2, y0: l.y - CAPTION_PX - 1, y1: l.y + 2 }; };
@@ -673,29 +565,23 @@ function spread(t: Targets, g: Ghosts): void {
   }
 }
 
-// ---- The arcs -----------------------------------------------------------------------------------
 
-/** The arcs' ceiling: under the nameplates over the bays, the field band's top over the pan. */
 const NAMEPLATE_GAP = 3, FIELD_GAP = 1;
-/** Clearance over a surface, and how close to an end a surface may come (it is where the arc starts or lands). */
 const CLEAR = 1.5, END_FREE = 2.5, CEIL_MARGIN = 1;
 /** The sum of coincident arcs' ink is capped near this alpha. */
 export const BEAM_CAP = 0.5;
 
-/** A bay's surface seen from above at each whole px from x0 (its crest, its jewels; on the plate its drift's silhouette). */
 function bayTop(t: Targets, m: number): { x0: number; top: Float32Array } {
   const b = t.bays[m]!, x0 = Math.floor(b.x0), top = new Float32Array(Math.ceil(b.x1) - x0 + 2).fill(b.floor + 1);
   if (b.drift) {
     const s = b.drift;
     for (let k = 0; k < s.n; k++) {
-      // (A sliver of a few dear grains against the wire is no wall.)
       const reach = s.tops[(s.layers - 1) * s.n + k]!;
       if (reach < 2.5) continue;
       const y = s.s0 + k * s.ds;
       for (let x = Math.max(x0, Math.ceil(s.base - reach)); x <= Math.min(x0 + top.length - 1, s.base); x++) top[x - x0] = Math.min(top[x - x0]!, y);
     }
   } else for (let k = 0; k < top.length; k++) top[k] = Math.min(top[k]!, skyAt(b.sky, x0 + k, b.floor + 1));
-  // Its beads (a small catch's, the crest's and the plate's jewels) by their tops.
   for (let i = 0; i < t.n; i++) {
     if (t.bay[i] !== m || !(t.f[i]! & JEWEL)) continue;
     const r = t.r[i]!;
@@ -704,16 +590,9 @@ function bayTop(t: Targets, m: number): { x0: number; top: Float32Array } {
   return { x0, top };
 }
 
-/**
- * Where an arc leaves: the crest above the grain's place (a crest jewel's own top), or just right of
- * the readout if that is above it. The plate's drift lies on its side, its crest facing upstream and its
- * foot on the wire: there each grain leaves from the foot at its own cost height, so the fan keeps cost.
- */
 function launchOf(t: Targets, i: number, m: number, surf: { x0: number; top: Float32Array }): [number, number] {
   const b = t.bays[m]!, at = (x: number) => surf.top[Math.round(x) - surf.x0] ?? b.floor;
   if (b.drift) {
-    // (Every bay's readout stands at its top, in one band: one leaving inside that band, with bays
-    // downstream to pass, leaves just above it, so it can pass over their readouts.)
     let y = t.y[i]!;
     const down = t.bays.map((_, k) => (k > m ? readoutBox(t, k) : null)).filter((x): x is NonNullable<typeof x> => x !== null);
     if (down.length > 0) {
@@ -730,7 +609,6 @@ function launchOf(t: Targets, i: number, m: number, surf: { x0: number; top: Flo
   return [x, Math.min(at(x), b.floor) - 0.5];
 }
 
-/** A cubic's point at u (one coordinate). */
 const cub = (a: number, b: number, c: number, d: number, u: number) => { const v = 1 - u; return v * v * v * a + 3 * v * v * u * b + 3 * v * u * u * c + u * u * u * d; };
 
 /** How high an arc rises above its higher end: with the distance it sails (a hop low, a sail across the pan high), lower for the dear. */
@@ -742,15 +620,10 @@ export function liftFor(dx: number, span: number, room: number, mass: number): n
 /** The least an arc rises over its higher end (px): a hop, never a slide; a long flight a little more, never a skim along a flat top. */
 export const MIN_RISE = 2.5;
 export const minRise = (dx: number) => Math.max(MIN_RISE, Math.min(10, 0.02 * Math.abs(dx)));
-/** The farthest arcs' apexes stay this share of their room under the ceiling: a band, never a run along it. */
 const TOP_SHARE = 0.94;
-/** A bundle to one place fans its apexes by rank over this much (px) per arc, at most FAN_MAX: a spray of rays, apexes apart. */
 const FAN_PER = 0.8, FAN_MAX = 36;
-/** Arcs landing in the pan in the window are a bundle when their landings are within this many px. */
 const BUNDLE_W = 48;
-/** An arc cut short of a column it cannot clear ends this far (px of its length) before it. */
 const CUT_PX = 6;
-/** Two apexes of one bundle stand at least this far apart in height (px), where the room allows. */
 const APEX_GAP = 0.6;
 
 /** The bulge (px, at the chord's middle) of the parabola through two ends that rises `lift` over the higher one. */
@@ -765,19 +638,14 @@ export function liftOf(dy: number, A: number): number {
 }
 
 
-/** What an arc must keep clear of, for one hovered bay: built once, asked of every arc and every landing tried. */
 interface ArcEnv {
   W: number;
-  /** The surfaces seen from above (bays' crests and jewels, the pan's heap or columns), at each px. */
   surf: Float32Array;
-  /** Bodies to pass over or under: readouts (a box) and drifts on their side (a span at each px). */
   bodies: { x0: number; x1: number; y0: number; y1: number; span?: Float32Array }[];
   panLeft: number;
   ceil0: (x: number) => number;
   span: number;
-  /** The launching bay's surface. */
   own: { x0: number; top: Float32Array };
-  /** Where along an arc it is tested: half crowd toward both ends, where it meets the crest it leaves and what it lands on. */
   U: number[];
 }
 
@@ -787,11 +655,7 @@ function arcEnv(t: Targets, bay: number): ArcEnv {
   const put = (x0: number, top: ArrayLike<number>) => { for (let k = 0; k < top.length; k++) { const x = x0 + k; if (x >= 0 && x < W) surf[x] = Math.min(surf[x]!, top[k]!); } };
   const tops = t.bays.map((b, m) => (b.mode === 'none' ? null : bayTop(t, m)));
   tops.forEach((s, m) => { if (s && !t.bays[m]!.drift) put(s.x0, s.top); });
-  // The pan's heap or columns (not the plate's scatter, which arcs fly through like the sky).
   if (t.sky && t.mode !== 'plate') put(Math.round(t.sky.x0), t.sky.top);
-  // A drift on its side is no surface seen from above: an arc may pass beside it at any height its
-  // reach leaves clear, so each is a body, its span at each px (a drift's own arcs leave from its foot
-  // on the wire, rightwards: its body is behind them).
   const bodies: ArcEnv['bodies'] = [];
   for (const [m, b] of t.bays.entries()) {
     if (!b.drift || m === bay) continue;
@@ -810,42 +674,24 @@ function arcEnv(t: Targets, bay: number): ArcEnv {
   }
   for (const box of t.bays.map((_, m) => readoutBox(t, m))) if (box) bodies.push({ x0: box.x0 - 1, x1: box.x1 + 1, y0: box.y0 - 1, y1: box.y1 + 1 });
   const panLeft = t.clock ? t.clock.x0 - PAD : t.width;
-  // (On the plate every readout stands at its bay's top, under the nameplate: there the arcs may use the
-  // field band up to its top over the bays too, or nothing high could pass a bay.)
   const ceil0 = (x: number) => (x < panLeft && t.mode !== 'plate' ? BAY_TOP - NAMEPLATE_GAP : t.fieldY + FIELD_GAP);
   const S = 32, U: number[] = [];
   for (let s = 1; s < 2 * S - 1; s++) U.push(s < S ? (1 - Math.cos((Math.PI * s) / S)) / 2 : (s - S + 0.5) / (S - 1));
   return { W, surf, bodies, panLeft, ceil0, span: Math.max(1, t.width - t.bays[0]!.x0), own: tops[bay] ?? { x0: 0, top: new Float32Array(1) }, U };
 }
 
-/**
- * An arc's tilts, tried in order: 0 a parabola with an upright axis (its control point midway across),
- * then its control point moved toward the landing (1: straight over it) or toward the launch (-1), a
- * parabola still, whose fall is steeper at the end, or whose climb is steeper at the start: so an arc
- * can drop past a readout into the slot beside it, or leave a crest steeply over a readout beside it.
- */
 const TILTS = [0, 0.35, -0.35, 0.7, -0.7, 1, -1] as const;
 
-/** Where an arc of this tilt is across at u (a quadratic's x, its control `0.5 + tilt / 2` of the way). */
 const acrossAt = (x0: number, D: number, tilt: number, u: number) => x0 + D * (2 * u * (1 - u) * (0.5 + tilt / 2) + u * u);
 
 type Free = { parts: [number, number][]; clean: boolean; tilt: number; grazes?: boolean };
 
-/**
- * The bulges of the parabolas from (x0, y0) to (x3, y3) that keep clear of everything (`clean`), at
- * the first tilt that has any; or, when none does, the upper part of those at no tilt that cross no
- * readout under the ceiling (a graze of a surface is better than a readout: a pan with no headroom
- * over its columns is flown over, high, as a fan); or else the one that meets least; as intervals of
- * A, lowest first.
- */
 function freeBulges(env: ArcEnv, x0: number, y0: number, x3: number, y3: number, end: number): Free {
   let best: Free | null = null, least = Infinity, grazing: Free | null = null;
   for (const tilt of TILTS) {
     const f = freeAt(env, x0, y0, x3, y3, end, tilt);
     if (f.clean) return f;
     if (f.grazes) { grazing ??= f; continue; }
-    // None clean (a slot no parabola can reach unscathed): of a few arcs at each tilt under the ceiling,
-    // the one that meets least, a readout weighed far over a crest (a crest grazed, never a readout's text).
     const a0 = bulgeFor(y3 - y0, minRise(x3 - x0)), a1 = Math.max(a0, f.parts[f.parts.length - 1]![1]);
     for (let k = 0; k <= 15; k++) {
       const A = a0 + ((a1 - a0) * k) / 15, met = missesOf(env, x0, y0, x3, y3, end, tilt, A);
@@ -855,7 +701,6 @@ function freeBulges(env: ArcEnv, x0: number, y0: number, x3: number, y3: number,
   return grazing ?? best!;
 }
 
-/** How much an arc meets on its way: its samples inside a surface or a drift, and inside a readout (forty each). */
 function missesOf(env: ArcEnv, x0: number, y0: number, x3: number, y3: number, end: number, tilt: number, A: number): number {
   let n = 0;
   for (const u of env.U) {
@@ -875,7 +720,6 @@ function missesOf(env: ArcEnv, x0: number, y0: number, x3: number, y3: number, e
 function freeAt(env: ArcEnv, x0: number, y0: number, x3: number, y3: number, end: number, tilt: number): Free {
   const { W, surf, bodies, panLeft, ceil0, U } = env;
   const D = x3 - x0, dy = y3 - y0;
-  // (On the plate a bay's dearest can rest above its nameplate's foot: an arc from one may start up there.)
   const reach = Math.min(ceil0(x0) <= y0 ? Infinity : y0 - 6, ceil0(x3) <= y3 ? Infinity : y3 - 6);
   const ceil = (x: number) => (x < panLeft ? Math.min(ceil0(x), reach) : ceil0(x));
   let aCeil = Infinity, aSurf = 0;
@@ -883,8 +727,6 @@ function freeAt(env: ArcEnv, x0: number, y0: number, x3: number, y3: number, end
   for (const u of U) {
     const x = acrossAt(x0, D, tilt, u), lin = y0 + dy * u, b = u * (1 - u);
     aCeil = Math.min(aCeil, (lin - ceil(x) - CEIL_MARGIN) / b);
-    // (Where it leaves and lands it touches a surface, or a drift's edge: those are not met there. A
-    // readout is, right up to the landing.)
     const ends = Math.abs(x - x0) < END_FREE || Math.abs(x - x3) < end + END_FREE;
     const xi = Math.round(x);
     if (!ends && xi >= 0 && xi < W && surf[xi]! < Infinity) aSurf = Math.max(aSurf, (lin - surf[xi]! + CLEAR) / b);
@@ -904,7 +746,6 @@ function freeAt(env: ArcEnv, x0: number, y0: number, x3: number, y3: number, end
     }
   }
   const aMin = bulgeFor(dy, minRise(D));
-  // What is free: [low, high] less each body's gap (under it ..< over it).
   const cut = (lo: number, hi: number): [number, number][] => {
     let parts: [number, number][] = hi >= lo ? [[lo, hi]] : [];
     for (let k = 0; k < bodies.length; k++) {
@@ -915,31 +756,13 @@ function freeAt(env: ArcEnv, x0: number, y0: number, x3: number, y3: number, end
   };
   const parts = cut(Math.max(aMin, aSurf), aCeil);
   if (parts.length > 0) return { parts, clean: true, tilt };
-  // Nothing clears every surface under the ceiling: the highest free arcs (a graze is better than a readout).
   const all = cut(aMin, aCeil);
   if (all.length > 0) { const [a, z] = all[all.length - 1]!; return { parts: [[a + 0.5 * (z - a), z]], clean: false, tilt, grazes: true }; }
-  // Not even that: the highest under the ceiling, which clips a readout's corner by its landing rather
-  // than running through it.
   return { parts: aCeil > aMin ? [[aMin + 0.9 * (aCeil - aMin), aCeil]] : [[aMin, aMin]], clean: false, tilt };
 }
 
-/** Whether an arc from (x0, y0) can come down cleanly on a bead at (x, y) of radius r. */
 const reaches = (env: ArcEnv, x0: number, y0: number, x: number, y: number, r: number) => freeBulges(env, x0, y0, x, y - r, r).clean;
 
-/**
- * Every drawn ghost's arc (R3): from its launch on the crest to its bead's top, one parabola (a single
- * apex, no flat run), chosen among those that clear every surface on its way (the bays' crests, the
- * pan's heap and columns, a drift on its side) and never cross a readout or the ceiling. Within what is
- * free its apex height follows the distance it sails (a hop low, a sail across the pan high, lower for
- * the dear), the farthest kept a band under the ceiling, never on it: a curve that would rise past
- * the ceiling is scaled down whole, not clipped. Arcs bound for one place (a bay, a gutter, a
- * compartment, a stretch of the pan) fan their apexes by rank, the nearer landing lower, so a bundle is
- * a spread of rays, not a rope.
- *
- * A parabola through both ends is `y(u) = lin(u) - A·u(1-u)`, x linear in u: every constraint at a
- * sample is a bound on its bulge A (the ceiling an upper one, a surface a lower one, a readout or a
- * drift a gap: over it or under it), so what is free is a few intervals, found exactly at the samples.
- */
 function arcsOf(t: Targets, g: Ghosts, env: ArcEnv): void {
   if (g.n === 0 || !t.bays[g.bay]) return;
   const W = env.W;
@@ -947,19 +770,14 @@ function arcsOf(t: Targets, g: Ghosts, env: ArcEnv): void {
   const natural = new Float32Array(g.n), tilts = new Float32Array(g.n);
   for (let q = 0; q < g.n; q++) {
     const i = g.i[q]!, x0 = g.arc[q * 8]!, y0 = g.arc[q * 8 + 1]!;
-    // (Arcs sharing a capped pile's top bead come down across its top, not on one point.)
     const dx = g.own[q] ? 0 : ((q % 5) - 2) * Math.min(0.7, g.br[q]! / 2.5);
     const x3 = g.bx[q]! + dx, y3 = g.by[q]! - Math.sqrt(Math.max(0, g.br[q]! ** 2 - dx * dx));
     g.arc[q * 8 + 6] = x3; g.arc[q * 8 + 7] = y3;
     const { parts, tilt } = freeBulges(env, x0, y0, x3, y3, g.br[q]!);
     tilts[q] = tilt;
-    // As lifts over the higher end (monotone in the bulge).
     free.push(parts.flatMap(([a, z]) => [liftOf(y3 - y0, a), liftOf(y3 - y0, z)]));
     natural[q] = Math.pow(Math.min(1, Math.abs(x3 - x0) / env.span), 0.6) * Math.max(0.5, 1 / Math.sqrt(Math.max(1, t.mass[i]!)));
   }
-  // The bundles: arcs bound for one place, ranked by where their distance and weight put them, each
-  // given its share of a fan centred there; then, apex by apex from the lowest, none within APEX_GAP of
-  // the one under it (raised a little where its room allows).
   const groupOf = (q: number) => {
     const to = g.to[q]!;
     if (to >= 0) return `b${to}`;
@@ -972,7 +790,6 @@ function arcsOf(t: Targets, g: Ghosts, env: ArcEnv): void {
   const groups = new Map<string, number[]>();
   for (let q = 0; q < g.n; q++) { const k = groupOf(q); (groups.get(k) ?? groups.set(k, []).get(k)!).push(q); }
   const lift = new Float32Array(g.n), top = new Float32Array(g.n);
-  /** A lift from a measure along an arc's free room, across its free intervals in order. */
   const liftAt = (parts: number[], v: number) => {
     for (let k = 0; k < parts.length; k += 2) {
       const w = parts[k + 1]! - parts[k]!;
@@ -988,13 +805,11 @@ function arcsOf(t: Targets, g: Ghosts, env: ArcEnv): void {
       const parts = free[q]!;
       let room = 0;
       for (let k = 0; k < parts.length; k += 2) room += parts[k + 1]! - parts[k]!;
-      // The fan: px per arc, never more than the room.
       const fan = Math.min(FAN_MAX, FAN_PER * (n - 1), 0.9 * room);
       const centre = Math.min(room - fan / 2 - 0.1, Math.max(fan / 2 + 0.1, TOP_SHARE * natural[q]! * room));
       lift[q] = liftAt(parts, Math.max(0, Math.min(room, n === 1 ? centre : centre + (j / (n - 1) - 0.5) * fan)));
       top[q] = parts[parts.length - 1]!;
     });
-    // Apart: from the lowest apex up, each at least APEX_GAP over the one before (where its room allows).
     const hi = (q: number) => Math.min(g.arc[q * 8 + 1]!, g.arc[q * 8 + 7]!);
     const byApex = qs.slice().sort((p, q) => hi(q) - lift[q]! - (hi(p) - lift[p]!));
     for (let k = 1; k < byApex.length; k++) {
@@ -1009,8 +824,6 @@ function arcsOf(t: Targets, g: Ghosts, env: ArcEnv): void {
     g.arc[o + 4] = x3 + (2 / 3) * (xm - x3); g.arc[o + 5] = y3 + (2 / 3) * (ym - y3);
     g.rise[q] = liftOf(y3 - y0, A);
   }
-  // On the compartments an arc that would run into a column it cannot clear is drawn only up to CUT_PX
-  // short of it (the draw fades it out before there): never in pieces through the gaps between columns.
   if (t.mode !== 'when' && t.mode !== 'plate' && t.sky) {
     const sky = t.sky;
     for (let q = 0; q < g.n; q++) {
@@ -1021,15 +834,11 @@ function arcsOf(t: Targets, g: Ghosts, env: ArcEnv): void {
         const was = s;
         s += Math.hypot(x - px, y - py); px = x; py = y;
         if (Math.abs(x - x3) < g.br[q]! + END_FREE) break;
-        // (Inside it, not a graze over its top: a clean arc keeps CLEAR over it at its samples.)
         const top = skyAt(sky, x, Infinity);
         if (top < t.fieldY + t.fieldH - 0.5 && y > top + 0.5) { g.cut[q] = Math.max(0, was - CUT_PX); break; }
       }
     }
   }
-  // Where arcs run together, each takes a share of the ink, so their sum stays near BEAM_CAP: every arc
-  // is laid on a 3 px grid past the first few px it flies (where its ink ramps in), and its share follows
-  // how many others share its cells.
   const C = 3, cols = Math.ceil(W / C) + 1, rows = Math.ceil((t.fieldY + t.fieldH + 40) / C) + 1;
   const count = new Uint16Array(cols * rows), mark = new Int32Array(cols * rows).fill(-1), cells: number[][] = [];
   const NS = 48;
@@ -1055,12 +864,9 @@ function arcsOf(t: Targets, g: Ghosts, env: ArcEnv): void {
     const c = mine.length === 0 ? 1 : sum / mine.length;
     g.crowd[q] = c;
     const a = c <= 1 ? ARC_PEAK : Math.min(ARC_PEAK, 1 - Math.pow(1 - BEAM_CAP, 1 / c));
-    // A share too faint to draw is thinned instead: a fixed part of the bundle is drawn at the least
-    // visible ink, the rest not at all, so the bundle's sum is the same and some strands still show.
     g.w[q] = a >= ARC_MIN ? a / ARC_PEAK : hash(g.i[q]!, 13) < a / ARC_MIN ? ARC_MIN / ARC_PEAK : 0;
   }
 }
-/** An arc's ink where it lands, before its share (the draw's light-scheme top; dark is a little higher), and the least drawn. */
 const ARC_PEAK = 0.42, ARC_MIN = 0.12;
 /** An arc's ink ramps in over this much of its length from the crest (px), R4: a short hop is as visible as a long sail. */
 export const RAMP_PX = 24;
@@ -1076,7 +882,6 @@ export function ghostSummary(g: Ghosts | null): string {
 
 export function resetGhosts(): void { memo = null; strokesMemo = null; }
 
-// ---- The stroke -----------------------------------------------------------------------------------
 
 /** Each arc is drawn as this many pieces (RAMP_SEGS of them over its first RAMP_PX), its ink in this many steps; a bead's ring in RING_LEVELS. */
 export const ARC_SEGS = 10, RAMP_SEGS = 6, ARC_LEVELS = 16, RING_LEVELS = 8;
@@ -1084,7 +889,6 @@ export const ARC_SEGS = 10, RAMP_SEGS = 6, ARC_LEVELS = 16, RING_LEVELS = 8;
 /** An arc's ink by how far along its ramp it is (0 at the crest, 1 at RAMP_PX and beyond): faint where it leaves, full soon after. */
 export const arcRamp = (f: number) => 0.1 + 0.9 * Math.min(1, Math.max(0, f));
 
-/** A cut arc fades out over this share of what is drawn of it, at most FADE_PX: its rise shows, then it is gone before the column. */
 const FADE_SHARE = 0.6, FADE_PX = 48;
 /** The least ink a drawn arc carries at full ramp (a share of ARC_PEAK), R4: a thinned bundle's strands still show. */
 export const ARC_FLOOR = ARC_MIN / ARC_PEAK;
@@ -1132,9 +936,7 @@ export function ghostStrokes(t: Targets, g: Ghosts, colours = 4, dark = false): 
   const NS = 64, len = new Float32Array(NS + 1);
   for (let q = 0; q < g.n; q++) {
     const i = g.i[q]!, o = q * 8, col = Math.min(colours - 1, t.c[i]!);
-    // Its length along u, to cut it by length.
     for (let k = 1; k <= NS; k++) len[k] = len[k - 1]! + Math.hypot(P(o, k / NS, 0) - P(o, (k - 1) / NS, 0), P(o, k / NS, 1) - P(o, (k - 1) / NS, 1));
-    // (A cut arc is drawn only so far, and fades out over the last of that.)
     const cut = g.cut[q]!, total = Math.min(len[NS]!, cut), fadeOut = (sv: number) => (cut === Infinity ? 1 : Math.max(0, Math.min(1, (cut - sv) / Math.max(1, Math.min(FADE_PX, FADE_SHARE * cut)))));
     const uAt = (s: number) => {
       if (s <= 0) return 0;
@@ -1143,11 +945,8 @@ export function ghostStrokes(t: Targets, g: Ghosts, colours = 4, dark = false): 
       while (k < NS && len[k]! < s) k++;
       return (k - 1 + (s - len[k - 1]!) / Math.max(1e-6, len[k]! - len[k - 1]!)) / NS;
     };
-    // Past the ramp, cut at whole dash periods (the last piece ends where the arc does).
     const cutAt = (k: number) => (total < 2 * RAMP_PX ? (k / K) * total : k <= RAMP_SEGS ? (k / RAMP_SEGS) * RAMP_PX
       : k >= K ? total : Math.min(total, RAMP_PX + Math.round((((k - RAMP_SEGS) / (K - RAMP_SEGS)) * (total - RAMP_PX)) / DASH_PERIOD) * DASH_PERIOD));
-    // The dear a little stronger; a crowd shares its ink (less in the dark, where it adds); past an edge
-    // the older fainter; never under the floor while it is drawn at all.
     const share = g.w[q]! * (dark ? darkShare(g.crowd[q]!) : 1);
     const ink = share <= 0 ? 0 : Math.max(ARC_FLOOR, share * g.a[q]! * (0.72 + 0.28 * Math.min(1, (t.mass[i]! - 1) / 3)));
     for (let k = 0; k < K; k++) {
@@ -1161,7 +960,6 @@ export function ghostStrokes(t: Targets, g: Ghosts, colours = 4, dark = false): 
       const lv = Math.min(ARC_LEVELS, Math.round(ink * arcRamp((sa + sb) / 2 / RAMP_PX) * fadeOut((sa + sb) / 2) * ARC_LEVELS));
       if (lv > 0) arcB[q * K + k] = col * ARC_LEVELS + lv - 1;
     }
-    // Its apex: the highest point drawn, ticked where it is not an end (a hop that only climbs or falls has none).
     let top = 0;
     for (let k = 1; k <= NS; k++) if (P(o, k / NS, 1) < P(o, top / NS, 1)) top = k;
     const sTop = len[top]!;
@@ -1192,7 +990,6 @@ export function drawGhostLabels(c: Ctx2D, P: Paint, g: Ghosts): void {
   c.save();
   c.textBaseline = 'alphabetic';
   for (const l of g.labels) {
-    // Measured in the face as it is set, its plate the text and 2 px about it.
     c.font = `${STAMP_PX}px ${STAMP}`;
     (c as { letterSpacing?: string }).letterSpacing = `${CAPTION_TRACK}px`;
     const m = typeof c.measureText === 'function' ? c.measureText(l.text.toUpperCase()) : null;

@@ -1,5 +1,3 @@
-// Conversations for the assay's tests: every field the corpus keeps, with an
-// economy, tools and lineage, overridable one by one.
 import type { Conversation } from '../lib/corpus';
 import type { Usage } from '../lib/economy';
 

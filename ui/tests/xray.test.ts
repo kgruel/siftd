@@ -1,5 +1,3 @@
-// The X-Ray's sources (lib/xray.ts, lib/files.ts, lib/related.ts): each read field by field, each exactly its
-// shape, and a route or a key the server does not have read as `none`, never as zeros.
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -26,7 +24,6 @@ function exactly(value: unknown, type: string, where: string) {
   for (const f of fields!) exactly((value as Record<string, unknown>)[f.name], f.type, `${where}.${f.name}`);
 }
 
-// One row as the wire sends it (direction.md, "The wire": `turn_metrics`).
 const ROW = {
   turn: 0, started_at: '2026-11-20T18:30:11.673Z', ended_at: '2026-11-20T18:32:30.612Z',
   duration_ms: 138939, responses: 14, input_tokens: 1098731, output_tokens: 14815,

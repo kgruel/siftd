@@ -1,5 +1,3 @@
-// Time for the plates: the sheet's `out` curve and the one morph's clock. A draw
-// has no clock of its own; `frame.time` is the only time it is given.
 
 /** CSS `cubic-bezier(x1, y1, x2, y2)` as a function of progress 0..1. */
 export function cubicBezier(x1: number, y1: number, x2: number, y2: number): (t: number) => number {
@@ -11,7 +9,6 @@ export function cubicBezier(x1: number, y1: number, x2: number, y2: number): (t:
   return (t: number) => {
     if (t <= 0) return 0;
     if (t >= 1) return 1;
-    // Newton first, bisection when the slope is flat.
     let u = t;
     for (let i = 0; i < 8; i++) {
       const e = sx(u) - t;
@@ -52,21 +49,18 @@ export class Morph<G> {
 
   constructor(private readonly mix: (a: G, b: G, t: number) => G, private readonly ms = MORPH_MS) {}
 
-  /** Jump: nothing moves. */
   snap(to: G): void {
     this.from = null;
     this.to = to;
     this.shown = to;
   }
 
-  /** Move from what is shown now (mid-morph included) to `to`, starting at `now`. */
   begin(to: G, now: number): void {
     this.from = this.shown ?? to;
     this.to = to;
     this.start = now;
   }
 
-  /** Retarget without restarting: the width changed under a morph, say. */
   retarget(to: G): void {
     this.to = to;
     if (this.from === null) this.shown = to;
@@ -76,7 +70,6 @@ export class Morph<G> {
     return this.to;
   }
 
-  /** The geometry at `now`, and whether to ask for another frame. */
   at(now: number): { geo: G; moving: boolean; t: number } | null {
     if (this.to === null) return null;
     if (this.from === null) return { geo: this.to, moving: false, t: 1 };

@@ -1,7 +1,3 @@
-// The cache dividend and the token ledger: pure arithmetic over per-conversation
-// usage. No clock, no DOM. The assay's headline sentence, Plate I's geometry and
-// the "read as a table" twin all come from here, so a drawer places only what it
-// is given. Unknown cost is null and is never summed as 0.
 import { compact, dollars } from './format';
 
 /** One conversation's usage. `input` is the true total: uncached + cache read + every cache write. */
@@ -128,12 +124,10 @@ export function weigh(usages: readonly Usage[]): Economy {
     for (const key of KIND_ORDER) priced[key] += parts[key];
     paid += u.cost;
     if (u.dividend !== null) dividend += u.dividend;
-    // A component that is unknown inside a priced conversation is skipped, never read as 0.
     if (u.costUncached !== null) dol.uncached += u.costUncached;
     if (u.costCacheRead !== null) dol.cacheRead += u.costCacheRead;
     if (u.costOutput !== null) dol.output += u.costOutput;
     if (u.costCacheWrite !== null) {
-      // One write price per conversation: split it across the tiers by their tokens.
       if (writes > 0) {
         dol.write5m += (u.costCacheWrite * u.cacheWrite5m) / writes;
         dol.write1h += (u.costCacheWrite * u.cacheWrite1h) / writes;
@@ -181,7 +175,6 @@ export function weigh(usages: readonly Usage[]): Economy {
   };
 }
 
-// ---- The headline ------------------------------------------------------------------
 
 export interface Part {
   text: string;
@@ -251,7 +244,6 @@ export function headline(e: Economy): Part[] {
   return parts;
 }
 
-// ---- The ledger --------------------------------------------------------------------
 
 /**
  * Pixel lengths for non-negative values: the largest of `ceiling` is `tall`, any
@@ -391,7 +383,6 @@ function ruleOf(e: Economy, W: number): Rule {
   };
 }
 
-// ---- The morph ---------------------------------------------------------------------
 
 const keyed = (xs: unknown[]): xs is { key: string }[] =>
   xs.length > 0 && xs.every((x) => typeof x === 'object' && x !== null && 'key' in x);
@@ -424,7 +415,6 @@ export function mixLedger(a: Ledger, b: Ledger, t: number): Ledger {
   return mix(a, b, t);
 }
 
-// ---- The table twin ----------------------------------------------------------------
 
 export interface KindRow {
   key: KindKey;

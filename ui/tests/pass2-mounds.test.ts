@@ -1,23 +1,17 @@
-// The heap at a normal count (1,200 or fewer), from the requirements: beads in mounds under the
-// band's top, clear of each other, near their true time, a swarm's children against their bunch,
-// and the same answer for the same input.
 import { describe as group, expect, test } from 'bun:test';
 import { BUNCH, CREST_AIR, NORMAL, type Item } from '../lib/table';
 import { FIELD, targetsFor, type Targets } from '../lib/field/store';
 import { xOf } from '../lib/field/clock';
 import { DAY, HOUR, NOW, ORES, range, targets, world } from './pass2-kit';
 
-/** Deterministic noise in [0, 1). */
 const noise = (k: number) => ((Math.sin(k * 78.233 + 1.7) * 43758.5453) % 1 + 1) % 1;
 
-/** `n` conversations in `bursts` bursts of about `spread` ms across `days` days, newest first. */
 function bursty(n: number, bursts: number, spread: number, days = 30): Item[] {
   const items = world(n);
   items.forEach((c, i) => { c.at = NOW - ((i % bursts) / bursts) * days * DAY - noise(i) * spread; c.ended = c.at + 600_000; });
   return items.sort((a, b) => b.at - a.at);
 }
 
-/** Single beads, and swarms: a parent with `kids` sub-agents a minute apart. */
 function withSwarms(singles: number, swarms: number, kids: number): Item[] {
   const items = world(singles, { every: DAY / 8 });
   for (let s = 0; s < swarms; s++) {
@@ -31,7 +25,6 @@ function withSwarms(singles: number, swarms: number, kids: number): Item[] {
 const fieldOf = (t: Targets) => range(0, t.n).filter((i) => t.f[i]! & FIELD);
 const gap = (t: Targets, a: number, b: number) => Math.hypot(t.x[a]! - t.x[b]!, t.y[a]! - t.y[b]!) - t.r[a]! - t.r[b]!;
 
-/** The smallest gap between any two of `idx`, by a sweep over x (beads are at most 12 px wide). */
 function tightest(t: Targets, idx: number[]): { gap: number; a: number; b: number } {
   const sorted = [...idx].sort((a, b) => t.x[a]! - t.x[b]!);
   let best = { gap: Infinity, a: -1, b: -1 };
@@ -98,10 +91,6 @@ group('mounds at a normal count', () => {
     }
   });
 
-  // DEFECT (table.ts, placeMounds()/pour(): the bunch of a swarm of 4 or more): a child can rest well clear of every other
-  // bead of its bunch. Input: one parent (90,000 tokens) and 7 sub-agents a minute apart (500, 2000, 8000, 500, ... tokens),
-  // alone on a 1440 px window: child `k3` rests 10.0 px from the nearest bead of its bunch (the builders' own bound for a 39-bead
-  // swarm is BEAD_GAP + GAP_JITTER + 1 = 4.7). Among 300 singles and 25 such swarms, 3 swarms have a child 9.8 to 25.3 px adrift.
   test('a swarm\'s children touch their bunch: each has a bunch-mate within a few px', () => {
     const items = withSwarms(300, 25, 7), t = targets(items);
     const index = new Map(items.map((c, i) => [c.id, i]));
@@ -128,7 +117,7 @@ group('mounds at a normal count', () => {
     for (const [, make] of corpora) {
       const items = make();
       const a = targets(items);
-      targets(world(300)); // another layout in between
+      targets(world(300));
       const b = targetsFor(targets(items).seq)!;
       expect(Array.from(b.x)).toEqual(Array.from(a.x));
       expect(Array.from(b.y)).toEqual(Array.from(a.y));

@@ -1,6 +1,3 @@
-// Note 8, from the requirements: where a bay's held grains would really go were its mesh lifted.
-// The route (the next mesh downstream that would also hold the grain, else the pan) is checked against
-// an oracle written here from the meshes' meanings; the landings against the arrangement the pan is in.
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { PAD, type Item } from '../lib/table';
 import { FIELD, HELD, resetTargets, type Targets } from '../lib/field/store';
@@ -21,7 +18,6 @@ const toItem = (c: Conversation): Item => ({
 });
 
 group('the route of a held grain', () => {
-  // 90 conversations over three labs, three workspaces, two services, so every mesh below holds some of each.
   const VENDORS = ['anthropic', 'openai', 'google'], WS = ['alpha', 'beta', 'gamma'], HARNESS = ['claude_code', 'codex_cli'];
   const all = Array.from({ length: 90 }, (_, i) => conv({
     vendor: VENDORS[i % 3]!, name: WS[Math.floor(i / 3) % 3]!, workspace: `/w/${WS[Math.floor(i / 3) % 3]}`, harness: HARNESS[Math.floor(i / 9) % 2]!,
@@ -33,7 +29,6 @@ group('the route of a held grain', () => {
   const via = (v: string): Pred => (c) => c.harness.includes(v);
   const not = (p: Pred): Pred => (c) => !p(c);
 
-  /** From a conversation list and meshes' predicates: the holding mesh, and the next one that would hold it. */
   const oracle = (preds: Pred[]) => all.map((c) => {
     const failing = preds.map((p, m) => (p(c) ? -1 : m)).filter((m) => m >= 0);
     return { stop: failing[0] ?? preds.length, next: failing[1] ?? preds.length };
@@ -58,7 +53,6 @@ group('the route of a held grain', () => {
       for (let b = 0; b < meshCount; b++) {
         const g = ghostsOf(t, b), mine = range(0, all.length).filter((i) => o[i]!.stop === b);
         expect(mine.length).toBeGreaterThan(0);
-        // Every drawn ghost goes where the oracle says.
         for (let q = 0; q < g.n; q++) {
           const i = g.i[q]!, want = o[i]!.next === meshCount ? -1 : o[i]!.next;
           expect(o[i]!.stop).toBe(b);
@@ -69,7 +63,6 @@ group('the route of a held grain', () => {
             expect(g.x[q]!).toBeLessThanOrEqual(bay.x1 + 1e-3);
           }
         }
-        // The counts are of everything held, not only what is drawn.
         const to = new Map<number, number>();
         let pan = 0, edge = 0;
         for (const i of mine) {
@@ -107,7 +100,6 @@ group('the route of a held grain', () => {
 });
 
 group('landing in the pan: WHEN', () => {
-  /** A bay holding the newest `a` and the oldest `b` of the corpus; the rest pass. Everything held goes to the pan. */
   const split = (n: number, a: number, b: number, over: Record<string, unknown> = {}, every = DAY / 20) => {
     const items = world(n, { every });
     const band = items.map((_, i) => (i < a || i >= n - b ? 0 : 1));
@@ -118,7 +110,6 @@ group('landing in the pan: WHEN', () => {
   for (const [label, n] of [['beads (a normal count)', 1000], ['the dense horizon', 3000]] as const) {
     test(`${label}: an in-window grain lands at its true time, on top of what lies there, not on the floor`, () => {
       const { t } = split(n, 0, 0, {}, DAY / 20);
-      // Hold every 5th by banding afresh.
       const items = world(n, { every: DAY / 20 });
       const band = items.map((_, i) => (i % 5 === 0 ? 0 : 1));
       const l = lay(items, { committed: 1, band, route: items.map(() => 1), stack: 'q' });
@@ -133,12 +124,10 @@ group('landing in the pan: WHEN', () => {
         expect(g.x[q]!).toBeCloseTo(x, 3);
         if (T.horizon) {
           const body = T.strata.find((s) => s.key === 'pan')!;
-          // On the crest there (to within a pixel either side, the surface is sampled by whole pixels).
           const cs = [-1, 0, 1].map((d) => body.base - crestAt(body, x + d) - 1);
           expect(g.y[q]!).toBeGreaterThanOrEqual(Math.min(...cs) - 0.5);
           expect(g.y[q]!).toBeLessThanOrEqual(Math.max(...cs) + 0.5);
         } else {
-          // The highest kept bead whose disc covers this x.
           let top = floorY + 1;
           for (let k = 0; k < T.n; k++) {
             if (!(T.f[k]! & FIELD) || T.f[k]! & HELD) continue;
@@ -158,7 +147,6 @@ group('landing in the pan: WHEN', () => {
       const { t } = split(2400, 300, 400, { arrange });
       const k = t.clock!, g = ghostsOf(t, 0);
       const out = range(0, g.n).filter((q) => outside(t, g.i[q]!));
-      // Each gutter holds a talus of a few dozen (the caption carries the whole count).
       expect(out.length).toBeGreaterThan(60);
       const px = new Set<string>();
       for (const side of [-1, 1]) {
@@ -179,7 +167,6 @@ group('landing in the pan: WHEN', () => {
           px.add(key);
         }
       }
-      // The nearest in time of each side is nearer the edge than the farthest.
       const left = out.filter((q) => t.at[g.i[q]!]! < k.t0).sort((a, b) => t.at[g.i[b]!]! - t.at[g.i[a]!]!);
       expect(g.x[left[0]!]!).toBeGreaterThan(g.x[left[left.length - 1]!]!);
     }
@@ -198,7 +185,6 @@ group('landing in the pan: WHEN', () => {
       expect(want - g.y[q]!).toBeLessThanOrEqual(2.5 * 20);
       checked++;
     }
-    // (The gutter on each side holds a few dozen.)
     expect(checked).toBeGreaterThan(60);
   });
 
@@ -258,7 +244,6 @@ group('landing in the pan: WHERE, VIA, BY', () => {
         expect(g.x[q]!).toBeGreaterThanOrEqual(t.boxes[box * 2]!);
         expect(g.x[q]!).toBeLessThanOrEqual(t.boxes[box * 2]! + t.boxes[box * 2 + 1]!);
         expect(g.y[q]!).toBeLessThanOrEqual(t.fieldY + t.fieldH);
-        // Not inside a kept grain of that compartment: above every kept grain whose disc covers the landing.
         for (let k = 0; k < t.n; k++) {
           if (!(t.f[k]! & FIELD) || t.f[k]! & HELD) continue;
           if (Math.abs(t.x[k]! - g.x[q]!) < t.r[k]! - 1) expect(g.y[q]!).toBeLessThanOrEqual(t.y[k]! - t.r[k]! + 1.01);
@@ -269,7 +254,6 @@ group('landing in the pan: WHERE, VIA, BY', () => {
 
   for (const width of [1440, 900]) {
     test(`a facet with no compartment lands in a zone right of the last, at ${width} px, even when the compartments fill the field`, () => {
-      // 16 workspaces among the kept (more than are named), plus held grains of workspaces the pan has none of.
       const { items, band } = facets(1800, (i) => i % 9 === 0 && i % 2 === 0, (i) => (i % 9 === 0 && i % 2 === 0 ? `fresh${i % 3}` : `ws${i % 16}`));
       const { t } = lay(items, { width, committed: 1, band, route: items.map(() => 1), stack: 'q', arrange: 'ws' });
       const g = ghostsOf(t, 0), lastEnd = t.boxes[t.boxes.length - 2]! + t.boxes[t.boxes.length - 1]!;
@@ -291,7 +275,6 @@ group('landing in a bay', () => {
   test('into a bay of beads, a mound or a plate drift: inside that bay, on its pile (WHEN) or at its cost height (PLATE)', () => {
     for (const arrange of ['when', 'plate']) {
       const items = world(2000);
-      // Bay 0 holds 300 and sends them to bay 1 (20 beads), bay 2 (200: a mound) or the pan.
       const band = items.map((_, i) => (i < 300 ? 0 : i < 320 ? 1 : i < 520 ? 2 : 3));
       const route = items.map((_, i) => (i < 300 ? [1, 2, 3][i % 3]! : 3));
       const { t } = lay(items, { committed: 3, band, route, stack: 'a|b|c', arrange });
@@ -327,8 +310,6 @@ group('the cap and the order', () => {
     expect(mine.length).toBe(500);
     expect(g.n).toBe(GHOSTS);
     const drawn = new Set(Array.from(g.i));
-    // One destination (the pan, in its window): the priced drawn are its heaviest priced, and its unpriced
-    // (one in nine) are drawn in about their share, not left out because they weigh least.
     const priced = mine.filter((i) => !Number.isNaN(t.cost[i]!)), unpriced = mine.filter((i) => Number.isNaN(t.cost[i]!));
     expect(unpriced.length).toBeGreaterThan(30);
     const lightestDrawn = Math.min(...priced.filter((i) => drawn.has(i)).map((i) => t.mass[i]!));
