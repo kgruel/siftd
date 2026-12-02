@@ -90,6 +90,8 @@ test "writing a mesh's opposite turns it over"
 test "Return on a control does not open a conversation"
   clock data
   clock settle
+  type "field" key "ArrowDown"
+  expect state sel == 0
   type "arrange-ws" key "Enter"
   clock data
   expect tree missing "reader"
@@ -107,11 +109,12 @@ test "? opens the key from the well while the draft is empty, and is typed once 
   clock data
   type "field" key "?"
   expect tree has "legend"
-  expect state draft == ""
+  expect text "field" == ""
   tap "legend-shut"
   type "field" "sq"
   type "field" key "?"
   expect tree missing "legend"
+  expect text "field" == "sq?"
 
 // The hopper's key lifts every mesh, so with none standing it sits flush and cannot be pressed.
 test "the hopper sits flush until a mesh stands, and then lifts them all"

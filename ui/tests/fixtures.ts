@@ -70,3 +70,18 @@ export const ATLAS_WIRE = {
   ],
   unplaced: { count: 1, ids: ['z9'] },
 };
+
+export function contractBlock(source: string, opening: RegExp): string {
+  const lines = source.split('\n').filter((line) => !line.trimStart().startsWith('//'));
+  const start = lines.findIndex((line) => opening.test(line));
+  if (start < 0) throw new Error(`Missing contract block: ${opening}`);
+  const indent = lines[start]!.search(/\S/);
+  let end = start + 1;
+  while (end < lines.length) {
+    const line = lines[end]!;
+    const depth = line.search(/\S/);
+    if (depth >= 0 && depth <= indent) break;
+    end++;
+  }
+  return lines.slice(start, end).join('\n');
+}

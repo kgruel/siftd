@@ -3,6 +3,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { contractBlock } from './fixtures';
 
 const xray = readFileSync(join(import.meta.dir, '..', 'xray.contract'), 'utf8');
 const lineOf = (src: string, needle: string) => src.split('\n').find((l) => l.includes(needle)) ?? '';
@@ -18,7 +19,7 @@ test('the readout never leaves the log\'s box (X9): 8 px in from its left, on it
   expect(lineOf(xray, 'testId="xray-readout-room"')).toContain('column position="absolute" left=8 right=0 top=0 bottom=0 align-items="flex-end"');
   const box = lineOf(xray, 'testId="xray-readout"');
   expect(box).not.toContain('nowrap');
-  const room = xray.slice(xray.indexOf('testId="xray-readout-room"'), xray.indexOf('// The foot:'));
+  const room = contractBlock(xray, /^\s*column .*testId="xray-readout-room"/);
   expect(room).toContain('column flex="none" max-width="100%" box-sizing="border-box"');
   // Beside the turn's depth, the spacer of its side gives way (shrinks) when the room there is short: never past the
   // log's head (above) or its foot (below).
@@ -60,7 +61,7 @@ test('seats and padding: the XRAY key sits in a foot of the tray, in its flow; e
 });
 
 test('a RELATED row\'s workspace is never cut (X13): its column the longest shown, at most a third of the row, a longer one wrapping in its cell', async () => {
-  const papers = xray.slice(xray.indexOf('component Papers'), xray.indexOf('// How a file was touched'));
+  const papers = contractBlock(xray, /^component Papers$/);
   const ws = lineOf(papers, 'text r.workspace');
   expect(ws).toContain('width=related.wsW max-width="33%" overflow-wrap="anywhere"');
   // The column is computed once, in the source (a row never walks the list): the longest name, whole, at 0.65 em.
@@ -74,7 +75,7 @@ test('a RELATED row\'s workspace is never cut (X13): its column the longest show
 });
 
 test('the readout\'s figures keep their units, and the row is dropped when all three are missing (X21)', () => {
-  const room = xray.slice(xray.indexOf('testId="xray-readout-room"'), xray.indexOf('// The foot:'));
+  const room = contractBlock(xray, /^\s*column .*testId="xray-readout-room"/);
   const figures = room.slice(room.indexOf('if r.took != "–"'), room.indexOf('if r.said != ""'));
   // The condition is exactly lib/xray.ts readOf's three missing marks: `–`, `$–`, `–`.
   expect(figures.split('\n')[0]!.trim()).toBe('if r.took != "–" or r.cost != "$–" or r.ctx != "–"');
@@ -83,9 +84,9 @@ test('the readout\'s figures keep their units, and the row is dropped when all t
 });
 
 test('FILES not recorded says so in the paper\'s head too (X18): no counts, no other conversations; the note follows', () => {
-  const papers = xray.slice(xray.indexOf('component Papers'), xray.indexOf('// How a file was touched'));
+  const papers = contractBlock(xray, /^component Papers$/);
   expect(lineOf(papers, 'PaperHead(name="files"')).toContain('facts=filesFacts(files.status, files.recorded, files.files.length, files.sharing, files.shared.length)');
-  const fn = xray.slice(xray.indexOf('fn filesFacts('), xray.indexOf('// How a file was touched'));
+  const fn = contractBlock(xray, /^fn filesFacts\(/);
   // Not recorded is decided before any count is written.
   expect(fn).toContain('not recorded ? "not recorded" : `${n} touched');
   expect(fn.indexOf('not recorded ?')).toBeLessThan(fn.indexOf('touched'));
@@ -115,7 +116,7 @@ test('RELATED\'s titles (X23): a harness preamble gives way to the agent\'s task
   expect(relatedTitle(c('It has been a bit since I worked here, can we get reoriented?', 'x'))).toBe('It has been a bit since I worked here, can we get reoriented?');
   // In the view: two lines at most, and one that does not fit ends with `…` as the Reader's head does (R5-7, amending
   // X23: a silent cut read as a whole sentence); no nowrap, so one that fits is whole and the row grows.
-  const papers = xray.slice(xray.indexOf('component Papers'), xray.indexOf('// How a file was touched'));
+  const papers = contractBlock(xray, /^component Papers$/);
   const title = lineOf(papers, 'text r.title');
   expect(title).toContain('line-height="18px"');
   expect(title).toContain('line-clamp=2 overflow="hidden"');
@@ -132,7 +133,7 @@ test('a change of conversation lays the transcript where the head says (X24): a 
   expect(land).toContain('scrollIntoView(turnAt == 0 ? "reader-flow" : `turn-${turnAt}`)');
   // The sentinel heads the flow, laid only until it has reported; the flow's scroll margin is the scroller's padding,
   // so turn 1 lands at scrollTop 0.
-  const flow = reader.slice(reader.indexOf('id="reader-flow"'), reader.indexOf('// Its labels:'));
+  const flow = contractBlock(reader, /^\s*column .*id="reader-flow"/);
   expect(flow).toContain('scroll-margin-top=(wide ? 18 : 16)');
   expect(flow).toContain('if landed != script.id\n');
   expect(flow).toContain('view intersect=land height=0 margin-bottom=-36 aria-hidden=true testId="reader-landing"');
