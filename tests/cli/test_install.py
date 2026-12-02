@@ -362,7 +362,7 @@ class TestInstallHelpers:
             importlib.util, "find_spec",
             lambda name, *a, **kw: (
                 ModuleSpec(name, loader=None, is_package=True) if name in available else None
-            ) if name in {"fastembed", "litestar"} else real_find_spec(name, *a, **kw),
+            ) if name in {"fastembed", "litestar", "mcp"} else real_find_spec(name, *a, **kw),
         )
         tool = "pipx/venvs/siftd" if case == "missing-pipx" else "uv/tools/siftd"
         prefix = tmp_path if case in {"unknown", "editable-no-root", "dry-run", "editable"} else tmp_path / tool

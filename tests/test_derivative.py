@@ -1,9 +1,14 @@
 """Tests for derivative conversation detection, tagging, and backfill."""
 
 import json
+from contextlib import closing
 
 import pytest
+from conftest import conversation_id, tag_names
 
+from siftd.adapters import codex_cli
+from siftd.backfill import backfill_derivative_tags
+from siftd.ingestion import ingest_all
 from siftd.storage.sqlite import (
     create_database,
     get_or_create_harness,
@@ -19,7 +24,9 @@ from siftd.storage.sqlite import (
 )
 from siftd.storage.tags import (
     DERIVATIVE_TAG,
+    get_or_create_tag,
     is_derivative_tool_call,
+    remove_tag,
     tag_derivative_conversation,
 )
 
@@ -74,6 +81,12 @@ class TestIsDerivativeToolCall:
 
     def test_skill_invoke_none_input(self):
         assert not is_derivative_tool_call("skill.invoke", None)
+
+    @pytest.mark.parametrize("tool", ["search", "list_conversations", "show"])
+    def test_opencode_mcp_retrieval(self, tool):
+        assert is_derivative_tool_call(f"siftd_{tool}", {})
+        assert not is_derivative_tool_call(f"other_{tool}", {})
+        assert not is_derivative_tool_call(tool, {})
 
 
 # ---------------------------------------------------------------------------
@@ -210,8 +223,6 @@ class TestBackfillDerivativeTags:
         return db_path
 
     def test_backfill_tags_derivative_conversations(self, db_with_tool_calls):
-        from siftd.backfill import backfill_derivative_tags
-
         conn = open_database(db_with_tool_calls)
         count = backfill_derivative_tags(conn)
         assert count == 2
@@ -228,8 +239,6 @@ class TestBackfillDerivativeTags:
         conn.close()
 
     def test_backfill_skips_already_tagged(self, db_with_tool_calls):
-        from siftd.backfill import backfill_derivative_tags
-
         conn = open_database(db_with_tool_calls)
         # First run
         backfill_derivative_tags(conn)
@@ -240,11 +249,70 @@ class TestBackfillDerivativeTags:
 
     def test_backfill_returns_zero_when_no_tools(self, tmp_path):
         """Empty DB with no tool calls returns 0."""
-        from siftd.backfill import backfill_derivative_tags
-
         db_path = tmp_path / "empty.db"
         conn = create_database(db_path)
         conn.commit()
         count = backfill_derivative_tags(conn)
         assert count == 0
         conn.close()
+
+
+@pytest.mark.parametrize("backfill", [False, True], ids=["ingest", "backfill"])
+def test_codex_mcp_calls_mark_derivative_conversations(tmp_path, monkeypatch, backfill):
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    monkeypatch.setattr(codex_cli, "DEFAULT_LOCATIONS", [str(sessions)])
+    calls = [
+        ("mcp__siftd__search", {"q": "index drift"}, True),
+        ("mcp__siftd__list_conversations", {}, True),
+        ("mcp__siftd__show", {"id": "example"}, True),
+        ("mcp__other__search", {"q": "index drift"}, False),
+        ("mcp__siftd__search_status", {}, False),
+    ]
+    timestamp = "2026-11-25T18:00:00Z"
+    for index, (tool, arguments, _) in enumerate(calls):
+        records = [
+            ("session_meta", {"id": f"session-{index}", "cwd": "/test/project"}),
+            ("response_item", {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "Review past work"}],
+            }),
+            ("response_item", {
+                "type": "function_call",
+                "name": tool,
+                "call_id": "call-1",
+                "arguments": json.dumps(arguments),
+            }),
+            ("response_item", {
+                "type": "function_call_output",
+                "call_id": "call-1",
+                "output": '{"results": []}',
+            }),
+        ]
+        (sessions / f"rollout-{index}.jsonl").write_text(
+            "".join(
+                json.dumps({"timestamp": timestamp, "type": kind, "payload": payload}) + "\n"
+                for kind, payload in records
+            ),
+            encoding="utf-8",
+        )
+
+    with closing(create_database(tmp_path / "mcp.db")) as conn:
+        stats = ingest_all(conn, [codex_cli], filter_binary=False)
+        assert stats.conversations == stats.tool_calls == len(calls)
+        ids = [
+            conversation_id(conn, f"{codex_cli.NAME}::session-{index}")
+            for index in range(len(calls))
+        ]
+        assert all(ids)
+
+        if backfill:
+            tag_id = get_or_create_tag(conn, DERIVATIVE_TAG)
+            for conv_id in ids:
+                remove_tag(conn, "conversation", conv_id, tag_id)
+            assert backfill_derivative_tags(conn) == 3
+            assert backfill_derivative_tags(conn) == 0
+
+        for conv_id, (tool, _, derivative) in zip(ids, calls, strict=True):
+            assert (DERIVATIVE_TAG in tag_names(conn, "conversation", conv_id)) == derivative, tool

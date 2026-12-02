@@ -1101,6 +1101,11 @@ MANIFEST: list[ManagedReadme] = [
         [Section("adapters", "adapters")],
     ),
     ManagedReadme(
+        "src/siftd/mcp/README.md",
+        "Local stdio tools for agent search.",
+        [Section("modules", "modules", "src/siftd/mcp")],
+    ),
+    ManagedReadme(
         "src/siftd/api/README.md",
         "Public API layer — CLI and serve consume this, neither touches storage directly.",
         [Section("modules", "modules", "src/siftd/api")],

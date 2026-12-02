@@ -86,6 +86,7 @@ def run_siftd(cwd, *args: str) -> str:
 # are db/auth sub-verbs; running them at top level is an argparse error, which the
 # run_siftd returncode guard now rejects. Branch sub-verbs are covered below.)
 SUBCOMMANDS = [
+    "mcp",
     "ingest",
     "search",
     "embed",

@@ -219,9 +219,10 @@ See [Writing Adapters](docs/guides/writing-adapters.md) for the full v2 contract
 | `doctor` | Run health checks and apply supported maintenance fixes |
 | `db` | Manage the database (`stats`, `info`, `backup`, `restore`, `vacuum`, `slice`, `push`, `pull`, `remote`, `path`) |
 | `embed` | Build, rebuild, and inspect the semantic search index |
+| `mcp` | Expose search, list, and detail tools to a local [MCP client](docs/guides/install.md#connect-an-mcp-client) |
 | `serve` | Start the HTTP team sync and query server |
 | `auth` | Acquire and manage bearer tokens for a remote `siftd serve` |
-| `install` | Install optional extras (`embed`, `serve`) or the Claude Code plugin |
+| `install` | Install optional extras (`embed`, `serve`, `mcp`) or the Claude Code plugin |
 | `config` | View and modify configuration keys (`get`, `set`, `append`, `remove`, `path`, `tag-prefixes`) |
 
 Run `siftd <command> --help` for full options.

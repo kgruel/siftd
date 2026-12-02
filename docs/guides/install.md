@@ -19,6 +19,27 @@ brew tap kgruel/siftd
 brew install siftd
 ```
 
+### Connect an MCP client
+
+Run `siftd install mcp` to install the SDK. Run `siftd ingest` to populate your local database.
+
+Configure your client to launch `siftd mcp` over stdio. For clients that use an `mcpServers` configuration, add this entry:
+
+```json
+{
+  "mcpServers": {
+    "siftd": {
+      "command": "siftd",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+If the client cannot find `siftd`, set `command` to the executable's absolute path. To select a different database, use `["--db", "/path/to/siftd.db", "mcp"]` for `args`.
+
+Use `search` to find a topic or `list_conversations` to browse recent sessions. Pass a hit's `conversation_id` and `turn_index` to `show` as `id` and `at_turn` to read the surrounding exchange. Pass its `event_id` as `id` to inspect that event. Large search results return short excerpts and IDs with `truncated: true`. Use `show` to read a smaller window. Keyword search works with the base index. Semantic search uses the configured database and embedding index. An alternate database selected with `--db` uses keyword search. To enable semantic search for that corpus, configure `db.path` and `embed.db_path` together and build its index.
+
 ### Optional: embeddings
 
 Semantic search needs an embedding backend, and there are two ways to get one — pick based on whether you want data to stay on your machine:

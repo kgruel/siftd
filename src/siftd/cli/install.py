@@ -261,6 +261,8 @@ def _installed_extras() -> set[str]:
         extras.add("embed")
     if _serve_installed():
         extras.add("serve")
+    if mcp_installed():
+        extras.add("mcp")
     return extras
 
 
@@ -283,6 +285,13 @@ def _install_embed(args) -> int:
              'siftd search "query"    # search'],
         ),
     )
+
+
+def mcp_installed() -> bool:
+    """Check whether the optional MCP SDK is installed."""
+    from importlib.util import find_spec
+
+    return find_spec("mcp") is not None
 
 
 def _serve_installed() -> bool:
@@ -537,6 +546,7 @@ def cmd_install(args) -> int:
             ("skill", "Teach your agent to use siftd (supports multiple harnesses)"),
             ("plugin", "Full Claude Code plugin: skill + hooks + commands"),
             ("embed", "Semantic search dependencies"),
+            ("mcp", "Local agent search tools over stdio"),
             ("serve", "HTTP server dependencies"),
         ])
         print()
@@ -556,6 +566,9 @@ def cmd_install(args) -> int:
         return _install_embed(args)
     elif args.extra == "serve":
         return _install_serve(args)
+    elif args.extra == "mcp":
+        outcome = InstallOutcome("MCP dependencies available.", "Configure your MCP client to run", ["siftd mcp"])
+        return _run_extra_install(args, "mcp", is_installed=mcp_installed, already=outcome, success=outcome)
     elif args.extra == "skill":
         return _install_skill(args)
     elif args.extra == "plugin":
@@ -586,8 +599,8 @@ def build_install_parser(subparsers) -> None:
         "extra",
         nargs="?",
         default=None,
-        choices=["embed", "serve", "skill", "plugin"],
-        help="Component to install (skill: search workflow, plugin: skill + hooks + commands, embed: semantic search, serve: HTTP server)",
+        choices=["embed", "serve", "mcp", "skill", "plugin"],
+        help="Component to install (skill: search workflow, plugin: skill + hooks + commands, embed: semantic search, serve: HTTP server, mcp: agent search tools)",
     )
     p_install.add_argument(
         "--dry-run",

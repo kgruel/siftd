@@ -127,6 +127,18 @@ def resolve_event_row(
     )
 
 
+def resolve_show_id(conn: sqlite3.Connection, raw_id: str) -> tuple[str, str] | None:
+    """Resolve a show reference to its kind and full ID, preferring conversations."""
+    from siftd.api.conversations import resolve_entity_id
+
+    if conversation_id := resolve_entity_id(conn, "conversation", raw_id):
+        return ("conversation", conversation_id)
+    row = resolve_event_row(conn, raw_id)
+    if row and row["kind"] in _EVENT_KINDS:
+        return ("event", row["id"])
+    return None
+
+
 def _fetch_content_blocks(conn: sqlite3.Connection, event_id: str) -> list[dict[str, Any]]:
     rows = conn.execute(
         "SELECT block_type, content, block_index"

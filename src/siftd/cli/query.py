@@ -19,7 +19,7 @@ from siftd.output.painted_bridge import emit_output
 
 
 def _dispatch_detail(args) -> int:
-    """Single-pass smart-router for `siftd query <id>`.
+    """Route `siftd show <id>` to the conversation or event reader.
 
     Opens the DB once, classifies the ID, branches to the right detail
     handler. The conversation path closes the probe conn and re-enters
@@ -27,6 +27,7 @@ def _dispatch_detail(args) -> int:
     get_event to avoid a second open.
     """
     from siftd.api import open_database
+    from siftd.api.events import resolve_show_id
 
     db = resolve_db(args)
     if not db or not db.exists():
@@ -36,7 +37,7 @@ def _dispatch_detail(args) -> int:
     except Exception:
         return _query_detail(args)
     try:
-        classified = _resolve_query_id(probe, args.conversation_id)
+        classified = resolve_show_id(probe, args.conversation_id)
     except _AmbiguousPrefix as exc:
         probe.close()
         print_ambiguous_error(exc)
@@ -53,25 +54,6 @@ def _dispatch_detail(args) -> int:
         return _query_event_detail(args, conn=probe)
     finally:
         probe.close()
-
-
-def _resolve_query_id(conn, raw_id: str) -> tuple[str, str] | None:
-    """Classify the positional ID as a conversation or event reference.
-
-    Returns ('conversation', full_id) or ('event', full_id) or None.
-    Conversation match wins when both branches resolve (rare, since ULIDs
-    are globally unique — but cheap to enforce).
-    """
-    from siftd.api import resolve_entity_id
-    from siftd.api.events import resolve_event_row
-
-    conv = resolve_entity_id(conn, "conversation", raw_id)
-    if conv:
-        return ("conversation", conv)
-    row = resolve_event_row(conn, raw_id)
-    if row and row["kind"] in ("prompt", "response", "tool_call"):
-        return ("event", row["id"])
-    return None
 
 
 def _query_event_detail(args, *, conn=None) -> int:

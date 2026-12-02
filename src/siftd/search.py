@@ -10,6 +10,7 @@ from siftd.domain.search_types import ScoreBreakdown, SearchChunk
 from siftd.storage.filters import WhereBuilder
 from siftd.storage.sql_helpers import batched_in_query, has_conversation_owners_table, table_exists
 from siftd.storage.sqlite import open_database
+from siftd.storage.tags import DERIVATIVE_TAG
 
 # Hard cap on MMR candidates to prevent unbounded memory usage.
 # 1000 vectors * 1536 dims * 4 bytes = ~6MB — safe for all systems.
@@ -290,6 +291,7 @@ def filter_conversations(
     tags: list[str] | None = None,
     all_tags: list[str] | None = None,
     exclude_tags: list[str] | None = None,
+    exclude_derivative: bool = False,
     owner: str | None = None,
     tag_kind: list[str] | None = None,
     tool: str | None = None,
@@ -308,6 +310,7 @@ def filter_conversations(
         tags: OR filter — conversations with any of these tags.
         all_tags: AND filter — conversations with all of these tags.
         exclude_tags: NOT filter — exclude conversations with any of these tags.
+        exclude_derivative: Exclude conversations tagged as derivative.
         owner: Filter to conversations owned by this user_id.
         tag_kind: Scope tag matching to specific target_kinds. Defaults to all.
         tool: Filter to conversations with a tool_call of this canonical name.
@@ -317,8 +320,8 @@ def filter_conversations(
         Set of conversation IDs matching filters, or None if no filters.
     """
     if not any(
-        [workspace, model, since, before, tags, all_tags, exclude_tags, owner,
-         tool, tool_tag]
+        [workspace, model, since, before, tags, all_tags, exclude_tags,
+         exclude_derivative, owner, tool, tool_tag]
     ):
         return None
 
@@ -327,7 +330,7 @@ def filter_conversations(
         return _filter_conversations_conn(
             conn, workspace=workspace, model=model, since=since, before=before,
             tags=tags, all_tags=all_tags, exclude_tags=exclude_tags, owner=owner,
-            tag_kind=tag_kind, tool=tool, tool_tag=tool_tag,
+            exclude_derivative=exclude_derivative, tag_kind=tag_kind, tool=tool, tool_tag=tool_tag,
         )
     finally:
         conn.close()
@@ -343,6 +346,7 @@ def _filter_conversations_conn(
     tags: list[str] | None = None,
     all_tags: list[str] | None = None,
     exclude_tags: list[str] | None = None,
+    exclude_derivative: bool = False,
     owner: str | None = None,
     tag_kind: list[str] | None = None,
     tool: str | None = None,
@@ -350,8 +354,8 @@ def _filter_conversations_conn(
 ) -> set[str] | None:
     """Internal: filter conversations using an existing connection."""
     if not any(
-        [workspace, model, since, before, tags, all_tags, exclude_tags, owner,
-         tool, tool_tag]
+        [workspace, model, since, before, tags, all_tags, exclude_tags,
+         exclude_derivative, owner, tool, tool_tag]
     ):
         return None
 
@@ -369,6 +373,8 @@ def _filter_conversations_conn(
     wb.tags_any(tags, kinds=tag_kind)
     wb.tags_all(all_tags, kinds=tag_kind)
     wb.tags_none(exclude_tags, kinds=tag_kind)
+    if exclude_derivative:
+        wb.tags_none([DERIVATIVE_TAG], kinds=("conversation",))
 
     joins = wb.joins_sql()
     joins_clause = f"\n        {joins}" if joins else ""
@@ -472,12 +478,6 @@ def resolve_candidates(
     the derivative-tag default. Returns None if no constraints apply
     (search all conversations).
     """
-    from siftd.storage.tags import DERIVATIVE_TAG
-
-    effective_exclude = list(no_tag or [])
-    if not include_derivative:
-        effective_exclude.append(DERIVATIVE_TAG)
-
     candidate_ids = filter_conversations(
         db,
         workspace=workspace,
@@ -486,7 +486,8 @@ def resolve_candidates(
         before=before,
         tags=tag,
         all_tags=all_tags,
-        exclude_tags=effective_exclude or None,
+        exclude_tags=no_tag,
+        exclude_derivative=not include_derivative,
         owner=owner,
         tag_kind=tag_kind,
         tool=tool,
