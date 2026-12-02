@@ -27,13 +27,13 @@ BACKEND = "fastembed"
 MODEL = "bge-small"
 
 REMEDIES = {
-    "schema-upgradable": ({"schema_version": "2"}, "siftd embed", False),
-    "schema-too-old": ({"schema_version": None}, "siftd embed --rebuild", True),
-    "schema-newer": ({"schema_version": "4"}, None, False),
-    "missing-metadata": ({"model": None}, "siftd embed --rebuild", True),
-    "backend-mismatch": ({"backend": "remote:voyage"}, None, False),
-    "model-mismatch": ({"model": "other-model"}, None, False),
-    "dimension-mismatch": ({"dimension": "99"}, None, False),
+    "schema-upgradable": ({"schema_version": "2"}, "siftd embed", False, "run"),
+    "schema-too-old": ({"schema_version": None}, "siftd embed --rebuild", True, "run"),
+    "schema-newer": ({"schema_version": "4"}, None, False, "upgrade-siftd"),
+    "missing-metadata": ({"model": None}, "siftd embed --rebuild", True, "run"),
+    "backend-mismatch": ({"backend": "remote:voyage"}, None, False, "configure"),
+    "model-mismatch": ({"model": "other-model"}, None, False, "configure"),
+    "dimension-mismatch": ({"dimension": "99"}, None, False, "configure"),
 }
 
 
@@ -88,10 +88,11 @@ def test_remedy_table_covers_every_compat_kind():
 @pytest.mark.parametrize("kind", REMEDIES)
 def test_search_status_and_doctor_agree_on_the_remedy(kind, embedding_corpus, capsys):
     db, embed = embedding_corpus
-    overrides, command, rebuilds = REMEDIES[kind]
+    overrides, command, rebuilds, resolution = REMEDIES[kind]
     _index(embed.parent, embed.name, **overrides)
     remedy = index_remedy(kind, stored_backend_config="voyage" if kind == "backend-mismatch" else None)
     assert remedy.kind == kind and remedy.command == command and remedy.rebuilds is rebuilds
+    assert remedy.resolution == resolution
     assert remedy.hint and remedy.severity in ("info", "warning")
     if kind == "schema-upgradable":
         assert "--rebuild" not in remedy.hint

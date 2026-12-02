@@ -1138,6 +1138,13 @@ class IndexRemedy:
     command: str | None
     severity: Literal["info", "warning"]
     rebuilds: bool
+    resolution: Literal["run", "configure", "upgrade-siftd"]
+
+    def __post_init__(self) -> None:
+        if (self.command is not None) != (self.resolution == "run"):
+            raise ValueError(
+                f"{self.kind}: resolution={self.resolution!r} with command={self.command!r}"
+            )
 
 
 @dataclass(frozen=True)
@@ -1173,6 +1180,7 @@ def index_remedy(kind: str, *, stored_backend_config: str | None = None) -> Inde
             command=_UPGRADE,
             severity="info",
             rebuilds=False,
+            resolution="run",
         )
     if kind == "schema-too-old":
         return IndexRemedy(
@@ -1181,6 +1189,7 @@ def index_remedy(kind: str, *, stored_backend_config: str | None = None) -> Inde
             command=_REBUILD,
             severity="warning",
             rebuilds=True,
+            resolution="run",
         )
     if kind == "schema-newer":
         return IndexRemedy(
@@ -1189,6 +1198,7 @@ def index_remedy(kind: str, *, stored_backend_config: str | None = None) -> Inde
             command=None,
             severity="warning",
             rebuilds=False,
+            resolution="upgrade-siftd",
         )
     if kind == "missing-metadata":
         return IndexRemedy(
@@ -1197,6 +1207,7 @@ def index_remedy(kind: str, *, stored_backend_config: str | None = None) -> Inde
             command=_REBUILD,
             severity="warning",
             rebuilds=True,
+            resolution="run",
         )
     if kind in ("backend-mismatch", "model-mismatch", "dimension-mismatch"):
         restore = {
@@ -1213,6 +1224,7 @@ def index_remedy(kind: str, *, stored_backend_config: str | None = None) -> Inde
             command=None,
             severity="warning",
             rebuilds=False,
+            resolution="configure",
         )
     raise ValueError(f"unknown index compat kind: {kind!r}")
 
