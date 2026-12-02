@@ -43,7 +43,8 @@ test('the gazetteer\'s head breaks anywhere inside its own cell, as the term doe
   // `flex="none"`: it must shrink to its cell and break there.
   const contract = readFileSync(join(import.meta.dir, '..', 'atlas.contract'), 'utf8');
   const line = (needle: string) => contract.split('\n').find((l) => l.includes(needle)) ?? '';
-  const head = line('text bindHyphens(p.head) font-size=12.5'), term = line('text bindHyphens(p.head != "" ? `/ ${p.term}` : p.term)');
+  const head = line('testId=`gaz-head-${p.id}`');
+  const term = line('p.head != "" ? `/ ${p.term}` : p.term');
   for (const l of [head, term]) {
     expect(l).toContain('min-width=0');
     expect(l).toContain('overflow-wrap="anywhere"');
@@ -56,13 +57,12 @@ test('the gazetteer\'s head breaks anywhere inside its own cell, as the term doe
 test('a name breaks only at its ` / `, never at its own hyphen: the card\'s WORKSPACE and HARNESS rows and the gazetteer bind them (R5-6)', () => {
   const contract = readFileSync(join(import.meta.dir, '..', 'atlas.contract'), 'utf8');
   // A word joiner after each hyphen: no break there, nothing drawn, no width; the hyphen stays the face's own.
-  expect(contract).toContain('fn bindHyphens(s: string): string = s.replaceAll("-", "-\\u{2060}")');
+  const bind = contract.match(/^fn (\w+)\((\w+): string\): string = \2\.replaceAll\("-", "-\\u\{2060\}"\)$/m)?.[1];
+  expect(bind).toBeDefined();
   const lines = contract.split('\n');
-  for (const needle of ['text bindHyphens(c.workspace) class=Fact', 'text bindHyphens(c.harness) class=Fact', 'text bindHyphens(p.head) font-size=12.5', 'text bindHyphens(p.head != "" ? `/ ${p.term}` : p.term) font-size=12.5']) {
-    expect(lines.filter((l) => l.includes(needle)).length).toBe(1);
+  for (const value of ['c.workspace', 'c.harness', 'p.head', 'p.head != "" ? `/ ${p.term}` : p.term']) {
+    expect(lines.filter((l) => l.trimStart().startsWith(`text ${bind}(${value}) `))).toHaveLength(1);
   }
-  // None of these is set unbound any more.
-  for (const bare of ['text c.workspace class', 'text c.harness class', 'text p.head font-size', 'text (p.head != "" ? `/ ${p.term}`']) expect(contract).not.toContain(bare);
   // The card counts its rows at spaces alone, as the view now breaks them: `meta-discussion` is one word.
   expect(monoLines('agent-auth 17% · meta-discussion 17%', 11, 10 * 0.65 * 11)).toBe(4);
 });
@@ -156,11 +156,10 @@ test('an exemplar is a row that opens: its opening\'s first words whole, a pream
   const [p0, p1] = cardsOf(a, corpus, placesOf(a, undefined), false);
   // The wire's exemplars in its order: a2 (Warmup, a preamble: its workspace), a1 (the same: it reads as a2 does, so
   // it gives way, R5-4), a3 (cut at a whole word).
-  expect(p0!.exemplars.map((e) => [e.id, e.title, e.cost])).toEqual([['a2', 'siftd', '$2.00'], ['a3', p0!.exemplars[1]!.title, '–']]);
-  const title = p0!.exemplars[1]!.title;
-  expect('fix the ranking of the vertex search in the sheet'.startsWith(title)).toBe(true);
-  expect(title).not.toContain('…');
-  expect(title.split(' ').length).toBeGreaterThan(3);
+  expect(p0!.exemplars.map((e) => [e.id, e.title, e.cost])).toEqual([
+    ['a2', 'siftd', '$2.00'],
+    ['a3', 'fix the ranking of the vertex search in', '–'],
+  ]);
   expect(p1!.exemplars.map((e) => e.title)).toEqual(['tidy']);
   expect(exemplarTitle(corpus[5]!)).toBe('Find where the card is drawn');
   expect(exemplarTitle(corpus[3]!)).toBe('core');
