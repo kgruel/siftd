@@ -30,7 +30,7 @@ When adding a new Python version to the CI matrix:
 The per-version directory routing is implemented in tests/conftest.py via a
 pytest_configure hook that sets syrupy's snapshot_dirname before session start.
 
-See also: docs/guides/snapshot-policy.md
+See also: docs/dev/snapshot-policy.md
 """
 
 import os

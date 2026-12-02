@@ -4,7 +4,7 @@ For each typed result that flows over the delegation wire, fetch locally →
 serialize → deserialize → assert structural fidelity. This pins the
 response-side half of the operation-has-local-form-and-wire-form pattern.
 
-See ``docs/guides/delegation-contract.md`` and
+See ``docs/dev/delegation-contract.md`` and
 ``siftd/serialization/deserialize.py`` for the contract.
 """
 

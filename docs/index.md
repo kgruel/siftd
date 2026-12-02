@@ -9,6 +9,8 @@ How siftd works under the hood.
 - [Search](concepts/search.md) — FTS5 keyword search, embeddings, hybrid mode
 - [Tags](concepts/tags.md) — metadata, naming conventions, auto-tagging
 - [Storage](concepts/storage.md) — SQLite, deduplication, backup/restore
+- [Sync](concepts/sync.md) — moving conversations between machines over SSH
+- [Serve](concepts/serve.md) — HTTP server, authentication, and team sync
 
 ## Guides
 

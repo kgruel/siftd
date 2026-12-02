@@ -63,7 +63,7 @@ class Operation:
         keys (e.g. ``db_path``) onto the wire, recreating the bug class this
         substrate dissolves.
 
-        See :mod:`siftd.api.op_spec` and ``docs/guides/delegation-contract.md``.
+        See :mod:`siftd.api.op_spec` and ``docs/dev/delegation-contract.md``.
         """
         from siftd.api.op_spec import MissingOpSpec, apply_wire, spec_for
         spec = spec_for(self)

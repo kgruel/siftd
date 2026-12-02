@@ -1,4 +1,4 @@
-"""CSP fitness functions (T1 + T2 of docs/guides/serve-browser-testing.md).
+"""CSP fitness functions (T1 + T2 of docs/dev/serve-browser-testing.md).
 
 The serve CSP is ``script-src 'self' 'unsafe-inline'`` with **no**
 ``'unsafe-eval'``. htmx compiles three authored constructs via ``new Function``,

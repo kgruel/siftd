@@ -13,7 +13,7 @@ Litestar route → ``op.fn``). Historically the rules that translate between
 Those four workarounds drifted silently for months — the result-nav slice
 sequence added ``anchor`` / ``window_*`` to ``op.params`` without updating
 the matching Litestar route, and ``Fidelity`` was urlencoded into garbage
-the route ignored. See ``docs/guides/delegation-contract.md`` and the
+the route ignored. See ``docs/dev/delegation-contract.md`` and the
 ``wire-format-parity-pattern`` memory for the history.
 
 This module names the pattern: one :class:`OpSpec` per logical operation,

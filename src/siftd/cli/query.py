@@ -248,7 +248,7 @@ def _query_detail(args) -> int:
 
     # Delegate to serve when available, reconstructing ConversationDetail via
     # from_wire so the local renderer below consumes the result identically
-    # to a local fetch. See docs/guides/delegation-contract.md.
+    # to a local fetch. See docs/dev/delegation-contract.md.
     detail = None
     delegated_response = None
     if not getattr(args, "summary", False):

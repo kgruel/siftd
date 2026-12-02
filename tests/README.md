@@ -38,7 +38,7 @@ event), so it silently never ran. `tests/test_ci_lanes.py` keeps lane jobs
 unconditional and each CI `-m` expression equal to its `./dev test*` script's
 marker. Second, the browser smoke is a standalone Python script, not a pytest
 marker, and nothing in `ci.yml` invokes it; it is a manual pre-merge check for
-serve UI / CSP work (`docs/guides/serve-browser-testing.md`). `tests/architecture/test_csp_fitness.py`
+serve UI / CSP work (`docs/dev/serve-browser-testing.md`). `tests/architecture/test_csp_fitness.py`
 holds the T1/T2 CSP fitness functions that *do* run in CI (they `importorskip`
 litestar, so they execute in the serve/embed installs and skip in the base
 lane).
@@ -73,7 +73,7 @@ subprocess go in `tests/acceptance/` (prysk `.t` transcripts) or an
   (`__snapshots__/pyXY/`) because argparse wraps text differently across
   versions, and CI runs the full 3.12/3.13/3.14 matrix — so every version's
   snapshot must be present. Update them deliberately after intentional help
-  changes; see [docs/guides/snapshot-policy.md](../docs/guides/snapshot-policy.md).
+  changes; see [docs/dev/snapshot-policy.md](../docs/dev/snapshot-policy.md).
 - **xdist safety.** The suite runs under `pytest-xdist` (`-n auto`). Never
   `monkeypatch` `sys.stdout` / `sys.stderr` — workers share process stdio and it
   races capture. Use `capsys`/`capfd` or a callback/`file=` parameter instead
@@ -119,7 +119,7 @@ docstring so its row is meaningful.
 |-----------|------------|----------------|
 | `tests/` | 232 | 3981 |
 | `tests/adapters/` | 24 | 509 |
-| `tests/architecture/` | 23 | 112 |
+| `tests/architecture/` | 24 | 116 |
 | `tests/cli/` | 32 | 703 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/snapshots/` | 1 | 5 |
@@ -398,8 +398,9 @@ docstring so its row is meaningful.
 | [architecture/test_byte_formatting.py](architecture/test_byte_formatting.py) | 2 | Detect literal power-of-1024 divisors in CLI and doctor code. |
 | [architecture/test_content_index_pairing.py](architecture/test_content_index_pairing.py) | 5 | Every writer of ``event_content`` is declared, and each names the function that writes its index. |
 | [architecture/test_contracts.py](architecture/test_contracts.py) | 9 | CLI behavior contract tests. |
-| [architecture/test_csp_fitness.py](architecture/test_csp_fitness.py) | 6 | CSP fitness functions (T1 + T2 of docs/guides/serve-browser-testing.md). |
+| [architecture/test_csp_fitness.py](architecture/test_csp_fitness.py) | 6 | CSP fitness functions (T1 + T2 of docs/dev/serve-browser-testing.md). |
 | [architecture/test_dedup_cardinality.py](architecture/test_dedup_cardinality.py) | 2 | A `"file"`-strategy adapter yields at most one conversation per source. |
+| [architecture/test_docs_surface.py](architecture/test_docs_surface.py) | 4 | User-facing documentation surface stays indexed, link-valid, and faithful to the CLI. |
 | [architecture/test_doctor_imports.py](architecture/test_doctor_imports.py) | 2 | Doctor checks reach what siftd.embeddings re-exports through the package. |
 | [architecture/test_event_order.py](architecture/test_event_order.py) | 3 | One definition of event order; every reader that orders events asks it. |
 | [architecture/test_exceptions.py](architecture/test_exceptions.py) | 4 | Every custom exception joins the taxonomy or is explicitly allowlisted. |

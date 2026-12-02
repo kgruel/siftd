@@ -1,4 +1,4 @@
-"""Real-browser CSP smoke (T3 of docs/guides/serve-browser-testing.md).
+"""Real-browser CSP smoke (T3 of docs/dev/serve-browser-testing.md).
 
 Run via ``./dev browser-smoke``. Its assertions are shared with pytest coverage;
 the executable is an exit-code program: 0 = all checks pass, 1 = check failed, 2 = harness fault
