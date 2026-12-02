@@ -71,6 +71,9 @@ class Col:
     drop_rank: int | None = None
 
 
+COLUMN_GUTTER = 2
+
+
 def header_label(text: str) -> str:
     return text.replace("_", " ").lower()
 
@@ -238,7 +241,7 @@ def _fit_columns(
 
     kept = list(cols)
     while True:
-        required = sum(minimum(c) for c in kept) + 2 * max(len(kept) - 1, 0)
+        required = sum(minimum(c) for c in kept) + COLUMN_GUTTER * max(len(kept) - 1, 0)
         if required <= width:
             return kept
         candidates = [c for c in kept if c.drop_rank is not None]

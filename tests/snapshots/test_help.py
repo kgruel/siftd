@@ -33,11 +33,27 @@ pytest_configure hook that sets syrupy's snapshot_dirname before session start.
 See also: docs/guides/snapshot-policy.md
 """
 
+import importlib.util
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
+
+_GEN_DOCS = Path(__file__).resolve().parents[2] / "scripts" / "gen_docs.py"
+
+
+def _load_gen_docs():
+    spec = importlib.util.spec_from_file_location("gen_docs", _GEN_DOCS)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+gen_docs = _load_gen_docs()
 
 # Get home directory for path normalization (works across different machines/CI)
 HOME = os.path.expanduser("~")
@@ -59,10 +75,8 @@ def run_siftd(*args: str) -> str:
     rendered usage does not depend on argv[0].
     """
     # Set fixed terminal width for consistent argparse formatting
-    env = os.environ.copy()
+    env = gen_docs.env_without_user_config(os.environ)
     env["COLUMNS"] = "80"
-    env.pop("XDG_DATA_HOME", None)
-    env.pop("XDG_CONFIG_HOME", None)
     result = subprocess.run(
         [sys.executable, "-c", "from siftd.cli import main; raise SystemExit(main())", *args],
         capture_output=True,

@@ -21,6 +21,10 @@ if TYPE_CHECKING:
 
 TICK = 0.1
 
+BAR_ROW_GAP = 2
+BAR_ROW_GLYPH_WIDTH = 1
+_GAP = " " * BAR_ROW_GAP
+
 
 class _BufferHandler(logging.Handler):
     """Captures records instead of emitting them, for later replay."""
@@ -355,14 +359,14 @@ def bar_row(
             filled_char=filled_char, empty_char=empty_char,
         )
 
-    label_line = Line(spans=(Span(f"{_padded_label(label, label_width)}  ", label_style or plain),))
+    label_line = Line(spans=(Span(f"{_padded_label(label, label_width)}{_GAP}", label_style or plain),))
     parts = [label_line.to_block(label_line.width), bar]
 
-    trailing: list[Span] = [Span("  ", plain)]
+    trailing: list[Span] = [Span(_GAP, plain)]
     for text, style in segments or []:
         trailing.append(Span(text, style or plain))
     if glyph:
-        trailing.append(Span("  ", plain))
+        trailing.append(Span(_GAP, plain))
         trailing.append(Span(glyph, glyph_style or plain))
     trail_line = Line(spans=tuple(trailing))
     parts.append(trail_line.to_block(trail_line.width))
@@ -420,14 +424,14 @@ def sweep_row(
     ]
     bar = Block([cells], width)
 
-    label_line = Line(spans=(Span(f"{_padded_label(label, label_width)}  ", label_style or pal_default),))
+    label_line = Line(spans=(Span(f"{_padded_label(label, label_width)}{_GAP}", label_style or pal_default),))
     parts = [label_line.to_block(label_line.width), bar]
 
-    trailing: list[Span] = [Span("  ", pal_default)]
+    trailing: list[Span] = [Span(_GAP, pal_default)]
     for text, style in segments or []:
         trailing.append(Span(text, style or pal_default))
     if glyph:
-        trailing.append(Span("  ", pal_default))
+        trailing.append(Span(_GAP, pal_default))
         trailing.append(Span(glyph, glyph_style or pal_default))
     trail_line = Line(spans=tuple(trailing))
     parts.append(trail_line.to_block(trail_line.width))

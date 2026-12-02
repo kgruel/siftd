@@ -143,10 +143,9 @@ class ConfigValidCheck:
 
     def _validate_theme(self, theme_name: str) -> list[Finding]:
         """Validate that the ui.theme name is a known terminal theme."""
-        from siftd.output.theme import _THEME_ALIASES, THEME_NAMES
+        from siftd.output.theme import THEME_NAMES, normalize_theme_name
 
-        normalized = theme_name.strip().lower()
-        if _THEME_ALIASES.get(normalized, normalized) not in THEME_NAMES:
+        if normalize_theme_name(theme_name) not in THEME_NAMES:
             return [
                 Finding(
                     check=self.name,

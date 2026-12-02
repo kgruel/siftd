@@ -8,6 +8,7 @@ import subprocess
 import sys
 from importlib.metadata import distribution
 from pathlib import Path
+from typing import NamedTuple
 
 from siftd.output import status
 
@@ -136,13 +137,19 @@ def _install_commands(extra: str, *, source_path: str | None = None) -> dict[str
     return cmds
 
 
-def _outcome(subject: str, lead: str, steps: list[str]) -> None:
+class InstallOutcome(NamedTuple):
+    subject: str
+    lead: str
+    steps: list[str]
+
+
+def _outcome(outcome: InstallOutcome) -> None:
     from siftd.output.listing import print_lines
 
-    status.confirm(subject)
+    status.confirm(outcome.subject)
     print()
-    print(lead)
-    print_lines(steps)
+    print(outcome.lead)
+    print_lines(outcome.steps)
 
 
 def _run_extra_install(
@@ -150,11 +157,11 @@ def _run_extra_install(
     extra: str,
     *,
     is_installed,
-    already: tuple[str, str, list[str]],
-    success: tuple[str, str, list[str]],
+    already: InstallOutcome,
+    success: InstallOutcome,
 ) -> int:
     if is_installed():
-        _outcome(*already)
+        _outcome(already)
         return 0
 
     method = detect_install_method()
@@ -232,7 +239,7 @@ def _run_extra_install(
     # Verify
     print()
     if is_installed():
-        _outcome(*success)
+        _outcome(success)
     else:
         status.warning(
             f"Installation completed but [{extra}] dependencies not detected.",
@@ -263,13 +270,13 @@ def _install_embed(args) -> int:
         args,
         "embed",
         is_installed=embed_installed,
-        already=(
+        already=InstallOutcome(
             "Embed dependencies already installed.",
             "Semantic search is ready:",
             ["siftd embed             # build embeddings index",
              'siftd search "query"    # search'],
         ),
-        success=(
+        success=InstallOutcome(
             "Embed dependencies installed successfully.",
             "Next steps:",
             ["siftd embed             # build embeddings index",
@@ -291,12 +298,12 @@ def _install_serve(args) -> int:
         args,
         "serve",
         is_installed=_serve_installed,
-        already=(
+        already=InstallOutcome(
             "Serve dependencies already installed.",
             "Start the server:",
             ["siftd serve"],
         ),
-        success=(
+        success=InstallOutcome(
             "Serve dependencies installed successfully.",
             "Start the server:",
             ["siftd serve"],

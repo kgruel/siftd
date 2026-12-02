@@ -15,12 +15,14 @@ Usage:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from painted import LIGHT, Palette, Style, Theme, current_palette
 
 if TYPE_CHECKING:
     from painted import Fidelity
+
+Scheme = Literal["day", "night"]
 
 
 @dataclass(frozen=True)
@@ -96,28 +98,39 @@ class DomainStyles:
 # palette is active and ``text`` is unset.
 _CREAM = "#e4d9bf"
 
-WEB_TOKENS: dict[str, tuple[str, str]] = {
-    "ink": ("#131f2e", "#eaf0f6"),
-    "ink.soft": ("#3d4b5c", "#becde1"),
-    "ink.mute": ("#566270", "#a8bbd3"),
-    "ink.faint": ("#8b949e", "#415978"),
-    "kept": ("#ad7408", "#f4be42"),
-    "kept.ink": ("#7d5402", "#f4be42"),
-    "moss": ("#4a6718", "#9edcae"),
-    "line.strong": ("#131f2e", "#406291"),
-    "ore.clay": ("#bc533b", "#e6836b"),
-    "ore.jade": ("#1d716b", "#54c6bd"),
-    "ore.lapis": ("#2658a8", "#61a2ea"),
-    "ore.slate": ("#6f7e8d", "#77889b"),
+class Pair(NamedTuple):
+    day: str
+    night: str
+
+
+class Ores(NamedTuple):
+    clay: Style
+    jade: Style
+    lapis: Style
+    slate: Style
+
+
+WEB_TOKENS: dict[str, Pair] = {
+    "ink": Pair("#131f2e", "#eaf0f6"),
+    "ink.soft": Pair("#3d4b5c", "#becde1"),
+    "ink.mute": Pair("#566270", "#a8bbd3"),
+    "ink.faint": Pair("#8b949e", "#415978"),
+    "kept": Pair("#ad7408", "#f4be42"),
+    "kept.ink": Pair("#7d5402", "#f4be42"),
+    "moss": Pair("#4a6718", "#9edcae"),
+    "line.strong": Pair("#131f2e", "#406291"),
+    "ore.clay": Pair("#bc533b", "#e6836b"),
+    "ore.jade": Pair("#1d716b", "#54c6bd"),
+    "ore.lapis": Pair("#2658a8", "#61a2ea"),
+    "ore.slate": Pair("#6f7e8d", "#77889b"),
 }
 
 
-def _tok(name: str, mode: int) -> str:
-    return WEB_TOKENS[name][mode]
+def _tok(name: str, scheme: Scheme) -> str:
+    return getattr(WEB_TOKENS[name], scheme)
 
 
-_ORE_ORDER: tuple[str, ...] = ("clay", "jade", "lapis", "slate")
-_LAB_ORE: dict[str, int] = {"anthropic": 0, "openai": 1, "google": 2}
+_LAB_ORE: dict[str, str] = {"anthropic": "clay", "openai": "jade", "google": "lapis"}
 
 
 @dataclass(frozen=True)
@@ -166,8 +179,8 @@ class SiftdPalette(Palette):
     literal_soft: Style = field(default_factory=lambda: Style(fg="#d69a58"))
     kept: Style = field(default_factory=lambda: Style(bold=True))
     live: Style = field(default_factory=lambda: Style(fg="#a8884a"))
-    ores: tuple[Style, Style, Style, Style] = field(
-        default_factory=lambda: (
+    ores: Ores = field(
+        default_factory=lambda: Ores(
             Style(fg="#a89a82"), Style(fg="#a89a82"),
             Style(fg="#a89a82"), Style(fg="#a89a82"),
         )
@@ -180,57 +193,57 @@ SIFTD_PALETTE = SiftdPalette()
 
 
 SIFTD_NIGHT_PALETTE = SiftdPalette(
-    success=Style(fg=_tok("moss", 1)),
-    warning=Style(fg=_tok("ink", 1), bold=True),
+    success=Style(fg=_tok("moss", "night")),
+    warning=Style(fg=_tok("ink", "night"), bold=True),
     error=Style(fg="#ff9a9a"),
     accent=Style(bold=True),
-    muted=Style(fg=_tok("ink.mute", 1)),
-    text=Style(fg=_tok("ink", 1)),
+    muted=Style(fg=_tok("ink.mute", "night")),
+    text=Style(fg=_tok("ink", "night")),
     series=(
-        Style(fg="#f3a28c"), Style(fg=_tok("ore.jade", 1)),
+        Style(fg="#f3a28c"), Style(fg=_tok("ore.jade", "night")),
         Style(fg="#8ab9f0"), Style(fg="#a8b7c9"),
     ),
-    literal=Style(fg=_tok("ink", 1)),
-    literal_soft=Style(fg=_tok("ink.soft", 1)),
-    metric=Style(fg=_tok("ink.soft", 1)),
-    metric_strong=Style(fg=_tok("kept.ink", 1)),
-    kept=Style(fg=_tok("kept.ink", 1), bold=True),
-    live=Style(fg=_tok("moss", 1)),
-    marker=Style(fg=_tok("ink", 1), bold=True),
-    secondary=Style(fg=_tok("ink.soft", 1)),
+    literal=Style(fg=_tok("ink", "night")),
+    literal_soft=Style(fg=_tok("ink.soft", "night")),
+    metric=Style(fg=_tok("ink.soft", "night")),
+    metric_strong=Style(fg=_tok("kept.ink", "night")),
+    kept=Style(fg=_tok("kept.ink", "night"), bold=True),
+    live=Style(fg=_tok("moss", "night")),
+    marker=Style(fg=_tok("ink", "night"), bold=True),
+    secondary=Style(fg=_tok("ink.soft", "night")),
     faint=Style(fg="#8c9eb4"),
-    ores=(
+    ores=Ores(
         Style(fg="#f3a28c"),
-        Style(fg=_tok("ore.jade", 1)),
+        Style(fg=_tok("ore.jade", "night")),
         Style(fg="#8ab9f0"),
         Style(fg="#a8b7c9"),
     ),
 )
 
 SIFTD_DAY_PALETTE = SiftdPalette(
-    success=Style(fg=_tok("moss", 0)),
-    warning=Style(fg=_tok("ink", 0), bold=True),
+    success=Style(fg=_tok("moss", "day")),
+    warning=Style(fg=_tok("ink", "day"), bold=True),
     error=Style(fg="#9e3c27"),
     accent=Style(bold=True),
-    muted=Style(fg=_tok("ink.mute", 0)),
-    text=Style(fg=_tok("ink", 0)),
+    muted=Style(fg=_tok("ink.mute", "day")),
+    text=Style(fg=_tok("ink", "day")),
     series=(
-        Style(fg="#ab4631"), Style(fg=_tok("ore.jade", 0)),
-        Style(fg=_tok("ore.lapis", 0)), Style(fg="#5c6a78"),
+        Style(fg="#ab4631"), Style(fg=_tok("ore.jade", "day")),
+        Style(fg=_tok("ore.lapis", "day")), Style(fg="#5c6a78"),
     ),
-    literal=Style(fg=_tok("ink", 0)),
-    literal_soft=Style(fg=_tok("ink.soft", 0)),
-    metric=Style(fg=_tok("ink.soft", 0)),
-    metric_strong=Style(fg=_tok("kept.ink", 0)),
-    kept=Style(fg=_tok("kept.ink", 0), bold=True),
-    live=Style(fg=_tok("moss", 0)),
-    marker=Style(fg=_tok("ink", 0), bold=True),
-    secondary=Style(fg=_tok("ink.soft", 0)),
+    literal=Style(fg=_tok("ink", "day")),
+    literal_soft=Style(fg=_tok("ink.soft", "day")),
+    metric=Style(fg=_tok("ink.soft", "day")),
+    metric_strong=Style(fg=_tok("kept.ink", "day")),
+    kept=Style(fg=_tok("kept.ink", "day"), bold=True),
+    live=Style(fg=_tok("moss", "day")),
+    marker=Style(fg=_tok("ink", "day"), bold=True),
+    secondary=Style(fg=_tok("ink.soft", "day")),
     faint=Style(fg="#6e7781"),
-    ores=(
+    ores=Ores(
         Style(fg="#ab4631"),
-        Style(fg=_tok("ore.jade", 0)),
-        Style(fg=_tok("ore.lapis", 0)),
+        Style(fg=_tok("ore.jade", "day")),
+        Style(fg=_tok("ore.lapis", "day")),
         Style(fg="#5c6a78"),
     ),
 )
@@ -252,7 +265,7 @@ SIFTD_NORD_PALETTE = SiftdPalette(
     literal_soft=Style(fg="#d08770"),
     kept=Style(fg="#81a1c1", bold=True),
     live=Style(fg="#d0a85f"),
-    ores=(
+    ores=Ores(
         Style(fg="#9aa3b4"), Style(fg="#9aa3b4"),
         Style(fg="#9aa3b4"), Style(fg="#9aa3b4"),
     ),
@@ -288,10 +301,13 @@ DEFAULT_THEME_NAME = AUTO_THEME_NAME
 THEME_NAMES: tuple[str, ...] = (AUTO_THEME_NAME, *_THEMES)
 
 
-def theme_for_name(name: str | None) -> Theme:
+def normalize_theme_name(name: str | None) -> str:
     key = (name or "").strip().lower()
-    key = _THEME_ALIASES.get(key, key)
-    return _THEMES.get(key, SIFTD_NIGHT_THEME)
+    return _THEME_ALIASES.get(key, key)
+
+
+def theme_for_name(name: str | None) -> Theme:
+    return _THEMES.get(normalize_theme_name(name), SIFTD_NIGHT_THEME)
 
 
 def resolve_theme(name: str | None) -> Theme:
@@ -322,7 +338,7 @@ def model_style(raw_model: str | None) -> Style:
     from siftd.model_names import parse_model_name
 
     creator = parse_model_name(raw_model).get("creator")
-    return sp.ores[_LAB_ORE.get(creator or "", 3)]
+    return getattr(sp.ores, _LAB_ORE.get(creator or "", "slate"))
 
 
 def structure_style() -> Style:

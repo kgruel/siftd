@@ -11,7 +11,16 @@ from typing import TYPE_CHECKING
 
 from siftd.domain.progress import ByteCount, ProgressEvent, ProgressSink
 from siftd.output.common import fmt_bytes
-from siftd.output.live import TICK, LiveRegion, bar_row, spinner_glyph, sweep_row, text_row
+from siftd.output.live import (
+    BAR_ROW_GAP,
+    BAR_ROW_GLYPH_WIDTH,
+    TICK,
+    LiveRegion,
+    bar_row,
+    spinner_glyph,
+    sweep_row,
+    text_row,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -293,19 +302,22 @@ class ProgressConsumer:
         keys = list(tally_w)
 
         def _trail(g: _GroupState, shown: list[str], phase: bool) -> int:
-            count = (count_w + 2) if g.total else 0
+            count = (count_w + BAR_ROW_GAP) if g.total else 0
             cells = sum(
-                (2 if i else 0) + display_width(k) + 1 + tally_w[k]
+                (BAR_ROW_GAP if i else 0) + display_width(k) + 1 + tally_w[k]
                 for i, k in enumerate(shown) if k in g.tally
             )
             msg = 1 + min(_PHASE_RESERVE, display_width(g.message)) if phase and g.message and g.status == "progress" else 0
-            return 2 + count + cells + 3 + msg
+            return BAR_ROW_GAP + count + cells + BAR_ROW_GAP + BAR_ROW_GLYPH_WIDTH + msg
 
         def _max_trail(shown: list[str], phase: bool) -> int:
             return max(_trail(g, shown, phase) for g in items)
 
-        label_width = min(label_width, max(1, budget - 2 - _MIN_BAR - _max_trail([], phase=False)))
-        fixed = label_width + 2
+        label_width = min(
+            label_width,
+            max(1, budget - BAR_ROW_GAP - _MIN_BAR - _max_trail([], phase=False)),
+        )
+        fixed = label_width + BAR_ROW_GAP
         while keys and fixed + _MIN_BAR + _max_trail(keys, phase=False) > budget:
             keys.pop()
         bar_width = self._bar_width or max(_MIN_BAR, min(28, budget - fixed - _max_trail(keys, phase=True)))
@@ -347,7 +359,7 @@ class ProgressConsumer:
                     tail, glyph, gstyle = segments, ic.error, pal.error
                 else:
                     tail, glyph, gstyle = self._in_flight_tail(
-                        g, segments, frame, label_width + 2 + bar_width, width,
+                        g, segments, frame, label_width + BAR_ROW_GAP + bar_width, width,
                     ), "", None
                 rows.append(sweep_row(
                     label, frame, label_width=label_width, bar_width=bar_width,
@@ -369,7 +381,7 @@ class ProgressConsumer:
                 rows.append(bar_row(
                     label, (g.index or 0) / g.total, label_width=label_width, bar_width=bar_width,
                     segments=self._in_flight_tail(
-                        g, [*lead, *segments], frame, label_width + 2 + bar_width, width,
+                        g, [*lead, *segments], frame, label_width + BAR_ROW_GAP + bar_width, width,
                     ),
                     label_style=pal.muted, frame=frame, fill_style=live_style(),
                     empty_style=pal.muted, shimmer_style=body_style(),
@@ -393,9 +405,11 @@ class ProgressConsumer:
 
         pal = current_palette()
 
-        tail: list[tuple[str, Style | None]] = [*segments, ("  ", None), (spinner_glyph(frame), live_style())]
+        tail: list[tuple[str, Style | None]] = [
+            *segments, (" " * BAR_ROW_GAP, None), (spinner_glyph(frame), live_style()),
+        ]
         if g.message:
-            room = width - used - 2 - sum(display_width(t) for t, _ in tail) - 2
+            room = width - used - BAR_ROW_GAP - sum(display_width(t) for t, _ in tail) - BAR_ROW_GAP
             if room >= 4:
                 msg = truncate_ellipsis(g.message, room, ellipsis=current_icons().ellipsis)
                 tail.append((f" {msg}", pal.muted))

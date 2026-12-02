@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from siftd.output.theme import WEB_TOKENS
+from siftd.output.theme import WEB_TOKENS, Pair
 
 # ``  ink.soft = light-dark(#3d4b5c, #becde1)`` — the Day value first.
 _TOKEN_RE = re.compile(
@@ -26,9 +26,9 @@ def tamber_path() -> Path | None:
     return path if path.is_file() else None
 
 
-def parse_tamber_tokens(text: str) -> dict[str, tuple[str, str]]:
+def parse_tamber_tokens(text: str) -> dict[str, Pair]:
     return {
-        name: (day.lower(), night.lower())
+        name: Pair(day.lower(), night.lower())
         for name, day, night in _TOKEN_RE.findall(text)
     }
 
@@ -63,8 +63,8 @@ theme
   ore.clay = light-dark(#bc533b, #e6836b)
 """
     assert parse_tamber_tokens(sample) == {
-        "AccentColor": ("#7d5402", "#f4be42"),
-        "ink.soft": ("#3d4b5c", "#becde1"),
-        "kept.wash": ("#e8dfc5", "#2a2715"),
-        "ore.clay": ("#bc533b", "#e6836b"),
+        "AccentColor": Pair("#7d5402", "#f4be42"),
+        "ink.soft": Pair("#3d4b5c", "#becde1"),
+        "kept.wash": Pair("#e8dfc5", "#2a2715"),
+        "ore.clay": Pair("#bc533b", "#e6836b"),
     }

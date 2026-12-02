@@ -1411,7 +1411,7 @@ Snapshot for ``siftd embed --status`` — configured backend + built-index stats
 | `total_chunks` | `int` |  |
 | `backend_mismatch` | `bool` |  |
 | `stored_backend_config` | `str \| None` |  |
-| `compat` | `list` |  |
+| `compat` | `list[IndexCompatIssue]` |  |
 | `chunk_counts` | `dict[str, int]` |  |
 | `conversations_indexed` | `int` |  |
 | `conversations_total` | `int` |  |

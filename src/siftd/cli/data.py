@@ -17,8 +17,15 @@ from siftd.output.live import LiveRegion, chrome_line
 from siftd.paths import ensure_dirs
 
 if TYPE_CHECKING:
+    import sqlite3
+    from collections.abc import Callable
+
     from siftd.ingestion import IngestEvent, IngestStats
     from siftd.output.progress_view import ProgressConsumer, ProgressEvent
+
+type PhaseReporter = Callable[[str], None]
+type FixFn = Callable[[sqlite3.Connection, Path, PhaseReporter], str]
+type FixStep = tuple[str, FixFn]
 
 
 class _AdapterCounts:
@@ -1338,7 +1345,7 @@ class _FixNotApplied(Exception):
     """
 
 
-def _run_fix_steps(steps: list, conn, db) -> tuple[int, int]:
+def _run_fix_steps(steps: list[FixStep], conn, db) -> tuple[int, int]:
     """Run ``(label, fn)`` fix steps as a live spinner step-log.
 
     Returns ``(errors, not_applied)``.
@@ -1567,7 +1574,7 @@ def _fix_blob_triggers(conn, db_path, phase):
     return "Triggers recreated"
 
 
-_FIX_REGISTRY = {
+_FIX_REGISTRY: dict[str, FixStep] = {
     "siftd ingest": ("Ingesting new files", _fix_ingest),
     "siftd ingest --rebuild-fts": ("Rebuilding FTS index", _fix_rebuild_fts),
     "siftd ingest --rebuild-rollups": ("Rebuilding usage rollups", _fix_rebuild_rollups),

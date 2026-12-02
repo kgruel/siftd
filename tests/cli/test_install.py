@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from siftd.cli.install import (
+    InstallOutcome,
     _editable_source_url,
     _find_plugin_source,
     _install_commands,
@@ -350,8 +351,8 @@ class TestInstallHelpers:
             args,
             "embed",
             is_installed=lambda: True,
-            already=("already", "Next:", ["siftd embed"]),
-            success=("ok", "Next:", ["siftd embed"]),
+            already=InstallOutcome("already", "Next:", ["siftd embed"]),
+            success=InstallOutcome("ok", "Next:", ["siftd embed"]),
         )
         assert rc == 0
 
@@ -360,8 +361,8 @@ class TestInstallHelpers:
             args,
             "embed",
             is_installed=lambda: False,
-            already=("already", "Next:", ["siftd embed"]),
-            success=("ok", "Next:", ["siftd embed"]),
+            already=InstallOutcome("already", "Next:", ["siftd embed"]),
+            success=InstallOutcome("ok", "Next:", ["siftd embed"]),
         )
         assert rc == 1
 
@@ -371,8 +372,8 @@ class TestInstallHelpers:
             args,
             "embed",
             is_installed=lambda: False,
-            already=("already", "Next:", ["siftd embed"]),
-            success=("ok", "Next:", ["siftd embed"]),
+            already=InstallOutcome("already", "Next:", ["siftd embed"]),
+            success=InstallOutcome("ok", "Next:", ["siftd embed"]),
         )
         assert rc == 1
 
@@ -388,8 +389,8 @@ class TestInstallHelpers:
             args,
             "embed",
             is_installed=lambda: False,
-            already=("already", "Next:", ["siftd embed"]),
-            success=("ok", "Next:", ["siftd embed"]),
+            already=InstallOutcome("already", "Next:", ["siftd embed"]),
+            success=InstallOutcome("ok", "Next:", ["siftd embed"]),
         )
         assert rc == 2
 
@@ -399,8 +400,8 @@ class TestInstallHelpers:
             args,
             "embed",
             is_installed=lambda: False,
-            already=("already", "Next:", ["siftd embed"]),
-            success=("ok", "Next:", ["siftd embed"]),
+            already=InstallOutcome("already", "Next:", ["siftd embed"]),
+            success=InstallOutcome("ok", "Next:", ["siftd embed"]),
         )
         assert rc == 1
         assert "not found" in capsys.readouterr().err
@@ -438,8 +439,8 @@ class TestInstallHelpers:
             args,
             "serve",
             is_installed=lambda: False,
-            already=("already", "Next:", ["siftd embed"]),
-            success=("ok", "Next:", ["siftd embed"]),
+            already=InstallOutcome("already", "Next:", ["siftd embed"]),
+            success=InstallOutcome("ok", "Next:", ["siftd embed"]),
         )
         assert rc == 0
         assert captured["extra"] == "embed,serve"
@@ -512,8 +513,8 @@ class TestInstallRemainingBranches:
             SimpleNamespace(dry_run=True),
             "embed",
             is_installed=lambda: False,
-            already=("already", "Next:", ["siftd embed"]),
-            success=("ok", "Next:", ["siftd embed"]),
+            already=InstallOutcome("already", "Next:", ["siftd embed"]),
+            success=InstallOutcome("ok", "Next:", ["siftd embed"]),
         )
         assert rc == 0
 
@@ -525,8 +526,8 @@ class TestInstallRemainingBranches:
             SimpleNamespace(dry_run=False),
             "embed",
             is_installed=lambda: False,
-            already=("already", "Next:", ["siftd embed"]),
-            success=("ok", "Next:", ["siftd embed"]),
+            already=InstallOutcome("already", "Next:", ["siftd embed"]),
+            success=InstallOutcome("ok", "Next:", ["siftd embed"]),
         )
         assert rc == 0
         assert "Installation completed" in capsys.readouterr().err
@@ -625,7 +626,7 @@ class TestInstallRemainingBranches:
             return states["n"] > 1
 
         monkeypatch.setattr("siftd.cli.install.subprocess.run", lambda *a, **k: _Res())
-        assert _run_extra_install(SimpleNamespace(dry_run=False), "embed", is_installed=_installed, already=("a", "Next:", ["siftd embed"]), success=("ok", "Next:", ["siftd embed"])) == 0
+        assert _run_extra_install(SimpleNamespace(dry_run=False), "embed", is_installed=_installed, already=InstallOutcome("a", "Next:", ["siftd embed"]), success=InstallOutcome("ok", "Next:", ["siftd embed"])) == 0
 
         monkeypatch.setattr("siftd.cli.install.subprocess.run", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()))
         assert _run_extra_install(SimpleNamespace(dry_run=False), "embed", is_installed=lambda: False, already=("a", "Next:", ["siftd embed"]), success=("ok", "Next:", ["siftd embed"])) == 1

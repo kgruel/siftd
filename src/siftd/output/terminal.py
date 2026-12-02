@@ -2,15 +2,18 @@
 
 import os
 import sys
-from typing import TextIO
+from typing import Literal, TextIO
 
-_color_override: str | None = None
+ColorMode = Literal["always", "never"]
+COLOR_MODES: dict[str, ColorMode] = {"always": "always", "never": "never"}
+
+_color_override: ColorMode | None = None
 _ascii_override: bool | None = None
 
 
 def set_color_override(mode: str | None) -> None:
     global _color_override
-    _color_override = mode if mode in ("always", "never") else None
+    _color_override = COLOR_MODES.get(mode or "")
 
 
 def set_ascii_override(value: bool | None) -> None:

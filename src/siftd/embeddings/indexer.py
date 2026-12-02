@@ -34,6 +34,7 @@ from siftd.errors import DriftError
 from siftd.paths import db_path as default_db_path
 from siftd.paths import embeddings_db_path as default_embed_path
 from siftd.storage.embeddings import (
+    IndexCompatIssue,
     IndexSchemaTooOld,
     chunk_count,
     chunk_counts_by_type,
@@ -164,7 +165,7 @@ class EmbedIndexStatus:
     # The ``embed.backend`` config token for the stored backend (``remote:`` stripped),
     # so a mismatch hint can name the exact value to restore.
     stored_backend_config: str | None = None
-    compat: list = field(default_factory=list)
+    compat: list[IndexCompatIssue] = field(default_factory=list)
     chunk_counts: dict[str, int] = field(default_factory=dict)
     conversations_indexed: int = 0
     conversations_total: int = 0
