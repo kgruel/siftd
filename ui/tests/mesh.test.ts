@@ -164,6 +164,7 @@ group('via and by', () => {
   test('by: the vendor\'s key, or the start of its name', () => {
     expect(passesAt('by:anthropic', sample())).toBe(true);
     expect(passesAt('by:Anth', sample())).toBe(true);
+    expect(passesAt('by:thro', sample())).toBe(false);
     expect(passesAt('by:openai', sample({ vendor: 'openai' }))).toBe(true);
     expect(passesAt('by:open', sample({ vendor: 'openai' }))).toBe(true);
     expect(passesAt('by:google', sample({ vendor: 'google' }))).toBe(true);

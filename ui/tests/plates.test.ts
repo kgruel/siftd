@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { flowOf, type FlowRecord } from '../lib/alluvial';
 import { weigh, type Usage } from '../lib/economy';
 import { HARNESS_MARKS, VENDOR_MARKS } from '../lib/marks';
-import { cubicBezier, MORPH_MS, Morph, OUT } from '../lib/plates/ease';
+import { cubicBezier, Morph, OUT } from '../lib/plates/ease';
 import { drawFlow, flowMorph } from '../lib/plates/flow';
 import { harnessGlyph, parsePath, vendorGlyph } from '../lib/plates/glyphs';
 import { fillKind } from '../lib/plates/ink';
@@ -82,14 +82,15 @@ test('a morph runs 460 ms from what is shown, and a second change starts from mi
   m.snap(0);
   expect(m.at(0)).toEqual({ geo: 0, moving: false, t: 1 });
   m.begin(100, 1000);
-  const mid = m.at(1000 + MORPH_MS / 2)!;
+  const mid = m.at(1230)!;
   expect(mid.moving).toBe(true);
   expect(mid.geo).toBeGreaterThan(50);
   expect(mid.geo).toBeLessThan(100);
   // Interrupted: back to 0 from where it is, not from 100.
-  m.begin(0, 1000 + MORPH_MS / 2);
-  expect(m.at(1000 + MORPH_MS / 2)!.geo).toBeCloseTo(mid.geo, 6);
-  const end = m.at(1000 + MORPH_MS / 2 + MORPH_MS)!;
+  m.begin(0, 1230);
+  expect(m.at(1230)!.geo).toBeCloseTo(mid.geo, 6);
+  expect(m.at(1689)!.moving).toBe(true);
+  const end = m.at(1690)!;
   expect(end).toEqual({ geo: 0, moving: false, t: 1 });
 });
 
@@ -177,6 +178,7 @@ test('a plate’s corner marks stand at least 4 px clear of the figure they fram
   const w = 600, h = 200;
   cropMarks(ctx, palette(false), w, h);
   const xs = calls.filter((c) => c.op === 'moveTo' || c.op === 'lineTo').map((c) => c.args as number[]);
+  expect(xs).toHaveLength(12);
   // Every point of a mark lies in the crop margin, its 1 px line 4 px or more outside the trim on one axis.
   for (const [x, y] of xs) {
     const clearX = Math.max(CROP - (x! + 0.5), x! - 0.5 - (CROP + w));
@@ -251,6 +253,7 @@ test('hatches keep their lines anchored to the canvas', () => {
   };
   // Shifted by a pixel, the same lines are drawn (clipped elsewhere), not re-phased.
   const a = new Set(lines(10)), b = new Set(lines(11));
+  expect(a.size).toBeGreaterThan(0);
   const shared = [...a].filter((x) => b.has(x));
   expect(shared.length).toBeGreaterThan(a.size - 2);
 });

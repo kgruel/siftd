@@ -39,8 +39,7 @@ test('stages are equal in total, weight and height', () => {
     expect(sum(ns.map((n) => n.share))).toBeCloseTo(1);
   }
   expect(flow.stages.map((s) => s.title)).toEqual(['HARNESS', 'LAB', 'MODEL', 'WORKSPACE', 'BILL']);
-  expect(flow.stages[0]!.x).toBe(0);
-  expect(flow.stages[4]!.x).toBe(900 - 12);
+  expect(flow.stages.map((s) => s.x)).toEqual([0, 222, 444, 666, 888]);
 });
 
 test('keys are stable and nodes carry their lookups', () => {
@@ -184,8 +183,12 @@ test('captionOf names what the path is sure of', () => {
   expect(c.names).toEqual(['L-google', 'M-gem']);
   expect(c.weight).toBeCloseTo(7);
   expect(c.conversations).toBe(2);
-  expect(c.heaviest.length).toBeLessThanOrEqual(3);
-  expect(c.heaviest[0]!.names).toHaveLength(5);
+  expect(c.heaviest.map((t) => t.names)).toEqual([
+    ['H-codex', 'L-google', 'M-gem', 'W-w5', 'B-cacheRead'],
+    ['H-codex', 'L-google', 'M-gem', 'W-w5', 'B-output'],
+    ['H-pi', 'L-google', 'M-gem', 'W-w1', 'B-cacheRead'],
+  ]);
+  expect(c.heaviest.map((t) => Number(t.weight.toFixed(3)))).toEqual([3.6, 2.4, 0.6]);
   const b = captionOf(flow, 'model:gpt-b');
   expect(b.names).toEqual(['H-codex', 'L-openai', 'M-gpt-b', 'W-w3']);
 });

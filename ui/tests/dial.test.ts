@@ -73,6 +73,8 @@ test('an even count takes the middle of the two, and nothing gives null', () => 
 test('busiest hour and night share', () => {
   expect(dial.busiest).toBe(9);
   expect(dial.nightShare).toBeCloseTo(0.2); // 23:30 and 01:30
+  const edge = dialOf([r(at(11, 16, 20, 59)), r(at(11, 16, 21)), r(at(11, 17, 3, 59)), r(at(11, 17, 4), 'a', 5)], 0);
+  expect(edge.nightShare).toBe(0.25);
   expect(dial.facts.busiest).toBe('09:00');
   expect(dial.sentence).toBe('Work begins around 09:00 and ends around 20:00; busiest at 09:00; 20% started after 21:00 or before 04:00.');
 });
@@ -92,7 +94,7 @@ test('the rim is a stack by lab, as fractions of the tallest hour', () => {
   expect(nine.stack[0]).toMatchObject({ from: 0, to: 0.25 });
   expect(nine.stack[1]!.from).toBeCloseTo(0.25);
   expect(nine.stack[1]!.to).toBeCloseTo(1);
-  expect(d.rim[17]!.length).toBeCloseTo(0.5);
+  expect(d.rim[17]).toMatchObject({ length: 0.5, stack: [{ lab: 'b', weight: 2, from: 0, to: 0.5 }] });
   expect(d.rim[3]).toMatchObject({ length: 0, stack: [] });
   expect(d.rim).toHaveLength(24);
 });
