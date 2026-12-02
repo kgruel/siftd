@@ -7,7 +7,6 @@ import {
 const at = (m: number, d: number, h: number, min = 0) => Date.UTC(2026, m - 1, d, h, min) / 1000;
 const r = (start: number, lab = 'a', weight = 1): DialRecord => ({ start, weight, lab });
 
-// Mon 16 Nov 2026 is a Monday. The Thursday 01:30 start belongs to Wednesday's day.
 const week: DialRecord[] = [
   r(at(11, 16, 9)), r(at(11, 16, 17)),
   r(at(11, 17, 10)), r(at(11, 17, 23, 30)),
@@ -20,14 +19,13 @@ const dial = dialOf(week, 0, ['a']);
 test('cells: 7 by 24, Monday first, clock hours', () => {
   expect(dial.cells).toHaveLength(168);
   expect(dial.cells[0 * 24 + 9]).toMatchObject({ day: 0, hour: 9, weight: 1 });
-  expect(dial.cells[3 * 24 + 1]!.weight).toBe(1); // Thursday 01:30 is in Thursday's cell
+  expect(dial.cells[3 * 24 + 1]!.weight).toBe(1);
   expect(dial.cells[4 * 24 + 9]!.weight).toBe(1);
   expect(dial.cells.reduce((n, c) => n + c.weight, 0)).toBe(10);
   expect(dial.cells[6 * 24 + 6]!.level).toBe(0);
 });
 
 test('a time zone offset moves the cell', () => {
-  // Sun 15 Nov 22:30 UTC is Mon 00:30 at +02:00.
   const d = dialOf([r(at(11, 15, 22, 30))], 120);
   expect(d.cells[0]!.weight).toBe(1);
   expect(dialOf([r(at(11, 15, 22, 30))], 0).cells[6 * 24 + 22]!.weight).toBe(1);
@@ -55,7 +53,7 @@ test('the 04:00 boundary: 03:59 belongs to the evening before, 04:00 starts a da
   expect(same.sets!.hour).toBeCloseTo(3 + 59 / 60);
   const two = dialOf([r(at(11, 16, 22)), r(at(11, 17, 4, 0))], 0);
   expect(two.activeDays).toBe(2);
-  expect(two.rises!.label).toBe('13:00'); // median of 22:00 and 04:00 in 04:00-shifted time (18h, 0h) = 9h -> 13:00
+  expect(two.rises!.label).toBe('13:00');
 });
 
 test('an even count takes the middle of the two, and nothing gives null', () => {
@@ -72,7 +70,7 @@ test('an even count takes the middle of the two, and nothing gives null', () => 
 
 test('busiest hour and night share', () => {
   expect(dial.busiest).toBe(9);
-  expect(dial.nightShare).toBeCloseTo(0.2); // 23:30 and 01:30
+  expect(dial.nightShare).toBeCloseTo(0.2);
   expect(dial.facts.busiest).toBe('09:00');
   expect(dial.sentence).toBe('Work begins around 09:00 and ends around 20:00; busiest at 09:00; 20% started after 21:00 or before 04:00.');
 });
@@ -81,7 +79,7 @@ test('the circular mean wraps midnight', () => {
   const d = dialOf([r(at(11, 16, 23)), r(at(11, 17, 1))], 0);
   expect(d.centre!.label).toBe('00:00');
   expect(dialOf([r(at(11, 16, 10)), r(at(11, 17, 14))], 0).centre!.label).toBe('12:00');
-  expect(dialOf([r(at(11, 16, 0)), r(at(11, 16, 12))], 0).centre).toBeNull(); // opposite: no direction
+  expect(dialOf([r(at(11, 16, 0)), r(at(11, 16, 12))], 0).centre).toBeNull();
 });
 
 test('the rim is a stack by lab, as fractions of the tallest hour', () => {
@@ -114,17 +112,13 @@ test('geometry: midnight at the top, clockwise, 15 degrees an hour', () => {
 
 const g: DialGeometry = { cx: 200, cy: 200, r0: 60, ringWidth: 10, gap: 2, rimInner: 150, rimMax: 38 };
 test('hitDial', () => {
-  // Due east is 06:00; r 65 is Monday's ring.
   expect(hitDial(265, 200, g)).toEqual({ kind: 'cell', day: 0, hour: 6 });
-  // Just right of north at r 137: Sunday's ring, hour 0.
   const a = (7.5 * Math.PI) / 180;
   expect(hitDial(200 + Math.sin(a) * 137, 200 - Math.cos(a) * 137, g)).toEqual({ kind: 'cell', day: 6, hour: 0 });
-  // Due south on the rim is 12.
   expect(hitDial(200, 360, g)).toEqual({ kind: 'rim', hour: 12 });
-  // Just left of north: hour 23.
   expect(hitDial(199, 200 - 165, g)).toEqual({ kind: 'rim', hour: 23 });
-  expect(hitDial(200, 200, g)).toBeNull(); // the hub
-  expect(hitDial(200, 200 - 70.5, g)).toBeNull(); // the gap between rings
+  expect(hitDial(200, 200, g)).toBeNull();
+  expect(hitDial(200, 200 - 70.5, g)).toBeNull();
   expect(hitDial(500, 500, g)).toBeNull();
 });
 

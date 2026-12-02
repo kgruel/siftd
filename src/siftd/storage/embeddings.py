@@ -814,8 +814,6 @@ def _ensure_cache_loaded(conn: sqlite3.Connection) -> "_CacheSnapshot":
     return _embedding_cache.snapshot(conn, db_path_hint)
 
 
-#: Conversations averaged per step of :func:`conversation_vectors`: about 14,000
-#: rows on a real index, a few tens of MB of float64 at a time.
 _MEAN_BLOCK = 1024
 
 

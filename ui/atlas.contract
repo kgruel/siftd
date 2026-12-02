@@ -1,32 +1,13 @@
-// The atlas (`/atlas`): the survey sheet of the whole claim. Every conversation is a grain set down where
-// its meaning puts it; where many lie together the ground rises. A drafted sheet in a double neatline,
-// and beside it the margin: the title block reading the sift, the legend, the gazetteer.
-//
-// The sheet is one box: a 2 px rule, inside it a collar carrying the index grid's letters and numbers, the
-// neatline's hairline, and the map. Two canvases draw it (lib/atlas/draw.ts): the ground with every grain on
-// it, and over it the loupe's reticle, threads and a claim being drawn. The names are DOM stamps over the
-// canvases, each masked by its own ground, placed from its anchor in sheet units by the view, so they move
-// with the ground under the hand; which print is decided when the view settles (lib/atlas/names.ts).
-//
-// Everything it is handed is the App's (app.contract, the `---- Atlas` fences): the sheet's answer (`atlas`),
-// the grain under the pointer (`at`, a Lens for the shared `LoupeCard`), the sift, the view and the pointer,
-// and the actions that write them. The view's numbers: `ax`, `ay` the centre (sheet units, clamped), `az` the
-// zoom, `k` px a unit, `aw`, `ah` the box; lib/atlas/view.ts does the same sums, and COLLAR is 18 px there.
 use Sieve, Lens, Mesh, AtlasView, AtlasPlace, AtlasLabel from "./shapes.contract"
 use Stamp, Fact, Display, PanMark, KeyHeavy, KeySwitch, LoupeCard, grouped, plural from "./parts.contract"
 use Mark from "./marks.contract"
 
-// The sift as written, but an atlas mesh in its nameplate's words (`claim E1 to G3`, `in siftd / pan`): its
-// token is a place's number or a polygon's vertices, which are the sheet's to read, not a person's.
 fn writtenAs(t: string, i: number, meshes: Mesh[]): string =
   match meshes.at(i) {
     case some(m) => t.startsWith("atlas:") or t.startsWith("-atlas:") ? `${m.kind} ${m.value}` : t,
     case none => t
   }
 
-// A place's name at rest: words on open ground (no grain is under a name; the sheet knocks its linework out
-// behind it), unboxed and quieter than a key. Pointed at, it is a key: the box, its edge and the sun's offset.
-// Its padding and border are lib/atlas/names.ts `BLOCK_PAD_X`, `BLOCK_PAD_Y`, `BLOCK_BORDER`: change both.
 style AtlasName
   appearance="none"
   cursor="pointer"
@@ -44,8 +25,6 @@ style AtlasName
     border-color="line.strong"
     box-shadow="2px 2px 0 key.edge"
 
-// A gazetteer line: the keyboard's way to a place. Walked with the arrows; the one picked is the log's
-// selected row (`kept.wash`, a 3 px pyrite rule).
 style GazRow
   display="flex"
   align-items="flex-start"
@@ -59,9 +38,6 @@ style GazRow
   :hover
     background-color="sunk"
 
-// A place card's exemplar: the gazetteer's row, a link that opens the Reader, with a hairline above it. Focused
-// from the keys it is the list's selected row (`kept.wash`, pyrite rules), since the card clips a ring drawn
-// outside it. Its sizes are lib/atlas/place.ts `CARD`'s (a 1 px rule, 4 px, a 16 px line, 4 px): change both.
 style CardRow
   display="flex"
   align-items="flex-start"
@@ -86,24 +62,17 @@ style CardRow
 // is the face's own and place.ts counts the name as it reads.
 fn bindHyphens(s: string): string = s.replaceAll("-", "-\u{2060}")
 
-// The days a place's conversations began, from its first to its last, at the viewer's offset (`Mar 2, 2026 –
-// Nov 30, 2026`; one day once).
 fn daysOf(first: number, last: number, offset: number): string =
   formatDate(first, offset, "medium") == formatDate(last, offset, "medium") ? formatDate(first, offset, "medium") : `${formatDate(first, offset, "medium")} – ${formatDate(last, offset, "medium")}`
 
 component AtlasPage
   props
-    // The sheet (lib/atlas `atlasView`): its status and datum, its places, its names, and the `seq` its canvases draw.
     atlas: AtlasView
-    // The grain under the pointer, for the loupe's card (parts.contract `LoupeCard`).
     at: Lens
     sieve: Sieve
-    // The sift as written (the address's `m`), the address's query to carry on a link, and the draft.
     stack: string
     query: string
     draft: string
-    // The view: centre in sheet units (clamped), zoom (1 is the whole sheet), px a sheet unit, the box (px);
-    // the view as it last settled, the glide counter and whether a glide runs (the names glide with it).
     ax: number
     ay: number
     az: number
@@ -115,25 +84,17 @@ component AtlasPage
     vz: number
     glideN: number
     gliding: bool
-    // The pointer in the box's px (-1 off it), a press held, the pointer over a name.
     apx: number
     apy: number
     adown: bool
     overName: bool
-    // CLAIM latched, the claim drawn so far (`x,y,…` sheet units, shown while it is drawn or in the draft), being drawn by hand.
     claiming: bool
     claim: string
     claimDrag: bool
-    // The place picked in the gazetteer (-1 none).
     placeAt: number
     still: bool
     dark: bool
-    // The viewer's offset from UTC in minutes (the place card writes its days at it).
     offset: number
-    // The sheet's pointer (`move(e)`, `press(e)`, `release(e)` with a PointerEvent; `leave(on)` a hover's bool),
-    // its wheel (`wheel(e)`), `zoom(step)` (1 in, -1 out), `home`, `claimKey` (CLAIM), `place(id)` (a glide to a place),
-    // `write(token)` (a place's mesh into the draft), `size(w, h)` (the box), `keyed(k)` (the sheet's keys),
-    // `nameOver(on)` (the pointer on a name).
     move: action
     press: action
     release: action
@@ -147,22 +108,11 @@ component AtlasPage
     size: action
     keyed: action
     nameOver: action
-    // `heedTo(id, held, named, rest)`: the place of attention handed up to the App (-1 none), whether the focus holds
-    // it, whether it is a printed name's under the pointer, and the attention without that name; the App prints the
-    // held place's name first (G4).
     heedTo: action
-    // How many hovered names the App has let go because they stopped printing (R5-1): a name hovered before the last
-    // of these no longer has attention.
     letGo: number
-    // The grain the keys' walk has the loupe on ('' none).
     walked: string
-  // The ground has the focus (its own, not a name's): a ring shows it.
   state focused = false
-  // The gazetteer's row with the focus (a place id), -1 when none has had it.
   state gazAt = -1
-  // Attention for the place card: the gazetteer's row under the pointer, the row with the focus now (kept while the
-  // focus is on the card), the place the card shows while the pointer or the focus is on the card itself; and the
-  // legend's box (its height is the card's room).
   state gazOver = -1
   state gazIn = -1
   state cardAt = -1
@@ -170,17 +120,12 @@ component AtlasPage
   state inCard = false
   state boxH = 0
   derive heed = gazOver >= 0 ? gazOver : gazIn >= 0 ? gazIn : (onCard or inCard) ? cardAt : -1
-  // The place of attention (G4): a printed name under the pointer, else the gazetteer's (`heed`). Its grains are lit in
-  // pyrite on the overlay and its card stands in the margin; when it goes, the sheet is exactly as it was.
   // A name that stops printing under the pointer (a zoom or a sift steps it down) fires no leave: the App lets it go
   // (R5-1), and a name hovered before that let-go no longer counts.
   state nameAt = -1
   state nameLet = 0
   derive nameLive = nameAt >= 0 and nameLet == letGo ? nameAt : -1
   derive attend = nameLive >= 0 ? nameLive : heed
-  // Each change of attention hands it up (the App's atlasView prints a held place's name ahead of the rest; a hovered
-  // name prints only where it prints), with whether the focus holds it (a row or the card: Escape then lets it go
-  // before it leaves). An action's writes land when it ends, so each passes the values it is about to write.
   action heedWith(n: number, go: number, gi: number, oc: bool, ic: bool, ca: number)
     let rest = go >= 0 ? go : gi >= 0 ? gi : (oc or ic) ? ca : -1
     heedTo(n >= 0 ? n : rest, gi >= 0 or ic, n >= 0, rest)
@@ -197,7 +142,6 @@ component AtlasPage
     gazIn = id
     cardAt = id
     heedWith(nameLive, gazOver, id, onCard, inCard, id)
-  // The focus leaving a row for another row or for the card keeps the place; anywhere else lets it go.
   action gazBlur(e: FocusEvent)
     let gi = match e.relatedTarget {
       case some(t) => t.startsWith("gaz-") or t.startsWith("card-") ? gazIn : -1,
@@ -217,7 +161,6 @@ component AtlasPage
   action cardIn(e: FocusEvent)
     inCard = true
     heedWith(nameLive, gazOver, gazIn, onCard, true, cardAt)
-  // The focus leaving the card for another of its rows keeps it; for a gazetteer row, the row takes it; else it goes.
   action cardOut(e: FocusEvent)
     let held = match e.relatedTarget {
       case some(t) => t.startsWith("card-"),
@@ -232,7 +175,6 @@ component AtlasPage
     heedWith(nameLive, gazOver, gi, onCard, held, cardAt)
   action legendBox(w: number, h: number)
     boxH = h
-  // The gazetteer's order: `grains` (what the sift keeps, the default) or `cost` (what the kept cost).
   state order = "grains"
   action byGrains
     order = "grains"
@@ -242,10 +184,8 @@ component AtlasPage
     focused = e.target == "atlas-ground"
   action groundOut(e: FocusEvent)
     focused = false
-  // A press on a name is the name's: the sheet under it does not start a drag or open a grain.
   action holdName(e: PointerEvent)
     stopPropagation()
-  // The gazetteer is walked with the arrows; Return glides the sheet to the place, Space writes it into the draft.
   action gazKey(i: number, n: number, id: number, token: string, k: string)
     if k == "ArrowDown" or k == "ArrowUp"
       preventDefault()
@@ -261,11 +201,9 @@ component AtlasPage
       write(token)
   view
     row flex=1 min-height=0 min-width=0 align-items="stretch" gap=20 padding="16px 28px 20px 28px" box-sizing="border-box" testId="atlas-page" key=keyed tabindex=-1
-      // The sheet: a 2 px rule, and inside it the collar, the hairline and the map.
       view flex="1 1 0px" min-width=0 min-height=0 display="flex" box-sizing="border-box" border="2px solid var(--line.strong)" background-color="page" testId="atlas-sheet"
         view flex=1 min-width=0 min-height=0 position="relative" overflow="hidden" resize=size testId="atlas-neatline"
           if atlas.status == "ready"
-            // The ground: what the pointer works. Focusable, so the sheet's keys (arrows, + and -, 0) reach it.
             view position="absolute" left=0 top=0 width=aw height=ah tabindex=0 outline="none" touch-action="none" id="atlas-ground" focusin=groundIn focusout=groundOut
               pointermove=move pointerdown=press pointerup=release hover=leave wheel=wheel
               cursor=(claimDrag or claiming ? "crosshair" : adown ? "grabbing" : at.near ? "pointer" : "grab")
@@ -275,20 +213,13 @@ component AtlasPage
                 position="absolute" left=0 top=0 width=aw height=ah min-height=0 pointer-events="none" aria-hidden=true color="ink" testId="atlas-grains"
               canvas surface=atlasOver(atlas.seq, sieve.fieldSeq, ax, ay, az, glideN, still, (overName ? -1 : apx), apy, adown, claim, claimDrag, walked, attend, atlas.names)
                 position="absolute" left=0 top=0 width=aw height=ah min-height=0 pointer-events="none" aria-hidden=true color="ink" testId="atlas-over"
-              // The names, inside the neatline: each block's translate from its anchor and the view, whole px.
               view position="absolute" left=18 top=18 width=max(0, aw - 36) height=max(0, ah - 36) overflow="hidden" pointer-events="none" aria-hidden=true testId="atlas-names"
                 for l in atlas.labels key=l.key
                   if l.kind == "place"
-                    // A place: its workspace stamped (11 px, or 22 for the five largest), its term and spot height beneath; or
-                    // terms alone (15 px in ink for the five largest). Never cut: a long term line wraps once (lib/atlas/names.ts).
-                    // On a clearing it reads the same: the ground under it is the sheet's, cleared (the draw leaves its grains out).
                     view class=AtlasName position="absolute" left=0 top=0 width=l.w height=l.h pointer-events="auto" tabindex=-1
                       translate=`${round((l.x - ax) * k + aw / 2) + l.dx - 18}px ${round((l.y - ay) * k + ah / 2) + l.dy - 18}px`
                       transition=(gliding and not still ? "translate 160ms cubic-bezier(0.23, 1, 0.32, 1)" : "none")
                       press=write(l.token) pointerdown=holdName hover=nameHover(l.place) title=`Sift by ${l.text != "" ? `${l.text} / ` : ""}${l.term}${l.term2 != "" ? ` ${l.term2}` : ""}` testId=`atlas-name-${l.place}`
-                      // The names answer the sift: the figure reads kept of size. It follows its term at one word space, the
-                      // room kept for the widest it can read lying empty after it, so a sift's figure grows rightward into
-                      // it and the term never moves; a place the sift keeps nothing of is set quiet, ink.mute.
                       if l.text != ""
                         text l.text font-family="Departure Mono, Martian Mono, monospace" font-size=l.px line-height=(l.px > 11 ? "24px" : "12px") letter-spacing=`${l.track}px` text-transform="uppercase" color=(l.on ? "kept.ink" : l.none ? "ink.mute" : l.tone)
                       if l.term2 != ""
@@ -301,14 +232,10 @@ component AtlasPage
                     view position="absolute" left=0 top=0 width=l.w height=l.h padding="2px" box-sizing="border-box" pointer-events="none"
                       translate=`${round((l.x - ax) * k + aw / 2) + l.dx - 18}px ${round((l.y - ay) * k + ah / 2) + l.dy - 18}px`
                       transition=(gliding and not still ? "translate 160ms cubic-bezier(0.23, 1, 0.32, 1)" : "none")
-                      // A title fitted to the room found for it: one line, or its first words on two; never an ellipsis.
                       text l.text font-size=12 font-weight=500 line-height="15px" color="ink" white-space="pre"
-          // Focused, the ground says so: a 2 px ring inset 2 px inside the neatline's hairline.
           if focused
             view position="absolute" left=20 top=20 right=20 bottom=20 border="2px solid var(--kept.ink)" pointer-events="none" aria-hidden=true testId="atlas-focus"
-          // The neatline's hairline, inside the collar.
           view position="absolute" left=17 top=17 right=17 bottom=17 border="1px solid var(--line.strong)" pointer-events="none" aria-hidden=true
-          // Nothing surveyed (or the survey not there): the neatline, the empty pan, and what to run. No relief is faked.
           if atlas.status != "" and atlas.status != "ready"
             column position="absolute" left=0 top=0 right=0 bottom=0 align-items="center" justify-content="center" testId="atlas-empty"
               row align-items="center" gap=12 color="ink.soft"
@@ -318,7 +245,6 @@ component AtlasPage
                   if atlas.run != ""
                     text atlas.run class=Fact font-size=13 color="ink" testId="atlas-hint"
           if atlas.status == "ready"
-            // The sheet's keys, inside the neatline at its foot: zoom out, in, the whole sheet; and CLAIM.
             row position="absolute" left=28 bottom=28 gap=4 align-items="center" testId="atlas-keys"
               button class=KeyHeavy press=zoom(-1) aria-label="Zoom out" title="Zoom out (-)" testId="atlas-zoom-out"
                 text "-"
@@ -329,20 +255,16 @@ component AtlasPage
               view width=8 flex="none"
               button class=KeyHeavy press=claimKey aria-pressed=claiming aria-label="Claim: drag on the sheet to stake a claim; a straight stroke stakes the box it spans" title="Claim: drag round ground, or straight across a box (or hold Shift and drag)" testId="atlas-claim"
                 text "claim"
-          // The grain under the pointer, said in full on the loupe's card: mounted in a wrapper of its own.
           view position="absolute" left=0 top=0 width=0 height=0 z-index=5 pointer-events="none" aria-hidden=true
             if at.id != "" and not adown and not claimDrag
               LoupeCard(lens=at, still=still, factPx=11)
 
-      // The margin: the title block, the legend, the gazetteer (or a claim's papers while one is drawn).
       column flex="none" width=304 min-height=0 gap=14 box-sizing="border-box" testId="atlas-margin"
         column flex="none" box-sizing="border-box" border="1.5px solid var(--line.strong)" background-color="raised" testId="atlas-title-block"
           row align-items="center" justify-content="space-between" padding="7px 10px 6px" border-bottom="1px solid var(--line.strong)"
             text "the atlas" class=Stamp color="kept.ink" role="heading" aria-level=1 id="atlas" tabindex=-1 outline="none"
               aria-label=`The atlas of ${plural(sieve.kept, "conversation", "conversations")}`
             text (atlas.survey != "" ? `survey ${atlas.survey.slice(0, 6)}` : "sheet 1") class=Stamp color="ink.soft" aria-hidden=true
-          // The sift as it stands, or while a draft is live the draft: its words and the loud figure name one sift. One line
-          // of it is 20 px whatever it says (`everything`, a mesh, a dashed draft), so standing a sift moves nothing below.
           column gap=5 padding="9px 10px 10px" border-bottom="1px solid var(--line)"
             text (draft != "" ? "the draft" : "the sift") class=Stamp color=(draft != "" ? "kept.ink" : "ink.soft") testId="atlas-sift-head"
             if stack == "" and draft == ""
@@ -352,11 +274,7 @@ component AtlasPage
                 if stack != ""
                   text stack.split("|").map((t, i) => writtenAs(t, i, sieve.meshes)).join("  ") class=Fact font-size=12 line-height=1.45 color="ink" overflow-wrap="anywhere" testId="atlas-sift"
                 if draft != ""
-                  // The draft in its own dashed style, as its nameplate is: not stood up yet.
                   text writtenAs(draft, (stack == "" ? 0 : stack.split("|").length), sieve.meshes) class=Fact font-size=12 line-height=1.45 color="ink" padding="0 4px" border="1px dashed var(--kept)" overflow-wrap="anywhere" testId="atlas-draft"
-          // The loud figure: what the sift keeps. While the survey covers less than the archive, only the kept the sheet can
-          // show, of the surveyed, and the rest said plainly beneath: what `siftd embed` would still place, and what is
-          // empty (no exchange), which it never will.
           column gap=3 padding="9px 10px 10px" border-bottom="1px solid var(--line)"
             row align-items="baseline" gap=7
               text grouped(atlas.surveyed != "" ? atlas.shown : sieve.kept) class=Display font-size=26 line-height=1.2 letter-spacing="-0.03em" color="kept" font-variant-numeric="tabular-nums" testId="atlas-kept"
@@ -368,14 +286,10 @@ component AtlasPage
             if atlas.empty > 0
               text `${grouped(atlas.empty)} empty: nothing to survey` class=Stamp color="ink.soft" testId="atlas-empties"
             text (sieve.kept > 0 ? `${sieve.tallyCost} priced` : "–") class=Fact font-size=11.5 color="ink.soft"
-            // Whose ground the view is: the place holding the most kept grains in it, at every view. Its room is kept
-            // whether or not it says anything, as many lines as the longest place's name takes, so the margin never moves.
             if atlas.status == "ready"
               row align-items="flex-start" column-gap=6 min-height=atlas.inViewRoom testId="atlas-in-view"
                 text "in view:" class=Stamp color="ink.soft" flex="none" line-height="14px"
                 text (atlas.inView != "" ? `${atlas.inView} ${grouped(atlas.inViewKept)}` : "none kept") class=Fact font-size=11.5 line-height="14px" color=(atlas.inView != "" ? "ink" : "ink.mute") flex=1 min-width=0 overflow-wrap="anywhere"
-          // The labs of the grains the sheet shows (the sift's, while nothing is surveyed): the five largest by their marks
-          // and the rest as `+N`, so the row sums to the loud figure.
           row align-items="center" column-gap=10 row-gap=6 flex-wrap="wrap" padding="9px 10px 10px" min-height=18 testId="atlas-labs"
             for s in (atlas.status == "ready" ? atlas.labs : sieve.by) key=(s.token != "" ? s.token : "other")
               if s.token != ""
@@ -387,11 +301,8 @@ component AtlasPage
                 text `+${grouped(s.count)}` class=Fact font-size=11 color="ink.soft" flex="none" title=`${plural(s.count, "conversation", "conversations")} from other labs`
 
         if atlas.status == "ready"
-          // The legend: what a contour is and its interval, a grain's size and hue, the two threads; the datum.
           column flex="none" gap=5 padding="0 2px" testId="atlas-legend" position="relative" resize=legendBox visibility=(attend >= 0 and atlas.cards.filter(c => c.id == attend).length > 0 ? "hidden" : "visible")
             text "legend" class=Stamp color="ink.soft"
-            // ---- The contours' samples: lib/atlas/draw.ts `CONTOUR`'s tokens and widths (tests/atlas-sheet.test.ts holds them equal).
-            // A hill's profile: by Day its sun side lit (ink.faint, with the raised highlight) and its far side in shade (ink); by Night one chalk.
             row gap=8 align-items="center"
               svg width=28 height=12 viewBox="0 0 28 12" flex="none" aria-hidden=true
                 if not dark
@@ -405,7 +316,6 @@ component AtlasPage
                   path d="M1 9C4 5 9 3 14 3" fill="none" stroke=(dark ? "var(--ink.mute)" : "var(--ink.faint)") stroke-width=(dark ? 1.5 : 2) stroke-linecap="round"
                   path d="M14 3C19 3 24 5 27 9" fill="none" stroke=(dark ? "var(--ink.mute)" : "var(--ink)") stroke-width=(dark ? 1.5 : 3) stroke-linecap="round"
                 text `index line: every fifth (${atlas.index})` class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="nowrap"
-            // ---- end the contours' samples
             row gap=8 align-items="center"
               view width=28 height=12 flex="none" display="flex" align-items="center" justify-content="center"
                 view width=max(2, min(26, atlas.cell * k)) height=max(2, min(12, atlas.cell * k)) border="1px solid var(--ink.soft)" box-sizing="border-box"
@@ -435,57 +345,40 @@ component AtlasPage
               svg width=28 height=12 viewBox="0 0 28 12" flex="none" aria-hidden=true
                 path d="M1 6H27" fill="none" stroke="var(--ink)" stroke-width=1
               text "swarm: parent, sub-agents" class=Fact font-size=11 line-height="14px" color="ink.soft" white-space="nowrap"
-            // A name's clearing: grains round a cleared middle holding a word; and how many grains the names hide here.
             row gap=8 align-items="flex-start" testId="atlas-clearing-row"
               svg width=28 height=12 viewBox="0 0 28 12" flex="none" margin-top=1 aria-hidden=true
                 path d="M0 1h2v2h-2zM3 7h2v2h-2zM1 10h2v2h-2zM5 2h2v2h-2zM23 0h2v2h-2zM26 4h2v2h-2zM22 8h2v2h-2zM25 10h2v2h-2zM10 0h2v2h-2zM17 10h2v2h-2z" fill="var(--ore.lapis)"
                 path d="M9 6H13M15 6H19" fill="none" stroke="var(--ink.soft)" stroke-width=2
-              // One line at every view (36 characters at most), so nothing in the margin moves. Under a standing sift or a
-              // draft it says how many of the hidden the sift keeps (none while the kept are beads: A10).
               text (atlas.hidden == 0 ? "a name's clearing: none here" : atlas.hiddenKept >= 0 ? `clearing: ${grouped(atlas.hidden)} hidden · ${atlas.hiddenKept > 0 ? grouped(atlas.hiddenKept) : "none"} kept` : `a name's clearing: ${grouped(atlas.hidden)} hidden here`) class=Fact font-size=11 line-height="14px" height=14 color="ink.soft" white-space="nowrap" testId="atlas-clearing"
             column gap=2 padding="5px 0 0" border-top="1px solid var(--line)"
               text atlas.datum class=Stamp color="ink.soft" testId="atlas-datum"
               if atlas.kept10 != ""
                 text atlas.kept10 class=Stamp color="ink.soft"
-              // How much of the archive is on the sheet: `X OF Y SURVEYED` while some wait for `siftd embed` (Y leaves the
-              // empty out), `X SURVEYED · N EMPTY` when only the empty are off it. The `·` is Fact's, in a whole-px box.
               if atlas.surveyed != ""
                 row align-items="baseline" testId="atlas-surveyed"
                   text atlas.surveyed class=Stamp color="ink" flex="none"
                   if atlas.unsurveyed == 0 and atlas.empty > 0
                     text "·" class=Fact font-size=11 line-height="12px" color="ink.soft" flex="none" width=20 text-align="center" aria-hidden=true
                     text `${grouped(atlas.empty)} empty` class=Stamp color="ink" flex="none"
-            // ---- The place card (C4): what a place is, in measured things only, laid over the legend and the datum note
-            // in exactly their box while the place has attention (its gazetteer row has the pointer or the focus, or the
-            // card itself does); the legend is back when it leaves. A cut, not a motion (MOTION.md). Counted, not
-            // measured: its sizes are lib/atlas/place.ts `CARD`'s, and an exemplar row is laid only where it ends inside
-            // the box, so the card drops whole rows from the bottom and shrinks nothing.
             for c in atlas.cards.filter(c => c.id == attend) key=c.id
               column position="absolute" left=0 top=0 right=0 bottom=0 visibility="visible" box-sizing="border-box" border="1.5px solid var(--line.strong)" background-color="raised" overflow="hidden"
                 hover=cardHover focusin=cardIn focusout=cardOut role="region" aria-label=`The place ${c.head != "" ? `${c.head} / ` : ""}${c.term}` testId="atlas-card"
                 column flex="none" gap=3 padding="7px 10px 7px"
-                  // Its name as the sheet sets it (the workspace stamped when the name begins with it), and its square.
                   row align-items="flex-start" gap=8
                     row flex=1 min-width=0 flex-wrap="wrap" column-gap=4 align-items="flex-start"
                       if c.head != ""
                         text c.head class=Stamp color="ink" line-height="14px" min-width=0 overflow-wrap="anywhere"
                       text (c.head != "" ? `/ ${c.term}` : c.term) class=Fact font-size=11.5 line-height="14px" color="ink" min-width=0 overflow-wrap="anywhere" testId="atlas-card-name"
                     text c.square class=Stamp color="ink.soft" flex="none" width=21 text-align="right" line-height="14px"
-                  // Kept of size, and the cost (kept of all under a sift).
                   row align-items="flex-start" height=14
                     text c.kept class=Fact font-size=11.5 line-height="14px" color="ink" flex="none" testId="atlas-card-kept"
                     text "·" class=Fact font-size=11 line-height="14px" color="ink.soft" flex="none" width=20 text-align="center" aria-hidden=true
                     text c.cost class=Fact font-size=11.5 line-height="14px" color="ink" flex="none" testId="atlas-card-cost"
-                  // How many of it are unpriced, when that does not fit on the figures' line (A15).
                   if c.unpriced != ""
                     text c.unpriced class=Fact font-size=11.5 line-height="14px" height=14 color="ink.soft" white-space="nowrap" testId="atlas-card-unpriced"
-                  // How many of its grains in view the names cover: their rings are left out whole (A11).
                   if c.under != ""
                     text c.under class=Fact font-size=11 line-height="14px" height=14 color="ink.soft" white-space="nowrap" testId="atlas-card-under"
                   view height=1 flex="none" background-color="line"
-                  // The facts: a stamped label (72 px), the value (Fact 11), the share (32 px); one 14 px line each unless a
-                  // value wraps, as place.ts counts (at its spaces). A name never breaks at its own hyphen (R5-6): a word
-                  // joiner after each, drawn by no face and no wider (`bindHyphens`).
                   if c.workspace != ""
                     row align-items="flex-start" gap=6
                       text "workspace" class=Stamp color="ink.soft" flex="none" width=72 line-height="14px"
@@ -510,16 +403,13 @@ component AtlasPage
                     row align-items="flex-start" gap=6
                       text "days" class=Stamp color="ink.soft" flex="none" width=72 line-height="14px"
                       text daysOf(c.first, c.last, offset) class=Fact font-size=11 line-height="14px" color="ink" flex=1 min-width=0 overflow-wrap="anywhere"
-                // Its exemplars, rows that open the Reader: as many as end inside the box.
                 column flex="none"
                   for e in c.exemplars.filter(e => e.bottom <= boxH) key=e.id
                     link href=`/c/${e.id}${query}` class=CardRow id=`card-ex-${e.id}` aria-label=`Open ${e.title}, ${e.cost}` testId=`atlas-card-ex-${e.id}`
                       text e.title font-size=12.5 line-height="16px" color="ink" flex=1 min-width=0 overflow-wrap="anywhere"
                       text e.cost class=Fact font-size=11 line-height="16px" color="ink.soft" flex="none" text-align="right" width=52
-            // ---- end the place card
 
           if claim != "" and (claimDrag or (atlas.claim.token != "" and draft == atlas.claim.token))
-            // A claim's papers, while it is drawn or stands in the draft.
             column flex="none" gap=6 padding="9px 10px 10px" border="1.5px solid var(--kept)" background-color="raised" testId="atlas-papers"
               row align-items="center" justify-content="space-between"
                 text "the claim" class=Stamp color="kept.ink"
@@ -536,11 +426,7 @@ component AtlasPage
                     text grouped(s.count) class=Fact font-size=11 color="ink.soft"
               text (claimDrag ? "Let go to close it." : "Return stands it as a mesh; Esc lets it go.") font-size=12.5 line-height=1.35 color="ink.soft"
           else
-            // The gazetteer: every named place, ranked by what the sift keeps there (or by what that cost), with its square,
-            // kept of all, cost.
             column flex="1 1 0px" min-height=0 gap=4 testId="atlas-gazetteer"
-              // Its head: the stamp, what the figures are (telemetry, so it never reads as a key), and the order as a pick of
-              // two keys, one latched: by the grains the sift keeps (the default) or by what they cost (where the money went).
               row align-items="center" gap=8 padding="0 2px 2px"
                 text "gazetteer" class=Stamp color="ink.soft" flex="none"
                 text "kept of all" class=Fact font-size=11 color="ink.mute" flex=1 min-width=0 aria-hidden=true
@@ -550,19 +436,13 @@ component AtlasPage
               scroll flex="1 1 0px" min-height=0 border-top="1px solid var(--line.strong)" role="listbox" aria-label="The places on the sheet: arrows walk them, Return goes there, Space sifts by it"
                 column
                   for p, i in (order == "cost" ? sortBy(atlas.places, q => q.spent, "desc") : atlas.places) key=p.id
-                    // Focus and selection are one look, the list's: `kept.wash` and a 3 px pyrite rule (the row with the focus,
-                    // else the place last glided to). A name too long for its line wraps; the figures stay on the first.
                     view class=GazRow id=`gaz-${i}` tabindex=(i == 0 ? 0 : -1) role="option" aria-selected=((gazAt >= 0 ? gazAt : placeAt) == p.id)
                       press=place(p.id) key=gazKey(i, atlas.places.length, p.id, p.token) focusin=gazFocus(p.id) focusout=gazBlur hover=gazHover(p.id)
                       aria-label=`${p.name}, square ${p.square}, ${grouped(p.kept)} of ${grouped(p.size)} kept, ${p.cost}`
                       background-color=((gazAt >= 0 ? gazAt : placeAt) == p.id ? "kept.wash" : "transparent") border-left-color=((gazAt >= 0 ? gazAt : placeAt) == p.id ? "kept" : "transparent")
                       border-bottom="1px solid var(--line.soft)" testId=`gaz-${p.id}`
-                      // The term tells a place from its neighbours; nothing is cut: the term wraps beneath the workspace.
                       row flex=1 min-width=0 align-items="baseline" flex-wrap="wrap" column-gap=4
                         if p.head != ""
-                          // A workspace longer than the cell breaks anywhere inside it (`-users-kaygee-code-siftd--7`), never
-                          // under the square's stamp; the figures stay on the first line. A name breaks at its ` / `, never at its
-                          // own hyphen (R5-6, `bindHyphens`).
                           text bindHyphens(p.head) font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink.soft" : "ink.mute") min-width=0 overflow-wrap="anywhere" testId=`gaz-head-${p.id}`
                         if p.term != ""
                           text bindHyphens(p.head != "" ? `/ ${p.term}` : p.term) font-size=12.5 line-height="16px" color=(p.on ? "kept.ink" : p.kept > 0 ? "ink" : "ink.mute") min-width=0 overflow-wrap="anywhere"

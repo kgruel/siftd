@@ -1,6 +1,3 @@
-// One-colour service marks (viewBox 0 0 24 24, fill = currentColor). Path data is
-// identical to assets/marks/<key>.svg; origins and licences are in assets/marks/SOURCES.md.
-// The marks are trademarks of their owners and only identify the service.
 
 export interface Mark { d: string; evenodd: boolean; name: string }
 
@@ -41,7 +38,6 @@ export function vendorMark(vendor: string): Mark {
   return Object.hasOwn(VENDOR_MARKS, vendor) ? VENDOR_MARKS[vendor]! : VENDOR_MARKS.unknown!;
 }
 
-// Ordered: first matching rule wins. `o` + digit covers OpenAI's o-series (o3, o4-mini).
 const VENDOR_RULES: [string, RegExp][] = [
   ['anthropic', /claude|anthropic|\b(opus|sonnet|haiku)\b/],
   ['openai', /gpt|codex|chatgpt|openai|(^|[\/\s])o\d/],

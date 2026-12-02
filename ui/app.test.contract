@@ -1,8 +1,3 @@
-// Journeys through the sieve, against server.ts's five conversations:
-//   bun exact.mjs test web     (./dev ui --test sets SIFTD_API and a browser)
-// Counts are of that corpus; nothing here reads the clock. Two of the five are
-// in siftd, two in portal; two came through Claude Code; two mention sqlite.
-// A wide window unless a test says otherwise: the table needs 900 pixels.
 size 1440x900
 
 test "everything is in the pan until a mesh stands"
@@ -30,7 +25,6 @@ test "a word is a mesh: typed, it fills the slot; Return stands it up"
 test "a bay pulls out as a tray; its mesh turns over and lifts"
   at "/?m=ws%3Asiftd"
   clock data
-  // The screens ease into place; a tap waits for them to land.
   clock settle
   expect text "kept" == "2"
   tap "mesh-1-look"
@@ -59,8 +53,6 @@ test "what the pan is made of is a row of meshes: a service's mark sifts by it"
   clock data
   expect text "kept" == "5"
 
-// The suggestions for a draft sit on the pan's nameplate. Tab picks through
-// them and Return takes the picked one, so each is reachable from the keys.
 test "Tab picks a suggestion and Return stands it up"
   type "field" "port"
   clock +200
@@ -74,7 +66,6 @@ test "Tab picks a suggestion and Return stands it up"
   expect text "kept" == "2"
   expect tree has "mesh-1"
 
-// A stack never holds a test and its opposite: writing the opposite turns the mesh over.
 test "writing a mesh's opposite turns it over"
   at "/?m=ws%3Asiftd"
   clock data
@@ -86,7 +77,6 @@ test "writing a mesh's opposite turns it over"
   expect tree has "mesh-1"
   expect tree missing "mesh-2"
 
-// Return on a control is that control's: it must not open a conversation.
 test "Return on a control does not open a conversation"
   clock data
   clock settle
@@ -102,7 +92,6 @@ test "the key to the grammar opens and shuts"
   tap "legend-shut"
   expect tree missing "legend"
 
-// `?` opens the key to the grammar from the well while the draft is empty (it is not typed); with a draft it is a letter.
 test "? opens the key from the well while the draft is empty, and is typed once there is a draft"
   clock data
   type "field" key "?"
@@ -113,7 +102,6 @@ test "? opens the key from the well while the draft is empty, and is typed once 
   type "field" key "?"
   expect tree missing "legend"
 
-// The hopper's key lifts every mesh, so with none standing it sits flush and cannot be pressed.
 test "the hopper sits flush until a mesh stands, and then lifts them all"
   clock data
   expect disabled "hopper"
@@ -128,8 +116,6 @@ test "the hopper sits flush until a mesh stands, and then lifts them all"
   expect tree missing "mesh-1"
   expect disabled "hopper"
 
-// The pan and the assay are a latched pair in the bar on every route. From a conversation the pan
-// is Escape's way back (the row that was open is the selected one); the assay keeps the stack.
 test "the pan and the assay are in the bar on every route, and from a conversation the pan is the way back"
   at "/?m=ws%3Aportal"
   clock data
@@ -159,7 +145,6 @@ test "the pan and the assay are in the bar on every route, and from a conversati
   expect text "listing" == "in the pan"
   expect tree missing "assay-page"
 
-// With no mesh standing, the ribbon says so instead of standing empty.
 test "an empty ribbon says no mesh is standing, and a mesh takes its place"
   at "/assay"
   clock data
@@ -171,8 +156,6 @@ test "an empty ribbon says no mesh is standing, and a mesh takes its place"
   expect tree missing "ribbon-empty"
   expect tree has "mesh-1"
 
-// A mesh stood up strikes the field's die and its plate comes off hot; turning it over strikes
-// again. No timer ends a strike (its cooling is CSS alone); opening a conversation lets it go.
 test "standing a mesh up strikes it, turning it over strikes it again, and nothing waits for either"
   clock data
   expect state strikes == 0
@@ -242,9 +225,6 @@ test "a conversation is a sieve of its own: tools and thinking are folded until 
   expect tree has "fold-t0-0"
   expect tree missing "call-t0-1"
 
-// The core is the whole conversation edge on, a bed a turn, whatever is shown: it opens painted, its beds
-// are laid when a pointer comes to it, a press on a bed goes to its turn, the pyrite depth line stands at
-// the turn you are on, and the keys step through it.
 test "a conversation's core is the whole of it, a bed a turn, and a press on a bed goes to its turn"
   at "/c/01A"
   clock data
@@ -265,8 +245,6 @@ test "a conversation's core is the whole of it, a bed a turn, and a press on a b
   clock data
   expect state turnAt == 1
 
-// The layer keys are the core's legend and its sieve: each latches while its layer passes, and one with
-// nothing in it sits flush, pressed in and out of reach.
 test "a layer key latches while its layer passes, and one with nothing to pass sits flush"
   at "/c/01C"
   clock data
@@ -283,7 +261,6 @@ test "a layer key latches while its layer passes, and one with nothing to pass s
   expect state show == ""
   expect tree missing "call-t0-0"
 
-// A label is a mesh too: press one and the pan behind the conversation is sifted by it.
 test "a label sifts by itself"
   at "/c/01A"
   clock data
@@ -306,9 +283,6 @@ test "a label goes on and comes off"
   clock data
   expect tree missing "label-keep"
 
-// ---- X-Ray (the x-ray builder's section) ------------------------------------------------------------------------
-// The Session X-Ray (xray.contract) stands in the Reader's slot, which only the wide Reader fills. Off, the Reader is
-// exactly as it was.
 
 test "the Reader opens as it did, its X-Ray slot empty while XRAY is off"
   at "/c/01A"
@@ -422,8 +396,6 @@ test "a press on the log moves the cursor to that turn at once, a drag scrubs it
   clock data
   expect state probed.refused == ""
 
-// One count of shell work (R5-8): on a log whose FILES are not recorded the note says the RAN key's figure, and says
-// whose it is. 01B (Codex) ran two shell commands and recorded no file calls.
 test "where the files are not recorded, the FILES note's count is the RAN key's"
   at "/c/01B"
   clock data
@@ -448,7 +420,6 @@ test "the bore's papers: FILES, RELATED and SWARM open their ruled sections; a f
   tap "paper-files"
   clock data
   expect tree has "paper-files-open"
-  // At the transcript's top the papers stand above it, not as a sheet over it (X11).
   expect tree missing "paper-sheet"
   expect tree has "papers-inline"
   expect tree has "strip-migrate.py"
@@ -636,7 +607,6 @@ test "a compaction is a formation top on the log"
   clock data
   clock settle
   expect tree has "xray-top-1"
-// ---- end X-Ray
 
 // Exact unsets a computed style a row does not take and says so only in its journal (the core's wash was cut by a
 // computed clip that was refused, so every bed was washed). The probe reads the journal: nothing the views bind is
@@ -695,7 +665,6 @@ test "the assay weighs the pan, and its lines are meshes"
   expect text "kept" == "2"
   expect tree has "mesh-1"
 
-// Switching the basis re-weighs the page at once (the plates morph to it); a sift snaps.
 test "the assay's basis switches every plate and caption together"
   at "/assay"
   clock data
@@ -712,8 +681,6 @@ test "the assay's basis switches every plate and caption together"
   expect text "plate-1-note" == "tokens above · dollars below"
   expect text "plate-2-note" == "by tokens"
 
-// A node of the flow stands its mesh through its twin, a real button in the stage's list
-// (the canvas press, which traces first and stands on a second press, is the pointer's way).
 test "a flow node pressed stands its mesh"
   at "/assay"
   clock data
@@ -728,8 +695,6 @@ test "a flow node pressed stands its mesh"
   expect text "kept" == "1"
   expect tree has "mesh-2"
 
-// Every plate is also a set table: Plate I's is always in the tree, the flow's lists are
-// buttons, the days' table opens by week, the dial's hours are buttons.
 test "the assay's plates have their tables and twins"
   at "/assay"
   clock data
@@ -750,7 +715,6 @@ test "the assay's plates have their tables and twins"
   clock data
   expect tree has "mesh-1"
 
-// The specimen card at its own address: the same drawing, alone, keeping the stack.
 test "the specimen card renders at its own address"
   at "/assay/card?m=via%3Aclaude_code"
   clock data
@@ -762,7 +726,6 @@ test "the specimen card renders at its own address"
   expect tree has "assay-page"
   expect text "kept" == "2"
 
-// A floor opens in place, without re-sifting, and closes again.
 test "a floor opens and closes in place"
   at "/assay"
   clock data
@@ -775,9 +738,6 @@ test "a floor opens and closes in place"
   tap "floor-open-siftd"
   expect tree missing "floor-sheet-siftd"
 
-// 01B ran inside 01A (same workspace), so with five kept they are one swarm, open.
-// The keys walk the rows; Left folds and Right unfolds when a row is selected and
-// the field is empty; Left on a child goes to its parent; the caret is a button.
 test "a swarm folds and unfolds by key and by caret"
   clock data
   clock settle
@@ -846,10 +806,8 @@ test "a span of days, typed by hand, keeps those days inclusive"
   expect text "kept" == "3"
   expect tree has "row-01B"
   expect tree has "row-01D"
-  // 01A is outside the span, but its sub-agent 01B is inside: it stays as a dim header.
   expect tree has "ghost-01A"
   expect tree missing "row-01E"
-  // Words that only look like a span stay words, and say so.
   type "field" "on:2026-11-10..banana"
   clock +200
   clock data
@@ -875,7 +833,6 @@ test "a narrow window is the same sift as a page"
   clock data
   expect text "kept" == "2"
   expect tree has "strip"
-  // The field is a 96 px strip here, not the table's two canvases.
   expect tree missing "grains"
   expect tree has "field-strip"
   tap "mesh-1-look"
@@ -887,7 +844,6 @@ test "a narrow window is the same sift as a page"
   clock data
   expect text "kept" == "5"
 
-// Nothing is in flight when motion is reduced, so no step waits for a landing.
 test "with reduced motion the same places are reached at once"
   prefer prefers-reduced-motion reduce
   clock data
@@ -910,7 +866,6 @@ test "a conversation that is not in the archive says so"
   clock data
   expect tree has "missing"
 
-// Ruling X26: a conversation with no opening is titled by its workspace, and the line beneath does not say it again.
 test "a conversation with no opening is titled by its workspace, and the line beneath begins with the tokens"
   at "/c/01E"
   clock data
@@ -921,7 +876,6 @@ test "a conversation with no opening is titled by its workspace, and the line be
   expect text "reader-title" == "Does the sqlite cache survive a restart?"
   expect tree has "reader-workspace"
 
-// Armed before the first load on purpose: this is the page opened while siftd is down.
 test "an archive that does not answer is said in words, and can be tried again"
   fail fetch "http://127.0.0.1"
   clock data
@@ -931,7 +885,6 @@ test "an archive that does not answer is said in words, and can be tried again"
   clock data
   expect text "kept" == "5"
 
-// ---- The field (lib/field): every grain on a canvas, read back through its probe --------
 // A canvas has no text: the field's draw answers what it knows through the `fieldProbe`
 // source, re-asked by the hidden `field-probe` control. `clock settle` neither waits for
 // nor moves the canvas (it asks for frames only in rAF), so a landing is a `clock +N`.
@@ -1053,14 +1006,12 @@ test "Escape closes the floor opened last, then the next, then steps back to the
   clock data
   expect tree missing "assay-page"
 
-// The strip shows only whole shares: on a wide pan every one of them...
 test "the strip shows every share that fits whole"
   clock data
   expect tree has "share-via:claude_code"
   expect tree has "share-by:google"
   expect tree missing "share-via-more"
 
-// ...and on the narrowest pan (900 px, six meshes) a +N for what does not fit.
 test "the strip's shares that do not fit whole are one +N"
   size 900x900
   at "/?m=-in%3Aqq%7C-tag%3Aqq%7C-via%3Aqq%7C-by%3Aqq%7C-model%3Aqq%7C-branch%3Aqq"
@@ -1070,10 +1021,6 @@ test "the strip's shares that do not fit whole are one +N"
   expect text "share-via-more" == "+3"
   expect text "share-by-more" == "+3"
 
-// ---- Pass two, through the probe: bays as beads or sediment, the dense horizon, ghost arcs ----
-// A journey's window is narrow unless it says otherwise (a strip has no bays), so each says 1440x900.
-// The stand-in has five rows; `request POST "/__fixture" {"n": N}` then `reload` gives it N more (ui/server.ts),
-// enough for sediment (36 or more held) and a horizon (1,201 kept). Each such journey sets it and the last puts it back.
 // `probed.ghosts` is the last set of arcs the draw drew: it stays when the pointer leaves, so a journey reads it after
 // the probe's own press has taken the pointer away. A journey cannot press Tab onto a control, so a key on the lift
 // button (Shift, which does nothing else) stands for focusing it.
@@ -1287,9 +1234,6 @@ test "the stand-in is put back to its five rows"
   expect state probed.n == 5
   expect state probed.bays == ""
 
-// ---- Atlas (the atlas builder's section) ------------------------------------------------------------------------
-// The survey sheet at /atlas (atlas.contract), a third face in the bar, wide only. Until the stand-ins answer
-// /api/v1/atlas the sheet is its neatline and says nothing is surveyed.
 
 test "the atlas is a third face in the bar: it latches, the sheet stands under the ribbon, and Escape returns to the pan"
   clock data
@@ -1350,8 +1294,6 @@ test "on a narrow window the atlas says it is drawn on a wide one, and the bar h
   expect tree missing "face-atlas"
   expect tree missing "atlas-page"
 
-// The sheet over ui/server.ts's survey (server-wave2.ts): five grains in three places, survey 24b0cd8f. At 1440 by
-// 900 the sheet's box is 1056 by 760; the place `archive` (cluster 2) is 01E alone.
 test "the sheet stands every grain on its ground, names its places in the gazetteer, and at rest draws nothing"
   at "/atlas"
   clock data
@@ -1368,13 +1310,9 @@ test "the sheet stands every grain on its ground, names its places in the gazett
   expect tree has "gaz-0"
   expect tree has "gaz-2"
   expect text "atlas-datum" == "KNN-FORCE OF 384 DIMS"
-  // The legend says what a name's clearing is, and how many grains the names hide here (on this small sheet, none).
   expect text "atlas-clearing" == "a name's clearing: none here"
   expect state probed.refused == ""
 
-// The place card (ruling M4): while a gazetteer row has the pointer or the focus, its place's card lies over the legend
-// and the datum note; when attention leaves, the legend is back. The card's exemplar rows open the Reader. Place 2 is
-// `archive`, 01E alone, so 01E is its exemplar.
 test "a place has a card over the legend while its gazetteer row has attention, and its exemplars open the Reader"
   at "/atlas"
   clock data
@@ -1385,7 +1323,6 @@ test "a place has a card over the legend while its gazetteer row has attention, 
   clock data
   expect tree has "atlas-card"
   expect tree has "atlas-card-ex-01E"
-  // The place of attention is handed up, and its name prints (G4); when attention leaves, it is let go.
   expect state aheed == 2
   expect tree has "atlas-name-2"
   tap "atlas-ground" hover
@@ -1411,8 +1348,6 @@ test "a place has a card over the legend while its gazetteer row has attention, 
   clock settle
   expect state mapping == true
 
-// Escape lets a held place go before it leaves (A12): from a gazetteer row or the card, the first Escape releases the
-// place and the ground takes the focus, ring and all; the second leaves the atlas, as from the ground.
 test "Escape on a gazetteer row lets the place go and gives the ground the focus; a second Escape leaves the atlas"
   at "/atlas"
   clock data
@@ -1474,10 +1409,6 @@ test "a hovered name that stops printing lets its place go; a row's attention st
   expect state aheld == true
   expect tree has "atlas-card"
 
-// The gazetteer's order (ruling M5): GRAINS (the default) or COST, two keys, one latched. Under `-via:claude_code` each
-// place keeps one grain: by grains `portal / cache` (place 0, the larger) leads and `archive` (2) is last; by cost
-// `siftd / adapter` ($0.40) and `archive` ($0.10) lead and portal (unpriced) is last. So ArrowDown from archive's row
-// stays on archive by grains and lands on portal by cost, and the card says which place has the focus.
 test "the gazetteer orders its places by the grains the sift keeps or by what they cost"
   at "/atlas?m=-via%3Aclaude_code"
   clock data
@@ -1490,7 +1421,6 @@ test "the gazetteer orders its places by the grains the sift keeps or by what th
   type "gaz-2" key "ArrowDown"
   clock data
   expect text "atlas-card-kept" == "1 of 2"
-  // One of its two is unpriced, and the card says so beside the cost (A15).
   expect text "atlas-card-cost" == "– of $22.00 · 1 unpriced"
   tap "gaz-by-grains"
   clock data
@@ -1606,7 +1536,6 @@ test "the ground takes the keyboard: j walks the loupe to the costliest kept gra
   clock settle
   expect state mapping == true
   expect state akey == "01C"
-  // The focus comes home to the ground, ring and all (G7).
   clock +200
   expect tree has "atlas-focus"
   expect state aground == false
@@ -1625,4 +1554,3 @@ test "with nothing surveyed the sheet is its neatline and the empty pan, and say
   expect tree missing "atlas-grains"
   expect text "atlas-hint" == "siftd embed"
   request POST "/__index" {"on": true}
-// ---- end Atlas

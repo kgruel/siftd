@@ -1,17 +1,3 @@
-// A conversation, opened inside the pan.
-//
-// It is a sieve of its own. Its grains are the things that happened: what was
-// asked, what was said, what was thought, every tool call. What was asked and
-// said always passes; the rest passes when its layer is on, and what is held
-// back is folded to one line you can press.
-//
-// It is laid out as a core log. The conversation is one lifted slab on the
-// concrete (the Reader's only shadow): its head, its layer keys, then its turns.
-// Beside it, sunk into the floor, is its drill core: the whole conversation edge
-// on, a bed a turn from the top down, each as thick as the turn is heavy, its
-// kinds told apart by ink and hatch. The layer keys are the core's legend: each
-// carries the hatch it lights. Every turn's heading carries a plug cut from its
-// own bed, so the text and the core read against each other.
 use Transcript, Turn, Event, Layer, Call, Bed, FilesView, RelatedView, SwarmView from "./shapes.contract"
 use Papers, PaperKey from "./xray.contract"
 use Stamp, Fact, Meta, Display, Key, KeySwitch, KeyGlyph, Slab, grouped from "./parts.contract"
@@ -20,60 +6,37 @@ use Mark from "./marks.contract"
 fn familyWord(family: string): string =
   family == "ran" ? "ran" : family == "read" ? "read" : family == "edited" ? "edited" : family == "searched" ? "searched" : family == "fetched" ? "fetched" : family == "delegated" ? "delegated" : "used"
 
-// The RAN key's count (its layer's), 0 with none: the FILES note says the same figure (R5-8).
 fn ranOf(layers: Layer[]): number =
   match layers.filter(l => l.key == "ran").at(0) { case some(l) => l.count, case none => 0 }
 
-// Whether the event before this one was a call too: a run of calls is drawn
-// as one block of lines, not as separate things.
 fn afterCall(events: Event[], j: number): bool =
   j > 0 and (match events.at(j - 1) { case some(p) => p.kind == "call", case none => false })
 
-// Whether this begins a run of things said: it is announced as the answer.
 fn startsSaying(events: Event[], j: number): bool =
   j == 0 or (match events.at(j - 1) { case some(p) => p.kind != "said", case none => true })
 
 fn passes(show: string, key: string): bool = show.split(",").includes(key)
 
-// A paper's count on its key: files touched (`–` where the service records none), neighbours (`–` where the server
-// has none to give: not indexed, no index, no route), sidetracks (`–` where agents were sent and none is linked).
 fn paperCount(p: string, files: FilesView, related: RelatedView, swarm: SwarmView): string =
   p == "files" ? (files.status == "ready" and not files.recorded and files.files.length == 0 ? "–" : `${files.files.length}`) : p == "related" ? (related.status != "ready" ? "–" : `${related.related.length}`) : (swarm.sidetracks.length == 0 and swarm.spawned > 0 ? "–" : `${swarm.sidetracks.length}`)
 
-// Whether a paper's key sits flush: nothing to open and nothing to say (a `–` opens the sentence that says why).
 fn paperOff(p: string, files: FilesView, related: RelatedView, swarm: SwarmView): bool =
   p == "files" ? files.status != "ready" or (files.recorded and files.files.length == 0) : paperCount(p, files, related, swarm) == "0"
 
-// The room the bank keeps at its right for the papers' keys: the rule and its 10 px, three keys (a 1.5 px border,
-// 6 px either side, the stamped name, 4 px, the count's mono box at 11 px) 4 px apart, and a key's 2 px travel.
 fn paperSlot(): number = 11 + 3 * (3 + 12 + 4) + (5 + 7 + 5) * 7 + 3 * ceil(3 * 0.65 * 11) + 2 * 4 + 2
 
-// The room of `s` in Martian Mono at `px`, in whole pixels (lib/type.ts MONO_EM: 0.65 em a letter, every glyph).
-// A run of it before a stamp sits in a box this wide, so the stamp after it starts on a whole pixel: Departure
-// Mono is a bitmap face, and set from a fractional x it is drawn soft at 1x. (parts.contract `monoW` is the
-// same count; the Reader keeps its own.)
 fn monoBox(s: string, px: number): number = ceil(s.length * 0.65 * px)
 
-// ---- The core's hatches -------------------------------------------------------------------------
-// One alphabet, in the core, in every plug and on the layer keys that are its legend: what was asked
-// is solid ink; what was said is ruled like lines of prose; what was thought leans, as its italic
-// does, in moss hairlines; a tool's calls stand upright; a failure is cross-hatched. Held back by the
-// layers, a kind is a flat band (`ThoughtHeld`, `ToolsHeld`), so what passes is what shows its hatch.
-// `on` is a latched key's face.
 fn saidHatch(ink: string): string = `repeating-linear-gradient(0deg, ${ink} 0 1px, transparent 1px 4px)`
 fn thoughtHatch(ink: string): string = `repeating-linear-gradient(45deg, ${ink} 0 1px, transparent 1px 3.5px)`
 fn toolsHatch(ink: string): string = `repeating-linear-gradient(90deg, ${ink} 0 1px, transparent 1px 3px)`
 fn failHatch(ink: string): string = `repeating-linear-gradient(45deg, ${ink} 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ${ink} 0 1px, transparent 1px 3px)`
 
-// A layer key's swatch: the hatch its layer lights in the core ("" for none).
 fn swatchOf(key: string, on: bool): string =
   key == "words" ? saidHatch(on ? "key.on.ink" : "ink.faint") : key == "thought" ? thoughtHatch(on ? "key.on.ink" : "moss") : key == "calls" ? toolsHatch(on ? "key.on.ink" : "ink.soft") : key == "failed" ? failHatch(on ? "key.on.ink" : "ink") : ""
 
-// A share (0 to 1) as a length: where a kind starts down a bed, or how much of it it is.
 fn pct(share: number): string = `${share * 100}%`
 
-// Where what was asked ends down a bed, as the core paints it: never under 0.25% of the whole core
-// (lib/transcript.ts `ASKED_FLOOR`).
 fn lead(b: Bed): number = b.asked > 0 ? min(1, max(b.asked, 0.0025 / b.span)) : 0
 
 component Reader
@@ -85,11 +48,8 @@ component Reader
     callOpen: string
     callPending: bool
     turnsShown: number
-    // The turns laid in the transcript: [from, to). The App keeps it [0, turnsShown) but while the X-Ray's scrub
-    // has gone deep, when it lays a window round the turn it went to (so a step lays a few turns, not hundreds).
     from: number
     to: number
-    // False while a scrub is held: the window's edges lay nothing until it is let go.
     lazy: bool
     turnAt: number
     still: bool
@@ -105,9 +65,7 @@ component Reader
     exportHref: string
     show: string
     stack: string
-    // Where the close key (and Escape) returns: "the pan", or "the atlas" for a conversation opened from it.
     backTo: string
-    // XRAY (the x-ray builder lays its key on the core's tray; wide only): latched, and the press that latches it.
     xrayOpen: bool
     toggleXray: action
     leave: action
@@ -125,10 +83,7 @@ component Reader
     labelOn: action
     labelOff: action
     moreTurns: action
-    // The window's top came into view: lay the turns above it.
     earlier: action
-    // The bore's papers (the X-Ray's, wide only, while XRAY is latched): which are open, what each holds, the stack's
-    // query for their links; a paper's key, and ATLAS (this bore on the sheet).
     papers: string
     files: FilesView
     related: RelatedView
@@ -136,26 +91,13 @@ component Reader
     query: string
     togglePaper: action
     onSheet: action
-  // What only the wide Reader is given (app.contract): the X-Ray's log, laid in the row beside the core's tray.
   slot
-  // A turn pressed low on the core is not on the page yet when the App scrolls to it, so it is gone to
-  // (in a glide) when it arrives. Only a press pays for it: an ordinary step mounts and writes nothing,
-  // since any action here costs a commit (about 3 ms). (j past the loaded turns has the same fault, from
-  // before; mending it here would cost every step that commit, so it waits for a task in the App.)
   state pendingAt = -1
-  // The layer keys of what was done: the tools, their families, and (on a wide window) the failures.
   derive done = script.layers.filter(l => l.key != "thought" and (wide or l.key != "failed"))
   action seek(i: number)
     if i >= script.turns.length
       pendingAt = i
     toTurn(i)
-  // A paper opened while the transcript's top is out of sight (the ruled section's place) is laid as a sheet under
-  // the head, over the transcript (ruling X11): opaque, a hairline at its foot, its own scroll, at most 60% of the
-  // window and of the transcript's own room (at 1440 by 900 the bank can leave the transcript 530 px, which 60% of
-  // the window would cover whole). The transcript beneath does not move, so putting the paper away leaves the turn
-  // you were reading where it was. Opened at the top, the same box stands above the transcript instead, as the ruled
-  // section there did (one box, so the papers are compiled once a Reader: two cost about 12 KB gzip). A turn gone to
-  // while the sheet is out lands below it: `sheetH` is the sheet's height, the scroller's `scroll-padding-top`.
   state sheet = false
   state sheetH = 0
   derive sheeted = wide and xrayOpen and papers != "" and sheet
@@ -166,17 +108,10 @@ component Reader
         sheet = false
     else
       if not sheet
-        // The flow stands 19 px down the scroller (its rule and padding) when it is at its top.
         sheet = frame("reader-flow").y < frame("reader-scroll").y + 17
     togglePaper(p)
-  // The sheet's content box, measured: its height with the padding (18 and 20) and the hairline.
   action sheetFit(w: number, h: number)
     sheetH = ceil(h) + 39
-  // A change of conversation lays the transcript where the head says (ruling X24). The scroller is the Reader's, kept
-  // from one conversation to the next, so it held the last one's place: back at turn 1 the transcript stood at turn
-  // 18, and a shorter log opened at its foot. A sentinel at the flow's top is laid once a conversation; its first
-  // report goes to the head's turn (turn 1: the flow's top, scrollTop 0 by the flow's scroll margin), and at the top
-  // an open paper stands above the transcript again rather than as a sheet over it.
   state landed = ""
   action land(entry: IntersectionObserverEntry)
     if landed != script.id
@@ -186,14 +121,12 @@ component Reader
   action arrived(i: number, entry: IntersectionObserverEntry)
     if pendingAt == i
       pendingAt = -1
-      // The top sixth of the scroller is under the sheet while it is out: there the turn is gone to as well.
       if not entry.isIntersecting or sheeted
         if still
           scrollIntoView(`turn-${i}`)
         else
           scrollIntoView(`turn-${i}`, behavior="smooth")
   view
-    // A core log: the core in its tray beside the slab (above it on a narrow window).
     column flex=1 min-height=0 min-width=0
       row flex=1 min-height=0 min-width=0 align-items="stretch" flex-direction=(wide ? "row" : "column") gap=(wide ? 20 : 10)
         padding=(wide ? "16px 28px 20px 28px" : "10px 12px 14px 12px")
@@ -201,19 +134,13 @@ component Reader
         CoreTray(beds=script.beds, total=script.total, turnAt=turnAt, show=show, wide=wide, per=script.perBed, art=script.art, id=script.id, toTurn=seek,
           xray=xrayOpen, still=still, toggleXray=toggleXray)
 
-        // The slab: plaster by Day, a slate-indigo plate in the bath by Night, lifted 4 px (the sun's shadow by
-        // Day, the displaced slab's blueprint outline by Night: parts.contract `Slab`).
         column flex="1 1 0px" min-width=0 min-height=0 max-width=(wide ? 920 : "none") box-sizing="border-box"
           class=Slab background-color="raised" border="1.5px solid var(--line.strong)" border-radius=3
-          // Its head: where you are, stamped; the title; the facts as one telemetry line.
           column flex="none" gap=8 padding=(wide ? "14px 16px 14px 24px" : "12px 12px 12px 16px")
             row align-items="flex-start" gap=12 min-width=0
               row flex=1 min-width=0 align-items="center" column-gap=14 row-gap=4 flex-wrap="wrap" padding="5px 0 0"
                 text (at >= 0 ? `${grouped(at + 1)} of ${grouped(kept)} in the pan` : "not in the pan") class=Stamp color="kept.ink" white-space="nowrap" testId="reader-place"
                 if not missing and script.total > 0
-                  // The turn you are on, counted on drums: a figure wheel a place, each figure stamped in the
-                  // same 7 by 12 window and only the one that reads shown, so a step lays nothing out and
-                  // nothing rolls.
                   row flex="none" align-items="center" gap=0 role="img" aria-label=`turn ${turnAt + 1} of ${script.total}` testId="reader-turn"
                     text "turn" class=Stamp color="ink.soft" margin="0 7px 0 0" aria-hidden=true
                     for place in [1000, 100, 10, 1].slice(4 - `${script.total}`.length) key=place
@@ -228,7 +155,6 @@ component Reader
                   row align-items="center" gap=5 color="ink.soft" min-width=0
                     Mark(name=script.by, size=11)
                     text script.model class=Stamp color="ink.soft" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-              // The keys: the kept conversation before and after, and back to the pan.
               row flex="none" gap=6 align-items="center"
                 StepKey(glyph="up", said="The kept conversation before this one", tip="Before (up)", tid="reader-prev", off=(prevId == ""), still=still, press=prev)
                 StepKey(glyph="down", said="The kept conversation after this one", tip="After (down)", tid="reader-next", off=(nextId == ""), still=still, press=next)
@@ -236,9 +162,6 @@ component Reader
             text (missing ? "Not in the archive" : script.title) class=Display font-size=(wide ? 25 : 20) line-height=1.2 letter-spacing="-0.01em"
               line-clamp=2 overflow="hidden" overflow-wrap="anywhere" role="heading" aria-level=1 id="reader-title" testId="reader-title"
             if not missing
-              // Each run of telemetry in a box of whole pixels, so `EXPORT .MD` after them starts on one.
-              // A conversation with no opening is titled by its workspace: the line then leaves it out and begins with
-              // the tokens, so the head never says it twice (ruling X26).
               row align-items="baseline" column-gap=10 row-gap=6 flex-wrap="wrap" class=Fact font-size=12 color="ink.soft" opacity=(loading ? 0.45 : 1)
                 if script.title != script.workspace
                   view flex="none" width=monoBox(script.workspace, 12) testId="reader-workspace"
@@ -252,7 +175,6 @@ component Reader
                   if wide
                     view flex="none" width=monoBox("·", 12) aria-hidden=true
                       text "·" color="ink.mute"
-                  // The cost is the strongest fact on the line, as on the list.
                   view flex="none" width=monoBox(script.cost, 12)
                     text script.cost color="ink" font-weight=500
                 if wide
@@ -267,14 +189,6 @@ component Reader
               text "That conversation isn’t in the archive." class=Display font-size=20
               text "It may have been removed, or the link is from another database." class=Fact color="ink.soft"
           else
-            // The layer keys: the core's legend, and its sieve. Latched down while its layer passes.
-            // Two deliberate groups, never an orphan: what is read (words only, thought), then what was done (the tools,
-            // their families, the failures). Where the bank does not fit one row (1280 with every family) it breaks
-            // between them, not inside the second. Where the second wraps, its last two keys go together, so no key
-            // stands alone on a row; on a narrow window the failures close the first group instead (about 270 of its
-            // 338 px at 390), so the second breaks four and three.
-            // With the X-Ray latched the bank keeps its right end for the papers' keys (`paperSlot`), so a layer key
-            // never wraps into that slot.
             row flex="none" column-gap=14 row-gap=8 align-items="center" flex-wrap="wrap" position="relative"
               padding=(wide ? (xrayOpen ? `10px ${16 + paperSlot()}px 12px 24px` : "10px 16px 12px 24px") : "10px 12px 12px 16px")
               border-top="1px solid var(--line)" role="group" aria-label="What passes" testId="layers"
@@ -289,10 +203,6 @@ component Reader
                     text l.name
                     view flex="none" width=monoBox(grouped(l.count), 11)
                       text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
-              // The bore's papers, with the X-Ray latched: keys that open, each with its count, opening a ruled section at
-              // the top of the transcript, or a sheet under the head when that top is out of sight (`paper`); one with
-              // nothing to open sits flush. One fixed place whatever the bank's
-              // length: the right end of its first row, after a 1 px rule, in the room the bank keeps for them.
               if wide and xrayOpen
                 row position="absolute" top=10 right=16 height=24 gap=4 align-items="center" padding="0 0 0 10px" border-left="1px solid var(--line)"
                   role="group" aria-label="The bore's papers" testId="papers"
@@ -303,7 +213,6 @@ component Reader
                       view flex="none" width=monoBox(paperCount(p, files, related, swarm), 11)
                         text paperCount(p, files, related, swarm) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(passes(papers, p) ? "kept.ink" : "ink.soft")
               row gap=4 align-items="center" flex-wrap="wrap" row-gap=8 min-width=0
-                // Each key a box of its own but the last two, which share one (one key, when it is alone).
                 for k, i in done key=k.key
                   if i < max(1, done.length - 1)
                     row gap=4 align-items="center" flex="none"
@@ -315,10 +224,6 @@ component Reader
                           view flex="none" width=monoBox(grouped(l.count), 11)
                             text grouped(l.count) class=Fact font-size=11 letter-spacing=0 text-transform="none" line-height="14px" color=(l.on ? "key.on.ink" : "ink.soft")
             column flex=1 min-width=0 min-height=0 position="relative"
-              // The papers (`paper`), one box, its own scroll that never hands a wheel on to the transcript, at most 60%
-              // of the window and of this room: opened at the transcript's top it stands above the transcript under
-              // its own rule; opened deeper it is a sheet laid over the transcript from below that rule, a hairline at
-              // its foot, and the transcript beneath does not move.
               if wide and xrayOpen and papers != ""
                 scroll flex="none" position=(sheet ? "absolute" : "relative") top=(sheet ? 1 : 0) left=0 right=0 z-index=1 max-height="min(60vh, 60%)"
                   box-sizing="border-box" padding="18px 24px 20px 24px" background-color="raised" overscroll-behavior="contain"
@@ -328,17 +233,14 @@ component Reader
               scroll id="reader-scroll" tabindex=0 outline="none" role="group" aria-label="The conversation" flex=1 min-width=0 min-height=0
                 border-top="1px solid var(--line)" padding=(wide ? "18px 24px 96px 24px" : "16px 16px 72px") scroll-padding-top=(sheeted ? sheetH : 0) testId="reader-scroll"
                 column gap=36 opacity=(loading ? 0.45 : 1) id="reader-flow" scroll-margin-top=(wide ? 18 : 16)
-                  // A conversation just laid: its first report sets the transcript where the head says (`land`).
                   if landed != script.id
                     view intersect=land height=0 margin-bottom=-36 aria-hidden=true testId="reader-landing"
-                  // Its labels: each a key that sifts the pan by it, beside the key that takes it off.
                   row align-items="center" column-gap=10 row-gap=8 flex-wrap="wrap" role="group" aria-label="Labels" testId="labels"
                     for tag in script.tags key=tag
                       row align-items="center" gap=4 max-width="100%" testId=`label-${tag}`
                         animation=(still or tag != labelNew ? "none" : "labelIn 120ms cubic-bezier(0.23, 1, 0.32, 1) both")
                         KeySwitch(label=tag, said=`Label ${tag}. ${stack.split("|").includes(`tag:${tag}`) ? "Lift this mesh." : "Sift by it."}`, tip="", tid=`sift-${tag}`, on=stack.split("|").includes(`tag:${tag}`), still=still, press=byLabel(tag))
                         KeyGlyph(glyph="shut", said=`Remove the label ${tag}`, tip="", tid=`unlabel-${tag}`, still=still, press=dropLabel(tag))
-                    // Where the next label goes: a slot's dashed wire, pyrite while it has the keys.
                     row align-items="center" gap=6 height=24 box-sizing="border-box" padding="0 8px" border-radius=2 background-color="sunk"
                       border=(labelling ? "1.5px solid var(--kept.ink)" : "1.5px dashed var(--ink.faint)")
                       input id="label" value=labelDraft input=editLabel submit=addLabel focus=labelOn blur=labelOff placeholder="label it" aria-label="Add a label" maxlength=48 testId="label-field"
@@ -349,18 +251,14 @@ component Reader
                     if labelError != ""
                       text labelError font-size=12.5 font-style="italic" color="ink.soft" role="alert" testId="label-error"
 
-                  // Above a window laid deep in the conversation, the turns before it are laid when its top comes near.
                   if from > 0 and lazy
                     for boundary in [from] key=boundary
                       view intersect=earlier intersect-margin="900px 0px 0px 0px" height=1 testId="earlier-turns"
                   for t, j in script.turns.slice(from, to) key=t.key
                     if t.prompt != "" or t.events.length > 0
                       column id=`turn-${from + j}` gap=14 scroll-margin-top=18 testId=t.key
-                        // The pressed turn has arrived: seen only in the top sixth of the scroller, so one left low by
-                        // the App's scroll is not where it belongs.
                         if pendingAt == from + j
                           view intersect=arrived(from + j) intersect-margin="0px 0px -84% 0px" height=0 aria-hidden=true
-                        // Its heading: the plug cut from its bed, its depth, its time; a section line; its weight.
                         row align-items="center" gap=8 min-width=0
                           Plug(b=t.plug, show=show)
                           text `turn ${t.n}` class=Stamp color=(turnAt == from + j ? "kept.ink" : "ink.soft") white-space="nowrap" role="heading" aria-level=2 id=`turn-${from + j}-n` tabindex=-1 outline="none" aria-label=`Turn ${t.n}, ${t.when}`
@@ -373,7 +271,6 @@ component Reader
                               view width=8 height=8 background-image=failHatch("ink") aria-hidden=true
                               text `${t.failed} failed` class=Stamp color="ink.soft" white-space="nowrap"
                         if t.prompt != ""
-                          // What was asked: heavier, and under the solid ink rule the core opens each bed with.
                           column gap=0 padding="1px 0 1px 14px" border-left="3px solid var(--ink)" max-width="35rem"
                             text "Asked" role="heading" aria-level=3 position="absolute" width="0.1rem" height="0.1rem" overflow="hidden" clip-path="path('M0 0 Z')"
                             text t.prompt markup="markdown" font-size=17 font-weight=500 line-height=1.45 color="ink" overflow-wrap="anywhere"
@@ -384,12 +281,10 @@ component Reader
                                 text "Answered" role="heading" aria-level=3 position="absolute" width="0.1rem" height="0.1rem" overflow="hidden" clip-path="path('M0 0 Z')"
                               text e.body markup="markdown" font-size=16 line-height=1.6 color="ink" overflow-wrap="anywhere"
                           if e.kind == "thought"
-                            // Thinking: Schibsted's true italic, quieter, ruled in moss, the one living accent.
                             column gap=6 padding="0 0 0 14px" border-left="2px solid var(--moss)" max-width="35rem" testId=`thought-${e.key}`
                               text "thought" class=Stamp color="moss"
                               text e.body font-style="italic" font-size=15 line-height=1.55 color="ink.soft" white-space="pre-wrap" overflow-wrap="anywhere"
                           if e.kind == "fold"
-                            // What this turn's sieve is holding back, as one line: press it and it passes.
                             button press=unfold(e.body) appearance="none" cursor="pointer" display="flex" gap=8 align-items="center" align-self="flex-start" max-width="100%" box-sizing="border-box"
                               padding="4px 8px 4px 4px" border-radius=2 text-align="left" testId=`fold-${e.key}`
                               aria-label=`Held back: ${e.body}. Show them.`
@@ -403,7 +298,6 @@ component Reader
                                 view width=8 height=8 flex="none" background-image=failHatch("ink") aria-hidden=true
                                 text `${e.failed} failed` class=Stamp color="ink.soft" flex="none"
                           if e.kind == "call"
-                            // A call, folded to one line of telemetry: its family stamped, what it was given.
                             column gap=0 margin=(afterCall(t.events, j) ? "-14px 0 0" : "0")
                               button press=openCall(e.callId) appearance="none" cursor=(e.callId == "" ? "default" : "pointer") disabled=(e.callId == "") display="flex" gap=10 align-items="center" box-sizing="border-box" min-height=26
                                 padding="4px 10px 4px 10px" text-align="left" testId=`call-${e.key}` aria-expanded=(callOpen == e.callId and e.callId != "")
@@ -421,7 +315,6 @@ component Reader
                                   view width=8 height=8 flex="none" background-image=failHatch("ink") aria-hidden=true
                                   text "failed" class=Stamp color="ink" flex="none"
                               if callOpen == e.callId and e.callId != ""
-                                // Opened: what it was given and what came back, under the open row's pyrite rule.
                                 column gap=10 padding="12px 12px 14px 16px" border="1px solid var(--line)" border-top-width=0 box-shadow="inset 3px 0 0 var(--kept)" testId="call-detail"
                                   if callPending
                                     text "opening" class=Stamp color="ink.soft"
@@ -440,10 +333,6 @@ component Reader
                                         text call.output class=Fact font-size=11.5 line-height=1.55 white-space="pre-wrap" overflow-wrap="anywhere" color="ink.soft" testId="call-output"
                                     if call.cut > 0
                                       text `${call.cut} more characters not shown` class=Meta font-size=11 color="ink.soft"
-                  // Below what is laid, the next turns are laid when it comes near (6 more each time). The transcript
-                  // holds only the turns laid (lib/transcript.ts `toTranscript`), so the question is asked of the
-                  // conversation's own length (`script.total`), not of `script.turns`: asked of that it was never true,
-                  // and a long conversation scrolled through its first six turns and stopped.
                   if to < script.total and lazy
                     for boundary in [to] key=boundary
                       view intersect=moreTurns intersect-margin="0px 0px 900px 0px" height=1 testId="more-turns"
@@ -451,19 +340,6 @@ component Reader
 keyframes labelIn
   from opacity=0 scale=0.95
 
-// ---- The drill core ---------------------------------------------------------------------------------
-// The whole conversation edge on, in a tray sunk into the floor: a stamped header that says what it is
-// and how long, the core itself (a bed a turn, top down, as thick as the turn is heavy), its depth
-// stamped every ten turns on the scale to its left, and the turn you are on marked in pyrite to its
-// right. A press on a bed goes to its turn; the keys (j, k) are the way through it from the keyboard,
-// so the beds are not Tab stops. On a narrow window the tray lies across the top, depth running right.
-//
-// It is built to cost little to open and nothing to step through. A bed's look is its classes and two
-// numbers (its weight, each kind's share), so laying sixty of them is cheap. What was said is the core's own
-// ground, ruled once for the whole core; a bed is a clear box over it, and only what it asked (solid),
-// thought and ran (hatched) are laid on it, so a hatch is drawn a few dozen times, not hundreds (each
-// repeating gradient costs the compositor a little on every frame). Nothing in a bed reads the turn
-// you are on: the one pyrite mark is laid over the bed by its place (`top`, `span`).
 
 
 // A bed: a plain box that takes a press, not a button. Sixty of Exact's buttons, each with its own
@@ -482,7 +358,6 @@ style Bed
   :hover
     box-shadow="inset 0 0 0 1px kept"
 
-// A bed of a core lying across a narrow window: depth runs right.
 style BedAcross
   display="flex"
   flex-direction="row"
@@ -494,7 +369,6 @@ style BedAcross
   :hover
     box-shadow="inset 0 0 0 1px kept"
 
-// The core's ground: what was said, ruled like lines of prose. Every bed's said part is this showing.
 style CoreGround
   background-color="raised"
   background-image="repeating-linear-gradient(0deg, ink.faint 0 1px, transparent 1px 4px)"
@@ -502,7 +376,6 @@ style CoreGround
 style CoreEmpty
   background-color="sunk"
 
-// What was asked: solid ink at a bed's head, never under a pixel.
 style Asked
   flex-grow=0
   min-height=1
@@ -518,8 +391,6 @@ style ThoughtLit
   background-color="raised"
   background-image="repeating-linear-gradient(45deg, moss 0 1px, transparent 1px 3.5px)"
 
-// Held back by the layers, a kind is a flat, matte band, as held dust lies on the stage: only what passes
-// shows its hatch. (So a core at rest draws its hatches only where a layer is on.)
 style ThoughtHeld
   flex-grow=0
   min-height=1
@@ -542,7 +413,6 @@ style ToolsHeld
   flex-shrink=1
   background-color="line"
 
-// A kind that passes, laid over its bed in its hatch (the rest of a bed is painted with the core).
 style OverThought
   position="absolute"
   min-height=1
@@ -621,28 +491,20 @@ component CoreTray
     art: string[]
     id: string
     toTurn: action
-    // XRAY latched (its key rides on the tray's foot, wide only), and the press that latches it.
     xray: bool
     still: bool
     toggleXray: action
-  // The bed the turn you are on lies in: where it starts down the core, and how much of it it is.
   derive hereTop = match beds.at(floor(turnAt / max(1, per))) { case some(b) => b.top, case none => 0 }
   derive hereSpan = match beds.at(floor(turnAt / max(1, per))) { case some(b) => b.span, case none => 0 }
-  // With the log out, the line stands at the turn's own band inside a shared bed (lib/xray.ts `bandsOf`), as the
-  // log's cursor does, so the two are one line; off, it stands at the bed's middle as it always has.
   derive hereAt = xray and per > 1 ? hereTop + (match beds.at(floor(turnAt / max(1, per))) { case some(b) => ((turnAt - b.first + 0.5) / (b.last - b.first + 1)) * b.span, case none => hereSpan / 2 }) : hereTop + hereSpan / 2
-  // Which conversation's beds are laid: a pointer come to the core lays them, and each conversation
-  // opens unlaid.
   state armedFor = ""
   action arm(over: bool)
     if over and armedFor != id
       armedFor = id
   view
-    // Cut into the slab's ground like the well, by Day: the sun's 2 px cast into it by its upper-left lip.
     column flex="none" position="relative" box-sizing="border-box" background-color="sunk" border="1.5px solid var(--line.strong)" border-radius=2
       box-shadow="inset 2px 2px 0 light-dark(color-mix(in srgb, var(--shadow) 14%, transparent), transparent)"
       width=(wide ? 82 : "auto") padding=(wide ? "10px 0 12px" : "8px 12px 6px 10px") gap=(wide ? 12 : 6)
-      // What it is and how long: a header stamped on the tray.
       row align-items="baseline" column-gap=6 row-gap=2 flex-wrap="wrap" padding=(wide ? "0 8px 0 10px" : "0")
         text "core" class=Stamp color="ink.soft"
         if total > 0
@@ -651,7 +513,6 @@ component CoreTray
               text `${total}` class=Fact font-size=12 font-weight=500 color="ink" testId="core-total"
             text (total == 1 ? "turn" : "turns") class=Stamp color="ink.soft"
       row flex=1 min-height=0 align-items="stretch" flex-direction=(wide ? "row" : "column") padding=(wide ? "0" : "7px 2px 20px")
-        // The depth scale (its labels hang from the beds); on a wide tray its foot is the hole's full depth.
         if wide
           column flex="none" width=34 justify-content="flex-end" align-items="flex-end" padding="0 9px 0 0" aria-hidden=true
             if total > 0
@@ -673,11 +534,9 @@ component CoreTray
                 top=(wide ? pct(hereTop) : 0) height=(wide ? pct(hereSpan) : "100%") left=(wide ? 0 : pct(hereTop)) width=(wide ? "100%" : pct(hereSpan))
                 view position="absolute" left=0 width="100%" top=(wide ? pct(-hereTop / hereSpan) : 0) height=(wide ? pct(1 / hereSpan) : "100%")
                   background-color="kept.wash" background-image="repeating-linear-gradient(0deg, ink.faint 0 1px, transparent 1px 4px)"
-          // The beds at rest, painted in one: what was asked, and what is held back.
           if art.length > 0
             view position="absolute" top=0 left=0 right=0 bottom=0 pointer-events="none" aria-hidden=true
               background-image=art.map(l => `linear-gradient(${wide ? "180deg" : "90deg"}, ${l})`).join(", ")
-          // What passes, in its hatch, where the painting left it clear: laid only while its layer is on.
           for b in beds.filter(x => x.thought > 0 and passes(show, "thought")) key=b.key
             view class=OverThought pointer-events="none"
               top=(wide ? pct(b.top + lead(b) * b.span) : 0) left=(wide ? 0 : pct(b.top + lead(b) * b.span))
@@ -686,28 +545,22 @@ component CoreTray
             view class=OverTools pointer-events="none"
               top=(wide ? pct(b.top + (lead(b) + b.thought) * b.span) : 0) left=(wide ? 0 : pct(b.top + (lead(b) + b.thought) * b.span))
               height=(wide ? pct(b.tools * b.span) : "100%") width=(wide ? "100%" : pct(b.tools * b.span))
-          // A failure is a notch cut into the core's edge, cross-hatched, as a failed grain's rim is notched.
           for b in beds.filter(x => x.failed > 0) key=b.key
             view position="absolute" pointer-events="none" background-color="sunk" background-image=failHatch("ink")
               top=(wide ? pct(b.top) : "auto") bottom=(wide ? "auto" : 0) right=(wide ? 0 : "auto") left=(wide ? "auto" : pct(b.top))
               width=(wide ? 6 : pct(b.span)) height=(wide ? pct(b.span) : 6) min-height=3 min-width=3
               border-left=(wide ? "1px solid var(--line.strong)" : "none") border-top=(wide ? "none" : "1px solid var(--line.strong)")
-          // The depth, stamped where a bed crosses a tenth turn (or the scale's step).
           for b in beds.filter(x => x.tick != "") key=b.key
             view position="absolute" background-color="ink.soft" aria-hidden=true
               top=(wide ? `calc(${b.top * 100}% - 1px)` : "calc(100% + 1px)") right=(wide ? "calc(100% + 1px)" : "auto") left=(wide ? "auto" : `calc(${b.top * 100}% - 1px)`)
               width=(wide ? 6 : 1) height=(wide ? 1 : 5)
             text b.tick class=Stamp color="ink.soft" position="absolute" white-space="nowrap" aria-hidden=true
               top=(wide ? `calc(${b.top * 100}% - 6px)` : "calc(100% + 6px)") right=(wide ? "calc(100% + 10px)" : "auto") left=(wide ? "auto" : `round(nearest, calc(${b.top * 100}% - ${b.tick.length * 3.5}px), 1px)`)
-          // The beds themselves, bare boxes to press, are laid when a pointer first comes to the core: a
-          // conversation opens with the core painted and nothing in it to lay out.
           view position="absolute" top=0 left=0 right=0 bottom=0 display="flex" flex-direction=(wide ? "column" : "row") hover=arm
             role="group" aria-label=`Core: ${total} ${total == 1 ? "turn" : "turns"}` testId="core"
             if armedFor == id
               for b in beds key=b.key
                 view press=toTurn(b.first) class=(wide ? Bed : BedAcross) flex-grow=b.weight title=b.label testId=`bed-${b.first}`
-          // The turn you are on: a pyrite depth line across the core at its bed, ending in a tab beside it.
-          // It is laid over the whole core and moved to the bed by a translate, so a step lays nothing out.
           if hereSpan > 0
             view class=(wide ? HereV : HereH) aria-hidden=true
               translate=(wide ? `0px ${hereAt * 100}%` : `${hereAt * 100}% 0px`)
@@ -715,14 +568,11 @@ component CoreTray
               view class=(wide ? HereTabV : HereTabH)
         if wide
           view flex="none" width=12 aria-hidden=true
-      // XRAY: the log of this bore, latched out beside the core. Seated in a foot of the tray's own under the core, clear
-      // of its rim, its travel inside; there with the log in and out, so latching moves nothing (lib/xray.ts `LOG.foot`).
       if wide
         row flex="none" justify-content="center" testId="xray-latch"
           LayerKey(name="xray-key", said=(xray ? "Put the x-ray's log away (x)" : "X-ray: the log of this bore beside its core (x)"), tid="xray-key", on=xray, off=false, still=still, press=toggleXray)
             text "xray"
 
-// A plug cut from a turn's bed: the same kinds in the same hatches, so a heading reads against the core.
 component Plug
   props
     b: Bed
@@ -737,13 +587,7 @@ component Plug
       if b.tools > 0
         view class=(b.toolsOn ? ToolsLit : ToolsHeld) flex-basis=pct(b.tools)
 
-// ---- The Reader's own keys --------------------------------------------------------------------------
-// The shared key family has no key that says it is disabled, none that holds a face with an id for the
-// focus to come back to as a switch, and no link that opens a new window, so these three are the
-// Reader's own, in the same box, travel and latch (parts.contract, "The boxed key").
 
-// A layer of the conversation's sieve: latched down and inverted while it passes, its face the caller's
-// (the hatch it lights in the core, its name, its count). One with nothing in it sits flush and quiet.
 component LayerKey
   props
     name: string
@@ -773,7 +617,6 @@ component LayerKey
         color="ink.mute"
       children
 
-// The kept conversation before or after: a glyph key that sits flush when there is none.
 component StepKey
   props
     glyph: string
@@ -802,7 +645,6 @@ component StepKey
         color="ink.faint"
       Arrow(name=glyph)
 
-// The conversation as Markdown, in a new window.
 component ExportKey
   props
     href: string
@@ -822,8 +664,6 @@ component ExportKey
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       text "export .md"
 
-// Arrows on the stamps' own grid (8 by 8, whole pixels), in the text colour: up, down, and right
-// (a fold that opens).
 component Arrow
   props
     name: string

@@ -96,7 +96,7 @@ class TestSurvey:
 
     def test_each_place_is_one_topic_named_on_its_own_grains(self, archive):
         a = _atlas(archive)
-        assert len(a.places) == 4  # clamp(round(sqrt(36 / 4)), 4, 40)
+        assert len(a.places) == 4
         position = {cid: (x, y) for cid, x, y in zip(a.ids, a.x, a.y, strict=True)}
         for place in a.places:
             members = [cid for cid, c in zip(a.ids, a.cluster, strict=True) if c == place.id]
@@ -105,7 +105,6 @@ class TestSurvey:
             (topic,) = topics
             assert tuple(place.centre) in {position[m] for m in members}
             assert set(place.exemplars) <= set(members) and len(place.exemplars) == 3
-            # The workspace leads (it holds every member); a term is the topic's own word.
             leaf = TOPICS[topic][0].rsplit("/", 1)[-1]
             assert place.name.split(" / ")[0] == leaf
             assert set(place.terms) & set(TOPICS[topic][2])
@@ -127,8 +126,6 @@ class TestSurvey:
         for member in swarm:
             neighbours = {a.ids[j] for j in a.nn[3 * index[member]: 3 * index[member] + 3] if j >= 0}
             assert len(neighbours) == 3
-            # lighthouse0's kin are its sub-agents and its fork; a sub-agent's, its parent and
-            # siblings; the fork's, the conversation it continues.
             brood = {ids[f"lighthouse{n}"] for n in (1, 2, 3)}
             kin = {
                 ids["lighthouse0"]: swarm - {member},
@@ -178,7 +175,7 @@ class TestCache:
         monkeypatch.setattr(atlas_api, "SYNC_LIMIT", 0)
         first = _atlas(archive)
         assert first.status == "building" and first.ids == [] and first.places == []
-        assert first.index["conversations_indexed"] is None and first.index["chunks"] is None  # not counted yet
+        assert first.index["conversations_indexed"] is None and first.index["chunks"] is None
         assert first.index["conversations_empty"] is None
         answers = [first.status]
         deadline = time.monotonic() + 30
@@ -282,16 +279,12 @@ def _add_unplaceable(arch) -> dict[str, str]:
     at = "2026-11-20T09:00:00Z"
     made = {name: insert_conversation(conn, f"claude_code::{name}", harness, None, at)
             for name in ("bare", "mute", "blank", "tools", "waiting")}
-    # mute: one prompt with no text (an image), never answered.
     insert_prompt_content(conn, insert_prompt(conn, made["mute"], "p-mute", at), 0, "image", json.dumps({"data": "x"}))
-    # blank: text that strips to nothing (a no-break space is whitespace to the chunker).
     insert_prompt_content(conn, insert_prompt(conn, made["blank"], "p-blank", at), 0, "text",
                           json.dumps({"text": "  \n\t"}))
-    # tools: a response that only called a tool.
     rid = insert_response(conn, made["tools"], None, None, None, "r-tools", at)
     insert_tool_call(conn, rid, made["tools"], get_or_create_tool(conn, "shell.execute"), "t-tools", "{}", None,
                      "success", at)
-    # waiting: a real prompt, not yet indexed.
     insert_prompt_content(conn, insert_prompt(conn, made["waiting"], "p-waiting", at), 0, "text",
                           json.dumps({"text": "Look after the lamp"}))
     conn.commit()
@@ -308,7 +301,6 @@ class TestEmpty:
         assert (index["conversations_indexed"], index["conversations_empty"], index["conversations_total"]) == (
             36, 4, 41,
         )
-        # The remainder is what `siftd embed` would still place: the one with a prompt to embed.
         waiting = index["conversations_total"] - index["conversations_indexed"] - index["conversations_empty"]
         assert waiting == 1 and made["waiting"] in _atlas(archive).unplaced
 
@@ -381,7 +373,7 @@ class TestStandingSurvey:
         for name in self.LATER:
             cid = arch.ids[name]
             assert now[cid][2] == place_of_topic[arch.topic_of[cid]]
-            assert now[cid][:2] not in {spot[:2] for spot in was.values()}  # set down, not stacked
+            assert now[cid][:2] not in {spot[:2] for spot in was.values()}
         sizes = {p.id: p.size for p in after.places}
         assert sizes[place_of_topic["orchard"]] == 9 and sizes[place_of_topic["compiler"]] == 9
         n = len(after.ids)
@@ -413,7 +405,7 @@ class TestStandingSurvey:
         assert all(after.ids[j] != gone for j in after.nn if j >= 0)
 
     def test_more_than_a_quarter_placed_later_is_surveyed_afresh(self, tmp_path, monkeypatch):
-        later = [f"{t}{n}" for t in ("orchard", "compiler") for n in range(3, 9)]  # 12 of 36
+        later = [f"{t}{n}" for t in ("orchard", "compiler") for n in range(3, 9)]
         arch = build_archive(tmp_path, indexed=[n for n in _names() if n not in later])
         before = _atlas(arch)
         calls = _cold_surveys(monkeypatch)

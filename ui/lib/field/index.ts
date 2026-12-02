@@ -1,6 +1,3 @@
-// The grain field: the table's drawn layers and the sources that read them.
-// `app.ts` hands every surface named here to `drawField`, and puts the
-// sources beside its own.
 import type { Ctx2D, Frame } from '../../app.contract.d.ts';
 import { drawFly, drawLoupe, drawStill, drawStrip, seen } from './draw';
 

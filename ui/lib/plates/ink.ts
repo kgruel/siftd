@@ -1,13 +1,3 @@
-// How a plate fills a region: the billing kinds are ink and hatch (economy.ts's
-// `Hatch`), never ore, re-inked as an architect's section through a wall of
-// materials: poché (uncached, solid), a grey poché (output), single and double
-// 45-degree hatching, vertical and horizontal courses, and the concrete stipple of
-// aggregate for the reasoning inside output. Prussian ink on plaster by Day; chalk
-// line on the bath by Night, as a blueprint's sections are. Every colour is a token
-// (no alpha), so the legend's CSS swatches are the same inks. Hatch lines are
-// anchored to the canvas, not to the region, so a segment that moves in the morph
-// slides under a still hatch instead of dragging its lines with it (no crawl, no
-// moire from re-phasing).
 import type { Ctx2D } from '../../app.contract.d.ts';
 import type { Hatch } from '../economy';
 import { alpha, type Palette } from './palette';
@@ -26,7 +16,6 @@ function clipRect(c: C2, x: number, y: number, w: number, h: number) {
   c.clip();
 }
 
-/** Parallel lines across a box: `dir` 1 is "/", -1 is "\", 0 vertical, 2 horizontal. Unclosed subpaths, one stroke. */
 function lines(c: C2, x: number, y: number, w: number, h: number, dir: number, pitch: number) {
   c.beginPath();
   if (dir === 0) {
@@ -40,7 +29,6 @@ function lines(c: C2, x: number, y: number, w: number, h: number, dir: number, p
       c.moveTo(x, ly); c.lineTo(x + w, ly);
     }
   } else {
-    // "/" lines satisfy x + y = s; "\" lines x - y = s. Spaced so the perpendicular pitch is `pitch`.
     const step = pitch * Math.SQRT2;
     if (dir === 1) {
       for (let k = Math.floor((x + y) / step); k * step <= x + w + y + h; k++) {
@@ -57,23 +45,15 @@ function lines(c: C2, x: number, y: number, w: number, h: number, dir: number, p
   c.stroke();
 }
 
-/** A 32-bit hash of a canvas cell, so the stipple's aggregate is fixed to the canvas, not the region. */
 const cellHash = (i: number, j: number) => {
   let h = Math.imul(i, 0x27d4eb2d) ^ Math.imul(j, 0x165667b1);
   h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
   return (h ^ (h >>> 13)) >>> 0;
 };
 
-/**
- * The concrete section's aggregate: on a 4 px lattice fixed to the canvas, about one cell in three
- * holds a 1 px seed and one in nine a small triangle of stone, each nudged within its cell by the
- * cell's hash. Seeds are the slab's own ground over the grey poché of output. One fill.
- */
 function aggregate(c: C2, p: Palette, x: number, y: number, w: number, h: number) {
   const s = 4;
   c.fillStyle = p.raised;
-  // Seeds are fillRects and the stones one path of open triangles (a fill closes them): never a
-  // long path of closed subpaths (ui/README.md, "Squares are fillRect").
   c.beginPath();
   for (let j = Math.floor(y / s); j * s < y + h; j++) {
     for (let i = Math.floor(x / s); i * s < x + w; i++) {
@@ -81,7 +61,6 @@ function aggregate(c: C2, p: Palette, x: number, y: number, w: number, h: number
       const gx = i * s + ((r >>> 4) % 3), gy = j * s + ((r >>> 8) % 3);
       if (gx < x || gy < y || gx >= x + w - 1 || gy >= y + h - 1) continue;
       if (k === 0) {
-        // A stone: a small triangle, its point turned by the hash.
         const up = (r >>> 12) & 1;
         c.moveTo(gx, gy + (up ? 2.5 : 0)); c.lineTo(gx + 3, gy + (up ? 2.5 : 0)); c.lineTo(gx + 1.5, gy + (up ? 0 : 2.5));
       } else if (k <= 3) {
@@ -100,13 +79,10 @@ export function fillKind(c: C2, p: Palette, hatch: Hatch, x: number, y: number, 
   c.globalAlpha = a;
   switch (hatch) {
     case 'solid':
-      // Poché: the wall cut through, solid.
       c.fillStyle = p.ink; c.fillRect(x, y, w, h); break;
     case 'mute':
-      // A grey poché.
       c.fillStyle = p.inkMute; c.fillRect(x, y, w, h); break;
     case 'diagonal':
-      // The commonest material: single 45-degree section hatching, the quietest ink.
       c.fillStyle = p.raised; c.fillRect(x, y, w, h);
       clipRect(c, x, y, w, h);
       c.strokeStyle = p.inkFaint; c.lineWidth = width;
@@ -132,11 +108,9 @@ export function fillKind(c: C2, p: Palette, hatch: Hatch, x: number, y: number, 
       lines(c, x, y, w, h, 2, pitch * 0.75);
       break;
     case 'stipple':
-      // Reasoning inside output: the concrete section's aggregate over output's grey poché.
       aggregate(c, p, x, y, w, h);
       break;
     case 'dashed':
-      // No known price: drawn as what a section does not cut, dashed.
       c.fillStyle = alpha(p.inkFaint, p.dark ? 0.16 : 0.12); c.fillRect(x, y, w, h);
       c.strokeStyle = p.inkMute; c.lineWidth = 1; c.setLineDash([3, 2.5]);
       c.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
@@ -209,9 +183,7 @@ export function haloText(c: C2, p: Palette, text: string, x: number, y: number, 
   return w;
 }
 
-// The four type roles (ui/README.md, "Type"), as a canvas's `font` strings (stacks in lib/type.ts).
 export { DISPLAY, MONO, SANS, STAMP };
-/** Departure Mono is drawn for 11 px (one design pixel is 1/11 em), so it is set at 11 (or 22) px, untracked (lib/type.ts). */
 export { STAMP_PX, STAMP_TRACK };
 const weighted = (weight: number) => (weight === 400 ? '' : `${weight} `);
 /** Telemetry: counts, figures, code. Martian Mono is one advance (0.65 em at the width the cuts are instanced at). */

@@ -13,7 +13,6 @@ import { parseRange } from '../lib/mesh';
 
 const DAY = 86_400_000;
 
-/** n grains of the given masses, resting at (x, y). */
 function targets(n: number, at: (i: number) => [number, number], over: Partial<Targets> = {}, mass: (i: number) => number = () => 1): Targets {
   const t = blankTargets(n);
   for (let i = 0; i < n; i++) {
@@ -54,10 +53,6 @@ group('flight', () => {
     expect(massOf(1000)).toBeCloseTo(5, 1);
   });
 
-  /**
-   * A lift (a full toss) of one grain of mass m from (0, 500) to (900, 500), stepped by the
-   * model at 60 frames a second: its apex, when it came within 2 px to stay, when it slept.
-   */
   function lift(m: number) {
     resetSim(); resetTargets();
     const a = targets(1, () => [0, 500], { stack: 'a' }, () => m);
@@ -88,14 +83,12 @@ group('flight', () => {
 
   test('a full-toss 900 px trip is within 2 px in about 300 to 660 ms by mass, and sleeps soon after', () => {
     const runs = [1, massOf(1), massOf(20), massOf(1000)].map(lift);
-    // Free 333, $1 450, $20 533, $1,000 633 ms, at 60 frames a second (MOTION.md, "Flight").
     expect(runs[0]!.within).toBeGreaterThanOrEqual(290);
     expect(runs[0]!.within).toBeLessThanOrEqual(360);
     expect(runs[3]!.within).toBeLessThanOrEqual(660);
     for (let k = 1; k < runs.length; k++) expect(runs[k]!.within).toBeGreaterThan(runs[k - 1]!.within);
     for (const r of runs) {
       expect(r.within).toBeGreaterThan(0);
-      // Asleep (0.3 px, 6 px/s) within 200 ms of arriving, and by 820 ms at the dearest.
       expect(r.asleep).toBeGreaterThan(r.within);
       expect(r.asleep - r.within).toBeLessThanOrEqual(200);
       expect(r.asleep).toBeLessThanOrEqual(820);
@@ -132,7 +125,6 @@ group('flight', () => {
     const d = targets(1, () => [700, 500], { stack: '' });
     retarget(d, false, 500);
     expect(S.vy[0]!).toBeLessThan(-J * 0.9 + 400);
-    // A long frame advances the flight by one step's worth; a second's jump lands it.
     step(800);
     expect(S.awakeN).toBe(1);
     step(2000);
@@ -233,9 +225,7 @@ group('the brush', () => {
     const range = parseRange(token.slice(3))!;
     expect(range.start).toBe(Date.UTC(2026, 10, 3));
     expect(range.end).toBe(Date.UTC(2026, 10, 10));
-    // Reversed: the same span.
     expect(spanToken(long, snapSpan(long, xOf(long, Date.UTC(2026, 10, 9, 4)), xOf(long, Date.UTC(2026, 10, 3, 10))))).toBe(token);
-    // Short spans read as minutes on one day.
     const hour = clock(0.25);
     const h = snapSpan(hour, xOf(hour, Date.UTC(2026, 10, 1, 1, 7)), xOf(hour, Date.UTC(2026, 10, 1, 2, 40)));
     expect(spanToken(hour, h)).toBe('on:2026-11-01T01:00..02:44');
@@ -261,16 +251,13 @@ group('the loupe', () => {
     t.clock = { x0: 200, x1: 1200, y0: 128, y1: 288, t0: 0, t1: 1, offset: 0, minor: 1, days: false, ticks: new Float32Array(0) };
     t.grid = buildGrid(t.x, t.y, t.r, 3, 1440, 900, () => true);
     expect(pick(t, 502, 280)).toBe(1);
-    // Moving 3 px toward the next keeps the ring.
     expect(pick(t, 503, 279)).toBe(1);
     expect(pick(t, 504.5, 280)).toBe(2);
-    // Under a wall: nothing.
     t.solids = [{ x0: 0, y0: 300, x1: 1440, y1: 900 }];
     expect(pick(t, 502, 400)).toBe(-1);
   });
 });
 
-/** A context that records every call: what the recorder would see. */
 function fake() {
   const calls: string[] = [];
   const ctx: any = new Proxy({ fillStyle: '#131f2e', strokeStyle: '', lineWidth: 1, globalAlpha: 1, globalCompositeOperation: 'source-over', shadowBlur: 0, shadowColor: '' }, {
@@ -305,7 +292,6 @@ group('the draw', () => {
     const still = fake(), fly = fake();
     drawField('fieldStill', [a.seq, false], still.ctx, frame(0, 'mount'));
     drawField('fieldFly', [a.seq, false, -1, -1, false, -1, '', '', -1, ''], fly.ctx, frame(0, 'mount'));
-    // Twenty move.
     const b = targets(200, (i) => [200 + i * 2, i < 20 ? 150 : 280], { draft: 'x' });
     fly.calls.length = 0;
     expect(drawField('fieldFly', [b.seq, false, -1, -1, false, -1, '', '', -1, ''], fly.ctx, frame(16))).toBe(true);
@@ -318,7 +304,6 @@ group('the draw', () => {
       more = drawField('fieldFly', [b.seq, false, -1, -1, false, -1, '', '', -1, ''], fly.ctx, frame(ms, 'frame'));
     }
     expect(more).toBe(false);
-    // The redraw on the new answer, then the twenty as they land.
     expect(still.calls.filter((c) => c === 'fillRect').length).toBeGreaterThanOrEqual(200);
     fly.calls.length = 0;
     expect(drawField('fieldFly', [b.seq, false, -1, -1, false, -1, '', '', -1, ''], fly.ctx, frame(4000, 'frame'))).toBe(false);
@@ -350,7 +335,6 @@ group('sound', () => {
       expect(Math.abs(h.pan)).toBeLessThanOrEqual(0.8);
       expect(h.src).toMatch(/^assets\/sounds\/grain-[abc]\.wav$/);
     }
-    // A keystroke's flight is silent.
     const c = targets(40, (i) => [100, 300 + i], { stack: '', draft: 'x', width: 1440 });
     expect((fieldLandings([c.seq], {} as never, {} as never) as { hits: unknown[] }).hits).toEqual([]);
     void HELD; void DRAFT;

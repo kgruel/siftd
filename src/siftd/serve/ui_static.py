@@ -103,8 +103,6 @@ def create_ui_handlers(ui_dir: Path) -> list[Any]:
     def _serve(request: Request) -> Response:
         url_path = request.url.path
         rel = url_path.lstrip("/")
-        # Dot-segments name the build's own bookkeeping (.exact-build.json,
-        # .gen/) and are also how a traversal is spelled; serve neither.
         if rel and not any(part.startswith(".") for part in rel.split("/")):
             candidate = (root / rel).resolve()
             if candidate.is_relative_to(root) and candidate.is_file():

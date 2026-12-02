@@ -1,20 +1,7 @@
-// What every face of the instrument shares: the type roles, the boxed key, and
-// a conversation as one line of a list at each size the pan shows it.
 use Row, Quote, Lens from "./shapes.contract"
 use Mark from "./marks.contract"
 
-// ---- Type: four roles, one class each, so a face is swapped in one line -----------------------
-// UI and prose is Schibsted Grotesk, the root's face (app.contract): it needs no class. Telemetry
-// is Martian Mono, stamps are Departure Mono, display is Syne. Canvases use the same four through
-// lib/type.ts, and lib/type.ts measures them for the data module.
 
-// An engraving: badges, bay headers, eyebrows, plate headers, toggles. Departure Mono is a bitmap
-// face drawn for 11 px (one design pixel is 1/11 em; a capital 8 px tall in a 7 px cell), so it is
-// set at 11 px (22 for a rare large stamp), untracked, on a 12 px line: every letter starts on a
-// whole pixel and the capitals sit 2 px from the line's top and bottom, so a stamp lands on the
-// device grid at 1x, 2x and 3x and centres in a 24 px key. lib/type.ts counts it (`STAMP_PX`,
-// `STAMP_TRACK`, `stampWidth`). Capitals and ASCII only: a separator beside a stamp is `Fact`'s
-// `·`, and "and" is `+`.
 style Stamp
   font-family="Departure Mono, Martian Mono, monospace"
   font-size=11
@@ -23,24 +10,18 @@ style Stamp
   text-transform="uppercase"
   color="ink.mute"
 
-// Telemetry: counts, figures, row metadata, the query, code. Martian Mono, one advance a letter,
-// so every figure is tabular.
 style Fact
   font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace"
   font-size=11.5
   color="ink.soft"
   font-variant-numeric="tabular-nums"
 
-// Small telemetry that names something (a workspace, a model, a day): Martian Mono, as written.
-// lib/table.ts and lib/field/sources.ts count on its 10 px (6.5 px a letter).
 style Meta
   font-family="Martian Mono, Schibsted Grotesk, ui-monospace, monospace"
   font-size=10
   color="ink.mute"
   font-variant-numeric="tabular-nums"
 
-// A label, stamped: the Stamp face in a bordered box (the caller draws the box, `padding="1px 4px"`,
-// so it is 16 px tall).
 style Tag
   font-family="Departure Mono, Martian Mono, monospace"
   font-size=11
@@ -49,21 +30,11 @@ style Tag
   text-transform="uppercase"
   color="ink.soft"
 
-// Display: Syne 700 for the wordmark, the hero numerals and page and Reader titles. Never
-// italic, never 800. The use sets its own tracking (+0.01em the wordmark, -0.03em a numeral).
 style Display
   font-family="Syne, Schibsted Grotesk, sans-serif"
   font-weight=700
   font-style="normal"
 
-// ---- The boxed key ----------------------------------------------------------------------------
-// A control in a box: a 1.5 px structural border, radius 2, the one sun's 2 px hard shadow, a stamp
-// for its label. The offset is `key.edge`: by Day the sun's `shadow`; by Night, where nothing casts, a
-// solid deep cobalt edge (a slab's 1 px wireframe doubles a 2 px key's edge at 1x). On (`aria-pressed` true) it is latched: `key.on` ground and `key.on.ink` letters (ink and
-// page by Day; by Night the structural blue and chalk, so a latched key never outshines the pyrite) and its
-// shadow closed, and the caller sets `translate="2px 2px"` while it is on, so it stays down (a
-// primary key's latch is pyrite: a `:checked` block on the node, ui/README.md "Identity"). Focused
-// from the keys it wears Exact's own ring: a solid 2 px line in AccentColor (`kept.ink`), 2 px out.
 // Exact's `:active` takes paint only (no translate, no shadow), so a press darkens the face here;
 // the travel down the shadow is `KeyButton`'s and `KeySwitch`'s, below (their pointer handlers
 // replace the `:active` paint).
@@ -97,11 +68,6 @@ style Key
     border-color="key.on"
     box-shadow="0px 0px 0 var(--key.edge)"
 
-// The same box for the keys whose press starts a heavy redraw (lift, turn over, the hopper, the chips'
-// and the tray's keys): measured at 20,000 conversations, a pointer edge that sets component state costs
-// 4 to 5 ms, and the sampler's click sends both edges before the click's action runs, so it delayed the
-// list's redraw by about 10 ms. These keep no pointer state: their press is the host's own `:active`
-// (a scale, which paints nothing the page must restyle), and only a latch (`on`, `live`) moves them.
 style KeyHeavy
   appearance="none"
   cursor="pointer"
@@ -132,24 +98,9 @@ style KeyHeavy
     border-color="key.on"
     box-shadow="0px 0px 0 var(--key.edge)"
 
-// ---- The lifted slab ----------------------------------------------------------------------------
-// A slab stands 4 px above the floor (the loupe's card, a tray, the help card). By Day the one sun
-// casts its hard 4 px shadow down-right. By Night nothing casts: the same offset is the displaced
-// slab drawn as a blueprint wireframe, its outline 1 px in line with the bath showing inside it. One
-// declaration for both schemes, nothing branching on them: a copy of the slab 4 px down-right in the
-// edge, and over it a copy 1 px smaller in the fill (`slab.fill`, `slab.edge` in app.tamber; by Day
-// both are `shadow`, so the offset is solid). Every slab takes it, the pyrite-edged loupe too: by Night
-// its offset is `line.strong` like the rest, so the pyrite is its rim alone. Two offset recipes in all,
-// this and the key's (`Key`: 2 px, a solid deep cobalt edge by Night). A slab's own border, radius and
-// ground are the caller's.
 style Slab
   box-shadow="4px 4px 0 -1px var(--slab.fill), 4px 4px 0 0 var(--slab.edge)"
 
-// ---- The mark: P1, the riffled pan ---------------------------------------------------------------
-// Three open eccentric arcs (the riffles) cradling one pyrite fleck at the lower-left focus, from the
-// 64 px master (assets/brand/siftd-mark.svg). Its states are the pan's: `kept` (the fleck: something
-// got through), `empty` (the arcs alone: nothing got through) and `dashed` (the arcs dashed: siftd
-// is not answering). The arcs are the text colour; the fleck is `kept`.
 component PanMark
   props
     size: number
@@ -162,19 +113,10 @@ component PanMark
       if state == "kept"
         circle cx=24 cy=40 r=6.2 fill="var(--kept)"
 
-// A count as it is written everywhere: whole to 9,999, grouped by thousands above (lib/format.ts `group` is
-// the same, for the widths the data module counts). Written to 999,999: no archive here is larger.
 fn grouped(n: number): string = n < 10000 ? `${n}` : n < 1000000 ? `${floor(n / 1000)},${n % 1000 < 10 ? "00" : n % 1000 < 100 ? "0" : ""}${n % 1000}` : `${n}`
-// The room of `s` in Martian Mono at `px`, in whole pixels (lib/type.ts MONO_EM, 0.65 em a letter), so a stamp set
-// after a count starts on a pixel: Departure Mono is a bitmap face and a fractional start blurs it at 1x.
 fn monoW(s: string, px: number): number = ceil(s.length * 0.65 * px)
 fn plural(n: number, one: string, many: string): string = `${grouped(n)} ${n == 1 ? one : many}`
 
-// A boxed key that travels: pressed, it goes down its shadow's length (2 px right, 2 px down) and
-// the shadow closes, in 70 ms; let go, it comes back. The travel is drawn from the pointer's own
-// down and up, as this key's local state, so nothing else redraws; the action is the button's
-// `press` and never waits on it, and the keys (Space, Return) press it without the travel. Reduced
-// motion keeps the states and drops the transition.
 component KeyButton
   props
     label: string
@@ -198,8 +140,6 @@ component KeyButton
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       text label
 
-// A switch in a box, like a tape deck's key: on, it stays down (latched), its stamp inverted. It
-// travels as KeyButton does while it is pressed.
 component KeySwitch
   props
     label: string
@@ -232,8 +172,6 @@ component KeySwitch
 // KeyLink (goes somewhere), and the glyph keys, 24 square: KeyGlyph presses, KeyGlyphSwitch latches,
 // KeyAim says when it has the focus.
 
-// One of a bank, its face the caller's: latched down in pyrite while it is the picked one (a
-// suggestion Tab has landed on, which Return will take).
 component KeyPick
   props
     name: string
@@ -262,8 +200,6 @@ component KeyPick
         color="kept.ink"
       children
 
-// A key that opens something (a card, a tray): latched down while it is open, and in pyrite, since
-// what it opened is the live thing on the page. It has an id, so the focus can come back to it.
 component KeyOpen
   props
     name: string
@@ -290,8 +226,6 @@ component KeyOpen
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       children
 
-// A glyph key that tells its caller when it has the focus and when it loses it (a bay's lift, whose
-// focus shows where its catch would go).
 component KeyAim
   props
     glyph: string
@@ -331,11 +265,6 @@ component KeyLink
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       text label
 
-// ---- Pixel glyphs -----------------------------------------------------------------------------
-// The few pictures a key needs, drawn on the stamp face's own grid (one design pixel a CSS pixel at
-// 11 px, and 8 px a capital's height), so a glyph and a stamp are one engraving: `turn` (the mesh
-// turned over: two opposed arrows), `lift` and `shut` (an X: lifted out, pushed back). Whole-pixel
-// rects in an 8 by 8 box, in the text colour. A key that holds only a glyph is 24 square.
 component Glyph
   props
     name: string
@@ -350,7 +279,6 @@ component Glyph
       else
         path d="M0 0h1v1H0zM1 1h1v1H1zM2 2h1v1H2zM3 3h2v2H3zM5 5h1v1H5zM6 6h1v1H6zM7 7h1v1H7zM7 0h1v1H7zM6 1h1v1H6zM5 2h1v1H5zM2 5h1v1H2zM1 6h1v1H1zM0 7h1v1H0z"
 
-// A key that is only a glyph: 24 square, the glyph centred on whole pixels.
 component KeyGlyph
   props
     glyph: string
@@ -363,8 +291,6 @@ component KeyGlyph
     button press=press class=KeyHeavy width=24 padding=0 flex="none" aria-label=said title=tip testId=tid
       Glyph(name=glyph)
 
-// A glyph key that latches, like a tape deck's: a mesh's turn-over key stays down, inverted, while
-// the mesh is turned over.
 component KeyGlyphSwitch
   props
     glyph: string
@@ -381,9 +307,6 @@ component KeyGlyphSwitch
       transition=(still ? "none" : "translate 70ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 70ms cubic-bezier(0.23, 1, 0.32, 1)")
       Glyph(name=glyph)
 
-// A key drawn, not pressed: the name of a key on the keyboard, in a legend or a hint. A stamp in a
-// 1 px box whose right and bottom edges are its skirt (2 px), so it reads as a keycap and never as
-// a control: it has no shadow, because it does not stand on the page.
 component KeyName
   props
     name: string
@@ -391,9 +314,6 @@ component KeyName
     text name class=Tag flex="none" padding="1px 4px 0" min-width=10 text-align="center" color="ink.soft"
       border="1px solid var(--line.strong)" border-right-width=2 border-bottom-width=2 border-radius=2
 
-// ---- Plates -------------------------------------------------------------------------------------
-// The four rivets of a plate bolted on: a 2 px square at each corner, 2 px in. The plate is the
-// caller's (`position="relative"`); the rivets are its material, never a control.
 component Rivets
   props
     tone: string
@@ -404,13 +324,6 @@ component Rivets
       view position="absolute" bottom=2 left=2 width=2 height=2 background-color=tone
       view position="absolute" bottom=2 right=2 width=2 height=2 background-color=tone
 
-// A conversation in a list. What was asked is its handle; one with no prompt
-// of its own goes by its workspace. The same row is a rail line while a
-// conversation is open, a dense row among many, a taller one among a few
-// dozen and a slab among a handful: sifting makes things bigger.
-//
-// Its edges are the pan's: the mark sits on the pan's leading line, the title
-// one column in, and the time ends on the trailing line.
 component RowLine
   props
     r: Row
@@ -421,23 +334,11 @@ component RowLine
     current: bool
     href: string
     quote: Quote
-    // A word mesh stands: the row keeps a line for the passage that matched,
-    // so the list does not move when the passages arrive.
     quoted: bool
     wide: bool
-    // How much room the pan has for columns: 2 all of them, 1 without turns
-    // and tokens, 0 without the model as well, -1 (beside a tray) the title
-    // and the time alone. The title never gives way.
     room: number
     over: action
-    // The row took the focus: the selection follows it.
     aim: action
-  // What the caller indents under a use is the swarm's gutter (a `Caret`), which
-  // sits in the row's own wash and rule; the assay's rows have none.
-  //
-  // A list item in a `role=list` (every caller wraps its rows in one), a sub-agent at
-  // level 2. The link is the row's one Tab stop and opens the conversation; whether a
-  // swarm is open is said by its caret (a button) and by the link's name.
   slot
   view
     row align-items="stretch" role="listitem" aria-level=(r.child ? 2 : 1) testId=`line-${r.id}` position="relative"
@@ -448,11 +349,6 @@ component RowLine
       if r.child
         view flex="none" width=22 margin="0 0 0 0" aria-hidden=true
           view width=1 height="100%" margin="0 0 0 8px" background-color="ink.faint"
-      // The link carries the row's quiet tone: on the selected or open row the quiet facts step up to
-      // ink.soft (ink.mute on kept.wash is 4.4:1), and each of them takes it as `currentColor`, a static
-      // row of its class. Written on each fact (`color=(current or selected ? …)`), it was a dozen inline
-      // properties on every row that mounted, and it cost the time cell its level's class (ui/README.md).
-      // Everything else under the link names its own colour.
       link id=`row-${i}` href=href display="flex" gap=12 color=(current or selected ? "ink.soft" : "ink.mute") text-decoration="none" hover=over focus=aim flex="1 1 0px" min-width=0 testId=`row-${r.id}`
         aria-label=`${r.child ? "Sub-agent. " : ""}${(r.opening == "" ? r.workspace : r.opening).slice(0, 90)}. ${r.viaName}, ${r.workspace}, ${r.when}${r.why == "" ? "" : `. ${r.why}`}${r.said == "" ? "" : `. ${r.said}`}`
         align-items=(level == "rows" or level == "rail" ? "center" : "flex-start")
@@ -467,10 +363,6 @@ component RowLine
           row align-items="baseline" gap=10 min-width=0
             if r.child and r.agent != ""
               text r.agent class=Tag flex="none" padding="1px 4px" border="1px solid var(--ink.faint)" border-radius=2 max-width="9rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`agent-${r.id}`
-            // Schibsted Grotesk 500, sized for a grotesque's tall x-height (the serif's 13.5, 15, 18 and 23
-            // read a size larger in it); a ghost or a title it has to borrow is its true italic (400). The
-            // weight is one static row: the italic has only its 400 cut, which a 500 italic takes (no bold
-            // is synthesized below 600), so a row that mounts writes no weight of its own (ui/README.md).
             text (r.opening == "" ? r.workspace : r.opening) testId=`title-${i}`
               font-size=(level == "rail" ? 13 : level == "rows" ? 14 : level == "tall" ? 17 : 21)
               line-height=(level == "slabs" ? 1.22 : 1.3)
@@ -496,8 +388,6 @@ component RowLine
                   text r.model class=Meta color="currentColor"
               text r.turns class=Meta flex="none" color="currentColor"
               text `${r.sum ? "Σ " : ""}${r.tokens} tokens` class=Meta flex="none" color="currentColor"
-              // Unknown cost is `–`, never blank (A5).
-              // The cost is the strongest fact on the line.
               if r.cost != ""
                 text (r.sum ? `Σ ${r.cost}` : r.cost) class=Meta flex="none" color="ink" font-weight=500
               else
@@ -523,18 +413,13 @@ component RowLine
           if r.cost == ""
             text "–" class=Fact flex="0 0 4rem" text-align="right" color="currentColor" title="unpriced" testId=`cost-${r.id}`
           else
-            // The cost is the strongest fact on the row.
             text (r.sum ? `Σ${r.cost}` : r.cost) class=Fact flex="0 0 4rem" text-align="right" color="ink" font-weight=500
         if r.why != "" and r.why != "no mention"
           text r.why class=Fact font-size=11 color="ink.soft" flex="none" white-space="nowrap" max-width="9rem" overflow="hidden" text-overflow="ellipsis"
-        // A quiet fact: the link's tone (ink.soft on the selected or open row).
         text r.when class=Fact color="currentColor" text-align="right" white-space="nowrap"
           flex=(level == "rail" ? "none" : wide ? "0 0 5.25rem" : "none")
           padding=(level == "tall" ? "5px 0 0" : level == "slabs" ? "10px 0 0" : "0")
 
-// The list's gutter: a swarm's caret, or the same room kept empty so the rows'
-// marks line up. A real button: it says whether the swarm is open. It is out of the
-// Tab order, so a row stays one stop: from the keys, Right unfolds and Left folds.
 component Caret
   props
     r: Row
@@ -549,19 +434,10 @@ component Caret
     else
       view flex="none" width=22
 
-// ---- The loupe's card ----------------------------------------------------------------------------
-// The grain under the loupe, said in full (lib/field/card.ts): opaque plaster, a 1.5 px pyrite edge, a
-// lifted slab's 4 px offset (Slab: by Night `line.strong`, as every slab's, so the pyrite is the rim
-// alone); three tiers (the stamped eyebrow, the title on up to two lines, telemetry). Its size and place
-// are counted (lens.w, lens.h, lens.cx, lens.cy), so the leader on the loupe's canvas meets its corner. A
-// fact is shown whole or dropped whole: it never cuts a word or a number. One card for every sheet that
-// has a loupe (the pan's field, the atlas): a use stands it in a zero-size wrapper of its own, always
-// mounted, so it restyles nothing else (README, "Rules that are easy to break").
 component LoupeCard
   props
     lens: Lens
     still: bool
-    // The telemetry's size (lib/field/card.ts `fitCard` counts at it): 10 on the pan, 11 on the atlas (R5-5).
     factPx: number
   view
     column position="absolute" left=0 top=0 width=lens.w height=lens.h box-sizing="border-box" z-index=5 pointer-events="none" aria-hidden=true testId="loupe-card"
@@ -591,8 +467,6 @@ component LoupeCard
           text lens.agents color="ink.soft" flex="none" display=(lens.agents != "" ? "block" : "none")
           text lens.errors color="ink.soft" flex="none" display=(lens.errors != "" ? "block" : "none")
           text `⑂ ${lens.branch}` color="ink.mute" flex="none" display=(lens.branch != "" ? "block" : "none")
-      // On the atlas: the place the grain is in, its square and size (`IN vertex / tick · D5 · 734`); broken at its
-      // spaces onto as many 13 px lines as lens.placeLines counts, never cut.
       row align-items="baseline" gap=6 margin-top=4 flex="none" display=(lens.place != "" ? "flex" : "none") testId="loupe-place"
         text "in" class=Stamp color="kept.ink" flex="none"
         text lens.place class=Fact font-size=11 line-height="13px" height=(13 * lens.placeLines) white-space="pre-line" color="ink.soft" min-width=0

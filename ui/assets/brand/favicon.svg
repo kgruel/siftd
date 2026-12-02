@@ -1,10 +1,4 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="16" height="16" fill="none">
-  <!-- The riffled pan as the tab's icon: one file, two drawings, chosen by the width it is drawn at.
-       Under 24 px, the 16 px snap: two riffles and the fleck on the pixel grid (integer centres; the outer
-       riffle 2 px on an integer radius, so its edges fall on pixel lines at its quarters; the fleck a 4 px
-       disc on a pixel corner, a clear 0.75 px inside the inner riffle), drawn here at 4 units a pixel.
-       At 24 px and up, the 64 px master's three riffles and the fleck (siftd-mark.svg).
-       Light tabs: Prussian slate arcs, brass fleck; dark tabs: chalk arcs, pyrite fleck. -->
   <style>
     .arc { stroke: #131f2e; }
     .fleck { fill: #ad7408; }

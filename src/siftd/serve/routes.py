@@ -1076,8 +1076,6 @@ def conversation_detail(
         visible_tags.add("thinking")
     if include_tool_content:
         visible_tags.add("tools")
-    # Only ``lineage`` and ``metrics`` are honored here; the content axes keep
-    # their own params.
     if isinstance(visible, str):
         visible_tags |= {t.strip() for t in visible.split(",")} & {"lineage", "metrics"}
     fidelity = Fidelity(depth=3, visible=frozenset(visible_tags))
@@ -1102,7 +1100,6 @@ def conversation_detail(
          "tool_filter": tool_filter, "owner": owner,
          "anchor": anchor, "anchor_value": coerced_value,
          "window_start": window_start, "window_end": window_end,
-         # A windowed refetch is the same open, not a new one: no heuristic open recorded.
          "record_open": not isinstance(anchor, str)},
         "detail", db_path,
         fidelity=fidelity,
@@ -1226,7 +1223,6 @@ def conversation_list(
     if isinstance(fields, str) and fields:
         if fields != "id":
             return Response(content={"error": f"fields must be 'id', got {fields!r}"}, status_code=400)
-        # Depth 1: the cost column and its caveats are not part of an ids answer.
         fidelity = Fidelity(depth=1, visible=frozenset({"text", "ids"}))
 
     owner = _effective_owner(request, owner)

@@ -1,4 +1,3 @@
-// Fix round, lane A ("truth and bays"): the director's rulings A1 to A10 as tests.
 import { describe as group, expect, test } from 'bun:test';
 import { crestAt, smooth } from '../lib/field/strata';
 import { FIELD, JEWEL, MERGED, type Targets } from '../lib/field/store';
@@ -12,7 +11,6 @@ group('A1: the horizon does not sink at its ends', () => {
   test('smoothing is normalised at the domain\'s edges: a steady signal stays steady to both ends', () => {
     const out = smooth(new Float32Array(40).fill(5), 4);
     for (const v of out) expect(v).toBeCloseTo(5, 4);
-    // Outside the cover answers nothing; a half-covered sample weighs half.
     const cover = Float32Array.from({ length: 40 }, (_, k) => (k < 30 ? 1 : 0));
     const src = Float32Array.from({ length: 40 }, (_, k) => (k < 30 ? 5 : 0));
     const cut = smooth(src, 4, cover);
@@ -24,7 +22,6 @@ group('A1: the horizon does not sink at its ends', () => {
     test(`${n} kept at a flat daily rate: the crest is flat right to both ends, within a few percent`, () => {
       const items = world(n, { every });
       const t = targets(items), body = t.strata.find((s) => s.key === 'pan')!;
-      // The ends of the heap's columns: where the newest and the oldest merged grains rest.
       const xs = items.map((_, i) => i).filter((i) => t.f[i]! & MERGED).map((i) => t.x[i]!);
       const newest = Math.max(...xs), oldest = Math.min(...xs), mid = crestAt(body, (newest + oldest) / 2);
       expect(mid).toBeGreaterThan(10);
@@ -67,12 +64,10 @@ group('A8: one readout format across a stage\'s bays', () => {
       expect(new Set(reads.map((s) => s.endsWith(' held'))).size).toBe(1);
       for (const s of reads) expect(s.length * 6.9).toBeLessThanOrEqual(unit - 10 - 16 + 1);
     }
-    // A wide unit with short figures says `held` in every bay.
     expect([held([0.5]), held([3])].every((b) => wordFits(b, 116))).toBe(true);
   });
 });
 
-/** How high a bay's catch stands: the floor to the top of its sky (beads, or the mound with its jewels). */
 const standing = (t: Targets, b: number) => t.bays[b]!.floor - Math.min(...Array.from(t.bays[b]!.sky.top));
 const oneBay = (n: number, held: number, over: Record<string, unknown> = {}) => {
   const items = world(n);
@@ -85,7 +80,6 @@ group('A2: a bay\'s height is monotone in what it holds', () => {
       const cases: [number, number][] = [[5, 521], [19, 521], [35, 521], [36, 521], [68, 521], [283, 20_000], [379, 521]];
       const hs = cases.map(([held, n]) => standing(oneBay(n, held, { width }), 0));
       for (let k = 1; k < hs.length; k++) expect([width, cases[k]![0], hs[k]! >= hs[k - 1]! - 1e-6]).toEqual([width, cases[k]![0], true]);
-      // 283 of 20,000 (1.4%) stands clear of the tallest bead pile, not at a floor of 10 px.
       expect(hs[5]!).toBeGreaterThan(hs[2]!);
     }
   });
@@ -106,7 +100,6 @@ group('A2: a bay\'s height is monotone in what it holds', () => {
     for (const held of [7, 19, 35]) {
       const t = oneBay(600, held), bay = t.bays[0]!, mine = range(0, held);
       const ys = new Set(mine.map((i) => Math.round(t.y[i]! * 2) / 2));
-      // Not a square lattice: the bead centres do not share a handful of rows and columns.
       const xs = new Set(mine.map((i) => Math.round(t.x[i]! * 2) / 2));
       expect(xs.size + ys.size).toBeGreaterThan(Math.min(held, 8));
       for (const i of mine) {
@@ -114,11 +107,9 @@ group('A2: a bay\'s height is monotone in what it holds', () => {
         expect(t.x[i]! + t.r[i]!).toBeLessThanOrEqual(bay.x1 + 1e-3);
         expect(t.y[i]! + t.r[i]!).toBeLessThanOrEqual(bay.floor + 1e-3);
       }
-      // The dearest rests on the floor against the wire.
       const dear = costliest(mine, t.cost, Float64Array.from(mine.map(() => 0)), 1)[0]!;
       expect(t.x[dear]!).toBeGreaterThan(bay.x1 - 2 * t.r[dear]! - 3);
       expect(t.y[dear]! + t.r[dear]!).toBeGreaterThan(bay.floor - 3);
-      // The pile leans on the wire: the right half holds more beads than the left.
       const midX = (bay.x0 + bay.x1) / 2;
       expect(mine.filter((i) => t.x[i]! > midX).length).toBeGreaterThanOrEqual(mine.filter((i) => t.x[i]! <= midX).length);
     }
@@ -182,7 +173,6 @@ group('A3: crest jewels and the drift\'s profile', () => {
       expect(back).toBeLessThanOrEqual(8);
       expect(crest(body.n - 1)).toBeLessThan(crest(top));
       expect(crest(body.n - 1)).toBeGreaterThan(crest(top) * 0.8);
-      // Not a straight ramp: the crest's slope changes along the dune (concave toe, convex shoulder).
       const q = (u: number) => crest(Math.round(u * (body.n - 1)));
       expect(q(0.1) - q(0)).toBeLessThan(q(0.2) - q(0.1));
       expect(q(0.8) - q(0.7)).toBeLessThan(q(0.6) - q(0.5));
@@ -223,7 +213,6 @@ group('A4: the plate\'s bay', () => {
             expect(t.x[a]! - t.r[a]!).toBeGreaterThanOrEqual(bay.x0 - 1e-3);
             const outline = body.base - crestAt(body, t.y[a]!);
             expect(t.x[a]! + t.r[a]!).toBeLessThanOrEqual(outline + 1e-3);
-            // Touching: the outline (or the wire), or a neighbour within a pixel and a half.
             const onDrift = outline - (t.x[a]! + t.r[a]!) <= 0.6;
             const onMate = jewels.some((b) => b !== a && Math.hypot(t.x[a]! - t.x[b]!, t.y[a]! - t.y[b]!) <= t.r[a]! + t.r[b]! + 1.6);
             expect([heldN, m, a, onDrift || onMate]).toEqual([heldN, m, a, true]);
@@ -248,7 +237,6 @@ group('A4: the plate\'s bay', () => {
     const body = t.strata.find((s) => s.bay === 0)!, crest = (k: number) => body.tops[(body.layers - 1) * body.n + k]!;
     expect(crest(1)).toBeGreaterThanOrEqual(0.25);
     expect(crest(body.n - 2)).toBeGreaterThanOrEqual(0.25);
-    // It spans less than the plate's whole height (the old body ran from the plate's top to below its gutter).
     expect(body.ds * (body.n - 1)).toBeLessThan(t.plate!.gutter + 6 - (t.plate!.top - 6));
   });
 });
@@ -281,7 +269,6 @@ group('A10: compartments at a normal count, and the new-strata zone', () => {
       const items = world(900, { ws: (i) => `ws${i % 7}`, vendor: (i) => (i % 10 < 5 ? 'anthropic' : i % 10 < 8 ? 'openai' : 'google') });
       const t = targets(items, { arrange });
       const kept = range(0, 900).filter((i) => t.f[i]! & FIELD);
-      // Rows alternate their offset: the x positions of row 0 and row 1 in one compartment differ by half a pitch.
       const byRow = new Map<number, number[]>();
       for (const i of kept) { const y = Math.round(t.y[i]! * 10) / 10; byRow.set(y, [...(byRow.get(y) ?? []), t.x[i]!]); }
       const rows = [...byRow.keys()].sort((a, b) => b - a);
@@ -292,7 +279,6 @@ group('A10: compartments at a normal count, and the new-strata zone', () => {
         const i = kept[a]!, j = kept[b]!;
         expect(Math.hypot(t.x[i]! - t.x[j]!, t.y[i]! - t.y[j]!)).toBeGreaterThanOrEqual(t.r[i]! + t.r[j]! - 1e-3);
       }
-      // Dense (over 1,200): the grid stands as it was, every row at one x per column.
       const dense = targets(world(3000, { ws: (i) => `ws${i % 7}` }), { arrange });
       const d0 = range(0, 3000).filter((i) => dense.f[i]! & FIELD).map((i) => ((dense.x[i]! - dense.clock!.x0) / dense.pitch) % 1);
       expect(Math.max(...d0) - Math.min(...d0)).toBeLessThan(1e-3);
@@ -307,10 +293,8 @@ group('A10: compartments at a normal count, and the new-strata zone', () => {
     const fresh = table.bins.find((b) => b.token === '+new')!;
     expect(fresh.label).toBe('new');
     expect(fresh.x).toBe(t.freshX);
-    // It never runs into the last compartment's name.
     const prev = comps.at(-1)!;
     if (fresh.label !== '') expect(fresh.x).toBeGreaterThanOrEqual(prev.x + prev.label.length * 7.5 + 10 - 1e-6);
-    // Nothing held lands there: no label.
     const none = lay(items, { arrange: 'ws' }).table;
     expect(none.bins.some((b) => b.token === '+new')).toBe(false);
   });
@@ -330,7 +314,6 @@ group('A7: the dense pan\'s jewels float just above the ridge and follow it', ()
         airs.push(air);
         expect(Math.abs(t.x[i]! - xOf(k, items[i]!.at))).toBeLessThanOrEqual(12.5);
       }
-      // Not a band at the top of the field: most within the lift (about 30 px) of the ridge under them.
       airs.sort((a, b) => a - b);
       expect(airs[Math.floor(airs.length * 0.8)]!).toBeLessThanOrEqual(30);
       for (let a = 0; a < jewels.length; a++) for (let b = a + 1; b < jewels.length; b++) {

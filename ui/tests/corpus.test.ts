@@ -4,7 +4,6 @@ import { agentParents, configure, kinOf, loadCorpus, nearTo, seedCorpus, sifted,
 const at = (iso: string) => Date.parse(iso);
 const NOW = at('2026-11-28T12:00:00Z');
 
-// One sub-agent (c1) of one parent (p1), an unpriced fork (f1) of p1, a root with nothing (r1).
 const raw = [
   { id: 'p1', workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', prompts: 2, tokens: 1000, cost: 1, tags: [], branch: 'main', error_count: 1, tool_calls: { 'file.edit': 2 }, tool_errors: { 'file.edit': 1 }, tool_tags: {} },
   { id: 'c1', workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: '2026-11-20T10:05:00Z', ended_at: '2026-11-20T10:09:00Z', prompts: 1, tokens: 500, cost: 0.5, tags: [], parent_id: 'p1', agent_type: 'Explore', agent_description: 'Survey the adapters', links: [{ kind: 'subagent', parent_id: 'p1' }] },
@@ -44,7 +43,6 @@ group('what lineage, timing and economy add to a conversation', () => {
     expect(f).toMatchObject({ parent: 'p1', kin: 'fork' });
     expect(r).toMatchObject({ parent: '', kin: '' });
     for (const link of ['resume', 'branch']) expect(toConversation({ id: 'x', links: [{ kind: link, parent_id: 'p' }] }).kin).toBe('fork');
-    // A forked sub-agent (both links) is a sub-agent.
     expect(toConversation({ id: 'x', links: [{ kind: 'subagent', parent_id: 'p' }, { kind: 'fork', parent_id: 'p' }] }).kin).toBe('subagent');
   });
 
@@ -52,7 +50,6 @@ group('what lineage, timing and economy add to a conversation', () => {
     const [p, c] = raw.map(toConversation);
     expect(c!.ended).toBe(at('2026-11-20T10:09:00Z'));
     expect(p).toMatchObject({ branch: 'main', errors: 1, tools: { 'file.edit': 2 }, toolErrors: { 'file.edit': 1 }, toolTags: {} });
-    // Without ended_at a conversation ends when it began.
     expect(p!.ended).toBe(p!.at);
   });
 
@@ -72,7 +69,6 @@ group('what lineage, timing and economy add to a conversation', () => {
       input: 1000, cacheRead: 800, cacheWrite5m: 100, cacheWrite1h: 20, cacheWriteOther: 30, output: 50, reasoning: 0,
       cost: 2.5, costUncached: 0.1, costCacheRead: 0.4, costCacheWrite: 0.5, costOutput: 1.5, dividend: 9,
     });
-    // No tiers: every write is untiered. Reasoning present. Unpriced: dollars null, never 0.
     expect(toConversation({
       id: 'u', cost: null, input_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 7, cache_creation_5m_tokens: null, cache_creation_1h_tokens: null,
       output_tokens: 4, reasoning_tokens: 3, cost_uncached_input: null, cost_cache_read: null, cost_cache_write: null, cost_output: null, cache_dividend: null,
@@ -121,7 +117,6 @@ group('the mesh of meaning asks the server once, when it is committed', () => {
     expect(near.scores.get('r1')).toBe(0.71);
     expect(near.words).toBe(false);
 
-    // Kept for the session by its text: the same mesh, another stack, asks nothing more.
     await sifted('~migration plan|ws:siftd', '', NOW, 0);
     await sifted('ws:siftd|~migration plan', 'x', NOW, 0);
     expect(searches()).toHaveLength(1);

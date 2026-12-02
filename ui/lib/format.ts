@@ -1,5 +1,3 @@
-// Formatting without the clock: every instant is an argument, and a date is
-// shifted by the viewer's offset and read as UTC, so tests are deterministic.
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DAY = 86_400_000;

@@ -1,9 +1,3 @@
-// What a sift writes for the field, kept in module state and keyed by a
-// sequence number. The sift source writes one `Targets` per answer (every grain,
-// where it rests and how it looks, plus the screens, the solid rectangles and
-// the clock), and answers only its `seq`; the view passes that number to the
-// canvases, and the draw looks it up here. Nothing per grain crosses the view.
-//
 // The ring matters: a source is asked for drafts the view may never commit,
 // and the draw must follow the answer the view committed, not the latest one
 // computed.

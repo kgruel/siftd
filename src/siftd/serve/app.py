@@ -254,7 +254,6 @@ def create_app(
     if ui_dir is not None:
         from siftd.serve.ui_static import create_ui_handlers
 
-        # One owner for "/": the prebuilt UI's shell replaces the htmx one.
         route_handlers = [h for h in route_handlers if h is not ui_shell]
         route_handlers.extend(create_ui_handlers(ui_dir))
 
@@ -309,8 +308,5 @@ def create_app(
         },
         middleware=middleware,
         request_max_body_size=request_max_body_size,
-        # The conversation list is megabytes of repeated key names (23 MB becomes
-        # ~4 MB at level 1 for ~0.15 s of CPU); only a client that sends
-        # Accept-Encoding: gzip gets it, and bodies under 500 bytes are left alone.
         compression_config=CompressionConfig(backend="gzip", gzip_compress_level=1),
     )

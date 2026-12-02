@@ -8,7 +8,6 @@ const usage = (over: Partial<Usage> = {}): Usage => ({
 });
 const text = (parts: Part[]) => parts.map((p) => p.text).join('');
 
-// One priced conversation and one unpriced one.
 const priced = usage({
   input: 1000, cacheRead: 800, cacheWrite5m: 100, cacheWrite1h: 50, output: 200, reasoning: 50,
   cost: 10, costUncached: 1, costCacheRead: 0.8, costCacheWrite: 3, costOutput: 5.2, dividend: 6,
@@ -21,7 +20,7 @@ test('weigh sums tokens, uncached and shares', () => {
   expect(mixed.output).toBe(300);
   expect(mixed.tokens).toBe(1800);
   expect(mixed.cacheRead).toBe(1200);
-  expect(mixed.uncached).toBe(50 + 80); // 1000-800-150, 500-400-20
+  expect(mixed.uncached).toBe(50 + 80);
   expect(mixed.writeOther).toBe(20);
   expect(mixed.reasoning).toBe(80);
   expect(mixed.hitShare).toBeCloseTo(0.8);
@@ -42,13 +41,11 @@ test('a mixed set never prices the unpriced part', () => {
   expect(mixed.paid).toBe(10);
   expect(mixed.dividend).toBe(6);
   expect(mixed.full).toBe(16);
-  // Dollars are the priced conversation's alone: cache read 0.8, none from the unpriced 400 tokens.
   const read = mixed.kinds.find((k) => k.key === 'cacheRead')!;
   expect(read.dollars).toBeCloseTo(0.8);
   expect(read.pricedTokens).toBe(800);
   expect(read.tokens).toBe(1200);
   expect(mixed.kinds.find((k) => k.key === 'writeOther')!.dollars).toBe(0);
-  // The write price splits by tiers: 100 and 50 of 150.
   expect(mixed.kinds.find((k) => k.key === 'write5m')!.dollars).toBeCloseTo(2);
   expect(mixed.kinds.find((k) => k.key === 'write1h')!.dollars).toBeCloseTo(1);
 });
@@ -134,7 +131,6 @@ test('ledger: both bars fill the width, gap and stub included', () => {
   expect(sumW(L.kinds.map((k) => k.dollars))).toBeCloseTo(L.pricedWidth);
   expect(L.pricedWidth + L.gap).toBeCloseTo(L.stub.x);
   expect(L.stub).toMatchObject({ tokens: 600, conversations: 1, hatch: 'dashed', label: '–' });
-  // Contiguous, in order.
   let x = 0;
   for (const k of L.kinds) { expect(k.tokens.x).toBeCloseTo(x); x += k.tokens.w; }
   x = 0;
@@ -146,7 +142,6 @@ test('ledger: a band joins a kind to itself', () => {
   for (const k of L.kinds) {
     expect(k.band).toEqual({ t0: k.tokens.x, t1: k.tokens.x + k.tokens.w, b0: k.dollars.x, b1: k.dollars.x + k.dollars.w });
   }
-  // Cache read is the widest on tokens and much narrower in dollars.
   const read = L.kinds[0]!;
   expect(read.tokens.w / L.pricedWidth).toBeCloseTo(800 / 1200);
   expect(read.dollars.w / L.pricedWidth).toBeCloseTo(0.8 / 10);

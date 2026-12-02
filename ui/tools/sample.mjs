@@ -14,7 +14,6 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// playwright-core comes from the Exact checkout: EXACT, else the sibling checkout beside the repository.
 const exactDir = process.env.EXACT ?? resolve(fileURLToPath(new URL('.', import.meta.url)), '../../../exact');
 const playwright = resolve(exactDir, 'node_modules/playwright-core/index.mjs');
 if (!existsSync(playwright)) {
@@ -96,10 +95,8 @@ try {
 process.exit(exit);
 
 async function sample(page, opts, errors) {
-  // The recorder: one sample per frame; watched elements are evenly spread through the match list.
   await page.evaluate(({ watch, max, canvas, list }) => {
     const rec = (window.__rec = { frames: [], keys: [], stop: false, inputs: [], adv: [], listAt: [] });
-    // Capture phase, trusted events only: the page's own clock stamps the input, not the driver.
     for (const type of ['keydown', 'pointerdown', 'pointerup', 'click']) {
       addEventListener(type, (e) => { if (e.isTrusted) rec.inputs.push([type, performance.now()]); }, true);
     }
@@ -140,7 +137,7 @@ async function sample(page, opts, errors) {
   }, { watch: opts.watch ?? '', max: opts.watchMax, canvas: !!opts.canvas, list: opts.list });
 
   const now = () => page.evaluate(() => performance.now());
-  let started = await now(); // before the last action: only inputs after it count for time zero
+  let started = await now();
   for (const spec of opts.do) {
     const [verb, ...rest] = spec.split(':');
     const arg = rest.join(':');
@@ -161,7 +158,6 @@ async function sample(page, opts, errors) {
         case 'hover': started = await now(); await page.locator(sel(arg)).first().hover({ timeout: TIMEOUT }); break;
         case 'mouse': { const [x, y] = arg.split(':').map(Number); started = await now(); await page.mouse.move(x, y); break; }
         case 'drag': {
-          // drag:x0:y0:x1:y1:ms : a mouse drag, a move a frame.
           const [x0, y0, x1, y1, ms] = arg.split(':').map(Number);
           await page.mouse.move(x0, y0);
           started = await now();
@@ -181,7 +177,6 @@ async function sample(page, opts, errors) {
     }
   }
   await page.waitForTimeout(opts.ms);
-  // A further second at rest: an idle field makes no draws and no frame callbacks.
   const idle = opts.canvas ? await page.evaluate(async () => {
     const st = () => globalThis.exact.canvas2dState().filter((c) => c.surface.startsWith('field')).reduce((n, c) => n + c.draws, 0);
     const d0 = st(), a0 = window.__rec.adv.length;
@@ -191,9 +186,6 @@ async function sample(page, opts, errors) {
   const data = await page.evaluate(() => { window.__rec.stop = true; return { frames: window.__rec.frames, keys: window.__rec.keys, inputs: window.__rec.inputs, adv: window.__rec.adv, listAt: window.__rec.listAt }; }).catch(() => null);
   if (!data) fail('page navigated away; cannot read the recording (a goto action must be the last action or wait before sampling)');
 
-  // ---- analysis ----
-  // Time zero: the last trusted input of the last action, by the page's clock; with no input
-  // (wait, hover, goto) the action's start.
   const mine = data.inputs.filter(([, t]) => t >= started);
   const lastDown = [...mine].reverse().find(([k]) => k === 'keydown' || k === 'pointerdown');
   const zero = opts.do.at(-1)?.startsWith('drag') ? mine.find(([k]) => k === 'pointerdown') : lastDown ?? mine.at(-1);
@@ -202,7 +194,7 @@ async function sample(page, opts, errors) {
   const frames = data.frames;
   const dts = frames.slice(1).map((f, i) => f.t - frames[i].t).sort((a, b) => a - b);
   const qd = (p) => (dts.length ? dts[Math.min(dts.length - 1, Math.floor(p * dts.length))] : 0);
-  const distinct = (vals) => new Set(vals.map((v) => Math.round(v * 2) / 2)).size; // half-pixel buckets
+  const distinct = (vals) => new Set(vals.map((v) => Math.round(v * 2) / 2)).size;
   const count = data.keys.length;
   const watched = [];
   let lastMove = 0;
@@ -228,7 +220,6 @@ async function sample(page, opts, errors) {
       distinctOpacity: new Set(rows.map(([, v]) => Math.round(v[4] * 100) / 100)).size, travel: r1(travel), firstMoveMs: first === null ? null : Math.round(first), lastMoveMs: last === null ? null : Math.round(last), run: best, verdict });
   }
 
-  // The canvas: the motion window is from the input to the last frame a field canvas asked for.
   let canvas = null;
   if (opts.canvas) {
     const after = frames.filter((f) => f.t >= lastAction);
@@ -294,16 +285,12 @@ async function sample(page, opts, errors) {
   if (opts.json) writeFileSync(opts.json, JSON.stringify({ ...summary, raw: data }, null, 1));
 }
 
-// What one pointer move over the field costs the main thread, from a Chrome trace: every
-// task in a window of one move a frame, less a control that sends the same events where
-// nothing listens (the page's root element).
 async function pointerCost(page, browser, opts) {
   const frames = opts.frames ?? 90;
   const box = await page.evaluate(() => {
     const t = document.querySelector('[data-testid="table"]').getBoundingClientRect();
     return { x: t.x, y: t.y, w: t.width };
   });
-  // A sweep across the field band (table y 128..288), one point a frame.
   const pts = Array.from({ length: frames }, (_, i) => [box.x + 260 + ((i * 11) % Math.max(200, box.w - 320)), box.y + 140 + ((i * 7) % 140)]);
   async function window_(moving) {
     await browser.startTracing(page, { categories: ['devtools.timeline', 'disabled-by-default-devtools.timeline'] });

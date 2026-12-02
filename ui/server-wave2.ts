@@ -1,18 +1,3 @@
-// Wave 2's routes for ui/server.ts (the journeys' stand-in): `/api/v1/atlas`, `/conversations/:id/related`,
-// `/conversations/:id/files`, and `turn_metrics` plus `tags` on the detail under `visible=metrics`. Kept in a file
-// of its own so ui/server.ts changes only by an import, route entries and one line in the detail route.
-// The shapes are those of ui/target/wave2/direction.md ("The wire"); the generators are tools/standin-atlas.ts and
-// tools/standin-detail.ts, shared with the 20,000 stand-in. Nothing here ships.
-//
-// What the five rows (and the bulk rows of `POST /__fixture`) show, so the journeys can count on it:
-//   01A  a 14-minute turn, a failed run (the pytest call), a change of model at its last turn, a spike of cost, a swarm
-//        (its turn 0 sends 9 sub-agent calls; the narrative's three calls are all the fixture records, so the row's
-//        `tool_calls` reads 12), and every `shell:*` tag the fixture's commands earn;
-//   01C  a compaction: its second turn's context falls to a summary;
-//   01D  unpriced (every cost null; its own cost is null);
-//   01E  billed by the session (`cost_basis: "session"`, every cost null);
-//   01B, 01E (codex) record no file calls: `coverage.recorded` is false.
-// `POST /__index {"on": false}` takes the index away (the atlas answers `no_index`), `{"on": true}` puts it back.
 import { atlasHandlers, type AtlasConv } from './tools/standin-atlas.ts';
 import { buildFiles, shellTagOf, turnMetrics, type FileTouch, type TurnSkel } from './tools/standin-detail.ts';
 
@@ -98,14 +83,11 @@ export function wave2(host: Host) {
         return host.send({ on: index.on });
       },
     },
-    /** `visible=metrics` on the detail: `turn_metrics` over every turn, and `tags` on each tool_call block. */
     async withMetrics(c: Fx, q: URLSearchParams, res: Response): Promise<Response> {
       if (!res.ok || !(q.get('visible') ?? '').split(',').map((s) => s.trim()).includes('metrics')) return res;
       const body: any = await res.json();
       const all = host.turnsOf(c);
       const calls = new Map(all.flatMap((t) => t.calls).map((k) => [k.id, k] as const));
-      // A turn is known by its stamp (a window sends some turns only); a collapsed run (no id) carries the union of
-      // its calls' tags, sorted, as the real route's does.
       const byStamp = new Map(all.map((_, t) => [host.stamp(c, t), t] as const));
       for (const turn of body.conversation?.turns ?? []) for (const b of turn.narrative ?? []) {
         if (b.type !== 'tool_call') continue;
@@ -115,7 +97,6 @@ export function wave2(host: Host) {
           b.tags = [...new Set(run.flatMap((k) => tagsOf(c, k)))].sort();
         }
       }
-      // Inside the conversation, where the real route puts it (src/siftd/serialization: the director's ruling on the wire).
       if (body.conversation) body.conversation.turn_metrics = metricsOf(c);
       return host.send(body);
     },

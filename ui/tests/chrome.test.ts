@@ -1,9 +1,3 @@
-// The chrome's proofs (ui/README.md "Identity", "The chrome"): every pressable thing in the bar,
-// the stage's head, the bays, the tray and the ribbon is a boxed key that travels and drops its
-// travel under reduced motion; the chrome never wears a lab's ore and keeps no rounded platform
-// controls or system symbols; the pixel glyphs sit on the stamp face's grid; the pairs the chrome adds
-// read (APCA); and the bar's count keeps the room of the most it can be. Read from the contracts,
-// app.tamber and the font files.
 import { describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -13,7 +7,6 @@ const UI = join(import.meta.dir, '..');
 const read = (p: string) => readFileSync(join(UI, p), 'utf8');
 const app = read('app.contract'), parts = read('parts.contract');
 
-/** A component's whole block, from its `component` line to the next top-level declaration. */
 function block(src: string, name: string): string {
   const at = src.indexOf(`\ncomponent ${name}\n`);
   if (at < 0) throw new Error(`no component ${name}`);
@@ -22,14 +15,12 @@ function block(src: string, name: string): string {
   return end < 0 ? rest : rest.slice(0, end + 1);
 }
 
-/** app.tamber's tokens: name to [Day, Night]. */
 function tokens(): Record<string, [string, string]> {
   const out: Record<string, [string, string]> = {};
   for (const m of read('app.tamber').matchAll(/^\s*([\w.]+) = light-dark\((#[0-9a-f]{6}), (#[0-9a-f]{6})\)/gm)) out[m[1]!] = [m[2]!, m[3]!];
   return out;
 }
 
-// APCA 0.0.98G-4g, as tests/identity.test.ts has it (that file's tests would run twice if it were imported).
 const sRGBtoY = (hex: string) => {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) as [number, number, number];
   return 0.2126729 * r ** 2.4 + 0.7151522 * g ** 2.4 + 0.072175 * b ** 2.4;
@@ -44,8 +35,6 @@ function apcaLc(text: string, background: string): number {
 }
 
 const KEYS = ['KeyButton', 'KeySwitch', 'KeyPick', 'KeyOpen', 'KeyLink'];
-// Keys whose press starts a heavy redraw keep no pointer state (a pointer edge that sets state delayed the lift's
-// list redraw by about 10 ms at 20,000): their press is `:active`'s scale, and only a latch moves them.
 const HEAVY = ['KeyGlyph', 'KeyGlyphSwitch', 'KeyAim', 'HopperKey'];
 
 group('the boxed keys', () => {
@@ -75,8 +64,6 @@ group('the boxed keys', () => {
     expect(style).toContain('height=24');
     expect(style).toContain('min-width=24');
     for (const name of ['KeyGlyph', 'KeyGlyphSwitch', 'KeyAim']) expect([name, block(parts, name).includes('width=24 padding=0')]).toEqual([name, true]);
-    // The hopper's key is taller (a stamp over its count) and as wide as its count needs (K1): `21,094` is six figures
-    // of 7.8 px in Martian Mono 12, wider than the 44 px it had.
     expect(block(app, 'HopperKey')).toMatch(/width=hopperKeyW\(total\) height=\(tall \? 38 : 34\)/);
   });
 
@@ -86,7 +73,6 @@ group('the boxed keys', () => {
     expect(fn).toContain('["a word", "in:name", "via:service", "by:lab", "#label", "7d", "$>5"].slice(0, n).join(", ")');
     expect(fn).toContain('.filter(h => w <= 0 or monoW(h, 14) + 12 <= w)');
     expect(fn).not.toContain('…');
-    // The rule, at the field's widths measured at 1440 and 1280 (Martian Mono 14: 9.1 px a letter).
     const EX = ['a word', 'in:name', 'via:service', 'by:lab', '#label', '7d', '$>5'];
     const hint = (w: number) => [7, 6, 5, 4, 3, 2, 1].map((n) => EX.slice(0, n).join(', ')).find((h) => Math.ceil(h.length * 0.65 * 14) + 12 <= w) ?? '';
     expect(hint(1200)).toBe(EX.join(', '));
@@ -95,19 +81,15 @@ group('the boxed keys', () => {
 
   test('the hopper\'s count fits its key at any count, and its column holds the key (K1): 21,094 and 1,000,000', async () => {
     const { hopperKeyW, hopperOf, HOPPER } = await import('../lib/table');
-    // The contract's rule and the table's are one rule.
     expect(app).toContain('fn hopperKeyW(total: number): number = max(44, monoW(grouped(total), 12) + 9)');
     expect(block(app, 'MeshRibbon')).toContain('column flex="none" width=max(56, hopperKeyW(total) + 12)');
     expect(app).toContain('width=geo.hopper box-sizing="border-box" align-items="center"');
-    // The figure as the key shows it (parts.contract `grouped`), 0.65 em a figure at 12 px, inside two 1.5 px borders.
     const shown = (n: number) => (n < 10_000 || n >= 1_000_000 ? `${n}` : n.toLocaleString('en-US'));
     for (const n of [590, 9_999, 20_000, 21_094, 999_999, 1_000_000]) {
       const figure = shown(n).length * 0.65 * 12;
       expect([n, hopperKeyW(n) - 3 - figure >= 6]).toEqual([n, true]);
-      // The column holds the key and its 2 px shadow with room at both sides.
       expect([n, hopperOf(n) - hopperKeyW(n) >= 12]).toEqual([n, true]);
     }
-    // Under 10,000 nothing moves: the key 44 and the hopper 56, as before.
     expect([hopperKeyW(590), hopperOf(590), hopperKeyW(9_999), hopperOf(9_999)]).toEqual([44, HOPPER, 44, HOPPER]);
     expect([hopperKeyW(21_094), hopperOf(21_094), hopperKeyW(1_000_000), hopperOf(1_000_000)]).toEqual([56, 68, 64, 76]);
   });
@@ -115,7 +97,6 @@ group('the boxed keys', () => {
   test('each pressable in the chrome is one of the keys, so none is a flat stamp or a rounded platform button', () => {
     expect(app).not.toContain('buttonStyle="bordered"');
     expect(app).not.toContain('image "symbol:');
-    // The arrangement, the faces, the bays' turn and lift, the hints, the tray, the ribbon and the help, by their testIds.
     for (const tid of ['tid="arrange-when"', 'tid="arrange-plate"', 'tid="arrange-ws"', 'tid="arrange-via"', 'tid="arrange-by"', 'tid="face-pan"', 'tid="face-assay"',
       'tid=`mesh-${m.n}-flip`', 'tid=`mesh-${m.n}-lift`', 'tid=`mesh-${m.n}-look`', 'tid=`hint-${h.token}`', 'tid="tray-flip"', 'tid="tray-shut"', 'tid="help"', 'tid="sound"', 'tid="legend-shut"', 'tid="retry"'])
       expect([tid, app.includes(tid)]).toEqual([tid, true]);
@@ -142,14 +123,11 @@ group('the director\'s rulings', () => {
     const bar = app.slice(app.indexOf('testId="wordmark"'), app.indexOf('// The well you pour into'));
     expect(bar).toContain('KeyLink(label="pan", href=(path("home") + query), tid="face-pan", current=(not weighing and not carding and not lost and not mapping and not fromAtlas)');
     expect(bar).toContain('KeyLink(label="assay", href=(path("assay") + query), tid="face-assay", current=(weighing or carding)');
-    // The atlas is wide only, and latched in a conversation opened from it.
     expect(bar).toMatch(/if wide\n\s+KeyLink\(label="atlas", href=\(path\("atlas"\) \+ query\), tid="face-atlas", current=\(mapping or fromAtlas\)/);
-    // Once, in the bar (which every route draws), and nowhere else.
     expect(app.match(/tid="face-pan"/g)?.length).toBe(1);
     expect(app.match(/tid="face-atlas"/g)?.length).toBe(1);
     expect(block(app, 'PanTally')).not.toContain('KeyLink');
     expect(block(app, 'PanHead')).not.toContain('KeyLink');
-    // From a conversation the pan is Escape's way back: the row that was open is selected.
     const follow = app.slice(app.indexOf('  action follow(url: string)'), app.indexOf('  action openSelected'));
     expect(follow).toMatch(/if reading\n\s+sel = sieve\.openAt/);
   });
@@ -174,10 +152,8 @@ group('the director\'s rulings', () => {
   });
 
   test('nothing a person reads to act depends on the stamp\'s size: keys are 24 high, a stamp face sits in padding, never a fixed line', () => {
-    // A key's face grows with its stamp inside a 24 px box (the hopper's 34 to 38); a nameplate is sized by padding.
     expect(app).not.toMatch(/class=(Stamp|Tag)[^\n]*\bheight=\d/);
     expect(parts).not.toMatch(/class=(Stamp|Tag)[^\n]*\bheight=\d/);
-    // The plate and its keys end above BAY_TOP with room for a 12 px stamp line.
     expect(app).toContain('column padding="4px 14px 0 5px" gap=4 align-items="stretch"');
   });
 
@@ -224,7 +200,6 @@ group('the chrome\'s material', () => {
     expect(block(parts, 'Rivets').match(/width=2 height=2/g)?.length).toBe(4);
     expect(app).toContain('Rivets(tone=(tray == m.key ? "kept" : "ink.faint"))');
     expect(app).toContain('border="1.5px dashed var(--kept.ink)" border-radius=2 aria-label="Add a mesh" testId="slot-plate"');
-    // Not boxed (a box beside keys reads as one more key): a 3 px pyrite rule says it is the open one.
     expect(block(app, 'TrayFront')).toContain('box-shadow="inset 3px 0 0 var(--kept)"');
     expect(block(app, 'TrayFront')).not.toContain('Rivets(');
   });
@@ -232,19 +207,13 @@ group('the chrome\'s material', () => {
   test('the pairs the chrome adds read: stamps on a recess and on pyrite, the die\'s letters, and the open plate', () => {
     const T = tokens();
     for (const i of [0, 1]) {
-      // A stamp a person must read on `sunk` (the well's hints, the flush hopper) is ink.soft (direction.md rulings).
       expect(Math.abs(apcaLc(T['ink.soft']![i], T.sunk![i]))).toBeGreaterThanOrEqual(60);
-      // The die: key.on.ink letters on key.on at rest (page on ink by Day, chalk on the structural blue by
-      // Night), page letters on kept.ink while a draft is live.
       expect(Math.abs(apcaLc(T['key.on.ink']![i], T['key.on']![i]))).toBeGreaterThanOrEqual(i === 0 ? 75 : 60);
       expect(Math.abs(apcaLc(T.page![i], T['kept.ink']![i]))).toBeGreaterThanOrEqual(60);
-      // The open plate and the picked hint: kept.ink stamps and ink values on kept.wash.
       expect(Math.abs(apcaLc(T['kept.ink']![i], T['kept.wash']![i]))).toBeGreaterThanOrEqual(60);
       expect(Math.abs(apcaLc(T.ink![i], T['kept.wash']![i]))).toBeGreaterThanOrEqual(75);
-      // The bar's count: kept, a large numeral, on page.
       expect(Math.abs(apcaLc(T.kept![i], T.page![i]))).toBeGreaterThanOrEqual(45);
     }
-    // A stamp on sunk in the chrome is never ink.mute (Lc 58 by Day).
     expect(Math.abs(apcaLc(T['ink.mute']![0], T.sunk![0]))).toBeLessThan(60);
     const well = block(app, 'Well');
     expect(well).toContain('testId="field"');
@@ -276,30 +245,23 @@ group('the list\'s edges', () => {
 group('the bar', () => {
   test('below 900 px the bar is two rows, so the well keeps its room: the mark, the faces, help and the count; then the well at full width', () => {
     const bar = app.slice(app.indexOf('      header appearance="none"'), app.indexOf('// Said, not shown'));
-    // Its heights are the ones lib/table.ts lays the table under.
     expect(bar).toContain(`height=(wide ? ${BAR} : ${BAR_NARROW})`);
     expect(bar).toContain('flex-direction=(wide ? "row" : "column")');
-    // One well, written once (a component), in the row on a wide window and as the second row on a narrow one.
     const wells = [...bar.matchAll(/Well\(([^\n]*)\)/g)].map((m) => m[1]!);
     expect(wells.length).toBe(2);
     expect(wells[0]).toContain('wide=true');
     expect(wells[1]).toContain('wide=false');
-    // The wordmark, the faces, help and the count stand in the first row on every window.
     const second = bar.indexOf('if not wide\n          Well(');
     for (const tid of ['testId="wordmark"', 'tid="face-pan"', 'tid="face-assay"', 'tid="help"', 'testId="kept"']) expect([tid, bar.indexOf(tid) > 0 && bar.indexOf(tid) < second]).toEqual([tid, true]);
     expect(bar).toContain('text "siftd" class=Display font-size=(wide ? 21 : 19)');
-    // The help card opens under the bar, whichever it is.
     expect(block(app, 'Legend')).toContain(`top=(wide ? ${BAR + 6} : ${BAR_NARROW + 6})`);
   });
 
   test('the count keeps the room of the most it can be: Syne\'s tabular figures, kerning off, less 0.03 em tracking', () => {
-    // Syne's own figures are proportional (a 1 is 0.39 em, a 0 0.738) and some pairs kern; its `tnum` figures
-    // share one advance, read here from its GSUB and hmtx, so the room is digits x (advance - 0.03 em).
     const font = readFileSync(join(UI, 'assets', 'fonts', 'Syne-Bold.ttf'));
     const tabular = figureAdvances(font, 'tnum');
     expect(new Set(tabular).size).toBe(1);
     const em = tabular[0]! - 0.03;
-    // Above 9,999 the figure is grouped: each comma (kerning off, tracked) adds its own advance.
     const comma = figureAdvances(font, 'tnum', ',')[0]! - 0.03;
     const count = app.slice(app.indexOf('text grouped(sieve.kept) class=Display'), app.indexOf('testId="kept"'));
     expect(count).toContain(`font-feature-settings="'kern' 0"`);
@@ -318,23 +280,15 @@ group('the bar', () => {
     expect(app).toContain('animation=(still or strikes == 0 ? "none" : `${strikes % 2 == 0 ? "strike" : "strikeAgain"} 170ms');
     for (const k of ['strike', 'strikeAgain']) expect(app).toMatch(new RegExp(`keyframes ${k}\\n  35% translate="1px 1px" background-color="kept"`));
     for (const k of ['cool', 'coolAgain']) expect(app).toMatch(new RegExp(`keyframes ${k}\\n  from border-color="kept" background-color="kept.wash"`));
-    // Standing and turning over strike; nothing waits for it (the stack is set in the same action).
     const stand = app.slice(app.indexOf('  action stand(written: string)'), app.indexOf('  action strike(key: string)'));
     expect(stand.match(/strike\(token\)\n\s+setStack/g)?.length).toBe(2);
     expect(app).toMatch(/strike\(key\.startsWith\("-"\) \? key\.slice\(1\) : `-\$\{key\}`\)\n\s+setStack/);
-    // No timer ends a strike: a state change in the middle of a flight splits the field's step (and the
-    // journeys' clock jump past MAX_DT) and the grains land late. The cooling is CSS alone; `struck` is let
-    // go only when the bays unmount, so a plate mounted again does not cool twice.
     expect(app).not.toMatch(/task \w+ when struck/);
     const follow = app.slice(app.indexOf('  action follow(url: string)'), app.indexOf('  action openSelected'));
     expect(follow).toContain('struck = ""');
   });
 });
 
-/**
- * The advances of the figures 0 to 9, in em, from a TrueType font's cmap (format 4) and hmtx; with
- * `feature`, after that feature's single substitutions in GSUB (`tnum`: the tabular figures).
- */
 function figureAdvances(buf: Buffer, feature = '', chars = '0123456789'): number[] {
   const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const u16 = (at: number) => v.getUint16(at);
@@ -356,7 +310,6 @@ function figureAdvances(buf: Buffer, feature = '', chars = '0123456789'): number
     }
     return 0;
   };
-  // GSUB: the feature's lookups, each a single substitution (type 1) over a coverage table.
   const substitute = (g: number) => {
     const gsub = tables.get('GSUB');
     if (feature === '' || gsub === undefined) return g;

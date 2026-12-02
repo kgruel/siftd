@@ -1,23 +1,9 @@
-// The Session X-Ray (the Reader, `/c/:id`, XRAY latched): the log of one bore, run down the same hole as
-// its drill core: tracks on the core's own depth axis, each under a log header, formation tops ruled across
-// them, one pyrite cursor crossing them all; and the bore's papers (files, related, the swarm).
-//
-// It stands in the Reader's slot, which only the wide Reader fills (app.contract), so it is compiled once, and
-// it takes the rail's place exactly: the list gives way, the log's frame is the rail's frame (its width, its
-// rule down the right), and the core's tray and the slab beside it do not move by a pixel. Its depth box is the
-// core's: the tray's top to its core's inner top (`LOG.head` in lib/xray.ts) above it, the core's foot below.
-// Nothing in it reads as a chart: each track is an instrument's, under a real log header (name, unit, the two
-// ends of its scale, a sample of its line), in ink by Day and chalk by Night; no lab's ore on a curve, and pyrite
-// only for the cursor.
 use Transcript, XRayView, FilesView, RelatedView, SwarmView from "./shapes.contract"
 use Stamp, Fact, Meta, KeyName, KeyButton, Slab, Key, grouped from "./parts.contract"
 use Mark from "./marks.contract"
 
-// A failure: the core's cross-hatched notch (reader.contract `failHatch`).
 fn notchHatch(ink: string): string = `repeating-linear-gradient(45deg, ${ink} 0 1px, transparent 1px 3px), repeating-linear-gradient(-45deg, ${ink} 0 1px, transparent 1px 3px)`
 
-// A track's header block: from 22 px down the header band to the track's own top rule, its sides the track's, its
-// stamped lines (name and unit; the scales) on the tray header's lines (28 and 42 px down) and one more (54).
 style HeadBox
   position="absolute"
   top=22
@@ -26,55 +12,39 @@ style HeadBox
   border="1px solid var(--line.strong)"
   border-bottom="none"
 
-// What a header block holds, on the stamped lines: 28 px down the band, then 42 and 54.
 style HeadIn
   position="absolute"
   top=5
   bottom=0
 
-// The turn at a depth `y` (px down the depth box): the last whose band starts above it.
 fn turnAtDepth(edge: number[], y: number): number = max(0, min(edge.length - 1, edge.filter(e => e <= y).length - 1))
 
-// The families' column codes, in lib/transcript.ts `FAMILIES` order (lib/xray.ts `FAMILY_CODES`).
 fn familyCodes(): string[] = ["rn", "rd", "ed", "sr", "fe", "dl", "ot"]
 
 component XRay
   props
-    // XRAY latched. The conversation as the Reader has it.
     open: bool
     script: Transcript
-    // The log (lib/xray.ts: `turn_metrics` drawn for the depth box), the files it touched, its neighbours by
-    // meaning: each `none` when the server has not got them, never zeros.
     xray: XRayView
     files: FilesView
     related: RelatedView
-    // The turn you are on (the core's pyrite line), the turn under the pointer on the log (-1 none), a scrub held.
     turnAt: number
     aim: number
     down: bool
-    // The papers open (files, related, swarm), as a comma list.
     papers: string
     still: bool
     dark: bool
-    // The rail's width and the table's gutter (lib/table.ts): the log's frame is the rail's.
     railW: number
     pad: number
-    // `toTurn(i)` goes to a turn at once (a scrub step); `togglePaper(name)` opens or shuts a paper; `aimAt(i)` the
-    // turn under the pointer; `hold(on)` a press held; `fit(w, h)` the depth box as laid out.
     toTurn: action
     togglePaper: action
     aimAt: action
     hold: action
     fit: action
-    // A key stepped the cursor (j, k, [, ]): the readout rides the cursor until the pointer comes to the log.
     keyed: bool
-  // The turn the readout reads: the pointer's on the log, else the cursor's after a key stepped it.
   derive shown = aim >= 0 ? aim : (keyed ? turnAt : -1)
-  // Its depth on the log, and whether the box rides below it (near the top) or above it.
   derive shownY = match xray.mid.at(shown) { case some(m) => m, case none => 0 }
   derive below = shownY < 120
-  // A press on the log, and a drag with it held: the turn at that depth, at once. The press and its release stop
-  // there: on the Reader they would reach the table's own (its `grab` wakes the field's loupe).
   action press(e: PointerEvent)
     stopPropagation()
     let f = frame("xray-depth")
@@ -96,30 +66,22 @@ component XRay
       aimAt(-1)
   view
     if open
-      // The rail's frame: from under the ribbon to the floor, its width and its rule, so the tray beside it stays
-      // where it was (the Reader's row pads 16, 28 and 20; the slot stands 20 from the tray).
       column flex="none" box-sizing="border-box" width=(railW + 2 * pad + 1) margin="-16px 8px -20px -28px" padding="0 12px 0 16px"
         border-right="1px solid var(--line)" background-color="page" min-height=0 role="region" aria-label="X-ray: the log of this conversation" testId="xray"
-        // The log headers, on the tray header's two stamped lines (and a third), above each track.
         view flex="none" position="relative" height=68 aria-hidden=true testId="xray-head"
-          // TOPS: the formation tops' names hang in this lane, each at its rule; `[` and `]` step from one to the next.
           view position="absolute" top=28 left=xray.lanes.topsX width=xray.lanes.topsW height=40
             text "tops" class=Stamp color="ink.soft" position="absolute" top=0 left=0
             row position="absolute" top=14 left=0 gap=3
               KeyName(name="[")
               KeyName(name="]")
-          // Each track's header is a block over it, its frame running on down the track (a well log's header box).
-          // CALLS: its name; each family's code over its column, staggered on two lines; the density steps.
           view class=HeadBox left=(xray.lanes.callsX - 1) width=(xray.lanes.callsW + 2)
             view class=HeadIn left=0 right=0
               text "calls" class=Stamp color="ink.soft" position="absolute" top=0 left=4
-              // The legend: a cell at one call, two to four, five and more (lib/xray.ts `HATCH`), a column's width each.
               svg position="absolute" top=2 right=4 width=33 height=8 viewBox="0 0 33 8"
                 path d="M5.5 0V8M13.5 0V8M16.5 0V8M19.5 0V8M23.5 0V8M25.5 0V8M27.5 0V8M29.5 0V8M31.5 0V8" fill="none" stroke="ink.soft" stroke-width=1
               for c, f in familyCodes() key=c
                 text c class=Stamp color="ink.mute" position="absolute" top=(f % 2 == 0 ? 14 : 26) left=max(4, f * 11)
               view position="absolute" top=28 right=4 width=7 height=8 background-image=notchHatch("ink.soft")
-          // CTX and COST: their names and units, then each curve's scale, its two numerals with its line between.
           view class=HeadBox left=(xray.lanes.ctxX - 1) width=(xray.lanes.ctxW + 2)
             view class=HeadIn left=4 right=4
               row position="absolute" top=0 left=0 right=0 justify-content="space-between"
@@ -129,7 +91,6 @@ component XRay
                 text xray.cost.name class=Stamp color="ink.soft"
               ScaleHead(lo=xray.ctx.lo, hi=xray.ctx.hi, said=xray.ctx.said, dash=0, ink="ink", top=14)
               ScaleHead(lo=xray.cost.lo, hi=xray.cost.hi, said=xray.cost.said, dash=5, ink="ink.soft", top=26)
-          // TIME: its name and the kind of its scale, then 1 s to 1 h with a bar between.
           view class=HeadBox left=(xray.lanes.timeX - 1) width=(xray.lanes.timeW + 2)
             view class=HeadIn left=4 right=4
               row position="absolute" top=0 left=0 gap=7
@@ -141,17 +102,12 @@ component XRay
                 text xray.time.lo class=Stamp color="ink.mute" position="absolute" top=14 left=0
                 text xray.time.hi class=Stamp color="ink.mute" position="absolute" top=14 right=0
                 view position="absolute" top=17 left=18 right=18 height=5 background-color="line" border-right="1px solid var(--ink.soft)" box-sizing="border-box"
-        // The depth box: the core's depth, every track laid from its beds. A press or a drag here is a scrub.
         view flex=1 min-height=0 position="relative" id="xray-depth" resize=fit testId="xray-log"
           pointerdown=press pointermove=move pointerup=release hover=over cursor="row-resize" touch-action="none"
-          // The depth grid across the tracks: fine and heavy, as the tray's ticks.
           svg position="absolute" top=0 left=0 width="100%" height="100%" viewBox=`0 0 ${max(1, xray.w)} ${max(1, xray.h)}` preserveAspectRatio="none" aria-hidden=true
             path d=xray.fine fill="none" stroke="line.soft" stroke-width=1 vector-effect="non-scaling-stroke"
             path d=xray.heavyGrid fill="none" stroke="line" stroke-width=1 vector-effect="non-scaling-stroke"
-            // Where the record stops (the person away): an unconformity, one quiet zigzag across every track, under the
-            // curves and hatches (ink.faint by Day, the structural line by Night).
             path d=xray.waves fill="none" stroke=(dark ? "line.strong" : "ink.faint") stroke-width=1 vector-effect="non-scaling-stroke" testId="xray-waves"
-          // CALLS: seven columns in a fixed order, a cell's upright hatch denser with its count, a failure notched.
           view position="absolute" top=-1 bottom=-1 left=(xray.lanes.callsX - 1) width=(xray.lanes.callsW + 2) box-sizing="border-box"
             border="1px solid var(--line.strong)" aria-hidden=true testId="xray-calls"
             svg position="absolute" top=0 left=0 width=xray.lanes.callsW height="100%" viewBox=`0 0 ${xray.lanes.callsW} ${max(1, xray.h)}` preserveAspectRatio="none"
@@ -162,8 +118,6 @@ component XRay
             for n in xray.notches key=n.turn
               view position="absolute" right=0 top=n.y height=n.h width=7 box-sizing="border-box" background-color="sunk" background-image=notchHatch("ink")
                 border-left="1px solid var(--line.strong)"
-          // CTX and COST, stepped on one track and told apart by line: the context solid, the running cost long-dashed;
-          // a stretch of context that left its scale comes in again from the other edge, dotted, stamped x2.
           view position="absolute" top=-1 bottom=-1 left=(xray.lanes.ctxX - 1) width=(xray.lanes.ctxW + 2) box-sizing="border-box"
             border="1px solid var(--line.strong)" aria-hidden=true testId="xray-ctx"
             svg position="absolute" top=0 left=0 width=xray.lanes.ctxW height="100%" viewBox=`0 0 ${xray.lanes.ctxW} ${max(1, xray.h)}` preserveAspectRatio="none"
@@ -174,8 +128,6 @@ component XRay
               path d=xray.ctx.solid fill="none" stroke="ink" stroke-width=1 vector-effect="non-scaling-stroke"
             for m in xray.ctx.marks key=m.y
               text m.label class=Stamp color="ink" position="absolute" top=(m.y + 2 > xray.h - 13 ? m.y - 13 : m.y + 2) left=m.x padding="0 1px" background-color="page"
-          // TIME: each turn's duration a bar from the left on a log scale (1 s to 1 h); one longer is a full bar with its
-          // duration stamped at its right end (a log scale does not wrap).
           view position="absolute" top=-1 bottom=-1 left=(xray.lanes.timeX - 1) width=(xray.lanes.timeW + 2) box-sizing="border-box"
             border="1px solid var(--line.strong)" aria-hidden=true testId="xray-time"
             svg position="absolute" top=0 left=0 width=xray.lanes.timeW height="100%" viewBox=`0 0 ${xray.lanes.timeW} ${max(1, xray.h)}` preserveAspectRatio="none"
@@ -186,27 +138,16 @@ component XRay
               path d=xray.time.wrapped fill="none" stroke="ink" stroke-width=1 stroke-dasharray="1 2" vector-effect="non-scaling-stroke"
             for m in xray.time.marks key=m.y
               text m.label class=Stamp color="ink" position="absolute" top=(m.y + 2 > xray.h - 13 ? m.y - 13 : m.y + 2) left=m.x padding="0 1px" background-color="page"
-          // Formation tops: where the ground changes, a rule across every track, its name stamped below it at the left.
           for t in xray.tops key=t.turn
             view position="absolute" left=0 right=(t.kind == "away" ? "auto" : 0) width=(t.kind == "away" ? xray.lanes.topsW : "auto") top=t.y height=1
               background-color="ink.soft" pointer-events="none" aria-hidden=true testId=`xray-top-${t.turn}`
             text t.name class=Stamp color="ink" position="absolute" left=0 top=(t.y + 2 > xray.h - 14 ? t.y - 13 : t.y + 2) pointer-events="none"
               white-space="nowrap" aria-hidden=true
-          // The cursor: the core's pyrite line carried from CALLS's left border across every track and on to the core, at
-          // the turn you are on. It never crosses the tops' lane, where a name may hang at that depth: there its depth is
-          // a 6 px stub at the lane's left edge. Framed above the depth box and moved down into it, so it never reaches
-          // past its foot.
           if xray.mid.length > 0
             view position="absolute" bottom="100%" left=0 height="100%" width="calc(100% + 83px)" pointer-events="none" aria-hidden=true
               translate=`0px ${match xray.mid.at(turnAt) { case some(m) => m, case none => 0 }}px`
               view position="absolute" bottom=-1 left=0 width=6 height=2 background-color="kept" testId="xray-cursor-stub"
               view position="absolute" bottom=-1 left=(xray.lanes.callsX - 1) right=0 height=2 background-color="kept" testId="xray-cursor"
-          // The readout: the turn under the pointer (the cursor's own while a scrub is held), or the cursor's after a key
-          // stepped it; its facts in Martian Mono in the loupe's box, riding beside it (above it, or below it near the
-          // top), the top there named first. It never leaves the log's box (ruling X9): it stands in a column the log's
-          // height, 8 px in from the log's left and on its right edge, so the box is at most the log's width less 8 and
-          // its lines wrap (a family whole, lib/xray.ts `readOf`); a spacer the depth of its side gives way when the room
-          // there is short, so the box is pulled back inside the log, never past its head or its foot.
           if shown >= 0
             for r in xray.read.slice(shown, shown + 1) key="readout"
               if shown != turnAt
@@ -222,8 +163,6 @@ component XRay
                       text r.top class=Stamp color="ink" testId="xray-readout-top"
                     text `turn ${shown + 1}` class=Stamp color="kept.ink" white-space="nowrap"
                     text r.clock class=Fact font-size=11.5 color="ink.soft" white-space="nowrap"
-                  // Its figures, each missing one keeping its unit (`$–`, `– ctx`); when all three are missing the row
-                  // is dropped, since the line beneath says why (ruling X21).
                   if r.took != "–" or r.cost != "$–" or r.ctx != "–"
                     row flex-wrap="wrap" align-items="baseline" column-gap=10 row-gap=2 class=Fact font-size=12 color="ink" white-space="nowrap" testId="xray-readout-figures"
                       text r.took
@@ -240,18 +179,14 @@ component XRay
                   if r.model != ""
                     text `model ${r.model}` class=Fact font-size=11 color="ink.soft"
                 view min-height=0 flex-shrink=1 flex-grow=(below ? 1 : 0) flex-basis=(below ? 0 : max(0, xray.h - shownY + 10))
-        // The foot: the sittings it was worked in, how long at work, over how long.
         view flex="none" height=70 position="relative"
           text xray.sittings class=Fact font-size=11 color="ink.soft" position="absolute" top=9 left=0 white-space="nowrap" testId="xray-sittings"
 
-// A curve's scale in its log header: its two numerals with a sample of its line between them (solid, or the dash it
-// is drawn in); a curve with nothing to draw says why instead (UNPRICED, SESSION, NOT RECORDED, NOT MEASURED).
 component ScaleHead
   props
     lo: string
     hi: string
     said: string
-    // 0 for a solid line, else the dash's length (each followed by a 3 px gap), in `ink`.
     dash: number
     ink: string
     top: number
@@ -265,14 +200,7 @@ component ScaleHead
         view position="absolute" top=6 left=(lo.length * 7 + 4) right=(hi.length * 7 + 4) height=1
           background-image=(dash == 0 ? "linear-gradient(ink, ink)" : `repeating-linear-gradient(90deg, ${ink} 0 ${dash}px, transparent ${dash}px ${dash + 3}px)`)
 
-// ---- The bore's papers ------------------------------------------------------------------------------------------
-// Opened from their keys in the slab's head (FILES, RELATED, SWARM, beside the layer keys), each a plain ruled
-// section at the top of the transcript, inside the slab (or, opened with that top out of sight, a sheet under the
-// head over the transcript: reader.contract `paper`): no card in a card, and its rows plain (the Reader is
-// compiled twice, so they cost twice).
 
-// A paper's key: a key that opens something (the identity's `KeyOpen`: `aria-expanded`, down in pyrite while open),
-// with a count for its face, that sits flush and quiet when it has nothing to open.
 component PaperKey
   props
     name: string
@@ -303,7 +231,6 @@ component PaperKey
         color="ink.mute"
       children
 
-// A paper's head: its name stamped, then its facts in one telemetry line.
 component PaperHead
   props
     name: string
@@ -323,10 +250,8 @@ component Papers
     turnAt: number
     query: string
     still: bool
-    // The service's name and the RAN key's count (the Reader's `ran` layer): the FILES note's figure (R5-8).
     via: string
     ran: number
-    // Go to a turn (as a press on the core); show this bore on the atlas.
     toTurn: action
     onSheet: action
   view
@@ -341,8 +266,6 @@ component Papers
               text f.label class=Fact font-size=12 color="ink" title=f.path flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
               text opsOf(f.reads, f.edits, f.writes) class=Fact font-size=11 color="ink.soft" flex="none" width=96 white-space="nowrap"
               DepthStrip(turns=f.turns, strip=f.strip, total=total, label=f.label, tid=`strip-${f.basename}`, toTurn=toTurn)
-              // Others touched it too: a plain word, not a count (the wire samples five paths a conversation, so a
-              // count from them is only a floor) and not a control.
               text (f.others > 0 ? "shared" : "") class=Meta font-size=11 color="ink.mute" flex="none" width=46 text-align="right"
           if files.files.length > 40
             text `${files.files.length - 40} more` class=Fact font-size=11 color="ink.soft" padding="8px 0 0"
@@ -360,12 +283,7 @@ component Papers
                 background-color="sunk"
               row flex="none" color=r.ore
                 Mark(name=r.via, size=12)
-              // Its workspace: the column as wide as the longest shown (lib/related.ts `workspaceW`), held to a third of
-              // the row, where a longer one wraps inside its own cell. Never cut (ruling X13).
               text r.workspace class=Meta font-size=11 color="ink.soft" flex="none" width=related.wsW max-width="33%" overflow-wrap="anywhere" testId=`related-ws-${r.id}`
-              // Its title (lib/related.ts `relatedTitle`): a long one wraps to a second line; one that does not fit in its
-              // two ends with `…`, as the Reader's head does, so a cut never reads as a whole sentence; one that fits is
-              // whole (R5-7, amending X23).
               text r.title font-size=13.5 line-height="18px" color="ink" flex=1 min-width=0 line-clamp=2 overflow="hidden" overflow-wrap="anywhere" title=r.title testId=`related-title-${r.id}`
               if r.kin != ""
                 text r.kin class=Stamp color="ink.soft" flex="none"
@@ -376,9 +294,6 @@ component Papers
           PaperHead(name="swarm", facts=(swarm.sidetracks.length == 0 ? (swarm.spawned > 0 ? `${swarm.spawned} ${swarm.spawned == 1 ? "agent was" : "agents were"} sent from this bore; none of their conversations are linked here` : "no sidetracks: nothing was sent out from this bore") : `${swarm.sidetracks.length} ${swarm.sidetracks.length == 1 ? "sidetrack" : "sidetracks"} from ${swarm.open ? "this bore" : swarm.rootTitle}, over ${swarm.rootTurns} ${swarm.rootTurns == 1 ? "turn" : "turns"}`))
           row gap=18 align-items="flex-start" min-width=0
             if swarm.sidetracks.length > 0
-              // The drafted bore, drawn down as everywhere on this instrument: the hole down the left, its first and
-              // last turn stamped; at each depth the swarm left it, a comb of sidetracks running right, one 8 px leg a
-              // sidetrack, the count stamped once (lib/lineage.ts `combOf`). The open conversation's own leg in pyrite.
               view flex="none" position="relative" width=168 height=168 margin="10px 0 0" aria-hidden=true testId="swarm-bore"
                 svg position="absolute" top=0 left=0 width=168 height=168 viewBox="0 0 168 168"
                   path d="M30.5 10V158" fill="none" stroke="ink" stroke-width=2
@@ -404,32 +319,19 @@ component Papers
                   text `${s.turns} ${s.turns == 1 ? "turn" : "turns"}` class=Fact font-size=11 color="ink.soft" flex="none"
                   text s.cost class=Fact font-size=11.5 color="ink" flex="none" width=60 text-align="right"
 
-// The FILES paper's head. Where the service does not record which files it touched (Codex edits through the shell),
-// the head says so and nothing else: no counts, no other conversations (a count of nothing recorded reads as a
-// measurement of none). The note beneath says why (ruling X18).
 fn filesFacts(status: string, recorded: bool, n: number, sharing: string, shared: number): string =
   status != "ready" ? "the server keeps no record of files" : not recorded ? "not recorded" : `${n} touched (r read, e edited, w written) · ${sharedSaid(sharing, shared)}`
 
-// Why the files are not known. The server counts its shell commands (`shell.execute` alone); the RAN key beside the
-// paper counts every call that ran (`shell.wait` too), so where the note speaks of the shell it takes the key's figure
-// and says whose it is (R5-8): one count of shell work on the screen. Its other ways (file calls that name no path)
-// stand as the server says them.
 fn filesNote(note: string, via: string, ran: number): string =
   note == "" ? "This service edits files through the shell; no file calls are recorded." : not note.includes(" shell command") or ran <= 0 ? note : `which files it touched is not recorded: ${via != "" ? via : "it"} worked through the shell, the ${grouped(ran)} ${ran == 1 ? "call" : "calls"} under RAN${unnamedOf(note)}`
 fn unnamedOf(note: string): string =
   match note.split(" and ").filter(p => p.includes("no path")).at(0) { case some(p) => ` and ${p}`, case none => "" }
 
-// How a file was touched, compactly (the paper's head says r, e and w): `12r 4e 1w`.
 fn opsOf(r: number, e: number, w: number): string = [r > 0 ? `${r}r` : "", e > 0 ? `${e}e` : "", w > 0 ? `${w}w` : ""].filter(x => x != "").join(" ")
 
-// The other conversations that touched some of the same files: `50+` at the wire's cap (lib/files.ts `SHARED_CAP`),
-// a plain count under it, and while the server is still counting them, that.
 fn sharedSaid(sharing: string, n: number): string =
   sharing == "building" ? "the conversations that share them are still being counted" : n >= 50 ? "50+ other conversations touched some" : `${n} other ${n == 1 ? "conversation" : "conversations"} touched some`
 
-// A file's depth strip: the conversation's depth running right, a tick at each turn that touched the file. A press
-// goes to the nearest tick's turn; focused, Left and Right step its ticks (the one stepped to stands in pyrite) and
-// Return goes to that turn.
 component DepthStrip
   props
     turns: number[]

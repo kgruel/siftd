@@ -1,8 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
   <title>siftd</title>
-  <!-- P1, the riffled pan: three open eccentric arcs (the riffles) cradling one pyrite fleck at the
-       lower-left focus. Butt caps. Arcs in ink, the fleck in kept (Day values; the app draws the
-       same geometry in its tokens, and favicon.svg follows the scheme). -->
   <style>
     .arc { stroke: #131f2e; }
     .fleck { fill: #ad7408; }

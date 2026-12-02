@@ -93,8 +93,6 @@ def cmd_serve(args) -> int:
     else:
         allow_live_endpoints = str(live_cfg).strip().lower() in ("1", "true", "yes", "on")
 
-    # A prebuilt web UI to serve at / in place of the built-in one: CLI arg >
-    # config. Passed only when set, so the default app is built exactly as before.
     ui_dir = getattr(args, "ui", None) or get_config("serve.ui_dir")
     ui_kwargs = {"ui_dir": Path(str(ui_dir)).expanduser()} if ui_dir else {}
 

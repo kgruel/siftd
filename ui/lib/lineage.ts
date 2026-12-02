@@ -1,9 +1,3 @@
-// The bore's papers: its swarm, as a drafted bore. The hole is the conversation the sub-agents were sent out
-// from (this one, or its parent when this one is a sub-agent); each sub-agent or fork is a sidetrack leaving it
-// at the depth it was sent: the parent's last turn that had begun when the sidetrack began. Everything is read
-// from what the sieve already holds (lib/corpus.ts: `parent`, `kin`, `agent`) and the hole's own base fetch
-// (its turns' times), so opening the paper asks the server for nothing new unless the hole is another
-// conversation. A sidetrack the corpus does not hold is not drawn.
 import type { Result, Sources } from '../app.contract.d.ts';
 import { loadCorpus, type Conversation } from './corpus';
 import { conversationBase } from './reader';
@@ -85,7 +79,6 @@ export function swarmOf(id: string, all: readonly Conversation[], starts: number
   const at = new Map<number, number>();
   for (const s of sidetracks) at.set(s.turn, (at.get(s.turn) ?? 0) + 1);
   const rootTurns = Math.max(root.turns, starts.length);
-  // The open conversation's own leg, when it is one of the sidetracks: its place among those sent at its depth.
   const me2 = sidetracks.find((s) => s.self);
   const self = me2 ? { turn: me2.turn, at: sidetracks.filter((s) => s.turn === me2.turn).indexOf(me2) } : null;
   const drawn = combOf([...at.entries()].sort((a, b) => a[0] - b[0]).map(([turn, count]) => ({ turn, count })), rootTurns, self);

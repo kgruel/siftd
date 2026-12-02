@@ -1,7 +1,3 @@
-// Hit-testing: a uniform grid of CELL px over the table in compressed rows (a
-// counting sort: `items[start[c]..start[c+1]]` are the grains whose rest centre
-// is in cell c). Built once per answer from its targets, in O(n). Tested
-// against where grains rest, never where they fly.
 
 export const CELL = 16;
 

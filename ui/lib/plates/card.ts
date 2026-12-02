@@ -1,15 +1,3 @@
-// Section VII, the specimen card: the pan's assay struck as a certificate, 1200 x 675 on one
-// canvas. It stands on its own ground (concrete with its tie holes by Day, the bath by Night), so
-// a saved PNG looks minted wherever it is pasted: a slab with a 2 px ink border lifted 6 px, its
-// offset drawn into the picture (by Day the sun's solid shadow; by Night, where nothing casts, a
-// hollow blueprint outline of the displaced slab). Its hallmark is a row of punched cartouches,
-// as on assayed metal: the maker's mark (P1), the fineness (the cache share, in millesimal), the
-// office (the sift's meshes, one fin a mesh) and the date it was struck. Every figure is the
-// card's own; one that is not known leaves its punch blank.
-//
-// The preview on the assay page and the card at its own address (/assay/card?m=…) are this one
-// drawing, scaled, so a screenshot of the card is the artefact. It carries figures, marks and
-// shapes only: never a conversation's text, and workspace names only when they are switched on.
 import type { Frame } from '../../app.contract.d.ts';
 import type { Flow } from '../alluvial';
 import { ribbonPath } from '../alluvial';
@@ -23,7 +11,6 @@ import { drawDial } from './time';
 
 export const CARD_W = 1200;
 export const CARD_H = 675;
-/** Names on the card's small flow (models, floors, bill): off, so the certificate prints clean. */
 const CARD_FLOW_NAMES = false;
 
 export interface CardCount { key: string; name: string; count: number }
@@ -66,7 +53,6 @@ export interface CardData {
   basis: string;
 }
 
-// ---- The geometry --------------------------------------------------------------------------
 
 /** The ground's margin round the slab, and the slab's height above it (its offset). */
 export const GROUND = 22, LIFT = 6;
@@ -76,10 +62,8 @@ const PAD = 32;
 const L = SLAB.x + PAD, R = SLAB.x + SLAB.w - PAD, T = SLAB.y + PAD;
 const LEFT_W = 600;
 const RIGHT_X = 712;
-/** The tie holes' pitch, the page's own. */
 const PITCH = 14;
 
-// ---- The ground ----------------------------------------------------------------------------
 
 function mulberry(seed: number) {
   let a = seed >>> 0;
@@ -98,11 +82,6 @@ const seedOf = (s: string) => {
   return h;
 };
 
-/**
- * The ground the certificate is struck on: the page's colour, a tie hole every 14 px and a small
- * cross at every fifth crossing (the assay page's own ground), and by Day the concrete's fine
- * aggregate. Texture never carries data.
- */
 function ground(c: C2, p: Palette, seed: number) {
   c.fillStyle = p.page;
   c.fillRect(0, 0, CARD_W, CARD_H);
@@ -121,11 +100,6 @@ function ground(c: C2, p: Palette, seed: number) {
   }
 }
 
-/**
- * The slab, lifted LIFT px: by Day the sun's solid shadow down-right; by Night a hollow outline of
- * the displaced slab, 1.5 px in the structural blue, the bath showing inside it. Then the slab
- * itself, raised, in a 2 px ink border.
- */
 function slab(c: C2, p: Palette) {
   const { x, y, w, h } = SLAB;
   if (p.dark) {
@@ -143,9 +117,7 @@ function slab(c: C2, p: Palette) {
   c.strokeRect(x + 1, y + 1, w - 2, h - 2);
 }
 
-// ---- The maker's mark ----------------------------------------------------------------------
 
-/** P1, the riffled pan, from the 64 px master (assets/brand/siftd-mark.svg): three riffles and a fleck. */
 const RIFFLES = [
   { ops: parsePath('M54 32A24 24 0 1 1 32 8'), width: 5.6, opacity: 1 },
   { ops: parsePath('M44 35A16 16 0 1 1 28 19'), width: 5, opacity: 0.72 },
@@ -180,7 +152,6 @@ export function panMark(c: C2, x: number, y: number, size: number, ink: string, 
   c.restore();
 }
 
-// ---- The hallmark --------------------------------------------------------------------------
 
 /** A hallmark's punches, left to right, each with what it says (or '' where it says nothing). */
 export interface Punch { kind: 'maker' | 'fineness' | 'office' | 'date'; text: string; w: number }
@@ -189,7 +160,6 @@ export interface Punch { kind: 'maker' | 'fineness' | 'office' | 'date'; text: s
 export const PUNCH_H = 34;
 const CLIP = 6;
 const PUNCH_PX = 2 * STAMP_PX;
-/** A large stamp's advance: Departure Mono is one advance, 7/11 em. */
 const stampAdvance = (px: number) => (px * 7) / 11;
 
 /**
@@ -229,7 +199,6 @@ export function hallmarkLayout(d: CardData, room = Infinity, gap = 8): HallmarkL
   return { at, w, h: y + PUNCH_H };
 }
 
-/** A clipped-corner rectangle's path. */
 function cartouchePath(c: C2, x: number, y: number, w: number, h: number) {
   c.beginPath();
   c.moveTo(x + CLIP, y); c.lineTo(x + w - CLIP, y); c.lineTo(x + w, y + CLIP); c.lineTo(x + w, y + h - CLIP);
@@ -237,10 +206,6 @@ function cartouchePath(c: C2, x: number, y: number, w: number, h: number) {
   c.closePath();
 }
 
-/**
- * One punch, struck into the slab: a recess in a pyrite rim. By Day the sun, upper left, puts the
- * recess's upper and left walls in shadow; by Night nothing casts and the rim is lit pyrite.
- */
 function cartouche(c: C2, p: Palette, x: number, y: number, w: number, h: number) {
   cartouchePath(c, x, y, w, h);
   c.fillStyle = p.dark ? p.sunk : p.keptWash;
@@ -276,7 +241,6 @@ export function hallmark(c: C2, p: Palette, d: CardData, x: number, y: number, g
     if (punch.kind === 'maker') {
       panMark(c, cx - 13, top + PUNCH_H / 2 - 13, 26, ink, p.kept);
     } else if (punch.kind === 'office' && punch.text === '') {
-      // One fin a mesh standing, as the stage's screens stand; a turned one is hollow.
       const n = d.meshes.length, fy = top + 9, fh = PUNCH_H - 18;
       d.meshes.forEach((turned, i) => {
         const fx = Math.round(cx - (n * 7 - 3) / 2 + i * 7);
@@ -290,9 +254,7 @@ export function hallmark(c: C2, p: Palette, d: CardData, x: number, y: number, g
   return laid.w;
 }
 
-// ---- The card ------------------------------------------------------------------------------
 
-/** Telemetry set small and tracked: Martian Mono, as written (figures keep their case). */
 function tracked(c: C2, text: string, x: number, y: number, colour: string, px: number, track: number, align: CanvasTextAlign = 'left', weight = 400) {
   c.save();
   c.font = mono(px, weight);
@@ -343,7 +305,6 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
   ground(c, p, seedOf(d.number));
   slab(c, p);
 
-  // The head: the maker's mark, what it is, and at the right which one and when it was struck.
   panMark(c, L, T - 2, 26, p.ink, p.kept);
   stampText(c, 'siftd · assay certificate', L + 38, T + 18, p.ink, 2 * STAMP_PX, 'left');
   tracked(c, `NO. ${d.number}  ·  ${d.issued.toUpperCase()}`, R, T + 17, p.inkSoft, 14, 0.5, 'right');
@@ -354,7 +315,6 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
   const scope = o.names && d.floorName !== '' ? d.floorName : d.scope;
   tracked(c, `${scope}  ·  ${d.conversations.toLocaleString('en-US')} conversation${d.conversations === 1 ? '' : 's'}  ·  ${d.span}`, L, T + 64, p.inkSoft, 13, 0.3);
 
-  // The dividend: the one number the card is for.
   const negative = d.kept !== null && d.kept < -0.005;
   c.save();
   c.textBaseline = 'alphabetic';
@@ -362,7 +322,6 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
   c.font = sans(38, true);
   c.fillStyle = p.ink;
   c.fillText(d.kept === null ? 'No known price' : negative ? 'Caching cost' : 'Caching kept', L - 2, T + 116);
-  // The hero numeral: Syne 700, tabular, tracked in by 0.03 em, as large as the left column holds.
   const numeral = d.kept === null ? '–' : dollars(Math.abs(d.kept));
   (c as { fontVariantNumeric?: string }).fontVariantNumeric = 'tabular-nums';
   let size = 132;
@@ -375,7 +334,6 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
   c.fillText(numeral, L - 6, T + 230);
   c.restore();
 
-  // One line of figures under it, its cache share the card's one living figure, in moss.
   const before = d.full === null || d.paid === null
     ? 'nothing in the pan has a known price'
     : negative ? `more than it saved  ·  paid ${dollars(d.paid)}` : `of ${dollars(d.full)} at full price  ·  paid ${dollars(d.paid)}`;
@@ -394,7 +352,6 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
   }
   c.restore();
 
-  // The rule under it: paid by kind, then what caching kept, to the tick at full price.
   const RY = T + 284, RH = 14;
   const r = d.rule;
   if (r.present) {
@@ -419,10 +376,8 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
     c.restore();
   }
 
-  // A small course of the weight: harness, lab, model, workspace, bill.
   drawMiniFlow(c, p, d, o.names, L, T + 346);
 
-  // The hours, on the right: the surveyor's dial and the figures in stamped cells under it.
   const DIAL = 270;
   c.save();
   c.translate(R - DIAL, T + 46);
@@ -430,18 +385,11 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
   c.restore();
   figures(c, p, d, RIGHT_X, T + 330, R - RIGHT_X);
 
-  // The calendar band: each day of the span (or week), area as weight, colour the lab.
   drawStrip(c, p, d, L, T + 482, R - L);
 
-  // The foot: the hallmark, the marks with their counts, and what the dollars cover.
   c.fillStyle = alpha(p.ink, 0.35);
   c.fillRect(L, T + 500, R - L, 1);
   const struck = L + hallmark(c, p, d, L, T + 514);
-  // The marks with their counts, harnesses then labs, each legend after its caption as the pan's strip
-  // says it (`via` a service, `by` a lab, telemetry in the quiet ink), ending on the slab's right margin
-  // over the colophon, as many of each as the row holds whole and 40 px clear of the hallmark (a lab is
-  // never dropped for a fourth harness: each kind keeps at least its heaviest two). The assay page's hero
-  // sets the same legends in its foot (lib/assay.ts, assay.contract).
   const measure = (t: string, px: number) => { c.font = mono(px); return c.measureText(t).width; };
   const { hs, ls, w } = legendOf(d, R - struck - 40, measure);
   let x = R - w;
@@ -475,7 +423,6 @@ export function drawCard(c: C2, p: Palette, d: CardData, o: CardOptions): void {
 
 const labOre = (lab: string) => (lab === 'anthropic' ? 'ore.clay' : lab === 'openai' ? 'ore.jade' : lab === 'google' ? 'ore.lapis' : 'ore.slate');
 
-/** The figures as stamped cells, two to a row: a stamp for the label, telemetry for the figure. */
 function figures(c: C2, p: Palette, d: CardData, x: number, y: number, w: number) {
   const rows: [string, string][] = [
     ['conversations', d.conversations.toLocaleString('en-US')],
@@ -513,7 +460,6 @@ function drawMiniFlow(c: C2, p: Palette, d: CardData, names: boolean, x: number,
   c.save();
   c.translate(x, y);
   for (const s of flow.stages) stampText(c, s.title, s.x, -9, p.inkSoft);
-  // The ribbons as the plate draws them: translucent with an edge by Day, a dim fill and lit edges by Night.
   for (const rb of flow.ribbons) {
     const top = ribbonPath(rb, 'top'), bottom = ribbonPath(rb, 'bottom');
     const ore = oreColour(p, rb.ore);
@@ -554,7 +500,6 @@ function drawMiniFlow(c: C2, p: Palette, d: CardData, names: boolean, x: number,
     below.set(n.stage, ly + 6);
     const glyph = n.stage === 'harness' ? harnessGlyph(n.value) : n.stage === 'lab' ? vendorGlyph(n.value) : null;
     if (glyph && !n.pooled) drawGlyph(c, glyph, lx, ly - 6, 12, n.stage === 'harness' ? p.ink : oreColour(p, n.ore));
-    // The certificate keeps the flow's marks and no names: its columns are too narrow to set them clean.
     if (!CARD_FLOW_NAMES) continue;
     let label = '';
     if (n.stage === 'model' && !n.pooled) label = n.label;

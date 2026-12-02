@@ -1,9 +1,3 @@
-// Plate I, the token ledger. economy.ts's `ledger()` gives both bars; here they are
-// stood on the basis: the bar above is what the page is weighed by (tokens, or
-// dollars), the bar below the other measure, each kind joined to itself by a band.
-// Switching the basis between tokens and cost moves every segment from one measure
-// to the other: the cache-read field collapses, output swells. Count weighs no
-// kind, so it reads as tokens.
 import type { Frame } from '../../app.contract.d.ts';
 import { KIND_HATCH, ledger, type Economy, type Hatch, type KindKey, type Rule } from '../economy';
 import { compact, dollars } from '../format';
@@ -133,7 +127,6 @@ function band(c: C2, x0: number, x1: number, b0: number, b1: number, y0: number,
 function bar(c: C2, p: Palette, segs: Seg[], reason: Span, stub: Span, y: number, h: number, labels: number, below: boolean) {
   for (const s of segs) fillKind(c, p, s.hatch, s.x, y, s.w, h);
   fillKind(c, p, 'stipple', reason.x, y, reason.w, h);
-  // A section through a wall of materials: its cut line round the priced run, a joint between kinds.
   const shown = segs.filter((s) => s.w > 0.05);
   const joints: number[] = [];
   for (let i = 1; i < shown.length; i++) if (shown[i - 1]!.w >= 3 && shown[i]!.w >= 3) joints.push(shown[i]!.x);
@@ -142,7 +135,6 @@ function bar(c: C2, p: Palette, segs: Seg[], reason: Span, stub: Span, y: number
     fillKind(c, p, 'dashed', stub.x, y, stub.w, h);
     raggedEdge(c, p, stub.x + stub.w, y, h);
   }
-  // The dash that stands for "no known price", at the stub's end, or alone where dollars cannot reach.
   c.save();
   c.font = mono(12);
   c.textBaseline = 'middle';
@@ -151,9 +143,6 @@ function bar(c: C2, p: Palette, segs: Seg[], reason: Span, stub: Span, y: number
   c.fillText('–', stub.x + stub.w + 6, y + h / 2 + 0.5);
   c.restore();
   if (labels <= 0) return;
-  // Each kind's name under its own segment (inside it, on the bar above), when it is wide enough to say
-  // so. At rest a name is whole or absent: it is drawn only where it fits (below, with a word's room
-  // before the next name), and faded only by the morph (`labels`).
   c.save();
   c.font = mono(10);
   for (const s of segs) {
@@ -180,7 +169,6 @@ function bar(c: C2, p: Palette, segs: Seg[], reason: Span, stub: Span, y: number
 export function drawOne(c: C2, p: Palette, g: OneGeo, f: Frame, labels: number): void {
   c.clearRect(0, 0, f.width, f.height);
   const yA = TOP_Y + TOP_H, yB = BOTTOM_Y;
-  // The bands first, under both bars: each kind joined to itself.
   c.save();
   const by = new Map(g.bottom.map((s) => [s.key, s]));
   for (const s of g.top) {
@@ -193,7 +181,6 @@ export function drawOne(c: C2, p: Palette, g: OneGeo, f: Frame, labels: number):
     c.lineWidth = 0.6;
     c.stroke();
   }
-  // The unpriced tokens' band: from the stub to where dollars stop, dashed.
   const ts = g.topStub, bs = g.bottomStub;
   if (ts.w > 0.05 || bs.w > 0.05) {
     band(c, ts.x, ts.x + ts.w, bs.x, bs.x + bs.w, yA, yB);
@@ -210,7 +197,6 @@ export function drawOne(c: C2, p: Palette, g: OneGeo, f: Frame, labels: number):
   bar(c, p, g.top, g.topReason, g.topStub, TOP_Y, TOP_H, labels, false);
   bar(c, p, g.bottom, g.bottomReason, g.bottomStub, BOTTOM_Y, BOTTOM_H, labels, true);
 
-  // What each bar is: the two names cross-fade as the bars trade measures.
   const name = (up: boolean) => (up ? 'dollars, priced conversations only' : 'tokens, every conversation');
   const fade = (text: string, x: number, y: number, a: number) => {
     if (a <= 0.01) return;
@@ -219,14 +205,12 @@ export function drawOne(c: C2, p: Palette, g: OneGeo, f: Frame, labels: number):
     stampText(c, text, x, y, p.inkMute);
     c.restore();
   };
-  // One name gives way before the other arrives, so the two never overprint.
   const out = Math.max(0, 1 - 2 * g.up), into = Math.max(0, 2 * g.up - 1);
   fade(name(false), 0, LABEL_Y, out);
   fade(name(true), 0, LABEL_Y, into);
   fade(name(true), 0, BOTTOM_NAME_Y, out);
   fade(name(false), 0, BOTTOM_NAME_Y, into);
 
-  // The dividend rule, on the full-price scale: paid, then what caching kept, to the tick.
   const r = g.rule;
   stampText(c, 'the dividend, on the full-price scale', 0, RULE_LABEL_Y, p.inkMute);
   if (!r.present) {
@@ -246,7 +230,6 @@ export function drawOne(c: C2, p: Palette, g: OneGeo, f: Frame, labels: number):
     c.strokeRect(r.kept.x + 0.5, RULE_Y + 0.5, Math.max(0, r.kept.w - 1), RULE_H - 1);
   }
   if (r.negative && r.over.w > 0) {
-    // Caching cost more than it saved: the premium is the end of the paid part, past the tick.
     fillKind(c, p, 'cross', r.over.x, RULE_Y - 3, r.over.w, 3);
   }
   c.save();
@@ -268,7 +251,6 @@ export function drawOne(c: C2, p: Palette, g: OneGeo, f: Frame, labels: number):
   if (g.full !== null) c.fillText(`${dollars(g.full)} at full price`, tx - 1, RULE_TEXT_Y);
   if (g.kept !== null && r.kept.w > 140 && g.width >= 600) {
     c.textAlign = 'center';
-    // Small pyrite text is the deeper brass (`kept` is for fills and large numerals).
     c.fillStyle = p.keptInk;
     c.font = mono(10.5, 500);
     c.fillText(`caching kept ${dollars(g.kept)}`, r.kept.x + r.kept.w / 2, RULE_TEXT_Y);

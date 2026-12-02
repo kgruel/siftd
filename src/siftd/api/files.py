@@ -30,8 +30,6 @@ from siftd.dateparse import to_utc
 
 _logger = logging.getLogger(__name__)
 
-#: How long a request waits for the path index's first build before answering ``building``
-#: (a small archive's index is ready well within it; 20,000 conversations' is not).
 WAIT_SECONDS = 0.25
 SHARED_MAX = 50
 SHARED_PATHS = 5
@@ -82,7 +80,7 @@ class ConversationFiles:
 @dataclass
 class _PathIndex:
     high_water: tuple[int, int]
-    by_path: dict[str, dict[str, str | None]] = field(default_factory=dict)  # path -> {conversation: last touch}
+    by_path: dict[str, dict[str, str | None]] = field(default_factory=dict)
 
     def add(self, rows: Iterable) -> None:
         for row in rows:
@@ -134,7 +132,6 @@ def _path_index(conn, db: Path) -> _PathIndex | None:
             if index.high_water == high_water:
                 return index
             if high_water[0] >= index.high_water[0]:
-                # Only what was written since: the touches past the high-water mark.
                 index.add(fetch_file_touches(conn, after_rowid=index.high_water[0]))
                 index.high_water = high_water
                 return index
@@ -157,7 +154,7 @@ def _path_index(conn, db: Path) -> _PathIndex | None:
             _BUILDS[key] = started
             started.start()
     if started is not None:
-        started.join(WAIT_SECONDS)  # only the request that starts the build waits for it
+        started.join(WAIT_SECONDS)
     with _LOCK:
         return _INDEXES.get(key)
 
@@ -210,7 +207,6 @@ def conversation_files(id: str, *, db_path: Path | None = None, owner: str | Non
         if not cid:
             return None
         touches = fetch_file_touches(conn, conversation_id=cid)
-        # Only a conversation that named no file can have touched some unseen.
         shell, unnamed = (0, 0) if touches else unnamed_file_work(conn, cid)
         ordinal = ordinals_by_event(load_turns(conn, cid))
         harness = conversation_harness(conn, cid)
@@ -260,7 +256,6 @@ def conversation_files(id: str, *, db_path: Path | None = None, owner: str | Non
                 hit.paths.append(path)
             if _later(last, hit.last_at):
                 hit.last_at = last
-    # Most files shared first, then the most recent, then by id: stable sorts, last key first.
     ranked = sorted(agg.values(), key=lambda s: s.id)
     ranked.sort(key=lambda s: _instant(s.last_at), reverse=True)
     ranked.sort(key=lambda s: s.files, reverse=True)

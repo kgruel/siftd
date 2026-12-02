@@ -1,6 +1,3 @@
-// What the sheet keeps of a survey once it has loaded, made once a survey (keyed by the atlas's `seq`) and
-// shared by the draw and the sources: the relief, the hit grid, the cost steps, and the map from each point
-// to the conversation it is in the corpus (so the sift's flags reach a grain without a lookup by id).
 import { buildGrid, nearest, eachIn, type Grid as HitGrid } from '../field/grid';
 import { HELD, type Targets } from '../field/store';
 import { pointsOf, type AtlasData } from './data';
@@ -27,11 +24,6 @@ export function surveyOf(a: AtlasData, now = 0, after = now): Survey {
   return kept;
 }
 
-// ---- The ground as cut for a view, made when the view settles ------------------------------------------
-// The ground is sampled at the survey's cell halved (or doubled) to 6 to 12 px on screen (relief.ts `sampleAt`),
-// over the settled view and half a view round it (so a short pan needs nothing new), on the grid anchored at the
-// sheet's origin. While the hand moves, the last cut is drawn where it covers the view, else the whole survey's
-// cut at the whole sheet.
 
 export interface Cut { key: string; lines: Lines; x0: number; y0: number; x1: number; y1: number; sample: number }
 const cuts: Cut[] = [];
@@ -58,7 +50,6 @@ export const covers = (c: Cut, v: View): boolean => {
   return toSheetX(v, r.x0) >= c.x0 && toSheetX(v, r.x1) <= c.x1 && toSheetY(v, r.y0) >= c.y0 && toSheetY(v, r.y1) <= c.y1;
 };
 
-// ---- Points and the sift ------------------------------------------------------------------------------
 
 const backs = new WeakMap<readonly string[], { seq: number; of: Int32Array }>();
 
@@ -80,9 +71,6 @@ export function keeps(t: Targets | undefined, of: Int32Array | null, p: number):
   return i >= 0 && !(t.f[i]! & HELD);
 }
 
-// ---- Cost steps ---------------------------------------------------------------------------------------
-// A grain's size steps with its cost, as mass does on the pan: four steps by the priced costs' 40th, 75th
-// and 93rd percentiles; an unpriced grain is hollow (its cost is not known, which is not small).
 
 const steps = new WeakMap<Float32Array, Uint8Array>();
 export const UNPRICED = 255;
@@ -103,7 +91,6 @@ export function costSteps(cost: Float32Array): Uint8Array {
   return out;
 }
 
-// ---- The pick ------------------------------------------------------------------------------------------
 
 /** The point nearest a sheet position within `reach` sheet units, the kept preferred over the held within it. */
 export function pickNear(s: Survey, x: number, y: number, reach: number, isKept: (p: number) => boolean): number {

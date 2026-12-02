@@ -1,11 +1,3 @@
-// The sheet's view: where a sheet unit lands in the sheet's px, and back. Pure: no clock, no drawing.
-//
-// The sheet is drawn in its own box (atlas.contract, the neatline's): a collar COLLAR px wide all round
-// carries the index grid's letters and numbers, and inside it the map. The view is a centre in sheet units
-// and a zoom; at zoom 1 the whole survey fits the map with one scale for both axes (distances keep their
-// meaning), padded a little. Sheet y runs down the sheet as the squares are numbered (row 1 at the top):
-// the projection's axes mean nothing, so nothing is flipped.
-//
 // app.contract does the same arithmetic in its Atlas fence (the derives `ak0`, `acx`, `acy` and the action
 // `atlasSet`), since an action cannot call the data module: change one, change both (tests/atlas-view.test.ts).
 
@@ -81,12 +73,6 @@ export function frameBox(e: Extent, w: number, h: number, x0: number, y0: number
   return { x: (x0 + x1) / 2, y: (y0 + y1) / 2, z };
 }
 
-// ---- A glide ---------------------------------------------------------------------------------------
-// A jump (a key, a name, the gazetteer) is one short eased glide. The names are DOM and glide on a CSS
-// transition of their translate, which moves each in a straight line at the curve's pace; so the sheet's
-// view glides as the one similarity that moves every point in a straight line too: the scale goes from k
-// to k2 on the curve, and the centre so that the transform's fixed point stays put. Then every grain and
-// every name are on the same straight paths at the same pace.
 
 export const GLIDE_MS = 160;
 /** The glide's curve, the app's own ease (`cubic-bezier(0.23, 1, 0.32, 1)`): its progress at time share u. */
@@ -96,7 +82,6 @@ export function ease(u: number): number {
   const x1 = 0.23, y1 = 1, x2 = 0.32, y2 = 1;
   const bx = (t: number) => 3 * x1 * t * (1 - t) ** 2 + 3 * x2 * t * t * (1 - t) + t ** 3;
   const by = (t: number) => 3 * y1 * t * (1 - t) ** 2 + 3 * y2 * t * t * (1 - t) + t ** 3;
-  // Bisection on x(t) = u: monotone, 24 steps is far below a pixel.
   let lo = 0, hi = 1;
   for (let k = 0; k < 24; k++) { const m = (lo + hi) / 2; if (bx(m) < u) lo = m; else hi = m; }
   return by((lo + hi) / 2);
@@ -106,7 +91,6 @@ export function ease(u: number): number {
 export function between(a: View, b: View, p: number): View {
   const k = a.k + (b.k - a.k) * p;
   if (Math.abs(b.k - a.k) < 1e-9) return { cx: a.cx + (b.cx - a.cx) * p, cy: a.cy + (b.cy - a.cy) * p, k, w: b.w, h: b.h };
-  // The fixed point f: (f - a.c) a.k = (f - b.c) b.k.
   const fx = (b.cx * b.k - a.cx * a.k) / (b.k - a.k), fy = (b.cy * b.k - a.cy * a.k) / (b.k - a.k);
   return { cx: fx - ((fx - a.cx) * a.k) / k, cy: fy - ((fy - a.cy) * a.k) / k, k, w: b.w, h: b.h };
 }

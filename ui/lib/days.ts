@@ -1,7 +1,3 @@
-// Plate III, the days: the dot-matrix calendar as numbers. A calendar page up to
-// 62 days, then one band per year of week columns. Area is weight; colour is the
-// lab when one holds two thirds of the day. No clock: the time zone is a
-// `utcOffset` in minutes, starts are epoch seconds.
 
 export interface DayRecord {
   /** Epoch seconds. */
@@ -110,8 +106,8 @@ export const PAGE_NUDGE = 0.07;
 /** The page's widest dot as a share of the pitch, and the least room it leaves the numeral (px). */
 export const PAGE_R = 0.41, NUMERAL_CLEAR = 2;
 
-const GUTTER = 36; // the page's left margin for week ticks
-const HEAD = 24; // the page's weekday row
+const GUTTER = 36;
+const HEAD = 24;
 const YEAR_ROW = 36;
 const MONTH_ROW = 18;
 const TICK_ROW = 10;
@@ -188,8 +184,6 @@ export function daysOf(records: readonly DayRecord[], opts: DaysOptions): Days {
 
   if (form === 'page') {
     pitch = Math.max(1, Math.min(PAGE_PITCH, (width - GUTTER) / 7));
-    // A day's numeral has its cell's top left; the dot sits a little right of and below the
-    // centre, and is never wide enough to reach the numeral's nearest corner.
     nudge = pitch * PAGE_NUDGE;
     const c = pitch / 2 + nudge;
     rMax = Math.max(SEED, Math.min(pitch * PAGE_R, Math.hypot(c - NUMERAL.x - NUMERAL.width, c - NUMERAL.baseline) - NUMERAL_CLEAR));
@@ -209,14 +203,12 @@ export function daysOf(records: readonly DayRecord[], opts: DaysOptions): Days {
         const x = GUTTER + col * pitch + c, y = HEAD + row * pitch + c;
         dots.push(dotAt(day, col, row, x, y));
         if (d.getUTCDate() === 1 || day === first) {
-          // The month's name sits at the row where it begins, right of the grid.
           const m = d.getUTCMonth();
           if (d.getUTCDate() === 1) {
             labels.push({ kind: 'month', text: MONTHS[m]!, token: `on:${d.getUTCFullYear()}-${two(m + 1)}`, x: GUTTER + 7 * pitch + 8, y });
           }
         }
       }
-      // A page that never reaches a month's first still names the month it is in.
       if (!labels.some((l) => l.kind === 'month')) {
         const d = new Date(first * DAY);
         labels.push({ kind: 'month', text: MONTHS[d.getUTCMonth()]!, token: `on:${d.getUTCFullYear()}-${two(d.getUTCMonth() + 1)}`, x: GUTTER + 7 * pitch + 8, y: HEAD + c });
@@ -285,7 +277,6 @@ function factsOf(dots: readonly Dot[], any: boolean, spanDays: number): { facts:
   return { facts, sentence };
 }
 
-// ---- Pointing ----------------------------------------------------------------------
 
 /** The day whose cell holds the point (a cell is a pitch-wide square, its dot nudged inside it), or null. */
 export function hitDays(days: Days, x: number, y: number): string | null {
@@ -315,7 +306,6 @@ export function rangeFacts(dots: readonly Dot[], a: string, b: string): { from: 
   return { from, to, days, weight, count };
 }
 
-// ---- The morph ---------------------------------------------------------------------
 
 /** Radii only: `b`'s layout, each dot's radius moved from `a`'s. `t` 0 is `a`, 1 is `b`. */
 export function mixDays(a: Days, b: Days, t: number): Days {

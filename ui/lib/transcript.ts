@@ -1,7 +1,3 @@
-// A conversation as its own sieve. Its grains are the things that happened:
-// what was asked, what was said, what was thought, each tool call. Prompts and
-// replies always pass; the rest passes only when its layer is on, and a run of
-// what is held back is folded to one line. Pure: no fetch, no clock.
 import { compact, dollars, longWhen, clock } from './format';
 import { cleanOpening } from './opening';
 
@@ -34,10 +30,7 @@ export const normKey = (k: string) => k.toLowerCase().replace(/[_\-\s]/g, '');
 
 /** Keys whose string is what was run, shown verbatim when a call is opened. */
 export const COMMAND_KEYS = ['command', 'commandline', 'cmd', 'raw', 'code', 'script', 'patch'];
-// Keys that hold code in a harness's code mode (Codex `raw`, Pi `codemode`):
-// JavaScript that calls the real tools, so the line names what those were given.
 const CODE_KEYS = new Set(['raw', 'code']);
-// What a call line leads with, in order of preference.
 const PRIMARY = [
   ...COMMAND_KEYS, 'scriptpath', 'pattern', 'query', 'q', 'searchquery', 'url', 'uri', 'filepath', 'path', 'paths', 'file',
   'notebookpath', 'skill', 'title', 'subject', 'summary', 'verdict', 'description', 'prompt', 'message', 'text', 'plan',
@@ -63,9 +56,7 @@ export function argv(parts: string[]): string {
 
 const JS_ESCAPES: Record<string, string> = { n: '\n', t: '\t', r: '\r', b: '', f: '', v: '', '0': '' };
 const KEYWORDS = new Set(['if', 'while', 'switch', 'catch', 'return', 'typeof', 'case']);
-// Calls whose string arguments are never what was run: code mode's own plumbing and output.
 const NOISE_CALLS = new Set(['load', 'store', 'eval', 'require', 'import', 'text', 'print', 'image', 'String', 'Number', 'Error']);
-// Object keys inside code whose string is what a tool was given.
 const CODE_ARG_KEYS = new Set(['cmd', 'command', 'chars', 'path', 'paths', 'file', 'filepath', 'patch', 'input', 'query', 'q', 'url', 'refid', 'pattern', 'location']);
 
 /**
@@ -86,7 +77,6 @@ export function codeSummary(code: string): string {
     if (ch === '/' && code[i + 1] === '/') { const nl = code.indexOf('\n', i); i = nl < 0 ? code.length : nl; continue; }
     if (ch === '/' && code[i + 1] === '*') { const end = code.indexOf('*/', i + 2); i = end < 0 ? code.length : end + 2; continue; }
     if (ch === '/' && /(^|[(,=:[!&|?{};+\-*%<>~^]|\breturn)\s*$/.test(before(i))) {
-      // A regular expression: its quotes are not strings.
       let j = i + 1, inClass = false;
       for (; j < code.length && code[j] !== '\n'; j += 1) {
         if (code[j] === '\\') { j += 1; continue; }
@@ -105,7 +95,6 @@ export function codeSummary(code: string): string {
     if (ch === ')' || ch === ']' || ch === '}') { stack.pop(); i += 1; continue; }
     if (ch !== '"' && ch !== "'" && ch !== '`') { i += 1; continue; }
 
-    // A string literal: read it, decoding escapes; a template keeps its `${…}` as written.
     const start = i;
     let text = '';
     i += 1;
@@ -130,19 +119,17 @@ export function codeSummary(code: string): string {
     if (!hasWords(text)) continue;
     const patch = patchSummary(text);
     if (patch) { kept.push(patch); continue; }
-    if (/\btools\.[\w$]+\s*\(/.test(text)) continue; // code kept in a string to run later
+    if (/\btools\.[\w$]+\s*\(/.test(text)) continue;
     const prev = before(start);
     const key = prev.match(/([A-Za-z_$][\w$]*)\s*:\s*$/)?.[1];
     const top = stack[stack.length - 1];
     if (key !== undefined && top?.ch === '{') { if (CODE_ARG_KEYS.has(normKey(key))) kept.push(oneLine(text)); }
-    // `const dir = "…"` is kept, but after what the tools were handed directly.
     else if (!top || top.ch === '{') { if (/[^=!<>]=\s*$/.test(prev)) assigned.push(oneLine(text)); }
     else if (top.ch === '[') { if (!top.index) kept.push(oneLine(text)); }
     else if (!KEYWORDS.has(top.callee) && !NOISE_CALLS.has(top.callee) && !(top.callee.includes('.') && !top.callee.startsWith('tools.'))) kept.push(oneLine(text));
   }
   const found = [...new Set([...kept, ...assigned].filter(Boolean))];
   if (found.length > 0) return found.join(' · ');
-  // Nothing handed over in words (a poll of a running session, say): the tools it calls.
   const tools = [...code.matchAll(/\btools\.([\w$]+)\s*\(\s*(\{[^}]*\})?/g)].map((m) => {
     const session = m[2]?.match(/\bsession_id\s*:\s*(\d+)/)?.[1];
     return session ? `${m[1]} session ${session}` : m[1]!;
@@ -151,7 +138,6 @@ export function codeSummary(code: string): string {
   return code.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
 }
 
-/** What a script declares itself to be (`name: "…"` or `description: "…"`), else its first line. */
 function scriptSummary(script: string): string {
   const m = script.match(/\b(?:description|name|title)\s*:\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/);
   return m ? m[2]! : script.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
@@ -168,7 +154,6 @@ function itemText(item: unknown): string {
   return '';
 }
 
-/** One value as a line: a string as itself, an argv as a command, a list of things by its first. */
 function valueText(key: string, v: unknown): string {
   if (typeof v === 'string') return CODE_KEYS.has(key) ? codeSummary(v) : patchSummary(v) ?? (key === 'script' ? scriptSummary(v) : v);
   if (typeof v === 'number' || typeof v === 'boolean') return String(v);
@@ -183,7 +168,6 @@ function objectSummary(obj: Record<string, unknown>): string {
   for (const [k, v] of Object.entries(obj)) if (!fields.has(normKey(k))) fields.set(normKey(k), v);
   const str = (k: string) => { const v = fields.get(k); return typeof v === 'string' && hasWords(v) ? v : ''; };
 
-  // An MCP call is its server and tool, then what the tool was given.
   if (str('servername') && str('toolname')) {
     const args = fields.get('arguments');
     const rest = args && typeof args === 'object' && !Array.isArray(args) ? objectSummary(args as Record<string, unknown>) : '';
@@ -201,7 +185,6 @@ function objectSummary(obj: Record<string, unknown>): string {
     const target = SAID_KEYS.has(key) ? TARGET_KEYS.map(str).find(Boolean) : undefined;
     return lead(target ? `${target}: ${text}` : text);
   }
-  // Nothing it is known by: its plain fields, `key: value`, else the names of what it holds.
   const plain = [...Object.entries(obj)].filter(([k]) => fields.has(normKey(k))).map(([k, v]) => [k, valueText(normKey(k), v)] as const).filter(([, t]) => hasWords(t));
   if (plain.length > 0) return lead(plain.map(([k, t]) => `${k}: ${t}`).join(' · '));
   const keys = Object.keys(obj).filter((k) => fields.has(normKey(k)));
@@ -224,13 +207,13 @@ export function summarizeInput(input: unknown): string {
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export interface Item {
-  index: number;           // position in the turn's narrative: the stable part of a key
-  part: number;            // its place inside a `tool_calls` summary (0 for any other block)
+  index: number;
+  part: number;
   kind: 'said' | 'thought' | 'call';
   name: string;
   family: string;
   body: string;
-  count: number;           // a call's collapsed count
+  count: number;
   failed: number;
   callId: string;
 }
@@ -246,7 +229,7 @@ export function foldSummary(items: Item[]): { body: string; count: number; faile
       byName.set(it.name, (byName.get(it.name) ?? 0) + it.count);
     } else if (it.kind === 'thought') thoughts += 1;
   }
-  const ranked = [...byName].sort((a, b) => b[1] - a[1]); // stable: ties keep first-seen order
+  const ranked = [...byName].sort((a, b) => b[1] - a[1]);
   const parts: string[] = [];
   if (calls > 0) parts.push(plural(calls, 'tool call', 'tool calls'));
   for (const [name, n] of ranked.slice(0, 4)) parts.push(n > 1 ? `${name} ×${n}` : name);
@@ -297,7 +280,6 @@ export function unlinkLocal(markdown: string): string {
   return markdown.replace(/\[([^\]\n]+)\]\((?!https?:|mailto:|tel:|#)[^)\s]*\)/g, (_, label: string) => (label.includes('`') ? label : `\`${label}\``));
 }
 
-/** An item's place in its turn, for its key: `3`, or `3.1` for the second tool of a summary. */
 const placeOf = (it: Item) => (it.part === 0 ? `${it.index}` : `${it.index}.${it.part}`);
 
 export function itemsOf(narrative: any[]): Item[] {
@@ -316,13 +298,6 @@ export function itemsOf(narrative: any[]): Item[] {
         callId: count === 1 && block.tool_call_id ? String(block.tool_call_id) : '',
       });
     } else if (block?.type === 'tool_calls' && Array.isArray(block.tools)) {
-      // The narrative walker's summary when tools are not shown (serialization/narrative.py `tool_summary`):
-      // each run of calls between two texts as one block, a line a tool name in the order first seen, its
-      // count, and a status that is the first call's unless one of them failed. The detail route does not
-      // send it today (its `render_detail` walks with every layer shown, so the base fetch has a `tool_call`
-      // block per run of one name and status, with no input), but a walker given the route's fidelity
-      // would. It says a name failed, not how often: that counts as one failure, the least it can be.
-      // No input and no id: a summary is weighed and counted, never opened.
       block.tools.forEach((tool: any, part: number) => {
         const name = String(tool?.name ?? 'tool');
         const count = Math.max(1, Number(tool?.count ?? 1) || 1);
@@ -333,17 +308,11 @@ export function itemsOf(narrative: any[]): Item[] {
   return items;
 }
 
-// ---- The drill core -------------------------------------------------------------------------
-// The whole conversation edge on, as a core sample: a bed a turn, top to bottom, as thick as the
-// turn is heavy. Inside a bed its kinds lie in the order a turn runs: what was asked, then what was
-// thought, the tools, and what was said (the rest of the bed). The view tells them apart by ink and
-// hatch, never by a lab's ore.
 
 /** What a tool call weighs in the core, in characters of text. */
 export const CALL_CHARS = 40;
 /** The most beds a core lays: past this, neighbouring turns share one, so the tray stays light. */
 export const BEDS_MAX = 60;
-/** The steps a depth label may take, in turns: every ten, unless that would crowd the scale. */
 const DEPTH_STEPS = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
 
 /** No bed is thinner than this share of the average one, so a one-line turn still shows among heavy ones. */
@@ -352,19 +321,19 @@ export const BED_FLOOR = 0.4;
 /** One bed of the core: a turn, or (in a long conversation) a run of neighbouring turns. */
 export interface Bed {
   key: string;
-  first: number;     // its first turn (0-based): a press goes there
-  last: number;      // its last turn
-  weight: number;    // its thickness, against the other beds
-  top: number;       // where it starts down the core, and how much of it it is (0 to 1): the
-  span: number;      //   beds lie exactly by weight, so the pyrite mark can be laid over one by these
-  asked: number;     // shares of the bed, 0 to 1; what was said is the rest
+  first: number;
+  last: number;
+  weight: number;
+  top: number;
+  span: number;
+  asked: number;
   thought: number;
   tools: number;
-  toolsOn: boolean;  // some call in it passes the layers that are on
+  toolsOn: boolean;
   calls: number;
   failed: number;
-  tick: string;      // the depth stamped at its top ("10", "20"), or ""
-  label: string;     // what it is, in words
+  tick: string;
+  label: string;
 }
 
 export interface Weights { asked: number; thought: number; tools: number; said: number; toolsOn: number; calls: number; failed: number }
@@ -390,7 +359,6 @@ function bedOf(w: Weights, first: number, last: number, tick: string, label: str
   const all = w.asked + w.thought + w.tools + w.said;
   return {
     key: `bed-${first}`, first, last,
-    // A bed stands as √ of what it holds, so a one-call turn still shows beside a 200-call one.
     weight: Math.max(1, Math.round(Math.sqrt(all / CALL_CHARS) * 100) / 100), top: 0, span: 1,
     asked: share(w.asked, all), thought: share(w.thought, all), tools: share(w.tools, all),
     toolsOn: w.toolsOn > 0, calls: w.calls, failed: w.failed, tick, label,
@@ -404,7 +372,6 @@ const bedWords = (w: Weights) =>
 /** How many turns share a bed, and every how many turns the depth is stamped, for a core of `n` turns. */
 export function coreScale(n: number): { per: number; step: number } {
   const per = Math.max(1, Math.ceil(n / BEDS_MAX));
-  // Labels at least eight beds apart, so two never print over each other, even across a phone's width.
   const step = DEPTH_STEPS.find((s) => s >= 8 * per && s >= 10) ?? DEPTH_STEPS[DEPTH_STEPS.length - 1]!;
   return { per, step };
 }
@@ -418,14 +385,12 @@ export function coreOf(weights: Weights[], whens: string[]): Bed[] {
     const last = Math.min(n, first + per) - 1;
     const sum: Weights = { asked: 0, thought: 0, tools: 0, said: 0, toolsOn: 0, calls: 0, failed: 0 };
     for (let i = first; i <= last; i += 1) for (const k of Object.keys(sum) as (keyof Weights)[]) sum[k] += weights[i]![k];
-    // The depth at a bed's top is the turns above it: stamped where it crosses a step.
     const crossed = Math.floor(last / step) * step;
     const tick = crossed > 0 && crossed >= first && crossed <= last ? String(crossed) : '';
     const what = bedWords(sum);
     const name = first === last ? `Turn ${first + 1}${whens[first] ? `, ${whens[first]}` : ''}` : `Turns ${first + 1} to ${last + 1}`;
     beds.push(bedOf(sum, first, last, tick, what ? `${name}: ${what}` : name));
   }
-  // Floored against the average bed, then laid end to end: each bed's place and share of the core.
   const floor = (BED_FLOOR * beds.reduce((s, b) => s + b.weight, 0)) / Math.max(1, beds.length);
   for (const b of beds) b.weight = Math.round(Math.max(b.weight, floor) * 100) / 100;
   const all = beds.reduce((s, b) => s + b.weight, 0);
@@ -440,7 +405,6 @@ export function coreOf(weights: Weights[], whens: string[]): Bed[] {
 
 /** A CSS gradient takes at most 64 colour stops, and a background at most four gradients. */
 const ART_STOPS = 60;
-/** What was asked is never thinner than this share of the whole core (about a pixel and a half). */
 const ASKED_FLOOR = 0.0025;
 const at3 = (x: number) => `${Math.round(Math.min(1, Math.max(0, x)) * 100000) / 1000}%`;
 
@@ -485,7 +449,6 @@ export function toTranscript(c: any, h: Helpers) {
   const all: any[] = Array.isArray(c?.turns) ? c.turns : [];
   const allItems = all.map((t) => itemsOf(Array.isArray(t?.narrative) ? t.narrative : []));
 
-  // Layer counts are over the whole conversation, whatever is shown.
   const counts: Record<string, number> = { thought: 0, calls: 0, failed: 0 };
   for (const f of FAMILIES) counts[f] = 0;
   for (const items of allItems) for (const it of items) {
@@ -504,7 +467,6 @@ export function toTranscript(c: any, h: Helpers) {
     layer('failed', 'failed', show.failed),
   ];
 
-  // The core is of every turn, whatever is shown; each shown turn carries its own bed as a plug.
   const prompts = all.map((t) => (typeof t?.prompt === 'string' ? t.prompt : ''));
   const whens = all.map((t) => { const at = Date.parse(String(t?.timestamp ?? '')) || 0; return at ? clock(at, h.offset) : ''; });
   const weights = allItems.map((items, i) => weighTurn(prompts[i]!, items, show));
@@ -535,7 +497,6 @@ export function toTranscript(c: any, h: Helpers) {
       when: whens[index]!,
       prompt: typeof turn?.prompt === 'string' ? unlinkLocal(turn.prompt) : '',
       events,
-      // Its own bed, cut from the core: the plug its heading carries.
       plug: bedOf(w, index, index, '', ''),
       calls: w.calls,
       failed: w.failed,
@@ -543,9 +504,6 @@ export function toTranscript(c: any, h: Helpers) {
   });
 
   const path = String(c?.workspace ?? '');
-  // The title is the list's: the first prompt with the harness's wrapping taken off, by the one rule the Pan's rows
-  // use (`cleanOpening`, ruling X25), whatever the wrapping begins with (a tag, a workflow's preamble, a caveat).
-  // Where it takes nothing off, the prompt keeps its lines and the title is its first.
   const firstPrompt = all.map((t) => (typeof t?.prompt === 'string' ? t.prompt : '')).find((p) => p.trim() !== '');
   const opening = firstPrompt === undefined ? undefined : cleanOpening(firstPrompt);
   const cleaned = opening === firstPrompt?.replace(/\s+/g, ' ').trim() ? firstPrompt : opening;

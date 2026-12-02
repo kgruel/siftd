@@ -1,6 +1,3 @@
-// A floor's swarms: the conversations that ran sub-agents, as dots on a line of
-// time, each with its sub-agents hanging beneath it on a thread (a sub-agent is the
-// grain turned 45 degrees, a diamond). Kept by key, as the plates are.
 import type { Frame } from '../../app.contract.d.ts';
 import { mono, type C2 } from './ink';
 import { alpha, oreColour, type Palette } from './palette';

@@ -249,7 +249,7 @@ class TestInMemoryStatsCache:
         assert stats_api.get_cached_economy(db, model_name="m") is scoped
         assert calls == [(None, None), (None, "m"), ("alice", None)]
 
-        reader = open_database(db, read_only=True)  # the commit stays in the WAL, as under serve
+        reader = open_database(db, read_only=True)
         try:
             writer = open_database(db)
             try:
@@ -263,7 +263,6 @@ class TestInMemoryStatsCache:
         finally:
             reader.close()
         assert after is not first and calls[-1] == (None, None)
-        # Storing the fresh answer dropped the answers the write outdated.
         assert {k[3] for k in stats_api._stats_cache if k[2] == "economy"} == {(None, None)}
         invalidate_stats_cache(db)
         assert not stats_api._stats_cache

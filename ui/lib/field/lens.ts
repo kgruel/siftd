@@ -1,8 +1,3 @@
-// The time loupe (sieve-B §8): a one-dimensional fisheye on x only (Sarkar and
-// Brown, distortion M - 1), 180 px wide, so a swarm's teeth and a dense
-// column part while every height stays exact. And the nearest-grain rule the
-// draw and the hover card share: Euclidean, in the loupe's distorted space,
-// held while the pointer stays within HOLD px of it.
 import { FIELD, HELD, JEWEL, MERGED, type Targets } from './store';
 import { eachIn, nearest } from './grid';
 
@@ -48,16 +43,9 @@ export function inBand(t: Targets, x: number, y: number): boolean {
   return x >= c.x0 - EDGE && x <= c.x1 + EDGE && y >= t.fieldY - 8 && y <= t.fieldY + t.fieldH + 6;
 }
 
-// ---- The dense pan's loupe: every real grain of its span, as a bead (Note 4) ----------------
-// Over the horizon the loupe magnifies its span uniformly and restacks every kept
-// grain there from the floor in its own time column (the heap's columns, anchored
-// to absolute time, so nothing reshuffles as the pointer moves), at the largest
-// bead the window's tallest column allows. The draw and the pick both read this
-// one layout, so they cannot disagree.
 
 /** Bead pitches the loupe tries, largest first. */
 export const REVEAL_PITCHES = [12, 10, 9, 8, 7, 6, 5, 4.5, 4, 3.5, 3, 2.5, 2, 1.5] as const;
-/** Bead size within its pitch by token class. */
 const REVEAL_SIZE = [0.62, 0.76, 0.88, 1] as const;
 
 export interface Reveal {
@@ -81,9 +69,6 @@ export const revealing = (t: Targets) => t.horizon && t.mode === 'when' && t.clo
 
 let cols: { seq: number; start: Int32Array; items: Int32Array; p: number; count: number } | null = null;
 
-// The corpus by start, the later index first among equal starts: the order a column keeps within a
-// lab. Start times are the corpus's (`at` is shared by every answer), so it is counted once a corpus,
-// and the corpus comes newest first (lib/corpus.ts), so it is usually the indices reversed, unsorted.
 let byStart: { at: Float64Array; n: number; order: Int32Array } | null = null;
 function startOrder(t: Targets): Int32Array {
   if (byStart && byStart.at === t.at && byStart.n === t.n) return byStart.order;
@@ -96,27 +81,17 @@ function startOrder(t: Targets): Int32Array {
   return order;
 }
 
-/**
- * The kept by the heap's column, each column in its strata's order (the commonest lab lowest), then
- * start, then the later index. A lift can bring every grain to the pan while the pointer rests over
- * the field, so this is counted in the commit that redraws the list: a stable counting sort by
- * (column, lab) over the corpus's start order (`startOrder`), linear in the grains, not a sort per
- * column (about 3.5 ms at 20,000).
- */
 function columnsOf(t: Targets) {
   if (cols && cols.seq === t.seq) return cols;
   const k = t.clock!, p = Math.max(0.5, t.pitch), count = Math.max(1, Math.ceil((k.x1 - k.x0) / p) + 1);
   const pan = t.strata.find((s) => s.key === 'pan');
   const rank = new Int32Array(8).fill(7);
   if (pan) for (let l = 0; l < pan.layers; l++) rank[pan.ore[l]!] = l;
-  // A bucket is a column's lab: (column, rank) in that order, eight ranks a column. It runs once an
-  // answer, cold, so the arrays it walks are read into locals.
   const n = t.n, F = t.f, X = t.x, AT = t.at, OF = t.c, x0 = k.x0, t0 = k.t0, w = k.x1 - k.x0, span = k.t1 - k.t0 || 1, last = count - 1;
   const bucketOf = new Int32Array(n).fill(-1), start = new Int32Array(count + 1), slot = new Int32Array(count * 8 + 1);
   for (let i = 0; i < n; i++) {
     const f = F[i]!;
     if (!(f & FIELD) || f & HELD || !(f & (MERGED | JEWEL))) continue;
-    // A jewel is moved off its column to float: it goes back to its time's column here.
     const x = f & JEWEL ? x0 + ((AT[i]! - t0) / span) * w : X[i]!;
     const c = Math.max(0, Math.min(last, Math.floor((x - x0) / p)));
     const b = c * 8 + rank[OF[i]!]!;
@@ -141,7 +116,6 @@ export function reveal(t: Targets, fx: number, m: number): Reveal {
   const k = t.clock!, C = columnsOf(t), p = C.p;
   const half = LOUPE_R / m, cw = p * m;
   const c0 = Math.max(0, Math.floor((fx - half - k.x0) / p)), c1 = Math.min(C.count - 1, Math.floor((fx + half - k.x0) / p));
-  // The tallest column near the window (a little beyond it, so the size holds as the pointer moves).
   let tallest = 1;
   for (let c = Math.max(0, c0 - 2); c <= Math.min(C.count - 1, c1 + 2); c++) tallest = Math.max(tallest, C.start[c + 1]! - C.start[c]!);
   const room = t.fieldH - 3;
@@ -151,8 +125,6 @@ export function reveal(t: Targets, fx: number, m: number): Reveal {
     if ((Math.ceil(tallest / pr) - 1) * lift + q <= room) { bp = q; per = pr; rp = lift; break; }
     if (q === REVEAL_PITCHES[REVEAL_PITCHES.length - 1]) { bp = q; per = pr; rp = lift; }
   }
-  // The pane is clamped to the pan's own span (EDGE past the field's ends): near an end the magnified
-  // columns that would lie past it are not shown there, and come into view as the pointer nears them.
   const floorY = t.fieldY + t.fieldH, gap = bp >= 4 ? 1.2 : 0.5, x0 = Math.max(fx - LOUPE_R, k.x0 - EDGE), x1 = Math.min(fx + LOUPE_R, k.x1 + EDGE);
   let n = 0;
   for (let c = c0; c <= c1; c++) n += C.start[c + 1]! - C.start[c]!;
@@ -235,13 +207,10 @@ function find(t: Targets, x: number, y: number): number {
   }
   if (inBand(t, x, y)) {
     const m = magnification(t);
-    // The last grain stays while the pointer is within HOLD px of where the loupe shows it.
     if (held.seq === t.seq && held.i >= 0 && held.i < t.n && t.f[held.i]! & FIELD) {
       const dx = distort(t.x[held.i]!, x, m) - x, dy = t.y[held.i]! - y;
       if (dx * dx + dy * dy <= HOLD * HOLD) return held.i;
     }
-    // The loupe is the pan's: over its band it finds a grain of the pan's field, never one a bay holds
-    // (a bay's crest jewel can lie within LOUPE_R of the field's left edge; it is found over its bay).
     let best = -1, bestD = LOUPE_R * LOUPE_R;
     eachIn(g, x - LOUPE_R, t.fieldY - 8, x + LOUPE_R, t.fieldY + t.fieldH + 8, (i) => {
       if (!(t.f[i]! & FIELD)) return;

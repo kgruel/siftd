@@ -9,9 +9,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 const SR = 44100;
 const OUT = new URL('../assets/sounds/', import.meta.url);
 
-// ---------- building blocks ----------
 
-// mulberry32: a small seeded PRNG, uniform in [0, 1).
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -26,7 +24,6 @@ function mulberry32(seed: number): () => number {
 const ms = (t: number) => Math.round((t * SR) / 1000);
 const noise = (rnd: () => number, n: number) => Float64Array.from({ length: n }, () => rnd() * 2 - 1);
 
-// RBJ biquad (direct form I). Coefficients may be recomputed per sample for a sweep.
 type Kind = 'lp' | 'hp' | 'bp';
 function coeffs(kind: Kind, f: number, q: number) {
   const w = (2 * Math.PI * Math.min(f, SR * 0.45)) / SR;
@@ -35,7 +32,7 @@ function coeffs(kind: Kind, f: number, q: number) {
   let b0: number, b1: number, b2: number;
   if (kind === 'lp') { b0 = (1 - c) / 2; b1 = 1 - c; b2 = b0; }
   else if (kind === 'hp') { b0 = (1 + c) / 2; b1 = -(1 + c); b2 = b0; }
-  else { b0 = al; b1 = 0; b2 = -al; } // bandpass, 0 dB peak
+  else { b0 = al; b1 = 0; b2 = -al; }
   const a0 = 1 + al;
   return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: (-2 * c) / a0, a2: (1 - al) / a0 };
 }
@@ -52,11 +49,8 @@ function filter(x: Float64Array, kind: Kind, f: number | ((i: number) => number)
   return y;
 }
 
-// Two cascaded low-passes: a 24 dB/oct skirt, so the top of the noise really goes.
 const lp2 = (x: Float64Array, f: number) => filter(filter(x, 'lp', f, 0.7), 'lp', f, 0.7);
 
-// Envelopes. `hit` is a click-free percussive contact: a raised-cosine attack of `att` ms,
-// then exponential decay with time constant `tau` ms, starting at `at` ms.
 function hit(n: number, at: number, att: number, tau: number): Float64Array {
   const e = new Float64Array(n);
   const s = ms(at), a = Math.max(1, ms(att));
@@ -74,7 +68,6 @@ function mix(n: number, ...parts: [Float64Array, number][]): Float64Array {
   return o;
 }
 
-// Raised-cosine fade in and out over `a` / `b` ms, so the first and last samples are exactly 0.
 function edges(x: Float64Array, a: number, b: number): Float64Array {
   const n = x.length, fa = ms(a), fb = ms(b);
   const y = Float64Array.from(x);
@@ -83,13 +76,11 @@ function edges(x: Float64Array, a: number, b: number): Float64Array {
   y[0] = 0; y[n - 1] = 0;
   return y;
 }
-// Remove DC, re-apply the edges, scale to a peak in dBFS.
 function finish(x: Float64Array, peakDb: number, fadeIn: number, fadeOut: number): Float64Array {
   let m = 0;
   for (const v of x) m += v;
   m /= x.length;
   const y = edges(x.map((v) => v - m), fadeIn, fadeOut);
-  // edges() re-introduces a hair of DC; take it out once more, away from the ends.
   let m2 = 0;
   for (const v of y) m2 += v;
   m2 /= y.length;
@@ -100,13 +91,8 @@ function finish(x: Float64Array, peakDb: number, fadeIn: number, fadeOut: number
   return z.map((v) => v * g);
 }
 
-// ---------- the family ----------
-// Each recipe returns float samples already shaped, edged and scaled to its peak.
 
-// The physical family: small objects of ceramic, wood, wire and stone touching. Each sound is
-// 2 or 3 damped inharmonic modes plus a 1-2 ms filtered click for the contact, and nothing
-// else: no sustained noise, so no static. (brush below is the exception, and is kept as it was.)
-type Mode = { f: number; tau: number; a: number; glide?: number }; // Hz, decay ms, level, rise over the sound
+type Mode = { f: number; tau: number; a: number; glide?: number };
 const sine = (n: number, at: number, m: Mode, len: number): Float64Array => {
   const y = new Float64Array(n), s = ms(at), L = ms(len);
   let ph = 0;
@@ -118,7 +104,6 @@ const sine = (n: number, at: number, m: Mode, len: number): Float64Array => {
   }
   return y;
 };
-// The contact: a very short, low-level band-passed click centred at `hz` (it is the attack, not a hiss).
 const click = (r: () => number, n: number, at: number, hz: number, level: number, tau = 0.5) =>
   mul(filter(noise(r, n), 'bp', hz, 0.9), hit(n, at, 0.25, tau)).map((v) => v * level);
 function strike(seed: number, len: number, modes: Mode[], clickHz: number, clickLevel: number, peakDb: number, fadeOut: number, at = 0, extra: Float64Array | null = null): Float64Array {
@@ -129,9 +114,6 @@ function strike(seed: number, len: number, modes: Mode[], clickHz: number, click
   return finish(mix(n, ...parts), peakDb, 1.0, fadeOut);
 }
 
-// Tiny ceramic / pebble tick, three sizes of the same object. Plate-like ratios (1 : ~1.6 : ~2.1),
-// the higher modes dying faster; the bigger the pebble the lower and the longer it rings.
-// Taste: the ratios (they set how "glassy" vs "stony" it is) and the decay times.
 function grain(seed: number, len: number, f0: number, r2: number, r3: number, tau: number): Float64Array {
   return strike(seed, len, [
     { f: f0, tau, a: 1 },
@@ -140,18 +122,14 @@ function grain(seed: number, len: number, f0: number, r2: number, r3: number, ta
   ], f0 * 2.2, 0.12, -16, 8);
 }
 
-// A grain on fine wire: duller and lower than a grain tick (900 Hz), well damped, with
-// one faint metallic partial well above it.
 function held(): Float64Array {
   return strike(404, 36, [
     { f: 900, tau: 5.5, a: 1 },
     { f: 1380, tau: 3.2, a: 0.35 },
-    { f: 3150, tau: 4.0, a: 0.12 }, // the faint metal
+    { f: 3150, tau: 4.0, a: 0.12 },
   ], 1500, 0.1, -15, 8);
 }
 
-// A small wooden frame set down on stone: soft low knock, bar ratios 1 : 2.76 : 5.4,
-// 2 ms contact transient. Heaviest of the set. Taste: 210 Hz and the 22 ms body decay.
 function stand(): Float64Array {
   return strike(2024, 100, [
     { f: 210, tau: 22, a: 1 },
@@ -160,8 +138,6 @@ function stand(): Float64Array {
   ], 700, 0.12, -12.2, 18);
 }
 
-// A mesh lifted out: a soft wooden release. A mode pair (ratio ~2.1) that rises 4% over its
-// length. Taste: the rise (0.04) and the soft 3 ms click.
 function lift(): Float64Array {
   return strike(77, 110, [
     { f: 480, tau: 40, a: 1, glide: 0.04 },
@@ -169,7 +145,6 @@ function lift(): Float64Array {
   ], 900, 0.06, -16, 20);
 }
 
-// A mesh turned over: two soft wooden contacts 35 ms apart; the second quieter and 12% higher.
 function turn(): Float64Array {
   const r = mulberry32(31), n = ms(85), len = 85;
   const first = (f: number, a: number, at: number): [Float64Array, number][] => [
@@ -178,7 +153,6 @@ function turn(): Float64Array {
   return finish(mix(n, ...first(330, 1, 0), ...first(370, 0.65, 35)), -15, 1.0, 14);
 }
 
-// A detent, like a book's cover closing softly: one low mode with a quiet higher partial.
 function open(): Float64Array {
   return strike(555, 100, [
     { f: 320, tau: 24, a: 1 },
@@ -187,16 +161,13 @@ function open(): Float64Array {
 }
 
 
-// The time brush: very soft continuous grain hiss, retriggered. A symmetric sine-squared
-// window, so two copies overlapped by half sum to constant gain: they crossfade with themselves.
 function brush(): Float64Array {
   const r = mulberry32(9), n = ms(70);
   const x = lp2(filter(noise(r, n), 'hp', 1200, 0.7), 5600);
-  const tex = filter(noise(r, n), 'lp', 900, 0.7).map((v) => Math.max(0.2, 0.7 + 2 * v)); // sparse, grainy
+  const tex = filter(noise(r, n), 'lp', 900, 0.7).map((v) => Math.max(0.2, 0.7 + 2 * v));
   const w = new Float64Array(n);
   for (let i = 0; i < n; i++) w[i] = Math.pow(Math.sin((Math.PI * i) / (n - 1)), 2);
   const out = mul(mul(x, tex), w);
-  // Normalise without touching the window's symmetry: edges already 0, DC removal is a scalar offset times w.
   let m = 0, ws = 0;
   for (let i = 0; i < n; i++) { m += out[i]!; ws += w[i]!; }
   const y = out.map((v, i) => v - (m / ws) * w[i]!);
@@ -206,8 +177,6 @@ function brush(): Float64Array {
 }
 
 
-// Modes each file is built from, by name (Hz). `--check` measures how much of each file's
-// energy falls within +-12% of these, and finds the fundamental as the spectral peak of the first.
 const MODES: Record<string, number[]> = {
   'grain-a': [2200, 3498, 4708], 'grain-b': [1700, 2754, 3638], 'grain-c': [1300, 2054, 2704],
   held: [900, 1380, 3150], stand: [210, 580, 1134], lift: [480, 1010],
@@ -226,11 +195,9 @@ const FAMILY: Recipe[] = [
   { name: 'open', event: 'a conversation is opened', make: open },
   { name: 'brush', event: 'the time brush is dragged', make: brush },
 ];
-// brush.wav is the owner's favourite and must stay byte-for-byte what it was.
 const BRUSH_SHA256 = '7b98f7c84fa85d577fb8d754d861ffca08fb696da20576143623859da7979c6f';
 
 
-// ---------- WAV io ----------
 function wavBytes(x: Float64Array): Uint8Array {
   const b = new Uint8Array(44 + x.length * 2);
   const v = new DataView(b.buffer);
@@ -255,10 +222,8 @@ function readWav(path: URL): { x: Float64Array; sr: number; bytes: number; heade
   return { x, sr: v.getUint32(24, true), bytes: buf.length, header };
 }
 
-// ---------- measurement ----------
 const db = (a: number) => 20 * Math.log10(Math.max(a, 1e-9));
 
-// Power spectrum of the zero-padded file (radix-2 FFT); bin k is k * SR / N Hz.
 function spectrum(x: Float64Array): { p: Float64Array; N: number } {
   let N = 1;
   while (N < x.length * 4 || N < 8192) N <<= 1;
@@ -285,7 +250,6 @@ function spectrum(x: Float64Array): { p: Float64Array; N: number } {
   for (let k = 0; k < N / 2; k++) p[k] = re[k]! ** 2 + im[k]! ** 2;
   return { p, N };
 }
-// Share of the energy within +-12% of any named mode, and the spectral peak near the first one.
 function modeShare(x: Float64Array, modes: number[]): { share: number; fund: number } {
   const { p, N } = spectrum(x);
   const hz = (k: number) => (k * SR) / N;
@@ -299,7 +263,6 @@ function modeShare(x: Float64Array, modes: number[]): { share: number; fund: num
   return { share: inn / tot, fund };
 }
 
-// -20 dB decay: from the loudest 1 ms RMS window to the last window within 20 dB of it.
 function decay20(x: Float64Array): number {
   const w = ms(1), env: number[] = [];
   for (let s = 0; s + w <= x.length; s += w >> 1) {
@@ -313,7 +276,6 @@ function decay20(x: Float64Array): number {
   return ((last - at) * (w >> 1) * 1000) / SR;
 }
 
-// RMS of the last 3 ms relative to the loudest 1 ms RMS window, dB.
 function tailDb(x: Float64Array): number {
   const w = ms(1);
   let top = 0;
@@ -355,7 +317,6 @@ function check(rows: Row[]): string[] {
     if (r.sr !== 44100) bad.push(`${r.name}: sample rate ${r.sr}`);
     if (r.peak > L.peak) bad.push(`${r.name}: peak ${r.peak.toFixed(1)} dBFS above ${L.peak}`);
     if (r.first !== 0 || r.last !== 0) bad.push(`${r.name}: end samples ${r.first}, ${r.last} are not 0`);
-    // the file must rise from 0 over >= 1 ms: nothing in the first or last 0.5 ms reaches 60% of its peak
     const k = ms(0.5), pk = Math.max(...r.x.map(Math.abs));
     const head = Math.max(...r.x.slice(0, k).map(Math.abs)), tail = Math.max(...r.x.slice(r.x.length - k).map(Math.abs));
     if (head > pk * 0.6 || tail > pk * 0.6) bad.push(`${r.name}: edge fade shorter than 1 ms`);
@@ -386,7 +347,6 @@ function table(rows: Row[]): string {
   }).join('\n');
 }
 
-// ---------- main ----------
 const checking = process.argv.includes('--check');
 if (!checking) {
   for (const r of FAMILY) await Bun.write(new URL(`${r.name}.wav`, OUT), wavBytes(r.make()));

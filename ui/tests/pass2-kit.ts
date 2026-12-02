@@ -1,6 +1,3 @@
-// Shared by the pass-two tests (bays, ghosts, horizon, mounds): a corpus whose costs and
-// tokens are all distinct (so "the costliest" has one answer), three labs in uneven shares, and
-// layout helpers. Written from the requirements, not from the builders' tests.
 import { layoutTable, type Item, type TableInput } from '../lib/table';
 import { targetsFor, type Targets } from '../lib/field/store';
 import { eachIn } from '../lib/field/grid';

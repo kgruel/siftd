@@ -8,7 +8,6 @@ import { targetsFor } from '../lib/field/store';
 const at = (iso: string) => Date.parse(iso);
 const NOW = at('2026-11-28T12:00:00Z');
 
-/** server.ts's five, as the corpus keeps them, with harnesses. */
 const raw = [
   { id: '01A', workspace: '/home/ada/code/siftd', model: 'claude-fable-5-2', harness: 'claude_code', started_at: '2026-11-20T10:00:00Z', prompts: 3, tokens: 12_000_000, cost: 9.5, tags: ['review'], opening: 'Review the sqlite migration before we merge it.' },
   { id: '01B', workspace: '/home/ada/code/siftd', model: 'gpt-6.2-astra', harness: 'codex_cli', started_at: '2026-11-19T09:00:00Z', prompts: 1, tokens: 800_000, cost: 0.4, tags: [], opening: 'Rename the adapter interface.' },
@@ -25,7 +24,6 @@ const ask = (over: Partial<{ stack: string; draft: string; tray: string; limit: 
   return sift(args, {} as never, {} as never) as Promise<Awaited<ReturnType<typeof sift>>>;
 };
 
-// The network, stubbed: the full-text search answers from the five, or fails.
 const realFetch = globalThis.fetch;
 let asked: string[] = [];
 let searchFails = false;
@@ -66,7 +64,6 @@ group('the corpus', () => {
     expect(a).toMatchObject({ name: 'siftd', vendor: 'anthropic', ore: 'ore.clay', harness: 'claude_code', turns: 3 });
     expect(d).toMatchObject({ vendor: 'google', ore: 'ore.lapis', cost: null });
     expect(e).toMatchObject({ vendor: 'openai', ore: 'ore.jade', opening: '', turns: 1 });
-    // A server that predates visible=harness says nothing of it.
     expect(toConversation({ id: 'x', model: 'kimi-k2' })).toMatchObject({ harness: 'unknown', vendor: 'moonshot', ore: 'ore.slate', name: 'unknown', at: 0 });
   });
 
@@ -135,14 +132,12 @@ group('sifted', () => {
   });
 
   test('on: under the viewer\'s offset', async () => {
-    // In UTC-11, 01B (09:00 UTC on the 19th) began on the 18th and 01A (10:00 UTC on the 20th) on the 19th.
     expect((await sifted('2026-11-19', '', NOW, 0)).kept.map((c) => c.id)).toEqual(['01B']);
     expect((await sifted('2026-11-19', '', NOW, -660)).kept.map((c) => c.id)).toEqual(['01A']);
     expect((await sifted('2026-W47', '', NOW, 0)).kept).toHaveLength(5);
   });
 });
 
-/** The keys a shape declares, in shapes.contract's order. */
 const SHAPES = {
   Sieve: ['ready', 'total', 'kept', 'drawn', 'geo', 'meshes', 'fieldSeq', 'via', 'by', 'arrange', 'bins', 'decades', 'level', 'quoted', 'rows', 'more', 'threads', 'tallyTokens', 'tallyCost', 'tallyWorkspaces', 'span', 'hints', 'trayOf', 'trayKind', 'trayValue', 'trayHeld', 'tray', 'trayMore', 'openAt', 'prevId', 'nextId', 'viaShown', 'viaMore', 'byShown', 'byMore', 'shareBar'],
   Geo: ['wide', 'width', 'height', 'hopper', 'unit', 'screen', 'panX', 'panW', 'pad', 'head', 'assayY', 'assayH', 'fieldY', 'fieldH', 'axisH', 'listY', 'railW', 'spineX', 'stripH', 'stageH', 'slotW', 'ribbonH'],
@@ -179,13 +174,11 @@ group('the sieve', () => {
     ]);
     expect(s.meshes.map((m) => m.grade)).toEqual(['medium', 'medium', 'coarse']);
     expect(s.meshes.map((m) => m.x)).toEqual([56, 56 + s.geo.unit, 56 + 2 * s.geo.unit]);
-    // With no draft the slot is a slim wire, not a bay.
     expect(s.geo.panX).toBe(56 + 2 * s.geo.unit + s.geo.slotW);
 
     const d = await ask({ stack: 'ws:siftd', draft: ' -by:anthropic ' });
     expect(d.meshes).toHaveLength(2);
     expect(d.meshes[1]).toMatchObject({ key: '-by:anthropic', n: 2, kind: 'not by', value: 'Anthropic', mark: 'anthropic', held: 1, pass: 1, slot: true });
-    // Typing a draft opens the slot to a bay's width: the pan gives up that room.
     expect(d.geo.slotW).toBe(d.geo.unit);
     expect(d.geo.panX).toBe(56 + 2 * d.geo.unit);
   });
@@ -215,7 +208,6 @@ group('the sieve', () => {
     expect(s.by[5]).toEqual({ token: '', mark: 'unknown', name: 'other', count: s.by[5]!.count, pct: s.by[5]!.pct, ore: 'ore.slate', on: false });
     expect(s.via).toHaveLength(6);
     expect(s.via.map((x) => x.ore)).toEqual(['ink', 'ink.soft', 'ink.mute', 'ink.faint', 'ink', 'ink.soft']);
-    // A harness the marks do not know keeps its own name and the unknown mark.
     expect(s.via[0]).toMatchObject({ token: 'via:h0', mark: 'unknown', name: 'h0' });
     expect(pct(0, 10)).toBe('0%');
     expect(pct(1, 3)).toBe('33%');
@@ -296,7 +288,6 @@ group('the sieve', () => {
   test('the tray says why its mesh holds each one; the list says nothing', async () => {
     const why = async (stack: string, tray = stack) => (await ask({ stack, tray })).tray.map((r) => [r.id, r.why]);
     expect(await why('$>1')).toEqual([['01B', '$0.40'], ['01D', 'no cost'], ['01E', '$0.10']]);
-    // Turned over, the unknown cost passes: it is neither over nor under.
     expect(await why('-$>1')).toEqual([['01A', '$9.50'], ['01C', '$22.00']]);
     expect(await why('tokens:>1m')).toEqual([['01B', '800k tokens'], ['01D', '400k tokens'], ['01E', '90.0k tokens']]);
     expect(await why('turns:>2')).toEqual([['01B', '1 turn'], ['01D', '2 turns'], ['01E', '1 turn']]);
@@ -312,7 +303,6 @@ group('the sieve', () => {
     expect(await why('-#review')).toEqual([['01A', 'review, keep']]);
     expect(await why('sqlite')).toEqual([['01B', 'no mention'], ['01C', 'no mention'], ['01E', 'no mention']]);
     expect(await why('-sqlite')).toEqual([['01A', 'mentions it'], ['01D', 'mentions it']]);
-    // The tray of the second mesh says what that one tests.
     expect(await why('in:siftd|$<1', '$<1')).toEqual([['01A', '$9.50']]);
     const s = await ask({ stack: '$>1', tray: '$>1' });
     expect(s.rows.every((r) => r.why === '')).toBe(true);
@@ -325,9 +315,8 @@ group('the sieve', () => {
     expect((await ask({ stack: 'ws:siftd|sqlite', draft: 'via:codex' })).quoted).toBe(true);
     expect((await ask({ stack: '-sqlite' })).quoted).toBe(false);
     expect((await ask({ stack: 'ws:siftd', draft: 'via:codex' })).quoted).toBe(false);
-    // The same test the quotes source answers by: whenever it is true, quotes asks.
     for (const [stack, draft] of [['sqlite', ''], ['-sqlite', ''], ['ws:siftd', 'sqlite'], ['ws:siftd', '']]) {
-      seedCorpus(five()); // forgets the kept passages, so each asks afresh
+      seedCorpus(five());
       asked = [];
       const s = await ask({ stack, draft });
       await quotes([stack, draft], {} as never, {} as never);
@@ -342,7 +331,7 @@ group('the sieve', () => {
     expect((await ask({ draft: 'date:2026-11-20' })).meshes[0]!.state).toBe('odd');
     expect((await ask({ draft: 'http://localhost' })).meshes[0]!.state).toBe('ok');
     searchFails = true;
-    seedCorpus(five()); // forgets the search that worked
+    seedCorpus(five());
     expect((await ask({ draft: 'date:2026-11-20' })).meshes[0]!.state).toBe('error');
   });
 
@@ -355,7 +344,6 @@ group('the sieve', () => {
     expect((await ask({ draft: 'goo' })).hints).toEqual([{ token: 'by:google', kind: 'by', value: 'Google', mark: 'google', count: 1 }]);
     expect((await ask({ draft: 'port' })).hints).toEqual([{ token: 'ws:portal', kind: 'in', value: 'portal', mark: '', count: 2 }]);
     expect((await ask({ draft: 'rev' })).hints).toEqual([{ token: 'tag:review', kind: 'label', value: 'review', mark: '', count: 1 }]);
-    // Hints offer what reaches the draft: past ws:siftd, no portal.
     expect((await ask({ stack: 'ws:siftd', draft: 'port' })).hints).toEqual([]);
   });
 
@@ -373,9 +361,7 @@ group('the sieve', () => {
     expect((await tokens('model:')).map((h) => h[0])).toEqual(['model:gpt-6.2-astra', 'model:claude-fable-5-2', 'model:claude-opus-5-5', 'model:gemini-4-neon']);
     expect(await tokens('#')).toEqual([['tag:review', 'label', 'review', 1]]);
     expect(await tokens('tag:re')).toEqual([['tag:review', 'label', 'review', 1]]);
-    // Only the prefix's own facet: `by:co` is no service.
     expect(await tokens('by:co')).toEqual([]);
-    // Not one of ours: matched as words against every facet, like any draft.
     expect(await tokens('date:')).toEqual([]);
     expect(readDraft('constructor:x')).toEqual({ negate: false, facet: null, needle: 'constructor:x' });
     expect(readDraft(' -#Rev ')).toEqual({ negate: true, facet: 'tag', needle: 'rev' });
@@ -413,7 +399,6 @@ group('the sieve', () => {
     const s = await ask({ draft: 'in:space' });
     expect(s.hints).toHaveLength(8);
     expect(s.hints.every((h) => h.kind === 'in' && h.count > 0 && h.count < 30)).toBe(true);
-    // Every one is by claude: offering by:anthropic would change nothing.
     expect((await ask({ draft: 'by:' })).hints).toEqual([]);
     expect(hintsFor('-by:', (await sifted('', '', NOW, 0)).all)).toEqual([]);
   });
@@ -425,12 +410,9 @@ group('the sieve', () => {
     expect(s.bins.reduce((n, b) => n + b.kept, 0)).toBe(2);
     const v = await ask({ stack: 'by:openai', arrange: 'via' });
     expect(v.arrange).toBe('via');
-    // The strata stand on what the committed meshes pass (table.test.ts holds the rule).
-    // A10: after the compartments, the new-strata zone's label when a bay holds what no compartment takes.
     expect(v.bins.map((b) => b.token)).toEqual(['via:codex_cli', '+new']);
     const narrow = await ask({ width: 700 });
     expect(narrow.geo.wide).toBe(false);
-    // A narrow window draws them all too, in its strip.
     expect(targetsFor(narrow.fieldSeq)!.mode).toBe('strip');
     expect(narrow.drawn).toBe(5);
     expect(narrow.rows).toHaveLength(5);
@@ -493,7 +475,6 @@ group('a passage without its markdown', () => {
   });
 });
 
-// ---- Wave 1: swarms in the list, the new meshes' words, the meaning mesh ----------------------------
 
 import { NEAR_DRAFT, NEAR_WORDS, OPEN_BELOW, foldChoices, plateOf, threadsOf, whyHeld } from '../lib/sift';
 import { parseMesh } from '../lib/mesh';
@@ -507,7 +488,6 @@ const root = (id: string, m: number, over: object = {}) => ({
   id, workspace: '/w/siftd', model: 'claude-opus-5-5', harness: 'claude_code', started_at: stamp(m), prompts: 1, tokens: 1000, cost: 1, tags: [], opening: `open ${id}`, ...over,
 });
 
-/** A swarm of three under P, a lone root R (newer than P) and a root Q (older). `more` adds that many roots, older still. */
 function swarmCorpus(more = 0) {
   return [
     root('R', 100),
@@ -536,7 +516,6 @@ group('threads and rows', () => {
     expect(open.rows.map((r) => r.id)).toEqual(['R', 'P', 'K1', 'K2', 'K3', 'Q']);
     expect(open.rows[1]).toMatchObject({ fold: 'open', swarm: 3, swarmOf: 3, sum: false, child: false, tokens: '4.0k', cost: '$4.00', said: '3 sub-agents, unfolded' });
     expect(open.rows[2]).toMatchObject({ child: true, agent: 'Explore', parentAt: 1, fold: '', said: 'Sub-agent of open P', opening: 'Explore' });
-    // An untitled child goes by its task, then by its agent type; a titled one by its opening.
     expect(open.rows[3]).toMatchObject({ opening: 'task K2' });
     expect(open.rows[4]).toMatchObject({ opening: 'open K3' });
     expect(open.kept).toBe(6);
@@ -556,7 +535,6 @@ group('threads and rows', () => {
     expect(s.kept).toBe(6 + OPEN_BELOW);
     expect(s.threads).toBe(3 + OPEN_BELOW);
     expect(s.rows.slice(0, 3).map((r) => r.id)).toEqual(['R', 'P', 'Q']);
-    // 4,000 + 1,000 + 2,000 + 3,000 tokens; $4 + $1 + $1 (one child is unpriced and counts as nothing).
     expect(s.rows[1]).toMatchObject({ fold: 'closed', swarm: 3, swarmOf: 3, sum: true, tokens: '10.0k', cost: '$6.00', said: '3 sub-agents, folded' });
     expect(s.more).toBe(0);
   });
@@ -590,7 +568,6 @@ group('threads and rows', () => {
     expect(s.rows.map((r) => r.id)).toEqual(['P', 'K1', 'K2', 'K3']);
     expect(s.rows[0]).toMatchObject({ ghost: true, fold: '', swarm: 3, swarmOf: 3, said: 'Held back by a mesh; 3 sub-agents kept' });
     expect(s.rows[1]).toMatchObject({ child: true, parentAt: 0 });
-    // Held by a mesh and kept: nine of fourteen.
     seedCorpus(swarmCorpus());
     const some = await ask({ stack: 'tag:none|-agent:zzz' });
     expect(some.kept).toBe(0);
@@ -614,7 +591,6 @@ group('threads and rows', () => {
     seedCorpus(swarmCorpus(OPEN_BELOW));
     const s = await ask({ openId: 'K2', limit: 1 });
     expect(s.rows.map((r) => r.id).slice(0, 6)).toEqual(['R', 'P', 'K1', 'K2', 'K3', 'Q']);
-    // In the list's own order: R, P, K1, K2, K3, Q, then the rest.
     expect(s.openAt).toBe(3);
     expect([s.prevId, s.nextId]).toEqual(['K1', 'K3']);
     const first = await ask({ openId: 'R' });
@@ -715,7 +691,6 @@ group('suggestions for the new meshes', () => {
   });
 
   test('weekdays are the viewer\'s', () => {
-    // 2026-11-20 10:00 UTC is Friday in London and Friday 23:00 in Honolulu; fourteen hours east it is Saturday.
     expect(Object.keys(hintsFor('dow:', [list[0]!, list[1]!], parents, 0))).toEqual([]);
     const two = [...list, toConversation({ id: 'z', model: 'claude', started_at: '2026-11-21T10:00:00Z' })];
     expect(hintsFor('dow:', two, parents, 0).map((h) => [h.token, h.count])).toEqual([['dow:fri', 5], ['dow:sat', 1]]);
@@ -754,7 +729,6 @@ group('the meaning mesh in a sift', () => {
     await ask({ stack: '~plan', limit: 10 });
     await ask({ stack: '~plan|ws:siftd' });
     expect(asked.filter((a) => a.startsWith('/api/v1/search'))).toHaveLength(1);
-    // The tray of a mesh turned over holds what it found, with its score.
     const flipped = await ask({ stack: '-~plan', tray: '-~plan' });
     expect(flipped.tray.map((r) => [r.id, r.why])).toEqual([['01A', 'near, 0.50'], ['01C', 'near, 0.71']]);
     const tray = await ask({ stack: '~plan', tray: '~plan' });

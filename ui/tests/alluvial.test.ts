@@ -69,7 +69,6 @@ test('no lab to model ribbon crosses another', () => {
 });
 
 test('workspaces sit at the barycentre of their incoming ribbons', () => {
-  // w1 and w2 are fed by the top models; w5 only by gem, the last.
   const order = stageNodes(flow, 'workspace').map((n) => n.value);
   expect(order.indexOf('w5')).toBe(order.length - 1);
   expect(order.indexOf('w1')).toBeLessThan(order.indexOf('w4'));
@@ -106,14 +105,13 @@ test('ribbons start at the right edge of their node and end at the left', () => 
 test('caps pool the rest: one node per stage', () => {
   const f = flowOf(records, { ...base, maxModels: 2, maxWorkspaces: 3 }, look);
   const models = stageNodes(f, 'model');
-  expect(models.map((n) => n.key)).toEqual(['model:opus', 'model:gpt-a', 'model:others']); // sonnet ties gpt-a at 20: by name
+  expect(models.map((n) => n.key)).toEqual(['model:opus', 'model:gpt-a', 'model:others']);
   expect(models.at(-1)).toMatchObject({ label: '3 more', mesh: '', ore: null, pooled: true });
   const ws = stageNodes(f, 'workspace');
   expect(ws).toHaveLength(4);
   expect(ws.at(-1)).toMatchObject({ key: 'workspace:others', label: '2 more floors', pooled: true });
   expect(ws.at(-1)!.weight).toBe(records.filter((r) => !['w1', 'w2', 'w3'].includes(r.workspace)).reduce((n, r) => n + r.weight, 0));
   for (const s of STAGES) expect(sum(stageNodes(f, s).map((n) => n.weight))).toBeCloseTo(f.total);
-  // Pooled ribbons are flagged, and the sums still close.
   expect(f.ribbons.some((r) => r.pooled)).toBe(true);
   for (const n of f.nodes.filter((n) => n.stage !== 'bill')) {
     expect(sum(f.ribbons.filter((r) => r.from === n.key).map((r) => r.weight))).toBeCloseTo(n.weight);
@@ -126,10 +124,9 @@ test('one value past the cap is still pooled, and counted', () => {
 });
 
 test('thin ribbons merge into one remainder per source node', () => {
-  const f = flowOf(records, { ...base, minRibbon: 0.1 }, look); // under 10.9 of 109
+  const f = flowOf(records, { ...base, minRibbon: 0.1 }, look);
   const pool = f.ribbons.filter((r) => r.to === 'workspace:others');
   expect(pool.length).toBeGreaterThan(0);
-  // One per source node (and lab, since the pool mixes labs).
   const keys = pool.map((r) => `${r.from}~${r.lab}`);
   expect(new Set(keys).size).toBe(keys.length);
   for (const s of STAGES) expect(sum(stageNodes(f, s).map((n) => n.weight))).toBeCloseTo(f.total);
@@ -214,7 +211,7 @@ test('mixFlow: identity and ends', () => {
 });
 
 test('mixFlow: matched interpolate, unmatched grow and shrink in place', () => {
-  const other = flowOf(records.slice(0, 5), base, look); // no google, no w5, no pi
+  const other = flowOf(records.slice(0, 5), base, look);
   const mid = mixFlow(flow, other, 0.5);
   const gem = flow.nodes.find((n) => n.key === 'model:gem')!;
   const gone = mid.nodes.find((n) => n.key === 'model:gem')!;

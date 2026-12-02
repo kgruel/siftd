@@ -112,7 +112,7 @@ class TestAtlas:
         assert list(place) == ["id", "size", "name", "terms", "workspace", "harness", "centre", "exemplars"]
         assert set(place["workspace"]) == {"name", "path", "share"} and set(place["harness"]) == {"name", "share"}
         assert body["unplaced"] == {"count": 0, "ids": []}
-        assert client.get("/api/v1/atlas").content == r.content  # the cached answer, byte for byte
+        assert client.get("/api/v1/atlas").content == r.content
 
     def test_no_index_is_a_200_with_a_hint(self, archive, client):
         archive.embed_db.unlink()
@@ -157,7 +157,7 @@ class TestFiles:
         from siftd.api import files
 
         files.clear_files_cache()
-        monkeypatch.setattr(files, "WAIT_SECONDS", 30)  # however loaded the machine, wait for the index
+        monkeypatch.setattr(files, "WAIT_SECONDS", 30)
         cid = archive.ids["lighthouse0"]
         body = client.get(f"/api/v1/conversations/{cid}/files").json()
         assert list(body) == ["id", "files", "shared", "shared_status", "coverage"]

@@ -1,17 +1,3 @@
-// The conversation detail, the way the real server sends it, for the 20,000 stand-in (tools/standin.ts), plus the
-// pieces both fakes share: `turnMetrics` (the `?visible=metrics` block) and `buildFiles` (`/conversations/:id/files`).
-//
-// What this answers, matching src/siftd/serialization/narrative.py and ui/target/wave2/direction.md ("The wire"):
-//   * without `include_tool_content`, a response's run of calls of one name and status is one `tool_call` block
-//     ({name, count, status, event_id}, `tool_call_id` only for one call, no input or result), as the route sends
-//     it (api/conversations.py `_collapse_tool_details`; never a `tool_calls` summary at the HTTP route);
-//     a thinking turn is a bare `{"type": "thinking"}` placeholder unless `include_thinking=true`;
-//   * with it, each call is one `tool_call` block with `tool_call_id`, `event_id`, `input`, `result`
-//     (and `tags` when `visible=metrics`);
-//   * `anchor=at_turn&anchor_value=N&window_start=a&window_end=b` selects turns; per-turn `tokens`;
-//   * `GET /api/v1/events/:id` opens one call; `POST /api/v1/tag` writes in memory;
-//   * `turn_metrics` (inside `conversation`, as the real route sends it) covers every turn whatever the window.
-// Everything is a pure function of the conversation's seed: the same flags give the same bytes.
 import { gauss, hash32, mulberry32 } from './standin-atlas.ts';
 
 type Rng = () => number;
@@ -27,7 +13,6 @@ const logn = (r: Rng, median: number, sigma: number) => median * Math.exp(sigma 
 const iso = (ms: number) => new Date(ms).toISOString();
 const isoS = (ms: number) => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace('.000Z', 'Z');
 
-// ---- shell commands, tagged the way ingest tags them -------------------------------------------------------------
 const CMDS: Record<string, readonly string[]> = {
   'shell:file': ['ls -la src', 'cat README.md', 'head -50 src/main.ts', 'wc -l src/*.ts', 'ls tests', 'tail -20 logs/dev.log', 'find . -name "*.sql" -maxdepth 3'],
   'shell:search': ['rg -n "retry" src', 'grep -rn "TODO" src', 'rg -n "def parse" src', 'rg -l "sqlite" .', 'grep -n "export" src/index.ts'],
@@ -38,7 +23,7 @@ const CMDS: Record<string, readonly string[]> = {
   '': ['echo done', 'sleep 1', 'pwd', 'true'],
 };
 const TAG_WEIGHTS: readonly (readonly [string, number])[] = [['shell:file', 40], ['shell:search', 26], ['shell:vcs', 12], ['shell:test', 8], ['shell:build', 4], ['shell:package', 3], ['', 7]];
-const SHELL_TAGGED = new Set(['claude_code', 'pi_agent']); // codex and antigravity record no shell tags (backend recon section 5)
+const SHELL_TAGGED = new Set(['claude_code', 'pi_agent']);
 
 /** The shell category of a command, the way the stand-ins tag one (the real names: vcs, test, file, search, build, package). */
 export function shellTagOf(command: string): string {
@@ -51,7 +36,6 @@ export function shellTagOf(command: string): string {
   return '';
 }
 
-// ---- the metrics -------------------------------------------------------------------------------------------------
 
 export interface TurnSkel { start: number; end: number; responses: number; calls: number; errors: number; tags: Record<string, number> }
 export interface MetricsConv {
@@ -84,12 +68,11 @@ export function turnMetrics(c: MetricsConv, turns: TurnSkel[]): { cost_basis: 'r
   for (let s = 0; s + 1 < bounds.length; s++) {
     const lo = s === 0 ? 0.1 : 0.1 + 0.05 * r(), hi = 0.8 + 0.2 * r(), len = bounds[s + 1]! - bounds[s]!;
     for (let i = bounds[s]!; i < bounds[s + 1]!; i++) {
-      const p = (i - bounds[s]! + 1) / (s === 0 ? len : len + 4); // after a cliff the climb starts over from the summary
+      const p = (i - bounds[s]! + 1) / (s === 0 ? len : len + 4);
       level[i] = Math.max(0.03, lo + (hi - lo) * Math.pow(p, 0.85) * (1 + 0.05 * gauss(r)) + (r() < 0.08 ? 0.07 * r() : 0));
     }
   }
   if (T === 1) level[0] = 0.35;
-  // Unitless response contexts, then one factor P so the input sums to 96% of the conversation's tokens.
   const sums = turns.map((t, i) => { let s = 0; for (let k = 1; k <= t.responses; k++) s += level[i]! * (0.88 + 0.12 * (k / t.responses)); return s; });
   const S = sums.reduce((a, b) => a + b, 0) || 1, P = (Math.max(1, c.tokens) * 0.96) / S;
   const w = turns.map((t) => t.responses * Math.exp(0.5 * gauss(r))), W = w.reduce((a, b) => a + b, 0) || 1;
@@ -129,7 +112,6 @@ export function turnMetrics(c: MetricsConv, turns: TurnSkel[]): { cost_basis: 'r
   return { cost_basis: c.session ? 'session' : 'responses', rows };
 }
 
-// ---- files -------------------------------------------------------------------------------------------------------
 
 export interface FileTouch { path: string; op: 'r' | 'e' | 'w'; turn: number; at: number }
 
@@ -159,7 +141,6 @@ export function buildFiles(id: string, harness: string, own: FileTouch[], others
   };
 }
 
-// ---- the 20,000 stand-in's conversations ---------------------------------------------------------------------------
 
 export interface DConv {
   seed: number; id: string; workspace: string; harness: string; model: string | null; started_at: string; prompts: number; tokens: number; cost: number | null;
@@ -225,7 +206,6 @@ export function planOf(c: DConv, ctx: DCtx): Plan {
   const startMs = Date.parse(c.started_at);
   const dur = Math.max(8000, Math.min(c.dur, ctx.now - startMs));
 
-  // timings: durations with a heavy tail (most seconds, a few many minutes), the rest of the span is idle between turns
   const d = Array.from({ length: T }, () => (r() < 0.03 ? 8 * 60e3 + r() * 32 * 60e3 : logn(r, 28e3, 1.0)));
   const groupsOf = (i: number) => (i === swarmTurn ? 2 : Math.min(7, Math.round(logn(r, 1.6, 0.7))));
   const groups = Array.from({ length: T }, (_, i) => groupsOf(i));
@@ -240,8 +220,6 @@ export function planOf(c: DConv, ctx: DCtx): Plan {
 
   const turns: PTurn[] = [];
   const failLen = 3 + Math.floor(r() * 5);
-  // One in five conversations of four turns or more has a prompt nobody answered (an interrupt, a compaction's
-  // summary): the real logs have them, with no response, no end and no duration. Never the first or last turn.
   const unanswered = T >= 4 && hash32(c.id + 'unanswered') % 5 === 0 ? 1 + (hash32(c.id + 'u') % (T - 2)) : -1;
   for (let i = 0; i < T; i++) {
     if (i === unanswered && i !== swarmTurn && i !== failTurn) {
@@ -282,7 +260,6 @@ export function planOf(c: DConv, ctx: DCtx): Plan {
     turns.push({ start: starts[i]!, end: starts[i]! + d[i]!, items, groups: G, calls, answered: true });
   }
 
-  // metrics: cliffs in the long, a change of model in some, a spike or two
   const longish = T >= 25;
   const cliffs: number[] = [];
   if (T >= 120) cliffs.push(Math.round(T * (0.3 + 0.1 * r())), Math.round(T * (0.65 + 0.1 * r())));
@@ -315,7 +292,6 @@ export function touchesOf(c: DConv, ctx: DCtx): FileTouch[] {
   return out;
 }
 
-// ---- the call's content (lazy: only the call asked for is written) --------------------------------------------------
 
 const CODE_LINES = ['import os', 'def main():', '    rows = load(path)', '    return [r for r in rows if r.ok]', 'class Store:', '    def __init__(self, db):', '        self.db = db', 'export const run = () => {', '  const rows = db.query(sql).all();', '  return rows;', '};', '# TODO: handle the empty case', 'SELECT id, started_at FROM conversations ORDER BY started_at DESC;', '.pan { display: grid; }', ''];
 function callBody(c: DConv, k: PCall) {
@@ -343,7 +319,6 @@ function callBody(c: DConv, k: PCall) {
 
 const THINK = ['The failing test points at the cache; look there before touching the parser.', 'Two options: keep the interface and move the state, or split the module. The first is smaller.', 'Check the migration order before running it.', 'The error is only on CI, so it is probably environment, not code.'];
 
-// ---- the response ----------------------------------------------------------------------------------------------------
 
 export interface DetailOpts { thinking: boolean; content: boolean; metrics: boolean; anchor: string | null; at: number; from: number; to: number }
 
@@ -375,7 +350,6 @@ export function detailBody(c: DConv, q: URLSearchParams, ctx: DCtx): { status: n
         id: c.id, workspace: c.workspace, model: c.model, started_at: c.started_at, tags: c.tags,
         total_tokens: c.tokens, cost: c.cost, turns, token_coverage: { responses, with_input: responses, with_output: responses, with_tokens: responses },
         total_input_tokens: input, total_output_tokens: output,
-        // Inside the conversation, where the real route puts it.
         ...(o.metrics ? { turn_metrics: plan.metrics } : {}),
       },
     },
@@ -387,11 +361,6 @@ function turnJson(c: DConv, plan: Plan, i: number, o: DetailOpts, ctx: DCtx) {
   const r = mulberry32(c.seed ^ Math.imul(i + 1, 0x7f4a7c15));
   const narrative: Record<string, unknown>[] = [];
   const resp = (g: number) => idOf(c, 'R', i * 256 + g);
-  // The route's walk (api/conversations.py `_build_narrative`): a response's calls wait for its next text (or its
-  // thinking, when thinking is asked for) or its end. Without tool content they flush as the real route sends them
-  // (measured on a copy of an archive, ui/target/wave2/reports/foundation.md "Job 1"): a run of one name and one
-  // status is one `tool_call` block with its count, its id only when it is one call, no input or result
-  // (`_collapse_tool_details`); with `visible=metrics` the run carries the union of its calls' tags, sorted.
   let pendingThinking = false;
   let pendingTools: PCall[] = [];
   const flush = () => {
@@ -414,7 +383,6 @@ function turnJson(c: DConv, plan: Plan, i: number, o: DetailOpts, ctx: DCtx) {
   let nb = 0;
   let group = -1;
   for (const it of t.items) {
-    // A new response: what the last one left waiting is flushed with it.
     if (it.g !== group) { flush(); group = it.g; }
     if (it.k === 'text') {
       flush();
@@ -471,7 +439,6 @@ export function filesBodyOf(c: DConv, ctx: DCtx) {
   for (const p of new Set(own.map((f) => f.path))) for (const oid of idx.paths.get(p) ?? []) ids.add(oid);
   return buildFiles(c.id, c.harness, own, [...ids].map((id) => ({ id, touches: idx.touches.get(id)! })), c.harness !== 'codex_cli');
 }
-// path -> conversation ids, and conversation id -> its touches, per workspace; built on the first ask, then kept.
 const wsIndex = new Map<string, { paths: Map<string, string[]>; touches: Map<string, FileTouch[]> }>();
 function sharedIndexOf(ws: string, ctx: DCtx) {
   let ix = wsIndex.get(ws);
@@ -489,7 +456,6 @@ function sharedIndexOf(ws: string, ctx: DCtx) {
   return ix;
 }
 
-// ---- tags, in memory --------------------------------------------------------------------------------------------------
 
 export function applyTagTo(body: any, find: (id: string) => { tags: string[] } | undefined): { status: number; body: unknown } {
   const bad = (error: string, status = 400) => ({ status, body: { error } });

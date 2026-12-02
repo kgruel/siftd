@@ -1,8 +1,3 @@
-// Checks Wave 2's routes against "The wire" (ui/target/wave2/direction.md), field by field: names, types, array
-// lengths, and the invariants the wire states. It starts nothing; it takes a base URL and only reads (GET).
-// It checks shapes, not values, so it must also pass against the real backend:
-//   bun ui/tools/check-wire.ts http://127.0.0.1:8930 [--sample 8]
-// Exit 0 when every check holds, 1 when one fails, 2 when the server does not answer.
 const args = process.argv.slice(2);
 const BASE = (args.find((a) => /^https?:/.test(a)) ?? 'http://127.0.0.1:8794').replace(/\/$/, '');
 const SAMPLE = Number(args[args.indexOf('--sample') + 1] || 8) || 8;

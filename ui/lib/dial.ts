@@ -1,6 +1,3 @@
-// Plate IV, the hours: a 24-hour dial as numbers. Seven weekday rings (Monday
-// innermost), a rim bar per hour stacked by lab, and the hours the day starts and
-// ends. No clock: time zone is a `utcOffset` in minutes, starts are epoch seconds.
 
 export interface DialRecord {
   /** Epoch seconds. */
@@ -95,7 +92,7 @@ export function dialOf(records: readonly DialRecord[], utcOffset: number, labs: 
   const grid = new Array<number>(168).fill(0);
   const hourLab = Array.from({ length: 24 }, () => new Map<string, number>());
   const seen: string[] = [...labs];
-  const firsts = new Map<number, number>(); // active day -> earliest ms since its 04:00
+  const firsts = new Map<number, number>();
   const lasts = new Map<number, number>();
   let total = 0, night = 0, sx = 0, sy = 0;
 
@@ -177,7 +174,6 @@ export function dialOf(records: readonly DialRecord[], utcOffset: number, labs: 
 /** Weekday name for a ring, Monday 0. */
 export const weekdayName = (d: number) => WEEKDAY_NAMES[d] ?? '';
 
-// ---- Geometry: midnight at the top, clockwise, 15 degrees an hour --------------------
 
 /** Radians per hour. */
 export const HOUR_ANGLE = Math.PI / 12;
@@ -218,7 +214,7 @@ export type DialHit = { kind: 'cell'; day: number; hour: number } | { kind: 'rim
 export function hitDial(x: number, y: number, g: DialGeometry): DialHit {
   const dx = x - g.cx, dy = y - g.cy;
   const r = Math.hypot(dx, dy);
-  let angle = Math.atan2(dx, -dy); // clockwise from the top
+  let angle = Math.atan2(dx, -dy);
   if (angle < 0) angle += 2 * Math.PI;
   const hour = Math.min(23, Math.floor(angle / HOUR_ANGLE));
   if (r >= g.rimInner && r <= g.rimInner + g.rimMax) return { kind: 'rim', hour };
@@ -229,7 +225,6 @@ export function hitDial(x: number, y: number, g: DialGeometry): DialHit {
   return null;
 }
 
-// ---- The morph ---------------------------------------------------------------------
 
 /**
  * Between two dials of the same records under another weight: the rim's stacks and
@@ -258,7 +253,6 @@ export function mixDial(a: Dial, b: Dial, t: number): Dial {
   return { ...b, cells, rim };
 }
 
-// ---- Mesh tokens -------------------------------------------------------------------
 
 const hourText = (h: number) => two((((Math.floor(h) % 24) + 24) % 24));
 

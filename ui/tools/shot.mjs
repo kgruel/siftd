@@ -1,9 +1,3 @@
-// A screenshot of the built UI, after a few actions:
-//   bun tools/shot.mjs --url http://127.0.0.1:8794/ --out /tmp/a.png [--width 1440 --height 900]
-//     [--dark] [--reduced-motion] [--do 'type:field:sqlite'] [--do 'key:Enter'] [--do 'click:row-01C'] [--do 'wait:600']
-//     [--scale 2] [--clip x,y,w,h]
-// Actions are the sampler's: type:<testid>:<text>, key:<Key>, click:<testid>, clicksel:<css>, hover:<testid>, wait:<ms>, goto:<path>,
-// and mouse:<x>:<y> (a pointer move to page px). `--scale` is the device scale; `--clip` crops the capture (CSS px).
 import { homedir } from 'node:os';
 const { chromium } = await import(`${process.env.EXACT ?? `${homedir()}/code/exact`}/node_modules/playwright-core/index.mjs`);
 

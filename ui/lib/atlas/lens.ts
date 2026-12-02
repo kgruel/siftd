@@ -1,6 +1,3 @@
-// The loupe on the sheet: which grain is under the pointer, where its card stands, and its threads. The
-// pick is one function the source (the card) and the draw (the reticle) both ask, memoised on what it reads,
-// so the card and the ring never disagree.
 import { HELD, type Targets } from '../field/store';
 import type { AtlasData } from './data';
 import { corpusOf, costSteps, keeps, pickNear, surveyOf, UNPRICED } from './sheet';
@@ -36,9 +33,6 @@ export function hotOf(a: AtlasData, t: Targets | undefined, v: View, px: number,
   return hot;
 }
 
-// ---- Where the card stands -------------------------------------------------------------------------------
-// Beside the grain, up and to the right at 45 degrees as a draughtsman's leader runs, inside the map; to the
-// left or below where it would leave the map. The draw reads the placement for its leader.
 
 export interface CardAt { seq: number; p: number; x: number; y: number; w: number; h: number; cornerX: number; cornerY: number }
 let shown: CardAt | null = null;
@@ -67,7 +61,6 @@ export function placeCard(seq: number, p: number, gx: number, gy: number, w: num
   let best: [number, number] = tries[0]!, bestScore = Infinity;
   for (const [tx, ty] of tries) {
     const cx = Math.max(x0, Math.min(x1 - w, tx)), cy = Math.max(y0, Math.min(y1 - h, ty));
-    // Moved to fit, it may come over the grain: that costs most.
     const over = gx > cx - 8 && gx < cx + w + 8 && gy > cy - 8 && gy < cy + h + 8 ? 100 : 0;
     const moved = cx !== tx || cy !== ty ? 3 : 0;
     let cut = 0;
@@ -84,7 +77,6 @@ export function placeCard(seq: number, p: number, gx: number, gy: number, w: num
 export const lensCard = (seq: number, p: number): CardAt | null => (shown && shown.seq === seq && shown.p === p ? shown : null);
 export function hideCard(): void { shown = null; }
 
-// ---- Threads ---------------------------------------------------------------------------------------------
 
 /** A grain's threads: its three nearest by meaning that are not its kin (the wire's), and its swarm (parent and children) on the sheet. */
 export function threadsOf(a: AtlasData, t: Targets | undefined, p: number): { near: number[]; kin: number[] } {

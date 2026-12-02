@@ -53,6 +53,5 @@ export const monoWidth = (s: string, px: number, tracking = 0): number => [...s]
 export function stampWidth(s: string, px = STAMP_PX, tracking = STAMP_TRACK): number {
   let u = 0;
   for (const c of s.toUpperCase()) u += at.has(c) ? STAMP_ADVANCE : Math.max(STAMP_ADVANCE, MONO_EM * STAMP_UNITS);
-  // Units times size, then divided: a whole width stays whole (7 px a letter at 11).
   return (u * px) / STAMP_UNITS + tracking * [...s].length;
 }

@@ -1,14 +1,8 @@
-// A stand-in for `siftd serve`, for the tests only: `bun exact.mjs test web`
-// starts it and the page (built with SIFTD_API naming it) asks it instead of
-// its own origin. It imitates the routes the UI uses (list, detail with its
-// windows, events, search, tags, stats) from a corpus small enough to count by
-// hand. Nothing here ships: a real build has no SIFTD_API.
 import { wave2 } from './server-wave2.ts';
 const PORT = Number(process.env.PORT ?? new URL(process.env.SIFTD_API ?? 'http://127.0.0.1:8793').port);
 
 interface Fixture {
   id: string; harness: string; workspace: string; model: string; started_at: string; prompts: number; tokens: number; cost: number | null; tags: string[]; opening: string; reply: string;
-  // Lineage and timing, when the conversation has them: 01B ran inside 01A (same workspace).
   parent?: string; agent_type?: string; agent_description?: string; branch?: string;
 }
 
@@ -20,9 +14,6 @@ const CORPUS: Fixture[] = [
   { id: '01E', harness: 'codex_cli', workspace: '/home/ada/code/archive', model: 'gpt-6.2-astra', started_at: '2026-11-16T09:00:00Z', prompts: 0, tokens: 90_000, cost: 0.1, tags: [], opening: '', reply: 'Indexed nothing new.' },
 ];
 
-// A journey that needs a big pan (a bay of 36 or more, a horizon of 1,201) asks for one: `request POST "/__fixture"
-// {"n": 1300}`, then `reload`. The list then answers the five rows above and `n` more, deterministic, over 40 days;
-// `{"n": 0}` puts it back. By default there are none, so the five-row behaviour is exactly as it was.
 let EXTRA: Fixture[] = [];
 const MODELS: [string, string][] = [['claude_code', 'claude-opus-5-5'], ['claude_code', 'claude-opus-5-5'], ['codex_cli', 'gpt-6.2-astra'], ['antigravity_cli', 'gemini-4-neon'], ['codex_cli', 'gpt-6.2-astra']];
 function extras(n: number): Fixture[] {
@@ -38,7 +29,6 @@ function extras(n: number): Fixture[] {
   });
 }
 
-// --- what happened in each conversation -------------------------------------
 
 interface Call { id: string; name: string; status: string; input: object; result: object; stdout?: string }
 interface Turn { prompt: string | null; thinking: string; calls: Call[]; text: string }
@@ -77,10 +67,6 @@ function turnsOf(c: Fixture): Turn[] {
 
 const stamp = (c: Fixture, t: number) => new Date(Date.parse(c.started_at) + t * 3_600_000).toISOString().replace('.000Z', 'Z');
 
-// With tool content each call is its own `tool_call` block. Without it, as the real route sends it (measured on a
-// copy of an archive): a run of calls of one name and one status is one `tool_call` block with its count, its id
-// only when it is one call, and no input or result (api/conversations.py `_collapse_tool_details`; the route's
-// `render_detail` serializes with every layer shown, so its walker never folds them into a `tool_calls` summary).
 function narrativeOf(c: Fixture, turn: Turn, t: number, thinking: boolean, content: boolean) {
   const out: object[] = [];
   const block = (type: string, body: object) => out.push({ type, ...body, event_id: `${c.id}R${t}`, block_id: `${c.id}B${t}-${out.length}` });
@@ -112,7 +98,6 @@ function turnJson(c: Fixture, turn: Turn, t: number, thinking: boolean, content:
   };
 }
 
-// --- helpers ----------------------------------------------------------------
 
 const CORS = {
   'access-control-allow-origin': '*',
@@ -120,16 +105,13 @@ const CORS = {
   'access-control-allow-methods': 'GET, POST, OPTIONS',
 };
 const send = (body: unknown, status = 200) => Response.json(body, { status, headers: CORS });
-// The UI quotes each term and stars bare words ("sqlite"*): match them as prefixes of words.
 const termsOf = (search: string) => [...search.matchAll(/"([^"]+)"/g)].map((m) => m[1]!.toLowerCase());
 const mentions = (c: Fixture, terms: string[]) =>
   terms.every((term) => `${c.opening} ${c.reply}`.toLowerCase().split(/[^a-z0-9]+/).some((word) => word.startsWith(term)));
 const find = (id: string) => CORPUS.find((x) => x.id === id) ?? (id.length >= 2 ? CORPUS.find((x) => x.id.startsWith(id)) : undefined);
 
-// What each shell command is tagged as, the way ingest tags them.
 const shellTag = (command: string) => (/^(git)\b/.test(command) ? 'shell:vcs' : /^pytest|^bun test/.test(command) ? 'shell:test' : /^sqlite3/.test(command) ? 'shell:db' : /^ls|^cat/.test(command) ? 'shell:file' : 'shell:shell');
 
-// Tool calls, failures and tags, counted from the conversation's own turns (most calls first).
 function toolFacts(c: Fixture) {
   const calls: Record<string, number> = {}, errors: Record<string, number> = {}, tags: Record<string, number> = {};
   for (const k of turnsOf(c).flatMap((t) => t.calls)) {
@@ -141,7 +123,6 @@ function toolFacts(c: Fixture) {
   return { calls: ranked(calls), errors: ranked(errors), tags: ranked(tags) };
 }
 
-// Token and dollar parts that add up: a conversation priced null has no dollar part (api.md 2d).
 function economyOf(c: Fixture) {
   const input = Math.round(c.tokens * 0.9), read = Math.round(input * 0.9), written = Math.round(input * 0.05);
   const tiered = c.harness === 'claude_code';
@@ -269,7 +250,6 @@ function stats() {
   });
 }
 
-// The assay's routes (ui/assay.contract; api.md §4, §6): the whole archive's economy, the workspaces and one by id.
 function archiveEconomy() {
   const es = CORPUS.map((c) => ({ c, e: economyOf(c) }));
   const sumOf = (f: (x: { c: Fixture; e: ReturnType<typeof economyOf> }) => number) => es.reduce((n, x) => n + f(x), 0);
@@ -305,7 +285,6 @@ function workspaceDetail(id: string) {
   });
 }
 
-// Wave 2: the atlas, related, files and turn_metrics routes live in server-wave2.ts.
 const W2 = wave2({ all: () => [...CORPUS, ...EXTRA], find: (id) => find(id) ?? EXTRA.find((x) => x.id === id), turnsOf, stamp, send });
 
 Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
@@ -325,8 +304,6 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
     EXTRA = extras(n);
     return send({ extra: EXTRA.length });
   },
-  // `{"on": true}` makes 01A a long log (30 turns, the ones after its third asked and answered with no calls), so a
-  // journey can read deep in it; `{"on": false}` puts its three back.
   '/__long': async (req) => {
     if (req.method !== 'POST') return send({ error: 'method not allowed' }, 405);
     const body: any = await req.json().catch(() => undefined);
@@ -345,8 +322,6 @@ Bun.serve({ hostname: '127.0.0.1', port: PORT, routes: {
   '/api/v1/stats/economy': () => send(archiveEconomy()),
   '/api/v1/workspaces': () => send({ workspaces: [...WORKSPACE_IDS].map(([path, id]) => ({ id, path, git_remote: null, conversations: CORPUS.filter((c) => c.workspace === path).length, last_activity: null })) }),
   '/api/v1/workspaces/:id': (req) => workspaceDetail(req.params.id),
-  // mode=auto answers as a server with an embeddings index does ("hybrid", every conversation sharing a word,
-  // scored by how many); mode=fts as one without. Scores are fake and deterministic.
   '/api/v1/search': (req) => {
     const q = new URL(req.url).searchParams;
     const terms = (q.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean);

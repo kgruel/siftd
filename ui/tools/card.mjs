@@ -21,7 +21,6 @@ if (one('m')) q.set('m', one('m'));
 q.set('theme', theme);
 q.set('names', args.includes('--names') ? '1' : '0');
 
-// Every face the certificate draws, in the weights and styles it draws them.
 const FACES = ['700 132px Syne', 'italic 38px "Schibsted Grotesk"', '22px "Departure Mono"', '11px "Departure Mono"', '15px "Martian Mono"', '500 15px "Martian Mono"'];
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME ?? '/usr/bin/chromium', headless: true });
@@ -35,8 +34,6 @@ const loaded = await page.evaluate(async (faces) => {
   return faces.filter((f) => !document.fonts.check(f));
 }, FACES);
 if (loaded.length) { console.error(`these faces did not load: ${loaded.join(', ')}`); process.exit(1); }
-// Draw it afresh, now that every face is loaded: back to the assay (which replaces the history
-// entry) and forward to the card again by the router's own way, a pushed address.
 const here = new URL(page.url());
 await page.locator('[data-testid="card-back"]').click();
 await page.locator('[data-testid="assay-page"]').waitFor({ state: 'visible', timeout: 20_000 });

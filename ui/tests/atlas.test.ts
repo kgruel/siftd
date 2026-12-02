@@ -1,5 +1,3 @@
-// The atlas's data and sources (lib/atlas): the wire read into columns, the view the sheet stands on, and
-// a route that is not there read as nothing surveyed. The atlas mesh is tests/atlas-mesh.test.ts.
 import { afterEach, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,7 +10,6 @@ import { ATLAS_WIRE as WIRE, shapeFields } from './fixtures';
 
 const SHAPES = shapeFields(readFileSync(join(import.meta.dir, '..', 'shapes.contract'), 'utf8'));
 
-/** Every key the shape names and no other, all the way down. */
 function exactly(value: unknown, type: string, where: string) {
   if (type.endsWith('[]')) {
     expect(Array.isArray(value), where).toBe(true);
@@ -64,14 +61,12 @@ test('the sheet says what to run when there is nothing on it, and nothing when t
 
 test('a place counts what the sift keeps there and what that cost, ranked by it; before the field answers, all of it', () => {
   const a = toAtlas(WIRE, 1);
-  // The corpus in its own order: b1, a1, a2, a3, x (not on the sheet); a1 and a3 held, b1 unpriced.
   const t = blankTargets(5);
   (t as { ids: readonly string[] }).ids = ['b1', 'a1', 'a2', 'a3', 'x'];
   t.bay.set([-1, 0, -1, 0, -1]);
   t.cost.set([NaN, 3, 2.5, 1, 9]);
   expect([...pointsOf(a, t.ids)]).toEqual([3, 0, 1, 2, -1]);
   const places = placesOf(a, t);
-  // Its square is its own peak's: here its three grains are equals, so its first (a1, in A2).
   expect(places.map((p) => [p.id, p.kept, p.size, p.cost, p.square, p.token])).toEqual([
     [0, 1, 3, '$2.50', 'A2', 'atlas:c0@5f1c9a'],
     [1, 1, 3, '–', 'H9', 'atlas:c1@5f1c9a'],
@@ -97,7 +92,6 @@ test('the view answers exactly its shape, ready or not, with a claim or without'
 test('the index grid lies on the fitted extent: its corners are A1 and J10, a square a tenth of it each way', () => {
   const e = { cx: 500, cy: 400, hx: 300, hy: 100 };
   expect([squareOf(200, 300, e), squareOf(799.9, 499.9, e), squareOf(261, 319, e), squareOf(10, 900, e)]).toEqual(['A1', 'J10', 'B1', 'A10']);
-  // At the whole sheet every square is in view: the extent is what the fit fills.
   expect(squareOf(500, 400, e)).toBe('F6');
 });
 

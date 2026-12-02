@@ -76,7 +76,6 @@ group('on: a span of the calendar', () => {
     expect(parseMesh('on:2026-13')).toMatchObject({ kind: 'text' });
     expect(parseMesh('2026-02-30')).toMatchObject({ kind: 'text' });
     expect(parseMesh('on:2026-Q5')).toMatchObject({ kind: 'text' });
-    // 2026 starts on a Thursday, so it has a week 53; 2025 does not.
     expect(parseMesh('on:2026-W53')).toMatchObject({ kind: 'on', key: '2026-W53' });
     expect(parseMesh('2025-W53')).toMatchObject({ kind: 'text' });
     expect(parseMesh('on:2028-02-29')).toMatchObject({ kind: 'on', key: '2028-02-29' });
@@ -96,7 +95,6 @@ group('on: a span of the calendar', () => {
     const early = sample({ at: at('2026-11-21T03:00:00Z') });
     expect(passesAt('2026-11-20', early, -300)).toBe(true);
     expect(passesAt('-2026-11-20', early, -300)).toBe(false);
-    // The last hour of October in UTC+2 is already November.
     const halloween = sample({ at: at('2026-10-31T22:30:00Z') });
     expect(passesAt('2026-10', halloween, 0)).toBe(true);
     expect(passesAt('2026-11', halloween, 120)).toBe(true);
@@ -109,12 +107,10 @@ group('on: a span of the calendar', () => {
     expect(passesAt('2027-W01', c)).toBe(false);
     expect(passesAt('on:2027', c)).toBe(true);
     expect(passesAt('on:2026', c)).toBe(false);
-    // Monday 28 Dec 03:00 UTC is still Sunday evening in UTC-5: week 52.
     const monday = sample({ at: at('2026-12-28T03:00:00Z') });
     expect(passesAt('2026-W53', monday, 0)).toBe(true);
     expect(passesAt('2026-W53', monday, -300)).toBe(false);
     expect(passesAt('2026-W52', monday, -300)).toBe(true);
-    // And the other way: 30 Dec 2024 is in week 1 of 2025.
     expect(weekKey(at('2024-12-30T12:00:00Z'), 0)).toBe('2025-W01');
     expect(passesAt('on:2025-W01', sample({ at: at('2024-12-30T12:00:00Z') }))).toBe(true);
   });
@@ -168,7 +164,6 @@ group('via and by', () => {
     expect(passesAt('by:open', sample({ vendor: 'openai' }))).toBe(true);
     expect(passesAt('by:google', sample({ vendor: 'google' }))).toBe(true);
     expect(passesAt('by:deep', sample({ vendor: 'deepseek' }))).toBe(true);
-    // Not a model test any more: the model's name is not the lab's.
     expect(passesAt('by:claude', sample())).toBe(false);
     expect(passesAt('model:claude', sample())).toBe(true);
     expect(passesAt('model:opus-5', sample())).toBe(true);
@@ -187,7 +182,7 @@ group('via and by', () => {
   });
 
   test('a mesh\'s mark is the harness or the lab it most likely means', () => {
-    expect(harnessFor('pi')).toBe('pi_agent'); // starts it, though copilot_cli has "pi" inside
+    expect(harnessFor('pi')).toBe('pi_agent');
     expect(harnessFor('copilot')).toBe('copilot_cli');
     expect(harnessFor('claude', new Map([['claude_web', 9], ['claude_code', 2]]))).toBe('claude_web');
     expect(harnessFor('claude_code', new Map([['claude_web', 9]]))).toBe('claude_code');
@@ -207,7 +202,6 @@ group('in: the workspace\'s name, or its path at a segment', () => {
     const c = at('siftd', '/home/ada/code/siftd');
     expect(passesAt('in:sift', c)).toBe(true);
     expect(passesAt('ws:IFT', c)).toBe(true);
-    // Every workspace lives under ~/code or /home: neither is a name.
     expect(passesAt('in:code', c)).toBe(false);
     expect(passesAt('in:home', c)).toBe(false);
     expect(passesAt('in:ada', c)).toBe(false);
@@ -255,7 +249,6 @@ group('cost, tokens and turns: strict bounds; an unknown cost passes no cost tes
     expect(passesAt('$>0', unknown)).toBe(false);
     expect(passesAt('-$<1', unknown)).toBe(true);
     expect(passesAt('-$>5', unknown)).toBe(true);
-    // A free one is known: it is under a dollar.
     expect(passesAt('$<1', sample({ cost: 0 }))).toBe(true);
   });
 });
@@ -268,7 +261,6 @@ group('a filter that did not parse still searches its words, flagged odd', () =>
     '$', '$>', '$<', '$>abc', '$<<5', '>5', '<10', '>=5', '>$abc', '-$>x',
     'date:2026-11-20', 'service:codex', 'lab:openai', 'label:review', 'labels:x', 'tags:review', 'project:siftd', 'repo:siftd', 'vendor:openai', 'Date:today', 'date: 2026',
     '2026-02-30', '2025-W53', '2026-00',
-    // A filter typed inside a word search, outside any quote.
     'sqlite in:siftd', 'migration -via:codex', 'error on:2026-11-20', 'slow $>5',
   ])('%s', (token) => {
     const spec = parseMesh(token);
@@ -301,7 +293,6 @@ test('nameplates', () => {
   expect(describe(parseMesh('on:2026-Q4'))).toEqual({ kind: 'during', value: 'Q4 2026' });
 });
 
-// ---- Wave 1: lineage, failures, tools, branches, spans of minutes, hours, weekdays, meaning ------
 
 const kid = (over: Partial<Sample> = {}) => sample({ parent: 'p1', kin: 'subagent', agent: 'Explore', ...over });
 
@@ -323,7 +314,6 @@ group('is: and has:', () => {
     expect(passesAt('-is:subagent', sample())).toBe(true);
     expect(passesAt('is:root', sample())).toBe(true);
     expect(passesAt('is:root', kid())).toBe(false);
-    // A fork has a parent but is no sub-agent.
     expect(passesAt('is:subagent', sample({ parent: 'p', kin: 'fork' }))).toBe(false);
     expect(passesAt('is:root', sample({ parent: 'p', kin: 'fork' }))).toBe(false);
   });
@@ -383,7 +373,6 @@ group('tool:, failed:, shell:, branch:, agent:', () => {
     expect(passesAt('shell:test', c)).toBe(true);
     expect(passesAt('shell:db', c)).toBe(false);
     expect(passesAt('shell:*', c)).toBe(true);
-    // A tag that is not a shell one does not count.
     expect(passesAt('shell:*', sample({ toolTags: { review: 1 } }))).toBe(false);
     expect(passesAt('shell:*', sample())).toBe(false);
   });
@@ -412,7 +401,6 @@ group('on: spans of days and of minutes', () => {
     expect(passesAt('on:2026-11-10..2026-11-17', sample({ at: at('2026-11-17T23:59:00Z') }))).toBe(true);
     expect(passesAt('on:2026-11-10..2026-11-17', sample({ at: at('2026-11-18T00:00:00Z') }))).toBe(false);
     expect(passesAt('on:2026-11-10..2026-11-17', sample({ at: at('2026-11-09T23:59:00Z') }))).toBe(false);
-    // Eleven hours east, 23:30 UTC on the 17th is already the 18th.
     expect(passesAt('on:2026-11-10..2026-11-17', sample({ at: at('2026-11-17T23:30:00Z') }), 660)).toBe(false);
     expect(passesAt('-on:2026-11-10..2026-11-17', sample({ at: at('2026-11-20T10:00:00Z') }))).toBe(true);
   });
@@ -454,7 +442,6 @@ group('at: and dow:', () => {
     for (const h of [3, 12, 20]) expect(passesAt('at:21-02', sample({ at: hour(h) }))).toBe(false);
     expect(passesAt('at:9-17', sample({ at: hour(17, 30) }))).toBe(true);
     expect(passesAt('-at:9-17', sample({ at: hour(18) }))).toBe(true);
-    // 22:00 UTC is 09:00 the next day eleven hours east.
     expect(passesAt('at:9', sample({ at: hour(22) }), 660)).toBe(true);
     expect(passesAt('at:22', sample({ at: hour(22) }), 660)).toBe(false);
   });
@@ -465,7 +452,6 @@ group('at: and dow:', () => {
   });
 
   test('a weekday, local; weekday and weekend', () => {
-    // 2026-11-20 is a Friday.
     const fri = sample({ at: at('2026-11-20T23:30:00Z') });
     expect(parseMesh('dow:mon')).toMatchObject({ kind: 'dow', days: [0], value: 'Monday' });
     expect(parseMesh('dow:weekend')).toMatchObject({ kind: 'dow', days: [5, 6], value: 'weekends' });
@@ -475,7 +461,6 @@ group('at: and dow:', () => {
     expect(passesAt('dow:weekday', fri)).toBe(true);
     expect(passesAt('dow:weekend', fri)).toBe(false);
     expect(passesAt('-dow:weekend', fri)).toBe(true);
-    // Saturday 00:30 for someone an hour east.
     expect(passesAt('dow:sat', fri, 60)).toBe(true);
     expect(passesAt('dow:weekend', fri, 60)).toBe(true);
     expect(parseMesh('dow:someday')).toMatchObject({ kind: 'text', odd: true });

@@ -310,12 +310,6 @@ def db_witness(db_path: Path | None = None) -> _Witness:
     return (*_pair_stat(path), wal_mtime if wal_size else 0, wal_size)
 
 
-# Process-local cache of the whole-archive reads (stats, economy) for long-lived
-# servers (`serve`). Keyed by resolved database path, owner, read and scope so
-# tenants stay isolated, stamped with the pre-sweep db_witness so cross-process
-# writes (e.g. local `siftd ingest`) invalidate automatically and a write landing
-# mid-sweep cannot certify stale data. Storing an entry drops the database's
-# entries a write has already outdated, so scopes asked once do not pile up.
 _stats_cache_lock = threading.Lock()
 _stats_cache: dict[tuple[Path, str | None, str, tuple], tuple[_Witness, Any]] = {}
 

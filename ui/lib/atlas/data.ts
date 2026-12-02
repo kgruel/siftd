@@ -1,10 +1,3 @@
-// The atlas's data: `/api/v1/atlas` loaded once and kept as columns (typed arrays) under a `seq`, so the
-// view and the draw pass a number and nothing per grain crosses the view (README, "Exact"). Pure apart
-// from the one fetch: no clock, no drawing.
-//
-// Sheet units: the wire's x and y run -1 to 1 (one scale for both, so distances keep their meaning); the
-// sheet keeps them as `(v + 1) × 500`, 0 to 1000 on both axes, y as the wire has it. A claim's polygon is
-// written in these units (lib/atlas/mesh.ts), so a token means the same place whatever the window.
 import { getJson } from '../corpus';
 import { group } from '../format';
 import { extentOf, type Extent } from './view';
@@ -125,9 +118,6 @@ export function toAtlas(body: any, seq: number): AtlasData {
   };
 }
 
-// ---- The one load ---------------------------------------------------------------------------------
-// Asked once and kept. A route that is not there (404: a server from before the atlas) is kept as
-// `missing` for the page's life; any other failure answers `missing` and is asked again next time.
 
 let atlas: Promise<AtlasData> | null = null;
 let loaded: AtlasData = emptyAtlas('');
@@ -137,7 +127,6 @@ export function loadAtlas(): Promise<AtlasData> {
   atlas ??= getJson<any>('/api/v1/atlas').then(
     (body) => {
       loaded = toAtlas(body, ++seqs);
-      // A survey being drawn is asked for again (app.contract `atlasAgain`): it is not kept.
       if (loaded.status === 'building') atlas = null;
       return loaded;
     },
@@ -162,7 +151,6 @@ export function seedAtlas(body: unknown | null): void {
   atlas = Promise.resolve(loaded);
 }
 
-// ---- Points and the corpus ------------------------------------------------------------------------
 
 const pointMaps = new WeakMap<readonly string[], { seq: number; at: Int32Array }>();
 
@@ -187,9 +175,6 @@ export function placeOf(a: AtlasData, id: string): AtlasCluster | undefined {
   return a.clusters.find((k) => k.id === c);
 }
 
-// ---- What the survey covers ------------------------------------------------------------------------------
-// A conversation the sheet does not show is either empty (no exchange to embed: `siftd embed` will never place
-// it) or pending (the index has not reached it yet: `siftd embed` would). Only pending is work to do.
 
 export interface Tally {
   /** Not yet surveyed: what `siftd embed` would still place. */
@@ -208,10 +193,6 @@ export function tallyOf(a: AtlasData): Tally {
   return { pending, empty, surveyed };
 }
 
-// ---- The index grid ----------------------------------------------------------------------------------
-// The gazetteer cites a square (`C4`), as a street atlas does: letters across, numbers down. The grid is ten
-// squares a side laid on the survey's fitted extent (view.ts `extentOf`), so the whole sheet at zoom 1 shows A
-// to J and 1 to 10 whole whatever the survey's shape; a square is a tenth of the extent each way.
 
 export const GRID = 10;
 /** The grid's origin and its squares' sides (sheet units), on an extent (the whole sheet when none is given). */

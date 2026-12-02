@@ -83,8 +83,8 @@ def metrics_db(tmp_path):
     apply_tag(conn, "tool_call", c2, test_tag)
     p1 = prompt(cid, "a-p1", "2024-02-01T10:05:00Z")
     response(cid, p1, "a-r3", local, None, "2024-02-01T10:05:04Z", 700, 70)
-    response(cid, p1, "a-r4", local, None, "2024-02-01T10:05:06Z", None, None)  # recorded no usage
-    prompt(cid, "a-p2", "2024-02-01T10:10:00Z")  # never answered
+    response(cid, p1, "a-r4", local, None, "2024-02-01T10:05:06Z", None, None)
+    prompt(cid, "a-p2", "2024-02-01T10:10:00Z")
 
     cid = ids["session"] = insert_conversation(conn, "claude_code::s", claude_h, ws, "2024-02-02T10:00:00Z")
     p = prompt(cid, "s-p0", "2024-02-02T10:00:00Z")
@@ -119,7 +119,6 @@ def test_one_row_per_turn_with_its_span_measured_as_instants(metrics_db):
     assert first["tool_calls"] == 2 and first["tool_errors"] == 1
     assert first["tool_tags"] == {"shell:test": 1, "shell:vcs": 1}
     assert first["models"] == ["claude-x"]
-    # A prompt nobody answered has a start and nothing else measured.
     last = rows[2]
     assert last["started_at"] == "2024-02-01T10:10:00Z"
     assert (last["ended_at"], last["duration_ms"], last["context_tokens"], last["cost"]) == (None, None, None, None)
@@ -158,10 +157,8 @@ def test_every_stamp_is_sent_utc_with_z_whatever_form_it_was_stored_in(metrics_d
 def test_context_is_the_true_input_of_the_turns_last_response(metrics_db):
     path, ids = metrics_db
     rows = _metrics(path, ids["claude"])["turn_metrics"]["rows"]
-    # Not the turn's sum (1,000 + 50,000 + 4,000 + 500 + 60,000): the last response's input.
     assert rows[0]["input_tokens"] == 115_500
     assert rows[0]["context_tokens"] == 60_500
-    # The turn's last response recorded no usage, so the context is the one before it.
     assert rows[1]["context_tokens"] == 700
     # codex reports input inclusive of its cache: the context is 10,000, not 19,000.
     codex = _metrics(path, ids["codex"])["turn_metrics"]["rows"][0]
@@ -175,9 +172,8 @@ def test_an_unpriced_turn_costs_null_and_the_running_cost_ends_at_the_conversati
     tm = payload["turn_metrics"]
     rows = tm["rows"]
     assert tm["cost_basis"] == "responses"
-    # 1,000×3 + 4,000×3.75 + 50,000×0.3 + 2,000×15 and 500×3 + 60,000×0.3 + 1,000×15, per million.
     assert rows[0]["cost"] == pytest.approx(0.0975)
-    assert rows[1]["cost"] is None  # local-x has no price: null, never 0
+    assert rows[1]["cost"] is None
     assert rows[1]["cumulative_cost"] == rows[0]["cumulative_cost"] == pytest.approx(0.0975)
     assert rows[-1]["cumulative_cost"] == pytest.approx(payload["cost"], abs=1e-4)
     assert rows[-1]["cumulative_tokens"] == 115_500 + 3_000 + 700 + 70
@@ -208,7 +204,6 @@ def test_tool_call_blocks_carry_their_element_tags_only_on_request(metrics_db):
 
 def test_a_collapsed_run_carries_the_union_of_its_calls_tags(metrics_db):
     path, ids = metrics_db
-    # Two failing-then-succeeding calls of one tool are two entries; collapse needs a run.
     from siftd.api.conversations import ToolCallDetail, _collapse_tool_details
 
     run = [ToolCallDetail("shell.execute", "success", tool_call_id=c, member_ids=[c]) for c in ("x", "y")]

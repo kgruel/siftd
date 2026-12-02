@@ -1,7 +1,3 @@
-// The archive as the sieve holds it: every conversation, loaded once and kept,
-// so a sift is answered from memory. Only a text mesh asks the server (which
-// conversations match), and each answer is kept, so lifting and re-adding a
-// mesh costs nothing.
 import type { Result } from '../app.contract.d.ts';
 import { vendorOf } from './marks';
 import { parseMesh, passes, type MeshSpec } from './mesh';
@@ -9,9 +5,7 @@ import { askAtlas } from './atlas/mesh';
 import { cleanOpening } from './opening';
 import type { Usage } from './economy';
 
-// ---- Requests ---------------------------------------------------------------------
 
-// '' is the page's own origin (a real build); the tests name the stand-in.
 let API = '';
 
 export function configure(api: string): void {
@@ -30,9 +24,6 @@ function request(path: string, init: RequestInit = {}): Request {
 
 const where = (path: string) => path.split('?')[0];
 
-/** How long the one ask for the whole corpus may take. A real archive of 21,000 conversations
- *  takes the server longer than the 30 s every other ask is given, and giving up only makes it
- *  start again. A stopgap until the first ask is a lean one. */
 const CORPUS_WAIT = 180_000;
 
 export async function getJson<T>(path: string, timeout = 30_000): Promise<T> {
@@ -54,13 +45,12 @@ export async function postJson<T>(path: string, body: unknown): Promise<T> {
     try {
       const said = JSON.parse(text) as { error?: unknown };
       if (typeof said?.error === 'string' && said.error !== '') message = said.error;
-    } catch { /* not JSON: the status says it */ }
+    } catch {   }
     throw new Error(message);
   }
   return (text.trim() === '' ? null : JSON.parse(text)) as T;
 }
 
-// ---- The corpus -------------------------------------------------------------------
 
 export interface Conversation {
   id: string;
@@ -126,7 +116,6 @@ const counts = (value: unknown): Record<string, number> => {
 const whole = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const dollar = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
-/** The economy fields (`visible=economy`) as a `Usage`; null when the server sent none. */
 function usageOf(c: any): Usage | null {
   if (whole(c?.input_tokens) === null) return null;
   const t5 = whole(c.cache_creation_5m_tokens), t1 = whole(c.cache_creation_1h_tokens);
@@ -167,7 +156,6 @@ export function toConversation(c: any): Conversation {
     opening: cleanOpening(String(c?.opening ?? '')),
     ore: oreOf(vendor),
     at,
-    // A turn per prompt, plus the one before the first prompt when there is one.
     turns: Number(c?.prompts ?? 0) + (c?.preamble === true ? 1 : 0),
     tokens: Number(c?.tokens ?? 0),
     cost: typeof c?.cost === 'number' ? c.cost : null,
@@ -254,9 +242,6 @@ export function setTags(id: string, tags: string[]): void {
   if (c) c.tags = [...tags];
 }
 
-// ---- Text meshes ------------------------------------------------------------------
-// The set of conversation ids the server's full-text index matches. Each term is
-// quoted so punctuation is searched for, not parsed.
 
 const matches = new Map<string, Promise<Set<string>>>();
 
@@ -265,7 +250,6 @@ export function ftsQuery(text: string): string {
   return terms
     .map((t) => ({ word: t.replaceAll('"', '').trim(), phrase: t.startsWith('"') }))
     .filter((t) => t.word !== '')
-    // A bare word matches as a prefix, so a sift narrows as it is typed; a quoted phrase is exact.
     .map((t) => (t.phrase ? `"${t.word}"` : `"${t.word}"*`))
     .join(' ');
 }
@@ -283,11 +267,6 @@ export function matching(text: string): Promise<Set<string>> {
   return found;
 }
 
-// ---- Meshes of meaning --------------------------------------------------------------
-// `~text` asks /api/v1/search (mode=auto) once, when the mesh is committed, and
-// keeps the answer by its text for the session. A search writes a row to the
-// owner's search log when the server keeps one (`search.log`, off by default since
-// 0.15.0), so a draft never asks. The server's order is the rank.
 
 export interface Near {
   /** Conversation ids, best first. */
@@ -304,7 +283,6 @@ export function nearTo(text: string): Promise<Near> {
   const key = text.trim();
   let answer = nearby.get(key);
   if (!answer) {
-    // Nothing to read in it (an empty or all-punctuation query would still get hybrid's nearest-everything).
     answer = /[\p{L}\p{N}]/u.test(key)
       ? getJson<{ mode?: string; results?: { conversation_id?: string; max_score?: number; score?: number }[] }>(
         `/api/v1/search?q=${encodeURIComponent(key)}&mode=auto&view=conversations&n=200`,
@@ -329,7 +307,6 @@ export function nearTo(text: string): Promise<Near> {
 export type Quote = Result<'quotes'>[number];
 const quoted = new Map<string, Promise<Quote[]>>();
 
-// The hit's markers while the markdown comes off: characters no rule below touches.
 const OPEN = '\u0001', CLOSE = '\u0002';
 
 /**
@@ -344,16 +321,13 @@ export function plainPassage(text: string): string {
     .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')
     .replace(/^[ \t]*>[ \t]?/gm, '')
     .replace(/^[ \t]*[-*+][ \t]+/gm, '')
-    // A table's rule row (|---|:--:|), then the pipes between cells; `||` is code and stays.
     .replace(/^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$/gm, '')
     .replace(/(^|\s)\|(?=\s|$)/gm, '$1')
     .replace(/!?\[([^\]\n]*)\]\(([^)\n]*)\)/g, (_, label: string, url: string) => (url.includes(OPEN) ? `${label} ${url}` : label))
-    // Bold as asterisks only: `__` is as likely Python's __init__.
     .replace(/\*\*/g, '')
     .replace(/`+/g, '');
 }
 
-/** A harness's wrapping around a slash command (<command-name>/clear</command-name>): the tags go, what they hold stays. */
 const untag = (text: string) => text
   .replace(/<\/?(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|bash-input|bash-stdout|bash-stderr|system-reminder)>/g, ' ')
   .replace(/\s+/g, ' ');
@@ -364,15 +338,11 @@ export function toQuote(id: string, excerpt: string): Quote {
   const flat = plainPassage(marked).replace(/\s+/g, ' ').trim();
   const open = flat.indexOf(OPEN), close = flat.indexOf(CLOSE, open);
   const unmark = (text: string) => text.replaceAll(OPEN, '').replaceAll(CLOSE, '');
-  // No hit: the passage is the first prompt, so it reads as an opening does.
   if (open < 0 || close < 0) return { id, before: cleanOpening(unmark(flat)).slice(0, 160), hit: '', after: '' };
   const before = untag(unmark(flat.slice(0, open))), after = untag(unmark(flat.slice(close + 1)));
   return { id, before: before.length > 18 ? `…${before.slice(-18)}` : before, hit: flat.slice(open + 1, close), after: after.slice(0, 140) };
 }
 
-// A word mesh's passages are asked as it is typed, so they are asked with `log=false`: a passage is not a
-// search the owner made, and a server that keeps a search log writes no row for it (one from before the flag
-// ignores it). A `~` mesh, asked once on Return, is logged as before (`nearTo`).
 export function quoting(text: string): Promise<Quote[]> {
   let answer = quoted.get(text);
   if (!answer) {
@@ -385,7 +355,6 @@ export function quoting(text: string): Promise<Quote[]> {
   return answer;
 }
 
-// ---- A sift -----------------------------------------------------------------------
 
 /** A stack as the address writes it: tokens joined by `|`. */
 export const splitStack = (stack: string): string[] =>
@@ -422,17 +391,14 @@ export async function sifted(stack: string, draft: string, epoch: number, offset
   const tokens = typed === '' ? committed : [...committed, typed];
   const specs = tokens.map(parseMesh);
 
-  // Ask for every text mesh at once; a failed search passes everything and says so.
   const parents = specs.some((spec) => spec.kind === 'has' && spec.value === 'agents') ? agentParents(all) : null;
   const asked = await Promise.all(specs.map(async (spec, m): Promise<{ found: Set<string> | null; failed: boolean; near: Near | null }> => {
     if (spec.kind === 'has') return { found: spec.value === 'agents' ? parents : null, failed: false, near: null };
-    // A place or a claim: the atlas, loaded once, says which conversations (no search, so a draft asks too).
     if (spec.kind === 'atlas') {
       const a = await askAtlas(spec.token);
       spec.resurveyed = a.resurveyed;
       return { found: a.found, failed: a.failed, near: null };
     }
-    // A meaning is asked for when it is committed, never while it is a draft.
     if (spec.kind === 'near' && m < committed.length) {
       try { const near = await nearTo(spec.value); return { found: new Set(near.ids), failed: false, near }; } catch { return { found: null, failed: true, near: null }; }
     }
@@ -454,7 +420,6 @@ export async function sifted(stack: string, draft: string, epoch: number, offset
       if (!passes(specs[m]!, c, epoch, offset, found[m]!)) { stop = m; break; }
     }
     band[i] = stop;
-    // Where it would go were its mesh lifted (Note 8): on through the rest until one holds it.
     let then = specs.length;
     for (let m = stop + 1; m < specs.length; m++) {
       if (!passes(specs[m]!, c, epoch, offset, found[m]!)) { then = m; break; }

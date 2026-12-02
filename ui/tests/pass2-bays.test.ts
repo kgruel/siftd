@@ -1,5 +1,3 @@
-// Note 7, from the requirements: a bay holding 35 or fewer is beads, 36 or more is sediment
-// (strata) with 8 to 12 crest jewels; the readout; the draft's bay; the plate; many bays; a narrow bay.
 import { describe as group, expect, test } from 'bun:test';
 import { BAY_BEADS, BAY_TOP, HOPPER, MOUND_ROOM, PLATE_SLIDE, READ_H, SCREEN, TALUS_FILL, type Item } from '../lib/table';
 import { DRAFT, FIELD, HELD, JEWEL, MERGED, type Targets } from '../lib/field/store';
@@ -8,7 +6,6 @@ import { money, readoutOf } from '../lib/sift';
 import { conv } from './fixtures';
 import { dearest, inGrid, lay, range, stackOf, targets, world } from './pass2-kit';
 
-/** Mesh 0 holds the first `held` of the corpus; the rest pass. */
 const one = (n: number, held: number, over: Record<string, unknown> = {}) => {
   const items = world(n);
   const band = items.map((_, i) => (i < held ? 0 : 1));
@@ -57,7 +54,6 @@ group('a small catch is beads', () => {
     test(`${label}: each held grain is visible, in the grid, bead-sized, clear of the others, inside its bay and above the floor`, () => {
       for (const held of [1, 7, 20, 35]) {
         const items = world(600);
-        // Every mesh holds `held` grains (a distinct slice each); the rest are kept.
         const band = items.map((_, i) => { const m = Math.floor(i / held); return i < held * meshes ? m : meshes; });
         const { t, table } = lay(items, { width, height, committed: meshes, band, stack: stackOf(meshes) });
         const grid = inGrid(t), floor = t.solids[0]!.y0;
@@ -94,7 +90,6 @@ group('a small catch is beads', () => {
       const bay = t.bays[0]!, y = table.readY[0]!;
       expect(y).toBeGreaterThanOrEqual(BAY_TOP + 2);
       for (let i = 0; i < held; i++) {
-        // Where the readout's box (its first 72% of the bay) and a bead would meet.
         if (t.x[i]! - t.r[i]! > bay.x0 + (bay.x1 - bay.x0) * 0.72) continue;
         expect(t.y[i]! - t.r[i]!).toBeGreaterThanOrEqual(y + READ_H - 1e-3);
       }
@@ -118,20 +113,17 @@ group('a large catch is sediment', () => {
           expect(jewels.length).toBeGreaterThanOrEqual(1);
           expect(jewels.length).toBeLessThanOrEqual(12);
           expect(t.bays[m]!.jewels).toBe(jewels.length);
-          // Exactly the costliest held.
           expect(new Set(jewels)).toEqual(new Set(dearest(items, mine, jewels.length)));
           for (const i of jewels) {
             expect(grid.has(i)).toBe(true);
             expect(t.a[i]!).toBeGreaterThan(0);
             expect(t.f[i]! & MERGED).toBe(0);
-            // Resting on the crest.
             expect(Math.abs(body.base - crestAt(body, t.x[i]!) - (t.y[i]! + t.r[i]!))).toBeLessThan(1.01);
           }
           for (const i of mine) {
             if (t.f[i]! & JEWEL) continue;
             expect(t.f[i]! & MERGED).toBeTruthy();
             expect(grid.has(i)).toBe(false);
-            // Inside the mound's outline, in its own lab's layer.
             const x = t.x[i]!, up = body.base - t.y[i]!, layer = Array.from(body.ore).indexOf(t.c[i]!);
             expect(layer).toBeGreaterThanOrEqual(0);
             expect(x).toBeGreaterThanOrEqual(body.s0 - 1e-3);
@@ -145,9 +137,6 @@ group('a large catch is sediment', () => {
     }
   }
 
-  // Was a defect (fixed in the A3 round): mound() `break`s its jewel row at 10% of the mound's length, so 36, 80
-  // or 400 held of 2,400 at 1440 px got 7, 7 and 6 jewels, and six meshes at 900 px got 4. Now the jewels shrink
-  // to fit (down to the smallest bead) and every mound has its 8 to 12 (Note 7).
   for (const [label, width, height, meshes] of sizes) {
     for (const held of [36, 80, 400]) {
       test(`${label}, ${held} held: has 8 to 12 jewels`, () => {
@@ -163,8 +152,6 @@ group('a large catch is sediment', () => {
     }
   }
 
-  // Was a defect (same cause, fixed): 36 to 1,000 held of 2,000 at 1440 px, the jewel count went 7 then 6.
-  // Expected: never fewer jewels for a larger catch.
   test('the jewel count never falls as the catch grows', () => {
     let last = 0;
     for (const held of [36, 60, 120, 240, 400, 700, 1000]) {
@@ -201,12 +188,10 @@ group('the mound\'s height', () => {
     }
     const { t } = one(N, 399), floor = t.bays[0]!.floor;
     const hmax = floor - BAY_TOP - MOUND_ROOM;
-    // The ripple of the crest may add a pixel or so; the room for the readout and jewels is kept.
     expect(Math.max(...peaks)).toBeLessThanOrEqual(hmax + 1.5);
     expect(Math.max(...peaks)).toBeGreaterThan(hmax * 0.8);
   });
 
-  // A2 changed the minimum: no longer 10 px but the tallest bead pile a bay can show (TALUS_FILL of its maximum).
   const least = (t: Targets) => TALUS_FILL * (t.bays[0]!.floor - BAY_TOP - MOUND_ROOM);
   test('a tiny share is still at least the minimum height', () => {
     const { t } = one(20_000, 36);
@@ -223,13 +208,11 @@ group('the mound\'s height', () => {
 
 group('the lab layers', () => {
   test('the commonest lab lowest; every layer a non-negative thickness; thicknesses sum to the crest; absent labs are empty', () => {
-    // Held: a lot of anthropic, some openai, no google at all.
     const items = world(900, { vendor: (i) => (i % 10 < 5 ? 'anthropic' : i % 10 < 8 ? 'openai' : 'google') });
     const heldIdx = range(0, 900).filter((i) => i < 300 && items[i]!.vendor !== 'google');
     const band = items.map((_, i) => (heldIdx.includes(i) ? 0 : 1));
     const { t } = lay(items, { committed: 1, band, stack: 'q' });
     const body = t.strata.find((s) => s.bay === 0)!;
-    // The corpus's commonest lab (anthropic: ore 0) is the lowest layer; then jade; then lapis.
     expect(Array.from(body.ore).slice(0, 3)).toEqual([0, 1, 2]);
     const crestRow = (body.layers - 1) * body.n;
     for (let k = 0; k < body.n; k++) {
@@ -240,10 +223,8 @@ group('the lab layers', () => {
         sum += thick; prev = top;
       }
       expect(sum).toBeCloseTo(body.tops[crestRow + k]!, 3);
-      // google holds nothing here.
       expect(body.tops[2 * body.n + k]! - body.tops[1 * body.n + k]!).toBeLessThan(1e-3);
     }
-    // The commoner held lab is the thicker layer on the whole.
     let a = 0, b = 0;
     for (let k = 0; k < body.n; k++) { a += body.tops[k]!; b += body.tops[body.n + k]! - body.tops[k]!; }
     expect(a).toBeGreaterThan(b);
@@ -251,7 +232,6 @@ group('the lab layers', () => {
 
   test('the corpus decides the order, not the bay: a rare-in-corpus lab is above a common one even when it dominates the bay', () => {
     const items = world(1000);
-    // Held: only google (20% of the corpus) and a few anthropic.
     const heldIdx = range(0, 1000).filter((i) => items[i]!.vendor === 'google' && i < 600).concat([0, 1, 2, 3]);
     const band = items.map((_, i) => (heldIdx.includes(i) ? 0 : 1));
     const { t } = lay(items, { committed: 1, band, stack: 'q' });
@@ -263,7 +243,6 @@ group('the lab layers', () => {
 group('the held readout', () => {
   const held = (costs: (number | null)[]) => costs.map((c) => conv({ cost: c }));
   const figure = (s: string) => s.replace(/ held$/, '');
-  /** The figure as a number, with the half-unit it was rounded to. */
   const parse = (s: string): [number, number] => {
     const m = /^\$([\d.]+)([kM]?)$/.exec(s)!;
     const v = Number(m[1]) * (m[2] === 'k' ? 1e3 : m[2] === 'M' ? 1e6 : 1);
@@ -281,7 +260,6 @@ group('the held readout', () => {
     }
   });
 
-  // A5 changed this: a catch that is all unpriced reads `–` (unknown cost is never blank); an empty bay has none.
   test('it is `–` when nothing held is priced, none when nothing is held, and an unpriced grain adds nothing', () => {
     expect(figure(readoutOf(held([null, null, null]), 116, { pan: 3, to: [] }).readout)).toBe('–');
     expect(readoutOf(held([]), 116, { pan: 0, to: [] }).readout).toBe('');
@@ -304,7 +282,7 @@ group('the held readout', () => {
         const bay = t.bays[0]!, y = table.readY[0]!;
         expect(y).toBeGreaterThanOrEqual(BAY_TOP + 2);
         expect(y + READ_H).toBeLessThanOrEqual(bay.floor);
-        if (arrange === 'plate' && heldN > BAY_BEADS) continue; // the drift's readout is a best effort in a bay this narrow
+        if (arrange === 'plate' && heldN > BAY_BEADS) continue;
         const span = arrange === 'plate' ? Math.min(bay.x1 - bay.x0, 78) : (bay.x1 - bay.x0) * 0.72;
         for (let i = 0; i < heldN; i++) {
           if (t.f[i]! & MERGED || !(t.f[i]! & JEWEL)) continue;
@@ -317,8 +295,6 @@ group('the held readout', () => {
   });
 });
 
-// Was a defect (fixed, A4): on the plate a catch of 35 beads sat at its cost heights (y 103 to 111 here) under the
-// readout's box (94 to 108). Now the readout is at the bay's top and the beads are seated clear of its box.
 test('on the plate a full small catch\'s readout covers no bead', () => {
   const { t, table } = one(900, 35, { arrange: 'plate' });
   const bay = t.bays[0]!, y = table.readY[0]!, span = Math.min(bay.x1 - bay.x0, 78);
@@ -391,17 +367,13 @@ group('the plate', () => {
       expect(new Set(jewels)).toEqual(new Set(dearest(items, mine, jewels.length)));
       for (const i of jewels) {
         expect(grid.has(i)).toBe(true);
-        // A4: seated on the drift at its cost height, or slid along the outline (at most PLATE_SLIDE) where several share it.
         expect(Math.abs(t.y[i]! - costHeight(t, items[i]!.cost === null ? null : Math.fround(items[i]!.cost!)))).toBeLessThanOrEqual(PLATE_SLIDE + 1e-3);
       }
       for (const i of mine) if (!(t.f[i]! & JEWEL)) { expect(t.f[i]! & MERGED).toBeTruthy(); expect(grid.has(i)).toBe(false); }
-      // Jewels do not overlap one another.
       for (const a of jewels) for (const b of jewels) if (b > a) expect(Math.hypot(t.x[a]! - t.x[b]!, t.y[a]! - t.y[b]!)).toBeGreaterThanOrEqual(t.r[a]! + t.r[b]! - 1e-3);
     }
   });
 
-  // Was a defect (fixed, A4): plateDrift() dropped a jewel that did not fit left of the wire to MERGED, so
-  // the drift had fewer than 8 (5 with 36 held of 1,500 at 1440 px). Now every jewel is seated, shrunk to fit if need be.
   test('a large catch on the plate has 8 to 12 jewels', () => {
     for (const heldN of [36, 120, 600]) {
       const { t } = one(1500, heldN, { arrange: 'plate' });

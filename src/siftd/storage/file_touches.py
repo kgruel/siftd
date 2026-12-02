@@ -18,14 +18,11 @@ from collections.abc import Sequence
 
 from siftd.storage.sql_helpers import batched_in_query, event_order
 
-#: Tool name -> the operation it performs: ``r`` read, ``e`` edit, ``w`` write.
 FILE_TOOLS: dict[str, str] = {
     "file.read": "r", "file.edit": "e", "file.write": "w",
     "read_file": "r", "edit_file": "e", "write_file": "w",
 }
-#: The input keys a file tool names its path by, in the order they are tried.
 PATH_KEYS = ("file_path", "path", "Path")
-#: The canonical name every harness's shell command is recorded under.
 SHELL_TOOL = "shell.execute"
 
 _PATH_SQL = (
