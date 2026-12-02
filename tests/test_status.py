@@ -7,18 +7,13 @@ separately with a fake-TTY stream.
 
 from __future__ import annotations
 
-import io
 import sys
 from types import SimpleNamespace
 
+import pytest
+from fakes.live_screen import LiveScreen
+
 from siftd.output import status
-
-
-class _FakeTTY(io.StringIO):
-    encoding = "utf-8"
-
-    def isatty(self) -> bool:
-        return True
 
 
 def test_confirm_goes_to_stdout_with_ascii_glyph(capsys):
@@ -85,17 +80,19 @@ def test_stream_override_redirects(capsys):
     assert err == ""
 
 
-def test_unicode_glyph_and_color_on_a_tty(monkeypatch):
-    monkeypatch.delenv("NO_COLOR", raising=False)
+def test_unicode_glyph_and_color_on_a_tty(monkeypatch, terminal_streams):
     from painted import ASCII_ICONS, use_icons
 
-    buf = _FakeTTY()
+    from siftd.output import terminal
+
+    terminal.set_color_override(None)
+    terminal.set_ascii_override(None)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    buf = LiveScreen()
     with use_icons(ASCII_ICONS):
-        status.info("ok", stream=buf)
-    text = buf.getvalue()
-    assert "ℹ" in text
-    assert "ok" in text
-    assert "\x1b[" in text  # color applied for a TTY stream
+        status.info("index ready", stream=buf)
+    assert buf.lines == ("ℹ index ready",)
+    assert "\x1b[" in buf.getvalue()
 
 
 # --- severity_glyph / severity_mark (the severity-vocabulary primitives) ---
@@ -130,68 +127,61 @@ def test_severity_mark_resolves_the_glyph_to_a_palette_style():
     assert severity_mark("warning", as_ascii=True)[0] == "!"
 
 
+def _assert_interrupted(capsys, hint=None):
+    out, err = capsys.readouterr()
+    assert out == ""
+    expected = ["! Interrupted."]
+    if hint is not None:
+        expected.append(f"-> {hint}")
+    assert [line.strip() for line in err.splitlines() if line.strip()] == expected
+
+
 def test_interrupted_says_so_on_stderr(capsys):
     status.interrupted()
-    out, err = capsys.readouterr()
-    assert "Interrupted." in err
-    assert out == ""
-
-
-def _interrupt_under(provider) -> KeyboardInterrupt:
-    try:
-        with status.interrupt_hint(provider):
-            raise KeyboardInterrupt
-    except KeyboardInterrupt as exc:
-        return exc
-    raise AssertionError("the interrupt did not propagate")
+    _assert_interrupted(capsys)
 
 
 def test_interrupted_carries_the_hint_resolved_as_the_interrupt_passed(capsys):
-    exc = _interrupt_under(lambda: "Re-run 'siftd db push box' to continue")
-    status.interrupted(exc)
-    assert "Re-run 'siftd db push box' to continue" in capsys.readouterr().err
+    phase = "connecting"
+    with pytest.raises(KeyboardInterrupt) as caught, status.interrupt_hint(lambda: f"Stopped while {phase}."):
+        phase = "uploading"
+        raise KeyboardInterrupt
+    phase = "merging"
+    status.interrupted(caught.value)
+    _assert_interrupted(capsys, "Stopped while uploading.")
 
 
 def test_a_hint_provider_with_nothing_true_to_say_stays_silent(capsys):
-    exc = _interrupt_under(lambda: None)
-    status.interrupted(exc)
-    err = capsys.readouterr().err
-    assert "Interrupted." in err
-    assert "Re-run" not in err
+    with pytest.raises(KeyboardInterrupt) as caught, status.interrupt_hint(lambda: None):
+        raise KeyboardInterrupt
+    status.interrupted(caught.value)
+    _assert_interrupted(capsys)
 
 
 def test_a_failing_hint_provider_does_not_mask_the_interrupt(capsys):
     def boom():
-        raise RuntimeError("provider is broken")
+        raise RuntimeError
 
-    exc = _interrupt_under(boom)
-    status.interrupted(exc)
-    err = capsys.readouterr().err
-    assert "Interrupted." in err
-    assert "broken" not in err
-
-
-def test_the_outer_block_wins_when_it_has_a_hint_of_its_own(capsys):
-    try:
-        with status.interrupt_hint(lambda: "outer"), status.interrupt_hint(lambda: "inner"):
-            raise KeyboardInterrupt
-    except KeyboardInterrupt as exc:
-        status.interrupted(exc)
-    err = capsys.readouterr().err
-    assert "outer" in err and "inner" not in err
+    with pytest.raises(KeyboardInterrupt) as caught, status.interrupt_hint(boom):
+        raise KeyboardInterrupt
+    status.interrupted(caught.value)
+    _assert_interrupted(capsys)
 
 
-def test_a_silent_outer_block_keeps_the_inner_hint(capsys):
-    try:
-        with status.interrupt_hint(lambda: None), status.interrupt_hint(lambda: "inner"):
-            raise KeyboardInterrupt
-    except KeyboardInterrupt as exc:
-        status.interrupted(exc)
-    assert "inner" in capsys.readouterr().err
+@pytest.mark.parametrize(("outer", "expected"), [("outer", "outer"), (None, "inner")])
+def test_nested_hint_uses_outer_when_it_has_one(capsys, outer, expected):
+    with (
+        pytest.raises(KeyboardInterrupt) as caught,
+        status.interrupt_hint(lambda: outer),
+        status.interrupt_hint(lambda: "inner"),
+    ):
+        raise KeyboardInterrupt
+    status.interrupted(caught.value)
+    _assert_interrupted(capsys, expected)
 
 
 def test_a_completed_block_leaves_no_hint_behind(capsys):
-    with status.interrupt_hint(lambda: "resumable"):
+    with status.interrupt_hint(lambda: "finished operation"):
         pass
     status.interrupted(KeyboardInterrupt())
-    assert "resumable" not in capsys.readouterr().err
+    _assert_interrupted(capsys)
