@@ -884,63 +884,94 @@ class TestSearchModeWireContract:
         )
 
     def test_semantic_search_returns_compat_remedy_in_the_existing_error_field(self, tmp_path, monkeypatch):
-        from siftd.storage.embeddings import IndexCompatError, index_remedy
+        from fakes.embedding_corpus import as_v2, make_corpus
 
-        def search_view(**kw):
-            remedy = index_remedy("schema-upgradable")
-            raise IndexCompatError("The index uses schema v2.", hint=remedy.hint, kind=remedy.kind)
-
-        monkeypatch.setattr("siftd.api.search.resolve_search_mode", lambda *a, **kw: "semantic")
-        monkeypatch.setattr("siftd.api.search.search_view", search_view)
-        db, _ = _make_multi_turn_db(tmp_path / "team.db")
+        db, index = make_corpus(tmp_path, monkeypatch)
+        as_v2(index)
         with TestClient(create_app(db_path=db, auth_config=None)) as client:
-            response = client.get("/api/v1/search", params={"q": "alpha", "mode": "semantic"})
+            response = client.get("/api/v1/search", params={"q": "needle", "mode": "semantic"})
 
         assert response.status_code == 503
         body = response.json()
         assert set(body) == {"error"}
-        assert "siftd embed" in body["error"]
+        assert "keeping every vector: siftd embed" in body["error"]
         assert "--rebuild" not in body["error"]
 
-    def test_delegated_search_preserves_literal_choice_and_accepts_legacy_peers(self, tmp_path, monkeypatch, capsys):
+    @pytest.mark.parametrize(("requested", "legacy_peer", "nudged"), [
+        ("fts", False, False), ("auto", False, True), ("auto", True, False),
+    ], ids=["explicit-fts", "auto-fallback", "legacy-peer"])
+    def test_delegated_search_preserves_literal_choice_over_http(
+        self, tmp_path, monkeypatch, capsys, caplog, requested, legacy_peer, nudged
+    ):
         import json
 
+        from conftest import make_db
+        from fakes.http_peer import http_peer
+
         from siftd.cli import main
-        monkeypatch.setattr("siftd.api.embeddings_available", lambda: False)
-        monkeypatch.setattr("siftd.embeddings.availability.embeddings_available", lambda: False)
-        monkeypatch.setattr("siftd.serve.delegation.can_delegate", lambda **_: True)
+        from siftd.config import set_config
+
+        set_config("embed.backend", "off")
+        remote_db, _ = _make_multi_turn_db(tmp_path / "team.db")
+        local_db = make_db(tmp_path / "local.db")
+        ignored = ("requested_mode",) if legacy_peer else ()
+        with TestClient(create_app(db_path=remote_db, auth_config=None)) as client:
+            caplog.set_level("WARNING", logger="httpx")
+            with http_peer(client, ignore_query_keys=ignored) as (url, requests):
+                monkeypatch.setenv("SIFTD_SERVE_URL", url)
+                monkeypatch.setenv("SIFTD_SERVE_DELEGATE", "1")
+                monkeypatch.delenv("SIFTD_SERVE_TOKEN", raising=False)
+                monkeypatch.delenv("SIFTD_SERVE_DELEGATION_TOKEN", raising=False)
+                assert main(["--db", str(local_db), "search", "--mode", requested, "alpha", "--json"]) == 0
+
+        query, = [params for path, params in requests if path == "/api/v1/search"]
+        assert query["q"] == "alpha"
+        assert query["mode"] == "fts" and query["requested_mode"] == requested
+        assert "db_path" not in query and "embed_db" not in query and "backend" not in query
+        out, err = capsys.readouterr()
+        assert err == ""
+        body = json.loads(out)
+        assert (body["mode"], body["result_count"]) == ("fts", 1)
+        assert any(f["check"] == "search-mode-degraded" for f in body["caveats"]) is nudged
+
+    @pytest.mark.parametrize(("available", "requested", "around", "nudged"), [
+        (False, None, False, False),
+        (False, "auto", False, True),
+        (True, "auto", False, False),
+        (False, "auto", True, True),
+        (True, "auto", True, False),
+    ], ids=["old-client", "auto", "already-installed", "around-unavailable", "around-installed"])
+    def test_keyword_route_discloses_fallback_without_selling_installed_embeddings(
+        self, tmp_path, monkeypatch, available, requested, around, nudged
+    ):
+        from fakes.embedding_corpus import use_backend
+        from fakes.embeddings import FakeBackend
+
+        from siftd.config import set_config
+
+        if available:
+            use_backend(monkeypatch, FakeBackend())
+        else:
+            set_config("embed.backend", "off")
         db, _ = _make_multi_turn_db(tmp_path / "team.db")
+        params = {"q": "alpha", "mode": "fts"}
+        if requested:
+            params["requested_mode"] = requested
+        if around:
+            params["around"] = "alpha"
         with TestClient(create_app(db_path=db, auth_config=None)) as client:
-            seen = []
-            legacy_server = False
+            response = client.get("/api/v1/search", params=params)
 
-            def transport(op):
-                wire = op.to_wire()
-                assert wire["mode"] == "fts"
-                assert "requested_mode" not in op.to_local()
-                seen.append(wire["requested_mode"])
-                if legacy_server:
-                    wire.pop("requested_mode")
-                response = client.get(op.path, params=wire)
-                assert response.status_code == 200, response.text
-                return response.json()
-
-            def nudged(body):
-                assert body["mode"] == "fts"
-                return any(c["check"] == "search-mode-degraded" for c in body["caveats"])
-
-            monkeypatch.setattr("siftd.serve.delegation.try_serve", transport)
-            for requested, legacy_server, expected in [
-                ("fts", False, False), ("auto", False, True), ("auto", True, False),
-            ]:
-                assert main(["--db", str(db), "search", "--mode", requested, "alpha", "--json"]) == 0
-                out, _ = capsys.readouterr()
-                assert nudged(json.loads(out)) is expected
-            assert seen == ["fts", "auto", "auto"]
-
-            older_client = client.get("/api/v1/search", params={"q": "alpha", "mode": "fts"})
-            assert older_client.status_code == 200
-            assert nudged(older_client.json()) is False
+        assert response.status_code == 200
+        body = response.json()
+        assert (body["mode"], body["result_count"]) == ("fts", 1)
+        caveats = {f["check"]: f["message"] for f in body["caveats"]}
+        if around:
+            assert "FTS5 match position" in caveats["search-fts5-around-turn-index"]
+            assert "search-mode-degraded" not in caveats
+        else:
+            assert ("search-mode-degraded" in caveats) is nudged
+        assert any("siftd install embed" in message for message in caveats.values()) is nudged
 
 
 class TestEventDetailRoute:

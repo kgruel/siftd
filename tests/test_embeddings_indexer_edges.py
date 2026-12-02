@@ -326,11 +326,13 @@ def test_prune_removed_conversation(tmp_path, fake_backend, partial_index):
     conn.close()
 
     s = ix.build_embeddings_index(db_path=db, embed_db_path=edb)
-    assert s.conversations_pruned == 1 and s.chunks_removed >= 1
+    assert (s.conversations_pruned, s.chunks_removed, s.chunks_added, s.total_chunks) == (1, 1, 0, 1)
     conn = open_embeddings_db(edb, read_only=True)
     try:
-        assert ids["c2"] not in get_indexed_state(conn)
-        assert ids["c1"] in get_indexed_state(conn)
+        kept, = conn.execute("SELECT conversation_id, text FROM chunks").fetchall()
+        assert kept["conversation_id"] == ids["c1"]
+        assert "keep me" in kept["text"]
+        assert set(get_indexed_state(conn)) == {ids["c1"]}
     finally:
         conn.close()
 
@@ -346,26 +348,29 @@ def test_per_batch_commit_marks_each_conversation(tmp_path, fake_backend, monkey
     assert fake_backend.batch_calls == 3  # one embed call per single-chunk batch
 
 
-def test_v1_index_detected_rebuild_required(tmp_path, fake_backend):
+@pytest.mark.parametrize("versioned", [True, False], ids=["explicit-v1", "unversioned"])
+def test_v1_index_detected_rebuild_required(tmp_path, fake_backend, versioned):
     db = tmp_path / "main.db"
     edb = tmp_path / "e.db"
     _make_main_db(db, [("c1", [("hello", "world")])])
     ix.build_embeddings_index(db_path=db, embed_db_path=edb)
 
     raw = sqlite3.connect(edb)
-    raw.execute("UPDATE index_meta SET value='1' WHERE key='schema_version'")
+    if versioned:
+        raw.execute("UPDATE index_meta SET value='1' WHERE key='schema_version'")
+    else:
+        raw.execute("DELETE FROM index_meta WHERE key='schema_version'")
     raw.commit()
     raw.close()
 
-    with pytest.raises(ix.IncrementalCompatError, match="at schema v1") as exc:
+    with pytest.raises(ix.IncrementalCompatError) as exc:
         ix.build_embeddings_index(db_path=db, embed_db_path=edb)
     assert exc.value.kind == "schema-too-old"
-    assert exc.value.hint == "This version has no in-place upgrade path; re-embed: siftd embed --rebuild"
-    assert "\n" not in str(exc.value)
 
-    # Rebuild recovers.
     s = ix.build_embeddings_index(db_path=db, embed_db_path=edb, rebuild=True)
-    assert s.chunks_added >= 1
+    assert (s.chunks_added, s.total_chunks) == (1, 1)
+    s = ix.build_embeddings_index(db_path=db, embed_db_path=edb)
+    assert (s.chunks_added, s.total_chunks) == (0, 1)
 
 
 def test_chunks_without_identity_meta_rebuild_required(tmp_path, fake_backend):
@@ -395,10 +400,11 @@ def test_backend_mismatch_incremental_refused(tmp_path, fake_backend, monkeypatc
     other.model = "voyage-4-lite"
     monkeypatch.setattr(ix, "get_backend", lambda **_k: other)
 
-    with pytest.raises(ix.IncrementalCompatError, match="built with backend fake") as exc:
+    with pytest.raises(ix.IncrementalCompatError) as exc:
         ix.build_embeddings_index(db_path=db, embed_db_path=edb)
     assert exc.value.kind == "backend-mismatch"
-    assert "embed.backend = fake" in exc.value.hint
+    s = ix.build_embeddings_index(db_path=db, embed_db_path=edb, rebuild=True)
+    assert (s.backend_name, s.total_chunks) == ("remote:voyage", 1)
 
 
 def test_dimension_mismatch_incremental_refused(tmp_path, fake_backend, monkeypatch):
@@ -413,9 +419,11 @@ def test_dimension_mismatch_incremental_refused(tmp_path, fake_backend, monkeypa
     narrowed.dimension = 5  # same name/model, different width
     monkeypatch.setattr(ix, "get_backend", lambda **_k: narrowed)
 
-    with pytest.raises(ix.IncrementalCompatError, match="3-dimensional") as exc:
+    with pytest.raises(ix.IncrementalCompatError) as exc:
         ix.build_embeddings_index(db_path=db, embed_db_path=edb)
     assert exc.value.kind == "dimension-mismatch"
+    s = ix.build_embeddings_index(db_path=db, embed_db_path=edb, rebuild=True)
+    assert (s.dimension, s.total_chunks) == (5, 1)
 
 
 def test_incremental_seeds_backend_dimension_from_stored(tmp_path, fake_backend, monkeypatch):

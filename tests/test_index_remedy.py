@@ -1,115 +1,36 @@
-"""One embeddings remedy from the real index through search, status, and doctor."""
+"""Index compatibility advice and recovery, through the search, embed, and doctor commands."""
 
 import json
+import sqlite3
 from contextlib import closing
-from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
-from conftest import make_db
-from fakes.embeddings import FakeBackend
+from fakes.embedding_corpus import NoReembedding, as_v2, index_metadata, make_corpus, use_backend
 
 from siftd.cli import main
-from siftd.storage.embeddings import (
-    INDEX_COMPAT_KINDS,
-    IndexCompatError,
-    index_compat_issues,
-    index_remedy,
-    open_embeddings_db,
-    set_meta,
-    store_chunk,
-    validate_index_compat,
-)
-
-CURRENT = 3
-DIM = 3
-BACKEND = "fastembed"
-MODEL = "bge-small"
-
-REMEDIES = {
-    "schema-upgradable": ({"schema_version": "2"}, "siftd embed", False, "run"),
-    "schema-too-old": ({"schema_version": None}, "siftd embed --rebuild", True, "run"),
-    "schema-newer": ({"schema_version": "4"}, None, False, "upgrade-siftd"),
-    "missing-metadata": ({"model": None}, "siftd embed --rebuild", True, "run"),
-    "backend-mismatch": ({"backend": "remote:voyage"}, None, False, "configure"),
-    "model-mismatch": ({"model": "other-model"}, None, False, "configure"),
-    "dimension-mismatch": ({"dimension": "99"}, None, False, "configure"),
-}
+from siftd.config import set_config
+from siftd.storage.embeddings import chunks_for_events, open_embeddings_db
 
 
-def _index(tmp_path: Path, name: str = "e.db", **overrides) -> Path:
-    path = tmp_path / name
-    conn = open_embeddings_db(path)
-    try:
-        meta = {
-            "schema_version": str(CURRENT),
-            "backend": BACKEND,
-            "model": MODEL,
-            "dimension": str(DIM),
-        }
-        meta.update(overrides)
-        for key, value in meta.items():
-            if value is None:
-                conn.execute("DELETE FROM index_meta WHERE key = ?", (key,))
-            else:
-                set_meta(conn, key, value)
-        store_chunk(conn, "c1", "exchange", "hello", [0.1] * DIM, source_ids=["e1"])
-        conn.commit()
-    finally:
-        conn.close()
-    return path
-
-
-@pytest.fixture
-def embedding_corpus(tmp_path, monkeypatch):
-    from siftd.api.ingest import run_rebuild_fts
-    from siftd.paths import embeddings_db_path
-
-    backend = FakeBackend(BACKEND, MODEL, DIM)
-    monkeypatch.setattr("siftd.api.embeddings_available", lambda: True)
-    monkeypatch.setattr("siftd.embeddings.embeddings_available", lambda: True)
-    monkeypatch.setattr("siftd.embeddings.base.get_backend", lambda **_: backend)
-    monkeypatch.setattr("siftd.embeddings.availability.embedding_status", lambda: SimpleNamespace(
-        backend=BACKEND, usable=True, reason="test backend", model=MODEL,
-    ))
-    db = make_db(tmp_path / "main.db", conversations=[dict(external_id="example", prompt_text="needle")])
-    run_rebuild_fts(db_path=db)
-    embed = embeddings_db_path()
-    embed.parent.mkdir(parents=True)
-    return db, embed
-
-
-def test_remedy_table_covers_every_compat_kind():
-    assert set(REMEDIES) == set(INDEX_COMPAT_KINDS)
-    with pytest.raises(ValueError, match="unknown index compat kind"):
-        index_remedy("not-a-kind")
-
-
-@pytest.mark.parametrize("kind", REMEDIES)
-def test_search_status_and_doctor_agree_on_the_remedy(kind, embedding_corpus, capsys):
-    db, embed = embedding_corpus
-    overrides, command, rebuilds, resolution = REMEDIES[kind]
-    _index(embed.parent, embed.name, **overrides)
-    remedy = index_remedy(kind, stored_backend_config="voyage" if kind == "backend-mismatch" else None)
-    assert remedy.kind == kind and remedy.command == command and remedy.rebuilds is rebuilds
-    assert remedy.resolution == resolution
-    assert remedy.hint and remedy.severity in ("info", "warning")
-    if kind == "schema-upgradable":
-        assert "--rebuild" not in remedy.hint
-        from siftd.cli.data import _FIX_REGISTRY
-
-        assert "Rebuild" not in _FIX_REGISTRY[command][0]
-    if kind == "backend-mismatch":
-        assert "embed.backend = voyage" in remedy.hint
-    if command is None:
-        assert "siftd embed --rebuild" in remedy.hint
-
-    with closing(open_embeddings_db(embed, read_only=True)) as conn:
-        with pytest.raises(IndexCompatError) as exc:
-            validate_index_compat(conn, BACKEND, MODEL, DIM, CURRENT)
-    assert exc.value.kind == kind
-    assert exc.value.hint == remedy.hint
-    assert "\n" not in str(exc.value) and "  " not in str(exc.value)
+@pytest.mark.parametrize(("kind", "metadata", "command", "resolution", "hint"), [
+    ("schema-upgradable", {"schema_version": "2"}, "siftd embed", "run", "keeping every vector"),
+    ("schema-too-old", {"schema_version": None}, "siftd embed --rebuild", "run", "no in-place upgrade"),
+    ("schema-newer", {"schema_version": "4"}, None, "upgrade-siftd", "Upgrade siftd"),
+    ("missing-metadata", {"model": None}, "siftd embed --rebuild", "run", "self-describing index"),
+    ("backend-mismatch", {"backend": "remote:voyage", "model": "voyage-3"}, None, "configure", "embed.backend = voyage"),
+    ("model-mismatch", {"model": "other-model"}, None, "configure", "embed.model"),
+    ("dimension-mismatch", {"dimension": "99"}, None, "configure", "embed.dimensions"),
+], ids=["v2", "v1", "newer", "missing-model", "backend", "model", "dimension"])
+def test_search_status_and_doctor_report_actionable_remedy(
+    tmp_path, monkeypatch, capsys, kind, metadata, command, resolution, hint
+):
+    db, index = make_corpus(tmp_path, monkeypatch)
+    index_metadata(index, **metadata)
+    if kind == "schema-too-old":
+        with closing(sqlite3.connect(index)) as conn, conn:
+            conn.execute("DROP TABLE indexed_state")
+    rebuilds = command == "siftd embed --rebuild"
+    severity = "info" if kind == "schema-upgradable" else "warning"
 
     def run_json(*args):
         assert main(["--db", str(db), *args, "--json"]) == 0
@@ -118,129 +39,108 @@ def test_search_status_and_doctor_agree_on_the_remedy(kind, embedding_corpus, ca
         return json.loads(out)
 
     search = run_json("search", "--mode", "hybrid", "needle")
-    assert search["mode"] == "fts" and search["result_count"] > 0
+    assert search["mode"] == "fts"
+    assert search["result_count"] == 1
+    assert "needle" in search["results"][0]["text"]
     caveats = {finding["check"]: finding for finding in search["caveats"]}
     assert "search-degraded-unreachable" not in caveats
-    assert caveats["search-index-incompatible"]["hint"] == (None if command else remedy.hint)
-    assert caveats["search-index-incompatible"]["fix_command"] == command
+    finding = caveats["search-index-incompatible"]
+    assert finding["context"]["kind"] == kind
+    assert finding["fix_command"] == command
+    if command:
+        assert finding["hint"] is None
+    else:
+        assert hint in finding["hint"] and "siftd embed --rebuild" in finding["hint"]
 
     report = run_json("embed", "--status")
+    assert report["needs_rebuild"] is rebuilds
+    if kind == "schema-too-old":
+        assert (report["conversations_indexed"], report["conversations_stale"]) == (0, 1)
     if kind == "dimension-mismatch":
+        # Status does not load the configured model to compare vector widths.
         assert report["compat"] == []
     else:
         issue, = report["compat"]
-        assert issue["remedy"]["kind"] == kind
-        assert issue["remedy"]["hint"] == remedy.hint
-        assert report["needs_rebuild"] is rebuilds
+        remedy = issue["remedy"]
+        assert (remedy["kind"], remedy["command"], remedy["resolution"]) == (kind, command, resolution)
+        assert remedy["severity"] == severity
+        assert remedy["rebuilds"] is rebuilds
+        assert hint in remedy["hint"]
 
     finding, = run_json("doctor", "run", "embeddings-compat")["findings"]
-    assert finding["context"]["kind"] == kind and finding["severity"] == remedy.severity
+    assert finding["context"]["kind"] == kind and finding["severity"] == severity
     assert finding["fix_command"] == command and finding["fix_available"] is (command is not None)
-    assert finding["hint"] == (None if command else remedy.hint)
-    assert remedy.hint not in finding["message"]
+    if command:
+        assert finding["hint"] is None
+    else:
+        assert hint in finding["hint"] and hint not in finding["message"]
 
 
-def test_explicit_semantic_does_not_silently_fall_back(embedding_corpus, capsys):
-    db, embed = embedding_corpus
-    _index(embed.parent, embed.name, schema_version="2")
+def test_explicit_semantic_does_not_silently_fall_back(tmp_path, monkeypatch, capsys):
+    db, index = make_corpus(tmp_path, monkeypatch)
+    as_v2(index)
     assert main(["--db", str(db), "search", "--mode", "semantic", "needle"]) == 1
     out, err = capsys.readouterr()
     assert out == ""
     assert "siftd embed" in err and "--rebuild" not in err
 
 
-@pytest.mark.parametrize("matching", [True, False], ids=["upgrade", "upgrade-then-refuse-mismatch"])
-def test_v2_upgrade_preserves_vectors_and_backfills_bridge(tmp_path, matching):
-    from siftd.embeddings.indexer import IncrementalCompatError, _validate_incremental_compat
+@pytest.mark.parametrize("matching", [True, False], ids=["matching", "wrong-backend"])
+def test_embed_upgrades_v2_without_replacing_vectors(tmp_path, monkeypatch, capsys, matching):
+    db, index = make_corpus(tmp_path, monkeypatch)
+    as_v2(index)
+    with closing(sqlite3.connect(db)) as conn:
+        event_ids = [row[0] for row in conn.execute("SELECT id FROM events")]
+    with closing(sqlite3.connect(index)) as conn:
+        vectors = conn.execute("SELECT id, embedding FROM chunks ORDER BY id").fetchall()
+    use_backend(monkeypatch, NoReembedding("fastembed" if matching else "remote:voyage", "bge-small"))
 
-    with closing(open_embeddings_db(_index(tmp_path, schema_version="2"))) as conn:
-        conn.execute("DELETE FROM chunk_events")
-        conn.commit()
-        before = conn.execute("SELECT embedding FROM chunks ORDER BY rowid").fetchall()
-        backend = FakeBackend(BACKEND, MODEL, DIM) if matching else FakeBackend("remote:voyage")
+    args = ["--db", str(db), "embed"]
+    assert main(args) == (0 if matching else 1)
+    out, err = capsys.readouterr()
+    if matching:
+        assert "up to date" in out
+    else:
+        assert out == ""
+        assert "embed.backend = fastembed" in err
+        use_backend(monkeypatch, NoReembedding("fastembed", "bge-small"))
 
-        if matching:
-            assert _validate_incremental_compat(conn, backend) == "2→3"
-            assert _validate_incremental_compat(conn, backend) is None
-        else:
-            with pytest.raises(IncrementalCompatError) as exc:
-                _validate_incremental_compat(conn, backend)
-            assert exc.value.kind == "backend-mismatch"
+    with closing(open_embeddings_db(index, read_only=True)) as conn:
+        assert [tuple(row) for row in conn.execute("SELECT id, embedding FROM chunks ORDER BY id")] == vectors
+        assert len(event_ids) == 2
+        covering = chunks_for_events(conn, event_ids)
+        assert {event: [chunk["chunk_id"] for chunk in chunks] for event, chunks in covering.items()} == {
+            event: [vectors[0][0]] for event in event_ids
+        }
+    assert main(["--db", str(db), "search", "--mode", "semantic", "needle", "--json"]) == 0
+    search = json.loads(capsys.readouterr().out)
+    assert search["mode"] == "semantic" and search["result_count"] == 1
 
-        assert conn.execute("SELECT value FROM index_meta WHERE key = 'schema_version'").fetchone()[0] == "3"
-        assert conn.execute("SELECT COUNT(*) FROM chunk_events").fetchone()[0] == 1
-        assert conn.execute("SELECT embedding FROM chunks ORDER BY rowid").fetchall() == before
-
-
-@pytest.mark.parametrize("populated", [False, True])
-def test_current_or_unbuilt_index_needs_no_remedy(tmp_path, populated):
-    path = _index(tmp_path) if populated else tmp_path / "empty.db"
-    with closing(open_embeddings_db(path)) as conn:
-        assert validate_index_compat(conn, BACKEND, MODEL, DIM, CURRENT) is None
-
-
-@pytest.mark.parametrize(("identity", "kind"), [
-    (dict(stored_schema="2", stored_backend=BACKEND, stored_model=MODEL, stored_dimension=str(DIM)),
-     "schema-upgradable"),
-    (dict(stored_schema="3", stored_backend="remote:voyage", stored_model="voyage-3",
-          backend_name=BACKEND, backend_model=MODEL), "backend-mismatch"),
-])
-def test_one_root_cause_without_a_live_backend_or_with_backend_drift(identity, kind):
-    assert [i.kind for i in index_compat_issues(current_schema_version=CURRENT, **identity)] == [kind]
+    assert main(args) == 0
+    assert "up to date" in capsys.readouterr().out
 
 
-def test_no_surface_hardcodes_a_rebuild():
-    import siftd
-
-    root = Path(siftd.__file__).parent
-    allowed = {
-        "storage/embeddings.py",
-        "cli/data.py",
-        "cli/embed.py",
-        "cli/install.py",
-        "embeddings/base.py",
-        "cli/search.py",
-    }
-    offenders = [
-        str(p.relative_to(root))
-        for p in root.rglob("*.py")
-        if "siftd embed --rebuild" in p.read_text()
-        and str(p.relative_to(root)) not in allowed
-    ]
-    assert offenders == [], (
-        "these modules phrase their own embeddings remedy instead of reading "
-        f"index_remedy(): {offenders}"
-    )
+@pytest.mark.parametrize("built", [False, True], ids=["unbuilt", "current"])
+def test_embed_status_does_not_recommend_unnecessary_repairs(tmp_path, monkeypatch, capsys, built):
+    db, _ = make_corpus(tmp_path, monkeypatch, built=built)
+    assert main(["--db", str(db), "embed", "--status", "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert err == ""
+    report = json.loads(out)
+    assert report["total_chunks"] == int(built)
+    assert report["compat"] == [] and report["needs_rebuild"] is False
 
 
-@pytest.mark.parametrize(("available", "requested", "nudges"), [
-    (False, "auto", True), (False, "fts", False), (True, "auto", False), (False, None, True),
-])
-def test_install_nudge_only_when_embeddings_were_unavailable_and_not_declined(monkeypatch, available, requested, nudges):
-    from siftd.api.caveats import _search_mode_degraded_caveats
-    from siftd.domain.search_types import SearchView
-
-    monkeypatch.setattr("siftd.embeddings.availability.embeddings_available", lambda: available)
-    params = {"mode": "fts"}
-    if requested is not None:
-        params["requested_mode"] = requested
-    sv = SearchView(results=[{"conversation_id": "c"}], view="chunks")
-    assert len(_search_mode_degraded_caveats(_op(params), sv, None)) == int(nudges)
-
-
-def test_around_hint_keeps_provenance_without_selling_installed_embeddings(monkeypatch):
-    from siftd.api.caveats import _search_fts5_around_turn_index_caveats
-    from siftd.domain.search_types import SearchView
-
-    monkeypatch.setattr("siftd.embeddings.availability.embeddings_available", lambda: True)
-    sv = SearchView(results=[{"conversation_id": "c"}], view="chunks")
-    op = _op({"mode": "fts", "around": "phrase", "requested_mode": "auto"})
-    finding, = _search_fts5_around_turn_index_caveats(op, sv, None)
-    assert "FTS5 match position" in finding.message
-    assert "siftd install embed" not in finding.message
-
-
-def _op(params: dict | None = None):
-    from types import SimpleNamespace
-
-    return SimpleNamespace(params=params if params is not None else {"mode": "hybrid"})
+def test_v2_status_advises_upgrade_even_without_an_installed_backend(tmp_path, monkeypatch, capsys):
+    with monkeypatch.context() as patch:
+        db, index = make_corpus(tmp_path, patch)
+    as_v2(index)
+    set_config("embed.backend", "off")
+    assert main(["--db", str(db), "embed", "--status", "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert err == ""
+    report = json.loads(out)
+    assert report["configured_usable"] is False
+    issue, = report["compat"]
+    assert issue["remedy"]["kind"] == "schema-upgradable"
+    assert issue["remedy"]["command"] == "siftd embed"

@@ -2133,41 +2133,38 @@ class TestSearchModeDegradedProducer:
         findings = _search_mode_degraded_caveats(op, SearchView(results=[chunk], view="chunks"), _make_ctx())
         assert findings == []
 
-    def test_fts_mode_emits_hint(self, monkeypatch):
-        """mode='fts' with non-empty result → one hint finding."""
-        from siftd.api.caveats import _search_mode_degraded_caveats
-        from siftd.api.search import search_view
-        from siftd.domain.search_types import SearchChunk
+    @pytest.mark.parametrize("requested", [None, "auto", "fts"], ids=["default", "auto", "fts"])
+    def test_install_hint_respects_explicit_keyword_only_search(self, tmp_path, monkeypatch, capsys, requested):
+        import json
 
-        monkeypatch.setattr(
-            "siftd.embeddings.availability.embeddings_available", lambda: False
-        )
-        chunk = SearchChunk(conversation_id="abc", score=0.8, text="y", chunk_type="fts5")
-        op = _make_op(fn=search_view, render_method="search", params={"mode": "fts"})
-        findings = _search_mode_degraded_caveats(op, SearchView(results=[chunk], view="chunks"), _make_ctx())
-        assert len(findings) == 1
+        from fakes.embedding_corpus import make_corpus
 
-    def test_hint_fields(self, monkeypatch):
-        """Finding has correct check, severity, channel, message, fix_available."""
-        from siftd.api.caveats import _search_mode_degraded_caveats
-        from siftd.api.search import search_view
-        from siftd.domain.search_types import SearchChunk
+        from siftd.cli import main
+        from siftd.config import set_config
 
-        monkeypatch.setattr(
-            "siftd.embeddings.availability.embeddings_available", lambda: False
-        )
-        chunk = SearchChunk(conversation_id="abc", score=0.8, text="y", chunk_type="fts5")
-        op = _make_op(fn=search_view, render_method="search", params={"mode": "fts"})
-        findings = _search_mode_degraded_caveats(op, SearchView(results=[chunk], view="chunks"), _make_ctx())
+        db, _ = make_corpus(tmp_path, monkeypatch, built=False)
+        set_config("embed.backend", "off")
+        args = ["--db", str(db), "search", "needle", "--json"]
+        if requested:
+            args.extend(["--mode", requested])
+        assert main(args) == 0
+        out, err = capsys.readouterr()
+        assert err == ""
+        body = json.loads(out)
+        assert (body["mode"], body["result_count"]) == ("fts", 1)
+        hints = [f for f in body["caveats"] if f["check"] == "search-mode-degraded"]
+        if requested == "fts":
+            assert hints == []
+        else:
+            finding, = hints
+            assert finding["severity"] == "hint"
+            assert finding["fix_available"] is False
+            assert "siftd install embed" in finding["message"]
 
-        f = findings[0]
-        assert f.check == "search-mode-degraded"
-        assert f.severity == "hint"
-        assert f.channel == "both"
-        assert f.message == (
-            "Search running in keyword-only mode — install embeddings for semantic ranking: siftd install embed"
-        )
-        assert f.fix_available is False
+        assert main([arg for arg in args if arg != "--json"]) == 0
+        out, err = capsys.readouterr()
+        assert out.count("siftd install embed") == int(requested != "fts")
+        assert "siftd install embed" not in err
 
     def test_around_suppresses_finding(self):
         """When --around is set in FTS mode, search-fts5-around-turn-index carries
