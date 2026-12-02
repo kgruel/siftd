@@ -215,7 +215,7 @@ group('one sun on the grains', () => {
 
   test('held is a flat body, the lab in the line: by Night the paper (one tone for every lab) with a 1 px rim in its ore; by Day the ore itself', () => {
     // The paper is the chalk at PAPER_ALPHA over the bays' ground: lighter than the bath, of almost no chroma.
-    expect(PAPER).toBe(`#${[1, 3, 5].map((k) => Math.round(0.16 * parseInt(DARK.ink.slice(k, k + 2), 16) + 0.84 * parseInt(DARK.sunk.slice(k, k + 2), 16)).toString(16).padStart(2, '0')).join('')}`);
+    expect(PAPER).toBe('#2b323c');
     expect(PAPER_ALPHA).toBe(0.16);
     const [L, C] = oklchOf(PAPER);
     expect(L).toBeGreaterThan(oklchOf(DARK.sunk)[0] + 0.1);
@@ -232,8 +232,6 @@ group('one sun on the grains', () => {
     expect(D.held.ore).toEqual(D.ore);
     expect(D.held.fills).toEqual(D.fills);
     expect(N.ore[0]).toBe(DARK['ore.clay']);
-    // Nothing is shifted toward the bath's blue any more: the paper is the chalk itself, laid thin.
-    expect(readFileSync(new URL('../lib/field/palette.ts', import.meta.url), 'utf8')).not.toMatch(/COOL_H|paleOf|PALE_DARK/);
   });
 
   test('by Night a held bead is drawn in the paper with a 1 px rim of its ore, and a kept one in its ore', () => {

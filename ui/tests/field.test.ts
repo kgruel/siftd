@@ -1,10 +1,10 @@
 import { beforeEach, describe as group, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { DARK, LIGHT, TOKENS, darkFromInk } from '../lib/field/palette';
-import { DRAFT, FIELD, HELD, blankTargets, keepTargets, resetTargets, type Targets } from '../lib/field/store';
+import { FIELD, blankTargets, keepTargets, resetTargets, type Targets } from '../lib/field/store';
 import { H, J, MAX_DT, S, TOSS, landAll, massOf, resetSim, retarget, step, triggerOf, wires } from '../lib/field/sim';
 import { minorFor, snapSpan, spanToken, ticksOf, xOf } from '../lib/field/clock';
-import { LOUPE_R, distort, pick, resetLens } from '../lib/field/lens';
+import { distort, pick, resetLens } from '../lib/field/lens';
 import { buildGrid } from '../lib/field/grid';
 import { drawField } from '../lib/field';
 import { resetDraw } from '../lib/field/draw';
@@ -251,7 +251,10 @@ group('the brush', () => {
 group('the loupe', () => {
   test('a fisheye on x only: the focus magnified, the window\'s edges fixed', () => {
     expect(distort(500, 500, 6)).toBe(500);
-    expect(distort(500 + LOUPE_R, 500, 6)).toBe(500 + LOUPE_R);
+    expect(distort(410, 500, 6)).toBe(410);
+    expect(distort(590, 500, 6)).toBe(590);
+    expect(distort(409, 500, 6)).toBe(409);
+    expect(distort(591, 500, 6)).toBe(591);
     expect(distort(503, 500, 6) - 500).toBeGreaterThan(14);
     expect(distort(503, 500, 1)).toBe(503);
     for (let x = 400; x < 600; x += 3) expect(distort(x + 3, 500, 6)).toBeGreaterThanOrEqual(distort(x, 500, 6));
@@ -353,7 +356,14 @@ group('sound', () => {
     // A keystroke's flight is silent.
     const c = targets(40, (i) => [100, 300 + i], { stack: '', draft: 'x', width: 1440 });
     expect((fieldLandings([c.seq], {} as never, {} as never) as { hits: unknown[] }).hits).toEqual([]);
-    void HELD; void DRAFT;
+    const mass = (i: number) => i < 16 ? 1 : 5;
+    retarget(targets(40, () => [100, 280], { stack: 'q' }, mass), true, 0);
+    const lift = targets(40, () => [900, 280], { stack: '' }, mass);
+    const heavy = fieldLandings([lift.seq], {} as never, {} as never) as typeof l;
+    expect(heavy.hits).toHaveLength(4);
+    expect(heavy.hits.map(({ src, gain, rate, pan }) => ({ src, gain, rate, pan }))).toEqual(
+      Array.from({ length: 4 }, () => ({ src: 'assets/sounds/grain-c.wav', gain: 0.25, rate: 0.6, pan: 0.2 })),
+    );
   });
   test('durations in words', () => {
     expect(took(0)).toBe('');
