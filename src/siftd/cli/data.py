@@ -783,13 +783,13 @@ def cmd_backfill(args) -> int:
             status.info("No untagged shell commands found.")
     elif args.derivative_tags:
         with blocking_step("derivative tags", plain=chrome_line) as step:
-            step.phase("Backfilling derivative conversation tags")
+            step.phase("Backfilling exchange-level derivative tags")
             result = run_backfill(db_path=db, operation="derivative_tags")
         count = result.tagged_conversations
         if count:
-            status.confirm(f"Tagged {count} conversations as siftd:derivative.")
+            status.confirm(f"Updated {count} derivative exchange(s).")
         else:
-            status.info("No untagged derivative conversations found.")
+            status.info("No untagged derivative exchanges or convertible legacy tags found.")
     elif getattr(args, "models", False):
         with blocking_step("model names", plain=chrome_line) as step:
             step.phase("Re-parsing model names to canonical form")
@@ -1535,6 +1535,14 @@ def _fix_backfill_git_remote(conn, db_path, phase):
     return f"{result['updated']} workspace(s) updated"
 
 
+def _fix_backfill_derivative_tags(conn, db_path, phase):
+    from siftd.api.backfill import backfill_derivative_tags
+
+    phase("Backfilling exchange-level derivative tags")
+    count = backfill_derivative_tags(conn)
+    return f"{count} derivative exchange(s) updated"
+
+
 def _fix_pending_tags(conn, db_path, phase):
     # Never discards: this is the batch path (`siftd doctor fix`), where the
     # user has not opted into deleting anything. Unresolved rows are counted
@@ -1581,6 +1589,7 @@ _FIX_REGISTRY: dict[str, FixStep] = {
     "siftd embed": ("Indexing embeddings", _fix_embed),
     "siftd embed --rebuild": ("Rebuilding embeddings index", _fix_embed_rebuild),
     "siftd backfill --git-remote": ("Backfilling git remote URLs", _fix_backfill_git_remote),
+    "siftd backfill --derivative-tags": ("Backfilling derivative exchange tags", _fix_backfill_derivative_tags),
     "siftd doctor fix --pending-tags": ("Applying queued session tags", _fix_pending_tags),
     "siftd doctor fix --blob-refcount": ("Repairing content blob ref counts", _fix_blob_refcount),
     "siftd doctor fix --triggers": ("Recreating blob ref-count triggers", _fix_blob_triggers),

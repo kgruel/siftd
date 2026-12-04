@@ -1,14 +1,23 @@
-"""Tests for derivative conversation detection, tagging, and backfill."""
+"""Tests for derivative exchange detection, tagging, search exclusion, backfill, and doctor."""
 
 import json
 from contextlib import closing
+from dataclasses import dataclass
 
 import pytest
 from conftest import conversation_id, tag_names
+from fakes.embedding_corpus import use_backend
+from painted import Fidelity
 
-from siftd.adapters import codex_cli
+from siftd.adapters import codex_cli, pi_agent
+from siftd.api import get_conversation
+from siftd.api.compat import LEGACY_DERIVATIVE_CONVERSATION_TAG_REMOVAL
+from siftd.api.doctor import run_checks
+from siftd.api.search import build_index, search_view
 from siftd.backfill import backfill_derivative_tags
+from siftd.cli import main
 from siftd.ingestion import ingest_all
+from siftd.paths import embeddings_db_path
 from siftd.storage.sqlite import (
     create_database,
     get_or_create_harness,
@@ -24,15 +33,48 @@ from siftd.storage.sqlite import (
 )
 from siftd.storage.tags import (
     DERIVATIVE_TAG,
+    apply_tag,
     get_or_create_tag,
     is_derivative_tool_call,
     remove_tag,
-    tag_derivative_conversation,
+    tag_derivative_exchange,
 )
+
+
+# ---------------------------------------------------------------------------
+# Deterministic keyword-axis fake embedding backend
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class KeywordAxisBackend:
+    """Maps distinctive tokens to orthogonal unit axes for deterministic vector tests."""
+
+    tokens: tuple[str, ...] = (
+        "alpha_origin_token",
+        "beta_echo_token",
+        "gamma_followup_token",
+    )
+    name: str = "fastembed"
+    model: str = "fake-keyword-axis"
+
+    @property
+    def dimension(self) -> int:
+        return len(self.tokens) + 1
+
+    def embed_documents(self, texts):
+        return [self.embed_query(text) for text in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        vec = [1.0 if tok in text else 0.0 for tok in self.tokens]
+        vec.append(0.01 if not any(vec) else 0.0)
+        return vec
+
 
 # ---------------------------------------------------------------------------
 # is_derivative_tool_call — pure detection logic
 # ---------------------------------------------------------------------------
+
 
 class TestIsDerivativeToolCall:
     """Unit tests for is_derivative_tool_call()."""
@@ -83,18 +125,37 @@ class TestIsDerivativeToolCall:
         assert not is_derivative_tool_call("skill.invoke", None)
 
     @pytest.mark.parametrize("tool", ["search", "list_conversations", "show"])
-    def test_opencode_mcp_retrieval(self, tool):
+    def test_mcp_retrieval_prefixes(self, tool):
+        assert is_derivative_tool_call(f"mcp__siftd__{tool}", {})
         assert is_derivative_tool_call(f"siftd_{tool}", {})
         assert not is_derivative_tool_call(f"other_{tool}", {})
         assert not is_derivative_tool_call(tool, {})
 
+    @pytest.mark.parametrize("tool", ["search", "list_conversations", "show"])
+    def test_pi_codemode_siftd_mcp(self, tool):
+        code = f"const res = await tools.mcp__siftd__{tool}({{ q: 'auth' }}); return res;"
+        assert is_derivative_tool_call("codemode", {"code": code})
+
+    def test_pi_codemode_non_siftd_or_write(self):
+        assert not is_derivative_tool_call(
+            "codemode",
+            {"code": "return await tools.mcp__streams__search_archive({ q: 'auth' });"},
+        )
+        assert not is_derivative_tool_call(
+            "codemode",
+            {"code": "return await tools.mcp__siftd__tag({ tags: ['keep'] });"},
+        )
+        assert not is_derivative_tool_call("codemode", {"code": 123})
+        assert not is_derivative_tool_call("codemode", {})
+
 
 # ---------------------------------------------------------------------------
-# tag_derivative_conversation — applies tag via DB
+# tag_derivative_exchange — applies exchange/response tag via DB
 # ---------------------------------------------------------------------------
 
-class TestTagDerivativeConversation:
-    """Integration tests for tag_derivative_conversation()."""
+
+class TestTagDerivativeExchange:
+    """Integration tests for tag_derivative_exchange()."""
 
     @pytest.fixture
     def conn(self, tmp_path):
@@ -102,75 +163,74 @@ class TestTagDerivativeConversation:
         conn = create_database(db_path)
         harness_id = get_or_create_harness(conn, "test", source="test", log_format="jsonl")
         ws_id = get_or_create_workspace(conn, "/test", "2024-01-01T00:00:00Z")
-        self._conv_id = insert_conversation(
+        model_id = get_or_create_model(conn, "test-model")
+        conv_id = insert_conversation(
             conn, external_id="c1", harness_id=harness_id,
             workspace_id=ws_id, started_at="2024-01-01T00:00:00Z",
+        )
+        self._preamble_r = insert_response(
+            conn, conv_id, None, model_id, None, "r0", "2024-01-01T00:00:00Z",
+        )
+        self._prompt_id = insert_prompt(conn, conv_id, "p1", "2024-01-01T00:00:01Z")
+        self._response_id = insert_response(
+            conn, conv_id, self._prompt_id, model_id, None, "r1", "2024-01-01T00:00:02Z",
         )
         conn.commit()
         yield conn
         conn.close()
 
-    @property
-    def conv_id(self):
-        return self._conv_id
-
-    def test_tags_matching_conversation(self, conn):
-        result = tag_derivative_conversation(
-            conn, self.conv_id, "shell.execute", {"command": "siftd ask 'test'"},
+    def test_tags_matching_exchange(self, conn):
+        result = tag_derivative_exchange(
+            conn, self._prompt_id, self._response_id,
+            "shell.execute", {"command": "siftd ask 'test'"},
         )
         assert result is True
+        assert DERIVATIVE_TAG in tag_names(conn, "exchange", self._prompt_id)
+        assert tag_names(conn, "response", self._response_id) == set()
 
-        # Verify tag exists
-        row = conn.execute("""
-            SELECT t.name FROM tag_assignments ta
-            JOIN tags t ON t.id = ta.tag_id
-            WHERE ta.target_kind = 'conversation' AND ta.target_id = ?
-        """, (self.conv_id,)).fetchone()
-        assert row["name"] == DERIVATIVE_TAG
+    def test_tags_preamble_response_when_no_prompt(self, conn):
+        result = tag_derivative_exchange(
+            conn, None, self._preamble_r,
+            "mcp__siftd__search", {"q": "test"},
+        )
+        assert result is True
+        assert DERIVATIVE_TAG in tag_names(conn, "response", self._preamble_r)
 
     def test_returns_false_for_non_matching(self, conn):
-        result = tag_derivative_conversation(
-            conn, self.conv_id, "shell.execute", {"command": "git status"},
+        result = tag_derivative_exchange(
+            conn, self._prompt_id, self._response_id,
+            "shell.execute", {"command": "git status"},
         )
         assert result is False
-
-        # No tag applied
-        row = conn.execute(
-            "SELECT COUNT(*) as cnt FROM tag_assignments WHERE target_kind='conversation' AND target_id = ?",
-            (self.conv_id,),
-        ).fetchone()
-        assert row["cnt"] == 0
+        assert tag_names(conn, "exchange", self._prompt_id) == set()
 
     def test_idempotent(self, conn):
-        """Tagging the same conversation twice doesn't duplicate."""
-        tag_derivative_conversation(
-            conn, self.conv_id, "shell.execute", {"command": "siftd ask 'q1'"},
-        )
-        result = tag_derivative_conversation(
-            conn, self.conv_id, "shell.execute", {"command": "siftd ask 'q2'"},
-        )
-        # Second call returns False (already tagged)
-        assert result is False
+        assert tag_derivative_exchange(
+            conn, self._prompt_id, self._response_id,
+            "shell.execute", {"command": "siftd ask 'q1'"},
+        ) is True
+        assert tag_derivative_exchange(
+            conn, self._prompt_id, self._response_id,
+            "shell.execute", {"command": "siftd ask 'q2'"},
+        ) is False
 
         count = conn.execute(
-            "SELECT COUNT(*) as cnt FROM tag_assignments WHERE target_kind='conversation' AND target_id = ?",
-            (self.conv_id,),
+            "SELECT COUNT(*) as cnt FROM tag_assignments WHERE target_kind='exchange' AND target_id = ?",
+            (self._prompt_id,),
         ).fetchone()["cnt"]
         assert count == 1
 
 
 # ---------------------------------------------------------------------------
-# backfill_derivative_tags — retroactive tagging
+# backfill_derivative_tags — retroactive exchange tagging & legacy conversion
 # ---------------------------------------------------------------------------
+
 
 class TestBackfillDerivativeTags:
     """Integration tests for backfill_derivative_tags()."""
 
     @pytest.fixture
     def db_with_tool_calls(self, tmp_path):
-        """DB with 3 conversations: one derivative (siftd ask), one derivative
-        (siftd query), one normal."""
-
         db_path = tmp_path / "backfill.db"
         conn = create_database(db_path)
 
@@ -179,18 +239,23 @@ class TestBackfillDerivativeTags:
         model_id = get_or_create_model(conn, "test-model")
         shell_tool_id = get_or_create_tool(conn, "shell.execute")
 
-        # Conv 1: derivative (siftd ask)
+        # Conv 1: exchange 1 normal, exchange 2 derivative (siftd ask)
         conv1 = insert_conversation(
             conn, external_id="c1", harness_id=harness_id,
             workspace_id=ws_id, started_at="2024-01-01T00:00:00Z",
         )
-        p1 = insert_prompt(conn, conv1, "p1", "2024-01-01T00:00:00Z")
-        insert_prompt_content(conn, p1, 0, "text", '{"text": "search"}')
-        r1 = insert_response(conn, conv1, p1, model_id, None, "r1", "2024-01-01T00:00:01Z",
-                             input_tokens=10, output_tokens=5)
-        insert_tool_call(conn, r1, conv1, shell_tool_id, "tc1",
+        p1_orig = insert_prompt(conn, conv1, "p1a", "2024-01-01T00:00:00Z")
+        insert_prompt_content(conn, p1_orig, 0, "text", '{"text": "original"}')
+        r1_orig = insert_response(conn, conv1, p1_orig, model_id, None, "r1a", "2024-01-01T00:00:01Z")
+        insert_tool_call(conn, r1_orig, conv1, shell_tool_id, "tc1a",
+                         json.dumps({"command": "pytest"}), '{"output": "ok"}', "success", "2024-01-01T00:00:01Z")
+
+        p1_deriv = insert_prompt(conn, conv1, "p1b", "2024-01-01T00:01:00Z")
+        insert_prompt_content(conn, p1_deriv, 0, "text", '{"text": "search"}')
+        r1_deriv = insert_response(conn, conv1, p1_deriv, model_id, None, "r1b", "2024-01-01T00:01:01Z")
+        insert_tool_call(conn, r1_deriv, conv1, shell_tool_id, "tc1b",
                          json.dumps({"command": "siftd ask 'some query'"}),
-                         '{"output": "results"}', "success", "2024-01-01T00:00:01Z")
+                         '{"output": "results"}', "success", "2024-01-01T00:01:01Z")
 
         # Conv 2: derivative (siftd query)
         conv2 = insert_conversation(
@@ -199,66 +264,82 @@ class TestBackfillDerivativeTags:
         )
         p2 = insert_prompt(conn, conv2, "p2", "2024-01-02T00:00:00Z")
         insert_prompt_content(conn, p2, 0, "text", '{"text": "query"}')
-        r2 = insert_response(conn, conv2, p2, model_id, None, "r2", "2024-01-02T00:00:01Z",
-                             input_tokens=10, output_tokens=5)
+        r2 = insert_response(conn, conv2, p2, model_id, None, "r2", "2024-01-02T00:00:01Z")
         insert_tool_call(conn, r2, conv2, shell_tool_id, "tc2",
                          json.dumps({"command": "siftd query abc123"}),
                          '{"output": "details"}', "success", "2024-01-02T00:00:01Z")
 
-        # Conv 3: normal (pytest)
+        # Conv 3: normal (pytest), no retrieval
         conv3 = insert_conversation(
             conn, external_id="c3", harness_id=harness_id,
             workspace_id=ws_id, started_at="2024-01-03T00:00:00Z",
         )
         p3 = insert_prompt(conn, conv3, "p3", "2024-01-03T00:00:00Z")
         insert_prompt_content(conn, p3, 0, "text", '{"text": "run tests"}')
-        r3 = insert_response(conn, conv3, p3, model_id, None, "r3", "2024-01-03T00:00:01Z",
-                             input_tokens=10, output_tokens=5)
+        r3 = insert_response(conn, conv3, p3, model_id, None, "r3", "2024-01-03T00:00:01Z")
         insert_tool_call(conn, r3, conv3, shell_tool_id, "tc3",
                          json.dumps({"command": "pytest tests/"}),
                          '{"output": "OK"}', "success", "2024-01-03T00:00:01Z")
 
         conn.commit()
+        ids = {
+            "conv1": conv1, "p1_orig": p1_orig, "p1_deriv": p1_deriv,
+            "conv2": conv2, "p2": p2,
+            "conv3": conv3, "p3": p3,
+        }
         conn.close()
-        return db_path
+        return db_path, ids
 
-    def test_backfill_tags_derivative_conversations(self, db_with_tool_calls):
-        conn = open_database(db_with_tool_calls)
-        count = backfill_derivative_tags(conn)
-        assert count == 2
+    def test_backfill_tags_derivative_exchanges_only(self, db_with_tool_calls):
+        db_path, ids = db_with_tool_calls
+        conn = open_database(db_path)
+        assert backfill_derivative_tags(conn) == 2
 
-        # Verify which conversations are tagged
-        rows = conn.execute("""
-            SELECT c.external_id FROM tag_assignments ta
-            JOIN tags t ON t.id = ta.tag_id
-            JOIN conversations c ON c.id = ta.target_id
-            WHERE ta.target_kind = 'conversation' AND t.name = ?
-            ORDER BY c.external_id
-        """, (DERIVATIVE_TAG,)).fetchall()
-        assert [r["external_id"] for r in rows] == ["c1", "c2"]
+        assert DERIVATIVE_TAG in tag_names(conn, "exchange", ids["p1_deriv"])
+        assert DERIVATIVE_TAG in tag_names(conn, "exchange", ids["p2"])
+        assert tag_names(conn, "exchange", ids["p1_orig"]) == set()
+        assert tag_names(conn, "exchange", ids["p3"]) == set()
+        assert tag_names(conn, "conversation", ids["conv1"]) == set()
         conn.close()
 
-    def test_backfill_skips_already_tagged(self, db_with_tool_calls):
-        conn = open_database(db_with_tool_calls)
-        # First run
-        backfill_derivative_tags(conn)
-        # Second run should find nothing new
-        count = backfill_derivative_tags(conn)
-        assert count == 0
+    def test_backfill_is_idempotent(self, db_with_tool_calls):
+        db_path, _ = db_with_tool_calls
+        conn = open_database(db_path)
+        assert backfill_derivative_tags(conn) == 2
+        assert backfill_derivative_tags(conn) == 0
+        conn.close()
+
+    def test_backfill_converts_reproducible_legacy_and_keeps_unconvertible(self, db_with_tool_calls):
+        db_path, ids = db_with_tool_calls
+        conn = open_database(db_path)
+        tag_id = get_or_create_tag(conn, DERIVATIVE_TAG)
+        # Conv1 has a reproducible retrieval call; Conv3 does NOT (unconvertible legacy tag).
+        apply_tag(conn, "conversation", ids["conv1"], tag_id)
+        apply_tag(conn, "conversation", ids["conv3"], tag_id)
+        conn.commit()
+
+        # First run converts conv1, tags p2, leaves conv3's legacy tag intact.
+        assert backfill_derivative_tags(conn) == 2
+        assert DERIVATIVE_TAG in tag_names(conn, "exchange", ids["p1_deriv"])
+        assert DERIVATIVE_TAG not in tag_names(conn, "conversation", ids["conv1"])
+        assert DERIVATIVE_TAG in tag_names(conn, "conversation", ids["conv3"])
+        assert tag_names(conn, "exchange", ids["p3"]) == set()
+
+        # Second run is a no-op; unconvertible tag stays put.
+        assert backfill_derivative_tags(conn) == 0
+        assert DERIVATIVE_TAG in tag_names(conn, "conversation", ids["conv3"])
         conn.close()
 
     def test_backfill_returns_zero_when_no_tools(self, tmp_path):
-        """Empty DB with no tool calls returns 0."""
         db_path = tmp_path / "empty.db"
         conn = create_database(db_path)
         conn.commit()
-        count = backfill_derivative_tags(conn)
-        assert count == 0
+        assert backfill_derivative_tags(conn) == 0
         conn.close()
 
 
 @pytest.mark.parametrize("backfill", [False, True], ids=["ingest", "backfill"])
-def test_codex_mcp_calls_mark_derivative_conversations(tmp_path, monkeypatch, backfill):
+def test_codex_mcp_calls_mark_derivative_exchanges(tmp_path, monkeypatch, backfill):
     sessions = tmp_path / "sessions"
     sessions.mkdir()
     monkeypatch.setattr(codex_cli, "DEFAULT_LOCATIONS", [str(sessions)])
@@ -307,12 +388,404 @@ def test_codex_mcp_calls_mark_derivative_conversations(tmp_path, monkeypatch, ba
         ]
         assert all(ids)
 
+        prompt_ids = [
+            conn.execute(
+                "SELECT id FROM events WHERE conversation_id = ? AND kind = 'prompt'",
+                (cid,),
+            ).fetchone()["id"]
+            for cid in ids
+        ]
+
         if backfill:
             tag_id = get_or_create_tag(conn, DERIVATIVE_TAG)
-            for conv_id in ids:
-                remove_tag(conn, "conversation", conv_id, tag_id)
+            for pid in prompt_ids:
+                remove_tag(conn, "exchange", pid, tag_id)
             assert backfill_derivative_tags(conn) == 3
             assert backfill_derivative_tags(conn) == 0
 
-        for conv_id, (tool, _, derivative) in zip(ids, calls, strict=True):
-            assert (DERIVATIVE_TAG in tag_names(conn, "conversation", conv_id)) == derivative, tool
+        for cid, pid, (tool, _, derivative) in zip(ids, prompt_ids, calls, strict=True):
+            assert tag_names(conn, "conversation", cid) == set(), tool
+            assert (DERIVATIVE_TAG in tag_names(conn, "exchange", pid)) == derivative, tool
+
+
+@pytest.mark.parametrize("backfill", [False, True], ids=["ingest", "backfill"])
+def test_pi_codemode_mcp_calls_mark_derivative_exchanges(tmp_path, monkeypatch, backfill):
+    sessions = tmp_path / ".pi" / "agent" / "sessions"
+    sessions.mkdir(parents=True)
+    monkeypatch.setattr(pi_agent, "DEFAULT_LOCATIONS", [str(sessions)])
+
+    lines = [
+        {"type": "session", "id": "pi-codemode-1", "timestamp": "2026-12-01T10:00:00Z", "cwd": "/test/proj"},
+        # Exchange 1: codemode calling non-siftd MCP server -> NOT derivative
+        {"type": "message", "timestamp": "2026-12-01T10:00:01Z", "message": {"role": "user", "content": "Check streams"}},
+        {
+            "type": "message",
+            "timestamp": "2026-12-01T10:00:02Z",
+            "message": {
+                "role": "assistant",
+                "content": [{
+                    "type": "toolCall",
+                    "id": "call-1",
+                    "name": "codemode",
+                    "arguments": {"code": "return await tools.mcp__streams__search_archive({ q: 'x' });"},
+                }],
+            },
+        },
+        {"type": "message", "timestamp": "2026-12-01T10:00:03Z", "message": {"role": "toolResult", "toolCallId": "call-1", "content": [{"type": "text", "text": "ok"}]}},
+        # Exchange 2: codemode calling mcp__siftd__search -> derivative
+        {"type": "message", "timestamp": "2026-12-01T10:01:01Z", "message": {"role": "user", "content": "Search past work"}},
+        {
+            "type": "message",
+            "timestamp": "2026-12-01T10:01:02Z",
+            "message": {
+                "role": "assistant",
+                "content": [{
+                    "type": "toolCall",
+                    "id": "call-2",
+                    "name": "codemode",
+                    "arguments": {"code": "return await tools.mcp__siftd__search({ q: 'auth' });"},
+                }],
+            },
+        },
+        {"type": "message", "timestamp": "2026-12-01T10:01:03Z", "message": {"role": "toolResult", "toolCallId": "call-2", "content": [{"type": "text", "text": "ok"}]}},
+    ]
+    (sessions / "codemode.jsonl").write_text(
+        "".join(json.dumps(line) + "\n" for line in lines),
+        encoding="utf-8",
+    )
+
+    with closing(create_database(tmp_path / "pi.db")) as conn:
+        stats = ingest_all(conn, [pi_agent], filter_binary=False)
+        assert stats.conversations == 1
+        cid = conversation_id(conn, f"{pi_agent.NAME}::pi-codemode-1")
+        assert cid is not None
+        prompts = [
+            row["id"]
+            for row in conn.execute(
+                "SELECT id FROM events WHERE conversation_id = ? AND kind = 'prompt' ORDER BY sequence",
+                (cid,),
+            ).fetchall()
+        ]
+        assert len(prompts) == 2
+
+        if backfill:
+            tag_id = get_or_create_tag(conn, DERIVATIVE_TAG)
+            remove_tag(conn, "exchange", prompts[1], tag_id)
+            assert backfill_derivative_tags(conn) == 1
+            assert backfill_derivative_tags(conn) == 0
+
+        assert tag_names(conn, "conversation", cid) == set()
+        assert tag_names(conn, "exchange", prompts[0]) == set()
+        assert DERIVATIVE_TAG in tag_names(conn, "exchange", prompts[1])
+
+
+# ---------------------------------------------------------------------------
+# End-to-end search exclusion: FTS, semantic, hybrid (narrow & RRF), compat
+# ---------------------------------------------------------------------------
+
+
+def _write_three_exchange_session(sessions_dir, *, pad_tokens: bool = False):
+    """Write a Codex session with original, retrieval-echo, and later-original exchanges."""
+    filler = (" paddingword" * 280) if pad_tokens else ""
+    records = [
+        ("session_meta", {"id": "mixed-session", "cwd": "/test/project"}),
+        # Exchange 1: original work
+        ("response_item", {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": f"Investigate alpha_origin_token.{filler}"}],
+        }),
+        ("response_item", {
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": f"Fixed alpha_origin_token in module A.{filler}"}],
+        }),
+        # Exchange 2: retrieval call + echo of retrieved token
+        ("response_item", {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": f"Look up prior notes.{filler}"}],
+        }),
+        ("response_item", {
+            "type": "function_call",
+            "name": "mcp__siftd__search",
+            "call_id": "call-retrieve",
+            "arguments": json.dumps({"q": "beta_echo_token"}),
+        }),
+        ("response_item", {
+            "type": "function_call_output",
+            "call_id": "call-retrieve",
+            "output": '{"results": [{"text": "beta_echo_token"}]}',
+        }),
+        ("response_item", {
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": f"Prior session mentioned beta_echo_token.{filler}"}],
+        }),
+        # Exchange 3: later original work
+        ("response_item", {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": f"Now design gamma_followup_token.{filler}"}],
+        }),
+        ("response_item", {
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": f"Implemented gamma_followup_token cleanly.{filler}"}],
+        }),
+    ]
+    (sessions_dir / "rollout-mixed.jsonl").write_text(
+        "".join(
+            json.dumps({"timestamp": "2026-12-01T12:00:00Z", "type": kind, "payload": payload}) + "\n"
+            for kind, payload in records
+        ),
+        encoding="utf-8",
+    )
+
+
+class TestDerivativeExchangeSearchExclusion:
+    """Observable contract: derivative exchanges are excluded; original turns stay findable."""
+
+    def test_fts_search_and_show_contract(self, tmp_path, monkeypatch):
+        sessions = tmp_path / "sessions"
+        sessions.mkdir()
+        monkeypatch.setattr(codex_cli, "DEFAULT_LOCATIONS", [str(sessions)])
+        _write_three_exchange_session(sessions, pad_tokens=False)
+
+        db_path = tmp_path / "siftd.db"
+        with closing(create_database(db_path)) as conn:
+            ingest_all(conn, [codex_cli], filter_binary=False)
+            cid = conversation_id(conn, f"{codex_cli.NAME}::mixed-session")
+            assert cid is not None
+
+        # Original exchanges 1 & 3 are findable; echo token in exchange 2 is excluded.
+        sv_alpha = search_view("alpha_origin_token", db_path=db_path, mode="fts", exclude_active=False)
+        sv_gamma = search_view("gamma_followup_token", db_path=db_path, mode="fts", exclude_active=False)
+        sv_beta = search_view("beta_echo_token", db_path=db_path, mode="fts", exclude_active=False)
+        assert sv_alpha.results and {r["conversation_id"] for r in sv_alpha.results} == {cid}
+        assert sv_gamma.results and {r["conversation_id"] for r in sv_gamma.results} == {cid}
+        assert sv_beta.results == []
+
+        # include_derivative=True surfaces the echoed token.
+        sv_beta_inc = search_view(
+            "beta_echo_token", db_path=db_path, mode="fts",
+            exclude_active=False, include_derivative=True,
+        )
+        assert sv_beta_inc.results and {r["conversation_id"] for r in sv_beta_inc.results} == {cid}
+
+        # Context reads (get_conversation / show) are unaffected and return all 3 exchanges.
+        detail = get_conversation(cid, db_path=db_path, fidelity=Fidelity(depth=3))
+        assert detail is not None
+        assert len(detail.turns) == 3
+
+    @pytest.mark.parametrize("mode,strategy", [
+        ("semantic", None),
+        ("hybrid", "narrow"),
+        ("hybrid", "rrf"),
+    ])
+    def test_semantic_and_hybrid_exclude_derivative_exchanges(self, tmp_path, monkeypatch, mode, strategy):
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+        monkeypatch.setenv("SIFTD_SERVE_DELEGATE", "0")
+        if strategy is not None:
+            monkeypatch.setenv("SIFTD_HYBRID_STRATEGY", strategy)
+
+        sessions = tmp_path / "sessions"
+        sessions.mkdir()
+        monkeypatch.setattr(codex_cli, "DEFAULT_LOCATIONS", [str(sessions)])
+        _write_three_exchange_session(sessions, pad_tokens=True)
+
+        db_path = tmp_path / "data" / "siftd" / "siftd.db"
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(create_database(db_path)) as conn:
+            ingest_all(conn, [codex_cli], filter_binary=False)
+            cid = conversation_id(conn, f"{codex_cli.NAME}::mixed-session")
+            assert cid is not None
+
+        backend = KeywordAxisBackend()
+        use_backend(monkeypatch, backend)
+        embed_db = embeddings_db_path()
+        build_index(db_path=db_path, embed_db_path=embed_db)
+
+        sv_alpha = search_view(
+            "alpha_origin_token", db_path=db_path, embed_db=embed_db,
+            mode=mode, threshold=0.5, exclude_active=False, embed_backend=backend,
+        )
+        sv_gamma = search_view(
+            "gamma_followup_token", db_path=db_path, embed_db=embed_db,
+            mode=mode, threshold=0.5, exclude_active=False, embed_backend=backend,
+        )
+        sv_beta = search_view(
+            "beta_echo_token", db_path=db_path, embed_db=embed_db,
+            mode=mode, threshold=0.5, exclude_active=False, embed_backend=backend,
+        )
+        assert sv_alpha.results and {r["conversation_id"] for r in sv_alpha.results} == {cid}
+        assert sv_gamma.results and {r["conversation_id"] for r in sv_gamma.results} == {cid}
+        assert sv_beta.results == []
+        assert not any("beta_echo_token" in r["text"] for r in sv_alpha.results + sv_gamma.results)
+
+        sv_beta_inc = search_view(
+            "beta_echo_token", db_path=db_path, embed_db=embed_db,
+            mode=mode, threshold=0.5, exclude_active=False,
+            include_derivative=True, embed_backend=backend,
+        )
+        assert sv_beta_inc.results and {r["conversation_id"] for r in sv_beta_inc.results} == {cid}
+
+    def test_multi_exchange_window_spanning_derivative_is_excluded(self, tmp_path, monkeypatch):
+        """An exchange-window chunk overlapping a derivative exchange is excluded as a whole."""
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+        monkeypatch.setenv("SIFTD_SERVE_DELEGATE", "0")
+
+        sessions = tmp_path / "sessions"
+        sessions.mkdir()
+        monkeypatch.setattr(codex_cli, "DEFAULT_LOCATIONS", [str(sessions)])
+        # Short exchanges -> chunker packs all 3 into one multi-exchange window chunk.
+        _write_three_exchange_session(sessions, pad_tokens=False)
+
+        db_path = tmp_path / "data" / "siftd" / "siftd.db"
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(create_database(db_path)) as conn:
+            ingest_all(conn, [codex_cli], filter_binary=False)
+            cid = conversation_id(conn, f"{codex_cli.NAME}::mixed-session")
+            assert cid is not None
+
+        backend = KeywordAxisBackend()
+        use_backend(monkeypatch, backend)
+        embed_db = embeddings_db_path()
+        build_index(db_path=db_path, embed_db_path=embed_db)
+
+        # In semantic mode, the combined chunk touches a derivative exchange, so it is excluded.
+        sv_sem = search_view(
+            "alpha_origin_token", db_path=db_path, embed_db=embed_db,
+            mode="semantic", threshold=0.5, exclude_active=False, embed_backend=backend,
+        )
+        assert sv_sem.results == []
+
+        # include_derivative=True returns the combined chunk.
+        sv_sem_inc = search_view(
+            "alpha_origin_token", db_path=db_path, embed_db=embed_db,
+            mode="semantic", threshold=0.5, exclude_active=False,
+            include_derivative=True, embed_backend=backend,
+        )
+        assert sv_sem_inc.results and {r["conversation_id"] for r in sv_sem_inc.results} == {cid}
+        assert any("beta_echo_token" in r["text"] for r in sv_sem_inc.results)
+
+        # In RRF mode, an FTS hit on the innocent exchange 1 must NOT resurrect the tainted
+        # multi-exchange chunk (which holds beta_echo_token); it falls back to an FTS entrant.
+        monkeypatch.setenv("SIFTD_HYBRID_STRATEGY", "rrf")
+        sv_rrf = search_view(
+            "alpha_origin_token", db_path=db_path, embed_db=embed_db,
+            mode="hybrid", exclude_active=False, embed_backend=backend,
+        )
+        assert [r["conversation_id"] for r in sv_rrf.results] == [cid]
+        assert "beta_echo_token" not in sv_rrf.results[0]["text"]
+
+    def test_unconvertible_legacy_conversation_tag_still_excludes(self, tmp_path, monkeypatch):
+        """Legacy conversation-level siftd:derivative tags stay excluded until LEGACY_DERIVATIVE_CONVERSATION_TAG_REMOVAL."""
+        assert LEGACY_DERIVATIVE_CONVERSATION_TAG_REMOVAL == "1.0.0"
+
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+        monkeypatch.setenv("SIFTD_SERVE_DELEGATE", "0")
+
+        db_path = tmp_path / "data" / "siftd" / "siftd.db"
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = create_database(db_path)
+        hid = get_or_create_harness(conn, "test", source="test", log_format="jsonl")
+        wid = get_or_create_workspace(conn, "/proj", "2026-12-01T00:00:00Z")
+        mid = get_or_create_model(conn, "test-model")
+        cid = insert_conversation(
+            conn, external_id="legacy-conv", harness_id=hid,
+            workspace_id=wid, started_at="2026-12-01T00:00:00Z",
+        )
+        pid = insert_prompt(conn, cid, "p1", "2026-12-01T00:00:00Z")
+        insert_prompt_content(conn, pid, 0, "text", '{"text": "alpha_origin_token question"}')
+        rid = insert_response(conn, cid, pid, mid, None, "r1", "2026-12-01T00:00:01Z")
+        from siftd.storage.fts import index_conversations
+        from siftd.storage.sqlite import insert_response_content
+        insert_response_content(conn, rid, 0, "text", '{"text": "alpha_origin_token answer"}')
+        apply_tag(conn, "conversation", cid, get_or_create_tag(conn, DERIVATIVE_TAG))
+        index_conversations(conn, [cid])
+        conn.commit()
+
+        # Backfill leaves the unconvertible legacy tag untouched.
+        assert backfill_derivative_tags(conn) == 0
+        assert DERIVATIVE_TAG in tag_names(conn, "conversation", cid)
+        conn.close()
+
+        backend = KeywordAxisBackend()
+        use_backend(monkeypatch, backend)
+        embed_db = embeddings_db_path()
+        build_index(db_path=db_path, embed_db_path=embed_db)
+
+        for mode in ("fts", "semantic"):
+            sv_excl = search_view(
+                "alpha_origin_token", db_path=db_path, embed_db=embed_db,
+                mode=mode, exclude_active=False, embed_backend=backend,
+            )
+            assert sv_excl.results == []
+
+            sv_inc = search_view(
+                "alpha_origin_token", db_path=db_path, embed_db=embed_db,
+                mode=mode, exclude_active=False, include_derivative=True, embed_backend=backend,
+            )
+            assert sv_inc.results and {r["conversation_id"] for r in sv_inc.results} == {cid}
+
+
+# ---------------------------------------------------------------------------
+# Doctor check & fix integration
+# ---------------------------------------------------------------------------
+
+
+def test_doctor_derivative_tags_check_and_fix(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+
+    db_path = tmp_path / "doc.db"
+    conn = create_database(db_path)
+    hid = get_or_create_harness(conn, "test", source="test", log_format="jsonl")
+    wid = get_or_create_workspace(conn, "/proj", "2026-12-01T00:00:00Z")
+    mid = get_or_create_model(conn, "test-model")
+    shell_id = get_or_create_tool(conn, "shell.execute")
+
+    # Conv 1: convertible legacy tag
+    c1 = insert_conversation(conn, external_id="c1", harness_id=hid, workspace_id=wid, started_at="2026-12-01T00:00:00Z")
+    p1 = insert_prompt(conn, c1, "p1", "2026-12-01T00:00:00Z")
+    r1 = insert_response(conn, c1, p1, mid, None, "r1", "2026-12-01T00:00:01Z")
+    insert_tool_call(conn, r1, c1, shell_id, "tc1", json.dumps({"command": "siftd search x"}), "{}", "success", "2026-12-01T00:00:01Z")
+
+    # Conv 2: unconvertible legacy tag
+    c2 = insert_conversation(conn, external_id="c2", harness_id=hid, workspace_id=wid, started_at="2026-12-01T00:01:00Z")
+    p2 = insert_prompt(conn, c2, "p2", "2026-12-01T00:01:00Z")
+    insert_response(conn, c2, p2, mid, None, "r2", "2026-12-01T00:01:01Z")
+
+    tag_id = get_or_create_tag(conn, DERIVATIVE_TAG)
+    apply_tag(conn, "conversation", c1, tag_id)
+    apply_tag(conn, "conversation", c2, tag_id)
+    conn.commit()
+    conn.close()
+
+    findings = run_checks(db_path=db_path, checks=["derivative-tags"])
+    warnings = [f for f in findings if f.severity == "warning"]
+    infos = [f for f in findings if f.severity == "info"]
+    assert len(warnings) == 1
+    assert warnings[0].fix_command == "siftd backfill --derivative-tags"
+    assert len(infos) == 1
+    assert infos[0].fix_available is False
+
+    # Run `siftd doctor` (caches fixable findings) then `siftd doctor fix`.
+    main(["--db", str(db_path), "doctor"])
+    capsys.readouterr()
+    assert main(["--db", str(db_path), "doctor", "fix"]) == 0
+    capsys.readouterr()
+
+    # After fix: no warnings remain; unconvertible info remains; c1 converted, c2 kept.
+    after = run_checks(db_path=db_path, checks=["derivative-tags"])
+    assert [f for f in after if f.severity == "warning"] == []
+    assert len([f for f in after if f.severity == "info"]) == 1
+
+    with closing(open_database(db_path, read_only=True)) as check_conn:
+        assert DERIVATIVE_TAG in tag_names(check_conn, "exchange", p1)
+        assert tag_names(check_conn, "conversation", c1) == set()
+        assert DERIVATIVE_TAG in tag_names(check_conn, "conversation", c2)

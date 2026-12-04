@@ -47,6 +47,7 @@ class BackfillRunResult:
 __all__ = [
     "BackfillOperation",
     "BackfillRunResult",
+    "backfill_derivative_tags",
     "run_backfill",
 ]
 

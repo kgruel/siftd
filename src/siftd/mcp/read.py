@@ -16,6 +16,7 @@ from siftd.api.dispatch import Operation, execute_for_render
 from siftd.api.events import get_event, resolve_show_id
 from siftd.api.search import parse_turns_range
 from siftd.dateparse import DATE_VOCABULARY, parse_date
+from siftd.domain.search_types import MCP_TOOL_LIST_CONVERSATIONS, MCP_TOOL_SHOW
 from siftd.errors import UserInputError
 from siftd.mcp import translate_mcp_errors
 from siftd.serialization.mcp import serialize_mcp_result
@@ -25,6 +26,7 @@ def register_reads(server: FastMCP, db: Path) -> None:
     """Register the conversation discovery and follow-up tools."""
 
     @server.tool(
+        name=MCP_TOOL_LIST_CONVERSATIONS,
         title="List conversations",
         annotations=ToolAnnotations(
             title="List conversations",
@@ -76,6 +78,7 @@ def register_reads(server: FastMCP, db: Path) -> None:
             )
 
     @server.tool(
+        name=MCP_TOOL_SHOW,
         title="Show conversation or event",
         annotations=ToolAnnotations(
             title="Show conversation or event",

@@ -175,12 +175,12 @@ siftd query --tool-tag shell:vcs                                 # conversations
 siftd tag list --on tool_call --prefix shell: --by-workspace     # see patterns per project
 ```
 
-### Derivative conversations
+### Derivative exchanges
 
-Conversations that run `siftd search` or `siftd query` (as well as legacy `ask` invocations), or invoke the siftd CLI skill, get tagged `siftd:derivative`. These are excluded from search by default so your searches do not surface previous search results.
+Exchanges that retrieve from siftd via `siftd search` or `siftd query` (as well as legacy `ask` invocations), the `siftd` skill, or the siftd MCP tools get tagged `siftd:derivative` at exchange granularity. Ranked search excludes those derivative exchanges by default so your searches do not surface echoed search results, while original work in other turns of the same conversation stays searchable.
 
 ```bash
-siftd search "topic"                        # excludes derivative
+siftd search "topic"                        # excludes derivative exchanges
 siftd search --include-derivative "topic"   # includes them
 ```
 

@@ -16,8 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moved current-session detection into `siftd.api.sessions.detect_current_session`, and made `validate_tag_name()` reject reserved `siftd:`/`shell:` prefixes with surface-neutral error wording.
 - Trimmed the MCP tool schemas (`search`, `list_conversations`, `show`, `tag`) to the core retrieval/session surface, rejected unknown tool arguments with accepted-parameter errors, derived `search`'s `openWorldHint` from whether the selected database uses a remote embedding backend, centralized MCP error translation through `translate_mcp_errors()`, and added the `tests/architecture/test_mcp_surface.py` schema ratchet.
 - Moved MCP budget-aware result projection, compact search fallback, non-text caveat attachment, and `show` content previewing into `siftd.serialization` (without mutating source `EventDetail` records during preview truncation), keeping `siftd.mcp` to server setup, argument mapping, and error translation.
+- Marked `siftd:derivative` at exchange granularity (including Pi `codemode` calls naming siftd MCP retrieval tools) and excluded derivative exchanges from FTS, semantic, and hybrid ranked search while keeping original exchanges in the same session searchable; `siftd backfill --derivative-tags` and `siftd doctor` convert re-derivable legacy conversation-level tags idempotently.
 - Included the `mcp` extra in the `dev` dependency group so MCP tests run unconditionally in local dev and CI, and split MCP test coverage into focused in-process tests under `tests/mcp/` plus a single real-stdio smoke test in `tests/test_mcp_e2e.py`.
 - Rewrote `README.md` for 0.16.0, expanded `docs/reference/config.md`'s terminal output section, fixed stale search, storage, and tag documentation and `docs/index.md` navigation, moved internal contributor contracts from `docs/guides/` to `docs/dev/`, and added the `tests/architecture/test_docs_surface.py` documentation ratchet.
+
+### Deprecated
+
+- Conversation-level `siftd:derivative` tags (`target_kind='conversation'`): search keeps honoring existing conversation-level tags until 1.0.0 (`siftd.api.compat.LEGACY_DERIVATIVE_CONVERSATION_TAG_REMOVAL`); run `siftd backfill --derivative-tags` (or `siftd doctor fix`) to convert re-derivable tags to exchange granularity.
 
 ## [0.16.0] - 2026-12-01
 

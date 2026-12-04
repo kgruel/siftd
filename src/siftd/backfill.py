@@ -18,10 +18,10 @@ from siftd.storage.attributes import set_attribute
 from siftd.storage.sqlite import get_or_create_provider
 from siftd.storage.tags import (
     DERIVATIVE_TAG,
-    DERIVATIVE_TOOL_NAMES,
     apply_tag,
     get_or_create_tag,
-    is_derivative_tool_call,
+    plan_derivative_tags,
+    remove_tag,
 )
 
 
@@ -245,62 +245,33 @@ def backfill_response_attributes(conn: sqlite3.Connection) -> int:
 
 
 def backfill_derivative_tags(conn: sqlite3.Connection) -> int:
-    """Backfill siftd:derivative tags on conversations that retrieved content from siftd.
+    """Backfill exchange-level siftd:derivative tags and convert legacy conversation tags.
 
-    Returns the count of newly tagged conversations.
+    Re-derives exchange-level tags from retrieval tool calls. Where a legacy
+    conversation-level ``siftd:derivative`` tag is reproduced by re-derivation,
+    exchange tags are added and the legacy conversation tag is removed. Legacy
+    conversation tags that cannot be reproduced are left intact.
+
+    Idempotent. Returns the count of newly tagged exchanges (or converted
+    conversations when their exchange tags were already present).
     """
-    placeholders = ",".join("?" for _ in DERIVATIVE_TOOL_NAMES)
-    tool_ids = [
-        row["id"] for row in conn.execute(
-            f"SELECT id FROM tools WHERE name IN ({placeholders})",
-            sorted(DERIVATIVE_TOOL_NAMES),
-        )
-    ]
-
-    if not tool_ids:
+    plan = plan_derivative_tags(conn)
+    if not plan.missing_targets and not plan.convertible_conv_ids:
         return 0
 
-    # Get conversations already tagged as derivative
-    already_tagged = set()
-    tag_row = conn.execute("SELECT id FROM tags WHERE name = ?", (DERIVATIVE_TAG,)).fetchone()
-    if tag_row:
-        rows = conn.execute(
-            "SELECT target_id FROM tag_assignments WHERE target_kind='conversation' AND tag_id = ?",
-            (tag_row["id"],)
-        ).fetchall()
-        already_tagged = {r["target_id"] for r in rows}
+    tag_id = get_or_create_tag(conn, DERIVATIVE_TAG)
+    applied = 0
+    for target_kind, target_id in plan.missing_targets:
+        if apply_tag(conn, target_kind, target_id, tag_id) is not None:
+            applied += 1
 
-    # Find candidate tool calls from relevant tools
-    placeholders = ",".join("?" for _ in tool_ids)
-    cur = conn.execute(f"""
-        SELECT e.conversation_id, etc.input, t.name AS tool_name
-        FROM events e
-        JOIN event_tool_call etc ON etc.event_id = e.id
-        JOIN tools t ON t.id = etc.tool_id
-        WHERE e.kind = 'tool_call'
-        AND etc.tool_id IN ({placeholders})
-    """, tool_ids)
-
-    # Collect conversation IDs that need tagging
-    derivative_conv_ids: set[str] = set()
-    for row in cur.fetchall():
-        conv_id = row["conversation_id"]
-        if conv_id in already_tagged or conv_id in derivative_conv_ids:
-            continue
-
-        raw_input = row["input"]
-        data = parse_json(raw_input) if isinstance(raw_input, str) else raw_input
-        if is_derivative_tool_call(row["tool_name"], data if isinstance(data, dict) else None):
-            derivative_conv_ids.add(conv_id)
-
-    # Apply tags
-    if derivative_conv_ids:
-        tag_id = get_or_create_tag(conn, DERIVATIVE_TAG)
-        for conv_id in derivative_conv_ids:
-            apply_tag(conn, "conversation", conv_id, tag_id)
+    converted = 0
+    for conv_id in plan.convertible_conv_ids:
+        if remove_tag(conn, "conversation", conv_id, tag_id):
+            converted += 1
 
     conn.commit()
-    return len(derivative_conv_ids)
+    return applied if applied else converted
 
 
 def backfill_filter_binary(conn: sqlite3.Connection, *, dry_run: bool = False) -> dict[str, int]:

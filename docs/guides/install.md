@@ -42,7 +42,7 @@ Use `search` to find a topic (`q` plus optional `workspace`, `since`/`before`, `
 
 Use `tag` to queue tags on the current live session (or a specific 1-based `exchange`) so they are applied when the session is ingested. This requires an active session registered by the session-start hook (`siftd install plugin` or `siftd register`); reserved system prefixes (`siftd:`, `shell:`) are refused.
 
-Sessions that retrieve from siftd via MCP (or `siftd search` / `siftd query`) are marked `siftd:derivative` at ingest and excluded from default search results so echoed results do not pollute future searches. MCP `search` keeps them excluded with no override parameter; pass `--include-derivative` on the CLI (or `include_derivative=True` in the Python/HTTP API) to opt into derivative sessions.
+Exchanges that retrieve from siftd via MCP (or `siftd search` / `siftd query`) are marked `siftd:derivative` at ingest and excluded from default search results so echoed results do not pollute future searches, while original work in other turns of the same session remains searchable. MCP `search` keeps them excluded with no override parameter; pass `--include-derivative` on the CLI (or `include_derivative=True` in the Python/HTTP API) to include them.
 
 ### Optional: embeddings
 
