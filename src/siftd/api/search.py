@@ -1346,10 +1346,12 @@ def _fuse_hybrid(
     event_ids = [h["event_id"] for h in keyword_hits if h.get("event_id")]
     covering = chunks_for_events(embed_conn, event_ids)
 
+    masked_entrant_convs: set[str] = set()
     for pos, hit in enumerate(keyword_hits):
         kr = pos + 1
         eid = hit.get("event_id")
         chunks = covering.get(eid) if eid else None
+        had_covering = bool(chunks)
         if chunks and exclude_event_ids:
             # A multi-exchange window chunk whose source_ids touch a derivative
             # exchange must not bridge back into fusion via an innocent sibling
@@ -1367,6 +1369,8 @@ def _fuse_hybrid(
                     fusion[cid] = item
                 item.note_keyword_rank(kr, eid)
         elif eid:
+            if had_covering:
+                masked_entrant_convs.add(hit["conversation_id"])
             ekey = f"entrant:{eid}"
             item = fusion.get(ekey)
             if item is None:
@@ -1377,13 +1381,23 @@ def _fuse_hybrid(
     def _fused(item: _FusionItem) -> float:
         return item.fused_score(w_kw=w_kw, k_kw=k_kw, k_vec=k_vec)
 
-    # Fused desc; the fusion key (chunk_id / entrant:event_id) breaks ties deterministically.
-    scored = sorted(fusion.items(), key=lambda kv: (-_fused(kv[1]), kv[0]))
+    # Fused desc; prefer addressable content over tool_summary on ties, then fusion key.
+    scored = sorted(
+        fusion.items(),
+        key=lambda kv: (-_fused(kv[1]), kv[1].result.get("chunk_type") == "tool_summary", kv[0]),
+    )
 
     out: list[dict] = []
     seen_convs: set[str] = set()
     for _key, item in scored:
         conv_id = item.result["conversation_id"]
+        if (
+            dedup
+            and conv_id in masked_entrant_convs
+            and item.keyword_rank is None
+            and item.result.get("chunk_type") == "tool_summary"
+        ):
+            continue  # do not let vector-only tool_summary displace a masked-window FTS entrant
         if dedup and conv_id in seen_convs:
             continue  # conversation rollup: best-ranked chunk represents its conversation
         seen_convs.add(conv_id)
@@ -1714,8 +1728,101 @@ def _narrow_then_rank(
         recency_max_boost=recency_max_boost, db_path=db_path,
         exclude_event_ids=exclude_event_ids,
     )
+    if exclude_derivative and exclude_event_ids and fts5_ids:
+        fts_narrowed = fts5_ids & candidate_ids if candidate_ids is not None else fts5_ids
+        if fts_narrowed:
+            results = _preserve_narrow_fts_entrants(
+                results,
+                q=q,
+                db_path=db_path,
+                embed_conn=embed_conn,
+                fts_narrowed=fts_narrowed,
+                exclude_event_ids=exclude_event_ids,
+                raw_fts=raw_fts,
+                limit=max(recall, n) * 2,
+                n=n,
+            )
     annotate_fts5_breakdown(results, fts5_ids, fts5_mode)
     return results
+
+
+def _preserve_narrow_fts_entrants(
+    results: list[dict],
+    *,
+    q: str,
+    db_path: Path,
+    embed_conn: sqlite3.Connection,
+    fts_narrowed: set[str],
+    exclude_event_ids: set[str],
+    raw_fts: bool,
+    limit: int,
+    n: int,
+) -> list[dict]:
+    """Preserve addressable clean FTS hits when narrow-mode vector masking hides their window."""
+    from siftd.storage.sqlite import open_database
+
+    conn = open_database(db_path, read_only=True)
+    try:
+        kw_hits = fts5_search_content(
+            conn,
+            q,
+            limit=limit,
+            raw_fts=raw_fts,
+            conversation_ids=fts_narrowed,
+            exclude_derivative=True,
+        )
+    finally:
+        conn.close()
+    if not kw_hits:
+        return results
+
+    event_ids = [h["event_id"] for h in kw_hits if h.get("event_id")]
+    covering = chunks_for_events(embed_conn, event_ids)
+    hits_by_conv: dict[str, list[dict]] = {}
+    for hit in kw_hits:
+        if hit.get("event_id"):
+            hits_by_conv.setdefault(hit["conversation_id"], []).append(hit)
+
+    addressable_convs = {
+        r["conversation_id"]
+        for r in results
+        if r.get("chunk_type") != "tool_summary"
+    }
+
+    entrants_by_conv: dict[str, dict] = {}
+    for conv_id, hits in hits_by_conv.items():
+        if conv_id in addressable_convs:
+            continue
+        has_masked_covering = any(
+            exclude_event_ids.intersection(ch.get("source_ids") or ())
+            for h in hits
+            for ch in covering.get(h["event_id"], ())
+        )
+        if not has_masked_covering:
+            continue
+        best = hits[0]
+        entrant = _entrant_result(best)
+        entrant["score"] = _normalize_fts_score(best["rank"])
+        entrants_by_conv[conv_id] = entrant
+
+    if not entrants_by_conv:
+        return results
+
+    out: list[dict] = []
+    replaced_convs: set[str] = set()
+    for r in results:
+        cid = r["conversation_id"]
+        if cid in entrants_by_conv and r.get("chunk_type") == "tool_summary":
+            if cid not in replaced_convs:
+                out.append(entrants_by_conv[cid])
+                replaced_convs.add(cid)
+            continue
+        out.append(r)
+
+    for conv_id, entrant in entrants_by_conv.items():
+        if conv_id not in replaced_convs and len(out) < n:
+            out.append(entrant)
+    return out
 
 
 # ---------------------------------------------------------------------------

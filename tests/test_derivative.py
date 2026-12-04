@@ -531,11 +531,22 @@ def _write_three_exchange_session(sessions_dir, *, pad_tokens: bool = False):
     filler = (" paddingword" * 280) if pad_tokens else ""
     records = [
         ("session_meta", {"id": "mixed-session", "cwd": "/test/project"}),
-        # Exchange 1: original work
+        # Exchange 1: original work (with a clean tool call so a tool_summary chunk is built)
         ("response_item", {
             "type": "message",
             "role": "user",
             "content": [{"type": "input_text", "text": f"Investigate alpha_origin_token.{filler}"}],
+        }),
+        ("response_item", {
+            "type": "function_call",
+            "name": "exec_command",
+            "call_id": "call-clean",
+            "arguments": json.dumps({"cmd": "ls helper.py"}),
+        }),
+        ("response_item", {
+            "type": "function_call_output",
+            "call_id": "call-clean",
+            "output": "helper.py",
         }),
         ("response_item", {
             "type": "message",
@@ -691,11 +702,29 @@ class TestDerivativeExchangeSearchExclusion:
             ingest_all(conn, [codex_cli], filter_binary=False)
             cid = conversation_id(conn, f"{codex_cli.NAME}::mixed-session")
             assert cid is not None
+            ex1_prompt = conn.execute(
+                "SELECT id FROM events WHERE conversation_id = ? AND kind = 'prompt' ORDER BY sequence LIMIT 1",
+                (cid,),
+            ).fetchone()[0]
+            ex1_event_ids = {ex1_prompt} | {
+                r[0]
+                for r in conn.execute(
+                    "SELECT id FROM events WHERE parent_id = ?",
+                    (ex1_prompt,),
+                ).fetchall()
+            }
 
         backend = KeywordAxisBackend()
         use_backend(monkeypatch, backend)
         embed_db = embeddings_db_path()
         build_index(db_path=db_path, embed_db_path=embed_db)
+
+        with closing(open_embeddings_db(embed_db, read_only=True)) as econn:
+            summary_count = econn.execute(
+                "SELECT COUNT(*) FROM chunks WHERE conversation_id = ? AND chunk_type = 'tool_summary'",
+                (cid,),
+            ).fetchone()[0]
+            assert summary_count == 1
 
         # In semantic mode, the combined chunk touches a derivative exchange, so it is excluded.
         sv_sem = search_view(
@@ -713,15 +742,127 @@ class TestDerivativeExchangeSearchExclusion:
         assert sv_sem_inc.results and {r["conversation_id"] for r in sv_sem_inc.results} == {cid}
         assert any("beta_echo_token" in r["text"] for r in sv_sem_inc.results)
 
-        # In RRF mode, an FTS hit on the innocent exchange 1 must NOT resurrect the tainted
-        # multi-exchange chunk (which holds beta_echo_token); it falls back to an FTS entrant.
+        # In both narrow and RRF hybrid modes, an FTS hit on the innocent exchange 1
+        # must NOT resurrect the tainted multi-exchange chunk (which holds beta_echo_token)
+        # and must NOT be displaced by the unaddressable tool_summary chunk.
+        for strategy in ("narrow", "rrf"):
+            monkeypatch.setenv("SIFTD_HYBRID_STRATEGY", strategy)
+            sv_hyb = search_view(
+                "alpha_origin_token", db_path=db_path, embed_db=embed_db,
+                mode="hybrid", exclude_active=False, embed_backend=backend,
+            )
+            assert [r["conversation_id"] for r in sv_hyb.results] == [cid], strategy
+            hit = sv_hyb.results[0]
+            assert hit["chunk_type"] != "tool_summary", strategy
+            assert "alpha_origin_token" in hit["text"], strategy
+            assert "beta_echo_token" not in hit["text"], strategy
+            assert hit["event_id"] in ex1_event_ids, strategy
+            assert hit["turn_index"] == 0, strategy
+
+    def test_rrf_tool_summary_cannot_outrank_masked_window_fts_entrant(self, tmp_path, monkeypatch):
+        """Even when tool_summary has a higher vector rank than keyword rank, clean FTS entrant wins."""
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+        monkeypatch.setenv("SIFTD_SERVE_DELEGATE", "0")
         monkeypatch.setenv("SIFTD_HYBRID_STRATEGY", "rrf")
-        sv_rrf = search_view(
-            "alpha_origin_token", db_path=db_path, embed_db=embed_db,
-            mode="hybrid", exclude_active=False, embed_backend=backend,
+
+        db_path = tmp_path / "data" / "siftd" / "siftd.db"
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        harness = Harness(name="test", source="test", log_format="jsonl")
+
+        # Conv 1 (mixed short session): has clean tool_summary matching alpha_origin_token via filename,
+        # plus masked window spanning exchange 1 + derivative exchange 2.
+        mixed = Conversation(
+            external_id="mixed-non-tie",
+            harness=harness,
+            started_at="2026-12-01T00:00:00Z",
+            prompts=[
+                Prompt(
+                    external_id="p1",
+                    timestamp="2026-12-01T00:00:00Z",
+                    content=[ContentBlock(block_type="text", content={"text": "Note about alpha_origin_token"})],
+                    responses=[
+                        Response(
+                            external_id="r1",
+                            timestamp="2026-12-01T00:00:01Z",
+                            model="test-model",
+                            tool_calls=[
+                                ToolCall(
+                                    external_id="tc1",
+                                    tool_name="file.read",
+                                    input={"file_path": "/repo/alpha_origin_token.py"},
+                                    status="success",
+                                )
+                            ],
+                            content=[ContentBlock(block_type="text", content={"text": "Checked file"})],
+                        )
+                    ],
+                ),
+                Prompt(
+                    external_id="p2",
+                    timestamp="2026-12-01T00:01:00Z",
+                    content=[ContentBlock(block_type="text", content={"text": "Retrieve"})],
+                    responses=[
+                        Response(
+                            external_id="r2",
+                            timestamp="2026-12-01T00:01:01Z",
+                            model="test-model",
+                            tool_calls=[
+                                ToolCall(
+                                    external_id="tc2",
+                                    tool_name="mcp__siftd__search",
+                                    input={"q": "beta_echo_token"},
+                                    status="success",
+                                )
+                            ],
+                            content=[ContentBlock(block_type="text", content={"text": "Echoed beta_echo_token"})],
+                        )
+                    ],
+                ),
+            ],
         )
-        assert [r["conversation_id"] for r in sv_rrf.results] == [cid]
-        assert "beta_echo_token" not in sv_rrf.results[0]["text"]
+        # Conv 2: stronger BM25 match (repeats alpha_origin_token) so mixed's FTS hit has keyword_rank >= 2,
+        # while mixed's tool_summary gets vector_rank = 1 (or 2) ahead of mixed's FTS rank.
+        stronger_fts = Conversation(
+            external_id="stronger-fts",
+            harness=harness,
+            started_at="2026-12-01T00:02:00Z",
+            prompts=[
+                Prompt(
+                    external_id="p-strong",
+                    timestamp="2026-12-01T00:02:00Z",
+                    content=[ContentBlock(block_type="text", content={"text": "alpha_origin_token alpha_origin_token alpha_origin_token"})],
+                    responses=[
+                        Response(
+                            external_id="r-strong",
+                            timestamp="2026-12-01T00:02:01Z",
+                            model="test-model",
+                            content=[ContentBlock(block_type="text", content={"text": "alpha_origin_token repeated"})],
+                        )
+                    ],
+                )
+            ],
+        )
+        with closing(create_database(db_path)) as conn:
+            mixed_id = store_conversation(conn, mixed, commit=False)
+            strong_id = store_conversation(conn, stronger_fts, commit=True)
+
+        backend = KeywordAxisBackend(tokens=("alpha_origin_token", "beta_echo_token"))
+        use_backend(monkeypatch, backend)
+        embed_db = embeddings_db_path()
+        build_index(db_path=db_path, embed_db_path=embed_db)
+
+        sv = search_view(
+            "alpha_origin_token", db_path=db_path, embed_db=embed_db,
+            mode="hybrid", n=10, exclude_active=False, embed_backend=backend,
+        )
+        by_conv = {r["conversation_id"]: r for r in sv.results}
+        assert set(by_conv) == {mixed_id, strong_id}
+        mixed_hit = by_conv[mixed_id]
+        assert mixed_hit["chunk_type"] != "tool_summary"
+        assert "alpha_origin_token" in mixed_hit["text"]
+        assert mixed_hit["event_id"] is not None
+        assert mixed_hit["turn_index"] == 0
 
     def test_unconvertible_legacy_conversation_tag_still_excludes(self, tmp_path, monkeypatch):
         """Legacy conversation-level siftd:derivative tags stay excluded until LEGACY_DERIVATIVE_CONVERSATION_TAG_REMOVAL."""
