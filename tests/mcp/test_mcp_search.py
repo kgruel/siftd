@@ -9,7 +9,7 @@ from fakes.embeddings import FakeBackend
 from mcp.server.fastmcp.exceptions import ToolError
 
 from mcp_helpers import call_tool, make_server, seed_db
-from siftd.api.search import build_index
+from siftd.api.search import build_index, search_view
 from siftd.domain import ContentBlock, Prompt
 from siftd.paths import db_path, embeddings_db_path
 from siftd.storage.sqlite import open_database
@@ -155,3 +155,23 @@ def test_search_on_alternate_db_uses_fts_and_ignores_configured_index(tmp_path, 
     assert alt_result["mode"] == "fts"
     assert [row["conversation_id"] for row in alt_result["results"]] == [alt_id]
     assert backend.queries == ["semaphore"]
+
+
+def test_mcp_search_does_not_write_search_log_when_enabled(tmp_path, monkeypatch):
+    monkeypatch.setattr("siftd.config.get_search_log_enabled", lambda: True)
+    db = tmp_path / "mcp.db"
+    seed_db(db, [_conversation_with_prompts(["Semaphore debugging"])])
+    server = make_server(db)
+
+    matched = call_tool(server, "search", q="semaphore")
+    assert len(matched["results"]) == 1
+    empty = call_tool(server, "search", q="nonexistent_token_xyz")
+    assert empty["results"] == []
+
+    with closing(open_database(db, read_only=True)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM search_events").fetchone()[0] == 0
+
+    # Control: direct API search_view still records when logging is enabled.
+    search_view("semaphore", db_path=db, mode="fts", exclude_active=False)
+    with closing(open_database(db, read_only=True)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM search_events").fetchone()[0] == 1

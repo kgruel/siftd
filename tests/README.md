@@ -119,10 +119,10 @@ docstring so its row is meaningful.
 |-----------|------------|----------------|
 | `tests/` | 233 | 3998 |
 | `tests/adapters/` | 24 | 509 |
-| `tests/architecture/` | 25 | 124 |
+| `tests/architecture/` | 25 | 123 |
 | `tests/cli/` | 32 | 703 |
 | `tests/fetch/` | 4 | 41 |
-| `tests/mcp/` | 4 | 40 |
+| `tests/mcp/` | 4 | 42 |
 | `tests/snapshots/` | 1 | 5 |
 
 ### `tests/`
@@ -409,7 +409,7 @@ docstring so its row is meaningful.
 | [architecture/test_hard_rules.py](architecture/test_hard_rules.py) | 32 | Static code analysis tests for architectural invariants. |
 | [architecture/test_imports.py](architecture/test_imports.py) | 6 | Test import dependency rules to enforce layered architecture. |
 | [architecture/test_lower_layers_dont_print.py](architecture/test_lower_layers_dont_print.py) | 2 | Detect direct `print(...)` calls in non-presentation packages. |
-| [architecture/test_mcp_surface.py](architecture/test_mcp_surface.py) | 8 | The MCP tool surface is intentionally small; each tool's inputs are enumerated. |
+| [architecture/test_mcp_surface.py](architecture/test_mcp_surface.py) | 7 | The MCP tool surface is intentionally small; each tool's inputs are enumerated. |
 | [architecture/test_prefix_resolution.py](architecture/test_prefix_resolution.py) | 2 | One function spells the id-prefix predicate; every resolver asks it. |
 | [architecture/test_price_resolution.py](architecture/test_price_resolution.py) | 5 | Which price a response gets is decided in one place; the sites that read `pricing` are enumerated. |
 | [architecture/test_readonly_opens.py](architecture/test_readonly_opens.py) | 3 | A read-only open derives immutability from the medium. It does not assert it. |
@@ -473,8 +473,8 @@ docstring so its row is meaningful.
 | File | Tests | Summary |
 |------|-------|---------|
 | [mcp/test_mcp_budget.py](mcp/test_mcp_budget.py) | 7 | Tests for MCP result size budgeting, error translation, and envelope serialization. |
-| [mcp/test_mcp_read.py](mcp/test_mcp_read.py) | 17 | Tests for MCP read tools: list_conversations and show. |
-| [mcp/test_mcp_search.py](mcp/test_mcp_search.py) | 10 | Tests for MCP search tool. |
+| [mcp/test_mcp_read.py](mcp/test_mcp_read.py) | 18 | Tests for MCP read tools: list_conversations and show. |
+| [mcp/test_mcp_search.py](mcp/test_mcp_search.py) | 11 | Tests for MCP search tool. |
 | [mcp/test_mcp_tags.py](mcp/test_mcp_tags.py) | 6 | In-process MCP tests for the session `tag` tool. |
 
 ### `tests/snapshots/`

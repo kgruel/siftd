@@ -9,7 +9,7 @@ from pydantic import Field
 
 from siftd.api import embeddings_available
 from siftd.api.dispatch import Operation, execute_for_render
-from siftd.api.search import embedding_backend_is_remote, resolve_search_mode, search_view
+from siftd.api.search import resolve_search_mode, search_view
 from siftd.dateparse import DATE_VOCABULARY, parse_date
 from siftd.domain.retrieval import MCP_TOOL_SEARCH
 from siftd.errors import UserInputError
@@ -26,7 +26,6 @@ def register_search(server: "FastMCP", db: Path) -> None:
 
     # The configured vector index belongs to the configured conversation database.
     embed_db = embeddings_db_path() if db.resolve() == db_path().resolve() else None
-    open_world = embed_db is not None and embedding_backend_is_remote()
 
     @server.tool(
         name=MCP_TOOL_SEARCH,
@@ -34,7 +33,6 @@ def register_search(server: "FastMCP", db: Path) -> None:
         annotations=ToolAnnotations(
             title="Search conversations",
             readOnlyHint=True,
-            openWorldHint=open_world,
         ),
     )
     def search(
@@ -80,7 +78,7 @@ def register_search(server: "FastMCP", db: Path) -> None:
                     "before": parse_date(before),
                     "tag": tag,
                     "view": view,
-                    "issuer": "agent",
+                    "capture_search_log": False,
                 },
                 render_method="search",
                 fidelity=Fidelity(),

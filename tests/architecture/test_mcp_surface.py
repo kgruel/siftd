@@ -18,9 +18,7 @@ from architecture.support import SRC, source_files
 from mcp.server.fastmcp.exceptions import ToolError
 
 from siftd.domain.retrieval import MCP_RETRIEVAL_TOOLS
-from siftd.embeddings.availability import EmbedStatus
 from siftd.mcp.server import create_mcp_server
-from siftd.paths import db_path
 from siftd.storage.tags import is_derivative_tool_call
 
 TOOL_INPUTS: dict[str, frozenset[str]] = {
@@ -87,24 +85,9 @@ def test_mcp_retrieval_tools_have_readonly_annotations():
         assert tools[name].annotations.openWorldHint is False, (
             f"MCP tool {name!r} must set openWorldHint=False"
         )
-
-
-def test_mcp_search_open_world_hint_reflects_configured_backend(tmp_path, monkeypatch):
-    configured_db = db_path()
-    alternate_db = tmp_path / "alternate.db"
-
-    monkeypatch.setattr(
-        "siftd.embeddings.availability.embedding_status",
-        lambda: EmbedStatus("fastembed", True, "local fastembed backend installed", model="bge-small"),
+    assert tools["search"].annotations.openWorldHint is None, (
+        "MCP tool 'search' must omit openWorldHint (MCP default is open world)"
     )
-    assert _registered_tools(configured_db)["search"].annotations.openWorldHint is False
-
-    monkeypatch.setattr(
-        "siftd.embeddings.availability.embedding_status",
-        lambda: EmbedStatus("remote:voyage", True, "remote backend (voyage-4-lite)", model="voyage-4-lite"),
-    )
-    assert _registered_tools(configured_db)["search"].annotations.openWorldHint is True
-    assert _registered_tools(alternate_db)["search"].annotations.openWorldHint is False
 
 
 def test_mcp_write_tools_have_non_readonly_annotations():

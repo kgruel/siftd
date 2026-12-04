@@ -8,6 +8,7 @@ from conftest import COLLIDING_IDS, insert_colliding_events, make_conversation
 from mcp.server.fastmcp.exceptions import ToolError
 
 from mcp_helpers import call_tool, make_server, seed_db
+from siftd.api.search import search_view
 from siftd.domain import ContentBlock, Prompt, Response, ToolCall
 from siftd.storage.sqlite import open_database
 from siftd.storage.tags import apply_tag, get_or_create_tag
@@ -260,3 +261,16 @@ def test_show_reports_ambiguous_prefix(tmp_path):
     payload = json.loads(str(exc_info.value).split("Error executing tool show: ", 1)[-1])
     assert payload["kind"] == "ambiguous_prefix"
     assert len(payload["matched_ids"]) == 2
+
+
+def test_mcp_show_does_not_write_search_opens_when_enabled(tmp_path, monkeypatch):
+    monkeypatch.setattr("siftd.config.get_search_log_enabled", lambda: True)
+    db = tmp_path / "mcp.db"
+    (conv_id,) = seed_db(db, [_multi_turn_conversation(["Semaphore debugging"])])
+    search_view("semaphore", db_path=db, mode="fts", exclude_active=False)
+
+    call_tool(make_server(db), "show", id=conv_id)
+
+    with closing(open_database(db, read_only=True)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM search_events").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM search_opens").fetchone()[0] == 0

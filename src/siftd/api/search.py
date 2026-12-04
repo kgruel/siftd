@@ -77,32 +77,6 @@ def embeddings_available() -> bool:
     return _embeddings_available()
 
 
-def embedding_backend_is_remote() -> bool:
-    """Return whether the configured embedding backend may send queries off-machine."""
-    from urllib.parse import urlparse
-
-    from siftd.embeddings.availability import embedding_status
-    from siftd.embeddings.contract import EmbeddingConfigError, read_backend_settings
-    from siftd.embeddings.presets import get_preset
-
-    st = embedding_status()
-    if not st.usable or not st.backend or not st.backend.startswith("remote:"):
-        return False
-
-    backend_key = st.backend.removeprefix("remote:")
-    try:
-        settings = read_backend_settings()
-    except EmbeddingConfigError:
-        return True
-    if settings.backend != backend_key:
-        return True
-
-    preset = get_preset(backend_key)
-    base_url = settings.base_url or (preset.base_url if preset is not None else "")
-    host = (urlparse(base_url).hostname or "").lower()
-    return host not in ("127.0.0.1", "localhost", "::1")
-
-
 __all__ = [
     "SearchChunk",
     "SearchResult",
@@ -2108,6 +2082,7 @@ def search_view(
     around: str | None = None,
     turns: str | None = None,
     issuer: str | None = None,
+    capture_search_log: bool = True,
 ) -> SearchView:
     """The whole search Operation: engine retrieval + the post-processing recipe.
 
@@ -2219,15 +2194,16 @@ def search_view(
             results=[], view=view, executed_mode=degraded,
             degraded_reason=degraded_reason, degraded_hint=degraded_hint,
         )
-        search_event_id = _capture_search(
-            q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
-            recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,
-            workspace=workspace, owner=owner, issuer=issuer,
-        )
-        if search_event_id is not None:
-            import dataclasses
+        if capture_search_log:
+            search_event_id = _capture_search(
+                q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
+                recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,
+                workspace=workspace, owner=owner, issuer=issuer,
+            )
+            if search_event_id is not None:
+                import dataclasses
 
-            sv = dataclasses.replace(sv, search_event_id=search_event_id)
+                sv = dataclasses.replace(sv, search_event_id=search_event_id)
         return sv
 
     from siftd.storage.sqlite import open_database
@@ -2255,15 +2231,16 @@ def search_view(
         sv = dataclasses.replace(
             sv, executed_mode=degraded, degraded_reason=degraded_reason, degraded_hint=degraded_hint,
         )
-    search_event_id = _capture_search(
-        q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
-        recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,
-        workspace=workspace, owner=owner, issuer=issuer,
-    )
-    if search_event_id is not None:
-        import dataclasses
+    if capture_search_log:
+        search_event_id = _capture_search(
+            q, db_path=db_path, sv=sv, mode=mode, executed_mode=degraded or mode,
+            recall=recall, rerank=rerank, lambda_=lambda_, embed_backend=embed_backend,
+            workspace=workspace, owner=owner, issuer=issuer,
+        )
+        if search_event_id is not None:
+            import dataclasses
 
-        sv = dataclasses.replace(sv, search_event_id=search_event_id)
+            sv = dataclasses.replace(sv, search_event_id=search_event_id)
     return sv
 
 

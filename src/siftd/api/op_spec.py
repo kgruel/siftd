@@ -91,7 +91,7 @@ SPECS: dict[tuple[str, str], OpSpec] = {
         wire_excludes=_WIRE_EXCLUDE_COMMON,
     ),
     ("/api/v1/conversations/{id}", "GET"): OpSpec(
-        wire_excludes=_WIRE_EXCLUDE_COMMON,
+        wire_excludes=_WIRE_EXCLUDE_COMMON | {"capture_search_log"},
         not_found_on_none=True,
     ),
     ("/api/v1/search", "GET"): OpSpec(
@@ -101,7 +101,7 @@ SPECS: dict[tuple[str, str], OpSpec] = {
         # from the search op (index management moved to `siftd embed`; the backend is
         # config). Unlike the common set, ``around`` is NOT excluded — it is a real
         # ``search_view`` recipe param that must travel on the wire (Slice 4).
-        wire_excludes=frozenset({"db_path"}),
+        wire_excludes=frozenset({"db_path", "capture_search_log"}),
         wire_remaps={"lambda_": "lambda"},
     ),
     ("/api/v1/stats", "GET"): OpSpec(

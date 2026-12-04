@@ -157,6 +157,7 @@ def register_reads(server: FastMCP, db: Path) -> None:
                     "anchor_value": anchor_value,
                     "window_start": start,
                     "window_end": end,
+                    "capture_search_log": False,
                 },
                 render_method="detail",
                 fidelity=fidelity,
