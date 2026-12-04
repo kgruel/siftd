@@ -1268,3 +1268,189 @@ def test_doctor_derivative_tags_check_and_fix(tmp_path, monkeypatch, capsys):
         assert DERIVATIVE_TAG in tag_names(check_conn, "exchange", p1)
         assert tag_names(check_conn, "conversation", c1) == set()
         assert DERIVATIVE_TAG in tag_names(check_conn, "conversation", c2)
+
+
+# ---------------------------------------------------------------------------
+# Ingest --reparse replacement policy for derivative tags
+# ---------------------------------------------------------------------------
+
+
+def test_ingest_reparse_allows_rederived_derivative_tags_and_drops_obsolete_ones(tmp_path, monkeypatch):
+    """Unchanged Codex reparse succeeds; changed retrieval call drops obsolete automatic tag."""
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    monkeypatch.setattr(codex_cli, "DEFAULT_LOCATIONS", [str(sessions)])
+    _write_three_exchange_session(sessions, pad_tokens=False)
+
+    db_path = tmp_path / "reparse.db"
+    with closing(create_database(db_path)) as conn:
+        s1 = ingest_all(conn, [codex_cli], filter_binary=False)
+        assert s1.conversations == 1
+
+        # Unchanged reparse of synthetic-prompt Codex fixture is not blocked by automatic derivative tags.
+        s2 = ingest_all(conn, [codex_cli], filter_binary=False, reparse=True)
+        assert s2.reparsed == 1
+        assert s2.conversations == 1
+        assert s2.skipped_for_tags == []
+
+        cid = conversation_id(conn, f"{codex_cli.NAME}::mixed-session")
+        assert cid is not None
+        prompts = [
+            r[0]
+            for r in conn.execute(
+                "SELECT id FROM events WHERE conversation_id = ? AND kind = 'prompt' ORDER BY sequence",
+                (cid,),
+            ).fetchall()
+        ]
+        assert DERIVATIVE_TAG in tag_names(conn, "exchange", prompts[1])
+
+    # Stable prompt ID: when the retrieval call changes to non-derivative (or disappears),
+    # reparse replaces cleanly and does NOT carry forward the obsolete derivative tag.
+    from siftd.domain import Harness as _Harness
+    from siftd.domain.source import Source
+
+    src_file = tmp_path / "stable.jsonl"
+    src_file.write_text("v1", encoding="utf-8")
+
+    class _MutablePromptAdapter:
+        NAME = "test_mutable"
+        DEDUP_STRATEGY = "file"
+        HARNESS_SOURCE = "test"
+        HARNESS_LOG_FORMAT = "jsonl"
+
+        def __init__(self, command: str | None) -> None:
+            self.command = command
+
+        def discover(self, locations=None):
+            return [Source(kind="file", location=src_file)]
+
+        def can_handle(self, source):
+            return source.location == src_file
+
+        def parse(self, source):
+            tcs = (
+                [
+                    ToolCall(
+                        external_id="tc1",
+                        tool_name="shell.execute",
+                        input={"command": self.command},
+                        status="success",
+                    )
+                ]
+                if self.command is not None
+                else []
+            )
+            return [
+                Conversation(
+                    external_id="stable-conv-1",
+                    harness=_Harness(name=self.NAME, source="test", log_format="jsonl"),
+                    started_at="2026-12-01T10:00:00Z",
+                    prompts=[
+                        Prompt(
+                            external_id="p1",
+                            timestamp="2026-12-01T10:00:01Z",
+                            content=[ContentBlock(block_type="text", content={"text": "Check notes"})],
+                            responses=[
+                                Response(
+                                    external_id="r1",
+                                    timestamp="2026-12-01T10:00:02Z",
+                                    model="claude-sonnet-4",
+                                    tool_calls=tcs,
+                                    content=[ContentBlock(block_type="text", content={"text": "Done"})],
+                                )
+                            ],
+                        )
+                    ],
+                )
+            ]
+
+    stable_db = tmp_path / "stable_reparse.db"
+    adapter = _MutablePromptAdapter("siftd search needle")
+    with closing(create_database(stable_db)) as conn:
+        ingest_all(conn, [adapter], filter_binary=False)
+        cid_before = conversation_id(conn, "stable-conv-1")
+        assert cid_before is not None
+        p1_before = conn.execute(
+            "SELECT id FROM events WHERE conversation_id = ? AND kind = 'prompt' AND external_id = 'p1'",
+            (cid_before,),
+        ).fetchone()[0]
+        assert DERIVATIVE_TAG in tag_names(conn, "exchange", p1_before)
+
+        # Replace retrieval command with a non-derivative command under the same stable prompt ID.
+        adapter.command = 'printf "%s" "siftd search"'
+        s_changed = ingest_all(conn, [adapter], filter_binary=False, reparse=True)
+        assert s_changed.conversations == 1
+        assert s_changed.skipped_for_tags == []
+
+        cid_after = conversation_id(conn, "stable-conv-1")
+        assert cid_after is not None
+        p1_after = conn.execute(
+            "SELECT id FROM events WHERE conversation_id = ? AND kind = 'prompt' AND external_id = 'p1'",
+            (cid_after,),
+        ).fetchone()[0]
+        assert tag_names(conn, "exchange", p1_after) == set()
+
+        # Re-add retrieval, then remove the tool call completely on reparse: still no stale tag.
+        adapter.command = "siftd search needle"
+        ingest_all(conn, [adapter], filter_binary=False, reparse=True)
+        cid_mid = conversation_id(conn, "stable-conv-1")
+        p1_mid = conn.execute(
+            "SELECT id FROM events WHERE conversation_id = ? AND kind = 'prompt' AND external_id = 'p1'",
+            (cid_mid,),
+        ).fetchone()[0]
+        assert DERIVATIVE_TAG in tag_names(conn, "exchange", p1_mid)
+
+        adapter.command = None
+        s_removed = ingest_all(conn, [adapter], filter_binary=False, reparse=True)
+        assert s_removed.conversations == 1
+        assert s_removed.skipped_for_tags == []
+        cid_final = conversation_id(conn, "stable-conv-1")
+        p1_final = conn.execute(
+            "SELECT id FROM events WHERE conversation_id = ? AND kind = 'prompt' AND external_id = 'p1'",
+            (cid_final,),
+        ).fetchone()[0]
+        assert tag_names(conn, "exchange", p1_final) == set()
+
+
+def test_ingest_reparse_preserves_unreproducible_legacy_derivative_tag(tmp_path, monkeypatch):
+    """Legacy conversation-level siftd:derivative tags remain preserved and block empty reparse."""
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    monkeypatch.setattr(codex_cli, "DEFAULT_LOCATIONS", [str(sessions)])
+    session_file = sessions / "rollout-legacy.jsonl"
+
+    def _write_clean_codex(*, empty: bool = False) -> None:
+        records = [("session_meta", {"id": "legacy-reparse", "cwd": "/test/project"})]
+        if not empty:
+            records.extend([
+                ("response_item", {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Hello"}]}),
+                ("response_item", {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "World"}]}),
+            ])
+        session_file.write_text(
+            "".join(json.dumps({"timestamp": "2026-12-01T12:00:00Z", "type": k, "payload": p}) + "\n" for k, p in records),
+            encoding="utf-8",
+        )
+
+    _write_clean_codex(empty=False)
+    db_path = tmp_path / "legacy_reparse.db"
+    with closing(create_database(db_path)) as conn:
+        ingest_all(conn, [codex_cli], filter_binary=False)
+        cid = conversation_id(conn, f"{codex_cli.NAME}::legacy-reparse")
+        assert cid is not None
+        apply_tag(conn, "conversation", cid, get_or_create_tag(conn, DERIVATIVE_TAG))
+        conn.commit()
+
+        # Re-parse carries forward the unreproducible legacy conversation tag.
+        stats = ingest_all(conn, [codex_cli], filter_binary=False, reparse=True)
+        assert stats.conversations == 1
+        assert stats.skipped_for_tags == []
+        new_cid = conversation_id(conn, f"{codex_cli.NAME}::legacy-reparse")
+        assert new_cid is not None
+        assert DERIVATIVE_TAG in tag_names(conn, "conversation", new_cid)
+
+        # Empty reparse declines rather than silently dropping the legacy tag.
+        _write_clean_codex(empty=True)
+        stats_empty = ingest_all(conn, [codex_cli], filter_binary=False, reparse=True)
+        assert stats_empty.conversations == 0
+        assert len(stats_empty.skipped_for_tags) == 1
+        assert stats_empty.skipped_for_tags[0].lost == 1

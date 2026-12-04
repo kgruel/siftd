@@ -117,7 +117,7 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 233 | 4004 |
+| `tests/` | 233 | 4006 |
 | `tests/adapters/` | 24 | 509 |
 | `tests/architecture/` | 25 | 123 |
 | `tests/cli/` | 32 | 703 |
@@ -174,7 +174,7 @@ docstring so its row is meaningful.
 | [test_credentials.py](test_credentials.py) | 31 | Tests for client-side token acquisition (src/siftd/credentials.py). |
 | [test_date_parsing.py](test_date_parsing.py) | 27 | Tests for date and timestamp parsing in CLI filters. |
 | [test_debug_ids.py](test_debug_ids.py) | 8 | Chunk IDs are always on in JSON. |
-| [test_derivative.py](test_derivative.py) | 38 | Tests for derivative exchange detection, tagging, search exclusion, backfill, and doctor. |
+| [test_derivative.py](test_derivative.py) | 40 | Tests for derivative exchange detection, tagging, search exclusion, backfill, and doctor. |
 | [test_derived_state.py](test_derived_state.py) | 32 | The FTS tripwire: a write sets it, a covering indexer clears it, nobody forgets. |
 | [test_derived_tier_write_paths.py](test_derived_tier_write_paths.py) | 4 | The derived tier (usage_by_conv_model / conversation_stats) is an invariant: |
 | [test_detail_tokens.py](test_detail_tokens.py) | 7 | The conversation detail reports tokens the way the listing (the usage rollup) does. |

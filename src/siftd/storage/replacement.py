@@ -78,7 +78,13 @@ from siftd.domain import Response
 from siftd.domain.models import CALL_OCCURRENCE_ATTRIBUTE, MERGED_EXTERNAL_IDS_ATTRIBUTE
 from siftd.storage.filters import EVENT_TAG_KINDS
 from siftd.storage.sql_helpers import has_conversation_owners_table
-from siftd.storage.tags import apply_tag, get_tag_assignments, is_shell_tag_rederived
+from siftd.storage.tags import (
+    DERIVATIVE_TAG,
+    apply_tag,
+    get_tag_assignments,
+    is_shell_tag_rederived,
+    rederived_derivative_targets,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -186,19 +192,29 @@ def snapshot_conversation(
     # run *before* its refresh: a database last written before that change, or
     # one whose refresh failed, still reaches this with none. The pin stays.
     event_kinds = ",".join("?" * len(EVENT_TAG_KINDS))
+    derivative_targets: set[tuple[str, str]] | None = None
     for row in conn.execute(
         f"""
-        SELECT ta.target_kind, e.kind, e.external_id, ta.tag_id, ta.applied_at,
+        SELECT ta.target_kind, e.id AS event_id, e.kind, e.external_id,
+               ta.tag_id, ta.applied_at, t.name AS tag_name,
                EXISTS (
                    SELECT 1 FROM attributes a
                    WHERE a.target_kind = 'tool_call' AND a.target_id = e.id AND a.key = ?
                ) AS exact
         FROM events e
         CROSS JOIN tag_assignments ta ON ta.target_id = e.id
+        JOIN tags t ON t.id = ta.tag_id
         WHERE ta.target_kind IN ({event_kinds}) AND e.conversation_id = ?
         """,
         (CALL_OCCURRENCE_ATTRIBUTE, *sorted(EVENT_TAG_KINDS), conversation_id),
     ).fetchall():
+        if row["tag_name"] == DERIVATIVE_TAG:
+            if derivative_targets is None:
+                derivative_targets = rederived_derivative_targets(conn, conversation_id)
+            if (row["target_kind"], row["event_id"]) in derivative_targets:
+                # Re-derived from the replacement's own parse; do not carry an
+                # obsolete automatic tag if the retrieval call changed/disappeared.
+                continue
         if row["external_id"] is None:
             # Synthetic event — nothing stable to rejoin on.
             carryover.dropped_events += 1
@@ -487,9 +503,10 @@ def unrestorable_user_tags(
     # CROSS JOIN for the same planner reason as snapshot_conversation: the
     # events-first plan, not the tag-index-first one, is the fast one.
     event_kinds = ",".join("?" * len(EVENT_TAG_KINDS))
+    derivative_targets: set[tuple[str, str]] | None = None
     for row in conn.execute(
         f"""
-        SELECT e.kind, e.external_id, t.name AS tag_name,
+        SELECT ta.target_kind, e.id AS event_id, e.kind, e.external_id, t.name AS tag_name,
                tl.name AS tool_name, etc.input AS tool_input,
                EXISTS (
                    SELECT 1 FROM attributes a
@@ -506,6 +523,11 @@ def unrestorable_user_tags(
     ).fetchall():
         if is_shell_tag_rederived(row["tag_name"], row["tool_name"], row["tool_input"]):
             continue
+        if row["tag_name"] == DERIVATIVE_TAG:
+            if derivative_targets is None:
+                derivative_targets = rederived_derivative_targets(conn, conversation_id)
+            if (row["target_kind"], row["event_id"]) in derivative_targets:
+                continue
         if row["external_id"] is None:
             # Never re-pointable. A delete loses it; a release leaves it on the row.
             if not row_is_kept:

@@ -1140,6 +1140,65 @@ def tag_derivative_exchange(
     return applied
 
 
+def rederived_derivative_targets(
+    conn: sqlite3.Connection,
+    conversation_id: str,
+) -> set[tuple[str, str]]:
+    """Return ``(target_kind, target_id)`` pairs re-derived as derivative for *conversation_id*."""
+    if not table_exists(conn, "tools"):
+        return set()
+
+    placeholders = ",".join("?" for _ in DERIVATIVE_TOOL_NAMES)
+    tool_ids = [
+        row["id"]
+        for row in conn.execute(
+            f"SELECT id FROM tools WHERE name IN ({placeholders})",
+            sorted(DERIVATIVE_TOOL_NAMES),
+        )
+    ]
+    if not tool_ids:
+        return set()
+
+    id_placeholders = ",".join("?" for _ in tool_ids)
+    targets: set[tuple[str, str]] = set()
+    has_preamble = False
+    for row in conn.execute(
+        f"""
+        SELECT tc.parent_id AS response_id,
+               r.parent_id AS prompt_id,
+               etc.input,
+               t.name AS tool_name
+        FROM events tc
+        JOIN event_tool_call etc ON etc.event_id = tc.id
+        JOIN tools t ON t.id = etc.tool_id
+        LEFT JOIN events r ON r.id = tc.parent_id
+        WHERE tc.conversation_id = ?
+          AND tc.kind = 'tool_call'
+          AND etc.tool_id IN ({id_placeholders})
+        """,
+        (conversation_id, *tool_ids),
+    ).fetchall():
+        raw_input = row["input"]
+        data = parse_json(raw_input) if isinstance(raw_input, str) else raw_input
+        if not is_derivative_tool_call(row["tool_name"], data if isinstance(data, dict) else None):
+            continue
+        if row["prompt_id"] is not None:
+            targets.add(("exchange", row["prompt_id"]))
+        else:
+            has_preamble = True
+            if row["response_id"] is not None:
+                targets.add(("response", row["response_id"]))
+
+    if has_preamble:
+        for prow in conn.execute(
+            f"SELECT id FROM events WHERE conversation_id = ? AND ({PREAMBLE_RESPONSE_SQL})",
+            (conversation_id,),
+        ).fetchall():
+            targets.add(("response", prow["id"]))
+
+    return targets
+
+
 def fetch_derivative_event_ids(conn: sqlite3.Connection) -> set[str]:
     """Return event IDs belonging to derivative exchanges or directly tagged events."""
     if not table_exists(conn, "tags") or not table_exists(conn, "tag_assignments"):
