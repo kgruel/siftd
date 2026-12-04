@@ -284,6 +284,36 @@ class TestSerializeEventDetail:
         d = serialize_event_detail(detail)
         assert d["neighbors"]["next_event_id"] == r2
 
+    def test_preview_does_not_mutate_source_detail_for_subsequent_full_serialization(self, db_with_events):
+        db, _c, _p1, _p2, r1, _r2, tc1 = db_with_events
+
+        resp_detail = get_event(r1, db_path=db)
+        resp_preview = serialize_event_detail(resp_detail, chars=3)
+        resp_full = serialize_event_detail(resp_detail)
+        assert resp_preview["truncated"] is True
+        assert resp_preview["content"][0]["content"] == '{"…'
+        assert "truncated" not in resp_full
+        assert resp_full["content"][0]["content"] == '{"text": "result text"}'
+
+        tc_detail = get_event(tc1, db_path=db)
+        tc_preview = serialize_event_detail(tc_detail, chars=3)
+        tc_full = serialize_event_detail(tc_detail)
+        assert tc_preview["truncated"] is True
+        assert tc_preview["tool_call"]["input"] == '{"…'
+        assert tc_preview["tool_call"]["result"] == '"o…'
+        assert "truncated" not in tc_full
+        assert tc_full["tool_call"]["input"] == '{"command": "ls"}'
+        assert tc_full["tool_call"]["result"] == '"ok"'
+
+        # Response tool_calls list items must also remain independent of the source EventDetail.
+        resp_detail.kind_specific["tool_calls"][0]["input"] = "long tool input"
+        with_tc_preview = serialize_event_detail(resp_detail, chars=4)
+        with_tc_full = serialize_event_detail(resp_detail)
+        assert with_tc_preview["truncated"] is True
+        assert with_tc_preview["tool_calls"][0]["input"] == "lon…"
+        assert "truncated" not in with_tc_full
+        assert with_tc_full["tool_calls"][0]["input"] == "long tool input"
+
 
 class TestPromptTagsIncludeExchangeTags:
     def test_exchange_tag_surfaces_on_prompt(self, db_with_events):

@@ -60,19 +60,22 @@ class EventDetail:
             "tags": list(self.tags),
         }
         if self.conversation is not None:
-            out["conversation"] = self.conversation
+            out["conversation"] = dict(self.conversation)
         if self.neighbors is not None:
-            out["neighbors"] = self.neighbors
+            out["neighbors"] = dict(self.neighbors)
         if self.content_blocks:
-            out["content"] = list(self.content_blocks)
+            out["content"] = [dict(block) for block in self.content_blocks]
 
         if self.kind == "response":
             ks = dict(self.kind_specific)
             tool_calls = ks.pop("tool_calls", [])
             out["response"] = ks
-            out["tool_calls"] = tool_calls
+            out["tool_calls"] = [dict(tc) for tc in tool_calls]
         elif self.kind == "tool_call":
-            out["tool_call"] = dict(self.kind_specific)
+            ks = dict(self.kind_specific)
+            if isinstance(ks.get("attributes"), dict):
+                ks["attributes"] = dict(ks["attributes"])
+            out["tool_call"] = ks
 
         return out
 

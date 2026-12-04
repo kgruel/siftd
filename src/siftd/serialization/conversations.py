@@ -111,7 +111,7 @@ def serialize_conversation_detail(
         "workspace": detail.workspace_path,
         "model": detail.model,
         "started_at": detail.started_at,
-        "tags": detail.tags,
+        "tags": list(detail.tags),
         "total_tokens": total_tokens,
         "cost": getattr(detail, "cost", None),
         "turns": turns_data,

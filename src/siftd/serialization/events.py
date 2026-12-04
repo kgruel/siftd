@@ -28,6 +28,13 @@ def serialize_event_detail(
     if chars is not None and chars > 0:
         from siftd.serialization.narrative import preview_fields
 
+        if isinstance(payload.get("content"), list):
+            payload["content"] = [dict(b) if isinstance(b, dict) else b for b in payload["content"]]
+        if isinstance(payload.get("tool_calls"), list):
+            payload["tool_calls"] = [dict(tc) if isinstance(tc, dict) else tc for tc in payload["tool_calls"]]
+        if isinstance(payload.get("tool_call"), dict):
+            payload["tool_call"] = dict(payload["tool_call"])
+
         records: list[dict[str, Any]] = [
             *payload.get("content", []),
             *payload.get("tool_calls", []),

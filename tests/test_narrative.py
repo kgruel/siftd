@@ -132,3 +132,42 @@ def test_walker_threads_block_id_to_json():
     assert by_content["hm"]["block_id"] == "01BLKTHINK"
     assert by_content["out"]["block_id"] == "01BLKRES"
     assert "block_id" not in by_content["no id"]
+
+
+def test_conversation_detail_preview_does_not_mutate_source_for_full_serialization():
+    from siftd.serialization.conversations import serialize_conversation_detail
+
+    turn = NS(
+        timestamp="2024-01-01T00:00:00Z",
+        prompt_text="long prompt text",
+        total_input_tokens=10,
+        total_output_tokens=5,
+        narrative=[
+            _block("text", "long response text"),
+            _block("tool_calls", tool_calls=[_tc("read", input="long tool input", result="long tool result")]),
+        ],
+    )
+    detail = NS(
+        id="c1",
+        started_at="2024-01-01T00:00:00Z",
+        model="m",
+        workspace_path="/p",
+        tags=["tag1"],
+        total_tokens=15,
+        turns=[turn],
+    )
+
+    preview = serialize_conversation_detail(detail, chars=4)
+    full = serialize_conversation_detail(detail)
+
+    assert preview["truncated"] is True
+    assert preview["turns"][0]["prompt"] == "lon…"
+    assert preview["turns"][0]["narrative"][0]["content"] == "lon…"
+    assert preview["turns"][0]["narrative"][1]["input"] == "lon…"
+    assert preview["turns"][0]["narrative"][1]["result"] == "lon…"
+
+    assert "truncated" not in full
+    assert full["turns"][0]["prompt"] == "long prompt text"
+    assert full["turns"][0]["narrative"][0]["content"] == "long response text"
+    assert full["turns"][0]["narrative"][1]["input"] == "long tool input"
+    assert full["turns"][0]["narrative"][1]["result"] == "long tool result"
