@@ -566,6 +566,41 @@ def reconcile_fts_state(conn: sqlite3.Connection) -> bool:
 _FTS_INLINE_SCOPE_MAX = 900
 
 
+def _derivative_exclusion_clause(conn: sqlite3.Connection) -> tuple[str, tuple[str, ...]]:
+    """SQL predicate excluding events in derivative exchanges or legacy derivative conversations.
+
+    Expects ``events e`` to be in scope. Returns ``("", ())`` when no
+    ``siftd:derivative`` tag exists so non-derivative corpora pay zero extra joins.
+    """
+    if not table_exists(conn, "tags") or not table_exists(conn, "tag_assignments"):
+        return "", ()
+
+    from siftd.storage.tags import DERIVATIVE_TAG, get_tag_id
+
+    tag_id = get_tag_id(conn, DERIVATIVE_TAG)
+    if tag_id is None:
+        return "", ()
+    clause = (
+        " AND NOT EXISTS ("
+        "SELECT 1 FROM tag_assignments ta "
+        "WHERE ta.target_kind = 'exchange' AND ta.target_id = e.id AND ta.tag_id = ?"
+        ")"
+        " AND NOT EXISTS ("
+        "SELECT 1 FROM tag_assignments ta "
+        "WHERE ta.target_kind = 'exchange' AND ta.target_id = e.parent_id AND ta.tag_id = ?"
+        ")"
+        " AND NOT EXISTS ("
+        "SELECT 1 FROM tag_assignments ta "
+        "WHERE ta.target_kind = e.kind AND ta.target_id = e.id AND ta.tag_id = ?"
+        ")"
+        " AND NOT EXISTS ("
+        "SELECT 1 FROM tag_assignments ta "
+        "WHERE ta.target_kind = 'conversation' AND ta.target_id = e.conversation_id AND ta.tag_id = ?"
+        ")"
+    )
+    return clause, (tag_id, tag_id, tag_id, tag_id)
+
+
 def search_content(
     conn: sqlite3.Connection,
     query: str,
@@ -573,6 +608,7 @@ def search_content(
     *,
     raw_fts: bool = False,
     conversation_ids: set[str] | None = None,
+    exclude_derivative: bool = False,
 ) -> list[dict]:
     """Search text content using FTS5 MATCH.
 
@@ -594,6 +630,7 @@ def search_content(
         placeholders = ",".join("?" * len(conversation_ids))
         scope_clause = f" AND content_fts.conversation_id IN ({placeholders})"
         scope_params = tuple(conversation_ids)
+    excl_clause, excl_params = _derivative_exclusion_clause(conn) if exclude_derivative else ("", ())
     cur = conn.execute(
         f"""
         SELECT
@@ -604,11 +641,11 @@ def search_content(
             content_fts.rank
         FROM content_fts
         JOIN events e ON e.id = content_fts.event_id
-        WHERE content_fts MATCH ?{scope_clause}
+        WHERE content_fts MATCH ?{scope_clause}{excl_clause}
         ORDER BY content_fts.rank
         LIMIT ?
         """,
-        (sanitized.fts_query, *scope_params, limit),
+        (sanitized.fts_query, *scope_params, *excl_params, limit),
     )
     return [
         {
@@ -623,7 +660,12 @@ def search_content(
 
 
 def _fts5_conversation_ids_ordered(
-    conn: sqlite3.Connection, fts_query: str, limit: int
+    conn: sqlite3.Connection,
+    fts_query: str,
+    limit: int,
+    *,
+    excl_clause: str = "",
+    excl_params: tuple[str, ...] = (),
 ) -> list[str]:
     """Run FTS5 MATCH and return distinct conversation IDs (best-first).
 
@@ -644,16 +686,21 @@ def _fts5_conversation_ids_ordered(
     wanted = max(limit, 1)
     page = max(wanted * 4, 50)
     seen: dict[str, None] = {}
+    if excl_clause:
+        sql = (
+            "SELECT content_fts.conversation_id FROM content_fts "
+            "JOIN events e ON e.id = content_fts.event_id "
+            f"WHERE content_fts MATCH ?{excl_clause} "
+            "ORDER BY content_fts.rank LIMIT ?"
+        )
+    else:
+        sql = (
+            "SELECT conversation_id FROM content_fts "
+            "WHERE content_fts MATCH ? "
+            "ORDER BY rank LIMIT ?"
+        )
     while True:
-        rows = conn.execute(
-            """
-            SELECT conversation_id FROM content_fts
-            WHERE content_fts MATCH ?
-            ORDER BY rank
-            LIMIT ?
-            """,
-            (fts_query, page),
-        ).fetchall()
+        rows = conn.execute(sql, (fts_query, *excl_params, page)).fetchall()
         for row in rows:
             seen.setdefault(row["conversation_id"], None)
             if len(seen) >= wanted:
@@ -678,6 +725,7 @@ def fts5_recall_conversations(
     limit: int = 80,
     *,
     raw_fts: bool = False,
+    exclude_derivative: bool = False,
 ) -> tuple[set[str], str]:
     """FTS5 recall: try AND semantics first, fall back to OR for broader recall.
 
@@ -687,12 +735,16 @@ def fts5_recall_conversations(
         limit: Maximum conversation IDs to return.
         raw_fts: If True, pass query directly to FTS5 without sanitization and
             skip OR fallback.
+        exclude_derivative: If True, ignore hits in derivative exchanges or
+            legacy derivative conversations.
 
     Returns:
         Tuple of (conversation_id set, mode string).
         Mode is "and", "or", or "none".
     """
-    recall = fts5_recall_details(conn, query, limit=limit, raw_fts=raw_fts)
+    recall = fts5_recall_details(
+        conn, query, limit=limit, raw_fts=raw_fts, exclude_derivative=exclude_derivative,
+    )
     return set(recall.conversation_ids), recall.mode
 
 
@@ -703,6 +755,7 @@ def fts5_recall_details(
     limit: int = 80,
     min_and_hits: int = 10,
     raw_fts: bool = False,
+    exclude_derivative: bool = False,
 ) -> Fts5Recall:
     """FTS5 recall with detail about the chosen query form.
 
@@ -719,6 +772,8 @@ def fts5_recall_details(
         limit: Maximum conversation IDs to return.
         min_and_hits: Minimum conversations to keep AND mode (default: 10).
         raw_fts: If True, use raw FTS5 syntax; skip sanitization and OR fallback.
+        exclude_derivative: If True, ignore hits in derivative exchanges or
+            legacy derivative conversations.
 
     Returns:
         Fts5Recall with ordered conversation IDs, mode string, and the concrete
@@ -728,9 +783,13 @@ def fts5_recall_details(
     if sanitized.fts_query is None:
         return Fts5Recall(conversation_ids=[], mode="none", fts_query=None)
 
+    excl_clause, excl_params = _derivative_exclusion_clause(conn) if exclude_derivative else ("", ())
+
     # Phase 1: AND (or raw query)
     try:
-        ids = _fts5_conversation_ids_ordered(conn, sanitized.fts_query, limit)
+        ids = _fts5_conversation_ids_ordered(
+            conn, sanitized.fts_query, limit, excl_clause=excl_clause, excl_params=excl_params,
+        )
         if (raw_fts and ids) or (not raw_fts and len(ids) >= min_and_hits):
             return Fts5Recall(conversation_ids=ids, mode="and", fts_query=sanitized.fts_query)
     except sqlite3.OperationalError as e:
@@ -740,7 +799,9 @@ def fts5_recall_details(
     if not raw_fts and sanitized.tokens:
         or_query = " OR ".join(f'"{t}"' for t in sanitized.tokens)
         try:
-            ids = _fts5_conversation_ids_ordered(conn, or_query, limit)
+            ids = _fts5_conversation_ids_ordered(
+                conn, or_query, limit, excl_clause=excl_clause, excl_params=excl_params,
+            )
             if ids:
                 return Fts5Recall(conversation_ids=ids, mode="or", fts_query=or_query)
         except sqlite3.OperationalError as e:

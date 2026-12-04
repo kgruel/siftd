@@ -11,6 +11,7 @@ from siftd.api import embeddings_available
 from siftd.api.dispatch import Operation, execute_for_render
 from siftd.api.search import resolve_search_mode, search_view
 from siftd.dateparse import DATE_VOCABULARY, parse_date
+from siftd.domain.search_types import MCP_TOOL_SEARCH
 from siftd.errors import UserInputError
 from siftd.mcp import bounded_result, fits_result_budget, translate_mcp_errors
 from siftd.paths import db_path, embeddings_db_path
@@ -27,6 +28,7 @@ def register_search(server: "FastMCP", db: Path) -> None:
     embed_db = embeddings_db_path() if db.resolve() == db_path().resolve() else None
 
     @server.tool(
+        name=MCP_TOOL_SEARCH,
         title="Search conversations",
         annotations=ToolAnnotations(
             title="Search conversations",

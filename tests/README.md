@@ -117,9 +117,9 @@ docstring so its row is meaningful.
 
 | Directory | Test files | Test functions |
 |-----------|------------|----------------|
-| `tests/` | 233 | 3986 |
+| `tests/` | 233 | 3996 |
 | `tests/adapters/` | 24 | 509 |
-| `tests/architecture/` | 25 | 121 |
+| `tests/architecture/` | 25 | 122 |
 | `tests/cli/` | 32 | 703 |
 | `tests/fetch/` | 4 | 41 |
 | `tests/mcp/` | 4 | 37 |
@@ -174,7 +174,7 @@ docstring so its row is meaningful.
 | [test_credentials.py](test_credentials.py) | 31 | Tests for client-side token acquisition (src/siftd/credentials.py). |
 | [test_date_parsing.py](test_date_parsing.py) | 27 | Tests for date and timestamp parsing in CLI filters. |
 | [test_debug_ids.py](test_debug_ids.py) | 8 | Chunk IDs are always on in JSON. |
-| [test_derivative.py](test_derivative.py) | 22 | Tests for derivative conversation detection, tagging, and backfill. |
+| [test_derivative.py](test_derivative.py) | 32 | Tests for derivative exchange detection, tagging, search exclusion, backfill, and doctor. |
 | [test_derived_state.py](test_derived_state.py) | 32 | The FTS tripwire: a write sets it, a covering indexer clears it, nobody forgets. |
 | [test_derived_tier_write_paths.py](test_derived_tier_write_paths.py) | 4 | The derived tier (usage_by_conv_model / conversation_stats) is an invariant: |
 | [test_detail_tokens.py](test_detail_tokens.py) | 7 | The conversation detail reports tokens the way the listing (the usage rollup) does. |
@@ -409,7 +409,7 @@ docstring so its row is meaningful.
 | [architecture/test_hard_rules.py](architecture/test_hard_rules.py) | 32 | Static code analysis tests for architectural invariants. |
 | [architecture/test_imports.py](architecture/test_imports.py) | 6 | Test import dependency rules to enforce layered architecture. |
 | [architecture/test_lower_layers_dont_print.py](architecture/test_lower_layers_dont_print.py) | 2 | Detect direct `print(...)` calls in non-presentation packages. |
-| [architecture/test_mcp_surface.py](architecture/test_mcp_surface.py) | 5 | The MCP tool surface is intentionally small; each tool's inputs are enumerated. |
+| [architecture/test_mcp_surface.py](architecture/test_mcp_surface.py) | 6 | The MCP tool surface is intentionally small; each tool's inputs are enumerated. |
 | [architecture/test_prefix_resolution.py](architecture/test_prefix_resolution.py) | 2 | One function spells the id-prefix predicate; every resolver asks it. |
 | [architecture/test_price_resolution.py](architecture/test_price_resolution.py) | 5 | Which price a response gets is decided in one place; the sites that read `pricing` are enumerated. |
 | [architecture/test_readonly_opens.py](architecture/test_readonly_opens.py) | 3 | A read-only open derives immutability from the medium. It does not assert it. |

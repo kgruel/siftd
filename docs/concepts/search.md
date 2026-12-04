@@ -208,6 +208,10 @@ siftd search -l research: "patterns"          # tagged conversations only
 
 Filters apply before search, reducing the candidate set.
 
+### Derivative exchanges
+
+When a session retrieves past conversations from siftd (via `siftd search`, `siftd query`, the `siftd` skill, or the siftd MCP tools), the exchange containing that retrieval is marked `siftd:derivative` at ingest. Ranked search excludes those derivative exchanges by default so echoed search results do not pollute future searches, while original work in other exchanges of the same conversation stays searchable. Pass `--include-derivative` to include them.
+
 ## Output modes
 
 Control how results are displayed:

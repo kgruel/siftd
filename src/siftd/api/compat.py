@@ -29,6 +29,15 @@ V1_INTERFACE_REMOVAL = "1.0.0"
 LEGACY_AGENT_EDGE_REMOVAL = "1.0.0"
 
 
+# --- conversation-level `siftd:derivative` tag -------------------------------
+# Existing databases may hold `target_kind='conversation'` `siftd:derivative`
+# tags from before exchange-level derivative marking. Ranked search keeps
+# honoring those legacy conversation tags until this removal version;
+# `siftd backfill --derivative-tags` / `siftd doctor fix` converts re-derivable
+# ones to exchange granularity and removes the conversation-level tag.
+LEGACY_DERIVATIVE_CONVERSATION_TAG_REMOVAL = "1.0.0"
+
+
 @dataclass(frozen=True)
 class Deprecation:
     """A deprecated adapter: the successor to name, and the version it leaves."""

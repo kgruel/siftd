@@ -66,7 +66,7 @@ from siftd.storage.sql_helpers import (
 )
 from siftd.storage.tags import (
     ensure_tag_pins_table,
-    tag_derivative_conversation,
+    tag_derivative_exchange,
     tag_shell_command,
 )
 
@@ -3795,8 +3795,8 @@ def _store_response(
         tag_shell_command(
             conn, tool_call_id, canonical_name, tool_call.input, _cache=lookup_cache
         )
-        tag_derivative_conversation(
-            conn, conversation_id, canonical_name, tool_call.input
+        tag_derivative_exchange(
+            conn, prompt_id, response_id, canonical_name, tool_call.input, _cache=lookup_cache
         )
 
 

@@ -16,9 +16,11 @@ from pathlib import Path
 from architecture.support import SRC, source_files
 from mcp.server.fastmcp import FastMCP
 
+from siftd.domain.search_types import MCP_RETRIEVAL_TOOLS
 from siftd.mcp.read import register_reads
 from siftd.mcp.search import register_search
 from siftd.mcp.tags import register_tags
+from siftd.storage.tags import is_derivative_tool_call
 
 TOOL_INPUTS: dict[str, frozenset[str]] = {
     "search": frozenset({"q", "workspace", "since", "before", "tag", "n", "view"}),
@@ -27,7 +29,7 @@ TOOL_INPUTS: dict[str, frozenset[str]] = {
     "tag": frozenset({"tags", "exchange"}),
 }
 
-READ_ONLY_TOOLS = frozenset({"search", "list_conversations", "show"})
+READ_ONLY_TOOLS = MCP_RETRIEVAL_TOOLS
 WRITE_TOOLS = frozenset({"tag"})
 
 
@@ -99,3 +101,24 @@ def test_allowlist_only_shrinks():
         "show": {"id", "at_turn", "around", "from_end", "turns", "chars", "tools", "thinking"},
         "tag": {"tags", "exchange"},
     }, "TOOL_INPUTS is shrink-only: new MCP tool inputs require explicit review."
+
+
+def test_mcp_retrieval_tools_match_derivative_detector():
+    """Every registered read-only MCP tool is detected as derivative; write tools are not."""
+    tools = _registered_tools()
+    registered_readonly = {
+        name
+        for name, tool in tools.items()
+        if tool.annotations is not None and tool.annotations.readOnlyHint is True
+    }
+    assert registered_readonly == MCP_RETRIEVAL_TOOLS
+
+    for name in registered_readonly:
+        assert is_derivative_tool_call(f"mcp__siftd__{name}", {}), name
+        assert is_derivative_tool_call(f"siftd_{name}", {}), name
+        assert is_derivative_tool_call("codemode", {"code": f"await tools.mcp__siftd__{name}({{}})"}), name
+
+    for name in WRITE_TOOLS:
+        assert not is_derivative_tool_call(f"mcp__siftd__{name}", {}), name
+        assert not is_derivative_tool_call(f"siftd_{name}", {}), name
+        assert not is_derivative_tool_call("codemode", {"code": f"await tools.mcp__siftd__{name}({{}})"}), name

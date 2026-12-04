@@ -1,10 +1,14 @@
 """Tag CRUD operations for siftd storage."""
 
 import json
+import re
 import sqlite3
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from siftd.domain.search_types import MCP_RETRIEVAL_TOOLS
 from siftd.ids import ulid as _ulid
+from siftd.safecall import parse_json
 from siftd.storage.filters import ALL_TAG_KINDS, EVENT_TAG_KINDS
 from siftd.storage.sql_helpers import has_conversation_owners_table, owner_predicate, table_exists
 
@@ -810,16 +814,20 @@ DERIVATIVE_TAG = "siftd:derivative"
 _SIFTD_MCP_READ_TOOLS = frozenset(
     prefix + tool
     for prefix in ("mcp__siftd__", "siftd_")
-    for tool in ("search", "list_conversations", "show")
+    for tool in MCP_RETRIEVAL_TOOLS
 )
-DERIVATIVE_TOOL_NAMES = _SIFTD_MCP_READ_TOOLS | {"shell.execute", "skill.invoke"}
+DERIVATIVE_TOOL_NAMES = _SIFTD_MCP_READ_TOOLS | {"shell.execute", "skill.invoke", "codemode"}
+_CODEMODE_MCP_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(t) for t in sorted(_SIFTD_MCP_READ_TOOLS)) + r")\b"
+)
 
 
 def is_derivative_tool_call(tool_name: str, input_data: dict | None) -> bool:
-    """Check if a tool call indicates a derivative conversation.
+    """Check if a tool call indicates a derivative exchange.
 
-    Detect siftd's MCP retrieval tools, shell commands for `ask`, `query`, or
-    `search`, and invocations of the siftd skill.
+    Detect siftd's MCP retrieval tools (direct or inside Pi's ``codemode``),
+    shell commands for ``ask``, ``query``, or ``search``, and invocations of
+    the ``siftd`` skill.
     """
     if tool_name in _SIFTD_MCP_READ_TOOLS:
         return True
@@ -835,25 +843,132 @@ def is_derivative_tool_call(tool_name: str, input_data: dict | None) -> bool:
         skill = input_data.get("skill") or ""
         return skill == "siftd"
 
+    if tool_name == "codemode":
+        code = input_data.get("code")
+        return isinstance(code, str) and bool(_CODEMODE_MCP_RE.search(code))
+
     return False
 
 
-def tag_derivative_conversation(
+def tag_derivative_exchange(
     conn: sqlite3.Connection,
-    conversation_id: str,
+    prompt_id: str | None,
+    response_id: str,
     tool_name: str,
     input_data: dict | None,
+    *,
+    _cache: dict | None = None,
 ) -> bool:
-    """Tag a conversation as derivative if a tool call matches.
+    """Tag the exchange (or preamble response) as derivative if a tool call matches.
 
-    Called at ingest time for each tool call. Applies the conversation-level
-    'siftd:derivative' tag on the first matching tool call.
+    Called at ingest time for each tool call. Anchors the ``siftd:derivative``
+    tag on the exchange's prompt (``target_kind='exchange'``), or on the
+    response itself (``target_kind='response'``) when the call occurs in a
+    prompt-less preamble turn.
 
     Returns True if the tag was newly applied.
     """
     if not is_derivative_tool_call(tool_name, input_data):
         return False
 
-    tag_id = get_or_create_tag(conn, DERIVATIVE_TAG)
-    result = apply_tag(conn, "conversation", conversation_id, tag_id)
+    tag_id = get_or_create_tag(conn, DERIVATIVE_TAG, _cache=_cache)
+    target_kind, target_id = ("exchange", prompt_id) if prompt_id is not None else ("response", response_id)
+    result = apply_tag(conn, target_kind, target_id, tag_id)
     return result is not None
+
+
+def fetch_derivative_event_ids(conn: sqlite3.Connection) -> set[str]:
+    """Return event IDs belonging to derivative exchanges or directly tagged events."""
+    tag_id = get_tag_id(conn, DERIVATIVE_TAG)
+    if tag_id is None:
+        return set()
+    rows = conn.execute(
+        """
+        SELECT ta.target_id AS event_id
+        FROM tag_assignments ta
+        WHERE ta.tag_id = ? AND ta.target_kind IN ('exchange', 'prompt', 'response')
+        UNION
+        SELECT e.id AS event_id
+        FROM tag_assignments ta
+        JOIN events e ON e.parent_id = ta.target_id
+        WHERE ta.tag_id = ? AND ta.target_kind = 'exchange' AND e.kind = 'response'
+        """,
+        (tag_id, tag_id),
+    ).fetchall()
+    return {row["event_id"] for row in rows}
+
+
+@dataclass(frozen=True)
+class DerivativeTagPlan:
+    """Re-derivation plan for exchange-level ``siftd:derivative`` tags."""
+
+    missing_targets: tuple[tuple[str, str], ...] = ()
+    convertible_conv_ids: tuple[str, ...] = ()
+    unconvertible_conv_ids: tuple[str, ...] = ()
+
+
+def plan_derivative_tags(conn: sqlite3.Connection) -> DerivativeTagPlan:
+    """Compare detected derivative exchanges against stored ``siftd:derivative`` tags."""
+    if not table_exists(conn, "tools") or not table_exists(conn, "tag_assignments"):
+        return DerivativeTagPlan()
+
+    placeholders = ",".join("?" for _ in DERIVATIVE_TOOL_NAMES)
+    tool_ids = [
+        row["id"]
+        for row in conn.execute(
+            f"SELECT id FROM tools WHERE name IN ({placeholders})",
+            sorted(DERIVATIVE_TOOL_NAMES),
+        )
+    ]
+
+    detected_targets: set[tuple[str, str]] = set()
+    reproducible_convs: set[str] = set()
+    if tool_ids:
+        id_placeholders = ",".join("?" for _ in tool_ids)
+        rows = conn.execute(
+            f"""
+            SELECT tc.conversation_id,
+                   tc.parent_id AS response_id,
+                   r.parent_id AS prompt_id,
+                   etc.input,
+                   t.name AS tool_name
+            FROM events tc
+            JOIN event_tool_call etc ON etc.event_id = tc.id
+            JOIN tools t ON t.id = etc.tool_id
+            LEFT JOIN events r ON r.id = tc.parent_id
+            WHERE tc.kind = 'tool_call'
+              AND etc.tool_id IN ({id_placeholders})
+            """,
+            tool_ids,
+        ).fetchall()
+        for row in rows:
+            raw_input = row["input"]
+            data = parse_json(raw_input) if isinstance(raw_input, str) else raw_input
+            if not is_derivative_tool_call(row["tool_name"], data if isinstance(data, dict) else None):
+                continue
+            reproducible_convs.add(row["conversation_id"])
+            if row["prompt_id"] is not None:
+                detected_targets.add(("exchange", row["prompt_id"]))
+            elif row["response_id"] is not None:
+                detected_targets.add(("response", row["response_id"]))
+
+    already_tagged: set[tuple[str, str]] = set()
+    legacy_convs: set[str] = set()
+    tag_id = get_tag_id(conn, DERIVATIVE_TAG) if table_exists(conn, "tags") else None
+    if tag_id is not None:
+        for row in conn.execute(
+            "SELECT target_kind, target_id FROM tag_assignments "
+            "WHERE tag_id = ? AND target_kind IN ('exchange', 'response', 'conversation')",
+            (tag_id,),
+        ).fetchall():
+            kind = row["target_kind"]
+            if kind == "conversation":
+                legacy_convs.add(row["target_id"])
+            else:
+                already_tagged.add((kind, row["target_id"]))
+
+    return DerivativeTagPlan(
+        missing_targets=tuple(sorted(detected_targets - already_tagged)),
+        convertible_conv_ids=tuple(sorted(legacy_convs & reproducible_convs)),
+        unconvertible_conv_ids=tuple(sorted(legacy_convs - reproducible_convs)),
+    )
