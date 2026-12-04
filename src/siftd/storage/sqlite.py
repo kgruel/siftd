@@ -67,6 +67,7 @@ from siftd.storage.sql_helpers import (
 from siftd.storage.tags import (
     ensure_tag_pins_table,
     tag_derivative_exchange,
+    tag_preamble_turn,
     tag_shell_command,
 )
 
@@ -3673,8 +3674,12 @@ def store_conversation(
     tool_aliases: dict[str, tuple[str, str]] = {}
 
     # Responses that precede every prompt (written first, as they came first): stored with no parent event.
+    preamble_derivative = False
     for response in conversation.preamble:
-        _store_response(conn, conversation_id, None, response, harness_id, provider_id, filter_binary, position, tool_aliases, model_cache)
+        if _store_response(conn, conversation_id, None, response, harness_id, provider_id, filter_binary, position, tool_aliases, model_cache):
+            preamble_derivative = True
+    if preamble_derivative:
+        tag_preamble_turn(conn, conversation_id, _cache=model_cache)
 
     # Process prompts
     for prompt in conversation.prompts:
@@ -3724,7 +3729,7 @@ def _store_response(
     position: Iterator[int],
     tool_aliases: dict[str, tuple[str, str]],
     lookup_cache: dict[tuple[str, str], str] | None = None,
-) -> None:
+) -> bool:
     """Store one response, its content and its tool calls. ``prompt_id`` is None for a preamble response.
 
     An event stores its own ``sequence`` when it has one; otherwise ``position``
@@ -3769,6 +3774,7 @@ def _store_response(
         set_attribute(conn, "response", response_id, attr_key, attr_value, scope="provider")
 
     # Insert tool calls
+    saw_derivative = False
     for tool_call in response.tool_calls:
         raw_name = tool_call.tool_name
         if raw_name not in tool_aliases:
@@ -3795,9 +3801,11 @@ def _store_response(
         tag_shell_command(
             conn, tool_call_id, canonical_name, tool_call.input, _cache=lookup_cache
         )
-        tag_derivative_exchange(
+        if tag_derivative_exchange(
             conn, prompt_id, response_id, canonical_name, tool_call.input, _cache=lookup_cache
-        )
+        ):
+            saw_derivative = True
+    return saw_derivative
 
 
 # =============================================================================

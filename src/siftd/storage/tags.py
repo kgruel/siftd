@@ -13,6 +13,7 @@ from siftd.ids import ulid as _ulid
 from siftd.safecall import parse_json
 from siftd.storage.filters import ALL_TAG_KINDS, EVENT_TAG_KINDS
 from siftd.storage.sql_helpers import has_conversation_owners_table, owner_predicate, table_exists
+from siftd.storage.turns import PREAMBLE_RESPONSE_SQL
 
 _VALID_TARGET_KINDS = ALL_TAG_KINDS
 
@@ -1082,6 +1083,26 @@ def is_derivative_tool_call(tool_name: str, input_data: dict | None) -> bool:
     return False
 
 
+def tag_preamble_turn(
+    conn: sqlite3.Connection,
+    conversation_id: str,
+    *,
+    tag_id: str | None = None,
+    _cache: dict | None = None,
+) -> int:
+    """Apply ``siftd:derivative`` to every preamble response in *conversation_id*."""
+    resolved_tag_id = tag_id or get_or_create_tag(conn, DERIVATIVE_TAG, _cache=_cache)
+    rows = conn.execute(
+        f"SELECT id FROM events WHERE conversation_id = ? AND ({PREAMBLE_RESPONSE_SQL})",
+        (conversation_id,),
+    ).fetchall()
+    applied = 0
+    for row in rows:
+        if apply_tag(conn, "response", row["id"], resolved_tag_id) is not None:
+            applied += 1
+    return applied
+
+
 def tag_derivative_exchange(
     conn: sqlite3.Connection,
     prompt_id: str | None,
@@ -1091,26 +1112,38 @@ def tag_derivative_exchange(
     *,
     _cache: dict | None = None,
 ) -> bool:
-    """Tag the exchange (or preamble response) as derivative if a tool call matches.
+    """Tag the exchange (or whole preamble turn) as derivative if a tool call matches.
 
     Called at ingest time for each tool call. Anchors the ``siftd:derivative``
-    tag on the exchange's prompt (``target_kind='exchange'``), or on the
-    response itself (``target_kind='response'``) when the call occurs in a
-    prompt-less preamble turn.
+    tag on the exchange's prompt (``target_kind='exchange'``), or on every
+    response of the preamble turn (``target_kind='response'``) when the call
+    occurs in a prompt-less preamble turn.
 
-    Returns True if the tag was newly applied.
+    Returns True if any tag was newly applied.
     """
     if not is_derivative_tool_call(tool_name, input_data):
         return False
 
     tag_id = get_or_create_tag(conn, DERIVATIVE_TAG, _cache=_cache)
-    target_kind, target_id = ("exchange", prompt_id) if prompt_id is not None else ("response", response_id)
-    result = apply_tag(conn, target_kind, target_id, tag_id)
-    return result is not None
+    if prompt_id is not None:
+        result = apply_tag(conn, "exchange", prompt_id, tag_id)
+        return result is not None
+
+    applied = apply_tag(conn, "response", response_id, tag_id) is not None
+    row = conn.execute(
+        "SELECT conversation_id FROM events WHERE id = ?",
+        (response_id,),
+    ).fetchone()
+    if row is not None:
+        if tag_preamble_turn(conn, row["conversation_id"], tag_id=tag_id, _cache=_cache) > 0:
+            applied = True
+    return applied
 
 
 def fetch_derivative_event_ids(conn: sqlite3.Connection) -> set[str]:
     """Return event IDs belonging to derivative exchanges or directly tagged events."""
+    if not table_exists(conn, "tags") or not table_exists(conn, "tag_assignments"):
+        return set()
     tag_id = get_tag_id(conn, DERIVATIVE_TAG)
     if tag_id is None:
         return set()
@@ -1155,6 +1188,7 @@ def plan_derivative_tags(conn: sqlite3.Connection) -> DerivativeTagPlan:
 
     detected_targets: set[tuple[str, str]] = set()
     reproducible_convs: set[str] = set()
+    derivative_preamble_convs: set[str] = set()
     if tool_ids:
         id_placeholders = ",".join("?" for _ in tool_ids)
         rows = conn.execute(
@@ -1183,6 +1217,15 @@ def plan_derivative_tags(conn: sqlite3.Connection) -> DerivativeTagPlan:
                 detected_targets.add(("exchange", row["prompt_id"]))
             elif row["response_id"] is not None:
                 detected_targets.add(("response", row["response_id"]))
+                derivative_preamble_convs.add(row["conversation_id"])
+
+    if derivative_preamble_convs:
+        conv_placeholders = ",".join("?" for _ in derivative_preamble_convs)
+        for prow in conn.execute(
+            f"SELECT id FROM events WHERE conversation_id IN ({conv_placeholders}) AND ({PREAMBLE_RESPONSE_SQL})",
+            sorted(derivative_preamble_convs),
+        ).fetchall():
+            detected_targets.add(("response", prow["id"]))
 
     already_tagged: set[tuple[str, str]] = set()
     legacy_convs: set[str] = set()

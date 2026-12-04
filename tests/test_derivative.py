@@ -16,8 +16,11 @@ from siftd.api.doctor import run_checks
 from siftd.api.search import build_index, search_view
 from siftd.backfill import backfill_derivative_tags
 from siftd.cli import main
+from siftd.domain import ContentBlock, Conversation, Harness, Prompt, Response, ToolCall
 from siftd.ingestion import ingest_all
 from siftd.paths import embeddings_db_path
+from siftd.storage.embeddings import open_embeddings_db
+from siftd.storage.queries import fetch_conversation_fingerprints
 from siftd.storage.sqlite import (
     create_database,
     get_or_create_harness,
@@ -30,6 +33,7 @@ from siftd.storage.sqlite import (
     insert_response,
     insert_tool_call,
     open_database,
+    store_conversation,
 )
 from siftd.storage.tags import (
     DERIVATIVE_TAG,
@@ -851,6 +855,217 @@ def test_codex_exec_command_shell_detection_end_to_end(tmp_path, monkeypatch):
 
     sv_echo = search_view("real_shell_echo_token", db_path=db_path, mode="fts", exclude_active=False)
     assert sv_echo.results == []
+
+
+def test_preamble_turn_marks_all_responses_and_excludes_same_turn_echoes(tmp_path, monkeypatch):
+    """A derivative call in a promptless preamble turn marks the whole folded turn."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("SIFTD_SERVE_DELEGATE", "0")
+
+    db_path = tmp_path / "data" / "siftd" / "siftd.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conv = Conversation(
+        external_id="preamble-echo",
+        harness=Harness(name="test", source="test", log_format="jsonl"),
+        started_at="2026-12-01T00:00:00Z",
+        preamble=[
+            Response(
+                external_id="r0",
+                timestamp="2026-12-01T00:00:00Z",
+                model="test-model",
+                tool_calls=[
+                    ToolCall(
+                        external_id="tc0",
+                        tool_name="mcp__siftd__search",
+                        input={"q": "x"},
+                        status="success",
+                    )
+                ],
+                content=[ContentBlock(block_type="text", content={"text": "Searching prior notes."})],
+            ),
+            Response(
+                external_id="r1",
+                timestamp="2026-12-01T00:00:01Z",
+                model="test-model",
+                content=[ContentBlock(block_type="text", content={"text": "Echoed preamble_echo_token"})],
+            ),
+        ],
+    )
+    with closing(create_database(db_path)) as conn:
+        cid = store_conversation(conn, conv, commit=True)
+        resp_ids = [
+            r[0]
+            for r in conn.execute(
+                "SELECT id FROM events WHERE conversation_id = ? AND kind = 'response' ORDER BY sequence",
+                (cid,),
+            ).fetchall()
+        ]
+        assert len(resp_ids) == 2
+        for rid in resp_ids:
+            assert DERIVATIVE_TAG in tag_names(conn, "response", rid)
+
+        # Remove tag on the second preamble response; backfill restores the whole folded turn.
+        tag_id = get_or_create_tag(conn, DERIVATIVE_TAG)
+        remove_tag(conn, "response", resp_ids[1], tag_id)
+        conn.commit()
+        assert backfill_derivative_tags(conn) == 1
+        assert DERIVATIVE_TAG in tag_names(conn, "response", resp_ids[1])
+
+    backend = KeywordAxisBackend(tokens=("preamble_echo_token",))
+    use_backend(monkeypatch, backend)
+    embed_db = embeddings_db_path()
+    build_index(db_path=db_path, embed_db_path=embed_db)
+
+    for mode, strategy in [("fts", None), ("semantic", None), ("hybrid", "narrow"), ("hybrid", "rrf")]:
+        if strategy is not None:
+            monkeypatch.setenv("SIFTD_HYBRID_STRATEGY", strategy)
+        sv = search_view(
+            "preamble_echo_token", db_path=db_path, embed_db=embed_db,
+            mode=mode, exclude_active=False, embed_backend=backend,
+        )
+        assert sv.results == [], f"leaked in mode={mode} strategy={strategy}"
+
+        sv_inc = search_view(
+            "preamble_echo_token", db_path=db_path, embed_db=embed_db,
+            mode=mode, exclude_active=False, include_derivative=True, embed_backend=backend,
+        )
+        assert [r["conversation_id"] for r in sv_inc.results] == [cid]
+
+
+def test_tool_summary_excludes_derivative_tool_calls_and_invalidates_on_tag_change(tmp_path, monkeypatch):
+    """tool_summary omits derivative shell descriptions and rebuilds when derivative tags change."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("SIFTD_SERVE_DELEGATE", "0")
+
+    db_path = tmp_path / "data" / "siftd" / "siftd.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    harness = Harness(name="test", source="test", log_format="jsonl")
+
+    mixed = Conversation(
+        external_id="mixed-summary",
+        harness=harness,
+        started_at="2026-12-01T00:00:00Z",
+        prompts=[
+            Prompt(
+                external_id="p1",
+                timestamp="2026-12-01T00:00:00Z",
+                content=[ContentBlock(block_type="text", content={"text": "Inspect clean_file_token"})],
+                responses=[
+                    Response(
+                        external_id="r1",
+                        timestamp="2026-12-01T00:00:01Z",
+                        model="test-model",
+                        tool_calls=[
+                            ToolCall(
+                                external_id="tc-clean",
+                                tool_name="file.read",
+                                input={"file_path": "/repo/clean_notes.py"},
+                                status="success",
+                            )
+                        ],
+                        content=[ContentBlock(block_type="text", content={"text": "Read clean_notes.py."})],
+                    )
+                ],
+            ),
+            Prompt(
+                external_id="p2",
+                timestamp="2026-12-01T00:01:00Z",
+                content=[ContentBlock(block_type="text", content={"text": "Search old notes"})],
+                responses=[
+                    Response(
+                        external_id="r2",
+                        timestamp="2026-12-01T00:01:01Z",
+                        model="test-model",
+                        tool_calls=[
+                            ToolCall(
+                                external_id="tc-deriv",
+                                tool_name="shell.execute",
+                                input={"command": "siftd search prior", "description": "Find echo_desc_token"},
+                                status="success",
+                            )
+                        ],
+                        content=[ContentBlock(block_type="text", content={"text": "Echoed echo_desc_token."})],
+                    )
+                ],
+            ),
+        ],
+    )
+    clean_other = Conversation(
+        external_id="unrelated-clean",
+        harness=harness,
+        started_at="2026-12-01T00:02:00Z",
+        prompts=[
+            Prompt(
+                external_id="p-other",
+                timestamp="2026-12-01T00:02:00Z",
+                content=[ContentBlock(block_type="text", content={"text": "Unrelated work"})],
+                responses=[
+                    Response(
+                        external_id="r-other",
+                        timestamp="2026-12-01T00:02:01Z",
+                        model="test-model",
+                        content=[ContentBlock(block_type="text", content={"text": "Done"})],
+                    )
+                ],
+            )
+        ],
+    )
+
+    with closing(create_database(db_path)) as conn:
+        mixed_id = store_conversation(conn, mixed, commit=False)
+        other_id = store_conversation(conn, clean_other, commit=True)
+        p2_id = conn.execute(
+            "SELECT id FROM events WHERE conversation_id = ? AND external_id = 'p2'",
+            (mixed_id,),
+        ).fetchone()[0]
+        fps_before = fetch_conversation_fingerprints(conn)
+
+    backend = KeywordAxisBackend(tokens=("echo_desc_token", "clean_notes.py"))
+    use_backend(monkeypatch, backend)
+    embed_db = embeddings_db_path()
+    build_index(db_path=db_path, embed_db_path=embed_db)
+
+    with closing(open_embeddings_db(embed_db, read_only=True)) as econn:
+        summaries = [
+            r[0]
+            for r in econn.execute(
+                "SELECT text FROM chunks WHERE conversation_id = ? AND chunk_type = 'tool_summary'",
+                (mixed_id,),
+            ).fetchall()
+        ]
+    assert len(summaries) == 1
+    assert "clean_notes.py" in summaries[0]
+    assert "echo_desc_token" not in summaries[0]
+
+    sv_echo = search_view(
+        "echo_desc_token", db_path=db_path, embed_db=embed_db,
+        mode="semantic", threshold=0.5, exclude_active=False, embed_backend=backend,
+    )
+    assert sv_echo.results == []
+
+    # Removing the derivative tag invalidates ONLY mixed_id's fingerprint and updates its summary.
+    with closing(open_database(db_path)) as conn:
+        tag_id = get_or_create_tag(conn, DERIVATIVE_TAG)
+        remove_tag(conn, "exchange", p2_id, tag_id)
+        conn.commit()
+        fps_after = fetch_conversation_fingerprints(conn)
+
+    assert fps_after[mixed_id] != fps_before[mixed_id]
+    assert fps_after[other_id] == fps_before[other_id]
+
+    stats = build_index(db_path=db_path, embed_db_path=embed_db)
+    assert stats["conversations_indexed"] == 1
+    with closing(open_embeddings_db(embed_db, read_only=True)) as econn:
+        summaries_after = [
+            r[0]
+            for r in econn.execute(
+                "SELECT text FROM chunks WHERE conversation_id = ? AND chunk_type = 'tool_summary'",
+                (mixed_id,),
+            ).fetchall()
+        ]
+    assert summaries_after and "echo_desc_token" in summaries_after[0]
 
 
 # ---------------------------------------------------------------------------

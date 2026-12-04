@@ -9,6 +9,7 @@ All functions accept a connection and return rows/dicts.
 The API layer handles parameter validation and dataclass mapping.
 """
 
+import hashlib
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -327,7 +328,10 @@ def fetch_conversation_fingerprints(conn: sqlite3.Connection) -> dict[str, str]:
 
     Fingerprint = ``"{event_count}:{max_event_timestamp}:{event_content_count}"``,
     plus ``":p{n}"`` when the conversation has ``n`` preamble responses (no parent
-    prompt: see :mod:`siftd.storage.turns`). The event-content count catches
+    prompt: see :mod:`siftd.storage.turns`), plus ``":d{digest}"`` when the
+    conversation has exchange-level ``siftd:derivative`` tags (so adding or
+    removing a derivative tag invalidates ``tool_summary`` chunks for that
+    conversation alone). The event-content count catches
     block-level appends to existing events (ingest is INSERT-OR-IGNORE on both
     events and (event_id, block_index)), which an events-only fingerprint would
     miss. The preamble term is how an index built before the preamble was
@@ -349,13 +353,36 @@ def fetch_conversation_fingerprints(conn: sqlite3.Connection) -> dict[str, str]:
         GROUP BY e.conversation_id
         """
     ).fetchall()
-    return {
-        row["cid"]: (
-            f"{row['event_count']}:{row['max_ts'] or ''}:{row['content_count']}"
-            + (f":p{row['preamble_count']}" if row["preamble_count"] else "")
-        )
-        for row in rows
-    }
+
+    deriv_by_conv: dict[str, list[str]] = {}
+    if table_exists(conn, "tags") and table_exists(conn, "tag_assignments"):
+        from siftd.storage.tags import DERIVATIVE_TAG, get_tag_id
+
+        deriv_tag_id = get_tag_id(conn, DERIVATIVE_TAG)
+        if deriv_tag_id is not None:
+            for drow in conn.execute(
+                "SELECT e.conversation_id AS cid, ta.target_kind || ':' || ta.target_id AS tok "
+                "FROM tag_assignments ta "
+                "JOIN events e ON e.id = ta.target_id "
+                "WHERE ta.tag_id = ? AND ta.target_kind IN ('exchange', 'prompt', 'response')",
+                (deriv_tag_id,),
+            ).fetchall():
+                deriv_by_conv.setdefault(drow["cid"], []).append(drow["tok"])
+
+    out: dict[str, str] = {}
+    for row in rows:
+        cid = row["cid"]
+        fp = f"{row['event_count']}:{row['max_ts'] or ''}:{row['content_count']}"
+        if row["preamble_count"]:
+            fp += f":p{row['preamble_count']}"
+        if cid in deriv_by_conv:
+            digest = hashlib.blake2b(
+                ",".join(sorted(deriv_by_conv[cid])).encode("utf-8"),
+                digest_size=6,
+            ).hexdigest()
+            fp += f":d{digest}"
+        out[cid] = fp
+    return out
 
 
 # =============================================================================
